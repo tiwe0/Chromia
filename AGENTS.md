@@ -27,6 +27,27 @@ bare `#[allow(dead_code)]` is itself an error. Every allow must justify itself:
 Prefer removing the dead/offending code over suppressing it; reach for a
 reasoned allow only when the lint is a genuine false positive.
 
+## File size & modularity (800-line limit)
+
+- **Hard cap: 800 lines per file.** Every source and test file MUST stay at or
+  under **800 lines**.
+- **Purpose — proactive modular decomposition.** This limit exists to keep the
+  codebase clean, navigable, and well-factored: split distinct responsibilities
+  into cohesive submodules/files (e.g., `foo/mod.rs` + focused sibling modules)
+  instead of continuously appending to a single growing file.
+- **No gaming or readability trade-offs.** It is **strictly forbidden** to fit
+  under 800 lines by deleting comments or doc comments, removing blank lines,
+  compressing formatting/expressions onto cramped lines, or otherwise
+  sacrificing clarity. Always satisfy the limit through real structural
+  decomposition while preserving full documentation and idiomatic formatting.
+- **Legacy monoliths (>800 lines already in upstream).** Existing oversized
+  files (such as `crates/browser_oxide/src/page.rs` or
+  `crates/browser_oxide/src/js_runtime/js/window_bootstrap.js`) are grandfathered
+  temporarily, **not** exempt from modularity: do **not** keep growing them.
+  Place new functionality in dedicated submodules/files and delegate thinly
+  from the legacy entry point, or carve out cohesive submodules as you touch
+  them.
+
 ## Architecture
 
 - **One engine crate, modular inside.** The whole engine lives in the
