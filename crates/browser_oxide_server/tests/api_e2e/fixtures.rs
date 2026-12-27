@@ -11,9 +11,10 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -65,6 +66,7 @@ impl TestServer {
             max_instances,
             geo_probe_endpoints,
             api_token,
+            ..ServerConfig::default()
         };
         let state = AppState::from_config(config).expect("init AppState");
         let listener = TcpListener::bind("127.0.0.1:0")
@@ -328,4 +330,31 @@ pub(crate) async fn spawn_mock_target_server() -> (SocketAddr, tokio::task::Join
     });
 
     (addr, handle)
+}
+
+/// Spawns a local TCP tarpit server that accepts incoming connections, signals `accepted`,
+/// and holds each socket open without writing any response bytes until the task is aborted.
+pub(crate) async fn spawn_tarpit_server() -> (SocketAddr, Arc<Notify>, tokio::task::JoinHandle<()>)
+{
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind tarpit server");
+    let addr = listener.local_addr().expect("tarpit local_addr");
+    let accepted = Arc::new(Notify::new());
+    let accepted_clone = accepted.clone();
+
+    let handle = tokio::spawn(async move {
+        let mut held_streams = Vec::new();
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            accepted_clone.notify_waiters();
+            // Keep the accepted stream alive without writing so HTTP clients block waiting
+            // for response headers until their timeout or cancellation triggers.
+            held_streams.push(stream);
+        }
+    });
+
+    (addr, accepted, handle)
 }

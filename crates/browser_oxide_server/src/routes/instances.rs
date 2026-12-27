@@ -1,6 +1,7 @@
 //! Instance lifecycle, page control, and state handlers (`/api/v1/instances/...`),
 //! shared by both REST endpoints and the WebSocket JSON RPC protocol.
 
+use crate::config::MAX_NAV_TIMEOUT_MS;
 use crate::error::{redact_proxy_url, ApiError, ApiJson, ApiQuery};
 use crate::presets::{resolve_preset, KNOWN_PRESETS};
 use crate::routes::{validate_proxy_url, DEFAULT_MAX_ITERATIONS};
@@ -16,6 +17,7 @@ use axum::Json;
 use browser_oxide::host::CreateInstanceRequest as EngineCreateInstanceRequest;
 use browser_oxide::net::geo_probe::GeoProbeConfig;
 use browser_oxide::profile_store::PersistedState;
+use std::time::Duration;
 
 // ============================================================================
 // Shared Instance Operations (REST + WebSocket)
@@ -114,8 +116,33 @@ pub async fn navigate_instance_impl(
         None => DEFAULT_MAX_ITERATIONS,
     };
 
-    let snap = state.instances.navigate(id, url, max_iterations).await?;
+    let timeout = resolve_nav_timeout(req.timeout_ms, state.config.default_nav_timeout_ms)?;
+
+    let snap = state
+        .instances
+        .navigate_with_timeout(id, url, max_iterations, timeout)
+        .await?;
     Ok(NavigateResponse::from(snap))
+}
+
+fn resolve_nav_timeout(
+    request_timeout_ms: Option<u64>,
+    default_timeout_ms: Option<u64>,
+) -> Result<Option<Duration>, ApiError> {
+    match request_timeout_ms {
+        Some(0) => Err(ApiError::bad_request(
+            "invalid_timeout_ms",
+            "timeout_ms must be greater than 0",
+        )),
+        Some(ms) if ms > MAX_NAV_TIMEOUT_MS => Err(ApiError::bad_request(
+            "invalid_timeout_ms",
+            format!("timeout_ms must not exceed {MAX_NAV_TIMEOUT_MS}"),
+        )),
+        Some(ms) => Ok(Some(Duration::from_millis(ms))),
+        None => Ok(default_timeout_ms
+            .filter(|&ms| ms > 0)
+            .map(|ms| Duration::from_millis(ms.min(MAX_NAV_TIMEOUT_MS)))),
+    }
 }
 
 /// Shared implementation for evaluating JavaScript on an instance.
@@ -379,5 +406,30 @@ mod tests {
         let detail = err.detail();
         assert!(!detail.message.contains("SuperSecret"));
         assert!(!detail.message.contains("alice"));
+    }
+
+    #[test]
+    fn resolve_nav_timeout_validates_bounds_and_defaults() {
+        assert_eq!(
+            resolve_nav_timeout(Some(400), Some(30_000)).unwrap(),
+            Some(Duration::from_millis(400))
+        );
+        assert_eq!(
+            resolve_nav_timeout(None, Some(30_000)).unwrap(),
+            Some(Duration::from_millis(30_000))
+        );
+        assert_eq!(resolve_nav_timeout(None, None).unwrap(), None);
+        assert_eq!(
+            resolve_nav_timeout(Some(0), Some(30_000))
+                .unwrap_err()
+                .code(),
+            "invalid_timeout_ms"
+        );
+        assert_eq!(
+            resolve_nav_timeout(Some(u64::MAX), Some(30_000))
+                .unwrap_err()
+                .code(),
+            "invalid_timeout_ms"
+        );
     }
 }

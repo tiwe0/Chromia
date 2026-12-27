@@ -162,10 +162,10 @@
         }
 
         if (childTag === 'script' && childSrc) {
-            const src = childSrc;
+            const src = String(childSrc).trim();
             const scriptEl = child;
             let fullUrl = src;
-            if (!src.startsWith('http') && !src.startsWith('data:')) {
+            if (!/^(https?:|data:|blob:|javascript:|about:|mailto:|tel:|view-source:)/i.test(src)) {
                 try {
                     const base = globalThis.location ? globalThis.location.href : 'about:blank';
                     fullUrl = new URL(src, base).href;
@@ -739,8 +739,8 @@
         get offsetHeight() { return ops.op_layout_get_offset_height(_getNodeId(this)); }
         get offsetTop() { return ops.op_layout_get_offset_top(_getNodeId(this)); }
         get offsetLeft() { return ops.op_layout_get_offset_left(_getNodeId(this)); }
-        get clientWidth() { return this.offsetWidth; }
-        get clientHeight() { return this.offsetHeight; }
+        get clientWidth() { return ops.op_layout_get_client_width(_getNodeId(this)); }
+        get clientHeight() { return ops.op_layout_get_client_height(_getNodeId(this)); }
         get scrollWidth() { return this.offsetWidth; }
         get scrollHeight() { return this.offsetHeight; }
         get scrollTop() {
@@ -1834,8 +1834,8 @@
     {
         const _viewportW = () => (globalThis.innerWidth | 0) || 1440;
         const _viewportH = () => (globalThis.innerHeight | 0) || 789;
-        Object.defineProperty(HTMLHtmlElement.prototype, 'clientWidth',  { get() { return _viewportW(); }, configurable: true });
-        Object.defineProperty(HTMLHtmlElement.prototype, 'clientHeight', { get() { return _viewportH(); }, configurable: true });
+        Object.defineProperty(HTMLHtmlElement.prototype, 'clientWidth',  { get() { return this === _document.documentElement ? _viewportW() : ops.op_layout_get_client_width(_getNodeId(this)); }, configurable: true });
+        Object.defineProperty(HTMLHtmlElement.prototype, 'clientHeight', { get() { return this === _document.documentElement ? _viewportH() : ops.op_layout_get_client_height(_getNodeId(this)); }, configurable: true });
         // documentElement.scrollWidth/Height are still full content size,
         // so leave the inherited offset-based getters in place for those.
     }

@@ -268,22 +268,20 @@
         globalThis.URL = class URL {
             constructor(url, base) {
                 let full = String(url);
-                if (base && !full.match(/^[a-z]+:\/\//i)) {
-                    const b = String(base);
-                    if (full.startsWith('//')) { const proto = b.match(/^([a-z]+:)/i); full = (proto ? proto[1] : 'https:') + full; }
-                    else if (full.startsWith('/')) { const m = b.match(/^([a-z]+:\/\/[^/]+)/i); full = m ? m[1] + full : full; }
-                    else { full = b.replace(/[^/]*$/, '') + full; }
-                }
                 // Opaque-scheme handling (WHATWG URL spec: blob, data,
-                // javascript, about). Real Chrome returns the scheme + ":"
-                // as `.protocol` and "null" for `.origin`; our http-style
-                // regex below would emit "" for both. vNext/10.
-                const _opaqueMatch = full.match(/^(blob|data|javascript|about):/i);
+                // javascript, about, mailto, tel, view-source). Must run
+                // BEFORE base-URL joining so `new URL("data:...", base)`
+                // preserves the opaque URI instead of joining it onto `base`.
+                // Real Chrome returns the scheme + ":" as `.protocol` and
+                // "null" for `.origin`; our http-style regex below would emit
+                // "" for both. vNext/10.
+                const _trimmed = full.trim();
+                const _opaqueMatch = _trimmed.match(/^(blob|data|javascript|about|mailto|tel|view-source):/i);
                 if (_opaqueMatch) {
                     const scheme = _opaqueMatch[1].toLowerCase();
                     this.protocol = scheme + ':';
-                    this.href = full;
-                    this.pathname = full.slice(scheme.length + 1);
+                    this.pathname = _trimmed.slice(scheme.length + 1);
+                    this.href = this.protocol + this.pathname;
                     this.search = '';
                     this.hash = '';
                     this.host = '';
@@ -294,6 +292,12 @@
                     this.password = '';
                     this.searchParams = new URLSearchParams('');
                     return;
+                }
+                if (base && !full.match(/^[a-z]+:\/\//i)) {
+                    const b = String(base);
+                    if (full.startsWith('//')) { const proto = b.match(/^([a-z]+:)/i); full = (proto ? proto[1] : 'https:') + full; }
+                    else if (full.startsWith('/')) { const m = b.match(/^([a-z]+:\/\/[^/]+)/i); full = m ? m[1] + full : full; }
+                    else { full = b.replace(/[^/]*$/, '') + full; }
                 }
                 const m = full.match(/^([a-z]+):\/\/([^/:]+)(?::(\d+))?(\/[^?#]*)?(\?[^#]*)?(#.*)?$/i);
                 if (m) {

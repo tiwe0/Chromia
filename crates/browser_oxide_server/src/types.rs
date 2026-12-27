@@ -204,6 +204,10 @@ pub struct NavigateRequest {
     pub url: String,
     #[serde(default)]
     pub max_iterations: Option<u8>,
+    /// Optional per-request navigation timeout in milliseconds (`>= 1`).
+    /// When omitted, falls back to `ServerConfig::default_nav_timeout_ms`.
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
 }
 
 /// Response body for `POST /api/v1/instances/{id}/navigate` and WebSocket `page.navigate`.

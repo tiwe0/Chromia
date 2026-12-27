@@ -188,11 +188,12 @@ pub async fn serve(config: ServerConfig) -> Result<(), ServerError> {
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
     tracing::info!(
-        "browser-oxide-server v{} listening on http://{} (data_dir={}, max_instances={}, auth={})",
+        "browser-oxide-server v{} listening on http://{} (data_dir={}, max_instances={}, nav_timeout_ms={:?}, auth={})",
         SERVER_VERSION,
         local_addr,
         state.config.data_dir.display(),
         state.config.max_instances,
+        state.config.default_nav_timeout_ms,
         if state.auth.is_enabled() {
             "bearer"
         } else {

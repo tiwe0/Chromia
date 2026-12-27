@@ -1,11 +1,12 @@
 use crate::css_cascade::ComputedStyle;
 use crate::css_values::property::{CssValue, PropertyId};
-use crate::css_values::types::display::Display;
+use crate::css_values::types::display::{Display, Position};
 use crate::dom::node::{NodeData, NodeId};
 use crate::dom::Dom;
 use crate::layout::query::DOMRect;
 use crate::layout::resolve::ResolveContext;
-use crate::layout::style_map::computed_to_taffy;
+use crate::layout::rules::{is_non_rendered_tag, LayoutRule, LayoutRuleIndex};
+use crate::layout::style_map::computed_to_taffy_with_extras;
 use crate::layout::viewport::Viewport;
 use std::collections::{HashMap, HashSet};
 use taffy::prelude::*;
@@ -23,6 +24,7 @@ pub struct LayoutEngine {
     dom_to_taffy: HashMap<u32, taffy::NodeId>,
     viewport: Viewport,
     dirty: bool,
+    last_rules_len: usize,
     root_taffy: Option<taffy::NodeId>,
 }
 
@@ -33,7 +35,25 @@ impl LayoutEngine {
             dom_to_taffy: HashMap::new(),
             viewport,
             dirty: true,
+            last_rules_len: 0,
             root_taffy: None,
+        }
+    }
+
+    /// Current layout viewport.
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    /// Update the layout viewport (e.g. from the active `StealthProfile`).
+    /// Marks layout dirty when width, height, or DPR changes.
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        if (viewport.width - self.viewport.width).abs() > f32::EPSILON
+            || (viewport.height - self.viewport.height).abs() > f32::EPSILON
+            || (viewport.device_pixel_ratio - self.viewport.device_pixel_ratio).abs() > f32::EPSILON
+        {
+            self.viewport = viewport;
+            self.dirty = true;
         }
     }
 
@@ -42,8 +62,19 @@ impl LayoutEngine {
         self.dirty = true;
     }
 
-    /// Compute layout for the entire DOM tree.
+    /// Returns true if layout needs to be (re)computed for `rules_len` rules.
+    pub fn needs_layout(&self, rules_len: usize) -> bool {
+        self.dirty || self.last_rules_len != rules_len
+    }
+
+    /// Compute layout for the entire DOM tree (inline styles only).
     pub fn compute(&mut self, dom: &Dom) {
+        self.compute_with_rules(dom, &[]);
+    }
+
+    /// Compute layout for the entire DOM tree using parsed stylesheet rules
+    /// plus inline `style="..."` attributes.
+    pub fn compute_with_rules(&mut self, dom: &Dom, rules: &[LayoutRule<'_>]) {
         // Clear previous tree
         self.tree = TaffyTree::new();
         self.dom_to_taffy.clear();
@@ -55,8 +86,17 @@ impl LayoutEngine {
             viewport_h: self.viewport.height,
         };
 
+        let rule_index = LayoutRuleIndex::new(rules);
+        // Quirks mode applies when the document has no `<!DOCTYPE ...>` node.
+        let quirks_mode = !dom.children(NodeId::DOCUMENT).into_iter().any(|cid| {
+            matches!(
+                dom.get(cid).map(|n| &n.data),
+                Some(NodeData::DocumentType { .. })
+            )
+        });
+
         // Build taffy tree from DOM
-        let root = self.build_node(dom, NodeId::DOCUMENT, &ctx);
+        let root = self.build_node(dom, NodeId::DOCUMENT, &ctx, &rule_index, quirks_mode);
         self.root_taffy = root;
 
         // Run layout
@@ -69,19 +109,23 @@ impl LayoutEngine {
         }
 
         self.dirty = false;
+        self.last_rules_len = rules.len();
     }
 
-    /// Ensure layout is computed (lazy).
+    /// Ensure layout is computed (lazy, inline styles only).
     pub fn ensure_computed(&mut self, dom: &Dom) {
-        if self.dirty {
-            self.compute(dom);
+        self.ensure_computed_with_rules(dom, &[]);
+    }
+
+    /// Ensure layout is computed (lazy) using parsed stylesheet rules.
+    pub fn ensure_computed_with_rules(&mut self, dom: &Dom, rules: &[LayoutRule<'_>]) {
+        if self.needs_layout(rules.len()) {
+            self.compute_with_rules(dom, rules);
         }
     }
 
-    /// Get the bounding rect of a node.
-    pub fn get_bounding_rect(&mut self, dom: &Dom, node_id: NodeId) -> DOMRect {
-        self.ensure_computed(dom);
-
+    /// Read the bounding rect from an already-computed layout tree.
+    pub fn computed_bounding_rect(&self, node_id: NodeId) -> DOMRect {
         // Accumulate absolute position by walking up the taffy tree
         let taffy_id = match self.dom_to_taffy.get(&node_id.to_raw()) {
             Some(id) => *id,
@@ -105,36 +149,159 @@ impl LayoutEngine {
         )
     }
 
+    /// Read offsetWidth from an already-computed layout tree.
+    pub fn computed_offset_width(&self, node_id: NodeId) -> f64 {
+        self.taffy_size(node_id).0
+    }
+
+    /// Read offsetHeight from an already-computed layout tree.
+    pub fn computed_offset_height(&self, node_id: NodeId) -> f64 {
+        self.taffy_size(node_id).1
+    }
+
+    /// Read clientWidth (padding box) from an already-computed layout tree.
+    pub fn computed_client_width(&self, node_id: NodeId) -> f64 {
+        self.taffy_client_size(node_id).0
+    }
+
+    /// Read clientHeight (padding box) from an already-computed layout tree.
+    pub fn computed_client_height(&self, node_id: NodeId) -> f64 {
+        self.taffy_client_size(node_id).1
+    }
+
+    /// Read offsetTop from an already-computed layout tree.
+    pub fn computed_offset_top(&self, node_id: NodeId) -> f64 {
+        self.taffy_position(node_id).1
+    }
+
+    /// Read offsetLeft from an already-computed layout tree.
+    pub fn computed_offset_left(&self, node_id: NodeId) -> f64 {
+        self.taffy_position(node_id).0
+    }
+
+    /// Get the bounding rect of a node (inline styles only).
+    pub fn get_bounding_rect(&mut self, dom: &Dom, node_id: NodeId) -> DOMRect {
+        self.get_bounding_rect_with_rules(dom, &[], node_id)
+    }
+
+    /// Get the bounding rect of a node using stylesheet rules + inline styles.
+    pub fn get_bounding_rect_with_rules(
+        &mut self,
+        dom: &Dom,
+        rules: &[LayoutRule<'_>],
+        node_id: NodeId,
+    ) -> DOMRect {
+        self.ensure_computed_with_rules(dom, rules);
+        self.computed_bounding_rect(node_id)
+    }
+
     /// Get offsetWidth (width including padding + border).
     pub fn get_offset_width(&mut self, dom: &Dom, node_id: NodeId) -> f64 {
-        self.ensure_computed(dom);
+        self.get_offset_width_with_rules(dom, &[], node_id)
+    }
+
+    /// Get offsetWidth using stylesheet rules + inline styles.
+    pub fn get_offset_width_with_rules(
+        &mut self,
+        dom: &Dom,
+        rules: &[LayoutRule<'_>],
+        node_id: NodeId,
+    ) -> f64 {
+        self.ensure_computed_with_rules(dom, rules);
         self.taffy_size(node_id).0
     }
 
     /// Get offsetHeight.
     pub fn get_offset_height(&mut self, dom: &Dom, node_id: NodeId) -> f64 {
-        self.ensure_computed(dom);
+        self.get_offset_height_with_rules(dom, &[], node_id)
+    }
+
+    /// Get offsetHeight using stylesheet rules + inline styles.
+    pub fn get_offset_height_with_rules(
+        &mut self,
+        dom: &Dom,
+        rules: &[LayoutRule<'_>],
+        node_id: NodeId,
+    ) -> f64 {
+        self.ensure_computed_with_rules(dom, rules);
         self.taffy_size(node_id).1
+    }
+
+    /// Get clientWidth (padding-box width: content + padding, excluding border).
+    pub fn get_client_width(&mut self, dom: &Dom, node_id: NodeId) -> f64 {
+        self.get_client_width_with_rules(dom, &[], node_id)
+    }
+
+    /// Get clientWidth using stylesheet rules + inline styles.
+    pub fn get_client_width_with_rules(
+        &mut self,
+        dom: &Dom,
+        rules: &[LayoutRule<'_>],
+        node_id: NodeId,
+    ) -> f64 {
+        self.ensure_computed_with_rules(dom, rules);
+        self.taffy_client_size(node_id).0
+    }
+
+    /// Get clientHeight (padding-box height: content + padding, excluding border).
+    pub fn get_client_height(&mut self, dom: &Dom, node_id: NodeId) -> f64 {
+        self.get_client_height_with_rules(dom, &[], node_id)
+    }
+
+    /// Get clientHeight using stylesheet rules + inline styles.
+    pub fn get_client_height_with_rules(
+        &mut self,
+        dom: &Dom,
+        rules: &[LayoutRule<'_>],
+        node_id: NodeId,
+    ) -> f64 {
+        self.ensure_computed_with_rules(dom, rules);
+        self.taffy_client_size(node_id).1
     }
 
     /// Get offsetTop (position relative to offsetParent).
     pub fn get_offset_top(&mut self, dom: &Dom, node_id: NodeId) -> f64 {
-        self.ensure_computed(dom);
+        self.get_offset_top_with_rules(dom, &[], node_id)
+    }
+
+    /// Get offsetTop using stylesheet rules + inline styles.
+    pub fn get_offset_top_with_rules(
+        &mut self,
+        dom: &Dom,
+        rules: &[LayoutRule<'_>],
+        node_id: NodeId,
+    ) -> f64 {
+        self.ensure_computed_with_rules(dom, rules);
         self.taffy_position(node_id).1
     }
 
     /// Get offsetLeft.
     pub fn get_offset_left(&mut self, dom: &Dom, node_id: NodeId) -> f64 {
-        self.ensure_computed(dom);
+        self.get_offset_left_with_rules(dom, &[], node_id)
+    }
+
+    /// Get offsetLeft using stylesheet rules + inline styles.
+    pub fn get_offset_left_with_rules(
+        &mut self,
+        dom: &Dom,
+        rules: &[LayoutRule<'_>],
+        node_id: NodeId,
+    ) -> f64 {
+        self.ensure_computed_with_rules(dom, rules);
         self.taffy_position(node_id).0
     }
 
     // --- Internal ---
 
-    /// Build a taffy subtree rooted at `root`. Iterative post-order DFS:
-    /// each node is "visited" first to enqueue its children, then "finished"
-    /// after all descendants are processed so children's taffy IDs are
-    /// available via `self.dom_to_taffy` when we call `tree.new_with_children`.
+    /// Build a taffy subtree rooted at `root`. Iterative pre-order Visit +
+    /// post-order Finish:
+    /// - `Visit` resolves styles, skips `display: none` subtrees, and tracks
+    ///   each element's CSS containing block (CSS 2.2 §10.1: `position: fixed`
+    ///   uses the Initial Containing Block `NodeId::DOCUMENT`; `position:
+    ///   absolute` uses the nearest positioned ancestor, or `NodeId::DOCUMENT`
+    ///   if none exists).
+    /// - `Finish` constructs the taffy node from its collected children and
+    ///   attaches it to its containing block's child list.
     /// `visited` + step counter guard against arena cycles (impossible given
     /// the cycle assertions in `Dom::append_child`/`insert_before`, but
     /// provides a clear panic if state ever becomes corrupt).
@@ -143,17 +310,38 @@ impl LayoutEngine {
         dom: &Dom,
         root: NodeId,
         ctx: &ResolveContext,
+        rule_index: &LayoutRuleIndex<'_>,
+        quirks_mode: bool,
     ) -> Option<taffy::NodeId> {
         enum Work {
-            Visit(NodeId),
-            Finish(NodeId),
+            Visit {
+                node_id: NodeId,
+                dom_parent: Option<NodeId>,
+                containing_block: NodeId,
+            },
+            Finish {
+                node_id: NodeId,
+                attach_parent: Option<NodeId>,
+                style: Box<taffy::Style>,
+                is_leaf: bool,
+            },
         }
-        let mut stack: Vec<Work> = vec![Work::Visit(root)];
+        let mut stack: Vec<Work> = vec![Work::Visit {
+            node_id: root,
+            dom_parent: None,
+            containing_block: root,
+        }];
         let mut visited: HashSet<NodeId> = HashSet::with_capacity(64);
+        let mut taffy_children: HashMap<NodeId, Vec<taffy::NodeId>> = HashMap::new();
         let mut steps: usize = 0;
+
         while let Some(work) = stack.pop() {
             match work {
-                Work::Visit(node_id) => {
+                Work::Visit {
+                    node_id,
+                    dom_parent,
+                    containing_block,
+                } => {
                     if !visited.insert(node_id) {
                         continue;
                     }
@@ -165,112 +353,152 @@ impl LayoutEngine {
                             visited.len()
                         );
                     }
-                    // Schedule Finish first so it pops after all children.
-                    stack.push(Work::Finish(node_id));
-                    // Push children in reverse for document order on pop.
-                    let kids = dom.children(node_id);
-                    for c in kids.into_iter().rev() {
-                        stack.push(Work::Visit(c));
+                    let Some(node) = dom.get(node_id) else {
+                        continue;
+                    };
+
+                    match &node.data {
+                        NodeData::Document | NodeData::DocumentFragment => {
+                            // Initial Containing Block (CSS 2.2 §10.1):
+                            // definite viewport width × viewport height so
+                            // `height: 100%` and ICB-attached `position:
+                            // absolute/fixed` elements resolve to the layout
+                            // viewport while normal-flow block children can
+                            // still grow taller than the viewport.
+                            let style = taffy::Style {
+                                display: taffy::Display::Block,
+                                size: taffy::Size {
+                                    width: Dimension::length(ctx.viewport_w),
+                                    height: Dimension::length(ctx.viewport_h),
+                                },
+                                ..Default::default()
+                            };
+                            stack.push(Work::Finish {
+                                node_id,
+                                attach_parent: dom_parent,
+                                style: Box::new(style),
+                                is_leaf: false,
+                            });
+                            let kids = dom.children(node_id);
+                            for c in kids.into_iter().rev() {
+                                stack.push(Work::Visit {
+                                    node_id: c,
+                                    dom_parent: Some(node_id),
+                                    containing_block: node_id,
+                                });
+                            }
+                        }
+                        NodeData::Element(elem) => {
+                            let resolved = rule_index.resolve_element(dom, node_id, elem, ctx);
+                            if !resolved.has_explicit_display
+                                && is_non_rendered_tag(&elem.name.local)
+                            {
+                                continue;
+                            }
+                            let computed = ComputedStyle::resolve(&resolved.cascaded, None);
+                            if let Some(CssValue::Display(Display::None)) =
+                                computed.get(&PropertyId::Display)
+                            {
+                                continue;
+                            }
+
+                            let mut taffy_style = computed_to_taffy_with_extras(
+                                &computed,
+                                ctx,
+                                &resolved.insets,
+                                &resolved.explicit_borders,
+                            );
+
+                            // Quirks Mode: an unstyled `<html>`/`<body>`
+                            // stretches to the viewport height (CSS Quirks
+                            // Mode §3.3).
+                            if quirks_mode
+                                && !resolved.has_explicit_height
+                                && (elem.name.local.eq_ignore_ascii_case("html")
+                                    || elem.name.local.eq_ignore_ascii_case("body"))
+                            {
+                                taffy_style.min_size.height = Dimension::length(ctx.viewport_h);
+                            }
+
+                            let pos = match computed.get(&PropertyId::Position) {
+                                Some(CssValue::Position(p)) => *p,
+                                _ => Position::Static,
+                            };
+                            let attach_parent = match pos {
+                                Position::Fixed => Some(root),
+                                Position::Absolute => Some(containing_block),
+                                _ => dom_parent,
+                            };
+                            let child_cb = match pos {
+                                Position::Relative
+                                | Position::Absolute
+                                | Position::Fixed
+                                | Position::Sticky => node_id,
+                                Position::Static => containing_block,
+                            };
+
+                            stack.push(Work::Finish {
+                                node_id,
+                                attach_parent,
+                                style: Box::new(taffy_style),
+                                is_leaf: false,
+                            });
+                            let kids = dom.children(node_id);
+                            for c in kids.into_iter().rev() {
+                                stack.push(Work::Visit {
+                                    node_id: c,
+                                    dom_parent: Some(node_id),
+                                    containing_block: child_cb,
+                                });
+                            }
+                        }
+                        NodeData::Text(text) => {
+                            let char_count = text.chars().count() as f32;
+                            let width = char_count * ctx.font_size * 0.6;
+                            let height = ctx.font_size * 1.2;
+                            let style = taffy::Style {
+                                size: taffy::Size {
+                                    width: Dimension::length(width),
+                                    height: Dimension::length(height),
+                                },
+                                ..Default::default()
+                            };
+                            stack.push(Work::Finish {
+                                node_id,
+                                attach_parent: dom_parent,
+                                style: Box::new(style),
+                                is_leaf: true,
+                            });
+                        }
+                        _ => {}
                     }
                 }
-                Work::Finish(node_id) => {
-                    self.finish_node(dom, node_id, ctx);
+                Work::Finish {
+                    node_id,
+                    attach_parent,
+                    style,
+                    is_leaf,
+                } => {
+                    let taffy_id = if is_leaf {
+                        match self.tree.new_leaf(*style) {
+                            Ok(id) => id,
+                            Err(_) => continue,
+                        }
+                    } else {
+                        let children = taffy_children.remove(&node_id).unwrap_or_default();
+                        match self.tree.new_with_children(*style, &children) {
+                            Ok(id) => id,
+                            Err(_) => continue,
+                        }
+                    };
+                    self.dom_to_taffy.insert(node_id.to_raw(), taffy_id);
+                    if let Some(parent_id) = attach_parent {
+                        taffy_children.entry(parent_id).or_default().push(taffy_id);
+                    }
                 }
             }
         }
         self.dom_to_taffy.get(&root.to_raw()).copied()
-    }
-
-    /// Build the taffy node for `node_id` using already-built children
-    /// recorded in `self.dom_to_taffy` (set by prior Finish calls in
-    /// post-order). Returns nothing — the result lives in `dom_to_taffy`.
-    fn finish_node(&mut self, dom: &Dom, node_id: NodeId, ctx: &ResolveContext) {
-        let node = match dom.get(node_id) {
-            Some(n) => n,
-            None => return,
-        };
-
-        // Collect already-built children's taffy IDs in document order.
-        // Children that returned None (e.g. display:none, unsupported node
-        // type) are absent from dom_to_taffy and naturally filtered out.
-        let children: Vec<taffy::NodeId> = dom
-            .children(node_id)
-            .into_iter()
-            .filter_map(|cid| self.dom_to_taffy.get(&cid.to_raw()).copied())
-            .collect();
-
-        let taffy_id = match &node.data {
-            NodeData::Document | NodeData::DocumentFragment => {
-                let style = taffy::Style {
-                    display: taffy::Display::Block,
-                    size: taffy::Size {
-                        width: Dimension::length(ctx.viewport_w),
-                        height: Dimension::auto(),
-                    },
-                    ..Default::default()
-                };
-                match self.tree.new_with_children(style, &children) {
-                    Ok(id) => id,
-                    Err(_) => return,
-                }
-            }
-            NodeData::Element(elem) => {
-                let computed = ComputedStyle::resolve(&HashMap::new(), None);
-                let inline_style = self.parse_inline_style(elem);
-                let computed = if !inline_style.is_empty() {
-                    ComputedStyle::resolve(&inline_style, None)
-                } else {
-                    computed
-                };
-                if let Some(CssValue::Display(Display::None)) = computed.get(&PropertyId::Display) {
-                    return;
-                }
-                let taffy_style = computed_to_taffy(&computed, ctx);
-                match self.tree.new_with_children(taffy_style, &children) {
-                    Ok(id) => id,
-                    Err(_) => return,
-                }
-            }
-            NodeData::Text(text) => {
-                let char_count = text.chars().count() as f32;
-                let width = char_count * ctx.font_size * 0.6;
-                let height = ctx.font_size * 1.2;
-                let style = taffy::Style {
-                    size: taffy::Size {
-                        width: Dimension::length(width),
-                        height: Dimension::length(height),
-                    },
-                    ..Default::default()
-                };
-                match self.tree.new_leaf(style) {
-                    Ok(id) => id,
-                    Err(_) => return,
-                }
-            }
-            _ => return,
-        };
-        self.dom_to_taffy.insert(node_id.to_raw(), taffy_id);
-    }
-
-    fn parse_inline_style(
-        &self,
-        elem: &crate::dom::node::ElementData,
-    ) -> HashMap<PropertyId, CssValue> {
-        let mut map = HashMap::new();
-        let style_attr = elem.attrs.iter().find(|a| a.name.local == "style");
-        if let Some(attr) = style_attr {
-            let (decls, _) = crate::css_parser::parse_declaration_list(&attr.value);
-            for decl in &decls {
-                if let Ok(props) =
-                    crate::css_values::parse_property(decl.name, &decl.value, decl.important)
-                {
-                    for prop in props {
-                        map.insert(prop.property, prop.value);
-                    }
-                }
-            }
-        }
-        map
     }
 
     fn absolute_position(&self, taffy_id: taffy::NodeId) -> (f32, f32) {
@@ -299,6 +527,24 @@ impl LayoutEngine {
                     crate::layout::layout_unit::LayoutUnit::from_taffy_f32(layout.size.height)
                         .to_f64_px(),
                 ),
+                Err(_) => (0.0, 0.0),
+            },
+            None => (0.0, 0.0),
+        }
+    }
+
+    fn taffy_client_size(&self, node_id: NodeId) -> (f64, f64) {
+        match self.dom_to_taffy.get(&node_id.to_raw()) {
+            Some(taffy_id) => match self.tree.layout(*taffy_id) {
+                Ok(layout) => {
+                    let w = (layout.size.width - layout.border.left - layout.border.right).max(0.0);
+                    let h =
+                        (layout.size.height - layout.border.top - layout.border.bottom).max(0.0);
+                    (
+                        crate::layout::layout_unit::LayoutUnit::from_taffy_f32(w).to_f64_px(),
+                        crate::layout::layout_unit::LayoutUnit::from_taffy_f32(h).to_f64_px(),
+                    )
+                }
                 Err(_) => (0.0, 0.0),
             },
             None => (0.0, 0.0),

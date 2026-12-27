@@ -12,6 +12,13 @@ pub const DEFAULT_MAX_INSTANCES: usize = 16;
 /// Default directory for persistent `FsProfileStore` profile data.
 pub const DEFAULT_DATA_DIR: &str = ".browser_oxide_data";
 
+/// Default per-navigation timeout in milliseconds (30 seconds).
+pub const DEFAULT_NAV_TIMEOUT_MS: u64 = 30_000;
+
+/// Maximum accepted per-navigation timeout in milliseconds (24 hours), preventing
+/// `Instant + Duration` overflow on untrusted input.
+pub const MAX_NAV_TIMEOUT_MS: u64 = 86_400_000;
+
 /// Configuration for the HTTP REST + WebSocket control plane server.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -26,6 +33,8 @@ pub struct ServerConfig {
     pub geo_probe_endpoints: Vec<String>,
     /// Optional Bearer authentication token for `/api/v1/*` and `/ws*` endpoints.
     pub api_token: Option<String>,
+    /// Default navigation timeout in milliseconds when a navigate request omits `timeout_ms`.
+    pub default_nav_timeout_ms: Option<u64>,
 }
 
 impl Default for ServerConfig {
@@ -36,6 +45,7 @@ impl Default for ServerConfig {
             max_instances: DEFAULT_MAX_INSTANCES,
             geo_probe_endpoints: Vec::new(),
             api_token: None,
+            default_nav_timeout_ms: Some(DEFAULT_NAV_TIMEOUT_MS),
         }
     }
 }
@@ -51,6 +61,8 @@ pub enum ConfigError {
     },
     #[error("invalid max_instances '{value}': must be a positive integer")]
     InvalidMaxInstances { value: String },
+    #[error("invalid nav_timeout_ms '{value}': must be an integer in 1..={MAX_NAV_TIMEOUT_MS}")]
+    InvalidNavTimeoutMs { value: String },
     #[error("missing value for CLI flag '{flag}'")]
     MissingFlagValue { flag: String },
     #[error("unknown CLI argument '{arg}' (use --help for usage)")]
@@ -72,6 +84,7 @@ impl ServerConfig {
     /// - `BROWSER_OXIDE_MAX_INSTANCES` (default `16`)
     /// - `BROWSER_OXIDE_API_TOKEN` (optional)
     /// - `BROWSER_OXIDE_GEO_PROBE_URL` (optional; comma-separated URLs supported)
+    /// - `BROWSER_OXIDE_NAV_TIMEOUT_MS` (default `30000`)
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::from_env_lookup(|key| std::env::var(key).ok())
     }
@@ -120,6 +133,13 @@ impl ServerConfig {
             let endpoints = parse_comma_list(&geo_raw);
             if !endpoints.is_empty() {
                 cfg.geo_probe_endpoints = endpoints;
+            }
+        }
+
+        if let Some(nav_raw) = lookup("BROWSER_OXIDE_NAV_TIMEOUT_MS") {
+            let trimmed = nav_raw.trim();
+            if !trimmed.is_empty() {
+                cfg.default_nav_timeout_ms = Some(parse_nav_timeout_ms(trimmed)?);
             }
         }
 
@@ -182,6 +202,10 @@ impl ServerConfig {
                         cfg.geo_probe_endpoints = parsed;
                     }
                 }
+                "--nav-timeout-ms" => {
+                    let val = next_value(&mut iter, "--nav-timeout-ms")?;
+                    cfg.default_nav_timeout_ms = Some(parse_nav_timeout_ms(val.trim())?);
+                }
                 other if other.starts_with("--bind=") => {
                     let val = &other["--bind=".len()..];
                     cfg.bind_addr =
@@ -213,6 +237,10 @@ impl ServerConfig {
                         cfg.geo_probe_endpoints = parsed;
                     }
                 }
+                other if other.starts_with("--nav-timeout-ms=") => {
+                    let val = other["--nav-timeout-ms=".len()..].trim();
+                    cfg.default_nav_timeout_ms = Some(parse_nav_timeout_ms(val)?);
+                }
                 other => {
                     return Err(ConfigError::UnknownArg {
                         arg: other.to_string(),
@@ -237,6 +265,7 @@ OPTIONS:
   --max-instances <N>     Max concurrent browser instances (env: BROWSER_OXIDE_MAX_INSTANCES, default: 16)
   --api-token <TOKEN>     Optional Bearer auth token (env: BROWSER_OXIDE_API_TOKEN)
   --geo-probe-url <URLS>  Comma-separated GeoIP probe URL(s) (env: BROWSER_OXIDE_GEO_PROBE_URL)
+  --nav-timeout-ms <MS>   Default navigation timeout in ms (env: BROWSER_OXIDE_NAV_TIMEOUT_MS, default: 30000)
   -h, --help              Print help and exit
   -V, --version           Print version and exit
 "
@@ -259,6 +288,15 @@ fn parse_positive_usize(raw: &str) -> Result<usize, ConfigError> {
     match raw.parse::<usize>() {
         Ok(n) if n > 0 => Ok(n),
         _ => Err(ConfigError::InvalidMaxInstances {
+            value: raw.to_string(),
+        }),
+    }
+}
+
+fn parse_nav_timeout_ms(raw: &str) -> Result<u64, ConfigError> {
+    match raw.parse::<u64>() {
+        Ok(ms) if (1..=MAX_NAV_TIMEOUT_MS).contains(&ms) => Ok(ms),
+        _ => Err(ConfigError::InvalidNavTimeoutMs {
             value: raw.to_string(),
         }),
     }
@@ -288,6 +326,7 @@ mod tests {
             "BROWSER_OXIDE_GEO_PROBE_URL",
             "http://127.0.0.1:8001/geo, http://127.0.0.1:8002/geo",
         );
+        env.insert("BROWSER_OXIDE_NAV_TIMEOUT_MS", "45000");
 
         let cfg = ServerConfig::from_env_lookup(|k| env.get(k).map(|v| (*v).to_string())).unwrap();
         assert_eq!(cfg.bind_addr.to_string(), "127.0.0.1:9999");
@@ -298,6 +337,7 @@ mod tests {
             cfg.geo_probe_endpoints,
             vec!["http://127.0.0.1:8001/geo", "http://127.0.0.1:8002/geo"]
         );
+        assert_eq!(cfg.default_nav_timeout_ms, Some(45_000));
 
         let action = ServerConfig::apply_args(
             cfg,
@@ -307,6 +347,7 @@ mod tests {
                 "4",
                 "--api-token",
                 "cli-tok",
+                "--nav-timeout-ms=12000",
             ],
         )
         .unwrap();
@@ -316,6 +357,7 @@ mod tests {
         assert_eq!(overridden.bind_addr.to_string(), "127.0.0.1:8080");
         assert_eq!(overridden.max_instances, 4);
         assert_eq!(overridden.api_token.as_deref(), Some("cli-tok"));
+        assert_eq!(overridden.default_nav_timeout_ms, Some(12_000));
     }
 
     #[test]
@@ -323,6 +365,14 @@ mod tests {
         assert!(
             ServerConfig::apply_args(ServerConfig::default(), ["--max-instances", "0"]).is_err()
         );
+        assert!(
+            ServerConfig::apply_args(ServerConfig::default(), ["--nav-timeout-ms", "0"]).is_err()
+        );
+        assert!(ServerConfig::apply_args(
+            ServerConfig::default(),
+            ["--nav-timeout-ms", "999999999999"]
+        )
+        .is_err());
         assert!(
             ServerConfig::apply_args(ServerConfig::default(), ["--bind", "not-an-addr"]).is_err()
         );

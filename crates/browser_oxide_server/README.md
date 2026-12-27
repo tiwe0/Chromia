@@ -21,6 +21,7 @@ CLI flags override environment variables.
 | `BROWSER_OXIDE_MAX_INSTANCES` | `--max-instances <N>` | `16` | Maximum concurrent browser instances |
 | `BROWSER_OXIDE_API_TOKEN` | `--api-token <TOKEN>` | *(disabled)* | Optional Bearer auth token for `/api/v1/*` and `/ws*` |
 | `BROWSER_OXIDE_GEO_PROBE_URL` | `--geo-probe-url <URLS>` | *(engine defaults)* | Comma-separated GeoIP probe endpoint URL(s) |
+| `BROWSER_OXIDE_NAV_TIMEOUT_MS` | `--nav-timeout-ms <MS>` | `30000` | Default per-navigation timeout in milliseconds (`1..=86400000`) |
 | `RUST_LOG` | — | `browser_oxide_server=info,tower_http=info` | Tracing filter |
 
 Run the binary:
@@ -116,7 +117,7 @@ curl -s http://127.0.0.1:8787/api/v1/profiles/acct-us-01/state
 - `POST /api/v1/instances` — Launch an isolated browser instance bound to `profile_id` or from inline `generate` / `preset` / `fingerprint`, with optional per-instance `proxy`, `auto_calibrate_geo`, and `geo_probe_url`.
 - `GET /api/v1/instances` — List active instances (including redacted proxy, calibrated `geo`/`timezone`/`language`, `current_url`, `verdict`).
 - `GET /api/v1/instances/{id}` — Get status/info of one active instance.
-- `POST /api/v1/instances/{id}/navigate` — Navigate to `{ "url": "...", "max_iterations": 5 }`. Returns `{ url, title, html, text, verdict, is_challenge }`.
+- `POST /api/v1/instances/{id}/navigate` — Navigate to `{ "url": "...", "max_iterations": 5, "timeout_ms": 30000 }` (`timeout_ms` optional, defaults to `BROWSER_OXIDE_NAV_TIMEOUT_MS`; returns `504 Gateway Timeout` with `code: "navigation_timeout"` on timeout without head-of-line blocking subsequent commands). Returns `{ url, title, html, text, verdict, is_challenge }`.
 - `POST /api/v1/instances/{id}/evaluate` — Evaluate JavaScript `{ "script": "document.title" }`. Returns `{ result }`.
 - `POST /api/v1/instances/{id}/query` — Query CSS selector `{ "selector": "h1" }`. Returns `{ text }`.
 - `GET /api/v1/instances/{id}/state` — Export live state (`cookies`, `local_storage`, `indexed_db`) from the running instance.
@@ -130,10 +131,10 @@ curl -s -X POST http://127.0.0.1:8787/api/v1/instances \
   -H 'Content-Type: application/json' \
   -d '{ "profile_id": "acct-us-01" }'
 
-# Navigate
+# Navigate (with optional per-request timeout_ms)
 curl -s -X POST http://127.0.0.1:8787/api/v1/instances/<INSTANCE_ID>/navigate \
   -H 'Content-Type: application/json' \
-  -d '{ "url": "https://example.com", "max_iterations": 5 }'
+  -d '{ "url": "https://example.com", "max_iterations": 5, "timeout_ms": 25000 }'
 
 # Evaluate JavaScript
 curl -s -X POST http://127.0.0.1:8787/api/v1/instances/<INSTANCE_ID>/evaluate \
@@ -204,7 +205,7 @@ Error response:
 | `instance.create` | Same JSON schema as `POST /api/v1/instances` | `InstanceView` |
 | `instance.list` | *(none)* | `{ "instances": [...], "total": N }` |
 | `instance.info` | `instance_id` *(optional on `/ws/instances/{id}`)* | `InstanceView` |
-| `page.navigate` | `instance_id`, `url`, `max_iterations` *(optional)* | `{ url, title, html, text, verdict, is_challenge }` |
+| `page.navigate` | `instance_id`, `url`, `max_iterations` *(optional)*, `timeout_ms` *(optional)* | `{ url, title, html, text, verdict, is_challenge }` |
 | `page.evaluate` | `instance_id`, `script` | `{ result }` |
 | `page.query` | `instance_id`, `selector` | `{ text }` |
 | `state.export` | `instance_id` | `PersistedState` (`cookies`, `local_storage`, `indexed_db`) |

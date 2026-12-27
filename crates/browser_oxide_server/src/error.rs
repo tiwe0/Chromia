@@ -72,6 +72,10 @@ impl ApiError {
         Self::new(StatusCode::BAD_GATEWAY, code, message)
     }
 
+    pub fn gateway_timeout(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::GATEWAY_TIMEOUT, code, message)
+    }
+
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", message)
     }
@@ -177,6 +181,13 @@ impl From<HostError> for ApiError {
             HostError::NoProfileBound => Self::bad_request(
                 "no_profile_bound",
                 "instance is not bound to a persistent profile",
+            ),
+            HostError::Timeout(msg) => {
+                Self::gateway_timeout("navigation_timeout", redact_proxy_urls_in_text(&msg))
+            }
+            HostError::Cancelled => Self::conflict(
+                "navigation_cancelled",
+                "navigation cancelled because the instance was destroyed or the request was aborted",
             ),
         }
     }

@@ -73,6 +73,10 @@ pub enum HostError {
     ProfileStore(String),
     #[error("instance is not bound to a persisted profile")]
     NoProfileBound,
+    #[error("navigation timed out: {0}")]
+    Timeout(String),
+    #[error("operation cancelled")]
+    Cancelled,
 }
 
 enum Cmd {

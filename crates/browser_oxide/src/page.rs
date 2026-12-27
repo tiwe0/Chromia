@@ -4,8 +4,6 @@ use crate::iframe;
 use crate::js_runtime::{runtime::BrowserRuntimeOptions, BrowserJsRuntime};
 use crate::script_runner;
 use crate::stylesheet_collector;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
 /// Whether a URL is a "secure context" per WICG/secure-contexts §3.2.
@@ -52,59 +50,7 @@ mod is_secure_url_tests {
     }
 }
 
-/// RAII guard that fires `terminate_execution` on the V8 isolate after
-/// a deadline expires, unless dropped first. Used by `navigate_with_init`
-/// to bound how long any single iteration can spin in CPU-bound JS — for
-/// sites like delta.com or taobao.com whose JS does not yield to tokio.
-///
-/// The `Drop` impl signals the watcher thread to exit cleanly (no
-/// terminate fires). If the deadline elapses before drop, terminate
-/// fires and the next `execute_script` call returns the
-/// "Uncaught Error: execution terminated" exception — caller is
-/// responsible for catching that and bailing out of the iteration.
-struct V8DeadlineWatcher {
-    cancel: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl V8DeadlineWatcher {
-    fn new(isolate: deno_core::v8::IsolateHandle, deadline: Duration) -> Self {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancel_clone = cancel.clone();
-        let handle = std::thread::spawn(move || {
-            let start = std::time::Instant::now();
-            // Poll the cancel flag at 100 ms granularity so drop is fast.
-            while start.elapsed() < deadline {
-                if cancel_clone.load(Ordering::Relaxed) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            if !cancel_clone.load(Ordering::Relaxed) {
-                eprintln!(
-                    "[V8DeadlineWatcher] deadline {}ms expired — firing terminate_execution",
-                    deadline.as_millis()
-                );
-                let ok = isolate.terminate_execution();
-                eprintln!("[V8DeadlineWatcher] terminate_execution returned {}", ok);
-            }
-        });
-        Self {
-            cancel,
-            handle: Some(handle),
-        }
-    }
-}
-
-impl Drop for V8DeadlineWatcher {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
-        if let Some(h) = self.handle.take() {
-            // Best-effort join — watcher polls every 100 ms so this returns fast.
-            let _ = h.join();
-        }
-    }
-}
+use crate::page_persistence::V8DeadlineWatcher;
 
 /// Typed page outcome for measurement hygiene.
 ///
@@ -746,42 +692,19 @@ impl Page {
         // Execute scripts in document order
         for (i, script) in scripts.iter().enumerate() {
             if let Some(src) = &script.src {
-                if let Some(full_url) = Self::resolve_url(url, src) {
-                    // CSP gate — same enforcement point as the parallel
-                    // pre-fetch path in `build_page_with_scripts_init_and_storage`.
-                    if let Ok(parsed_url) = url::Url::parse(&full_url) {
-                        if let Err(violated) = crate::js_runtime::extensions::fetch_ext::check_csp(
-                            crate::net::csp::Directive::ScriptSrcElem,
-                            &parsed_url,
-                            script.nonce.as_deref(),
-                            true,
-                        ) {
-                            eprintln!(
-                                "[csp] Refused to load the script '{}' because it violates the following Content Security Policy directive: \"{}\".",
-                                full_url, violated
-                            );
-                            continue;
-                        }
+                if let Some(code) =
+                    script_runner::load_script_src_for_html(url, script, src, &client).await
+                {
+                    // document.currentScript parity (see build_page_with_scripts_init_and_storage).
+                    let _ = event_loop.execute_script(&format!(
+                        "globalThis.__browser_oxide._setCurrentScript(globalThis.__browser_oxide._wrapNode({}))",
+                        script.node_id
+                    ));
+                    if let Err(e) = event_loop.execute_script(&code) {
+                        tracing::warn!(script_src = %src, error = %e, "Script error in external script");
                     }
-                    match client.get_follow(&full_url, 10).await {
-                        Ok(resp) => {
-                            let code = resp.text();
-                            // document.currentScript parity (see build_page_with_scripts_init_and_storage).
-                            let _ = event_loop.execute_script(&format!(
-                                "globalThis.__browser_oxide._setCurrentScript(globalThis.__browser_oxide._wrapNode({}))",
-                                script.node_id
-                            ));
-                            if let Err(e) = event_loop.execute_script(&code) {
-                                tracing::warn!(script_src = %src, error = %e, "Script error in external script");
-                            }
-                            let _ = event_loop.execute_script(
-                                "globalThis.__browser_oxide._setCurrentScript(null)",
-                            );
-                        }
-                        Err(e) => {
-                            tracing::warn!(script_src = %src, error = %e, "Failed to fetch script")
-                        }
-                    }
+                    let _ = event_loop
+                        .execute_script("globalThis.__browser_oxide._setCurrentScript(null)");
                 }
             } else if !script.code.is_empty() {
                 // document.currentScript parity (see build_page_with_scripts_init_and_storage).
@@ -1335,10 +1258,15 @@ impl Page {
             max_iterations,
             init_scripts,
             solvers,
+            None,
         )
         .await
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal navigation driver threads optional caller nav_budget alongside persisted state and solver parameters"
+    )]
     pub(crate) async fn navigate_with_client_internal(
         url: &str,
         profile: crate::stealth::StealthProfile,
@@ -1347,7 +1275,15 @@ impl Page {
         max_iterations: u8,
         init_scripts: Vec<String>,
         solvers: std::sync::Arc<[std::sync::Arc<dyn crate::ChallengeSolver>]>,
+        nav_budget: Option<Duration>,
     ) -> Result<Self, deno_core::error::AnyError> {
+        let nav_started_at = std::time::Instant::now();
+        if nav_budget == Some(Duration::ZERO) {
+            return Err(deno_core::error::AnyError::msg(
+                "navigation budget exhausted (0ms)",
+            ));
+        }
+
         crate::page_persistence::restore_initial_cookies(&client, initial_state.as_ref()).await;
 
         // Shared cold+warm cross-domain cookie-collision scrub (opt-in via
@@ -1363,10 +1299,13 @@ impl Page {
         let debug_nav = std::env::var("BROWSER_OXIDE_DEBUG_NAV").is_ok();
 
         tracing::debug!(url = %url, "navigate initial fetch");
-        let resp = client
-            .get_follow(url, 10)
-            .await
-            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
+        let resp = crate::page_persistence::run_with_optional_budget(
+            nav_started_at,
+            nav_budget,
+            "initial fetch",
+            client.get_follow(url, 10),
+        )
+        .await?;
 
         if resp.status == 498 || resp.status == 403 || resp.status == 429 {
             eprintln!(
@@ -1479,7 +1418,7 @@ impl Page {
         let html = resp.text();
         let resp_url = resp.url.clone();
         let timings = resp.timings.clone();
-        let mut page = Self::navigate_loop_internal(
+        let mut page = Box::pin(Self::navigate_loop_internal(
             html,
             resp_url,
             profile,
@@ -1493,7 +1432,9 @@ impl Page {
             resp.accept_ch_upgrade,
             solvers,
             initial_state,
-        )
+            nav_budget,
+            nav_started_at,
+        ))
         .await?;
 
         page.event_loop()
@@ -1533,6 +1474,8 @@ impl Page {
             false,
             Self::default_solvers(),
             None,
+            None,
+            std::time::Instant::now(),
         )
         .await
     }
@@ -1791,13 +1734,24 @@ impl Page {
                 }
             })
             .collect();
+        let mut prefetched: std::collections::HashMap<usize, String> =
+            std::collections::HashMap::new();
         let script_futures: Vec<_> = scripts_meta
             .iter()
             .enumerate()
             .filter_map(|(i, script)| {
                 let src = script.src.as_ref()?;
-                let full_url = Self::resolve_url(&resp_url, src)?;
                 let dbg = std::env::var("BROWSER_OXIDE_DEBUG_NAV").is_ok();
+                if script_runner::handle_data_script_prefetch(
+                    i,
+                    src,
+                    script.nonce.as_deref(),
+                    &mut prefetched,
+                    dbg,
+                ) {
+                    return None;
+                }
+                let full_url = Self::resolve_url(&resp_url, src)?;
                 if let Ok(parsed_url) = url::Url::parse(&full_url) {
                     if crate::js_runtime::extensions::fetch_ext::check_csp(
                         crate::net::csp::Directive::ScriptSrcElem,
@@ -1877,8 +1831,6 @@ impl Page {
             stylesheets.push(r.0);
             all_timings.push(r.1);
         }
-        let mut prefetched: std::collections::HashMap<usize, String> =
-            std::collections::HashMap::new();
         for r in fetched_scripts.into_iter().flatten() {
             prefetched.insert(r.0, r.1);
             all_timings.push(r.2);
@@ -1956,11 +1908,7 @@ impl Page {
                 // nav; on timeout we log and continue with what rendered.
                 let eval_fut = async {
                     if let Some(src) = &script.src {
-                        let module_url = url::Url::parse(&resp_url)
-                            .ok()
-                            .and_then(|base| base.join(src).ok())
-                            .map(|u| u.to_string())
-                            .unwrap_or_else(|| src.clone());
+                        let module_url = script_runner::resolve_module_specifier(&resp_url, src, i);
                         self.event_loop
                             .eval_module_code(&module_url, code.clone())
                             .await
@@ -2062,6 +2010,8 @@ impl Page {
         accept_ch_upgrade: bool,
         solvers: std::sync::Arc<[std::sync::Arc<dyn crate::ChallengeSolver>]>,
         initial_state: Option<crate::profile_store::PersistedState>,
+        explicit_nav_budget: Option<Duration>,
+        nav_started_at: std::time::Instant,
     ) -> Result<Self, deno_core::error::AnyError> {
         // The challenge-solver dispatch below iterates over `solvers`.
         // This engine passes an empty list (per-vendor solver
@@ -2253,7 +2203,7 @@ impl Page {
         } else {
             host_budget_default_ms
         };
-        let mut nav_budget = Duration::from_millis(
+        let default_nav_budget = Duration::from_millis(
             std::env::var("BROWSER_OXIDE_NAV_BUDGET_MS")
                 .ok()
                 .and_then(|s| s.parse().ok())
@@ -2267,17 +2217,22 @@ impl Page {
         );
         let mut budget_extended = false;
         let mut geo_splash_followed = false;
-        let nav_t0 = std::time::Instant::now();
+        let mut budget = crate::page_persistence::NavBudget::new(
+            nav_started_at,
+            explicit_nav_budget,
+            default_nav_budget,
+        );
 
         for iter in start_iter..iterations {
             // Bail before starting a new iteration if the wall-clock
             // budget is already exhausted — no point doing build_page
             // and drain if we have no time to react to the result.
-            if nav_t0.elapsed() >= nav_budget {
+            budget.check_explicit_timeout("before navigation iteration")?;
+            if budget.is_exhausted() {
                 eprintln!(
                     "[navigate] budget exhausted ({}ms used / {}ms budget) before iter={} — bailing",
-                    nav_t0.elapsed().as_millis(),
-                    nav_budget.as_millis(),
+                    budget.elapsed().as_millis(),
+                    budget.total().as_millis(),
                     iter
                 );
                 break;
@@ -2324,7 +2279,7 @@ impl Page {
             let (iter_origin, storage_for_iter, idb_for_iter) =
                 origin_carry.prepare_iteration(&current_url);
 
-            let mut page = Self::build_page_with_scripts_init_and_storage(
+            let mut page = Box::pin(Self::build_page_with_scripts_init_and_storage(
                 &current_html,
                 &current_url,
                 &profile,
@@ -2333,18 +2288,16 @@ impl Page {
                 storage_for_iter,
                 idb_for_iter,
                 origin_carry.snapshot_origins(),
-            )
+                budget.explicit_ref(),
+            ))
             .await?;
 
+            budget.check_explicit_timeout("during page build")?;
+
             // Install the V8 deadline watcher for the remainder of the
-            // wall-clock budget — but always with a minimum 5s floor so
-            // even iterations past the nominal budget have a safety net.
-            // Without the floor, a budget-exhausted iteration could spin
-            // forever in V8 (no watcher → tokio::time::timeout can't
-            // preempt CPU-bound JS).
-            let remaining = nav_budget
-                .saturating_sub(nav_t0.elapsed())
-                .max(Duration::from_secs(5));
+            // wall-clock budget (adaptive mode keeps the 5s safety floor;
+            // explicit caller budget strictly uses remaining wall time).
+            let remaining = budget.iteration_watcher_deadline();
             eprintln!(
                 "[navigate] iter={} installing V8DeadlineWatcher with {}ms remaining",
                 iter,
@@ -2353,24 +2306,22 @@ impl Page {
             let _watcher =
                 V8DeadlineWatcher::new(page.event_loop().runtime_mut().isolate_handle(), remaining);
 
-            // Drain the event loop. Use the remaining nav budget (floored at 8s)
-            // so that heavy PoW challenges (the VM can take 30+ seconds) can
-            // complete their /tl POST AFTER the PoW finishes. The V8DeadlineWatcher
-            // installed above provides the hard kill for analytics loops that never
-            // reach idle on their own — once V8 is terminated, run_event_loop()
-            // returns and the drain exits naturally.
-            let drain_timeout = {
-                let remaining = nav_budget.saturating_sub(nav_t0.elapsed());
-                remaining.max(Duration::from_secs(8))
-            };
-            if let Err(e) = page.event_loop().run_until_idle(drain_timeout).await {
-                tracing::warn!(error = %e, "navigate event loop error");
+            // Drain the event loop (adaptive mode keeps the 8s floor; explicit
+            // caller budget strictly uses remaining wall time).
+            let drain_timeout = budget.iteration_drain_timeout();
+            if !drain_timeout.is_zero() {
+                if let Err(e) = page.event_loop().run_until_idle(drain_timeout).await {
+                    tracing::warn!(error = %e, "navigate event loop error");
+                }
             }
 
-            // If the watcher fired (or if we reached idle naturally), ensure
-            // the isolate is ready for further script execution (draining
-            // events, classification, etc.).
+            // Always drop the V8 deadline watcher BEFORE cancelling termination
+            // so the watcher thread cannot fire `terminate_execution()` after
+            // cancel or right before `return Ok(page)`, which would leave the
+            // returned isolate poisoned.
+            drop(_watcher);
             page.event_loop().runtime_mut().cancel_terminate_execution();
+            budget.check_explicit_timeout("during event loop drain")?;
 
             // NOTE: an earlier revision force-fired DOMContentLoaded/load +
             // readyState='complete' here for builds poisoned by a build-budget
@@ -2463,8 +2414,7 @@ impl Page {
                         );
                         return Ok(page);
                     }
-                    if !budget_extended {
-                        nav_budget += nav_budget_extend;
+                    if !budget_extended && budget.extend(nav_budget_extend) {
                         budget_extended = true;
                         eprintln!(
                             "[navigate] budget extended +{}ms (body={}KB, no CHL marker, readyState={})",
@@ -2545,12 +2495,18 @@ impl Page {
                     || started_as_managed_challenge
                     || started_as_awswaf_challenge)
             {
-                let deadline = std::time::Instant::now() + Duration::from_secs(90);
+                let poll_limit = budget.clamp_timeout(Duration::from_secs(90));
+                let _poll_watcher = (!poll_limit.is_zero()).then(|| {
+                    V8DeadlineWatcher::new(
+                        page.event_loop().runtime_mut().isolate_handle(),
+                        poll_limit,
+                    )
+                });
+                let deadline = std::time::Instant::now() + poll_limit;
                 while std::time::Instant::now() < deadline {
-                    let _ = page
-                        .event_loop()
-                        .run_until_idle(Duration::from_millis(200))
-                        .await;
+                    let step = Duration::from_millis(200)
+                        .min(deadline.saturating_duration_since(std::time::Instant::now()));
+                    let _ = page.event_loop().run_until_idle(step).await;
                     // A challenge script may have appendChild'd a
                     // cross-origin challenge iframe (e.g. a
                     // geo.captcha-delivery.com or a
@@ -2634,8 +2590,7 @@ impl Page {
                                 // Arm +45 s here, once. Gated by
                                 // `started_as_seccpt_challenge` ⇒ zero non-sec-cpt
                                 // regression.
-                                if !budget_extended {
-                                    nav_budget += Duration::from_secs(45);
+                                if !budget_extended && budget.extend(Duration::from_secs(45)) {
                                     budget_extended = true;
                                 }
                                 if debug_nav {
@@ -2672,6 +2627,9 @@ impl Page {
                         }
                     }
                 }
+                drop(_poll_watcher);
+                page.event_loop().runtime_mut().cancel_terminate_execution();
+                budget.check_explicit_timeout("during challenge poll")?;
             }
 
             // 3. Selective CSP bypass for known anti-bot challenge domains.
@@ -2830,13 +2788,14 @@ impl Page {
                         // (a regression we hit on one site — a vendor bm_sz
                         // cookie triggers the retry path even on real
                         // homepages).
+                        budget.check_explicit_timeout("before cookie-delta retry")?;
                         const MIN_RETRY_BUDGET: Duration = Duration::from_secs(15);
-                        if nav_budget.saturating_sub(nav_t0.elapsed()) < MIN_RETRY_BUDGET {
+                        if !budget.can_retry_cookie_delta(MIN_RETRY_BUDGET) {
                             eprintln!(
                                 "[navigate] iter={} skip cookie-delta retry: only {}ms left of {}ms budget",
                                 iter,
-                                nav_budget.saturating_sub(nav_t0.elapsed()).as_millis(),
-                                nav_budget.as_millis()
+                                budget.remaining().as_millis(),
+                                budget.total().as_millis()
                             );
                             return Ok(page);
                         }
@@ -2879,10 +2838,13 @@ impl Page {
                                 }
                             })();
                         "#;
-                        let _ = page
-                            .event_loop()
-                            .execute_and_run(refetch_js, Duration::from_secs(15))
-                            .await;
+                        let refetch_timeout = budget.clamp_timeout(Duration::from_secs(15));
+                        if !refetch_timeout.is_zero() {
+                            let _ = page
+                                .event_loop()
+                                .execute_and_run(refetch_js, refetch_timeout)
+                                .await;
+                        }
                         let status_str = page
                             .event_loop()
                             .execute_script("String(globalThis.__psrStatus || 0)")
@@ -3009,10 +2971,12 @@ impl Page {
                             for (k, v) in &kpsdk {
                                 reload_hdrs.push((k.clone(), v.clone()));
                             }
-                            let resp = client
-                                .get_follow_exact_headers(&current_url, &reload_hdrs, 10)
-                                .await
-                                .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
+                            let resp = budget
+                                .run_http(
+                                    "cookie-delta reload",
+                                    client.get_follow_exact_headers(&current_url, &reload_hdrs, 10),
+                                )
+                                .await?;
                             current_html = resp.text();
                             current_url = resp.url.clone();
                             last_accept_ch_upgrade = resp.accept_ch_upgrade;
@@ -3062,8 +3026,9 @@ impl Page {
             // we hit on one site (a challenge-marked homepage triggers pending
             // nav, then iter=1 bails before producing anything usable).
             const MIN_PENDING_NAV_BUDGET: Duration = Duration::from_secs(15);
-            if nav_budget.saturating_sub(nav_t0.elapsed()) < MIN_PENDING_NAV_BUDGET {
-                nav_budget += Duration::from_secs(45);
+            budget.check_explicit_timeout("before pending navigation")?;
+            if !budget.is_explicit() && budget.remaining() < MIN_PENDING_NAV_BUDGET {
+                budget.extend(Duration::from_secs(45));
             }
 
             // Harvest x-kpsdk-* headers from __fetchLog before dropping the
@@ -3128,7 +3093,10 @@ impl Page {
                 // + small jitter mimics the natural human-action gap.
                 let jitter_ms =
                     250 + (std::time::Instant::now().elapsed().as_nanos() & 0xFF) as u64;
-                tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
+                let jitter = budget.clamp_timeout(Duration::from_millis(jitter_ms));
+                if !jitter.is_zero() {
+                    tokio::time::sleep(jitter).await;
+                }
                 // "Let the bundle self-solve": this vendor's `rt:'i'` nav
                 // sets a reload __pendingNavigation EARLY, so the flow
                 // lands here and would otherwise reload after ~250 ms —
@@ -3152,13 +3120,19 @@ impl Page {
                 // branches; the poll-entry invariant is
                 // `started_as_interstitial_challenge == is_challenge_doc(initial html)`.
                 if started_as_interstitial_challenge {
-                    let dd_deadline = std::time::Instant::now() + Duration::from_secs(45);
+                    let dd_limit = budget.clamp_timeout(Duration::from_secs(45));
+                    let _dd_watcher = (!dd_limit.is_zero()).then(|| {
+                        V8DeadlineWatcher::new(
+                            page.event_loop().runtime_mut().isolate_handle(),
+                            dd_limit,
+                        )
+                    });
+                    let dd_deadline = std::time::Instant::now() + dd_limit;
                     let parsed_cur = url::Url::parse(&current_url).ok();
                     while std::time::Instant::now() < dd_deadline {
-                        let _ = page
-                            .event_loop()
-                            .run_until_idle(Duration::from_millis(250))
-                            .await;
+                        let step = Duration::from_millis(250)
+                            .min(dd_deadline.saturating_duration_since(std::time::Instant::now()));
+                        let _ = page.event_loop().run_until_idle(step).await;
                         if let Some(p) = parsed_cur.as_ref() {
                             let now = client.cookies_for_url(p).await.unwrap_or_default();
                             // FP-D3: require a genuine solve (cookie +
@@ -3177,6 +3151,9 @@ impl Page {
                             }
                         }
                     }
+                    drop(_dd_watcher);
+                    page.event_loop().runtime_mut().cancel_terminate_execution();
+                    budget.check_explicit_timeout("during interstitial poll")?;
                 }
                 let refetch_js = format!(
                     r#"
@@ -3202,10 +3179,13 @@ impl Page {
                     url_js = deno_core::serde_json::to_string(&next_url)
                         .unwrap_or_else(|_| "''".to_string())
                 );
-                let _ = page
-                    .event_loop()
-                    .execute_and_run(&refetch_js, Duration::from_secs(15))
-                    .await;
+                let refetch_timeout = budget.clamp_timeout(Duration::from_secs(15));
+                if !refetch_timeout.is_zero() {
+                    let _ = page
+                        .event_loop()
+                        .execute_and_run(&refetch_js, refetch_timeout)
+                        .await;
+                }
                 let status = page
                     .event_loop()
                     .execute_script("String(globalThis.__psrStatus || 0)")
@@ -3285,15 +3265,17 @@ impl Page {
                     }),
                     ("referer".to_string(), current_url.clone()),
                 ];
-                client
-                    .post_bytes_follow(
-                        &next_url,
-                        pending_body.as_deref().unwrap_or("").as_bytes(),
-                        &post_headers,
-                        10,
+                budget
+                    .run_http(
+                        "pending POST navigation",
+                        client.post_bytes_follow(
+                            &next_url,
+                            pending_body.as_deref().unwrap_or("").as_bytes(),
+                            &post_headers,
+                            10,
+                        ),
                     )
-                    .await
-                    .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?
+                    .await?
             } else {
                 let same_origin = {
                     let a = url::Url::parse(&current_url).ok();
@@ -3314,10 +3296,12 @@ impl Page {
                     for (k, v) in &harvested_kpsdk {
                         reload_hdrs.push((k.clone(), v.clone()));
                     }
-                    let resp = client
-                        .get_follow_exact_headers(&next_url, &reload_hdrs, 10)
-                        .await
-                        .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
+                    let resp = budget
+                        .run_http(
+                            "same-origin reload",
+                            client.get_follow_exact_headers(&next_url, &reload_hdrs, 10),
+                        )
+                        .await?;
 
                     if resp.status == 498 || resp.status == 403 || resp.status == 429 {
                         eprintln!("[navigate] reload response headers ({}):", resp.status);
@@ -3327,10 +3311,9 @@ impl Page {
                     }
                     resp
                 } else {
-                    client
-                        .get_follow(&next_url, 10)
-                        .await
-                        .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?
+                    budget
+                        .run_http("pending GET navigation", client.get_follow(&next_url, 10))
+                        .await?
                 }
             };
             current_html = resp.text();
@@ -3358,73 +3341,10 @@ impl Page {
         Self::navigate(url, profile, max_retries.max(1)).await
     }
 
-    /// Build a page with external script fetching.
-    /// Resolve a potentially-relative URL against a base URL.
+    /// Resolve a potentially-relative URL against a base URL, returning `Some`
+    /// only for fetchable `http://` and `https://` targets.
     fn resolve_url(base: &str, relative: &str) -> Option<String> {
-        // Defence against the iphey.com regression: a JS-side
-        // `location.href = 'about:blank'` (or `'data:...'`, `'javascript:'`,
-        // etc.) can reach Rust as the literal `https://host/about:blank` if
-        // the JS URL polyfill mis-joined a special-scheme URL against the
-        // current http(s) base. Treat any path that begins with a known
-        // special-scheme literal as a no-op pending navigation (return None
-        // and let the caller keep the current page).
-        if let Some(idx) = relative.find('/') {
-            let tail = &relative[idx + 1..];
-            for sch in &[
-                "about:",
-                "data:",
-                "javascript:",
-                "blob:",
-                "mailto:",
-                "tel:",
-                "view-source:",
-            ] {
-                if tail.starts_with(sch) {
-                    return None;
-                }
-            }
-        }
-        for sch in &[
-            "about:",
-            "data:",
-            "javascript:",
-            "blob:",
-            "mailto:",
-            "tel:",
-            "view-source:",
-        ] {
-            if relative.starts_with(sch) {
-                return None;
-            }
-        }
-        let base_url = url::Url::parse(base).ok()?;
-        let joined = base_url.join(relative).ok()?;
-        // Reject any joined URL whose path begins with a special-scheme
-        // literal (catches the rare case where the input was a clean
-        // relative path but contained an embedded `about:blank` segment).
-        if let Some(path) = joined.path().strip_prefix('/') {
-            for sch in &[
-                "about:",
-                "data:",
-                "javascript:",
-                "blob:",
-                "mailto:",
-                "tel:",
-                "view-source:",
-            ] {
-                if path.starts_with(sch) {
-                    return None;
-                }
-            }
-        }
-        // We can only fetch http/https. about:blank, data:, blob:,
-        // javascript:, chrome-extension:, etc. either have no host
-        // (Url::host_str() returns None, causing "no host in URL"
-        // downstream) or aren't network-addressable.
-        match joined.scheme() {
-            "http" | "https" => Some(joined.to_string()),
-            _ => None,
-        }
+        script_runner::resolve_http_url(base, relative)
     }
 
     async fn build_page_with_scripts_and_init(
@@ -3443,13 +3363,14 @@ impl Page {
             None,
             None,
             crate::profile_store::PersistedState::default(),
+            None,
         )
         .await
     }
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "internal page builder threads persisted IndexedDB and multi-origin state alongside existing build options"
+        reason = "internal page builder threads persisted IndexedDB, multi-origin state, and optional nav budget alongside existing build options"
     )]
     async fn build_page_with_scripts_init_and_storage(
         html: &str,
@@ -3462,6 +3383,7 @@ impl Page {
         >,
         indexed_db: Option<serde_json::Value>,
         persisted_origins: crate::profile_store::PersistedState,
+        explicit_budget: Option<&crate::page_persistence::NavBudget>,
     ) -> Result<Self, deno_core::error::AnyError> {
         let bp_trace = std::env::var("BROWSER_OXIDE_BUILD_PROFILE").is_ok();
         let bp_t0 = std::time::Instant::now();
@@ -3509,12 +3431,23 @@ impl Page {
             })
             .collect();
 
-        // Pre-fetch ALL external scripts in parallel (execute later in document order)
+        // Decode inline `data:` scripts directly and pre-fetch HTTP(S) external
+        // scripts in parallel (executed later in document order).
+        let mut prefetched = std::collections::HashMap::new();
         let script_futures: Vec<_> = scripts
             .iter()
             .enumerate()
             .filter_map(|(i, script)| {
                 let src = script.src.as_ref()?;
+                if script_runner::handle_data_script_prefetch(
+                    i,
+                    src,
+                    script.nonce.as_deref(),
+                    &mut prefetched,
+                    true,
+                ) {
+                    return None;
+                }
                 let full_url = Self::resolve_url(url, src)?;
                 // CSP `script-src-elem` enforcement. Parser-inserted scripts
                 // (everything `find_scripts` produces from the initial HTML
@@ -3623,13 +3556,19 @@ impl Page {
             })
             .collect();
 
-        // Await all fetches in parallel
-        let (fetched_css_results, fetched_scripts_results) = futures_util::future::join(
-            futures_util::future::join_all(css_futures),
-            futures_util::future::join_all(script_futures),
-        )
-        .await;
+        // Await all fetches in parallel (strictly bounded when explicit budget is set)
+        let (fetched_css_results, fetched_scripts_results) =
+            Box::pin(crate::page_persistence::join_subresources_with_budget(
+                explicit_budget,
+                css_futures,
+                script_futures,
+            ))
+            .await?;
         mark!("subresource fetch join (css + scripts)");
+
+        if let Some(b) = explicit_budget {
+            b.check_explicit_timeout("after subresource fetch")?;
+        }
 
         let mut all_timings = Vec::new();
 
@@ -3640,8 +3579,7 @@ impl Page {
             all_timings.push(timings);
         }
 
-        // Build pre-fetched script map
-        let mut prefetched = std::collections::HashMap::new();
+        // Merge fetched HTTP(S) scripts alongside already-decoded data: scripts
         for (i, text, timings) in fetched_scripts_results.into_iter().flatten() {
             prefetched.insert(i, text);
             all_timings.push(timings);
@@ -3680,10 +3618,18 @@ impl Page {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(25_000);
-        let _build_watcher = V8DeadlineWatcher::new(
-            event_loop.runtime_mut().isolate_handle(),
+        let build_watcher_deadline = crate::page_persistence::clamp_optional_budget(
+            explicit_budget,
             Duration::from_millis(build_budget_ms),
         );
+        let _build_watcher = if explicit_budget.is_some_and(|b| b.is_exhausted()) {
+            None
+        } else {
+            Some(V8DeadlineWatcher::new(
+                event_loop.runtime_mut().isolate_handle(),
+                build_watcher_deadline,
+            ))
+        };
 
         // Set location (URL-state setup, not a real navigation —
         // reset the nav-pending signal so subsequent run_until_idle calls
@@ -3948,6 +3894,9 @@ impl Page {
         // Interleave with event loop ticks to allow for microtasks and
         // macrotasks scheduled by one script to run before the next.
         for (i, script) in scripts.iter().enumerate() {
+            if explicit_budget.is_some_and(|b| b.is_exhausted()) {
+                break;
+            }
             let code = if script.src.is_some() {
                 match prefetched.get(&i) {
                     Some(code) => code.clone(),
@@ -3989,13 +3938,9 @@ impl Page {
                 // on timeout we log and continue so the page renders what it has.
                 let eval_fut = async {
                     if let Some(src) = &script.src {
-                        // External module: resolve src to an absolute specifier;
-                        // reuse the prefetched entry, loader fetches the imports.
-                        let module_url = url::Url::parse(url)
-                            .ok()
-                            .and_then(|base| base.join(src).ok())
-                            .map(|u| u.to_string())
-                            .unwrap_or_else(|| src.clone());
+                        // External module: resolve src to an absolute specifier
+                        // without joining data: URIs onto the document base.
+                        let module_url = script_runner::resolve_module_specifier(url, src, i);
                         event_loop.eval_module_code(&module_url, code.clone()).await
                     } else {
                         // Inline module: unique specifier whose path is the doc
@@ -4004,13 +3949,19 @@ impl Page {
                         event_loop.eval_module_code(&spec, code.clone()).await
                     }
                 };
-                match tokio::time::timeout(Duration::from_secs(10), eval_fut).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        tracing::warn!(script = %name, error = %e, "ES module eval error")
-                    }
-                    Err(_) => {
-                        tracing::warn!(script = %name, "ES module eval timed out (10s) — continuing")
+                let module_timeout = crate::page_persistence::clamp_optional_budget(
+                    explicit_budget,
+                    Duration::from_secs(10),
+                );
+                if !module_timeout.is_zero() {
+                    match tokio::time::timeout(module_timeout, eval_fut).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => {
+                            tracing::warn!(script = %name, error = %e, "ES module eval error")
+                        }
+                        Err(_) => {
+                            tracing::warn!(script = %name, "ES module eval timed out — continuing")
+                        }
                     }
                 }
             } else {
@@ -4055,7 +4006,13 @@ impl Page {
             }
 
             // Run loop for a short burst between scripts to flush tasks
-            let _ = event_loop.run_until_idle(Duration::from_millis(50)).await;
+            let step_drain = crate::page_persistence::clamp_optional_budget(
+                explicit_budget,
+                Duration::from_millis(50),
+            );
+            if !step_drain.is_zero() {
+                let _ = event_loop.run_until_idle(step_drain).await;
+            }
         }
         mark!("inline scripts + interleaved drains");
 
@@ -4143,8 +4100,12 @@ impl Page {
         // cookie. Cutting this below ~5 s causes those chains to never
         // complete and the outer loop returns the challenge stub as the
         // "rendered" page.
-        if let Err(e) = event_loop.run_until_idle(Duration::from_secs(8)).await {
-            tracing::warn!(error = %e, "Event loop error during run");
+        let build_drain =
+            crate::page_persistence::clamp_optional_budget(explicit_budget, Duration::from_secs(8));
+        if !build_drain.is_zero() {
+            if let Err(e) = event_loop.run_until_idle(build_drain).await {
+                tracing::warn!(error = %e, "Event loop error during run");
+            }
         }
         mark!("build-phase run_until_idle");
 
@@ -4218,6 +4179,9 @@ impl Page {
             iframe::find_iframes(&dom_state.dom)
         };
         for info in &iframes {
+            if explicit_budget.is_some_and(|b| b.is_exhausted()) {
+                break;
+            }
             if let Some(srcdoc) = &info.srcdoc {
                 match iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, profile).await {
                     Ok(child) => children.push(child),
@@ -4226,14 +4190,18 @@ impl Page {
             } else if let Some(src) = &info.src {
                 if !src.is_empty() && !src.starts_with("javascript:") {
                     if let Some(full_src) = Self::resolve_url(url, src) {
-                        match iframe::ChildIframe::from_url(
+                        let iframe_fut = iframe::ChildIframe::from_url(
                             info.node_id,
                             &full_src,
                             client,
                             Some(profile),
-                        )
-                        .await
-                        {
+                        );
+                        let iframe_res = if let Some(b) = explicit_budget {
+                            b.run_http("iframe fetch", iframe_fut).await
+                        } else {
+                            iframe_fut.await
+                        };
+                        match iframe_res {
                             Ok(child) => children.push(child),
                             Err(e) => {
                                 tracing::warn!(src = %full_src, error = %e, "iframe src error")

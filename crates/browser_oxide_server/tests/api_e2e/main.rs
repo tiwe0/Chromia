@@ -16,8 +16,12 @@
 //!    and instance.destroy.
 //! 3. Security, Bearer authentication, uniform JSON error envelopes, capacity limits (429),
 //!    and graceful shutdown auto-persisting & destroying active instances.
+//! 4. Navigation timeouts (`timeout_ms` -> HTTP 504 / WS `navigation_timeout`), zero
+//!    head-of-line blocking after timeouts, and non-blocking `DELETE /instances/{id}`
+//!    cancelling an in-flight stalled navigation.
 
 mod auth_tests;
 mod fixtures;
 mod rest_tests;
+mod timeout_tests;
 mod ws_tests;

@@ -1,3 +1,7 @@
+mod sync_xhr;
+
+pub use sync_xhr::op_net_xhr_sync;
+
 use crate::js_runtime::state::DomState;
 use deno_core::op2;
 use deno_core::OpState;
@@ -254,9 +258,14 @@ pub async fn op_fetch(
     // response. We mirror that shape so JS code's
     // `try { await fetch(...) } catch (e) { ... }` path fires the same
     // way it would in Chrome.
-    if let Ok(parsed) = Url::parse(&url) {
+    let csp_url = Url::parse(&url).ok().or_else(|| {
+        crate::script_runner::is_data_uri(&url)
+            .then(|| Url::parse("data:,").ok())
+            .flatten()
+    });
+    if let Some(parsed) = csp_url.as_ref() {
         if let Err(violated) =
-            check_csp(crate::net::csp::Directive::ConnectSrc, &parsed, None, false)
+            check_csp(crate::net::csp::Directive::ConnectSrc, parsed, None, false)
         {
             eprintln!(
                 "[csp] Refused to connect to '{}' because it violates the following Content Security Policy directive: \"{}\".",
@@ -272,6 +281,34 @@ pub async fn op_fetch(
             });
         }
     }
+
+    // Inline `data:` URI resolution (zero HTTP requests; enforces pre-allocation
+    // size cap via `script_runner::decode_data_uri`).
+    if crate::script_runner::is_data_uri(&url) {
+        let Some(decoded) = crate::script_runner::decode_data_uri(&url) else {
+            return Err(deno_error::JsErrorBox::generic(format!(
+                "Failed to fetch: invalid or oversized data: URL '{url}'"
+            )));
+        };
+        let mut resp_headers = HashMap::new();
+        resp_headers.insert("content-type".to_string(), decoded.content_type);
+        return Ok(FetchResponse {
+            status: 200,
+            status_text: "OK".to_string(),
+            headers: resp_headers,
+            body: decoded.body,
+            url,
+            ok: true,
+        });
+    }
+
+    // Reject non-HTTP(S) schemes and mis-joined special-scheme paths before
+    // hitting the network client (`blob:` is already short-circuited in JS).
+    let Some(url) = crate::script_runner::resolve_http_url("", &url) else {
+        return Err(deno_error::JsErrorBox::generic(format!(
+            "Failed to fetch: unsupported or malformed URL '{url}'"
+        )));
+    };
 
     // Resource blocker — short-circuit ad/tracker requests before TLS+JS.
     // Empty source_url is OK; the JS layer doesn't currently pass the page
@@ -482,6 +519,35 @@ pub fn op_cookie_set_sync(#[string] url: String, #[string] cookie: String) {
 #[op2]
 #[string]
 pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> String {
+    // Decode inline `data:` scripts directly without consuming the per-page
+    // sync-fetch budget or spawning an HTTP thread, while enforcing CSP
+    // (`script-src-elem`, `parser_inserted = false`).
+    if crate::script_runner::is_data_uri(&url) {
+        return match crate::script_runner::resolve_data_script_with_csp(&url, None, false) {
+            crate::script_runner::DataScriptResolution::Decoded(code) => code,
+            crate::script_runner::DataScriptResolution::BlockedByCsp(violated) => {
+                eprintln!(
+                    "[csp] Refused to load the script '{}' (sync-fetch) — violates: \"{}\".",
+                    url, violated
+                );
+                String::new()
+            }
+            crate::script_runner::DataScriptResolution::Rejected
+            | crate::script_runner::DataScriptResolution::NotDataUri => String::new(),
+        };
+    }
+
+    // Reject non-HTTP(S) schemes and mis-joined special-scheme paths before
+    // hitting `MAX_SYNC_FETCH_PER_PAGE` or spawning a network thread.
+    let Some(url) = crate::script_runner::resolve_http_url(&referer, &url) else {
+        tracing::debug!(
+            url = %url,
+            referer = %referer,
+            "[op_net_fetch_sync] rejected non-HTTP(S) or special-scheme URL"
+        );
+        return String::new();
+    };
+
     // CSP `script-src-elem` enforcement. Sync-fetch is the path
     // `document.write('<script src=...>')` and dynamic
     // `appendChild(script)` use. Real Chrome enforces CSP on these
@@ -621,167 +687,6 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
         result.len(),
         url
     );
-    result
-}
-
-/// Synchronous XHR op: makes a network request (GET or POST) synchronously,
-/// returning a JSON string `{status, headers, body, url}`.
-///
-/// Used by the XHR polyfill so that synchronous challenge POSTs
-/// complete even when V8 is busy with a proof-of-work computation
-/// loop that starves the async event loop. Cookies set by the response are
-/// written back to the shared FETCH_CLIENT cookie jar.
-///
-/// Body is marker-prefixed: "s:<utf8>" or "b:<base64>". Empty string = no body.
-#[op2]
-#[string]
-pub fn op_net_xhr_sync(
-    #[string] url: String,
-    #[string] method: String,
-    #[string] headers_json: String,
-    #[string] body: String,
-    #[string] origin: String,
-) -> String {
-    // Parse extra headers provided by JS.
-    let extra_headers: Vec<(String, String)> =
-        serde_json::from_str(&headers_json).unwrap_or_default();
-
-    // Decode the body.
-    let body_bytes: Vec<u8> = if let Some(rest) = body.strip_prefix("b:") {
-        use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD
-            .decode(rest.as_bytes())
-            .unwrap_or_default()
-    } else if let Some(rest) = body.strip_prefix("s:") {
-        rest.as_bytes().to_vec()
-    } else if body.is_empty() {
-        Vec::new()
-    } else {
-        body.as_bytes().to_vec()
-    };
-
-    // Resolve relative/empty URLs against the document origin. Some
-    // challenge scripts issue sync POSTs to a relative path (and to ''
-    // = the document URL); if such a url reaches here unresolved (the JS-side
-    // XHR open() / fetch resolution can be skipped for empty strings), the
-    // network layer's Url::parse rejects it ("relative URL without a base")
-    // and the POST silently fails. Resolve here as a robust,
-    // path-independent fallback so every such POST lands.
-    let url = if url::Url::parse(&url).is_ok() {
-        url
-    } else if let Ok(base) = url::Url::parse(&origin) {
-        base.join(&url).map(|u| u.to_string()).unwrap_or(url)
-    } else {
-        url
-    };
-
-    let url_clone = url.clone();
-    let method_upper = method.to_uppercase();
-    let origin_str = if origin.is_empty() {
-        None
-    } else {
-        Some(origin)
-    };
-
-    // Clone the thread-local client BEFORE spawning a new thread — TLS is
-    // per-thread, so the spawned thread sees an empty slot. We pass the
-    // main client in by ownership and share its state into a fresh client
-    // owned by the spawned runtime.
-    let main_client = FETCH_CLIENT.with(|c| c.borrow().clone());
-    let result = std::thread::spawn(move || {
-        let rt = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(rt) => rt,
-            Err(_) => return "{}".to_string(),
-        };
-        rt.block_on(async move {
-            // Fresh client for sync execution (avoids H2 deadlock on FETCH_CLIENT).
-            // Shares cookies/caches AND preserves proxy + isolation settings.
-            let client = match main_client.as_ref() {
-                Some(main) => match main.clone_with_fresh_pool() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        return serde_json::json!({
-                            "status": 0, "url": url_clone, "headers": [], "body": "", "error": e.to_string()
-                        })
-                        .to_string();
-                    }
-                },
-                None => {
-                    let p = crate::stealth::presets::chrome_148_ru();
-                    match crate::net::HttpClient::new(&p) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            return serde_json::json!({
-                                "status": 0, "url": url_clone, "headers": [], "body": "", "error": e.to_string()
-                            })
-                            .to_string();
-                        }
-                    }
-                }
-            };
-
-            let timed = tokio::time::timeout(std::time::Duration::from_secs(15), async {
-                match method_upper.as_str() {
-                    "GET" | "HEAD" => client.get_with_headers(&url_clone, &extra_headers).await,
-                    _ => {
-                        let mut merged = crate::net::headers::chrome_headers_fetch(
-                            client.profile(),
-                            &url_clone,
-                            origin_str.as_deref(),
-                        );
-                        merged.extend(extra_headers.iter().cloned());
-                        client
-                            .post_bytes_with_exact_headers(&url_clone, &body_bytes, &merged)
-                            .await
-                    }
-                }
-            })
-            .await;
-
-            match timed {
-                Ok(Ok(resp)) => {
-                    // Write response cookies back to the main client (whose
-                    // jar is shared with the cookies-Arc above, so the write
-                    // is observable from the V8 thread).
-                    if let Some(main) = main_client.as_ref() {
-                        if let Ok(parsed) = url::Url::parse(&url_clone) {
-                            for ck in &resp.set_cookies {
-                                main.set_cookie_str(&parsed, ck).await;
-                            }
-                        }
-                    }
-                    let status = resp.status;
-                    let resp_url = resp.url.clone();
-                    let body_text = resp.text();
-                    // Serialize headers as [[k,v],...] for JS.
-                    let headers_arr: Vec<[String; 2]> = resp.headers
-                        .into_iter()
-                        .map(|(k, v)| [k, v])
-                        .collect();
-                    serde_json::json!({
-                        "status": status,
-                        "url": resp_url,
-                        "headers": headers_arr,
-                        "body": body_text,
-                    }).to_string()
-                }
-                Ok(Err(e)) => {
-                    eprintln!("[op_net_xhr_sync] error {}: {e}", url_clone);
-                    serde_json::json!({"status": 0, "url": url_clone, "headers": [], "body": "", "error": e.to_string()}).to_string()
-                }
-                Err(_) => {
-                    eprintln!("[op_net_xhr_sync] timeout {}", url_clone);
-                    serde_json::json!({"status": 0, "url": url_clone, "headers": [], "body": "", "error": "timeout"}).to_string()
-                }
-            }
-        })
-    })
-    .join()
-    .unwrap_or_else(|_| "{}".to_string());
-
     result
 }
 

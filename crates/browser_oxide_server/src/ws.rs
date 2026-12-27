@@ -207,6 +207,7 @@ async fn execute_method(
                 NavigateRequest {
                     url: p.url,
                     max_iterations: p.max_iterations,
+                    timeout_ms: p.timeout_ms,
                 },
             )
             .await?;
@@ -318,6 +319,8 @@ struct WsNavigateParams {
     url: String,
     #[serde(default)]
     max_iterations: Option<u8>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]

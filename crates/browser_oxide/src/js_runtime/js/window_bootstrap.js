@@ -4492,6 +4492,18 @@
         globalThis.URL = class URL {
             constructor(url, base) {
                 let full = String(url);
+                const _trimmed = full.trim();
+                const _opaqueMatch = _trimmed.match(/^(blob|data|javascript|about|mailto|tel|view-source):/i);
+                if (_opaqueMatch) {
+                    const scheme = _opaqueMatch[1].toLowerCase();
+                    this.protocol = scheme + ':';
+                    this.pathname = _trimmed.slice(scheme.length + 1);
+                    this.href = this.protocol + this.pathname;
+                    this.search = ''; this.hash = ''; this.host = ''; this.hostname = ''; this.port = '';
+                    this.origin = 'null'; this.username = ''; this.password = '';
+                    this.searchParams = new URLSearchParams('');
+                    return;
+                }
                 if (base && !full.match(/^[a-z]+:\/\//i)) {
                     const b = String(base);
                     if (full.startsWith('//')) {

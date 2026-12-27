@@ -1,9 +1,31 @@
 use crate::css_cascade::ComputedStyle;
 use crate::css_values::property::{CssValue, PropertyId};
+use crate::css_values::types::length::LengthPercentageAuto;
 use crate::layout::resolve::{resolve_length, resolve_length_percentage, ResolveContext};
 
-/// Convert a ComputedStyle into a taffy::Style.
+/// Resolved CSS `top`/`right`/`bottom`/`left` inset declarations.
+#[derive(Debug, Clone, Default)]
+pub struct EdgeInsets {
+    pub top: Option<LengthPercentageAuto>,
+    pub right: Option<LengthPercentageAuto>,
+    pub bottom: Option<LengthPercentageAuto>,
+    pub left: Option<LengthPercentageAuto>,
+}
+
+/// Convert a ComputedStyle into a taffy::Style (defaulting unstyled borders
+/// to `0px`, matching CSS `border-style: none`).
 pub fn computed_to_taffy(style: &ComputedStyle, ctx: &ResolveContext) -> taffy::Style {
+    computed_to_taffy_with_extras(style, ctx, &EdgeInsets::default(), &[None; 4])
+}
+
+/// Convert a ComputedStyle plus parsed insets and explicit border widths into
+/// a `taffy::Style`.
+pub fn computed_to_taffy_with_extras(
+    style: &ComputedStyle,
+    ctx: &ResolveContext,
+    insets: &EdgeInsets,
+    explicit_borders: &[Option<f32>; 4],
+) -> taffy::Style {
     let mut ts = taffy::Style::default();
 
     // Display
@@ -47,11 +69,19 @@ pub fn computed_to_taffy(style: &ComputedStyle, ctx: &ResolveContext) -> taffy::
     ts.padding.bottom = css_to_lp(style, &PropertyId::PaddingBottom, ctx);
     ts.padding.left = css_to_lp(style, &PropertyId::PaddingLeft, ctx);
 
-    // Border
-    ts.border.top = css_to_border(style, &PropertyId::BorderTopWidth, ctx);
-    ts.border.right = css_to_border(style, &PropertyId::BorderRightWidth, ctx);
-    ts.border.bottom = css_to_border(style, &PropertyId::BorderBottomWidth, ctx);
-    ts.border.left = css_to_border(style, &PropertyId::BorderLeftWidth, ctx);
+    // Border — only apply border widths that were explicitly declared; CSS
+    // `border-style: none` (the default) computes border widths to `0px`
+    // rather than the unstyled `medium` (`3px`) initial width.
+    ts.border.top = taffy::LengthPercentage::length(explicit_borders[0].unwrap_or(0.0));
+    ts.border.right = taffy::LengthPercentage::length(explicit_borders[1].unwrap_or(0.0));
+    ts.border.bottom = taffy::LengthPercentage::length(explicit_borders[2].unwrap_or(0.0));
+    ts.border.left = taffy::LengthPercentage::length(explicit_borders[3].unwrap_or(0.0));
+
+    // Inset (top / right / bottom / left)
+    ts.inset.top = opt_lpa_to_taffy(&insets.top, ctx);
+    ts.inset.right = opt_lpa_to_taffy(&insets.right, ctx);
+    ts.inset.bottom = opt_lpa_to_taffy(&insets.bottom, ctx);
+    ts.inset.left = opt_lpa_to_taffy(&insets.left, ctx);
 
     // Flex
     if let Some(CssValue::FlexDirection(fd)) = style.get(&PropertyId::FlexDirection) {
@@ -159,14 +189,20 @@ fn css_to_lp(
     }
 }
 
-fn css_to_border(
-    style: &ComputedStyle,
-    prop: &PropertyId,
+fn opt_lpa_to_taffy(
+    opt: &Option<LengthPercentageAuto>,
     ctx: &ResolveContext,
-) -> taffy::LengthPercentage {
-    match style.get(prop) {
-        Some(CssValue::Length(l)) => taffy::LengthPercentage::length(resolve_length(l, ctx)),
-        _ => taffy::LengthPercentage::length(0.0),
+) -> taffy::LengthPercentageAuto {
+    match opt {
+        Some(LengthPercentageAuto::Length(l)) => {
+            taffy::LengthPercentageAuto::length(resolve_length(l, ctx))
+        }
+        Some(LengthPercentageAuto::Percentage(p)) => {
+            taffy::LengthPercentageAuto::percent(*p as f32 / 100.0)
+        }
+        Some(LengthPercentageAuto::Auto | LengthPercentageAuto::Calc(_)) | None => {
+            taffy::LengthPercentageAuto::auto()
+        }
     }
 }
 
@@ -223,5 +259,32 @@ mod tests {
         let ctx = ResolveContext::default();
         let ts = computed_to_taffy(&style, &ctx);
         assert_eq!(ts.margin.left, taffy::LengthPercentageAuto::auto());
+    }
+
+    #[test]
+    fn default_borders_are_zero_and_explicit_borders_and_insets_apply() {
+        let style = ComputedStyle::resolve(&HashMap::new(), None);
+        let ctx = ResolveContext::default();
+
+        let default_ts = computed_to_taffy(&style, &ctx);
+        assert_eq!(default_ts.border.top, taffy::LengthPercentage::length(0.0));
+        assert_eq!(default_ts.border.left, taffy::LengthPercentage::length(0.0));
+
+        let insets = EdgeInsets {
+            top: Some(LengthPercentageAuto::Length(Length::Zero)),
+            left: Some(LengthPercentageAuto::Length(Length::Px(12.0))),
+            ..Default::default()
+        };
+        let ts = computed_to_taffy_with_extras(
+            &style,
+            &ctx,
+            &insets,
+            &[Some(2.0), None, None, Some(4.0)],
+        );
+        assert_eq!(ts.border.top, taffy::LengthPercentage::length(2.0));
+        assert_eq!(ts.border.right, taffy::LengthPercentage::length(0.0));
+        assert_eq!(ts.border.left, taffy::LengthPercentage::length(4.0));
+        assert_eq!(ts.inset.top, taffy::LengthPercentageAuto::length(0.0));
+        assert_eq!(ts.inset.left, taffy::LengthPercentageAuto::length(12.0));
     }
 }

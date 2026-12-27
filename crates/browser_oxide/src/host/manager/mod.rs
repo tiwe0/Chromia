@@ -18,6 +18,7 @@ mod worker;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use chrono::Utc;
 use rand::RngExt;
@@ -362,9 +363,11 @@ impl InstanceManager {
         };
         let info_lock = Arc::new(RwLock::new(initial_info));
         let (tx, rx) = mpsc::unbounded_channel();
+        let shutdown = handle::ShutdownChannel::new();
 
         let thread_name = format!("bo-inst-{}", &instance_id[..instance_id.len().min(16)]);
         let thread_info = info_lock.clone();
+        let thread_shutdown = shutdown.clone();
         let thread = std::thread::Builder::new()
             .name(thread_name)
             .stack_size(V8_THREAD_STACK_SIZE)
@@ -374,6 +377,7 @@ impl InstanceManager {
                     instance_client,
                     initial_state,
                     thread_info,
+                    thread_shutdown,
                     rx,
                 );
             })
@@ -384,6 +388,7 @@ impl InstanceManager {
             profile_id: bound_profile_id,
             info: info_lock,
             tx,
+            shutdown,
             thread: Mutex::new(Some(thread)),
         });
 
@@ -445,8 +450,24 @@ impl InstanceManager {
         url: &str,
         max_iter: u8,
     ) -> Result<PageSnapshot, HostError> {
+        self.navigate_with_timeout(instance_id, url, max_iter, None)
+            .await
+    }
+
+    /// Navigate `instance_id` to `url` with an optional wall-clock `timeout`.
+    ///
+    /// If `timeout` elapses (or the caller drops this future), the in-flight
+    /// navigation is aborted on the worker thread so subsequent commands on
+    /// `instance_id` are never head-of-line blocked.
+    pub async fn navigate_with_timeout(
+        &self,
+        instance_id: &str,
+        url: &str,
+        max_iter: u8,
+        timeout: Option<Duration>,
+    ) -> Result<PageSnapshot, HostError> {
         self.require_instance(instance_id)?
-            .navigate(url, max_iter)
+            .navigate_with_timeout(url, max_iter, timeout)
             .await
     }
 
@@ -509,8 +530,9 @@ impl InstanceManager {
             .await
     }
 
-    /// Destroy a running instance, optionally persisting its state back to its
-    /// bound profile store first, and join its dedicated V8 OS thread.
+    /// Destroy a running instance, aborting any in-flight navigation promptly,
+    /// optionally persisting its state back to its bound profile store, and
+    /// joining its dedicated V8 OS thread.
     pub async fn destroy_instance(
         &self,
         instance_id: &str,
@@ -524,39 +546,31 @@ impl InstanceManager {
                 .ok_or_else(|| HostError::InstanceNotFound(instance_id.to_string()))?
         };
 
-        let mut persist_err: Option<HostError> = None;
-        if persist_state {
-            if let (Some(profile_id), Some(store)) = (
+        let bound_target = if persist_state {
+            match (
                 handle.profile_id().map(str::to_owned),
                 self.inner.profile_store.clone(),
             ) {
-                match handle.export_state().await {
-                    Ok(state) => {
-                        let save_res = tokio::task::spawn_blocking(move || {
-                            store.save_state(&profile_id, &state)
-                        })
-                        .await;
-                        match save_res {
-                            Ok(Ok(())) => {}
-                            Ok(Err(e)) => persist_err = Some(map_store_err(e)),
-                            Err(e) => {
-                                persist_err = Some(HostError::ProfileStore(format!(
-                                    "store task join error: {e}"
-                                )));
-                            }
-                        }
-                    }
-                    Err(e) => persist_err = Some(e),
-                }
+                (Some(profile_id), Some(store)) => Some((profile_id, store)),
+                _ => None,
             }
+        } else {
+            None
+        };
+
+        // Signal immediate cancellation + shutdown (capturing final state on
+        // worker exit when bound and `persist_state` is true) and join the V8
+        // thread without blocking behind any stalled navigation.
+        let exported = handle.shutdown_and_join(bound_target.is_some()).await;
+
+        if let Some((profile_id, store)) = bound_target {
+            let state = exported?.ok_or(HostError::Disconnected)?;
+            tokio::task::spawn_blocking(move || store.save_state(&profile_id, &state))
+                .await
+                .map_err(|e| HostError::ProfileStore(format!("store task join error: {e}")))?
+                .map_err(map_store_err)?;
         }
 
-        // Always terminate and join the V8 thread even if persistence failed.
-        handle.shutdown_and_join().await;
-
-        if let Some(err) = persist_err {
-            return Err(err);
-        }
         Ok(())
     }
 

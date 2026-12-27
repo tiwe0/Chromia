@@ -13,3 +13,4 @@
 mod isolation_tests;
 mod lifecycle_tests;
 mod mock_proxies;
+mod timeout_tests;
