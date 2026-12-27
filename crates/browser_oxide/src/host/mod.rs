@@ -67,6 +67,8 @@ pub enum HostError {
     GeoProbe(String),
     #[error("profile not found: {0}")]
     ProfileNotFound(String),
+    #[error("profile is already in use by an active or launching instance: {0}")]
+    ProfileInUse(String),
     #[error("profile store error: {0}")]
     ProfileStore(String),
     #[error("instance is not bound to a persisted profile")]

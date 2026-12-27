@@ -53,6 +53,15 @@ impl BrowserModuleLoader {
         let client = HttpClient::shared(&profile).ok();
         Self { profile, client }
     }
+
+    /// Construct a module loader bound to a caller-provided [`HttpClient`]
+    /// (preserving per-instance cookie and proxy isolation for `<script type="module">`).
+    pub fn with_client(profile: StealthProfile, client: HttpClient) -> Self {
+        Self {
+            profile,
+            client: Some(client),
+        }
+    }
 }
 
 impl ModuleLoader for BrowserModuleLoader {

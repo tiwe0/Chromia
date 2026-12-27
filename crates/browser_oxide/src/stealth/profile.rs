@@ -301,12 +301,26 @@ impl StealthProfile {
         if self.cpu_cores == 0 || self.cpu_cores > 128 {
             errors.push(format!("Unrealistic cpu_cores: {}", self.cpu_cores));
         }
-        if self.device_memory == 0 || self.device_memory > 64 {
+        // iOS Safari does not expose navigator.deviceMemory; MobileIOS presets
+        // may carry 0 as a sentinel while the JS bootstrap reports undefined.
+        let memory_ok = (self.device_memory == 0 && self.device_class == DeviceClass::MobileIOS)
+            || (1..=64).contains(&self.device_memory);
+        if !memory_ok {
             errors.push(format!("Unrealistic device_memory: {}", self.device_memory));
         }
 
-        // Language must be in languages list
-        if !self.languages.contains(&self.language) {
+        // Language (or its primary BCP-47 subtag, e.g. "ja" for "ja-JP") must
+        // appear in the languages list.
+        let primary_subtag = self
+            .language
+            .split(['-', '_'])
+            .next()
+            .unwrap_or(&self.language);
+        let lang_present = !self.language.is_empty()
+            && self.languages.iter().any(|l| {
+                l == &self.language || (!primary_subtag.is_empty() && l == primary_subtag)
+            });
+        if !lang_present {
             errors.push(format!(
                 "language '{}' not in languages {:?}",
                 self.language, self.languages
@@ -314,8 +328,12 @@ impl StealthProfile {
         }
 
         // === Client Hints consistency ===
-        // Architecture enum
-        if !matches!(self.cpu_architecture.as_str(), "x86" | "arm") {
+        // Architecture enum (Android Chrome may leave cpu_architecture empty
+        // per UA-CH reduction, e.g. Pixel mobile presets).
+        let arch_ok = matches!(self.cpu_architecture.as_str(), "x86" | "arm")
+            || (self.cpu_architecture.is_empty()
+                && self.device_class == DeviceClass::MobileAndroid);
+        if !arch_ok {
             errors.push(format!(
                 "cpu_architecture must be 'x86' or 'arm' (got '{}')",
                 self.cpu_architecture
@@ -378,5 +396,52 @@ impl StealthProfile {
         } else {
             Err(errors)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::stealth::presets;
+
+    #[test]
+    fn all_builtin_presets_pass_validate() {
+        let all = [
+            ("chrome_148_windows", presets::chrome_148_windows()),
+            ("chrome_148_macos", presets::chrome_148_macos()),
+            ("chrome_148_linux", presets::chrome_148_linux()),
+            ("chrome_148_ru", presets::chrome_148_ru()),
+            ("chrome_148_cn", presets::chrome_148_cn()),
+            ("chrome_148_de", presets::chrome_148_de()),
+            ("chrome_148_jp", presets::chrome_148_jp()),
+            ("firefox_135_macos", presets::firefox_135_macos()),
+            ("firefox_135_windows", presets::firefox_135_windows()),
+            ("firefox_135_linux", presets::firefox_135_linux()),
+            ("pixel_9_pro_chrome_148", presets::pixel_9_pro_chrome_148()),
+            (
+                "iphone_15_pro_safari_18",
+                presets::iphone_15_pro_safari_18(),
+            ),
+        ];
+
+        for (name, profile) in all {
+            profile
+                .validate()
+                .unwrap_or_else(|e| panic!("preset '{name}' failed validate(): {e:?}"));
+        }
+    }
+
+    #[test]
+    fn desktop_still_rejects_zero_memory_and_empty_arch() {
+        let mut zero_mem = presets::chrome_148_windows();
+        zero_mem.device_memory = 0;
+        assert!(zero_mem.validate().is_err());
+
+        let mut empty_arch = presets::chrome_148_windows();
+        empty_arch.cpu_architecture = String::new();
+        assert!(empty_arch.validate().is_err());
+
+        let mut android_zero_mem = presets::pixel_9_pro_chrome_148();
+        android_zero_mem.device_memory = 0;
+        assert!(android_zero_mem.validate().is_err());
     }
 }

@@ -1,0 +1,68 @@
+//! Standardized REST API (`/health`, `/api/v1/...`) handlers and shared business logic.
+
+pub mod instances;
+pub mod profiles;
+
+pub use instances::*;
+pub use profiles::*;
+
+use crate::error::{redact_proxy_urls_in_text, ApiError, ApiJson};
+use crate::types::HealthResponse;
+use crate::{AppState, SERVER_VERSION};
+use axum::extract::State;
+use axum::Json;
+use browser_oxide::net::proxy::ProxyConfig;
+use browser_oxide::stealth::generator::{GeneratedFingerprint, GeneratorConstraints};
+
+/// Default navigation stabilization iterations when omitted by caller.
+pub const DEFAULT_MAX_ITERATIONS: u8 = 5;
+
+/// `GET /health`
+pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+    let active_instances = state.instances.active_count().await;
+    Json(HealthResponse {
+        status: "ok".to_string(),
+        version: SERVER_VERSION.to_string(),
+        active_instances,
+        max_instances: state.instances.max_instances(),
+    })
+}
+
+/// Fallback handler returning uniform JSON `404` for unknown routes.
+pub async fn not_found_fallback() -> ApiError {
+    ApiError::not_found("not_found", "endpoint not found")
+}
+
+// ============================================================================
+// Fingerprints helper
+// ============================================================================
+
+/// `POST /api/v1/fingerprints/generate`
+pub async fn generate_fingerprint(
+    State(state): State<AppState>,
+    ApiJson(constraints): ApiJson<GeneratorConstraints>,
+) -> Result<Json<GeneratedFingerprint>, ApiError> {
+    let generator = state.generator.clone();
+    let generated = tokio::task::spawn_blocking(move || generator.generate(&constraints))
+        .await
+        .map_err(|e| ApiError::internal(format!("generator task failed: {e}")))??;
+    Ok(Json(generated))
+}
+
+// ============================================================================
+// Shared validation helpers
+// ============================================================================
+
+pub(crate) fn validate_proxy_url(proxy: &str) -> Result<(), ApiError> {
+    let trimmed = proxy.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::bad_request(
+            "invalid_proxy",
+            "proxy URL cannot be empty",
+        ));
+    }
+    ProxyConfig::parse_optional(Some(trimmed)).map_err(|e| {
+        ApiError::bad_request("invalid_proxy", redact_proxy_urls_in_text(&e.to_string()))
+    })?;
+    Ok(())
+}

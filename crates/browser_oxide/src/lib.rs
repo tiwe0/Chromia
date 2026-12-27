@@ -25,6 +25,7 @@ pub mod classify;
 pub mod csp_collector;
 pub mod iframe;
 mod page;
+mod page_persistence;
 pub mod parallel;
 pub mod pool;
 mod script_runner;

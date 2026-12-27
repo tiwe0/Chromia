@@ -102,12 +102,17 @@ impl From<ProfileStoreError> for ApiError {
     fn from(err: ProfileStoreError) -> Self {
         match err {
             ProfileStoreError::InvalidProfileId(msg) => {
-                Self::bad_request("invalid_profile_id", msg)
+                Self::bad_request("invalid_profile_id", redact_proxy_urls_in_text(&msg))
             }
-            ProfileStoreError::InvalidConfig(msg) => Self::bad_request("invalid_config", msg),
+            ProfileStoreError::InvalidConfig(msg) => {
+                Self::bad_request("invalid_config", redact_proxy_urls_in_text(&msg))
+            }
             ProfileStoreError::InvalidFingerprint(errs) => Self::unprocessable(
                 "invalid_fingerprint",
-                format!("fingerprint validation failed: {}", errs.join("; ")),
+                format!(
+                    "fingerprint validation failed: {}",
+                    redact_proxy_urls_in_text(&errs.join("; "))
+                ),
             ),
             ProfileStoreError::AlreadyExists(id) => {
                 Self::conflict("already_exists", format!("profile '{id}' already exists"))
@@ -136,7 +141,9 @@ impl From<HostError> for ApiError {
             HostError::NoPage => {
                 Self::conflict("no_page", "no active page loaded; call navigate first")
             }
-            HostError::Engine(msg) => Self::bad_gateway("engine_error", msg),
+            HostError::Engine(msg) => {
+                Self::bad_gateway("engine_error", redact_proxy_urls_in_text(&msg))
+            }
             HostError::InstanceNotFound(id) => {
                 Self::not_found("not_found", format!("instance '{id}' not found"))
             }
@@ -147,13 +154,26 @@ impl From<HostError> for ApiError {
                 "capacity_exceeded",
                 format!("maximum concurrent instances limit ({limit}) reached"),
             ),
-            HostError::InvalidConfig(msg) => Self::bad_request("invalid_config", msg),
-            HostError::Proxy(msg) => Self::bad_request("invalid_proxy", msg),
-            HostError::GeoProbe(msg) => Self::bad_gateway("geo_probe_failed", msg),
+            HostError::InvalidConfig(msg) => {
+                Self::bad_request("invalid_config", redact_proxy_urls_in_text(&msg))
+            }
+            HostError::Proxy(msg) => {
+                Self::bad_request("invalid_proxy", redact_proxy_urls_in_text(&msg))
+            }
+            HostError::GeoProbe(msg) => {
+                Self::bad_gateway("geo_probe_failed", redact_proxy_urls_in_text(&msg))
+            }
             HostError::ProfileNotFound(id) => {
                 Self::not_found("not_found", format!("profile '{id}' not found"))
             }
-            HostError::ProfileStore(msg) => Self::internal(format!("profile store error: {msg}")),
+            HostError::ProfileInUse(id) => Self::conflict(
+                "profile_in_use",
+                format!("profile '{id}' is already in use by an active or launching instance"),
+            ),
+            HostError::ProfileStore(msg) => Self::internal(format!(
+                "profile store error: {}",
+                redact_proxy_urls_in_text(&msg)
+            )),
             HostError::NoProfileBound => Self::bad_request(
                 "no_profile_bound",
                 "instance is not bound to a persistent profile",
@@ -267,6 +287,40 @@ pub fn redact_optional_proxy(raw: Option<&str>) -> Option<String> {
     raw.map(redact_proxy_url)
 }
 
+/// Defense-in-depth redaction for free-form error strings: locates any embedded
+/// `scheme://user[:pass]@host` URLs and replaces their credentials with `***@`.
+pub fn redact_proxy_urls_in_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+
+    while let Some(rel) = text[cursor..].find("://") {
+        let sep = cursor + rel;
+        let scheme_start = text[cursor..sep]
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+            .map(|idx| cursor + idx + 1)
+            .unwrap_or(cursor);
+
+        // Preserve any text preceding this URL candidate.
+        out.push_str(&text[cursor..scheme_start]);
+
+        // Walk forward until a delimiter that cannot belong to a URL token.
+        let after_sep = sep + 3;
+        let url_end = text[after_sep..]
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ',' | ';' | '<' | '>' | '\\')
+            })
+            .map(|idx| after_sep + idx)
+            .unwrap_or(text.len());
+
+        let token = &text[scheme_start..url_end];
+        out.push_str(&redact_proxy_url(token));
+        cursor = url_end;
+    }
+
+    out.push_str(&text[cursor..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +363,18 @@ mod tests {
             redact_proxy_url("user:pass@proxy.local:8080"),
             "***@proxy.local:8080"
         );
+    }
+
+    #[test]
+    fn redact_proxy_urls_in_text_scrubs_embedded_credentials() {
+        let msg = r#"unsupported proxy scheme in "ftp://alice:SuperSecret@127.0.0.1:21" (fallback http://bob:p@ss@[::1]:8080)"#;
+        let scrubbed = redact_proxy_urls_in_text(msg);
+        assert_eq!(
+            scrubbed,
+            r#"unsupported proxy scheme in "ftp://***@127.0.0.1:21" (fallback http://***@[::1]:8080)"#
+        );
+        assert!(!scrubbed.contains("SuperSecret"));
+        assert!(!scrubbed.contains("alice"));
+        assert!(!scrubbed.contains("bob"));
     }
 }

@@ -396,8 +396,9 @@ pub async fn op_fetch(
     Ok(final_resp)
 }
 
-/// Get the cookie string for a URL from the shared HTTP client's cookie jar.
-/// Returns "name=value; name2=value2" — the format document.cookie expects.
+/// Get the JS-visible (`!http_only`) cookie string for a URL from the active
+/// HTTP client's cookie jar. Returns `"name=value; name2=value2"` — the format
+/// `document.cookie` expects, without leaking `HttpOnly` credentials to JS.
 #[op2(async(lazy), fast)]
 #[string]
 pub async fn op_cookie_get(#[string] url: String) -> String {
@@ -407,7 +408,9 @@ pub async fn op_cookie_get(#[string] url: String) -> String {
     let Ok(parsed) = Url::parse(&url) else {
         return String::new();
     };
-    client.cookies_for_url(&parsed).await.unwrap_or_default()
+    let cookies_arc = client.cookies();
+    let jar = cookies_arc.lock().await;
+    jar.js_cookies_for(&parsed).unwrap_or_default()
 }
 
 /// Set a cookie via a raw "name=value; path=/; ..." string, scoped to the URL's origin.
@@ -439,20 +442,28 @@ pub fn op_cookie_set_sync(#[string] url: String, #[string] cookie: String) {
         return;
     };
     let synced = client.set_cookie_str_sync(&parsed, &cookie);
-    // Also write to the process-wide shared-session jar: the nav reload/refetch
-    // reads cookies from a shared() client, which can diverge from this
-    // per-thread FETCH_CLIENT — without this a token a challenge deposits via
-    // document.cookie never reached the reload.
-    let shared_synced = crate::net::set_shared_cookie_sync(&parsed, &cookie);
+    // Only mirror into the process-wide shared-session jar when the active
+    // client is NOT isolated; isolated instances must never leak JS cookies
+    // across environments into `shared_session()`.
+    let shared_synced = if !client.is_isolated() {
+        crate::net::set_shared_cookie_sync(&parsed, &cookie)
+    } else {
+        false
+    };
     if std::env::var("BROWSER_OXIDE_COOKIE_TRACE").is_ok() {
-        let for_url = crate::net::shared_session()
-            .cookies
-            .try_lock()
-            .ok()
-            .and_then(|j| j.cookies_for(&parsed))
-            .unwrap_or_default();
+        let for_url = if !client.is_isolated() {
+            crate::net::shared_session()
+                .cookies
+                .try_lock()
+                .ok()
+                .and_then(|j| j.cookies_for(&parsed))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         eprintln!(
-            "[cookie-set-sync] url={url} synced={synced} shared={shared_synced} shared_for_url='{}' cookie={}",
+            "[cookie-set-sync] url={url} isolated={} synced={synced} shared={shared_synced} shared_for_url='{}' cookie={}",
+            client.is_isolated(),
             for_url.chars().take(60).collect::<String>(),
             cookie.chars().take(50).collect::<String>()
         );
@@ -533,20 +544,11 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
     // sidesteps the deadlock. We DO read the profile from FETCH_CLIENT
     // so cookies + stealth settings are consistent.
     let main_client = FETCH_CLIENT.with(|c| c.borrow().clone());
-    let (_profile, client_res) = match main_client.as_ref() {
-        Some(main) => (
-            main.profile().clone(),
-            crate::net::HttpClient::new_with_shared_state(
-                main.profile(),
-                main.cookies(),
-                main.accept_ch_origins(),
-                main.dns_cache(),
-                main.alt_svc_cache(),
-            ),
-        ),
+    let client_res = match main_client.as_ref() {
+        Some(main) => main.clone_with_fresh_pool(),
         None => {
             let p = crate::stealth::presets::chrome_148_ru();
-            (p.clone(), crate::net::HttpClient::new(&p))
+            crate::net::HttpClient::new(&p)
         }
     };
     let client = match client_res {
@@ -696,43 +698,50 @@ pub fn op_net_xhr_sync(
         };
         rt.block_on(async move {
             // Fresh client for sync execution (avoids H2 deadlock on FETCH_CLIENT).
-            // Shares all state (cookies, tokens, cache) with the main client.
+            // Shares cookies/caches AND preserves proxy + isolation settings.
             let client = match main_client.as_ref() {
-                Some(main) => {
-                    crate::net::HttpClient::new_with_shared_state(
-                        main.profile(),
-                        main.cookies(),
-                        main.accept_ch_origins(),
-                        main.dns_cache(),
-                        main.alt_svc_cache(),
-                    ).unwrap_or_else(|_| crate::net::HttpClient::new(main.profile()).unwrap())
-                }
+                Some(main) => match main.clone_with_fresh_pool() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        return serde_json::json!({
+                            "status": 0, "url": url_clone, "headers": [], "body": "", "error": e.to_string()
+                        })
+                        .to_string();
+                    }
+                },
                 None => {
                     let p = crate::stealth::presets::chrome_148_ru();
-                    crate::net::HttpClient::new(&p).unwrap()
+                    match crate::net::HttpClient::new(&p) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            return serde_json::json!({
+                                "status": 0, "url": url_clone, "headers": [], "body": "", "error": e.to_string()
+                            })
+                            .to_string();
+                        }
+                    }
                 }
             };
 
-            let resp_result = match method_upper.as_str() {
-                "GET" | "HEAD" => {
-                    client.get_with_headers(&url_clone, &extra_headers).await
+            let timed = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                match method_upper.as_str() {
+                    "GET" | "HEAD" => client.get_with_headers(&url_clone, &extra_headers).await,
+                    _ => {
+                        let mut merged = crate::net::headers::chrome_headers_fetch(
+                            client.profile(),
+                            &url_clone,
+                            origin_str.as_deref(),
+                        );
+                        merged.extend(extra_headers.iter().cloned());
+                        client
+                            .post_bytes_with_exact_headers(&url_clone, &body_bytes, &merged)
+                            .await
+                    }
                 }
-                _ => {
-                    let hdrs = crate::net::headers::chrome_headers_fetch(
-                        client.profile(),
-                        &url_clone,
-                        origin_str.as_deref(),
-                    );
-                    let mut merged = hdrs;
-                    for h in &extra_headers { merged.push(h.clone()); }
-                    client.post_bytes_with_exact_headers(&url_clone, &body_bytes, &merged).await
-                }
-            };
+            })
+            .await;
 
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(15),
-                async { resp_result },
-            ).await {
+            match timed {
                 Ok(Ok(resp)) => {
                     // Write response cookies back to the main client (whose
                     // jar is shared with the cookies-Arc above, so the write

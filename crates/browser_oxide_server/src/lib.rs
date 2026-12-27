@@ -160,11 +160,22 @@ pub fn build_router(state: AppState) -> Router {
         .allow_methods(Any)
         .allow_headers(Any);
 
+    let trace_layer = TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<_>| {
+        // Log only method + path (never query string) so WS `?token=<secret>`
+        // credentials cannot leak into server logs.
+        tracing::info_span!(
+            "http_request",
+            method = %req.method(),
+            path = %req.uri().path(),
+            version = ?req.version(),
+        )
+    });
+
     Router::new()
         .merge(public_routes)
         .merge(protected_routes)
         .fallback(routes::not_found_fallback)
-        .layer(TraceLayer::new_for_http())
+        .layer(trace_layer)
         .layer(cors)
         .with_state(state)
 }

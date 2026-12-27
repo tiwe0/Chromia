@@ -490,6 +490,39 @@ impl HttpClient {
         })
     }
 
+    /// Clone this client's session state (cookies, Accept-CH origins, DNS
+    /// cache, Alt-Svc cache, profile, proxy configuration, and isolation flag)
+    /// with a brand-new connection pool and `h1_only_hosts` cache.
+    ///
+    /// Used by synchronous fetch paths (sync `<script src>` and sync XHR) that
+    /// drive requests on a helper Tokio runtime without deadlocking on pooled
+    /// HTTP/2 senders, while strictly preserving per-instance proxy and cookie
+    /// isolation (never re-reading `BROWSER_OXIDE_PROXY`, and keeping QUIC
+    /// disabled whenever a proxy is active).
+    pub fn clone_with_fresh_pool(&self) -> Result<Self, NetError> {
+        let connector = tls::chrome_connector(&self.profile)?;
+        let quic_client = if self.proxy.is_some() {
+            None
+        } else {
+            quic::QuicClient::new().ok()
+        };
+
+        Ok(Self {
+            tls_connector: Arc::new(connector),
+            profile: self.profile.clone(),
+            cookies: self.cookies.clone(),
+            pool: ConnectionPool::new(),
+            quic_pool: QuicPool::default(),
+            dns_cache: self.dns_cache.clone(),
+            quic_client,
+            alt_svc_cache: self.alt_svc_cache.clone(),
+            accept_ch_origins: self.accept_ch_origins.clone(),
+            h1_only_hosts: Arc::new(Mutex::new(HashSet::new())),
+            proxy: self.proxy.clone(),
+            isolated: self.isolated,
+        })
+    }
+
     /// Record that `host` has advertised `Accept-CH` so subsequent requests
     /// include the full high-entropy Client Hints set. Returns `true`
     /// if this is a new origin for which we just learned Accept-CH.
@@ -1870,6 +1903,26 @@ mod tests {
         assert!(
             c2.cookies_for_url(&url).await.is_none(),
             "isolated client cookies must not bleed between instances"
+        );
+
+        // clone_with_fresh_pool must preserve isolation, proxy config, and
+        // shared private cookies while ignoring BROWSER_OXIDE_PROXY.
+        let c1_fresh = c1.clone_with_fresh_pool().unwrap();
+        assert!(c1_fresh.is_isolated());
+        assert_eq!(c1_fresh.proxy_config(), c1.proxy_config());
+        assert_eq!(
+            c1_fresh.cookies_for_url(&url).await.as_deref(),
+            Some("sid=alpha")
+        );
+        c1_fresh.set_cookie_str(&url, "sub=beta").await;
+        assert!(c1.cookies_for_url(&url).await.unwrap().contains("sub=beta"));
+        assert!(c2.cookies_for_url(&url).await.is_none());
+
+        let c2_fresh = c2.clone_with_fresh_pool().unwrap();
+        assert!(c2_fresh.is_isolated());
+        assert!(
+            c2_fresh.proxy_config().is_none(),
+            "clone_with_fresh_pool must not pick up BROWSER_OXIDE_PROXY"
         );
 
         match saved {

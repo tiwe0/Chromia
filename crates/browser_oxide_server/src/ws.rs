@@ -22,12 +22,20 @@ use browser_oxide::profile_store::PersistedState;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+/// Maximum allowed WebSocket message size (4 MiB).
+pub const MAX_WS_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
+
+/// Maximum allowed WebSocket frame size (1 MiB).
+pub const MAX_WS_FRAME_SIZE: usize = 1024 * 1024;
+
 /// `GET /ws` — multiplexed control channel across all instances.
 pub async fn ws_multiplex_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_ws_connection(socket, state, None))
+    ws.max_message_size(MAX_WS_MESSAGE_SIZE)
+        .max_frame_size(MAX_WS_FRAME_SIZE)
+        .on_upgrade(move |socket| handle_ws_connection(socket, state, None))
 }
 
 /// `GET /ws/instances/{id}` — instance-scoped control channel where `instance_id` defaults to `{id}`.
@@ -38,7 +46,10 @@ pub async fn ws_instance_handler(
 ) -> Result<impl IntoResponse, ApiError> {
     // Reject unknown instance IDs with HTTP 404 before upgrading.
     state.instances.instance_info(&id).await?;
-    Ok(ws.on_upgrade(move |socket| handle_ws_connection(socket, state, Some(id))))
+    Ok(ws
+        .max_message_size(MAX_WS_MESSAGE_SIZE)
+        .max_frame_size(MAX_WS_FRAME_SIZE)
+        .on_upgrade(move |socket| handle_ws_connection(socket, state, Some(id))))
 }
 
 async fn handle_ws_connection(
@@ -47,6 +58,12 @@ async fn handle_ws_connection(
     bound_instance_id: Option<String>,
 ) {
     let mut shutdown_rx = state.subscribe_shutdown();
+    // If shutdown was already signaled while this WebSocket was upgrading,
+    // close immediately rather than blocking on `changed()`.
+    if *shutdown_rx.borrow_and_update() {
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    }
 
     loop {
         let next_msg = tokio::select! {

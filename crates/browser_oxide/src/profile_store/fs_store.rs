@@ -118,6 +118,45 @@ impl FsProfileStore {
         <Self as ProfileStorageBackend>::update(self, config)
     }
 
+    /// Atomically load, mutate, validate, and persist a profile configuration
+    /// while holding the store's write lock across the entire read-modify-write
+    /// cycle so concurrent updates cannot clobber each other.
+    ///
+    /// Preserves the stored `created_at` timestamp, forbids changing `config.id`,
+    /// bumps `updated_at`, runs [`ProfileConfig::validate`], and writes
+    /// `profile.json` atomically. If `f` or `validate` returns an error, the file
+    /// on disk is left untouched.
+    pub fn update_with<F>(&self, id: &str, f: F) -> Result<ProfileConfig, ProfileStoreError>
+    where
+        F: FnOnce(&mut ProfileConfig) -> Result<(), ProfileStoreError>,
+    {
+        let dir = self.profile_dir(id)?;
+        let _guard = self.lock.write().unwrap_or_else(|e| e.into_inner());
+        let profile_path = dir.join(PROFILE_FILE);
+        if !profile_path.exists() {
+            return Err(ProfileStoreError::NotFound(id.to_string()));
+        }
+
+        let mut config: ProfileConfig = read_json(&profile_path)?;
+        let original_id = config.id.clone();
+        let original_created_at = config.created_at.clone();
+
+        f(&mut config)?;
+
+        if config.id != original_id {
+            return Err(ProfileStoreError::InvalidConfig(format!(
+                "profile id cannot be changed during update ('{original_id}' -> '{}')",
+                config.id
+            )));
+        }
+
+        config.created_at = original_created_at;
+        config.touch_updated_at();
+        config.validate()?;
+        atomic_write_json(&profile_path, &config)?;
+        Ok(config)
+    }
+
     /// See [`ProfileStorageBackend::list`].
     pub fn list(&self) -> Result<Vec<ProfileConfig>, ProfileStoreError> {
         <Self as ProfileStorageBackend>::list(self)
@@ -495,6 +534,55 @@ mod tests {
         store.delete("bundle-01").unwrap();
         store.import_bundle(&parsed, false).unwrap();
         assert_eq!(store.load_state("bundle-01").unwrap(), state);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_with_is_atomic_and_rolls_back_on_error() {
+        let dir = temp_store_dir("update_with");
+        let store = FsProfileStore::open(&dir).unwrap();
+
+        let cfg =
+            ProfileConfig::with_derived_seeds("Atomic Test", 11, presets::chrome_148_windows())
+                .with_id("atomic-01")
+                .with_tags(vec!["initial".to_string()]);
+        let created = store.create(&cfg).unwrap();
+
+        // Successful atomic mutation preserves created_at and persists changes.
+        let updated = store
+            .update_with("atomic-01", |c| {
+                c.name = "Atomic Updated".to_string();
+                c.tags.push("v2".to_string());
+                c.created_at = "1970-01-01T00:00:00Z".to_string();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(updated.name, "Atomic Updated");
+        assert_eq!(updated.tags, vec!["initial", "v2"]);
+        assert_eq!(updated.created_at, created.created_at);
+
+        // Mutation producing an invalid config leaves the on-disk profile untouched.
+        let err = store.update_with("atomic-01", |c| {
+            c.name = "   ".to_string();
+            Ok(())
+        });
+        assert!(matches!(err, Err(ProfileStoreError::InvalidConfig(_))));
+        assert_eq!(store.get("atomic-01").unwrap().name, "Atomic Updated");
+
+        // Attempting to change profile ID inside update_with is rejected.
+        let id_err = store.update_with("atomic-01", |c| {
+            c.id = "renamed-02".to_string();
+            Ok(())
+        });
+        assert!(matches!(id_err, Err(ProfileStoreError::InvalidConfig(_))));
+        assert_eq!(store.get("atomic-01").unwrap().id, "atomic-01");
+
+        // Missing profile returns NotFound.
+        assert!(matches!(
+            store.update_with("missing-99", |_| Ok(())),
+            Err(ProfileStoreError::NotFound(_))
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }

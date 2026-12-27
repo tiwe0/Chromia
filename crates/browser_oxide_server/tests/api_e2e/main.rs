@@ -1,0 +1,23 @@
+//! End-to-end integration tests for `browser_oxide_server`.
+//!
+//! Spins up:
+//! - the real `axum` control plane server on `127.0.0.1:0`
+//! - a local mock target HTTP/1.1 server (cookies, headers echo, localStorage, IndexedDB)
+//! - a local mock GeoIP HTTP/1.1 server (returns Japan / `Asia/Tokyo`)
+//!
+//! Covers:
+//! 1. Full REST lifecycle: health, Bayesian fingerprint generation, profile CRUD + proxy
+//!    redaction, instance launch + GeoIP calibration, navigate, query, evaluate, state
+//!    export/save, profile-in-use 409 guard, destroy + relaunch persistence verification
+//!    (cookies + localStorage + IndexedDB), state import, and profile deletion.
+//! 2. WebSocket control protocol on both `/ws` (multiplexed) and `/ws/instances/{id}`
+//!    (instance-scoped): ping, instance.create, instance.list, instance.info, page.navigate,
+//!    page.evaluate, page.query, state.export, state.import, state.save, error handling,
+//!    and instance.destroy.
+//! 3. Security, Bearer authentication, uniform JSON error envelopes, capacity limits (429),
+//!    and graceful shutdown auto-persisting & destroying active instances.
+
+mod auth_tests;
+mod fixtures;
+mod rest_tests;
+mod ws_tests;

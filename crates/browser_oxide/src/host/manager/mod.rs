@@ -6,250 +6,34 @@
 //!   running a single-threaded Tokio runtime + [`tokio::task::LocalSet`].
 //! - Its own isolated [`crate::net::HttpClient`] (private cookie jar, private
 //!   connection pools, and explicit per-instance [`crate::net::proxy::ProxyConfig`]).
-//! - Its own [`StealthProfile`], optionally calibrated against its proxy exit IP
-//!   via [`crate::net::geo_probe`] before any navigation runs.
+//! - Its own [`crate::stealth::StealthProfile`], optionally calibrated against
+//!   its proxy exit IP via [`crate::net::geo_probe`] before any navigation runs.
 //! - Optional binding to a [`ProfileStorageBackend`] profile ID so cookies,
 //!   `localStorage`, and `IndexedDB` load automatically on launch and persist
 //!   back on save or destroy.
 
+mod handle;
+mod types;
+mod worker;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
-use std::thread::JoinHandle;
 
 use chrono::Utc;
 use rand::RngExt;
-use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use crate::host::{HostError, PageSnapshot};
-use crate::net::geo_probe::{self, GeoInfo, GeoProbeConfig};
+use crate::net::geo_probe::{self, GeoProbeConfig};
 use crate::net::proxy::ProxyConfig;
 use crate::net::HttpClient;
 use crate::profile_store::{
     FsProfileStore, PersistedState, ProfileStorageBackend, ProfileStoreError,
 };
-use crate::stealth::generator::{FingerprintGenerator, GeneratorConstraints};
-use crate::stealth::StealthProfile;
+use crate::stealth::generator::FingerprintGenerator;
 
-/// Stack size (64 MiB) for every dedicated V8 instance thread, matching
-/// `.cargo/config.toml` (`RUST_MIN_STACK`) and Chrome's renderer budget so
-/// V8's stack guard triggers cleanly before C-stack exhaustion.
-pub const V8_THREAD_STACK_SIZE: usize = 64 * 1024 * 1024;
-
-/// Request payload for launching a new isolated browser instance via
-/// [`InstanceManager::create_instance`].
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct CreateInstanceRequest {
-    /// Optional caller-chosen instance ID (`[A-Za-z0-9_-]{1,128}`). When
-    /// omitted, a unique random ID is generated.
-    #[serde(default)]
-    pub instance_id: Option<String>,
-    /// Bind to an existing profile in the manager's [`ProfileStorageBackend`].
-    #[serde(default)]
-    pub profile_id: Option<String>,
-    /// Inline [`StealthProfile`] used when `profile_id` is `None`.
-    #[serde(default)]
-    pub profile: Option<StealthProfile>,
-    /// Bayesian fingerprint generator constraints used when both `profile_id`
-    /// and `profile` are `None`.
-    #[serde(default)]
-    pub generate: Option<GeneratorConstraints>,
-    /// Explicit per-instance outbound proxy (`http://`, `https://`,
-    /// `socks5://`, `socks5h://`). Overrides `ProfileConfig.proxy` and
-    /// `StealthProfile.proxy`.
-    #[serde(default)]
-    pub proxy: Option<String>,
-    /// Override exit-IP geolocation auto-calibration on launch. When `None`,
-    /// inherits `ProfileConfig.auto_calibrate_geo` (or `false` for ephemeral
-    /// instances).
-    #[serde(default)]
-    pub auto_calibrate_geo: Option<bool>,
-    /// Per-instance [`GeoProbeConfig`] overriding the manager's default.
-    #[serde(default)]
-    pub geo_probe: Option<GeoProbeConfig>,
-    /// Optional initial [`PersistedState`] for ephemeral instances (or to
-    /// override the stored state on launch).
-    #[serde(default)]
-    pub initial_state: Option<PersistedState>,
-}
-
-/// Read-only status snapshot of a running browser instance.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InstanceInfo {
-    pub instance_id: String,
-    pub profile_id: Option<String>,
-    /// Credential-redacted outbound proxy URL (e.g. `socks5://***@host:1080`),
-    /// or `None` when connecting directly.
-    pub proxy: Option<String>,
-    /// Observed exit-IP geolocation if auto-calibration ran at launch.
-    pub geo: Option<GeoInfo>,
-    /// Effective IANA timezone applied to this instance.
-    pub timezone: String,
-    /// Effective primary browser language (`navigator.language`).
-    pub language: String,
-    /// Effective ordered language list (`navigator.languages` / `Accept-Language`).
-    pub languages: Vec<String>,
-    /// Effective User-Agent string.
-    pub user_agent: String,
-    /// URL of the most recently navigated page, if any.
-    pub current_url: Option<String>,
-    /// Verdict of the most recently navigated page, if any.
-    pub verdict: Option<String>,
-    /// RFC 3339 UTC timestamp when this instance was launched.
-    pub created_at: String,
-}
-
-enum InstanceCmd {
-    Navigate {
-        url: String,
-        max_iter: u8,
-        reply: oneshot::Sender<Result<PageSnapshot, HostError>>,
-    },
-    Evaluate {
-        js: String,
-        reply: oneshot::Sender<Result<String, HostError>>,
-    },
-    Content {
-        reply: oneshot::Sender<Result<String, HostError>>,
-    },
-    QueryText {
-        selector: String,
-        reply: oneshot::Sender<Result<Option<String>, HostError>>,
-    },
-    ExportState {
-        reply: oneshot::Sender<Result<PersistedState, HostError>>,
-    },
-    ImportState {
-        state: PersistedState,
-        reply: oneshot::Sender<Result<(), HostError>>,
-    },
-    Shutdown,
-}
-
-/// `Send + Sync` handle to a single isolated browser instance backed by a
-/// dedicated V8 OS thread.
-pub struct InstanceHandle {
-    instance_id: String,
-    profile_id: Option<String>,
-    info: Arc<RwLock<InstanceInfo>>,
-    tx: mpsc::UnboundedSender<InstanceCmd>,
-    thread: Mutex<Option<JoinHandle<()>>>,
-}
-
-impl std::fmt::Debug for InstanceHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InstanceHandle")
-            .field("instance_id", &self.instance_id)
-            .field("profile_id", &self.profile_id)
-            .finish()
-    }
-}
-
-impl InstanceHandle {
-    /// Return this instance's unique identifier.
-    pub fn id(&self) -> &str {
-        &self.instance_id
-    }
-
-    /// Return the bound profile ID, if any.
-    pub fn profile_id(&self) -> Option<&str> {
-        self.profile_id.as_deref()
-    }
-
-    /// Return a current snapshot of this instance's metadata and last navigation.
-    pub fn info(&self) -> InstanceInfo {
-        self.info.read().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    /// Navigate this instance's isolated browser to `url`.
-    pub async fn navigate(&self, url: &str, max_iter: u8) -> Result<PageSnapshot, HostError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(InstanceCmd::Navigate {
-                url: url.to_string(),
-                max_iter,
-                reply,
-            })
-            .map_err(|_| HostError::Disconnected)?;
-        rx.await.map_err(|_| HostError::Disconnected)?
-    }
-
-    /// Evaluate JavaScript against the instance's active page.
-    pub async fn evaluate(&self, js: &str) -> Result<String, HostError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(InstanceCmd::Evaluate {
-                js: js.to_string(),
-                reply,
-            })
-            .map_err(|_| HostError::Disconnected)?;
-        rx.await.map_err(|_| HostError::Disconnected)?
-    }
-
-    /// Return the serialized HTML content of the instance's active page.
-    pub async fn content(&self) -> Result<String, HostError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(InstanceCmd::Content { reply })
-            .map_err(|_| HostError::Disconnected)?;
-        rx.await.map_err(|_| HostError::Disconnected)?
-    }
-
-    /// Query `document.querySelector(selector)?.textContent` on the active page.
-    pub async fn query_text(&self, selector: &str) -> Result<Option<String>, HostError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(InstanceCmd::QueryText {
-                selector: selector.to_string(),
-                reply,
-            })
-            .map_err(|_| HostError::Disconnected)?;
-        rx.await.map_err(|_| HostError::Disconnected)?
-    }
-
-    /// Export the instance's live cookies, `localStorage`, and `IndexedDB`.
-    pub async fn export_state(&self) -> Result<PersistedState, HostError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(InstanceCmd::ExportState { reply })
-            .map_err(|_| HostError::Disconnected)?;
-        rx.await.map_err(|_| HostError::Disconnected)?
-    }
-
-    /// Import cookies, `localStorage`, and `IndexedDB` into this instance.
-    pub async fn import_state(&self, state: PersistedState) -> Result<(), HostError> {
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(InstanceCmd::ImportState { state, reply })
-            .map_err(|_| HostError::Disconnected)?;
-        rx.await.map_err(|_| HostError::Disconnected)?
-    }
-
-    /// Signal the instance's V8 thread to shut down and join it asynchronously
-    /// without blocking a Tokio worker thread.
-    async fn shutdown_and_join(&self) {
-        let _ = self.tx.send(InstanceCmd::Shutdown);
-        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(handle) = handle {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = handle.join();
-            })
-            .await;
-        }
-    }
-}
-
-impl Drop for InstanceHandle {
-    fn drop(&mut self) {
-        let _ = self.tx.send(InstanceCmd::Shutdown);
-        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(handle) = handle {
-            if handle.thread().id() != std::thread::current().id() {
-                let _ = handle.join();
-            }
-        }
-    }
-}
+pub use handle::InstanceHandle;
+pub use types::{CreateInstanceRequest, InstanceInfo, V8_THREAD_STACK_SIZE};
 
 struct ManagerState {
     instances: HashMap<String, Arc<InstanceHandle>>,
@@ -257,6 +41,10 @@ struct ManagerState {
     /// concurrent `create_instance` calls cannot breach `max_instances` or
     /// collide on the same ID.
     pending: HashSet<String>,
+    /// Profile IDs currently being provisioned (before their `InstanceHandle`
+    /// is committed into `instances`) so concurrent `create_instance` calls or
+    /// profile deletions cannot race an in-flight launch.
+    pending_profiles: HashSet<String>,
 }
 
 struct ManagerInner {
@@ -266,19 +54,24 @@ struct ManagerInner {
     state: RwLock<ManagerState>,
 }
 
-/// RAII reservation removing an instance ID from `pending` if provisioning
-/// fails or the future is dropped/cancelled mid-await.
+/// RAII reservation removing an instance ID (and optional pending profile ID)
+/// if provisioning fails or the future is dropped/cancelled mid-await.
 struct PendingSlotGuard {
     inner: Arc<ManagerInner>,
     instance_id: Option<String>,
+    profile_id: Option<String>,
 }
 
 impl PendingSlotGuard {
     fn commit(mut self, handle: Arc<InstanceHandle>) -> InstanceInfo {
         let id = self.instance_id.take().expect("slot already committed");
+        let pid = self.profile_id.take();
         let info = handle.info();
         let mut guard = self.inner.state.write().unwrap_or_else(|e| e.into_inner());
         guard.pending.remove(&id);
+        if let Some(pid) = pid {
+            guard.pending_profiles.remove(&pid);
+        }
         guard.instances.insert(id, handle);
         info
     }
@@ -289,6 +82,9 @@ impl Drop for PendingSlotGuard {
         if let Some(id) = self.instance_id.take() {
             let mut guard = self.inner.state.write().unwrap_or_else(|e| e.into_inner());
             guard.pending.remove(&id);
+            if let Some(pid) = self.profile_id.take() {
+                guard.pending_profiles.remove(&pid);
+            }
         }
     }
 }
@@ -351,6 +147,7 @@ impl InstanceManager {
                 state: RwLock::new(ManagerState {
                     instances: HashMap::new(),
                     pending: HashSet::new(),
+                    pending_profiles: HashSet::new(),
                 }),
             }),
         }
@@ -374,6 +171,17 @@ impl InstanceManager {
             .unwrap_or_else(|e| e.into_inner())
             .instances
             .len()
+    }
+
+    /// Return `true` if `profile_id` is currently bound to any active or
+    /// launching (in-flight) browser instance.
+    pub async fn is_profile_in_use(&self, profile_id: &str) -> bool {
+        let guard = self.inner.state.read().unwrap_or_else(|e| e.into_inner());
+        guard.pending_profiles.contains(profile_id)
+            || guard
+                .instances
+                .values()
+                .any(|h| h.profile_id() == Some(profile_id))
     }
 
     /// Launch a new isolated browser instance.
@@ -404,19 +212,35 @@ impl InstanceManager {
             None => generate_instance_id(),
         };
 
-        // Atomically check capacity + uniqueness and reserve a pending slot.
+        // Atomically check capacity, instance_id uniqueness, and profile_id
+        // exclusivity, then reserve both pending slots under the same write lock.
         let slot = {
             let mut guard = self.inner.state.write().unwrap_or_else(|e| e.into_inner());
             if guard.instances.contains_key(&instance_id) || guard.pending.contains(&instance_id) {
                 return Err(HostError::InstanceAlreadyExists(instance_id));
             }
+            if let Some(ref pid) = req.profile_id {
+                if guard.pending_profiles.contains(pid)
+                    || guard
+                        .instances
+                        .values()
+                        .any(|h| h.profile_id() == Some(pid.as_str()))
+                {
+                    return Err(HostError::ProfileInUse(pid.clone()));
+                }
+            }
             if guard.instances.len() + guard.pending.len() >= self.inner.max_instances {
                 return Err(HostError::MaxInstancesReached(self.inner.max_instances));
             }
             guard.pending.insert(instance_id.clone());
+            let reserved_pid = req.profile_id.clone();
+            if let Some(ref pid) = reserved_pid {
+                guard.pending_profiles.insert(pid.clone());
+            }
             PendingSlotGuard {
                 inner: self.inner.clone(),
                 instance_id: Some(instance_id.clone()),
+                profile_id: reserved_pid,
             }
         };
 
@@ -545,7 +369,13 @@ impl InstanceManager {
             .name(thread_name)
             .stack_size(V8_THREAD_STACK_SIZE)
             .spawn(move || {
-                instance_thread_loop(profile, instance_client, initial_state, thread_info, rx);
+                worker::instance_thread_loop(
+                    profile,
+                    instance_client,
+                    initial_state,
+                    thread_info,
+                    rx,
+                );
             })
             .map_err(|e| HostError::Engine(format!("failed to spawn instance thread: {e}")))?;
 
@@ -755,161 +585,6 @@ impl InstanceManager {
         }
         destroyed
     }
-}
-
-/// Main event loop for a single isolated browser instance OS thread.
-fn instance_thread_loop(
-    profile: StealthProfile,
-    client: HttpClient,
-    mut cached_state: PersistedState,
-    info: Arc<RwLock<InstanceInfo>>,
-    mut rx: mpsc::UnboundedReceiver<InstanceCmd>,
-) {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("failed to build instance Tokio runtime");
-    let local = tokio::task::LocalSet::new();
-
-    // Heap-box the outer loop future AND inner Page::navigate future so debug-
-    // build async state machines never push SP past V8's ~984 KB central-stack
-    // guard before JsRuntime::new() initializes the isolate.
-    local.block_on(
-        &rt,
-        Box::pin(async move {
-            let mut current: Option<crate::Page> = None;
-
-            while let Some(cmd) = rx.recv().await {
-                match cmd {
-                    InstanceCmd::Shutdown => {
-                        // Explicitly drop the Page inside the V8 thread before exit.
-                        drop(current.take());
-                        break;
-                    }
-                    InstanceCmd::Navigate {
-                        url,
-                        max_iter,
-                        reply,
-                    } => {
-                        // Capture the complete multi-origin state (including any
-                        // localStorage.clear() or IndexedDB deletions) before
-                        // dropping the previous V8 isolate.
-                        if let Some(mut prev) = current.take() {
-                            cached_state = Box::pin(prev.export_persisted_state(&client)).await;
-                            drop(prev);
-                        }
-
-                        let res = match Box::pin(crate::Page::navigate_with_client_and_state(
-                            &url,
-                            profile.clone(),
-                            client.clone(),
-                            Some(&cached_state),
-                            max_iter,
-                        ))
-                        .await
-                        {
-                            Ok(mut page) => {
-                                let verdict = page.challenge_verdict();
-                                let snap = PageSnapshot {
-                                    url: page.url().to_string(),
-                                    title: page.title(),
-                                    html: page.content(),
-                                    text: page.text_content(),
-                                    verdict: verdict.as_str().to_string(),
-                                    is_challenge: verdict.is_challenge(),
-                                };
-                                {
-                                    let mut meta = info.write().unwrap_or_else(|e| e.into_inner());
-                                    meta.current_url = Some(snap.url.clone());
-                                    meta.verdict = Some(snap.verdict.clone());
-                                }
-                                current = Some(page);
-                                Ok(snap)
-                            }
-                            Err(e) => Err(HostError::Engine(e.to_string())),
-                        };
-                        let _ = reply.send(res);
-                    }
-                    InstanceCmd::Evaluate { js, reply } => {
-                        let res = match current.as_mut() {
-                            Some(page) => page
-                                .evaluate(&js)
-                                .map_err(|e| HostError::Engine(e.to_string())),
-                            None => Err(HostError::NoPage),
-                        };
-                        let _ = reply.send(res);
-                    }
-                    InstanceCmd::Content { reply } => {
-                        let res = match current.as_mut() {
-                            Some(page) => Ok(page.content()),
-                            None => Err(HostError::NoPage),
-                        };
-                        let _ = reply.send(res);
-                    }
-                    InstanceCmd::QueryText { selector, reply } => {
-                        let res = match current.as_mut() {
-                            Some(page) => Ok(page.text_of(&selector)),
-                            None => Err(HostError::NoPage),
-                        };
-                        let _ = reply.send(res);
-                    }
-                    InstanceCmd::ExportState { reply } => {
-                        if let Some(page) = current.as_mut() {
-                            cached_state = Box::pin(page.export_persisted_state(&client)).await;
-                        } else {
-                            let cookies_arc = client.cookies();
-                            let jar = cookies_arc.lock().await;
-                            cached_state.cookies = jar.export_cookies();
-                        }
-                        let _ = reply.send(Ok(cached_state.clone()));
-                    }
-                    InstanceCmd::ImportState { state, reply } => {
-                        let res = if let Some(page) = current.as_mut() {
-                            let mut merged = Box::pin(page.export_persisted_state(&client)).await;
-                            merged.cookies.extend(state.cookies);
-                            for (origin, kv) in state.local_storage {
-                                if kv.is_empty() {
-                                    merged.local_storage.remove(&origin);
-                                } else {
-                                    merged.local_storage.insert(origin, kv);
-                                }
-                            }
-                            for (origin, snap) in state.indexed_db {
-                                merged.indexed_db.insert(origin, snap);
-                            }
-                            match Box::pin(page.import_persisted_state(&client, &merged)).await {
-                                Ok(()) => {
-                                    cached_state =
-                                        Box::pin(page.export_persisted_state(&client)).await;
-                                    Ok(())
-                                }
-                                Err(e) => Err(HostError::Engine(e.to_string())),
-                            }
-                        } else {
-                            {
-                                let cookies_arc = client.cookies();
-                                let mut jar = cookies_arc.lock().await;
-                                jar.import_cookies(&state.cookies);
-                                cached_state.cookies = jar.export_cookies();
-                            }
-                            for (origin, kv) in state.local_storage {
-                                if kv.is_empty() {
-                                    cached_state.local_storage.remove(&origin);
-                                } else {
-                                    cached_state.local_storage.insert(origin, kv);
-                                }
-                            }
-                            for (origin, snap) in state.indexed_db {
-                                cached_state.indexed_db.insert(origin, snap);
-                            }
-                            Ok(())
-                        };
-                        let _ = reply.send(res);
-                    }
-                }
-            }
-        }),
-    );
 }
 
 fn validate_instance_id(id: &str) -> Result<(), HostError> {

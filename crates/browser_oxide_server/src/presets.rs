@@ -52,11 +52,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_known_presets_resolve() {
+    fn all_known_presets_resolve_and_validate() {
         for name in KNOWN_PRESETS {
+            let profile = resolve_preset(name)
+                .unwrap_or_else(|| panic!("expected preset '{name}' to resolve"));
             assert!(
-                resolve_preset(name).is_some(),
-                "expected preset '{name}' to resolve"
+                profile.validate().is_ok(),
+                "expected preset '{name}' to pass StealthProfile::validate(), got {:?}",
+                profile.validate()
             );
         }
     }

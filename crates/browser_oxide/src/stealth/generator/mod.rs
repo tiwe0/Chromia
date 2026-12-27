@@ -268,14 +268,28 @@ impl FingerprintGenerator {
         let mut implied_os_from_device: BTreeSet<&'static str> = BTreeSet::new();
 
         // 1. Device constraints.
+        // Expand every requested device token into the union of OS families it
+        // allows so mixed filters like `devices: ["desktop", "mobile_android"]`
+        // + `operating_systems: ["windows"]` intersect cleanly without falsely
+        // dropping desktop OSes.
         if !constraints.devices.is_empty() {
             let mut want_devices = BTreeSet::new();
             for raw in &constraints.devices {
                 let lower = raw.trim().to_ascii_lowercase();
-                if lower == "mobile_android" || lower == "mobileandroid" {
-                    implied_os_from_device.insert("android");
-                } else if lower == "mobile_ios" || lower == "mobileios" {
-                    implied_os_from_device.insert("ios");
+                match lower.as_str() {
+                    "desktop" | "pc" | "laptop" => {
+                        implied_os_from_device.extend(["windows", "macos", "linux"]);
+                    }
+                    "mobile" | "phone" | "smartphone" => {
+                        implied_os_from_device.extend(["android", "ios"]);
+                    }
+                    "mobile_android" | "mobileandroid" => {
+                        implied_os_from_device.insert("android");
+                    }
+                    "mobile_ios" | "mobileios" => {
+                        implied_os_from_device.insert("ios");
+                    }
+                    _ => {}
                 }
                 let Some(canon) = consistency::canonical_device(raw) else {
                     return Err(GeneratorError::UnsatisfiableConstraints(format!(
@@ -451,6 +465,15 @@ fn locale_matches_any(node_value: &str, requested: &[String]) -> bool {
     })
 }
 
+fn device_constraint_matches(raw: &str, device_category: &str, os_family: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "mobile_android" | "mobileandroid" => device_category == "mobile" && os_family == "android",
+        "mobile_ios" | "mobileios" => device_category == "mobile" && os_family == "ios",
+        _ => consistency::canonical_device(raw).is_some_and(|d| d == device_category),
+    }
+}
+
 fn verify_constraints_honored(
     constraints: &GeneratorConstraints,
     metadata: &FingerprintMetadata,
@@ -459,12 +482,11 @@ fn verify_constraints_honored(
         let ok = constraints
             .devices
             .iter()
-            .filter_map(|d| consistency::canonical_device(d))
-            .any(|d| d == metadata.device_category);
+            .any(|d| device_constraint_matches(d, &metadata.device_category, &metadata.os_family));
         if !ok {
             return Err(GeneratorError::UnsatisfiableConstraints(format!(
-                "resolved device '{}' does not satisfy {:?}",
-                metadata.device_category, constraints.devices
+                "resolved device '{}' / OS '{}' does not satisfy {:?}",
+                metadata.device_category, metadata.os_family, constraints.devices
             )));
         }
     }

@@ -683,3 +683,69 @@ fn rejects_malformed_external_networks_gracefully() {
         Err(GeneratorError::Io(_))
     ));
 }
+
+#[test]
+fn mixed_device_and_os_constraints_work_without_false_rejection() {
+    let gen = FingerprintGenerator::default_bayesian();
+
+    // Mixed `devices: ["desktop", "mobile_android"]` + `operating_systems: ["windows"]`
+    // must succeed with Windows desktop instead of intersecting against `{"android"}` alone.
+    let fp = gen
+        .generate(
+            &GeneratorConstraints::default()
+                .with_devices(["desktop", "mobile_android"])
+                .with_operating_systems(["windows"])
+                .with_seed(42),
+        )
+        .expect("desktop + mobile_android narrowed to windows must succeed");
+    assert_eq!(fp.profile.os_name, "Windows");
+    assert_eq!(fp.profile.device_class, DeviceClass::Desktop);
+
+    // Mixed `devices: ["desktop", "mobile_android"]` without OS filter must allow
+    // desktop OSes and Android while excluding iOS.
+    for seed in 1..=40 {
+        let fp = gen
+            .generate(
+                &GeneratorConstraints::default()
+                    .with_devices(["desktop", "mobile_android"])
+                    .with_seed(seed),
+            )
+            .expect("mixed desktop + mobile_android sample");
+        assert_ne!(fp.profile.os_name, "iOS");
+    }
+
+    // Conflicting `devices: ["desktop", "mobile_android"]` + `operating_systems: ["ios"]`
+    // must still fail cleanly.
+    let err = gen
+        .generate(
+            &GeneratorConstraints::default()
+                .with_devices(["desktop", "mobile_android"])
+                .with_operating_systems(["ios"]),
+        )
+        .expect_err("ios conflicts with desktop + mobile_android");
+    assert!(matches!(err, GeneratorError::UnsatisfiableConstraints(_)));
+}
+
+#[test]
+fn overflowing_external_screen_dimensions_fall_back_safely() {
+    // 2^32 + 1280 = 4294968576 would truncate to 1280 under `as u32`; with
+    // `u32::try_from` it must be rejected and fall back to the default Windows screen.
+    let json = r#"{
+        "nodes": [
+            { "name": "device", "parentNames": [], "conditionalProbabilities": { "desktop": 1.0 } },
+            { "name": "os", "parentNames": [], "conditionalProbabilities": { "windows": 1.0 } },
+            { "name": "browser", "parentNames": [], "conditionalProbabilities": { "chrome": 1.0 } },
+            {
+                "name": "screen",
+                "parentNames": [],
+                "conditionalProbabilities": {
+                    "*STRINGIFIED*{\"width\":4294968576,\"height\":1080}": 1.0
+                }
+            }
+        ]
+    }"#;
+    let gen = FingerprintGenerator::from_network_json(json).expect("valid network");
+    let fp = gen.generate_for_seed(1).expect("falls back cleanly");
+    assert_eq!(fp.profile.screen_width, 1920);
+    assert_eq!(fp.profile.screen_height, 1080);
+}

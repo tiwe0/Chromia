@@ -144,7 +144,7 @@
             url = url || globalThis.location?.href;
             if (!url || url === "about:blank") return;
             const cookieStr = await ops.op_cookie_get(url);
-            if (!globalThis.__jsCookies) globalThis.__jsCookies = {};
+            if (!globalThis.__jsCookies) globalThis.__jsCookies = Object.create(null);
             if (!cookieStr) return;
             for (const pair of cookieStr.split(";")) {
                 const eq = pair.indexOf("=");

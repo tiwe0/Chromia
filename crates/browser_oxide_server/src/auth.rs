@@ -65,8 +65,8 @@ fn extract_bearer_header(req: &Request) -> Option<&str> {
     }
 }
 
-/// Extracts `?token=<token>` from query parameters (allowed for WebSocket upgrade routes
-/// where browser clients cannot attach custom Authorization headers).
+/// Extracts and percent-decodes `?token=<token>` from query parameters (allowed for
+/// WebSocket upgrade routes where browser clients cannot attach custom Authorization headers).
 fn extract_ws_query_token(req: &Request) -> Option<String> {
     let path = req.uri().path();
     if path != "/ws" && !path.starts_with("/ws/") {
@@ -76,11 +76,46 @@ fn extract_ws_query_token(req: &Request) -> Option<String> {
     for pair in query.split('&') {
         if let Some((key, val)) = pair.split_once('=') {
             if key == "token" && !val.is_empty() {
-                return Some(val.to_string());
+                let decoded = percent_decode_utf8(val)?;
+                if !decoded.is_empty() {
+                    return Some(decoded);
+                }
             }
         }
     }
     None
+}
+
+/// RFC 3986 percent-decoding into UTF-8 (handles `%2B`, `%2F`, `%3D`, etc. for
+/// base64 or special-character bearer tokens; rejects malformed escapes and non-UTF-8).
+fn percent_decode_utf8(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = decode_hex_nibble(bytes[i + 1])?;
+            let lo = decode_hex_nibble(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn decode_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Axum middleware enforcing Bearer authentication when `api_token` is configured.
@@ -130,5 +165,20 @@ mod tests {
         assert!(cfg.is_enabled());
         assert!(cfg.verify("my-secret"));
         assert!(!cfg.verify("wrong"));
+    }
+
+    #[test]
+    fn percent_decode_handles_base64_and_rejects_malformed() {
+        assert_eq!(
+            percent_decode_utf8("abc%2Bdef%2Fghi%3D").as_deref(),
+            Some("abc+def/ghi=")
+        );
+        assert_eq!(
+            percent_decode_utf8("plain+token/ok=").as_deref(),
+            Some("plain+token/ok=")
+        );
+        assert!(percent_decode_utf8("truncated%2").is_none());
+        assert!(percent_decode_utf8("invalid%ZZhex").is_none());
+        assert!(percent_decode_utf8("bad%FFutf8").is_none());
     }
 }

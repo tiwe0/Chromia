@@ -1,252 +1,15 @@
-//! Offline integration tests for persistent browser profiles (`ProfileConfig`,
-//! `FsProfileStore`, `PersistedState`, `ProfileBundle`) and full browser-restart
-//! round-tripping of cookies (`Set-Cookie` + `document.cookie`), `localStorage`,
-//! and `IndexedDB`.
+//! Full browser-restart persistence round-trip tests (cookies, `localStorage`,
+//! `IndexedDB`, multi-origin preservation, bundle export/import, nested keyPath
+//! `autoIncrement`, and malformed snapshot resilience).
 
+use crate::fixtures::{spawn_test_server, temp_dir, RouteResponse};
 use browser_oxide::net::HttpClient;
 use browser_oxide::profile_store::{
     origin_key, FsProfileStore, PersistedState, ProfileBundle, ProfileConfig,
-    ProfileStorageBackend, ProfileStoreError,
 };
 use browser_oxide::stealth::presets;
 use browser_oxide::Page;
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-
-static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
-
-fn temp_dir(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "browser_oxide_profile_persist_{label}_{}_{}",
-        std::process::id(),
-        DIR_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
-struct RecordedRequest {
-    path: String,
-    cookie_header: Option<String>,
-}
-
-/// Spawn a minimal local HTTP/1.1 server that records incoming request paths +
-/// `Cookie` headers and serves route-specific HTML / `Set-Cookie` responses.
-async fn spawn_test_server(
-    routes: HashMap<String, (Vec<String>, String)>,
-) -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let recorded_clone = recorded.clone();
-    let routes = Arc::new(routes);
-
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let recorded = recorded_clone.clone();
-            let routes = routes.clone();
-            tokio::spawn(async move {
-                let mut buf = Vec::with_capacity(2048);
-                let mut tmp = [0u8; 1024];
-                loop {
-                    let Ok(n) = stream.read(&mut tmp).await else {
-                        return;
-                    };
-                    if n == 0 {
-                        return;
-                    }
-                    buf.extend_from_slice(&tmp[..n]);
-                    if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 16384 {
-                        break;
-                    }
-                }
-                let req_text = String::from_utf8_lossy(&buf);
-                let first_line = req_text.lines().next().unwrap_or("");
-                let path = first_line
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap_or("/")
-                    .to_string();
-
-                let cookie_header = req_text.lines().find_map(|line| {
-                    let (k, v) = line.split_once(':')?;
-                    if k.trim().eq_ignore_ascii_case("cookie") {
-                        Some(v.trim().to_string())
-                    } else {
-                        None
-                    }
-                });
-
-                recorded.lock().unwrap().push(RecordedRequest {
-                    path: path.clone(),
-                    cookie_header,
-                });
-
-                let (set_cookies, body) = routes.get(&path).cloned().unwrap_or_else(|| {
-                    (
-                        Vec::new(),
-                        "<html><body><h1>Not Found</h1></body></html>".to_string(),
-                    )
-                });
-
-                let mut resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n",
-                    body.len()
-                );
-                for sc in set_cookies {
-                    resp.push_str(&format!("Set-Cookie: {sc}\r\n"));
-                }
-                resp.push_str("\r\n");
-                resp.push_str(&body);
-                let _ = stream.write_all(resp.as_bytes()).await;
-                let _ = stream.shutdown().await;
-            });
-        }
-    });
-
-    (format!("http://127.0.0.1:{port}"), recorded)
-}
-
-#[test]
-fn profile_store_crud_and_path_traversal_rejection() {
-    let root = temp_dir("crud");
-    let store = FsProfileStore::open(&root).unwrap();
-
-    let cfg1 = ProfileConfig::with_derived_seeds("US Chrome", 1001, presets::chrome_148_windows())
-        .with_id("env_us_01")
-        .with_proxy(Some("socks5://user:pass@127.0.0.1:1080".to_string()))
-        .with_auto_calibrate_geo(true)
-        .with_notes(Some("Primary US storefront profile".to_string()))
-        .with_tags(vec!["us".to_string(), "chrome".to_string()]);
-
-    let cfg2 = ProfileConfig::with_derived_seeds("Mac Chrome", 2002, presets::chrome_148_macos())
-        .with_id("env-mac-02");
-
-    let created1 = store.create(&cfg1).unwrap();
-    let created2 = store.create(&cfg2).unwrap();
-    assert_eq!(created1.id, "env_us_01");
-    assert_eq!(created2.id, "env-mac-02");
-    assert_eq!(created1.seed, 1001);
-    assert!(created1.auto_calibrate_geo);
-
-    // Verify per-profile isolated directory and all 4 JSON files exist on disk.
-    let dir1 = root.join("env_us_01");
-    assert!(dir1.join("profile.json").exists());
-    assert!(dir1.join("cookies.json").exists());
-    assert!(dir1.join("local_storage.json").exists());
-    assert!(dir1.join("indexed_db.json").exists());
-
-    // Duplicate create is rejected.
-    assert!(matches!(
-        store.create(&cfg1),
-        Err(ProfileStoreError::AlreadyExists(_))
-    ));
-
-    // List returns both profiles.
-    let listed = store.list().unwrap();
-    assert_eq!(listed.len(), 2);
-
-    // Also exercise trait-object dispatch via `dyn ProfileStorageBackend`.
-    let backend: &dyn ProfileStorageBackend = &store;
-    assert_eq!(backend.list().unwrap().len(), 2);
-
-    // Update preserves created_at and persists mutations.
-    let mut updated_req = store.get("env_us_01").unwrap();
-    updated_req.name = "US Chrome Updated".to_string();
-    updated_req.tags.push("vip".to_string());
-    let updated = store.update(&updated_req).unwrap();
-    assert_eq!(updated.name, "US Chrome Updated");
-    assert_eq!(updated.created_at, created1.created_at);
-    assert_eq!(store.get("env_us_01").unwrap().tags.len(), 3);
-
-    // Path traversal & invalid IDs are rejected everywhere.
-    for bad_id in [
-        "",
-        ".",
-        "..",
-        "../outside",
-        "env_us_01/../env-mac-02",
-        "a/b",
-        "a\\b",
-        "/etc/passwd",
-        "-bad",
-        "has space",
-        "null\0id",
-    ] {
-        let mut bad_cfg = cfg1.clone();
-        bad_cfg.id = bad_id.to_string();
-        assert!(
-            matches!(
-                store.create(&bad_cfg),
-                Err(ProfileStoreError::InvalidProfileId(_))
-            ),
-            "create should reject '{bad_id}'"
-        );
-        assert!(
-            matches!(
-                store.get(bad_id),
-                Err(ProfileStoreError::InvalidProfileId(_))
-            ),
-            "get should reject '{bad_id}'"
-        );
-        assert!(
-            matches!(
-                store.delete(bad_id),
-                Err(ProfileStoreError::InvalidProfileId(_))
-            ),
-            "delete should reject '{bad_id}'"
-        );
-        assert!(
-            matches!(
-                store.load_state(bad_id),
-                Err(ProfileStoreError::InvalidProfileId(_))
-            ),
-            "load_state should reject '{bad_id}'"
-        );
-        assert!(
-            matches!(
-                store.save_state(bad_id, &PersistedState::default()),
-                Err(ProfileStoreError::InvalidProfileId(_))
-            ),
-            "save_state should reject '{bad_id}'"
-        );
-    }
-
-    // Invalid fingerprint or proxy is rejected.
-    let mut invalid_fp = cfg1.clone().with_id("invalid-fp-01");
-    invalid_fp.fingerprint.cpu_cores = 0;
-    assert!(matches!(
-        store.create(&invalid_fp),
-        Err(ProfileStoreError::InvalidFingerprint(_))
-    ));
-
-    let invalid_proxy = cfg1
-        .clone()
-        .with_id("invalid-proxy-01")
-        .with_proxy(Some("ftp://proxy.local:21".to_string()));
-    assert!(matches!(
-        store.create(&invalid_proxy),
-        Err(ProfileStoreError::InvalidConfig(_))
-    ));
-
-    // Delete removes the directory completely.
-    store.delete("env_us_01").unwrap();
-    assert!(!dir1.exists());
-    assert!(matches!(
-        store.get("env_us_01"),
-        Err(ProfileStoreError::NotFound(_))
-    ));
-    assert_eq!(store.list().unwrap().len(), 1);
-
-    let _ = std::fs::remove_dir_all(&root);
-}
 
 #[tokio::test]
 async fn full_browser_restart_round_trip_cookies_local_storage_indexeddb() {
@@ -340,15 +103,18 @@ async fn full_browser_restart_round_trip_cookies_local_storage_indexeddb() {
     let mut routes = HashMap::new();
     routes.insert(
         "/set".to_string(),
-        (
+        RouteResponse::html(
             vec![
                 "srv_session=tok_srv_1; Path=/".to_string(),
                 "secret_http=http_only_val; Path=/; HttpOnly".to_string(),
             ],
-            set_html.to_string(),
+            set_html,
         ),
     );
-    routes.insert("/verify".to_string(), (Vec::new(), verify_html.to_string()));
+    routes.insert(
+        "/verify".to_string(),
+        RouteResponse::html(Vec::new(), verify_html),
+    );
 
     let (base_url, recorded) = spawn_test_server(routes).await;
     let origin = origin_key(&base_url).unwrap();
@@ -489,9 +255,9 @@ async fn live_import_persisted_state_and_multi_origin_preservation() {
     let mut routes = HashMap::new();
     routes.insert(
         "/".to_string(),
-        (
+        RouteResponse::html(
             Vec::new(),
-            "<html><body><div id=\"ok\">ready</div></body></html>".to_string(),
+            "<html><body><div id=\"ok\">ready</div></body></html>",
         ),
     );
     let (base_url, _) = spawn_test_server(routes).await;
@@ -563,76 +329,84 @@ async fn live_import_persisted_state_and_multi_origin_preservation() {
 }
 
 #[tokio::test]
-async fn idb_hooks_do_not_leak_enumerable_window_properties() {
+async fn indexeddb_nested_keypath_autoincrement_and_duplicate_store_resilience() {
     let mut page = Page::from_html(
-        "<html><body></body></html>",
+        r#"<html><body><div id="out">pending</div><script>
+            (async () => {
+                const req = indexedDB.open("nested_db", 1);
+                req.onupgradeneeded = () => {
+                    req.result.createObjectStore("docs", { keyPath: "meta.id", autoIncrement: true });
+                };
+                await new Promise((r) => { req.onsuccess = r; });
+                const db = req.result;
+                const tx = db.transaction("docs", "readwrite");
+                const txDone = new Promise((r) => { tx.oncomplete = r; });
+                const docs = tx.objectStore("docs");
+                const k1 = new Promise((r) => { const p = docs.put({ meta: { tag: "first" } }); p.onsuccess = () => r(p.result); });
+                const k2 = new Promise((r) => { const p = docs.add({ label: "second" }); p.onsuccess = () => r(p.result); });
+                const [id1, id2] = await Promise.all([k1, k2]);
+                const all = await new Promise((r) => { const g = docs.getAll(); g.onsuccess = () => r(g.result); });
+                await txDone;
+                document.getElementById("out").textContent = JSON.stringify({ id1, id2, all });
+            })();
+        </script></body></html>"#,
         Some(presets::chrome_148_windows()),
     )
     .await
     .unwrap();
 
-    // Non-enumerable: must NOT appear in Object.keys(window) or for..in.
-    let leaked_keys = page
-        .evaluate(
-            r#"(() => {
-                const enumKeys = Object.keys(window);
-                const forInKeys = [];
-                for (const k in window) forInKeys.push(k);
-                const bad = ['__exportIndexedDB', '__importIndexedDB', '_browser_oxide'];
-                return JSON.stringify({
-                    inObjectKeys: bad.filter((k) => enumKeys.includes(k)),
-                    inForIn: bad.filter((k) => forInKeys.includes(k)),
-                    hasExport: typeof globalThis.__exportIndexedDB === 'function',
-                    hasImport: typeof globalThis.__importIndexedDB === 'function',
-                    descEnum: Object.getOwnPropertyDescriptor(globalThis, '__exportIndexedDB')?.enumerable,
-                });
-            })()"#,
-        )
-        .unwrap();
+    let out: serde_json::Value = serde_json::from_str(&page.text_of("#out").unwrap()).unwrap();
+    assert_eq!(out["id1"], 1);
+    assert_eq!(out["id2"], 2);
+    assert_eq!(out["all"][0]["meta"]["id"], 1);
+    assert_eq!(out["all"][0]["meta"]["tag"], "first");
+    assert_eq!(out["all"][1]["meta"]["id"], 2);
+    assert_eq!(out["all"][1]["label"], "second");
 
-    let v: serde_json::Value = serde_json::from_str(&leaked_keys).unwrap();
-    assert_eq!(v["inObjectKeys"], serde_json::json!([]));
-    assert_eq!(v["inForIn"], serde_json::json!([]));
-    assert_eq!(v["hasExport"], true);
-    assert_eq!(v["hasImport"], true);
-    assert_eq!(v["descEnum"], false);
-}
+    // Malformed snapshot with duplicate store names must not abort import.
+    let malformed = serde_json::json!({
+        "version": 1,
+        "databases": [{
+            "name": "dup_db",
+            "version": 1,
+            "stores": [
+                {
+                    "name": "items",
+                    "keyPath": "id",
+                    "autoIncrement": false,
+                    "nextKey": 1,
+                    "indexes": [],
+                    "records": [{ "key": 1, "value": { "id": 1, "v": "first" } }]
+                },
+                {
+                    "name": "items",
+                    "keyPath": "id",
+                    "autoIncrement": false,
+                    "nextKey": 1,
+                    "indexes": [],
+                    "records": [{ "key": 2, "value": { "id": 2, "v": "dup" } }]
+                },
+                {
+                    "name": "after_dup",
+                    "keyPath": "id",
+                    "autoIncrement": false,
+                    "nextKey": 1,
+                    "indexes": [],
+                    "records": [{ "key": 9, "value": { "id": 9, "v": "ok" } }]
+                }
+            ]
+        }]
+    });
+    page.event_loop()
+        .runtime_mut()
+        .import_indexed_db(&malformed)
+        .expect("duplicate store name in snapshot must be skipped, not abort");
 
-#[tokio::test]
-async fn set_cookie_proto_name_does_not_pollute_object_prototype() {
-    let mut routes = HashMap::new();
-    routes.insert(
-        "/".to_string(),
-        (
-            vec!["__proto__=polluted; Path=/".to_string()],
-            "<html><body>ok</body></html>".to_string(),
-        ),
-    );
-    let (base_url, _) = spawn_test_server(routes).await;
-
-    let profile = presets::chrome_148_windows();
-    let client = HttpClient::new_isolated(&profile, None).unwrap();
-    let mut page = Page::navigate_with_client(&base_url, profile, client, 1)
-        .await
-        .unwrap();
-
-    let res = page
-        .evaluate(
-            r#"JSON.stringify({
-                nullProto: Object.getPrototypeOf(globalThis.__jsCookies) === null,
-                cookieStr: document.cookie,
-                protoClean: ({}).polluted === undefined,
-            })"#,
-        )
-        .unwrap();
-    let v: serde_json::Value = serde_json::from_str(&res).unwrap();
-    assert_eq!(v["nullProto"], true);
-    assert_eq!(v["protoClean"], true);
-    assert!(
-        v["cookieStr"]
-            .as_str()
-            .unwrap_or("")
-            .contains("__proto__=polluted"),
-        "expected __proto__ cookie to be stored safely as a data property: {res}"
-    );
+    let exported = page.event_loop().runtime_mut().export_indexed_db().unwrap();
+    let stores = exported["databases"][0]["stores"].as_array().unwrap();
+    assert_eq!(stores.len(), 2);
+    assert_eq!(stores[0]["name"], "items");
+    assert_eq!(stores[0]["records"][0]["value"]["v"], "first");
+    assert_eq!(stores[1]["name"], "after_dup");
+    assert_eq!(stores[1]["records"][0]["value"]["v"], "ok");
 }

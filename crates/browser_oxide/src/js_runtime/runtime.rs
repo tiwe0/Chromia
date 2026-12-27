@@ -190,15 +190,21 @@ pub fn create_runtime_with_signals(
     state.update_cached_rules();
 
     // P2 — ES-module loader for document `<script type="module">`. Resolves
-    // relative specifiers + fetches the import graph through the shared HTTP
-    // session (cookie/profile-consistent with the nav). Built before
-    // `stealth_profile` is moved into StealthState below. Without it, module
-    // SPA bundles throw SyntaxError and are dropped (the thin-render gap).
+    // relative specifiers + fetches the import graph through the active HTTP
+    // client (honoring per-instance isolated cookie jars and proxies when
+    // `options.http_client` is supplied, falling back to the shared session
+    // otherwise). Built before `stealth_profile` is moved into StealthState
+    // below. Without it, module SPA bundles throw SyntaxError and are dropped.
     let module_loader: Option<std::rc::Rc<dyn deno_core::ModuleLoader>> =
         options.stealth_profile.as_ref().map(|p| {
-            std::rc::Rc::new(crate::js_runtime::module_loader::BrowserModuleLoader::new(
-                p.clone(),
-            )) as std::rc::Rc<dyn deno_core::ModuleLoader>
+            let loader = match options.http_client.clone() {
+                Some(client) => crate::js_runtime::module_loader::BrowserModuleLoader::with_client(
+                    p.clone(),
+                    client,
+                ),
+                None => crate::js_runtime::module_loader::BrowserModuleLoader::new(p.clone()),
+            };
+            std::rc::Rc::new(loader) as std::rc::Rc<dyn deno_core::ModuleLoader>
         });
 
     // Install caller-provided isolated HttpClient when available so JS fetch()
@@ -333,6 +339,8 @@ pub fn create_runtime_with_signals(
             include_str!("js/interfaces_bootstrap.js"),
             "\n",
             include_str!("js/shared_apis_bootstrap.js"),
+            "\n",
+            include_str!("js/indexeddb_bootstrap.js"),
             "\n",
             include_str!("js/instances_bootstrap.js"),
             "\n",
@@ -541,6 +549,10 @@ pub fn create_worker_runtime(
     runtime
         .execute_script("<anonymous>", include_str!("js/shared_apis_bootstrap.js"))
         .expect("worker: shared_apis bootstrap failed");
+
+    runtime
+        .execute_script("<anonymous>", include_str!("js/indexeddb_bootstrap.js"))
+        .expect("worker: indexeddb bootstrap failed");
 
     runtime
         .execute_script("<anonymous>", include_str!("js/timer_bootstrap.js"))

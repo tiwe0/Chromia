@@ -1577,14 +1577,14 @@
             // Unified cookie jar: returns the mirror of net::cookies for this origin.
             // The mirror is refreshed synchronously on every page navigation and after
             // each fetch() response via _syncCookiesFromNet().
-            if (!globalThis.__jsCookies) globalThis.__jsCookies = {};
+            if (!globalThis.__jsCookies) globalThis.__jsCookies = Object.create(null);
             return Object.entries(globalThis.__jsCookies)
                 .map(([k, v]) => `${k}=${v}`)
                 .join("; ");
         }
         set cookie(val) {
             // Parse "name=value; path=/; ..." — update local mirror AND push to net::cookies.
-            if (!globalThis.__jsCookies) globalThis.__jsCookies = {};
+            if (!globalThis.__jsCookies) globalThis.__jsCookies = Object.create(null);
             const parts = String(val).split(";");
             const [name, ...rest] = (parts[0] || "").split("=");
             const key = name.trim();
