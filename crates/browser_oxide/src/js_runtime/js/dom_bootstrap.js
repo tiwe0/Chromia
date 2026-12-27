@@ -1157,6 +1157,7 @@
             enumerable: true, configurable: true,
         });
     };
+    _reflectStr(HTMLElement.prototype, 'lang');
     _reflectStr(HTMLInputElement.prototype, 'name');
     _reflectStr(HTMLInputElement.prototype, 'value');
     _reflectStr(HTMLInputElement.prototype, 'type', 'type', 'text');

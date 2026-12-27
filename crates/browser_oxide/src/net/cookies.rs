@@ -11,6 +11,33 @@ pub struct CookieJar {
     cookies: HashMap<String, HashMap<String, Cookie>>,
 }
 
+/// Serializable snapshot of a single cookie stored in a [`CookieJar`].
+///
+/// Captures all RFC 6265 attributes needed to round-trip cookies across
+/// browser restarts or transfer them between isolated [`CookieJar`]s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedCookie {
+    pub name: String,
+    pub value: String,
+    /// Effective storage domain (lowercased, without leading dot).
+    pub domain: String,
+    pub path: String,
+    /// Expiry as Unix timestamp in seconds (`None` = session cookie).
+    #[serde(default)]
+    pub expires: Option<u64>,
+    #[serde(default)]
+    pub secure: bool,
+    #[serde(default)]
+    pub http_only: bool,
+    /// Optional `SameSite` attribute (e.g. `"Lax"`, `"Strict"`, `"None"`).
+    #[serde(default)]
+    pub same_site: Option<String>,
+    /// True when the cookie was set without a `Domain=` attribute (matches
+    /// only the exact host).
+    #[serde(default)]
+    pub host_only: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Cookie {
     name: String,
@@ -23,17 +50,12 @@ struct Cookie {
     #[serde(default)]
     domain: Option<String>,
     secure: bool,
-    #[allow(
-        dead_code,
-        reason = "parsed cookie http_only attribute retained for completeness; not yet read"
-    )]
     http_only: bool,
     /// Expiry as unix timestamp, None = session cookie
-    #[allow(
-        dead_code,
-        reason = "parsed cookie expires attribute retained for completeness; not yet read"
-    )]
     expires: Option<u64>,
+    /// Optional SameSite attribute parsed from Set-Cookie.
+    #[serde(default)]
+    same_site: Option<String>,
 }
 
 impl CookieJar {
@@ -98,6 +120,7 @@ impl CookieJar {
         let request_domain = url.host_str()?.to_lowercase();
         let path = url.path();
         let is_secure = url.scheme() == "https";
+        let now = unix_now().max(0) as u64;
 
         let mut pairs = Vec::new();
 
@@ -109,6 +132,10 @@ impl CookieJar {
                 continue;
             }
             for cookie in cookies.values() {
+                // Skip expired cookies per RFC 6265.
+                if cookie.expires.is_some_and(|e| e <= now) {
+                    continue;
+                }
                 // Host-only cookies (no Domain= attribute parsed):
                 // only the exact request domain matches per RFC 6265.
                 if cookie.domain.is_none() && request_domain != *stored_domain {
@@ -128,6 +155,133 @@ impl CookieJar {
             None
         } else {
             Some(pairs.join("; "))
+        }
+    }
+
+    /// Get the `document.cookie`-visible cookie string for a given URL.
+    ///
+    /// Identical to [`Self::cookies_for`], except `HttpOnly` cookies are excluded
+    /// per RFC 6265 / HTML spec so JavaScript `document.cookie` never observes
+    /// `HttpOnly` credentials while outgoing HTTP requests still include them.
+    pub fn js_cookies_for(&self, url: &Url) -> Option<String> {
+        let request_domain = url.host_str()?.to_lowercase();
+        let path = url.path();
+        let is_secure = url.scheme() == "https";
+        let now = unix_now().max(0) as u64;
+
+        let mut pairs = Vec::new();
+        for (stored_domain, cookies) in &self.cookies {
+            if !domain_matches(&request_domain, stored_domain) {
+                continue;
+            }
+            for cookie in cookies.values() {
+                if cookie.http_only {
+                    continue;
+                }
+                if cookie.expires.is_some_and(|e| e <= now) {
+                    continue;
+                }
+                if cookie.domain.is_none() && request_domain != *stored_domain {
+                    continue;
+                }
+                if cookie.secure && !is_secure {
+                    continue;
+                }
+                if !path.starts_with(&cookie.path) {
+                    continue;
+                }
+                pairs.push(format!("{}={}", cookie.name, cookie.value));
+            }
+        }
+
+        if pairs.is_empty() {
+            None
+        } else {
+            Some(pairs.join("; "))
+        }
+    }
+
+    /// Export all non-expired cookies in this jar as a deterministically sorted
+    /// list of [`PersistedCookie`] snapshots.
+    pub fn export_cookies(&self) -> Vec<PersistedCookie> {
+        let now = unix_now().max(0) as u64;
+        let mut out = Vec::new();
+        for (stored_domain, bucket) in &self.cookies {
+            for cookie in bucket.values() {
+                if cookie.expires.is_some_and(|e| e <= now) {
+                    continue;
+                }
+                let host_only = cookie.domain.is_none();
+                let domain = cookie
+                    .domain
+                    .clone()
+                    .unwrap_or_else(|| stored_domain.clone());
+                out.push(PersistedCookie {
+                    name: cookie.name.clone(),
+                    value: cookie.value.clone(),
+                    domain,
+                    path: cookie.path.clone(),
+                    expires: cookie.expires,
+                    secure: cookie.secure,
+                    http_only: cookie.http_only,
+                    same_site: cookie.same_site.clone(),
+                    host_only,
+                });
+            }
+        }
+        out.sort_by(|a, b| {
+            a.domain
+                .cmp(&b.domain)
+                .then_with(|| a.path.cmp(&b.path))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        out
+    }
+
+    /// Import a slice of [`PersistedCookie`] snapshots into this jar.
+    ///
+    /// Expired entries delete any existing cookie with the same domain+name
+    /// (RFC 6265 deletion semantics) and are not inserted. Invalid entries with
+    /// an empty domain or empty name are silently ignored.
+    pub fn import_cookies(&mut self, cookies: &[PersistedCookie]) {
+        let now = unix_now().max(0) as u64;
+        for pc in cookies {
+            let store_domain = pc.domain.trim_start_matches('.').to_ascii_lowercase();
+            if store_domain.is_empty() || pc.name.is_empty() {
+                continue;
+            }
+            if pc.expires.is_some_and(|e| e <= now) {
+                if let Some(bucket) = self.cookies.get_mut(&store_domain) {
+                    bucket.remove(&pc.name);
+                    if bucket.is_empty() {
+                        self.cookies.remove(&store_domain);
+                    }
+                }
+                continue;
+            }
+            let path = if pc.path.is_empty() {
+                "/".to_string()
+            } else {
+                pc.path.clone()
+            };
+            let cookie = Cookie {
+                name: pc.name.clone(),
+                value: pc.value.clone(),
+                path,
+                domain: if pc.host_only {
+                    None
+                } else {
+                    Some(store_domain.clone())
+                },
+                secure: pc.secure,
+                http_only: pc.http_only,
+                expires: pc.expires,
+                same_site: pc.same_site.clone(),
+            };
+            self.cookies
+                .entry(store_domain)
+                .or_default()
+                .insert(cookie.name.clone(), cookie);
         }
     }
 
@@ -251,6 +405,7 @@ fn parse_set_cookie(header: &str, request_domain: &str, default_path: &str) -> O
     let mut domain: Option<String> = None;
     let mut secure = false;
     let mut http_only = false;
+    let mut same_site: Option<String> = None;
     // Parse Max-Age / Expires so the
     // jar can HONOR deletions. AWS-WAF's challenge.js deletes stale tokens
     // via `aws-waf-token=; expires=Thu, 01 Jan 1970 …` before setting the
@@ -304,6 +459,13 @@ fn parse_set_cookie(header: &str, request_domain: &str, default_path: &str) -> O
             }
             "secure" => secure = true,
             "httponly" => http_only = true,
+            "samesite" => {
+                if let Some(v) = attr_value {
+                    if !v.is_empty() {
+                        same_site = Some(v.to_string());
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -328,6 +490,7 @@ fn parse_set_cookie(header: &str, request_domain: &str, default_path: &str) -> O
         secure,
         http_only,
         expires,
+        same_site,
     })
 }
 
@@ -593,5 +756,54 @@ mod tests {
             &["sess=keepme; Path=/; Expires=Tue, 01 Jan 2999 00:00:01 GMT".to_string()],
         );
         assert_eq!(jar.cookies_for(&imdb).as_deref(), Some("sess=keepme"));
+    }
+
+    #[test]
+    fn export_and_import_cookies_round_trip_all_attributes() {
+        let mut jar1 = CookieJar::new();
+        let sub_url = Url::parse("https://app.example.com/dashboard").unwrap();
+        let parent_url = Url::parse("https://example.com/").unwrap();
+        let http_url = Url::parse("http://app.example.com/dashboard").unwrap();
+
+        jar1.set_cookies(
+            &sub_url,
+            &[
+                "host_tok=v1; Path=/; HttpOnly; SameSite=Strict".to_string(),
+                "dom_tok=v2; Domain=.example.com; Path=/; Secure; SameSite=Lax; Expires=Tue, 01 Jan 2999 00:00:01 GMT".to_string(),
+            ],
+        );
+
+        let exported = jar1.export_cookies();
+        assert_eq!(exported.len(), 2);
+
+        let host_c = exported.iter().find(|c| c.name == "host_tok").unwrap();
+        assert!(host_c.host_only);
+        assert!(host_c.http_only);
+        assert!(!host_c.secure);
+        assert_eq!(host_c.domain, "app.example.com");
+        assert_eq!(host_c.same_site.as_deref(), Some("Strict"));
+
+        let dom_c = exported.iter().find(|c| c.name == "dom_tok").unwrap();
+        assert!(!dom_c.host_only);
+        assert!(dom_c.secure);
+        assert_eq!(dom_c.domain, "example.com");
+        assert_eq!(dom_c.same_site.as_deref(), Some("Lax"));
+        assert!(dom_c.expires.is_some());
+
+        // Import into a brand-new jar and verify scoping & attributes match.
+        let mut jar2 = CookieJar::new();
+        jar2.import_cookies(&exported);
+
+        let sub_hdr = jar2.cookies_for(&sub_url).unwrap();
+        assert!(sub_hdr.contains("host_tok=v1"));
+        assert!(sub_hdr.contains("dom_tok=v2"));
+
+        // Host-only cookie must NOT leak to parent domain; domain cookie MUST carry.
+        assert_eq!(jar2.cookies_for(&parent_url).as_deref(), Some("dom_tok=v2"));
+        // Secure cookie must NOT be sent over plain HTTP; non-secure host cookie MUST.
+        assert_eq!(jar2.cookies_for(&http_url).as_deref(), Some("host_tok=v1"));
+
+        // Re-exporting produces identical snapshot.
+        assert_eq!(jar2.export_cookies(), exported);
     }
 }

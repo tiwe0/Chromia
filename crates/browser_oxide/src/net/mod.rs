@@ -9,6 +9,7 @@ pub mod compression;
 pub mod cookies;
 pub mod csp;
 pub mod error;
+pub mod geo_probe;
 pub mod h1_client;
 pub mod h2_client;
 pub mod h3_request;
@@ -225,9 +226,15 @@ pub struct HttpClient {
     /// h2 attempt on subsequent requests, halving the per-request handshake cost
     /// when a page makes many requests to such a host.
     h1_only_hosts: Arc<Mutex<HashSet<String>>>,
-    /// Resolved proxy config. `BROWSER_OXIDE_PROXY` env var overrides
-    /// `profile.proxy`. None = direct connect (the existing path). T1C.
+    /// Resolved proxy config. For legacy `new()`/`shared()` clients,
+    /// `BROWSER_OXIDE_PROXY` overrides `profile.proxy`. For isolated clients
+    /// built via [`HttpClient::new_isolated`] or [`HttpClient::with_proxy_config`],
+    /// this is strictly per-instance and never overridden by environment vars.
     proxy: Option<proxy::ProxyConfig>,
+    /// True for clients constructed via [`HttpClient::new_isolated`] or
+    /// [`HttpClient::with_proxy_config`]. Prevents any reads/writes to the
+    /// process-global `BROWSER_OXIDE_COOKIE_JAR` or `SharedSession`.
+    isolated: bool,
 }
 
 impl HttpClient {
@@ -254,6 +261,17 @@ impl HttpClient {
 
     pub fn alt_svc_cache(&self) -> AltSvcCache {
         self.alt_svc_cache.clone()
+    }
+
+    /// Borrow the active proxy configuration for this client, if any.
+    pub fn proxy_config(&self) -> Option<&proxy::ProxyConfig> {
+        self.proxy.as_ref()
+    }
+
+    /// Returns `true` if this client was built in strict per-instance isolation
+    /// mode (own cookie jar, own connection pools, no global env overrides).
+    pub fn is_isolated(&self) -> bool {
+        self.isolated
     }
 
     /// Connect TCP and apply profile-specific TCP fingerprinting (TTL).
@@ -341,6 +359,56 @@ impl HttpClient {
                     None
                 }
             },
+            isolated: false,
+        })
+    }
+
+    /// Create a completely isolated `HttpClient` for a single browser instance.
+    ///
+    /// - Owns a brand-new, private [`CookieJar`] (never reads or writes
+    ///   `BROWSER_OXIDE_COOKIE_JAR` or `SharedSession`).
+    /// - Owns private HTTP/2, QUIC, DNS, Alt-Svc, and Accept-CH pools.
+    /// - Resolves its proxy strictly as `proxy_override` > `profile.proxy` > `None`
+    ///   without consulting `BROWSER_OXIDE_PROXY`. Invalid proxy URLs return
+    ///   `Err` instead of silently falling back to a direct connection.
+    pub fn new_isolated(
+        profile: &StealthProfile,
+        proxy_override: Option<&str>,
+    ) -> Result<Self, NetError> {
+        let proxy_cfg =
+            proxy::ProxyConfig::resolve_isolated(proxy_override, profile.proxy.as_deref())?;
+        Self::with_proxy_config(profile, proxy_cfg)
+    }
+
+    /// Create a completely isolated `HttpClient` with an already-parsed
+    /// [`proxy::ProxyConfig`].
+    ///
+    /// Disables HTTP/3 (QUIC/UDP) whenever a TCP proxy is configured so UDP
+    /// packets can never bypass the proxy and leak the host IP.
+    pub fn with_proxy_config(
+        profile: &StealthProfile,
+        proxy: Option<proxy::ProxyConfig>,
+    ) -> Result<Self, NetError> {
+        let connector = tls::chrome_connector(profile)?;
+        let quic_client = if proxy.is_some() {
+            None
+        } else {
+            quic::QuicClient::new().ok()
+        };
+
+        Ok(Self {
+            tls_connector: Arc::new(connector),
+            profile: profile.clone(),
+            cookies: Arc::new(Mutex::new(CookieJar::new())),
+            pool: ConnectionPool::new(),
+            quic_pool: QuicPool::default(),
+            dns_cache: tcp::DnsCache::new(),
+            quic_client,
+            alt_svc_cache: AltSvcCache::new(),
+            accept_ch_origins: Arc::new(Mutex::new(HashSet::new())),
+            h1_only_hosts: Arc::new(Mutex::new(HashSet::new())),
+            proxy,
+            isolated: true,
         })
     }
 
@@ -418,6 +486,7 @@ impl HttpClient {
             accept_ch_origins: accept_ch,
             h1_only_hosts: Arc::new(Mutex::new(HashSet::new())),
             proxy: proxy::ProxyConfig::resolve(profile.proxy.as_deref()).unwrap_or_default(),
+            isolated: false,
         })
     }
 
@@ -476,6 +545,13 @@ impl HttpClient {
         method: Method,
         extra_headers: &[(String, String)],
     ) -> Result<Response, NetError> {
+        // Never attempt direct UDP/QUIC when a TCP proxy is configured —
+        // doing so would bypass the proxy and leak the host IP.
+        if self.proxy.is_some() {
+            return Err(NetError::Quic(
+                "h3 disabled when proxy is configured".into(),
+            ));
+        }
         // Belt-and-suspenders: even if something populates the cache, never
         // emit a QUIC handshake when allow_http3=false. See learn_alt_svc()
         // for the full rationale.
@@ -535,7 +611,7 @@ impl HttpClient {
     /// quinn-proto with a Chrome-fixed-order patch, advertising h3 is worse
     /// than not speaking it at all.
     async fn learn_alt_svc(&self, url: &str, resp_headers: &HashMap<String, String>) {
-        if !self.profile.allow_http3 {
+        if !self.profile.allow_http3 || self.proxy.is_some() {
             return;
         }
         if let Some(alt_svc_header) = resp_headers.get("alt-svc") {
@@ -663,7 +739,10 @@ impl HttpClient {
         let host = parsed
             .host_str()
             .ok_or_else(|| NetError::Http(format!("no host in URL: {url}")))?;
-        let port = parsed.port().unwrap_or(443);
+        let plain_http = is_plain_http(&parsed);
+        let port = effective_port(&parsed);
+        let host_hdr = host_header_value(&parsed, host);
+        let path = request_path(&parsed);
 
         let mut hdrs: Vec<(String, String)> = headers
             .iter()
@@ -681,68 +760,63 @@ impl HttpClient {
             }
         }
 
-        let response = 'h2: {
-            for attempt in 0..2 {
-                let sender_res = self.get_sender(host, port).await;
-                let mut sender = match sender_res {
-                    Ok(s) => s,
-                    Err(e) => {
-                        eprintln!("[net] H2 connection failed for {}: {}", host, e);
-                        break 'h2 None;
+        let response = if plain_http {
+            let mut tcp_stream = self.connect_tcp(host, port).await?;
+            let raw = h1_client::send_get(&mut tcp_stream, &host_hdr, &path, &hdrs).await?;
+            self.build_response_from_raw(raw, url).await?
+        } else {
+            let h2_resp = 'h2: {
+                for attempt in 0..2 {
+                    let sender_res = self.get_sender(host, port).await;
+                    let mut sender = match sender_res {
+                        Ok(s) => s,
+                        Err(e) => {
+                            eprintln!("[net] H2 connection failed for {}: {}", host, e);
+                            break 'h2 None;
+                        }
+                    };
+                    let uri = parsed.as_str();
+                    if uri.contains("/mfc")
+                        || uri.contains("/akam/13")
+                        || uri.contains("/tl")
+                        || uri.contains("/r")
+                    {
+                        eprintln!("[net] sending request to {} with headers: {:?}", uri, hdrs);
                     }
-                };
-                let uri = parsed.as_str();
-                if uri.contains("/mfc")
-                    || uri.contains("/akam/13")
-                    || uri.contains("/tl")
-                    || uri.contains("/r")
-                {
-                    eprintln!("[net] sending request to {} with headers: {:?}", uri, hdrs);
-                }
-                match h2_client::send_get(&mut sender, uri, host, &hdrs).await {
-                    Ok((parts, body)) => {
-                        let resp = self.build_response(parts, body, url).await?;
-                        break 'h2 Some(resp);
+                    match h2_client::send_get(&mut sender, uri, host, &hdrs).await {
+                        Ok((parts, body)) => {
+                            let resp = self.build_response(parts, body, url).await?;
+                            break 'h2 Some(resp);
+                        }
+                        Err(e) if attempt == 0 && is_stale_conn_error(&e) => {
+                            self.pool.evict(host, port).await;
+                            continue;
+                        }
+                        Err(e) => return Err(e),
                     }
-                    Err(e) if attempt == 0 && is_stale_conn_error(&e) => {
-                        self.pool.evict(host, port).await;
-                        continue;
+                }
+                None
+            };
+            match h2_resp {
+                Some(r) => r,
+                None => {
+                    let tcp_stream = self.connect_tcp(host, port).await?;
+                    let mut tls_stream =
+                        tls::connect_tls(&self.tls_connector, &self.profile, host, tcp_stream)
+                            .await?;
+                    if url.contains("/mfc")
+                        || url.contains("/akam/13")
+                        || url.contains("/tl")
+                        || url.contains("/r")
+                    {
+                        eprintln!(
+                            "[net] sending H1 request to {} with headers: {:?}",
+                            url, hdrs
+                        );
                     }
-                    Err(e) => return Err(e),
+                    let raw = h1_client::send_get(&mut tls_stream, &host_hdr, &path, &hdrs).await?;
+                    self.build_response_from_raw(raw, url).await?
                 }
-            }
-            None
-        };
-        let response = match response {
-            Some(r) => r,
-            None => {
-                let tcp_stream = tcp::connect_via_proxy(
-                    host,
-                    port,
-                    std::time::Duration::from_secs(10),
-                    Some(&self.dns_cache),
-                    self.proxy.as_ref(),
-                )
-                .await?;
-                let mut tls_stream =
-                    tls::connect_tls(&self.tls_connector, &self.profile, host, tcp_stream).await?;
-                let path = if parsed.query().is_some() {
-                    format!("{}?{}", parsed.path(), parsed.query().unwrap())
-                } else {
-                    parsed.path().to_string()
-                };
-                if url.contains("/mfc")
-                    || url.contains("/akam/13")
-                    || url.contains("/tl")
-                    || url.contains("/r")
-                {
-                    eprintln!(
-                        "[net] sending H1 request to {} with headers: {:?}",
-                        url, hdrs
-                    );
-                }
-                let raw = h1_client::send_get(&mut tls_stream, host, &path, &hdrs).await?;
-                self.build_response_from_raw(raw, url).await?
             }
         };
         self.learn_alt_svc(url, &response.headers).await;
@@ -791,7 +865,10 @@ impl HttpClient {
         let host = parsed
             .host_str()
             .ok_or_else(|| NetError::Http(format!("no host in URL: {url}")))?;
-        let port = parsed.port().unwrap_or(443);
+        let plain_http = is_plain_http(&parsed);
+        let port = effective_port(&parsed);
+        let host_hdr = host_header_value(&parsed, host);
+        let path = request_path(&parsed);
 
         // Browser-aware nav headers. For Chrome, may upgrade to high-entropy
         // Client Hints if this origin has sent Accept-CH. Firefox profiles
@@ -810,74 +887,69 @@ impl HttpClient {
             }
         }
 
-        // Try HTTP/2 with automatic stale-connection recovery. If the pooled
-        // connection has been closed by the server (GOAWAY), retry once with
-        // a fresh connection.
-        let response = 'h2: {
-            for attempt in 0..2 {
-                let sender_res = self.get_sender(host, port).await;
-                let mut sender = match sender_res {
-                    Ok(s) => s,
-                    Err(e) => {
-                        eprintln!("[net] H2 connection failed for {}: {}", host, e);
-                        break 'h2 None;
+        let response = if plain_http {
+            let mut tcp_stream = self.connect_tcp(host, port).await?;
+            let raw = h1_client::send_get(&mut tcp_stream, &host_hdr, &path, &hdrs).await?;
+            self.build_response_from_raw(raw, url).await?
+        } else {
+            // Try HTTP/2 with automatic stale-connection recovery. If the pooled
+            // connection has been closed by the server (GOAWAY), retry once with
+            // a fresh connection.
+            let h2_resp = 'h2: {
+                for attempt in 0..2 {
+                    let sender_res = self.get_sender(host, port).await;
+                    let mut sender = match sender_res {
+                        Ok(s) => s,
+                        Err(e) => {
+                            eprintln!("[net] H2 connection failed for {}: {}", host, e);
+                            break 'h2 None;
+                        }
+                    };
+                    let uri = parsed.as_str();
+                    if uri.contains("/mfc")
+                        || uri.contains("/akam/13")
+                        || uri.contains("/tl")
+                        || uri.contains("/r")
+                    {
+                        eprintln!("[net] sending request to {} with headers: {:?}", uri, hdrs);
                     }
-                };
-                let uri = parsed.as_str();
-                if uri.contains("/mfc")
-                    || uri.contains("/akam/13")
-                    || uri.contains("/tl")
-                    || uri.contains("/r")
-                {
-                    eprintln!("[net] sending request to {} with headers: {:?}", uri, hdrs);
+                    match h2_client::send_get(&mut sender, uri, host, &hdrs).await {
+                        Ok((parts, body)) => {
+                            let resp = self.build_response(parts, body, url).await?;
+                            break 'h2 Some(resp);
+                        }
+                        Err(e) if attempt == 0 && is_stale_conn_error(&e) => {
+                            // Evict the dead connection from the pool and try once more.
+                            self.pool.evict(host, port).await;
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
-                match h2_client::send_get(&mut sender, uri, host, &hdrs).await {
-                    Ok((parts, body)) => {
-                        let resp = self.build_response(parts, body, url).await?;
-                        break 'h2 Some(resp);
-                    }
-                    Err(e) if attempt == 0 && is_stale_conn_error(&e) => {
-                        // Evict the dead connection from the pool and try once more.
-                        self.pool.evict(host, port).await;
-                        continue;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            None
-        };
+                None
+            };
 
-        let response = match response {
-            Some(r) => r,
-            None => {
-                // HTTP/1.1 fallback
-                let tcp_stream = tcp::connect_via_proxy(
-                    host,
-                    port,
-                    std::time::Duration::from_secs(10),
-                    Some(&self.dns_cache),
-                    self.proxy.as_ref(),
-                )
-                .await?;
-                let mut tls_stream =
-                    tls::connect_tls(&self.tls_connector, &self.profile, host, tcp_stream).await?;
-                let path = if parsed.query().is_some() {
-                    format!("{}?{}", parsed.path(), parsed.query().unwrap())
-                } else {
-                    parsed.path().to_string()
-                };
-                if url.contains("/mfc")
-                    || url.contains("/akam/13")
-                    || url.contains("/tl")
-                    || url.contains("/r")
-                {
-                    eprintln!(
-                        "[net] sending H1 request to {} with headers: {:?}",
-                        url, hdrs
-                    );
+            match h2_resp {
+                Some(r) => r,
+                None => {
+                    // HTTP/1.1 fallback
+                    let tcp_stream = self.connect_tcp(host, port).await?;
+                    let mut tls_stream =
+                        tls::connect_tls(&self.tls_connector, &self.profile, host, tcp_stream)
+                            .await?;
+                    if url.contains("/mfc")
+                        || url.contains("/akam/13")
+                        || url.contains("/tl")
+                        || url.contains("/r")
+                    {
+                        eprintln!(
+                            "[net] sending H1 request to {} with headers: {:?}",
+                            url, hdrs
+                        );
+                    }
+                    let raw = h1_client::send_get(&mut tls_stream, &host_hdr, &path, &hdrs).await?;
+                    self.build_response_from_raw(raw, url).await?
                 }
-                let raw = h1_client::send_get(&mut tls_stream, host, &path, &hdrs).await?;
-                self.build_response_from_raw(raw, url).await?
             }
         };
 
@@ -912,6 +984,11 @@ impl HttpClient {
         }
         let mut jar = self.cookies.lock().await;
         jar.set_cookies(url, set_cookies);
+        // Isolated clients own private jars and must never read or write the
+        // process-global BROWSER_OXIDE_COOKIE_JAR file.
+        if self.isolated {
+            return;
+        }
         // Persist if BROWSER_OXIDE_COOKIE_JAR is set. Atomic write (tempfile +
         // rename) so concurrent runs don't tear the file.
         if let Ok(path) = std::env::var("BROWSER_OXIDE_COOKIE_JAR") {
@@ -1064,12 +1141,10 @@ impl HttpClient {
         let host = parsed
             .host_str()
             .ok_or_else(|| NetError::Http(format!("no host in URL: {url}")))?;
-        let port = parsed.port().unwrap_or(443);
-        let path = if let Some(q) = parsed.query() {
-            format!("{}?{}", parsed.path(), q)
-        } else {
-            parsed.path().to_string()
-        };
+        let plain_http = is_plain_http(&parsed);
+        let port = effective_port(&parsed);
+        let host_hdr = host_header_value(&parsed, host);
+        let path = request_path(&parsed);
 
         let mut hdrs: Vec<(String, String)> = headers
             .iter()
@@ -1089,11 +1164,15 @@ impl HttpClient {
         }
         drop(jar);
 
-        let tcp_stream = self.connect_tcp(host, port).await?;
-        let connector = tls::chrome_connector(&self.profile)?;
-        let mut tls_stream = tls::connect_tls(&connector, &self.profile, host, tcp_stream).await?;
-
-        let raw = h1_client::send_post(&mut tls_stream, host, &path, &hdrs, body).await?;
+        let mut tcp_stream = self.connect_tcp(host, port).await?;
+        let raw = if plain_http {
+            h1_client::send_post(&mut tcp_stream, &host_hdr, &path, &hdrs, body).await?
+        } else {
+            let connector = tls::chrome_connector(&self.profile)?;
+            let mut tls_stream =
+                tls::connect_tls(&connector, &self.profile, host, tcp_stream).await?;
+            h1_client::send_post(&mut tls_stream, &host_hdr, &path, &hdrs, body).await?
+        };
         self.build_response_from_raw(raw, url).await
     }
 
@@ -1108,7 +1187,10 @@ impl HttpClient {
         let host = parsed
             .host_str()
             .ok_or_else(|| NetError::Http(format!("no host in URL: {url}")))?;
-        let port = parsed.port().unwrap_or(443);
+        let plain_http = is_plain_http(&parsed);
+        let port = effective_port(&parsed);
+        let host_hdr = host_header_value(&parsed, host);
+        let path = request_path(&parsed);
 
         let mut hdrs: Vec<(String, String)> = headers
             .iter()
@@ -1163,75 +1245,70 @@ impl HttpClient {
             let _ = std::fs::write(format!("{stem}.meta.json"), meta);
         }
 
-        let response = 'h2: {
-            for attempt in 0..2 {
-                let sender_res = self.get_sender(host, port).await;
-                let mut sender = match sender_res {
-                    Ok(s) => s,
-                    Err(e) => {
-                        eprintln!("[net] H2 connection failed for {}: {}", host, e);
-                        break 'h2 None;
+        let response = if plain_http {
+            let mut tcp_stream = self.connect_tcp(host, port).await?;
+            let raw = h1_client::send_post(&mut tcp_stream, &host_hdr, &path, &hdrs, body).await?;
+            self.build_response_from_raw(raw, url).await?
+        } else {
+            let h2_resp = 'h2: {
+                for attempt in 0..2 {
+                    let sender_res = self.get_sender(host, port).await;
+                    let mut sender = match sender_res {
+                        Ok(s) => s,
+                        Err(e) => {
+                            eprintln!("[net] H2 connection failed for {}: {}", host, e);
+                            break 'h2 None;
+                        }
+                    };
+                    let uri = parsed.as_str();
+                    if uri.contains("/mfc")
+                        || uri.contains("/akam/13")
+                        || uri.contains("/tl")
+                        || uri.contains("/r")
+                    {
+                        eprintln!(
+                            "[net] sending H2 request to {} with headers: {:?}",
+                            uri, hdrs
+                        );
                     }
-                };
-                let uri = parsed.as_str();
-                if uri.contains("/mfc")
-                    || uri.contains("/akam/13")
-                    || uri.contains("/tl")
-                    || uri.contains("/r")
-                {
-                    eprintln!(
-                        "[net] sending H2 request to {} with headers: {:?}",
-                        uri, hdrs
-                    );
+                    match h2_client::send_post(&mut sender, uri, host, &hdrs, body).await {
+                        Ok((parts, resp_body)) => {
+                            let resp = self.build_response(parts, resp_body, url).await?;
+                            break 'h2 Some(resp);
+                        }
+                        Err(e) if attempt == 0 && is_stale_conn_error(&e) => {
+                            self.pool.evict(host, port).await;
+                            continue;
+                        }
+                        Err(e) => {
+                            eprintln!("[net] H2 POST failed for {}: {}", uri, e);
+                        }
+                    }
                 }
-                match h2_client::send_post(&mut sender, uri, host, &hdrs, body).await {
-                    Ok((parts, resp_body)) => {
-                        let resp = self.build_response(parts, resp_body, url).await?;
-                        break 'h2 Some(resp);
-                    }
-                    Err(e) if attempt == 0 && is_stale_conn_error(&e) => {
-                        self.pool.evict(host, port).await;
-                        continue;
-                    }
-                    Err(e) => {
-                        eprintln!("[net] H2 POST failed for {}: {}", uri, e);
-                    }
-                }
-            }
-            None
-        };
+                None
+            };
 
-        let response = match response {
-            Some(r) => r,
-            None => {
-                let tcp_stream = tcp::connect_via_proxy(
-                    host,
-                    port,
-                    std::time::Duration::from_secs(10),
-                    Some(&self.dns_cache),
-                    self.proxy.as_ref(),
-                )
-                .await?;
-                let connector = tls::chrome_connector(&self.profile)?;
-                let mut tls_stream =
-                    tls::connect_tls(&connector, &self.profile, host, tcp_stream).await?;
-                let path = if parsed.query().is_some() {
-                    format!("{}?{}", parsed.path(), parsed.query().unwrap())
-                } else {
-                    parsed.path().to_string()
-                };
-                if url.contains("/mfc")
-                    || url.contains("/akam/13")
-                    || url.contains("/tl")
-                    || url.contains("/r")
-                {
-                    eprintln!(
-                        "[net] sending H1 request to {} with headers: {:?}",
-                        url, hdrs
-                    );
+            match h2_resp {
+                Some(r) => r,
+                None => {
+                    let tcp_stream = self.connect_tcp(host, port).await?;
+                    let connector = tls::chrome_connector(&self.profile)?;
+                    let mut tls_stream =
+                        tls::connect_tls(&connector, &self.profile, host, tcp_stream).await?;
+                    if url.contains("/mfc")
+                        || url.contains("/akam/13")
+                        || url.contains("/tl")
+                        || url.contains("/r")
+                    {
+                        eprintln!(
+                            "[net] sending H1 request to {} with headers: {:?}",
+                            url, hdrs
+                        );
+                    }
+                    let raw = h1_client::send_post(&mut tls_stream, &host_hdr, &path, &hdrs, body)
+                        .await?;
+                    self.build_response_from_raw(raw, url).await?
                 }
-                let raw = h1_client::send_post(&mut tls_stream, host, &path, &hdrs, body).await?;
-                self.build_response_from_raw(raw, url).await?
             }
         };
 
@@ -1265,7 +1342,10 @@ impl HttpClient {
         let host = parsed
             .host_str()
             .ok_or_else(|| NetError::Http(format!("no host in URL: {url}")))?;
-        let port = parsed.port().unwrap_or(443);
+        let plain_http = is_plain_http(&parsed);
+        let port = effective_port(&parsed);
+        let host_hdr = host_header_value(&parsed, host);
+        let path = request_path(&parsed);
 
         // Browser-aware nav headers (Chrome may upgrade with high-entropy
         // Client Hints if origin sent Accept-CH; Firefox profiles skip).
@@ -1319,52 +1399,49 @@ impl HttpClient {
             }
         }
 
-        // Same stale-connection recovery as GET.
-        let response = 'h2: {
-            for attempt in 0..2 {
-                let sender_res = self.get_sender(host, port).await;
-                let mut sender = match sender_res {
-                    Ok(s) => s,
-                    Err(e) => {
-                        eprintln!("[net] H2 connection failed for {}: {}", host, e);
-                        break 'h2 None;
+        let response = if plain_http {
+            let mut tcp_stream = self.connect_tcp(host, port).await?;
+            let raw = h1_client::send_post(&mut tcp_stream, &host_hdr, &path, &hdrs, body).await?;
+            self.build_response_from_raw(raw, url).await?
+        } else {
+            // Same stale-connection recovery as GET.
+            let h2_resp = 'h2: {
+                for attempt in 0..2 {
+                    let sender_res = self.get_sender(host, port).await;
+                    let mut sender = match sender_res {
+                        Ok(s) => s,
+                        Err(e) => {
+                            eprintln!("[net] H2 connection failed for {}: {}", host, e);
+                            break 'h2 None;
+                        }
+                    };
+                    let uri = parsed.as_str();
+                    match h2_client::send_post(&mut sender, uri, host, &hdrs, body).await {
+                        Ok((parts, resp_body)) => {
+                            let resp = self.build_response(parts, resp_body, url).await?;
+                            break 'h2 Some(resp);
+                        }
+                        Err(e) if attempt == 0 && is_stale_conn_error(&e) => {
+                            self.pool.evict(host, port).await;
+                            continue;
+                        }
+                        Err(e) => return Err(e),
                     }
-                };
-                let uri = parsed.as_str();
-                match h2_client::send_post(&mut sender, uri, host, &hdrs, body).await {
-                    Ok((parts, resp_body)) => {
-                        let resp = self.build_response(parts, resp_body, url).await?;
-                        break 'h2 Some(resp);
-                    }
-                    Err(e) if attempt == 0 && is_stale_conn_error(&e) => {
-                        self.pool.evict(host, port).await;
-                        continue;
-                    }
-                    Err(e) => return Err(e),
                 }
-            }
-            None
-        };
+                None
+            };
 
-        let response = match response {
-            Some(r) => r,
-            None => {
-                let tcp_stream = tcp::connect_via_proxy(
-                    host,
-                    port,
-                    std::time::Duration::from_secs(10),
-                    Some(&self.dns_cache),
-                    self.proxy.as_ref(),
-                )
-                .await?;
-                let mut tls_stream =
-                    tls::connect_tls(&self.tls_connector, &self.profile, host, tcp_stream).await?;
-                let path = match parsed.query() {
-                    Some(q) => format!("{}?{}", parsed.path(), q),
-                    None => parsed.path().to_string(),
-                };
-                let raw = h1_client::send_post(&mut tls_stream, host, &path, &hdrs, body).await?;
-                self.build_response_from_raw(raw, url).await?
+            match h2_resp {
+                Some(r) => r,
+                None => {
+                    let tcp_stream = self.connect_tcp(host, port).await?;
+                    let mut tls_stream =
+                        tls::connect_tls(&self.tls_connector, &self.profile, host, tcp_stream)
+                            .await?;
+                    let raw = h1_client::send_post(&mut tls_stream, &host_hdr, &path, &hdrs, body)
+                        .await?;
+                    self.build_response_from_raw(raw, url).await?
+                }
             }
         };
 
@@ -1508,6 +1585,30 @@ impl HttpClient {
             accept_ch_upgrade: false,
             timings: TimingStats::default(),
         })
+    }
+}
+
+fn is_plain_http(parsed: &Url) -> bool {
+    parsed.scheme().eq_ignore_ascii_case("http")
+}
+
+fn effective_port(parsed: &Url) -> u16 {
+    parsed
+        .port()
+        .unwrap_or(if is_plain_http(parsed) { 80 } else { 443 })
+}
+
+fn host_header_value(parsed: &Url, host: &str) -> String {
+    match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    }
+}
+
+fn request_path(parsed: &Url) -> String {
+    match parsed.query() {
+        Some(q) => format!("{}?{}", parsed.path(), q),
+        None => parsed.path().to_string(),
     }
 }
 
@@ -1743,5 +1844,37 @@ mod tests {
         client.learn_accept_ch("boring.example", &headers).await;
 
         assert!(!client.has_accept_ch("boring.example").await);
+    }
+
+    #[tokio::test]
+    async fn isolated_client_has_private_cookies_and_ignores_env_proxy() {
+        let saved = std::env::var("BROWSER_OXIDE_PROXY").ok();
+        std::env::set_var("BROWSER_OXIDE_PROXY", "http://env-bleed.invalid:9999");
+
+        let profile = crate::stealth::chrome_148_linux();
+        let c1 = HttpClient::new_isolated(&profile, Some("socks5://127.0.0.1:1081")).unwrap();
+        let c2 = HttpClient::new_isolated(&profile, None).unwrap();
+
+        assert!(c1.is_isolated());
+        assert!(c2.is_isolated());
+        assert_eq!(c1.proxy_config().map(|p| p.port()), Some(1081));
+        assert!(
+            c2.proxy_config().is_none(),
+            "isolated client with no proxy must ignore BROWSER_OXIDE_PROXY"
+        );
+        assert!(HttpClient::new_isolated(&profile, Some("ftp://invalid:21")).is_err());
+
+        let url = Url::parse("https://isolated.example/").unwrap();
+        c1.set_cookie_str(&url, "sid=alpha").await;
+        assert_eq!(c1.cookies_for_url(&url).await.as_deref(), Some("sid=alpha"));
+        assert!(
+            c2.cookies_for_url(&url).await.is_none(),
+            "isolated client cookies must not bleed between instances"
+        );
+
+        match saved {
+            Some(v) => std::env::set_var("BROWSER_OXIDE_PROXY", v),
+            None => std::env::remove_var("BROWSER_OXIDE_PROXY"),
+        }
     }
 }

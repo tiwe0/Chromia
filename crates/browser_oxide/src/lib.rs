@@ -15,6 +15,7 @@ pub mod html_parser;
 pub mod js_runtime;
 pub mod layout;
 pub mod net;
+pub mod profile_store;
 pub mod protocol;
 pub mod stealth;
 pub mod workers;
@@ -34,3 +35,7 @@ pub use classify::{engine_classify, EngineClass};
 pub use page::{ChallengeVerdict, Page};
 pub use parallel::{NavigateResult, ParallelPager};
 pub use pool::PagePool;
+pub use profile_store::{
+    FsProfileStore, PersistedCookie, PersistedState, ProfileBundle, ProfileConfig,
+    ProfileStorageBackend, ProfileStoreError,
+};

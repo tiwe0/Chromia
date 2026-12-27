@@ -7,12 +7,17 @@
 
 pub mod behavior;
 pub mod config;
+pub mod generator;
 pub mod gpu;
 pub mod presets;
 pub mod profile;
 
 pub use behavior::{BehaviorProfile, Handedness, MousePoint, ScrollStyle, WheelTick};
 pub use config::{ConfigError, ConfigFormat};
+pub use generator::{
+    BayesianNetwork, BayesianNode, FingerprintGenerator, FingerprintMetadata, GeneratedFingerprint,
+    GeneratorConstraints, GeneratorError,
+};
 pub use gpu::GpuProfile;
 pub use presets::*;
 pub use profile::{DeviceClass, StealthProfile};

@@ -10,7 +10,13 @@
             const v = [..._browser_oxide.__cspViolations];
             _browser_oxide.__cspViolations = [];
             return v;
-        }
+        },
+        __exportIndexedDB: typeof globalThis.__exportIndexedDB === "function"
+            ? globalThis.__exportIndexedDB
+            : null,
+        __importIndexedDB: typeof globalThis.__importIndexedDB === "function"
+            ? globalThis.__importIndexedDB
+            : null,
     };
     Object.defineProperty(globalThis, '_browser_oxide', { value: _browser_oxide, configurable: true, enumerable: false, writable: true });
 
@@ -4913,12 +4919,13 @@
         class IDBObjectStore {
             constructor(name, options, transaction) {
                 this.name = name;
-                this.keyPath = (options && options.keyPath) || null;
+                this.keyPath = (options && options.keyPath !== undefined) ? options.keyPath : null;
                 this.indexNames = [];
                 this.autoIncrement = !!(options && options.autoIncrement);
                 this.transaction = transaction || null;
                 this._data = new Map();
                 this._nextKey = 1;
+                this._indexes = new Map();
             }
             _sortedKeys() {
                 return [...this._data.keys()].sort(_keyCmp);
@@ -4934,6 +4941,20 @@
                 if (this.autoIncrement) return this._nextKey++;
                 return undefined;
             }
+            _prepareStoredValue(value, resolvedKey) {
+                const cloned = _clone(value);
+                if (
+                    this.autoIncrement &&
+                    typeof this.keyPath === "string" &&
+                    !this.keyPath.includes(".") &&
+                    cloned &&
+                    typeof cloned === "object" &&
+                    cloned[this.keyPath] === undefined
+                ) {
+                    cloned[this.keyPath] = resolvedKey;
+                }
+                return cloned;
+            }
             put(value, key) {
                 const r = new IDBRequest(this);
                 const resolvedKey = this._resolveKey(value, key);
@@ -4941,7 +4962,7 @@
                     r._fireError(new Error("DataError: no key"));
                     return r;
                 }
-                this._data.set(resolvedKey, _clone(value));
+                this._data.set(resolvedKey, this._prepareStoredValue(value, resolvedKey));
                 if (this.autoIncrement && typeof resolvedKey === "number" && resolvedKey >= this._nextKey) {
                     this._nextKey = resolvedKey + 1;
                 }
@@ -4960,7 +4981,10 @@
                     r._fireError(new Error("ConstraintError: key exists"));
                     return r;
                 }
-                this._data.set(resolvedKey, _clone(value));
+                this._data.set(resolvedKey, this._prepareStoredValue(value, resolvedKey));
+                if (this.autoIncrement && typeof resolvedKey === "number" && resolvedKey >= this._nextKey) {
+                    this._nextKey = resolvedKey + 1;
+                }
                 r.result = resolvedKey;
                 r._fireSuccess();
                 return r;
@@ -5064,19 +5088,90 @@
                 queueMicrotask(() => cursor._step());
                 return r;
             }
-            createIndex(name, _keyPath, _options) {
-                if (!this.indexNames.includes(name)) this.indexNames.push(name);
+            _makeIndexHandle(idxDef) {
+                const store = this;
+                const matchIndexKey = (val, query) => {
+                    const ik = _extractKey(val, idxDef.keyPath);
+                    if (ik === undefined) return false;
+                    if (idxDef.multiEntry && Array.isArray(ik)) {
+                        return ik.some((item) =>
+                            query instanceof IDBKeyRange ? query.includes(item) : _keyCmp(item, query) === 0
+                        );
+                    }
+                    return query instanceof IDBKeyRange ? query.includes(ik) : _keyCmp(ik, query) === 0;
+                };
                 return {
-                    name,
-                    get: (k) => this.get(k),
-                    getAll: (q, c) => this.getAll(q, c),
+                    name: idxDef.name,
+                    keyPath: idxDef.keyPath,
+                    unique: idxDef.unique,
+                    multiEntry: idxDef.multiEntry,
+                    objectStore: store,
+                    get(query) {
+                        if (!idxDef.keyPath) return store.get(query);
+                        const r = new IDBRequest(this);
+                        r.result = undefined;
+                        for (const k of store._sortedKeys()) {
+                            const v = store._data.get(k);
+                            if (matchIndexKey(v, query)) {
+                                r.result = _clone(v);
+                                break;
+                            }
+                        }
+                        r._fireSuccess();
+                        return r;
+                    },
+                    getAll(queryOrRange, count) {
+                        if (!idxDef.keyPath) return store.getAll(queryOrRange, count);
+                        const r = new IDBRequest(this);
+                        const out = [];
+                        const limit = count ?? Infinity;
+                        for (const k of store._sortedKeys()) {
+                            if (out.length >= limit) break;
+                            const v = store._data.get(k);
+                            if (queryOrRange == null || matchIndexKey(v, queryOrRange)) {
+                                out.push(_clone(v));
+                            }
+                        }
+                        r.result = out;
+                        r._fireSuccess();
+                        return r;
+                    },
+                    count(query) {
+                        if (!idxDef.keyPath) return store.count(query);
+                        const r = new IDBRequest(this);
+                        let n = 0;
+                        for (const k of store._sortedKeys()) {
+                            const v = store._data.get(k);
+                            if (query == null || matchIndexKey(v, query)) n++;
+                        }
+                        r.result = n;
+                        r._fireSuccess();
+                        return r;
+                    },
                 };
             }
+            createIndex(name, keyPath, options) {
+                const idxDef = {
+                    name: String(name),
+                    keyPath: keyPath === undefined ? null : keyPath,
+                    unique: !!(options && options.unique),
+                    multiEntry: !!(options && options.multiEntry),
+                };
+                this._indexes.set(idxDef.name, idxDef);
+                if (!this.indexNames.includes(idxDef.name)) this.indexNames.push(idxDef.name);
+                return this._makeIndexHandle(idxDef);
+            }
             index(name) {
+                const idxDef = this._indexes.get(name);
+                if (idxDef) return this._makeIndexHandle(idxDef);
                 return {
                     name,
+                    keyPath: null,
+                    unique: false,
+                    multiEntry: false,
                     get: (k) => this.get(k),
                     getAll: (q, c) => this.getAll(q, c),
+                    count: (q) => this.count(q),
                 };
             }
         }
@@ -5175,7 +5270,11 @@
 
         class IDBFactory {
             constructor() {
-                this._browserOxideReal = true;
+                Object.defineProperty(this, "_browserOxideReal", {
+                    value: true,
+                    enumerable: false,
+                    configurable: true,
+                });
             }
             open(name, version) {
                 const req = new IDBOpenDBRequest();
@@ -5234,6 +5333,129 @@
                 return _keyCmp(a, b);
             }
         }
+
+        const _idbSerializeVal = (v) => {
+            const wire = globalThis._browser_oxide;
+            if (wire && typeof wire.serializeForWire === "function") {
+                try { return wire.serializeForWire(v); } catch (_e) {}
+            }
+            return v;
+        };
+        const _idbDeserializeVal = (v) => {
+            const wire = globalThis._browser_oxide;
+            if (wire && typeof wire.deserializeFromWire === "function") {
+                try { return wire.deserializeFromWire(v); } catch (_e) {}
+            }
+            return v;
+        };
+        const _exportIndexedDB = {
+            __exportIndexedDB() {
+                const databases = [];
+                for (const [dbName, db] of _dbRegistry.entries()) {
+                    const stores = [];
+                    for (const [storeName, store] of db._stores.entries()) {
+                        const indexes = [];
+                        for (const idxName of store.indexNames) {
+                            const def = store._indexes && store._indexes.get(idxName);
+                            indexes.push({
+                                name: idxName,
+                                keyPath: def ? def.keyPath : null,
+                                unique: def ? !!def.unique : false,
+                                multiEntry: def ? !!def.multiEntry : false,
+                            });
+                        }
+                        const records = [];
+                        for (const k of store._sortedKeys()) {
+                            records.push({
+                                key: _idbSerializeVal(k),
+                                value: _idbSerializeVal(store._data.get(k)),
+                            });
+                        }
+                        stores.push({
+                            name: storeName,
+                            keyPath: store.keyPath,
+                            autoIncrement: !!store.autoIncrement,
+                            nextKey: store._nextKey || 1,
+                            indexes,
+                            records,
+                        });
+                    }
+                    databases.push({
+                        name: dbName,
+                        version: db.version || 1,
+                        stores,
+                    });
+                }
+                return JSON.stringify({ version: 1, databases });
+            }
+        }.__exportIndexedDB;
+        const _importIndexedDB = {
+            __importIndexedDB(input) {
+                let parsed = input;
+                if (typeof input === "string") {
+                    if (!input.trim()) {
+                        _dbRegistry.clear();
+                        return true;
+                    }
+                    try { parsed = JSON.parse(input); } catch (_e) { return false; }
+                }
+                if (!parsed || typeof parsed !== "object") return false;
+                const dbs = Array.isArray(parsed.databases) ? parsed.databases : [];
+                _dbRegistry.clear();
+                for (const dbSpec of dbs) {
+                    if (!dbSpec || typeof dbSpec.name !== "string") continue;
+                    const db = new IDBDatabase(dbSpec.name, Number(dbSpec.version) || 1);
+                    const storeSpecs = Array.isArray(dbSpec.stores) ? dbSpec.stores : [];
+                    for (const stSpec of storeSpecs) {
+                        if (!stSpec || typeof stSpec.name !== "string") continue;
+                        const store = db.createObjectStore(stSpec.name, {
+                            keyPath: stSpec.keyPath === undefined ? null : stSpec.keyPath,
+                            autoIncrement: !!stSpec.autoIncrement,
+                        });
+                        if (typeof stSpec.nextKey === "number" && stSpec.nextKey >= 1) {
+                            store._nextKey = stSpec.nextKey;
+                        }
+                        const idxSpecs = Array.isArray(stSpec.indexes) ? stSpec.indexes : [];
+                        for (const idxSpec of idxSpecs) {
+                            if (typeof idxSpec === "string") {
+                                store.createIndex(idxSpec, null, {});
+                            } else if (idxSpec && typeof idxSpec.name === "string") {
+                                store.createIndex(idxSpec.name, idxSpec.keyPath ?? null, {
+                                    unique: !!idxSpec.unique,
+                                    multiEntry: !!idxSpec.multiEntry,
+                                });
+                            }
+                        }
+                        const recSpecs = Array.isArray(stSpec.records) ? stSpec.records : [];
+                        for (const rec of recSpecs) {
+                            if (!rec || typeof rec !== "object") continue;
+                            const k = _idbDeserializeVal(rec.key);
+                            const v = _idbDeserializeVal(rec.value);
+                            store._data.set(k, v);
+                            if (store.autoIncrement && typeof k === "number" && k >= store._nextKey) {
+                                store._nextKey = k + 1;
+                            }
+                        }
+                    }
+                    _dbRegistry.set(db.name, db);
+                }
+                return true;
+            }
+        }.__importIndexedDB;
+        Object.defineProperty(globalThis, "__exportIndexedDB", {
+            value: _exportIndexedDB,
+            writable: true,
+            configurable: true,
+            enumerable: false,
+        });
+        Object.defineProperty(globalThis, "__importIndexedDB", {
+            value: _importIndexedDB,
+            writable: true,
+            configurable: true,
+            enumerable: false,
+        });
+        _browser_oxide.__exportIndexedDB = _exportIndexedDB;
+        _browser_oxide.__importIndexedDB = _importIndexedDB;
 
         globalThis.indexedDB = new IDBFactory();
         globalThis.IDBFactory = IDBFactory;

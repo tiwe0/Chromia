@@ -109,4 +109,22 @@ impl DomState {
         self.base_url = Some(url);
         self
     }
+
+    /// Return a clone of the `localStorage` entries currently held in this DOM state.
+    pub fn local_storage(&self) -> HashMap<String, String> {
+        self.storage.get("local").cloned().unwrap_or_default()
+    }
+
+    /// Replace the `localStorage` entries in this DOM state.
+    pub fn set_local_storage(&mut self, entries: HashMap<String, String>) {
+        self.storage.insert("local".to_string(), entries);
+    }
+
+    /// Replace the entire storage map while guaranteeing both `"local"` and
+    /// `"session"` buckets exist.
+    pub fn set_storage(&mut self, mut storage: HashMap<String, HashMap<String, String>>) {
+        storage.entry("local".to_string()).or_default();
+        storage.entry("session".to_string()).or_default();
+        self.storage = storage;
+    }
 }

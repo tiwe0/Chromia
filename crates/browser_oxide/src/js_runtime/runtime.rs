@@ -35,6 +35,12 @@ pub struct BrowserRuntimeOptions {
     pub init_scripts: Vec<String>,
     /// Persistent storage (localStorage / sessionStorage) carried across navigations.
     pub storage: Option<HashMap<String, HashMap<String, String>>>,
+    /// Optional serialized IndexedDB snapshot to hydrate before init/page scripts run.
+    pub indexed_db: Option<serde_json::Value>,
+    /// Optional caller-provided isolated HTTP client. When supplied, this client is
+    /// installed as the thread-local JS `fetch()` / `document.cookie` client instead
+    /// of creating a fresh `HttpClient::new(profile)` that would lose cookies/proxy.
+    pub http_client: Option<crate::net::HttpClient>,
     /// Optional V8 snapshot to speed up startup.
     pub startup_snapshot: Option<&'static [u8]>,
     /// Whether the document satisfies cross-origin isolation requirements
@@ -176,7 +182,7 @@ pub fn create_runtime_with_signals(
     let mut state = DomState::new(dom);
     state.stylesheets = options.stylesheets;
     if let Some(storage) = options.storage {
-        state.storage = storage;
+        state.set_storage(storage);
     }
     if let Some(url) = options.base_url {
         state = state.with_base_url(url);
@@ -195,13 +201,20 @@ pub fn create_runtime_with_signals(
             )) as std::rc::Rc<dyn deno_core::ModuleLoader>
         });
 
-    // Create fetch client from stealth profile if available
-    let fetch_state = match &options.stealth_profile {
-        Some(profile) => {
-            crate::js_runtime::extensions::fetch_ext::init_fetch_client(profile);
-            FetchState::with_profile(profile)
+    // Install caller-provided isolated HttpClient when available so JS fetch()
+    // and document.cookie use the exact isolated cookie jar and proxy config
+    // instead of clobbering FETCH_CLIENT with a fresh HttpClient::new(profile).
+    let fetch_state = if let Some(ref client) = options.http_client {
+        crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
+        FetchState::new(Some(client.clone()))
+    } else {
+        match &options.stealth_profile {
+            Some(profile) => {
+                crate::js_runtime::extensions::fetch_ext::init_fetch_client(profile);
+                FetchState::with_profile(profile)
+            }
+            None => FetchState::new(None),
         }
-        None => FetchState::new(None),
     };
 
     let stealth_state = StealthState::new_with_flags(
@@ -405,6 +418,24 @@ pub fn create_runtime_with_signals(
             orig,
             native_tag_sym.as_ref(),
         );
+    }
+
+    // Hydrate persisted IndexedDB snapshot after bootstrap/cleanup and before
+    // any caller init scripts or parsed <script> tags execute.
+    if let Some(ref idb_snapshot) = options.indexed_db {
+        if let Ok(snapshot_json) = serde_json::to_string(idb_snapshot) {
+            if let Ok(js_str_lit) = serde_json::to_string(&snapshot_json) {
+                let escaped = js_str_lit
+                    .replace('\u{2028}', "\\u2028")
+                    .replace('\u{2029}', "\\u2029");
+                let hydrate_js = format!(
+                    "globalThis.__importIndexedDB && globalThis.__importIndexedDB({escaped});"
+                );
+                if let Err(e) = runtime.execute_script("<anonymous>", hydrate_js) {
+                    tracing::warn!(error = %e, "IndexedDB snapshot hydration failed");
+                }
+            }
+        }
     }
 
     // Run caller-provided init scripts after built-in cleanup.

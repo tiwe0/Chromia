@@ -12,17 +12,24 @@
 //! - `https://[user[:pass]@]host:port` — same as `http://` but the hop
 //!   to the proxy is itself TLS-wrapped (TLS-in-TLS); we currently
 //!   plain-CONNECT and warn — a tiny fraction of providers require it.
-//! - `socks5://[user[:pass]@]host:port` — RFC 1928 SOCKS5 with optional
-//!   RFC 1929 username/password auth.
+//! - `socks5://[user[:pass]@]host:port` / `socks5h://[user[:pass]@]host:port` —
+//!   RFC 1928 SOCKS5 with optional RFC 1929 username/password auth (hostnames are
+//!   always resolved remotely via ATYP=0x03 DOMAINNAME so local DNS never leaks).
 //!
 //! ## Selection
 //!
-//! Read in priority order:
+//! For legacy shared/default clients ([`ProxyConfig::resolve`]):
 //! 1. `BROWSER_OXIDE_PROXY` env var (override; useful for one-off CI runs)
 //! 2. `StealthProfile.proxy` field on the active profile
 //!
-//! If both are absent, no proxy is used (direct connect via
-//! `tcp::happy_eyeballs`).
+//! For isolated per-instance clients ([`ProxyConfig::resolve_isolated`]):
+//! 1. Explicit per-instance `proxy_override`
+//! 2. `StealthProfile.proxy` field on the profile
+//!
+//! `resolve_isolated` NEVER reads `BROWSER_OXIDE_PROXY`, guaranteeing zero
+//! cross-instance bleed or silent env overrides.
+//!
+//! If absent, no proxy is used (direct connect via `tcp::happy_eyeballs`).
 
 use std::time::Duration;
 
@@ -74,16 +81,53 @@ impl ProxyConfig {
         }
     }
 
+    /// Resolve an explicit proxy configuration for an isolated browser instance.
+    ///
+    /// Priority order:
+    /// 1. `instance_proxy` (if `Some` and non-empty after trimming)
+    /// 2. `profile_proxy` (if `Some` and non-empty after trimming)
+    /// 3. `None` (direct connection)
+    ///
+    /// Unlike [`Self::resolve`], this method NEVER consults the process-wide
+    /// `BROWSER_OXIDE_PROXY` environment variable so concurrent instances
+    /// remain strictly isolated. Malformed proxy URLs always return `Err`
+    /// rather than silently falling back to a direct connection.
+    pub fn resolve_isolated(
+        instance_proxy: Option<&str>,
+        profile_proxy: Option<&str>,
+    ) -> Result<Option<Self>, NetError> {
+        if let Some(raw) = instance_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+            return Self::parse(raw).map(Some);
+        }
+        Self::parse_optional(profile_proxy)
+    }
+
+    /// Parse an optional proxy URL string without consulting any environment
+    /// variables. Returns `Ok(None)` when `raw` is `None` or whitespace-only.
+    pub fn parse_optional(raw: Option<&str>) -> Result<Option<Self>, NetError> {
+        match raw.map(str::trim) {
+            Some(s) if !s.is_empty() => Self::parse(s).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     /// Parse a proxy URL string. Accepts the shapes documented at the
     /// top of this module.
     pub fn parse(s: &str) -> Result<Self, NetError> {
-        let url = url::Url::parse(s)
+        let trimmed = s.trim();
+        let url = url::Url::parse(trimmed)
             .map_err(|e| NetError::Http(format!("invalid proxy URL {s:?}: {e}")))?;
 
         let host = url
             .host_str()
+            .filter(|h| !h.is_empty())
             .ok_or_else(|| NetError::Http(format!("proxy URL {s:?} has no host")))?
             .to_string();
+        if host.contains('\r') || host.contains('\n') {
+            return Err(NetError::Http(format!(
+                "proxy host contains invalid control characters in {s:?}"
+            )));
+        }
         // url.port() returns None when the port matches the scheme default.
         // For http/https/ws/wss the url crate resolves defaults; for
         // socks5/socks5h we apply the IANA-registered 1080 ourselves.
@@ -99,8 +143,29 @@ impl ProxyConfig {
 
         let auth = match (url.username(), url.password()) {
             ("", _) => ProxyAuth::None,
-            (u, Some(p)) => ProxyAuth::UserPass(percent_decode(u)?, percent_decode(p)?),
-            (u, None) => ProxyAuth::UserPass(percent_decode(u)?, String::new()),
+            (u, Some(p)) => {
+                let user = percent_decode(u)?;
+                let pass = percent_decode(p)?;
+                if user.contains('\r')
+                    || user.contains('\n')
+                    || pass.contains('\r')
+                    || pass.contains('\n')
+                {
+                    return Err(NetError::Http(
+                        "proxy credentials contain invalid control characters".into(),
+                    ));
+                }
+                ProxyAuth::UserPass(user, pass)
+            }
+            (u, None) => {
+                let user = percent_decode(u)?;
+                if user.contains('\r') || user.contains('\n') {
+                    return Err(NetError::Http(
+                        "proxy username contains invalid control characters".into(),
+                    ));
+                }
+                ProxyAuth::UserPass(user, String::new())
+            }
         };
 
         match url.scheme() {
@@ -118,19 +183,47 @@ impl ProxyConfig {
             }),
             "socks5" | "socks5h" => Ok(Self::Socks5 { host, port, auth }),
             other => Err(NetError::Http(format!(
-                "unsupported proxy scheme {other:?} in {s:?} (use http://, https://, or socks5://)"
+                "unsupported proxy scheme {other:?} in {s:?} \
+                 (use http://, https://, socks5://, or socks5h://)"
             ))),
         }
     }
 
-    fn host(&self) -> &str {
+    /// Return the normalized scheme label (`"http"`, `"https"`, or `"socks5"`).
+    pub fn scheme(&self) -> &'static str {
+        match self {
+            Self::Http { tls: true, .. } => "https",
+            Self::Http { tls: false, .. } => "http",
+            Self::Socks5 { .. } => "socks5",
+        }
+    }
+
+    /// Return the proxy server hostname or IP literal.
+    pub fn host(&self) -> &str {
         match self {
             Self::Http { host, .. } | Self::Socks5 { host, .. } => host,
         }
     }
-    fn port(&self) -> u16 {
+
+    /// Return the proxy server port.
+    pub fn port(&self) -> u16 {
         match self {
             Self::Http { port, .. } | Self::Socks5 { port, .. } => *port,
+        }
+    }
+
+    /// Return a credential-redacted URL suitable for logs and API status responses.
+    pub fn redacted_url(&self) -> String {
+        let scheme = self.scheme();
+        let host = self.host();
+        let port = self.port();
+        let has_auth = match self {
+            Self::Http { auth, .. } | Self::Socks5 { auth, .. } => !matches!(auth, ProxyAuth::None),
+        };
+        if has_auth {
+            format!("{scheme}://***@{host}:{port}")
+        } else {
+            format!("{scheme}://{host}:{port}")
         }
     }
 }
@@ -189,8 +282,18 @@ async fn http_connect(
     target_port: u16,
     auth: &ProxyAuth,
 ) -> Result<(), NetError> {
+    if target_host.contains('\r') || target_host.contains('\n') {
+        return Err(NetError::Http(
+            "proxy CONNECT target host contains invalid control characters".into(),
+        ));
+    }
+    let formatted_host = if target_host.contains(':') && !target_host.starts_with('[') {
+        format!("[{target_host}]")
+    } else {
+        target_host.to_string()
+    };
     let mut req = format!(
-        "CONNECT {target_host}:{target_port} HTTP/1.1\r\nHost: {target_host}:{target_port}\r\n"
+        "CONNECT {formatted_host}:{target_port} HTTP/1.1\r\nHost: {formatted_host}:{target_port}\r\n"
     );
     if let ProxyAuth::UserPass(user, pass) = auth {
         let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
@@ -203,13 +306,15 @@ async fn http_connect(
         .await
         .map_err(|e| NetError::Http(format!("proxy CONNECT write failed: {e}")))?;
 
-    // Read response headers until \r\n\r\n. CONNECT replies fit easily
-    // in a few hundred bytes; bound at 8 KiB to defeat a malicious proxy.
-    let mut buf = Vec::with_capacity(512);
-    let mut tmp = [0u8; 256];
+    // Read response headers up to and including \r\n\r\n WITHOUT consuming
+    // any bytes past the header terminator. Using `peek` + `read_exact`
+    // ensures any immediate origin banner/TLS record coalesced into the
+    // same TCP segment stays unread on `stream`.
+    let mut buf = Vec::with_capacity(256);
+    let mut tmp = [0u8; 512];
     loop {
         let n = stream
-            .read(&mut tmp)
+            .peek(&mut tmp)
             .await
             .map_err(|e| NetError::Http(format!("proxy CONNECT read failed: {e}")))?;
         if n == 0 {
@@ -217,17 +322,34 @@ async fn http_connect(
                 "proxy CONNECT: server closed before response".into(),
             ));
         }
-        buf.extend_from_slice(&tmp[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        let prev_len = buf.len();
+        let mut combined = Vec::with_capacity(prev_len + n);
+        combined.extend_from_slice(&buf);
+        combined.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = combined.windows(4).position(|w| w == b"\r\n\r\n") {
+            let end = pos + 4;
+            let to_consume = end - prev_len;
+            let mut exact = vec![0u8; to_consume];
+            stream
+                .read_exact(&mut exact)
+                .await
+                .map_err(|e| NetError::Http(format!("proxy CONNECT read failed: {e}")))?;
+            buf.extend_from_slice(&exact);
             break;
         }
+        let mut exact = vec![0u8; n];
+        stream
+            .read_exact(&mut exact)
+            .await
+            .map_err(|e| NetError::Http(format!("proxy CONNECT read failed: {e}")))?;
+        buf.extend_from_slice(&exact);
         if buf.len() > 8192 {
             return Err(NetError::Http("proxy CONNECT: response too large".into()));
         }
     }
 
     let head = String::from_utf8_lossy(&buf);
-    let status_line = head.lines().next().unwrap_or_default();
+    let status_line = head.lines().next().unwrap_or_default().trim();
     // Expect "HTTP/1.1 200 ..." (or HTTP/1.0). Anything else is a failure.
     let ok = status_line
         .split_whitespace()
@@ -273,60 +395,98 @@ async fn socks5_handshake(
             resp[0]
         )));
     }
-    if resp[1] == 0xFF {
-        return Err(NetError::Http(
-            "SOCKS5 server rejected all auth methods".into(),
-        ));
-    }
-
-    // === Phase 2: auth (if selected) ===
-    if resp[1] == 0x02 {
-        let (user, pass) = match auth {
-            ProxyAuth::UserPass(u, p) => (u.as_bytes(), p.as_bytes()),
-            _ => {
+    match resp[1] {
+        0x00 => {
+            if matches!(auth, ProxyAuth::UserPass(_, _)) {
                 return Err(NetError::Http(
-                    "SOCKS5 server selected USER/PASS but no creds configured".into(),
+                    "SOCKS5 server selected NO_AUTH when USER/PASS was offered".into(),
                 ));
             }
-        };
-        if user.len() > 255 || pass.len() > 255 {
+        }
+        0x02 => {
+            // === Phase 2: RFC 1929 username/password auth ===
+            let (user, pass) = match auth {
+                ProxyAuth::UserPass(u, p) => (u.as_bytes(), p.as_bytes()),
+                ProxyAuth::None => {
+                    return Err(NetError::Http(
+                        "SOCKS5 server selected USER/PASS but no creds configured".into(),
+                    ));
+                }
+            };
+            if user.len() > 255 || pass.len() > 255 {
+                return Err(NetError::Http(
+                    "SOCKS5 USER/PASS fields must each be ≤255 bytes".into(),
+                ));
+            }
+            let mut auth_req = vec![0x01, user.len() as u8];
+            auth_req.extend_from_slice(user);
+            auth_req.push(pass.len() as u8);
+            auth_req.extend_from_slice(pass);
+            stream
+                .write_all(&auth_req)
+                .await
+                .map_err(|e| NetError::Http(format!("SOCKS5 auth write failed: {e}")))?;
+            let mut auth_resp = [0u8; 2];
+            stream
+                .read_exact(&mut auth_resp)
+                .await
+                .map_err(|e| NetError::Http(format!("SOCKS5 auth read failed: {e}")))?;
+            if auth_resp[0] != 0x01 {
+                return Err(NetError::Http(format!(
+                    "SOCKS5 auth unexpected subnegotiation version {}",
+                    auth_resp[0]
+                )));
+            }
+            if auth_resp[1] != 0x00 {
+                return Err(NetError::Http(format!(
+                    "SOCKS5 auth denied (status=0x{:02x})",
+                    auth_resp[1]
+                )));
+            }
+        }
+        0xFF => {
             return Err(NetError::Http(
-                "SOCKS5 USER/PASS fields must each be ≤255 bytes".into(),
+                "SOCKS5 server rejected all auth methods".into(),
             ));
         }
-        let mut auth_req = vec![0x01, user.len() as u8];
-        auth_req.extend_from_slice(user);
-        auth_req.push(pass.len() as u8);
-        auth_req.extend_from_slice(pass);
-        stream
-            .write_all(&auth_req)
-            .await
-            .map_err(|e| NetError::Http(format!("SOCKS5 auth write failed: {e}")))?;
-        let mut auth_resp = [0u8; 2];
-        stream
-            .read_exact(&mut auth_resp)
-            .await
-            .map_err(|e| NetError::Http(format!("SOCKS5 auth read failed: {e}")))?;
-        if auth_resp[1] != 0x00 {
+        other => {
             return Err(NetError::Http(format!(
-                "SOCKS5 auth denied (status={})",
-                auth_resp[1]
+                "SOCKS5 server selected unsupported auth method 0x{other:02x}"
             )));
         }
     }
 
     // === Phase 3: CONNECT request ===
     // VER=5, CMD=1 (CONNECT), RSV=0, ATYP, DST.ADDR, DST.PORT
-    // Use ATYP=3 (DOMAINNAME) so the proxy resolves DNS — better for IP
-    // rotation flows where target_host is e.g. "etsy.com" not an IP.
-    if target_host.len() > 255 {
-        return Err(NetError::Http(format!(
-            "SOCKS5 DOMAINNAME must be ≤255 bytes, got {}",
-            target_host.len()
-        )));
+    // Use ATYP=1 for IPv4 literals, ATYP=4 for IPv6 literals, and ATYP=3
+    // (DOMAINNAME) for hostnames so the proxy resolves DNS remotely.
+    let unbracketed = target_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(target_host);
+    let mut req = vec![0x05, 0x01, 0x00];
+    if let Ok(ip) = unbracketed.parse::<std::net::IpAddr>() {
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                req.push(0x01);
+                req.extend_from_slice(&v4.octets());
+            }
+            std::net::IpAddr::V6(v6) => {
+                req.push(0x04);
+                req.extend_from_slice(&v6.octets());
+            }
+        }
+    } else {
+        if target_host.is_empty() || target_host.len() > 255 {
+            return Err(NetError::Http(format!(
+                "SOCKS5 DOMAINNAME must be 1..=255 bytes, got {}",
+                target_host.len()
+            )));
+        }
+        req.push(0x03);
+        req.push(target_host.len() as u8);
+        req.extend_from_slice(target_host.as_bytes());
     }
-    let mut req = vec![0x05, 0x01, 0x00, 0x03, target_host.len() as u8];
-    req.extend_from_slice(target_host.as_bytes());
     req.extend_from_slice(&target_port.to_be_bytes());
     stream
         .write_all(&req)
@@ -346,8 +506,19 @@ async fn socks5_handshake(
         )));
     }
     if head[1] != 0x00 {
+        let reason = match head[1] {
+            0x01 => "general SOCKS server failure",
+            0x02 => "connection not allowed by ruleset",
+            0x03 => "network unreachable",
+            0x04 => "host unreachable",
+            0x05 => "connection refused",
+            0x06 => "TTL expired",
+            0x07 => "command not supported",
+            0x08 => "address type not supported",
+            _ => "unknown error",
+        };
         return Err(NetError::Http(format!(
-            "SOCKS5 CONNECT denied (rep=0x{:02x})",
+            "SOCKS5 CONNECT denied (rep=0x{:02x}: {reason})",
             head[1]
         )));
     }
@@ -536,5 +707,135 @@ mod tests {
         if let Some(v) = saved {
             std::env::set_var("BROWSER_OXIDE_PROXY", v);
         }
+    }
+
+    #[test]
+    fn resolve_isolated_ignores_env_and_prefers_instance_override() {
+        let saved = std::env::var("BROWSER_OXIDE_PROXY").ok();
+        std::env::set_var("BROWSER_OXIDE_PROXY", "http://env-bleed.example:9999");
+
+        // Instance override wins over profile proxy and ignores env var.
+        let r = ProxyConfig::resolve_isolated(
+            Some("socks5h://u:p@inst.example:1080"),
+            Some("http://profile.example:8080"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(r.host(), "inst.example");
+        assert_eq!(r.port(), 1080);
+        assert_eq!(r.redacted_url(), "socks5://***@inst.example:1080");
+
+        // Profile proxy used when instance override is None (still ignores env var).
+        let r = ProxyConfig::resolve_isolated(None, Some("http://profile.example:8080"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.host(), "profile.example");
+        assert_eq!(r.redacted_url(), "http://profile.example:8080");
+
+        // Direct when both are None (still ignores env var!).
+        let r = ProxyConfig::resolve_isolated(None, None).unwrap();
+        assert!(r.is_none());
+
+        // Malformed proxy returns Err (never silently falls back to direct).
+        assert!(ProxyConfig::resolve_isolated(Some("ftp://bad:21"), None).is_err());
+
+        match saved {
+            Some(v) => std::env::set_var("BROWSER_OXIDE_PROXY", v),
+            None => std::env::remove_var("BROWSER_OXIDE_PROXY"),
+        }
+    }
+
+    #[test]
+    fn parse_rejects_crlf_in_credentials() {
+        assert!(ProxyConfig::parse("http://user%0d%0aInjected:pass@proxy:8080").is_err());
+    }
+
+    #[tokio::test]
+    async fn socks5_userpass_auth_roundtrip_and_ipv4_literal() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut greet = [0u8; 3];
+            sock.read_exact(&mut greet).await.unwrap();
+            assert_eq!(greet, [0x05, 0x01, 0x02]);
+            sock.write_all(&[0x05, 0x02]).await.unwrap();
+
+            // RFC 1929 auth
+            let mut auth_head = [0u8; 2];
+            sock.read_exact(&mut auth_head).await.unwrap();
+            assert_eq!(auth_head[0], 0x01);
+            let mut user = vec![0u8; auth_head[1] as usize];
+            sock.read_exact(&mut user).await.unwrap();
+            let mut plen = [0u8; 1];
+            sock.read_exact(&mut plen).await.unwrap();
+            let mut pass = vec![0u8; plen[0] as usize];
+            sock.read_exact(&mut pass).await.unwrap();
+            assert_eq!(user, b"alice");
+            assert_eq!(pass, b"secret");
+            sock.write_all(&[0x01, 0x00]).await.unwrap();
+
+            // CONNECT to IPv4 127.0.0.1:8080 => ATYP=0x01
+            let mut req = [0u8; 10];
+            sock.read_exact(&mut req).await.unwrap();
+            assert_eq!(req[0..4], [0x05, 0x01, 0x00, 0x01]);
+            assert_eq!(req[4..8], [127, 0, 0, 1]);
+            assert_eq!(u16::from_be_bytes([req[8], req[9]]), 8080);
+            sock.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await
+                .unwrap();
+        });
+
+        let proxy =
+            ProxyConfig::parse(&format!("socks5h://alice:secret@127.0.0.1:{proxy_port}")).unwrap();
+        let _stream = connect(
+            "127.0.0.1",
+            8080,
+            std::time::Duration::from_secs(2),
+            None,
+            &proxy,
+        )
+        .await
+        .expect("SOCKS5 user/pass round-trip should succeed");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_connect_does_not_swallow_coalesced_origin_bytes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = sock.read(&mut buf).await.unwrap();
+            // Send CONNECT 200 AND first payload bytes in a single write!
+            sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\nIMMEDIATE_PAYLOAD")
+                .await
+                .unwrap();
+        });
+
+        let proxy = ProxyConfig::parse(&format!("http://127.0.0.1:{proxy_port}")).unwrap();
+        let mut stream = connect(
+            "127.0.0.1",
+            80,
+            std::time::Duration::from_secs(2),
+            None,
+            &proxy,
+        )
+        .await
+        .unwrap();
+
+        let mut payload = [0u8; 17];
+        stream.read_exact(&mut payload).await.unwrap();
+        assert_eq!(&payload, b"IMMEDIATE_PAYLOAD");
+        server.await.unwrap();
     }
 }

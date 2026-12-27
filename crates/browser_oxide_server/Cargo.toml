@@ -1,0 +1,49 @@
+[package]
+name = "browser_oxide_server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "HTTP REST + WebSocket control plane server for BrowserOxide multi-instance stealth browser management"
+keywords = [
+  "stealth-browser",
+  "headless-browser",
+  "http-api",
+  "websocket",
+  "fingerprint-browser",
+]
+categories = ["web-programming::http-server", "command-line-utilities", "api-bindings"]
+readme = "README.md"
+
+[lib]
+name = "browser_oxide_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "browser-oxide-server"
+path = "src/main.rs"
+
+[dependencies]
+browser_oxide = { workspace = true }
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures-util = "0.3"
+http = "1"
+
+[dev-dependencies]
+tokio-tungstenite = "0.30"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+
+[lints]
+workspace = true

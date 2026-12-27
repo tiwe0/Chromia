@@ -279,8 +279,10 @@ impl StealthProfile {
             errors.push("WebGL renderer is Apple but vendor doesn't match".into());
         }
 
-        // Apple GPU only on macOS
-        if self.webgl_renderer.contains("Apple") && self.os_name != "macOS" {
+        // Apple GPU only on macOS or iOS
+        if self.webgl_renderer.contains("Apple")
+            && !matches!(self.os_name.as_str(), "macOS" | "iOS")
+        {
             errors.push("Apple GPU on non-macOS".into());
         }
 
@@ -340,12 +342,15 @@ impl StealthProfile {
                 self.platform_version
             ));
         }
-        // Apple Silicon (arm) only on macOS
+        // Apple Silicon / ARM only on macOS, iOS, Android, or ChromeOS
         if self.cpu_architecture == "arm"
-            && !matches!(self.os_name.as_str(), "macOS" | "Android" | "ChromeOS")
+            && !matches!(
+                self.os_name.as_str(),
+                "macOS" | "iOS" | "Android" | "ChromeOS"
+            )
         {
             errors.push(format!(
-                "cpu_architecture=arm only on macOS/Android/ChromeOS (got '{}')",
+                "cpu_architecture=arm only on macOS/iOS/Android/ChromeOS (got '{}')",
                 self.os_name
             ));
         }

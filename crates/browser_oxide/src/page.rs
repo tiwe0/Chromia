@@ -456,6 +456,11 @@ pub struct Page {
     /// challenge loop). The list is only consulted inside the navigate
     /// iteration.
     solvers: std::sync::Arc<[std::sync::Arc<dyn crate::ChallengeSolver>]>,
+    /// Preserved multi-origin `localStorage` and `IndexedDB` state carried from
+    /// initial or imported [`crate::profile_store::PersistedState`] so
+    /// [`Page::export_persisted_state`] merges the live origin without dropping
+    /// previously persisted origins.
+    persisted_origins: crate::profile_store::PersistedState,
 }
 
 impl Drop for Page {
@@ -622,6 +627,7 @@ impl Page {
             url: url.to_string(),
             children: Vec::new(),
             solvers: std::sync::Arc::from(Vec::<std::sync::Arc<dyn crate::ChallengeSolver>>::new()),
+            persisted_origins: crate::profile_store::PersistedState::default(),
         })
     }
 
@@ -881,6 +887,7 @@ impl Page {
             url: url.to_string(),
             children,
             solvers: std::sync::Arc::from(Vec::<std::sync::Arc<dyn crate::ChallengeSolver>>::new()),
+            persisted_origins: crate::profile_store::PersistedState::default(),
         })
     }
 
@@ -1309,6 +1316,167 @@ impl Page {
         .await
     }
 
+    /// Navigate using a caller-provided isolated [`crate::net::HttpClient`]
+    /// instead of the process-wide shared session.
+    pub async fn navigate_with_client(
+        url: &str,
+        profile: crate::stealth::StealthProfile,
+        client: crate::net::HttpClient,
+        max_iterations: u8,
+    ) -> Result<Self, deno_core::error::AnyError> {
+        Self::navigate_with_client_and_state(url, profile, client, None, max_iterations).await
+    }
+
+    /// Navigate using a caller-provided isolated [`crate::net::HttpClient`] and
+    /// an optional [`crate::profile_store::PersistedState`].
+    ///
+    /// Restores persisted cookies into `client` before the initial HTTP fetch
+    /// (so outgoing requests immediately carry them), and hydrates origin-matched
+    /// `localStorage` and `IndexedDB` into the V8 runtime before any page scripts
+    /// execute. Other origins in `initial_state` are preserved on the returned
+    /// `Page` so [`Page::export_persisted_state`] merges rather than drops them.
+    pub async fn navigate_with_client_and_state(
+        url: &str,
+        profile: crate::stealth::StealthProfile,
+        client: crate::net::HttpClient,
+        initial_state: Option<&crate::profile_store::PersistedState>,
+        max_iterations: u8,
+    ) -> Result<Self, deno_core::error::AnyError> {
+        let humanize = include_str!("js/humanize.js").to_string();
+        Self::navigate_with_client_internal(
+            url,
+            profile,
+            client,
+            initial_state.cloned(),
+            max_iterations,
+            vec![humanize],
+            Self::default_solvers(),
+        )
+        .await
+    }
+
+    /// Export live cookies (from `client`), `localStorage`, and `IndexedDB`
+    /// merged with any other-origin entries preserved from initial/imported state.
+    pub async fn export_persisted_state(
+        &mut self,
+        client: &crate::net::HttpClient,
+    ) -> crate::profile_store::PersistedState {
+        let cookies = {
+            let cookies_arc = client.cookies();
+            let jar = cookies_arc.lock().await;
+            jar.export_cookies()
+        };
+
+        let mut local_storage = self.persisted_origins.local_storage.clone();
+        let mut indexed_db = self.persisted_origins.indexed_db.clone();
+
+        if let Some(origin) = crate::profile_store::origin_key(&self.url) {
+            let live_ls = self.event_loop.runtime_mut().get_local_storage();
+            if live_ls.is_empty() {
+                local_storage.remove(&origin);
+            } else {
+                local_storage.insert(origin.clone(), live_ls);
+            }
+
+            match self.event_loop.runtime_mut().export_indexed_db() {
+                Ok(snapshot) => {
+                    let has_dbs = snapshot
+                        .get("databases")
+                        .and_then(|d| d.as_array())
+                        .is_some_and(|a| !a.is_empty());
+                    if has_dbs {
+                        indexed_db.insert(origin, snapshot);
+                    } else {
+                        indexed_db.remove(&origin);
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "failed to export IndexedDB snapshot");
+                }
+            }
+        }
+
+        crate::profile_store::PersistedState {
+            cookies,
+            local_storage,
+            indexed_db,
+        }
+    }
+
+    /// Import a [`crate::profile_store::PersistedState`] into `client` and this
+    /// live `Page` (updating cookies + `document.cookie`, `localStorage`, and
+    /// `IndexedDB` for the current origin while preserving other origins).
+    pub async fn import_persisted_state(
+        &mut self,
+        client: &crate::net::HttpClient,
+        state: &crate::profile_store::PersistedState,
+    ) -> Result<(), deno_core::error::AnyError> {
+        if !state.cookies.is_empty() {
+            client.cookies().lock().await.import_cookies(&state.cookies);
+        }
+        crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
+        Self::sync_js_cookies_from_client(&mut self.event_loop, client, &self.url).await;
+
+        self.persisted_origins = state.clone();
+
+        if let Some(origin) = crate::profile_store::origin_key(&self.url) {
+            let ls = state
+                .local_storage
+                .get(&origin)
+                .cloned()
+                .unwrap_or_default();
+            self.event_loop.runtime_mut().set_local_storage(ls);
+
+            let idb = state
+                .indexed_db
+                .get(&origin)
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({ "version": 1, "databases": [] }));
+            self.event_loop.runtime_mut().import_indexed_db(&idb)?;
+        }
+
+        Ok(())
+    }
+
+    /// Synchronize JS-visible (`!http_only`) cookies from `client`'s cookie jar
+    /// into `globalThis.__jsCookies` so `document.cookie` immediately reflects
+    /// response `Set-Cookie` headers and persisted/imported cookies.
+    async fn sync_js_cookies_from_client(
+        event_loop: &mut BrowserEventLoop,
+        client: &crate::net::HttpClient,
+        url: &str,
+    ) {
+        let cookie_pairs: Vec<(String, String)> = if let Ok(parsed) = url::Url::parse(url) {
+            let cookies_arc = client.cookies();
+            let jar = cookies_arc.lock().await;
+            jar.js_cookies_for(&parsed)
+                .map(|s| {
+                    s.split(';')
+                        .filter_map(|pair| {
+                            let (k, v) = pair.split_once('=')?;
+                            let k = k.trim();
+                            if k.is_empty() {
+                                None
+                            } else {
+                                Some((k.to_string(), v.trim().to_string()))
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let json = serde_json::to_string(&cookie_pairs).unwrap_or_else(|_| "[]".to_string());
+        let escaped = json
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029");
+        let js = format!(
+            "(function(){{ const m = Object.create(null); for (const [k, v] of {escaped}) m[k] = v; globalThis.__jsCookies = m; }})();"
+        );
+        let _ = event_loop.execute_script(&js);
+    }
+
     /// [`Self::navigate_with_init`] + an explicit solver list. The
     /// 4-arg `navigate_with_init` forwards here with `default_solvers()`.
     pub async fn navigate_with_init_solvers(
@@ -1320,6 +1488,34 @@ impl Page {
     ) -> Result<Self, deno_core::error::AnyError> {
         let client = crate::net::HttpClient::shared(&profile)
             .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
+        Self::navigate_with_client_internal(
+            url,
+            profile,
+            client,
+            None,
+            max_iterations,
+            init_scripts,
+            solvers,
+        )
+        .await
+    }
+
+    async fn navigate_with_client_internal(
+        url: &str,
+        profile: crate::stealth::StealthProfile,
+        client: crate::net::HttpClient,
+        initial_state: Option<crate::profile_store::PersistedState>,
+        max_iterations: u8,
+        init_scripts: Vec<String>,
+        solvers: std::sync::Arc<[std::sync::Arc<dyn crate::ChallengeSolver>]>,
+    ) -> Result<Self, deno_core::error::AnyError> {
+        // Restore persisted cookies into this client's jar BEFORE issuing the
+        // initial HTTP request so the origin receives them immediately.
+        if let Some(ref state) = initial_state {
+            if !state.cookies.is_empty() {
+                client.cookies().lock().await.import_cookies(&state.cookies);
+            }
+        }
 
         // Shared cold+warm cross-domain cookie-collision scrub (opt-in via
         // BROWSER_OXIDE_COOKIE_COLLISION_PAIRS). See `scrub_cookie_collision`.
@@ -1463,6 +1659,7 @@ impl Page {
             csp_headers_ro,
             resp.accept_ch_upgrade,
             solvers,
+            initial_state,
         )
         .await?;
 
@@ -1502,6 +1699,7 @@ impl Page {
             Vec::new(),
             false,
             Self::default_solvers(),
+            None,
         )
         .await
     }
@@ -1888,15 +2086,8 @@ impl Page {
             .execute_script(&format!("location.href = '{}';", url_js));
         self.event_loop.reset_nav_pending();
 
-        // Refresh `document.cookie` for the new origin. Fast op call,
-        // 50 ms cap is plenty (same as the cold path).
-        let _ = self
-            .event_loop
-            .execute_and_run(
-                "globalThis.__syncCookiesFromNet && globalThis.__syncCookiesFromNet();",
-                Duration::from_millis(50),
-            )
-            .await;
+        // Refresh `document.cookie` for the new origin from the client's jar.
+        Self::sync_js_cookies_from_client(&mut self.event_loop, &client, &resp_url).await;
 
         // Run inline + external scripts in document order, draining
         // between each so microtasks land before the next script reads
@@ -2015,6 +2206,10 @@ impl Page {
         Ok(())
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal navigation state machine carries initial persisted state alongside existing loop parameters"
+    )]
     async fn navigate_loop_internal(
         html: String,
         resp_url: String,
@@ -2028,6 +2223,7 @@ impl Page {
         csp_headers_ro: Vec<String>,
         accept_ch_upgrade: bool,
         solvers: std::sync::Arc<[std::sync::Arc<dyn crate::ChallengeSolver>]>,
+        initial_state: Option<crate::profile_store::PersistedState>,
     ) -> Result<Self, deno_core::error::AnyError> {
         // The challenge-solver dispatch below iterates over `solvers`.
         // This engine passes an empty list (per-vendor solver
@@ -2159,9 +2355,12 @@ impl Page {
         let started_as_awswaf_challenge = is_awswaf_challenge(&html);
         let mut current_html = html;
         let mut current_url = resp_url;
+        let mut origin_state = initial_state.unwrap_or_default();
         let mut current_storage: Option<
             std::collections::HashMap<String, std::collections::HashMap<String, String>>,
         > = None;
+        let mut current_indexed_db: Option<serde_json::Value> = None;
+        let mut prev_origin: Option<String> = None;
         let mut last_accept_ch_upgrade = accept_ch_upgrade;
         let mut accept_ch_retry_done = false;
 
@@ -2289,13 +2488,40 @@ impl Page {
                 tracing::debug!(cookies = %cookies_before, "navigate jar cookies (before)");
             }
 
+            let iter_origin = crate::profile_store::origin_key(&current_url);
+            let carried_storage = current_storage.take();
+            let storage_for_iter = if prev_origin == iter_origin && carried_storage.is_some() {
+                carried_storage
+            } else {
+                iter_origin
+                    .as_ref()
+                    .and_then(|orig| origin_state.local_storage.get(orig))
+                    .map(|ls| {
+                        let mut map = std::collections::HashMap::new();
+                        map.insert("local".to_string(), ls.clone());
+                        map.insert("session".to_string(), std::collections::HashMap::new());
+                        map
+                    })
+            };
+            let carried_idb = current_indexed_db.take();
+            let idb_for_iter = if prev_origin == iter_origin && carried_idb.is_some() {
+                carried_idb
+            } else {
+                iter_origin
+                    .as_ref()
+                    .and_then(|orig| origin_state.indexed_db.get(orig))
+                    .cloned()
+            };
+
             let mut page = Self::build_page_with_scripts_init_and_storage(
                 &current_html,
                 &current_url,
                 &profile,
                 &client,
                 &init_scripts,
-                current_storage.take(),
+                storage_for_iter,
+                idb_for_iter,
+                origin_state.clone(),
             )
             .await?;
 
@@ -2944,7 +3170,31 @@ impl Page {
                             );
                         }
 
-                        current_storage = Some(page.event_loop().get_storage());
+                        let st = page.event_loop().get_storage();
+                        let idb = page.event_loop().runtime_mut().export_indexed_db().ok();
+                        if let Some(ref orig) = iter_origin {
+                            if let Some(ls) = st.get("local") {
+                                if ls.is_empty() {
+                                    origin_state.local_storage.remove(orig);
+                                } else {
+                                    origin_state.local_storage.insert(orig.clone(), ls.clone());
+                                }
+                            }
+                            if let Some(ref snap) = idb {
+                                let has_dbs = snap
+                                    .get("databases")
+                                    .and_then(|d| d.as_array())
+                                    .is_some_and(|a| !a.is_empty());
+                                if has_dbs {
+                                    origin_state.indexed_db.insert(orig.clone(), snap.clone());
+                                } else {
+                                    origin_state.indexed_db.remove(orig);
+                                }
+                            }
+                        }
+                        current_storage = Some(st);
+                        current_indexed_db = idb;
+                        prev_origin = iter_origin;
                         drop(page);
                         if v8_html_is_real {
                             if debug_nav {
@@ -3206,7 +3456,31 @@ impl Page {
                 None
             };
 
-            current_storage = Some(page.event_loop().get_storage());
+            let st = page.event_loop().get_storage();
+            let idb = page.event_loop().runtime_mut().export_indexed_db().ok();
+            if let Some(ref orig) = iter_origin {
+                if let Some(ls) = st.get("local") {
+                    if ls.is_empty() {
+                        origin_state.local_storage.remove(orig);
+                    } else {
+                        origin_state.local_storage.insert(orig.clone(), ls.clone());
+                    }
+                }
+                if let Some(ref snap) = idb {
+                    let has_dbs = snap
+                        .get("databases")
+                        .and_then(|d| d.as_array())
+                        .is_some_and(|a| !a.is_empty());
+                    if has_dbs {
+                        origin_state.indexed_db.insert(orig.clone(), snap.clone());
+                    } else {
+                        origin_state.indexed_db.remove(orig);
+                    }
+                }
+            }
+            current_storage = Some(st);
+            current_indexed_db = idb;
+            prev_origin = iter_origin;
             drop(page);
 
             if let Some(html) = v8_refetched {
@@ -3404,10 +3678,16 @@ impl Page {
             client,
             init_scripts,
             None,
+            None,
+            crate::profile_store::PersistedState::default(),
         )
         .await
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "internal page builder threads persisted IndexedDB and multi-origin state alongside existing build options"
+    )]
     async fn build_page_with_scripts_init_and_storage(
         html: &str,
         url: &str,
@@ -3417,6 +3697,8 @@ impl Page {
         storage: Option<
             std::collections::HashMap<String, std::collections::HashMap<String, String>>,
         >,
+        indexed_db: Option<serde_json::Value>,
+        persisted_origins: crate::profile_store::PersistedState,
     ) -> Result<Self, deno_core::error::AnyError> {
         let bp_trace = std::env::var("BROWSER_OXIDE_BUILD_PROFILE").is_ok();
         let bp_t0 = std::time::Instant::now();
@@ -3609,6 +3891,8 @@ impl Page {
                 stylesheets,
                 init_scripts: init_scripts.to_vec(),
                 storage,
+                indexed_db,
+                http_client: Some(client.clone()),
                 is_secure_context: is_secure_url(url),
                 ..Default::default()
             },
@@ -3652,22 +3936,10 @@ impl Page {
         tracing::debug!(location = %loc, "Location set");
         mark!("location.href setup + reset_nav_pending");
 
-        // Synchronize cookies from the net client so document.cookie is accurate.
-        // This is one async op (`op_cookie_get`) — it returns in ≪1 ms. The drain
-        // here only needs to flush that one microtask. The previous 1 s cap was
-        // pessimistic: with `humanize.js` already installed (~30 pending
-        // setTimeouts that don't resolve for ~2 s), the drain hits its full
-        // timeout on every navigation regardless of how trivial the page is.
-        // 50 ms is more than enough for the one cookie microtask to land, and
-        // the humanize timers continue firing during the outer nav-loop drain
-        // where the budget is correctly allocated.
-        let _ = event_loop
-            .execute_and_run(
-                "globalThis.__syncCookiesFromNet && globalThis.__syncCookiesFromNet();",
-                Duration::from_millis(50),
-            )
-            .await;
-        mark!("__syncCookiesFromNet");
+        // Synchronize JS-visible cookies from the client's jar directly into
+        // `globalThis.__jsCookies` before any page scripts execute.
+        Self::sync_js_cookies_from_client(&mut event_loop, client, url).await;
+        mark!("sync_js_cookies_from_client");
 
         // Install cookie-write instrumentation. Generic DevTools-style
         // debugging — lets us see what values scripts assign to
@@ -4234,6 +4506,7 @@ impl Page {
             url: url.to_string(),
             children,
             solvers: std::sync::Arc::from(Vec::<std::sync::Arc<dyn crate::ChallengeSolver>>::new()),
+            persisted_origins,
         })
     }
 
@@ -4241,6 +4514,7 @@ impl Page {
     pub fn take_dom(mut self) -> Dom {
         // Drop children first (V8 reverse order requirement)
         self.children.clear();
+        self.persisted_origins = crate::profile_store::PersistedState::default();
         // Use ManuallyDrop to prevent the Drop impl from running
         let page = std::mem::ManuallyDrop::new(self);
         // SAFETY: `page` is `ManuallyDrop`, so its destructor will not

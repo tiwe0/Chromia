@@ -191,6 +191,17 @@ impl Dom {
         {
             return;
         }
+        // Verify `reference` is a child of `parent` before mutating so an
+        // invalid reference node cannot corrupt sibling chains or `first_child`.
+        if self.get(reference).and_then(|n| n.parent) != Some(parent) {
+            return;
+        }
+        // Per the DOM Living Standard, inserting a node before itself is a
+        // no-op. Without this guard, detaching `child` and wiring it before
+        // `reference` (the same node) would create a sibling self-cycle.
+        if child == reference {
+            return;
+        }
         if self.is_ancestor_or_self(child, parent) {
             eprintln!(
                 "[dom] cycle prevented in insert_before: child {:?} is parent {:?} or one of its ancestors — skipping",
@@ -738,6 +749,120 @@ mod tests {
         dom.insert_before(NodeId::DOCUMENT, b, c);
 
         assert_eq!(dom.children(NodeId::DOCUMENT), vec![a, b, c]);
+    }
+
+    #[test]
+    fn insert_before_self_first_child_is_noop() {
+        let mut dom = Dom::new();
+        let parent = dom.create_element(QualName::new("body"), vec![]);
+        let a = dom.create_element(QualName::new("p"), vec![]);
+        let b = dom.create_element(QualName::new("div"), vec![]);
+        let c = dom.create_element(QualName::new("span"), vec![]);
+        dom.append_child(NodeId::DOCUMENT, parent);
+        dom.append_child(parent, a);
+        dom.append_child(parent, b);
+        dom.append_child(parent, c);
+
+        // Inserting the first child before itself must be a no-op and must not
+        // create a sibling self-cycle.
+        dom.insert_before(parent, a, a);
+
+        assert_eq!(dom.children(parent), vec![a, b, c]);
+        assert_eq!(dom.get(parent).unwrap().first_child, Some(a));
+        assert_eq!(dom.get(parent).unwrap().last_child, Some(c));
+        assert_eq!(dom.get(a).unwrap().parent, Some(parent));
+        assert_eq!(dom.get(a).unwrap().prev_sibling, None);
+        assert_eq!(dom.get(a).unwrap().next_sibling, Some(b));
+        assert_eq!(dom.get(b).unwrap().prev_sibling, Some(a));
+        assert_eq!(dom.get(b).unwrap().next_sibling, Some(c));
+        assert_eq!(dom.get(c).unwrap().prev_sibling, Some(b));
+        assert_eq!(dom.get(c).unwrap().next_sibling, None);
+        assert_eq!(dom.get_elements_by_tag_name(NodeId::DOCUMENT, "p"), vec![a]);
+        assert!(dom
+            .get_elements_by_tag_name(NodeId::DOCUMENT, "meta")
+            .is_empty());
+
+        // Single-child parent case: `only` is both first_child and last_child.
+        let solo_parent = dom.create_element(QualName::new("section"), vec![]);
+        let only = dom.create_element(QualName::new("p"), vec![]);
+        dom.append_child(NodeId::DOCUMENT, solo_parent);
+        dom.append_child(solo_parent, only);
+
+        dom.insert_before(solo_parent, only, only);
+
+        assert_eq!(dom.children(solo_parent), vec![only]);
+        assert_eq!(dom.get(solo_parent).unwrap().first_child, Some(only));
+        assert_eq!(dom.get(solo_parent).unwrap().last_child, Some(only));
+        assert_eq!(dom.get(only).unwrap().parent, Some(solo_parent));
+        assert_eq!(dom.get(only).unwrap().prev_sibling, None);
+        assert_eq!(dom.get(only).unwrap().next_sibling, None);
+    }
+
+    #[test]
+    fn insert_before_self_middle_child_is_noop() {
+        let mut dom = Dom::new();
+        let parent = dom.create_element(QualName::new("body"), vec![]);
+        let a = dom.create_element(QualName::new("a"), vec![]);
+        let b = dom.create_element(QualName::new("b"), vec![]);
+        let c = dom.create_element(QualName::new("c"), vec![]);
+        dom.append_child(NodeId::DOCUMENT, parent);
+        dom.append_child(parent, a);
+        dom.append_child(parent, b);
+        dom.append_child(parent, c);
+
+        // Middle child before itself.
+        dom.insert_before(parent, b, b);
+
+        assert_eq!(dom.children(parent), vec![a, b, c]);
+        assert_eq!(dom.get(parent).unwrap().first_child, Some(a));
+        assert_eq!(dom.get(parent).unwrap().last_child, Some(c));
+        assert_eq!(dom.get(a).unwrap().prev_sibling, None);
+        assert_eq!(dom.get(a).unwrap().next_sibling, Some(b));
+        assert_eq!(dom.get(b).unwrap().parent, Some(parent));
+        assert_eq!(dom.get(b).unwrap().prev_sibling, Some(a));
+        assert_eq!(dom.get(b).unwrap().next_sibling, Some(c));
+        assert_eq!(dom.get(c).unwrap().prev_sibling, Some(b));
+        assert_eq!(dom.get(c).unwrap().next_sibling, None);
+        assert_eq!(dom.get_elements_by_tag_name(parent, "b"), vec![b]);
+
+        // Last child before itself.
+        dom.insert_before(parent, c, c);
+        assert_eq!(dom.children(parent), vec![a, b, c]);
+        assert_eq!(dom.get(parent).unwrap().first_child, Some(a));
+        assert_eq!(dom.get(parent).unwrap().last_child, Some(c));
+        assert_eq!(dom.get(c).unwrap().prev_sibling, Some(b));
+        assert_eq!(dom.get(c).unwrap().next_sibling, None);
+    }
+
+    #[test]
+    fn insert_before_ignores_invalid_reference_parent() {
+        let mut dom = Dom::new();
+        let parent1 = dom.create_element(QualName::new("div"), vec![]);
+        let parent2 = dom.create_element(QualName::new("div"), vec![]);
+        let a = dom.create_element(QualName::new("a"), vec![]);
+        let b = dom.create_element(QualName::new("b"), vec![]);
+        let detached = dom.create_element(QualName::new("span"), vec![]);
+        let detached_ref = dom.create_element(QualName::new("em"), vec![]);
+        dom.append_child(NodeId::DOCUMENT, parent1);
+        dom.append_child(NodeId::DOCUMENT, parent2);
+        dom.append_child(parent1, a);
+        dom.append_child(parent2, b);
+
+        // `b` belongs to `parent2`, not `parent1`: must be a no-op.
+        dom.insert_before(parent1, detached, b);
+        assert_eq!(dom.children(parent1), vec![a]);
+        assert_eq!(dom.children(parent2), vec![b]);
+        assert_eq!(dom.get(detached).unwrap().parent, None);
+        assert_eq!(dom.get(parent1).unwrap().first_child, Some(a));
+        assert_eq!(dom.get(parent1).unwrap().last_child, Some(a));
+        assert_eq!(dom.get(b).unwrap().prev_sibling, None);
+
+        // `detached_ref` has no parent: must not detach `a` or corrupt `parent1`.
+        dom.insert_before(parent1, a, detached_ref);
+        assert_eq!(dom.children(parent1), vec![a]);
+        assert_eq!(dom.get(a).unwrap().parent, Some(parent1));
+        assert_eq!(dom.get(parent1).unwrap().first_child, Some(a));
+        assert_eq!(dom.get(parent1).unwrap().last_child, Some(a));
     }
 
     #[test]

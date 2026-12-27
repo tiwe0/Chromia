@@ -20,11 +20,18 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 
+use serde::{Deserialize, Serialize};
+
+pub mod manager;
+
 pub use crate::stealth::{self, StealthProfile};
+pub use manager::{
+    CreateInstanceRequest, InstanceHandle, InstanceInfo, InstanceManager, V8_THREAD_STACK_SIZE,
+};
 
 /// A `Send` snapshot of a rendered page (the `Page` itself stays on the engine
 /// thread).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageSnapshot {
     pub url: String,
     pub title: String,
@@ -46,6 +53,24 @@ pub enum HostError {
     NoPage,
     #[error("engine error: {0}")]
     Engine(String),
+    #[error("instance not found: {0}")]
+    InstanceNotFound(String),
+    #[error("instance already exists: {0}")]
+    InstanceAlreadyExists(String),
+    #[error("max concurrent instances reached ({0})")]
+    MaxInstancesReached(usize),
+    #[error("invalid configuration: {0}")]
+    InvalidConfig(String),
+    #[error("proxy error: {0}")]
+    Proxy(String),
+    #[error("geo probe error: {0}")]
+    GeoProbe(String),
+    #[error("profile not found: {0}")]
+    ProfileNotFound(String),
+    #[error("profile store error: {0}")]
+    ProfileStore(String),
+    #[error("instance is not bound to a persisted profile")]
+    NoProfileBound,
 }
 
 enum Cmd {
@@ -84,6 +109,7 @@ impl EngineHandle {
         let (tx, rx) = channel::<Cmd>();
         let thread = std::thread::Builder::new()
             .name("browser-oxide-engine".into())
+            .stack_size(V8_THREAD_STACK_SIZE)
             .spawn(move || engine_loop(rx))
             .expect("failed to spawn browser_oxide engine thread");
         EngineHandle {
@@ -163,56 +189,60 @@ fn engine_loop(rx: Receiver<Cmd>) {
         .expect("failed to build engine runtime");
     let local = tokio::task::LocalSet::new();
 
-    local.block_on(&rt, async move {
-        let mut current: Option<crate::Page> = None;
+    local.block_on(
+        &rt,
+        Box::pin(async move {
+            let mut current: Option<crate::Page> = None;
 
-        // Blocking recv() between commands is fine: this thread does nothing
-        // else, and during a navigate `.await` the LocalSet drives the engine's
-        // own tasks. Commands are processed strictly one at a time.
-        while let Ok(cmd) = rx.recv() {
-            match cmd {
-                Cmd::Shutdown => break,
-                Cmd::Navigate {
-                    url,
-                    profile,
-                    max_iter,
-                    reply,
-                } => {
-                    let res = match crate::Page::navigate(&url, *profile, max_iter).await {
-                        Ok(mut page) => {
-                            let verdict = page.challenge_verdict();
-                            let snap = PageSnapshot {
-                                url: page.url().to_string(),
-                                title: page.title(),
-                                html: page.content(),
-                                text: page.text_content(),
-                                verdict: verdict.as_str().to_string(),
-                                is_challenge: verdict.is_challenge(),
+            // Blocking recv() between commands is fine: this thread does nothing
+            // else, and during a navigate `.await` the LocalSet drives the engine's
+            // own tasks. Commands are processed strictly one at a time.
+            while let Ok(cmd) = rx.recv() {
+                match cmd {
+                    Cmd::Shutdown => break,
+                    Cmd::Navigate {
+                        url,
+                        profile,
+                        max_iter,
+                        reply,
+                    } => {
+                        let res =
+                            match Box::pin(crate::Page::navigate(&url, *profile, max_iter)).await {
+                                Ok(mut page) => {
+                                    let verdict = page.challenge_verdict();
+                                    let snap = PageSnapshot {
+                                        url: page.url().to_string(),
+                                        title: page.title(),
+                                        html: page.content(),
+                                        text: page.text_content(),
+                                        verdict: verdict.as_str().to_string(),
+                                        is_challenge: verdict.is_challenge(),
+                                    };
+                                    current = Some(page);
+                                    Ok(snap)
+                                }
+                                Err(e) => Err(HostError::Engine(e.to_string())),
                             };
-                            current = Some(page);
-                            Ok(snap)
-                        }
-                        Err(e) => Err(HostError::Engine(e.to_string())),
-                    };
-                    let _ = reply.send(res);
-                }
-                Cmd::Evaluate { js, reply } => {
-                    let res = match current.as_mut() {
-                        Some(p) => p
-                            .evaluate(&js)
-                            .map_err(|e| HostError::Engine(e.to_string())),
-                        None => Err(HostError::NoPage),
-                    };
-                    let _ = reply.send(res);
-                }
-                Cmd::QueryText { selector, reply } => {
-                    let res = match current.as_mut() {
-                        Some(p) => Ok(p.text_of(&selector)),
-                        None => Err(HostError::NoPage),
-                    };
-                    let _ = reply.send(res);
+                        let _ = reply.send(res);
+                    }
+                    Cmd::Evaluate { js, reply } => {
+                        let res = match current.as_mut() {
+                            Some(p) => p
+                                .evaluate(&js)
+                                .map_err(|e| HostError::Engine(e.to_string())),
+                            None => Err(HostError::NoPage),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    Cmd::QueryText { selector, reply } => {
+                        let res = match current.as_mut() {
+                            Some(p) => Ok(p.text_of(&selector)),
+                            None => Err(HostError::NoPage),
+                        };
+                        let _ = reply.send(res);
+                    }
                 }
             }
-        }
-    });
+        }),
+    );
 }
