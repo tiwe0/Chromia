@@ -21,10 +21,7 @@
     // Must use _stub so `new Navigator()` etc. throw the correct error.
     // _stub is a function declaration and is hoisted to the IIFE top.
     _define("Navigator", _stub("Navigator"));
-    _define("Location", _stub("Location"));
-    _define("History", _stub("History"));
     _define("Screen", _stub("Screen"));
-    _define("Performance", _stub("Performance"));
     _define("Permissions", _stub("Permissions"));
     _define("ScreenOrientation", _stub("ScreenOrientation"));
 
@@ -78,10 +75,21 @@
         "WritableStream", "WritableStreamDefaultWriter",
         "TransformStream",
         "CompressionStream", "DecompressionStream",
-        // DOM geometry helpers (real impls in shared_apis or dom_bootstrap)
-        "DOMException", "DOMMatrix", "DOMPoint",
-        // Performance + observers
-        "PerformanceEntry", "PerformanceObserver",
+        // DOM geometry helpers (native Wave 2 WebIDL — skipped here so
+        // Window-only WebKitCSSMatrix never stubs into Worker scope)
+        "DOMException", "DOMMatrix", "DOMMatrixReadOnly", "DOMPoint",
+        "DOMPointReadOnly", "DOMRect", "DOMRectReadOnly", "DOMQuad",
+        "WebKitCSSMatrix",
+        // Navigation & Storage (native Wave 2 WebIDL — Window-only)
+        "History", "Location", "Storage", "StorageEvent",
+        // Performance + observers (native Wave 2 WebIDL — skipped here so
+        // Window-only interfaces never stub into DedicatedWorkerGlobalScope)
+        "Performance", "PerformanceEntry", "PerformanceMark", "PerformanceMeasure",
+        "PerformanceResourceTiming", "PerformanceNavigationTiming",
+        "PerformanceObserver", "PerformanceObserverEntryList",
+        "MutationObserver", "MutationRecord", "WebKitMutationObserver",
+        "ResizeObserver", "ResizeObserverEntry", "ResizeObserverSize",
+        "IntersectionObserver", "IntersectionObserverEntry",
         "ReportingObserver", "PressureObserver",
         // Misc real-implementations
         "CloseEvent", "EventSource",

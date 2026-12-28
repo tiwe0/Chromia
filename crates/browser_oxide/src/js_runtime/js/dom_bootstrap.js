@@ -106,44 +106,8 @@
         }
     }
 
-    class DOMPointReadOnly {
-        constructor(x = 0, y = 0, z = 0, w = 1) {
-            this.x = x; this.y = y; this.z = z; this.w = w;
-        }
-        static fromPoint(p) { return new DOMPointReadOnly(p.x, p.y, p.z, p.w); }
-        toJSON() { return { x: this.x, y: this.y, z: this.z, w: this.w }; }
-    }
-    globalThis.DOMPointReadOnly = DOMPointReadOnly;
-
-    class DOMPoint extends DOMPointReadOnly {
-        constructor(x = 0, y = 0, z = 0, w = 1) { super(x, y, z, w); }
-    }
-    globalThis.DOMPoint = DOMPoint;
-
-    class DOMRectReadOnly {
-        constructor(x = 0, y = 0, width = 0, height = 0) {
-            this.x = x; this.y = y; this.width = width; this.height = height;
-        }
-        get top() { return this.y; }
-        get left() { return this.x; }
-        get right() { return this.x + this.width; }
-        get bottom() { return this.y + this.height; }
-        toJSON() { return { x: this.x, y: this.y, width: this.width, height: this.height, top: this.top, left: this.left, right: this.right, bottom: this.bottom }; }
-    }
-    globalThis.DOMRectReadOnly = DOMRectReadOnly;
-
-    class DOMRect extends DOMRectReadOnly {
-        constructor(x = 0, y = 0, width = 0, height = 0) { super(x, y, width, height); }
-        static fromRect(r) { return new DOMRect(r.x, r.y, r.width, r.height); }
-    }
-    globalThis.DOMRect = DOMRect;
-
-    if (typeof _maskFunction === 'function') {
-        _maskFunction(DOMPointReadOnly, 'DOMPointReadOnly');
-        _maskFunction(DOMPoint, 'DOMPoint');
-        _maskFunction(DOMRectReadOnly, 'DOMRectReadOnly');
-        _maskFunction(DOMRect, 'DOMRect');
-    }
+    // DOMPointReadOnly, DOMPoint, DOMRectReadOnly, and DOMRect are
+    // implemented natively in `webidl::geometry` (Wave 2).
 
     function _fireScript(el, type) {
         const fn = globalThis._browser_oxide && globalThis._browser_oxide.__fireScriptEvent;
@@ -462,7 +426,12 @@
         }
         set nodeValue(val) {
             const type = this.nodeType;
-            if (type === 3 || type === 8) ops.op_dom_set_text_content(_getNodeId(this), String(val));
+            if (type === 3 || type === 8) {
+                const nid = _getNodeId(this);
+                const oldVal = ops.op_dom_get_text_content(nid);
+                ops.op_dom_set_text_content(nid, String(val));
+                _notifyMO("characterData", nid, { target: this, oldValue: oldVal });
+            }
         }
         get ownerDocument() {
             return this.nodeType === 9 ? null : _document;
@@ -1357,14 +1326,24 @@
 
     class Text extends Node {
         get data() { return ops.op_dom_get_text_content(_getNodeId(this)); }
-        set data(val) { ops.op_dom_set_text_content(_getNodeId(this), String(val)); }
+        set data(val) {
+            const nid = _getNodeId(this);
+            const oldVal = ops.op_dom_get_text_content(nid);
+            ops.op_dom_set_text_content(nid, String(val));
+            _notifyMO("characterData", nid, { target: this, oldValue: oldVal });
+        }
         get length() { return this.data.length; }
         get wholeText() { return this.data; }
     }
 
     class Comment extends Node {
         get data() { return ops.op_dom_get_text_content(_getNodeId(this)); }
-        set data(val) { ops.op_dom_set_text_content(_getNodeId(this), String(val)); }
+        set data(val) {
+            const nid = _getNodeId(this);
+            const oldVal = ops.op_dom_get_text_content(nid);
+            ops.op_dom_set_text_content(nid, String(val));
+            _notifyMO("characterData", nid, { target: this, oldValue: oldVal });
+        }
     }
 
     class DocumentFragment extends Node {}
@@ -1873,8 +1852,6 @@
     globalThis.Document = Document;
     globalThis.NodeList = NodeList;
     globalThis.DOMTokenList = DOMTokenList;
-    globalThis.DOMRect = DOMRect;
-    globalThis.DOMRectReadOnly = DOMRect;
     globalThis.Range = Range;
     globalThis.Selection = Selection;
     globalThis.getSelection = function() { return _selection; };
@@ -1906,95 +1883,30 @@
         }
     };
 
-    // --- MutationObserver (real implementation) ---
-    const _moObservers = []; // { observer, target, options }
-
-    class MutationRecord {
-        constructor(type, target) {
-            this.type = type;
-            this.target = target;
-            this.addedNodes = [];
-            this.removedNodes = [];
-            this.attributeName = null;
-            this.oldValue = null;
-            this.previousSibling = null;
-            this.nextSibling = null;
-        }
+    // --- MutationObserver notification bridge (native Wave 2 WebIDL) ---
+    // Non-snapshot mode: `webidl::observers::install` placed a transient
+    // `__bo_notify_mo` on globalThis; capture and delete it immediately.
+    // Snapshot-build mode: expose a one-shot non-enumerable binder that
+    // `webidl::observers::install` invokes and deletes on snapshot restore.
+    let _nativeNotifyMO = null;
+    if (typeof globalThis.__bo_notify_mo === "function") {
+        _nativeNotifyMO = globalThis.__bo_notify_mo;
+        try { delete globalThis.__bo_notify_mo; } catch (_) {}
+    } else {
+        Object.defineProperty(globalThis, "__bo_bind_mo_notify", {
+            value(fn) {
+                _nativeNotifyMO = typeof fn === "function" ? fn : null;
+                try { delete globalThis.__bo_bind_mo_notify; } catch (_) {}
+            },
+            writable: true,
+            configurable: true,
+            enumerable: false,
+        });
     }
 
-    class MutationObserver {
-        constructor(callback) {
-            this._callback = callback;
-            this._records = [];
-            this._active = false;
-            this._targets = new Map(); // nodeId → options
-        }
-        observe(target, options = {}) {
-            const nodeId = _getNodeId(target);
-            this._targets.set(nodeId, { target, options });
-            this._active = true;
-            _moObservers.push(this);
-        }
-        disconnect() {
-            this._active = false;
-            this._targets.clear();
-            const idx = _moObservers.indexOf(this);
-            if (idx !== -1) _moObservers.splice(idx, 1);
-        }
-        takeRecords() {
-            const r = this._records.slice();
-            this._records = [];
-            return r;
-        }
-        _notify(record) {
-            if (!this._active) return;
-            this._records.push(record);
-            // Schedule microtask to deliver
-            if (this._records.length === 1) {
-                Promise.resolve().then(() => {
-                    if (!this._active) return;
-                    const batch = this._records.slice();
-                    this._records = [];
-                    if (batch.length > 0) this._callback(batch, this);
-                });
-            }
-        }
-    }
-
-    // Notify matching observers of a mutation
     function _notifyMO(type, targetNodeId, init) {
-        for (const obs of _moObservers) {
-            if (!obs._active) continue;
-            // Check if this observer watches this target (or subtree ancestor)
-            let matched = obs._targets.has(targetNodeId);
-            if (!matched) {
-                // Check subtree: walk ancestors
-                for (const [watchedId, { options }] of obs._targets) {
-                    if (options.subtree) {
-                        // Walk up from targetNodeId to see if watchedId is ancestor
-                        let nid = targetNodeId;
-                        while (nid !== -1 && nid !== null) {
-                            if (nid === watchedId) { matched = true; break; }
-                            nid = ops.op_dom_get_parent(nid);
-                        }
-                    }
-                    if (matched) break;
-                }
-            }
-            if (!matched) continue;
-
-            // Check options match
-            const opts = obs._targets.get(targetNodeId)?.options ||
-                         [...obs._targets.values()].find(v => v.options.subtree)?.options || {};
-            if (type === "childList" && !opts.childList) continue;
-            if (type === "attributes" && !opts.attributes) continue;
-            if (type === "characterData" && !opts.characterData) continue;
-
-            const record = new MutationRecord(type, init.target || null);
-            if (init.addedNodes) record.addedNodes = init.addedNodes;
-            if (init.removedNodes) record.removedNodes = init.removedNodes;
-            if (init.attributeName) record.attributeName = init.attributeName;
-            obs._notify(record);
+        if (typeof _nativeNotifyMO === "function") {
+            _nativeNotifyMO(type, targetNodeId, init);
         }
     }
 
@@ -2052,18 +1964,26 @@
         const result = _origAppendChild.call(this, child);
         // Register iframes (direct or nested) in the parent window's frame list (window[N] access)
         _registerAppendedIframes(child);
-        if (_moObservers.length > 0) {
-            _notifyMO("childList", _getNodeId(this), { target: this, addedNodes: [child] });
-        }
+        _notifyMO("childList", _getNodeId(this), {
+            target: this,
+            addedNodes: [child],
+            previousSibling: child ? child.previousSibling : null,
+            nextSibling: child ? child.nextSibling : null,
+        });
         return result;
     };
 
     const _origRemoveChild = Node.prototype.removeChild;
     Node.prototype.removeChild = function(child) {
+        const prevSib = child ? child.previousSibling : null;
+        const nextSib = child ? child.nextSibling : null;
         const result = _origRemoveChild.call(this, child);
-        if (_moObservers.length > 0) {
-            _notifyMO("childList", _getNodeId(this), { target: this, removedNodes: [child] });
-        }
+        _notifyMO("childList", _getNodeId(this), {
+            target: this,
+            removedNodes: [child],
+            previousSibling: prevSib,
+            nextSibling: nextSib,
+        });
         return result;
     };
 
@@ -2072,19 +1992,24 @@
         const result = _origInsertBefore.call(this, newChild, refChild);
         // Register iframes inserted via insertBefore (same logic as appendChild)
         _registerAppendedIframes(newChild);
-        if (_moObservers.length > 0) {
-            _notifyMO("childList", _getNodeId(this), { target: this, addedNodes: [newChild] });
-        }
+        _notifyMO("childList", _getNodeId(this), {
+            target: this,
+            addedNodes: [newChild],
+            previousSibling: newChild ? newChild.previousSibling : null,
+            nextSibling: newChild ? newChild.nextSibling : null,
+        });
         return result;
     };
 
     const _origSetAttribute = Element.prototype.setAttribute;
     Element.prototype.setAttribute = function(name, value) {
-        const oldVal = this.getAttribute(name);
+        const oldVal = this.hasAttribute(name) ? this.getAttribute(name) : null;
         _origSetAttribute.call(this, name, value);
-        if (_moObservers.length > 0) {
-            _notifyMO("attributes", _getNodeId(this), { target: this, attributeName: name });
-        }
+        _notifyMO("attributes", _getNodeId(this), {
+            target: this,
+            attributeName: name,
+            oldValue: oldVal,
+        });
         // Custom element attributeChangedCallback
         if (this._ceUpgraded && typeof this.attributeChangedCallback === "function") {
             const observed = this.constructor.observedAttributes;
@@ -2096,11 +2021,13 @@
 
     const _origRemoveAttribute = Element.prototype.removeAttribute;
     Element.prototype.removeAttribute = function(name) {
-        const oldVal = this.getAttribute(name);
+        const oldVal = this.hasAttribute(name) ? this.getAttribute(name) : null;
         _origRemoveAttribute.call(this, name);
-        if (_moObservers.length > 0) {
-            _notifyMO("attributes", _getNodeId(this), { target: this, attributeName: name });
-        }
+        _notifyMO("attributes", _getNodeId(this), {
+            target: this,
+            attributeName: name,
+            oldValue: oldVal,
+        });
         // Custom element attributeChangedCallback
         if (this._ceUpgraded && typeof this.attributeChangedCallback === "function") {
             const observed = this.constructor.observedAttributes;
@@ -2114,15 +2041,19 @@
     const _origRemove = Element.prototype.remove;
     Element.prototype.remove = function() {
         const parent = this.parentNode;
+        const prevSib = this.previousSibling;
+        const nextSib = this.nextSibling;
         _ceDisconnected(this);
         _origRemove.call(this);
-        if (_moObservers.length > 0 && parent) {
-            _notifyMO("childList", _getNodeId(parent), { target: parent, removedNodes: [this] });
+        if (parent) {
+            _notifyMO("childList", _getNodeId(parent), {
+                target: parent,
+                removedNodes: [this],
+                previousSibling: prevSib,
+                nextSibling: nextSib,
+            });
         }
     };
-
-    globalThis.MutationObserver = MutationObserver;
-    globalThis.MutationRecord = MutationRecord;
 
     // --- iframe support (contentWindow / contentDocument) ---
     //
@@ -2928,6 +2859,7 @@
             ];
             for (const _ak of _apisToCopy) {
                 try {
+                    if (cw[_ak] !== undefined) continue;
                     const _v = globalThis[_ak];
                     if (_v !== undefined) _sp(_ak, _v);
                 } catch (_) {}
@@ -3316,6 +3248,7 @@
             _tagToProto,
             _setCurrentScript,
             _registerAppendedIframes,
+            _notifyMO,
             _baseUrl: globalThis.__browser_oxide && globalThis.__browser_oxide._baseUrl,
         },
         enumerable: false,
@@ -3341,11 +3274,6 @@
             _nodeCache.clear();
             _scrollState.clear();
             _syncFetchInFlight.clear();
-            // Observers registered by the previous page's scripts. Pages
-            // routinely never call `disconnect()`, so this only shrinks on
-            // reuse — each retained observer pins its callback closure and
-            // every observed target wrapper.
-            _moObservers.length = 0;
             _appendedIframes.length = 0;
             _frameRegistry.length = 0;
             _currentScript = null;

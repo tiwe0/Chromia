@@ -21,6 +21,7 @@
     const _wrapNode = _domInternal._wrapNode || _bo._wrapNode;
     const _rebindNodeId = _domInternal._rebindNodeId;
     const _tagToProto = _domInternal._tagToProto;
+    const _notifyMO = _domInternal._notifyMO;
 
     const _defMethod = (proto, name, fn, enumerable = true) => {
         Object.defineProperty(proto, name, {
@@ -40,20 +41,9 @@
     };
 
     // ------------------------------------------------------------------
-    // 1. History.prototype.scrollRestoration (WHATWG HTML §7.4.2.1)
+    // 1. History.prototype.scrollRestoration is implemented natively in
+    //    `webidl::navigation` (Wave 2).
     // ------------------------------------------------------------------
-    let _scrollRestoration = "auto";
-    if (typeof globalThis.History === "function") {
-        const histProto = globalThis.History.prototype;
-        const prev = Object.getOwnPropertyDescriptor(histProto, "scrollRestoration");
-        _defAccessor(histProto, "scrollRestoration", {
-            get scrollRestoration() { return _scrollRestoration; },
-            set scrollRestoration(val) {
-                const s = String(val);
-                if (s === "auto" || s === "manual") _scrollRestoration = s;
-            },
-        }, prev ? prev.enumerable : false);
-    }
 
     // ------------------------------------------------------------------
     // 2. Range.prototype selection, cloning & DOMRects (W3C DOM §5.5)
@@ -570,10 +560,18 @@
         const str = val === null || val === undefined ? "" : String(val);
         const nt = node.nodeType;
         if (nt === 3) {
+            const oldVal = ops.op_dom_get_text_content(_getNodeId(node));
             _swapLeafNode(node, ops.op_dom_create_text_node(str));
+            if (typeof _notifyMO === "function") {
+                _notifyMO("characterData", _getNodeId(node), { target: node, oldValue: oldVal });
+            }
         } else if (nt === 8) {
+            const oldVal = _readCommentData(node);
             _commentDataMap.set(node, str);
             _swapLeafNode(node, _createRustCommentId(str));
+            if (typeof _notifyMO === "function") {
+                _notifyMO("characterData", _getNodeId(node), { target: node, oldValue: oldVal });
+            }
         }
     }
 

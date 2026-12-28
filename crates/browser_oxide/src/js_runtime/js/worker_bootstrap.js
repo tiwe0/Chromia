@@ -201,30 +201,9 @@
         self.navigator = workerNavigator;
     }
 
-    // --- performance.now() humanization (matches window_bootstrap) ---
-    if (!globalThis.performance) {
-        globalThis.performance = {
-            now() { return ops.op_perf_now_humanized(); },
-        };
-    } else {
-        globalThis.performance.now = () => ops.op_perf_now_humanized();
-    }
-
-    // --- performance.memory jitter (matches window_bootstrap) ---
-    if (globalThis.performance) {
-        Object.defineProperty(globalThis.performance, 'memory', {
-            get() {
-                const jsHeapSizeLimit = 4294705152;
-                const base = 10485760; // 10 MB
-                const jitter = ((Date.now() * 0x9e3779b9) >>> 0) % 5000000;
-                const totalJSHeapSize = base + jitter;
-                const usedJSHeapSize = Math.floor(totalJSHeapSize * 0.85);
-                return { jsHeapSizeLimit, totalJSHeapSize, usedJSHeapSize };
-            },
-            configurable: true,
-            enumerable: true
-        });
-    }
+    // Native `Performance` (humanized `now()`, `timeOrigin`, quantized
+    // `memory`, User Timing, and `PerformanceObserver`) is installed directly
+    // by `webidl::performance::install(scope, true)`.
 
     // --- postMessage: send a message to the parent thread ---
     self.postMessage = function (message, transfer) {

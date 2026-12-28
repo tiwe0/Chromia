@@ -131,6 +131,52 @@ pub fn delete_private(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>, name
     obj.delete_private(scope, key).unwrap_or(false)
 }
 
+/// Get or lazily create a per-context `v8::Map` stored in a `v8::Private` slot
+/// on `context.global(scope)`.
+///
+/// Storing JS callbacks, targets, or state values inside a private `v8::Map`
+/// (keyed by integer IDs or JS objects) avoids holding `v8::Global` handles in
+/// Rust structs, letting V8's GC trace and collect cyclic JS graphs cleanly.
+pub fn get_or_create_global_private_map<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    priv_key: &str,
+) -> Option<v8::Local<'s, v8::Map>> {
+    let global = scope.get_current_context().global(scope);
+    if let Some(existing) = get_private(scope, global, priv_key) {
+        if let Ok(map) = v8::Local::<v8::Map>::try_from(existing) {
+            return Some(map);
+        }
+    }
+    let map = v8::Map::new(scope);
+    set_private(scope, global, priv_key, map.into());
+    Some(map)
+}
+
+/// Clear a per-context `v8::Map` stored via [`get_or_create_global_private_map`]
+/// (no-op if never created). Useful in `reset_for_reuse` hooks.
+pub fn clear_global_private_map(scope: &mut v8::PinScope, priv_key: &str) {
+    let global = scope.get_current_context().global(scope);
+    if let Some(existing) = get_private(scope, global, priv_key) {
+        if let Ok(map) = v8::Local::<v8::Map>::try_from(existing) {
+            map.clear();
+        }
+    }
+}
+
+/// Expose a legacy Window alias (e.g. `WebKitCSSMatrix === DOMMatrix` or
+/// `WebKitMutationObserver === MutationObserver`) non-enumerably on `globalThis`
+/// in the current context.
+pub fn define_alias_on_global(
+    scope: &mut v8::PinScope,
+    alias_name: &str,
+    target: InterfaceId,
+) -> bool {
+    let Some(ctor) = WebIdlStore::get_constructor(scope, target) else {
+        return false;
+    };
+    define_on_global(scope, alias_name, ctor.into())
+}
+
 /// Read an optional string property from a JS dictionary object.
 /// Returns `None` when the property is absent or `undefined`.
 pub fn get_opt_string(
@@ -445,6 +491,169 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
             self.tmpl
                 .set_with_attr(key.into(), method.into(), v8::PropertyAttribute::NONE);
         }
+        self
+    }
+
+    /// Add a static read-only getter directly on the constructor (`get <name>`),
+    /// e.g. `PerformanceObserver.supportedEntryTypes`.
+    pub fn static_getter(self, name: &str, get_cb: impl v8::MapFnTo<v8::FunctionCallback>) -> Self {
+        let getter = v8::FunctionTemplate::builder(get_cb)
+            .length(0)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(self.scope);
+        if let Some(gname) = v8::String::new(self.scope, &format!("get {name}")) {
+            getter.set_class_name(gname);
+        }
+        if let Some(key) = v8::String::new(self.scope, name) {
+            self.tmpl.set_accessor_property(
+                key.into(),
+                Some(getter),
+                None,
+                v8::PropertyAttribute::NONE,
+            );
+        }
+        self
+    }
+
+    /// Add a signature-checked symbol-keyed prototype method (e.g.
+    /// `[Symbol.toPrimitive]`) with `{ writable: true, enumerable: false, configurable: true }`.
+    pub fn symbol_method(
+        self,
+        sym: v8::Local<'s, v8::Symbol>,
+        fn_name: &str,
+        cb: impl v8::MapFnTo<v8::FunctionCallback>,
+        length: i32,
+    ) -> Self {
+        let method = v8::FunctionTemplate::builder(cb)
+            .length(length)
+            .signature(self.sig)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(self.scope);
+        if let Some(n) = v8::String::new(self.scope, fn_name) {
+            method.set_class_name(n);
+        }
+        self.tmpl.prototype_template(self.scope).set_with_attr(
+            sym.into(),
+            method.into(),
+            v8::PropertyAttribute::DONT_ENUM,
+        );
+        self
+    }
+
+    /// Attach a V8 named-property interceptor on this interface's
+    /// `instance_template` (e.g. `Storage` named item getter/setter/deleter/enumerator).
+    pub fn named_property_handler(self, cfg: v8::NamedPropertyHandlerConfiguration<'s>) -> Self {
+        self.tmpl
+            .instance_template(self.scope)
+            .set_named_property_handler(cfg);
+        self
+    }
+
+    /// Attach a V8 indexed-property interceptor on this interface's
+    /// `instance_template` (e.g. `Storage` numeric-string keys `localStorage[0]`).
+    pub fn indexed_property_handler(
+        self,
+        cfg: v8::IndexedPropertyHandlerConfiguration<'s>,
+    ) -> Self {
+        self.tmpl
+            .instance_template(self.scope)
+            .set_indexed_property_handler(cfg);
+        self
+    }
+
+    /// Add a signature-checked read-only getter directly on the
+    /// `instance_template` (used for `[LegacyUnforgeable]` interfaces like
+    /// `Location` where Chrome defines accessors on the instance rather than
+    /// `Location.prototype`).
+    pub fn instance_getter(
+        self,
+        name: &str,
+        get_cb: impl v8::MapFnTo<v8::FunctionCallback>,
+        attr: v8::PropertyAttribute,
+    ) -> Self {
+        let getter = v8::FunctionTemplate::builder(get_cb)
+            .length(0)
+            .signature(self.sig)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(self.scope);
+        if let Some(gname) = v8::String::new(self.scope, &format!("get {name}")) {
+            getter.set_class_name(gname);
+        }
+        if let Some(key) = v8::String::new(self.scope, name) {
+            self.tmpl
+                .instance_template(self.scope)
+                .set_accessor_property(key.into(), Some(getter), None, attr);
+        }
+        self
+    }
+
+    /// Add a signature-checked read-write accessor directly on the
+    /// `instance_template` (e.g. `Location`'s `[LegacyUnforgeable]` `href`).
+    pub fn instance_getter_setter(
+        self,
+        name: &str,
+        get_cb: impl v8::MapFnTo<v8::FunctionCallback>,
+        set_cb: impl v8::MapFnTo<v8::FunctionCallback>,
+        attr: v8::PropertyAttribute,
+    ) -> Self {
+        let getter = v8::FunctionTemplate::builder(get_cb)
+            .length(0)
+            .signature(self.sig)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(self.scope);
+        if let Some(gname) = v8::String::new(self.scope, &format!("get {name}")) {
+            getter.set_class_name(gname);
+        }
+        let setter = v8::FunctionTemplate::builder(set_cb)
+            .length(1)
+            .signature(self.sig)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(self.scope);
+        if let Some(sname) = v8::String::new(self.scope, &format!("set {name}")) {
+            setter.set_class_name(sname);
+        }
+        if let Some(key) = v8::String::new(self.scope, name) {
+            self.tmpl
+                .instance_template(self.scope)
+                .set_accessor_property(key.into(), Some(getter), Some(setter), attr);
+        }
+        self
+    }
+
+    /// Add a signature-checked method directly on the `instance_template`
+    /// (e.g. `Location`'s `[LegacyUnforgeable]` `assign`/`replace`/`reload`/`toString`).
+    pub fn instance_method(
+        self,
+        name: &str,
+        cb: impl v8::MapFnTo<v8::FunctionCallback>,
+        length: i32,
+        attr: v8::PropertyAttribute,
+    ) -> Self {
+        let method = v8::FunctionTemplate::builder(cb)
+            .length(length)
+            .signature(self.sig)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(self.scope);
+        if let Some(key) = v8::String::new(self.scope, name) {
+            method.set_class_name(key);
+            self.tmpl
+                .instance_template(self.scope)
+                .set_with_attr(key.into(), method.into(), attr);
+        }
+        self
+    }
+
+    /// Define a symbol-keyed constant property directly on the
+    /// `instance_template` (e.g. `location[Symbol.toPrimitive] = undefined`).
+    pub fn instance_symbol_const(
+        self,
+        sym: v8::Local<'s, v8::Symbol>,
+        value: v8::Local<'s, v8::Value>,
+        attr: v8::PropertyAttribute,
+    ) -> Self {
+        self.tmpl
+            .instance_template(self.scope)
+            .set_with_attr(sym.into(), value.into(), attr);
         self
     }
 

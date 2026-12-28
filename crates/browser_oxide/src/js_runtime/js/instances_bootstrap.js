@@ -6,13 +6,7 @@
     if (!globalThis.navigator) {
         globalThis.navigator = Object.create(globalThis.Navigator.prototype);
     }
-    if (!globalThis.history) {
-        globalThis.history = Object.create(globalThis.History.prototype);
-    }
     if (!globalThis.screen) {
         globalThis.screen = Object.create(globalThis.Screen.prototype);
-    }
-    if (!globalThis.performance) {
-        globalThis.performance = Object.create(globalThis.Performance.prototype);
     }
 })(globalThis);

@@ -277,16 +277,9 @@
     }
 
     // ------------------------------------------------------------------
-    // 3. WebKitMutationObserver alias (matches Chrome: === MutationObserver)
+    // 3. WebKitMutationObserver alias is installed natively by
+    //    `webidl::observers` on Window realms only (Wave 2).
     // ------------------------------------------------------------------
-    if (typeof globalThis.MutationObserver === "function") {
-        Object.defineProperty(globalThis, "WebKitMutationObserver", {
-            value: globalThis.MutationObserver,
-            writable: true,
-            enumerable: false,
-            configurable: true,
-        });
-    }
 
     // ------------------------------------------------------------------
     // 4. HTMLTemplateElement.content, DocumentFragment ParentNode & unwrapping

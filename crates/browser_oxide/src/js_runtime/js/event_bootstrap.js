@@ -276,16 +276,7 @@
         }
     }
 
-    class StorageEvent extends Event {
-        constructor(type, options = {}) {
-            super(type, options);
-            this.key = options.key || null;
-            this.oldValue = options.oldValue || null;
-            this.newValue = options.newValue || null;
-            this.url = options.url || "";
-            this.storageArea = options.storageArea || null;
-        }
-    }
+    // StorageEvent is installed natively by `webidl::storage` on Window only (Wave 2).
 
     class PageTransitionEvent extends Event {
         constructor(type, options = {}) {
@@ -588,7 +579,6 @@
     globalThis.ClipboardEvent = ClipboardEvent;
     globalThis.PopStateEvent = PopStateEvent;
     globalThis.HashChangeEvent = HashChangeEvent;
-    globalThis.StorageEvent = StorageEvent;
     globalThis.PageTransitionEvent = PageTransitionEvent;
     globalThis.BeforeUnloadEvent = BeforeUnloadEvent;
     globalThis.DragEvent = DragEvent;

@@ -237,8 +237,5 @@
         _maskFunction(globalThis.clearInterval, 'clearInterval');
         _maskFunction(globalThis.requestAnimationFrame, 'requestAnimationFrame');
         _maskFunction(globalThis.cancelAnimationFrame, 'cancelAnimationFrame');
-        if (globalThis.performance && typeof globalThis.performance.now === 'function') {
-            _maskFunction(globalThis.performance.now, 'now');
-        }
     }
 })(globalThis);

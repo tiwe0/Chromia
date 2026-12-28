@@ -331,7 +331,7 @@ pub fn create_runtime_with_signals(
 
     // Execute bootstrap JS only if NOT starting from snapshot
     if options.startup_snapshot.is_none() {
-        // Install native Wave 1 WebIDL interfaces (`v8::FunctionTemplate`)
+        // Install native Wave 1 + Wave 2 WebIDL interfaces (`v8::FunctionTemplate`)
         // BEFORE JS bootstraps so DOM/Web subclasses (`Node extends EventTarget`,
         // `UIEvent extends Event`, `XMLHttpRequest extends EventTarget`, etc.)
         // inherit natively from real V8 API prototypes.
@@ -339,6 +339,7 @@ pub fn create_runtime_with_signals(
             let __ctx = runtime.main_context();
             v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
             crate::js_runtime::webidl::install_wave1(scope);
+            crate::js_runtime::webidl::install_wave2(scope, false);
         }
 
         const BOOTSTRAP_JS: &str = concat!(
@@ -444,13 +445,14 @@ pub fn create_runtime_with_signals(
         );
     }
 
-    // Complete Wave 1 native WebIDL setup (install templates if started from
-    // snapshot, brand host EventTarget singletons, and chain warm-reuse hooks).
+    // Complete Wave 1 + Wave 2 native WebIDL setup (install templates if started
+    // from snapshot, brand host EventTarget singletons, and chain warm-reuse hooks).
     {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
         if options.startup_snapshot.is_some() {
             crate::js_runtime::webidl::install_wave1(scope);
+            crate::js_runtime::webidl::install_wave2(scope, false);
         }
         crate::js_runtime::webidl::install_post_bootstrap(scope);
     }
@@ -554,12 +556,14 @@ pub fn create_worker_runtime(
             is_secure_context,
         ));
 
-    // Install native Wave 1 WebIDL interfaces before worker bootstraps so
-    // workers also get genuine native Event/EventTarget/DOMException/Abort/etc.
+    // Install native Wave 1 + Wave 2 (worker-exposed subset) WebIDL interfaces
+    // before worker bootstraps so workers get genuine native APIs without
+    // leaking Window-only interfaces into DedicatedWorkerGlobalScope.
     {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
         crate::js_runtime::webidl::install_wave1(scope);
+        crate::js_runtime::webidl::install_wave2(scope, true);
     }
 
     // Every worker bootstrap script runs with name "<anonymous>"

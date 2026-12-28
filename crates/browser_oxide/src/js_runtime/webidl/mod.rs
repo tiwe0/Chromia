@@ -15,7 +15,13 @@ pub mod encoding;
 pub mod events;
 pub mod fetch_types;
 pub mod form_data;
+pub mod geometry;
 pub mod headers;
+pub mod messaging;
+pub mod navigation;
+pub mod observers;
+pub mod performance;
+pub mod storage;
 pub mod store;
 pub mod url;
 pub mod url_search_params;
@@ -43,6 +49,24 @@ pub fn install_wave1(scope: &mut v8::PinScope) {
     fetch_types::install(scope);
 }
 
+/// Build and register all Wave 2 native WebIDL `v8::FunctionTemplate`s on the
+/// isolate and install them into the current context.
+///
+/// When `is_worker` is `true`, `[Exposed=Window]`-only interfaces (`History`,
+/// `Location`, `Storage`, `StorageEvent`, `Mutation*`, `Resize*`,
+/// `Intersection*`, `PerformanceNavigationTiming`, `WebKitCSSMatrix`,
+/// `WebKitMutationObserver`) are NOT registered or installed so they never
+/// leak into `DedicatedWorkerGlobalScope`.
+pub fn install_wave2(scope: &mut v8::PinScope, is_worker: bool) {
+    WebIdlStore::ensure(scope);
+    geometry::install(scope, is_worker);
+    messaging::install(scope, is_worker);
+    navigation::install(scope, is_worker);
+    storage::install(scope, is_worker);
+    observers::install(scope, is_worker);
+    performance::install(scope, is_worker);
+}
+
 /// Install all already-registered Wave 1 native WebIDL constructors into the
 /// CURRENT `v8::Context` (used for child iframe realms in
 /// `native_fns::create_child_realm` and post-bootstrap re-binding).
@@ -66,12 +90,13 @@ pub fn install_in_current_context(scope: &mut v8::PinScope) {
 
 /// Post-bootstrap integration run after `BOOTSTRAP_JS` and `cleanup_bootstrap.js`:
 /// - Stamps host-created `EventTarget` singletons (`speechSynthesis`,
-///   `performance`, `navigator.mediaDevices`, `navigator.permissions`,
-///   `screen.orientation`, `visualViewport`, `cookieStore`,
-///   `documentPictureInPicture`) with the private host-brand key so native
-///   `EventTarget` methods accept them while rejecting plain objects.
-/// - Ensures `__cancelAllListeners` clears native listener tables (chaining
-///   onto any legacy JS listener cleanup if present).
+///   `navigator.mediaDevices`, `navigator.permissions`, `screen.orientation`,
+///   `visualViewport`, `cookieStore`, `documentPictureInPicture`) with the
+///   private host-brand key so native `EventTarget` methods accept them while
+///   rejecting plain objects. (`performance` is now a genuine native
+///   `Performance` inheriting `EventTarget`.)
+/// - Ensures `__cancelAllListeners` and `__resetDomRegistries` clear native
+///   Wave 1/2 state (chaining onto any legacy JS cleanup if present).
 pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
 
@@ -101,9 +126,10 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
     }
 
     // Stamp host-created EventTarget singletons (nested paths supported).
+    // Note: `performance` is a genuine native `Performance` inheriting
+    // `EventTarget` as of Wave 2, so it needs no host-brand stamp.
     const TOP_SINGLETONS: &[&str] = &[
         "speechSynthesis",
-        "performance",
         "visualViewport",
         "cookieStore",
         "documentPictureInPicture",
@@ -112,7 +138,9 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
         v8::tc_scope!(let tc, scope);
         if let Some(val) = builder::get_prop(tc, global, name) {
             if let Ok(obj) = v8::Local::<v8::Object>::try_from(val) {
-                WebIdlStore::mark_host_event_target(tc, obj);
+                if !WebIdlStore::is_instance(tc, obj.into(), store::InterfaceId::EventTarget) {
+                    WebIdlStore::mark_host_event_target(tc, obj);
+                }
             }
         }
     }
@@ -160,6 +188,22 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
     {
         builder::define_on_global(scope, "__cancelAllListeners", wrapped.into());
     }
+
+    // Wrap `__resetDomRegistries` so direct callers (e.g. DOM-extras tests)
+    // also reset native `History` (`scrollRestoration` + stack) and `Observers`.
+    if let Some(prev_dom_reset) = builder::get_prop(scope, global, "__resetDomRegistries")
+        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+    {
+        if let Some(wrapped) = v8::FunctionTemplate::builder(chained_reset_dom_registries_cb)
+            .length(0)
+            .data(prev_dom_reset.into())
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(scope)
+            .get_function(scope)
+        {
+            builder::define_on_global(scope, "__resetDomRegistries", wrapped.into());
+        }
+    }
 }
 
 fn chained_cancel_all_listeners_cb<'s>(
@@ -174,8 +218,25 @@ fn chained_cancel_all_listeners_cb<'s>(
     }
 }
 
-/// Clear transient per-document native WebIDL state (e.g. global/DOM event
-/// listeners) when a pooled `Page` is reset for warm reuse.
+fn chained_reset_dom_registries_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    navigation::reset_for_reuse(scope);
+    observers::reset_for_reuse(scope);
+    if let Ok(prev_fn) = v8::Local::<v8::Function>::try_from(args.data()) {
+        let global = scope.get_current_context().global(scope);
+        let _ = prev_fn.call(scope, global.into(), &[]);
+    }
+}
+
+/// Clear transient per-document native WebIDL state (event listeners,
+/// `History` stack/`scrollRestoration`, Observer registries, and `Performance`
+/// user marks/measures/observers) when a pooled `Page` is reset for warm reuse.
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     events::reset_for_reuse(scope);
+    navigation::reset_for_reuse(scope);
+    observers::reset_for_reuse(scope);
+    performance::reset_for_reuse(scope);
 }

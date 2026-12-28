@@ -393,10 +393,6 @@
                     const _st = globalThis.scrollTo;
                     globalThis.scroll = { scroll() { return _st.apply(this, arguments); } }.scroll;
                 }
-                if (typeof globalThis.DOMMatrix === 'function'
-                    && globalThis.DOMMatrixReadOnly === globalThis.DOMMatrix) {
-                    globalThis.DOMMatrixReadOnly = class DOMMatrixReadOnly extends globalThis.DOMMatrix {};
-                }
             } catch (_e) {}
 
             // Native NON-constructor functions must have NO own
@@ -583,6 +579,7 @@
         '__drainCspViolations',
         '__onNodeInserted',
         '__errors',
+        '__bo_notify_mo',
     ];
 
     // -- Worker Scope Isolation (Phase 8) ---------------------------
@@ -608,7 +605,10 @@
             'HTMLAllCollection', 'DOMTokenList', 'DOMImplementation', 'Range', 
             'Selection', 'DOMParser', 'XMLSerializer', 'XPathEvaluator', 
             'XPathExpression', 'XPathResult', 'XSLTProcessor', 'MutationObserver', 
-            'MutationRecord', 'IntersectionObserver', 'ResizeObserver', 
+            'MutationRecord', 'WebKitMutationObserver', 'IntersectionObserver',
+            'IntersectionObserverEntry', 'ResizeObserver', 'ResizeObserverEntry',
+            'ResizeObserverSize', 'History', 'Location', 'Storage', 'StorageEvent',
+            'PerformanceNavigationTiming', 'WebKitCSSMatrix',
             'PermissionStatus', 'Screen', 'ScreenOrientation', 'VisualViewport',
             'ViewTransition', 'Highlight', 'HighlightRegistry',
             // Hardware/Media (not allowed in workers)
@@ -622,7 +622,7 @@
             'CSSKeyframeRule', 'CSSNamespaceRule', 'CSSSupportsRule', 'CSSCounterStyleRule',
             // ... and all HTML*Element subclasses
         ];
-        for (const k of Object.keys(globalThis)) {
+        for (const k of Object.getOwnPropertyNames(globalThis)) {
             if (k.startsWith('HTML') || k.startsWith('SVG') || k.startsWith('CSS') || _workerPurge.includes(k)) {
                 try { delete globalThis[k]; } catch (_) {}
             }

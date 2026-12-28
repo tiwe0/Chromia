@@ -310,6 +310,16 @@ impl BrowserJsRuntime {
             .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))
     }
 
+    /// Clear per-document native WebIDL state (event listeners, `History`
+    /// stack/`scrollRestoration`, Observer registries, and `Performance` user
+    /// marks/measures/observers) for warm page reuse.
+    pub fn reset_webidl_for_reuse(&mut self) {
+        let __ctx = self.inner.main_context();
+        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        webidl::reset_for_reuse(scope);
+    }
+
     /// Get console output captured so far.
     pub fn console_output(&mut self) -> Vec<ConsoleMessage> {
         let state = self.inner.op_state();

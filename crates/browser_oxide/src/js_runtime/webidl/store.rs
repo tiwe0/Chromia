@@ -13,7 +13,7 @@
 //! handles and freeing every Rust allocation with zero `unsafe`.
 
 use deno_core::v8;
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -27,10 +27,11 @@ pub const FIELD_INTERFACE_ID: usize = 0;
 /// Internal field index holding the unique non-zero `u32` handle into [`WebIdlStore`].
 pub const FIELD_HANDLE_ID: usize = 1;
 
-/// Stable numeric brand identifying every native WebIDL interface in Wave 1.
+/// Stable numeric brand identifying every native WebIDL interface in Waves 1–2.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InterfaceId {
+    // === Wave 1 (1..=20) ===
     DomException = 1,
     Event = 2,
     CustomEvent = 3,
@@ -51,6 +52,44 @@ pub enum InterfaceId {
     Blob = 18,
     File = 19,
     FileReader = 20,
+
+    // === Wave 2: Geometry (21..=27) ===
+    DomRectReadOnly = 21,
+    DomRect = 22,
+    DomPointReadOnly = 23,
+    DomPoint = 24,
+    DomMatrixReadOnly = 25,
+    DomMatrix = 26,
+    DomQuad = 27,
+
+    // === Wave 2: Messaging (28..=29) ===
+    MessageChannel = 28,
+    MessagePort = 29,
+
+    // === Wave 2: Navigation & Storage (30..=33) ===
+    History = 30,
+    Location = 31,
+    Storage = 32,
+    StorageEvent = 33,
+
+    // === Wave 2: Observers (34..=40) ===
+    MutationObserver = 34,
+    MutationRecord = 35,
+    ResizeObserver = 36,
+    ResizeObserverEntry = 37,
+    ResizeObserverSize = 38,
+    IntersectionObserver = 39,
+    IntersectionObserverEntry = 40,
+
+    // === Wave 2: Performance (41..=48) ===
+    Performance = 41,
+    PerformanceEntry = 42,
+    PerformanceMark = 43,
+    PerformanceMeasure = 44,
+    PerformanceResourceTiming = 45,
+    PerformanceNavigationTiming = 46,
+    PerformanceObserver = 47,
+    PerformanceObserverEntryList = 48,
 }
 
 impl InterfaceId {
@@ -77,6 +116,34 @@ impl InterfaceId {
             18 => Some(Self::Blob),
             19 => Some(Self::File),
             20 => Some(Self::FileReader),
+            21 => Some(Self::DomRectReadOnly),
+            22 => Some(Self::DomRect),
+            23 => Some(Self::DomPointReadOnly),
+            24 => Some(Self::DomPoint),
+            25 => Some(Self::DomMatrixReadOnly),
+            26 => Some(Self::DomMatrix),
+            27 => Some(Self::DomQuad),
+            28 => Some(Self::MessageChannel),
+            29 => Some(Self::MessagePort),
+            30 => Some(Self::History),
+            31 => Some(Self::Location),
+            32 => Some(Self::Storage),
+            33 => Some(Self::StorageEvent),
+            34 => Some(Self::MutationObserver),
+            35 => Some(Self::MutationRecord),
+            36 => Some(Self::ResizeObserver),
+            37 => Some(Self::ResizeObserverEntry),
+            38 => Some(Self::ResizeObserverSize),
+            39 => Some(Self::IntersectionObserver),
+            40 => Some(Self::IntersectionObserverEntry),
+            41 => Some(Self::Performance),
+            42 => Some(Self::PerformanceEntry),
+            43 => Some(Self::PerformanceMark),
+            44 => Some(Self::PerformanceMeasure),
+            45 => Some(Self::PerformanceResourceTiming),
+            46 => Some(Self::PerformanceNavigationTiming),
+            47 => Some(Self::PerformanceObserver),
+            48 => Some(Self::PerformanceObserverEntryList),
             _ => None,
         }
     }
@@ -105,20 +172,78 @@ impl InterfaceId {
             Self::Blob => "Blob",
             Self::File => "File",
             Self::FileReader => "FileReader",
+            Self::DomRectReadOnly => "DOMRectReadOnly",
+            Self::DomRect => "DOMRect",
+            Self::DomPointReadOnly => "DOMPointReadOnly",
+            Self::DomPoint => "DOMPoint",
+            Self::DomMatrixReadOnly => "DOMMatrixReadOnly",
+            Self::DomMatrix => "DOMMatrix",
+            Self::DomQuad => "DOMQuad",
+            Self::MessageChannel => "MessageChannel",
+            Self::MessagePort => "MessagePort",
+            Self::History => "History",
+            Self::Location => "Location",
+            Self::Storage => "Storage",
+            Self::StorageEvent => "StorageEvent",
+            Self::MutationObserver => "MutationObserver",
+            Self::MutationRecord => "MutationRecord",
+            Self::ResizeObserver => "ResizeObserver",
+            Self::ResizeObserverEntry => "ResizeObserverEntry",
+            Self::ResizeObserverSize => "ResizeObserverSize",
+            Self::IntersectionObserver => "IntersectionObserver",
+            Self::IntersectionObserverEntry => "IntersectionObserverEntry",
+            Self::Performance => "Performance",
+            Self::PerformanceEntry => "PerformanceEntry",
+            Self::PerformanceMark => "PerformanceMark",
+            Self::PerformanceMeasure => "PerformanceMeasure",
+            Self::PerformanceResourceTiming => "PerformanceResourceTiming",
+            Self::PerformanceNavigationTiming => "PerformanceNavigationTiming",
+            Self::PerformanceObserver => "PerformanceObserver",
+            Self::PerformanceObserverEntryList => "PerformanceObserverEntryList",
         }
     }
 
-    /// Direct parent WebIDL interface, if any, within the Wave 1 hierarchy.
+    /// Direct parent WebIDL interface, if any, within the Waves 1–2 hierarchy.
     pub const fn parent(self) -> Option<Self> {
         match self {
             Self::CustomEvent
             | Self::ErrorEvent
             | Self::MessageEvent
-            | Self::PromiseRejectionEvent => Some(Self::Event),
-            Self::AbortSignal | Self::FileReader => Some(Self::EventTarget),
+            | Self::PromiseRejectionEvent
+            | Self::StorageEvent => Some(Self::Event),
+            Self::AbortSignal | Self::FileReader | Self::MessagePort | Self::Performance => {
+                Some(Self::EventTarget)
+            }
             Self::File => Some(Self::Blob),
+            Self::DomRect => Some(Self::DomRectReadOnly),
+            Self::DomPoint => Some(Self::DomPointReadOnly),
+            Self::DomMatrix => Some(Self::DomMatrixReadOnly),
+            Self::PerformanceMark | Self::PerformanceMeasure | Self::PerformanceResourceTiming => {
+                Some(Self::PerformanceEntry)
+            }
+            Self::PerformanceNavigationTiming => Some(Self::PerformanceResourceTiming),
             _ => None,
         }
+    }
+
+    /// Returns `true` iff this interface is `[Exposed=Window]` only and must
+    /// NOT be installed into `DedicatedWorkerGlobalScope`.
+    pub const fn is_window_only(self) -> bool {
+        matches!(
+            self,
+            Self::History
+                | Self::Location
+                | Self::Storage
+                | Self::StorageEvent
+                | Self::MutationObserver
+                | Self::MutationRecord
+                | Self::ResizeObserver
+                | Self::ResizeObserverEntry
+                | Self::ResizeObserverSize
+                | Self::IntersectionObserver
+                | Self::IntersectionObserverEntry
+                | Self::PerformanceNavigationTiming
+        )
     }
 
     /// Returns `true` iff `self` is `base` or inherits (directly or transitively)
@@ -166,6 +291,10 @@ pub struct WebIdlStore {
     /// Callback registered by `webidl::events` to prune per-handle listeners
     /// automatically when an `EventTarget` (or subtype) instance is GC'd.
     pub(crate) on_free_event_target: Option<FreeEventTargetHook>,
+    /// Generic per-isolate extension state keyed by `TypeId` (pure-POD module
+    /// registries for Wave 2 subsystems — NEVER store `v8::Global` GC-cycle
+    /// roots here; keep JS values in `v8::Private` slots or private `v8::Map`s).
+    module_states: HashMap<TypeId, Box<dyn Any>>,
 }
 
 impl Default for WebIdlStore {
@@ -186,6 +315,7 @@ impl WebIdlStore {
             host_et_key: None,
             event_tables: None,
             on_free_event_target: None,
+            module_states: HashMap::new(),
         }
     }
 
@@ -477,6 +607,34 @@ impl WebIdlStore {
             None => return false,
         };
         obj.has_private(scope, key).unwrap_or(false)
+    }
+
+    /// Clone an `Rc<RefCell<T>>`-backed per-isolate module state, lazily
+    /// initializing it via `init` if absent, and immediately release the
+    /// isolate borrow.
+    ///
+    /// Keep `T` pure POD (no `v8::Global` strong roots) and drop any `RefCell`
+    /// borrow BEFORE invoking any V8/JS callback.
+    pub fn clone_module_rc<T: 'static>(
+        scope: &mut v8::PinScope,
+        init: impl FnOnce() -> T,
+    ) -> Option<Rc<RefCell<T>>> {
+        Self::ensure(scope);
+        let store = scope.get_slot_mut::<Self>()?;
+        let entry = store
+            .module_states
+            .entry(TypeId::of::<Rc<RefCell<T>>>())
+            .or_insert_with(|| Box::new(Rc::new(RefCell::new(init()))));
+        entry.downcast_ref::<Rc<RefCell<T>>>().map(Rc::clone)
+    }
+
+    /// Borrow an existing per-isolate `Rc<RefCell<T>>` module state without
+    /// creating it (useful in `reset_for_reuse` when a subsystem may not have
+    /// been initialized yet, e.g. in worker isolates).
+    pub fn try_clone_module_rc<T: 'static>(scope: &v8::PinScope) -> Option<Rc<RefCell<T>>> {
+        let store = scope.get_slot::<Self>()?;
+        let entry = store.module_states.get(&TypeId::of::<Rc<RefCell<T>>>())?;
+        entry.downcast_ref::<Rc<RefCell<T>>>().map(Rc::clone)
     }
 
     /// Total number of currently live wrapped native WebIDL instances in this
