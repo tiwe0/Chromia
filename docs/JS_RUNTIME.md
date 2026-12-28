@@ -6,10 +6,10 @@ Executes page JavaScript and WebAssembly with full access to BrowserOxide's DOM 
 
 | Property | Value |
 |---|---|
-| Engine | V8 (same engine as Chrome, Deno, Node.js) |
-| Rust bindings | `rusty_v8` (MIT) — stable since v129.0.0 |
-| Ops layer | `deno_core` (MIT) — Rust functions as JS ops, event loop, module loading |
-| ES conformance | 100% (ES2024+, all proposals Chrome supports) |
+| Engine | V8 158 (same engine as Chrome, Deno, Node.js) |
+| Rust bindings | `deno_v8` / `v8` (`rusty_v8`, MIT) — currently `v8 158.1.0` |
+| Ops layer | `deno_core` 0.415 (MIT) — Rust functions as JS ops, event loop, module loading |
+| ES conformance | 100% (ES2025/2026, including `Temporal`, `Iterator` helpers, `RegExp.escape`, `Uint8Array` base64/hex, `Float16Array`) |
 | WebAssembly | Full support (free with V8) — WASM MVP, SIMD, threads, GC |
 | Build | Prebuilt V8 static libraries (seconds). Source build: ~30min |
 | Binary size | ~30MB (V8 static lib) |

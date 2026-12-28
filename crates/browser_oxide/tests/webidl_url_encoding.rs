@@ -404,6 +404,11 @@ async fn text_encoder_surrogates_and_encode_into_boundaries() {
             const buf3 = new Uint8Array(3);
             const r3 = enc.encodeInto('\uD800x', buf3);
 
+            // ES2024 resizable ArrayBuffer destination (V8 158+ BackingStore::deref returns &[]).
+            const rab = new ArrayBuffer(4, { maxByteLength: 16 });
+            const rabView = new Uint8Array(rab);
+            const rRab = enc.encodeInto('OK!', rabView);
+
             return {
                 encoding: enc.encoding,
                 emojiBytes,
@@ -415,6 +420,8 @@ async fn text_encoder_surrogates_and_encode_into_boundaries() {
                 raw: Array.from(raw),
                 r3,
                 buf3: Array.from(buf3),
+                rRab,
+                rabBytes: Array.from(rabView),
             };
         })())"#,
     )
@@ -437,6 +444,8 @@ async fn text_encoder_surrogates_and_encode_into_boundaries() {
     );
     assert_eq!(v["r3"], serde_json::json!({ "read": 1, "written": 3 }));
     assert_eq!(v["buf3"], serde_json::json!([239, 191, 189]));
+    assert_eq!(v["rRab"], serde_json::json!({ "read": 3, "written": 3 }));
+    assert_eq!(v["rabBytes"], serde_json::json!([79, 75, 33, 0]));
 }
 
 #[tokio::test]
@@ -641,6 +650,7 @@ async fn native_v8_surface_brand_checks_and_subclassing() {
 
 #[test]
 fn child_realm_distinct_constructors_and_gc_reclamation() {
+    let _tokio_guard = browser_oxide::js_runtime::runtime::ensure_tokio_context();
     let mut rt = JsRuntime::new(RuntimeOptions::default());
     {
         let ctx = rt.main_context();
@@ -683,7 +693,7 @@ fn child_realm_distinct_constructors_and_gc_reclamation() {
     let child_ok = {
         let main_ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &main_ctx);
-        let parent_global = main_ctx.open(scope).global(scope);
+        let parent_global = v8::Local::new(scope, &main_ctx).global(scope);
         let (child_ctx_g, child_global_g) = create_child_realm(scope).expect("child realm");
         let child_ctx = v8::Local::new(scope, &child_ctx_g);
         let child_global = v8::Local::new(scope, &child_global_g);

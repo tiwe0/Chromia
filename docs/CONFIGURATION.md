@@ -72,11 +72,11 @@ clamped down to it, because V8 rejects that combination outright.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `BROWSER_OXIDE_USE_SNAPSHOT` | unset (**off**) | Set to `1` to enable the V8 startup snapshot (faster cold start). **Disabled by default** on V8-149 — snapshot *restore* currently segfaults; the cold-bootstrap path is used instead. |
+| `BROWSER_OXIDE_USE_SNAPSHOT` | unset (**off**) | Set to `1` to enable the V8 startup snapshot (faster cold start). **Disabled by default** on V8 158 (as on V8 149) — snapshot *restore* currently crashes; the cold-bootstrap path is used instead. |
 | `BROWSER_OXIDE_NO_SNAPSHOT_CACHE` | unset | Disable the on-disk snapshot cache (forces an in-memory build per process). |
 | `BROWSER_OXIDE_SNAPSHOT_CACHE` | system temp dir | Override the snapshot cache directory. |
 
-> **Note on embedding:** as of `deno_core` 0.408 a V8 isolate must be created
+> **Note on embedding:** as of `deno_core` 0.408+ (currently `0.415` / V8 158) a V8 isolate must be created
 > inside an entered tokio runtime — deno_core captures
 > `tokio::runtime::Handle::try_current()` at construction and spawns V8's
 > delayed foreground tasks (GC memory-reducer work) on it, calling

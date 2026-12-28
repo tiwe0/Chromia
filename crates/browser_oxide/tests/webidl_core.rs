@@ -43,6 +43,7 @@ fn eval_v8(rt: &mut JsRuntime, code: &str) -> String {
 }
 
 fn new_wave1_runtime() -> JsRuntime {
+    let _tokio_guard = browser_oxide::js_runtime::runtime::ensure_tokio_context();
     let mut rt = JsRuntime::new(RuntimeOptions::default());
     {
         let ctx = rt.main_context();
@@ -416,7 +417,7 @@ fn gc_finalizers_reclaim_native_objects_and_child_realms_are_distinct() {
     let child_ok = {
         let main_ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &main_ctx);
-        let parent_global = main_ctx.open(scope).global(scope);
+        let parent_global = v8::Local::new(scope, &main_ctx).global(scope);
         let (child_ctx_g, child_global_g) = create_child_realm(scope).expect("child realm");
 
         // Compare parent vs child constructors directly via identity hash.
@@ -649,4 +650,53 @@ async fn abort_signal_timeout_and_warm_reuse_in_page() {
         "0",
         "reset_for_reuse must clear global EventTarget listeners"
     );
+}
+
+#[test]
+fn v8_158_runtime_version_and_es2025_2026_builtins() {
+    let mut rt = new_wave1_runtime();
+    let v8_ver = v8::V8::get_version();
+    assert!(
+        v8_ver.starts_with("15.8."),
+        "expected V8 15.8.* (v8 158.x), got '{v8_ver}'"
+    );
+
+    let probe = eval_v8(
+        &mut rt,
+        r#"JSON.stringify({
+            iteratorHelpers: typeof Iterator !== "undefined" && typeof Iterator.prototype.map === "function"
+                && Iterator.from([1, 2, 3]).map((x) => x * 2).toArray().join(",") === "2,4,6",
+            setMethods: typeof Set.prototype.union === "function"
+                && [...new Set([1, 2]).union(new Set([2, 3]))].join(",") === "1,2,3",
+            promiseTry: typeof Promise.try === "function",
+            regexpEscape: typeof RegExp.escape === "function" && new RegExp(RegExp.escape("a+b")).test("a+b") && !new RegExp(RegExp.escape("a+b")).test("aab"),
+            float16Array: typeof Float16Array === "function" && new Float16Array([1.5])[0] === 1.5,
+            errorIsError: typeof Error.isError === "function" && Error.isError(new TypeError("x")) && !Error.isError({}),
+            uint8Base64: typeof Uint8Array.fromBase64 === "function"
+                && typeof Uint8Array.prototype.toBase64 === "function"
+                && Uint8Array.fromBase64("SGk=").toBase64() === "SGk=",
+            uint8Hex: typeof Uint8Array.fromHex === "function"
+                && typeof Uint8Array.prototype.toHex === "function"
+                && Uint8Array.fromHex("4f4b").toHex() === "4f4b",
+            mathSumPrecise: typeof Math.sumPrecise === "function" && Math.sumPrecise([0.1, 0.2]) === 0.30000000000000004,
+            mapGetOrInsert: typeof Map.prototype.getOrInsert === "function" && new Map().getOrInsert("k", 42) === 42,
+            temporal: typeof Temporal !== "undefined" && Temporal.PlainDate.from("2026-12-28").year === 2026,
+            explicitResourceMgmt: typeof DisposableStack === "function" && typeof AsyncDisposableStack === "function",
+            arrayFromAsync: typeof Array.fromAsync === "function",
+        })"#,
+    );
+    let v: serde_json::Value = serde_json::from_str(&probe).unwrap();
+    assert_eq!(v["iteratorHelpers"], true);
+    assert_eq!(v["setMethods"], true);
+    assert_eq!(v["promiseTry"], true);
+    assert_eq!(v["regexpEscape"], true);
+    assert_eq!(v["float16Array"], true);
+    assert_eq!(v["errorIsError"], true);
+    assert_eq!(v["uint8Base64"], true);
+    assert_eq!(v["uint8Hex"], true);
+    assert_eq!(v["mathSumPrecise"], true);
+    assert_eq!(v["mapGetOrInsert"], true);
+    assert_eq!(v["temporal"], true);
+    assert_eq!(v["explicitResourceMgmt"], true);
+    assert_eq!(v["arrayFromAsync"], true);
 }

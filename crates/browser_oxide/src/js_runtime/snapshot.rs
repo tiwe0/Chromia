@@ -79,6 +79,8 @@ pub fn get_snapshot() -> &'static [u8] {
 
         tracing::info!("Creating cold V8 snapshot");
 
+        let _tokio_guard = crate::js_runtime::runtime::ensure_tokio_context();
+
         let mut runtime = JsRuntimeForSnapshot::new(RuntimeOptions {
             extensions: vec![
                 console_extension::init(),

@@ -279,12 +279,13 @@ async fn wave1_prototype_chains_and_brand_checks() {
 
 #[test]
 fn wave1_child_realms_expose_all_20_distinct_native_constructors() {
+    let _tokio_guard = browser_oxide::js_runtime::runtime::ensure_tokio_context();
     let mut rt = JsRuntime::new(RuntimeOptions::default());
     let main_ctx = rt.main_context();
     v8::scope_with_context!(scope, rt.v8_isolate(), &main_ctx);
     webidl::install_wave1(scope);
 
-    let parent_global = main_ctx.open(scope).global(scope);
+    let parent_global = v8::Local::new(scope, &main_ctx).global(scope);
     let (child_ctx_g, child_global_g) = create_child_realm(scope).expect("create_child_realm");
     let child_ctx = v8::Local::new(scope, &child_ctx_g);
     let child_global = v8::Local::new(scope, &child_global_g);

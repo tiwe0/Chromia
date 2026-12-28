@@ -312,7 +312,7 @@ fn named_setter<'s>(
     property: v8::Local<'s, v8::Name>,
     value: v8::Local<'s, v8::Value>,
     args: v8::PropertyCallbackArguments<'s>,
-    _rv: v8::ReturnValue<()>,
+    mut rv: v8::ReturnValue<v8::Boolean>,
 ) -> v8::Intercepted {
     let Ok(prop_str) = v8::Local::<v8::String>::try_from(property) else {
         return v8::Intercepted::kNo;
@@ -324,7 +324,7 @@ fn named_setter<'s>(
     let Some(val) = to_rust_string(scope, value) else {
         return v8::Intercepted::kYes;
     };
-    storage_set_checked(scope, bucket, key, val);
+    rv.set_bool(storage_set_checked(scope, bucket, key, val));
     v8::Intercepted::kYes
 }
 
@@ -333,7 +333,7 @@ fn named_definer<'s>(
     property: v8::Local<'s, v8::Name>,
     desc: &v8::PropertyDescriptor,
     args: v8::PropertyCallbackArguments<'s>,
-    _rv: v8::ReturnValue<()>,
+    mut rv: v8::ReturnValue<v8::Boolean>,
 ) -> v8::Intercepted {
     let Ok(prop_str) = v8::Local::<v8::String>::try_from(property) else {
         return v8::Intercepted::kNo;
@@ -348,7 +348,7 @@ fn named_definer<'s>(
     let Some(val) = to_rust_string(scope, desc.value()) else {
         return v8::Intercepted::kYes;
     };
-    storage_set_checked(scope, bucket, key, val);
+    rv.set_bool(storage_set_checked(scope, bucket, key, val));
     v8::Intercepted::kYes
 }
 
@@ -446,7 +446,7 @@ fn indexed_setter<'s>(
     index: u32,
     value: v8::Local<'s, v8::Value>,
     args: v8::PropertyCallbackArguments<'s>,
-    _rv: v8::ReturnValue<()>,
+    mut rv: v8::ReturnValue<v8::Boolean>,
 ) -> v8::Intercepted {
     let Some(bucket) = bucket_of(scope, args.holder()) else {
         return v8::Intercepted::kNo;
@@ -455,7 +455,7 @@ fn indexed_setter<'s>(
     let Some(val) = to_rust_string(scope, value) else {
         return v8::Intercepted::kYes;
     };
-    storage_set_checked(scope, bucket, key, val);
+    rv.set_bool(storage_set_checked(scope, bucket, key, val));
     v8::Intercepted::kYes
 }
 
@@ -464,7 +464,7 @@ fn indexed_definer<'s>(
     index: u32,
     desc: &v8::PropertyDescriptor,
     args: v8::PropertyCallbackArguments<'s>,
-    _rv: v8::ReturnValue<()>,
+    mut rv: v8::ReturnValue<v8::Boolean>,
 ) -> v8::Intercepted {
     if !desc.has_value() {
         return v8::Intercepted::kNo;
@@ -476,7 +476,7 @@ fn indexed_definer<'s>(
     let Some(val) = to_rust_string(scope, desc.value()) else {
         return v8::Intercepted::kYes;
     };
-    storage_set_checked(scope, bucket, key, val);
+    rv.set_bool(storage_set_checked(scope, bucket, key, val));
     v8::Intercepted::kYes
 }
 

@@ -68,7 +68,7 @@ reasoned allow only when the lint is a genuine false positive.
   MPL-2.0 (`adblock`, behind the `blocker` feature, off by default), both
   tracked as exceptions in `deny.toml`. Mechanically enforced by
   `deny.toml` + the `deny` CI job.
-- **V8** via `deno_core 0.403` (prebuilt binaries, ~130 MB on first
+- **V8** via `deno_core 0.415` / `v8 158` (prebuilt binaries, ~130 MB on first
   fetch).
 - **HTTP/TLS:** own stack in the `net` module
   (`crates/browser_oxide/src/net/`) using `boring2` (Cloudflare BoringSSL

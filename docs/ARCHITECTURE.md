@@ -24,7 +24,7 @@ BrowserOxide is the missing piece: a **Rust-native headless browser** where stea
 1. **Zero detection surface by default** — No automation artifacts exist unless explicitly added
 2. **Minimal rendering** — No full GPU pipeline, but real Canvas 2D rendering (via tiny-skia/skia) and WebGL parameter stubs for fingerprint challenges
 3. **100% MIT/Apache-2.0** — Every component, including CSS parser and selectors, is permissively licensed
-4. **V8-powered** — Full ES2024+, WebAssembly, and JIT performance via rusty_v8 (MIT). Required for Cloudflare Turnstile WASM challenges and heavy SPA bundles
+4. **V8-powered** — Full ES2025/2026, WebAssembly, and JIT performance via `deno_core 0.415` / `v8 158` (MIT). Required for Cloudflare Turnstile WASM challenges and heavy SPA bundles
 5. **Composable crates** — Each component is a standalone crate usable outside BrowserOxide
 6. **Anti-bot by design** — Built against 2026-class detection: JA4 TLS, HTTP/2 frames, WASM proof-of-work, canvas rendering verification, behavioral ML (measured results in [`BENCHMARK.md`](BENCHMARK.md))
 
@@ -101,8 +101,8 @@ browser_oxide/
 | Crate | License | Purpose | Layer |
 |---|---|---|---|
 | `html5ever` | MIT/Apache-2.0 | HTML5 spec-compliant parser | html_parser |
-| `rusty_v8` | MIT | V8 JavaScript engine bindings | js_runtime |
-| `deno_core` | MIT | V8 ops layer + event loop + module loader | js_runtime |
+| `v8` (`deno_v8`) | MIT | V8 158 JavaScript engine bindings | js_runtime |
+| `deno_core` | MIT | V8 ops layer (`0.415`) + event loop + module loader | js_runtime |
 | `rquest` | Apache-2.0 | HTTP/1.1+2 client + BoringSSL TLS impersonation | net |
 | `quinn` | MIT/Apache-2.0 | QUIC transport (pure Rust) | net |
 | `h3` + `h3-quinn` | MIT | HTTP/3 client | net |

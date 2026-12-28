@@ -191,10 +191,15 @@ fn extract_buffer_source(scope: &mut v8::PinScope, val: v8::Local<v8::Value>) ->
         return Some(out);
     }
     if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(val) {
-        let backing = ab.get_backing_store();
-        let len = ab.byte_length().min(backing.len());
-        let bytes: Vec<u8> = backing[..len].iter().map(Cell::get).collect();
-        return Some(bytes);
+        let len = ab.byte_length();
+        let mut out = vec![0u8; len];
+        if len > 0 {
+            if let Some(u8view) = v8::Uint8Array::new(scope, ab, 0, len) {
+                let copied = u8view.copy_contents(&mut out);
+                out.truncate(copied);
+            }
+        }
+        return Some(out);
     }
     if let Ok(sab) = v8::Local::<v8::SharedArrayBuffer>::try_from(val) {
         let backing = sab.get_backing_store();

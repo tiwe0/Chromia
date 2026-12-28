@@ -49,7 +49,7 @@ Whether that's the *right* bet is empirical — see the numbers section.
 
 A complete browser engine for scraping, archival, and AI agent workloads:
 
-- **V8 JavaScript** via `deno_core` 0.403 — full ES2024+, WASM, JIT
+- **V8 JavaScript** via `deno_core` 0.415 (V8 158) — full ES2025/2026, WASM, JIT
 - **Arena-allocated DOM** with `NodeId` (Copy, u32) handles, Shadow DOM, iframes
 - **Own CSS engine** — Syntax L3 tokenizer, Selectors L4 matcher, cascade,
   `@layer`/`@media`/`@container`, computed styles

@@ -149,7 +149,7 @@ fn heap_limits() -> (usize, usize) {
 /// The captured handle must stay valid for the isolate's whole life, so the
 /// fallback runtime is a `OnceLock` living to process exit — a temporary would
 /// leave the isolate holding a handle to a dropped runtime.
-fn ensure_tokio_context() -> Option<tokio::runtime::EnterGuard<'static>> {
+pub fn ensure_tokio_context() -> Option<tokio::runtime::EnterGuard<'static>> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return None;
     }

@@ -154,26 +154,52 @@ fn text_encoder_encode_into<'s>(
     let mut written: usize = 0;
 
     if byte_len > 0 && !source_units.is_empty() {
-        if let Some(backing) = dest_u8.get_backing_store() {
-            if let Some(dest_slice) = byte_offset
+        let fast_written = dest_u8.get_backing_store().and_then(|backing| {
+            let dest_slice = byte_offset
                 .checked_add(byte_len)
-                .and_then(|end| backing.get(byte_offset..end))
-            {
-                let mut i = 0;
-                let mut tmp = [0u8; 4];
-                while i < source_units.len() {
-                    let (ch, step) = next_usv(&source_units, i);
-                    let encoded = ch.encode_utf8(&mut tmp).as_bytes();
-                    if written + encoded.len() > byte_len {
-                        break;
-                    }
-                    for (j, &b) in encoded.iter().enumerate() {
-                        dest_slice[written + j].set(b);
-                    }
-                    written += encoded.len();
-                    read += step;
-                    i += step;
+                .and_then(|end| backing.get(byte_offset..end))?;
+            let mut i = 0;
+            let mut tmp = [0u8; 4];
+            while i < source_units.len() {
+                let (ch, step) = next_usv(&source_units, i);
+                let encoded = ch.encode_utf8(&mut tmp).as_bytes();
+                if written + encoded.len() > byte_len {
+                    break;
                 }
+                for (j, &b) in encoded.iter().enumerate() {
+                    dest_slice[written + j].set(b);
+                }
+                written += encoded.len();
+                read += step;
+                i += step;
+            }
+            Some(())
+        });
+
+        // In V8 158+, `BackingStore::deref()` returns `&[]` for non-shared
+        // resizable ArrayBuffers. Fall back to `Uint8Array` indexed writes
+        // (zero `unsafe`, integer-indexed exotic `[[Set]]` never walks the
+        // prototype chain) while respecting the active `byte_len`.
+        if fast_written.is_none() {
+            let mut i = 0;
+            let mut tmp = [0u8; 4];
+            while i < source_units.len() {
+                let (ch, step) = next_usv(&source_units, i);
+                let encoded = ch.encode_utf8(&mut tmp).as_bytes();
+                if written + encoded.len() > byte_len {
+                    break;
+                }
+                for (j, &b) in encoded.iter().enumerate() {
+                    let idx = match u32::try_from(written + j) {
+                        Ok(idx) => idx,
+                        Err(_) => break,
+                    };
+                    let val = v8::Integer::new(scope, i32::from(b));
+                    dest_u8.set_index(scope, idx, val.into());
+                }
+                written += encoded.len();
+                read += step;
+                i += step;
             }
         }
     }
