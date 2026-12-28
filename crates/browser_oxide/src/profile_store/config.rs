@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn profile_config_validates_fingerprint_and_proxy() {
-        let fp = presets::chrome_148_windows();
+        let fp = presets::chrome_160_windows();
         let cfg = ProfileConfig::with_derived_seeds("US Desktop", 42, fp)
             .with_proxy(Some("socks5://user:pass@127.0.0.1:1080".to_string()))
             .with_auto_calibrate_geo(true)

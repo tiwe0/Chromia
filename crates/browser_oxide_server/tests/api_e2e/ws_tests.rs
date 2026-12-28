@@ -52,7 +52,7 @@ async fn test_websocket_control_protocol() {
         Some(json!({
             "id": "ws-prof-1",
             "name": "WS Test Profile",
-            "preset": "chrome_148_macos"
+            "preset": "chrome_160_macos"
         })),
     )
     .await;

@@ -678,7 +678,7 @@ impl Page {
         crate::js_runtime::module_loader::set_document_url(url);
 
         // Share the HTTP client with JS fetch()
-        let p = profile.unwrap_or_else(crate::stealth::presets::chrome_148_ru);
+        let p = profile.unwrap_or_else(crate::stealth::presets::chrome_160_ru);
         let client = crate::net::HttpClient::new(&p)
             .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
         crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
@@ -4592,7 +4592,7 @@ mod tests {
 
     #[tokio::test]
     async fn page_webdriver_false() {
-        // Modern Chrome (>=89, incl. Chrome-148): navigator.webdriver
+        // Modern Chrome (>=89, incl. Chrome-160): navigator.webdriver
         // === false for normal browsing — real Chrome reports the
         // boolean `false`, not `undefined`, so we match that for fidelity.
         let mut page = Page::from_html(
@@ -4656,7 +4656,7 @@ mod tests {
     async fn apple_pay_session_present_on_macos_profile() {
         // ApplePaySession is gated on isSecureContext so the
         // page must be loaded over https:// for the macOS shim to install.
-        let profile = crate::stealth::presets::chrome_148_macos();
+        let profile = crate::stealth::presets::chrome_160_macos();
         let mut page = Page::from_html_with_url(
             "<html><head></head><body></body></html>",
             "https://example.com/",
@@ -4677,7 +4677,7 @@ mod tests {
 
     #[tokio::test]
     async fn apple_pay_session_absent_on_windows_profile() {
-        let profile = crate::stealth::presets::chrome_148_windows();
+        let profile = crate::stealth::presets::chrome_160_windows();
         let mut page = Page::from_html("<html><head></head><body></body></html>", Some(profile))
             .await
             .unwrap();
@@ -4701,7 +4701,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs real canvas getContext in the test harness"]
     async fn canvas_font_detection_macos_helvetica_neue() {
-        let profile = crate::stealth::presets::chrome_148_macos();
+        let profile = crate::stealth::presets::chrome_160_macos();
         let mut page = Page::from_html(
             "<html><head></head><body><canvas id=\"c\" width=\"200\" height=\"50\"></canvas></body></html>",
             Some(profile),
@@ -4867,12 +4867,12 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn navigate_httpbin() {
-        let profile = crate::stealth::presets::chrome_148_linux();
+        let profile = crate::stealth::presets::chrome_160_linux();
         let client = crate::net::HttpClient::new(&profile).unwrap();
         let mut page = Page::navigate_simple(
             "https://httpbin.org/html",
             &client,
-            crate::stealth::presets::chrome_148_ru(),
+            crate::stealth::presets::chrome_160_ru(),
         )
         .await
         .expect("navigate to httpbin failed");
@@ -4890,12 +4890,12 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn navigate_httpbin_user_agent() {
-        let profile = crate::stealth::presets::chrome_148_windows();
+        let profile = crate::stealth::presets::chrome_160_windows();
         let client = crate::net::HttpClient::new(&profile).unwrap();
         let mut page = Page::navigate_simple(
             "https://httpbin.org/user-agent",
             &client,
-            crate::stealth::presets::chrome_148_ru(),
+            crate::stealth::presets::chrome_160_ru(),
         )
         .await
         .expect("navigate to httpbin/user-agent failed");
@@ -4910,12 +4910,12 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn navigate_stealth_headers_check() {
-        let profile = crate::stealth::presets::chrome_148_linux();
+        let profile = crate::stealth::presets::chrome_160_linux();
         let client = crate::net::HttpClient::new(&profile).unwrap();
         let mut page = Page::navigate_simple(
             "https://httpbin.org/headers",
             &client,
-            crate::stealth::presets::chrome_148_ru(),
+            crate::stealth::presets::chrome_160_ru(),
         )
         .await
         .expect("navigate to httpbin/headers failed");
@@ -4929,7 +4929,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn navigate_stealth_js_fingerprint() {
-        let profile = crate::stealth::presets::chrome_148_linux();
+        let profile = crate::stealth::presets::chrome_160_linux();
         let mut page = Page::navigate_stealth("https://httpbin.org/html", profile)
             .await
             .expect("stealth navigate failed");

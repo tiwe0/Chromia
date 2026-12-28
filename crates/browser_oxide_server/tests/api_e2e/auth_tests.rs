@@ -94,7 +94,7 @@ async fn test_bearer_auth_validation_capacity_and_graceful_shutdown() {
         &format!("{base}/api/v1/profiles"),
         Some(token),
         Some(json!({
-            "preset": "chrome_148_macos",
+            "preset": "chrome_160_macos",
             "proxy": "ftp://alice:SuperSecret@127.0.0.1:21"
         })),
     )
@@ -112,7 +112,7 @@ async fn test_bearer_auth_validation_capacity_and_graceful_shutdown() {
         &format!("{base}/api/v1/instances"),
         Some(token),
         Some(json!({
-            "preset": "chrome_148_macos",
+            "preset": "chrome_160_macos",
             "proxy": "ftp://alice:SuperSecret@127.0.0.1:21"
         })),
     )
@@ -140,7 +140,7 @@ async fn test_bearer_auth_validation_capacity_and_graceful_shutdown() {
         Method::POST,
         &format!("{base}/api/v1/profiles"),
         Some(token),
-        Some(json!({ "id": "../escape", "preset": "chrome_148_macos" })),
+        Some(json!({ "id": "../escape", "preset": "chrome_160_macos" })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -161,7 +161,7 @@ async fn test_bearer_auth_validation_capacity_and_graceful_shutdown() {
         Method::POST,
         &format!("{base}/api/v1/instances"),
         Some(token),
-        Some(json!({ "preset": "chrome_148_macos" })),
+        Some(json!({ "preset": "chrome_160_macos" })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -170,7 +170,7 @@ async fn test_bearer_auth_validation_capacity_and_graceful_shutdown() {
         Method::POST,
         &format!("{base}/api/v1/instances"),
         Some(token),
-        Some(json!({ "preset": "chrome_148_windows" })),
+        Some(json!({ "preset": "chrome_160_windows" })),
     )
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
@@ -233,5 +233,78 @@ async fn test_debug_routes_disabled_by_default() {
     assert_eq!(parsed["error"]["code"], "unknown_method");
 
     let _ = ws.close(None).await;
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn test_chrome_160_primary_and_legacy_chrome_148_presets() {
+    let mut server = TestServer::start("preset_compat_e2e", 2, None, Vec::new()).await;
+    let base = server.base_http();
+
+    // Primary Chrome 160 desktop & default alias
+    for (id, preset) in [
+        ("c160-mac", "chrome_160_macos"),
+        ("c160-default", "default"),
+    ] {
+        let (status, body) = http_json(
+            Method::POST,
+            &format!("{base}/api/v1/profiles"),
+            None,
+            Some(json!({ "id": id, "preset": preset })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "preset {preset}: {body}");
+        assert_eq!(body["fingerprint"]["browser_version"], "160.0.8195.45");
+        assert_eq!(body["fingerprint"]["tls_impersonate"], "chrome_160");
+        assert!(body["fingerprint"]["user_agent"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Chrome/160.0.0.0"));
+    }
+
+    // Primary Chrome 160 Android & alias
+    for (id, preset) in [
+        ("c160-pixel", "pixel_9_pro_chrome_160"),
+        ("c160-pixel-alias", "pixel_9_pro"),
+    ] {
+        let (status, body) = http_json(
+            Method::POST,
+            &format!("{base}/api/v1/profiles"),
+            None,
+            Some(json!({ "id": id, "preset": preset })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "preset {preset}: {body}");
+        assert_eq!(body["fingerprint"]["browser_version"], "160.0.8195.60");
+        assert_eq!(body["fingerprint"]["tls_impersonate"], "chrome_160_android");
+    }
+
+    // Legacy Chrome 148 presets remain accepted for backwards compatibility
+    for (id, preset) in [
+        ("c148-mac", "chrome_148_macos"),
+        ("c148-pixel", "pixel_9_pro_chrome_148"),
+    ] {
+        let (status, body) = http_json(
+            Method::POST,
+            &format!("{base}/api/v1/profiles"),
+            None,
+            Some(json!({ "id": id, "preset": preset })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "legacy preset {preset}: {body}"
+        );
+        assert!(body["fingerprint"]["browser_version"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("148."));
+        assert!(body["fingerprint"]["user_agent"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Chrome/148.0.0.0"));
+    }
+
     server.stop().await;
 }

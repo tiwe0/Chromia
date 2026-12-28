@@ -17,7 +17,7 @@ use url::Url;
 async fn idb_hooks_do_not_leak_enumerable_window_properties() {
     let mut page = Page::from_html(
         "<html><body></body></html>",
-        Some(presets::chrome_148_windows()),
+        Some(presets::chrome_160_windows()),
     )
     .await
     .unwrap();
@@ -61,7 +61,7 @@ async fn set_cookie_proto_name_does_not_pollute_object_prototype() {
     );
     let (base_url, _) = spawn_threaded_test_server(routes);
 
-    let profile = presets::chrome_148_windows();
+    let profile = presets::chrome_160_windows();
     let client = HttpClient::new_isolated(&profile, None).unwrap();
     let mut page = Page::navigate_with_client(&base_url, profile, client, 1)
         .await
@@ -110,7 +110,7 @@ async fn isolated_document_cookie_does_not_leak_to_shared_session() {
         .await
         .clear_for_domain("127.0.0.1");
 
-    let profile = presets::chrome_148_windows();
+    let profile = presets::chrome_160_windows();
     let client = HttpClient::new_isolated(&profile, None).unwrap();
     let _page = Page::navigate_with_client(target_url.as_str(), profile, client.clone(), 1)
         .await
@@ -169,7 +169,7 @@ async fn fetch_response_httponly_cookie_does_not_leak_to_document_cookie() {
     );
     let (base_url, _) = spawn_threaded_test_server(routes);
 
-    let profile = presets::chrome_148_windows();
+    let profile = presets::chrome_160_windows();
     let client = HttpClient::new_isolated(&profile, None).unwrap();
     let mut page =
         Page::navigate_with_client(&format!("{base_url}/page"), profile, client.clone(), 1)
@@ -235,7 +235,7 @@ async fn isolated_es_module_and_sync_xhr_use_isolated_client_not_shared_session(
         &["global_decoy=MUST_NOT_LEAK; Path=/".to_string()],
     );
 
-    let profile = presets::chrome_148_windows();
+    let profile = presets::chrome_160_windows();
     let client = HttpClient::new_isolated(&profile, None).unwrap();
     client
         .inject_cookies(&base_parsed, &["iso_tok=ISOLATED_OK; Path=/".to_string()])

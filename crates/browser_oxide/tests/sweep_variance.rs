@@ -71,6 +71,8 @@ fn profile_from_path(p: &std::path::Path) -> Option<String> {
     let after = stem.strip_prefix("sweep_")?;
     // Drop optional trailing suffix after the recognized profile root.
     for known in [
+        "chrome_160_macos",
+        "pixel_9_pro_chrome_160",
         "chrome_148_macos",
         "pixel_9_pro_chrome_148",
         "iphone_15_pro_safari_18",

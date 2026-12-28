@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn resolve_falls_back_to_document_url_for_anonymous_referrers() {
-        let loader = BrowserModuleLoader::new(crate::stealth::presets::chrome_148_ru());
+        let loader = BrowserModuleLoader::new(crate::stealth::presets::chrome_160_ru());
         set_document_url("https://crates.io/crates/tokio");
 
         let abs_path = loader

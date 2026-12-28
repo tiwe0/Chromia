@@ -3,11 +3,11 @@
 //! Models realistic joint distributions across desktop and mobile browser
 //! environments supported by `browser_oxide`'s TLS, HTTP/2, Client Hints,
 //! WebGL, and JS shims:
-//! - Desktop Chrome 148 on Windows 10/11 (`x86_64`, NVIDIA/AMD/Intel ANGLE D3D11)
-//! - Desktop Chrome 148 on macOS (`arm` Apple Silicon & `x86` Intel, Metal GPUs, Retina DPR 2.0)
-//! - Desktop Chrome 148 on Linux (`x86_64`, Mesa Intel / AMD / NVIDIA OpenGL 4.6)
+//! - Desktop Chrome 160 on Windows 10/11 (`x86_64`, NVIDIA/AMD/Intel ANGLE D3D11)
+//! - Desktop Chrome 160 on macOS (`arm` Apple Silicon & `x86` Intel, Metal GPUs, Retina DPR 2.0)
+//! - Desktop Chrome 160 on Linux (`x86_64`, Mesa Intel / AMD / NVIDIA OpenGL 4.6)
 //! - Desktop Firefox 135 on Windows / macOS / Linux (`firefox_135` TLS + Gecko UA/WebGL)
-//! - Mobile Chrome 148 on Android (`DeviceClass::MobileAndroid`, Pixel & Samsung, Adreno/Mali)
+//! - Mobile Chrome 160 on Android (`DeviceClass::MobileAndroid`, Pixel & Samsung, Adreno/Mali)
 //! - Mobile Safari 18 on iOS (`DeviceClass::MobileIOS`, iPhone 14/15/16 family, Apple GPU)
 
 mod catalogs;

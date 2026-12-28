@@ -64,9 +64,12 @@ pub fn validate_cross_layer(profile: &StealthProfile) -> Result<(), Vec<String>>
                     profile.browser_name
                 ));
             }
-            if profile.tls_impersonate != "chrome_147_android" {
+            if !matches!(
+                profile.tls_impersonate.as_str(),
+                "chrome_160_android" | "chrome_148_android" | "chrome_147_android"
+            ) {
                 errors.push(format!(
-                    "MobileAndroid requires tls_impersonate='chrome_147_android' (got '{}')",
+                    "MobileAndroid requires tls_impersonate in ['chrome_160_android', 'chrome_148_android', 'chrome_147_android'] (got '{}')",
                     profile.tls_impersonate
                 ));
             }
@@ -131,7 +134,18 @@ pub fn validate_cross_layer(profile: &StealthProfile) -> Result<(), Vec<String>>
     // 2. Browser <-> TLS <-> Navigator identity
     match profile.browser_name.as_str() {
         "Chrome" => {
-            if !profile.tls_impersonate.starts_with("chrome_") {
+            let valid_tls = match profile.device_class {
+                DeviceClass::Desktop => matches!(
+                    profile.tls_impersonate.as_str(),
+                    "chrome_160" | "chrome_148" | "chrome_147"
+                ),
+                DeviceClass::MobileAndroid => matches!(
+                    profile.tls_impersonate.as_str(),
+                    "chrome_160_android" | "chrome_148_android" | "chrome_147_android"
+                ),
+                DeviceClass::MobileIOS => false,
+            };
+            if !valid_tls {
                 errors.push(format!(
                     "Chrome browser_name mismatched with tls_impersonate '{}'",
                     profile.tls_impersonate

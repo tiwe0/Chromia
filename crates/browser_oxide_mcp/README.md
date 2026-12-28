@@ -27,4 +27,5 @@ cargo install --git https://github.com/yfedoseev/browser_oxide browser_oxide_mcp
 
 Speaks JSON-RPC 2.0 over stdio (`initialize` / `tools/list` / `tools/call`).
 Each tool takes `url` and an optional `profile` (`chrome` | `firefox` | `iphone`
-| `pixel`). MIT OR Apache-2.0.
+| `pixel`, or an explicit preset such as `chrome_160_macos`, `chrome_160_windows`,
+`pixel_9_pro_chrome_160`, or legacy `chrome_148_*` aliases). MIT OR Apache-2.0.

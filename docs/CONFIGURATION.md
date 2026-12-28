@@ -32,7 +32,7 @@ override it.
 
 | Variable | Effect |
 |----------|--------|
-| `BROWSER_OXIDE_PROFILE` / `BROWSER_OXIDE_TARGET` | Select the stealth profile (e.g. `chrome_148_macos`, `firefox_135_macos`) for tools/examples that honor it. |
+| `BROWSER_OXIDE_PROFILE` / `BROWSER_OXIDE_TARGET` | Select the stealth profile (e.g. `chrome_160_macos`, `firefox_135_macos`) for tools/examples that honor it. |
 | `BROWSER_OXIDE_PROXY` | Upstream proxy URL for the engine's HTTP/TLS stack. |
 | `BROWSER_OXIDE_CSP_BYPASS` | If set, parse + report CSP but do not enforce it (useful for A/B-ing CSP effects). |
 | `BROWSER_OXIDE_BLOCKER` / `BROWSER_OXIDE_BLOCKER_RULES` | Enable the optional ad/tracker blocker (the `blocker` feature) and point it at a rules file. |

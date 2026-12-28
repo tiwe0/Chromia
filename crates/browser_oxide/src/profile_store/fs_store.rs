@@ -438,7 +438,7 @@ mod tests {
         let dir = temp_store_dir("crud");
         let store = FsProfileStore::open(&dir).unwrap();
 
-        let fp = presets::chrome_148_windows();
+        let fp = presets::chrome_160_windows();
         let cfg = ProfileConfig::with_derived_seeds("Profile Alpha", 99, fp)
             .with_id("alpha-01")
             .with_proxy(Some("http://127.0.0.1:8080".to_string()));
@@ -494,7 +494,7 @@ mod tests {
         let dir = temp_store_dir("bundle");
         let store = FsProfileStore::open(&dir).unwrap();
 
-        let cfg = ProfileConfig::with_derived_seeds("Bundle Test", 7, presets::chrome_148_macos())
+        let cfg = ProfileConfig::with_derived_seeds("Bundle Test", 7, presets::chrome_160_macos())
             .with_id("bundle-01");
         store.create(&cfg).unwrap();
 
@@ -544,7 +544,7 @@ mod tests {
         let store = FsProfileStore::open(&dir).unwrap();
 
         let cfg =
-            ProfileConfig::with_derived_seeds("Atomic Test", 11, presets::chrome_148_windows())
+            ProfileConfig::with_derived_seeds("Atomic Test", 11, presets::chrome_160_windows())
                 .with_id("atomic-01")
                 .with_tags(vec!["initial".to_string()]);
         let created = store.create(&cfg).unwrap();

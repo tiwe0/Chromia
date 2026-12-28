@@ -36,7 +36,7 @@ fn main() {
     let local = tokio::task::LocalSet::new();
 
     local.block_on(&rt, async {
-        let profile = stealth::presets::chrome_148_macos();
+        let profile = stealth::presets::chrome_160_macos();
         let mut page = Page::navigate("https://example.com", profile, 5).await.unwrap();
 
         println!("{}", page.title());          // document.title

@@ -63,8 +63,9 @@ A complete browser engine for scraping, archival, and AI agent workloads:
   Playwright via WebSocket
 - **EventSource (SSE)** for streaming endpoints
 - **Configurable browser identity** — load profiles from YAML or JSON at
-  runtime, or use the built-in `chrome_148_*` / `firefox_135_*` /
-  `pixel_9_pro_chrome_148` / `iphone_15_pro_safari_18` presets
+  runtime, or use the built-in `chrome_160_*` / `firefox_135_*` /
+  `pixel_9_pro_chrome_160` / `iphone_15_pro_safari_18` presets (legacy
+  `chrome_148_*` aliases also remain supported)
 
 ## How it compares
 
@@ -119,8 +120,8 @@ which most real scraping pipelines do naturally. Full breakdown and the
 scoring caveats (the strict gate also has a few false *negatives*) are in
 [`docs/BENCHMARK.md`](docs/BENCHMARK.md).
 
-(Profile labels reflect the actual emitted User-Agent. All presets ship a
-current Chrome 148 / Firefox 135 / Safari 18 identity.)
+(Profile labels in the table reflect that historical run's emitted User-Agent.
+Current primary presets ship a Chrome 160 / Firefox 135 / Safari 18 identity.)
 
 **The hard residual** is seven sites that returned no real content on any
 profile: three Kasada pages (`canadagoose.com`, `hyatt.com`,
@@ -295,7 +296,7 @@ use browser::{ChallengeVerdict, Page};
 fn main() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     tokio::task::LocalSet::new().block_on(&rt, async {
-        let profile = stealth::presets::chrome_148_macos();   // built-in identity
+        let profile = stealth::presets::chrome_160_macos();   // built-in identity
         let mut page = Page::navigate("https://example.com", profile, 5).await.unwrap();
 
         println!("{}", page.title());
@@ -320,13 +321,13 @@ impersonation label, etc.) is a `StealthProfile`. Load one from disk:
 ```rust
 use stealth::StealthProfile;
 
-let profile = StealthProfile::load_from_file("profiles/chrome_148_macos.yaml")?;
+let profile = StealthProfile::load_from_file("profiles/chrome_160_macos.yaml")?;
 profile.validate()?;
 let mut page = Page::navigate("https://example.com", profile, 5).await?;
 ```
 
 YAML and JSON are both supported; format is picked by extension. See
-`crates/browser_oxide/profiles/chrome_148_macos.yaml` for the full field
+`crates/browser_oxide/profiles/chrome_160_macos.yaml` for the full field
 schema. The struct definition (`StealthProfile` in `crates/browser_oxide/src/stealth/
 profile.rs`) is the source of truth — every field is documented there.
 

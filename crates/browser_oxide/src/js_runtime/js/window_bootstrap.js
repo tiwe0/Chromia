@@ -980,7 +980,7 @@
     };
 
     // Scalar getters — read from stealth profile each call (idempotent).
-    _defNav('userAgent', () => _p("user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"));
+    _defNav('userAgent', () => _p("user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"));
     _defNav('platform', () => _p("platform", "Win32"));
     // Read vendor/vendorSub from the profile
     // (default "Google Inc."/"") instead of hard-coding. The worker realm
@@ -1790,10 +1790,15 @@
         // | "Android" | "Chrome OS" | "Chromium OS" | "Fuchsia" | "iOS" | "".
         // Our os_name already uses these exact strings (with macOS not Mac OS X).
         const _uaPlatform = () => _p("os_name", "Windows");
-        const _uaBrowserMajor = () => _p("browser_version", "130.0.6723.91").split(".")[0];
-        const _uaBrowserFull = () => _p("browser_version", "130.0.6723.91");
+        const _uaBrowserFull = () => _p("ua_full_version", "160.0.8195.45");
         const _uaArch = () => _p("cpu_architecture", "x86");
         const _uaBitness = () => _p("cpu_bitness", "64");
+        const _uaMobile = () => _p("ua_mobile", "false") === "true";
+        const _uaFormFactors = () => {
+            const raw = _p("ua_form_factors", "");
+            if (raw) { try { return JSON.parse(raw); } catch (_) {} }
+            return [_uaMobile() ? "Mobile" : "Desktop"];
+        };
         const _uaPlatformVersion = () => {
             // Chrome on Linux reports empty; profile already honors this.
             const v = _p("platform_version", "");
@@ -1811,60 +1816,37 @@
         const _uaModel = () => _p("ua_model", "");
         const _uaWow64 = () => _p("ua_wow64", "false") === "true";
 
-        // GREASE: Chrome's brand array lists Chromium / Google Chrome /
-        // Not-A.Brand in RANDOM order per startup. Real Chrome draws from
-        // a cryptographic RNG; Date.now() shuffling was pseudo-random
-        // enough to be detected in some probes. Use crypto.getRandomValues
-        // when available, fall back to Math.random.
-        const _secureRand = (n) => {
-            try {
-                const a = new Uint32Array(1);
-                crypto.getRandomValues(a);
-                return a[0] % n;
-            } catch (_) {
-                return Math.floor(Math.random() * n);
-            }
+        // Deterministic Chromium GenerateBrandVersionList(seed) computed in
+        // Rust (`stealth::ua_ch`) so window.navigator.userAgentData, Worker
+        // navigator.userAgentData, and HTTP Sec-CH-UA* headers match identically.
+        const _freezeBrands = (list) => Object.freeze(
+            list.map(b => Object.freeze({ brand: String(b.brand), version: String(b.version) }))
+        );
+        const _loadBrands = (key, fallback) => {
+            const raw = _p(key, "");
+            if (raw) { try { return _freezeBrands(JSON.parse(raw)); } catch (_) {} }
+            return _freezeBrands(fallback);
         };
-        const _shuffled = (arr) => {
-            const copy = arr.slice();
-            for (let i = copy.length - 1; i > 0; i--) {
-                const j = _secureRand(i + 1);
-                [copy[i], copy[j]] = [copy[j], copy[i]];
-            }
-            return copy;
-        };
-
-        // Phase 7 — real Chrome 147 GREASE entry is
-        // `{brand: "Not.A/Brand", version: "8"}`, not "24".
-        // Chrome rotates the GREASE version periodically.
-        const _makeLowBrands = () => Object.freeze(_shuffled([
-            Object.freeze({ brand: "Chromium", version: _uaBrowserMajor() }),
-            Object.freeze({ brand: "Google Chrome", version: _uaBrowserMajor() }),
-            Object.freeze({ brand: "Not.A/Brand", version: "8" }),
-        ]).map(Object.freeze));
-        const _makeFullBrands = () => Object.freeze(_shuffled([
-            Object.freeze({ brand: "Chromium", version: _uaBrowserFull() }),
-            Object.freeze({ brand: "Google Chrome", version: _uaBrowserFull() }),
-            Object.freeze({ brand: "Not.A/Brand", version: "8.0.0.0" }),
-        ]).map(Object.freeze));
-        // Chrome re-uses the same GREASE ordering across a userAgentData
-        // object's lifetime; only randomized once per construction.
+        const _defaultLowBrands = [
+            { brand: "Chromium", version: "160" },
+            { brand: "Google Chrome", version: "160" },
+            { brand: "Not)A;Brand", version: "99" },
+        ];
+        const _defaultFullBrands = [
+            { brand: "Chromium", version: "160.0.8195.45" },
+            { brand: "Google Chrome", version: "160.0.8195.45" },
+            { brand: "Not)A;Brand", version: "99.0.0.0" },
+        ];
         let _lowBrands = null, _fullBrands = null;
-        const _lowCached = () => (_lowBrands ||= _makeLowBrands());
-        const _fullCached = () => (_fullBrands ||= _makeFullBrands());
-
-        const _allowedHints = new Set([
-            "architecture", "bitness", "brands", "formFactors", "fullVersionList",
-            "mobile", "model", "platform", "platformVersion",
-            "uaFullVersion", "wow64",
-        ]);
+        const _lowCached = () => (_lowBrands ||= _loadBrands("ua_brands", _defaultLowBrands));
+        const _fullCached = () => (_fullBrands ||= _loadBrands("ua_full_version_list", _defaultFullBrands));
 
         const _navUaData = (() => {
             const _UAProto = globalThis.NavigatorUAData && globalThis.NavigatorUAData.prototype;
             const u = _UAProto ? Object.create(_UAProto) : {};
             Object.defineProperties(u, {
                 brands: { get: () => _lowCached(), enumerable: true },
-                mobile: { get: () => false, enumerable: true },
+                mobile: { get: () => _uaMobile(), enumerable: true },
                 platform: { get: () => _uaPlatform(), enumerable: true },
             });
             u.getHighEntropyValues = ({
@@ -1878,7 +1860,7 @@
                     }
                     const result = {
                         brands: _lowCached(),
-                        mobile: false,
+                        mobile: _uaMobile(),
                         platform: _uaPlatform(),
                     };
                     for (const key of hints) {
@@ -1887,9 +1869,9 @@
                             case "architecture":      result.architecture = _uaArch(); break;
                             case "bitness":           result.bitness = _uaBitness(); break;
                             case "brands":            result.brands = _lowCached(); break;
-                            case "formFactors":       result.formFactors = ["Desktop"]; break;
+                            case "formFactors":       result.formFactors = _uaFormFactors(); break;
                             case "fullVersionList":   result.fullVersionList = _fullCached(); break;
-                            case "mobile":            result.mobile = false; break;
+                            case "mobile":            result.mobile = _uaMobile(); break;
                             case "model":             result.model = _uaModel(); break;
                             case "platform":          result.platform = _uaPlatform(); break;
                             case "platformVersion":   result.platformVersion = _uaPlatformVersion(); break;
@@ -1906,7 +1888,7 @@
                 toJSON() {
                     return {
                         brands: _lowCached().map(b => ({ brand: b.brand, version: b.version })),
-                        mobile: false,
+                        mobile: _uaMobile(),
                         platform: _uaPlatform(),
                     };
                 }

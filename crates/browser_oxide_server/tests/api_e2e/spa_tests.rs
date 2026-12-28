@@ -100,7 +100,7 @@ async fn test_spa_wait_rest_ws_validation_and_timeout_recovery() {
         Method::POST,
         &format!("{base}/api/v1/instances"),
         None,
-        Some(json!({ "preset": "chrome_148_macos" })),
+        Some(json!({ "preset": "chrome_160_macos" })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "create instance: {created}");

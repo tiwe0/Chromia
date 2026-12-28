@@ -90,27 +90,40 @@
 
     // --- WorkerNavigator (matches StealthProfile) ---
     if (!self.navigator) {
-        // navigator.userAgentData — must be present in Worker realm AND
-        // return values consistent with the main thread. Some scripts
-        // spawn a Worker that reads `navigator.userAgentData?.mobile`.
-        // Main returns false, worker previously returned "NA" — a
-        // cross-realm contradiction. Now both return false.
+        // navigator.userAgentData — must be present in Worker realm AND match
+        // window.navigator.userAgentData and HTTP Sec-CH-UA* byte-for-byte
+        // (Rust single source of truth via `stealth::ua_ch`).
         const _osName = _p("os_name", "Windows");
-        const _browserMajor = _p("browser_version", "147.0.7727.117").split(".")[0];
-        const _browserFull = _p("browser_version", "147.0.7727.117");
-        const _brands = [
-            { brand: "Google Chrome", version: _browserMajor },
-            { brand: "Not.A/Brand", version: "8" },
-            { brand: "Chromium", version: _browserMajor },
-        ];
-        const _fullVersionList = [
-            { brand: "Google Chrome", version: _browserFull },
-            { brand: "Not.A/Brand", version: "8.0.0.0" },
-            { brand: "Chromium", version: _browserFull },
-        ];
+        const _browserFull = _p("ua_full_version", "160.0.8195.45");
+        const _uaMobile = _p("ua_mobile", "false") === "true";
+        const _uaFormFactors = _pJson("ua_form_factors", [_uaMobile ? "Mobile" : "Desktop"]);
+        const _freezeBrands = (list) => Object.freeze(
+            list.map(b => Object.freeze({ brand: String(b.brand), version: String(b.version) }))
+        );
+        const _brands = _freezeBrands(_pJson("ua_brands", [
+            { brand: "Chromium", version: "160" },
+            { brand: "Google Chrome", version: "160" },
+            { brand: "Not)A;Brand", version: "99" },
+        ]));
+        const _fullVersionList = _freezeBrands(_pJson("ua_full_version_list", [
+            { brand: "Chromium", version: "160.0.8195.45" },
+            { brand: "Google Chrome", version: "160.0.8195.45" },
+            { brand: "Not)A;Brand", version: "99.0.0.0" },
+        ]));
+        const _uaPlatformVersion = () => {
+            const v = _p("platform_version", "");
+            if (v) return v;
+            if (_osName === "Linux") return "";
+            const ver = _p("os_version", "");
+            const parts = ver.split(".");
+            if (parts.length >= 3) return ver;
+            if (parts.length === 2) return parts[0] + "." + parts[1] + ".0";
+            if (parts.length === 1 && parts[0]) return parts[0] + ".0.0";
+            return "";
+        };
         class WorkerNavigatorUAData {
-            get brands() { return _brands.slice(); }
-            get mobile() { return false; }
+            get brands() { return _brands; }
+            get mobile() { return _uaMobile; }
             get platform() { return _osName; }
             getHighEntropyValues(hints) {
                 if (!Array.isArray(hints)) {
@@ -118,31 +131,41 @@
                         "Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': The provided value cannot be converted to a sequence."
                     ));
                 }
-                const out = { brands: _brands.slice(), mobile: false, platform: _osName };
+                const out = { brands: _brands, mobile: _uaMobile, platform: _osName };
                 for (const h of hints) {
+                    if (typeof h !== "string") continue;
                     switch (h) {
                         case "architecture": out.architecture = _p("cpu_architecture", "x86"); break;
                         case "bitness": out.bitness = _p("cpu_bitness", "64"); break;
+                        case "brands": out.brands = _brands; break;
+                        case "mobile": out.mobile = _uaMobile; break;
                         case "model": out.model = _p("ua_model", ""); break;
-                        case "platformVersion": out.platformVersion = _p("platform_version", ""); break;
+                        case "platform": out.platform = _osName; break;
+                        case "platformVersion": out.platformVersion = _uaPlatformVersion(); break;
                         case "uaFullVersion": out.uaFullVersion = _browserFull; break;
-                        case "fullVersionList": out.fullVersionList = _fullVersionList.slice(); break;
+                        case "fullVersionList": out.fullVersionList = _fullVersionList; break;
                         case "wow64": out.wow64 = _p("ua_wow64", "false") === "true"; break;
-                        case "formFactors": out.formFactors = ["Desktop"]; break;
+                        case "formFactors": out.formFactors = _uaFormFactors.slice(); break;
                         default: /* ignore unknown hints — Chrome silently drops */ break;
                     }
                 }
                 return Promise.resolve(out);
             }
-            toJSON() { return { brands: _brands.slice(), mobile: false, platform: _osName }; }
+            toJSON() {
+                return {
+                    brands: _brands.map(b => ({ brand: b.brand, version: b.version })),
+                    mobile: _uaMobile,
+                    platform: _osName,
+                };
+            }
         }
         Object.defineProperty(WorkerNavigatorUAData.prototype, Symbol.toStringTag, {
             value: "NavigatorUAData", configurable: true,
         });
 
         const workerNavigator = {
-            userAgent: _p("user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"),
-            appVersion: _p("app_version", "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36"),
+            userAgent: _p("user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"),
+            appVersion: _p("app_version", "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"),
             language: _p("language", "en-US"),
             languages: _pJson("languages", ["en-US", "en"]),
             platform: _p("platform", "Win32"),

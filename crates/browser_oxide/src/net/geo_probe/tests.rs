@@ -104,7 +104,7 @@ fn iana_timezone_validation() {
 
 #[test]
 fn calibrate_aligns_timezone_language_and_passes_validate() {
-    let mut profile = presets::chrome_148_windows();
+    let mut profile = presets::chrome_160_windows();
     let geo = GeoInfo {
         ip: "203.0.113.77".into(),
         country_code: "JP".into(),
@@ -139,7 +139,7 @@ fn calibrate_aligns_timezone_language_and_passes_validate() {
 
 #[test]
 fn calibrate_falls_back_on_invalid_timezone_and_unknown_country() {
-    let mut profile = presets::chrome_148_macos();
+    let mut profile = presets::chrome_160_macos();
     let geo = GeoInfo {
         ip: "198.51.100.1".into(),
         country_code: "DE".into(),

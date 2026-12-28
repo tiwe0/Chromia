@@ -97,7 +97,7 @@ rquest handles this via BoringSSL browser profiles. Each `StealthProfile` maps t
 
 Beyond TLS, anti-bot systems fingerprint the HTTP/2 connection setup:
 
-| Frame | Chrome 130 Value | Notes |
+| Frame | Chrome 160 Value | Notes |
 |---|---|---|
 | SETTINGS HEADER_TABLE_SIZE | 65536 | |
 | SETTINGS MAX_CONCURRENT_STREAMS | 1000 | |
@@ -111,14 +111,14 @@ rquest emulates all of these per browser profile.
 
 ## Header Templates
 
-Real Chrome 130 headers (exact order matters):
+Real Chrome 160 headers (exact order matters):
 
 ```http
 :method: GET
 :authority: example.com
 :scheme: https
 :path: /
-sec-ch-ua: "Chromium";v="130", "Google Chrome";v="130", "Not?A_Brand";v="99"
+sec-ch-ua: "Chromium";v="160", "Google Chrome";v="160", "Not)A;Brand";v="99"
 sec-ch-ua-mobile: ?0
 sec-ch-ua-platform: "Windows"
 upgrade-insecure-requests: 1
@@ -137,14 +137,14 @@ accept-language: en-US,en;q=0.9
 Chrome's UA reduction means `sec-ch-ua-*` headers are now the primary browser identification mechanism. Server requests hints via `Accept-CH`, browser responds:
 
 ```http
-sec-ch-ua: "Chromium";v="130", "Google Chrome";v="130"
+sec-ch-ua: "Chromium";v="160", "Google Chrome";v="160", "Not)A;Brand";v="99"
 sec-ch-ua-mobile: ?0
 sec-ch-ua-platform: "Windows"
 sec-ch-ua-platform-version: "10.0.0"
 sec-ch-ua-arch: "x86"
 sec-ch-ua-bitness: "64"
 sec-ch-ua-model: ""
-sec-ch-ua-full-version-list: "Chromium";v="130.0.6723.91", ...
+sec-ch-ua-full-version-list: "Chromium";v="160.0.8195.45", "Google Chrome";v="160.0.8195.45", "Not)A;Brand";v="99.0.0.0"
 ```
 
 ## Integration Points

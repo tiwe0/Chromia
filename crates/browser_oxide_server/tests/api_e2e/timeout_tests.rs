@@ -21,7 +21,7 @@ async fn test_navigate_timeout_no_head_of_line_blocking_and_ws_timeout() {
         Method::POST,
         &format!("{base}/api/v1/instances"),
         None,
-        Some(json!({ "preset": "chrome_148_macos" })),
+        Some(json!({ "preset": "chrome_160_macos" })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "create instance: {created}");
@@ -171,7 +171,7 @@ async fn test_destroy_instance_cancels_inflight_tarpit_navigate() {
         Method::POST,
         &format!("{base}/api/v1/instances"),
         None,
-        Some(json!({ "preset": "chrome_148_windows" })),
+        Some(json!({ "preset": "chrome_160_windows" })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);

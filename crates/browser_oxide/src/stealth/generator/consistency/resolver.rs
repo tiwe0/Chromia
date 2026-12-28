@@ -18,14 +18,14 @@ use crate::stealth::generator::consistency::{
 use crate::stealth::generator::dataset::{self, LocaleSpec, ScreenSpec};
 use crate::stealth::generator::{FingerprintMetadata, GeneratorError};
 use crate::stealth::profile::{DeviceClass, MediaDeviceInfo, StealthProfile};
+use crate::stealth::ua_ch::{
+    CHROME_ANDROID_FULL_VERSION, CHROME_DESKTOP_FULL_VERSION, CHROME_MAJOR,
+};
 
 /// Domain-separation mixing constant used to derive `canvas_seed`, `audio_seed`,
 /// and media device IDs independently from the Bayesian sampling RNG stream.
 const SEED_DERIVATION_MIX: u64 = 0x9E37_79B9_7F4A_7C15;
 
-/// Latest stable Chrome 148 versions matching `stealth::presets` and `net::tls`.
-const CHROME_FULL_VERSION_WIN_MAC_ANDROID: &str = "148.0.7778.168";
-const CHROME_FULL_VERSION_LINUX: &str = "148.0.7778.167";
 const FIREFOX_VERSION: &str = "135.0";
 
 /// Build a completely consistent [`StealthProfile`] and [`FingerprintMetadata`]
@@ -349,9 +349,9 @@ fn build_identity(
             };
             (
                 DeviceClass::Desktop,
-                "chrome_147".into(),
+                "chrome_160".into(),
                 "Chrome".into(),
-                CHROME_FULL_VERSION_WIN_MAC_ANDROID.into(),
+                CHROME_DESKTOP_FULL_VERSION.into(),
                 "Windows".into(),
                 "10.0".into(),
                 "Win32".into(),
@@ -359,7 +359,9 @@ fn build_identity(
                 "Google Inc.".into(),
                 "20030107".into(),
                 String::new(),
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36".into(),
+                format!(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{CHROME_MAJOR}.0.0.0 Safari/537.36"
+                ),
             )
         }
         ("macos", "firefox") => {
@@ -385,9 +387,9 @@ fn build_identity(
             let platform_version = zero_pad_triple(os_version_token);
             (
                 DeviceClass::Desktop,
-                "chrome_147".into(),
+                "chrome_160".into(),
                 "Chrome".into(),
-                CHROME_FULL_VERSION_WIN_MAC_ANDROID.into(),
+                CHROME_DESKTOP_FULL_VERSION.into(),
                 "macOS".into(),
                 os_version_token.into(),
                 "MacIntel".into(),
@@ -395,7 +397,9 @@ fn build_identity(
                 "Google Inc.".into(),
                 "20030107".into(),
                 String::new(),
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36".into(),
+                format!(
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{CHROME_MAJOR}.0.0.0 Safari/537.36"
+                ),
             )
         }
         ("linux", "firefox") => (
@@ -416,9 +420,9 @@ fn build_identity(
         ),
         ("linux", _) => (
             DeviceClass::Desktop,
-            "chrome_147".into(),
+            "chrome_160".into(),
             "Chrome".into(),
-            CHROME_FULL_VERSION_LINUX.into(),
+            CHROME_DESKTOP_FULL_VERSION.into(),
             "Linux".into(),
             os_version_token.into(),
             "Linux x86_64".into(),
@@ -426,7 +430,9 @@ fn build_identity(
             "Google Inc.".into(),
             "20030107".into(),
             String::new(),
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36".into(),
+            format!(
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{CHROME_MAJOR}.0.0.0 Safari/537.36"
+            ),
         ),
         ("android", _) => {
             let model = screen.mobile_model.unwrap_or("Pixel 9 Pro");
@@ -434,9 +440,9 @@ fn build_identity(
             let platform_version = zero_pad_triple(os_version_token);
             (
                 DeviceClass::MobileAndroid,
-                "chrome_147_android".into(),
+                "chrome_160_android".into(),
                 "Chrome".into(),
-                CHROME_FULL_VERSION_WIN_MAC_ANDROID.into(),
+                CHROME_ANDROID_FULL_VERSION.into(),
                 "Android".into(),
                 os_version_token.into(),
                 "Linux armv81".into(),
@@ -445,7 +451,7 @@ fn build_identity(
                 "20030107".into(),
                 model.into(),
                 format!(
-                    "Mozilla/5.0 (Linux; Android {os_version_token}; {model} Build/{build}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Mobile Safari/537.36"
+                    "Mozilla/5.0 (Linux; Android {os_version_token}; {model} Build/{build}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{CHROME_MAJOR}.0.0.0 Mobile Safari/537.36"
                 ),
             )
         }

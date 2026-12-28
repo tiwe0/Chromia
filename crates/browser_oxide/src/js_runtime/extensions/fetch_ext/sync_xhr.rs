@@ -90,7 +90,7 @@ pub fn op_net_xhr_sync(
                     }
                 },
                 None => {
-                    let p = crate::stealth::presets::chrome_148_ru();
+                    let p = crate::stealth::presets::chrome_160_ru();
                     match crate::net::HttpClient::new(&p) {
                         Ok(c) => c,
                         Err(e) => {

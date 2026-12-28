@@ -105,7 +105,7 @@ pub struct StealthProfile {
     /// (defaults to Desktop).
     #[serde(default)]
     pub device_class: DeviceClass,
-    /// rquest Impersonate variant (e.g., "chrome_147")
+    /// rquest Impersonate variant (e.g., "chrome_160")
     pub tls_impersonate: String,
     pub connection_effective_type: String,
     pub connection_rtt: u32,
@@ -227,7 +227,7 @@ impl StealthProfile {
         // UA must contain the major version. Two formats are valid:
         //   - Chrome's UA-reduction policy (since Chrome 110) freezes the
         //     UA string at `<Major>.0.0.0` while browser_version holds the
-        //     full version (e.g. "147.0.7727.117") for use in
+        //     full version (e.g. "160.0.8195.45") for use in
         //     sec-ch-ua-full-version-list.
         //   - Firefox publishes the full short version `<Major>.0` in the
         //     UA (e.g. "Firefox/135.0"). It does NOT participate in
@@ -406,6 +406,14 @@ mod tests {
     #[test]
     fn all_builtin_presets_pass_validate() {
         let all = [
+            ("chrome_160_windows", presets::chrome_160_windows()),
+            ("chrome_160_macos", presets::chrome_160_macos()),
+            ("chrome_160_linux", presets::chrome_160_linux()),
+            ("chrome_160_ru", presets::chrome_160_ru()),
+            ("chrome_160_cn", presets::chrome_160_cn()),
+            ("chrome_160_de", presets::chrome_160_de()),
+            ("chrome_160_jp", presets::chrome_160_jp()),
+            ("pixel_9_pro_chrome_160", presets::pixel_9_pro_chrome_160()),
             ("chrome_148_windows", presets::chrome_148_windows()),
             ("chrome_148_macos", presets::chrome_148_macos()),
             ("chrome_148_linux", presets::chrome_148_linux()),
@@ -432,15 +440,15 @@ mod tests {
 
     #[test]
     fn desktop_still_rejects_zero_memory_and_empty_arch() {
-        let mut zero_mem = presets::chrome_148_windows();
+        let mut zero_mem = presets::chrome_160_windows();
         zero_mem.device_memory = 0;
         assert!(zero_mem.validate().is_err());
 
-        let mut empty_arch = presets::chrome_148_windows();
+        let mut empty_arch = presets::chrome_160_windows();
         empty_arch.cpu_architecture = String::new();
         assert!(empty_arch.validate().is_err());
 
-        let mut android_zero_mem = presets::pixel_9_pro_chrome_148();
+        let mut android_zero_mem = presets::pixel_9_pro_chrome_160();
         android_zero_mem.device_memory = 0;
         assert!(android_zero_mem.validate().is_err());
     }

@@ -15,15 +15,15 @@ canvas & audio fingerprint seeds, timezone & locale. You pick one per navigation
 ```rust
 use stealth::presets;
 
-// Desktop — Chrome 148 (primary; current stable as of mid-2026)
-presets::chrome_148_macos();    presets::chrome_148_windows();   presets::chrome_148_linux();
-presets::chrome_148_ru();  presets::chrome_148_cn();  presets::chrome_148_de();  presets::chrome_148_jp();
+// Desktop — Chrome 160 (primary; legacy chrome_148_* aliases remain available)
+presets::chrome_160_macos();    presets::chrome_160_windows();   presets::chrome_160_linux();
+presets::chrome_160_ru();  presets::chrome_160_cn();  presets::chrome_160_de();  presets::chrome_160_jp();
 
 // Desktop — Firefox 135 (real NSS ClientHello, not Chrome-on-wire)
 presets::firefox_135_macos();   presets::firefox_135_windows();  presets::firefox_135_linux();
 
 // Mobile
-presets::pixel_9_pro_chrome_148();      // Android + Chrome
+presets::pixel_9_pro_chrome_160();      // Android + Chrome (legacy pixel_9_pro_chrome_148 also available)
 presets::iphone_15_pro_safari_18();     // iOS + Safari
 
 // Helpers
@@ -38,7 +38,7 @@ let profile = stealth::StealthProfile::load_from_file("my_profile.yaml")?; // .y
 profile.validate()?;   // catches incoherent field combinations
 ```
 
-See `crates/browser_oxide/profiles/chrome_148_macos.yaml` for the full schema, and
+See `crates/browser_oxide/profiles/chrome_160_macos.yaml` for the full schema, and
 [../STEALTH.md](../STEALTH.md) for the per-field reference and consistency rules.
 
 ## Routing across profiles
@@ -52,7 +52,7 @@ pipelines try the best profile per domain. In the 126-site benchmark this
 A minimal router:
 
 ```rust
-for make in [presets::chrome_148_macos, presets::iphone_15_pro_safari_18,
+for make in [presets::chrome_160_macos, presets::iphone_15_pro_safari_18,
              presets::firefox_135_macos] {
     let mut page = Page::navigate(url, make(), 5).await?;
     if page.challenge_verdict() == browser::ChallengeVerdict::Pass {
@@ -61,7 +61,7 @@ for make in [presets::chrome_148_macos, presets::iphone_15_pro_safari_18,
 }
 ```
 
-Real example: `adidas.com` renders 1.5 MB on `chrome_148_macos` and 1.38 MB on
+Real example: `adidas.com` renders 1.5 MB on `chrome_160_macos` and 1.38 MB on
 `iphone_15_pro_safari_18`, but stays at a 2.5 KB interstitial on Firefox/Pixel —
 routing wins it.
 

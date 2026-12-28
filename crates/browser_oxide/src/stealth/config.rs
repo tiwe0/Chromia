@@ -10,7 +10,7 @@
 //! ```no_run
 //! use browser_oxide::stealth::StealthProfile;
 //!
-//! let profile = StealthProfile::load_from_file("profiles/chrome_148_macos.yaml")
+//! let profile = StealthProfile::load_from_file("profiles/chrome_160_macos.yaml")
 //!     .expect("profile loads");
 //! profile.validate().expect("internally consistent");
 //! ```
@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn round_trip_yaml() {
-        let original = presets::chrome_148_macos();
+        let original = presets::chrome_160_macos();
         let yaml = original.to_yaml_string().expect("serialise to yaml");
         let parsed = StealthProfile::from_yaml_str(&yaml).expect("parse back");
         assert_eq!(parsed.user_agent, original.user_agent);
@@ -120,7 +120,7 @@ mod tests {
 
     #[test]
     fn round_trip_json_matches_yaml() {
-        let original = presets::chrome_148_windows();
+        let original = presets::chrome_160_windows();
         let json = serde_json::to_string(&original).expect("serialise json");
         let parsed = StealthProfile::from_json_str(&json).expect("parse json");
         assert_eq!(parsed.user_agent, original.user_agent);
@@ -145,18 +145,33 @@ mod tests {
 
     #[test]
     fn shipped_example_profile_loads() {
-        // The chrome_148_macos.yaml shipped under crates/browser_oxide/profiles/
-        // is the example users edit. If a serde rename or required-field
-        // addition breaks the example, this test catches it before users do.
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        // The chrome_160_macos.yaml shipped under crates/browser_oxide/profiles/
+        // is the primary example users edit (with chrome_148_macos.yaml retained
+        // for backwards compatibility). If a serde rename or required-field
+        // addition breaks either example, this test catches it before users do.
+        let path_160 = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("profiles")
+            .join("chrome_160_macos.yaml");
+        let profile_160 = StealthProfile::load_from_file(&path_160)
+            .unwrap_or_else(|e| panic!("load {:?}: {e}", path_160));
+        assert_eq!(profile_160.browser_name, "Chrome");
+        assert_eq!(
+            profile_160.browser_version,
+            crate::stealth::ua_ch::CHROME_DESKTOP_FULL_VERSION
+        );
+        assert_eq!(profile_160.os_name, "macOS");
+        assert_eq!(profile_160.tls_impersonate, "chrome_160");
+        assert!(profile_160.user_agent.contains("Chrome/160.0.0.0"));
+
+        let path_148 = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("profiles")
             .join("chrome_148_macos.yaml");
-        let profile = StealthProfile::load_from_file(&path)
-            .unwrap_or_else(|e| panic!("load {:?}: {e}", path));
-        assert_eq!(profile.browser_name, "Chrome");
-        assert_eq!(profile.browser_version, "148.0.7778.168");
-        assert_eq!(profile.os_name, "macOS");
-        assert!(profile.user_agent.contains("Chrome/148.0.0.0"));
+        let profile_148 = StealthProfile::load_from_file(&path_148)
+            .unwrap_or_else(|e| panic!("load {:?}: {e}", path_148));
+        assert_eq!(profile_148.browser_name, "Chrome");
+        assert_eq!(profile_148.browser_version, "148.0.7778.168");
+        assert_eq!(profile_148.os_name, "macOS");
+        assert!(profile_148.user_agent.contains("Chrome/148.0.0.0"));
     }
 
     #[test]
@@ -164,16 +179,16 @@ mod tests {
         // We do not set `deny_unknown_fields`, so extra keys are tolerated —
         // assert that current behavior, so a future change is a conscious one.
         let yaml = r#"
-user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"
+user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"
 browser_name: Chrome
-browser_version: "148.0.7778.168"
+browser_version: "160.0.8195.45"
 os_name: macOS
 os_version: "15.2"
 platform: MacIntel
 vendor: "Google Inc."
 vendor_sub: ""
 product_sub: "20030107"
-app_version: "5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"
+app_version: "5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"
 screen_width: 2560
 screen_height: 1440
 screen_avail_width: 2560
@@ -189,7 +204,7 @@ webgl_renderer: "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified V
 language: "en-US"
 languages: ["en-US", "en"]
 timezone: "America/New_York"
-tls_impersonate: "chrome_147"
+tls_impersonate: "chrome_160"
 connection_effective_type: "4g"
 connection_rtt: 50
 connection_downlink: 10.0
@@ -207,7 +222,7 @@ outer_width: 2560
 outer_height: 1440
 "#;
         let p = StealthProfile::from_yaml_str(yaml).expect("loads");
-        assert!(p.user_agent.contains("148.0.0.0"));
+        assert!(p.user_agent.contains("160.0.0.0"));
         assert_eq!(p.os_name, "macOS");
     }
 }

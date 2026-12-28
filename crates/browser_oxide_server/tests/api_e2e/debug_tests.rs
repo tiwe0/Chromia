@@ -156,7 +156,7 @@ async fn test_debug_inspector_ui_diagnostics_preview_ws_and_auth() {
         Method::POST,
         &format!("{base}/api/v1/instances"),
         Some(token),
-        Some(json!({ "preset": "chrome_148_macos" })),
+        Some(json!({ "preset": "chrome_160_macos" })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);

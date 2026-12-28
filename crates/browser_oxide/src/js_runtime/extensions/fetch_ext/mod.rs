@@ -374,7 +374,7 @@ pub async fn op_fetch(
     let client = match installed_client.as_ref() {
         Some(c) => c,
         None => {
-            let profile = crate::stealth::chrome_148_linux();
+            let profile = crate::stealth::chrome_160_linux();
             default_client = crate::net::HttpClient::new(&profile)
                 .map_err(|e| deno_error::JsErrorBox::generic(e.to_string()))?;
             &default_client
@@ -651,7 +651,7 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
     let client_res = match main_client.as_ref() {
         Some(main) => main.clone_with_fresh_pool(),
         None => {
-            let p = crate::stealth::presets::chrome_148_ru();
+            let p = crate::stealth::presets::chrome_160_ru();
             crate::net::HttpClient::new(&p)
         }
     };

@@ -191,7 +191,7 @@ async fn chrome_object_structure() {
 async fn test_user_agent_data_highentropy() {
     // macOS Apple Silicon exercises the arm path — if any hint still
     // hardcodes "x86"/"Windows" we fail here.
-    let profile = browser_oxide::stealth::presets::chrome_148_macos();
+    let profile = browser_oxide::stealth::presets::chrome_160_macos();
     let browser_full = profile.browser_version.clone();
     let browser_major = browser_full
         .split('.')
@@ -263,11 +263,11 @@ async fn test_user_agent_data_highentropy() {
             .iter()
             .map(|v| v.as_str().unwrap())
             .collect();
-        // Chrome's third GREASE brand is randomized per release ("Not.A/Brand",
-        // "Not-A.Brand", "Not_A Brand", "Not(A:Brand", ...); current engine
-        // ships "Not.A/Brand" matching Chrome 147. Match either common form
-        // — the test point is that exactly one non-Chromium/non-Google brand
-        // is present.
+        // Chrome's third GREASE brand is computed deterministically per major
+        // release via Chromium's GenerateBrandVersionList(seed) ("Not)A;Brand"
+        // for Chrome 160, "Not/A)Brand" for 148, "Not.A/Brand" for 147, ...).
+        // Verify that exactly one GREASE brand is present alongside Chromium
+        // and Google Chrome.
         assert_eq!(sorted.len(), 3);
         assert!(sorted.contains(&"Chromium"));
         assert!(sorted.contains(&"Google Chrome"));

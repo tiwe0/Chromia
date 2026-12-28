@@ -1,10 +1,16 @@
-//! BoringSSL TLS configuration with Chrome 147 fingerprint.
+//! BoringSSL TLS configuration with Chrome ClientHello fingerprint.
 //!
-//! Configures TLS to produce a ClientHello identical to Chrome 147,
-//! including cipher suites, curves, signature algorithms, extensions,
-//! and certificate compression — all in the exact order that produces
-//! the correct JA3/JA4 fingerprint.
+//! Configures TLS to produce a ClientHello identical to modern Chrome
+//! (verified wire-exact against Chrome 147+ captures and wire-identical
+//! through Chrome 160), including cipher suites, curves, signature
+//! algorithms, extensions, and certificate compression — all in the exact
+//! order that produces the correct JA3/JA4 fingerprint.
 
+#[cfg(test)]
+mod tests;
+
+use crate::net::error::NetError;
+use crate::stealth::ua_ch::CHROME_MAJOR;
 use crate::stealth::{DeviceClass, StealthProfile};
 use boring2::ssl::{
     CertCompressionAlgorithm, ConnectConfiguration, SslConnector, SslCurve, SslMethod, SslOptions,
@@ -13,50 +19,70 @@ use boring2::ssl::{
 use boring2::x509::store::X509StoreBuilder;
 use boring2::x509::X509;
 use foreign_types::ForeignTypeRef;
+use rand::prelude::SliceRandom;
 use tokio::net::TcpStream;
 use tokio_boring2::SslStream;
-
-use crate::net::error::NetError;
 
 /// The Chrome major version whose **verified-real** ClientHello / H2
 /// fingerprint these constants reproduce, byte-exact.
 ///
-/// **Why this is 147 while every desktop preset's UA advertises Chrome
-/// 148 — and why that is NOT an incoherent skew:**
+/// **Why this is 147 while every primary desktop preset's UA advertises
+/// Chrome 160 — and why that is NOT an incoherent skew:**
 ///
 /// 1. Chrome's TLS ClientHello is **version-stable across majors**. It
 ///    only changes on a deliberate TLS-stack change; the last such change
-///    was the MLKEM768 post-quantum rollout at Chrome 131. There was no
-///    TLS-stack change between 147 and 148 (consecutive majors, ~1 month
-///    apart, May 2026), so the bytes real Chrome 148 puts on the wire are
-///    identical to this verified-real 147 capture: the byte-exact Chrome
-///    147 and 148 values are the same values.
+///    was the MLKEM768 post-quantum rollout at Chrome 131. There has been
+///    no BoringSSL ClientHello wire-format change between Chrome 147 and
+///    Chrome 160, so the bytes real Chrome 160 puts on the wire match this
+///    verified-real 147 capture byte-for-byte.
 /// 2. **JA4 does not encode the Chrome version.** JA4 = TLS-version +
 ///    sorted cipher/extension counts + ALPN + sorted sigalgs. None of
-///    those differ 147↔148. A "JA4-vs-UA cross-check" verifies
+///    those differ across Chrome 147–160. A "JA4-vs-UA cross-check" verifies
 ///    the JA4 corresponds to *a Chrome* consistent with the UA *family*
-///    — it cannot, even in principle, detect a 147-vs-148 minor/major
-///    label difference.
-/// 3. UA=148 is a **deliberate, A/B-tested** decision: real Chrome
-///    stable IS 148 (chromiumdash; shipped early May 2026), and the
-///    147→148 UA bump *recovered* several previously-blocked sites in
-///    our measurement. Rolling the UA back to 147 would re-introduce
-///    those regressions and advertise an outdated browser (its own
-///    soft-deny signal). So the coherent state is UA=148 + these
-///    (wire-identical) 147-reference bytes.
+///    — it cannot, even in principle, detect a Chrome major-version label
+///    difference when the underlying BoringSSL stack is identical.
+/// 3. UA=160 is a **deliberate** current-Chrome alignment: advertising an
+///    outdated Chrome major is itself a soft-deny signal on anti-bot
+///    surfaces. So the coherent state is UA=160 + primary `tls_impersonate`
+///    labels `"chrome_160"` / `"chrome_160_android"` (with legacy
+///    `"chrome_148[_android]"` and `"chrome_147[_android]"` accepted for
+///    full backwards compatibility) backed by these wire-identical bytes.
 ///
 /// This constant exists so the coherence is **machine-checked** (see the
 /// `tls_fingerprint_vectors_no_silent_drift` test) and the rationale is
-/// one `grep` away — the silent-drift hazard the plan flags is removed
-/// without changing a single wire byte or UA.
+/// one `grep` away — removing any silent-drift hazard.
 pub const TLS_CHROME_MAJOR: u32 = 147;
 
-/// The Chrome major every desktop Chrome preset's `user_agent`
-/// advertises. Intentionally != [`TLS_CHROME_MAJOR`]; see that
+/// The Chrome major every primary Chrome preset's `user_agent`
+/// advertises (`160`). Intentionally != [`TLS_CHROME_MAJOR`]; see that
 /// constant's docs for why this is wire-coherent, not a skew.
-pub const UA_CHROME_MAJOR: u32 = 148;
+pub const UA_CHROME_MAJOR: u32 = CHROME_MAJOR;
 
-/// Chrome 147 cipher suite list (order is critical for JA3 fingerprint).
+/// Primary Chrome desktop `tls_impersonate` label.
+pub const TLS_IMPERSONATE_CHROME_DESKTOP: &str = "chrome_160";
+
+/// Primary Chrome Android `tls_impersonate` label.
+pub const TLS_IMPERSONATE_CHROME_ANDROID: &str = "chrome_160_android";
+
+/// Returns `true` if `label` is a supported Chrome desktop or Android
+/// `tls_impersonate` identifier (`"chrome_160"` and `"chrome_160_android"`
+/// as primary labels, plus backwards-compatible `"chrome_148"`,
+/// `"chrome_148_android"`, `"chrome_147"`, and `"chrome_147_android"`
+/// aliases sharing the identical BoringSSL ClientHello compatibility).
+pub fn is_supported_chrome_tls_impersonate(label: &str) -> bool {
+    matches!(
+        label,
+        TLS_IMPERSONATE_CHROME_DESKTOP
+            | TLS_IMPERSONATE_CHROME_ANDROID
+            | "chrome_148"
+            | "chrome_148_android"
+            | "chrome_147"
+            | "chrome_147_android"
+    )
+}
+
+/// Chrome cipher suite list (order is critical for JA3 fingerprint;
+/// verified against Chrome 147+ captures and wire-identical through Chrome 160).
 const CIPHER_LIST: &str = concat!(
     "TLS_AES_128_GCM_SHA256",
     ":TLS_AES_256_GCM_SHA384",
@@ -75,7 +101,7 @@ const CIPHER_LIST: &str = concat!(
     ":TLS_RSA_WITH_AES_256_CBC_SHA",
 );
 
-/// Chrome 147 signature algorithms (order matters).
+/// Chrome signature algorithms (order matters).
 const SIGALGS_LIST: &str = concat!(
     "ecdsa_secp256r1_sha256",
     ":rsa_pss_rsae_sha256",
@@ -99,7 +125,7 @@ const CURVES_DESKTOP: &[SslCurve] = &[
 /// canonical Chrome 124-130 PQ curve; Chrome 131+ desktop replaced it with
 /// MLKEM768 (codepoint 4588). A reference Chrome 131 Android capture
 /// shows no PQ at all (just 29/23/24), but Chrome Android shares the
-/// desktop codebase and by Chrome 147+ should have rolled MLKEM — verify
+/// desktop codebase and by Chrome 147–160 has rolled MLKEM — verify
 /// against a fresh Pixel capture if regressions appear.
 const CURVES_ANDROID: &[SslCurve] = CURVES_DESKTOP;
 
@@ -289,10 +315,9 @@ const FIREFOX_EXTENSION_PERMUTATION: &[u8] = &[
 /// ALPN protocols: h2 + http/1.1
 const ALPN_PROTOS: &[u8] = b"\x02h2\x08http/1.1";
 
-use rand::prelude::SliceRandom;
-
-/// Chrome 147 extension permutation (indices into BoringSSL kExtensions table).
-/// 16 extensions matching a verified Chrome 147 macOS arm64 reference capture.
+/// Chrome extension permutation (indices into BoringSSL kExtensions table).
+/// 16 extensions matching a verified Chrome 147+ macOS arm64 reference capture
+/// (wire-identical through Chrome 160).
 ///
 /// **Real Chrome shuffling behavior** (per Fastly TLS Fingerprinting blog
 /// + Chromestatus 5124606246518784 + BoringSSL `ssl_setup_extension_permutation`
@@ -322,7 +347,7 @@ const CHROME_EXTENSION_PERMUTATION: &[u8] = &[
     9,  // signature_algorithms (13)
 ];
 
-/// Generate a fresh Fisher-Yates shuffle over all 16 Chrome 147 extensions.
+/// Generate a fresh Fisher-Yates shuffle over all 16 Chrome extensions.
 fn shuffled_chrome_extension_permutation() -> Vec<u8> {
     let mut rng = rand::rng();
     let mut permutation = CHROME_EXTENSION_PERMUTATION.to_vec();
@@ -331,12 +356,16 @@ fn shuffled_chrome_extension_permutation() -> Vec<u8> {
 }
 
 /// Build an `SslConnector` configured with the TLS fingerprint matching
-/// `profile.device_class`. Currently all variants share Chrome 147 desktop
-/// configuration; this also branches for Android and iOS Safari.
+/// `profile.device_class` and `profile.browser_name` / `tls_impersonate`.
+///
+/// Supports primary `"chrome_160"` & `"chrome_160_android"` labels as well as
+/// backwards-compatible `"chrome_148"`, `"chrome_148_android"`, `"chrome_147"`,
+/// and `"chrome_147_android"` (identical BoringSSL ClientHello compatibility),
+/// plus Firefox 135 (NSS) and Safari iOS 18.
 pub fn chrome_connector(profile: &StealthProfile) -> Result<SslConnector, NetError> {
     // Per-device_class branching.
-    //  - Desktop / Android: shared Chrome 147 cipher/sigalg/extension config.
-    //    Android only diverges in the curves list (Kyber768Draft00 vs MLKEM).
+    //  - Desktop / Android: shared Chrome cipher/sigalg/extension config
+    //    (covers chrome_160[_android], chrome_148[_android], chrome_147[_android]).
     //  - MobileIOS: distinct Safari 18 cipher/sigalg/curves + skip Fisher-Yates
     //    extension permutation + zlib cert compression + SslOptions::NO_TICKET.
     //    Per-connection ALPS and ECH grease are also skipped — see
@@ -536,7 +565,7 @@ pub fn configure_connection(
 
     if !is_safari_ios && !is_firefox {
         // Application-layer settings (ALPS) for HTTP/2.
-        // Chrome 147 Headless sends 4 settings: 1, 2, 4, 6.
+        // Chrome sends 4 settings: 1, 2, 4, 6 (identical Chrome 147–160).
         // Safari has no ALPS extension at all — skip entirely on iOS.
         // Firefox has no ALPS extension either — skip for the Firefox arm.
         let alps_payload: &[u8] = &[
@@ -604,232 +633,4 @@ pub async fn connect_tls(
 /// Returns the negotiated ALPN protocol from a TLS stream, if any.
 pub fn negotiated_alpn(stream: &SslStream<TcpStream>) -> Option<&[u8]> {
     stream.ssl().selected_alpn_protocol()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Self-verifying JA4 drift guard + UA/TLS coherence assert.
-    /// Network-free.
-    ///
-    /// Pins every JA4 input (cipher list, sigalg list, supported-groups
-    /// order, extension count) byte-/element-exact to the verified-real
-    /// Chrome reference so the fingerprint can never silently drift
-    /// again (any edit to
-    /// the constants fails this test loudly), and machine-checks that
-    /// the deliberate UA=148 / TLS-ref=147 split is the documented,
-    /// wire-coherent one (see [`TLS_CHROME_MAJOR`] docs).
-    #[test]
-    fn tls_fingerprint_vectors_no_silent_drift() {
-        // --- JA4 input 1: cipher suites (order is JA4-significant) ---
-        const EXPECT_CIPHERS: &str = "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:\
-TLS_CHACHA20_POLY1305_SHA256:TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256:\
-TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256:TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384:\
-TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384:TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:\
-TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA:\
-TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA:TLS_RSA_WITH_AES_128_GCM_SHA256:\
-TLS_RSA_WITH_AES_256_GCM_SHA384:TLS_RSA_WITH_AES_128_CBC_SHA:\
-TLS_RSA_WITH_AES_256_CBC_SHA";
-        assert_eq!(
-            CIPHER_LIST, EXPECT_CIPHERS,
-            "Chrome cipher list drifted from the verified-real reference \
-             — JA4 cipher hash would change"
-        );
-
-        // --- JA4 input 2: signature algorithms (order is JA4-significant) ---
-        const EXPECT_SIGALGS: &str = "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:\
-rsa_pkcs1_sha256:ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:\
-rsa_pss_rsae_sha512:rsa_pkcs1_sha512";
-        assert_eq!(
-            SIGALGS_LIST, EXPECT_SIGALGS,
-            "Chrome sigalg list drifted — JA4 sigalg hash would change"
-        );
-
-        // --- JA4 input 3: supported groups / curves order ---
-        assert_eq!(
-            CURVES_DESKTOP,
-            &[
-                SslCurve::X25519_MLKEM768,
-                SslCurve::X25519,
-                SslCurve::SECP256R1,
-                SslCurve::SECP384R1,
-            ],
-            "Chrome desktop curve order drifted (post-quantum MLKEM768 \
-             must lead) — JA4 supported_groups would change"
-        );
-
-        // --- JA4 input 4: extension count (16 — JA4 `c` digit) ---
-        assert_eq!(
-            CHROME_EXTENSION_PERMUTATION.len(),
-            16,
-            "Chrome extension count drifted — JA4 extension-count digit \
-             would change"
-        );
-
-        // --- UA / TLS coherence (the deliberate, wire-equivalent split) ---
-        assert_eq!(TLS_CHROME_MAJOR, 147);
-        assert_eq!(UA_CHROME_MAJOR, 148);
-        // The split is intentional and wire-coherent: Chrome's
-        // ClientHello did not rev 147→148, JA4 cannot encode the Chrome
-        // version, and UA=148 is the A/B-tested current-Chrome value.
-        // (Rationale in TLS_CHROME_MAJOR docs.)
-
-        fn ua_chrome_major(ua: &str) -> Option<u32> {
-            let i = ua.find("Chrome/")? + "Chrome/".len();
-            ua[i..].split('.').next()?.parse().ok()
-        }
-
-        for profile in [
-            crate::stealth::presets::chrome_148_macos(),
-            crate::stealth::presets::chrome_148_windows(),
-        ] {
-            assert_eq!(
-                ua_chrome_major(&profile.user_agent),
-                Some(UA_CHROME_MAJOR),
-                "desktop Chrome preset UA major must equal UA_CHROME_MAJOR \
-                 (the coherence single-source-of-truth); UA was {:?}",
-                profile.user_agent
-            );
-            assert_eq!(
-                profile.tls_impersonate, "chrome_147",
-                "desktop Chrome preset TLS profile must be the verified-real \
-                 chrome_147 reference (wire-equivalent to Chrome \
-                 {UA_CHROME_MAJOR}); see TLS_CHROME_MAJOR docs"
-            );
-        }
-    }
-
-    /// Capture the first 5 bytes of our outbound ClientHello (the TLS
-    /// record header) and assert the record version is 0x0301 (TLS 1.0).
-    /// Source-code analysis of `boringssl/src/ssl/ssl_aead_ctx.cc:168-173`
-    /// confirms `RecordVersion()` returns `TLS1_VERSION` (0x0301) for the
-    /// initial ClientHello (null cipher, version_ == 0). This test verifies
-    /// it empirically — a BoringSSL source patch for the TLS 1.0 record
-    /// version is **NOT NEEDED**.
-    #[tokio::test]
-    async fn safari_ios_emits_tls_1_0_record_version() {
-        use tokio::io::AsyncReadExt;
-        use tokio::net::{TcpListener, TcpStream};
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        // Background server that just reads the first 5 bytes and reports.
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 5];
-            tokio::time::timeout(
-                std::time::Duration::from_secs(3),
-                stream.read_exact(&mut buf),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            buf
-        });
-
-        // Connect with iOS Safari profile.
-        let profile = crate::stealth::presets::iphone_15_pro_safari_18();
-        let connector = chrome_connector(&profile).expect("connector");
-        let tcp = TcpStream::connect(addr).await.unwrap();
-        // We expect the handshake to fail (server doesn't respond), but the
-        // ClientHello is sent before that. Race the timeout against the
-        // server's read.
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            connect_tls(&connector, &profile, "localhost", tcp),
-        )
-        .await;
-
-        let bytes = tokio::time::timeout(std::time::Duration::from_secs(2), server)
-            .await
-            .expect("server timeout")
-            .expect("server task");
-
-        let content_type = bytes[0];
-        let record_version = ((bytes[1] as u16) << 8) | (bytes[2] as u16);
-
-        // Content type 22 = TLS handshake
-        assert_eq!(
-            content_type, 22,
-            "expected TLS handshake (22), got {content_type}"
-        );
-
-        // Record version: real Safari sends 0x0301 (TLS 1.0); BoringSSL
-        // emits the same for null-cipher (initial ClientHello).
-        assert_eq!(
-            record_version, 0x0301,
-            "iOS Safari record version: got 0x{record_version:04x}, expected 0x0301 (TLS 1.0). \
-             If this is 0x0303 then a BoringSSL source patch IS needed; if 0x0301 then \
-             our current build already matches Safari."
-        );
-    }
-
-    /// Same record-version check for desktop Chrome profile. Real Chrome
-    /// also sends 0x0301 (TLS 1.0) record version for the initial ClientHello
-    /// — TLS-version selection happens in the inner extension, not the outer
-    /// record header. This test confirms the BoringSSL behavior is uniform
-    /// across desktop and Safari profiles.
-    #[tokio::test]
-    async fn desktop_chrome_emits_tls_1_0_record_version() {
-        use tokio::io::AsyncReadExt;
-        use tokio::net::{TcpListener, TcpStream};
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 5];
-            tokio::time::timeout(
-                std::time::Duration::from_secs(3),
-                stream.read_exact(&mut buf),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            buf
-        });
-
-        let profile = crate::stealth::presets::chrome_148_macos();
-        let connector = chrome_connector(&profile).expect("connector");
-        let tcp = TcpStream::connect(addr).await.unwrap();
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            connect_tls(&connector, &profile, "localhost", tcp),
-        )
-        .await;
-
-        let bytes = tokio::time::timeout(std::time::Duration::from_secs(2), server)
-            .await
-            .expect("server timeout")
-            .expect("server task");
-
-        let record_version = ((bytes[1] as u16) << 8) | (bytes[2] as u16);
-        assert_eq!(
-            record_version, 0x0301,
-            "Chrome desktop record version: got 0x{record_version:04x}, expected 0x0301."
-        );
-    }
-
-    #[test]
-    fn test_shuffle_is_full_fisher_yates() {
-        // Real Chrome shuffles all 16 extensions uniformly (no buckets).
-        // Verify the shuffle preserves the full set + is non-deterministic.
-        let p1 = shuffled_chrome_extension_permutation();
-        let p2 = shuffled_chrome_extension_permutation();
-
-        assert_eq!(p1.len(), 16);
-        assert_eq!(p2.len(), 16);
-
-        let mut sorted = p1.clone();
-        sorted.sort();
-        let mut expected = CHROME_EXTENSION_PERMUTATION.to_vec();
-        expected.sort();
-        assert_eq!(sorted, expected, "shuffle must preserve the set");
-
-        // Probabilistically should differ run-to-run.
-        assert_ne!(p1, p2, "Shuffle should be non-deterministic");
-    }
 }

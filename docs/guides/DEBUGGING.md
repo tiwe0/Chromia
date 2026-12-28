@@ -11,7 +11,7 @@ SPA mounted a shell and stopped: captured script errors / unhandled rejections
 pending-resource hints, and a tail sample of `document.body`.
 
 ```bash
-cargo run --release -p browser_oxide --example thin_probe -- https://example.com chrome_148_macos
+cargo run --release -p browser_oxide --example thin_probe -- https://example.com chrome_160_macos
 # run a probe expression after nav and dump the body:
 PROBE_JS='(async()=>document.querySelectorAll("*").length)()' \
 DUMP_BODY=/tmp/body.html \

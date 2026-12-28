@@ -49,6 +49,27 @@ impl StealthState {
     }
 }
 
+/// Resolve `(chrome_major, full_version)` for UA-CH generation from a profile
+/// using the shared `stealth::ua_ch::resolve_chrome_versions` single source of
+/// truth (identical to HTTP `net/headers`).
+fn profile_chrome_version(p: &StealthProfile) -> (u32, String) {
+    let is_mobile_android = matches!(p.device_class, crate::stealth::DeviceClass::MobileAndroid);
+    crate::stealth::ua_ch::resolve_chrome_versions(
+        &p.browser_version,
+        &p.user_agent,
+        is_mobile_android,
+    )
+}
+
+/// True iff the profile models a mobile device (matches `net/headers.rs`
+/// `Sec-CH-UA-Mobile` classification).
+fn is_mobile_profile(p: &StealthProfile) -> bool {
+    matches!(
+        p.device_class,
+        crate::stealth::DeviceClass::MobileAndroid | crate::stealth::DeviceClass::MobileIOS
+    )
+}
+
 #[op2]
 #[string]
 pub fn op_get_profile_value(state: &mut OpState, #[string] key: &str) -> String {
@@ -133,6 +154,27 @@ pub fn op_get_profile_value(state: &mut OpState, #[string] key: &str) -> String 
             "platform_version" => p.platform_version.clone(),
             "ua_model" => p.ua_model.clone(),
             "ua_wow64" => p.ua_wow64.to_string(),
+            "ua_full_version" => profile_chrome_version(p).1,
+            "ua_mobile" => is_mobile_profile(p).to_string(),
+            "ua_form_factors" => {
+                let ff = if is_mobile_profile(p) {
+                    ["Mobile"]
+                } else {
+                    ["Desktop"]
+                };
+                serde_json::to_string(&ff).unwrap_or_default()
+            }
+            "ua_brands" => {
+                let (major, full) = profile_chrome_version(p);
+                let (brands, _) = crate::stealth::ua_ch::chrome_brand_version_lists(major, &full);
+                serde_json::to_string(&brands).unwrap_or_default()
+            }
+            "ua_full_version_list" => {
+                let (major, full) = profile_chrome_version(p);
+                let (_, full_list) =
+                    crate::stealth::ua_ch::chrome_brand_version_lists(major, &full);
+                serde_json::to_string(&full_list).unwrap_or_default()
+            }
             "has_platform_authenticator" => p.has_platform_authenticator.to_string(),
             "conditional_mediation" => p.conditional_mediation.to_string(),
             "device_class" => match p.device_class {

@@ -303,15 +303,15 @@ async fn phase7_d4_screen_webgl_tostringtag() {
 }
 
 /// Phase 7 D3 gates — scrollX/Y own-accessor placement (Phase 6 D2
-/// revert), eventCounts pre-population, userAgentData GREASE "8".
+/// revert), eventCounts pre-population, userAgentData deterministic Chromium GREASE.
 #[tokio::test]
 async fn phase7_d3_scroll_eventcounts_grease() {
-    use browser_oxide::stealth::presets::chrome_148_macos;
+    use browser_oxide::stealth::presets::chrome_160_macos;
     use browser_oxide::Page;
     let mut p = Page::from_html_with_url(
         "<!doctype html><html></html>",
         "https://example.com/",
-        Some(chrome_148_macos()),
+        Some(chrome_160_macos()),
     )
     .await
     .unwrap();
@@ -355,14 +355,14 @@ async fn phase7_d3_scroll_eventcounts_grease() {
         "pointerdown,touchend,input,keydown,mouseleave,mouseenter,drop,beforeinput,pointerenter,dragend"
     );
 
-    // 3c) GREASE "8" not "24"
+    // 3c) Deterministic Chrome 160 GREASE (`Not)A;Brand:99` in spec order)
     let brands = p
         .evaluate("navigator.userAgentData.brands.map(b=>b.brand+':'+b.version).join(',')")
         .unwrap();
     let s = brands.trim_matches('"');
-    assert!(
-        s.contains("Not.A/Brand:8"),
-        "Not.A/Brand version should be '8', got: {s}"
+    assert_eq!(
+        s, "Chromium:160,Google Chrome:160,Not)A;Brand:99",
+        "Chrome 160 brands must match GenerateBrandVersionList(160), got: {s}"
     );
     assert!(
         !s.contains("Not.A/Brand:24"),

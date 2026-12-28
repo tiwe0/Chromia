@@ -417,7 +417,7 @@ function buildProfilePayload(fd) {
     if (val) body[key] = val;
   }
   if (fd.get('fp_mode') === 'preset') {
-    body.preset = String(fd.get('preset') || 'chrome_148_macos');
+    body.preset = String(fd.get('preset') || 'chrome_160_macos');
     return { body };
   }
 

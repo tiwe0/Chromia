@@ -11,14 +11,14 @@ fn profile_store_crud_and_path_traversal_rejection() {
     let root = temp_dir("crud");
     let store = FsProfileStore::open(&root).unwrap();
 
-    let cfg1 = ProfileConfig::with_derived_seeds("US Chrome", 1001, presets::chrome_148_windows())
+    let cfg1 = ProfileConfig::with_derived_seeds("US Chrome", 1001, presets::chrome_160_windows())
         .with_id("env_us_01")
         .with_proxy(Some("socks5://user:pass@127.0.0.1:1080".to_string()))
         .with_auto_calibrate_geo(true)
         .with_notes(Some("Primary US storefront profile".to_string()))
         .with_tags(vec!["us".to_string(), "chrome".to_string()]);
 
-    let cfg2 = ProfileConfig::with_derived_seeds("Mac Chrome", 2002, presets::chrome_148_macos())
+    let cfg2 = ProfileConfig::with_derived_seeds("Mac Chrome", 2002, presets::chrome_160_macos())
         .with_id("env-mac-02");
 
     let created1 = store.create(&cfg1).unwrap();

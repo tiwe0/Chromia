@@ -23,9 +23,12 @@ async fn main() {
     let url = args.next().expect("usage: nav_timed <url> [profile]");
     let profile_name = args
         .next()
-        .unwrap_or_else(|| "chrome_148_macos".to_string());
+        .unwrap_or_else(|| "chrome_160_macos".to_string());
 
     let profile = match profile_name.as_str() {
+        "chrome_160_macos" => browser_oxide::stealth::presets::chrome_160_macos(),
+        "chrome_160_windows" => browser_oxide::stealth::presets::chrome_160_windows(),
+        "pixel_9_pro_chrome_160" => browser_oxide::stealth::presets::pixel_9_pro_chrome_160(),
         "chrome_148_macos" => browser_oxide::stealth::presets::chrome_148_macos(),
         "chrome_148_windows" => browser_oxide::stealth::presets::chrome_148_windows(),
         "firefox_135_macos" => browser_oxide::stealth::presets::firefox_135_macos(),

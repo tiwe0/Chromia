@@ -40,11 +40,12 @@ with Browser(profile=Profile.chrome()) as b:
 
 ### `Profile` — the browser identity
 ```python
-Profile.chrome()     # Chrome 148 / macOS (default)
+Profile.chrome()     # Chrome 160 / macOS (default)
 Profile.firefox()    # Firefox 135 / macOS (real NSS TLS)
 Profile.iphone()     # Safari 18 / iPhone 15 Pro
-Profile.pixel()      # Chrome 148 / Pixel 9 Pro
-Profile.from_file("my_profile.yaml")   # custom (YAML or JSON)
+Profile.pixel()      # Chrome 160 / Pixel 9 Pro
+Profile.from_preset("chrome_160_windows")  # explicit preset (legacy chrome_148_* aliases also supported)
+Profile.from_file("my_profile.yaml")       # custom (YAML or JSON)
 ```
 A profile sets TLS fingerprint, headers, `navigator`, GPU, canvas/audio seeds —
 coherently. See [guides/PROFILES.md](guides/PROFILES.md).

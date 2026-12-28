@@ -121,7 +121,7 @@ async fn full_browser_restart_round_trip_cookies_local_storage_indexeddb() {
 
     // Create persisted profile on disk.
     let profile_cfg =
-        ProfileConfig::with_derived_seeds("Persistence E2E", 777, presets::chrome_148_windows())
+        ProfileConfig::with_derived_seeds("Persistence E2E", 777, presets::chrome_160_windows())
             .with_id("persist-e2e-01");
     store.create(&profile_cfg).unwrap();
 
@@ -264,7 +264,7 @@ async fn live_import_persisted_state_and_multi_origin_preservation() {
     let origin = origin_key(&base_url).unwrap();
     let other_origin = "https://other-origin.example".to_string();
 
-    let profile = presets::chrome_148_linux();
+    let profile = presets::chrome_160_linux();
     let client = HttpClient::new_isolated(&profile, None).unwrap();
     let mut page = Page::navigate_with_client(&base_url, profile, client.clone(), 1)
         .await
@@ -350,7 +350,7 @@ async fn indexeddb_nested_keypath_autoincrement_and_duplicate_store_resilience()
                 document.getElementById("out").textContent = JSON.stringify({ id1, id2, all });
             })();
         </script></body></html>"#,
-        Some(presets::chrome_148_windows()),
+        Some(presets::chrome_160_windows()),
     )
     .await
     .unwrap();

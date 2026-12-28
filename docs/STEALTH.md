@@ -8,7 +8,7 @@ a fully custom profile from YAML/JSON at runtime — no recompile.
 
 - **Struct (source of truth):** `crates/browser_oxide/src/stealth/profile.rs`
 - **Loader:** `crates/browser_oxide/src/stealth/config.rs`
-- **Worked example file:** `crates/browser_oxide/profiles/chrome_148_macos.yaml`
+- **Worked example file:** `crates/browser_oxide/profiles/chrome_160_macos.yaml`
 - **Coherent references:** `crates/browser_oxide/src/stealth/presets.rs`
 
 > A profile must be **internally consistent** — every loader validates
@@ -27,7 +27,7 @@ as a base to tweak.
 ```rust
 use browser::Page;
 
-let profile = stealth::presets::chrome_148_macos();
+let profile = stealth::presets::chrome_160_macos();
 let page = Page::navigate_stealth("https://example.com", profile).await?;
 ```
 
@@ -35,11 +35,14 @@ Available constructors (`stealth::presets::*`):
 
 | Constructor | Identity |
 |---|---|
-| `chrome_148_windows` / `_macos` / `_linux` | Chrome 148 desktop |
-| `chrome_148_ru` / `_cn` / `_de` / `_jp` | Chrome 148, regional locale |
+| `chrome_160_windows` / `_macos` / `_linux` | Chrome 160 desktop |
+| `chrome_160_ru` / `_cn` / `_de` / `_jp` | Chrome 160, regional locale |
 | `firefox_135_windows` / `_macos` / `_linux` | Firefox 135 desktop |
-| `pixel_9_pro_chrome_148` | Chrome 148 on Android 15 (Pixel 9 Pro) |
+| `pixel_9_pro_chrome_160` | Chrome 160 on Android 15 (Pixel 9 Pro) |
 | `iphone_15_pro_safari_18` | Safari 18 on iOS 18 (iPhone 15 Pro) |
+
+Legacy `chrome_148_*` and `pixel_9_pro_chrome_148` constructors remain available
+for backwards compatibility.
 
 ### 2. Clone a preset and override fields
 
@@ -48,7 +51,7 @@ preset and change what you need. (There is no separate builder type —
 `StealthProfile` is just a struct; mutate its fields directly.)
 
 ```rust
-let mut profile = stealth::presets::chrome_148_macos();
+let mut profile = stealth::presets::chrome_160_macos();
 profile.screen_width = 3840;
 profile.screen_height = 2160;
 profile.inner_width = 3840;
@@ -90,13 +93,13 @@ let profile = StealthProfile::from_yaml_str(yaml_text)?;   // or from_json_str
 Dump-and-edit workflow (export a preset, hand-tweak the YAML, reload):
 
 ```rust
-let yaml = stealth::presets::chrome_148_macos().to_yaml_string()?;
+let yaml = stealth::presets::chrome_160_macos().to_yaml_string()?;
 std::fs::write("profiles/base.yaml", yaml)?;
 // …edit profiles/base.yaml…
 let profile = StealthProfile::load_from_file("profiles/base.yaml")?;
 ```
 
-`crates/browser_oxide/profiles/chrome_148_macos.yaml` is the canonical worked
+`crates/browser_oxide/profiles/chrome_160_macos.yaml` is the canonical worked
 example — copy it as your starting point.
 
 ## Field reference
@@ -110,7 +113,7 @@ default and may be omitted from YAML/JSON; everything else is required.
 |---|---|---|
 | `user_agent` | String | Full UA string. Must contain the reduced major version (see rules). |
 | `browser_name` | String | `"Chrome"`, `"Firefox"`, `"Safari"`. |
-| `browser_version` | String | Full version, e.g. `"148.0.7778.168"`. Feeds `Sec-CH-UA-Full-Version-List`. |
+| `browser_version` | String | Full version, e.g. `"160.0.8195.45"`. Feeds `Sec-CH-UA-Full-Version-List`. |
 | `os_name` | String | `"Windows"` / `"macOS"` / `"Linux"` / `"Android"` / etc. |
 | `os_version` | String | e.g. `"15.2"`. |
 | `platform` | String | `navigator.platform` — must match OS (see rules). |
@@ -169,7 +172,7 @@ default and may be omitted from YAML/JSON; everything else is required.
 
 | Field | Type | Notes |
 |---|---|---|
-| `tls_impersonate` | String | boring2 ClientHello codename, e.g. `"chrome_147"`. **Not** a display version — internal label, not on the wire. |
+| `tls_impersonate` | String | boring2 ClientHello codename, e.g. `"chrome_160"`. **Not** a display version — internal label, not on the wire. |
 | `connection_effective_type` | String | `"4g"` etc. |
 | `connection_rtt`, `connection_downlink` | u32 / f64 | `navigator.connection`. |
 | `allow_http3` | bool | **(opt, default false)** Leave false unless you have a Chrome-matched QUIC stack — vanilla `quinn-proto` emits a worse fingerprint than no h3. |
@@ -229,20 +232,20 @@ change one field at a time, re-running `validate()` — the presets in
 ## Minimal custom YAML
 
 A trimmed profile (omitted optional fields fall back to serde defaults).
-See `crates/browser_oxide/profiles/chrome_148_macos.yaml` for the full example.
+See `crates/browser_oxide/profiles/chrome_160_macos.yaml` for the full example.
 
 ```yaml
-# Chrome 148 on Windows 11, 1080p, en-GB
-user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"
+# Chrome 160 on Windows 11, 1080p, en-GB
+user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"
 browser_name: "Chrome"
-browser_version: "148.0.7778.168"
+browser_version: "160.0.8195.45"
 os_name: "Windows"
 os_version: "10.0.0"
 platform: "Win32"
 vendor: "Google Inc."
 vendor_sub: ""
 product_sub: "20030107"
-app_version: "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"
+app_version: "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"
 
 screen_width: 1920
 screen_height: 1080
@@ -266,7 +269,7 @@ cpu_architecture: "x86"
 cpu_bitness: "64"
 platform_version: "15.0.0"
 
-tls_impersonate: "chrome_147"
+tls_impersonate: "chrome_160"
 connection_effective_type: "4g"
 connection_rtt: 50
 connection_downlink: 10.0

@@ -9,6 +9,10 @@ use browser_oxide::stealth::generator::{
     validate_cross_layer, BayesianNetwork, FingerprintGenerator, GeneratedFingerprint,
     GeneratorConstraints, GeneratorError,
 };
+use browser_oxide::stealth::ua_ch::{
+    format_sec_ch_ua, format_sec_ch_ua_full_version_list, CHROME_ANDROID_FULL_VERSION,
+    CHROME_DESKTOP_FULL_VERSION, CHROME_MAJOR,
+};
 use browser_oxide::stealth::DeviceClass;
 
 #[test]
@@ -131,9 +135,22 @@ fn zero_cross_layer_contradictions_across_200_samples() {
         );
         match fp.profile.browser_name.as_str() {
             "Chrome" => {
-                assert!(
-                    hdrs.contains_key("sec-ch-ua"),
-                    "Chrome profile missing sec-ch-ua"
+                let (expected_tls, expected_full) =
+                    if fp.profile.device_class == DeviceClass::Desktop {
+                        ("chrome_160", CHROME_DESKTOP_FULL_VERSION)
+                    } else {
+                        ("chrome_160_android", CHROME_ANDROID_FULL_VERSION)
+                    };
+                assert_eq!(fp.profile.tls_impersonate, expected_tls);
+                assert_eq!(fp.profile.browser_version, expected_full);
+                assert!(fp.profile.user_agent.contains("Chrome/160.0.0.0"));
+                assert_eq!(
+                    hdrs.get("sec-ch-ua").map(String::as_str),
+                    Some(format_sec_ch_ua(CHROME_MAJOR).as_str())
+                );
+                assert_eq!(
+                    hdrs.get("sec-ch-ua-full-version-list").map(String::as_str),
+                    Some(format_sec_ch_ua_full_version_list(CHROME_MAJOR, expected_full).as_str())
                 );
                 let expected_mobile = if fp.profile.device_class == DeviceClass::Desktop {
                     "?0"
@@ -336,8 +353,10 @@ fn constraint_filtering_android_only() {
         let fp = gen.generate(&c).expect("android sample");
         assert_eq!(fp.profile.os_name, "Android");
         assert_eq!(fp.profile.browser_name, "Chrome");
+        assert_eq!(fp.profile.browser_version, CHROME_ANDROID_FULL_VERSION);
         assert_eq!(fp.profile.device_class, DeviceClass::MobileAndroid);
-        assert_eq!(fp.profile.tls_impersonate, "chrome_147_android");
+        assert_eq!(fp.profile.tls_impersonate, "chrome_160_android");
+        assert!(fp.profile.user_agent.contains("Chrome/160.0.0.0"));
         assert_eq!(fp.profile.max_touch_points, 5);
         assert_eq!(fp.profile.pointer_type, "coarse");
         assert_eq!(fp.profile.hover_capability, "none");
@@ -346,6 +365,14 @@ fn constraint_filtering_android_only() {
         assert!(!fp.profile.ua_model.is_empty());
         assert!(fp.profile.user_agent.contains(&fp.profile.ua_model));
         assert!(fp.profile.user_agent.contains("Mobile Safari/537.36"));
+        if seed == 1 {
+            // Persisted legacy Android TLS labels remain valid under cross-layer checks.
+            for legacy_tls in ["chrome_147_android", "chrome_148_android"] {
+                let mut legacy = fp.profile.clone();
+                legacy.tls_impersonate = legacy_tls.into();
+                validate_cross_layer(&legacy).expect("legacy android tls stays valid");
+            }
+        }
         gpu_families.insert(fp.metadata.gpu_family.clone());
         models.insert(fp.profile.ua_model.clone());
     }
@@ -748,4 +775,16 @@ fn overflowing_external_screen_dimensions_fall_back_safely() {
     let fp = gen.generate_for_seed(1).expect("falls back cleanly");
     assert_eq!(fp.profile.screen_width, 1920);
     assert_eq!(fp.profile.screen_height, 1080);
+
+    // Persisted legacy desktop chrome_147 / chrome_148 profiles remain valid under cross-layer checks.
+    for legacy_tls in ["chrome_147", "chrome_148"] {
+        let mut legacy = fp.profile.clone();
+        legacy.tls_impersonate = legacy_tls.into();
+        legacy.browser_version = "148.0.7778.168".into();
+        legacy.user_agent = legacy
+            .user_agent
+            .replace("Chrome/160.0.0.0", "Chrome/148.0.0.0");
+        legacy.app_version = legacy.user_agent.strip_prefix("Mozilla/").unwrap().into();
+        validate_cross_layer(&legacy).expect("legacy desktop chrome tls stays valid");
+    }
 }

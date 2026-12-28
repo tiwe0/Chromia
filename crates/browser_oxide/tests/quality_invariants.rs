@@ -5,11 +5,11 @@
 //! depending on a live site. The live pass-rate signal is the separate
 //! `canary` workflow + `BENCHMARK.md`.
 
-use browser_oxide::stealth::presets::chrome_148_macos;
+use browser_oxide::stealth::presets::chrome_160_macos;
 use browser_oxide::{ChallengeVerdict, Page};
 
 async fn page(html: &str) -> Page {
-    Page::from_html(html, Some(chrome_148_macos()))
+    Page::from_html(html, Some(chrome_160_macos()))
         .await
         .expect("from_html")
 }
@@ -42,7 +42,7 @@ async fn stealth_invariants_hold() {
     );
     // User-Agent matches the selected profile (coherence).
     let ua = p.evaluate("navigator.userAgent").unwrap();
-    assert!(ua.contains("Chrome/148"), "unexpected UA: {ua}");
+    assert!(ua.contains("Chrome/160"), "unexpected UA: {ua}");
     // Real navigators expose these; empty/missing is a tell.
     assert!(
         p.evaluate("navigator.languages.length")

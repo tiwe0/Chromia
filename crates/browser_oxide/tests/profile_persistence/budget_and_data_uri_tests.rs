@@ -114,7 +114,7 @@ async fn data_uri_classic_and_base64_scripts_execute_inline_without_http_request
     );
     let (base, recorded) = spawn_test_server(routes).await;
 
-    let profile = presets::chrome_148_ru();
+    let profile = presets::chrome_160_ru();
     let client = HttpClient::new(&profile).unwrap();
     let mut page = Page::navigate_with_client_state_and_budget(
         &format!("{base}/data-page"),
@@ -178,7 +178,7 @@ async fn data_uri_module_script_executes_inline_without_http_request() {
     );
     let (base, recorded) = spawn_test_server(routes).await;
 
-    let profile = presets::chrome_148_ru();
+    let profile = presets::chrome_160_ru();
     let client1 = HttpClient::new(&profile).unwrap();
     let mut page1 = Page::navigate_with_client_state_and_budget(
         &format!("{base}/mod-b64"),
@@ -245,7 +245,7 @@ async fn data_uri_script_honors_csp_enforcement() {
     );
     let (base, recorded) = spawn_test_server(routes).await;
 
-    let mut profile = presets::chrome_148_ru();
+    let mut profile = presets::chrome_160_ru();
     profile.enforce_csp = true;
 
     let client1 = HttpClient::new(&profile).unwrap();
@@ -308,7 +308,7 @@ async fn navigate_with_budget_zero_fails_immediately() {
     );
     let (base, recorded) = spawn_test_server(routes).await;
 
-    let profile = presets::chrome_148_ru();
+    let profile = presets::chrome_160_ru();
     let client = HttpClient::new(&profile).unwrap();
     let t0 = Instant::now();
     let res = Page::navigate_with_client_state_and_budget(
@@ -334,7 +334,7 @@ async fn navigate_with_budget_zero_fails_immediately() {
 #[tokio::test]
 async fn navigate_with_budget_bounds_tarpit_initial_http_fetch() {
     let base = spawn_tarpit_server().await;
-    let profile = presets::chrome_148_ru();
+    let profile = presets::chrome_160_ru();
     let client = HttpClient::new(&profile).unwrap();
     let t0 = Instant::now();
     let res = Page::navigate_with_client_state_and_budget(
@@ -364,7 +364,7 @@ async fn navigate_with_budget_bounds_tarpit_initial_http_fetch() {
 #[tokio::test]
 async fn navigate_with_budget_bounds_tarpit_subresource_fetch() {
     let base = spawn_subresource_tarpit_server().await;
-    let profile = presets::chrome_148_ru();
+    let profile = presets::chrome_160_ru();
     let client = HttpClient::new(&profile).unwrap();
     let t0 = Instant::now();
     let res = Page::navigate_with_client_state_and_budget(
@@ -407,7 +407,7 @@ async fn navigate_with_budget_terminates_cpu_bound_js_promptly() {
     routes.insert("/spin".to_string(), RouteResponse::html(Vec::new(), html));
     let (base, _) = spawn_test_server(routes).await;
 
-    let profile = presets::chrome_148_ru();
+    let profile = presets::chrome_160_ru();
     let client = HttpClient::new(&profile).unwrap();
     let t0 = Instant::now();
     let res = Page::navigate_with_client_state_and_budget(
@@ -451,7 +451,7 @@ async fn navigate_with_budget_restores_persisted_state_normally() {
     ls.insert("token".to_string(), "abc123".to_string());
     state.local_storage.insert(base.clone(), ls);
 
-    let profile = presets::chrome_148_ru();
+    let profile = presets::chrome_160_ru();
     let client = HttpClient::new(&profile).unwrap();
     let mut page = Page::navigate_with_client_state_and_budget(
         &format!("{base}/ok"),
@@ -569,7 +569,7 @@ async fn dynamic_js_created_data_uri_scripts_and_fetch_execute_without_http_requ
     );
     let (base, recorded) = spawn_test_server(routes).await;
 
-    let mut profile = presets::chrome_148_ru();
+    let mut profile = presets::chrome_160_ru();
     profile.enforce_csp = true;
 
     let client = HttpClient::new(&profile).unwrap();

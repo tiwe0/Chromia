@@ -11,7 +11,7 @@ async fn main() {
         .nth(1)
         .expect("usage: parse_probe <file.html>");
     let html = std::fs::read_to_string(&path).expect("read file");
-    let profile = browser_oxide::stealth::presets::chrome_148_macos();
+    let profile = browser_oxide::stealth::presets::chrome_160_macos();
 
     let local = tokio::task::LocalSet::new();
     local

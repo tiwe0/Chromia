@@ -92,8 +92,7 @@ fn tools_list() -> Value {
     let url = json!({ "type": "string", "description": "Absolute URL to load" });
     let profile = json!({
         "type": "string",
-        "description": "Browser identity: chrome (default), firefox, iphone, pixel",
-        "enum": ["chrome", "firefox", "iphone", "pixel"]
+        "description": "Browser identity: chrome (default, Chrome 160 macOS), firefox, iphone, pixel (Chrome 160 Pixel 9 Pro), or an explicit preset such as chrome_160_macos, chrome_160_windows, chrome_160_linux, chrome_160_ru, chrome_160_cn, chrome_160_de, chrome_160_jp, pixel_9_pro_chrome_160 (legacy chrome_148_* aliases also accepted)"
     });
     json!({ "tools": [
         {
@@ -136,11 +135,44 @@ fn tools_list() -> Value {
 
 fn profile_from_name(name: Option<&str>) -> StealthProfile {
     use browser_oxide::host::stealth::presets;
-    match name.unwrap_or("chrome") {
-        "firefox" => presets::firefox_135_macos(),
-        "iphone" => presets::iphone_15_pro_safari_18(),
-        "pixel" => presets::pixel_9_pro_chrome_148(),
-        _ => presets::chrome_148_macos(),
+    let normalized = name
+        .unwrap_or("chrome")
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_");
+    match normalized.as_str() {
+        // Primary Chrome 160 presets & generic/default aliases
+        "chrome_160_windows" | "chrome_windows" | "windows" | "win" => {
+            presets::chrome_160_windows()
+        }
+        "chrome_160_macos" | "chrome_macos" | "macos" | "mac" | "chrome" | "default" => {
+            presets::chrome_160_macos()
+        }
+        "chrome_160_linux" | "chrome_linux" | "linux" => presets::chrome_160_linux(),
+        "chrome_160_ru" | "ru" => presets::chrome_160_ru(),
+        "chrome_160_cn" | "cn" => presets::chrome_160_cn(),
+        "chrome_160_de" | "de" => presets::chrome_160_de(),
+        "chrome_160_jp" | "jp" => presets::chrome_160_jp(),
+        "pixel_9_pro_chrome_160" | "pixel_9_pro" | "pixel" | "android" | "chrome_android" => {
+            presets::pixel_9_pro_chrome_160()
+        }
+        // Firefox & Safari presets
+        "firefox_135_macos" | "firefox_macos" | "firefox" => presets::firefox_135_macos(),
+        "firefox_135_windows" | "firefox_windows" => presets::firefox_135_windows(),
+        "firefox_135_linux" | "firefox_linux" => presets::firefox_135_linux(),
+        "iphone_15_pro_safari_18" | "iphone" | "ios" | "safari_ios" => {
+            presets::iphone_15_pro_safari_18()
+        }
+        // Backwards-compatible legacy Chrome 148 aliases
+        "chrome_148_windows" => presets::chrome_148_windows(),
+        "chrome_148_macos" => presets::chrome_148_macos(),
+        "chrome_148_linux" => presets::chrome_148_linux(),
+        "chrome_148_ru" => presets::chrome_148_ru(),
+        "chrome_148_cn" => presets::chrome_148_cn(),
+        "chrome_148_de" => presets::chrome_148_de(),
+        "chrome_148_jp" => presets::chrome_148_jp(),
+        "pixel_9_pro_chrome_148" => presets::pixel_9_pro_chrome_148(),
+        _ => presets::chrome_160_macos(),
     }
 }
 
@@ -217,5 +249,71 @@ fn handle_tool_call(engine: &EngineHandle, id: Value, params: &Value) -> Value {
             Err(e) => tool_err(id, format!("navigation failed: {e}")),
         },
         other => rpc_error(id, -32602, &format!("unknown tool: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_and_chrome_160_presets_resolve_and_validate() {
+        let default_profile = profile_from_name(None);
+        assert!(default_profile.browser_version.starts_with("160."));
+        assert!(default_profile.validate().is_ok());
+
+        for name in [
+            "chrome",
+            "default",
+            "chrome_160_macos",
+            "chrome_160_windows",
+            "chrome_160_linux",
+            "chrome_160_ru",
+            "chrome_160_cn",
+            "chrome_160_de",
+            "chrome_160_jp",
+            "pixel",
+            "pixel_9_pro",
+            "pixel_9_pro_chrome_160",
+            "android",
+        ] {
+            let p = profile_from_name(Some(name));
+            assert!(
+                p.browser_version.starts_with("160."),
+                "expected Chrome 160 for '{name}', got '{}'",
+                p.browser_version
+            );
+            assert!(
+                p.validate().is_ok(),
+                "expected valid profile for '{name}': {:?}",
+                p.validate()
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_chrome_148_aliases_remain_accepted() {
+        for name in [
+            "chrome_148_macos",
+            "chrome_148_windows",
+            "chrome_148_linux",
+            "chrome_148_ru",
+            "chrome_148_cn",
+            "chrome_148_de",
+            "chrome_148_jp",
+            "pixel_9_pro_chrome_148",
+        ] {
+            let p = profile_from_name(Some(name));
+            assert!(
+                p.browser_version.starts_with("148."),
+                "expected Chrome 148 for legacy '{name}', got '{}'",
+                p.browser_version
+            );
+            assert!(
+                p.validate().is_ok(),
+                "expected valid profile for legacy '{name}': {:?}",
+                p.validate()
+            );
+        }
     }
 }

@@ -101,14 +101,15 @@ proxy changes.
 - **Re-measure per release.** These are point-in-time numbers; live sites and
   their defenses change. Treat the table as "what a fresh cleanroom sweep produced
   on 2026-06-03," not a standing guarantee.
-- Profile labels reflect the actual emitted User-Agent; all presets ship a current
-  Chrome 148 / Firefox 135 / Safari 18 identity.
+- Profile labels in the table reflect the emitted User-Agent of that 2026-06-05
+  run; current primary presets ship a Chrome 160 / Firefox 135 / Safari 18
+  identity (with legacy `chrome_148_*` aliases retained).
 
 ## Reproduce
 
 ```bash
 # one profile over a corpus JSON (records classifier tag + body len per site):
-cargo run --release -p browser_oxide --example sweep_metrics -- chrome_148_macos corpus.json out.json
+cargo run --release -p browser_oxide --example sweep_metrics -- chrome_160_macos corpus.json out.json
 # score honestly — count results with len >= 15000, not the L3-RENDERED tag alone.
 ```
 
