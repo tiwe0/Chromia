@@ -1,0 +1,181 @@
+//! Native V8 WebIDL interfaces (`v8::FunctionTemplate` + `v8::Signature`).
+//!
+//! Replaces JS-injected shims for standard WHATWG/W3C Web Platform APIs with
+//! genuine V8 API functions stored in a per-isolate [`store::WebIdlStore`].
+//! Every constructor, prototype method, getter/setter, and static method is
+//! natively `[native code]` with zero JS source text, enforces WebIDL receiver
+//! brand checks (`Illegal invocation`), and can be instantiated cleanly into
+//! both the main window realm and child iframe realms.
+
+pub mod abort;
+pub mod blob;
+pub mod builder;
+pub mod dom_exception;
+pub mod encoding;
+pub mod events;
+pub mod fetch_types;
+pub mod form_data;
+pub mod headers;
+pub mod store;
+pub mod url;
+pub mod url_search_params;
+
+use builder::install_template_on_global;
+use deno_core::v8;
+use store::WebIdlStore;
+
+/// Build and register all Wave 1 native WebIDL `v8::FunctionTemplate`s on the
+/// isolate and install their constructors into the current (main) context.
+///
+/// Must be called on a fresh runtime context (before JS bootstraps when not
+/// restoring from snapshot, or after restore when snapshot is enabled).
+pub fn install_wave1(scope: &mut v8::PinScope) {
+    WebIdlStore::ensure(scope);
+    dom_exception::install(scope);
+    events::install(scope);
+    abort::install(scope);
+    blob::install(scope);
+    url_search_params::install(scope);
+    url::install(scope);
+    encoding::install(scope);
+    headers::install(scope);
+    form_data::install(scope);
+    fetch_types::install(scope);
+}
+
+/// Install all already-registered Wave 1 native WebIDL constructors into the
+/// CURRENT `v8::Context` (used for child iframe realms in
+/// `native_fns::create_child_realm` and post-bootstrap re-binding).
+///
+/// Each context receives its own realm-distinct constructor and prototype
+/// objects backed by the isolate's shared `v8::FunctionTemplate`s, and runs all
+/// registered per-context prototype/symbol hooks (e.g. `DOMException.prototype`
+/// -> `Error.prototype`, `Symbol.iterator` aliases).
+pub fn install_in_current_context(scope: &mut v8::PinScope) {
+    let ids = WebIdlStore::registered_interfaces(scope);
+    if ids.is_empty() {
+        return;
+    }
+    for id in ids {
+        install_template_on_global(scope, id);
+    }
+    for hook in WebIdlStore::context_hooks(scope) {
+        hook(scope);
+    }
+}
+
+/// Post-bootstrap integration run after `BOOTSTRAP_JS` and `cleanup_bootstrap.js`:
+/// - Stamps host-created `EventTarget` singletons (`speechSynthesis`,
+///   `performance`, `navigator.mediaDevices`, `navigator.permissions`,
+///   `screen.orientation`, `visualViewport`, `cookieStore`,
+///   `documentPictureInPicture`) with the private host-brand key so native
+///   `EventTarget` methods accept them while rejecting plain objects.
+/// - Ensures `__cancelAllListeners` clears native listener tables (chaining
+///   onto any legacy JS listener cleanup if present).
+pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
+    let global = scope.get_current_context().global(scope);
+
+    // Ensure host EventTarget interfaces whose stub constructors came from
+    // `interfaces_bootstrap.js` (e.g. `NetworkInformation`) inherit from
+    // native `EventTarget.prototype`, matching real Chrome.
+    if let Some(et_proto) = WebIdlStore::get_prototype(scope, store::InterfaceId::EventTarget) {
+        if let Some(obj_proto) = builder::get_prop(scope, global, "Object")
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            .and_then(|o| builder::get_prop(scope, o, "prototype"))
+        {
+            for iface_name in ["NetworkInformation", "ServiceWorkerContainer"] {
+                v8::tc_scope!(let tc, scope);
+                if let Some(ctor) = builder::get_prop(tc, global, iface_name)
+                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+                {
+                    if let Some(proto) = builder::get_prop(tc, ctor, "prototype")
+                        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+                    {
+                        if proto.get_prototype(tc) == Some(obj_proto) {
+                            let _ = proto.set_prototype(tc, et_proto.into());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Stamp host-created EventTarget singletons (nested paths supported).
+    const TOP_SINGLETONS: &[&str] = &[
+        "speechSynthesis",
+        "performance",
+        "visualViewport",
+        "cookieStore",
+        "documentPictureInPicture",
+    ];
+    for &name in TOP_SINGLETONS {
+        v8::tc_scope!(let tc, scope);
+        if let Some(val) = builder::get_prop(tc, global, name) {
+            if let Ok(obj) = v8::Local::<v8::Object>::try_from(val) {
+                WebIdlStore::mark_host_event_target(tc, obj);
+            }
+        }
+    }
+    const NESTED_SINGLETONS: &[(&str, &str)] = &[
+        ("navigator", "connection"),
+        ("navigator", "bluetooth"),
+        ("navigator", "serviceWorker"),
+        ("navigator", "mediaDevices"),
+        ("navigator", "permissions"),
+        ("navigator", "clipboard"),
+        ("navigator", "usb"),
+        ("navigator", "hid"),
+        ("navigator", "serial"),
+        ("navigator", "virtualKeyboard"),
+        ("navigator", "devicePosture"),
+        ("navigator", "windowControlsOverlay"),
+        ("screen", "orientation"),
+    ];
+    for &(parent, child) in NESTED_SINGLETONS {
+        v8::tc_scope!(let tc, scope);
+        if let Some(pval) = builder::get_prop(tc, global, parent) {
+            if let Ok(pobj) = v8::Local::<v8::Object>::try_from(pval) {
+                if let Some(cval) = builder::get_prop(tc, pobj, child) {
+                    if let Ok(cobj) = v8::Local::<v8::Object>::try_from(cval) {
+                        WebIdlStore::mark_host_event_target(tc, cobj);
+                    }
+                }
+            }
+        }
+    }
+
+    // Wrap `__cancelAllListeners` so warm reuse clears BOTH native listener
+    // tables and any legacy JS listener map (e.g. from `event_bootstrap.js`).
+    let prev_cancel = builder::get_prop(scope, global, "__cancelAllListeners")
+        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok());
+    let data_val: v8::Local<v8::Value> = prev_cancel
+        .map(Into::into)
+        .unwrap_or_else(|| v8::undefined(scope).into());
+    if let Some(wrapped) = v8::FunctionTemplate::builder(chained_cancel_all_listeners_cb)
+        .length(0)
+        .data(data_val)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)
+        .get_function(scope)
+    {
+        builder::define_on_global(scope, "__cancelAllListeners", wrapped.into());
+    }
+}
+
+fn chained_cancel_all_listeners_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    reset_for_reuse(scope);
+    if let Ok(prev_fn) = v8::Local::<v8::Function>::try_from(args.data()) {
+        let global = scope.get_current_context().global(scope);
+        let _ = prev_fn.call(scope, global.into(), &[]);
+    }
+}
+
+/// Clear transient per-document native WebIDL state (e.g. global/DOM event
+/// listeners) when a pooled `Page` is reset for warm reuse.
+pub fn reset_for_reuse(scope: &mut v8::PinScope) {
+    events::reset_for_reuse(scope);
+}

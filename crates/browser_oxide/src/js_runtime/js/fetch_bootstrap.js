@@ -1,139 +1,21 @@
 ((globalThis) => {
     const ops = Deno.core.ops;
+    const _createResponseSym = Symbol.for("__browser_oxide_create_response__");
+    // Capture the native internal Response factory installed ahead of bootstrap
+    // (non-snapshot / worker mode) and immediately delete the transient symbol
+    // from globalThis so zero browser_oxide symbols leak onto `window`.
+    let _createResponse = typeof globalThis[_createResponseSym] === "function"
+        ? globalThis[_createResponseSym]
+        : null;
+    try { delete globalThis[_createResponseSym]; } catch (_) {}
 
-    class Headers {
-        #map;
-        constructor(init = {}) {
-            this.#map = {};
-            if (init instanceof Headers) {
-                init.forEach((v, k) => { this.#map[k] = v; });
-            } else if (Array.isArray(init)) {
-                for (const [k, v] of init) this.#map[k.toLowerCase()] = v;
-            } else if (typeof init === "object") {
-                for (const [k, v] of Object.entries(init)) this.#map[k.toLowerCase()] = String(v);
-            }
+    const _BASE62 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    function _webkitFormBoundary() {
+        let out = "----WebKitFormBoundary";
+        for (let i = 0; i < 16; i++) {
+            out += _BASE62[Math.floor(Math.random() * _BASE62.length)];
         }
-        get(name) { return this.#map[name.toLowerCase()] ?? null; }
-        set(name, value) { this.#map[name.toLowerCase()] = String(value); }
-        has(name) { return name.toLowerCase() in this.#map; }
-        delete(name) { delete this.#map[name.toLowerCase()]; }
-        forEach(cb) { for (const [k, v] of Object.entries(this.#map)) cb(v, k, this); }
-        entries() { return Object.entries(this.#map)[Symbol.iterator](); }
-        keys() { return Object.keys(this.#map)[Symbol.iterator](); }
-        values() { return Object.values(this.#map)[Symbol.iterator](); }
-        [Symbol.iterator]() { return this.entries(); }
-    }
-
-    class Response {
-        #body; #rawBytes; #status; #statusText; #headers; #url; #ok; #bodyStream;
-        constructor(body, init = {}) {
-            this.#body = body ?? "";
-            // Optional authoritative binary payload. When set,
-            // arrayBuffer()/blob() hand back the exact bytes without
-            // a TextEncoder round-trip — critical for blob: fetches
-            // with non-UTF-8 content (e.g. PNG, WASM).
-            this.#rawBytes = init._rawBytes ?? null;
-            this.#status = init.status ?? 200;
-            this.#statusText = init.statusText ?? "OK";
-            this.#headers = new Headers(init.headers ?? {});
-            this.#url = init.url ?? "";
-            this.#ok = this.#status >= 200 && this.#status < 300;
-            this.#bodyStream = null;
-        }
-        get status() { return this.#status; }
-        get statusText() { return this.#statusText; }
-        get ok() { return this.#ok; }
-        get headers() { return this.#headers; }
-        get url() { return this.#url; }
-        // `body` is a ReadableStream per the Fetch spec. We build it
-        // lazily so responses that never read `.body` don't pay for
-        // stream construction. The stream yields the cached body as
-        // one chunk then closes — enough to satisfy `reader.read()`
-        // probes and async-iterator consumption.
-        get body() {
-            if (this.#bodyStream) return this.#bodyStream;
-            if (typeof globalThis.ReadableStream !== "function") return null;
-            const raw = this.#rawBytes;
-            const textBody = this.#body;
-            this.#bodyStream = new globalThis.ReadableStream({
-                start(controller) {
-                    let bytes = null;
-                    if (raw instanceof Uint8Array) {
-                        bytes = raw;
-                    } else if (textBody != null && textBody !== "") {
-                        bytes = new TextEncoder().encode(String(textBody));
-                    }
-                    if (bytes && bytes.byteLength > 0) controller.enqueue(bytes);
-                    controller.close();
-                },
-            });
-            return this.#bodyStream;
-        }
-        get bodyUsed() {
-            return !!this.#bodyStream && this.#bodyStream.locked;
-        }
-        async text() { return this.#body; }
-        async json() { return JSON.parse(this.#body); }
-        async arrayBuffer() {
-            if (this.#rawBytes && this.#rawBytes.buffer) {
-                return this.#rawBytes.buffer.slice(
-                    this.#rawBytes.byteOffset,
-                    this.#rawBytes.byteOffset + this.#rawBytes.byteLength
-                );
-            }
-            return new TextEncoder().encode(this.#body).buffer;
-        }
-        async blob() {
-            if (this.#rawBytes) {
-                const b = new Blob([]);
-                b._data = this.#rawBytes;
-                b.size = this.#rawBytes.byteLength;
-                b.type = this.#headers.get('content-type') || '';
-                return b;
-            }
-            return new Blob([this.#body]);
-        }
-        clone() {
-            return new Response(this.#body, {
-                _rawBytes: this.#rawBytes,
-                status: this.#status,
-                statusText: this.#statusText,
-                headers: this.#headers,
-                url: this.#url,
-            });
-        }
-    }
-
-    class Request {
-        constructor(input, init = {}) {
-            if (typeof input === "string") {
-                this.url = input;
-            } else if (input instanceof Request) {
-                this.url = input.url;
-                init = { method: input.method, headers: input.headers, body: input.body, ...init };
-            }
-            this.method = (init.method ?? "GET").toUpperCase();
-            this.headers = new Headers(init.headers ?? {});
-            this.body = init.body ?? null;
-            this._signal = init.signal ?? null;
-        }
-        // Task#2: real Chrome's Request has a readonly `signal`
-        // accessor ON Request.prototype (per the Fetch spec). Defined
-        // as a class getter so `Object.hasOwnProperty.call(
-        // Request.prototype,"signal")` is true — duolingo's
-        // `supportsAbortController` capability gate requires exactly
-        // that; without it the homepage self-redirects to
-        // /errors/not-supported.html. Lazily backs an AbortSignal so
-        // `request.signal` is a non-null AbortSignal like real Chrome.
-        get signal() {
-            if (this._signal == null
-                && typeof globalThis.AbortController === "function") {
-                try {
-                    this._signal = new globalThis.AbortController().signal;
-                } catch (_e) { /* leave null if AbortController throws */ }
-            }
-            return this._signal;
-        }
+        return out;
     }
 
     // Pull the net::cookies jar snapshot for the current origin into
@@ -157,12 +39,13 @@
     }
     globalThis.__syncCookiesFromNet = _syncCookiesFromNet;
 
-    // Normalize any Headers/object/array init into a plain {lower-name: value} object
+    // Normalize any native Headers/object/array init into a plain {lower-name: value} object
     function _flattenHeaders(h) {
         const out = {};
         if (!h) return out;
-        if (h instanceof Headers) {
-            h.forEach((v, k) => { out[k.toLowerCase()] = String(v); });
+        const HeadersCtor = globalThis.Headers;
+        if ((HeadersCtor && h instanceof HeadersCtor) || (typeof h.forEach === "function" && typeof h.get === "function")) {
+            h.forEach((v, k) => { out[String(k).toLowerCase()] = String(v); });
         } else if (Array.isArray(h)) {
             for (const [k, v] of h) out[String(k).toLowerCase()] = String(v);
         } else if (typeof h === "object") {
@@ -171,17 +54,61 @@
         return out;
     }
 
-    // Real fetch() using Rust op
+    // Construct a genuine native Response via the privately captured internal
+    // WebIDL factory (preserving exact url, type, redirected, rawBytes, and
+    // status 0 for CSP-blocked responses), falling back to `new Response(...)`.
+    function _makeResponse(opts) {
+        if (typeof _createResponse === "function") {
+            return _createResponse(opts);
+        }
+        const ResponseCtor = globalThis.Response;
+        const body = opts.rawBytes != null ? opts.rawBytes : (opts.body ?? null);
+        return new ResponseCtor(body, {
+            status: opts.status || 200,
+            statusText: opts.statusText ?? "",
+            headers: opts.headers ?? {},
+        });
+    }
+
+    function _bytesToBase64(u8) {
+        let bin = "";
+        for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+        return btoa(bin);
+    }
+
+    // Real fetch() using Rust op (Headers, Request, Response, and FormData are
+    // installed natively by `webidl::install_wave1`).
     globalThis.fetch = async function fetch(input, init = {}) {
+        const RequestCtor = globalThis.Request;
         let url, method, body, headers;
+        let signal = init && init.signal != null ? init.signal : null;
+        let effectiveInit = init || {};
+        let inputRequest = null;
 
         if (typeof input === "string") {
             url = input;
-        } else if (input instanceof Request) {
+        } else if (RequestCtor && input instanceof RequestCtor) {
+            inputRequest = input;
             url = input.url;
-            init = { method: input.method, headers: input.headers, body: input.body, ...init };
+            if (signal == null) signal = input.signal;
+            effectiveInit = {
+                method: input.method,
+                headers: input.headers,
+                ...effectiveInit,
+            };
         } else {
             url = String(input);
+        }
+
+        // Honor pre-aborted AbortSignal immediately per Fetch spec.
+        if (signal && signal.aborted) {
+            if (signal.reason !== undefined) throw signal.reason;
+            if (typeof globalThis.DOMException === "function") {
+                throw new globalThis.DOMException("The operation was aborted.", "AbortError");
+            }
+            const err = new Error("The operation was aborted.");
+            err.name = "AbortError";
+            throw err;
         }
 
         // Resolve relative URLs against current location (like a real browser).
@@ -193,12 +120,8 @@
                 const base = globalThis.location?.href || "about:blank";
                 if (base && base !== "about:blank") {
                     // Empty url resolves to the document URL itself (real Chrome:
-                    // fetch('') hits location.href). The previous `if (url && …)`
-                    // guard skipped the empty case, so fetch('') reached op_fetch
-                    // unresolved → "relative URL without a base" → a
-                    // challenge POST (fetch('') / sendBeacon('')) silently
-                    // failed. Our URL polyfill throws on `new URL('',base)`,
-                    // so handle empty explicitly.
+                    // fetch('') hits location.href). Handle empty explicitly so
+                    // challenge POSTs (fetch('') / sendBeacon('')) resolve cleanly.
                     url = (url === "") ? base : new URL(url, base).href;
                 }
             } catch (e) { /* keep original URL if resolution fails */ }
@@ -216,7 +139,7 @@
         }
 
         // blob: URLs short-circuit the HTTP client: look up the bytes
-        // in the Rust BlobRegistry and synthesise a Response. Matches
+        // in the Rust BlobRegistry and synthesise a native Response. Matches
         // Chrome's `fetch(URL.createObjectURL(blob))` shape — returns
         // 200 with the blob's bytes and content-type.
         if (url && url.startsWith("blob:")) {
@@ -231,45 +154,49 @@
                 throw new TypeError("Failed to fetch: unknown blob URL");
             }
             // `resp.bytes` comes back from serde as an array of numbers;
-            // coerce to Uint8Array so Response.arrayBuffer/blob hand
+            // coerce to Uint8Array so Response.arrayBuffer/blob/bytes hand
             // back exact bytes.
             const bytes = resp.bytes instanceof Uint8Array
                 ? resp.bytes
                 : new Uint8Array(resp.bytes);
             const contentType = resp.content_type || "application/octet-stream";
-            // text() on the Response returns UTF-8 decoded bytes so
-            // `fetch(blob:URL).text()` works for text blobs; binary
-            // blobs should prefer `arrayBuffer()` / `blob()` which
-            // use the raw byte path.
-            const decoded = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-            return new Response(decoded, {
-                _rawBytes: bytes,
+            return _makeResponse({
+                rawBytes: bytes,
                 status: 200,
                 statusText: "OK",
                 headers: { "content-type": contentType },
                 url,
+                type: "basic",
+                redirected: false,
             });
         }
 
-        method = (init.method ?? "GET").toUpperCase();
+        method = (effectiveInit.method ?? "GET").toUpperCase();
         // Body can be: string, ArrayBuffer, TypedArray (Uint8Array), Blob,
-        // FormData, URLSearchParams, or null. We must preserve binary
-        // fidelity for `application/octet-stream` POSTs.
+        // FormData, URLSearchParams, Request body, or null. We must preserve
+        // binary fidelity for `application/octet-stream` POSTs.
         //
         // Rust op_fetch accepts the body as a marker-prefixed string:
         //   "s:<text>"   — plain UTF-8 string body
         //   "b:<base64>" — base64-encoded binary body
-        const rawBody = init.body;
+        let rawBody = effectiveInit.body;
+        if (rawBody === undefined && inputRequest && inputRequest.body !== null) {
+            rawBody = await inputRequest.arrayBuffer();
+        }
+
         // When the body is a FormData, the browser ALWAYS serializes it to
         // multipart/form-data with an auto-generated boundary and sets its
         // own Content-Type (a manually-set Content-Type is ignored for
         // FormData). Track the boundary so we can force the header below.
         let multipartBoundary = null;
         let urlencodedBody = false;
+        let blobContentType = null;
         const _isFormData =
             typeof FormData !== "undefined" && rawBody instanceof FormData;
         const _isUSP =
             typeof URLSearchParams !== "undefined" && rawBody instanceof URLSearchParams;
+        const _isBlob =
+            typeof Blob !== "undefined" && rawBody instanceof Blob;
         if (rawBody == null) {
             body = "";
         } else if (typeof rawBody === "string") {
@@ -280,49 +207,61 @@
                 rawBody instanceof Uint8Array
                     ? rawBody
                     : new Uint8Array(rawBody.buffer || rawBody, rawBody.byteOffset || 0, rawBody.byteLength);
-            // btoa only handles latin-1; build a binary string first.
-            let bin = "";
-            for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
-            body = "b:" + btoa(bin);
+            body = "b:" + _bytesToBase64(u8);
         } else if (_isFormData) {
-            // Serialize FormData → multipart with a generated boundary.
+            // Serialize FormData → multipart with a Chrome-authentic WebKit boundary.
             // Some challenge scripts POST their proof as FormData; without
             // this we sent the literal "[object FormData]" and the server
             // rejected the POST with 400 "Invalid boundary for
             // multipart/form-data request".
-            multipartBoundary =
-                "----browserOxideFormBoundary" +
-                Math.random().toString(36).slice(2) +
-                Math.random().toString(36).slice(2);
-            let mp = "";
-            rawBody.forEach((value, name) => {
-                mp += "--" + multipartBoundary + "\r\n";
+            multipartBoundary = _webkitFormBoundary();
+            const enc = new TextEncoder();
+            const chunks = [];
+            for (const [name, value] of rawBody.entries()) {
+                chunks.push(enc.encode("--" + multipartBoundary + "\r\n"));
                 if (typeof Blob !== "undefined" && value instanceof Blob) {
                     const fn = value.name || "blob";
                     const ct = value.type || "application/octet-stream";
-                    mp +=
+                    chunks.push(enc.encode(
                         'Content-Disposition: form-data; name="' + name +
-                        '"; filename="' + fn + '"\r\n';
-                    mp += "Content-Type: " + ct + "\r\n\r\n";
-                    mp += String(value) + "\r\n";
+                        '"; filename="' + fn + '"\r\n' +
+                        "Content-Type: " + ct + "\r\n\r\n"
+                    ));
+                    const ab = await value.arrayBuffer();
+                    chunks.push(new Uint8Array(ab));
+                    chunks.push(enc.encode("\r\n"));
                 } else {
-                    mp += 'Content-Disposition: form-data; name="' + name + '"\r\n\r\n';
-                    mp += String(value) + "\r\n";
+                    chunks.push(enc.encode(
+                        'Content-Disposition: form-data; name="' + name + '"\r\n\r\n' +
+                        String(value) + "\r\n"
+                    ));
                 }
-            });
-            mp += "--" + multipartBoundary + "--\r\n";
-            body = "s:" + mp;
+            }
+            chunks.push(enc.encode("--" + multipartBoundary + "--\r\n"));
+            let totalLen = 0;
+            for (const c of chunks) totalLen += c.byteLength;
+            const merged = new Uint8Array(totalLen);
+            let offset = 0;
+            for (const c of chunks) {
+                merged.set(c, offset);
+                offset += c.byteLength;
+            }
+            body = "b:" + _bytesToBase64(merged);
         } else if (_isUSP) {
             // URLSearchParams → application/x-www-form-urlencoded.
             body = "s:" + rawBody.toString();
             urlencodedBody = true;
-        } else if (typeof Blob !== "undefined" && rawBody instanceof Blob) {
-            // Blobs — best effort; we don't have a sync read, use toString.
-            body = "s:" + String(rawBody);
+        } else if (_isBlob) {
+            const ab = await rawBody.arrayBuffer();
+            body = "b:" + _bytesToBase64(new Uint8Array(ab));
+            if (rawBody.type) blobContentType = rawBody.type;
+        } else if (typeof ReadableStream !== "undefined" && rawBody instanceof ReadableStream) {
+            const ab = await new globalThis.Response(rawBody).arrayBuffer();
+            body = "b:" + _bytesToBase64(new Uint8Array(ab));
         } else {
             body = "s:" + String(rawBody);
         }
-        headers = _flattenHeaders(init.headers);
+        headers = _flattenHeaders(effectiveInit.headers);
 
         // FIX-FORMDATA: a FormData body's Content-Type is browser-controlled —
         // FORCE our generated boundary, overriding any (boundaryless)
@@ -332,6 +271,8 @@
                 "multipart/form-data; boundary=" + multipartBoundary;
         } else if (urlencodedBody && !headers["content-type"]) {
             headers["content-type"] = "application/x-www-form-urlencoded;charset=UTF-8";
+        } else if (blobContentType && !headers["content-type"]) {
+            headers["content-type"] = blobContentType;
         }
 
         // Auto-set Content-Type for POSTs with a body (mirrors Chrome fetch default)
@@ -355,7 +296,7 @@
         try {
             const startTime = performance.now();
             const result = await ops.op_fetch(url, method, headers, body);
-            
+
             const browser_oxide = globalThis._browser_oxide;
             const fetchLog = browser_oxide && browser_oxide.__fetchLog;
             if (fetchLog) {
@@ -371,11 +312,15 @@
             // reads (including challenge polling loops) see Set-Cookie
             // values that arrived via this response.
             await _syncCookiesFromNet(url);
-            return new Response(result.body, {
+            const redirected = Boolean(result.url && url && result.url !== url);
+            return _makeResponse({
+                body: result.body,
                 status: result.status,
                 statusText: result.status_text,
                 headers: result.headers,
                 url: result.url,
+                type: result.status === 0 ? "opaque" : "basic",
+                redirected,
             });
         } catch (e) {
             // Log error for audit
@@ -388,9 +333,18 @@
         }
     };
 
-    globalThis.Headers = Headers;
-    globalThis.Response = Response;
-    globalThis.Request = Request;
+    // Snapshot-build handoff: when running inside `snapshot.rs` (before
+    // `webidl::install_wave1`), expose a one-shot binder on `fetch` that
+    // `response_statics::bind_internal_response_factory` invokes and immediately
+    // deletes upon snapshot restore — leaving zero symbols on `window` or `fetch`.
+    if (!_createResponse) {
+        Object.defineProperty(globalThis.fetch, _createResponseSym, {
+            value: function (fn) { _createResponse = fn; },
+            enumerable: false,
+            configurable: true,
+            writable: true,
+        });
+    }
 
     // CSP violation drain — pulls violations the Rust gates queued and
     // dispatches `securitypolicyviolation` events for each on document
@@ -442,13 +396,11 @@
         value: _drainCspViolations, enumerable: false, configurable: true,
     });
 
-    // Mask Function.prototype.toString so scripts that inspect it
-    // see `function fetch() { [native code] }` (as in real Chrome)
-    // instead of our literal source.
+    // Mask Function.prototype.toString so scripts that inspect `fetch`
+    // see `function fetch() { [native code] }` (as in real Chrome).
+    // `Headers`, `Request`, and `Response` are genuine native V8 API
+    // constructors installed by `webidl::install_wave1` and need no JS mask.
     if (typeof globalThis._maskFunction === 'function') {
         try { globalThis._maskFunction(globalThis.fetch, 'fetch'); } catch (_) {}
-        if (globalThis.Request) try { globalThis._maskFunction(globalThis.Request, 'Request'); } catch (_) {}
-        if (globalThis.Response) try { globalThis._maskFunction(globalThis.Response, 'Response'); } catch (_) {}
-        if (globalThis.Headers) try { globalThis._maskFunction(globalThis.Headers, 'Headers'); } catch (_) {}
     }
 })(globalThis);

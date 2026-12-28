@@ -6323,23 +6323,30 @@ async fn form_elements_collection() {
 // with "challenge data URL was malformed".
 // ================================================================
 
-// FileReader's readAsX methods set `result` synchronously (the spec only
-// requires the `onload` event to fire on the microtask queue). Production
-// AWS WAF challenge.js code reads `reader.result` from inside the onload
-// callback, but tests can read it immediately after the call returns.
+// Per W3C File API §6.4 and real Chrome 148, FileReader.readAs* transitions
+// synchronously to `LOADING (1)` with `result = null`, then commits `result`
+// and `DONE (2)` asynchronously before firing `load` / `loadend`. Production
+// AWS WAF challenge.js code reads `reader.result` inside `onload`/`onloadend`.
+async fn check_file_reader(body: &str) -> String {
+    let mut page = Page::from_html(&html(""), None::<browser_oxide::stealth::StealthProfile>)
+        .await
+        .unwrap();
+    page.evaluate(body).unwrap();
+    page.evaluate_async("void 0", std::time::Duration::from_millis(50))
+        .await
+        .ok();
+    page.evaluate("globalThis.__frOut || ''").unwrap()
+}
 
 #[tokio::test]
 async fn file_reader_read_as_data_url_encodes_blob_bytes() {
     // 'Hello!' → base64 'SGVsbG8h'
-    let js = r#"
-        (() => {
-            const blob = new Blob([new Uint8Array([72,101,108,108,111,33])], { type: 'text/plain' });
-            const r = new FileReader();
-            r.readAsDataURL(blob);
-            return JSON.stringify({ result: r.result, state: r.readyState });
-        })()
-    "#;
-    let raw = check(js).await;
+    let raw = check_file_reader(
+        "const b=new Blob([new Uint8Array([72,101,108,108,111,33])],{type:'text/plain'});\
+         const r=new FileReader();r.onloadend=()=>{globalThis.__frOut=JSON.stringify({result:r.result,state:r.readyState});};\
+         r.readAsDataURL(b);",
+    )
+    .await;
     let v: serde_json::Value =
         serde_json::from_str(&raw).unwrap_or_else(|e| panic!("json: {e}; raw={raw}"));
     assert_eq!(
@@ -6353,29 +6360,22 @@ async fn file_reader_read_as_data_url_encodes_blob_bytes() {
 async fn file_reader_read_as_data_url_default_mime() {
     // No blob type → default 'application/octet-stream' (FileReader spec).
     // 0xff 0x00 0x42 → base64 '/wBC'.
-    let js = r#"
-        (() => {
-            const blob = new Blob([new Uint8Array([0xff, 0x00, 0x42])]);
-            const r = new FileReader();
-            r.readAsDataURL(blob);
-            return r.result;
-        })()
-    "#;
-    assert_eq!(check(js).await, "data:application/octet-stream;base64,/wBC");
+    let out = check_file_reader(
+        "const r=new FileReader();r.onloadend=()=>{globalThis.__frOut=r.result;};\
+         r.readAsDataURL(new Blob([new Uint8Array([0xff,0x00,0x42])]));",
+    )
+    .await;
+    assert_eq!(out, "data:application/octet-stream;base64,/wBC");
 }
 
 #[tokio::test]
 async fn file_reader_read_as_array_buffer_copies_blob_bytes() {
-    let js = r#"
-        (() => {
-            const blob = new Blob([new Uint8Array([1,2,3,4,5,6,7,8])]);
-            const r = new FileReader();
-            r.readAsArrayBuffer(blob);
-            const view = new Uint8Array(r.result);
-            return JSON.stringify({ len: view.byteLength, bytes: Array.from(view) });
-        })()
-    "#;
-    let raw = check(js).await;
+    let raw = check_file_reader(
+        "const r=new FileReader();r.onloadend=()=>{const v=new Uint8Array(r.result);\
+         globalThis.__frOut=JSON.stringify({len:v.byteLength,bytes:Array.from(v)});};\
+         r.readAsArrayBuffer(new Blob([new Uint8Array([1,2,3,4,5,6,7,8])]));",
+    )
+    .await;
     let v: serde_json::Value =
         serde_json::from_str(&raw).unwrap_or_else(|e| panic!("json: {e}; raw={raw}"));
     assert_eq!(v["len"], 8);
@@ -6384,13 +6384,10 @@ async fn file_reader_read_as_array_buffer_copies_blob_bytes() {
 
 #[tokio::test]
 async fn file_reader_read_as_text_decodes_utf8() {
-    let js = r#"
-        (() => {
-            const blob = new Blob(['héllo'], { type: 'text/plain' });
-            const r = new FileReader();
-            r.readAsText(blob);
-            return r.result;
-        })()
-    "#;
-    assert_eq!(check(js).await, "héllo");
+    let out = check_file_reader(
+        "const r=new FileReader();r.onloadend=()=>{globalThis.__frOut=r.result;};\
+         r.readAsText(new Blob(['héllo'],{type:'text/plain'}));",
+    )
+    .await;
+    assert_eq!(out, "héllo");
 }

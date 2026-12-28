@@ -331,6 +331,16 @@ pub fn create_runtime_with_signals(
 
     // Execute bootstrap JS only if NOT starting from snapshot
     if options.startup_snapshot.is_none() {
+        // Install native Wave 1 WebIDL interfaces (`v8::FunctionTemplate`)
+        // BEFORE JS bootstraps so DOM/Web subclasses (`Node extends EventTarget`,
+        // `UIEvent extends Event`, `XMLHttpRequest extends EventTarget`, etc.)
+        // inherit natively from real V8 API prototypes.
+        {
+            let __ctx = runtime.main_context();
+            v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
+            crate::js_runtime::webidl::install_wave1(scope);
+        }
+
         const BOOTSTRAP_JS: &str = concat!(
             include_str!("js/console_bootstrap.js"),
             "\n",
@@ -434,6 +444,17 @@ pub fn create_runtime_with_signals(
         );
     }
 
+    // Complete Wave 1 native WebIDL setup (install templates if started from
+    // snapshot, brand host EventTarget singletons, and chain warm-reuse hooks).
+    {
+        let __ctx = runtime.main_context();
+        v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
+        if options.startup_snapshot.is_some() {
+            crate::js_runtime::webidl::install_wave1(scope);
+        }
+        crate::js_runtime::webidl::install_post_bootstrap(scope);
+    }
+
     // Hydrate persisted IndexedDB snapshot after bootstrap/cleanup and before
     // any caller init scripts or parsed <script> tags execute.
     if let Some(ref idb_snapshot) = options.indexed_db {
@@ -533,6 +554,14 @@ pub fn create_worker_runtime(
             is_secure_context,
         ));
 
+    // Install native Wave 1 WebIDL interfaces before worker bootstraps so
+    // workers also get genuine native Event/EventTarget/DOMException/Abort/etc.
+    {
+        let __ctx = runtime.main_context();
+        v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
+        crate::js_runtime::webidl::install_wave1(scope);
+    }
+
     // Every worker bootstrap script runs with name "<anonymous>"
     // (V8's eval-default) so Error.stack frames don't leak our internal
     // tags — matching real Chrome, whose stacks don't reference them.
@@ -609,6 +638,12 @@ pub fn create_worker_runtime(
     runtime
         .execute_script("<anonymous>", include_str!("js/cleanup_bootstrap.js"))
         .expect("worker: cleanup bootstrap failed");
+
+    {
+        let __ctx = runtime.main_context();
+        v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
+        crate::js_runtime::webidl::install_post_bootstrap(scope);
+    }
 
     runtime
 }

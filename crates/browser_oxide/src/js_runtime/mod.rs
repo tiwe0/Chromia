@@ -9,6 +9,7 @@ pub mod runtime;
 pub mod snapshot;
 pub mod state;
 pub mod utils;
+pub mod webidl;
 
 use crate::dom::Dom;
 use crate::stealth::StealthProfile;

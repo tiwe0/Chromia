@@ -12,13 +12,23 @@
     // Only our privileged init scripts mint trust, via `_markTrusted`, handed
     // off below through a temp global they capture-and-delete before any page
     // script runs. There is no in-band (options/symbol) path from page JS.
+    // Native V8 Event / CustomEvent / ErrorEvent / MessageEvent /
+    // PromiseRejectionEvent / EventTarget are installed ahead of this script
+    // by `webidl::install_wave1` in all normal and worker runtimes. Detect
+    // them by their native WebIDL constants/methods so we never clobber
+    // genuine `v8::FunctionTemplate` APIs while keeping snapshot-build
+    // fallback compatibility intact.
+    const _hasNativeEvent = typeof globalThis.Event === 'function' && 'NONE' in globalThis.Event;
+    const _hasNativeET = typeof globalThis.EventTarget === 'function'
+        && typeof globalThis.EventTarget.prototype.addEventListener === 'function';
+
     const _trustedEvents = new WeakSet();
     const _markTrusted = (ev) => {
         try { if (ev && typeof ev === 'object') _trustedEvents.add(ev); } catch (_) {}
         return ev;
     };
 
-    class Event {
+    const Event = _hasNativeEvent ? globalThis.Event : class Event {
         constructor(type, options = {}) {
             this.type = type;
             this.bubbles = !!options.bubbles;
@@ -52,32 +62,34 @@
         static CAPTURING_PHASE = 1;
         static AT_TARGET = 2;
         static BUBBLING_PHASE = 3;
-    }
+    };
 
     // isTrusted as an inherited, native-masked prototype accessor backed by the
-    // private WeakSet. Subclasses (CustomEvent, MouseEvent, …) inherit it. The
-    // descriptor shape matches real Chrome: {get: ƒ, set: undefined,
-    // enumerable: true, configurable: true}.
-    Object.defineProperty(Event.prototype, 'isTrusted', {
-        configurable: true,
-        enumerable: true,
-        get: (typeof _maskFunction === 'function')
-            ? _maskFunction(function () { return _trustedEvents.has(this); }, 'get isTrusted')
-            : function () { return _trustedEvents.has(this); },
-    });
-
-    class CustomEvent extends Event {
-        constructor(type, options = {}) {
-            super(type, options);
-            this.detail = options.detail !== undefined ? options.detail : null;
-        }
-        initCustomEvent(type, bubbles, cancelable, detail) {
-            this.type = type;
-            this.bubbles = bubbles;
-            this.cancelable = cancelable;
-            this.detail = detail;
-        }
+    // private WeakSet (fallback path only; native Event installs its own).
+    if (!_hasNativeEvent) {
+        Object.defineProperty(Event.prototype, 'isTrusted', {
+            configurable: true,
+            enumerable: true,
+            get: (typeof _maskFunction === 'function')
+                ? _maskFunction(function () { return _trustedEvents.has(this); }, 'get isTrusted')
+                : function () { return _trustedEvents.has(this); },
+        });
     }
+
+    const CustomEvent = _hasNativeEvent && typeof globalThis.CustomEvent === 'function'
+        ? globalThis.CustomEvent
+        : class CustomEvent extends Event {
+            constructor(type, options = {}) {
+                super(type, options);
+                this.detail = options.detail !== undefined ? options.detail : null;
+            }
+            initCustomEvent(type, bubbles, cancelable, detail) {
+                this.type = type;
+                this.bubbles = bubbles;
+                this.cancelable = cancelable;
+                this.detail = detail;
+            }
+        };
 
     // --- UI Event hierarchy ---
     class UIEvent extends Event {
@@ -189,27 +201,31 @@
         }
     }
 
-    class MessageEvent extends Event {
-        constructor(type, options = {}) {
-            super(type, options);
-            this.data = options.data !== undefined ? options.data : null;
-            this.origin = options.origin || "";
-            this.lastEventId = options.lastEventId || "";
-            this.source = options.source || null;
-            this.ports = options.ports || [];
-        }
-    }
+    const MessageEvent = _hasNativeEvent && typeof globalThis.MessageEvent === 'function'
+        ? globalThis.MessageEvent
+        : class MessageEvent extends Event {
+            constructor(type, options = {}) {
+                super(type, options);
+                this.data = options.data !== undefined ? options.data : null;
+                this.origin = options.origin || "";
+                this.lastEventId = options.lastEventId || "";
+                this.source = options.source || null;
+                this.ports = options.ports || [];
+            }
+        };
 
-    class ErrorEvent extends Event {
-        constructor(type, options = {}) {
-            super(type, options);
-            this.message = options.message || "";
-            this.filename = options.filename || "";
-            this.lineno = options.lineno || 0;
-            this.colno = options.colno || 0;
-            this.error = options.error || null;
-        }
-    }
+    const ErrorEvent = _hasNativeEvent && typeof globalThis.ErrorEvent === 'function'
+        ? globalThis.ErrorEvent
+        : class ErrorEvent extends Event {
+            constructor(type, options = {}) {
+                super(type, options);
+                this.message = options.message || "";
+                this.filename = options.filename || "";
+                this.lineno = options.lineno || 0;
+                this.colno = options.colno || 0;
+                this.error = options.error || null;
+            }
+        };
 
     class ProgressEvent extends Event {
         constructor(type, options = {}) {
@@ -292,7 +308,9 @@
         }
     }
 
-    // --- EventTarget core logic ---
+    // --- EventTarget fallback (only when native EventTarget is not installed,
+    // e.g. during V8 snapshot creation before post-restore native binding) ---
+    if (!_hasNativeET) {
     const _nodeListeners = new Map(); // nodeId → Map<eventType, [{callback, capture, once}]>
     let _objListeners = new WeakMap(); // object → Map<eventType, [{callback, capture, once}]>
 
@@ -374,7 +392,8 @@
     };
 
     const _dispatchEvent = function dispatchEvent(event) {
-        if (!(event instanceof Event)) {
+        const EvCtor = globalThis.Event || Event;
+        if (!(event instanceof EvCtor)) {
             throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
         }
         event.target = this;
@@ -474,15 +493,6 @@
         });
     }
 
-    // Ensure Node.prototype does NOT shadow these. Real Chrome's
-    // Node.prototype does not have its own addEventListener.
-    const origNodeProto = globalThis.Node.prototype;
-    if (origNodeProto) {
-        delete origNodeProto.addEventListener;
-        delete origNodeProto.removeEventListener;
-        delete origNodeProto.dispatchEvent;
-    }
-
     // Native-code masking — some scripts run
     // `Function.prototype.toString.call(addEventListener)` against both
     // window-level and prototype-level methods. Each must serialize as
@@ -520,6 +530,16 @@
         globalThis.removeEventListener = _removeEventListener;
         globalThis.dispatchEvent = _dispatchEvent;
     }
+    }
+
+    // Ensure Node.prototype does NOT shadow EventTarget methods. Real Chrome's
+    // Node.prototype inherits them from EventTarget.prototype.
+    const origNodeProto = globalThis.Node && globalThis.Node.prototype;
+    if (origNodeProto) {
+        delete origNodeProto.addEventListener;
+        delete origNodeProto.removeEventListener;
+        delete origNodeProto.dispatchEvent;
+    }
 
     // Export all event classes
     // SecurityPolicyViolationEvent — what real Chrome dispatches on
@@ -547,8 +567,12 @@
         }
     }
 
-    globalThis.Event = Event;
-    globalThis.CustomEvent = CustomEvent;
+    if (!_hasNativeEvent) {
+        globalThis.Event = Event;
+        globalThis.CustomEvent = CustomEvent;
+        globalThis.MessageEvent = MessageEvent;
+        globalThis.ErrorEvent = ErrorEvent;
+    }
     globalThis.SecurityPolicyViolationEvent = SecurityPolicyViolationEvent;
     globalThis.UIEvent = UIEvent;
     globalThis.MouseEvent = MouseEvent;
@@ -558,8 +582,6 @@
     globalThis.PointerEvent = PointerEvent;
     globalThis.WheelEvent = WheelEvent;
     globalThis.TouchEvent = TouchEvent;
-    globalThis.MessageEvent = MessageEvent;
-    globalThis.ErrorEvent = ErrorEvent;
     globalThis.ProgressEvent = ProgressEvent;
     globalThis.AnimationEvent = AnimationEvent;
     globalThis.TransitionEvent = TransitionEvent;
@@ -570,21 +592,21 @@
     globalThis.PageTransitionEvent = PageTransitionEvent;
     globalThis.BeforeUnloadEvent = BeforeUnloadEvent;
     globalThis.DragEvent = DragEvent;
-    // EventTarget is already defined in dom_bootstrap.js as the base of
-    // the Node prototype chain — do not reassign it here or the
-    // `document instanceof EventTarget` check will break.
+    // EventTarget is already defined natively (or in dom_bootstrap.js during
+    // snapshot build) as the base of the Node prototype chain — do not
+    // reassign it here or `document instanceof EventTarget` will break.
 
-    // Privileged handoff of the trusted-event minter (behavioral E1/E2). Our
-    // init scripts (humanize.js) capture this into a closure and `delete` it
-    // synchronously at their top — before any page script runs — so page JS
-    // never observes it. Non-enumerable to keep it off Object.keys scans even
-    // in the brief window before capture.
-    try {
-        Object.defineProperty(globalThis, '__bo_mark_trusted', {
-            value: _markTrusted,
-            configurable: true,
-            enumerable: false,
-            writable: false,
-        });
-    } catch (_) { /* ignore */ }
+    // Privileged handoff of the trusted-event minter (behavioral E1/E2).
+    // Native `webidl::events` installs `__bo_mark_trusted` ahead of bootstrap;
+    // only install the JS fallback when absent (snapshot-build path).
+    if (typeof globalThis.__bo_mark_trusted !== 'function') {
+        try {
+            Object.defineProperty(globalThis, '__bo_mark_trusted', {
+                value: _markTrusted,
+                configurable: true,
+                enumerable: false,
+                writable: false,
+            });
+        } catch (_) { /* ignore */ }
+    }
 })(globalThis);

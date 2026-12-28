@@ -92,8 +92,11 @@ pub fn create_child_realm(
     // builtins/prototype-chains/ctor-names per realm — all native here;
     // DOM host shims are a later delegation step.)
     let ctx = v8::Context::new(scope, v8::ContextOptions::default());
+    let parent_tok = scope.get_current_context().get_security_token(scope);
+    ctx.set_security_token(parent_tok);
     let global = {
         let cscope = &mut v8::ContextScope::new(scope, ctx);
+        crate::js_runtime::webidl::install_in_current_context(cscope);
         let g = ctx.global(cscope);
         v8::Global::new(cscope, g)
     };
@@ -168,9 +171,16 @@ fn fp_to_string_cb<'s>(
         // Fallback: v8::Symbol::for_global (V8 API registry, won't find
         // JS-tagged symbols but avoids hard failure in no-sym contexts).
         let maybe_tag: Option<String> = if let Some(sym) = tag_sym {
-            if let Some(tagv) = this_obj.get(scope, sym.into()) {
-                if tagv.is_string() {
-                    Some(tagv.to_rust_string_lossy(scope))
+            // Gate on own-property so subclasses (`Object.setPrototypeOf(Sub, Super)`
+            // or `class Sub extends Event {}`) never inherit their superclass's
+            // `_nativeTag` and misreport their own `Function.prototype.toString()`.
+            if this_obj.has_own_property(scope, sym.into()) == Some(true) {
+                if let Some(tagv) = this_obj.get(scope, sym.into()) {
+                    if tagv.is_string() {
+                        Some(tagv.to_rust_string_lossy(scope))
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
@@ -179,9 +189,13 @@ fn fp_to_string_cb<'s>(
             }
         } else if let Some(key) = v8::String::new(scope, NATIVE_TAG) {
             let sym = v8::Symbol::for_api(scope, key);
-            if let Some(tagv) = this_obj.get(scope, sym.into()) {
-                if tagv.is_string() {
-                    Some(tagv.to_rust_string_lossy(scope))
+            if this_obj.has_own_property(scope, sym.into()) == Some(true) {
+                if let Some(tagv) = this_obj.get(scope, sym.into()) {
+                    if tagv.is_string() {
+                        Some(tagv.to_rust_string_lossy(scope))
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
