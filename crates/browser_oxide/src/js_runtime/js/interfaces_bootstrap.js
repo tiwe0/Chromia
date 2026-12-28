@@ -98,11 +98,22 @@
         "IntersectionObserver", "IntersectionObserverEntry",
         "ReportingObserver", "PressureObserver",
         // Misc real-implementations
-        "CloseEvent", "EventSource",
-        "OffscreenCanvas", "ImageBitmap",
-        "Touch", "TouchEvent", "TouchList",
-        // URL pair (real impls in shared_apis_bootstrap.js)
+        "EventSource", "OffscreenCanvas",
+        // URL pair (native Wave 1 WebIDL)
         "URL", "URLSearchParams",
+        // Wave 5 native WebIDL interfaces (ImageBitmap + 29 UI/DOM Events +
+        // IdleDeadline) — skipped here so snapshot builds and Workers never
+        // stub Window-only interfaces or override native constructors.
+        "ImageBitmap", "ProgressEvent", "CloseEvent", "SecurityPolicyViolationEvent",
+        "UIEvent", "MouseEvent", "PointerEvent", "WheelEvent", "DragEvent",
+        "KeyboardEvent", "InputEvent", "FocusEvent", "CompositionEvent",
+        "Touch", "TouchList", "TouchEvent",
+        "AnimationEvent", "TransitionEvent", "ClipboardEvent",
+        "HashChangeEvent", "PopStateEvent", "PageTransitionEvent",
+        "SubmitEvent", "FormDataEvent", "ToggleEvent", "BeforeUnloadEvent",
+        "DeviceMotionEvent", "DeviceMotionEventAcceleration",
+        "DeviceMotionEventRotationRate", "DeviceOrientationEvent",
+        "IdleDeadline",
         // Wave 3A Window-only native WebIDL interfaces (Collections, Range,
         // CSSOM, Web Audio + webkit aliases, Web Speech) — skipped here so
         // they never stub into DedicatedWorkerGlobalScope.
@@ -221,9 +232,7 @@
         "styleMedia": { type: 'screen', matchMedium: function(m) { return globalThis.matchMedia ? globalThis.matchMedia(m).matches : false; } },
         "toolbar": { visible: true },
         "viewport": {},
-        "webkitCancelAnimationFrame": globalThis.cancelAnimationFrame,
         "webkitMediaStream": _stub('MediaStream'),
-        "webkitRequestAnimationFrame": globalThis.requestAnimationFrame,
         "webkitURL": globalThis.URL,
     };
     for (const _k of Object.keys(_otherProps)) {

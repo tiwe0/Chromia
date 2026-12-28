@@ -343,16 +343,13 @@ pub fn create_runtime_with_signals(
             crate::js_runtime::webidl::install_wave3a(scope, false);
             crate::js_runtime::webidl::install_wave3b(scope, false);
             crate::js_runtime::webidl::install_wave4(scope, false);
+            crate::js_runtime::webidl::install_wave5(scope, false);
         }
 
         const BOOTSTRAP_JS: &str = concat!(
-            include_str!("js/console_bootstrap.js"),
-            "\n",
             include_str!("js/stealth_bootstrap.js"),
             "\n",
             include_str!("js/interfaces_bootstrap.js"),
-            "\n",
-            include_str!("js/shared_apis_bootstrap.js"),
             "\n",
             include_str!("js/indexeddb_bootstrap.js"),
             "\n",
@@ -360,17 +357,11 @@ pub fn create_runtime_with_signals(
             "\n",
             include_str!("js/fetch_bootstrap.js"),
             "\n",
-            include_str!("js/timer_bootstrap.js"),
-            "\n",
             include_str!("js/dom_bootstrap.js"),
-            "\n",
-            include_str!("js/event_bootstrap.js"),
             "\n",
             include_str!("js/canvas_bootstrap.js"),
             "\n",
             include_str!("js/window_bootstrap.js"),
-            "\n",
-            include_str!("js/structured_clone.js"),
             "\n",
             include_str!("js/spa_compat_bootstrap.js"),
         );
@@ -391,6 +382,7 @@ pub fn create_runtime_with_signals(
         crate::js_runtime::webidl::install_wave3a(scope, false);
         crate::js_runtime::webidl::install_wave3b(scope, false);
         crate::js_runtime::webidl::install_wave4(scope, false);
+        crate::js_runtime::webidl::install_wave5(scope, false);
     }
 
     // All bootstrap scripts run with name "<anonymous>" so V8 stack
@@ -573,6 +565,7 @@ pub fn create_worker_runtime(
         crate::js_runtime::webidl::install_wave3a(scope, true);
         crate::js_runtime::webidl::install_wave3b(scope, true);
         crate::js_runtime::webidl::install_wave4(scope, true);
+        crate::js_runtime::webidl::install_wave5(scope, true);
     }
 
     // Every worker bootstrap script runs with name "<anonymous>"
@@ -587,49 +580,16 @@ pub fn create_worker_runtime(
         .expect("worker: stealth bootstrap failed");
 
     runtime
-        .execute_script("<anonymous>", include_str!("js/console_bootstrap.js"))
-        .expect("worker: console bootstrap failed");
-
-    runtime
         .execute_script("<anonymous>", include_str!("js/interfaces_bootstrap.js"))
         .expect("worker: interfaces bootstrap failed");
-
-    runtime
-        .execute_script("<anonymous>", include_str!("js/shared_apis_bootstrap.js"))
-        .expect("worker: shared_apis bootstrap failed");
 
     runtime
         .execute_script("<anonymous>", include_str!("js/indexeddb_bootstrap.js"))
         .expect("worker: indexeddb bootstrap failed");
 
     runtime
-        .execute_script("<anonymous>", include_str!("js/timer_bootstrap.js"))
-        .expect("worker: timer bootstrap failed");
-
-    runtime
         .execute_script("<anonymous>", include_str!("js/fetch_bootstrap.js"))
         .expect("worker: fetch bootstrap failed");
-
-    // event_bootstrap defines Event, MessageEvent, EventTarget, and wires
-    // addEventListener / removeEventListener / dispatchEvent onto
-    // globalThis. The worker realm needs these because
-    // worker_bootstrap.js's parent→worker message pump constructs
-    // `new MessageEvent(...)` and dispatches via `self.dispatchEvent(...)`
-    // — without event_bootstrap, both throw and the setInterval pump
-    // halts after the first incoming message, silently dropping all
-    // parent→worker traffic. (Caught by
-    // `crates/js_runtime/tests/worker.rs::worker_echo_round_trip`.)
-    runtime
-        .execute_script("<anonymous>", include_str!("js/event_bootstrap.js"))
-        .expect("worker: event bootstrap failed");
-
-    // structuredClone is useful inside workers too — worker code that
-    // uses `postMessage` with complex values relies on it, and the
-    // impl is self-contained (it gracefully handles the absence of
-    // DOMException / Blob via typeof checks).
-    runtime
-        .execute_script("<anonymous>", include_str!("js/structured_clone.js"))
-        .expect("worker: structured_clone bootstrap failed");
 
     runtime
         .execute_script("<anonymous>", include_str!("js/worker_bootstrap.js"))

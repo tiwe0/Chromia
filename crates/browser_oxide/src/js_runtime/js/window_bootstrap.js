@@ -1854,11 +1854,9 @@
                 // Date/RegExp survive the JSON hop to the worker.
                 let wire;
                 try {
-                    wire =
-                        (_browser_oxide &&
-                            _browser_oxide.serializeForWire &&
-                            _browser_oxide.serializeForWire(message)) ||
-                        message;
+                    wire = _browser_oxide && _browser_oxide.serializeForWire
+                        ? _browser_oxide.serializeForWire(message)
+                        : message;
                 } catch (e) {
                     // DataCloneError (e.g. function inside message).
                     // Propagate to the caller so they see the same
@@ -1944,30 +1942,10 @@
     // `typeof X === 'function'` checks against them.
     // ================================================================
 
-    // FileReader is installed natively by `webidl::blob`.
-
-    if (!globalThis.ImageBitmap) {
-        globalThis.ImageBitmap = class ImageBitmap {
-            constructor() { this.width = 0; this.height = 0; }
-            close() {}
-        };
-    }
-    if (!globalThis.createImageBitmap) {
-        globalThis.createImageBitmap = ({ createImageBitmap() { return Promise.resolve(new globalThis.ImageBitmap()); } }).createImageBitmap;
-        _maskFunction(globalThis.createImageBitmap, 'createImageBitmap');
-    }
-
-    // DOMPoint*, DOMRect*, DOMMatrix*, DOMQuad, and WebKitCSSMatrix are
-    // implemented natively in `webidl::geometry` (Wave 2).
-
-    // Path2D DELIBERATELY NOT STUBBED. Our JS-class stub creates non-native
-    // method descriptors observable via `Object
-    // .getOwnPropertyDescriptor(Path2D.prototype, 'addPath')` — a class
-    // method is a data descriptor, real Chrome's is a native accessor.
-    // Better to report `typeof Path2D === 'undefined'` than to expose a
-    // stub whose descriptors differ from real Chrome.
-    // PerformanceObserver & PerformanceEntry are installed natively by
-    // `webidl::performance` (Wave 2).
+    // FileReader (Wave 1), DOMPoint*/DOMRect*/DOMMatrix*/DOMQuad/WebKitCSSMatrix
+    // & Performance* (Wave 2), ReadableStream/WritableStream/TransformStream/
+    // CompressionStream/DecompressionStream (Wave 4), Path2D & ImageBitmap/
+    // createImageBitmap (Wave 5) are implemented natively in `webidl`.
     if (!globalThis.ReportingObserver) {
         globalThis.ReportingObserver = class ReportingObserver {
             constructor() {}
@@ -1976,36 +1954,6 @@
             takeRecords() { return []; }
         };
     }
-
-    // Streams, channels, EventSource, compression — second batch-2 block
-    if (!globalThis.ReadableStream) {
-        globalThis.ReadableStream = class ReadableStream {
-            constructor() { this.locked = false; }
-            getReader() { return { read: () => Promise.resolve({ done: true, value: undefined }), releaseLock() {}, closed: Promise.resolve(), cancel: () => Promise.resolve() }; }
-            pipeTo() { return Promise.resolve(); }
-            pipeThrough(t) { return t.readable; }
-            tee() { return [new ReadableStream(), new ReadableStream()]; }
-            cancel() { return Promise.resolve(); }
-        };
-    }
-    if (!globalThis.WritableStream) {
-        globalThis.WritableStream = class WritableStream {
-            constructor() { this.locked = false; }
-            getWriter() { return { write: () => Promise.resolve(), close: () => Promise.resolve(), abort: () => Promise.resolve(), releaseLock() {}, closed: Promise.resolve(), ready: Promise.resolve() }; }
-            close() { return Promise.resolve(); }
-            abort() { return Promise.resolve(); }
-        };
-    }
-    if (!globalThis.TransformStream) {
-        globalThis.TransformStream = class TransformStream {
-            constructor() {
-                this.readable = new globalThis.ReadableStream();
-                this.writable = new globalThis.WritableStream();
-            }
-        };
-    }
-    if (!globalThis.ReadableStreamDefaultReader) globalThis.ReadableStreamDefaultReader = class ReadableStreamDefaultReader {};
-    if (!globalThis.WritableStreamDefaultWriter) globalThis.WritableStreamDefaultWriter = class WritableStreamDefaultWriter {};
 
     if (!globalThis.BroadcastChannel) {
         globalThis.BroadcastChannel = class BroadcastChannel extends EventTarget {
@@ -2337,82 +2285,10 @@
     // (the one that throws "Cannot read properties of undefined") is
     // `new TextEncoder().encoding.charCodeAt(0)` — `encoding`
     // was undefined, so `.charCodeAt` threw.
-    // TextEncoder and TextDecoder are installed natively by `webidl::encoding`
-    // ahead of bootstrap (genuine v8::FunctionTemplate APIs).
-
-    // atob / btoa
-    if (!globalThis.atob) {
-        globalThis.atob = ({
-            atob(s) {
-                if (arguments.length === 0) {
-                    throw new TypeError("Failed to execute 'atob' on 'Window': 1 argument required, but only 0 present.");
-                }
-                const input = String(s).replace(/[\t\n\f\r ]/g, "");
-                if (input.length === 0) return "";
-                
-                const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-                let out = "";
-                for (let i = 0; i < input.length; i += 4) {
-                    const a = chars.indexOf(input[i]), b = chars.indexOf(input[i+1]);
-                    const c = chars.indexOf(input[i+2]), d = chars.indexOf(input[i+3]);
-                    out += String.fromCharCode((a << 2) | (b >> 4));
-                    if (c !== -1 && c !== 64) out += String.fromCharCode(((b & 15) << 4) | (c >> 2));
-                    if (d !== -1 && d !== 64) out += String.fromCharCode(((c & 3) << 6) | d);
-                }
-                return out;
-            }
-        }).atob;
-        _maskFunction(globalThis.atob, 'atob');
-    }
-    const _origStringify = JSON.stringify;
-    if (!globalThis.btoa) {
-        globalThis.btoa = ({
-            btoa(s) {
-                if (arguments.length === 0) {
-                    throw new TypeError("Failed to execute 'btoa' on 'Window': 1 argument required, but only 0 present.");
-                }
-                const str = String(s);
-                for (let i = 0; i < str.length; i++) {
-                    if (str.charCodeAt(i) > 255) {
-                        throw new DOMException("Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range.", "InvalidCharacterError");
-                    }
-                }
-            const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-            let out = "";
-            for (let i = 0; i < str.length; i += 3) {
-                const a = str.charCodeAt(i), b = str.charCodeAt(i+1), c = str.charCodeAt(i+2);
-                out += chars[a >> 2] + chars[((a & 3) << 4) | (b >> 4)];
-                out += (isNaN(b) ? "=" : chars[((b & 15) << 2) | (c >> 6)]);
-                out += (isNaN(c) ? "=" : chars[c & 63]);
-            }
-            return out;
-        }
-        }).btoa;
-        _maskFunction(globalThis.btoa, 'btoa');
-    }
-
-    // Storage (localStorage / sessionStorage) is implemented natively via
-    // V8 named/indexed property interceptors in `webidl::storage` (Wave 2).
-
-    // MutationObserver, IntersectionObserver, and ResizeObserver (+ entries)
-    // are implemented natively in `webidl::observers` (Wave 2).
-
-    // requestIdleCallback stub
-    globalThis.requestIdleCallback = ({
-        requestIdleCallback(cb) {
-            return setTimeout(() => cb({ didTimeout: false, timeRemaining: () => 50 }), 1);
-        }
-    }).requestIdleCallback;
-    _maskFunction(globalThis.requestIdleCallback, 'requestIdleCallback');
-
-    globalThis.cancelIdleCallback = ({
-        cancelIdleCallback(id) {
-            return clearTimeout(id);
-        }
-    }).cancelIdleCallback;
-    _maskFunction(globalThis.cancelIdleCallback, 'cancelIdleCallback');
-
-    // window.getComputedStyle is implemented natively in `webidl::cssom` (Wave 3A).
+    // TextEncoder/TextDecoder (Wave 1), atob/btoa (Wave 5), Storage &
+    // MutationObserver/IntersectionObserver/ResizeObserver (Wave 2),
+    // requestIdleCallback/cancelIdleCallback (Wave 5), and getComputedStyle
+    // (Wave 3A) are installed natively in `webidl`.
 
     // XMLHttpRequest stub (built on fetch)
     // XMLHttpRequest — must extend EventTarget and expose the full Chrome
@@ -2749,23 +2625,8 @@
         set binaryType(v) {}
     };
 
-    // CloseEvent for WebSocket
-    if (!globalThis.CloseEvent) {
-        globalThis.CloseEvent = class CloseEvent extends Event {
-            constructor(type, options = {}) {
-                super(type, options);
-                this.code = options.code || 1000;
-                this.reason = options.reason || "";
-                this.wasClean = options.wasClean !== undefined ? options.wasClean : true;
-            }
-        };
-    }
-
-    // History + globalThis.history are implemented natively in
-    // `webidl::navigation` (Wave 2).
-
-    // MediaQueryList, MediaQueryListEvent, and window.matchMedia are
-    // implemented natively in `webidl::cssom` (Wave 3A, [Exposed=Window] only).
+    // CloseEvent (Wave 5), History (Wave 2), and MediaQueryList* (Wave 3A) are
+    // implemented natively in `webidl`.
 
         // --- window.open/close/postMessage ---
         globalThis.open = ({ open(url, target, features) { return null; } }).open;
@@ -2884,36 +2745,7 @@
     globalThis._customElementsRegistry = _customElementsRegistry;
 
     // Blob and File are installed natively by `webidl::blob` ahead of bootstrap.
-
-    // --- OffscreenCanvas ---
-    // Chrome since 69 ships OffscreenCanvas as a global. Its absence reads
-    // as a "not really Chrome" signal. We expose a minimal class
-    // that satisfies constructor checks and typeof checks; `getContext` is a
-    // no-op stub that returns null (the sensor VM falls through to fallback
-    // paths when null is returned).
-    if (!globalThis.OffscreenCanvas) {
-        class OffscreenCanvas {
-            constructor(width, height) {
-                this.width = width | 0;
-                this.height = height | 0;
-            }
-            getContext(_type, _opts) { return null; }
-            transferToImageBitmap() {
-                // Minimal ImageBitmap stub — not callable for real rendering.
-                return { width: this.width, height: this.height, close() {} };
-            }
-            convertToBlob(options) {
-                return Promise.resolve(new Blob([], { type: (options && options.type) || "image/png" }));
-            }
-        }
-        Object.defineProperty(OffscreenCanvas.prototype, Symbol.toStringTag, {
-            value: "OffscreenCanvas", configurable: true,
-        });
-        globalThis.OffscreenCanvas = OffscreenCanvas;
-    }
-
-    // File is installed natively by `webidl::blob` (inherits Blob).
-
+    // OffscreenCanvas is installed canonically by `canvas_bootstrap.js`.
     // IndexedDB (including __exportIndexedDB / __importIndexedDB) is installed by
     // js/indexeddb_bootstrap.js and mirrored onto _browser_oxide at the top of this file.
 
@@ -3980,60 +3812,7 @@
         _maskAsNative(globalThis, 'reportError');
     }
 
-    // ================================================================
-    // Touch / TouchEvent constructors — present in Chrome on all platforms.
-    // Desktop Chrome defines them even though touch isn't available.
-    // Some scripts check typeof Touch / typeof TouchEvent.
-    // ================================================================
-    if (!globalThis.Touch) {
-        globalThis.Touch = function Touch(init) {
-            if (!init || init.identifier === undefined || !init.target) {
-                throw new TypeError("Failed to construct 'Touch': required members identifier and target");
-            }
-            this.identifier = init.identifier;
-            this.target = init.target;
-            this.clientX = init.clientX || 0;
-            this.clientY = init.clientY || 0;
-            this.screenX = init.screenX || 0;
-            this.screenY = init.screenY || 0;
-            this.pageX = init.pageX || 0;
-            this.pageY = init.pageY || 0;
-            this.radiusX = init.radiusX || 0;
-            this.radiusY = init.radiusY || 0;
-            this.rotationAngle = init.rotationAngle || 0;
-            this.force = init.force || 0;
-            this.altitudeAngle = init.altitudeAngle || 0;
-            this.azimuthAngle = init.azimuthAngle || 0;
-            this.touchType = init.touchType || 'direct';
-        };
-        globalThis.Touch.prototype = Object.create(Object.prototype, {
-            constructor: { value: globalThis.Touch, configurable: true, writable: true },
-            [Symbol.toStringTag]: { value: "Touch", configurable: true },
-        });
-        _maskAsNative(globalThis.Touch);
-    }
-    if (!globalThis.TouchEvent) {
-        globalThis.TouchEvent = function TouchEvent(type, init) {
-            const base = new Event(type || 'touchstart', init || {});
-            base.touches = (init && init.touches) ? init.touches : new TouchList();
-            base.targetTouches = (init && init.targetTouches) ? init.targetTouches : new TouchList();
-            base.changedTouches = (init && init.changedTouches) ? init.changedTouches : new TouchList();
-            base.altKey = (init && init.altKey) || false;
-            base.ctrlKey = (init && init.ctrlKey) || false;
-            base.metaKey = (init && init.metaKey) || false;
-            base.shiftKey = (init && init.shiftKey) || false;
-            return base;
-        };
-        globalThis.TouchEvent.prototype = Object.create(Event.prototype, {
-            constructor: { value: globalThis.TouchEvent, configurable: true, writable: true },
-        });
-        _maskAsNative(globalThis.TouchEvent);
-    }
-    if (!globalThis.TouchList) {
-        globalThis.TouchList = function TouchList() { this.length = 0; };
-        globalThis.TouchList.prototype.item = function(i) { return this[i] || null; };
-        _maskAsNative(globalThis.TouchList);
-    }
+    // Touch, TouchList, and TouchEvent are installed natively by `webidl::events_ui` (Wave 5).
 
     // ================================================================
     // SharedArrayBuffer — only available with cross-origin isolation.
@@ -4598,50 +4377,8 @@
     //   (snapshot bootstraps with is_secure_context=true) and then
     //   stripped per-page in cleanup_bootstrap.js when the actual page
     //   URL is insecure.
-    // (Phase J) High-ROI Parity Gaps: VirtualKeyboard, DevicePosture, WindowControlsOverlay
-    {
-        class VirtualKeyboard extends EventTarget {
-            constructor() { super(); }
-            get boundingRect() { return { x: 0, y: 0, width: 0, height: 0 }; } // Avoid DOMRect dependency
-            get overlaysContent() { return false; }
-            show() {}
-            hide() {}
-        }
-        Object.defineProperty(VirtualKeyboard.prototype, Symbol.toStringTag, {
-            value: "VirtualKeyboard", configurable: true,
-        });
-        globalThis.VirtualKeyboard = VirtualKeyboard;
-        const _vk = new VirtualKeyboard();
-        _defNav('virtualKeyboard', () => _vk);
-    }
-
-    {
-        class DevicePosture extends EventTarget {
-            constructor() { super(); }
-            get type() { return "continuous"; }
-        }
-        Object.defineProperty(DevicePosture.prototype, Symbol.toStringTag, {
-            value: "DevicePosture", configurable: true,
-        });
-        globalThis.DevicePosture = DevicePosture;
-        const _dp = new DevicePosture();
-        _defNav('devicePosture', () => _dp);
-    }
-
-    {
-        class WindowControlsOverlay extends EventTarget {
-            constructor() { super(); }
-            get visible() { return false; }
-            getTitlebarAreaRect() { return { x: 0, y: 0, width: 0, height: 0 }; } // Avoid DOMRect dependency
-        }
-        Object.defineProperty(WindowControlsOverlay.prototype, Symbol.toStringTag, {
-            value: "WindowControlsOverlay", configurable: true,
-        });
-        globalThis.WindowControlsOverlay = WindowControlsOverlay;
-        const _wco = new WindowControlsOverlay();
-        _defNav('windowControlsOverlay', () => _wco);
-    }
-
+    // VirtualKeyboard, DevicePosture, and WindowControlsOverlay are installed
+    // above with [SecureContext] gating.
     Object.defineProperty(globalThis, 'external', {
         value: {
             AddSearchProvider() {},

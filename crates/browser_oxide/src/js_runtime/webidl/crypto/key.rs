@@ -379,3 +379,300 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .getter("usages", ck_get_usages)
         .finish();
 }
+
+// ---------------------------------------------------------------------------
+// Binary serialization / deserialization for `structuredClone(cryptoKey)`
+// ---------------------------------------------------------------------------
+
+const MAX_KEY_BLOB_LEN: usize = 64 * 1024;
+const MAX_KEY_USAGES: usize = 16;
+
+fn encode_hash(h: HashAlg) -> u8 {
+    match h {
+        HashAlg::Sha1 => 1,
+        HashAlg::Sha256 => 2,
+        HashAlg::Sha384 => 3,
+        HashAlg::Sha512 => 4,
+    }
+}
+
+fn decode_hash(tag: u8) -> Option<HashAlg> {
+    match tag {
+        1 => Some(HashAlg::Sha1),
+        2 => Some(HashAlg::Sha256),
+        3 => Some(HashAlg::Sha384),
+        4 => Some(HashAlg::Sha512),
+        _ => None,
+    }
+}
+
+fn encode_curve(c: NamedCurve) -> u8 {
+    match c {
+        NamedCurve::P256 => 1,
+        NamedCurve::P384 => 2,
+        NamedCurve::P521 => 3,
+    }
+}
+
+fn decode_curve(tag: u8) -> Option<NamedCurve> {
+    match tag {
+        1 => Some(NamedCurve::P256),
+        2 => Some(NamedCurve::P384),
+        3 => Some(NamedCurve::P521),
+        _ => None,
+    }
+}
+
+fn push_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> Option<()> {
+    let len = u32::try_from(bytes.len()).ok()?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(bytes);
+    Some(())
+}
+
+fn read_u8(cur: &mut &[u8]) -> Option<u8> {
+    let (&b, rest) = cur.split_first()?;
+    *cur = rest;
+    Some(b)
+}
+
+fn read_u32(cur: &mut &[u8]) -> Option<u32> {
+    if cur.len() < 4 {
+        return None;
+    }
+    let (head, rest) = cur.split_at(4);
+    *cur = rest;
+    Some(u32::from_le_bytes([head[0], head[1], head[2], head[3]]))
+}
+
+fn read_bytes<'a>(cur: &mut &'a [u8], max_len: usize) -> Option<&'a [u8]> {
+    let len = read_u32(cur)? as usize;
+    if len > max_len || cur.len() < len {
+        return None;
+    }
+    let (head, rest) = cur.split_at(len);
+    *cur = rest;
+    Some(head)
+}
+
+/// Serialize a native `CryptoKey`'s internal Rust state into a self-contained
+/// byte buffer for `structuredClone` (preserving non-extractable keys,
+/// algorithm metadata, usages, and raw/DER key material).
+pub(crate) fn serialize_crypto_key(
+    scope: &v8::PinScope,
+    val: v8::Local<v8::Value>,
+) -> Option<Vec<u8>> {
+    let state = WebIdlStore::with_state::<CryptoKeyState, _>(
+        scope,
+        val,
+        InterfaceId::CryptoKey,
+        Clone::clone,
+    )?;
+    let mut out = Vec::with_capacity(128);
+    out.push(1u8); // format version
+    out.push(match state.key_type {
+        KeyType::Secret => 0,
+        KeyType::Public => 1,
+        KeyType::Private => 2,
+    });
+    out.push(u8::from(state.extractable));
+
+    match &state.algorithm {
+        KeyAlgorithm::Aes { name, length } => {
+            out.push(1);
+            out.push(match *name {
+                "AES-GCM" => 1,
+                "AES-CBC" => 2,
+                "AES-CTR" => 3,
+                "AES-KW" => 4,
+                _ => return None,
+            });
+            out.extend_from_slice(&length.to_le_bytes());
+        }
+        KeyAlgorithm::Hmac { hash, length } => {
+            out.push(2);
+            out.push(encode_hash(*hash));
+            out.extend_from_slice(&length.to_le_bytes());
+        }
+        KeyAlgorithm::Pbkdf2 => out.push(3),
+        KeyAlgorithm::Hkdf => out.push(4),
+        KeyAlgorithm::Ec { name, named_curve } => {
+            out.push(5);
+            out.push(match *name {
+                "ECDSA" => 1,
+                "ECDH" => 2,
+                _ => return None,
+            });
+            out.push(encode_curve(*named_curve));
+        }
+        KeyAlgorithm::Rsa {
+            name,
+            modulus_length,
+            public_exponent,
+            hash,
+        } => {
+            out.push(6);
+            out.push(match *name {
+                "RSASSA-PKCS1-v1_5" => 1,
+                "RSA-PSS" => 2,
+                "RSA-OAEP" => 3,
+                _ => return None,
+            });
+            out.extend_from_slice(&modulus_length.to_le_bytes());
+            out.push(encode_hash(*hash));
+            push_bytes(&mut out, public_exponent)?;
+        }
+        KeyAlgorithm::Ed25519 => out.push(7),
+    }
+
+    let ulen = u32::try_from(state.usages.len()).ok()?;
+    out.extend_from_slice(&ulen.to_le_bytes());
+    for u in &state.usages {
+        push_bytes(&mut out, u.as_bytes())?;
+    }
+
+    match &state.material {
+        KeyMaterial::Raw(b) => {
+            out.push(1);
+            push_bytes(&mut out, b)?;
+        }
+        KeyMaterial::EcPrivateDer(b) => {
+            out.push(2);
+            push_bytes(&mut out, b)?;
+        }
+        KeyMaterial::EcPublicDer { curve, der } => {
+            out.push(3);
+            out.push(encode_curve(*curve));
+            push_bytes(&mut out, der)?;
+        }
+        KeyMaterial::RsaPrivateDer(b) => {
+            out.push(4);
+            push_bytes(&mut out, b)?;
+        }
+        KeyMaterial::RsaPublicDer(b) => {
+            out.push(5);
+            push_bytes(&mut out, b)?;
+        }
+        KeyMaterial::Ed25519PrivateSeed(b) => {
+            out.push(6);
+            push_bytes(&mut out, b)?;
+        }
+        KeyMaterial::Ed25519PublicRaw(b) => {
+            out.push(7);
+            push_bytes(&mut out, b)?;
+        }
+    }
+
+    Some(out)
+}
+
+/// Reconstruct a native `CryptoKey` instance from bytes produced by
+/// [`serialize_crypto_key`].
+pub(crate) fn deserialize_crypto_key<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bytes: &[u8],
+) -> Option<v8::Local<'s, v8::Object>> {
+    let mut cur = bytes;
+    if read_u8(&mut cur)? != 1 {
+        return None;
+    }
+    let key_type = match read_u8(&mut cur)? {
+        0 => KeyType::Secret,
+        1 => KeyType::Public,
+        2 => KeyType::Private,
+        _ => return None,
+    };
+    let extractable = match read_u8(&mut cur)? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let algorithm = match read_u8(&mut cur)? {
+        1 => {
+            let name = match read_u8(&mut cur)? {
+                1 => "AES-GCM",
+                2 => "AES-CBC",
+                3 => "AES-CTR",
+                4 => "AES-KW",
+                _ => return None,
+            };
+            let length = read_u32(&mut cur)?;
+            KeyAlgorithm::Aes { name, length }
+        }
+        2 => {
+            let hash = decode_hash(read_u8(&mut cur)?)?;
+            let length = read_u32(&mut cur)?;
+            KeyAlgorithm::Hmac { hash, length }
+        }
+        3 => KeyAlgorithm::Pbkdf2,
+        4 => KeyAlgorithm::Hkdf,
+        5 => {
+            let name = match read_u8(&mut cur)? {
+                1 => "ECDSA",
+                2 => "ECDH",
+                _ => return None,
+            };
+            let named_curve = decode_curve(read_u8(&mut cur)?)?;
+            KeyAlgorithm::Ec { name, named_curve }
+        }
+        6 => {
+            let name = match read_u8(&mut cur)? {
+                1 => "RSASSA-PKCS1-v1_5",
+                2 => "RSA-PSS",
+                3 => "RSA-OAEP",
+                _ => return None,
+            };
+            let modulus_length = read_u32(&mut cur)?;
+            let hash = decode_hash(read_u8(&mut cur)?)?;
+            let public_exponent = read_bytes(&mut cur, 64)?.to_vec();
+            KeyAlgorithm::Rsa {
+                name,
+                modulus_length,
+                public_exponent,
+                hash,
+            }
+        }
+        7 => KeyAlgorithm::Ed25519,
+        _ => return None,
+    };
+
+    let usage_count = read_u32(&mut cur)? as usize;
+    if usage_count > MAX_KEY_USAGES {
+        return None;
+    }
+    let mut usages = Vec::with_capacity(usage_count);
+    for _ in 0..usage_count {
+        let s = std::str::from_utf8(read_bytes(&mut cur, 64)?).ok()?;
+        usages.push(s.to_string());
+    }
+
+    let material = match read_u8(&mut cur)? {
+        1 => KeyMaterial::Raw(read_bytes(&mut cur, MAX_KEY_BLOB_LEN)?.to_vec()),
+        2 => KeyMaterial::EcPrivateDer(read_bytes(&mut cur, MAX_KEY_BLOB_LEN)?.to_vec()),
+        3 => {
+            let curve = decode_curve(read_u8(&mut cur)?)?;
+            let der = read_bytes(&mut cur, MAX_KEY_BLOB_LEN)?.to_vec();
+            KeyMaterial::EcPublicDer { curve, der }
+        }
+        4 => KeyMaterial::RsaPrivateDer(read_bytes(&mut cur, MAX_KEY_BLOB_LEN)?.to_vec()),
+        5 => KeyMaterial::RsaPublicDer(read_bytes(&mut cur, MAX_KEY_BLOB_LEN)?.to_vec()),
+        6 => KeyMaterial::Ed25519PrivateSeed(read_bytes(&mut cur, MAX_KEY_BLOB_LEN)?.to_vec()),
+        7 => KeyMaterial::Ed25519PublicRaw(read_bytes(&mut cur, MAX_KEY_BLOB_LEN)?.to_vec()),
+        _ => return None,
+    };
+
+    if !cur.is_empty() {
+        return None;
+    }
+
+    new_crypto_key(
+        scope,
+        CryptoKeyState {
+            key_type,
+            extractable,
+            algorithm,
+            usages,
+            material,
+        },
+    )
+}

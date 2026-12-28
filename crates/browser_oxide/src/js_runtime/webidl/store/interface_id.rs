@@ -152,6 +152,42 @@ pub enum InterfaceId {
 
     // === Canvas Path2D (120, Window + Worker) ===
     Path2D = 120,
+
+    // === Wave 5: ImageBitmap & UI/DOM Events (121..=151) ===
+    // [Exposed=(Window,Worker)] (121..=124)
+    ImageBitmap = 121,
+    ProgressEvent = 122,
+    CloseEvent = 123,
+    SecurityPolicyViolationEvent = 124,
+
+    // [Exposed=Window] (125..=151)
+    UiEvent = 125,
+    MouseEvent = 126,
+    PointerEvent = 127,
+    WheelEvent = 128,
+    DragEvent = 129,
+    KeyboardEvent = 130,
+    InputEvent = 131,
+    FocusEvent = 132,
+    CompositionEvent = 133,
+    Touch = 134,
+    TouchList = 135,
+    TouchEvent = 136,
+    AnimationEvent = 137,
+    TransitionEvent = 138,
+    ClipboardEvent = 139,
+    HashChangeEvent = 140,
+    PopStateEvent = 141,
+    PageTransitionEvent = 142,
+    SubmitEvent = 143,
+    FormDataEvent = 144,
+    ToggleEvent = 145,
+    BeforeUnloadEvent = 146,
+    DeviceMotionEvent = 147,
+    DeviceMotionEventAcceleration = 148,
+    DeviceMotionEventRotationRate = 149,
+    DeviceOrientationEvent = 150,
+    IdleDeadline = 151,
 }
 
 impl InterfaceId {
@@ -278,6 +314,37 @@ impl InterfaceId {
             118 => Some(Self::SubtleCrypto),
             119 => Some(Self::CryptoKey),
             120 => Some(Self::Path2D),
+            121 => Some(Self::ImageBitmap),
+            122 => Some(Self::ProgressEvent),
+            123 => Some(Self::CloseEvent),
+            124 => Some(Self::SecurityPolicyViolationEvent),
+            125 => Some(Self::UiEvent),
+            126 => Some(Self::MouseEvent),
+            127 => Some(Self::PointerEvent),
+            128 => Some(Self::WheelEvent),
+            129 => Some(Self::DragEvent),
+            130 => Some(Self::KeyboardEvent),
+            131 => Some(Self::InputEvent),
+            132 => Some(Self::FocusEvent),
+            133 => Some(Self::CompositionEvent),
+            134 => Some(Self::Touch),
+            135 => Some(Self::TouchList),
+            136 => Some(Self::TouchEvent),
+            137 => Some(Self::AnimationEvent),
+            138 => Some(Self::TransitionEvent),
+            139 => Some(Self::ClipboardEvent),
+            140 => Some(Self::HashChangeEvent),
+            141 => Some(Self::PopStateEvent),
+            142 => Some(Self::PageTransitionEvent),
+            143 => Some(Self::SubmitEvent),
+            144 => Some(Self::FormDataEvent),
+            145 => Some(Self::ToggleEvent),
+            146 => Some(Self::BeforeUnloadEvent),
+            147 => Some(Self::DeviceMotionEvent),
+            148 => Some(Self::DeviceMotionEventAcceleration),
+            149 => Some(Self::DeviceMotionEventRotationRate),
+            150 => Some(Self::DeviceOrientationEvent),
+            151 => Some(Self::IdleDeadline),
             _ => None,
         }
     }
@@ -406,6 +473,37 @@ impl InterfaceId {
             Self::SubtleCrypto => "SubtleCrypto",
             Self::CryptoKey => "CryptoKey",
             Self::Path2D => "Path2D",
+            Self::ImageBitmap => "ImageBitmap",
+            Self::ProgressEvent => "ProgressEvent",
+            Self::CloseEvent => "CloseEvent",
+            Self::SecurityPolicyViolationEvent => "SecurityPolicyViolationEvent",
+            Self::UiEvent => "UIEvent",
+            Self::MouseEvent => "MouseEvent",
+            Self::PointerEvent => "PointerEvent",
+            Self::WheelEvent => "WheelEvent",
+            Self::DragEvent => "DragEvent",
+            Self::KeyboardEvent => "KeyboardEvent",
+            Self::InputEvent => "InputEvent",
+            Self::FocusEvent => "FocusEvent",
+            Self::CompositionEvent => "CompositionEvent",
+            Self::Touch => "Touch",
+            Self::TouchList => "TouchList",
+            Self::TouchEvent => "TouchEvent",
+            Self::AnimationEvent => "AnimationEvent",
+            Self::TransitionEvent => "TransitionEvent",
+            Self::ClipboardEvent => "ClipboardEvent",
+            Self::HashChangeEvent => "HashChangeEvent",
+            Self::PopStateEvent => "PopStateEvent",
+            Self::PageTransitionEvent => "PageTransitionEvent",
+            Self::SubmitEvent => "SubmitEvent",
+            Self::FormDataEvent => "FormDataEvent",
+            Self::ToggleEvent => "ToggleEvent",
+            Self::BeforeUnloadEvent => "BeforeUnloadEvent",
+            Self::DeviceMotionEvent => "DeviceMotionEvent",
+            Self::DeviceMotionEventAcceleration => "DeviceMotionEventAcceleration",
+            Self::DeviceMotionEventRotationRate => "DeviceMotionEventRotationRate",
+            Self::DeviceOrientationEvent => "DeviceOrientationEvent",
+            Self::IdleDeadline => "IdleDeadline",
         }
     }
 
@@ -419,7 +517,30 @@ impl InterfaceId {
             | Self::StorageEvent
             | Self::MediaQueryListEvent
             | Self::OfflineAudioCompletionEvent
-            | Self::SpeechSynthesisEvent => Some(Self::Event),
+            | Self::SpeechSynthesisEvent
+            | Self::ProgressEvent
+            | Self::CloseEvent
+            | Self::SecurityPolicyViolationEvent
+            | Self::UiEvent
+            | Self::AnimationEvent
+            | Self::TransitionEvent
+            | Self::ClipboardEvent
+            | Self::HashChangeEvent
+            | Self::PopStateEvent
+            | Self::PageTransitionEvent
+            | Self::SubmitEvent
+            | Self::FormDataEvent
+            | Self::ToggleEvent
+            | Self::BeforeUnloadEvent
+            | Self::DeviceMotionEvent
+            | Self::DeviceOrientationEvent => Some(Self::Event),
+            Self::MouseEvent
+            | Self::KeyboardEvent
+            | Self::InputEvent
+            | Self::FocusEvent
+            | Self::CompositionEvent
+            | Self::TouchEvent => Some(Self::UiEvent),
+            Self::PointerEvent | Self::WheelEvent | Self::DragEvent => Some(Self::MouseEvent),
             Self::AbortSignal
             | Self::FileReader
             | Self::MessagePort
@@ -469,7 +590,7 @@ impl InterfaceId {
     /// Returns `true` iff this interface is `[Exposed=Window]` only and must
     /// NOT be installed into `DedicatedWorkerGlobalScope`.
     pub const fn is_window_only(self) -> bool {
-        matches!(self as i32, 49..=101)
+        matches!(self as i32, 49..=101 | 125..=151)
             || matches!(
                 self,
                 Self::History

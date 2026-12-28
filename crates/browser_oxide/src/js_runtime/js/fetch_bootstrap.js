@@ -387,11 +387,6 @@
     }
 
     Promise.resolve().then(_drainCspViolations);
-    if (typeof setTimeout === "function") {
-        setTimeout(_drainCspViolations, 0);
-        setTimeout(_drainCspViolations, 50);
-        setTimeout(_drainCspViolations, 250);
-    }
     Object.defineProperty(globalThis, "__drainCspViolations", {
         value: _drainCspViolations, enumerable: false, configurable: true,
     });

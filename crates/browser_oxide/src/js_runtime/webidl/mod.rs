@@ -12,13 +12,16 @@ pub mod audio;
 pub mod blob;
 pub mod builder;
 pub mod canvas;
+pub mod clone_encoding;
 pub mod collections;
+pub mod console;
 pub mod crypto;
 pub mod cssom;
 pub mod dom;
 pub mod dom_exception;
 pub mod encoding;
 pub mod events;
+pub mod events_ui;
 pub mod fetch_types;
 pub mod form_data;
 pub mod geometry;
@@ -32,6 +35,7 @@ pub mod speech;
 pub mod storage;
 pub mod store;
 pub mod streams;
+pub mod timers;
 pub mod url;
 pub mod url_search_params;
 
@@ -117,6 +121,18 @@ pub fn install_wave4(scope: &mut v8::PinScope, _is_worker: bool) {
     streams::install(scope);
     crypto::install(scope);
     canvas::install_path2d(scope);
+}
+
+/// Build and register all Wave 5 native WebIDL interfaces and globals
+/// (`console`, Timers + `IdleDeadline`, `structuredClone` / `atob` / `btoa` /
+/// `ImageBitmap` / `createImageBitmap`, and the full UI & DOM `Event`
+/// hierarchy) into the current context.
+pub fn install_wave5(scope: &mut v8::PinScope, is_worker: bool) {
+    WebIdlStore::ensure(scope);
+    console::install(scope);
+    timers::install(scope, is_worker);
+    clone_encoding::install(scope);
+    events_ui::install(scope, is_worker);
 }
 
 /// Install all already-registered Wave 1 native WebIDL constructors into the
@@ -284,6 +300,8 @@ fn chained_reset_dom_registries_cb<'s>(
 /// `SpeechSynthesis`) when a pooled `Page` is reset for warm reuse.
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     events::reset_for_reuse(scope);
+    console::reset_for_reuse(scope);
+    timers::reset_for_reuse(scope);
     navigation::reset_for_reuse(scope);
     observers::reset_for_reuse(scope);
     performance::reset_for_reuse(scope);

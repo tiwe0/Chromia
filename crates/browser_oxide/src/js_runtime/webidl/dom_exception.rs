@@ -211,8 +211,11 @@ fn link_error_prototype(scope: &mut v8::PinScope) {
     let _ = proto.set_prototype(scope, err_proto);
 }
 
-/// Construct a native `DOMException` instance directly from Rust.
-pub fn new_dom_exception<'s>(
+/// Construct a native `DOMException` instance directly from Rust without
+/// invoking JS (`Error.captureStackTrace`). Safe to call inside V8
+/// `DisallowJavascriptExecutionScope` callbacks such as `ValueSerializer` /
+/// `ValueDeserializer` host-object hooks.
+pub(crate) fn new_dom_exception_no_stack<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     message: &str,
     name: &str,
@@ -222,7 +225,28 @@ pub fn new_dom_exception<'s>(
         message: message.to_string(),
         code: legacy_code_for_name(name),
     };
-    let obj = WebIdlStore::new_instance(scope, InterfaceId::DomException, state)?;
+    WebIdlStore::new_instance(scope, InterfaceId::DomException, state)
+}
+
+/// Read `(name, message)` directly from a native `DOMException`'s internal
+/// Rust state without invoking JS property getters (safe inside V8
+/// `DisallowJavascriptExecutionScope`).
+pub(crate) fn dom_exception_parts(
+    scope: &v8::PinScope,
+    val: v8::Local<v8::Value>,
+) -> Option<(String, String)> {
+    WebIdlStore::with_state::<DomExceptionState, _>(scope, val, InterfaceId::DomException, |st| {
+        (st.name.clone(), st.message.clone())
+    })
+}
+
+/// Construct a native `DOMException` instance directly from Rust.
+pub fn new_dom_exception<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    message: &str,
+    name: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let obj = new_dom_exception_no_stack(scope, message, name)?;
     capture_stack(scope, obj, None);
     Some(obj)
 }

@@ -27,6 +27,7 @@ use boring2::nid::Nid;
 use deno_core::v8;
 
 pub use crypto_obj::{apply_secure_context, install, reset_for_reuse};
+pub(crate) use key::{deserialize_crypto_key, serialize_crypto_key};
 
 /// Upper bound (1 MiB = 8,388,608 bits) on single-call derived/generated key
 /// output (`PBKDF2` `deriveBits`, `HMAC` `generateKey`/`deriveKey`) to prevent

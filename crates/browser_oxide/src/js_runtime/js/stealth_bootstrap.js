@@ -156,25 +156,5 @@
     // self-corrected to Chrome's canonical shape.
     try { _maskFunction(eval, 'eval'); } catch (_) {}
 
-    // Native-mask every console method. console_bootstrap.js is
-    // concatenated BEFORE this file in the V8 snapshot (snapshot.rs),
-    // so it could not call _maskAsNative itself (undefined then) —
-    // `globalThis.console` already exists here, and _maskAsNative is
-    // now defined, so this is the correct place. Some scripts dump
-    // `console.<method>.toString()` for all ~19 methods; without masking,
-    // ours would leak `log(...args) { core.ops.op_console_log(...) }`,
-    // which differs from real Chrome. Real Chrome returns
-    // `function log() { [native code] }` for every console method.
-    try {
-        if (globalThis.console) {
-            _maskAsNative(
-                globalThis.console,
-                'log', 'warn', 'error', 'info', 'debug', 'dir', 'dirxml',
-                'trace', 'group', 'groupCollapsed', 'groupEnd', 'clear',
-                'count', 'countReset', 'assert', 'table', 'time',
-                'timeLog', 'timeEnd',
-            );
-        }
-    } catch (_) {}
-
+    // `console` and all its methods are installed natively by `webidl::console` (Wave 5).
 })(globalThis);

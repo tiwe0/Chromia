@@ -363,11 +363,6 @@
             // split the secondary into a distinct delegator/subclass
             // (more Chrome-faithful; zero behavior change).
             try {
-                if (typeof globalThis.clearTimeout === 'function'
-                    && globalThis.clearInterval === globalThis.clearTimeout) {
-                    const _ct = globalThis.clearTimeout;
-                    globalThis.clearInterval = { clearInterval(id) { return _ct(id); } }.clearInterval;
-                }
                 if (typeof globalThis.scrollTo === 'function'
                     && globalThis.scroll === globalThis.scrollTo) {
                     const _st = globalThis.scrollTo;
@@ -377,20 +372,9 @@
 
             // Native NON-constructor functions must have NO own
             // `prototype` and must be non-constructable (`new fetch()`
-            // throws in Chrome). A CLEAN production probe
-            // (the challenge-vendor native-fn-shape clean probe — no capture shim)
-            // confirmed setTimeout/setInterval/clearTimeout/
-            // clearInterval/queueMicrotask/structuredClone are plain
-            // `function` decls → carry `.prototype` + are
-            // constructable (a real-browser inconsistency).
-            // `function f(){}`'s `.prototype` is non-configurable so
-            // `delete` fails — the only fix is to REPLACE with a
-            // method-shorthand (`{[k](){}}[k]`): no `.prototype`,
-            // non-constructable, name===k. Forwarding wrapper
-            // preserves behavior (none use `this`/`new`). Only the
-            // probe-confirmed-broken set is touched; already-correct
-            // async/shorthand natives (fetch/atob/btoa/scrollTo/
-            // reportError/console.*) are left alone.
+            // throws in Chrome). Timers, queueMicrotask, and structuredClone
+            // are now genuine native V8 functions (Wave 5); keep `_natMethod`
+            // for `chrome.app.*`.
             const _natMethod = (holder, key, nm) => {
                 try {
                     const o = holder && holder[key];
@@ -404,10 +388,6 @@
                     try { holder[key] = w; } catch (_e2) {}
                 } catch (_e2) {}
             };
-            for (const _k of ['setTimeout', 'setInterval', 'clearTimeout',
-                'clearInterval', 'queueMicrotask', 'structuredClone']) {
-                _natMethod(globalThis, _k);
-            }
             try {
                 const _ca = globalThis.chrome && globalThis.chrome.app;
                 if (_ca) {
@@ -418,39 +398,26 @@
                 }
             } catch (_e) {}
 
-            // (chrome.app.* are handled by _natMethod above — it both
-            // native-masks toString [otherwise a probe would leak
-            // "function getDetails() { return null; }"] and removes the
-            // illegal `.prototype`/constructability.)
             // JS-defined globals that must serialize as `[native code]`
-            // (Wave 1/2/3A/3B/4 native V8 WebIDL constructors are already native).
+            // (Wave 1/2/3A/3B/4/5 native V8 WebIDL constructors & globals are already native).
             const _sfcNames = [
                 ['webkitMediaStream', 'MediaStream'],
                 ['webkitRTCPeerConnection', 'RTCPeerConnection'],
-                'fetch', 'clearTimeout', 'clearInterval', 'setTimeout',
-                'setInterval', 'TouchEvent', 'OffscreenCanvas',
+                'fetch', 'OffscreenCanvas',
                 'Bluetooth', 'StorageManager', 'scrollTo', 'scroll', 'scrollBy',
                 'Worker', 'SharedWorker', 'ServiceWorker', 'WorkerGlobalScope',
                 'DedicatedWorkerGlobalScope', 'SharedWorkerGlobalScope',
-                'WorkerNavigator', 'WorkerLocation', 'ImageBitmap',
-                'ReportingObserver', 'BroadcastChannel', 'EventSource', 'CloseEvent',
+                'WorkerNavigator', 'WorkerLocation',
+                'ReportingObserver', 'BroadcastChannel', 'EventSource',
                 'FileList', 'RTCPeerConnection', 'PressureObserver',
-                'InputDeviceCapabilities', 'MediaSession', 'Touch', 'TouchList',
+                'InputDeviceCapabilities', 'MediaSession',
                 'EyeDropper', 'XMLHttpRequest', 'XMLHttpRequestUpload',
                 'WebSocket', 'Notification', 'Image', 'Audio',
-                'createImageBitmap', 'structuredClone', 'queueMicrotask',
-                'reportError', 'atob', 'btoa', 'MediaStream',
+                'reportError', 'MediaStream',
                 'MediaStreamTrack', 'MediaRecorder',
                 // WebGL / Canvas context constructors
                 'WebGLRenderingContext', 'WebGL2RenderingContext',
                 'CanvasRenderingContext2D', 'WebGLContextEvent',
-                // JS-defined Event subclasses from event_bootstrap.js
-                'UIEvent', 'MouseEvent', 'KeyboardEvent', 'InputEvent',
-                'FocusEvent', 'PointerEvent', 'WheelEvent', 'ProgressEvent',
-                'AnimationEvent', 'TransitionEvent', 'ClipboardEvent',
-                'PopStateEvent', 'HashChangeEvent', 'PageTransitionEvent',
-                'BeforeUnloadEvent', 'DragEvent', 'SecurityPolicyViolationEvent',
-                'CompositionEvent', 'DeviceMotionEvent', 'DeviceOrientationEvent',
             ];
             for (const _e of _sfcNames) {
                 try {
@@ -544,6 +511,10 @@
         '__bo_cssom_factories',
         '__bo_bind_cssom_factories',
         '__bo_crypto_set_secure',
+        '__bo_wire_serialize',
+        '__bo_wire_deserialize',
+        '__bo_bind_wire_serialize',
+        '__bo_bind_wire_deserialize',
     ];
 
     // Ensure snapshot-baked SharedWorker inherits post-snapshot native EventTarget.
@@ -565,8 +536,8 @@
             'getComputedStyle', 'getSelection', 'matchMedia', 'alert', 
             'confirm', 'prompt', 'print', 'stop', 'open', 
             'focus', 'blur', 'moveBy', 'moveTo', 'resizeBy', 'resizeTo', 
-            'scroll', 'scrollBy', 'scrollTo', 'requestAnimationFrame', 
-            'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback',
+            'scroll', 'scrollBy', 'scrollTo', 'webkitRequestAnimationFrame',
+            'webkitCancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback',
             // Constructors
             'Node', 'Element', 'HTMLElement', 'SVGElement', 'HTMLDocument', 'Document',
             'HTMLTemplateElement', 'HTMLIFrameElement', 'DOMStringMap', 'ShadowRoot',

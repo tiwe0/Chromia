@@ -137,8 +137,6 @@ pub fn get_snapshot() -> &'static [u8] {
 
         // Execute bootstrap JS
         const BOOTSTRAP_JS: &str = concat!(
-            include_str!("js/console_bootstrap.js"),
-            "\n",
             include_str!("js/stealth_bootstrap.js"),
             "\n",
             include_str!("js/interfaces_bootstrap.js"),
@@ -149,17 +147,11 @@ pub fn get_snapshot() -> &'static [u8] {
             "\n",
             include_str!("js/fetch_bootstrap.js"),
             "\n",
-            include_str!("js/timer_bootstrap.js"),
-            "\n",
             include_str!("js/dom_bootstrap.js"),
-            "\n",
-            include_str!("js/event_bootstrap.js"),
             "\n",
             include_str!("js/canvas_bootstrap.js"),
             "\n",
             include_str!("js/window_bootstrap.js"),
-            "\n",
-            include_str!("js/structured_clone.js"),
             "\n",
             include_str!("js/spa_compat_bootstrap.js"),
         );

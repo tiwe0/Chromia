@@ -272,6 +272,20 @@ impl WebIdlStore {
         Some(obj)
     }
 
+    /// Read the exact [`InterfaceId`] brand from `val`'s internal field 0
+    /// without requiring an expected base interface (useful for generic host
+    /// object detection in `ValueSerializerImpl::is_host_object`).
+    pub fn interface_of(scope: &v8::PinScope, val: v8::Local<v8::Value>) -> Option<InterfaceId> {
+        let obj = v8::Local::<v8::Object>::try_from(val).ok()?;
+        if obj.internal_field_count() < INTERNAL_FIELD_COUNT {
+            return None;
+        }
+        let raw_id = obj.get_internal_field(scope, FIELD_INTERFACE_ID)?;
+        let id_val = v8::Local::<v8::Value>::try_from(raw_id).ok()?;
+        let id_int = v8::Local::<v8::Integer>::try_from(id_val).ok()?;
+        InterfaceId::from_i32(i32::try_from(id_int.value()).ok()?)
+    }
+
     /// Read `(InterfaceId, handle_id)` from `val`'s internal fields if `val`
     /// is an object whose brand is `expected` or a subtype of `expected`.
     pub fn unwrap_handle(

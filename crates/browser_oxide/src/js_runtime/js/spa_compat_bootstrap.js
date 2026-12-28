@@ -19,7 +19,7 @@
     const _unrefOp = (typeof Deno !== "undefined" && Deno.core && typeof Deno.core.unrefOpPromise === "function")
         ? Deno.core.unrefOpPromise
         : null;
-    const _bgSetTimeout = typeof globalThis.__bgSetTimeout === "function" ? globalThis.__bgSetTimeout : null;
+    let _bgSetTimeout = typeof globalThis.__bgSetTimeout === "function" ? globalThis.__bgSetTimeout : null;
     const _maskFn = typeof globalThis._maskFunction === "function" ? globalThis._maskFunction : null;
 
     if (!globalThis._browser_oxide) {
@@ -36,6 +36,33 @@
     if (typeof _setCurrentScript === "function") _bo._setCurrentScript = _setCurrentScript;
     if (_domInternal._baseUrl && !_bo._baseUrl) _bo._baseUrl = _domInternal._baseUrl;
     _bo.__pendingScripts = 0;
+
+    // Bind native Wave 5 wire serializer/deserializer (works in both non-snapshot
+    // startup and post-snapshot restore via one-shot `__bo_bind_wire_*` hooks).
+    if (typeof globalThis.__bo_wire_serialize === "function") {
+        _bo.serializeForWire = globalThis.__bo_wire_serialize;
+        try { delete globalThis.__bo_wire_serialize; } catch (_) {}
+    } else {
+        Object.defineProperty(globalThis, "__bo_bind_wire_serialize", {
+            value(fn) {
+                if (typeof fn === "function") _bo.serializeForWire = fn;
+                try { delete globalThis.__bo_bind_wire_serialize; } catch (_) {}
+            },
+            configurable: true, enumerable: false, writable: true,
+        });
+    }
+    if (typeof globalThis.__bo_wire_deserialize === "function") {
+        _bo.deserializeFromWire = globalThis.__bo_wire_deserialize;
+        try { delete globalThis.__bo_wire_deserialize; } catch (_) {}
+    } else {
+        Object.defineProperty(globalThis, "__bo_bind_wire_deserialize", {
+            value(fn) {
+                if (typeof fn === "function") _bo.deserializeFromWire = fn;
+                try { delete globalThis.__bo_bind_wire_deserialize; } catch (_) {}
+            },
+            configurable: true, enumerable: false, writable: true,
+        });
+    }
 
     // ------------------------------------------------------------------
     // 1. Dynamic <script> events (single-fire) & dynamic ES module loader
@@ -266,8 +293,10 @@
                         try { _unrefOp(p); } catch (_) {}
                     }
                 };
-                if (_bgSetTimeout) {
-                    _bgSetTimeout(unrefLater, 250);
+                const bg = _bgSetTimeout
+                    || (typeof globalThis.__bgSetTimeout === "function" ? (_bgSetTimeout = globalThis.__bgSetTimeout) : null);
+                if (bg) {
+                    bg(unrefLater, 250);
                 } else {
                     try { _unrefOp(p); } catch (_) {}
                 }

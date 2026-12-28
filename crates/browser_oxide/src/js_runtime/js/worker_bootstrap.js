@@ -6,7 +6,16 @@
 
 ((globalThis) => {
     const ops = Deno.core.ops;
-    const _browser_oxide = globalThis.__browser_oxide;
+    const _wireSerialize = typeof globalThis.__bo_wire_serialize === "function"
+        ? globalThis.__bo_wire_serialize
+        : null;
+    const _wireDeserialize = typeof globalThis.__bo_wire_deserialize === "function"
+        ? globalThis.__bo_wire_deserialize
+        : null;
+    try {
+        delete globalThis.__bo_wire_serialize;
+        delete globalThis.__bo_wire_deserialize;
+    } catch (_) {}
 
     // Helper: read from stealth profile or use default
     const _p = (key, fallback) => {
@@ -322,11 +331,7 @@
         }
         let wire;
         try {
-            wire =
-                (_browser_oxide &&
-                    _browser_oxide.serializeForWire &&
-                    _browser_oxide.serializeForWire(message)) ||
-                message;
+            wire = _wireSerialize ? _wireSerialize(message) : message;
         } catch (e) {
             // DataCloneError — propagate.
             throw e;
@@ -365,10 +370,8 @@
             } catch (e) {
                 continue;
             }
-            const deserializer =
-                _browser_oxide && _browser_oxide.deserializeFromWire;
-            const data = deserializer
-                ? deserializer(payload && payload.data)
+            const data = _wireDeserialize
+                ? _wireDeserialize(payload && payload.data)
                 : payload && payload.data;
             const event = {
                 type: "message",

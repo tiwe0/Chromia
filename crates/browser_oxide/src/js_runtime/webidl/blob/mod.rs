@@ -56,6 +56,14 @@ pub fn file_name(scope: &mut v8::PinScope, val: v8::Local<v8::Value>) -> Option<
     st.file_meta.as_ref().map(|m| m.name.clone())
 }
 
+/// Read the `lastModified` timestamp directly from a native `File`'s internal
+/// Rust state without invoking JS property getters.
+pub(crate) fn file_last_modified(scope: &v8::PinScope, val: v8::Local<v8::Value>) -> Option<f64> {
+    let rc = WebIdlStore::clone_rc::<BlobState>(scope, val, InterfaceId::File)?;
+    let st = rc.borrow();
+    st.file_meta.as_ref().map(|m| m.last_modified)
+}
+
 /// Construct a native `Blob` instance directly from Rust bytes and MIME type.
 pub fn new_blob<'s>(
     scope: &mut v8::PinScope<'s, '_>,
