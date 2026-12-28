@@ -2103,33 +2103,9 @@
     }
     // end batch 2
 
-    // speechSynthesis — prototype-backed; bot tests check getVoices().length > 0
-    class SpeechSynthesis {}
-    globalThis.SpeechSynthesis = SpeechSynthesis;
-    const _SSProto = SpeechSynthesis.prototype;
-    const _ssVoices = [
-        {name:"Google US English",lang:"en-US",localService:false,default:true,voiceURI:"Google US English"},
-        {name:"Google UK English Female",lang:"en-GB",localService:false,default:false,voiceURI:"Google UK English Female"},
-        {name:"Google UK English Male",lang:"en-GB",localService:false,default:false,voiceURI:"Google UK English Male"},
-    ];
-    _defProtoGetter(_SSProto, 'pending', () => false);
-    _defProtoGetter(_SSProto, 'speaking', () => false);
-    _defProtoGetter(_SSProto, 'paused', () => false);
-    _defProtoGetter(_SSProto, 'onvoiceschanged', () => null);
-    _defProtoMethod(_SSProto, 'getVoices', function getVoices() { return _ssVoices.slice(); });
-    _defProtoMethod(_SSProto, 'speak', function speak() {});
-    _defProtoMethod(_SSProto, 'cancel', function cancel() {});
-    _defProtoMethod(_SSProto, 'pause', function pause() {});
-    _defProtoMethod(_SSProto, 'resume', function resume() {});
-    Object.defineProperty(_SSProto, Symbol.toStringTag, { value: "SpeechSynthesis", configurable: true });
-    globalThis.speechSynthesis = Object.create(_SSProto);
-
-    // Performance stub state — installed on Performance.prototype below.
-    const _perfMemory = {
-        jsHeapSizeLimit: 4294705152,
-        totalJSHeapSize: 10000000,
-        usedJSHeapSize: 8000000,
-    };
+    // SpeechSynthesis + SpeechSynthesisUtterance + SpeechSynthesisVoice +
+    // SpeechSynthesisEvent + window.speechSynthesis singleton are implemented
+    // natively in `webidl::speech` (Wave 3A, [Exposed=Window] only).
 
     // =========================================================
     // Intl timezone consistency.
@@ -2579,69 +2555,7 @@
     }).cancelIdleCallback;
     _maskFunction(globalThis.cancelIdleCallback, 'cancelIdleCallback');
 
-    // getComputedStyle — reads inline style from actual element, falls back to CSS defaults.
-    // CAPTURE _getNodeId at bootstrap time: cleanup_bootstrap.js deletes
-    // __browser_oxide before page scripts run, so per-call lookup degrades to
-    // nodeId=0 (same bug that broke event_stop_propagation). This was why
-    // every getComputedStyle() call returned the same root-element defaults
-    // regardless of which element was passed.
-    const _compStyleCache = new WeakMap();
-    const _getNodeIdForCompStyle = (globalThis.__browser_oxide && globalThis.__browser_oxide._getNodeId)
-        ? globalThis.__browser_oxide._getNodeId
-        : (() => 0);
-    globalThis.getComputedStyle = ({
-        getComputedStyle(element, pseudoElt) {
-            if (!element) return null;
-            let styleProxy = _compStyleCache.get(element);
-            if (styleProxy) return styleProxy;
-
-            const nodeId = _getNodeIdForCompStyle(element);
-            // Create an instance of CSSStyleDeclaration.
-            const style = Object.create(globalThis.CSSStyleDeclaration.prototype || Object.prototype);
-        let cache = null;
-        let keys = null;
-        function ensureCache() {
-            if (cache === null) {
-                cache = ops.op_dom_get_all_computed_styles(nodeId);
-                keys = Object.keys(cache);
-            }
-            return cache;
-        }
-        styleProxy = new Proxy(style, {
-            get(target, prop) {
-                if (prop === "getPropertyValue") {
-                    return (name) => {
-                        const c = ensureCache();
-                        return c[name] || ops.op_dom_get_computed_style(nodeId, name);
-                    };
-                }
-                if (prop === "setProperty" || prop === "removeProperty") {
-                    return () => {}; // read-only
-                }
-                if (prop === "length") {
-                    ensureCache();
-                    return keys.length;
-                }
-                if (prop === Symbol.toStringTag) return "CSSStyleDeclaration";
-                if (typeof prop === "string") {
-                    if (/^\d+$/.test(prop)) {
-                        ensureCache();
-                        return keys[parseInt(prop, 10)];
-                    }
-                    const kebab = prop.replace(/[A-Z]/g, m => "-" + m.toLowerCase());
-                    const c = ensureCache();
-                    if (Object.prototype.hasOwnProperty.call(c, kebab)) return c[kebab];
-                    // Fallback to single-op for inheritance/defaults
-                    return ops.op_dom_get_computed_style(nodeId, kebab);
-                }
-                return undefined;
-            }
-        });
-        _compStyleCache.set(element, styleProxy);
-        return styleProxy;
-        }
-    }).getComputedStyle;
-    _maskFunction(globalThis.getComputedStyle, 'getComputedStyle');
+    // window.getComputedStyle is implemented natively in `webidl::cssom` (Wave 3A).
 
     // XMLHttpRequest stub (built on fetch)
     // XMLHttpRequest — must extend EventTarget and expose the full Chrome
@@ -2993,227 +2907,8 @@
     // History + globalThis.history are implemented natively in
     // `webidl::navigation` (Wave 2).
 
-    // =========================================================
-    // matchMedia — covers the 12 standard CSS Media Queries Level 5
-    // features that fingerprint scripts probe. Profile-driven defaults
-    // (light theme, fine pointer, hover-capable) for the desktop
-    // chrome_130_* presets. Returns a real `class MediaQueryList
-    // extends EventTarget` instead of a plain object literal so
-    // `mql instanceof MediaQueryList` and
-    // `Object.prototype.toString.call(mql) === "[object MediaQueryList]"`
-    // both hold (the prior shim failed both probes).
-    //
-    // Supported features (matches Chrome 130+ on macOS desktop):
-    //   prefers-color-scheme  : light | dark | no-preference
-    //   prefers-reduced-motion: reduce | no-preference
-    //   prefers-reduced-data  : reduce | no-preference
-    //   prefers-reduced-transparency: reduce | no-preference
-    //   prefers-contrast      : more | less | custom | no-preference
-    //   inverted-colors       : inverted | none
-    //   forced-colors         : active | none
-    //   pointer / any-pointer : none | coarse | fine
-    //   hover  / any-hover    : none | hover
-    //   color  / color-gamut  / monochrome / dynamic-range
-    //   orientation           : landscape | portrait
-    //   resolution            : matching dppx
-    //   width / height / device-width / device-height (min/max/exact)
-    //   aspect-ratio / device-aspect-ratio
-    //   display-mode          : browser | standalone | fullscreen | minimal-ui
-    //   update / overflow-block / overflow-inline
-    //   scripting / scan / grid
-    // =========================================================
-    {
-        const _profileFeature = (key, fallback) => {
-            try { return _p(key, fallback); } catch (_e) { return fallback; }
-        };
-
-        // Feature -> (value-string -> bool) for the chosen profile defaults.
-        const _featureValue = (name) => {
-            // Honor profile fields when they exist; else use desktop default.
-            switch (name) {
-                case "prefers-color-scheme":
-                    return _profileFeature("prefers_color_scheme", "light");
-                case "prefers-reduced-motion": return "no-preference";
-                case "prefers-reduced-data": return "no-preference";
-                case "prefers-reduced-transparency": return "no-preference";
-                case "prefers-contrast": return "no-preference";
-                case "inverted-colors": return "none";
-                case "forced-colors": return "none";
-                case "pointer":
-                case "any-pointer":
-                    return _profileFeature("pointer_type", "fine");
-                case "hover":
-                case "any-hover":
-                    return _profileFeature("hover_capability", "hover");
-                case "display-mode": return "browser";
-                case "update": return "fast";
-                case "overflow-block": return "scroll";
-                case "overflow-inline": return "scroll";
-                case "scripting": return "enabled";
-                case "scan": return "progressive";
-                case "grid": return "0";
-                case "color-gamut":
-                    // Matches real-browser color-gamut reporting:
-                    // real macOS/iPhone Chrome reports "p3" (wide gamut);
-                    // Win/Linux/Android typically report "srgb". Profile-
-                    // driven default with srgb fallback.
-                    return _profileFeature("color_gamut", "srgb");
-                case "dynamic-range": return "standard";
-                case "orientation": return _orientationValue();
-                default: return null;
-            }
-        };
-
-        // Numeric features
-        const _numericFeature = (name) => {
-            switch (name) {
-                case "width":
-                case "device-width":
-                    return _pInt("inner_width", 1920);
-                case "height":
-                case "device-height":
-                    return _pInt("inner_height", 1080);
-                case "color":
-                    // Bits per color channel; Chrome reports 8.
-                    return 8;
-                case "monochrome":
-                    return 0;
-                case "resolution":
-                    // Reported as dppx; matches devicePixelRatio.
-                    return _pFloat("device_pixel_ratio", 1);
-                case "device-pixel-ratio":
-                    return _pFloat("device_pixel_ratio", 1);
-                case "aspect-ratio":
-                case "device-aspect-ratio": {
-                    const w = _pInt("inner_width", 1920);
-                    const h = _pInt("inner_height", 1080);
-                    return h > 0 ? w / h : 16 / 9;
-                }
-                default: return null;
-            }
-        };
-
-        // Orientation is enum-valued ("landscape"/"portrait"), so it lives
-        // in the enumerated-feature path even though the source is a
-        // numeric comparison. Moved out of _numericFeature to avoid
-        // tripping the `typeof num === "number"` check below.
-        const _orientationValue = () => {
-            const w = _pInt("inner_width", 1920);
-            const h = _pInt("inner_height", 1080);
-            return w >= h ? "landscape" : "portrait";
-        };
-
-        // Parse a single feature predicate like
-        //   "prefers-color-scheme: light"
-        //   "min-width: 1024px"
-        //   "(pointer)"  (existence — true if any value is supported)
-        const _evalSingle = (feat) => {
-            feat = feat.trim().toLowerCase();
-            if (!feat) return false;
-
-            // (feature) without value → "is this feature supported with any
-            // non-none value?"
-            if (!feat.includes(":")) {
-                const numeric = _numericFeature(feat);
-                if (numeric !== null) {
-                    if (typeof numeric === "number") return numeric > 0;
-                    return true;
-                }
-                const enumVal = _featureValue(feat);
-                if (enumVal !== null) return enumVal !== "none" && enumVal !== "no-preference" && enumVal !== "0";
-                return false;
-            }
-
-            // "feature: value" — split, trim
-            const colonIdx = feat.indexOf(":");
-            let name = feat.slice(0, colonIdx).trim();
-            const valueStr = feat.slice(colonIdx + 1).trim();
-
-            // Range prefixes — min-* / max-*.
-            let cmp = "eq";
-            if (name.startsWith("min-")) { cmp = "min"; name = name.slice(4); }
-            else if (name.startsWith("max-")) { cmp = "max"; name = name.slice(4); }
-
-            // Numeric features (width / height / resolution / aspect-ratio)
-            const num = _numericFeature(name);
-            if (num !== null && typeof num === "number") {
-                // Parse value: "1024px" / "1.5dppx" / "16/9" / "2"
-                let target;
-                if (valueStr.endsWith("px")) target = parseFloat(valueStr);
-                else if (valueStr.endsWith("dppx")) target = parseFloat(valueStr);
-                else if (valueStr.endsWith("dpi")) target = parseFloat(valueStr) / 96;
-                else if (valueStr.includes("/")) {
-                    const [a, b] = valueStr.split("/").map(parseFloat);
-                    target = b > 0 ? a / b : NaN;
-                }
-                else target = parseFloat(valueStr);
-                if (Number.isNaN(target)) return false;
-                if (cmp === "min") return num >= target;
-                if (cmp === "max") return num <= target;
-                return Math.abs(num - target) < 1e-6;
-            }
-
-            // Enumerated features
-            const enumVal = _featureValue(name);
-            if (enumVal !== null) return enumVal === valueStr;
-
-            return false;
-        };
-
-        // Evaluate a full media query string. Supports comma-separated
-        // alternatives, `and`, `not`, `only`, parens.
-        const _evalQuery = (query) => {
-            if (typeof query !== "string") return false;
-            const q = query.trim().toLowerCase();
-            if (!q || q === "all" || q === "screen") return true;
-            // Comma = OR.
-            if (q.includes(",")) return q.split(",").some(_evalQuery);
-            // Strip leading "only " — same semantics as the bare query.
-            const stripped = q.startsWith("only ") ? q.slice(5).trim() : q;
-            // Strip leading "not " — invert.
-            if (stripped.startsWith("not ")) return !_evalQuery(stripped.slice(4));
-            // Match "(features) and (more)" — split on AND.
-            const tokens = stripped.split(/\s+and\s+/);
-            return tokens.every(tok => {
-                tok = tok.trim();
-                // Bare media type like "screen" / "print" — accept screen.
-                if (tok === "screen" || tok === "all") return true;
-                if (tok === "print") return false;
-                // Strip parens.
-                if (tok.startsWith("(") && tok.endsWith(")")) tok = tok.slice(1, -1);
-                return _evalSingle(tok);
-            });
-        };
-
-        class MediaQueryList extends EventTarget {
-            constructor(query) {
-                super();
-                this._media = String(query || "");
-                this._matches = _evalQuery(this._media);
-                this._onchange = null;
-            }
-            get matches() { return this._matches; }
-            get media() { return this._media; }
-            get onchange() { return this._onchange; }
-            set onchange(v) { this._onchange = (typeof v === "function") ? v : null; }
-            // Deprecated aliases — kept for legacy compat (Safari, etc.).
-            addListener(cb) { try { this.addEventListener("change", cb); } catch(_) {} }
-            removeListener(cb) { try { this.removeEventListener("change", cb); } catch(_) {} }
-        }
-        Object.defineProperty(MediaQueryList.prototype, Symbol.toStringTag, {
-            value: "MediaQueryList", configurable: true,
-        });
-        globalThis.MediaQueryList = MediaQueryList;
-
-        globalThis.matchMedia = ({
-            matchMedia(query) {
-                return new MediaQueryList(query);
-            }
-        }).matchMedia;
-        if (typeof _maskFunction === "function") {
-            _maskFunction(globalThis.matchMedia, "matchMedia");
-        }
-        }
+    // MediaQueryList, MediaQueryListEvent, and window.matchMedia are
+    // implemented natively in `webidl::cssom` (Wave 3A, [Exposed=Window] only).
 
         // --- window.open/close/postMessage ---
         globalThis.open = ({ open(url, target, features) { return null; } }).open;
@@ -3560,34 +3255,8 @@
     // Already defined above in navigator — the existing implementation is sufficient.
 
     // ================================================================
-    // Speech synthesis — OS-specific voices
+    // Speech synthesis — OS-specific native voices live in `webidl::speech`
     // ================================================================
-    {
-        const _osName = _p("os_name", "Linux");
-        const _voicesByOS = {
-            "Windows": [
-                {name:"Microsoft David",lang:"en-US",localService:true,default:true,voiceURI:"Microsoft David"},
-                {name:"Microsoft Zira",lang:"en-US",localService:true,default:false,voiceURI:"Microsoft Zira"},
-                {name:"Microsoft Mark",lang:"en-US",localService:true,default:false,voiceURI:"Microsoft Mark"},
-                {name:"Google US English",lang:"en-US",localService:false,default:false,voiceURI:"Google US English"},
-                {name:"Google UK English Female",lang:"en-GB",localService:false,default:false,voiceURI:"Google UK English Female"},
-            ],
-            "macOS": [
-                {name:"Alex",lang:"en-US",localService:true,default:true,voiceURI:"com.apple.voice.compact.en-US.Samantha"},
-                {name:"Samantha",lang:"en-US",localService:true,default:false,voiceURI:"com.apple.voice.compact.en-US.Samantha"},
-                {name:"Victoria",lang:"en-US",localService:true,default:false,voiceURI:"com.apple.speech.synthesis.voice.Victoria"},
-                {name:"Google US English",lang:"en-US",localService:false,default:false,voiceURI:"Google US English"},
-            ],
-            "Linux": [
-                {name:"Google US English",lang:"en-US",localService:false,default:true,voiceURI:"Google US English"},
-                {name:"Google UK English Female",lang:"en-GB",localService:false,default:false,voiceURI:"Google UK English Female"},
-                {name:"Google UK English Male",lang:"en-GB",localService:false,default:false,voiceURI:"Google UK English Male"},
-            ],
-        };
-        const _voices = _voicesByOS[_osName] || _voicesByOS["Linux"];
-        // Override the existing speechSynthesis with OS-aware voices
-        globalThis.speechSynthesis.getVoices = function() { return _voices; };
-    }
 
     // ================================================================
     // Media codecs — Chrome-correct isTypeSupported / canPlayType
@@ -3783,8 +3452,6 @@
     }
     // Mask MediaSource
     if (globalThis.MediaSource) _maskAsNative(globalThis.MediaSource, 'isTypeSupported');
-    // Mask speechSynthesis
-    _maskAsNative(globalThis.speechSynthesis, 'getVoices', 'speak', 'cancel', 'pause', 'resume');
     if (navigator.permissions) _maskAsNative(navigator.permissions, 'query');
     if (navigator.mediaDevices) _maskAsNative(navigator.mediaDevices, 'enumerateDevices');
     if (navigator.clipboard) _maskAsNative(navigator.clipboard, 'readText', 'writeText');
@@ -3793,8 +3460,8 @@
 
     // Mask window methods
     _maskAsNative(globalThis, 'fetch', 'alert', 'confirm', 'prompt', 'open', 'close',
-        'scrollTo', 'scroll', 'scrollBy', 'getComputedStyle', 'matchMedia',
-        'getSelection', 'postMessage', 'requestIdleCallback', 'atob', 'btoa');
+        'scrollTo', 'scroll', 'scrollBy',
+        'postMessage', 'requestIdleCallback', 'atob', 'btoa');
 
     // Mask document methods
     if (globalThis.document) {

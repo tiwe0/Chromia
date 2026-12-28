@@ -331,7 +331,7 @@ pub fn create_runtime_with_signals(
 
     // Execute bootstrap JS only if NOT starting from snapshot
     if options.startup_snapshot.is_none() {
-        // Install native Wave 1 + Wave 2 WebIDL interfaces (`v8::FunctionTemplate`)
+        // Install native Wave 1 + Wave 2 + Wave 3A WebIDL interfaces (`v8::FunctionTemplate`)
         // BEFORE JS bootstraps so DOM/Web subclasses (`Node extends EventTarget`,
         // `UIEvent extends Event`, `XMLHttpRequest extends EventTarget`, etc.)
         // inherit natively from real V8 API prototypes.
@@ -340,6 +340,7 @@ pub fn create_runtime_with_signals(
             v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
             crate::js_runtime::webidl::install_wave1(scope);
             crate::js_runtime::webidl::install_wave2(scope, false);
+            crate::js_runtime::webidl::install_wave3a(scope, false);
         }
 
         const BOOTSTRAP_JS: &str = concat!(
@@ -373,14 +374,23 @@ pub fn create_runtime_with_signals(
             "\n",
             include_str!("js/spa_compat_bootstrap.js"),
             "\n",
-            include_str!("js/spa_media_bootstrap.js"),
-            "\n",
             include_str!("js/spa_dom_extras_bootstrap.js"),
         );
 
         runtime
             .execute_script("<anonymous>", BOOTSTRAP_JS)
             .expect("bootstrap failed");
+    } else {
+        // Restoring from V8 snapshot: install native Wave 1 + Wave 2 + Wave 3A
+        // templates BEFORE `cleanup_bootstrap.js` so one-shot `__bo_bind_*`
+        // binders from snapshot-baked bootstraps are still present to bind and
+        // be deleted, and so `__markGlobalsBaseline()` sees the final native
+        // global surface identically to the non-snapshot path.
+        let __ctx = runtime.main_context();
+        v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
+        crate::js_runtime::webidl::install_wave1(scope);
+        crate::js_runtime::webidl::install_wave2(scope, false);
+        crate::js_runtime::webidl::install_wave3a(scope, false);
     }
 
     // All bootstrap scripts run with name "<anonymous>" so V8 stack
@@ -445,15 +455,11 @@ pub fn create_runtime_with_signals(
         );
     }
 
-    // Complete Wave 1 + Wave 2 native WebIDL setup (install templates if started
-    // from snapshot, brand host EventTarget singletons, and chain warm-reuse hooks).
+    // Complete Wave 1 + Wave 2 + Wave 3A native WebIDL setup (brand host
+    // EventTarget singletons and chain warm-reuse hooks).
     {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
-        if options.startup_snapshot.is_some() {
-            crate::js_runtime::webidl::install_wave1(scope);
-            crate::js_runtime::webidl::install_wave2(scope, false);
-        }
         crate::js_runtime::webidl::install_post_bootstrap(scope);
     }
 
@@ -556,7 +562,7 @@ pub fn create_worker_runtime(
             is_secure_context,
         ));
 
-    // Install native Wave 1 + Wave 2 (worker-exposed subset) WebIDL interfaces
+    // Install native Wave 1 + Wave 2 + Wave 3A (worker-exposed subset) WebIDL interfaces
     // before worker bootstraps so workers get genuine native APIs without
     // leaking Window-only interfaces into DedicatedWorkerGlobalScope.
     {
@@ -564,6 +570,7 @@ pub fn create_worker_runtime(
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
         crate::js_runtime::webidl::install_wave1(scope);
         crate::js_runtime::webidl::install_wave2(scope, true);
+        crate::js_runtime::webidl::install_wave3a(scope, true);
     }
 
     // Every worker bootstrap script runs with name "<anonymous>"

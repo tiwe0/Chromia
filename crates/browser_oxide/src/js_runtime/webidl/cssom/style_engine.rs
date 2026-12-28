@@ -1,0 +1,510 @@
+//! Pure Rust CSS declaration parsing, serialization, property-name mapping,
+//! inline `DomState` synchronization, and computed-style cascade resolution.
+
+use crate::css_values::calc::resolve_computed_value;
+use crate::css_values::types::length::CalcContext;
+use crate::dom::node::{Attribute, NodeId, QualName};
+use crate::dom::DomElement;
+use crate::js_runtime::extensions::layout_ext::css_default;
+use crate::js_runtime::extensions::stealth_ext::StealthState;
+use crate::js_runtime::state::DomState;
+use deno_core::{v8, JsRuntime};
+use std::collections::HashMap;
+
+/// A single CSS property declaration inside a `CSSStyleDeclaration`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CssDecl {
+    pub name: String,
+    pub value: String,
+    pub important: bool,
+}
+
+/// Ordered list of CSS declarations preserving insertion order and `!important`
+/// priorities.
+#[derive(Debug, Clone, Default)]
+pub(super) struct DeclList {
+    pub decls: Vec<CssDecl>,
+}
+
+impl DeclList {
+    /// Parse a CSS declaration block (e.g. `color: red; font-size: 14px !important;`)
+    /// respecting quotes and parentheses (such as `url(data:image/png;base64,...)`).
+    pub fn parse(raw: &str) -> Self {
+        let mut out = Self::default();
+        for chunk in split_top_level(raw, ';') {
+            let trimmed = chunk.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Some(colon) = trimmed.find(':') else {
+                continue;
+            };
+            let raw_name = trimmed[..colon].trim();
+            if raw_name.is_empty() {
+                continue;
+            }
+            let name = normalize_css_name(raw_name);
+            let rhs = trimmed[colon + 1..].trim();
+            let (val, important) = strip_important_suffix(rhs);
+            if val.is_empty() {
+                continue;
+            }
+            out.upsert(name, val.to_string(), important);
+        }
+        out
+    }
+
+    /// Serialize declarations into canonical Chrome `cssText` format.
+    pub fn serialize(&self) -> String {
+        if self.decls.is_empty() {
+            return String::new();
+        }
+        let mut out = String::new();
+        for (i, d) in self.decls.iter().enumerate() {
+            if i > 0 {
+                out.push(' ');
+            }
+            out.push_str(&d.name);
+            out.push_str(": ");
+            out.push_str(&d.value);
+            if d.important {
+                out.push_str(" !important");
+            }
+            out.push(';');
+        }
+        out
+    }
+
+    pub fn len(&self) -> usize {
+        self.decls.len()
+    }
+
+    pub fn get_value(&self, prop: &str) -> &str {
+        let key = normalize_css_name(prop);
+        self.decls
+            .iter()
+            .find(|d| d.name == key)
+            .map(|d| d.value.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn get_priority(&self, prop: &str) -> &str {
+        let key = normalize_css_name(prop);
+        self.decls
+            .iter()
+            .find(|d| d.name == key && d.important)
+            .map(|_| "important")
+            .unwrap_or("")
+    }
+
+    /// Set or remove a declaration per CSSOM §6.7.2 (`setProperty`).
+    /// Returns `true` if modified.
+    pub fn set_property(&mut self, prop: &str, raw_value: &str, priority: &str) -> bool {
+        let name = normalize_css_name(prop.trim());
+        if name.is_empty() {
+            return false;
+        }
+        let prio_trimmed = priority.trim();
+        let important = if prio_trimmed.is_empty() {
+            false
+        } else if prio_trimmed.eq_ignore_ascii_case("important") {
+            true
+        } else {
+            // CSSOM: invalid priority argument is silently ignored.
+            return false;
+        };
+        let val = raw_value.trim();
+        if val.is_empty() {
+            return !self.remove_property(&name).is_empty();
+        }
+        let (clean_val, has_inline_imp) = strip_important_suffix(val);
+        if clean_val.is_empty() {
+            return !self.remove_property(&name).is_empty();
+        }
+        self.upsert(name, clean_val.to_string(), important || has_inline_imp);
+        true
+    }
+
+    /// Remove a declaration and return its previous value (or `""`).
+    pub fn remove_property(&mut self, prop: &str) -> String {
+        let key = normalize_css_name(prop.trim());
+        if let Some(pos) = self.decls.iter().position(|d| d.name == key) {
+            self.decls.remove(pos).value
+        } else {
+            String::new()
+        }
+    }
+
+    fn upsert(&mut self, name: String, value: String, important: bool) {
+        if let Some(existing) = self.decls.iter_mut().find(|d| d.name == name) {
+            existing.value = value;
+            existing.important = important;
+        } else {
+            self.decls.push(CssDecl {
+                name,
+                value,
+                important,
+            });
+        }
+    }
+}
+
+/// Split `input` by `delim` only outside single/double quotes and parentheses.
+pub(super) fn split_top_level(input: &str, delim: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut paren_depth = 0u32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+
+    for (idx, ch) in input.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && quote.is_some() {
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' => paren_depth = paren_depth.saturating_add(1),
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            c if c == delim && paren_depth == 0 => {
+                parts.push(&input[start..idx]);
+                start = idx + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&input[start..]);
+    parts
+}
+
+fn strip_important_suffix(rhs: &str) -> (&str, bool) {
+    let trimmed = rhs.trim();
+    if let Some(bang) = trimmed.rfind('!') {
+        let after = trimmed[bang + 1..].trim();
+        if after.eq_ignore_ascii_case("important") {
+            return (trimmed[..bang].trim_end(), true);
+        }
+    }
+    (trimmed, false)
+}
+
+pub(super) fn normalize_css_name(raw: &str) -> String {
+    if raw.starts_with("--") {
+        raw.to_string()
+    } else {
+        raw.to_ascii_lowercase()
+    }
+}
+
+/// Convert a JS `CSSStyleDeclaration` property key (camelCase or kebab-case)
+/// into its canonical kebab-case CSS property name, returning `None` if it is
+/// not a recognized CSS property (so `style.then`, `style.notAProp`, and
+/// `style["--custom"]` stay `undefined` as in Chrome 148).
+pub(super) fn js_prop_to_css_name(prop: &str) -> Option<String> {
+    if prop.is_empty() || prop.starts_with("--") || prop.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if prop == "cssFloat" || prop == "float" {
+        return Some("float".to_string());
+    }
+    if !prop.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return None;
+    }
+
+    let mut kebab = String::with_capacity(prop.len() + 4);
+    let starts_vendor = prop.starts_with("webkit")
+        || prop.starts_with("Webkit")
+        || prop.starts_with("moz")
+        || prop.starts_with("Moz")
+        || prop.starts_with("ms")
+        || prop.starts_with("Ms");
+    if starts_vendor && !prop.starts_with('-') {
+        let first_upper = prop.bytes().skip(1).any(|b| b.is_ascii_uppercase());
+        if first_upper {
+            kebab.push('-');
+        }
+    }
+    for (idx, b) in prop.bytes().enumerate() {
+        if b.is_ascii_uppercase() {
+            if idx > 0 && !kebab.ends_with('-') {
+                kebab.push('-');
+            }
+            kebab.push((b + 32) as char);
+        } else {
+            kebab.push(b as char);
+        }
+    }
+    if super::css_props::is_known_css_property(&kebab) {
+        Some(kebab)
+    } else {
+        None
+    }
+}
+
+/// Read an element's inline `style` attribute from `DomState` as a [`DeclList`].
+pub(super) fn read_inline_decls(scope: &mut v8::PinScope, node_id: i32) -> DeclList {
+    if node_id < 0 {
+        return DeclList::default();
+    }
+    let op_state_rc = JsRuntime::op_state_from(scope);
+    let op_state = op_state_rc.borrow();
+    let Some(ds) = op_state.try_borrow::<DomState>() else {
+        return DeclList::default();
+    };
+    let id = NodeId::from_raw(node_id as u32);
+    let raw = ds
+        .dom
+        .get(id)
+        .and_then(|n| n.as_element())
+        .and_then(|e| {
+            e.attrs
+                .iter()
+                .find(|a| a.name.local.eq_ignore_ascii_case("style"))
+                .map(|a| a.value.as_str())
+        })
+        .unwrap_or("");
+    DeclList::parse(raw)
+}
+
+/// Write a [`DeclList`] back to an element's `style` attribute in `DomState`
+/// and invalidate layout so subsequent layout reads see the updated styles.
+pub(super) fn write_inline_decls(scope: &mut v8::PinScope, node_id: i32, decls: &DeclList) {
+    if node_id < 0 {
+        return;
+    }
+    let css_text = decls.serialize();
+    let op_state_rc = JsRuntime::op_state_from(scope);
+    let mut op_state = op_state_rc.borrow_mut();
+    let Some(ds) = op_state.try_borrow_mut::<DomState>() else {
+        return;
+    };
+    let id = NodeId::from_raw(node_id as u32);
+    if let Some(elem) = ds.dom.get_mut(id).and_then(|n| n.as_element_mut()) {
+        if css_text.is_empty() {
+            elem.attrs
+                .retain(|a| !a.name.local.eq_ignore_ascii_case("style"));
+        } else if let Some(attr) = elem
+            .attrs
+            .iter_mut()
+            .find(|a| a.name.local.eq_ignore_ascii_case("style"))
+        {
+            attr.value = css_text;
+        } else {
+            elem.attrs.push(Attribute {
+                name: QualName::new("style"),
+                value: css_text,
+            });
+        }
+    }
+    ds.layout_engine.mark_dirty();
+}
+
+fn build_calc_context(op_state: &deno_core::OpState) -> CalcContext {
+    let mut ctx = CalcContext::default();
+    let profile = op_state
+        .try_borrow::<StealthState>()
+        .and_then(|s| s.profile.as_ref())
+        .or_else(|| {
+            op_state
+                .try_borrow::<DomState>()
+                .and_then(|d| d.stealth_profile.as_ref())
+        });
+    if let Some(p) = profile {
+        ctx.viewport_w = p.inner_width as f64;
+        ctx.viewport_h = p.inner_height as f64;
+        ctx.container_w = p.inner_width as f64;
+        ctx.container_h = p.inner_height as f64;
+        ctx.root_font_size_px = 16.0;
+        ctx.font_size_px = 16.0;
+    }
+    ctx
+}
+
+/// Inherited CSS properties walked up the ancestor chain in computed style.
+const INHERITED_PROPS: &[&str] = &[
+    "color",
+    "font-family",
+    "font-size",
+    "font-style",
+    "font-weight",
+    "font-variant",
+    "line-height",
+    "letter-spacing",
+    "word-spacing",
+    "text-align",
+    "text-indent",
+    "text-transform",
+    "white-space",
+    "direction",
+    "visibility",
+    "cursor",
+    "list-style-type",
+    "list-style-position",
+    "list-style-image",
+    "list-style",
+    "border-collapse",
+    "border-spacing",
+    "caption-side",
+    "empty-cells",
+    "quotes",
+    "orphans",
+    "widows",
+    "text-decoration-color",
+];
+
+fn inline_value_for_node(dom: &crate::dom::Dom, id: NodeId, property: &str) -> Option<String> {
+    let style_attr = dom.get(id).and_then(|n| n.as_element()).and_then(|e| {
+        e.attrs
+            .iter()
+            .find(|a| a.name.local.eq_ignore_ascii_case("style"))
+            .map(|a| a.value.as_str())
+    })?;
+    let decls = DeclList::parse(style_attr);
+    let val = decls.get_value(property);
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_string())
+    }
+}
+
+fn stylesheet_value_for_node(ds: &DomState, id: NodeId, property: &str) -> Option<String> {
+    let dom_el = DomElement::new(&ds.dom, id)?;
+    let mut best: Option<(u32, u32, &str)> = None;
+    for (source_order, rule) in ds.cached_rules.iter().enumerate() {
+        let mut best_spec: Option<u32> = None;
+        for sel in &rule.selectors {
+            if crate::css_selectors::matches_selector(&dom_el, sel) {
+                let s = crate::css_selectors::compute_specificity(sel);
+                let spec = s.a * 10000 + s.b * 100 + s.c;
+                best_spec = Some(best_spec.map_or(spec, |prev| prev.max(spec)));
+            }
+        }
+        if let Some(spec) = best_spec {
+            if let Some(val) = rule.declarations.get(property) {
+                let order = source_order as u32;
+                let replace = match best {
+                    None => true,
+                    Some((ps, po, _)) => spec > ps || (spec == ps && order >= po),
+                };
+                if replace {
+                    best = Some((spec, order, val.as_str()));
+                }
+            }
+        }
+    }
+    best.map(|(_, _, v)| v.to_string())
+}
+
+/// Compute all explicit cascade + inline declarations for `node_id` (used for
+/// `computedStyle.length`, indexed enumeration, and `[Symbol.iterator]`).
+pub(super) fn compute_all_styles(scope: &mut v8::PinScope, node_id: i32) -> Vec<(String, String)> {
+    if node_id < 0 {
+        return Vec::new();
+    }
+    let op_state_rc = JsRuntime::op_state_from(scope);
+    let mut op_state = op_state_rc.borrow_mut();
+    let ctx = build_calc_context(&op_state);
+    let Some(ds) = op_state.try_borrow_mut::<DomState>() else {
+        return Vec::new();
+    };
+    if ds.cached_rules.is_empty() && !ds.stylesheets.is_empty() {
+        ds.update_cached_rules();
+    }
+    let id = NodeId::from_raw(node_id as u32);
+    let Some(dom_el) = DomElement::new(&ds.dom, id) else {
+        return Vec::new();
+    };
+
+    let mut decls: HashMap<String, (u32, u32, String)> = HashMap::new();
+    for (source_order, rule) in ds.cached_rules.iter().enumerate() {
+        let order = source_order as u32;
+        for sel in &rule.selectors {
+            if crate::css_selectors::matches_selector(&dom_el, sel) {
+                let s = crate::css_selectors::compute_specificity(sel);
+                let spec = s.a * 10000 + s.b * 100 + s.c;
+                for (name, val) in &rule.declarations {
+                    let entry = decls.entry(name.clone()).or_insert((0, 0, String::new()));
+                    if spec > entry.0 || (spec == entry.0 && order >= entry.1) {
+                        *entry = (spec, order, val.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(el) = ds.dom.get(id).and_then(|n| n.as_element()) {
+        if let Some(style) = el
+            .attrs
+            .iter()
+            .find(|a| a.name.local.eq_ignore_ascii_case("style"))
+        {
+            for d in DeclList::parse(&style.value).decls {
+                decls.insert(d.name, (999_999, 999_999, d.value));
+            }
+        }
+    }
+
+    let mut pairs: Vec<(String, String)> = decls
+        .into_iter()
+        .map(|(k, (_, _, v))| (k, resolve_computed_value(&v, &ctx)))
+        .collect();
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    pairs
+}
+
+/// Compute the live resolved value of a single CSS property for `node_id`
+/// (inline -> matched stylesheets -> inherited ancestors -> `css_default`).
+pub(super) fn compute_single_style(
+    scope: &mut v8::PinScope,
+    node_id: i32,
+    raw_property: &str,
+) -> String {
+    let property = normalize_css_name(raw_property.trim());
+    if property.is_empty() {
+        return String::new();
+    }
+    if node_id < 0 {
+        return css_default(&property);
+    }
+    let op_state_rc = JsRuntime::op_state_from(scope);
+    let mut op_state = op_state_rc.borrow_mut();
+    let ctx = build_calc_context(&op_state);
+    let Some(ds) = op_state.try_borrow_mut::<DomState>() else {
+        return css_default(&property);
+    };
+    if ds.cached_rules.is_empty() && !ds.stylesheets.is_empty() {
+        ds.update_cached_rules();
+    }
+    let id = NodeId::from_raw(node_id as u32);
+
+    if let Some(val) = inline_value_for_node(&ds.dom, id, &property) {
+        return resolve_computed_value(&val, &ctx);
+    }
+    if let Some(val) = stylesheet_value_for_node(ds, id, &property) {
+        return resolve_computed_value(&val, &ctx);
+    }
+    if INHERITED_PROPS.contains(&property.as_str()) {
+        let mut cur = id;
+        while let Some(parent_id) = ds.dom.get(cur).and_then(|n| n.parent) {
+            if let Some(val) = inline_value_for_node(&ds.dom, parent_id, &property) {
+                return resolve_computed_value(&val, &ctx);
+            }
+            if let Some(val) = stylesheet_value_for_node(ds, parent_id, &property) {
+                return resolve_computed_value(&val, &ctx);
+            }
+            cur = parent_id;
+        }
+    }
+    css_default(&property)
+}

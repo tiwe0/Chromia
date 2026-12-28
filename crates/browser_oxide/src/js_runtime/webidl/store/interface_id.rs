@@ -1,0 +1,376 @@
+//! Stable numeric brand registry (`InterfaceId`) for all native V8 WebIDL
+//! interfaces across Waves 1, 2, and 3A.
+
+/// Stable numeric brand identifying every native WebIDL interface in Waves 1–3A.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InterfaceId {
+    // === Wave 1 (1..=20) ===
+    DomException = 1,
+    Event = 2,
+    CustomEvent = 3,
+    ErrorEvent = 4,
+    MessageEvent = 5,
+    PromiseRejectionEvent = 6,
+    EventTarget = 7,
+    AbortController = 8,
+    AbortSignal = 9,
+    Url = 10,
+    UrlSearchParams = 11,
+    TextEncoder = 12,
+    TextDecoder = 13,
+    Headers = 14,
+    FormData = 15,
+    Request = 16,
+    Response = 17,
+    Blob = 18,
+    File = 19,
+    FileReader = 20,
+
+    // === Wave 2: Geometry (21..=27) ===
+    DomRectReadOnly = 21,
+    DomRect = 22,
+    DomPointReadOnly = 23,
+    DomPoint = 24,
+    DomMatrixReadOnly = 25,
+    DomMatrix = 26,
+    DomQuad = 27,
+
+    // === Wave 2: Messaging (28..=29) ===
+    MessageChannel = 28,
+    MessagePort = 29,
+
+    // === Wave 2: Navigation & Storage (30..=33) ===
+    History = 30,
+    Location = 31,
+    Storage = 32,
+    StorageEvent = 33,
+
+    // === Wave 2: Observers (34..=40) ===
+    MutationObserver = 34,
+    MutationRecord = 35,
+    ResizeObserver = 36,
+    ResizeObserverEntry = 37,
+    ResizeObserverSize = 38,
+    IntersectionObserver = 39,
+    IntersectionObserverEntry = 40,
+
+    // === Wave 2: Performance (41..=48) ===
+    Performance = 41,
+    PerformanceEntry = 42,
+    PerformanceMark = 43,
+    PerformanceMeasure = 44,
+    PerformanceResourceTiming = 45,
+    PerformanceNavigationTiming = 46,
+    PerformanceObserver = 47,
+    PerformanceObserverEntryList = 48,
+
+    // === Wave 3A: Collections (49..=51) ===
+    DomTokenList = 49,
+    NodeList = 50,
+    HtmlCollection = 51,
+
+    // === Wave 3A: Range & Selection (52..=56) ===
+    AbstractRange = 52,
+    StaticRange = 53,
+    Range = 54,
+    Selection = 55,
+    DomRectList = 56,
+
+    // === Wave 3A: CSSOM (57..=65) ===
+    CssStyleDeclaration = 57,
+    StyleSheet = 58,
+    CssStyleSheet = 59,
+    StyleSheetList = 60,
+    CssRule = 61,
+    CssStyleRule = 62,
+    CssRuleList = 63,
+    MediaQueryList = 64,
+    MediaQueryListEvent = 65,
+
+    // === Wave 3A: Web Audio (66..=80) ===
+    AudioBuffer = 66,
+    AudioParam = 67,
+    AudioNode = 68,
+    AudioDestinationNode = 69,
+    GainNode = 70,
+    DynamicsCompressorNode = 71,
+    BiquadFilterNode = 72,
+    AnalyserNode = 73,
+    AudioScheduledSourceNode = 74,
+    OscillatorNode = 75,
+    AudioBufferSourceNode = 76,
+    BaseAudioContext = 77,
+    AudioContext = 78,
+    OfflineAudioContext = 79,
+    OfflineAudioCompletionEvent = 80,
+
+    // === Wave 3A: Speech (81..=84) ===
+    SpeechSynthesis = 81,
+    SpeechSynthesisUtterance = 82,
+    SpeechSynthesisVoice = 83,
+    SpeechSynthesisEvent = 84,
+}
+
+impl InterfaceId {
+    /// Convert a raw internal-field integer back into an [`InterfaceId`].
+    pub const fn from_i32(v: i32) -> Option<Self> {
+        match v {
+            1 => Some(Self::DomException),
+            2 => Some(Self::Event),
+            3 => Some(Self::CustomEvent),
+            4 => Some(Self::ErrorEvent),
+            5 => Some(Self::MessageEvent),
+            6 => Some(Self::PromiseRejectionEvent),
+            7 => Some(Self::EventTarget),
+            8 => Some(Self::AbortController),
+            9 => Some(Self::AbortSignal),
+            10 => Some(Self::Url),
+            11 => Some(Self::UrlSearchParams),
+            12 => Some(Self::TextEncoder),
+            13 => Some(Self::TextDecoder),
+            14 => Some(Self::Headers),
+            15 => Some(Self::FormData),
+            16 => Some(Self::Request),
+            17 => Some(Self::Response),
+            18 => Some(Self::Blob),
+            19 => Some(Self::File),
+            20 => Some(Self::FileReader),
+            21 => Some(Self::DomRectReadOnly),
+            22 => Some(Self::DomRect),
+            23 => Some(Self::DomPointReadOnly),
+            24 => Some(Self::DomPoint),
+            25 => Some(Self::DomMatrixReadOnly),
+            26 => Some(Self::DomMatrix),
+            27 => Some(Self::DomQuad),
+            28 => Some(Self::MessageChannel),
+            29 => Some(Self::MessagePort),
+            30 => Some(Self::History),
+            31 => Some(Self::Location),
+            32 => Some(Self::Storage),
+            33 => Some(Self::StorageEvent),
+            34 => Some(Self::MutationObserver),
+            35 => Some(Self::MutationRecord),
+            36 => Some(Self::ResizeObserver),
+            37 => Some(Self::ResizeObserverEntry),
+            38 => Some(Self::ResizeObserverSize),
+            39 => Some(Self::IntersectionObserver),
+            40 => Some(Self::IntersectionObserverEntry),
+            41 => Some(Self::Performance),
+            42 => Some(Self::PerformanceEntry),
+            43 => Some(Self::PerformanceMark),
+            44 => Some(Self::PerformanceMeasure),
+            45 => Some(Self::PerformanceResourceTiming),
+            46 => Some(Self::PerformanceNavigationTiming),
+            47 => Some(Self::PerformanceObserver),
+            48 => Some(Self::PerformanceObserverEntryList),
+            49 => Some(Self::DomTokenList),
+            50 => Some(Self::NodeList),
+            51 => Some(Self::HtmlCollection),
+            52 => Some(Self::AbstractRange),
+            53 => Some(Self::StaticRange),
+            54 => Some(Self::Range),
+            55 => Some(Self::Selection),
+            56 => Some(Self::DomRectList),
+            57 => Some(Self::CssStyleDeclaration),
+            58 => Some(Self::StyleSheet),
+            59 => Some(Self::CssStyleSheet),
+            60 => Some(Self::StyleSheetList),
+            61 => Some(Self::CssRule),
+            62 => Some(Self::CssStyleRule),
+            63 => Some(Self::CssRuleList),
+            64 => Some(Self::MediaQueryList),
+            65 => Some(Self::MediaQueryListEvent),
+            66 => Some(Self::AudioBuffer),
+            67 => Some(Self::AudioParam),
+            68 => Some(Self::AudioNode),
+            69 => Some(Self::AudioDestinationNode),
+            70 => Some(Self::GainNode),
+            71 => Some(Self::DynamicsCompressorNode),
+            72 => Some(Self::BiquadFilterNode),
+            73 => Some(Self::AnalyserNode),
+            74 => Some(Self::AudioScheduledSourceNode),
+            75 => Some(Self::OscillatorNode),
+            76 => Some(Self::AudioBufferSourceNode),
+            77 => Some(Self::BaseAudioContext),
+            78 => Some(Self::AudioContext),
+            79 => Some(Self::OfflineAudioContext),
+            80 => Some(Self::OfflineAudioCompletionEvent),
+            81 => Some(Self::SpeechSynthesis),
+            82 => Some(Self::SpeechSynthesisUtterance),
+            83 => Some(Self::SpeechSynthesisVoice),
+            84 => Some(Self::SpeechSynthesisEvent),
+            _ => None,
+        }
+    }
+
+    /// Exact WebIDL interface name (used for `class_name`, `Symbol.toStringTag`,
+    /// global property name, and error messages).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::DomException => "DOMException",
+            Self::Event => "Event",
+            Self::CustomEvent => "CustomEvent",
+            Self::ErrorEvent => "ErrorEvent",
+            Self::MessageEvent => "MessageEvent",
+            Self::PromiseRejectionEvent => "PromiseRejectionEvent",
+            Self::EventTarget => "EventTarget",
+            Self::AbortController => "AbortController",
+            Self::AbortSignal => "AbortSignal",
+            Self::Url => "URL",
+            Self::UrlSearchParams => "URLSearchParams",
+            Self::TextEncoder => "TextEncoder",
+            Self::TextDecoder => "TextDecoder",
+            Self::Headers => "Headers",
+            Self::FormData => "FormData",
+            Self::Request => "Request",
+            Self::Response => "Response",
+            Self::Blob => "Blob",
+            Self::File => "File",
+            Self::FileReader => "FileReader",
+            Self::DomRectReadOnly => "DOMRectReadOnly",
+            Self::DomRect => "DOMRect",
+            Self::DomPointReadOnly => "DOMPointReadOnly",
+            Self::DomPoint => "DOMPoint",
+            Self::DomMatrixReadOnly => "DOMMatrixReadOnly",
+            Self::DomMatrix => "DOMMatrix",
+            Self::DomQuad => "DOMQuad",
+            Self::MessageChannel => "MessageChannel",
+            Self::MessagePort => "MessagePort",
+            Self::History => "History",
+            Self::Location => "Location",
+            Self::Storage => "Storage",
+            Self::StorageEvent => "StorageEvent",
+            Self::MutationObserver => "MutationObserver",
+            Self::MutationRecord => "MutationRecord",
+            Self::ResizeObserver => "ResizeObserver",
+            Self::ResizeObserverEntry => "ResizeObserverEntry",
+            Self::ResizeObserverSize => "ResizeObserverSize",
+            Self::IntersectionObserver => "IntersectionObserver",
+            Self::IntersectionObserverEntry => "IntersectionObserverEntry",
+            Self::Performance => "Performance",
+            Self::PerformanceEntry => "PerformanceEntry",
+            Self::PerformanceMark => "PerformanceMark",
+            Self::PerformanceMeasure => "PerformanceMeasure",
+            Self::PerformanceResourceTiming => "PerformanceResourceTiming",
+            Self::PerformanceNavigationTiming => "PerformanceNavigationTiming",
+            Self::PerformanceObserver => "PerformanceObserver",
+            Self::PerformanceObserverEntryList => "PerformanceObserverEntryList",
+            Self::DomTokenList => "DOMTokenList",
+            Self::NodeList => "NodeList",
+            Self::HtmlCollection => "HTMLCollection",
+            Self::AbstractRange => "AbstractRange",
+            Self::StaticRange => "StaticRange",
+            Self::Range => "Range",
+            Self::Selection => "Selection",
+            Self::DomRectList => "DOMRectList",
+            Self::CssStyleDeclaration => "CSSStyleDeclaration",
+            Self::StyleSheet => "StyleSheet",
+            Self::CssStyleSheet => "CSSStyleSheet",
+            Self::StyleSheetList => "StyleSheetList",
+            Self::CssRule => "CSSRule",
+            Self::CssStyleRule => "CSSStyleRule",
+            Self::CssRuleList => "CSSRuleList",
+            Self::MediaQueryList => "MediaQueryList",
+            Self::MediaQueryListEvent => "MediaQueryListEvent",
+            Self::AudioBuffer => "AudioBuffer",
+            Self::AudioParam => "AudioParam",
+            Self::AudioNode => "AudioNode",
+            Self::AudioDestinationNode => "AudioDestinationNode",
+            Self::GainNode => "GainNode",
+            Self::DynamicsCompressorNode => "DynamicsCompressorNode",
+            Self::BiquadFilterNode => "BiquadFilterNode",
+            Self::AnalyserNode => "AnalyserNode",
+            Self::AudioScheduledSourceNode => "AudioScheduledSourceNode",
+            Self::OscillatorNode => "OscillatorNode",
+            Self::AudioBufferSourceNode => "AudioBufferSourceNode",
+            Self::BaseAudioContext => "BaseAudioContext",
+            Self::AudioContext => "AudioContext",
+            Self::OfflineAudioContext => "OfflineAudioContext",
+            Self::OfflineAudioCompletionEvent => "OfflineAudioCompletionEvent",
+            Self::SpeechSynthesis => "SpeechSynthesis",
+            Self::SpeechSynthesisUtterance => "SpeechSynthesisUtterance",
+            Self::SpeechSynthesisVoice => "SpeechSynthesisVoice",
+            Self::SpeechSynthesisEvent => "SpeechSynthesisEvent",
+        }
+    }
+
+    /// Direct parent WebIDL interface, if any, within the Waves 1–3A hierarchy.
+    pub const fn parent(self) -> Option<Self> {
+        match self {
+            Self::CustomEvent
+            | Self::ErrorEvent
+            | Self::MessageEvent
+            | Self::PromiseRejectionEvent
+            | Self::StorageEvent
+            | Self::MediaQueryListEvent
+            | Self::OfflineAudioCompletionEvent
+            | Self::SpeechSynthesisEvent => Some(Self::Event),
+            Self::AbortSignal
+            | Self::FileReader
+            | Self::MessagePort
+            | Self::Performance
+            | Self::MediaQueryList
+            | Self::AudioNode
+            | Self::BaseAudioContext
+            | Self::SpeechSynthesis
+            | Self::SpeechSynthesisUtterance => Some(Self::EventTarget),
+            Self::File => Some(Self::Blob),
+            Self::DomRect => Some(Self::DomRectReadOnly),
+            Self::DomPoint => Some(Self::DomPointReadOnly),
+            Self::DomMatrix => Some(Self::DomMatrixReadOnly),
+            Self::PerformanceMark | Self::PerformanceMeasure | Self::PerformanceResourceTiming => {
+                Some(Self::PerformanceEntry)
+            }
+            Self::PerformanceNavigationTiming => Some(Self::PerformanceResourceTiming),
+            Self::StaticRange | Self::Range => Some(Self::AbstractRange),
+            Self::CssStyleSheet => Some(Self::StyleSheet),
+            Self::CssStyleRule => Some(Self::CssRule),
+            Self::AudioDestinationNode
+            | Self::GainNode
+            | Self::DynamicsCompressorNode
+            | Self::BiquadFilterNode
+            | Self::AnalyserNode
+            | Self::AudioScheduledSourceNode => Some(Self::AudioNode),
+            Self::OscillatorNode | Self::AudioBufferSourceNode => {
+                Some(Self::AudioScheduledSourceNode)
+            }
+            Self::AudioContext | Self::OfflineAudioContext => Some(Self::BaseAudioContext),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` iff this interface is `[Exposed=Window]` only and must
+    /// NOT be installed into `DedicatedWorkerGlobalScope`.
+    pub const fn is_window_only(self) -> bool {
+        (self as i32) >= 49
+            || matches!(
+                self,
+                Self::History
+                    | Self::Location
+                    | Self::Storage
+                    | Self::StorageEvent
+                    | Self::MutationObserver
+                    | Self::MutationRecord
+                    | Self::ResizeObserver
+                    | Self::ResizeObserverEntry
+                    | Self::ResizeObserverSize
+                    | Self::IntersectionObserver
+                    | Self::IntersectionObserverEntry
+                    | Self::PerformanceNavigationTiming
+            )
+    }
+
+    /// Returns `true` iff `self` is `base` or inherits (directly or transitively)
+    /// from `base`.
+    pub const fn is_subtype_of(self, base: Self) -> bool {
+        let mut cur = Some(self);
+        while let Some(id) = cur {
+            if id as i32 == base as i32 {
+                return true;
+            }
+            cur = id.parent();
+        }
+        false
+    }
+}

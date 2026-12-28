@@ -97,6 +97,21 @@
         "Touch", "TouchEvent", "TouchList",
         // URL pair (real impls in shared_apis_bootstrap.js)
         "URL", "URLSearchParams",
+        // Wave 3A Window-only native WebIDL interfaces (Collections, Range,
+        // CSSOM, Web Audio + webkit aliases, Web Speech) — skipped here so
+        // they never stub into DedicatedWorkerGlobalScope.
+        "DOMTokenList", "NodeList", "HTMLCollection",
+        "AbstractRange", "StaticRange", "Range", "DOMRectList", "Selection",
+        "CSSStyleDeclaration", "StyleSheet", "CSSStyleSheet", "StyleSheetList",
+        "CSSRule", "CSSStyleRule", "CSSRuleList",
+        "MediaQueryList", "MediaQueryListEvent",
+        "AudioBuffer", "AudioParam", "AudioNode", "AudioDestinationNode",
+        "GainNode", "DynamicsCompressorNode", "BiquadFilterNode", "AnalyserNode",
+        "AudioScheduledSourceNode", "OscillatorNode", "AudioBufferSourceNode",
+        "BaseAudioContext", "AudioContext", "OfflineAudioContext",
+        "OfflineAudioCompletionEvent", "webkitAudioContext", "webkitOfflineAudioContext",
+        "SpeechSynthesis", "SpeechSynthesisUtterance",
+        "SpeechSynthesisVoice", "SpeechSynthesisEvent",
     ]);
     for (const name of _rest) {
         if (!(name in globalThis)) {

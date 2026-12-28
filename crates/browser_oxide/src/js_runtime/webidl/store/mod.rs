@@ -12,6 +12,10 @@
 //! isolate slots cleanly while the isolate is still valid, cancelling all weak
 //! handles and freeing every Rust allocation with zero `unsafe`.
 
+mod interface_id;
+
+pub use interface_id::InterfaceId;
+
 use deno_core::v8;
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
@@ -26,239 +30,6 @@ pub const FIELD_INTERFACE_ID: usize = 0;
 
 /// Internal field index holding the unique non-zero `u32` handle into [`WebIdlStore`].
 pub const FIELD_HANDLE_ID: usize = 1;
-
-/// Stable numeric brand identifying every native WebIDL interface in Waves 1–2.
-#[repr(i32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum InterfaceId {
-    // === Wave 1 (1..=20) ===
-    DomException = 1,
-    Event = 2,
-    CustomEvent = 3,
-    ErrorEvent = 4,
-    MessageEvent = 5,
-    PromiseRejectionEvent = 6,
-    EventTarget = 7,
-    AbortController = 8,
-    AbortSignal = 9,
-    Url = 10,
-    UrlSearchParams = 11,
-    TextEncoder = 12,
-    TextDecoder = 13,
-    Headers = 14,
-    FormData = 15,
-    Request = 16,
-    Response = 17,
-    Blob = 18,
-    File = 19,
-    FileReader = 20,
-
-    // === Wave 2: Geometry (21..=27) ===
-    DomRectReadOnly = 21,
-    DomRect = 22,
-    DomPointReadOnly = 23,
-    DomPoint = 24,
-    DomMatrixReadOnly = 25,
-    DomMatrix = 26,
-    DomQuad = 27,
-
-    // === Wave 2: Messaging (28..=29) ===
-    MessageChannel = 28,
-    MessagePort = 29,
-
-    // === Wave 2: Navigation & Storage (30..=33) ===
-    History = 30,
-    Location = 31,
-    Storage = 32,
-    StorageEvent = 33,
-
-    // === Wave 2: Observers (34..=40) ===
-    MutationObserver = 34,
-    MutationRecord = 35,
-    ResizeObserver = 36,
-    ResizeObserverEntry = 37,
-    ResizeObserverSize = 38,
-    IntersectionObserver = 39,
-    IntersectionObserverEntry = 40,
-
-    // === Wave 2: Performance (41..=48) ===
-    Performance = 41,
-    PerformanceEntry = 42,
-    PerformanceMark = 43,
-    PerformanceMeasure = 44,
-    PerformanceResourceTiming = 45,
-    PerformanceNavigationTiming = 46,
-    PerformanceObserver = 47,
-    PerformanceObserverEntryList = 48,
-}
-
-impl InterfaceId {
-    /// Convert a raw internal-field integer back into an [`InterfaceId`].
-    pub const fn from_i32(v: i32) -> Option<Self> {
-        match v {
-            1 => Some(Self::DomException),
-            2 => Some(Self::Event),
-            3 => Some(Self::CustomEvent),
-            4 => Some(Self::ErrorEvent),
-            5 => Some(Self::MessageEvent),
-            6 => Some(Self::PromiseRejectionEvent),
-            7 => Some(Self::EventTarget),
-            8 => Some(Self::AbortController),
-            9 => Some(Self::AbortSignal),
-            10 => Some(Self::Url),
-            11 => Some(Self::UrlSearchParams),
-            12 => Some(Self::TextEncoder),
-            13 => Some(Self::TextDecoder),
-            14 => Some(Self::Headers),
-            15 => Some(Self::FormData),
-            16 => Some(Self::Request),
-            17 => Some(Self::Response),
-            18 => Some(Self::Blob),
-            19 => Some(Self::File),
-            20 => Some(Self::FileReader),
-            21 => Some(Self::DomRectReadOnly),
-            22 => Some(Self::DomRect),
-            23 => Some(Self::DomPointReadOnly),
-            24 => Some(Self::DomPoint),
-            25 => Some(Self::DomMatrixReadOnly),
-            26 => Some(Self::DomMatrix),
-            27 => Some(Self::DomQuad),
-            28 => Some(Self::MessageChannel),
-            29 => Some(Self::MessagePort),
-            30 => Some(Self::History),
-            31 => Some(Self::Location),
-            32 => Some(Self::Storage),
-            33 => Some(Self::StorageEvent),
-            34 => Some(Self::MutationObserver),
-            35 => Some(Self::MutationRecord),
-            36 => Some(Self::ResizeObserver),
-            37 => Some(Self::ResizeObserverEntry),
-            38 => Some(Self::ResizeObserverSize),
-            39 => Some(Self::IntersectionObserver),
-            40 => Some(Self::IntersectionObserverEntry),
-            41 => Some(Self::Performance),
-            42 => Some(Self::PerformanceEntry),
-            43 => Some(Self::PerformanceMark),
-            44 => Some(Self::PerformanceMeasure),
-            45 => Some(Self::PerformanceResourceTiming),
-            46 => Some(Self::PerformanceNavigationTiming),
-            47 => Some(Self::PerformanceObserver),
-            48 => Some(Self::PerformanceObserverEntryList),
-            _ => None,
-        }
-    }
-
-    /// Exact WebIDL interface name (used for `class_name`, `Symbol.toStringTag`,
-    /// global property name, and error messages).
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::DomException => "DOMException",
-            Self::Event => "Event",
-            Self::CustomEvent => "CustomEvent",
-            Self::ErrorEvent => "ErrorEvent",
-            Self::MessageEvent => "MessageEvent",
-            Self::PromiseRejectionEvent => "PromiseRejectionEvent",
-            Self::EventTarget => "EventTarget",
-            Self::AbortController => "AbortController",
-            Self::AbortSignal => "AbortSignal",
-            Self::Url => "URL",
-            Self::UrlSearchParams => "URLSearchParams",
-            Self::TextEncoder => "TextEncoder",
-            Self::TextDecoder => "TextDecoder",
-            Self::Headers => "Headers",
-            Self::FormData => "FormData",
-            Self::Request => "Request",
-            Self::Response => "Response",
-            Self::Blob => "Blob",
-            Self::File => "File",
-            Self::FileReader => "FileReader",
-            Self::DomRectReadOnly => "DOMRectReadOnly",
-            Self::DomRect => "DOMRect",
-            Self::DomPointReadOnly => "DOMPointReadOnly",
-            Self::DomPoint => "DOMPoint",
-            Self::DomMatrixReadOnly => "DOMMatrixReadOnly",
-            Self::DomMatrix => "DOMMatrix",
-            Self::DomQuad => "DOMQuad",
-            Self::MessageChannel => "MessageChannel",
-            Self::MessagePort => "MessagePort",
-            Self::History => "History",
-            Self::Location => "Location",
-            Self::Storage => "Storage",
-            Self::StorageEvent => "StorageEvent",
-            Self::MutationObserver => "MutationObserver",
-            Self::MutationRecord => "MutationRecord",
-            Self::ResizeObserver => "ResizeObserver",
-            Self::ResizeObserverEntry => "ResizeObserverEntry",
-            Self::ResizeObserverSize => "ResizeObserverSize",
-            Self::IntersectionObserver => "IntersectionObserver",
-            Self::IntersectionObserverEntry => "IntersectionObserverEntry",
-            Self::Performance => "Performance",
-            Self::PerformanceEntry => "PerformanceEntry",
-            Self::PerformanceMark => "PerformanceMark",
-            Self::PerformanceMeasure => "PerformanceMeasure",
-            Self::PerformanceResourceTiming => "PerformanceResourceTiming",
-            Self::PerformanceNavigationTiming => "PerformanceNavigationTiming",
-            Self::PerformanceObserver => "PerformanceObserver",
-            Self::PerformanceObserverEntryList => "PerformanceObserverEntryList",
-        }
-    }
-
-    /// Direct parent WebIDL interface, if any, within the Waves 1–2 hierarchy.
-    pub const fn parent(self) -> Option<Self> {
-        match self {
-            Self::CustomEvent
-            | Self::ErrorEvent
-            | Self::MessageEvent
-            | Self::PromiseRejectionEvent
-            | Self::StorageEvent => Some(Self::Event),
-            Self::AbortSignal | Self::FileReader | Self::MessagePort | Self::Performance => {
-                Some(Self::EventTarget)
-            }
-            Self::File => Some(Self::Blob),
-            Self::DomRect => Some(Self::DomRectReadOnly),
-            Self::DomPoint => Some(Self::DomPointReadOnly),
-            Self::DomMatrix => Some(Self::DomMatrixReadOnly),
-            Self::PerformanceMark | Self::PerformanceMeasure | Self::PerformanceResourceTiming => {
-                Some(Self::PerformanceEntry)
-            }
-            Self::PerformanceNavigationTiming => Some(Self::PerformanceResourceTiming),
-            _ => None,
-        }
-    }
-
-    /// Returns `true` iff this interface is `[Exposed=Window]` only and must
-    /// NOT be installed into `DedicatedWorkerGlobalScope`.
-    pub const fn is_window_only(self) -> bool {
-        matches!(
-            self,
-            Self::History
-                | Self::Location
-                | Self::Storage
-                | Self::StorageEvent
-                | Self::MutationObserver
-                | Self::MutationRecord
-                | Self::ResizeObserver
-                | Self::ResizeObserverEntry
-                | Self::ResizeObserverSize
-                | Self::IntersectionObserver
-                | Self::IntersectionObserverEntry
-                | Self::PerformanceNavigationTiming
-        )
-    }
-
-    /// Returns `true` iff `self` is `base` or inherits (directly or transitively)
-    /// from `base`.
-    pub const fn is_subtype_of(self, base: Self) -> bool {
-        let mut cur = Some(self);
-        while let Some(id) = cur {
-            if id as i32 == base as i32 {
-                return true;
-            }
-            cur = id.parent();
-        }
-        false
-    }
-}
 
 struct NativeEntry {
     iface: InterfaceId,
@@ -284,7 +55,7 @@ pub struct WebIdlStore {
     /// and child iframe contexts.
     context_hooks: Vec<ContextHook>,
     /// Private V8 key stamping host-created `EventTarget` singletons (such as
-    /// `speechSynthesis`) that cannot carry internal fields. Unreachable from JS.
+    /// `visualViewport`) that cannot carry internal fields. Unreachable from JS.
     host_et_key: Option<v8::Global<v8::Private>>,
     /// Shared per-isolate event listener storage owned by `webidl::events`.
     pub(crate) event_tables: Option<Box<dyn Any>>,
@@ -292,7 +63,7 @@ pub struct WebIdlStore {
     /// automatically when an `EventTarget` (or subtype) instance is GC'd.
     pub(crate) on_free_event_target: Option<FreeEventTargetHook>,
     /// Generic per-isolate extension state keyed by `TypeId` (pure-POD module
-    /// registries for Wave 2 subsystems — NEVER store `v8::Global` GC-cycle
+    /// registries for Wave 2+ subsystems — NEVER store `v8::Global` GC-cycle
     /// roots here; keep JS values in `v8::Private` slots or private `v8::Map`s).
     module_states: HashMap<TypeId, Box<dyn Any>>,
 }
@@ -354,7 +125,7 @@ impl WebIdlStore {
         }
     }
 
-    /// Register an idempotent per-context hook to run whenever Wave 1
+    /// Register an idempotent per-context hook to run whenever registered
     /// interfaces are installed into a context (main window or child realm).
     pub fn register_context_hook(scope: &mut v8::PinScope, hook: ContextHook) {
         Self::ensure(scope);
@@ -580,7 +351,7 @@ impl WebIdlStore {
         Self::with_state::<Rc<RefCell<T>>, _>(scope, val, expected, Rc::clone)
     }
 
-    /// Stamp a host-owned object (e.g. `speechSynthesis`) with a V8 private
+    /// Stamp a host-owned object (e.g. `visualViewport`) with a V8 private
     /// symbol so native `EventTarget` methods accept it without exposing any
     /// JS-visible property.
     pub fn mark_host_event_target(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) {

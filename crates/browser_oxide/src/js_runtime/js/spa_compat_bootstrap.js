@@ -23,6 +23,7 @@
     const _wrapNode = _domInternal._wrapNode;
     const _setCurrentScript = _domInternal._setCurrentScript;
     const _registerAppendedIframes = _domInternal._registerAppendedIframes;
+    const _newNodeList = _domInternal._newNodeList || ((ids) => ids.map(_wrapNode));
 
     // Install a non-constructable WebIDL prototype method with native masking.
     const _defMethod = (proto, name, fn, enumerable = true) => {
@@ -317,7 +318,7 @@
                 for (let j = 0; j < subAll.length; j++) hits.push(subAll[j]);
             }
         }
-        return firstOnly ? null : new globalThis.NodeList(hits);
+        return firstOnly ? null : _newNodeList(hits);
     }
 
     function _getTemplateContent(tpl) {
@@ -585,7 +586,7 @@
             },
             removeChild(c) { const idx = kids.indexOf(c); if (idx >= 0) kids.splice(idx, 1); return c; },
             querySelector() { return null; },
-            querySelectorAll() { return new globalThis.NodeList([]); },
+            querySelectorAll() { return _newNodeList([]); },
             getBoundingClientRect() { return new globalThis.DOMRect(); },
             cloneNode(_deep) { return _bo.__mkIframeMirror(tag, mirror.innerHTML, onAppend); },
         };

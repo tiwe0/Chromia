@@ -1,0 +1,558 @@
+//! Native V8 implementation of WHATWG DOM §7.1 `DOMTokenList`.
+//!
+//! Backed live by `DomState.dom` via `JsRuntime::op_state_from(scope)` so reads
+//! and mutations stay synchronously aligned with `element.getAttribute('class')`
+//! and `element.className`, with zero `v8::Global` GC-cycle roots and zero
+//! `RefCell` borrows held across V8/JS execution.
+
+use crate::dom::node::{Attribute, QualName};
+use crate::dom::NodeId;
+use crate::js_runtime::state::DomState;
+use crate::js_runtime::webidl::builder::{
+    install_transient_hook, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
+    InterfaceBuilder,
+};
+use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use deno_core::{v8, JsRuntime};
+
+/// Pure-POD Rust backing state for a native `DOMTokenList` instance.
+#[derive(Debug, Clone)]
+struct DomTokenListState {
+    node_id: u32,
+    attr_name: String,
+}
+
+/// WHATWG Infra §1.4 ASCII whitespace (U+0009, U+000A, U+000C, U+000D, U+0020).
+#[inline]
+fn is_ascii_whitespace(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\x0C' | '\r' | ' ')
+}
+
+/// WHATWG Infra §5.1.1 ordered set parser on ASCII whitespace.
+fn parse_ordered_set(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for part in raw.split(is_ascii_whitespace) {
+        if !part.is_empty() && !tokens.iter().any(|t: &String| t == part) {
+            tokens.push(part.to_string());
+        }
+    }
+    tokens
+}
+
+/// Validate a token per WHATWG DOM §7.1 (`SyntaxError` if empty,
+/// `InvalidCharacterError` if it contains ASCII whitespace).
+fn validate_token(scope: &mut v8::PinScope, token: &str, method: &str) -> bool {
+    if token.is_empty() {
+        throw_dom_exception(
+            scope,
+            &format!(
+                "Failed to execute '{method}' on 'DOMTokenList': \
+                 The token provided must not be empty."
+            ),
+            "SyntaxError",
+        );
+        return false;
+    }
+    if token.chars().any(is_ascii_whitespace) {
+        throw_dom_exception(
+            scope,
+            &format!(
+                "Failed to execute '{method}' on 'DOMTokenList': \
+                 The token provided ('{token}') contains HTML space characters, \
+                 which are not valid in tokens."
+            ),
+            "InvalidCharacterError",
+        );
+        return false;
+    }
+    true
+}
+
+fn state_of(scope: &v8::PinScope, obj: v8::Local<v8::Object>) -> Option<DomTokenListState> {
+    WebIdlStore::with_state::<DomTokenListState, _>(
+        scope,
+        obj.into(),
+        InterfaceId::DomTokenList,
+        Clone::clone,
+    )
+}
+
+/// Read the raw attribute value from `DomState`, returning `None` if either
+/// the element or the attribute does not exist.
+fn read_raw_attr(scope: &v8::PinScope, st: &DomTokenListState) -> Option<String> {
+    let op_state = JsRuntime::op_state_from(scope);
+    let borrowed = op_state.borrow();
+    let dom = borrowed.try_borrow::<DomState>()?;
+    let elem = dom.dom.get(NodeId::from_raw(st.node_id))?.as_element()?;
+    elem.attrs
+        .iter()
+        .find(|a| a.name.local.eq_ignore_ascii_case(&st.attr_name))
+        .map(|a| a.value.clone())
+}
+
+/// Write `value` to the element's associated attribute in `DomState` and mark
+/// layout dirty for style-affecting attributes (`class`, `style`).
+fn write_raw_attr(scope: &v8::PinScope, st: &DomTokenListState, value: String) {
+    let op_state = JsRuntime::op_state_from(scope);
+    let mut borrowed = op_state.borrow_mut();
+    let Some(dom) = borrowed.try_borrow_mut::<DomState>() else {
+        return;
+    };
+    if let Some(node) = dom.dom.get_mut(NodeId::from_raw(st.node_id)) {
+        if let Some(elem) = node.as_element_mut() {
+            if let Some(attr) = elem
+                .attrs
+                .iter_mut()
+                .find(|a| a.name.local.eq_ignore_ascii_case(&st.attr_name))
+            {
+                attr.value = value;
+            } else {
+                elem.attrs.push(Attribute {
+                    name: QualName::new(&st.attr_name),
+                    value,
+                });
+            }
+        }
+    }
+    if st.attr_name.eq_ignore_ascii_case("class") || st.attr_name.eq_ignore_ascii_case("style") {
+        dom.layout_engine.mark_dirty();
+    }
+}
+
+fn read_tokens(scope: &v8::PinScope, st: &DomTokenListState) -> Vec<String> {
+    match read_raw_attr(scope, st) {
+        Some(raw) => parse_ordered_set(&raw),
+        None => Vec::new(),
+    }
+}
+
+/// Construct a native `DOMTokenList` backed live by `(node_id, attr_name)` in
+/// `DomState`.
+pub fn new_dom_token_list<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node_id: u32,
+    attr_name: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let state = DomTokenListState {
+        node_id,
+        attr_name: attr_name.to_string(),
+    };
+    WebIdlStore::new_instance(scope, InterfaceId::DomTokenList, state)
+}
+
+// ---------------------------------------------------------------------------
+// DOMTokenList.prototype accessors & methods
+// ---------------------------------------------------------------------------
+
+fn dtl_get_length<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let Some(st) = state_of(scope, args.this()) else {
+        return;
+    };
+    let len = read_tokens(scope, &st).len() as u32;
+    rv.set_uint32(len);
+}
+
+fn dtl_get_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let Some(st) = state_of(scope, args.this()) else {
+        return;
+    };
+    let raw = read_raw_attr(scope, &st).unwrap_or_default();
+    if let Some(s) = v8_str(scope, &raw) {
+        rv.set(s.into());
+    }
+}
+
+fn dtl_set_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    if args.length() < 1 {
+        throw_type_error(
+            scope,
+            "Failed to set the 'value' property on 'DOMTokenList': 1 argument required, but only 0 present.",
+        );
+        return;
+    }
+    let Some(st) = state_of(scope, args.this()) else {
+        return;
+    };
+    let Some(val) = to_rust_string(scope, args.get(0)) else {
+        return;
+    };
+    write_raw_attr(scope, &st, val);
+}
+
+fn dtl_item<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    if args.length() < 1 {
+        throw_type_error(
+            scope,
+            "Failed to execute 'item' on 'DOMTokenList': 1 argument required, but only 0 present.",
+        );
+        return;
+    }
+    let Some(st) = state_of(scope, args.this()) else {
+        return;
+    };
+    let Some(idx) = args.get(0).uint32_value(scope) else {
+        return;
+    };
+    let tokens = read_tokens(scope, &st);
+    match tokens.get(idx as usize) {
+        Some(tok) => {
+            if let Some(s) = v8_str(scope, tok) {
+                rv.set(s.into());
+            }
+        }
+        None => rv.set_null(),
+    }
+}
+
+fn dtl_contains<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    if args.length() < 1 {
+        throw_type_error(
+            scope,
+            "Failed to execute 'contains' on 'DOMTokenList': 1 argument required, but only 0 present.",
+        );
+        return;
+    }
+    let Some(st) = state_of(scope, args.this()) else {
+        return;
+    };
+    let Some(tok) = to_rust_string(scope, args.get(0)) else {
+        return;
+    };
+    let present = read_tokens(scope, &st).iter().any(|t| t == &tok);
+    rv.set_bool(present);
+}
+
+fn dtl_add<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    let Some(st) = state_of(scope, args.this()) else {
+        return;
+    };
+    let mut incoming = Vec::with_capacity(args.length() as usize);
+    for i in 0..args.length() {
+        let Some(tok) = to_rust_string(scope, args.get(i)) else {
+            return;
+        };
+        if !validate_token(scope, &tok, "add") {
+            return;
+        }
+        incoming.push(tok);
+    }
+    let mut tokens = read_tokens(scope, &st);
+    for tok in incoming {
+        if !tokens.iter().any(|t| t == &tok) {
+            tokens.push(tok);
+        }
+    }
+    // Matches Chrome: `add()` (even with 0 args) runs the attribute update
+    // step so an absent attribute becomes `""`.
+    write_raw_attr(scope, &st, tokens.join(" "));
+}
+
+fn dtl_remove<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    let Some(st) = state_of(scope, args.this()) else {
+        return;
+    };
+    let mut to_remove = Vec::with_capacity(args.length() as usize);
+    for i in 0..args.length() {
+        let Some(tok) = to_rust_string(scope, args.get(i)) else {
+            return;
+        };
+        if !validate_token(scope, &tok, "remove") {
+            return;
+        }
+        to_remove.push(tok);
+    }
+    let Some(raw) = read_raw_attr(scope, &st) else {
+        // Matches Chrome & WHATWG §7.1: removing from an absent attribute with
+        // an empty token set must not create an empty attribute.
+        return;
+    };
+    let mut tokens = parse_ordered_set(&raw);
+    tokens.retain(|t| !to_remove.iter().any(|r| r == t));
+    write_raw_attr(scope, &st, tokens.join(" "));
+}
+
+fn dtl_toggle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    if args.length() < 1 {
+        throw_type_error(
+            scope,
+            "Failed to execute 'toggle' on 'DOMTokenList': 1 argument required, but only 0 present.",
+        );
+        return;
+    }
+    let Some(st) = state_of(scope, args.this()) else {
+        return;
+    };
+    let Some(tok) = to_rust_string(scope, args.get(0)) else {
+        return;
+    };
+    if !validate_token(scope, &tok, "toggle") {
+        return;
+    }
+    let force = if args.length() >= 2 && !args.get(1).is_undefined() {
+        Some(args.get(1).boolean_value(scope))
+    } else {
+        None
+    };
+
+    let raw_opt = read_raw_attr(scope, &st);
+    let mut tokens = raw_opt
+        .as_deref()
+        .map(parse_ordered_set)
+        .unwrap_or_default();
+    let has_tok = tokens.iter().any(|t| t == &tok);
+
+    let result = match (has_tok, force) {
+        (true, None | Some(false)) => {
+            tokens.retain(|t| t != &tok);
+            write_raw_attr(scope, &st, tokens.join(" "));
+            false
+        }
+        (true, Some(true)) => true,
+        (false, None | Some(true)) => {
+            tokens.push(tok);
+            write_raw_attr(scope, &st, tokens.join(" "));
+            true
+        }
+        (false, Some(false)) => false,
+    };
+    rv.set_bool(result);
+}
+
+fn dtl_replace<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    if args.length() < 2 {
+        throw_type_error(
+            scope,
+            &format!(
+                "Failed to execute 'replace' on 'DOMTokenList': 2 arguments required, but only {} present.",
+                args.length()
+            ),
+        );
+        return;
+    }
+    let Some(st) = state_of(scope, args.this()) else {
+        return;
+    };
+    let Some(old_tok) = to_rust_string(scope, args.get(0)) else {
+        return;
+    };
+    let Some(new_tok) = to_rust_string(scope, args.get(1)) else {
+        return;
+    };
+    if !validate_token(scope, &old_tok, "replace") || !validate_token(scope, &new_tok, "replace") {
+        return;
+    }
+    let Some(raw) = read_raw_attr(scope, &st) else {
+        rv.set_bool(false);
+        return;
+    };
+    let tokens = parse_ordered_set(&raw);
+    if !tokens.iter().any(|t| t == &old_tok) {
+        rv.set_bool(false);
+        return;
+    }
+    // WHATWG Infra ordered set replace: replace the first instance of either
+    // `old_tok` or `new_tok` with `new_tok` and remove any subsequent instance.
+    let mut updated = Vec::with_capacity(tokens.len());
+    let mut placed = false;
+    for t in tokens {
+        if t == old_tok || t == new_tok {
+            if !placed {
+                updated.push(new_tok.clone());
+                placed = true;
+            }
+        } else {
+            updated.push(t);
+        }
+    }
+    write_raw_attr(scope, &st, updated.join(" "));
+    rv.set_bool(true);
+}
+
+fn dtl_supports<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    if args.length() < 1 {
+        throw_type_error(
+            scope,
+            "Failed to execute 'supports' on 'DOMTokenList': 1 argument required, but only 0 present.",
+        );
+        return;
+    }
+    if state_of(scope, args.this()).is_none() {
+        return;
+    }
+    if to_rust_string(scope, args.get(0)).is_none() {
+        return;
+    }
+    throw_type_error(
+        scope,
+        "Failed to execute 'supports' on 'DOMTokenList': DOMTokenList has no supported tokens.",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// V8 Indexed-property interceptor (`classList[0]`, `'0' in classList`,
+// `Object.keys(classList)`)
+// ---------------------------------------------------------------------------
+
+fn indexed_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    index: u32,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<v8::Value>,
+) -> v8::Intercepted {
+    let Some(st) = state_of(scope, args.holder()) else {
+        return v8::Intercepted::kNo;
+    };
+    let tokens = read_tokens(scope, &st);
+    if let Some(tok) = tokens.get(index as usize) {
+        if let Some(s) = v8_str(scope, tok) {
+            rv.set(s.into());
+        }
+        return v8::Intercepted::kYes;
+    }
+    v8::Intercepted::kNo
+}
+
+fn indexed_query<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    index: u32,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<v8::Integer>,
+) -> v8::Intercepted {
+    let Some(st) = state_of(scope, args.holder()) else {
+        return v8::Intercepted::kNo;
+    };
+    let len = read_tokens(scope, &st).len();
+    if (index as usize) < len {
+        // `{ writable: false, enumerable: true, configurable: true }`
+        rv.set_int32(v8::PropertyAttribute::READ_ONLY.as_u32() as i32);
+        return v8::Intercepted::kYes;
+    }
+    v8::Intercepted::kNo
+}
+
+fn indexed_enumerator<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<v8::Array>,
+) {
+    let Some(st) = state_of(scope, args.holder()) else {
+        return;
+    };
+    let len = read_tokens(scope, &st).len();
+    let arr = v8::Array::new(scope, len as i32);
+    for i in 0..len {
+        let v = v8::Integer::new_from_unsigned(scope, i as u32);
+        arr.set_index(scope, i as u32, v.into());
+    }
+    rv.set(arr);
+}
+
+// ---------------------------------------------------------------------------
+// Transient bootstrap factory (`__bo_make_dom_token_list`)
+// ---------------------------------------------------------------------------
+
+fn make_dom_token_list_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let node_id = if args.length() >= 1 && !args.get(0).is_undefined() {
+        let Some(raw) = args.get(0).int32_value(scope) else {
+            return;
+        };
+        if raw >= 0 {
+            raw as u32
+        } else {
+            u32::MAX
+        }
+    } else {
+        u32::MAX
+    };
+    let attr_name = if args.length() >= 2 && !args.get(1).is_undefined() {
+        let Some(s) = to_rust_string(scope, args.get(1)) else {
+            return;
+        };
+        s
+    } else {
+        "class".to_string()
+    };
+    if let Some(obj) = new_dom_token_list(scope, node_id, &attr_name) {
+        rv.set(obj.into());
+    }
+}
+
+/// Register the native `DOMTokenList` template and install its transient main-window
+/// bootstrap factory.
+pub(super) fn install(scope: &mut v8::PinScope) {
+    let indexed_cfg = v8::IndexedPropertyHandlerConfiguration::new()
+        .getter(indexed_getter)
+        .query(indexed_query)
+        .enumerator(indexed_enumerator);
+
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::DomTokenList)
+        .getter("length", dtl_get_length)
+        .getter_setter("value", dtl_get_value, dtl_set_value)
+        .method("add", dtl_add, 0)
+        .method("contains", dtl_contains, 1)
+        .method("item", dtl_item, 1)
+        .method("remove", dtl_remove, 0)
+        .method("replace", dtl_replace, 2)
+        .method("supports", dtl_supports, 1)
+        .method("toggle", dtl_toggle, 1)
+        .method("toString", dtl_get_value, 0)
+        .indexed_property_handler(indexed_cfg)
+        .finish();
+
+    if let Some(f) = v8::Function::builder(make_dom_token_list_cb)
+        .length(2)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)
+    {
+        install_transient_hook(
+            scope,
+            "__bo_make_dom_token_list",
+            "__bo_bind_make_dom_token_list",
+            f,
+        );
+    }
+}

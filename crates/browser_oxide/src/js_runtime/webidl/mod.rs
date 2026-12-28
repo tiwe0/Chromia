@@ -8,8 +8,11 @@
 //! both the main window realm and child iframe realms.
 
 pub mod abort;
+pub mod audio;
 pub mod blob;
 pub mod builder;
+pub mod collections;
+pub mod cssom;
 pub mod dom_exception;
 pub mod encoding;
 pub mod events;
@@ -21,6 +24,8 @@ pub mod messaging;
 pub mod navigation;
 pub mod observers;
 pub mod performance;
+pub mod range;
+pub mod speech;
 pub mod storage;
 pub mod store;
 pub mod url;
@@ -67,6 +72,24 @@ pub fn install_wave2(scope: &mut v8::PinScope, is_worker: bool) {
     performance::install(scope, is_worker);
 }
 
+/// Build and register all Wave 3A native WebIDL `v8::FunctionTemplate`s on the
+/// isolate and install them into the current context.
+///
+/// Every Wave 3A interface (Collections, Range & Selection, CSSOM, Web Audio,
+/// Speech + webkit Audio aliases) is `[Exposed=Window]` ONLY and is completely
+/// skipped when `is_worker == true`.
+pub fn install_wave3a(scope: &mut v8::PinScope, is_worker: bool) {
+    if is_worker {
+        return;
+    }
+    WebIdlStore::ensure(scope);
+    collections::install(scope, is_worker);
+    range::install(scope, is_worker);
+    cssom::install(scope, is_worker);
+    audio::install(scope, is_worker);
+    speech::install(scope, is_worker);
+}
+
 /// Install all already-registered Wave 1 native WebIDL constructors into the
 /// CURRENT `v8::Context` (used for child iframe realms in
 /// `native_fns::create_child_realm` and post-bootstrap re-binding).
@@ -89,12 +112,12 @@ pub fn install_in_current_context(scope: &mut v8::PinScope) {
 }
 
 /// Post-bootstrap integration run after `BOOTSTRAP_JS` and `cleanup_bootstrap.js`:
-/// - Stamps host-created `EventTarget` singletons (`speechSynthesis`,
-///   `navigator.mediaDevices`, `navigator.permissions`, `screen.orientation`,
-///   `visualViewport`, `cookieStore`, `documentPictureInPicture`) with the
-///   private host-brand key so native `EventTarget` methods accept them while
-///   rejecting plain objects. (`performance` is now a genuine native
-///   `Performance` inheriting `EventTarget`.)
+/// - Stamps host-created `EventTarget` singletons (`navigator.mediaDevices`,
+///   `navigator.permissions`, `screen.orientation`, `visualViewport`,
+///   `cookieStore`, `documentPictureInPicture`) with the private host-brand
+///   key so native `EventTarget` methods accept them while rejecting plain
+///   objects. (`performance` and `speechSynthesis` are genuine native
+///   `EventTarget` subclasses.)
 /// - Ensures `__cancelAllListeners` and `__resetDomRegistries` clear native
 ///   Wave 1/2 state (chaining onto any legacy JS cleanup if present).
 pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
@@ -126,14 +149,9 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
     }
 
     // Stamp host-created EventTarget singletons (nested paths supported).
-    // Note: `performance` is a genuine native `Performance` inheriting
-    // `EventTarget` as of Wave 2, so it needs no host-brand stamp.
-    const TOP_SINGLETONS: &[&str] = &[
-        "speechSynthesis",
-        "visualViewport",
-        "cookieStore",
-        "documentPictureInPicture",
-    ];
+    // Note: `performance` (Wave 2) and `speechSynthesis` (Wave 3A) are genuine
+    // native `EventTarget` subclasses, so they need no host-brand stamp.
+    const TOP_SINGLETONS: &[&str] = &["visualViewport", "cookieStore", "documentPictureInPicture"];
     for &name in TOP_SINGLETONS {
         v8::tc_scope!(let tc, scope);
         if let Some(val) = builder::get_prop(tc, global, name) {
@@ -232,11 +250,15 @@ fn chained_reset_dom_registries_cb<'s>(
 }
 
 /// Clear transient per-document native WebIDL state (event listeners,
-/// `History` stack/`scrollRestoration`, Observer registries, and `Performance`
-/// user marks/measures/observers) when a pooled `Page` is reset for warm reuse.
+/// `History` stack/`scrollRestoration`, Observer registries, `Performance`
+/// user marks/measures/observers, `Selection`, CSSOM computed-style cache, and
+/// `SpeechSynthesis`) when a pooled `Page` is reset for warm reuse.
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     events::reset_for_reuse(scope);
     navigation::reset_for_reuse(scope);
     observers::reset_for_reuse(scope);
     performance::reset_for_reuse(scope);
+    range::reset_for_reuse(scope);
+    cssom::reset_for_reuse(scope);
+    speech::reset_for_reuse(scope);
 }

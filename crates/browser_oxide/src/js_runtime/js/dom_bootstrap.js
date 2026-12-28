@@ -267,118 +267,67 @@
 
     globalThis.__onNodeInserted = _onNodeInserted;
 
-    class NodeList {
-        constructor(data, isTyped = false) {
-            if (isTyped) {
-                this._ids = [];
-                for (let i = 0; i < data.length; i += 2) {
-                    const id = data[i];
-                    const type = data[i+1];
-                    this._ids.push(id);
-                    this[i/2] = _wrapNodeWithType(id, type);
-                }
-            } else {
-                this._ids = data;
-                for (let i = 0; i < data.length; i++) {
-                    this[i] = _wrapNode(data[i]);
-                }
-            }
-        }
-        get length() { return this._ids.length; }
-        item(index) { return index < this._ids.length ? _wrapNode(this._ids[index]) : null; }
-        forEach(cb, thisArg) {
-            for (let i = 0; i < this._ids.length; i++) {
-                cb.call(thisArg, this[i], i, this);
-            }
-        }
-        entries() {
-            const self = this;
-            let i = 0;
-            return { next() { return i < self.length ? { value: [i, self[i++]], done: false } : { done: true }; }, [Symbol.iterator]() { return this; } };
-        }
-        keys() {
-            const self = this;
-            let i = 0;
-            return { next() { return i < self.length ? { value: i++, done: false } : { done: true }; }, [Symbol.iterator]() { return this; } };
-        }
-        values() { return this[Symbol.iterator](); }
-        [Symbol.iterator]() {
-            let i = 0;
-            const self = this;
-            return {
-                next() {
-                    if (i < self.length) return { value: self[i++], done: false };
-                    return { value: undefined, done: true };
-                },
-                [Symbol.iterator]() { return this; }
-            };
-        }
+    // Transient native Wave 3A collection factories (dual non-snapshot &
+    // snapshot-restore handshake; deleted immediately from globalThis).
+    let _makeDOMTokenList = typeof globalThis.__bo_make_dom_token_list === "function"
+        ? globalThis.__bo_make_dom_token_list : null;
+    try { delete globalThis.__bo_make_dom_token_list; } catch (_) {}
+    if (!_makeDOMTokenList) {
+        Object.defineProperty(globalThis, "__bo_bind_make_dom_token_list", {
+            value(fn) { _makeDOMTokenList = fn; },
+            configurable: true, enumerable: false, writable: true,
+        });
     }
-
-    class DOMTokenList {
-        #nodeId;
-        constructor(nodeId) { this.#nodeId = nodeId; }
-        add(cls) { ops.op_dom_class_list_add(this.#nodeId, cls); }
-        remove(cls) { ops.op_dom_class_list_remove(this.#nodeId, cls); }
-        toggle(cls) {
-            if (this.contains(cls)) { this.remove(cls); return false; }
-            this.add(cls); return true;
-        }
-        contains(cls) {
-            const attr = ops.op_dom_get_attribute(this.#nodeId, "class");
-            return attr ? attr.split(/\s+/).includes(cls) : false;
-        }
-        get value() { return ops.op_dom_get_attribute(this.#nodeId, "class") || ""; }
-        get length() { return this.value.split(/\s+/).filter(Boolean).length; }
-        toString() { return this.value; }
-        item(index) {
-            const tokens = this.value.split(/\s+/).filter(Boolean);
-            return tokens[index] != null ? tokens[index] : null;
-        }
-        // Real Chrome DOMTokenList is iterable; iterating yields each token
-        // string. Some scripts spread element.classList — without
-        // Symbol.iterator we throw "non-iterable" while Chrome returns the
-        // token array.
-        [Symbol.iterator]() {
-            const tokens = this.value.split(/\s+/).filter(Boolean);
-            let i = 0;
-            return {
-                next() {
-                    if (i < tokens.length) return { value: tokens[i++], done: false };
-                    return { value: undefined, done: true };
-                },
-                [Symbol.iterator]() { return this; }
-            };
-        }
-        entries() {
-            const tokens = this.value.split(/\s+/).filter(Boolean);
-            let i = 0;
-            return {
-                next() {
-                    if (i < tokens.length) { const idx = i; return { value: [idx, tokens[i++]], done: false }; }
-                    return { value: undefined, done: true };
-                },
-                [Symbol.iterator]() { return this; }
-            };
-        }
-        keys() {
-            const n = this.length;
-            let i = 0;
-            return {
-                next() {
-                    if (i < n) return { value: i++, done: false };
-                    return { value: undefined, done: true };
-                },
-                [Symbol.iterator]() { return this; }
-            };
-        }
-        values() { return this[Symbol.iterator](); }
-        forEach(cb, thisArg) {
-            const tokens = this.value.split(/\s+/).filter(Boolean);
-            for (let i = 0; i < tokens.length; i++) {
-                cb.call(thisArg, tokens[i], i, this);
+    let _makeNodeList = typeof globalThis.__bo_make_node_list === "function"
+        ? globalThis.__bo_make_node_list : null;
+    try { delete globalThis.__bo_make_node_list; } catch (_) {}
+    if (!_makeNodeList) {
+        Object.defineProperty(globalThis, "__bo_bind_make_node_list", {
+            value(fn) { _makeNodeList = fn; },
+            configurable: true, enumerable: false, writable: true,
+        });
+    }
+    let _makeHTMLCollection = typeof globalThis.__bo_make_html_collection === "function"
+        ? globalThis.__bo_make_html_collection : null;
+    try { delete globalThis.__bo_make_html_collection; } catch (_) {}
+    if (!_makeHTMLCollection) {
+        Object.defineProperty(globalThis, "__bo_bind_make_html_collection", {
+            value(fn) { _makeHTMLCollection = fn; },
+            configurable: true, enumerable: false, writable: true,
+        });
+    }
+    const _classListCache = new WeakMap();
+    function _wrapIds(data, isTyped = false) {
+        const items = [];
+        if (isTyped) {
+            for (let i = 0; i < data.length; i += 2) {
+                items.push(_wrapNodeWithType(data[i], data[i + 1]));
+            }
+        } else {
+            for (let i = 0; i < data.length; i++) {
+                items.push(_wrapNode(data[i]));
             }
         }
+        return items;
+    }
+    function _newNodeList(data, isTyped = false) {
+        const items = _wrapIds(data, isTyped);
+        return _makeNodeList ? _makeNodeList(items) : items;
+    }
+    function _newHTMLCollection(data, isTyped = false) {
+        const items = _wrapIds(data, isTyped);
+        return _makeHTMLCollection ? _makeHTMLCollection(items) : items;
+    }
+    // Transient native Wave 3A CSSOM factories (dual non-snapshot &
+    // snapshot-restore handshake; deleted immediately from globalThis).
+    let _cssomFactories = (globalThis.__bo_cssom_factories && typeof globalThis.__bo_cssom_factories === "object")
+        ? globalThis.__bo_cssom_factories : null;
+    try { delete globalThis.__bo_cssom_factories; } catch (_) {}
+    if (!_cssomFactories) {
+        Object.defineProperty(globalThis, "__bo_bind_cssom_factories", {
+            value(f) { _cssomFactories = f; },
+            configurable: true, enumerable: false, writable: true,
+        });
     }
 
     // EventTarget is the base of the DOM prototype chain in real Chrome:
@@ -452,7 +401,7 @@
             const p = this.parentNode;
             return p && p.nodeType === 1 ? p : null;
         }
-        get childNodes() { return new NodeList(ops.op_dom_get_children_with_types(_getNodeId(this)), true); }
+        get childNodes() { return _newNodeList(ops.op_dom_get_children_with_types(_getNodeId(this)), true); }
         get firstChild() { return _wrapNode(ops.op_dom_get_first_child(_getNodeId(this))); }
         get lastChild() { return _wrapNode(ops.op_dom_get_last_child(_getNodeId(this))); }
         get nextSibling() { return _wrapNode(ops.op_dom_get_next_sibling(_getNodeId(this))); }
@@ -547,72 +496,10 @@
     globalThis.__browser_oxide._getNodeId = _getNodeId;
     globalThis.__browser_oxide._wrapNode = _wrapNode;
     globalThis.__browser_oxide._setCurrentScript = _setCurrentScript;
+    globalThis.__browser_oxide._newNodeList = _newNodeList;
 
-    function _createStyleProxy(nodeId) {
-        const cache = {};
-        const raw = ops.op_dom_get_attribute(nodeId, "style") || "";
-        for (const part of raw.split(";")) {
-            const idx = part.indexOf(":");
-            if (idx > 0) cache[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
-        }
-        function flush() {
-            const parts = [];
-            for (const k in cache) { if (cache[k] !== "") parts.push(k + ": " + cache[k]); }
-            ops.op_dom_set_attribute(nodeId, "style", parts.join("; "));
-        }
-        const toKebab = (p) => p.replace(/[A-Z]/g, m => "-" + m.toLowerCase());
-        const style = Object.create(globalThis.CSSStyleDeclaration.prototype || Object.prototype);
-        return new Proxy(style, {
-            get(target, prop) {
-                if (prop === "setProperty") return (name, value) => { cache[name] = String(value); flush(); };
-                if (prop === "getPropertyValue") return (name) => cache[name] || "";
-                if (prop === "removeProperty") return (name) => { const old = cache[name] || ""; delete cache[name]; flush(); return old; };
-                if (prop === "cssText") return ops.op_dom_get_attribute(nodeId, "style") || "";
-                if (prop === "length") return Object.keys(cache).length;
-                if (prop === Symbol.toStringTag) return "CSSStyleDeclaration";
-                if (typeof prop === "string") {
-                    if (/^\d+$/.test(prop)) return Object.keys(cache)[parseInt(prop, 10)];
-                    return cache[toKebab(prop)] || "";
-                }
-                return undefined;
-            },
-            set(target, prop, value) {
-                if (prop === "cssText") {
-                    for (const k in cache) delete cache[k];
-                    for (const part of String(value).split(";")) {
-                        const idx = part.indexOf(":");
-                        if (idx > 0) cache[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
-                    }
-                    flush();
-                    return true;
-                }
-                cache[toKebab(prop)] = String(value);
-                flush();
-                return true;
-            },
-            // V8 Proxy invariant: has/ownKeys/getOwnPropertyDescriptor must
-            // agree. Without explicit traps V8 reconciles against the empty
-            // target object on every `prop in style` / Object.keys(style)
-            // call — hot work that fingerprint scripts hit per WebIDL property under test.
-            has(target, prop) {
-                if (prop === "setProperty" || prop === "getPropertyValue" ||
-                    prop === "removeProperty" || prop === "cssText") return true;
-                if (typeof prop === "string") return Object.prototype.hasOwnProperty.call(cache, toKebab(prop));
-                return false;
-            },
-            ownKeys() {
-                return Object.keys(cache);
-            },
-            getOwnPropertyDescriptor(target, prop) {
-                if (typeof prop !== "string") return undefined;
-                const key = toKebab(prop);
-                if (Object.prototype.hasOwnProperty.call(cache, key)) {
-                    return { value: cache[key], enumerable: true, configurable: true, writable: true };
-                }
-                return undefined;
-            }
-        });
-    }
+    // Element.prototype.style (`CSSStyleDeclaration`) and CSSOM classes are
+    // implemented natively in `webidl::cssom` (Wave 3A, [Exposed=Window] only).
 
     class Element extends Node {
         get tagName() { return ops.op_dom_get_tag_name(_getNodeId(this)).toUpperCase(); }
@@ -657,12 +544,19 @@
         set integrity(val) { this.setAttribute("integrity", String(val)); }
         get referrerPolicy() { return this.getAttribute("referrerpolicy") || ""; }
         set referrerPolicy(val) { this.setAttribute("referrerpolicy", String(val)); }
-        get classList() { return new DOMTokenList(_getNodeId(this)); }
+        get classList() {
+            let list = _classListCache.get(this);
+            if (!list && _makeDOMTokenList) {
+                list = _makeDOMTokenList(_getNodeId(this), "class");
+                _classListCache.set(this, list);
+            }
+            return list;
+        }
         get innerHTML() { return ops.op_dom_get_inner_html(_getNodeId(this)); }
         set innerHTML(val) { ops.op_dom_set_inner_html(_getNodeId(this), String(val)); }
         get outerHTML() { return ops.op_dom_get_outer_html(_getNodeId(this)); }
         get children() {
-            return new NodeList(ops.op_dom_get_child_elements_with_types(_getNodeId(this)), true);
+            return _newHTMLCollection(ops.op_dom_get_child_elements_with_types(_getNodeId(this)), true);
         }
         get firstElementChild() {
             const els = ops.op_dom_get_child_elements(_getNodeId(this));
@@ -681,7 +575,7 @@
             return id !== null ? _wrapNode(id) : null;
         }
         querySelectorAll(sel) {
-            return new NodeList(ops.op_dom_query_selector_all(_getNodeId(this), sel));
+            return _newNodeList(ops.op_dom_query_selector_all(_getNodeId(this), sel));
         }
         matches(sel) {
             const all = ops.op_dom_query_selector_all(
@@ -699,10 +593,10 @@
             return null;
         }
         getElementsByTagName(tag) {
-            return new NodeList(ops.op_dom_get_elements_by_tag_name(_getNodeId(this), tag));
+            return _newHTMLCollection(ops.op_dom_get_elements_by_tag_name(_getNodeId(this), tag));
         }
         getElementsByClassName(cls) {
-            return new NodeList(ops.op_dom_get_elements_by_class_name(_getNodeId(this), cls));
+            return _newHTMLCollection(ops.op_dom_get_elements_by_class_name(_getNodeId(this), cls));
         }
         // Layout APIs (wired to taffy via layout_ext ops)
         getBoundingClientRect() {
@@ -987,9 +881,11 @@
         get childElementCount() {
             return ops.op_dom_get_child_elements(_getNodeId(this)).length;
         }
-        // element.style — CSSStyleDeclaration proxy
+        // element.style — native CSSStyleDeclaration backed by DomState
         get style() {
-            if (!this._style) this._style = _createStyleProxy(_getNodeId(this));
+            if (!this._style && _cssomFactories) {
+                this._style = _cssomFactories.createInlineStyle(_getNodeId(this));
+            }
             return this._style;
         }
         // Interaction stubs
@@ -1424,17 +1320,17 @@
             return nodeId !== null ? _wrapNode(nodeId) : null;
         }
         getElementsByTagName(tag) {
-            return new NodeList(ops.op_dom_get_elements_by_tag_name(ops.op_dom_document_node(), tag));
+            return _newHTMLCollection(ops.op_dom_get_elements_by_tag_name(ops.op_dom_document_node(), tag));
         }
         getElementsByClassName(cls) {
-            return new NodeList(ops.op_dom_get_elements_by_class_name(ops.op_dom_document_node(), cls));
+            return _newHTMLCollection(ops.op_dom_get_elements_by_class_name(ops.op_dom_document_node(), cls));
         }
         querySelector(sel) {
             const id = ops.op_dom_query_selector(ops.op_dom_document_node(), sel);
             return id !== null ? _wrapNode(id) : null;
         }
         querySelectorAll(sel) {
-            return new NodeList(ops.op_dom_query_selector_all(ops.op_dom_document_node(), sel));
+            return _newNodeList(ops.op_dom_query_selector_all(ops.op_dom_document_node(), sel));
         }
         createElement(tag) {
             return _wrapNode(ops.op_dom_create_element(tag));
@@ -1626,14 +1522,12 @@
         get images() { return this.getElementsByTagName("img"); }
         get links() { return this.getElementsByTagName("a"); }
         get embeds() { return this.getElementsByTagName("embed"); }
-        get anchors() { return this.querySelectorAll("a[name]"); }
+        get anchors() {
+            const items = Array.from(this.querySelectorAll("a[name]"));
+            return _makeHTMLCollection ? _makeHTMLCollection(items) : items;
+        }
         get styleSheets() {
-            const count = ops.op_dom_get_stylesheet_count();
-            const sheets = [];
-            for (let i = 0; i < count; i++) {
-                sheets.push(new CSSStyleSheet(i));
-            }
-            return sheets;
+            return _cssomFactories ? _cssomFactories.createStyleSheetList() : [];
         }
         get fullscreenElement() { return null; }
         get pointerLockElement() { return null; }
@@ -1641,88 +1535,11 @@
         exitPointerLock() {}
     }
 
-    // --- CSSOM ---
-    class CSSStyleSheet {
-        constructor(index) { this._index = index; }
-        get type() { return "text/css"; }
-        get disabled() { return false; }
-        get ownerNode() { return null; }
-        get parentStyleSheet() { return null; }
-        get title() { return null; }
-        get media() { return { length: 0, mediaText: "" }; }
-        get cssRules() {
-            const raw = ops.op_dom_get_stylesheet_rules(this._index);
-            return raw.map(r => new CSSStyleRule(r));
-        }
-        get rules() { return this.cssRules; }
-        insertRule(_rule, _index) { return 0; }
-        deleteRule(_index) {}
-    }
+    // CSSStyleSheet, CSSStyleRule, StyleSheetList, CSSRuleList, etc. are
+    // implemented natively in `webidl::cssom` (Wave 3A, [Exposed=Window] only).
 
-    class CSSStyleRule {
-        constructor({ selector_text, css_text, rule_type }) {
-            this.selectorText = selector_text;
-            this.cssText = css_text;
-            this.type = rule_type;
-            // Parse declarations into style-like object
-            const styleObj = {};
-            const declMatch = css_text.match(/\{([^}]*)\}/);
-            if (declMatch) {
-                for (const part of declMatch[1].split(";")) {
-                    const [prop, ...vals] = part.split(":");
-                    if (prop && vals.length) {
-                        const p = prop.trim();
-                        const v = vals.join(":").trim();
-                        styleObj[p] = v;
-                        // Also set camelCase version
-                        const camel = p.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-                        if (camel !== p) styleObj[camel] = v;
-                    }
-                }
-            }
-            this.style = styleObj;
-        }
-    }
-
-    // --- Range (minimal) ---
-    class Range {
-        constructor() {
-            this.startContainer = null; this.startOffset = 0;
-            this.endContainer = null; this.endOffset = 0;
-            this.collapsed = true; this.commonAncestorContainer = null;
-        }
-        setStart(node, offset) { this.startContainer = node; this.startOffset = offset; this.collapsed = false; }
-        setEnd(node, offset) { this.endContainer = node; this.endOffset = offset; }
-        collapse(toStart) { this.collapsed = true; }
-        cloneRange() { return new Range(); }
-        getBoundingClientRect() { return new DOMRect(); }
-        getClientRects() { return []; }
-        createContextualFragment(html) {
-            const div = _document.createElement("div");
-            div.innerHTML = html;
-            const frag = _document.createDocumentFragment();
-            while (div.firstChild) frag.appendChild(div.firstChild);
-            return frag;
-        }
-        toString() { return ""; }
-    }
-
-    // --- Selection (minimal) ---
-    class Selection {
-        get anchorNode() { return null; }
-        get anchorOffset() { return 0; }
-        get focusNode() { return null; }
-        get focusOffset() { return 0; }
-        get isCollapsed() { return true; }
-        get rangeCount() { return 0; }
-        getRangeAt(i) { return new Range(); }
-        addRange(range) {}
-        removeRange(range) {}
-        removeAllRanges() {}
-        collapse(node, offset) {}
-        toString() { return ""; }
-    }
-    const _selection = new Selection();
+    // Range, Selection, and globalThis.getSelection() are implemented natively
+    // in `webidl::range` (Wave 3A, [Exposed=Window] only).
 
     // Create the global document
     const _document = new Document(ops.op_dom_document_node());
@@ -1784,8 +1601,6 @@
     _tag(DocumentFragment, "DocumentFragment");
     // Chrome exposes document as HTMLDocument (which extends Document).
     _tag(Document, "HTMLDocument");
-    _tag(NodeList, "NodeList");
-    _tag(DOMTokenList, "DOMTokenList");
 
     // documentElement (HTMLHtmlElement) and body (HTMLBodyElement) layout
     // dimensions in standards mode are viewport-clipped, NOT full document.
@@ -1850,11 +1665,6 @@
     globalThis.Comment = Comment;
     globalThis.DocumentFragment = DocumentFragment;
     globalThis.Document = Document;
-    globalThis.NodeList = NodeList;
-    globalThis.DOMTokenList = DOMTokenList;
-    globalThis.Range = Range;
-    globalThis.Selection = Selection;
-    globalThis.getSelection = function() { return _selection; };
 
     // Image constructor — new Image(width, height). Returns an
     // HTMLImageElement whose naturalWidth/naturalHeight/complete are
@@ -2468,14 +2278,14 @@
             hidden: false,
             hasFocus() { return false; },
             querySelector() { return null; },
-            querySelectorAll() { return new NodeList([]); },
+            querySelectorAll() { return _makeNodeList ? _makeNodeList([]) : []; },
             getElementById() { return null; },
             getElementsByTagName(tag) {
                 const t = String(tag).toLowerCase();
-                if (t === "html" && _docEl) return new NodeList([_docEl]);
-                if (t === "body" && _body) return new NodeList([_body]);
-                if (t === "head" && _head) return new NodeList([_head]);
-                return new NodeList([]);
+                if (t === "html" && _docEl) return _makeHTMLCollection ? _makeHTMLCollection([_docEl]) : [_docEl];
+                if (t === "body" && _body) return _makeHTMLCollection ? _makeHTMLCollection([_body]) : [_body];
+                if (t === "head" && _head) return _makeHTMLCollection ? _makeHTMLCollection([_head]) : [_head];
+                return _makeHTMLCollection ? _makeHTMLCollection([]) : [];
             },
             createElement(tag) { return _document.createElement(tag); },
             createElementNS(ns, tag) { return _document.createElementNS(ns, tag); },
@@ -3170,8 +2980,7 @@
             'EventTarget', 'Node', 'Element', 'HTMLElement',
             'Document', 'HTMLDocument', 'DocumentFragment',
             'ShadowRoot', 'Text', 'Comment', 'Attr',
-            'NodeList', 'HTMLCollection', 'NamedNodeMap',
-            'DOMTokenList', 'CSSStyleDeclaration',
+            'NamedNodeMap',
             // Window-bootstrap-defined classes that previously leaked
             // their JS source via Function.prototype.toString.
             'Bluetooth', 'StorageManager', 'SharedWorker',
@@ -3179,10 +2988,8 @@
             'ServiceWorkerContainer', 'Permissions', 'PermissionStatus',
             'Notification', 'Clipboard', 'CredentialsContainer',
             'PresentationConnection', 'XRSystem', 'GPUAdapter',
-            // Canvas/Audio
-            'AudioContext', 'BaseAudioContext', 'OfflineAudioContext',
-            'AudioWorkletNode', 'OscillatorNode', 'GainNode',
-            'AnalyserNode', 'BiquadFilterNode', 'DynamicsCompressorNode',
+            // AudioWorkletNode (other Web Audio classes are native Wave 3A)
+            'AudioWorkletNode',
             // Workers
             'Worker', 'BroadcastChannel', 'MessageChannel', 'MessagePort',
             // Media
@@ -3218,7 +3025,7 @@
             'setInterval', 'clearInterval', 'requestAnimationFrame',
             'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback',
             'structuredClone', 'reportError',
-            'getComputedStyle', 'matchMedia', 'scroll', 'scrollTo', 'scrollBy',
+            'scroll', 'scrollTo', 'scrollBy',
             'alert', 'confirm', 'prompt', 'open', 'close', 'focus', 'blur',
             'postMessage', 'addEventListener', 'removeEventListener',
             'dispatchEvent',
