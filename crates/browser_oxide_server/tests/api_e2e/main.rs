@@ -21,6 +21,8 @@
 //!    cancelling an in-flight stalled navigation.
 
 mod auth_tests;
+#[cfg(feature = "debug")]
+mod debug_tests;
 mod fixtures;
 mod rest_tests;
 mod timeout_tests;

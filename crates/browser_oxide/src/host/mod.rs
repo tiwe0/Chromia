@@ -24,6 +24,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod manager;
 
+#[cfg(feature = "debug")]
+pub use crate::page_diagnostics::DiagnosticsSnapshot;
 pub use crate::stealth::{self, StealthProfile};
 pub use manager::{
     CreateInstanceRequest, InstanceHandle, InstanceInfo, InstanceManager, V8_THREAD_STACK_SIZE,

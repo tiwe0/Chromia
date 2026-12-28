@@ -1095,7 +1095,7 @@ impl Page {
             let state = runtime.op_state();
             let mut state = state.borrow_mut();
             let dom_state = state.borrow_mut::<crate::js_runtime::state::DomState>();
-            std::mem::take(&mut dom_state.console_output)
+            dom_state.take_console_output()
         };
         for log in logs {
             let prefix = match log.level {
@@ -1584,6 +1584,10 @@ impl Page {
             let op_state = self.event_loop.runtime_mut().op_state();
             let mut state = op_state.borrow_mut();
             crate::js_runtime::extensions::worker_ext::drain_owned_workers(&mut state);
+            #[cfg(feature = "debug")]
+            if let Some(dom_state) = state.try_borrow_mut::<crate::js_runtime::state::DomState>() {
+                dom_state.clear_debug_history();
+            }
         }
         // Drop the previous document's iframe isolates. Children are newer
         // isolates than this Page's, so clearing here keeps V8's
@@ -3979,6 +3983,8 @@ impl Page {
                 ));
                 if let Err(e) = event_loop.execute_script_with_name(&code, &name) {
                     tracing::warn!(script = %name, error = %e, "Script execution error");
+                    #[cfg(feature = "debug")]
+                    crate::page_diagnostics::record_script_error(&mut event_loop, &name, &e);
                 }
                 let _ =
                     event_loop.execute_script("globalThis.__browser_oxide._setCurrentScript(null)");
@@ -3992,7 +3998,7 @@ impl Page {
                     let state = runtime.op_state();
                     let mut state = state.borrow_mut();
                     let dom_state = state.borrow_mut::<crate::js_runtime::state::DomState>();
-                    std::mem::take(&mut dom_state.console_output)
+                    dom_state.take_console_output()
                 };
                 for log in logs {
                     let prefix = match log.level {
@@ -4011,7 +4017,12 @@ impl Page {
                 Duration::from_millis(50),
             );
             if !step_drain.is_zero() {
-                let _ = event_loop.run_until_idle(step_drain).await;
+                if let Err(e) = event_loop.run_until_idle(step_drain).await {
+                    #[cfg(feature = "debug")]
+                    crate::page_diagnostics::record_script_error(&mut event_loop, &name, &e);
+                    #[cfg(not(feature = "debug"))]
+                    let _ = e;
+                }
             }
         }
         mark!("inline scripts + interleaved drains");
@@ -4105,6 +4116,8 @@ impl Page {
         if !build_drain.is_zero() {
             if let Err(e) = event_loop.run_until_idle(build_drain).await {
                 tracing::warn!(error = %e, "Event loop error during run");
+                #[cfg(feature = "debug")]
+                crate::page_diagnostics::record_script_error(&mut event_loop, url, &e);
             }
         }
         mark!("build-phase run_until_idle");

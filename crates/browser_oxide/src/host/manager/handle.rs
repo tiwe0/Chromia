@@ -10,6 +10,8 @@ use tokio::sync::{mpsc, oneshot, Notify};
 
 use crate::host::manager::types::InstanceInfo;
 use crate::host::{HostError, PageSnapshot};
+#[cfg(feature = "debug")]
+use crate::page_diagnostics::DiagnosticsSnapshot;
 use crate::profile_store::PersistedState;
 
 /// Shared shutdown & cancellation coordination state between an
@@ -82,6 +84,11 @@ pub(super) enum InstanceCmd {
     ImportState {
         state: PersistedState,
         reply: oneshot::Sender<Result<(), HostError>>,
+    },
+    #[cfg(feature = "debug")]
+    Diagnostics {
+        max_layout_boxes: usize,
+        reply: oneshot::Sender<Result<DiagnosticsSnapshot, HostError>>,
     },
     Shutdown,
 }
@@ -209,6 +216,24 @@ impl InstanceHandle {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(InstanceCmd::ImportState { state, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Capture a live debug [`DiagnosticsSnapshot`] (console logs, JS errors,
+    /// fetch/XHR log, cookie writes, DOM stats, viewport metrics, and bounded
+    /// layout boxes) from the instance's active page.
+    #[cfg(feature = "debug")]
+    pub async fn diagnostics(
+        &self,
+        max_layout_boxes: usize,
+    ) -> Result<DiagnosticsSnapshot, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(InstanceCmd::Diagnostics {
+                max_layout_boxes,
+                reply,
+            })
             .map_err(|_| HostError::Disconnected)?;
         rx.await.map_err(|_| HostError::Disconnected)?
     }

@@ -188,3 +188,50 @@ async fn test_bearer_auth_validation_capacity_and_graceful_shutdown() {
         "graceful shutdown must destroy all remaining active instances"
     );
 }
+
+#[cfg(not(feature = "debug"))]
+#[tokio::test]
+async fn test_debug_routes_disabled_by_default() {
+    let mut server = TestServer::start("no_debug_e2e", 2, None, Vec::new()).await;
+    let base = server.base_http();
+    let ws_base = server.base_ws();
+
+    let (status, health) = http_json(Method::GET, &format!("{base}/health"), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(health["debug_enabled"], false);
+
+    for path in [
+        "/ui",
+        "/ui/",
+        "/ui/assets/app.js",
+        "/api/v1/instances/nonexistent/diagnostics",
+        "/api/v1/instances/nonexistent/preview",
+    ] {
+        let (status, body) = http_json(Method::GET, &format!("{base}{path}"), None, None).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "expected 404 when debug feature is off for {path}, got {status}: {body}"
+        );
+        assert_eq!(body["error"]["code"], "not_found");
+    }
+
+    // WebSocket `debug.diagnostics` must also be absent when `debug` feature is off.
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{ws_base}/ws"))
+        .await
+        .expect("connect /ws");
+    ws.send(WsMessage::Text(
+        json!({ "id": "d1", "method": "debug.diagnostics", "params": { "instance_id": "x" } })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    let frame = ws.next().await.unwrap().unwrap();
+    let parsed: Value = serde_json::from_str(&frame.into_text().unwrap()).unwrap();
+    assert_eq!(parsed["ok"], false);
+    assert_eq!(parsed["error"]["code"], "unknown_method");
+
+    let _ = ws.close(None).await;
+    server.stop().await;
+}

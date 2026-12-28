@@ -137,6 +137,26 @@ pub(crate) async fn http_raw(
     content_type: Option<&str>,
     body: Option<Vec<u8>>,
 ) -> (StatusCode, Value) {
+    let (status, _headers, collected) =
+        http_raw_response(method, url, token, content_type, body).await;
+    let json_val: Value = serde_json::from_slice(&collected).unwrap_or_else(|e| {
+        panic!(
+            "expected JSON response body (status {status}), got error {e}: {:?}",
+            String::from_utf8_lossy(&collected)
+        )
+    });
+    (status, json_val)
+}
+
+/// Low-level HTTP/1.1 client returning raw `(StatusCode, HeaderMap, Vec<u8>)` for testing
+/// HTML/CSS/JS responses and security headers in addition to JSON endpoints.
+pub(crate) async fn http_raw_response(
+    method: Method,
+    url: &str,
+    token: Option<&str>,
+    content_type: Option<&str>,
+    body: Option<Vec<u8>>,
+) -> (StatusCode, http::HeaderMap, Vec<u8>) {
     let uri: http::Uri = url.parse().expect("valid URI");
     let host = uri.host().expect("URI host");
     let port = uri.port_u16().unwrap_or(80);
@@ -167,19 +187,15 @@ pub(crate) async fn http_raw(
 
     let resp = sender.send_request(req).await.expect("send HTTP request");
     let status = resp.status();
+    let headers = resp.headers().clone();
     let collected = resp
         .into_body()
         .collect()
         .await
         .expect("read response body")
-        .to_bytes();
-    let json_val: Value = serde_json::from_slice(&collected).unwrap_or_else(|e| {
-        panic!(
-            "expected JSON response body (status {status}), got error {e}: {:?}",
-            String::from_utf8_lossy(&collected)
-        )
-    });
-    (status, json_val)
+        .to_bytes()
+        .to_vec();
+    (status, headers, collected)
 }
 
 /// Spawns a local HTTP/1.1 mock GeoIP server returning Tokyo / Japan geolocation JSON.

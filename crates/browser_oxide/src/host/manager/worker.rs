@@ -266,6 +266,17 @@ pub(super) fn instance_thread_loop(
                         };
                         let _ = reply.send(res);
                     }
+                    #[cfg(feature = "debug")]
+                    InstanceCmd::Diagnostics {
+                        max_layout_boxes,
+                        reply,
+                    } => {
+                        let res = match current.as_mut() {
+                            Some(page) => Ok(page.diagnostics(max_layout_boxes)),
+                            None => Err(HostError::NoPage),
+                        };
+                        let _ = reply.send(res);
+                    }
                 }
             }
 

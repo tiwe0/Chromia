@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- Declare light & dark scheme support upfront so native UI adapts immediately -->
+  <meta name="color-scheme" content="light dark">
+  <title>BrowserOxide Debug Inspector</title>
+  <link rel="stylesheet" href="/ui/assets/styles.css">
+  <script type="module" src="/ui/assets/app.js"></script>
+</head>
+<body>
+  <!-- Keyboard skip link directly to the workspace heading -->
+  <a href="#workspace-heading" class="skip-link visually-hidden">Skip to workspace</a>
+
+  <!-- Centralized screen-reader live regions (kept outside inert modal dialogs) -->
+  <div id="live-polite" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+  <div id="live-assertive" class="visually-hidden" aria-live="assertive" aria-atomic="true"></div>
+
+  <!-- Top bar: title, server health, Bearer token, theme switcher, refresh -->
+  <header class="topbar spread-row">
+    <div class="inline-row gap-sm">
+      <svg class="brand-mark" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22">
+        <rect x="2.5" y="3.5" width="19" height="17" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"></rect>
+        <line x1="2.5" y1="8.5" x2="21.5" y2="8.5" stroke="currentColor" stroke-width="1.8"></line>
+        <circle cx="6" cy="6" r="1" fill="currentColor"></circle>
+        <circle cx="9.2" cy="6" r="1" fill="currentColor"></circle>
+        <path d="M8 13l3 2.5-3 2.5M13 18h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
+      </svg>
+      <h1 class="app-title">BrowserOxide Debug Inspector</h1>
+      <button type="button" id="health-badge" class="health-badge" data-state="loading" title="Click to refresh server health">
+        <span aria-hidden="true">●</span>
+        <span id="health-text">Checking server…</span>
+      </button>
+    </div>
+
+    <div class="inline-row gap-sm">
+      <!-- Optional Bearer token stored strictly in sessionStorage -->
+      <form id="auth-form" class="inline-row" autocomplete="off">
+        <label for="auth-token-input" class="visually-hidden">Bearer API Token</label>
+        <input
+          id="auth-token-input"
+          type="password"
+          class="input input-compact"
+          placeholder="Bearer token (optional)"
+          autocomplete="off"
+          spellcheck="false"
+        >
+        <button type="submit" class="btn btn-sm" id="btn-auth-save">Set</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-auth-clear" hidden>Clear</button>
+        <span id="auth-indicator" class="pill pill-muted" hidden>Token active</span>
+      </form>
+
+      <!-- Three-state theme control (Auto / Light / Dark) -->
+      <fieldset class="theme-switcher">
+        <legend class="visually-hidden">Color theme</legend>
+        <button type="button" class="theme-btn" data-theme-choice="auto" aria-pressed="true">Auto</button>
+        <button type="button" class="theme-btn" data-theme-choice="light" aria-pressed="false">Light</button>
+        <button type="button" class="theme-btn" data-theme-choice="dark" aria-pressed="false">Dark</button>
+      </fieldset>
+
+      <button type="button" id="btn-refresh-all" class="btn btn-sm btn-primary">Refresh</button>
+    </div>
+  </header>
+
+  <!-- Non-blocking toast bar for API errors, auth prompts, and confirmations -->
+  <div id="toast-banner" class="toast-banner" role="status" hidden>
+    <span id="toast-symbol" aria-hidden="true">ℹ</span>
+    <span id="toast-message" class="toast-message"></span>
+    <button type="button" id="toast-dismiss" class="btn btn-sm btn-ghost" aria-label="Dismiss notification">Dismiss</button>
+  </div>
+
+  <!-- Main two-column inspector shell -->
+  <div class="shell-layout">
+    <!-- Left sidebar: persisted profiles & active browser instances -->
+    <aside class="sidebar stack gap-lg" aria-label="Profiles and active instances">
+      <section class="stack" aria-labelledby="profiles-heading">
+        <div class="spread-row">
+          <h2 id="profiles-heading" class="section-title">
+            Profiles <span id="profiles-count" class="count-pill">0</span>
+          </h2>
+          <button type="button" id="btn-new-profile" class="btn btn-sm btn-primary">+ New</button>
+        </div>
+        <p id="profiles-empty" class="empty-hint">No saved profiles yet. Create one to launch persistent sessions.</p>
+        <ul id="profiles-list" class="entity-list stack" role="list"></ul>
+      </section>
+
+      <section class="stack" aria-labelledby="instances-heading">
+        <div class="spread-row">
+          <h2 id="instances-heading" class="section-title">
+            Active Instances <span id="instances-count" class="count-pill">0</span>
+          </h2>
+          <button type="button" id="btn-quick-launch" class="btn btn-sm" title="Launch a fresh ephemeral browser instance">+ Quick Launch</button>
+        </div>
+        <p id="instances-empty" class="empty-hint">No active instances. Launch from a profile or use Quick Launch.</p>
+        <ul id="instances-list" class="entity-list stack" role="list"></ul>
+      </section>
+    </aside>
+
+    <!-- Right workspace: navigation, REPL, diagnostics, network, storage, preview -->
+    <main class="workspace stack gap-md">
+      <h2 id="workspace-heading" tabindex="-1" class="visually-hidden">Instance Inspector Workspace</h2>
+
+      <!-- Shown until an active instance is selected -->
+      <section id="workspace-empty" class="workspace-empty">
+        <div class="card empty-card stack">
+          <h3>No Instance Selected</h3>
+          <p>Launch a browser instance from the sidebar or select a running instance to inspect console logs, network requests, cookies, storage, and DOM layout wireframes.</p>
+          <div class="inline-row empty-actions">
+            <button type="button" id="btn-empty-create-profile" class="btn btn-primary">Create Profile</button>
+            <button type="button" id="btn-empty-quick-launch" class="btn">Quick Launch Ephemeral</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Active instance workspace -->
+      <div id="workspace-active" class="stack gap-md" hidden>
+        <!-- Selected instance telemetry banner -->
+        <section class="card instance-banner stack" aria-label="Selected instance summary">
+          <div class="spread-row">
+            <div class="inline-row">
+              <strong id="ws-inst-id" class="mono"></strong>
+              <span id="ws-inst-profile" class="pill pill-muted"></span>
+              <span id="ws-inst-verdict" class="pill"></span>
+            </div>
+            <div class="inline-row">
+              <button type="button" id="btn-ws-diag" class="btn btn-sm" title="Fetch diagnostics over WebSocket (/ws)">WS Diag</button>
+              <button type="button" id="btn-destroy-selected" class="btn btn-sm btn-danger">Destroy</button>
+            </div>
+          </div>
+          <dl class="instance-meta-grid">
+            <div><dt>Proxy</dt><dd id="ws-inst-proxy" class="mono">Direct</dd></div>
+            <div><dt>Geo / Exit IP</dt><dd id="ws-inst-geo" class="mono">—</dd></div>
+            <div><dt>Timezone &amp; Locale</dt><dd id="ws-inst-locale" class="mono">—</dd></div>
+            <div><dt>User-Agent</dt><dd id="ws-inst-ua" class="mono truncate-cell">—</dd></div>
+          </dl>
+        </section>
+
+        <!-- URL navigation bar -->
+        <form id="nav-form" class="card nav-bar inline-row gap-sm">
+          <div class="nav-url-field">
+            <label for="nav-url" class="field-label-inline">URL</label>
+            <input
+              id="nav-url"
+              type="url"
+              class="input mono"
+              placeholder="https://example.com"
+              required
+              spellcheck="false"
+            >
+          </div>
+          <div class="inline-row">
+            <label for="nav-timeout" class="field-label-inline">Timeout (ms)</label>
+            <input
+              id="nav-timeout"
+              type="number"
+              class="input input-num mono"
+              min="100"
+              max="300000"
+              step="500"
+              value="30000"
+            >
+          </div>
+          <button type="submit" id="btn-navigate" class="btn btn-primary">Navigate</button>
+          <button type="button" id="btn-refresh-diag" class="btn">Refresh Diagnostics</button>
+          <progress id="nav-progress" class="nav-progress" hidden aria-label="Request in progress"></progress>
+        </form>
+
+        <!-- Accessible WAI-ARIA tabs shell -->
+        <div class="card tabs-shell">
+          <div id="inspector-tablist" class="tablist" role="tablist" aria-label="Inspector views">
+            <button type="button" role="tab" id="tab-repl" class="tab-btn" aria-selected="true" tabindex="0">
+              JS REPL
+            </button>
+            <button type="button" role="tab" id="tab-console" class="tab-btn" aria-selected="false" tabindex="-1">
+              Console &amp; Errors <span id="badge-console" class="count-pill">0</span>
+            </button>
+            <button type="button" role="tab" id="tab-network" class="tab-btn" aria-selected="false" tabindex="-1">
+              Network <span id="badge-network" class="count-pill">0</span>
+            </button>
+            <button type="button" role="tab" id="tab-storage" class="tab-btn" aria-selected="false" tabindex="-1">
+              Storage &amp; State <span id="badge-storage" class="count-pill">0</span>
+            </button>
+            <button type="button" role="tab" id="tab-preview" class="tab-btn" aria-selected="false" tabindex="-1">
+              DOM Preview &amp; Wireframe
+            </button>
+          </div>
+
+          <!-- Panel 1: Interactive JS Console REPL -->
+          <div id="panel-repl" role="tabpanel" aria-labelledby="tab-repl">
+            <div class="panel-body stack gap-md">
+              <div class="spread-row">
+                <span class="toolbar-hint">Press <kbd>Enter</kbd> to evaluate, <kbd>Shift+Enter</kbd> for newline, <kbd>↑</kbd>/<kbd>↓</kbd> for history.</span>
+                <div class="inline-row">
+                  <button type="button" id="btn-repl-copy-last" class="btn btn-sm">Copy Last Output</button>
+                  <button type="button" id="btn-repl-clear" class="btn btn-sm btn-ghost">Clear</button>
+                </div>
+              </div>
+              <div id="repl-output" class="scroll-box repl-output stack" role="log" aria-label="JavaScript evaluation transcript">
+                <p class="empty-hint">Navigate to a page, then evaluate expressions in the active V8 context.</p>
+              </div>
+              <form id="repl-form" class="repl-form">
+                <label for="repl-input" class="visually-hidden">JavaScript expression to evaluate</label>
+                <textarea
+                  id="repl-input"
+                  class="input mono repl-textarea"
+                  rows="3"
+                  placeholder="document.title"
+                  spellcheck="false"
+                ></textarea>
+                <button type="submit" id="btn-repl-run" class="btn btn-primary">Evaluate</button>
+              </form>
+            </div>
+          </div>
+
+          <!-- Panel 2: Console logs, JS exceptions, cookie writes, DOM/viewport telemetry -->
+          <div id="panel-console" role="tabpanel" aria-labelledby="tab-console" hidden="until-found">
+            <div class="panel-body stack gap-md">
+              <section aria-labelledby="telemetry-heading" class="stack">
+                <h3 id="telemetry-heading" class="section-title">DOM &amp; Viewport Telemetry</h3>
+                <div id="telemetry-cards" class="telemetry-grid"></div>
+              </section>
+
+              <section aria-labelledby="console-table-caption" class="stack">
+                <div class="spread-row">
+                  <div class="inline-row" role="group" aria-label="Filter console log level">
+                    <button type="button" class="filter-btn" data-console-level="all" aria-pressed="true">All</button>
+                    <button type="button" class="filter-btn" data-console-level="log" aria-pressed="false">log</button>
+                    <button type="button" class="filter-btn" data-console-level="info" aria-pressed="false">info</button>
+                    <button type="button" class="filter-btn" data-console-level="warn" aria-pressed="false">warn</button>
+                    <button type="button" class="filter-btn" data-console-level="error" aria-pressed="false">error</button>
+                    <button type="button" class="filter-btn" data-console-level="debug" aria-pressed="false">debug</button>
+                  </div>
+                  <div>
+                    <label for="console-filter" class="visually-hidden">Filter console messages</label>
+                    <input id="console-filter" type="search" class="input input-compact" placeholder="Filter console logs…">
+                  </div>
+                </div>
+                <div tabindex="0" role="region" aria-labelledby="console-table-caption" class="table-wrapper">
+                  <table class="data-table">
+                    <caption id="console-table-caption">Console Output</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">#</th>
+                        <th scope="col">Level</th>
+                        <th scope="col">Message</th>
+                      </tr>
+                    </thead>
+                    <tbody id="console-tbody"></tbody>
+                  </table>
+                </div>
+              </section>
+
+              <div class="split-grid">
+                <section aria-labelledby="errors-heading" class="stack">
+                  <h3 id="errors-heading" class="section-title">
+                    JS Exceptions <span id="script-errors-count" class="count-pill">0</span>
+                  </h3>
+                  <ul id="script-errors-list" class="scroll-box mono-list" role="list"></ul>
+                </section>
+                <section aria-labelledby="cookie-writes-heading" class="stack">
+                  <h3 id="cookie-writes-heading" class="section-title">
+                    Cookie Writes <span id="cookie-writes-count" class="count-pill">0</span>
+                  </h3>
+                  <ul id="cookie-writes-list" class="scroll-box mono-list" role="list"></ul>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 3: Fetch / XHR Network Waterfall -->
+          <div id="panel-network" role="tabpanel" aria-labelledby="tab-network" hidden="until-found">
+            <div class="panel-body stack gap-md">
+              <div class="spread-row">
+                <div class="inline-row" role="group" aria-label="Filter network request status">
+                  <button type="button" class="filter-btn" data-net-status="all" aria-pressed="true">All</button>
+                  <button type="button" class="filter-btn" data-net-status="ok" aria-pressed="false">2xx OK</button>
+                  <button type="button" class="filter-btn" data-net-status="error" aria-pressed="false">Errors / Non-2xx</button>
+                </div>
+                <div>
+                  <label for="network-filter" class="visually-hidden">Filter network requests</label>
+                  <input id="network-filter" type="search" class="input input-compact" placeholder="Filter URL, method, status, error…">
+                </div>
+              </div>
+              <div tabindex="0" role="region" aria-labelledby="network-table-caption" class="table-wrapper">
+                <table class="data-table">
+                  <caption id="network-table-caption">Fetch &amp; XHR Requests</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">#</th>
+                      <th scope="col">Method</th>
+                      <th scope="col">Source</th>
+                      <th scope="col">URL</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Duration</th>
+                      <th scope="col">Body / Error</th>
+                    </tr>
+                  </thead>
+                  <tbody id="network-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 4: Cookies, localStorage, and IndexedDB state -->
+          <div id="panel-storage" role="tabpanel" aria-labelledby="tab-storage" hidden="until-found">
+            <div class="panel-body stack gap-md">
+              <div class="spread-row">
+                <div>
+                  <label for="storage-filter" class="visually-hidden">Filter cookies and storage</label>
+                  <input id="storage-filter" type="search" class="input input-compact" placeholder="Filter cookies or localStorage…">
+                </div>
+                <div class="inline-row">
+                  <button type="button" id="btn-storage-reload" class="btn btn-sm">Reload State</button>
+                  <button type="button" id="btn-storage-save" class="btn btn-sm btn-primary">Save to Profile</button>
+                  <button type="button" id="btn-storage-download" class="btn btn-sm">Download State JSON</button>
+                </div>
+              </div>
+
+              <section aria-labelledby="cookies-table-caption" class="stack">
+                <div tabindex="0" role="region" aria-labelledby="cookies-table-caption" class="table-wrapper">
+                  <table class="data-table">
+                    <caption id="cookies-table-caption">Cookies (<span id="cookies-count">0</span>)</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Name</th>
+                        <th scope="col">Domain</th>
+                        <th scope="col">Path</th>
+                        <th scope="col">Flags</th>
+                        <th scope="col">Value</th>
+                      </tr>
+                    </thead>
+                    <tbody id="cookies-tbody"></tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section aria-labelledby="ls-table-caption" class="stack">
+                <div tabindex="0" role="region" aria-labelledby="ls-table-caption" class="table-wrapper">
+                  <table class="data-table">
+                    <caption id="ls-table-caption">localStorage (<span id="ls-count">0</span>)</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Origin</th>
+                        <th scope="col">Key</th>
+                        <th scope="col">Value</th>
+                      </tr>
+                    </thead>
+                    <tbody id="ls-tbody"></tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section aria-labelledby="idb-heading" class="stack">
+                <h3 id="idb-heading" class="section-title">
+                  IndexedDB <span id="idb-count" class="count-pill">0</span>
+                </h3>
+                <div id="idb-tree" class="scroll-box json-tree"></div>
+              </section>
+            </div>
+          </div>
+
+          <!-- Panel 5: Sandboxed DOM Preview, Layout Wireframe Overlay & Raw HTML -->
+          <div id="panel-preview" role="tabpanel" aria-labelledby="tab-preview" hidden="until-found">
+            <div class="panel-body stack gap-md">
+              <div class="spread-row">
+                <div class="inline-row">
+                  <button type="button" id="btn-preview-reload" class="btn btn-sm">Reload Preview</button>
+                  <button type="button" id="btn-toggle-wireframe" class="btn btn-sm" aria-pressed="false">
+                    Layout Wireframe
+                  </button>
+                  <label for="wireframe-max-boxes" class="field-label-inline">Boxes</label>
+                  <select id="wireframe-max-boxes" class="input input-compact">
+                    <option value="100">100</option>
+                    <option value="250" selected>250</option>
+                    <option value="500">500</option>
+                  </select>
+                  <button type="button" id="btn-toggle-raw-html" class="btn btn-sm" aria-pressed="false">
+                    Raw HTML
+                  </button>
+                  <button type="button" id="btn-copy-raw-html" class="btn btn-sm btn-ghost">Copy HTML</button>
+                </div>
+                <span id="preview-meta" class="toolbar-hint mono">No preview loaded</span>
+              </div>
+
+              <!-- Wireframe inspection readout bar (keyboard & hover accessible) -->
+              <div id="wireframe-readout" class="wireframe-readout mono" hidden>
+                Hover or focus a layout box to inspect coordinates and text preview.
+              </div>
+
+              <!-- Sandboxed iframe + SVG wireframe overlay stage -->
+              <div id="preview-stage" class="preview-stage">
+                <!-- Strict sandbox: NO allow-scripts so scraped page JS can never execute -->
+                <iframe
+                  id="preview-frame"
+                  class="preview-frame"
+                  sandbox="allow-same-origin"
+                  referrerpolicy="no-referrer"
+                  title="Sandboxed DOM Preview"
+                ></iframe>
+                <div id="wireframe-layer" class="wireframe-layer" hidden>
+                  <svg id="wireframe-svg" class="wireframe-svg" role="img" aria-label="Computed layout wireframe boxes"></svg>
+                </div>
+              </div>
+
+              <!-- Toggleable raw HTML viewer (strictly populated via textContent) -->
+              <div id="raw-html-pane" class="scroll-box raw-html-pane" hidden>
+                <pre class="code-viewer"><code id="raw-html-code"></code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Native modal dialog for creating a new profile -->
+  <dialog id="profile-dialog" class="modal-dialog" closedby="any" aria-labelledby="profile-dialog-title">
+    <div class="dialog-header spread-row">
+      <h1 id="profile-dialog-title" class="dialog-title">Create Profile</h1>
+      <button type="button" id="btn-dialog-close" class="btn btn-sm btn-ghost" aria-label="Close dialog">✕</button>
+    </div>
+
+    <form id="profile-create-form" class="dialog-form stack">
+      <div class="form-row-2">
+        <div class="form-field">
+          <label for="prof-name">Profile Name</label>
+          <input id="prof-name" name="name" type="text" class="input" placeholder="e.g. us-desktop-chrome" autofocus>
+        </div>
+        <div class="form-field">
+          <label for="prof-id">Custom ID (optional)</label>
+          <input id="prof-id" name="id" type="text" class="input mono" placeholder="auto-generated">
+        </div>
+      </div>
+
+      <fieldset class="choice-fieldset">
+        <legend>Fingerprint Source</legend>
+        <div class="inline-row gap-sm">
+          <label class="choice-chip">
+            <input type="radio" name="fp_mode" value="bayesian" checked>
+            <span>Bayesian Generator</span>
+          </label>
+          <label class="choice-chip">
+            <input type="radio" name="fp_mode" value="preset">
+            <span>Built-in Preset</span>
+          </label>
+        </div>
+      </fieldset>
+
+      <!-- Bayesian generator constraints -->
+      <div id="bayesian-fields" class="stack">
+        <fieldset class="choice-fieldset">
+          <legend>Operating Systems (empty = any)</legend>
+          <div class="inline-row gap-sm">
+            <label class="choice-chip"><input type="checkbox" name="os" value="windows"><span>Windows</span></label>
+            <label class="choice-chip"><input type="checkbox" name="os" value="macos"><span>macOS</span></label>
+            <label class="choice-chip"><input type="checkbox" name="os" value="linux"><span>Linux</span></label>
+            <label class="choice-chip"><input type="checkbox" name="os" value="android"><span>Android</span></label>
+            <label class="choice-chip"><input type="checkbox" name="os" value="ios"><span>iOS</span></label>
+          </div>
+        </fieldset>
+
+        <fieldset class="choice-fieldset">
+          <legend>Browsers (empty = any)</legend>
+          <div class="inline-row gap-sm">
+            <label class="choice-chip"><input type="checkbox" name="browser" value="chrome"><span>Chrome</span></label>
+            <label class="choice-chip"><input type="checkbox" name="browser" value="firefox"><span>Firefox</span></label>
+            <label class="choice-chip"><input type="checkbox" name="browser" value="safari"><span>Safari</span></label>
+          </div>
+        </fieldset>
+
+        <fieldset class="choice-fieldset">
+          <legend>Devices (empty = any)</legend>
+          <div class="inline-row gap-sm">
+            <label class="choice-chip"><input type="checkbox" name="device" value="desktop"><span>Desktop</span></label>
+            <label class="choice-chip"><input type="checkbox" name="device" value="mobile"><span>Mobile</span></label>
+          </div>
+        </fieldset>
+
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="prof-locales">Locales (comma-separated)</label>
+            <input id="prof-locales" name="locales" type="text" class="input mono" placeholder="en-US, de-DE">
+          </div>
+          <div class="form-field">
+            <label for="prof-seed">Seed (optional u64)</label>
+            <input id="prof-seed" name="seed" type="text" inputmode="numeric" pattern="[0-9]*" class="input mono" placeholder="random">
+          </div>
+        </div>
+      </div>
+
+      <!-- Preset selector -->
+      <div id="preset-fields" class="stack" hidden>
+        <div class="form-field">
+          <label for="prof-preset">Preset Name</label>
+          <select id="prof-preset" name="preset" class="input mono">
+            <option value="chrome_148_macos">chrome_148_macos</option>
+            <option value="chrome_148_windows">chrome_148_windows</option>
+            <option value="chrome_148_linux">chrome_148_linux</option>
+            <option value="chrome_148_ru">chrome_148_ru</option>
+            <option value="chrome_148_cn">chrome_148_cn</option>
+            <option value="chrome_148_de">chrome_148_de</option>
+            <option value="chrome_148_jp">chrome_148_jp</option>
+            <option value="firefox_135_macos">firefox_135_macos</option>
+            <option value="firefox_135_windows">firefox_135_windows</option>
+            <option value="firefox_135_linux">firefox_135_linux</option>
+            <option value="pixel_9_pro_chrome_148">pixel_9_pro_chrome_148</option>
+            <option value="iphone_15_pro_safari_18">iphone_15_pro_safari_18</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-field">
+        <label for="prof-proxy">Proxy URL (optional)</label>
+        <input id="prof-proxy" name="proxy" type="text" class="input mono" placeholder="socks5://user:pass@127.0.0.1:1080" spellcheck="false">
+      </div>
+
+      <label class="choice-chip">
+        <input id="prof-auto-geo" name="auto_calibrate_geo" type="checkbox">
+        <span>Auto-calibrate timezone &amp; locale from proxy exit IP (<code>auto_calibrate_geo</code>)</span>
+      </label>
+
+      <div class="form-field">
+        <label for="prof-notes">Notes (optional)</label>
+        <input id="prof-notes" name="notes" type="text" class="input" placeholder="Testing notes">
+      </div>
+
+      <p id="profile-dialog-error" class="form-error" role="alert" hidden></p>
+
+      <div class="dialog-footer inline-row">
+        <button type="button" id="btn-dialog-cancel" class="btn">Cancel</button>
+        <button type="submit" id="btn-dialog-submit" class="btn btn-primary">Create Profile</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -26,6 +26,7 @@ pub struct HealthResponse {
     pub version: String,
     pub active_instances: usize,
     pub max_instances: usize,
+    pub debug_enabled: bool,
 }
 
 /// Request body for `POST /api/v1/profiles`.

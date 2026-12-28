@@ -266,6 +266,15 @@ async fn execute_method(
             to_json_value(resp)
         }
 
+        #[cfg(feature = "debug")]
+        "debug.diagnostics" => {
+            let p: WsDiagnosticsParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let snap =
+                crate::routes::debug::get_diagnostics_impl(state, &inst_id, p.max_boxes).await?;
+            to_json_value(snap)
+        }
+
         other => Err(ApiError::bad_request(
             "unknown_method",
             format!("unknown WebSocket method '{other}'"),
@@ -343,6 +352,15 @@ struct WsDestroyParams {
     instance_id: Option<String>,
     #[serde(default)]
     save_state: Option<bool>,
+}
+
+#[cfg(feature = "debug")]
+#[derive(Debug, Default, Deserialize)]
+struct WsDiagnosticsParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(default)]
+    max_boxes: Option<usize>,
 }
 
 /// Supports both `{ instance_id, state: { cookies, local_storage, indexed_db } }`

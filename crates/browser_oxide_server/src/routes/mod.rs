@@ -1,7 +1,11 @@
 //! Standardized REST API (`/health`, `/api/v1/...`) handlers and shared business logic.
 
+#[cfg(feature = "debug")]
+pub mod debug;
 pub mod instances;
 pub mod profiles;
+#[cfg(feature = "debug")]
+pub mod sanitize;
 
 pub use instances::*;
 pub use profiles::*;
@@ -25,6 +29,7 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         version: SERVER_VERSION.to_string(),
         active_instances,
         max_instances: state.instances.max_instances(),
+        debug_enabled: cfg!(feature = "debug"),
     })
 }
 

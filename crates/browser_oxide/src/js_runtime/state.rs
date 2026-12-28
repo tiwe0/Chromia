@@ -1,7 +1,19 @@
 use crate::dom::Dom;
 use crate::layout::{LayoutEngine, Viewport};
 use std::collections::HashMap;
+#[cfg(feature = "debug")]
+use std::collections::VecDeque;
 use std::sync::Arc;
+
+/// Maximum number of retained console messages per page when the `debug`
+/// feature is enabled (FIFO eviction keeps memory strictly bounded).
+#[cfg(feature = "debug")]
+pub const MAX_CONSOLE_HISTORY: usize = 500;
+
+/// Maximum number of retained Rust-captured script errors per page when the
+/// `debug` feature is enabled.
+#[cfg(feature = "debug")]
+pub const MAX_SCRIPT_ERROR_HISTORY: usize = 200;
 
 /// Shared state stored in deno_core's OpState, accessible by all ops.
 pub struct DomState {
@@ -10,6 +22,14 @@ pub struct DomState {
     pub base_url: Option<url::Url>,
     /// Console output capture
     pub console_output: Vec<ConsoleMessage>,
+    /// Bounded retained console log ring buffer across page load and
+    /// `evaluate()` calls (enabled only with `--features debug`).
+    #[cfg(feature = "debug")]
+    pub console_history: VecDeque<ConsoleMessage>,
+    /// Bounded retained top-level script execution errors captured by Rust
+    /// (enabled only with `--features debug`).
+    #[cfg(feature = "debug")]
+    pub script_error_history: VecDeque<String>,
     /// localStorage / sessionStorage (in-memory)
     pub storage: HashMap<String, HashMap<String, String>>,
     /// CSS from `<style>` blocks, used by getComputedStyle
@@ -65,6 +85,10 @@ impl DomState {
             layout_engine: LayoutEngine::new(Viewport::new(1920.0, 1080.0)),
             base_url: None,
             console_output: Vec::new(),
+            #[cfg(feature = "debug")]
+            console_history: VecDeque::new(),
+            #[cfg(feature = "debug")]
+            script_error_history: VecDeque::new(),
             storage,
             stylesheets: Vec::new(),
             cached_rules: Vec::new(),
@@ -126,5 +150,62 @@ impl DomState {
         storage.entry("local".to_string()).or_default();
         storage.entry("session".to_string()).or_default();
         self.storage = storage;
+    }
+
+    /// Drain pending `console_output` messages. When the `debug` feature is
+    /// enabled, drained entries are also appended to the bounded
+    /// `console_history` ring buffer (`MAX_CONSOLE_HISTORY`) so
+    /// diagnostics retain logs emitted during page load and `evaluate()`.
+    pub fn take_console_output(&mut self) -> Vec<ConsoleMessage> {
+        let drained = std::mem::take(&mut self.console_output);
+        #[cfg(feature = "debug")]
+        self.append_console_history(&drained);
+        drained
+    }
+
+    /// Append a slice of console messages into the bounded debug history,
+    /// evicting oldest entries once [`MAX_CONSOLE_HISTORY`] is reached.
+    #[cfg(feature = "debug")]
+    fn append_console_history(&mut self, messages: &[ConsoleMessage]) {
+        let skip = messages.len().saturating_sub(MAX_CONSOLE_HISTORY);
+        for msg in &messages[skip..] {
+            if self.console_history.len() >= MAX_CONSOLE_HISTORY {
+                self.console_history.pop_front();
+            }
+            self.console_history.push_back(msg.clone());
+        }
+    }
+
+    /// Flush any pending `console_output` into [`Self::console_history`] and
+    /// return a non-destructive clone of all retained console messages.
+    #[cfg(feature = "debug")]
+    pub fn snapshot_console_history(&mut self) -> Vec<ConsoleMessage> {
+        let _ = self.take_console_output();
+        self.console_history.iter().cloned().collect()
+    }
+
+    /// Record a top-level script execution error in the bounded debug error
+    /// history (`MAX_SCRIPT_ERROR_HISTORY`).
+    #[cfg(feature = "debug")]
+    pub fn push_script_error(&mut self, error: String) {
+        if self.script_error_history.len() >= MAX_SCRIPT_ERROR_HISTORY {
+            self.script_error_history.pop_front();
+        }
+        self.script_error_history.push_back(error);
+    }
+
+    /// Return a non-destructive clone of retained Rust-captured script errors.
+    #[cfg(feature = "debug")]
+    pub fn snapshot_script_errors(&self) -> Vec<String> {
+        self.script_error_history.iter().cloned().collect()
+    }
+
+    /// Clear retained debug console and script-error buffers (called during
+    /// warm-reuse page resets so prior page telemetry never leaks).
+    #[cfg(feature = "debug")]
+    pub fn clear_debug_history(&mut self) {
+        self.console_output.clear();
+        self.console_history.clear();
+        self.script_error_history.clear();
     }
 }

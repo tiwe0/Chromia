@@ -26,6 +26,12 @@ path = "src/lib.rs"
 name = "browser-oxide-server"
 path = "src/main.rs"
 
+[features]
+default = []
+# Enables the embedded Debug Web Inspector UI (`/ui`) and instance diagnostic/preview APIs.
+# Off by default so production builds ship with zero debug endpoints or static UI assets.
+debug = ["browser_oxide/debug"]
+
 [dependencies]
 browser_oxide = { workspace = true }
 axum = { version = "0.8", features = ["ws"] }

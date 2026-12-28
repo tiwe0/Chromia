@@ -10,6 +10,8 @@
 //!    limit, navigate, evaluate, content, query_text, export/import/save state,
 //!    destroy with state persistence, and relaunch restoring cookies/localStorage/IndexedDB.
 
+#[cfg(feature = "debug")]
+mod diagnostics_tests;
 mod isolation_tests;
 mod lifecycle_tests;
 mod mock_proxies;

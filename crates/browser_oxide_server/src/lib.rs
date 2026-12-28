@@ -6,6 +6,8 @@
 
 pub mod auth;
 pub mod config;
+#[cfg(feature = "debug")]
+pub mod debug_ui;
 pub mod error;
 pub mod presets;
 pub mod routes;
@@ -96,6 +98,12 @@ impl AppState {
 pub fn build_router(state: AppState) -> Router {
     let public_routes = Router::new().route("/health", get(routes::health));
 
+    #[cfg(feature = "debug")]
+    let public_routes = public_routes
+        .route("/ui", get(debug_ui::serve_index))
+        .route("/ui/", get(debug_ui::serve_index))
+        .route("/ui/assets/{file}", get(debug_ui::serve_asset));
+
     let protected_routes = Router::new()
         // Fingerprints helper
         .route(
@@ -146,7 +154,20 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/instances/{id}/state/import",
             post(routes::import_instance_state),
+        );
+
+    #[cfg(feature = "debug")]
+    let protected_routes = protected_routes
+        .route(
+            "/api/v1/instances/{id}/diagnostics",
+            get(routes::debug::get_instance_diagnostics),
         )
+        .route(
+            "/api/v1/instances/{id}/preview",
+            get(routes::debug::get_instance_preview),
+        );
+
+    let protected_routes = protected_routes
         // WebSocket control protocol
         .route("/ws", get(ws::ws_multiplex_handler))
         .route("/ws/instances/{id}", get(ws::ws_instance_handler))

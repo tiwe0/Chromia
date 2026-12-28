@@ -25,6 +25,8 @@ pub mod classify;
 pub mod csp_collector;
 pub mod iframe;
 mod page;
+#[cfg(feature = "debug")]
+pub mod page_diagnostics;
 mod page_persistence;
 pub mod parallel;
 pub mod pool;
@@ -34,6 +36,11 @@ pub mod stylesheet_collector;
 pub use challenge::{ChallengeKind, ChallengeSolver, SolveOutcome};
 pub use classify::{engine_classify, EngineClass};
 pub use page::{ChallengeVerdict, Page};
+#[cfg(feature = "debug")]
+pub use page_diagnostics::{
+    ConsoleLogEntry, DiagnosticsSnapshot, DomStats, FetchLogEntry, LayoutBoxEntry,
+    ViewportDiagnostics,
+};
 pub use parallel::{NavigateResult, ParallelPager};
 pub use pool::PagePool;
 pub use profile_store::{

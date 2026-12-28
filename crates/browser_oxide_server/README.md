@@ -212,3 +212,32 @@ Error response:
 | `state.save` | `instance_id` | `{ saved, instance_id, profile_id }` |
 | `state.import` | `instance_id`, `state` *(or flat `cookies`/`local_storage`/`indexed_db`)* | `{ imported, instance_id }` |
 | `instance.destroy` | `instance_id`, `save_state` *(optional, default `true`)* | `{ destroyed, instance_id, state_saved }` |
+| `debug.diagnostics` *(requires `--features debug`)* | `instance_id`, `max_boxes` *(optional, `1..=500`, default `250`)* | `DiagnosticsSnapshot` |
+
+## Debug Inspector (`--features debug`)
+
+The embedded Debug Web Inspector and diagnostic/preview APIs are **off by default** so production builds ship with zero debug endpoints or UI assets (`GET /health` reports `"debug_enabled": false` and `/ui`, `/diagnostics`, `/preview` return `404`).
+
+Build and launch with the `debug` feature enabled:
+
+```bash
+cargo run -p browser_oxide_server --features debug --bin browser-oxide-server -- \
+  --bind 127.0.0.1:8787 \
+  --data-dir ./.browser_oxide_data
+```
+
+Then open `http://127.0.0.1:8787/ui` in a browser.
+
+### Debug Endpoints
+
+- `GET /ui` (and `GET /ui/assets/{styles.css,app.js,inspector.js,preview.js}`) — Embedded zero-CDN developer console served with strict CSP (`script-src 'self'; style-src 'self'`) and `X-Content-Type-Options: nosniff`. Contains only static frontend shell code (no secrets or instance data); when `BROWSER_OXIDE_API_TOKEN` is configured, enter the Bearer token in the UI top bar.
+- `GET /api/v1/instances/{id}/diagnostics?max_boxes=250` *(Bearer-protected)* — Returns live `DiagnosticsSnapshot` (`url`, `title`, `ready_state`, `verdict`, `is_challenge`, `console_logs`, `script_errors`, `fetch_log`, `cookie_writes`, `dom_stats`, `viewport`, and bounded `layout_boxes` clamped to `1..=500`). Returns `409 no_page` before the first navigation.
+- `GET /api/v1/instances/{id}/preview` *(Bearer-protected)* — Returns `{ instance_id, url, title, base_href, html, sandbox_html }` where `sandbox_html` has `<script>`, `<meta http-equiv="refresh">`, pre-existing `<base>`, `on*` event handlers, `srcdoc`, and `javascript:`/`vbscript:`/`data:text/html` URLs stripped server-side and a properly escaped `<base href="...">` injected for safe `<iframe sandbox="allow-same-origin" srcdoc="...">` preview.
+
+```bash
+# Inspect live console logs, JS errors, fetch waterfall, and layout boxes
+curl -s 'http://127.0.0.1:8787/api/v1/instances/<INSTANCE_ID>/diagnostics?max_boxes=250'
+
+# Fetch raw + sanitized DOM preview
+curl -s http://127.0.0.1:8787/api/v1/instances/<INSTANCE_ID>/preview
+```

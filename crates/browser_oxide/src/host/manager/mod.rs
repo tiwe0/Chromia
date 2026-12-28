@@ -28,6 +28,8 @@ use crate::host::{HostError, PageSnapshot};
 use crate::net::geo_probe::{self, GeoProbeConfig};
 use crate::net::proxy::ProxyConfig;
 use crate::net::HttpClient;
+#[cfg(feature = "debug")]
+use crate::page_diagnostics::DiagnosticsSnapshot;
 use crate::profile_store::{
     FsProfileStore, PersistedState, ProfileStorageBackend, ProfileStoreError,
 };
@@ -527,6 +529,20 @@ impl InstanceManager {
     ) -> Result<(), HostError> {
         self.require_instance(instance_id)?
             .import_state(state)
+            .await
+    }
+
+    /// Capture a live debug [`DiagnosticsSnapshot`] from `instance_id`'s
+    /// active page. Returns [`HostError::NoPage`] if the instance has not yet
+    /// navigated to a page.
+    #[cfg(feature = "debug")]
+    pub async fn diagnostics(
+        &self,
+        instance_id: &str,
+        max_layout_boxes: usize,
+    ) -> Result<DiagnosticsSnapshot, HostError> {
+        self.require_instance(instance_id)?
+            .diagnostics(max_layout_boxes)
             .await
     }
 
