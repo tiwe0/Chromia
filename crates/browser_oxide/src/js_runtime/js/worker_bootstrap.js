@@ -35,32 +35,98 @@
     const self = globalThis;
     self.self = self;
 
-    // --- WorkerLocation ---
-    // Real Chrome workers expose `self.location` as a WorkerLocation
-    // object reporting the script's URL. Some workers read
-    // `self.location.origin` to verify they were loaded from an
-    // expected URL; absence can silently break their flow.
+    const _mask = (fn, name) => {
+        if (typeof fn !== "function") return;
+        if (typeof globalThis._maskFunction === "function") {
+            try { globalThis._maskFunction(fn, name); return; } catch (_) {}
+        }
+        try {
+            Object.defineProperty(fn, "name", { value: name, configurable: true });
+            Object.defineProperty(fn, Symbol.for("__browser_oxide_native__"), {
+                value: name, configurable: true,
+            });
+        } catch (_) {}
+    };
+
+    // --- WorkerGlobalScope / DedicatedWorkerGlobalScope (WHATWG HTML §10.1) ---
+    const _EventTargetBase = typeof globalThis.EventTarget === "function"
+        ? globalThis.EventTarget
+        : Object;
+    if (!globalThis.WorkerGlobalScope) {
+        class WorkerGlobalScope extends _EventTargetBase {
+            constructor() { throw new TypeError("Illegal constructor"); }
+        }
+        Object.defineProperty(WorkerGlobalScope.prototype, Symbol.toStringTag, {
+            value: "WorkerGlobalScope", configurable: true,
+        });
+        _mask(WorkerGlobalScope, "WorkerGlobalScope");
+        globalThis.WorkerGlobalScope = WorkerGlobalScope;
+    }
+    if (!globalThis.DedicatedWorkerGlobalScope) {
+        class DedicatedWorkerGlobalScope extends globalThis.WorkerGlobalScope {
+            constructor() { throw new TypeError("Illegal constructor"); }
+        }
+        Object.defineProperty(DedicatedWorkerGlobalScope.prototype, Symbol.toStringTag, {
+            value: "DedicatedWorkerGlobalScope", configurable: true,
+        });
+        const _dwgsNameGetter = { name() {
+            if (!(this instanceof DedicatedWorkerGlobalScope)) {
+                throw new TypeError("Illegal invocation");
+            }
+            return "";
+        } }.name;
+        _mask(_dwgsNameGetter, "get name");
+        Object.defineProperty(DedicatedWorkerGlobalScope.prototype, "name", {
+            get: _dwgsNameGetter, enumerable: true, configurable: true,
+        });
+        _mask(DedicatedWorkerGlobalScope, "DedicatedWorkerGlobalScope");
+        globalThis.DedicatedWorkerGlobalScope = DedicatedWorkerGlobalScope;
+    }
+    try {
+        Object.setPrototypeOf(globalThis, globalThis.DedicatedWorkerGlobalScope.prototype);
+    } catch (_e) {}
+
+    // --- WorkerLocation (WHATWG HTML §10.1.6) ---
+    // Real Chrome workers expose `self.location` as a `WorkerLocation`
+    // instance with prototype getters reporting the resolved worker script URL.
+    const _locUrlMap = new WeakMap();
+    if (!globalThis.WorkerLocation) {
+        class WorkerLocation {
+            constructor() { throw new TypeError("Illegal constructor"); }
+            toString() {
+                const u = _locUrlMap.get(this);
+                if (!u) throw new TypeError("Illegal invocation");
+                return u.href;
+            }
+        }
+        Object.defineProperty(WorkerLocation.prototype, Symbol.toStringTag, {
+            value: "WorkerLocation", configurable: true,
+        });
+        _mask(WorkerLocation, "WorkerLocation");
+        _mask(WorkerLocation.prototype.toString, "toString");
+        for (const prop of ["href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash"]) {
+            const getter = { [prop]() {
+                const u = _locUrlMap.get(this);
+                if (!u) throw new TypeError("Illegal invocation");
+                return u[prop];
+            } }[prop];
+            _mask(getter, "get " + prop);
+            Object.defineProperty(WorkerLocation.prototype, prop, {
+                get: getter, enumerable: true, configurable: true,
+            });
+        }
+        globalThis.WorkerLocation = WorkerLocation;
+    }
     if (!self.location) {
         try {
-            const _workerUrl = (ops && typeof ops.op_worker_self_url === 'function')
+            const _workerUrl = (ops && typeof ops.op_worker_self_url === "function")
                 ? ops.op_worker_self_url()
-                : '';
+                : "";
             if (_workerUrl) {
                 const _u = new URL(_workerUrl);
-                self.location = Object.create(null);
-                self.location.href = _u.href;
-                self.location.origin = _u.origin;
-                self.location.protocol = _u.protocol;
-                self.location.host = _u.host;
-                self.location.hostname = _u.hostname;
-                self.location.port = _u.port;
-                self.location.pathname = _u.pathname;
-                self.location.search = _u.search;
-                self.location.hash = _u.hash;
-                self.location.toString = function () { return _u.href; };
-                Object.defineProperty(self.location, Symbol.toStringTag, {
-                    value: 'WorkerLocation', configurable: true,
-                });
+                const _loc = Object.create(globalThis.WorkerLocation.prototype);
+                _locUrlMap.set(_loc, _u);
+                self.location = _loc;
             }
         } catch (_e) {
             // URL parse failure (rare) — leave location undefined.
@@ -162,12 +228,34 @@
         Object.defineProperty(WorkerNavigatorUAData.prototype, Symbol.toStringTag, {
             value: "NavigatorUAData", configurable: true,
         });
+        _mask(WorkerNavigatorUAData, "NavigatorUAData");
+        for (const p of ["brands", "mobile", "platform"]) {
+            const d = Object.getOwnPropertyDescriptor(WorkerNavigatorUAData.prototype, p);
+            if (d && d.get) _mask(d.get, "get " + p);
+        }
+        _mask(WorkerNavigatorUAData.prototype.getHighEntropyValues, "getHighEntropyValues");
+        _mask(WorkerNavigatorUAData.prototype.toJSON, "toJSON");
+        if (!_isFirefox() && !globalThis.NavigatorUAData) {
+            globalThis.NavigatorUAData = WorkerNavigatorUAData;
+        }
 
-        const workerNavigator = {
+        // Real Chrome WorkerNavigator exposes every attribute as a prototype
+        // getter on `WorkerNavigator.prototype` with brand-check enforcement
+        // (zero own properties on the `navigator` instance).
+        class WorkerNavigator {
+            constructor() { throw new TypeError("Illegal constructor"); }
+        }
+        Object.defineProperty(WorkerNavigator.prototype, Symbol.toStringTag, {
+            value: "WorkerNavigator", configurable: true,
+        });
+        _mask(WorkerNavigator, "WorkerNavigator");
+        globalThis.WorkerNavigator = WorkerNavigator;
+
+        const _navValues = {
             userAgent: _p("user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"),
             appVersion: _p("app_version", "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"),
             language: _p("language", "en-US"),
-            languages: _pJson("languages", ["en-US", "en"]),
+            languages: Object.freeze(_pJson("languages", ["en-US", "en"])),
             platform: _p("platform", "Win32"),
             onLine: true,
             cookieEnabled: true,
@@ -186,19 +274,31 @@
         if (_isFirefox()) {
             // Gecko: no userAgentData/deviceMemory (Chrome-only); vendor is "";
             // productSub is "20100101"; oscpu + buildID are Gecko-only.
-            delete workerNavigator.userAgentData;
-            delete workerNavigator.deviceMemory;
-            workerNavigator.vendor = "";
-            workerNavigator.productSub = "20100101";
+            delete _navValues.userAgentData;
+            delete _navValues.deviceMemory;
+            _navValues.vendor = "";
+            _navValues.productSub = "20100101";
             const _ffUa = _p("user_agent", "");
             const _ffM = _ffUa.match(/\(([^)]*)\)/);
-            workerNavigator.oscpu = _ffM
+            _navValues.oscpu = _ffM
                 ? _ffM[1].replace(/;?\s*rv:[0-9.]+\s*/, "").replace(/^Macintosh;\s*/, "").trim()
                 : "";
-            workerNavigator.buildID = "20181001000000";
+            _navValues.buildID = "20181001000000";
         }
-        Object.defineProperty(workerNavigator, Symbol.toStringTag, { value: "WorkerNavigator", configurable: true });
-        self.navigator = workerNavigator;
+        for (const prop of Object.keys(_navValues)) {
+            const val = _navValues[prop];
+            const getter = { [prop]() {
+                if (!(this instanceof WorkerNavigator)) {
+                    throw new TypeError("Illegal invocation");
+                }
+                return val;
+            } }[prop];
+            _mask(getter, "get " + prop);
+            Object.defineProperty(WorkerNavigator.prototype, prop, {
+                get: getter, enumerable: true, configurable: true,
+            });
+        }
+        self.navigator = Object.create(WorkerNavigator.prototype);
     }
 
     // Native `Performance` (humanized `now()`, `timeOrigin`, quantized
@@ -291,8 +391,14 @@
 
     // --- importScripts: classic-worker synchronous script loader ---
     self.importScripts = function importScripts(...urls) {
+        const base = (self.location && self.location.href) || undefined;
         for (const raw of urls) {
-            const url = String(raw);
+            let url = String(raw);
+            if (!url.startsWith("blob:") && !url.startsWith("data:")) {
+                try {
+                    url = base ? new URL(url, base).href : new URL(url).href;
+                } catch (_) {}
+            }
             let source;
             if (url.startsWith("blob:")) {
                 source = ops.op_blob_fetch_text(url);

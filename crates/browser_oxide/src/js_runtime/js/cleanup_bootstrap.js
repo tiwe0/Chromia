@@ -1,5 +1,6 @@
 ((globalThis) => {
     const ops = Deno && Deno.core && Deno.core.ops;
+    const _isWorker = typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlobalScope;
     // -- Per-page secure-context gating (Phase 7) --------------------
     // The V8 snapshot bootstraps with is_secure_context=true so all
     // [SecureContext]-only Web Platform APIs are baked in. On insecure
@@ -48,6 +49,9 @@
                 "Magnetometer", "OrientationSensor",
                 "RelativeOrientationSensor",
             ]) {
+                // Worker realms always expose WorkerGlobalScope/DedicatedWorkerGlobalScope
+                // regardless of secure-context status (only Window hides them).
+                if (_isWorker && (k === "DedicatedWorkerGlobalScope" || k === "WorkerGlobalScope")) continue;
                 try { delete globalThis[k]; } catch (_e) {}
             }
             // Native WebCrypto `[SecureContext]` gating (Wave 4): strips
@@ -427,7 +431,8 @@
                 'setInterval', 'TouchEvent', 'OffscreenCanvas',
                 'Bluetooth', 'StorageManager', 'scrollTo', 'scroll', 'scrollBy',
                 'Worker', 'SharedWorker', 'ServiceWorker', 'WorkerGlobalScope',
-                'DedicatedWorkerGlobalScope', 'ImageBitmap',
+                'DedicatedWorkerGlobalScope', 'SharedWorkerGlobalScope',
+                'WorkerNavigator', 'WorkerLocation', 'ImageBitmap',
                 'ReportingObserver', 'BroadcastChannel', 'EventSource', 'CloseEvent',
                 'FileList', 'RTCPeerConnection', 'PressureObserver',
                 'InputDeviceCapabilities', 'MediaSession', 'Touch', 'TouchList',
@@ -541,19 +546,24 @@
         '__bo_crypto_set_secure',
     ];
 
+    // Ensure snapshot-baked SharedWorker inherits post-snapshot native EventTarget.
+    if (!_isWorker && typeof SharedWorker === 'function' && typeof EventTarget === 'function' &&
+        Object.getPrototypeOf(SharedWorker.prototype) !== EventTarget.prototype) {
+        try { Object.setPrototypeOf(SharedWorker, EventTarget); Object.setPrototypeOf(SharedWorker.prototype, EventTarget.prototype); } catch (_) {}
+    }
+
     // -- Worker Scope Isolation (Phase 8) ---------------------------
-    // Real Chrome Web Workers (DedicatedWorkerGlobalScope) have a very
-    // clean namespace. They do NOT expose DOM, CSSOM, or Hardware APIs.
-    // If we're in a worker, purge the illegal globals.
-    const _isWorker = typeof DedicatedWorkerGlobalScope !== 'undefined' && 
-                      globalThis instanceof DedicatedWorkerGlobalScope;
+    // Real Chrome Web Workers (DedicatedWorkerGlobalScope / SharedWorkerGlobalScope)
+    // have a clean namespace. They do NOT expose DOM, CSSOM, or Window-only APIs.
+    // If we're in a worker, purge the illegal globals (preserving `close` and
+    // `MediaRecorder` which worker_bootstrap.js explicitly installs).
     if (_isWorker) {
         const _workerPurge = [
             'window', 'document', 'history', 'locationbar', 'menubar', 
             'personalbar', 'scrollbars', 'statusbar', 'toolbar', 'frames', 
             'parent', 'top', 'opener', 'frameElement', 'styleMedia', 
             'getComputedStyle', 'getSelection', 'matchMedia', 'alert', 
-            'confirm', 'prompt', 'print', 'stop', 'open', 'close', 
+            'confirm', 'prompt', 'print', 'stop', 'open', 
             'focus', 'blur', 'moveBy', 'moveTo', 'resizeBy', 'resizeTo', 
             'scroll', 'scrollBy', 'scrollTo', 'requestAnimationFrame', 
             'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback',
@@ -583,7 +593,7 @@
             // Hardware/Media (not allowed in workers)
             'Bluetooth', 'USB', 'HID', 'Serial', 'Gamepad', 'GamepadButton', 
             'GamepadEvent', 'GamepadHapticActuator', 'MediaStream', 'MediaStreamTrack', 
-            'MediaRecorder', 'RTCPeerConnection', 'RTCDataChannel', 'RTCSessionDescription', 
+            'RTCPeerConnection', 'RTCDataChannel', 'RTCSessionDescription', 
             'RTCIceCandidate', 'RTCCertificate', 'Presentation', 'PresentationRequest',
             // CSS classes (100+)
             'CSS', 'CSSStyleSheet', 'CSSRule', 'CSSStyleRule', 'CSSMediaRule', 

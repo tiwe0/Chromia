@@ -15,6 +15,8 @@
     const _wrapNode = _domInternal._wrapNode;
     const _setCurrentScript = _domInternal._setCurrentScript;
     const _addDynamicStylesheet = _domInternal._addDynamicStylesheet;
+    const _wops = (typeof Deno !== "undefined" && Deno.core && Deno.core.ops) || null;
+    const _maskFn = typeof globalThis._maskFunction === "function" ? globalThis._maskFunction : null;
 
     if (!globalThis._browser_oxide) {
         Object.defineProperty(globalThis, "_browser_oxide", {
@@ -207,6 +209,143 @@
             },
         };
     };
+
+    // ------------------------------------------------------------------
+    // 4. HTML §10.2.5 / §10.2.6 Worker URL resolution & SharedWorker bridge
+    // ------------------------------------------------------------------
+    function _resolveWorkerUrl(rawUrl) {
+        const s = String(rawUrl);
+        if (s.startsWith("blob:") || s.startsWith("data:")) return s;
+        try {
+            const base = (globalThis.location && globalThis.location.href) || "";
+            return base && base !== "about:blank" ? new URL(s, base).href : new URL(s).href;
+        } catch (_) {
+            return s;
+        }
+    }
+
+    function _resolveWorkerScript(url) {
+        const s = String(url);
+        if (s.startsWith("blob:")) {
+            try { return (_wops && _wops.op_blob_fetch_text && _wops.op_blob_fetch_text(s)) || ""; } catch (_) { return ""; }
+        }
+        if (s.startsWith("data:")) {
+            try {
+                const comma = s.indexOf(",");
+                if (comma < 0) return "";
+                const body = s.slice(comma + 1);
+                return s.slice(5, comma).endsWith(";base64")
+                    ? atob(decodeURIComponent(body))
+                    : decodeURIComponent(body);
+            } catch (_) { return ""; }
+        }
+        if (s.startsWith("http:") || s.startsWith("https:")) {
+            try { return (_wops && _wops.op_worker_sync_fetch && _wops.op_worker_sync_fetch(s)) || ""; } catch (_) { return ""; }
+        }
+        return "";
+    }
+
+    function _initSharedWorker(sw, scriptURL, options) {
+        const resolvedUrl = _resolveWorkerUrl(scriptURL);
+        const name = typeof options === "string"
+            ? options
+            : ((options && options.name != null) ? String(options.name) : "");
+        const isModule = !!(options && typeof options === "object" && options.type === "module");
+        const ch = new MessageChannel();
+        const userPort = ch.port1;
+        const bridgePort = ch.port2;
+        sw.port = userPort;
+        sw.onerror = null;
+        sw._url = resolvedUrl;
+
+        const fireErr = (msg) => {
+            Promise.resolve().then(() => {
+                try {
+                    const ev = typeof ErrorEvent === "function"
+                        ? new ErrorEvent("error", { message: msg, filename: resolvedUrl })
+                        : new Event("error");
+                    sw.dispatchEvent(ev);
+                } catch (_) {}
+            });
+        };
+
+        const script = _resolveWorkerScript(resolvedUrl);
+        if (!script || !_wops || typeof _wops.op_worker_spawn !== "function") {
+            fireErr("SharedWorker script could not be resolved: " + resolvedUrl);
+            return;
+        }
+
+        let wid = _wops.op_worker_spawn(script, name, isModule, resolvedUrl, true);
+        if (!wid || wid <= 0) {
+            wid = 0;
+            fireErr("SharedWorker failed to spawn: " + resolvedUrl);
+            return;
+        }
+        sw._id = wid;
+
+        const terminate = () => {
+            if (wid) {
+                const id = wid;
+                wid = 0;
+                sw._id = 0;
+                try { _wops.op_worker_terminate(id); } catch (_) {}
+            }
+            try { bridgePort.close(); } catch (_) {}
+        };
+
+        const origClose = userPort.close;
+        const closeFn = function close() {
+            try { origClose.call(userPort); } catch (_) {}
+            terminate();
+        };
+        if (_maskFn) {
+            try { _maskFn(closeFn, "close"); } catch (_) {}
+        }
+        Object.defineProperty(userPort, "close", {
+            value: closeFn,
+            writable: true,
+            configurable: true,
+            enumerable: false,
+        });
+
+        bridgePort.onmessage = (ev) => {
+            if (!wid) return;
+            let wire;
+            try {
+                wire = typeof _bo.serializeForWire === "function"
+                    ? _bo.serializeForWire(ev.data)
+                    : ev.data;
+            } catch (_) {
+                wire = ev.data;
+            }
+            let payload;
+            try {
+                payload = JSON.stringify({ data: wire });
+            } catch (_) {
+                payload = JSON.stringify({ data: null });
+            }
+            try { _wops.op_worker_post_to_worker(wid, payload); } catch (_) {}
+        };
+
+        const drainOnce = () => {
+            if (!wid) return;
+            _wops.op_worker_await_message(wid).then((raw) => {
+                if (!raw || !wid) return;
+                let parsed = null;
+                try { parsed = JSON.parse(raw); } catch (_) { return drainOnce(); }
+                const data = typeof _bo.deserializeFromWire === "function"
+                    ? _bo.deserializeFromWire(parsed && parsed.data)
+                    : (parsed && parsed.data);
+                try { bridgePort.postMessage(data); } catch (_) {}
+                drainOnce();
+            }).catch(() => {});
+        };
+        drainOnce();
+    }
+
+    _bo.__resolveWorkerUrl = _resolveWorkerUrl;
+    _bo.__resolveWorkerScript = _resolveWorkerScript;
+    _bo.__initSharedWorker = _initSharedWorker;
 
     // Warm-reuse reset hook invoked by dom_bootstrap.js:__resetDomRegistries()
     _bo.__resetSpaState = function __resetSpaState() {

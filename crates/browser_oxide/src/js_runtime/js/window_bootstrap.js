@@ -1748,30 +1748,14 @@
     if (!globalThis.Worker) {
         const _wops = Deno.core.ops;
 
-        function _resolveWorkerScript(url) {
-            const s = String(url);
-            if (s.startsWith('blob:')) {
-                try { return _wops.op_blob_fetch_text(s) || ''; } catch (e) { return ''; }
-            }
-            if (s.startsWith('http:') || s.startsWith('https:')) {
-                try { return _wops.op_worker_sync_fetch(s) || ''; } catch (e) { return ''; }
-            }
-            // Fallback to relative URL resolution via base
-            if (!s.includes(':')) {
-                const base = (globalThis.__browser_oxide && globalThis.__browser_oxide._baseUrl) || '';
-                if (base.startsWith('http')) {
-                    const full = base.replace(/\/[^\/]*$/, '/') + s;
-                    try { return _wops.op_worker_sync_fetch(full) || ''; } catch (e) { return ''; }
-                }
-            }
-            return '';
-        }
-
         globalThis.Worker = class Worker {
             constructor(scriptURL, options) {
-                this._url = String(scriptURL);
+                const _bo = globalThis._browser_oxide;
+                this._url = (_bo && typeof _bo.__resolveWorkerUrl === 'function')
+                    ? _bo.__resolveWorkerUrl(scriptURL)
+                    : String(scriptURL);
                 this._options = options || {};
-                this._name = (options && options.name) || '';
+                this._name = (options && options.name != null) ? String(options.name) : '';
                 // `type: 'module'` enables ES module semantics for the
                 // worker body (import.meta.url, async module eval,
                 // top-level await). Default is 'classic'.
@@ -1782,7 +1766,9 @@
                 this.onmessageerror = null;
                 this._listeners = { message: [], messageerror: [], error: [] };
 
-                const script = _resolveWorkerScript(this._url);
+                const script = (_bo && typeof _bo.__resolveWorkerScript === 'function')
+                    ? _bo.__resolveWorkerScript(this._url)
+                    : '';
                 if (!script) {
                     // Script resolution failed; defer to next tick and fire error.
                     this._id = 0;
@@ -1804,7 +1790,7 @@
                 // with real Chrome's WorkerLocation. Some workers
                 // read `self.location.origin` to
                 // gate execution; empty location silently bails.
-                this._id = _wops.op_worker_spawn(script, this._name, isModule, this._url);
+                this._id = _wops.op_worker_spawn(script, this._name, isModule, this._url, false);
                 if (this._id <= 0) {
                     this._id = 0;
                     return;
@@ -1939,23 +1925,17 @@
         });
     }
     if (!globalThis.SharedWorker) {
-        globalThis.SharedWorker = class SharedWorker {
+        globalThis.SharedWorker = class SharedWorker extends EventTarget {
             constructor(scriptURL, options) {
-                this.port = {
-                    onmessage: null,
-                    postMessage() {},
-                    start() {},
-                    close() {},
-                    addEventListener() {},
-                    removeEventListener() {},
-                };
-                this.onerror = null;
-                this._url = String(scriptURL);
+                super();
+                const fn = globalThis._browser_oxide && globalThis._browser_oxide.__initSharedWorker;
+                if (typeof fn === 'function') fn(this, scriptURL, options);
             }
-            addEventListener() {}
-            removeEventListener() {}
-            dispatchEvent() { return true; }
         };
+        Object.defineProperty(globalThis.SharedWorker.prototype, Symbol.toStringTag, {
+            value: 'SharedWorker',
+            configurable: true,
+        });
     }
     if (!globalThis.ServiceWorker) {
         globalThis.ServiceWorker = class ServiceWorker extends EventTarget {

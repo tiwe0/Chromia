@@ -137,13 +137,16 @@ pub fn op_blob_revoke(#[string] url: String) {
 #[op2]
 #[string]
 pub fn op_worker_sync_fetch(#[string] url: String) -> String {
-    // Clone this worker thread's fetch client (seeded by op_worker_spawn
-    // from the page's profile + shared cookie jar — F3) so the helper
-    // thread inherits the correct identity + cookies. The chrome_160_linux
-    // fallback is now only reached if the worker was spawned with no
-    // profile at all (it used to be the common case, leaking a Linux UA).
+    // Build a fresh connection pool from the page/worker fetch client so
+    // blocking the calling Tokio runtime inside `rx.recv_timeout` never
+    // self-deadlocks on an HTTP/2 connection driven by the blocked runtime
+    // (mirroring `fetch_ext::op_net_fetch_sync`). Cookies & stealth profile
+    // are still shared with the parent page.
     let client = match crate::js_runtime::extensions::fetch_ext::fetch_client() {
-        Some(c) => c,
+        Some(c) => match c.clone_with_fresh_pool() {
+            Ok(fresh) => fresh,
+            Err(_) => return String::new(),
+        },
         None => match crate::net::HttpClient::new(&crate::stealth::chrome_160_linux()) {
             Ok(c) => c,
             Err(_) => return String::new(),
@@ -226,14 +229,68 @@ thread_local! {
 // Ops — parent side.
 // ============================================================================
 
+/// Promote a worker realm from `DedicatedWorkerGlobalScope` to
+/// `SharedWorkerGlobalScope` and install a `MessagePort` bridge for the
+/// initial `connect` event (dispatched after the user script executes).
+const SHARED_WORKER_PROMOTE_JS: &str = r#"((globalThis, workerName) => {
+    const _nt = Symbol.for('__browser_oxide_native__');
+    const _tag = (fn, name) => {
+        try { Object.defineProperty(fn, 'name', { value: name, configurable: true }); } catch (_) {}
+        try { Object.defineProperty(fn, _nt, { value: name, configurable: true }); } catch (_) {}
+    };
+    const _WGS = globalThis.WorkerGlobalScope || globalThis.EventTarget || Object;
+    class SharedWorkerGlobalScope extends _WGS {
+        constructor() { throw new TypeError("Illegal constructor"); }
+    }
+    Object.defineProperty(SharedWorkerGlobalScope.prototype, Symbol.toStringTag, {
+        value: "SharedWorkerGlobalScope", configurable: true,
+    });
+    const _nameGetter = { name() {
+        if (!(this instanceof SharedWorkerGlobalScope)) throw new TypeError("Illegal invocation");
+        return workerName;
+    } }.name;
+    _tag(_nameGetter, "get name");
+    Object.defineProperty(SharedWorkerGlobalScope.prototype, "name", {
+        get: _nameGetter, enumerable: true, configurable: true,
+    });
+    _tag(SharedWorkerGlobalScope, "SharedWorkerGlobalScope");
+    try { delete globalThis.DedicatedWorkerGlobalScope; } catch (_) {}
+    globalThis.SharedWorkerGlobalScope = SharedWorkerGlobalScope;
+    try { Object.setPrototypeOf(globalThis, SharedWorkerGlobalScope.prototype); } catch (_) {}
+    globalThis.onconnect = null;
+
+    const _rawPost = globalThis.postMessage;
+    try { delete globalThis.postMessage; } catch (_) {}
+
+    const _ch = new MessageChannel();
+    const _port = _ch.port1;
+    const _bridge = _ch.port2;
+    _bridge.onmessage = (e) => {
+        if (typeof _rawPost === "function") _rawPost.call(globalThis, e && e.data);
+    };
+    globalThis.addEventListener("message", (e) => {
+        _bridge.postMessage(e && e.data);
+    });
+
+    const _sym = Symbol.for("__bo_sw_dispatch_connect__");
+    Object.defineProperty(globalThis, _sym, {
+        value() {
+            const ev = new MessageEvent("connect", { ports: [_port], source: _port });
+            globalThis.dispatchEvent(ev);
+        },
+        configurable: true, enumerable: false, writable: true,
+    });
+})"#;
+
 #[op2(fast)]
 #[smi]
 pub fn op_worker_spawn(
     op_state: &mut OpState,
     #[string] script: String,
-    #[string] _name: String,
+    #[string] worker_name: String,
     is_module: bool,
     #[string] url: String,
+    is_shared: bool,
 ) -> i32 {
     // 0.403: #[state] removed — borrow the three (immutable) states from OpState.
     let state = op_state.borrow::<DomState>();
@@ -272,6 +329,7 @@ pub fn op_worker_spawn(
     tracing::debug!(
         worker_id,
         is_module,
+        is_shared,
         is_secure_context,
         url = %url,
         script_len = script.len(),
@@ -313,13 +371,11 @@ pub fn op_worker_spawn(
                 });
             });
 
-            // F3: seed THIS worker thread's fetch client so
-            // `op_worker_sync_fetch` inherits the page's profile + shared
-            // cookie jar. Falls back to building from the worker's own
-            // profile, and only to chrome_160_linux() if no profile exists
-            // at all (matching the historic last-resort, but now reached
-            // far less often).
+            // F3: seed THIS worker thread's fetch client with a fresh
+            // connection pool (preserving the page's stealth profile & shared
+            // cookie jar without sharing the parent runtime's HTTP/2 pool).
             let seed_client = parent_fetch_client
+                .and_then(|c| c.clone_with_fresh_pool().ok())
                 .or_else(|| profile.as_ref().and_then(|p| crate::net::HttpClient::new(p).ok()));
             if let Some(c) = seed_client {
                 crate::js_runtime::extensions::fetch_ext::set_fetch_client(c);
@@ -340,6 +396,19 @@ pub fn op_worker_spawn(
             local.block_on(&rt, async move {
                 let mut runtime =
                     crate::js_runtime::runtime::create_worker_runtime(profile, is_secure_context);
+
+                let name_json = serde_json::to_string(&worker_name).unwrap_or_else(|_| "\"\"".into());
+                if is_shared {
+                    let promote = format!("{SHARED_WORKER_PROMOTE_JS}(globalThis, {name_json});");
+                    if let Err(e) = runtime.execute_script("<anonymous>", promote) {
+                        tracing::warn!(worker_id = worker_id, error = %e, "shared worker promote error");
+                    }
+                } else if !worker_name.is_empty() {
+                    let set_name = format!(
+                        "(() => {{ try {{ const p = DedicatedWorkerGlobalScope.prototype; const g = {{ name() {{ if (!(this instanceof DedicatedWorkerGlobalScope)) throw new TypeError('Illegal invocation'); return {name_json}; }} }}.name; Object.defineProperty(g, 'name', {{ value: 'get name', configurable: true }}); Object.defineProperty(g, Symbol.for('__browser_oxide_native__'), {{ value: 'get name', configurable: true }}); Object.defineProperty(p, 'name', {{ get: g, enumerable: true, configurable: true }}); }} catch (_) {{}} }})();"
+                    );
+                    let _ = runtime.execute_script("<anonymous>", set_name);
+                }
 
                 // Execute the worker script inside the worker's isolate.
                 // Module workers go through `load_main_es_module_from_code`
@@ -374,6 +443,18 @@ pub fn op_worker_spawn(
                     }
                 } else if let Err(e) = runtime.execute_script("<anonymous>", script) {
                     tracing::warn!(worker_id = worker_id, error = %e, "worker script error");
+                }
+
+                if is_shared {
+                    let dispatch_connect = r#"(() => {
+                        const s = Symbol.for("__bo_sw_dispatch_connect__");
+                        const fn = globalThis[s];
+                        try { delete globalThis[s]; } catch (_) {}
+                        if (typeof fn === "function") fn();
+                    })();"#;
+                    if let Err(e) = runtime.execute_script("<anonymous>", dispatch_connect) {
+                        tracing::warn!(worker_id = worker_id, error = %e, "shared worker connect error");
+                    }
                 }
 
                 // Drive the event loop until terminated. A small polling
