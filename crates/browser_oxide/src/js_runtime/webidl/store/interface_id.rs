@@ -149,6 +149,9 @@ pub enum InterfaceId {
     Crypto = 117,
     SubtleCrypto = 118,
     CryptoKey = 119,
+
+    // === Canvas Path2D (120, Window + Worker) ===
+    Path2D = 120,
 }
 
 impl InterfaceId {
@@ -274,6 +277,7 @@ impl InterfaceId {
             117 => Some(Self::Crypto),
             118 => Some(Self::SubtleCrypto),
             119 => Some(Self::CryptoKey),
+            120 => Some(Self::Path2D),
             _ => None,
         }
     }
@@ -401,6 +405,7 @@ impl InterfaceId {
             Self::Crypto => "Crypto",
             Self::SubtleCrypto => "SubtleCrypto",
             Self::CryptoKey => "CryptoKey",
+            Self::Path2D => "Path2D",
         }
     }
 

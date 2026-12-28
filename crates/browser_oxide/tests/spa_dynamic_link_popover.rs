@@ -594,3 +594,187 @@ async fn popover_disconnect_and_layout_attr_invalidation() {
     assert_eq!(v["detOpenColor"], "rgb(40, 50, 60)");
     assert_eq!(v["detReclosedColor"], "rgb(0, 0, 0)");
 }
+
+#[tokio::test]
+async fn native_path2d_and_css_scope_selector() {
+    let html = r#"<!DOCTYPE html>
+<html>
+<body>
+    <div id="a">
+        <div id="b">
+            <span id="s1"></span>
+            <div id="nested-sticky" data-sticky-height="--sticky-header-height"></div>
+        </div>
+        <span id="s2"></span>
+        <div id="direct-sticky" data-sticky-height="--sticky-header-height"></div>
+    </div>
+    <div id="host"></div>
+</body>
+</html>"#;
+
+    let mut page = Page::from_html_with_url(
+        html,
+        "https://path2d-scope.example/test",
+        Some(presets::chrome_160_macos()),
+    )
+    .await
+    .expect("create page");
+
+    let v = page_json(
+        &mut page,
+        r#"JSON.stringify((() => {
+            function errName(fn) {
+                try { fn(); return 'OK'; } catch (e) { return e.name; }
+            }
+
+            // 1. Native Path2D Chrome-148 surface & descriptors
+            const C = Path2D;
+            const P = C.prototype;
+            const methods = [
+                ['addPath', 1], ['arc', 5], ['arcTo', 5], ['bezierCurveTo', 6],
+                ['closePath', 0], ['ellipse', 7], ['lineTo', 2], ['moveTo', 2],
+                ['quadraticCurveTo', 4], ['rect', 4], ['roundRect', 4],
+            ];
+            const methodParity = methods.every(([k, len]) => {
+                const d = Object.getOwnPropertyDescriptor(P, k);
+                return d && d.enumerable === true && d.configurable === true && d.writable === true
+                    && typeof d.value === 'function' && d.value.length === len
+                    && Function.prototype.toString.call(d.value) === `function ${k}() { [native code] }`;
+            });
+            const surface = {
+                ctorNative: Function.prototype.toString.call(C) === 'function Path2D() { [native code] }',
+                ctorLen: C.length,
+                tag: P[Symbol.toStringTag],
+                protoIsObject: Object.getPrototypeOf(P) === Object.prototype,
+                ctorProtoIsFn: Object.getPrototypeOf(C) === Function.prototype,
+                methodParity,
+                ownCount: Object.getOwnPropertyNames(P).length,
+            };
+
+            // 2. Path2D construction, drawing, cloning, addPath, and exact WebIDL errors
+            const p = new Path2D();
+            p.moveTo(0, 0);
+            p.lineTo(10, 10);
+            p.quadraticCurveTo(15, 5, 20, 10);
+            p.bezierCurveTo(25, 0, 30, 20, 35, 10);
+            p.arcTo(40, 10, 40, 20, 5);
+            p.arc(50, 50, 10, 0, Math.PI);
+            p.ellipse(60, 60, 12, 8, 0.25, 0, Math.PI * 2);
+            p.rect(0, 0, 20, 20);
+            p.roundRect(0, 0, 40, 30, [4, { x: 6, y: 2 }]);
+            p.closePath();
+
+            const svgP = new Path2D('M0 0 L10 10 H20 V20 C25 25 30 30 35 20 S45 10 50 20 Q55 25 60 20 T70 20 A10 10 0 0180 30 Z');
+            const badSvg = new Path2D('not valid svg');
+            const cloned = new Path2D(p);
+            cloned.addPath(svgP, { a: 2, d: 2, e: 5, f: 6 });
+            cloned.addPath(cloned); // self-add must not borrow-panic
+            cloned.addPath(badSvg, new DOMMatrix());
+
+            const pathErrors = {
+                noNew: errName(() => Path2D()),
+                brand: errName(() => P.moveTo.call({}, 0, 0)),
+                addPath0: errName(() => p.addPath()),
+                addPathBad: errName(() => p.addPath({})),
+                addPathBadMat: errName(() => p.addPath(p, 123)),
+                addPathConflict: errName(() => p.addPath(p, { a: 1, m11: 2 })),
+                arcNeg: errName(() => p.arc(0, 0, -1, 0, 1)),
+                arcToNeg: errName(() => p.arcTo(0, 0, 1, 1, -1)),
+                ellipseNegRx: errName(() => p.ellipse(0, 0, -1, 1, 0, 0, 1)),
+                ellipseNegRy: errName(() => p.ellipse(0, 0, 1, -1, 0, 0, 1)),
+                roundRectNeg: errName(() => p.roundRect(0, 0, 10, 10, -1)),
+                roundRect0: errName(() => p.roundRect(0, 0, 10, 10, [])),
+                roundRect5: errName(() => p.roundRect(0, 0, 10, 10, [1, 2, 3, 4, 5])),
+                moveTo1: errName(() => p.moveTo(1)),
+                nonFiniteOk: errName(() => { p.moveTo(NaN, 1); p.arc(NaN, 0, -1, 0, 1); p.roundRect(0, 0, 10, 10, NaN); }),
+            };
+
+            // 3. CSS Selectors Level 4 :scope across Element, Document, Fragment, ShadowRoot, matches, closest
+            const a = document.getElementById('a');
+            const b = document.getElementById('b');
+            const s1 = document.getElementById('s1');
+            const frag = document.createDocumentFragment();
+            const fd = document.createElement('div');
+            frag.appendChild(fd);
+            const sr = document.getElementById('host').attachShadow({ mode: 'open' });
+            const sd = document.createElement('div');
+            sr.appendChild(sd);
+
+            const scope = {
+                elDirect: Array.from(a.querySelectorAll(':scope > span')).map((x) => x.id),
+                elDesc: Array.from(a.querySelectorAll(':scope span')).map((x) => x.id),
+                elSelf: a.querySelector(':scope'),
+                elIs: Array.from(a.querySelectorAll(':is(:scope > div) > span')).map((x) => x.id),
+                stickyDirect: a.querySelector(':scope > [data-sticky-height="--sticky-header-height"]')?.id ?? null,
+                docSelf: document.querySelector(':scope')?.tagName ?? null,
+                docBody: document.querySelector(':scope > body')?.tagName ?? null,
+                docDirectDiv: document.querySelector(':scope > div'),
+                fragDirect: frag.querySelector(':scope > div'),
+                srDirect: sr.querySelector(':scope > div'),
+                matchesSelf: a.matches(':scope'),
+                matchesParent: b.matches('div > :scope'),
+                matchesNotSelf: b.matches(':scope > span'),
+                closestSelf: s1.closest(':scope')?.id ?? null,
+                closestParentNotScope: s1.closest('div:scope'),
+            };
+
+            return { surface, pathErrors, scope };
+        })())"#,
+    );
+
+    assert_eq!(
+        v["surface"],
+        serde_json::json!({
+            "ctorNative": true, "ctorLen": 0, "tag": "Path2D",
+            "protoIsObject": true, "ctorProtoIsFn": true,
+            "methodParity": true, "ownCount": 12,
+        })
+    );
+    assert_eq!(
+        v["pathErrors"],
+        serde_json::json!({
+            "noNew": "TypeError", "brand": "TypeError",
+            "addPath0": "TypeError", "addPathBad": "TypeError",
+            "addPathBadMat": "TypeError", "addPathConflict": "TypeError",
+            "arcNeg": "IndexSizeError", "arcToNeg": "IndexSizeError",
+            "ellipseNegRx": "IndexSizeError", "ellipseNegRy": "IndexSizeError",
+            "roundRectNeg": "RangeError", "roundRect0": "RangeError",
+            "roundRect5": "RangeError", "moveTo1": "TypeError",
+            "nonFiniteOk": "OK",
+        })
+    );
+    assert_eq!(
+        v["scope"],
+        serde_json::json!({
+            "elDirect": ["s2"], "elDesc": ["s1", "s2"], "elSelf": null,
+            "elIs": ["s1"], "stickyDirect": "direct-sticky",
+            "docSelf": "HTML", "docBody": "BODY", "docDirectDiv": null,
+            "fragDirect": null, "srDirect": null,
+            "matchesSelf": true, "matchesParent": true, "matchesNotSelf": false,
+            "closestSelf": "s1", "closestParentNotScope": null,
+        })
+    );
+
+    // 4. Verify [Exposed=(Window,Worker)] native Path2D inside a DedicatedWorker
+    page.evaluate_async(
+        r#"(() => {
+            const src = `
+                const p = new Path2D('M0 0 L10 10 Z');
+                p.roundRect(1, 2, 10, 10, 3);
+                postMessage(JSON.stringify({
+                    native: Function.prototype.toString.call(Path2D) === 'function Path2D() { [native code] }',
+                    isInst: p instanceof Path2D,
+                }));
+            `;
+            const u = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+            const w = new Worker(u);
+            w.onmessage = (e) => { window.__wPath2D = e.data; w.terminate(); URL.revokeObjectURL(u); };
+            w.onerror = (e) => { window.__wPath2D = JSON.stringify({ err: e.message }); w.terminate(); URL.revokeObjectURL(u); };
+        })()"#,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("worker Path2D check");
+    let wv = page_json(&mut page, "window.__wPath2D || '{}'");
+    assert_eq!(wv, serde_json::json!({ "native": true, "isInst": true }));
+}

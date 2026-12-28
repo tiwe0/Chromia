@@ -16,7 +16,8 @@ pub fn query_selector<E: Element>(
     selector_str: &str,
 ) -> Result<Option<E>, crate::css_selectors::error::SelectorParseError> {
     let selectors = parse_selector_list(selector_str)?;
-    Ok(find_first(root, &selectors))
+    let scoped = root.with_self_as_scope();
+    Ok(find_first(&scoped, &selectors))
 }
 
 /// Query all matching elements (depth-first pre-order).
@@ -25,8 +26,9 @@ pub fn query_selector_all<E: Element>(
     selector_str: &str,
 ) -> Result<Vec<E>, crate::css_selectors::error::SelectorParseError> {
     let selectors = parse_selector_list(selector_str)?;
+    let scoped = root.with_self_as_scope();
     let mut results = Vec::new();
-    find_all(root, &selectors, &mut results);
+    find_all(&scoped, &selectors, &mut results);
     Ok(results)
 }
 
@@ -263,6 +265,7 @@ fn matches_pseudo_class<E: Element>(element: &E, pc: &PseudoClass) -> bool {
         PseudoClass::PictureInPicture => element.is_picture_in_picture(),
 
         PseudoClass::Root => element.is_root(),
+        PseudoClass::Scope => element.is_scope(),
         PseudoClass::Empty => element.is_empty(),
 
         PseudoClass::FirstChild => element.sibling_index() == 1,
@@ -366,6 +369,7 @@ mod tests {
         prev_sibling: Option<Box<MockElement>>,
         next_sibling: Option<Box<MockElement>>,
         is_root: bool,
+        is_scope_override: Option<bool>,
     }
 
     impl MockElement {
@@ -380,7 +384,13 @@ mod tests {
                 prev_sibling: None,
                 next_sibling: None,
                 is_root: false,
+                is_scope_override: None,
             }
+        }
+
+        fn with_scope_flag(mut self, is_scope: bool) -> Self {
+            self.is_scope_override = Some(is_scope);
+            self
         }
 
         fn with_id(mut self, id: &str) -> Self {
@@ -444,6 +454,9 @@ mod tests {
         }
         fn is_root(&self) -> bool {
             self.is_root
+        }
+        fn is_scope(&self) -> bool {
+            self.is_scope_override.unwrap_or(self.is_root)
         }
         fn is_empty(&self) -> bool {
             self.children.is_empty()
@@ -640,5 +653,35 @@ mod tests {
         // The mock child_elements() returns self.children which is correct.
         // All 3 children are checked, 2 are divs.
         assert_eq!(results.len(), 2);
+    }
+
+    #[test]
+    fn match_scope_pseudo_class() {
+        // Default document-root behavior: :scope matches :root
+        let html = MockElement::new("html").as_root();
+        let sels = parse_selector_list(":scope").unwrap();
+        assert!(matches_selector(&html, &sels[0]));
+        assert_eq!(sels[0].specificity(), Specificity::new(0, 1, 0));
+
+        // Explicit scoping element: :scope > [data-sticky-height="..."] matches only direct child
+        let scope_el = MockElement::new("div").with_scope_flag(true);
+        let direct_child = MockElement {
+            parent: Some(Box::new(scope_el.clone())),
+            ..MockElement::new("div").with_attr("data-sticky-height", "--sticky-header-height")
+        };
+        let nested_parent = MockElement {
+            parent: Some(Box::new(scope_el)),
+            ..MockElement::new("section").with_scope_flag(false)
+        };
+        let grandchild = MockElement {
+            parent: Some(Box::new(nested_parent)),
+            ..MockElement::new("div").with_attr("data-sticky-height", "--sticky-header-height")
+        };
+
+        let sticky =
+            parse_selector_list(r#":scope > [data-sticky-height="--sticky-header-height"]"#)
+                .unwrap();
+        assert!(matches_selector(&direct_child, &sticky[0]));
+        assert!(!matches_selector(&grandchild, &sticky[0]));
     }
 }

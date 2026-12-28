@@ -139,6 +139,7 @@ pub enum PseudoClass {
 
     // Tree-structural
     Root,
+    Scope,
     Empty,
     FirstChild,
     LastChild,
@@ -198,6 +199,7 @@ impl PseudoClass {
             "defined" => Self::Defined,
             "picture-in-picture" => Self::PictureInPicture,
             "root" => Self::Root,
+            "scope" => Self::Scope,
             "empty" => Self::Empty,
             "first-child" => Self::FirstChild,
             "last-child" => Self::LastChild,

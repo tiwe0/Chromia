@@ -43,6 +43,21 @@ pub trait Element: Sized + Clone {
         self.parent_element().is_none()
     }
 
+    /// Whether this element matches the CSS Selectors Level 4 `:scope`
+    /// pseudo-class (§4.3).
+    ///
+    /// Defaults to [`Self::is_root`], which matches document-scoped queries and
+    /// top-level stylesheets where `:scope` is equivalent to `:root`.
+    fn is_scope(&self) -> bool {
+        self.is_root()
+    }
+
+    /// Return a handle to this element configured as the explicit `:scope`
+    /// root for descendant queries (`query_selector` / `query_selector_all`).
+    fn with_self_as_scope(&self) -> Self {
+        self.clone()
+    }
+
     /// Whether this element has no child elements and no text content.
     fn is_empty(&self) -> bool {
         self.first_child_element().is_none()

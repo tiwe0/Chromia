@@ -30,6 +30,20 @@ pub fn clear_subtree_popover_open(dom: &mut Dom, root: NodeId) {
     }
 }
 
+/// Controls how the CSS Selectors Level 4 `:scope` pseudo-class matches for a
+/// [`DomElement`] traversal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeMode {
+    /// Document / stylesheet matching: `:scope` matches the document root element.
+    DocumentRoot,
+    /// Element-scoped DOM query (`Element.querySelector*`, `Element.matches`,
+    /// `Element.closest`): `:scope` matches only the specified element `NodeId`.
+    Element(NodeId),
+    /// Non-element non-document root (`DocumentFragment` / `ShadowRoot`):
+    /// `:scope` matches nothing.
+    None,
+}
+
 /// A DOM element wrapper that implements `crate::css_selectors::Element`.
 ///
 /// This is a lightweight handle: it borrows the `Dom` and holds a `NodeId`.
@@ -38,13 +52,23 @@ pub fn clear_subtree_popover_open(dom: &mut Dom, root: NodeId) {
 pub struct DomElement<'a> {
     pub dom: &'a Dom,
     pub id: NodeId,
+    scope_mode: ScopeMode,
 }
 
 impl<'a> DomElement<'a> {
     pub fn new(dom: &'a Dom, id: NodeId) -> Option<Self> {
+        Self::with_scope_mode(dom, id, ScopeMode::DocumentRoot)
+    }
+
+    /// Create a [`DomElement`] with an explicit `:scope` matching mode.
+    pub fn with_scope_mode(dom: &'a Dom, id: NodeId, scope_mode: ScopeMode) -> Option<Self> {
         let node = dom.get(id)?;
         if node.is_element() {
-            Some(Self { dom, id })
+            Some(Self {
+                dom,
+                id,
+                scope_mode,
+            })
         } else {
             None
         }
@@ -122,6 +146,7 @@ impl<'a> Element for DomElement<'a> {
                 return Some(DomElement {
                     dom: self.dom,
                     id: parent_id,
+                    scope_mode: self.scope_mode,
                 });
             }
             parent_id = parent.parent?;
@@ -136,6 +161,7 @@ impl<'a> Element for DomElement<'a> {
                 return Some(DomElement {
                     dom: self.dom,
                     id: sib_id,
+                    scope_mode: self.scope_mode,
                 });
             }
             sib_id = sib.prev_sibling?;
@@ -150,6 +176,7 @@ impl<'a> Element for DomElement<'a> {
                 return Some(DomElement {
                     dom: self.dom,
                     id: sib_id,
+                    scope_mode: self.scope_mode,
                 });
             }
             sib_id = sib.next_sibling?;
@@ -164,6 +191,7 @@ impl<'a> Element for DomElement<'a> {
                 return Some(DomElement {
                     dom: self.dom,
                     id: child_id,
+                    scope_mode: self.scope_mode,
                 });
             }
             child_id = child.next_sibling?;
@@ -178,6 +206,7 @@ impl<'a> Element for DomElement<'a> {
                 return Some(DomElement {
                     dom: self.dom,
                     id: child_id,
+                    scope_mode: self.scope_mode,
                 });
             }
             child_id = child.prev_sibling?;
@@ -192,6 +221,22 @@ impl<'a> Element for DomElement<'a> {
                 .get(parent_id)
                 .is_some_and(|n| matches!(n.data, NodeData::Document)),
             None => false,
+        }
+    }
+
+    fn is_scope(&self) -> bool {
+        match self.scope_mode {
+            ScopeMode::DocumentRoot => self.is_root(),
+            ScopeMode::Element(nid) => self.id == nid,
+            ScopeMode::None => false,
+        }
+    }
+
+    fn with_self_as_scope(&self) -> Self {
+        Self {
+            dom: self.dom,
+            id: self.id,
+            scope_mode: ScopeMode::Element(self.id),
         }
     }
 
@@ -385,5 +430,25 @@ mod tests {
             &div_el,
             &selectors3[0]
         ));
+    }
+
+    #[test]
+    fn scope_query_selector_respects_root_element() {
+        let mut dom = build_test_dom();
+        let html = dom.children(NodeId::DOCUMENT)[0];
+        let body = dom.children(html)[0];
+        let div = dom.children(body)[0];
+        let direct_span = dom.create_element(QualName::new("span"), vec![]);
+        dom.append_child(body, direct_span);
+        let nested_span = dom.create_element(QualName::new("span"), vec![]);
+        dom.append_child(div, nested_span);
+
+        let body_el = DomElement::new(&dom, body).unwrap();
+        let direct = crate::css_selectors::query_selector_all(&body_el, ":scope > span").unwrap();
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].node_id(), direct_span);
+
+        let all = crate::css_selectors::query_selector_all(&body_el, ":scope span").unwrap();
+        assert_eq!(all.len(), 2);
     }
 }

@@ -6,7 +6,7 @@
 
 use super::wrapper::{get_template_content_id, set_template_content_id};
 use crate::css_selectors::{matches_any, parse_selector_list, SelectorList};
-use crate::dom::element::DomElement;
+use crate::dom::element::{DomElement, ScopeMode};
 use crate::dom::node::{Attribute, NodeData, QualName};
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::state::DomState;
@@ -406,6 +406,7 @@ pub(crate) fn list_attrs(dom: &Dom, node_id: u32) -> Vec<(String, Option<String>
 fn walk_selector_matches(
     dom: &Dom,
     root: NodeId,
+    scope_mode: ScopeMode,
     selectors: &SelectorList,
     first_only: bool,
     out: &mut Vec<u32>,
@@ -417,14 +418,14 @@ fn walk_selector_matches(
         if *visited > MAX_WALK {
             return;
         }
-        if let Some(el) = DomElement::new(dom, cid) {
+        if let Some(el) = DomElement::with_scope_mode(dom, cid, scope_mode) {
             if matches_any(&el, selectors) {
                 out.push(cid.to_raw());
                 if first_only {
                     return;
                 }
             }
-            walk_selector_matches(dom, cid, selectors, first_only, out, visited);
+            walk_selector_matches(dom, cid, scope_mode, selectors, first_only, out, visited);
             if first_only && !out.is_empty() {
                 return;
             }
@@ -444,11 +445,18 @@ pub(crate) fn query_selector_in_root(
     first_only: bool,
 ) -> Result<Vec<u32>, String> {
     let selectors = parse_selector_list(selector_str).map_err(|e| format!("{e:?}"))?;
+    let root_nid = NodeId::from_raw(root_id);
+    let scope_mode = match dom.get(root_nid).map(|n| &n.data) {
+        Some(NodeData::Element(_)) => ScopeMode::Element(root_nid),
+        Some(NodeData::Document) => ScopeMode::DocumentRoot,
+        _ => ScopeMode::None,
+    };
     let mut out = Vec::new();
     let mut visited = 0usize;
     walk_selector_matches(
         dom,
-        NodeId::from_raw(root_id),
+        root_nid,
+        scope_mode,
         &selectors,
         first_only,
         &mut out,
@@ -465,7 +473,8 @@ pub(crate) fn element_matches_selector(
     selector_str: &str,
 ) -> Result<bool, String> {
     let selectors = parse_selector_list(selector_str).map_err(|e| format!("{e:?}"))?;
-    let Some(el) = DomElement::new(dom, NodeId::from_raw(el_id)) else {
+    let nid = NodeId::from_raw(el_id);
+    let Some(el) = DomElement::with_scope_mode(dom, nid, ScopeMode::Element(nid)) else {
         return Ok(false);
     };
     Ok(matches_any(&el, &selectors))

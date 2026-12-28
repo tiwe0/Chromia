@@ -4,7 +4,13 @@
 //! `Path2D` remains cheaply cloneable (JS `new Path2D(other)`) and so tests can
 //! inspect the command list without depending on Skia.
 
-use skia_safe::{Path as SkPath, PathBuilder as SkPathBuilder, Rect as SkRect};
+use skia_safe::{Matrix as SkMatrix, Path as SkPath, PathBuilder as SkPathBuilder, Rect as SkRect};
+
+/// Upper bound on total accumulated commands in a single `Path2D` (prevents
+/// exponential memory DoS from `p.addPath(p)` loops).
+const MAX_PATH_COMMANDS: usize = 250_000;
+/// Maximum nesting depth for transformed sub-paths.
+const MAX_SUBPATH_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, Default)]
 pub struct Path2D {
@@ -24,12 +30,132 @@ enum PathCommand {
     /// Canvas `ellipse(x, y, rx, ry, rotation, startAngle, endAngle, ccw)`.
     Ellipse(f32, f32, f32, f32, f32, f32, f32, bool),
     Rect(f32, f32, f32, f32),
+    /// A nested sub-path appended with an affine 2D transform `[a, b, c, d, e, f]`.
+    SubPath {
+        commands: Vec<PathCommand>,
+        matrix: [f32; 6],
+    },
     ClosePath,
 }
 
 impl Path2D {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Construct a `Path2D` from an SVG path data string (W3C SVG 2 §9.3.9).
+    pub fn from_svg(d: &str) -> Self {
+        super::svg_path::parse_svg_path(d)
+    }
+
+    /// Append another `Path2D` with an optional 2D affine transform `[a, b, c, d, e, f]`.
+    pub fn add_path(&mut self, other: &Path2D, transform: Option<[f32; 6]>) {
+        if other.commands.is_empty() {
+            return;
+        }
+        let cur_total = count_commands(&self.commands, 0);
+        let add_total = count_commands(&other.commands, 0);
+        if cur_total.saturating_add(add_total) > MAX_PATH_COMMANDS {
+            return;
+        }
+        match transform {
+            None | Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]) => {
+                self.commands.extend(other.commands.iter().cloned());
+            }
+            Some(matrix) => {
+                self.commands.push(PathCommand::SubPath {
+                    commands: other.commands.clone(),
+                    matrix,
+                });
+            }
+        }
+    }
+
+    /// Append a rounded rectangle per HTML §4.12.5.1.14 (`CanvasPath.roundRect`).
+    pub fn round_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radii: [(f32, f32); 4]) {
+        let (mut rx, mut ry, mut rw, mut rh) = (x, y, w, h);
+        let [mut tl, mut tr, mut br, mut bl] = radii;
+        if rw < 0.0 {
+            rx += rw;
+            rw = -rw;
+            std::mem::swap(&mut tl, &mut tr);
+            std::mem::swap(&mut bl, &mut br);
+        }
+        if rh < 0.0 {
+            ry += rh;
+            rh = -rh;
+            std::mem::swap(&mut tl, &mut bl);
+            std::mem::swap(&mut tr, &mut br);
+        }
+        let mut scale = 1.0_f32;
+        for (sum, limit) in [
+            (tl.0 + tr.0, rw),
+            (bl.0 + br.0, rw),
+            (tl.1 + bl.1, rh),
+            (tr.1 + br.1, rh),
+        ] {
+            if sum > limit && sum > 0.0 {
+                scale = scale.min(limit / sum);
+            }
+        }
+        if scale < 1.0 {
+            for c in [&mut tl, &mut tr, &mut br, &mut bl] {
+                c.0 *= scale;
+                c.1 *= scale;
+            }
+        }
+        let half_pi = std::f32::consts::FRAC_PI_2;
+        let pi = std::f32::consts::PI;
+        self.move_to(rx + tl.0, ry);
+        self.line_to(rx + rw - tr.0, ry);
+        if tr.0 > 0.0 && tr.1 > 0.0 {
+            self.ellipse(
+                rx + rw - tr.0,
+                ry + tr.1,
+                tr.0,
+                tr.1,
+                0.0,
+                -half_pi,
+                0.0,
+                false,
+            );
+        }
+        self.line_to(rx + rw, ry + rh - br.1);
+        if br.0 > 0.0 && br.1 > 0.0 {
+            self.ellipse(
+                rx + rw - br.0,
+                ry + rh - br.1,
+                br.0,
+                br.1,
+                0.0,
+                0.0,
+                half_pi,
+                false,
+            );
+        }
+        self.line_to(rx + bl.0, ry + rh);
+        if bl.0 > 0.0 && bl.1 > 0.0 {
+            self.ellipse(
+                rx + bl.0,
+                ry + rh - bl.1,
+                bl.0,
+                bl.1,
+                0.0,
+                half_pi,
+                pi,
+                false,
+            );
+        }
+        self.line_to(rx, ry + tl.1);
+        if tl.0 > 0.0 && tl.1 > 0.0 {
+            self.ellipse(rx + tl.0, ry + tl.1, tl.0, tl.1, 0.0, pi, 1.5 * pi, false);
+        }
+        self.close_path();
+    }
+
+    /// Number of top-level commands accumulated in this path.
+    pub fn command_count(&self) -> usize {
+        self.commands.len()
     }
 
     pub fn move_to(&mut self, x: f32, y: f32) {
@@ -120,44 +246,75 @@ impl Path2D {
     /// Build a `skia_safe::Path` from the accumulated commands.
     /// Returns `None` if the command list is empty.
     pub fn to_skia_path(&self) -> Option<SkPath> {
-        if self.commands.is_empty() {
-            return None;
-        }
+        build_skia_path(&self.commands, 0)
+    }
+}
 
-        let mut builder = SkPathBuilder::new();
-        for cmd in &self.commands {
-            match cmd {
-                PathCommand::MoveTo(x, y) => {
-                    builder.move_to((*x, *y));
-                }
-                PathCommand::LineTo(x, y) => {
-                    builder.line_to((*x, *y));
-                }
-                PathCommand::BezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y) => {
-                    builder.cubic_to((*cp1x, *cp1y), (*cp2x, *cp2y), (*x, *y));
-                }
-                PathCommand::QuadraticCurveTo(cpx, cpy, x, y) => {
-                    builder.quad_to((*cpx, *cpy), (*x, *y));
-                }
-                PathCommand::Arc(cx, cy, r, start, end, ccw) => {
-                    append_arc(&mut builder, *cx, *cy, *r, *start, *end, *ccw);
-                }
-                PathCommand::ArcTo(x1, y1, x2, y2, r) => {
-                    builder.arc_to_tangent((*x1, *y1), (*x2, *y2), *r);
-                }
-                PathCommand::Ellipse(cx, cy, rx, ry, rot, start, end, ccw) => {
-                    append_ellipse(&mut builder, *cx, *cy, *rx, *ry, *rot, *start, *end, *ccw);
-                }
-                PathCommand::Rect(x, y, w, h) => {
-                    builder.add_rect(SkRect::from_xywh(*x, *y, *w, *h), None, None);
-                }
-                PathCommand::ClosePath => {
-                    builder.close();
+fn count_commands(commands: &[PathCommand], depth: usize) -> usize {
+    if depth > MAX_SUBPATH_DEPTH {
+        return MAX_PATH_COMMANDS;
+    }
+    let mut total = 0usize;
+    for cmd in commands {
+        total = total.saturating_add(match cmd {
+            PathCommand::SubPath { commands: sub, .. } => count_commands(sub, depth + 1),
+            _ => 1,
+        });
+        if total >= MAX_PATH_COMMANDS {
+            return MAX_PATH_COMMANDS;
+        }
+    }
+    total
+}
+
+fn build_skia_path(commands: &[PathCommand], depth: usize) -> Option<SkPath> {
+    if commands.is_empty() || depth > MAX_SUBPATH_DEPTH {
+        return None;
+    }
+
+    let mut builder = SkPathBuilder::new();
+    for cmd in commands {
+        match cmd {
+            PathCommand::MoveTo(x, y) => {
+                builder.move_to((*x, *y));
+            }
+            PathCommand::LineTo(x, y) => {
+                builder.line_to((*x, *y));
+            }
+            PathCommand::BezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y) => {
+                builder.cubic_to((*cp1x, *cp1y), (*cp2x, *cp2y), (*x, *y));
+            }
+            PathCommand::QuadraticCurveTo(cpx, cpy, x, y) => {
+                builder.quad_to((*cpx, *cpy), (*x, *y));
+            }
+            PathCommand::Arc(cx, cy, r, start, end, ccw) => {
+                append_arc(&mut builder, *cx, *cy, *r, *start, *end, *ccw);
+            }
+            PathCommand::ArcTo(x1, y1, x2, y2, r) => {
+                builder.arc_to_tangent((*x1, *y1), (*x2, *y2), *r);
+            }
+            PathCommand::Ellipse(cx, cy, rx, ry, rot, start, end, ccw) => {
+                append_ellipse(&mut builder, *cx, *cy, *rx, *ry, *rot, *start, *end, *ccw);
+            }
+            PathCommand::Rect(x, y, w, h) => {
+                builder.add_rect(SkRect::from_xywh(*x, *y, *w, *h), None, None);
+            }
+            PathCommand::SubPath {
+                commands: sub,
+                matrix: [a, b, c, d, e, f],
+            } => {
+                if let Some(sub_path) = build_skia_path(sub, depth + 1) {
+                    let mut sk_mat = SkMatrix::new_identity();
+                    sk_mat.set_9(&[*a, *c, *e, *b, *d, *f, 0.0, 0.0, 1.0]);
+                    builder.add_path_with_transform(&sub_path, &sk_mat, None);
                 }
             }
+            PathCommand::ClosePath => {
+                builder.close();
+            }
         }
-        Some(builder.detach())
     }
+    Some(builder.detach())
 }
 
 /// Append a circular arc to the path builder.
@@ -365,5 +522,24 @@ mod tests {
             false,
         );
         assert!(p.to_skia_path().is_some());
+    }
+
+    #[test]
+    fn svg_path_parsing_and_invalid_returns_empty() {
+        let p = Path2D::from_svg("M 10 20 L 30 40 h 10 v -5 C 1 2 3 4 5 6 S 7 8 9 10 Q 1 2 3 4 T 5 6 A 10 10 0 0120 20 Z");
+        assert!(p.command_count() >= 8);
+        assert!(p.to_skia_path().is_some());
+
+        let empty = Path2D::from_svg("not valid svg");
+        assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn add_path_with_transform_and_round_rect() {
+        let mut a = Path2D::new();
+        a.round_rect(10.0, 10.0, 100.0, 60.0, [(8.0, 8.0); 4]);
+        let mut b = Path2D::new();
+        b.add_path(&a, Some([2.0, 0.0, 0.0, 2.0, 5.0, 10.0]));
+        assert!(b.to_skia_path().is_some());
     }
 }

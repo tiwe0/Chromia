@@ -11,6 +11,7 @@ pub mod abort;
 pub mod audio;
 pub mod blob;
 pub mod builder;
+pub mod canvas;
 pub mod collections;
 pub mod crypto;
 pub mod cssom;
@@ -115,6 +116,7 @@ pub fn install_wave4(scope: &mut v8::PinScope, _is_worker: bool) {
     WebIdlStore::ensure(scope);
     streams::install(scope);
     crypto::install(scope);
+    canvas::install_path2d(scope);
 }
 
 /// Install all already-registered Wave 1 native WebIDL constructors into the

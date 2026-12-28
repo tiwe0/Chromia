@@ -6,6 +6,7 @@ pub mod audio;
 pub mod canvas2d;
 pub mod path;
 pub mod periodic_wave;
+mod svg_path;
 pub mod text;
 pub mod webgl;
 

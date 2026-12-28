@@ -19,7 +19,7 @@ use super::wrapper::{
     wrap_node,
 };
 use crate::css_selectors::{matches_any, parse_selector_list};
-use crate::dom::element::DomElement;
+use crate::dom::element::{DomElement, ScopeMode};
 use crate::dom::node::NodeData;
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::webidl::builder::{
@@ -561,10 +561,11 @@ pub(super) fn el_closest<'s>(
         return;
     };
     let found = with_dom(scope, |dom| {
+        let scope_mode = ScopeMode::Element(NodeId::from_raw(nid));
         let mut cur = Some(NodeId::from_raw(nid));
         for _ in 0..10_000 {
             let Some(cid) = cur else { break };
-            if let Some(el) = DomElement::new(dom, cid) {
+            if let Some(el) = DomElement::with_scope_mode(dom, cid, scope_mode) {
                 if matches_any(&el, &selectors) {
                     return Some(cid.to_raw());
                 }
