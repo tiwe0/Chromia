@@ -5,6 +5,7 @@
 
 mod document_tests;
 mod elements_tests;
+mod iframe_doc_tests;
 
 use browser_oxide::dom::Dom;
 use browser_oxide::js_runtime::native_fns::create_child_realm;

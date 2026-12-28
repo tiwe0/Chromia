@@ -9,14 +9,22 @@
 //! naturally.
 
 use super::arena_ops::{is_svg_tag, with_dom, with_dom_mut, SVG_NS};
+use super::document::iframe_doc::{
+    native_add_dynamic_stylesheet_cb, native_create_iframe_document_cb,
+    native_set_iframe_default_view_cb, native_set_iframe_document_html_cb,
+};
 use crate::dom::node::NodeData;
 use crate::dom::NodeId;
+use crate::js_runtime::native_fns::IframeRealmStore;
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, install_transient_hook, set_private, to_rust_string, v8_str,
 };
+use crate::js_runtime::webidl::observers::{
+    has_active_mutation_observers, notify_mutation_direct, DirectMutation,
+};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::v8;
-use std::collections::HashMap;
+use deno_core::{v8, JsRuntime};
+use std::collections::{HashMap, HashSet};
 
 /// `v8::Private` key pinning the canonical `HTMLDocument` instance on `globalThis`.
 pub const PRIV_WIN_DOCUMENT: &str = "__bo_win_document__";
@@ -55,6 +63,10 @@ pub struct DomWrapperCache {
     pub ready_state: Option<String>,
     /// Override for `document.referrer`.
     pub referrer: Option<String>,
+    /// Arena `NodeId`s of native iframe `HTMLDocument`s (distinct from `NodeId::DOCUMENT`).
+    pub iframe_docs: HashSet<u32>,
+    /// Detached node `NodeId` -> owning non-main `Document` `NodeId` (for `ownerDocument`).
+    pub owner_docs: HashMap<u32, u32>,
 }
 
 impl DomWrapperCache {
@@ -138,6 +150,43 @@ pub fn set_template_content_id(scope: &mut v8::PinScope, tpl_id: u32, frag_id: u
     if let Some(c) = scope.get_slot_mut::<DomWrapperCache>() {
         c.template_contents.insert(tpl_id, frag_id);
     }
+}
+
+/// Register `doc_id` as an iframe `HTMLDocument` in [`DomWrapperCache`].
+pub fn register_iframe_doc(scope: &mut v8::PinScope, doc_id: u32) {
+    DomWrapperCache::ensure(scope);
+    if let Some(c) = scope.get_slot_mut::<DomWrapperCache>() {
+        c.iframe_docs.insert(doc_id);
+    }
+}
+
+/// Returns `true` iff `doc_id` is a registered native iframe `HTMLDocument`.
+pub fn is_iframe_doc(scope: &v8::PinScope, doc_id: u32) -> bool {
+    scope
+        .get_slot::<DomWrapperCache>()
+        .is_some_and(|c| c.iframe_docs.contains(&doc_id))
+}
+
+/// Record the owning document `doc_id` for a detached node `node_id`.
+/// Main-document (`NodeId::DOCUMENT`) nodes are the default and need no map entry.
+pub fn set_owner_doc(scope: &mut v8::PinScope, node_id: u32, doc_id: u32) {
+    if doc_id == NodeId::DOCUMENT.to_raw() {
+        if let Some(c) = scope.get_slot_mut::<DomWrapperCache>() {
+            c.owner_docs.remove(&node_id);
+        }
+        return;
+    }
+    DomWrapperCache::ensure(scope);
+    if let Some(c) = scope.get_slot_mut::<DomWrapperCache>() {
+        c.owner_docs.insert(node_id, doc_id);
+    }
+}
+
+/// Read the explicitly recorded owning non-main document `NodeId` for `node_id`.
+pub fn get_owner_doc(scope: &v8::PinScope, node_id: u32) -> Option<u32> {
+    scope
+        .get_slot::<DomWrapperCache>()
+        .and_then(|c| c.owner_docs.get(&node_id).copied())
 }
 
 /// Return (or lazily create + adopt parser children into) the inert
@@ -302,10 +351,17 @@ pub fn wrap_node<'s>(
     }
     let kind = resolve_node_kind(scope, node_id)?;
     let (desired_iface, tag_retarget, shadow_host) = match kind {
-        // `node_id == NodeId::DOCUMENT` is already handled above; any remaining
-        // `NodeData::Document` is a detached `new Document()` / cloned document
-        // and MUST NOT alias main `window.document`.
-        ResolvedNodeKind::Document => (InterfaceId::Document, None, None),
+        // `node_id == NodeId::DOCUMENT` is already handled above; iframe
+        // documents wrap as `HTMLDocument`, while detached `new Document()`
+        // wraps as `Document`, and neither aliases main `window.document`.
+        ResolvedNodeKind::Document => {
+            let iface = if is_iframe_doc(scope, node_id) {
+                InterfaceId::HtmlDocument
+            } else {
+                InterfaceId::Document
+            };
+            (iface, None, None)
+        }
         ResolvedNodeKind::Text => (InterfaceId::Text, None, None),
         ResolvedNodeKind::Comment => (InterfaceId::Comment, None, None),
         ResolvedNodeKind::DocumentType => (InterfaceId::DocumentType, None, None),
@@ -352,6 +408,16 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
         cache.design_mode = None;
         cache.ready_state = None;
         cache.referrer = None;
+        cache.iframe_docs.clear();
+        cache.owner_docs.clear();
+    }
+    {
+        let op_state_rc = JsRuntime::op_state_from(scope);
+        let mut op_state = op_state_rc.borrow_mut();
+        if let Some(store) = op_state.try_borrow_mut::<IframeRealmStore>() {
+            store.contexts.clear();
+            store.globals.clear();
+        }
     }
     let global = scope.get_current_context().global(scope);
     if let Some(doc_val) = get_private(scope, global, PRIV_WIN_DOCUMENT) {
@@ -375,6 +441,50 @@ fn get_hook_fn<'s>(
     let fn_val = get_prop(scope, bag, hook_name)?;
     let func = v8::Local::<v8::Function>::try_from(fn_val).ok()?;
     Some((bag, func))
+}
+
+/// Emit a direct Rust `"childList"` MutationObserver record for `target_id`
+/// when any MutationObserver is active (shared across `node_mutations` and
+/// `element_manip`).
+pub(super) fn emit_child_list_mo(
+    scope: &mut v8::PinScope,
+    target_id: u32,
+    added_ids: &[u32],
+    removed_ids: &[u32],
+    prev_sib_id: Option<u32>,
+    next_sib_id: Option<u32>,
+) {
+    if !has_active_mutation_observers(scope) || (added_ids.is_empty() && removed_ids.is_empty()) {
+        return;
+    }
+    let Some(target) = wrap_node(scope, target_id) else {
+        return;
+    };
+    let added_nodes: Vec<v8::Local<v8::Value>> = added_ids
+        .iter()
+        .filter_map(|&id| wrap_node(scope, id).map(Into::into))
+        .collect();
+    let removed_nodes: Vec<v8::Local<v8::Value>> = removed_ids
+        .iter()
+        .filter_map(|&id| wrap_node(scope, id).map(Into::into))
+        .collect();
+    let previous_sibling = prev_sib_id.and_then(|id| wrap_node(scope, id).map(Into::into));
+    let next_sibling = next_sib_id.and_then(|id| wrap_node(scope, id).map(Into::into));
+    notify_mutation_direct(
+        scope,
+        DirectMutation {
+            record_type: "childList",
+            target_node_id: target_id as i32,
+            target: target.into(),
+            added_nodes,
+            removed_nodes,
+            previous_sibling,
+            next_sibling,
+            attribute_name: None,
+            attribute_namespace: None,
+            old_value: None,
+        },
+    );
 }
 
 /// Invoke `dom_hooks.onNodeInserted(child, sync)` (for dynamic `<script>` eval).
@@ -452,6 +562,20 @@ pub fn call_hook_register_appended_iframes(scope: &mut v8::PinScope, node: v8::L
     };
     v8::tc_scope!(let tc, scope);
     let _ = func.call(tc, bag.into(), &[node]);
+}
+
+/// Invoke `dom_hooks.registerNestedIframe(iframeDoc, node)` when an `<iframe>`
+/// subtree is attached inside an iframe's native `HTMLDocument`.
+pub fn call_hook_register_nested_iframe(
+    scope: &mut v8::PinScope,
+    doc_obj: v8::Local<v8::Value>,
+    node: v8::Local<v8::Value>,
+) {
+    let Some((bag, func)) = get_hook_fn(scope, "registerNestedIframe") else {
+        return;
+    };
+    v8::tc_scope!(let tc, scope);
+    let _ = func.call(tc, bag.into(), &[doc_obj, node]);
 }
 
 /// Invoke `dom_hooks.iframeContentWindow(iframeEl)`.
@@ -555,6 +679,24 @@ fn native_wrap_node_cb<'s>(
     }
 }
 
+fn register_api_fn(
+    scope: &mut v8::PinScope,
+    api: v8::Local<v8::Object>,
+    name: &str,
+    len: i32,
+    cb: impl v8::MapFnTo<v8::FunctionCallback>,
+) {
+    if let (Some(k), Some(f)) = (
+        v8_str(scope, name),
+        v8::Function::builder(cb)
+            .length(len)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(scope),
+    ) {
+        let _ = api.set(scope, k.into(), f.into());
+    }
+}
+
 fn bind_dom_hooks_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -564,28 +706,41 @@ fn bind_dom_hooks_cb<'s>(
     if args.length() >= 1 && args.get(0).is_object() {
         set_private(scope, global, PRIV_DOM_HOOKS, args.get(0));
     }
-    // Return `{ getNodeId, wrapNode }` directly to `dom_bootstrap.js`'s private
-    // closure so JS ecosystem hooks (iframes, scripts, custom elements, canvas)
-    // can interoperate with native wrappers without any global surface.
+    // Return `{ getNodeId, wrapNode, createIframeDocument, setIframeDefaultView,
+    // setIframeDocumentHtml, addDynamicStylesheet }` directly to `dom_bootstrap.js`'s
+    // private closure so JS ecosystem hooks interoperate with native wrappers
+    // without any global surface or extra Deno ops.
     let api = v8::Object::new(scope);
-    if let (Some(k), Some(f)) = (
-        v8_str(scope, "getNodeId"),
-        v8::Function::builder(native_get_node_id_cb)
-            .length(1)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-    ) {
-        let _ = api.set(scope, k.into(), f.into());
-    }
-    if let (Some(k), Some(f)) = (
-        v8_str(scope, "wrapNode"),
-        v8::Function::builder(native_wrap_node_cb)
-            .length(1)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-    ) {
-        let _ = api.set(scope, k.into(), f.into());
-    }
+    register_api_fn(scope, api, "getNodeId", 1, native_get_node_id_cb);
+    register_api_fn(scope, api, "wrapNode", 1, native_wrap_node_cb);
+    register_api_fn(
+        scope,
+        api,
+        "createIframeDocument",
+        2,
+        native_create_iframe_document_cb,
+    );
+    register_api_fn(
+        scope,
+        api,
+        "setIframeDefaultView",
+        2,
+        native_set_iframe_default_view_cb,
+    );
+    register_api_fn(
+        scope,
+        api,
+        "setIframeDocumentHtml",
+        2,
+        native_set_iframe_document_html_cb,
+    );
+    register_api_fn(
+        scope,
+        api,
+        "addDynamicStylesheet",
+        1,
+        native_add_dynamic_stylesheet_cb,
+    );
     rv.set(api.into());
 }
 

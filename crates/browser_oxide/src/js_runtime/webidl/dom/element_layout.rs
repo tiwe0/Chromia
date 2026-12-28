@@ -8,12 +8,14 @@ use deno_core::{v8, JsRuntime};
 
 use super::arena_ops::{with_dom, with_dom_state_mut};
 use super::wrapper::{get_scroll, set_scroll, try_node_id};
+use crate::dom::node::NodeData;
 use crate::dom::NodeId;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
-use crate::js_runtime::state::DomState;
+use crate::js_runtime::state::{root_document_id, DomState};
 use crate::js_runtime::webidl::builder::{
     get_prop, make_resolved_promise, try_get_opt_f64, v8_str,
 };
+use crate::js_runtime::webidl::cssom::media_query::MediaEnv;
 use crate::js_runtime::webidl::geometry::new_dom_rect;
 use crate::js_runtime::webidl::range::new_dom_rect_list;
 use crate::layout::{LayoutRule, Viewport};
@@ -60,42 +62,69 @@ fn active_profile_viewport(scope: &v8::PinScope) -> Option<Viewport> {
         })
 }
 
-/// Compute Taffy bounding box and CSSOM View metrics for `node_id`.
-/// Exported for `HTMLElement` (`offset*`) and `SVGElement` (`getBBox`).
-pub(crate) fn compute_element_rect_and_offsets(
+/// Ensure Taffy layout is computed for `node_id`'s owning `NodeData::Document`
+/// (`NodeId::DOCUMENT` or an iframe/secondary document) with that document's
+/// scoped CSS rules (including dynamic `<style>` and `@media`), then invoke `f`.
+pub(crate) fn with_computed_layout_for_node<T>(
     scope: &v8::PinScope,
     node_id: u32,
-) -> ElementLayoutMetrics {
+    f: impl FnOnce(&crate::layout::LayoutEngine) -> T,
+) -> Option<T> {
     let vp = active_profile_viewport(scope);
+    let media_env = {
+        let op_state = JsRuntime::op_state_from(scope);
+        let borrowed = op_state.borrow();
+        MediaEnv::from_op_state(&borrowed)
+    };
     let nid = NodeId::from_raw(node_id);
     with_dom_state_mut(scope, |ds| {
         if let Some(v) = vp {
             ds.layout_engine.set_viewport(v);
         }
-        if ds.cached_rules.is_empty() && !ds.stylesheets.is_empty() {
-            ds.update_cached_rules();
-        }
-        if ds.layout_engine.needs_layout(ds.cached_rules.len()) {
-            let rules: Vec<LayoutRule<'_>> = ds
-                .cached_rules
+        let root_doc = root_document_id(&ds.dom, nid).unwrap_or(NodeId::DOCUMENT);
+        ds.ensure_doc_rules(root_doc, &media_env);
+        let rules_slice = ds
+            .doc_rules_cache
+            .get(&root_doc.to_raw())
+            .map(|e| e.2.as_slice())
+            .unwrap_or(&[]);
+        if ds
+            .layout_engine
+            .needs_layout_for(root_doc, rules_slice.len())
+        {
+            let rules: Vec<LayoutRule<'_>> = rules_slice
                 .iter()
                 .map(|r| LayoutRule {
                     selectors: &r.selectors,
                     declarations: &r.declarations,
                 })
                 .collect();
-            ds.layout_engine.compute_with_rules(&ds.dom, &rules);
+            ds.layout_engine
+                .compute_for_root_with_rules(&ds.dom, root_doc, &rules);
         }
-        let rect = ds.layout_engine.computed_bounding_rect(nid);
+        f(&ds.layout_engine)
+    })
+}
+
+/// Compute Taffy bounding box and CSSOM View metrics for `node_id` rooted at
+/// its owning `NodeData::Document` (`NodeId::DOCUMENT` or an iframe document).
+/// Exported for `HTMLElement` (`offset*`) and `SVGElement` (`getBBox`).
+pub(crate) fn compute_element_rect_and_offsets(
+    scope: &v8::PinScope,
+    node_id: u32,
+) -> ElementLayoutMetrics {
+    let nid = NodeId::from_raw(node_id);
+    with_computed_layout_for_node(scope, node_id, |eng| {
+        let rect = eng.computed_bounding_rect(nid);
         ElementLayoutMetrics {
             x: rect.x,
             y: rect.y,
             width: rect.width,
             height: rect.height,
-            offset_width: ds.layout_engine.computed_offset_width(nid).round() as i32,
-            offset_height: ds.layout_engine.computed_offset_height(nid).round() as i32,
-            client_width: ds.layout_engine.computed_client_width(nid).round() as i32,
-            client_height: ds.layout_engine.computed_client_height(nid).round() as i32,
+            offset_width: eng.computed_offset_width(nid).round() as i32,
+            offset_height: eng.computed_offset_height(nid).round() as i32,
+            client_width: eng.computed_client_width(nid).round() as i32,
+            client_height: eng.computed_client_height(nid).round() as i32,
         }
     })
     .unwrap_or_default()
@@ -103,9 +132,12 @@ pub(crate) fn compute_element_rect_and_offsets(
 
 fn is_document_element(scope: &v8::PinScope, node_id: u32) -> bool {
     with_dom(scope, |dom| {
-        dom.child_elements(NodeId::DOCUMENT)
-            .first()
-            .is_some_and(|&id| id.to_raw() == node_id)
+        let nid = NodeId::from_raw(node_id);
+        let Some(parent) = dom.get(nid).and_then(|n| n.parent) else {
+            return false;
+        };
+        matches!(dom.get(parent).map(|n| &n.data), Some(NodeData::Document))
+            && dom.child_elements(parent).first() == Some(&nid)
     })
     .unwrap_or(false)
 }

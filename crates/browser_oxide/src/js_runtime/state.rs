@@ -1,4 +1,8 @@
+use crate::css_parser::ast::{Block, ComponentValue, Rule};
+use crate::css_parser::token::TokenKind;
+use crate::dom::node::{NodeData, NodeId};
 use crate::dom::Dom;
+use crate::js_runtime::webidl::cssom::media_query::{eval_media_query_with_env, MediaEnv};
 use crate::layout::{LayoutEngine, Viewport};
 use std::collections::HashMap;
 #[cfg(feature = "debug")]
@@ -36,6 +40,22 @@ pub struct DomState {
     pub stylesheets: Vec<String>,
     /// Parsed and simplified CSS rules for fast lookup
     pub cached_rules: Vec<CachedRule>,
+    /// Per-document cached CSS rules keyed by root `NodeData::Document` raw id:
+    /// `root_doc_id -> (layout_generation, media_env_key, rules)`.
+    /// Keeps main-document and iframe-document stylesheets strictly isolated.
+    pub doc_rules_cache: HashMap<u32, (u64, u64, Vec<CachedRule>)>,
+    /// Initial `<style>` element texts present in `NodeId::DOCUMENT` that are
+    /// already represented in `self.stylesheets` (`node_id -> initial text`) so
+    /// dynamically inserted/edited `<style>` elements layer cleanly on top
+    /// without duplicating `self.stylesheets` — while callers that construct
+    /// `BrowserJsRuntime::new(dom)` without pre-populating `self.stylesheets`
+    /// still see all initial `<style>` elements.
+    pub initial_style_nodes: HashMap<u32, String>,
+    /// Tracks whether `initial_style_nodes` has been reconciled once against
+    /// the initial `self.stylesheets` vector (so later `insertRule()` mutations
+    /// on `self.stylesheets[i]` never misclassify an initial `<style>` node as
+    /// a duplicate dynamic sheet).
+    initial_styles_reconciled: bool,
     pub stealth_profile: Option<crate::stealth::StealthProfile>,
     /// Active Content Security Policy. Built from the response
     /// `Content-Security-Policy` header(s) plus any
@@ -92,6 +112,9 @@ impl DomState {
             storage,
             stylesheets: Vec::new(),
             cached_rules: Vec::new(),
+            doc_rules_cache: HashMap::new(),
+            initial_style_nodes: HashMap::new(),
+            initial_styles_reconciled: false,
             stealth_profile: None,
             csp_policy: None,
             csp_origin: None,
@@ -99,34 +122,97 @@ impl DomState {
         }
     }
 
-    pub fn update_cached_rules(&mut self) {
-        use crate::js_runtime::utils::tokens_to_string;
-        self.cached_rules.clear();
-        for css_text in &self.stylesheets {
-            let (stylesheet, _errors) = crate::css_parser::parse_stylesheet(css_text);
-            for rule in &stylesheet.rules {
-                if let crate::css_parser::ast::Rule::Qualified(qr) = rule {
-                    let selector_str = tokens_to_string(&qr.prelude);
-                    if selector_str.is_empty() {
-                        continue;
-                    }
-                    let mut declarations = HashMap::new();
-                    for d in &qr.declarations {
-                        declarations.insert(
-                            d.name.to_string(),
-                            tokens_to_string(&d.value).trim().to_string(),
-                        );
-                    }
-                    let selectors = crate::css_selectors::parse_selector_list(&selector_str)
-                        .unwrap_or_default();
-                    self.cached_rules.push(CachedRule {
-                        selector_str,
-                        selectors,
-                        declarations,
-                    });
-                }
+    /// Reconcile initial `<style>` elements in `NodeId::DOCUMENT` against the
+    /// initial `self.stylesheets` vector exactly once so only `<style>` nodes
+    /// actually backed by `self.stylesheets` are deduplicated.
+    fn reconcile_initial_style_nodes(&mut self) {
+        if self.initial_styles_reconciled {
+            return;
+        }
+        self.initial_styles_reconciled = true;
+        if self.stylesheets.is_empty() {
+            return;
+        }
+        let mut used = vec![false; self.stylesheets.len()];
+        for (nid, _, css) in collect_doc_style_elements(&self.dom, NodeId::DOCUMENT) {
+            if let Some(pos) = self
+                .stylesheets
+                .iter()
+                .enumerate()
+                .position(|(i, s)| !used[i] && s == &css)
+            {
+                used[pos] = true;
+                self.initial_style_nodes.insert(nid.to_raw(), css);
             }
         }
+    }
+
+    pub fn update_cached_rules(&mut self) {
+        self.reconcile_initial_style_nodes();
+        self.cached_rules.clear();
+        self.doc_rules_cache.clear();
+        let media_env = MediaEnv::from_profile(self.stealth_profile.as_ref());
+        for css_text in &self.stylesheets {
+            parse_css_rules_into(css_text, &media_env, &mut self.cached_rules);
+        }
+    }
+
+    /// Append a dynamically loaded stylesheet (e.g. `<link rel="stylesheet">`)
+    /// to the main document, invalidating cached CSS rules and layout.
+    pub(crate) fn add_stylesheet(&mut self, css: String) {
+        self.stylesheets.push(css);
+        self.cached_rules.clear();
+        self.doc_rules_cache.clear();
+        self.layout_engine.mark_dirty();
+    }
+
+    /// Collect dynamically inserted or JS-mutated `<style>` elements under
+    /// `root_doc` (excluding unchanged initial `NodeId::DOCUMENT` `<style>`
+    /// elements already present in `self.stylesheets`).
+    pub(crate) fn dynamic_doc_style_elements(
+        &self,
+        root_doc: NodeId,
+    ) -> Vec<(NodeId, Option<String>, String)> {
+        let all = collect_doc_style_elements(&self.dom, root_doc);
+        if root_doc != NodeId::DOCUMENT {
+            return all;
+        }
+        all.into_iter()
+            .filter(|(nid, _, css)| {
+                self.initial_style_nodes
+                    .get(&nid.to_raw())
+                    .is_none_or(|orig| orig != css)
+            })
+            .collect()
+    }
+
+    /// Ensure `self.doc_rules_cache` holds up-to-date flattened CSS rules
+    /// (including matching `@media` blocks and live `<style>` elements) scoped
+    /// strictly to `root_doc`.
+    pub(crate) fn ensure_doc_rules(&mut self, root_doc: NodeId, media_env: &MediaEnv) {
+        let gen = self.layout_engine.generation();
+        let media_sig = media_env.cache_key();
+        let key = root_doc.to_raw();
+        if let Some((cached_gen, cached_sig, _)) = self.doc_rules_cache.get(&key) {
+            if *cached_gen == gen && *cached_sig == media_sig {
+                return;
+            }
+        }
+        let mut rules = Vec::new();
+        if root_doc == NodeId::DOCUMENT {
+            for css_text in &self.stylesheets {
+                parse_css_rules_into(css_text, media_env, &mut rules);
+            }
+        }
+        for (_, media_attr, css_text) in self.dynamic_doc_style_elements(root_doc) {
+            if let Some(m) = media_attr.as_deref() {
+                if !m.trim().is_empty() && !eval_media_query_with_env(media_env, m) {
+                    continue;
+                }
+            }
+            parse_css_rules_into(&css_text, media_env, &mut rules);
+        }
+        self.doc_rules_cache.insert(key, (gen, media_sig, rules));
     }
 
     pub fn with_base_url(mut self, url: url::Url) -> Self {
@@ -208,4 +294,199 @@ impl DomState {
         self.console_history.clear();
         self.script_error_history.clear();
     }
+}
+
+const MAX_STYLE_WALK: usize = 200_000;
+const MAX_CSS_RULE_DEPTH: usize = 16;
+
+/// Walk up ancestors (crossing shadow boundaries via `ShadowRoot.host`) to
+/// locate the owning `NodeData::Document` for `node_id`, if connected.
+pub(crate) fn root_document_id(dom: &Dom, node_id: NodeId) -> Option<NodeId> {
+    let mut cur = Some(node_id);
+    let mut steps = 0usize;
+    while let Some(nid) = cur {
+        let node = dom.get(nid)?;
+        if matches!(node.data, NodeData::Document) {
+            return Some(nid);
+        }
+        cur = match &node.data {
+            NodeData::ShadowRoot { host, .. } => Some(*host),
+            _ => node.parent,
+        };
+        steps += 1;
+        if steps > 10_000 {
+            break;
+        }
+    }
+    None
+}
+
+/// Collect all `<style>` elements under `root_doc` in tree order (skipping
+/// inert `<template>` subtrees) as `(style_node_id, optional_media_attr, css_text)`.
+pub(crate) fn collect_doc_style_elements(
+    dom: &Dom,
+    root_doc: NodeId,
+) -> Vec<(NodeId, Option<String>, String)> {
+    let mut out = Vec::new();
+    let mut stack = Vec::new();
+    if let Some(root) = dom.get(root_doc) {
+        let mut child = root.last_child;
+        while let Some(cid) = child {
+            stack.push(cid);
+            child = dom.get(cid).and_then(|c| c.prev_sibling);
+        }
+    }
+    let mut visited = 0usize;
+    while let Some(nid) = stack.pop() {
+        visited += 1;
+        if visited > MAX_STYLE_WALK {
+            break;
+        }
+        let Some(node) = dom.get(nid) else {
+            continue;
+        };
+        if let Some(el) = node.as_element() {
+            if el.name.local.eq_ignore_ascii_case("template") {
+                continue;
+            }
+            if el.name.local.eq_ignore_ascii_case("style") {
+                let media = el
+                    .attrs
+                    .iter()
+                    .find(|a| a.name.local.eq_ignore_ascii_case("media"))
+                    .map(|a| a.value.clone());
+                out.push((nid, media, dom.text_content(nid)));
+                continue;
+            }
+        }
+        let mut child = node.last_child;
+        while let Some(cid) = child {
+            stack.push(cid);
+            child = dom.get(cid).and_then(|c| c.prev_sibling);
+        }
+    }
+    out
+}
+
+/// Serialize CSS `ComponentValue` slices while preserving `SimpleBlock`
+/// delimiters (`(...)`, `[...]`, `{...}`) required by `@media` preludes and
+/// attribute selectors.
+fn component_values_to_css(values: &[ComponentValue<'_>]) -> String {
+    let mut s = String::new();
+    for v in values {
+        match v {
+            ComponentValue::Token(t) => match &t.kind {
+                TokenKind::Ident(name) => s.push_str(name),
+                TokenKind::String(val) => {
+                    s.push('"');
+                    s.push_str(val);
+                    s.push('"');
+                }
+                TokenKind::Hash { value, .. } => {
+                    s.push('#');
+                    s.push_str(value);
+                }
+                TokenKind::Number { value, .. } => s.push_str(&value.to_string()),
+                TokenKind::Percentage { value, .. } => {
+                    s.push_str(&value.to_string());
+                    s.push('%');
+                }
+                TokenKind::Dimension { value, unit, .. } => {
+                    s.push_str(&value.to_string());
+                    s.push_str(unit);
+                }
+                TokenKind::Whitespace => s.push(' '),
+                TokenKind::Delim(c) => s.push(*c),
+                TokenKind::Colon => s.push(':'),
+                TokenKind::Semicolon => s.push(';'),
+                TokenKind::Comma => s.push(','),
+                TokenKind::OpenParen => s.push('('),
+                TokenKind::CloseParen => s.push(')'),
+                TokenKind::OpenSquare => s.push('['),
+                TokenKind::CloseSquare => s.push(']'),
+                TokenKind::Function(name) => {
+                    s.push_str(name);
+                    s.push('(');
+                }
+                _ => {}
+            },
+            ComponentValue::Function(f) => {
+                s.push_str(f.name);
+                s.push('(');
+                s.push_str(&component_values_to_css(&f.arguments));
+                s.push(')');
+            }
+            ComponentValue::SimpleBlock(b) => {
+                s.push(b.token);
+                s.push_str(&component_values_to_css(&b.value));
+                let close = match b.token {
+                    '(' => ')',
+                    '[' => ']',
+                    '{' => '}',
+                    other => other,
+                };
+                s.push(close);
+            }
+        }
+    }
+    s
+}
+
+fn collect_rules_recursive(
+    rules: &[Rule<'_>],
+    media_env: &MediaEnv,
+    out: &mut Vec<CachedRule>,
+    depth: usize,
+) {
+    if depth > MAX_CSS_RULE_DEPTH {
+        return;
+    }
+    for rule in rules {
+        match rule {
+            Rule::Qualified(qr) => {
+                let selector_str = component_values_to_css(&qr.prelude).trim().to_string();
+                if selector_str.is_empty() {
+                    continue;
+                }
+                let mut declarations = HashMap::new();
+                for d in &qr.declarations {
+                    let name = if d.name.starts_with("--") {
+                        d.name.to_string()
+                    } else {
+                        d.name.to_ascii_lowercase()
+                    };
+                    declarations.insert(name, component_values_to_css(&d.value).trim().to_string());
+                }
+                let selectors =
+                    crate::css_selectors::parse_selector_list(&selector_str).unwrap_or_default();
+                out.push(CachedRule {
+                    selector_str,
+                    selectors,
+                    declarations,
+                });
+            }
+            Rule::At(at) => {
+                if at.name.eq_ignore_ascii_case("media") {
+                    let prelude = component_values_to_css(&at.prelude);
+                    if eval_media_query_with_env(media_env, &prelude) {
+                        if let Some(Block::RuleList(inner)) = &at.block {
+                            collect_rules_recursive(inner, media_env, out, depth + 1);
+                        }
+                    }
+                } else if at.name.eq_ignore_ascii_case("layer") {
+                    if let Some(Block::RuleList(inner)) = &at.block {
+                        collect_rules_recursive(inner, media_env, out, depth + 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn parse_css_rules_into(css_text: &str, media_env: &MediaEnv, out: &mut Vec<CachedRule>) {
+    if css_text.trim().is_empty() {
+        return;
+    }
+    let (stylesheet, _errors) = crate::css_parser::parse_stylesheet(css_text);
+    collect_rules_recursive(&stylesheet.rules, media_env, out, 0);
 }

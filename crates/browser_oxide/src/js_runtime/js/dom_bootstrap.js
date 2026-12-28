@@ -83,8 +83,13 @@
     }
 
     function _onNodeInsertedInner(child, sync = true) {
-        // 1. Dynamic script loading
+        // 1. Dynamic script and stylesheet loading
         const childTag = (child.tagName || child.nodeName || "").toLowerCase();
+        if (childTag === 'link') {
+            const linkLoader = globalThis._browser_oxide && globalThis._browser_oxide.__loadDynamicStylesheet;
+            if (typeof linkLoader === 'function') linkLoader(child);
+            return;
+        }
         const type = (child.getAttribute?.('type') || '').trim().toLowerCase();
         const isModule = type === 'module';
         const isJs = !type || isModule || type === 'text/javascript' || type === 'application/javascript' || type === 'text/ecmascript' || type === 'application/ecmascript';
@@ -220,25 +225,17 @@
 
     globalThis.__onNodeInserted = _onNodeInserted;
 
-    // Transient native Wave 3A collection factories (used by iframe document
-    // mirror; dual non-snapshot & snapshot-restore handshake, zero global leaks).
+    // Transient native Wave 3A collection factories (dual non-snapshot &
+    // snapshot-restore handshake, zero global leaks).
     try { delete globalThis.__bo_make_dom_token_list; } catch (_) {}
     try { delete globalThis.__bo_cssom_factories; } catch (_) {}
+    try { delete globalThis.__bo_make_html_collection; } catch (_) {}
     let _makeNodeList = typeof globalThis.__bo_make_node_list === "function"
         ? globalThis.__bo_make_node_list : null;
     try { delete globalThis.__bo_make_node_list; } catch (_) {}
     if (!_makeNodeList) {
         Object.defineProperty(globalThis, "__bo_bind_make_node_list", {
             value(fn) { _makeNodeList = fn; },
-            configurable: true, enumerable: false, writable: true,
-        });
-    }
-    let _makeHTMLCollection = typeof globalThis.__bo_make_html_collection === "function"
-        ? globalThis.__bo_make_html_collection : null;
-    try { delete globalThis.__bo_make_html_collection; } catch (_) {}
-    if (!_makeHTMLCollection) {
-        Object.defineProperty(globalThis, "__bo_bind_make_html_collection", {
-            value(fn) { _makeHTMLCollection = fn; },
             configurable: true, enumerable: false, writable: true,
         });
     }
@@ -257,6 +254,12 @@
     // are re-parented onto native `globalThis.HTMLElement` inside
     // `__bo_bind_dom_hooks_deferred`.
     const HTMLElement = globalThis.HTMLElement || class HTMLElement {};
+
+    function _addDynamicStylesheet(css) {
+        if (_nativeDom && typeof _nativeDom.addDynamicStylesheet === "function") {
+            _nativeDom.addDynamicStylesheet(String(css));
+        }
+    }
 
     // --- Internal Bridge ---
     if (!globalThis.__browser_oxide) {
@@ -555,7 +558,7 @@
     _reflectNullableStr(HTMLImageElement.prototype, 'crossOrigin', 'crossorigin');
     _reflectStr(HTMLImageElement.prototype, 'referrerPolicy', 'referrerpolicy');
     _reflectStr(HTMLImageElement.prototype, 'loading');
-    _reflectStr(HTMLLinkElement.prototype, 'href');
+    _reflectUrl(HTMLLinkElement.prototype, 'href');
     _reflectStr(HTMLLinkElement.prototype, 'rel');
     _reflectStr(HTMLLinkElement.prototype, 'type');
     _reflectStr(HTMLLinkElement.prototype, 'as');
@@ -1151,6 +1154,9 @@
                 try { _cur = el.getAttribute("srcdoc") || el.srcdoc || ""; } catch (_) {}
                 if (_cur && _cur !== state._processedSrcdoc) {
                     state._processedSrcdoc = _cur;
+                    if (state.contentDocument && _nativeDom && typeof _nativeDom.setIframeDocumentHtml === "function") {
+                        try { _nativeDom.setIframeDocumentHtml(state.contentDocument, _cur); } catch (_) {}
+                    }
                     try {
                         const _re = /<script[^>]*>([\s\S]*?)<\/script>/gi;
                         let _m2;
@@ -1179,96 +1185,26 @@
             return _xo;
         }
 
-        // ── Build the iframe document shell ──────────────────────────────
-        // srcdoc iframes: expose the source text for
-        // reads (`iframe.contentDocument.body.innerHTML`).
+        // ── Read initial srcdoc (if any) & prepare child iframe tracker ──
         let _srcdoc = "";
         try {
             if (el && typeof el.getAttribute === "function") {
                 _srcdoc = el.getAttribute("srcdoc") || "";
             }
-            // Also check direct JS property (set via el.srcdoc = "...") since
-            // property assignment may not update the HTML attribute in our DOM.
             if (!_srcdoc && el && typeof el.srcdoc === "string") {
                 _srcdoc = el.srcdoc;
             }
         } catch (_) {}
-        const _mkHtmlMirror = (tag, inner) => ({
-            tagName: tag.toUpperCase(),
-            nodeType: 1,
-            innerHTML: inner,
-            outerHTML: "<" + tag + ">" + inner + "</" + tag + ">",
-            textContent: "",
-            children: [],
-            childNodes: [],
-            firstChild: null, lastChild: null,
-            parentNode: null,
-            getAttribute() { return null; },
-            setAttribute() {},
-            hasAttribute() { return false; },
-            appendChild(_c) {},
-            removeChild(_c) {},
-        });
         const _tracker = globalThis._browser_oxide && globalThis._browser_oxide.__makeChildIframeTracker
             ? globalThis._browser_oxide.__makeChildIframeTracker(_getIframeWindow) : null;
-        const _onChildAppend = _tracker ? _tracker.onAppend : null;
-        const _mkMirror = (globalThis._browser_oxide && globalThis._browser_oxide.__mkIframeMirror) || _mkHtmlMirror;
-        const _docEl = _mkMirror("html", _srcdoc, _onChildAppend);
-        const _body = _mkMirror("body", _srcdoc, _onChildAppend);
-        const _head = _mkMirror("head", "", _onChildAppend);
-        const iframeDoc = {
-            nodeType: 9,
-            nodeName: "#document",
-            documentElement: _docEl,
-            head: _head,
-            body: _body,
-            title: "",
-            readyState: "complete",
-            visibilityState: "visible",
-            hidden: false,
-            hasFocus() { return false; },
-            querySelector() { return null; },
-            querySelectorAll() { return _makeNodeList ? _makeNodeList([]) : []; },
-            getElementById() { return null; },
-            getElementsByTagName(tag) {
-                const t = String(tag).toLowerCase();
-                if (t === "html" && _docEl) return _makeHTMLCollection ? _makeHTMLCollection([_docEl]) : [_docEl];
-                if (t === "body" && _body) return _makeHTMLCollection ? _makeHTMLCollection([_body]) : [_body];
-                if (t === "head" && _head) return _makeHTMLCollection ? _makeHTMLCollection([_head]) : [_head];
-                return _makeHTMLCollection ? _makeHTMLCollection([]) : [];
-            },
-            createElement(tag) { return globalThis.document.createElement(tag); },
-            createElementNS(ns, tag) { return globalThis.document.createElementNS(ns, tag); },
-            createDocumentFragment() { return globalThis.document.createDocumentFragment(); },
-            createEvent(type) { return globalThis.document.createEvent(type); },
-            createRange() { return globalThis.document.createRange(); },
-            createTextNode(text) { return globalThis.document.createTextNode(text); },
-            createComment(text) { return globalThis.document.createComment(text); },
-            importNode(node, deep) { return globalThis.document.importNode(node, deep); },
-            write(html) { return globalThis.document.write(html); },
-            writeln(html) { return globalThis.document.writeln(html); },
-            open() { return globalThis.document.open(); },
-            close() { return globalThis.document.close(); },
-        };
 
-        // ── Screen mirror ─────────────────────────────────────────────────
-        const _parentScreen = globalThis.screen || {};
-        const _iframeScreen = {
-            availWidth:  _parentScreen.availWidth  || 1920,
-            availHeight: _parentScreen.availHeight || 1080,
-            width:       _parentScreen.width       || 1920,
-            height:      _parentScreen.height      || 1080,
-            availLeft:   _parentScreen.availLeft   || 0,
-            availTop:    _parentScreen.availTop    || 0,
-            colorDepth:  _parentScreen.colorDepth  || 24,
-            pixelDepth:  _parentScreen.pixelDepth  || 24,
-            orientation: _parentScreen.orientation,
-        };
-        if (!/Firefox\/|Gecko\/20100101/.test(
-            (typeof navigator !== "undefined" && navigator.userAgent) || ""
-        )) {
-            _iframeScreen.isExtended = false;
-        }
+        // ── Screen mirror (inherits Screen.prototype getters) ────────────
+        const _iframeScreen = (globalThis.Screen && globalThis.Screen.prototype)
+            ? Object.create(globalThis.Screen.prototype)
+            : {
+                availWidth: 1920, availHeight: 1040, width: 1920, height: 1080,
+                availLeft: 0, availTop: 0, colorDepth: 24, pixelDepth: 24,
+            };
 
         // ── Obtain the child window object ───────────────────────────────
         // PRIMARY PATH: genuine v8::Context child realm.
@@ -1300,8 +1236,17 @@
             if (_tracker) _tracker.bind(cw, _sp);
             _sp("length", 0);
 
-            // iframeDoc back-reference to default view (set before _sp calls)
-            try { iframeDoc.defaultView = cw; } catch (_) {}
+            // Genuine native Wave 3B HTMLDocument backed by its own arena Document
+            // (with defaultView pinned to `cw` in v8::Private — zero v8::Global cycles).
+            const iframeDoc = (_nativeDom && typeof _nativeDom.createIframeDocument === "function")
+                ? _nativeDom.createIframeDocument(cw, _srcdoc || "")
+                : null;
+            if (iframeDoc && _tracker) {
+                _docTrackers.set(iframeDoc, _tracker);
+                if (_srcdoc && iframeDoc.documentElement) {
+                    _tracker.onAppend(iframeDoc.documentElement);
+                }
+            }
 
             // Document
             _sp("document", iframeDoc);
@@ -1713,6 +1658,9 @@
                     }
                     const _docHtml = ops.op_net_fetch_sync(_iSrcUrl2, (globalThis.location && globalThis.location.href) || "");
                     if (_docHtml && typeof _docHtml === "string" && _docHtml.length < 5000000) {
+                        if (iframeDoc && _nativeDom && typeof _nativeDom.setIframeDocumentHtml === "function") {
+                            try { _nativeDom.setIframeDocumentHtml(iframeDoc, _docHtml); } catch (_) {}
+                        }
                         const _tagRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
                         let _sm;
                         let _guard = 0;
@@ -1749,6 +1697,9 @@
         // ── FALLBACK: Proxy-based approach (if op unavailable) ───────────
         // Keeps existing behaviour when op_create_child_realm is not accessible
         // (e.g. worker runtime that doesn't load dom_extension).
+        const iframeDoc = (_nativeDom && typeof _nativeDom.createIframeDocument === "function")
+            ? _nativeDom.createIframeDocument(null, _srcdoc || "")
+            : null;
         const remoteRealm = _buildRemoteRealm();
         const iframeLocals = {
             document: iframeDoc,
@@ -1820,6 +1771,13 @@
         iframeLocals.globalThis = iframeWindow;
         iframeLocals.frames = iframeWindow;
         iframeLocals.length = 0;
+        if (iframeDoc && _nativeDom && typeof _nativeDom.setIframeDefaultView === "function") {
+            try { _nativeDom.setIframeDefaultView(iframeDoc, iframeWindow); } catch (_) {}
+        }
+        if (iframeDoc && _tracker) {
+            _tracker.bind(iframeWindow, null);
+            _docTrackers.set(iframeDoc, _tracker);
+        }
         state = { contentWindow: iframeWindow, contentDocument: iframeDoc };
         _iframeState.set(el, state);
         _registerFrame(iframeWindow, el);
@@ -1830,6 +1788,14 @@
         return _iframeState.get(el).contentDocument;
     }
 
+    const _docTrackers = new WeakMap();
+    function _registerNestedIframe(iframeDoc, node) {
+        try {
+            const tr = _docTrackers.get(iframeDoc);
+            if (tr && typeof tr.onAppend === 'function') tr.onAppend(node);
+        } catch (_) {}
+    }
+
     const _srcdocValues = new WeakMap();
     function _getIframeSrcdoc(el) {
         return _srcdocValues.get(el) || (el && el.getAttribute && el.getAttribute('srcdoc')) || '';
@@ -1838,18 +1804,23 @@
         const str = String(v);
         _srcdocValues.set(el, str);
         const _st = _iframeState.get(el);
-        if (_st && _st._realmId !== undefined && str && str !== _st._processedSrcdoc) {
+        if (_st && str !== _st._processedSrcdoc) {
             _st._processedSrcdoc = str;
-            try {
-                const _re = /<script[^>]*>([\s\S]*?)<\/script>/gi;
-                let _m3;
-                while ((_m3 = _re.exec(str)) !== null) {
-                    const _s3 = _m3[1];
-                    if (_s3 && _s3.trim()) {
-                        try { ops.op_eval_in_child_realm(_st._realmId, _s3); } catch (_) {}
+            if (_st.contentDocument && _nativeDom && typeof _nativeDom.setIframeDocumentHtml === 'function') {
+                try { _nativeDom.setIframeDocumentHtml(_st.contentDocument, str); } catch (_) {}
+            }
+            if (_st._realmId !== undefined && str) {
+                try {
+                    const _re = /<script[^>]*>([\s\S]*?)<\/script>/gi;
+                    let _m3;
+                    while ((_m3 = _re.exec(str)) !== null) {
+                        const _s3 = _m3[1];
+                        if (_s3 && _s3.trim()) {
+                            try { ops.op_eval_in_child_realm(_st._realmId, _s3); } catch (_) {}
+                        }
                     }
-                }
-            } catch (_) {}
+                } catch (_) {}
+            }
         }
     }
 
@@ -1867,6 +1838,7 @@
         iframeGetSrcdoc: _getIframeSrcdoc,
         iframeSetSrcdoc: _setIframeSrcdoc,
         registerAppendedIframes: _registerAppendedIframes,
+        registerNestedIframe: _registerNestedIframe,
         getCurrentScript: () => _currentScript,
     };
     if (typeof globalThis.__bo_bind_dom_hooks === "function") {
@@ -1972,6 +1944,7 @@
             _setCurrentScript,
             _registerAppendedIframes,
             _newNodeList,
+            _addDynamicStylesheet,
             _baseUrl: globalThis.__browser_oxide && globalThis.__browser_oxide._baseUrl,
         },
         enumerable: false,

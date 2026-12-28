@@ -72,11 +72,7 @@ impl Dom {
     }
 
     pub fn create_element(&mut self, name: QualName, attrs: Vec<Attribute>) -> NodeId {
-        self.allocate(NodeData::Element(ElementData {
-            name,
-            attrs,
-            shadow_root: None,
-        }))
+        self.allocate(NodeData::Element(ElementData::new(name, attrs)))
     }
 
     pub fn create_text(&mut self, text: String) -> NodeId {
@@ -266,6 +262,7 @@ impl Dom {
             node.prev_sibling = None;
             node.next_sibling = None;
         }
+        crate::dom::element::clear_subtree_popover_open(self, id);
     }
 
     /// Remove a node from the arena entirely (recycles its slot).

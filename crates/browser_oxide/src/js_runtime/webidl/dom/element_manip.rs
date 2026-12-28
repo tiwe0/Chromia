@@ -10,9 +10,13 @@ use super::arena_ops::{
     mark_layout_dirty, parse_html_fragment_nodes, query_selector_in_root,
     replace_children_with_html, subtree_contains_tag, with_dom, with_dom_mut, HTML_NS, SVG_NS,
 };
+use super::document::iframe_doc::{
+    notify_iframe_tree_inserted, root_document_id, set_subtree_owner_doc,
+};
 use super::node_mutations::{insert_node_before, notify_subtree_disconnected};
 use super::wrapper::{
-    call_hook_ce_connected, call_hook_register_appended_iframes, try_node_id, wrap_node,
+    call_hook_ce_connected, call_hook_register_appended_iframes, emit_child_list_mo, try_node_id,
+    wrap_node,
 };
 use crate::css_selectors::{matches_any, parse_selector_list};
 use crate::dom::element::DomElement;
@@ -22,9 +26,6 @@ use crate::js_runtime::webidl::builder::{
     throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::collections::{new_html_collection, new_node_list};
-use crate::js_runtime::webidl::observers::{
-    has_active_mutation_observers, notify_mutation_direct, DirectMutation,
-};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 const MAX_WALK: usize = 200_000;
@@ -46,41 +47,6 @@ pub(super) fn wrap_ids_values<'s>(
     ids.iter()
         .filter_map(|&id| wrap_node(scope, id).map(Into::into))
         .collect()
-}
-
-fn emit_child_list_mo(
-    scope: &mut v8::PinScope,
-    target_id: u32,
-    added_ids: &[u32],
-    removed_ids: &[u32],
-    prev_sib: Option<u32>,
-    next_sib: Option<u32>,
-) {
-    if !has_active_mutation_observers(scope) || (added_ids.is_empty() && removed_ids.is_empty()) {
-        return;
-    }
-    let Some(target) = wrap_node(scope, target_id) else {
-        return;
-    };
-    let added_nodes = wrap_ids_values(scope, added_ids);
-    let removed_nodes = wrap_ids_values(scope, removed_ids);
-    let previous_sibling = prev_sib.and_then(|id| wrap_node(scope, id).map(Into::into));
-    let next_sibling = next_sib.and_then(|id| wrap_node(scope, id).map(Into::into));
-    notify_mutation_direct(
-        scope,
-        DirectMutation {
-            record_type: "childList",
-            target_node_id: target_id as i32,
-            target: target.into(),
-            added_nodes,
-            removed_nodes,
-            previous_sibling,
-            next_sibling,
-            attribute_name: None,
-            attribute_namespace: None,
-            old_value: None,
-        },
-    );
 }
 
 /// Fire post-HTML-parsing hooks (custom element `connectedCallback` + iframe
@@ -110,6 +76,7 @@ fn notify_html_inserted(scope: &mut v8::PinScope, inserted_ids: &[u32]) {
             }
         }
     }
+    notify_iframe_tree_inserted(scope, inserted_ids);
 }
 
 // ============================================================================
@@ -140,9 +107,19 @@ pub(super) fn el_set_inner_html<'s>(
     let Some(nid) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let was_connected = with_dom(scope, |dom| is_in_active_document(dom, nid)).unwrap_or(false);
+    let (was_connected, prev_doc) = with_dom(scope, |dom| {
+        (is_in_active_document(dom, nid), root_document_id(dom, nid))
+    })
+    .unwrap_or((false, None));
     let (old_kids, new_kids) =
         with_dom_mut(scope, |dom| replace_children_with_html(dom, nid, &html)).unwrap_or_default();
+    if let Some(pd) = prev_doc {
+        if pd != NodeId::DOCUMENT.to_raw() {
+            for &old in &old_kids {
+                set_subtree_owner_doc(scope, old, pd);
+            }
+        }
+    }
     mark_layout_dirty(scope);
     for &old in &old_kids {
         notify_subtree_disconnected(scope, old, was_connected);

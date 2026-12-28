@@ -14,6 +14,7 @@ use super::arena_ops::{
 use super::attr::{
     attr_node_name, clone_attr_state, is_attr, new_detached_attr, read_attr_value, write_attr_value,
 };
+use super::document::iframe_doc::resolve_owner_document;
 use super::node_mutations::{
     clone_node_for, insert_node_before, notify_subtree_disconnected, remove_child_node,
     replace_child_node,
@@ -180,12 +181,22 @@ fn node_get_owner_document<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(id) = try_node_id(scope, args.this().into()) {
-        let is_doc = with_dom(scope, |dom| node_type(dom, id) == 9).unwrap_or(false);
-        if is_doc {
-            rv.set_null();
-            return;
+    let this = args.this();
+    if let Some(id) = try_node_id(scope, this.into()) {
+        match resolve_owner_document(scope, id) {
+            Some(doc) => rv.set(doc.into()),
+            None => rv.set_null(),
         }
+        return;
+    }
+    if let Some(owner_el_id) =
+        clone_attr_state(scope, this.into()).and_then(|rc| rc.borrow().owner_node_id)
+    {
+        match resolve_owner_document(scope, owner_el_id) {
+            Some(doc) => rv.set(doc.into()),
+            None => rv.set_null(),
+        }
+        return;
     }
     match get_or_create_document(scope) {
         Some(doc) => rv.set(doc.into()),

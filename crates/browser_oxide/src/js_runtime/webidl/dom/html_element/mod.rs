@@ -6,13 +6,13 @@
 //! `focus()`/`blur()`/`click()`.
 
 mod inner_text;
+mod popover;
 
 use super::arena_ops::{get_attr, has_attr, is_connected, with_dom};
 use super::element_attrs::{remove_attribute_internal, set_attribute_internal};
+use super::element_layout::with_computed_layout_for_node;
 use super::wrapper::{try_node_id, wrap_node, DomWrapperCache};
 use crate::dom::NodeId;
-use crate::js_runtime::extensions::stealth_ext::StealthState;
-use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
     get_private, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
     InterfaceBuilder,
@@ -20,8 +20,8 @@ use crate::js_runtime::webidl::builder::{
 use crate::js_runtime::webidl::cssom::{new_inline_style, set_style_css_text};
 use crate::js_runtime::webidl::events::{dispatch_event_on, new_event};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use crate::layout::{DOMRect as Rect, LayoutRule, Viewport};
-use deno_core::{v8, JsRuntime};
+use crate::layout::DOMRect as Rect;
+use deno_core::v8;
 use inner_text::{
     html_get_inner_text, html_set_inner_text, html_set_outer_text, inline_style_prop,
     is_offset_parent_null_style,
@@ -80,51 +80,8 @@ pub(crate) fn set_inline_style_val(
     }
 }
 
-/// Compute Taffy layout if dirty and run `f` against `LayoutEngine`.
-pub(crate) fn with_computed_layout<T>(
-    scope: &v8::PinScope,
-    f: impl FnOnce(&crate::layout::LayoutEngine) -> T,
-) -> Option<T> {
-    let op_state_rc = JsRuntime::op_state_from(scope);
-    let mut op_state = op_state_rc.borrow_mut();
-    let profile_vp = op_state
-        .try_borrow::<StealthState>()
-        .and_then(|s| s.profile.as_ref())
-        .or_else(|| {
-            op_state
-                .try_borrow::<DomState>()
-                .and_then(|d| d.stealth_profile.as_ref())
-        })
-        .and_then(|p| {
-            (p.inner_width > 0 && p.inner_height > 0).then_some(Viewport {
-                width: p.inner_width as f32,
-                height: p.inner_height as f32,
-                device_pixel_ratio: p.device_pixel_ratio as f32,
-            })
-        });
-    let ds = op_state.try_borrow_mut::<DomState>()?;
-    if let Some(vp) = profile_vp {
-        ds.layout_engine.set_viewport(vp);
-    }
-    if ds.cached_rules.is_empty() && !ds.stylesheets.is_empty() {
-        ds.update_cached_rules();
-    }
-    if ds.layout_engine.needs_layout(ds.cached_rules.len()) {
-        let rules: Vec<LayoutRule<'_>> = ds
-            .cached_rules
-            .iter()
-            .map(|r| LayoutRule {
-                selectors: &r.selectors,
-                declarations: &r.declarations,
-            })
-            .collect();
-        ds.layout_engine.compute_with_rules(&ds.dom, &rules);
-    }
-    Some(f(&ds.layout_engine))
-}
-
 pub(crate) fn computed_bounding_rect(scope: &v8::PinScope, node_id: u32) -> Rect {
-    with_computed_layout(scope, |eng| {
+    with_computed_layout_for_node(scope, node_id, |eng| {
         eng.computed_bounding_rect(NodeId::from_raw(node_id))
     })
     .unwrap_or_default()
@@ -543,8 +500,9 @@ fn html_get_offset_width<'s>(
     let Some(id) = require_html_id(scope, args.this()) else {
         return;
     };
-    let w = with_computed_layout(scope, |e| e.computed_offset_width(NodeId::from_raw(id)))
-        .unwrap_or(0.0);
+    let w =
+        with_computed_layout_for_node(scope, id, |e| e.computed_offset_width(NodeId::from_raw(id)))
+            .unwrap_or(0.0);
     rv.set_int32(w.round() as i32);
 }
 
@@ -556,8 +514,10 @@ fn html_get_offset_height<'s>(
     let Some(id) = require_html_id(scope, args.this()) else {
         return;
     };
-    let h = with_computed_layout(scope, |e| e.computed_offset_height(NodeId::from_raw(id)))
-        .unwrap_or(0.0);
+    let h = with_computed_layout_for_node(scope, id, |e| {
+        e.computed_offset_height(NodeId::from_raw(id))
+    })
+    .unwrap_or(0.0);
     rv.set_int32(h.round() as i32);
 }
 
@@ -570,7 +530,8 @@ fn html_get_offset_top<'s>(
         return;
     };
     let t =
-        with_computed_layout(scope, |e| e.computed_offset_top(NodeId::from_raw(id))).unwrap_or(0.0);
+        with_computed_layout_for_node(scope, id, |e| e.computed_offset_top(NodeId::from_raw(id)))
+            .unwrap_or(0.0);
     rv.set_int32(t.round() as i32);
 }
 
@@ -582,8 +543,9 @@ fn html_get_offset_left<'s>(
     let Some(id) = require_html_id(scope, args.this()) else {
         return;
     };
-    let l = with_computed_layout(scope, |e| e.computed_offset_left(NodeId::from_raw(id)))
-        .unwrap_or(0.0);
+    let l =
+        with_computed_layout_for_node(scope, id, |e| e.computed_offset_left(NodeId::from_raw(id)))
+            .unwrap_or(0.0);
     rv.set_int32(l.round() as i32);
 }
 
@@ -728,6 +690,14 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
         .getter("offsetTop", html_get_offset_top)
         .getter("offsetLeft", html_get_offset_left)
         .getter("offsetParent", html_get_offset_parent)
+        .getter_setter(
+            "popover",
+            popover::html_get_popover,
+            popover::html_set_popover,
+        )
+        .method("showPopover", popover::html_show_popover, 0)
+        .method("hidePopover", popover::html_hide_popover, 0)
+        .method("togglePopover", popover::html_toggle_popover, 0)
         .method("focus", html_focus, 0)
         .method("blur", html_blur, 0)
         .method("click", html_click, 0)

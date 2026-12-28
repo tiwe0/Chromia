@@ -122,9 +122,20 @@ pub enum PseudoClass {
     Optional,
     Valid,
     Invalid,
+    UserValid,
+    UserInvalid,
     InRange,
     OutOfRange,
     PlaceholderShown,
+    Autofill,
+
+    // Display / top-layer / HTML element state (CSS Selectors Level 4)
+    PopoverOpen,
+    Modal,
+    Fullscreen,
+    Open,
+    Defined,
+    PictureInPicture,
 
     // Tree-structural
     Root,
@@ -148,6 +159,55 @@ pub enum PseudoClass {
     Not(SelectorList),
     Where(SelectorList),
     Has(Vec<RelativeSelector>),
+}
+
+impl PseudoClass {
+    /// Parse a non-functional ASCII-lowercased pseudo-class identifier.
+    pub fn from_ident(name_lower: &str) -> Option<Self> {
+        Some(match name_lower {
+            "hover" => Self::Hover,
+            "active" => Self::Active,
+            "focus" => Self::Focus,
+            "focus-within" => Self::FocusWithin,
+            "focus-visible" => Self::FocusVisible,
+            "link" => Self::Link,
+            "visited" => Self::Visited,
+            "any-link" => Self::AnyLink,
+            "target" => Self::Target,
+            "enabled" => Self::Enabled,
+            "disabled" => Self::Disabled,
+            "checked" => Self::Checked,
+            "default" => Self::Default,
+            "indeterminate" => Self::Indeterminate,
+            "required" => Self::Required,
+            "optional" => Self::Optional,
+            "valid" => Self::Valid,
+            "invalid" => Self::Invalid,
+            "user-valid" => Self::UserValid,
+            "user-invalid" => Self::UserInvalid,
+            "in-range" => Self::InRange,
+            "out-of-range" => Self::OutOfRange,
+            "read-write" => Self::ReadWrite,
+            "read-only" => Self::ReadOnly,
+            "placeholder-shown" => Self::PlaceholderShown,
+            "autofill" | "-webkit-autofill" => Self::Autofill,
+            "popover-open" => Self::PopoverOpen,
+            "modal" => Self::Modal,
+            "fullscreen" => Self::Fullscreen,
+            "open" => Self::Open,
+            "defined" => Self::Defined,
+            "picture-in-picture" => Self::PictureInPicture,
+            "root" => Self::Root,
+            "empty" => Self::Empty,
+            "first-child" => Self::FirstChild,
+            "last-child" => Self::LastChild,
+            "only-child" => Self::OnlyChild,
+            "first-of-type" => Self::FirstOfType,
+            "last-of-type" => Self::LastOfType,
+            "only-of-type" => Self::OnlyOfType,
+            _ => return None,
+        })
+    }
 }
 
 /// An+B expression for `:nth-child`, `:nth-of-type`, etc.

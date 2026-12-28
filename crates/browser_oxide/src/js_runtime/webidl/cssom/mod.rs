@@ -14,7 +14,7 @@
 
 mod css_props;
 mod media_list;
-mod media_query;
+pub(crate) mod media_query;
 mod rules;
 mod style_decl;
 mod style_engine;
@@ -38,18 +38,22 @@ pub(crate) fn set_style_css_text(
     style_decl::set_style_css_text(scope, style_obj, raw_val);
 }
 
-/// Return (or lazily create and cache `[SameObject]`) `document.styleSheets`.
-pub(crate) fn get_or_create_document_stylesheets<'s>(
+/// Return (or lazily create and cache `[SameObject]`) `doc.styleSheets` scoped
+/// to `doc_id` (using main `document.styleSheets` for `NodeId::DOCUMENT`, or a
+/// per-document `StyleSheetList` cached on `doc_obj` for iframe/detached docs).
+pub(crate) fn get_or_create_document_stylesheets_for_doc<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    doc_obj: v8::Local<'s, v8::Object>,
+    doc_id: u32,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    stylesheet_list::get_or_create_document_stylesheets(scope)
+    stylesheet_list::get_or_create_document_stylesheets_for_doc(scope, doc_obj, doc_id)
 }
 
 use crate::js_runtime::webidl::builder::{
     define_on_global, delete_private, get_private, get_prop, set_private, throw_type_error,
     to_rust_string, v8_str,
 };
-use crate::js_runtime::webidl::store::WebIdlStore;
+use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
 const HOOK_CSSOM_FACTORIES: &str = "__bo_cssom_factories";
@@ -89,14 +93,17 @@ fn try_dom_node_id(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> Opti
 }
 
 fn is_dom_element(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> bool {
+    if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::Element) {
+        return true;
+    }
     let global = scope.get_current_context().global(scope);
     if let Some(ctor_val) = get_prop(scope, global, "Element") {
         if let Ok(ctor_obj) = v8::Local::<v8::Object>::try_from(ctor_val) {
             return obj.instance_of(scope, ctor_obj).unwrap_or(false);
         }
     }
-    // Minimal non-DOM runtime without globalThis.Element: accept any object.
-    true
+    // Minimal non-DOM runtime without Element template or globalThis.Element: accept any object.
+    WebIdlStore::get_template(scope, InterfaceId::Element).is_none()
 }
 
 /// Lazily allocate a JS `WeakMap` stored in `PRIV_COMP_STYLE_CACHE` on

@@ -76,6 +76,19 @@ pub struct ElementData {
     pub name: QualName,
     pub attrs: Vec<Attribute>,
     pub shadow_root: Option<NodeId>,
+    pub popover_open: bool,
+}
+
+impl ElementData {
+    /// Construct a new element payload with no shadow root and popover closed.
+    pub fn new(name: QualName, attrs: Vec<Attribute>) -> Self {
+        Self {
+            name,
+            attrs,
+            shadow_root: None,
+            popover_open: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

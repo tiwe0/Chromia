@@ -23,9 +23,14 @@ const PRIV_MQL_ONCHANGE: &str = "__bo_mql_onchange__";
 const PRIV_MQLE_MEDIA: &str = "__bo_mqle_media__";
 const PRIV_MQLE_MATCHES: &str = "__bo_mqle_matches__";
 
-struct MediaEnv {
+/// Media environment snapshot used by both `window.matchMedia()` and CSS
+/// `@media` / `<style media="...">` cascade evaluation.
+pub(crate) struct MediaEnv {
     inner_width: f64,
     inner_height: f64,
+    screen_width: f64,
+    screen_height: f64,
+    color_bits: f64,
     device_pixel_ratio: f64,
     prefers_color_scheme: String,
     pointer_type: String,
@@ -34,32 +39,39 @@ struct MediaEnv {
 }
 
 impl MediaEnv {
-    fn from_scope(scope: &mut v8::PinScope) -> Self {
+    /// Construct a [`MediaEnv`] from an optional [`crate::stealth::StealthProfile`].
+    pub(crate) fn from_profile(profile: Option<&crate::stealth::StealthProfile>) -> Self {
         let mut env = Self {
             inner_width: 1920.0,
             inner_height: 1080.0,
+            screen_width: 1920.0,
+            screen_height: 1080.0,
+            color_bits: 8.0,
             device_pixel_ratio: 1.0,
             prefers_color_scheme: "light".to_string(),
             pointer_type: "fine".to_string(),
             hover_capability: "hover".to_string(),
             color_gamut: "srgb".to_string(),
         };
-        let op_state_rc = JsRuntime::op_state_from(scope);
-        let op_state = op_state_rc.borrow();
-        let profile = op_state
-            .try_borrow::<StealthState>()
-            .and_then(|s| s.profile.as_ref())
-            .or_else(|| {
-                op_state
-                    .try_borrow::<DomState>()
-                    .and_then(|d| d.stealth_profile.as_ref())
-            });
         if let Some(p) = profile {
             if p.inner_width > 0 {
                 env.inner_width = p.inner_width as f64;
             }
             if p.inner_height > 0 {
                 env.inner_height = p.inner_height as f64;
+            }
+            if p.screen_width > 0 {
+                env.screen_width = p.screen_width as f64;
+            } else {
+                env.screen_width = env.inner_width;
+            }
+            if p.screen_height > 0 {
+                env.screen_height = p.screen_height as f64;
+            } else {
+                env.screen_height = env.inner_height;
+            }
+            if p.screen_color_depth >= 3 {
+                env.color_bits = (p.screen_color_depth / 3) as f64;
             }
             if p.device_pixel_ratio > 0.0 && p.device_pixel_ratio.is_finite() {
                 env.device_pixel_ratio = p.device_pixel_ratio;
@@ -80,6 +92,52 @@ impl MediaEnv {
         env
     }
 
+    /// Read the active [`MediaEnv`] directly from an already-borrowed `OpState`.
+    pub(crate) fn from_op_state(op_state: &deno_core::OpState) -> Self {
+        let profile = op_state
+            .try_borrow::<StealthState>()
+            .and_then(|s| s.profile.as_ref())
+            .or_else(|| {
+                op_state
+                    .try_borrow::<DomState>()
+                    .and_then(|d| d.stealth_profile.as_ref())
+            });
+        Self::from_profile(profile)
+    }
+
+    fn from_scope(scope: &mut v8::PinScope) -> Self {
+        let op_state_rc = JsRuntime::op_state_from(scope);
+        let op_state = op_state_rc.borrow();
+        Self::from_op_state(&op_state)
+    }
+
+    /// Deterministic FNV-1a cache signature covering every media feature value
+    /// so per-document `@media` rule caches invalidate if profile/viewport
+    /// settings change.
+    pub(crate) fn cache_key(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        mix(&mut h, &self.inner_width.to_bits().to_le_bytes());
+        mix(&mut h, &self.inner_height.to_bits().to_le_bytes());
+        mix(&mut h, &self.screen_width.to_bits().to_le_bytes());
+        mix(&mut h, &self.screen_height.to_bits().to_le_bytes());
+        mix(&mut h, &self.color_bits.to_bits().to_le_bytes());
+        mix(&mut h, &self.device_pixel_ratio.to_bits().to_le_bytes());
+        mix(&mut h, self.prefers_color_scheme.as_bytes());
+        mix(&mut h, &[0xff]);
+        mix(&mut h, self.pointer_type.as_bytes());
+        mix(&mut h, &[0xff]);
+        mix(&mut h, self.hover_capability.as_bytes());
+        mix(&mut h, &[0xff]);
+        mix(&mut h, self.color_gamut.as_bytes());
+        h
+    }
+
     fn enum_feature(&self, name: &str) -> Option<&str> {
         match name {
             "prefers-color-scheme" => Some(self.prefers_color_scheme.as_str()),
@@ -97,7 +155,7 @@ impl MediaEnv {
             "scan" => Some("progressive"),
             "grid" => Some("0"),
             "color-gamut" => Some(self.color_gamut.as_str()),
-            "dynamic-range" => Some("standard"),
+            "dynamic-range" | "video-dynamic-range" => Some("standard"),
             "orientation" => {
                 if self.inner_width >= self.inner_height {
                     Some("landscape")
@@ -111,16 +169,25 @@ impl MediaEnv {
 
     fn numeric_feature(&self, name: &str) -> Option<f64> {
         match name {
-            "width" | "device-width" => Some(self.inner_width),
-            "height" | "device-height" => Some(self.inner_height),
-            "color" => Some(8.0),
-            "monochrome" => Some(0.0),
+            "width" => Some(self.inner_width),
+            "height" => Some(self.inner_height),
+            "device-width" => Some(self.screen_width),
+            "device-height" => Some(self.screen_height),
+            "color" => Some(self.color_bits),
+            "monochrome" | "color-index" => Some(0.0),
             "resolution" | "device-pixel-ratio" | "-webkit-device-pixel-ratio" => {
                 Some(self.device_pixel_ratio)
             }
-            "aspect-ratio" | "device-aspect-ratio" => {
+            "aspect-ratio" => {
                 if self.inner_height > 0.0 {
                     Some(self.inner_width / self.inner_height)
+                } else {
+                    Some(16.0 / 9.0)
+                }
+            }
+            "device-aspect-ratio" => {
+                if self.screen_height > 0.0 {
+                    Some(self.screen_width / self.screen_height)
                 } else {
                     Some(16.0 / 9.0)
                 }
@@ -292,6 +359,27 @@ fn split_and_clauses(input: &str) -> Vec<&str> {
     parts
 }
 
+fn has_balanced_outer_parens(s: &str) -> bool {
+    if !(s.starts_with('(') && s.ends_with(')') && s.len() >= 2) {
+        return false;
+    }
+    let mut depth = 0u32;
+    let bytes = s.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'(' => depth = depth.saturating_add(1),
+            b')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && i + 1 < bytes.len() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
 fn eval_single_query(env: &MediaEnv, raw: &str) -> bool {
     let q = raw.trim().to_ascii_lowercase();
     if q.is_empty() || q == "all" || q == "screen" {
@@ -309,8 +397,14 @@ fn eval_single_query(env: &MediaEnv, raw: &str) -> bool {
         if t == "print" || t == "speech" {
             return false;
         }
-        if t.starts_with('(') && t.ends_with(')') && t.len() >= 2 {
-            t = &t[1..t.len() - 1];
+        if let Some(rest) = t.strip_prefix("not ") {
+            return !eval_single_query(env, rest);
+        }
+        if has_balanced_outer_parens(t) {
+            t = t[1..t.len() - 1].trim();
+            if t.contains('(') {
+                return eval_single_query(env, t);
+            }
         }
         eval_single_feature(env, t)
     })
@@ -322,6 +416,12 @@ fn eval_media_query(env: &MediaEnv, query: &str) -> bool {
         return true;
     }
     trimmed.split(',').any(|alt| eval_single_query(env, alt))
+}
+
+/// Evaluate a CSS Media Query list against `env` (used by `@media` and
+/// `<style media="...">` cascade evaluation).
+pub(crate) fn eval_media_query_with_env(env: &MediaEnv, query: &str) -> bool {
+    eval_media_query(env, query)
 }
 
 // ---------------------------------------------------------------------------

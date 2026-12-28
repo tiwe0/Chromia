@@ -14,7 +14,7 @@
     const _getNodeId = _domInternal._getNodeId;
     const _wrapNode = _domInternal._wrapNode;
     const _setCurrentScript = _domInternal._setCurrentScript;
-    const _newNodeList = _domInternal._newNodeList || ((ids) => ids.map(_wrapNode));
+    const _addDynamicStylesheet = _domInternal._addDynamicStylesheet;
 
     if (!globalThis._browser_oxide) {
         Object.defineProperty(globalThis, "_browser_oxide", {
@@ -86,9 +86,54 @@
         );
     }
 
+    // HTML §4.2.4 dynamic `<link rel="stylesheet">` fetch + load/error events
+    // (unblocks Vite/SvelteKit/Webpack/Next.js CSS preload Promises and feeds
+    // dynamically loaded stylesheets into Rust CSSOM/layout).
+    const _loadedStylesheetLinks = new WeakSet();
+    function _loadDynamicStylesheet(linkEl) {
+        if (!linkEl || _loadedStylesheetLinks.has(linkEl)) return;
+        const rel = String((linkEl.getAttribute && linkEl.getAttribute("rel")) || "")
+            .trim()
+            .toLowerCase();
+        if (!rel || !rel.split(/\s+/).includes("stylesheet")) return;
+        const rawHref = String((linkEl.getAttribute && linkEl.getAttribute("href")) || "").trim();
+        if (!rawHref) return;
+        _loadedStylesheetLinks.add(linkEl);
+        let url = linkEl.href || rawHref;
+        if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) {
+            try {
+                url = new URL(rawHref, (globalThis.location && globalThis.location.href) || undefined).href;
+            } catch (_) {}
+        }
+        _bo.__pendingScripts = (_bo.__pendingScripts || 0) + 1;
+        (async () => {
+            try {
+                const resp = await globalThis.fetch(url);
+                if (resp && resp.ok) {
+                    const css = await resp.text();
+                    if (css && typeof _addDynamicStylesheet === "function" && linkEl.isConnected && !linkEl.disabled) {
+                        const media = String((linkEl.getAttribute && linkEl.getAttribute("media")) || "").trim();
+                        const mediaOk = !media
+                            || media.toLowerCase() === "all"
+                            || (typeof globalThis.matchMedia === "function" && globalThis.matchMedia(media).matches);
+                        if (mediaOk) _addDynamicStylesheet(css);
+                    }
+                    _fireScriptEvent(linkEl, "load");
+                } else {
+                    _fireScriptEvent(linkEl, "error");
+                }
+            } catch (_err) {
+                _fireScriptEvent(linkEl, "error");
+            } finally {
+                _bo.__pendingScripts = Math.max(0, (_bo.__pendingScripts || 1) - 1);
+            }
+        })();
+    }
+
     _bo.__recordScriptError = _recordScriptError;
     _bo.__fireScriptEvent = _fireScriptEvent;
     _bo.__loadDynamicModule = _loadDynamicModule;
+    _bo.__loadDynamicStylesheet = _loadDynamicStylesheet;
 
     // ------------------------------------------------------------------
     // 2. HTMLElement.innerText, WebKitMutationObserver, HTMLTemplateElement,
@@ -161,46 +206,6 @@
                 }
             },
         };
-    };
-
-    _bo.__mkIframeMirror = function _mkIframeMirror(tag, inner, onAppend) {
-        const html = inner || "";
-        const attrs = Object.create(null);
-        const kids = [];
-        const mirror = {
-            tagName: tag.toUpperCase(),
-            localName: tag.toLowerCase(),
-            nodeName: tag.toUpperCase(),
-            nodeType: 1,
-            innerHTML: html,
-            outerHTML: "<" + tag + ">" + html + "</" + tag + ">",
-            textContent: "",
-            innerText: "",
-            children: kids,
-            childNodes: kids,
-            get firstChild() { return kids[0] || null; },
-            get lastChild() { return kids[kids.length - 1] || null; },
-            parentNode: null,
-            style: { cssText: "", setProperty() {}, getPropertyValue() { return ""; }, removeProperty() { return ""; } },
-            classList: { add() {}, remove() {}, toggle() { return false; }, contains() { return false; } },
-            getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
-            setAttribute(k, v) { attrs[String(k)] = String(v); },
-            hasAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k); },
-            removeAttribute(k) { delete attrs[String(k)]; },
-            appendChild(c) {
-                if (c) {
-                    kids.push(c);
-                    if (typeof onAppend === "function") { try { onAppend(c); } catch (_) {} }
-                }
-                return c;
-            },
-            removeChild(c) { const idx = kids.indexOf(c); if (idx >= 0) kids.splice(idx, 1); return c; },
-            querySelector() { return null; },
-            querySelectorAll() { return _newNodeList([]); },
-            getBoundingClientRect() { return new globalThis.DOMRect(); },
-            cloneNode(_deep) { return _bo.__mkIframeMirror(tag, mirror.innerHTML, onAppend); },
-        };
-        return mirror;
     };
 
     // Warm-reuse reset hook invoked by dom_bootstrap.js:__resetDomRegistries()

@@ -1,13 +1,14 @@
 //! Pure Rust CSS declaration parsing, serialization, property-name mapping,
 //! inline `DomState` synchronization, and computed-style cascade resolution.
 
+use super::media_query::MediaEnv;
 use crate::css_values::calc::resolve_computed_value;
 use crate::css_values::types::length::CalcContext;
 use crate::dom::node::{Attribute, NodeId, QualName};
-use crate::dom::DomElement;
+use crate::dom::{Dom, DomElement};
 use crate::js_runtime::extensions::layout_ext::css_default;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
-use crate::js_runtime::state::DomState;
+use crate::js_runtime::state::{root_document_id, CachedRule, DomState};
 use deno_core::{v8, JsRuntime};
 use std::collections::HashMap;
 
@@ -378,10 +379,15 @@ fn inline_value_for_node(dom: &crate::dom::Dom, id: NodeId, property: &str) -> O
     }
 }
 
-fn stylesheet_value_for_node(ds: &DomState, id: NodeId, property: &str) -> Option<String> {
-    let dom_el = DomElement::new(&ds.dom, id)?;
+fn stylesheet_value_for_node(
+    dom: &Dom,
+    rules: &[CachedRule],
+    id: NodeId,
+    property: &str,
+) -> Option<String> {
+    let dom_el = DomElement::new(dom, id)?;
     let mut best: Option<(u32, u32, &str)> = None;
-    for (source_order, rule) in ds.cached_rules.iter().enumerate() {
+    for (source_order, rule) in rules.iter().enumerate() {
         let mut best_spec: Option<u32> = None;
         for sel in &rule.selectors {
             if crate::css_selectors::matches_selector(&dom_el, sel) {
@@ -415,19 +421,24 @@ pub(super) fn compute_all_styles(scope: &mut v8::PinScope, node_id: i32) -> Vec<
     let op_state_rc = JsRuntime::op_state_from(scope);
     let mut op_state = op_state_rc.borrow_mut();
     let ctx = build_calc_context(&op_state);
+    let media_env = MediaEnv::from_op_state(&op_state);
     let Some(ds) = op_state.try_borrow_mut::<DomState>() else {
         return Vec::new();
     };
-    if ds.cached_rules.is_empty() && !ds.stylesheets.is_empty() {
-        ds.update_cached_rules();
-    }
     let id = NodeId::from_raw(node_id as u32);
+    let root_doc = root_document_id(&ds.dom, id).unwrap_or(NodeId::DOCUMENT);
+    ds.ensure_doc_rules(root_doc, &media_env);
     let Some(dom_el) = DomElement::new(&ds.dom, id) else {
         return Vec::new();
     };
+    let rules = ds
+        .doc_rules_cache
+        .get(&root_doc.to_raw())
+        .map(|entry| entry.2.as_slice())
+        .unwrap_or(&[]);
 
     let mut decls: HashMap<String, (u32, u32, String)> = HashMap::new();
-    for (source_order, rule) in ds.cached_rules.iter().enumerate() {
+    for (source_order, rule) in rules.iter().enumerate() {
         let order = source_order as u32;
         for sel in &rule.selectors {
             if crate::css_selectors::matches_selector(&dom_el, sel) {
@@ -464,7 +475,7 @@ pub(super) fn compute_all_styles(scope: &mut v8::PinScope, node_id: i32) -> Vec<
 }
 
 /// Compute the live resolved value of a single CSS property for `node_id`
-/// (inline -> matched stylesheets -> inherited ancestors -> `css_default`).
+/// (inline -> matched document-scoped stylesheets -> inherited ancestors -> `css_default`).
 pub(super) fn compute_single_style(
     scope: &mut v8::PinScope,
     node_id: i32,
@@ -480,18 +491,23 @@ pub(super) fn compute_single_style(
     let op_state_rc = JsRuntime::op_state_from(scope);
     let mut op_state = op_state_rc.borrow_mut();
     let ctx = build_calc_context(&op_state);
+    let media_env = MediaEnv::from_op_state(&op_state);
     let Some(ds) = op_state.try_borrow_mut::<DomState>() else {
         return css_default(&property);
     };
-    if ds.cached_rules.is_empty() && !ds.stylesheets.is_empty() {
-        ds.update_cached_rules();
-    }
     let id = NodeId::from_raw(node_id as u32);
+    let root_doc = root_document_id(&ds.dom, id).unwrap_or(NodeId::DOCUMENT);
+    ds.ensure_doc_rules(root_doc, &media_env);
+    let rules = ds
+        .doc_rules_cache
+        .get(&root_doc.to_raw())
+        .map(|entry| entry.2.as_slice())
+        .unwrap_or(&[]);
 
     if let Some(val) = inline_value_for_node(&ds.dom, id, &property) {
         return resolve_computed_value(&val, &ctx);
     }
-    if let Some(val) = stylesheet_value_for_node(ds, id, &property) {
+    if let Some(val) = stylesheet_value_for_node(&ds.dom, rules, id, &property) {
         return resolve_computed_value(&val, &ctx);
     }
     if INHERITED_PROPS.contains(&property.as_str()) {
@@ -500,7 +516,7 @@ pub(super) fn compute_single_style(
             if let Some(val) = inline_value_for_node(&ds.dom, parent_id, &property) {
                 return resolve_computed_value(&val, &ctx);
             }
-            if let Some(val) = stylesheet_value_for_node(ds, parent_id, &property) {
+            if let Some(val) = stylesheet_value_for_node(&ds.dom, rules, parent_id, &property) {
                 return resolve_computed_value(&val, &ctx);
             }
             cur = parent_id;

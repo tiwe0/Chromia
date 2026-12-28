@@ -5,6 +5,7 @@
 //! `implementation` in `PRIV_DOC_IMPL`, `all` in `PRIV_DOC_ALL`, and all arena
 //! nodes carry POD `DomNodeState { node_id }`.
 
+pub(crate) mod iframe_doc;
 mod props;
 mod queries;
 mod stream;
@@ -17,8 +18,8 @@ use super::node_mutations::{
     parent_node_append, parent_node_prepend, parent_node_replace_children,
 };
 use super::wrapper::{
-    cache_wrapper, call_hook_ce_upgrade, get_or_create_document, try_node_id, wrap_node,
-    DomNodeState,
+    cache_wrapper, call_hook_ce_upgrade, get_or_create_document, set_owner_doc, try_node_id,
+    wrap_node, DomNodeState,
 };
 use crate::dom::node::{NodeData, QualName};
 use crate::dom::{Dom, NodeId};
@@ -33,29 +34,10 @@ use crate::js_runtime::webidl::observers::{
 use crate::js_runtime::webidl::range::new_range;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
-
-/// Allocate a detached `NodeData::Document` arena node (without mutating `arena.rs`).
-pub(super) fn alloc_detached_document_node(dom: &mut Dom) -> NodeId {
-    let id = dom.create_document_fragment();
-    if let Some(node) = dom.get_mut(id) {
-        node.data = NodeData::Document;
-    }
-    id
-}
-
-/// Wrap a detached document `NodeId` as a native `Document` instance.
-pub(super) fn new_detached_document<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    doc_id: u32,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let obj = WebIdlStore::new_instance(
-        scope,
-        InterfaceId::Document,
-        DomNodeState { node_id: doc_id },
-    )?;
-    cache_wrapper(scope, doc_id, obj);
-    Some(obj)
-}
+use iframe_doc::{
+    alloc_detached_document_node, install_window_document_accessor, new_detached_document,
+    set_subtree_owner_doc,
+};
 
 pub(super) fn require_doc_id(scope: &mut v8::PinScope, this: v8::Local<v8::Object>) -> Option<u32> {
     if !WebIdlStore::is_instance(scope, this.into(), InterfaceId::Document) {
@@ -120,9 +102,9 @@ fn doc_create_element<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
-    }
+    };
     if args.length() < 1 {
         throw_type_error(
             scope,
@@ -150,6 +132,7 @@ fn doc_create_element<'s>(
     }) else {
         return;
     };
+    set_owner_doc(scope, el_id, doc_id);
     if let Some(obj) = wrap_node(scope, el_id) {
         if tag_lower.contains('-') {
             call_hook_ce_upgrade(scope, obj.into());
@@ -163,9 +146,9 @@ fn doc_create_element_ns<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
-    }
+    };
     if args.length() < 2 {
         throw_type_error(
             scope,
@@ -218,6 +201,7 @@ fn doc_create_element_ns<'s>(
     }) else {
         return;
     };
+    set_owner_doc(scope, el_id, doc_id);
     if let Some(obj) = wrap_node(scope, el_id) {
         if !is_svg && stored_local.contains('-') && !is_svg_tag(&stored_local.to_ascii_lowercase())
         {
@@ -232,9 +216,9 @@ fn doc_create_text_node<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
-    }
+    };
     if args.length() < 1 {
         throw_type_error(
             scope,
@@ -248,6 +232,7 @@ fn doc_create_text_node<'s>(
     let Some(id) = with_dom_mut(scope, |dom| dom.create_text(text).to_raw()) else {
         return;
     };
+    set_owner_doc(scope, id, doc_id);
     if let Some(obj) = wrap_node(scope, id) {
         rv.set(obj.into());
     }
@@ -258,9 +243,9 @@ fn doc_create_comment<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
-    }
+    };
     if args.length() < 1 {
         throw_type_error(
             scope,
@@ -274,6 +259,7 @@ fn doc_create_comment<'s>(
     let Some(id) = with_dom_mut(scope, |dom| dom.create_comment(text).to_raw()) else {
         return;
     };
+    set_owner_doc(scope, id, doc_id);
     if let Some(obj) = wrap_node(scope, id) {
         rv.set(obj.into());
     }
@@ -284,12 +270,13 @@ fn doc_create_document_fragment<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
-    }
+    };
     let Some(id) = with_dom_mut(scope, |dom| dom.create_document_fragment().to_raw()) else {
         return;
     };
+    set_owner_doc(scope, id, doc_id);
     if let Some(obj) = wrap_node(scope, id) {
         rv.set(obj.into());
     }
@@ -443,9 +430,9 @@ fn doc_import_node<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
-    }
+    };
     if args.length() < 1 {
         throw_type_error(
             scope,
@@ -493,9 +480,11 @@ fn doc_import_node<'s>(
         );
         return;
     }
-    if let Some(cloned) = clone_node_in_dom(scope, src_id, deep).and_then(|id| wrap_node(scope, id))
-    {
-        rv.set(cloned.into());
+    if let Some(cloned_id) = clone_node_in_dom(scope, src_id, deep) {
+        set_subtree_owner_doc(scope, cloned_id, doc_id);
+        if let Some(cloned) = wrap_node(scope, cloned_id) {
+            rv.set(cloned.into());
+        }
     }
 }
 
@@ -504,9 +493,9 @@ fn doc_adopt_node<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
-    }
+    };
     if args.length() < 1 {
         throw_type_error(
             scope,
@@ -596,6 +585,7 @@ fn doc_adopt_node<'s>(
             }
         }
     }
+    set_subtree_owner_doc(scope, nid, doc_id);
     rv.set(node_val);
 }
 
@@ -634,42 +624,6 @@ fn doc_replace_children<'s>(
         return;
     };
     parent_node_replace_children(scope, doc_id, &args);
-}
-
-// ---------------------------------------------------------------------------
-// Canonical `[LegacyUnforgeable]` `window.document` getter (main Window only)
-// ---------------------------------------------------------------------------
-
-fn win_get_document<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    if let Some(doc) = get_or_create_document(scope) {
-        rv.set(doc.into());
-    }
-}
-
-fn install_window_document_accessor(scope: &mut v8::PinScope) {
-    let Some(getter) = v8::Function::builder(win_get_document)
-        .length(0)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    else {
-        return;
-    };
-    if let Some(gname) = v8_str(scope, "get document") {
-        getter.set_name(gname);
-    }
-    let Some(key) = v8_str(scope, "document") else {
-        return;
-    };
-    let global = scope.get_current_context().global(scope);
-    let mut desc =
-        v8::PropertyDescriptor::new_from_get_set(getter.into(), v8::undefined(scope).into());
-    desc.set_enumerable(true);
-    desc.set_configurable(false);
-    let _ = global.define_property(scope, key.into(), &desc);
 }
 
 /// Install native `Document`, `HTMLDocument`, and main-window `window.document`.

@@ -9,12 +9,23 @@ use super::super::html_element::set_reflected_attr;
 use super::super::wrapper::{
     call_hook_get_current_script, try_node_id, wrap_node, DomWrapperCache,
 };
+use super::iframe_doc::PRIV_DOC_DEFAULT_VIEW;
 use super::{find_first_tag_id, queries, require_doc_id};
 use crate::dom::node::{NodeData, QualName};
 use crate::dom::NodeId;
-use crate::js_runtime::webidl::builder::{get_prop, throw_dom_exception, to_rust_string, v8_str};
-use crate::js_runtime::webidl::cssom::get_or_create_document_stylesheets;
+use crate::js_runtime::webidl::builder::{
+    get_private, get_prop, throw_dom_exception, to_rust_string, v8_str,
+};
+use crate::js_runtime::webidl::cssom::get_or_create_document_stylesheets_for_doc;
 use deno_core::v8;
+
+fn iframe_default_view<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    doc_obj: v8::Local<v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let val = get_private(scope, doc_obj, PRIV_DOC_DEFAULT_VIEW)?;
+    v8::Local::<v8::Object>::try_from(val).ok()
+}
 
 pub(super) fn doc_get_document_element<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -233,6 +244,13 @@ pub(super) fn doc_get_url<'s>(
     };
     let href = if doc_id == NodeId::DOCUMENT.to_raw() {
         current_location_href(scope)
+    } else if let Some(cw) = iframe_default_view(scope, args.this()) {
+        get_prop(scope, cw, "location")
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            .and_then(|loc| get_prop(scope, loc, "href"))
+            .and_then(|v| to_rust_string(scope, v))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "about:blank".to_string())
     } else {
         "about:blank".to_string()
     };
@@ -250,7 +268,13 @@ pub(super) fn doc_get_domain<'s>(
         return;
     };
     if doc_id != NodeId::DOCUMENT.to_raw() {
-        if let Some(s) = v8_str(scope, "") {
+        let host = iframe_default_view(scope, args.this())
+            .and_then(|cw| get_prop(scope, cw, "location"))
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            .and_then(|loc| get_prop(scope, loc, "hostname"))
+            .and_then(|v| to_rust_string(scope, v))
+            .unwrap_or_default();
+        if let Some(s) = v8_str(scope, &host) {
             rv.set(s.into());
         }
         return;
@@ -280,7 +304,10 @@ pub(super) fn doc_set_domain<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
+        return;
+    };
+    if doc_id != NodeId::DOCUMENT.to_raw() {
         return;
     }
     let Some(val) = to_rust_string(scope, args.get(0)) else {
@@ -301,6 +328,14 @@ pub(super) fn doc_get_location<'s>(
         return;
     };
     if doc_id != NodeId::DOCUMENT.to_raw() {
+        if let Some(cw) = iframe_default_view(scope, args.this()) {
+            if let Some(loc) = get_prop(scope, cw, "location") {
+                if !loc.is_undefined() {
+                    rv.set(loc);
+                    return;
+                }
+            }
+        }
         rv.set_null();
         return;
     }
@@ -319,11 +354,14 @@ pub(super) fn doc_set_location<'s>(
     let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
     };
-    if doc_id != NodeId::DOCUMENT.to_raw() {
+    let win_obj = if doc_id == NodeId::DOCUMENT.to_raw() {
+        scope.get_current_context().global(scope)
+    } else if let Some(cw) = iframe_default_view(scope, args.this()) {
+        cw
+    } else {
         return;
-    }
-    let global = scope.get_current_context().global(scope);
-    if let Some(loc_val) = get_prop(scope, global, "location") {
+    };
+    if let Some(loc_val) = get_prop(scope, win_obj, "location") {
         if let Ok(loc) = v8::Local::<v8::Object>::try_from(loc_val) {
             if let Some(k) = v8_str(scope, "href") {
                 let _ = loc.set(scope, k.into(), args.get(0));
@@ -337,13 +375,17 @@ pub(super) fn doc_get_referrer<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
-    }
-    let r = scope
-        .get_slot::<DomWrapperCache>()
-        .and_then(|c| c.referrer.clone())
-        .unwrap_or_default();
+    };
+    let r = if doc_id == NodeId::DOCUMENT.to_raw() {
+        scope
+            .get_slot::<DomWrapperCache>()
+            .and_then(|c| c.referrer.clone())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     if let Some(s) = v8_str(scope, &r) {
         rv.set(s.into());
     }
@@ -354,7 +396,13 @@ pub(super) fn doc_get_ready_state<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
+        return;
+    };
+    if doc_id != NodeId::DOCUMENT.to_raw() {
+        if let Some(s) = v8_str(scope, "complete") {
+            rv.set(s.into());
+        }
         return;
     }
     let global = scope.get_current_context().global(scope);
@@ -552,6 +600,8 @@ pub(super) fn doc_get_default_view<'s>(
     };
     if doc_id == NodeId::DOCUMENT.to_raw() {
         rv.set(scope.get_current_context().global(scope).into());
+    } else if let Some(cw) = iframe_default_view(scope, args.this()) {
+        rv.set(cw.into());
     } else {
         rv.set_null();
     }
@@ -589,7 +639,11 @@ pub(super) fn doc_get_current_script<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
+        return;
+    };
+    if doc_id != NodeId::DOCUMENT.to_raw() {
+        rv.set_null();
         return;
     }
     match call_hook_get_current_script(scope) {
@@ -603,10 +657,11 @@ pub(super) fn doc_get_style_sheets<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let this = args.this();
+    let Some(doc_id) = require_doc_id(scope, this) else {
         return;
-    }
-    if let Some(list) = get_or_create_document_stylesheets(scope) {
+    };
+    if let Some(list) = get_or_create_document_stylesheets_for_doc(scope, this, doc_id) {
         rv.set(list.into());
     }
 }

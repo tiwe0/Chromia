@@ -386,3 +386,330 @@ async fn media_query_list_and_event_profile_driven_semantics() {
     assert_eq!(mob["noHover"], true);
     assert_eq!(mob["portrait"], true);
 }
+
+#[tokio::test]
+async fn dynamic_style_media_cascade_and_per_document_isolation() {
+    // 1. Desktop macOS Chrome 148 profile: dynamic <style>, @media cascade,
+    //    <style media="...">, per-document CSS isolation, and per-document Taffy layout.
+    let mac = eval_async_json(
+        r#"<style>
+            .shared { color: crimson; width: 100px; height: 40px; }
+        </style>"#,
+        r#"<div id="mainBox" class="shared"></div>"#,
+        Some(chrome_148_macos()),
+        r#"
+        const mainBox = document.getElementById('mainBox');
+        const initialMainColor = getComputedStyle(mainBox).color;
+        const initialSheetCount = document.styleSheets.length;
+
+        // Dynamically append a <style> containing matching + non-matching @media rules
+        const dynStyle = document.createElement('style');
+        dynStyle.textContent = `
+            @media (prefers-color-scheme: light) and (color-gamut: p3) {
+                #mainBox { background-color: seagreen; }
+            }
+            @media (pointer: coarse) {
+                #mainBox { background-color: red; }
+            }
+            @media not (hover: none) {
+                @media (min-width: 500px) {
+                    #mainBox { opacity: 0.5; }
+                }
+            }
+            @media (color: 10) {
+                #mainBox { z-index: 77; }
+            }
+        `;
+        document.head.appendChild(dynStyle);
+        const afterAppendCount = document.styleSheets.length;
+        const afterAppendBg = getComputedStyle(mainBox).backgroundColor;
+        const afterAppendOpacity = getComputedStyle(mainBox).opacity;
+        const afterAppendZ = getComputedStyle(mainBox).zIndex;
+
+        // Non-matching <style media="print"> must NOT apply
+        const printStyle = document.createElement('style');
+        printStyle.setAttribute('media', 'print');
+        printStyle.textContent = `#mainBox { color: black; }`;
+        document.head.appendChild(printStyle);
+        const colorWithPrintStyle = getComputedStyle(mainBox).color;
+
+        // Removing dynamic <style> cleanly reverts computed style
+        dynStyle.remove();
+        printStyle.remove();
+        const afterRemoveOpacity = getComputedStyle(mainBox).opacity;
+        const afterRemoveCount = document.styleSheets.length;
+
+        // Separate Document (same arena model as native iframe HTMLDocument):
+        // main doc's `.shared { color: crimson }` MUST NOT bleed into secDoc,
+        // and secDoc's `<style>` + `@media` MUST apply ONLY to secDoc + drive real Taffy rects!
+        const secDoc = document.implementation.createHTMLDocument('child');
+        secDoc.body.innerHTML = `
+            <style>
+                .shared { width: 220px; height: 80px; }
+                @media (hover: hover) and (pointer: fine) {
+                    .shared { color: dodgerblue; }
+                }
+                @media (hover: none) {
+                    .shared { color: orange; }
+                }
+            </style>
+            <div id="secBox" class="shared"></div>
+        `;
+        const secBox = secDoc.getElementById('secBox');
+        const secColor = getComputedStyle(secBox).color;
+        const secRect = secBox.getBoundingClientRect();
+        const secClientRectsLen = secBox.getClientRects().length;
+        const secStyleSheetsLen = secDoc.styleSheets.length;
+        const secStyleSheetsSame = secDoc.styleSheets === secDoc.styleSheets;
+        const secStyleSheetsDistinct = secDoc.styleSheets !== document.styleSheets;
+        const secStyleOwnerIsStyle = secDoc.styleSheets[0]?.ownerNode?.tagName === 'STYLE';
+        const mainColorUnpolluted = getComputedStyle(mainBox).color;
+        const mainRectAfterSec = mainBox.getBoundingClientRect();
+
+        // Native brand check in getComputedStyle survives globalThis.Element deletion
+        // while still rejecting non-Elements with TypeError.
+        const savedEl = globalThis.Element;
+        delete globalThis.Element;
+        const colorWithoutGlobalEl = getComputedStyle(secBox).color;
+        let plainObjErr = 'no-throw';
+        try { getComputedStyle({}); } catch (e) { plainObjErr = e.name; }
+        globalThis.Element = savedEl;
+
+        return {
+            initialMainColor,
+            initialSheetCount,
+            afterAppendCount,
+            afterAppendBg,
+            afterAppendOpacity,
+            afterAppendZ,
+            colorWithPrintStyle,
+            afterRemoveOpacity,
+            afterRemoveCount,
+            secColor,
+            secW: secRect.width,
+            secH: secRect.height,
+            secOffsetW: secBox.offsetWidth,
+            secOffsetH: secBox.offsetHeight,
+            secClientRectsLen,
+            secStyleSheetsLen,
+            secStyleSheetsSame,
+            secStyleSheetsDistinct,
+            secStyleOwnerIsStyle,
+            mainColorUnpolluted,
+            mainW: mainRectAfterSec.width,
+            mainH: mainRectAfterSec.height,
+            colorWithoutGlobalEl,
+            plainObjErr,
+        };
+        "#,
+    )
+    .await;
+
+    assert_eq!(mac["initialMainColor"], "crimson");
+    assert_eq!(mac["initialSheetCount"], 1);
+    assert_eq!(mac["afterAppendCount"], 2);
+    assert_eq!(mac["afterAppendBg"], "seagreen");
+    assert_eq!(mac["afterAppendOpacity"], "0.5");
+    assert_eq!(mac["afterAppendZ"], "77");
+    assert_eq!(mac["colorWithPrintStyle"], "crimson");
+    assert_eq!(mac["afterRemoveOpacity"], "1");
+    assert_eq!(mac["afterRemoveCount"], 1);
+    assert_eq!(mac["secColor"], "dodgerblue");
+    assert_eq!(mac["secW"], 220.0);
+    assert_eq!(mac["secH"], 80.0);
+    assert_eq!(mac["secOffsetW"], 220);
+    assert_eq!(mac["secOffsetH"], 80);
+    assert_eq!(mac["secClientRectsLen"], 1);
+    assert_eq!(mac["secStyleSheetsLen"], 1);
+    assert_eq!(mac["secStyleSheetsSame"], true);
+    assert_eq!(mac["secStyleSheetsDistinct"], true);
+    assert_eq!(mac["secStyleOwnerIsStyle"], true);
+    assert_eq!(mac["mainColorUnpolluted"], "crimson");
+    assert_eq!(mac["mainW"], 100.0);
+    assert_eq!(mac["mainH"], 40.0);
+    assert_eq!(mac["colorWithoutGlobalEl"], "dodgerblue");
+    assert_eq!(mac["plainObjErr"], "TypeError");
+
+    // 2. Mobile Pixel 9 Pro profile: coarse/none/portrait @media matches inside secondary doc!
+    let mob = eval_async_json(
+        "",
+        "",
+        Some(pixel_9_pro_chrome_160()),
+        r#"
+        const secDoc = document.implementation.createHTMLDocument('mob');
+        secDoc.body.innerHTML = `
+            <style>
+                @media (pointer: coarse) and (orientation: portrait) {
+                    #m { color: magenta; width: 150px; height: 50px; }
+                }
+                @media (pointer: fine) {
+                    #m { color: gray; }
+                }
+            </style>
+            <div id="m"></div>
+        `;
+        const m = secDoc.getElementById('m');
+        const r = m.getBoundingClientRect();
+        return {
+            color: getComputedStyle(m).color,
+            w: r.width,
+            h: r.height,
+        };
+        "#,
+    )
+    .await;
+
+    assert_eq!(mob["color"], "magenta");
+    assert_eq!(mob["w"], 150.0);
+    assert_eq!(mob["h"], 50.0);
+}
+
+#[tokio::test]
+async fn round1_stylesheet_identity_and_unprepopulated_initial_styles() {
+    // 1. Finding #1 [P1]: Removing/reordering dynamic `<style>` elements or
+    //    inserting a stylesheet into `DomState.stylesheets` must preserve
+    //    wrapper identity and never mutate already-captured `CSSStyleSheet`s.
+    let res = eval_async_json(
+        r#"<style>.init { color: navy; }</style>"#,
+        r#"<div id="d" class="init"></div>"#,
+        None,
+        r#"
+        const styleA = document.createElement('style');
+        styleA.textContent = '.a { color: red; }';
+        const styleB = document.createElement('style');
+        styleB.textContent = '.b { color: green; }';
+        document.head.appendChild(styleA);
+        document.head.appendChild(styleB);
+
+        const sInit = document.styleSheets[0];
+        const sA = document.styleSheets[1];
+        const sB = document.styleSheets[2];
+        const sACssBefore = sA.cssRules[0]?.selectorText;
+        const sBCssBefore = sB.cssRules[0]?.selectorText;
+
+        // Mutating sInit via insertRule + triggering innerText (second update_cached_rules)
+        // must NOT duplicate the initial `<style>` element.
+        sInit.insertRule('#d { background-color: gold; }', 1);
+        void document.body.innerText;
+        const lenAfterInsertRule = document.styleSheets.length;
+
+        // Remove styleA: document.styleSheets[1] must be exact `sB`, and `sA`
+        // must remain completely unmutated (`ownerNode === styleA`, `.a`).
+        styleA.remove();
+        const afterRemove = {
+            len: document.styleSheets.length,
+            slot0IsInit: document.styleSheets[0] === sInit,
+            slot1IsSB: document.styleSheets[1] === sB,
+            slot1NotSA: document.styleSheets[1] !== sA,
+            sAOwnerIntact: sA.ownerNode === styleA,
+            sARuleIntact: sA.cssRules[0]?.selectorText === '.a',
+            sBOwnerIntact: sB.ownerNode === styleB,
+            sBRuleIntact: sB.cssRules[0]?.selectorText === '.b',
+        };
+
+        // Also test inside a secondary Document (all sheets are StyleNode entries)
+        const secDoc = document.implementation.createHTMLDocument('sec');
+        const secA = secDoc.createElement('style');
+        secA.textContent = '.sa { color: pink; }';
+        const secB = secDoc.createElement('style');
+        secB.textContent = '.sb { color: cyan; }';
+        secDoc.head.appendChild(secA);
+        secDoc.head.appendChild(secB);
+        const ssA = secDoc.styleSheets[0];
+        const ssB = secDoc.styleSheets[1];
+        secA.remove();
+        const secAfterRemove = {
+            len: secDoc.styleSheets.length,
+            slot0IsB: secDoc.styleSheets[0] === ssB,
+            slot0NotA: secDoc.styleSheets[0] !== ssA,
+            ssAOwnerIntact: ssA.ownerNode === secA,
+            ssARuleIntact: ssA.cssRules[0]?.selectorText === '.sa',
+        };
+
+        return {
+            sACssBefore,
+            sBCssBefore,
+            lenAfterInsertRule,
+            afterRemove,
+            secAfterRemove,
+        };
+        "#,
+    )
+    .await;
+
+    assert_eq!(res["sACssBefore"], ".a");
+    assert_eq!(res["sBCssBefore"], ".b");
+    assert_eq!(res["lenAfterInsertRule"], 3);
+    assert_eq!(res["afterRemove"]["len"], 2);
+    assert_eq!(res["afterRemove"]["slot0IsInit"], true);
+    assert_eq!(res["afterRemove"]["slot1IsSB"], true);
+    assert_eq!(res["afterRemove"]["slot1NotSA"], true);
+    assert_eq!(res["afterRemove"]["sAOwnerIntact"], true);
+    assert_eq!(res["afterRemove"]["sARuleIntact"], true);
+    assert_eq!(res["afterRemove"]["sBOwnerIntact"], true);
+    assert_eq!(res["afterRemove"]["sBRuleIntact"], true);
+    assert_eq!(res["secAfterRemove"]["len"], 1);
+    assert_eq!(res["secAfterRemove"]["slot0IsB"], true);
+    assert_eq!(res["secAfterRemove"]["slot0NotA"], true);
+    assert_eq!(res["secAfterRemove"]["ssAOwnerIntact"], true);
+    assert_eq!(res["secAfterRemove"]["ssARuleIntact"], true);
+
+    // 2. Finding #2 [P1]: `BrowserJsRuntime::new(dom)` without pre-populated
+    //    `options.stylesheets` must still resolve initial `<style>` elements
+    //    for both `getComputedStyle` and `document.styleSheets`.
+    let dom = browser_oxide::html_parser::parse_html(
+        r#"<!DOCTYPE html><html><head><style>#raw { color: teal; width: 130px; height: 45px; }</style></head><body><div id="raw"></div></body></html>"#,
+    );
+    let mut rt = browser_oxide::js_runtime::BrowserJsRuntime::new(dom);
+    let raw_out = rt
+        .execute_script(
+            r#"(() => {
+                globalThis.__capturedRawSheet = document.styleSheets[0];
+                return JSON.stringify({
+                    color: getComputedStyle(document.getElementById('raw')).color,
+                    sheetCount: document.styleSheets.length,
+                    ruleSel: globalThis.__capturedRawSheet?.cssRules[0]?.selectorText ?? null,
+                    rectW: document.getElementById('raw').getBoundingClientRect().width,
+                });
+            })()"#,
+            None,
+        )
+        .expect("eval on BrowserJsRuntime::new");
+    let raw_json: serde_json::Value = serde_json::from_str(&raw_out).unwrap();
+    assert_eq!(raw_json["color"], "teal");
+    assert_eq!(raw_json["sheetCount"], 1);
+    assert_eq!(raw_json["ruleSel"], "#raw");
+    assert_eq!(raw_json["rectW"], 130.0);
+
+    // Shifting dynamic `<style>` indices by appending to `DomState.stylesheets`
+    // (as dynamic `<link rel="stylesheet">` loading does) must preserve the
+    // captured `<style>` wrapper's identity at index 1 without mutating it.
+    {
+        let op_state = rt.inner().op_state();
+        let mut borrowed = op_state.borrow_mut();
+        let ds = borrowed.borrow_mut::<browser_oxide::js_runtime::state::DomState>();
+        ds.stylesheets
+            .push(".dynlink { color: orange; }".to_string());
+        ds.cached_rules.clear();
+        ds.doc_rules_cache.clear();
+        ds.layout_engine.mark_dirty();
+    }
+    let shifted_out = rt
+        .execute_script(
+            r#"JSON.stringify({
+                len: document.styleSheets.length,
+                slot0Sel: document.styleSheets[0]?.cssRules[0]?.selectorText ?? null,
+                slot0NotCaptured: document.styleSheets[0] !== globalThis.__capturedRawSheet,
+                slot1IsCaptured: document.styleSheets[1] === globalThis.__capturedRawSheet,
+                capturedRuleIntact: globalThis.__capturedRawSheet?.cssRules[0]?.selectorText === '#raw',
+            })"#,
+            None,
+        )
+        .expect("eval after stylesheet shift");
+    let shifted_json: serde_json::Value = serde_json::from_str(&shifted_out).unwrap();
+    assert_eq!(shifted_json["len"], 2);
+    assert_eq!(shifted_json["slot0Sel"], ".dynlink");
+    assert_eq!(shifted_json["slot0NotCaptured"], true);
+    assert_eq!(shifted_json["slot1IsCaptured"], true);
+    assert_eq!(shifted_json["capturedRuleIntact"], true);
+}

@@ -2,6 +2,34 @@ use crate::css_selectors::Element;
 use crate::dom::arena::Dom;
 use crate::dom::node::{NodeData, NodeId};
 
+/// Reset `popover_open = false` on `root` and every descendant (including
+/// attached shadow-DOM subtrees) whenever a node is detached from its parent.
+pub fn clear_subtree_popover_open(dom: &mut Dom, root: NodeId) {
+    let mut stack = vec![root];
+    while let Some(nid) = stack.pop() {
+        let (first_child, shadow_root) = {
+            let Some(node) = dom.get_mut(nid) else {
+                continue;
+            };
+            let sr = if let Some(el) = node.as_element_mut() {
+                el.popover_open = false;
+                el.shadow_root
+            } else {
+                None
+            };
+            (node.first_child, sr)
+        };
+        if let Some(sr_id) = shadow_root {
+            stack.push(sr_id);
+        }
+        let mut cur = first_child;
+        while let Some(cid) = cur {
+            stack.push(cid);
+            cur = dom.get(cid).and_then(|n| n.next_sibling);
+        }
+    }
+}
+
 /// A DOM element wrapper that implements `crate::css_selectors::Element`.
 ///
 /// This is a lightweight handle: it borrows the `Dom` and holds a `NodeId`.
@@ -188,6 +216,39 @@ impl<'a> Element for DomElement<'a> {
     fn is_link(&self) -> bool {
         let name = self.local_name();
         (name == "a" || name == "area") && self.has_attribute("href")
+    }
+
+    fn is_popover_open(&self) -> bool {
+        if !self.element_data().popover_open || !self.has_attribute("popover") {
+            return false;
+        }
+        // Connected check walking up through ShadowRoot hosts to any Document root.
+        let mut cur = Some(self.id);
+        let mut steps = 0usize;
+        while let Some(nid) = cur {
+            let Some(node) = self.dom.get(nid) else {
+                return false;
+            };
+            if matches!(node.data, NodeData::Document) {
+                return true;
+            }
+            cur = match &node.data {
+                NodeData::ShadowRoot { host, .. } => Some(*host),
+                _ => node.parent,
+            };
+            steps += 1;
+            if steps > 10_000 {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn is_open(&self) -> bool {
+        let name = self.local_name();
+        ((name.eq_ignore_ascii_case("details") || name.eq_ignore_ascii_case("dialog"))
+            && self.has_attribute("open"))
+            || self.is_popover_open()
     }
 }
 

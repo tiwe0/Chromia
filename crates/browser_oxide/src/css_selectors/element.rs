@@ -119,6 +119,33 @@ pub trait Element: Sized + Clone {
     fn is_out_of_range(&self) -> bool {
         false
     }
+    fn is_user_valid(&self) -> bool {
+        false
+    }
+    fn is_user_invalid(&self) -> bool {
+        false
+    }
+    fn is_autofill(&self) -> bool {
+        false
+    }
+    fn is_popover_open(&self) -> bool {
+        false
+    }
+    fn is_modal(&self) -> bool {
+        false
+    }
+    fn is_fullscreen(&self) -> bool {
+        false
+    }
+    fn is_open(&self) -> bool {
+        false
+    }
+    fn is_defined(&self) -> bool {
+        !self.local_name().contains('-')
+    }
+    fn is_picture_in_picture(&self) -> bool {
+        false
+    }
     fn lang(&self) -> Option<&str> {
         None
     }

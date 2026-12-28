@@ -25,6 +25,8 @@ pub struct LayoutEngine {
     viewport: Viewport,
     dirty: bool,
     last_rules_len: usize,
+    last_root_doc: NodeId,
+    generation: u64,
     root_taffy: Option<taffy::NodeId>,
 }
 
@@ -36,6 +38,8 @@ impl LayoutEngine {
             viewport,
             dirty: true,
             last_rules_len: 0,
+            last_root_doc: NodeId::DOCUMENT,
+            generation: 0,
             root_taffy: None,
         }
     }
@@ -54,17 +58,33 @@ impl LayoutEngine {
         {
             self.viewport = viewport;
             self.dirty = true;
+            self.generation = self.generation.wrapping_add(1);
         }
     }
 
     /// Mark layout as dirty (needs recomputation).
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+        self.generation = self.generation.wrapping_add(1);
     }
 
-    /// Returns true if layout needs to be (re)computed for `rules_len` rules.
+    /// Monotonic counter incremented on every DOM, stylesheet, or viewport
+    /// invalidation (`mark_dirty` / `set_viewport`), used to cache per-document
+    /// CSS rules cleanly.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Returns true if layout needs to be (re)computed for `NodeId::DOCUMENT`
+    /// with `rules_len` rules.
     pub fn needs_layout(&self, rules_len: usize) -> bool {
-        self.dirty || self.last_rules_len != rules_len
+        self.needs_layout_for(NodeId::DOCUMENT, rules_len)
+    }
+
+    /// Returns true if layout needs to be (re)computed for `root_doc` with
+    /// `rules_len` rules.
+    pub fn needs_layout_for(&self, root_doc: NodeId, rules_len: usize) -> bool {
+        self.dirty || self.last_rules_len != rules_len || self.last_root_doc != root_doc
     }
 
     /// Compute layout for the entire DOM tree (inline styles only).
@@ -72,9 +92,21 @@ impl LayoutEngine {
         self.compute_with_rules(dom, &[]);
     }
 
-    /// Compute layout for the entire DOM tree using parsed stylesheet rules
-    /// plus inline `style="..."` attributes.
+    /// Compute layout for the main document (`NodeId::DOCUMENT`) using parsed
+    /// stylesheet rules plus inline `style="..."` attributes.
     pub fn compute_with_rules(&mut self, dom: &Dom, rules: &[LayoutRule<'_>]) {
+        self.compute_for_root_with_rules(dom, NodeId::DOCUMENT, rules);
+    }
+
+    /// Compute layout for any `NodeData::Document` root (`NodeId::DOCUMENT` or
+    /// an iframe's document node) using its scoped stylesheet rules plus inline
+    /// `style="..."` attributes.
+    pub fn compute_for_root_with_rules(
+        &mut self,
+        dom: &Dom,
+        root_doc: NodeId,
+        rules: &[LayoutRule<'_>],
+    ) {
         // Clear previous tree
         self.tree = TaffyTree::new();
         self.dom_to_taffy.clear();
@@ -88,15 +120,15 @@ impl LayoutEngine {
 
         let rule_index = LayoutRuleIndex::new(rules);
         // Quirks mode applies when the document has no `<!DOCTYPE ...>` node.
-        let quirks_mode = !dom.children(NodeId::DOCUMENT).into_iter().any(|cid| {
+        let quirks_mode = !dom.children(root_doc).into_iter().any(|cid| {
             matches!(
                 dom.get(cid).map(|n| &n.data),
                 Some(NodeData::DocumentType { .. })
             )
         });
 
-        // Build taffy tree from DOM
-        let root = self.build_node(dom, NodeId::DOCUMENT, &ctx, &rule_index, quirks_mode);
+        // Build taffy tree from DOM rooted at `root_doc`
+        let root = self.build_node(dom, root_doc, &ctx, &rule_index, quirks_mode);
         self.root_taffy = root;
 
         // Run layout
@@ -110,6 +142,7 @@ impl LayoutEngine {
 
         self.dirty = false;
         self.last_rules_len = rules.len();
+        self.last_root_doc = root_doc;
     }
 
     /// Ensure layout is computed (lazy, inline styles only).

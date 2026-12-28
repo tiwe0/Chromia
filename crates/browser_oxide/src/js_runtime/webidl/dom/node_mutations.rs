@@ -13,72 +13,24 @@ use super::arena_ops::{
     child_node_ids, clone_node_in_dom, collect_custom_elements, is_ancestor_or_self,
     is_in_active_document, mark_layout_dirty, subtree_contains_tag, with_dom, with_dom_mut,
 };
+use super::document::iframe_doc::{
+    has_active_loadable_tag, node_document_id, notify_iframe_tree_inserted, owner_doc_id,
+    root_document_id, set_subtree_owner_doc,
+};
 use super::wrapper::{
     call_hook_ce_connected, call_hook_ce_disconnected, call_hook_ce_upgrade,
-    call_hook_on_node_inserted, call_hook_register_appended_iframes, try_node_id, wrap_node,
+    call_hook_on_node_inserted, call_hook_register_appended_iframes, emit_child_list_mo,
+    try_node_id, wrap_node,
 };
 use crate::dom::node::NodeData;
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{throw_dom_exception, throw_type_error, to_rust_string};
-use crate::js_runtime::webidl::observers::{
-    has_active_mutation_observers, notify_mutation_direct, DirectMutation,
-};
 use deno_core::v8;
 
-fn wrap_ids<'s>(scope: &mut v8::PinScope<'s, '_>, ids: &[u32]) -> Vec<v8::Local<'s, v8::Value>> {
-    ids.iter()
-        .filter_map(|&id| wrap_node(scope, id).map(Into::into))
-        .collect()
-}
-
-fn wrap_opt<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    id: Option<u32>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    id.and_then(|nid| wrap_node(scope, nid).map(Into::into))
-}
-
-fn emit_child_list_mo(
-    scope: &mut v8::PinScope,
-    target_id: u32,
-    added_ids: &[u32],
-    removed_ids: &[u32],
-    prev_sib_id: Option<u32>,
-    next_sib_id: Option<u32>,
-) {
-    if !has_active_mutation_observers(scope) {
-        return;
-    }
-    if added_ids.is_empty() && removed_ids.is_empty() {
-        return;
-    }
-    let Some(target) = wrap_node(scope, target_id) else {
-        return;
-    };
-    let added_nodes = wrap_ids(scope, added_ids);
-    let removed_nodes = wrap_ids(scope, removed_ids);
-    let previous_sibling = wrap_opt(scope, prev_sib_id);
-    let next_sibling = wrap_opt(scope, next_sib_id);
-    notify_mutation_direct(
-        scope,
-        DirectMutation {
-            record_type: "childList",
-            target_node_id: target_id as i32,
-            target: target.into(),
-            added_nodes,
-            removed_nodes,
-            previous_sibling,
-            next_sibling,
-            attribute_name: None,
-            attribute_namespace: None,
-            old_value: None,
-        },
-    );
-}
-
 /// Fire post-insertion ecosystem hooks (custom element `connectedCallback`,
-/// iframe `window[N]` registration, and dynamic `<script>` execution) for each
-/// node ID in `inserted_ids` when connected to the document.
+/// iframe `window[N]` registration, and dynamic `<script>` / `<link>` loading)
+/// for each node ID in `inserted_ids` when connected to the active document,
+/// plus nested-iframe registration for native iframe documents.
 pub(crate) fn notify_subtree_inserted(
     scope: &mut v8::PinScope,
     inserted_ids: &[u32],
@@ -86,17 +38,17 @@ pub(crate) fn notify_subtree_inserted(
 ) {
     for &id in inserted_ids {
         let info = with_dom(scope, |dom| {
-            let conn = is_in_active_document(dom, id);
-            if !conn {
+            if !is_in_active_document(dom, id) {
                 return None;
             }
-            let ces = collect_custom_elements(dom, id);
-            let has_iframe = subtree_contains_tag(dom, id, "iframe");
-            let has_script = subtree_contains_tag(dom, id, "script");
-            Some((ces, has_iframe, has_script))
+            Some((
+                collect_custom_elements(dom, id),
+                subtree_contains_tag(dom, id, "iframe"),
+                has_active_loadable_tag(dom, id),
+            ))
         })
         .flatten();
-        let Some((ces, has_iframe, has_script)) = info else {
+        let Some((ces, has_iframe, has_loadable)) = info else {
             continue;
         };
         for ce_id in ces {
@@ -109,12 +61,13 @@ pub(crate) fn notify_subtree_inserted(
                 call_hook_register_appended_iframes(scope, obj.into());
             }
         }
-        if has_script {
+        if has_loadable {
             if let Some(obj) = wrap_node(scope, id) {
                 call_hook_on_node_inserted(scope, obj.into(), sync_scripts);
             }
         }
     }
+    notify_iframe_tree_inserted(scope, inserted_ids);
 }
 
 /// Fire `disconnectedCallback` for any custom elements inside `removed_id`
@@ -322,6 +275,11 @@ pub(crate) fn insert_node_before<'s>(
             (prev, ref_id)
         })
         .unwrap_or((None, ref_id));
+        if let Some(target_doc) = node_document_id(scope, parent_id) {
+            for &kid in &frag_kids {
+                set_subtree_owner_doc(scope, kid, target_doc);
+            }
+        }
         mark_layout_dirty(scope);
 
         emit_child_list_mo(scope, child_id, &[], &frag_kids, None, None);
@@ -379,6 +337,9 @@ pub(crate) fn insert_node_before<'s>(
         (prev, ref_id)
     })
     .unwrap_or((None, ref_id));
+    if let Some(target_doc) = node_document_id(scope, parent_id) {
+        set_subtree_owner_doc(scope, child_id, target_doc);
+    }
     mark_layout_dirty(scope);
 
     if let Some(old_pid) = old_parent {
@@ -392,6 +353,9 @@ pub(crate) fn insert_node_before<'s>(
         notify_subtree_disconnected(scope, child_id, true);
     } else if !was_connected && now_connected {
         notify_subtree_inserted(scope, &[child_id], true);
+    }
+    if !now_connected {
+        notify_iframe_tree_inserted(scope, &[child_id]);
     }
     Some(new_child_val)
 }
@@ -413,11 +377,12 @@ pub(crate) fn remove_child_node<'s>(
             node.prev_sibling.map(NodeId::to_raw),
             node.next_sibling.map(NodeId::to_raw),
             is_in_active_document(dom, child_id),
+            root_document_id(dom, child_id),
         ))
     })
     .flatten();
 
-    let Some((prev_sib, next_sib, was_connected)) = check else {
+    let Some((prev_sib, next_sib, was_connected, prev_doc)) = check else {
         throw_dom_exception(
             scope,
             "Failed to execute 'removeChild' on 'Node': \
@@ -428,6 +393,11 @@ pub(crate) fn remove_child_node<'s>(
     };
 
     let _ = with_dom_mut(scope, |dom| dom.detach(NodeId::from_raw(child_id)));
+    if let Some(pd) = prev_doc {
+        if pd != NodeId::DOCUMENT.to_raw() {
+            set_subtree_owner_doc(scope, child_id, pd);
+        }
+    }
     mark_layout_dirty(scope);
 
     notify_subtree_disconnected(scope, child_id, was_connected);
@@ -457,11 +427,12 @@ pub(crate) fn replace_child_node<'s>(
             node.prev_sibling.map(NodeId::to_raw),
             node.next_sibling.map(NodeId::to_raw),
             is_in_active_document(dom, old_id),
+            root_document_id(dom, old_id),
         ))
     })
     .flatten();
 
-    let Some((old_prev, old_next, old_connected)) = old_info else {
+    let Some((old_prev, old_next, old_connected, old_prev_doc)) = old_info else {
         throw_dom_exception(
             scope,
             "Failed to execute 'replaceChild' on 'Node': \
@@ -536,6 +507,16 @@ pub(crate) fn replace_child_node<'s>(
             }
         }
     });
+    if let Some(pd) = old_prev_doc {
+        if pd != NodeId::DOCUMENT.to_raw() {
+            set_subtree_owner_doc(scope, old_id, pd);
+        }
+    }
+    if let Some(target_doc) = node_document_id(scope, parent_id) {
+        for &aid in &added_ids {
+            set_subtree_owner_doc(scope, aid, target_doc);
+        }
+    }
     mark_layout_dirty(scope);
 
     notify_subtree_disconnected(scope, old_id, old_connected);
@@ -554,6 +535,9 @@ pub(crate) fn replace_child_node<'s>(
         notify_subtree_disconnected(scope, new_id, true);
     } else if parent_connected && (is_frag || !new_was_connected) {
         notify_subtree_inserted(scope, &added_ids, true);
+    }
+    if !parent_connected {
+        notify_iframe_tree_inserted(scope, &added_ids);
     }
     Some(old_child_val)
 }
@@ -580,7 +564,11 @@ pub(crate) fn clone_node_for<'s>(
         );
         return None;
     }
+    let src_owner = owner_doc_id(scope, src_id);
     let new_id = clone_node_in_dom(scope, src_id, deep)?;
+    if let Some(owner_id) = src_owner {
+        set_subtree_owner_doc(scope, new_id, owner_id);
+    }
     let obj = wrap_node(scope, new_id)?;
     let ces = with_dom(scope, |dom| collect_custom_elements(dom, new_id)).unwrap_or_default();
     for ce_id in ces {

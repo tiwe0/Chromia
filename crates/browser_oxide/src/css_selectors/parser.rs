@@ -396,41 +396,8 @@ impl<'a> SelectorParser<'a> {
             TokenKind::Ident(name) => {
                 let name_lower = name.to_ascii_lowercase();
                 self.advance();
-                let pc = match name_lower.as_str() {
-                    "hover" => PseudoClass::Hover,
-                    "active" => PseudoClass::Active,
-                    "focus" => PseudoClass::Focus,
-                    "focus-within" => PseudoClass::FocusWithin,
-                    "focus-visible" => PseudoClass::FocusVisible,
-                    "link" => PseudoClass::Link,
-                    "visited" => PseudoClass::Visited,
-                    "any-link" => PseudoClass::AnyLink,
-                    "target" => PseudoClass::Target,
-                    "enabled" => PseudoClass::Enabled,
-                    "disabled" => PseudoClass::Disabled,
-                    "checked" => PseudoClass::Checked,
-                    "default" => PseudoClass::Default,
-                    "indeterminate" => PseudoClass::Indeterminate,
-                    "required" => PseudoClass::Required,
-                    "optional" => PseudoClass::Optional,
-                    "valid" => PseudoClass::Valid,
-                    "invalid" => PseudoClass::Invalid,
-                    "in-range" => PseudoClass::InRange,
-                    "out-of-range" => PseudoClass::OutOfRange,
-                    "read-write" => PseudoClass::ReadWrite,
-                    "read-only" => PseudoClass::ReadOnly,
-                    "placeholder-shown" => PseudoClass::PlaceholderShown,
-                    "root" => PseudoClass::Root,
-                    "empty" => PseudoClass::Empty,
-                    "first-child" => PseudoClass::FirstChild,
-                    "last-child" => PseudoClass::LastChild,
-                    "only-child" => PseudoClass::OnlyChild,
-                    "first-of-type" => PseudoClass::FirstOfType,
-                    "last-of-type" => PseudoClass::LastOfType,
-                    "only-of-type" => PseudoClass::OnlyOfType,
-                    _ => {
-                        return Err(SelectorParseError::UnsupportedPseudoClass(name_lower));
-                    }
+                let Some(pc) = PseudoClass::from_ident(&name_lower) else {
+                    return Err(SelectorParseError::UnsupportedPseudoClass(name_lower));
                 };
                 Ok(SimpleSelector::PseudoClass(pc))
             }

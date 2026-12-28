@@ -35,6 +35,9 @@ fn is_layout_attr(name: &str) -> bool {
         || name.eq_ignore_ascii_case("width")
         || name.eq_ignore_ascii_case("height")
         || name.eq_ignore_ascii_case("hidden")
+        || name.eq_ignore_ascii_case("media")
+        || name.eq_ignore_ascii_case("popover")
+        || name.eq_ignore_ascii_case("open")
 }
 
 /// Validate an HTML/XML attribute name per WHATWG DOM relaxed attribute names.
@@ -171,7 +174,19 @@ pub(crate) fn remove_attribute_internal(
     name: &str,
 ) -> Option<String> {
     let norm = name.to_ascii_lowercase();
-    let old_val = with_dom_mut(scope, |dom| remove_attr(dom, node_id, &norm)).flatten()?;
+    let old_val = with_dom_mut(scope, |dom| {
+        let old = remove_attr(dom, node_id, &norm);
+        if norm == "popover" {
+            if let Some(el_data) = dom
+                .get_mut(crate::dom::NodeId::from_raw(node_id))
+                .and_then(|n| n.as_element_mut())
+            {
+                el_data.popover_open = false;
+            }
+        }
+        old
+    })
+    .flatten()?;
     if is_layout_attr(&norm) {
         mark_layout_dirty(scope);
     }
