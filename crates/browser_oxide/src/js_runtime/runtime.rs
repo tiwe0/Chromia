@@ -344,6 +344,7 @@ pub fn create_runtime_with_signals(
             crate::js_runtime::webidl::install_wave3b(scope, false);
             crate::js_runtime::webidl::install_wave4(scope, false);
             crate::js_runtime::webidl::install_wave5(scope, false);
+            crate::js_runtime::webidl::install_wave6(scope, false);
         }
 
         const BOOTSTRAP_JS: &str = concat!(
@@ -351,11 +352,7 @@ pub fn create_runtime_with_signals(
             "\n",
             include_str!("js/interfaces_bootstrap.js"),
             "\n",
-            include_str!("js/indexeddb_bootstrap.js"),
-            "\n",
             include_str!("js/instances_bootstrap.js"),
-            "\n",
-            include_str!("js/fetch_bootstrap.js"),
             "\n",
             include_str!("js/dom_bootstrap.js"),
             "\n",
@@ -383,6 +380,7 @@ pub fn create_runtime_with_signals(
         crate::js_runtime::webidl::install_wave3b(scope, false);
         crate::js_runtime::webidl::install_wave4(scope, false);
         crate::js_runtime::webidl::install_wave5(scope, false);
+        crate::js_runtime::webidl::install_wave6(scope, false);
     }
 
     // All bootstrap scripts run with name "<anonymous>" so V8 stack
@@ -455,21 +453,15 @@ pub fn create_runtime_with_signals(
         crate::js_runtime::webidl::install_post_bootstrap(scope);
     }
 
-    // Hydrate persisted IndexedDB snapshot after bootstrap/cleanup and before
-    // any caller init scripts or parsed <script> tags execute.
+    // Hydrate persisted IndexedDB snapshot directly into Rust `OpState` after
+    // bootstrap/cleanup and before any caller init scripts or `<script>` tags.
     if let Some(ref idb_snapshot) = options.indexed_db {
-        if let Ok(snapshot_json) = serde_json::to_string(idb_snapshot) {
-            if let Ok(js_str_lit) = serde_json::to_string(&snapshot_json) {
-                let escaped = js_str_lit
-                    .replace('\u{2028}', "\\u2028")
-                    .replace('\u{2029}', "\\u2029");
-                let hydrate_js = format!(
-                    "globalThis.__importIndexedDB && globalThis.__importIndexedDB({escaped});"
-                );
-                if let Err(e) = runtime.execute_script("<anonymous>", hydrate_js) {
-                    tracing::warn!(error = %e, "IndexedDB snapshot hydration failed");
-                }
-            }
+        let op_state = runtime.op_state();
+        let mut op_state = op_state.borrow_mut();
+        if let Err(e) =
+            crate::js_runtime::webidl::indexeddb::import_state(&mut op_state, idb_snapshot)
+        {
+            tracing::warn!(error = %e, "IndexedDB snapshot hydration failed");
         }
     }
 
@@ -566,6 +558,7 @@ pub fn create_worker_runtime(
         crate::js_runtime::webidl::install_wave3b(scope, true);
         crate::js_runtime::webidl::install_wave4(scope, true);
         crate::js_runtime::webidl::install_wave5(scope, true);
+        crate::js_runtime::webidl::install_wave6(scope, true);
     }
 
     // Every worker bootstrap script runs with name "<anonymous>"
@@ -582,14 +575,6 @@ pub fn create_worker_runtime(
     runtime
         .execute_script("<anonymous>", include_str!("js/interfaces_bootstrap.js"))
         .expect("worker: interfaces bootstrap failed");
-
-    runtime
-        .execute_script("<anonymous>", include_str!("js/indexeddb_bootstrap.js"))
-        .expect("worker: indexeddb bootstrap failed");
-
-    runtime
-        .execute_script("<anonymous>", include_str!("js/fetch_bootstrap.js"))
-        .expect("worker: fetch bootstrap failed");
 
     runtime
         .execute_script("<anonymous>", include_str!("js/worker_bootstrap.js"))

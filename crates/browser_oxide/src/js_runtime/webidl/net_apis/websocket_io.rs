@@ -1,0 +1,326 @@
+//! Async I/O pump (`op_ws_connect`, `op_ws_recv`, `op_ws_close`) and warm-reuse
+//! teardown for native `WebSocket`.
+
+use deno_core::v8;
+
+use super::shared::{
+    arm_grace_unref, current_generation, fire_close_event, fire_message_event, fire_simple_event,
+    get_net_op, mark_grace_settled, NetApisRegistry, MAX_FRAME_BYTES, PRIV_OP_WS_CLOSE,
+    PRIV_OP_WS_CONNECT, PRIV_OP_WS_RECV,
+};
+use super::websocket::{WebSocketState, WS_CLOSED, WS_CLOSING, WS_OPEN};
+use crate::js_runtime::webidl::builder::{get_prop, v8_str};
+use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+
+pub(super) fn close_ws_id(scope: &mut v8::PinScope, ws_id: i32) {
+    if ws_id < 0 {
+        return;
+    }
+    if let Some(reg_rc) = WebIdlStore::try_clone_module_rc::<NetApisRegistry>(scope) {
+        reg_rc.borrow_mut().active_ws_ids.remove(&ws_id);
+    }
+    if let Some(close_fn) = get_net_op(scope, PRIV_OP_WS_CLOSE) {
+        let global = scope.get_current_context().global(scope);
+        let id_v = v8::Integer::new(scope, ws_id);
+        v8::tc_scope!(let tc, scope);
+        let _ = close_fn.call(tc, global.into(), &[id_v.into()]);
+    }
+}
+
+pub(super) fn start_ws_connect(
+    scope: &mut v8::PinScope,
+    ws_obj: v8::Local<v8::Object>,
+    ws_url: &str,
+) {
+    let Some(conn_fn) = get_net_op(scope, PRIV_OP_WS_CONNECT) else {
+        return;
+    };
+    let Some(url_v) = v8_str(scope, ws_url) else {
+        return;
+    };
+    let global = scope.get_current_context().global(scope);
+    v8::tc_scope!(let tc, scope);
+    if let Some(raw_p) = conn_fn.call(tc, global.into(), &[url_v.into()]) {
+        if let Ok(promise) = v8::Local::<v8::Promise>::try_from(raw_p) {
+            let grace_state = arm_grace_unref(tc, raw_p);
+            let cb_data = v8::Array::new_with_elements(tc, &[ws_obj.into(), grace_state.into()]);
+            if let (Some(on_ok), Some(on_err)) = (
+                v8::Function::builder(ws_connect_ok_cb)
+                    .length(1)
+                    .data(cb_data.into())
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
+                    .build(tc),
+                v8::Function::builder(ws_connect_err_cb)
+                    .length(1)
+                    .data(cb_data.into())
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
+                    .build(tc),
+            ) {
+                let _ = promise.then2(tc, on_ok, on_err);
+            }
+        }
+    }
+}
+
+fn schedule_ws_recv(scope: &mut v8::PinScope, ws_obj: v8::Local<v8::Object>, ws_id: i32) {
+    let Some(recv_fn) = get_net_op(scope, PRIV_OP_WS_RECV) else {
+        return;
+    };
+    let global = scope.get_current_context().global(scope);
+    let id_v = v8::Integer::new(scope, ws_id);
+    let Some(raw_p) = recv_fn.call(scope, global.into(), &[id_v.into()]) else {
+        return;
+    };
+    let Ok(promise) = v8::Local::<v8::Promise>::try_from(raw_p) else {
+        return;
+    };
+    let grace_state = arm_grace_unref(scope, raw_p);
+    let cb_data = v8::Array::new_with_elements(scope, &[ws_obj.into(), grace_state.into()]);
+    let Some(on_ok) = v8::Function::builder(ws_recv_ok_cb)
+        .length(1)
+        .data(cb_data.into())
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)
+    else {
+        return;
+    };
+    let Some(on_err) = v8::Function::builder(ws_recv_err_cb)
+        .length(1)
+        .data(cb_data.into())
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)
+    else {
+        return;
+    };
+    let _ = promise.then2(scope, on_ok, on_err);
+}
+
+fn ws_connect_ok_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    let Ok(cb_data) = v8::Local::<v8::Array>::try_from(args.data()) else {
+        return;
+    };
+    if let Some(gs) = cb_data
+        .get_index(scope, 1)
+        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
+    {
+        mark_grace_settled(scope, gs);
+    }
+    let Some(ws_obj) = cb_data
+        .get_index(scope, 0)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    else {
+        return;
+    };
+    let Some(rc) =
+        WebIdlStore::clone_rc::<WebSocketState>(scope, ws_obj.into(), InterfaceId::WebSocket)
+    else {
+        return;
+    };
+
+    let Ok(res_obj) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
+        return;
+    };
+    let ok = get_prop(scope, res_obj, "ok").is_some_and(|v| v.boolean_value(scope));
+    let id = get_prop(scope, res_obj, "id")
+        .and_then(|v| v.int32_value(scope))
+        .unwrap_or(-1);
+    let err_msg = get_prop(scope, res_obj, "error")
+        .and_then(|v| v.to_string(scope))
+        .map(|s| s.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+
+    let (stale, already_closing) = {
+        let st = rc.borrow();
+        (
+            st.generation != current_generation(scope),
+            st.ready_state >= WS_CLOSING,
+        )
+    };
+    if stale || already_closing {
+        if ok && id >= 0 {
+            close_ws_id(scope, id);
+        }
+        return;
+    }
+
+    if ok && id >= 0 {
+        {
+            let mut st = rc.borrow_mut();
+            st.ws_id = id;
+            st.ready_state = WS_OPEN;
+        }
+        if let Some(reg_rc) = WebIdlStore::try_clone_module_rc::<NetApisRegistry>(scope) {
+            reg_rc.borrow_mut().active_ws_ids.insert(id);
+        }
+        fire_simple_event(scope, ws_obj, "open");
+        let still_open = rc.borrow().ready_state == WS_OPEN;
+        if still_open {
+            schedule_ws_recv(scope, ws_obj, id);
+        }
+    } else {
+        rc.borrow_mut().ready_state = WS_CLOSED;
+        fire_simple_event(scope, ws_obj, "error");
+        fire_close_event(scope, ws_obj, false, 1006, &err_msg);
+    }
+}
+
+fn ws_connect_err_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    let Ok(cb_data) = v8::Local::<v8::Array>::try_from(args.data()) else {
+        return;
+    };
+    if let Some(gs) = cb_data
+        .get_index(scope, 1)
+        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
+    {
+        mark_grace_settled(scope, gs);
+    }
+    let Some(ws_obj) = cb_data
+        .get_index(scope, 0)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    else {
+        return;
+    };
+    let Some(rc) =
+        WebIdlStore::clone_rc::<WebSocketState>(scope, ws_obj.into(), InterfaceId::WebSocket)
+    else {
+        return;
+    };
+    let should_fire = {
+        let mut st = rc.borrow_mut();
+        if st.generation != current_generation(scope) || st.ready_state >= WS_CLOSING {
+            false
+        } else {
+            st.ready_state = WS_CLOSED;
+            true
+        }
+    };
+    if should_fire {
+        fire_simple_event(scope, ws_obj, "error");
+        fire_close_event(scope, ws_obj, false, 1006, "");
+    }
+}
+
+fn ws_recv_ok_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    let Ok(cb_data) = v8::Local::<v8::Array>::try_from(args.data()) else {
+        return;
+    };
+    if let Some(gs) = cb_data
+        .get_index(scope, 1)
+        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
+    {
+        mark_grace_settled(scope, gs);
+    }
+    let Some(ws_obj) = cb_data
+        .get_index(scope, 0)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    else {
+        return;
+    };
+    let Some(rc) =
+        WebIdlStore::clone_rc::<WebSocketState>(scope, ws_obj.into(), InterfaceId::WebSocket)
+    else {
+        return;
+    };
+    let (ws_id, origin, active) = {
+        let st = rc.borrow();
+        (
+            st.ws_id,
+            st.origin.clone(),
+            st.generation == current_generation(scope) && st.ready_state == WS_OPEN,
+        )
+    };
+    if !active {
+        return;
+    }
+
+    let msg = args
+        .get(0)
+        .to_string(scope)
+        .map(|s| s.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+    if msg.is_empty() {
+        {
+            let mut st = rc.borrow_mut();
+            st.ready_state = WS_CLOSED;
+            st.ws_id = -1;
+        }
+        close_ws_id(scope, ws_id);
+        fire_close_event(scope, ws_obj, true, 1000, "");
+        return;
+    }
+
+    if msg.len() <= MAX_FRAME_BYTES {
+        if let Some(dv) = v8_str(scope, &msg) {
+            fire_message_event(scope, ws_obj, "message", dv.into(), &origin, "");
+        }
+    }
+
+    let still_open = {
+        let st = rc.borrow();
+        st.generation == current_generation(scope) && st.ready_state == WS_OPEN && st.ws_id >= 0
+    };
+    if still_open {
+        schedule_ws_recv(scope, ws_obj, ws_id);
+    }
+}
+
+fn ws_recv_err_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    let Ok(cb_data) = v8::Local::<v8::Array>::try_from(args.data()) else {
+        return;
+    };
+    if let Some(gs) = cb_data
+        .get_index(scope, 1)
+        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
+    {
+        mark_grace_settled(scope, gs);
+    }
+    let Some(ws_obj) = cb_data
+        .get_index(scope, 0)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    else {
+        return;
+    };
+    let Some(rc) =
+        WebIdlStore::clone_rc::<WebSocketState>(scope, ws_obj.into(), InterfaceId::WebSocket)
+    else {
+        return;
+    };
+    let ws_id = {
+        let mut st = rc.borrow_mut();
+        if st.generation != current_generation(scope) || st.ready_state >= WS_CLOSING {
+            return;
+        }
+        st.ready_state = WS_CLOSED;
+        let id = st.ws_id;
+        st.ws_id = -1;
+        id
+    };
+    close_ws_id(scope, ws_id);
+    fire_simple_event(scope, ws_obj, "error");
+    fire_close_event(scope, ws_obj, false, 1006, "");
+}
+
+pub(super) fn reset_for_reuse(scope: &mut v8::PinScope) {
+    let ids: Vec<i32> = WebIdlStore::try_clone_module_rc::<NetApisRegistry>(scope)
+        .map(|rc| rc.borrow_mut().active_ws_ids.drain().collect())
+        .unwrap_or_default();
+    for id in ids {
+        close_ws_id(scope, id);
+    }
+}

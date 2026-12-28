@@ -1885,12 +1885,12 @@
         };
         const _toMask = [
             // Window-bootstrap-defined classes
-            'Bluetooth', 'StorageManager', 'SharedWorker',
+            'Bluetooth', 'SharedWorker',
             'WorkerGlobalScope', 'NetworkInformation', 'MediaDevices',
             'ServiceWorkerContainer', 'Permissions', 'PermissionStatus',
             'Notification', 'Clipboard', 'CredentialsContainer',
             'PresentationConnection', 'XRSystem', 'GPUAdapter',
-            'AudioWorkletNode', 'Worker', 'BroadcastChannel',
+            'AudioWorkletNode', 'Worker',
             'MediaRecorder', 'MediaSource', 'MediaSession',
             // JS HTML*Element tag subclasses
             'HTMLDivElement', 'HTMLSpanElement', 'HTMLParagraphElement',

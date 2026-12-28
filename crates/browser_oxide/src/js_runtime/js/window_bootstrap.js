@@ -11,12 +11,16 @@
             _browser_oxide.__cspViolations = [];
             return v;
         },
-        __exportIndexedDB: typeof globalThis.__exportIndexedDB === "function"
-            ? globalThis.__exportIndexedDB
-            : null,
-        __importIndexedDB: typeof globalThis.__importIndexedDB === "function"
-            ? globalThis.__importIndexedDB
-            : null,
+        __exportIndexedDB: () => (
+            typeof globalThis.__exportIndexedDB === "function"
+                ? globalThis.__exportIndexedDB()
+                : '{"version":1,"databases":[]}'
+        ),
+        __importIndexedDB: (input) => (
+            typeof globalThis.__importIndexedDB === "function"
+                ? globalThis.__importIndexedDB(input)
+                : false
+        ),
     };
     Object.defineProperty(globalThis, '_browser_oxide', { value: _browser_oxide, configurable: true, enumerable: false, writable: true });
 
@@ -831,35 +835,20 @@
     globalThis.Keyboard = Keyboard;
     const _navKeyboard = new Keyboard();
 
-    class StorageManager {}
-    Object.defineProperty(StorageManager.prototype, Symbol.toStringTag, {
-        value: "StorageManager", configurable: true,
-    });
-    StorageManager.prototype.estimate = ({
-        estimate() {
-            // Real Chrome on modern macOS/Windows desktops reports ~60% of
-            // free disk as quota. ~120 GB is a typical-disk plausible value
-            // — the previous 1 GB constant differs from real Chrome, whose
-            // quota is always many tens of GB. Usage breakdown matches
-            // Chrome's documented `usageDetails` shape so iteration probes
-            // (e.g. `for (k in details)`) see the same key set.
-            return Promise.resolve({
-                quota: 128849018880,                 // ~120 GB
-                usage: 0,
-                usageDetails: { indexedDB: 0, caches: 0, serviceWorkerRegistrations: 0 },
-            });
-        }
-    }).estimate;
-    _maskFunction(StorageManager.prototype.estimate, 'estimate');
-
-    StorageManager.prototype.persist = ({ persist() { return Promise.resolve(false); } }).persist;
-    _maskFunction(StorageManager.prototype.persist, 'persist');
-
-    StorageManager.prototype.persisted = ({ persisted() { return Promise.resolve(false); } }).persisted;
-    _maskFunction(StorageManager.prototype.persisted, 'persisted');
-
-    globalThis.StorageManager = StorageManager;
-    const _navStorage = Object.create(StorageManager.prototype);
+    // Native `StorageManager` (`navigator.storage`) is installed by
+    // `webidl::cache_storage` (Wave 6). Capture the getter hook (non-snapshot)
+    // or expose a one-shot binder (snapshot build, invoked + deleted post-restore).
+    let _getStorageManager = typeof globalThis.__bo_get_storage_manager === "function"
+        ? globalThis.__bo_get_storage_manager
+        : null;
+    if (_getStorageManager) {
+        try { delete globalThis.__bo_get_storage_manager; } catch (_) {}
+    } else {
+        Object.defineProperty(globalThis, "__bo_bind_storage_manager", {
+            value: (fn) => { _getStorageManager = fn; },
+            configurable: true, enumerable: false, writable: true,
+        });
+    }
 
     class ServiceWorkerContainer extends EventTarget {
         constructor() {
@@ -1064,7 +1053,7 @@
     Object.defineProperty(_NavProto, 'hid', { get: () => _secure() ? _navHid : undefined, enumerable: false, configurable: true });
     Object.defineProperty(_NavProto, 'keyboard', { get: () => _secure() ? _navKeyboard : undefined, enumerable: false, configurable: true });
     Object.defineProperty(_NavProto, 'locks', { get: () => _secure() ? _navLocks : undefined, enumerable: false, configurable: true });
-    Object.defineProperty(_NavProto, 'storage', { get: () => _secure() ? _navStorage : undefined, enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'storage', { get: () => (_secure() && _getStorageManager ? _getStorageManager() : undefined), enumerable: false, configurable: true });
     Object.defineProperty(_NavProto, 'serviceWorker', { get: () => _secure() ? _navServiceWorker : undefined, enumerable: false, configurable: true });
     Object.defineProperty(_NavProto, 'clipboard', { get: () => _secure() ? _navClipboard : undefined, enumerable: false, configurable: true });
     Object.defineProperty(_NavProto, 'geolocation', { get: () => _navGeolocation, enumerable: false, configurable: true });
@@ -1955,37 +1944,9 @@
         };
     }
 
-    if (!globalThis.BroadcastChannel) {
-        globalThis.BroadcastChannel = class BroadcastChannel extends EventTarget {
-            constructor(name) { super(); this.name = name; this.onmessage = null; this.onmessageerror = null; }
-            postMessage() {}
-            close() {}
-        };
-    }
-
-    // MessagePort and MessageChannel are implemented natively in
-    // `webidl::messaging` (Wave 2, with macrotask delivery for React 18).
-
-    if (!globalThis.EventSource) {
-        globalThis.EventSource = class EventSource extends EventTarget {
-            static CONNECTING = 0;
-            static OPEN = 1;
-            static CLOSED = 2;
-            constructor(url) {
-                super();
-                this.url = String(url);
-                this.readyState = 0;
-                this.withCredentials = false;
-                this.onopen = null;
-                this.onmessage = null;
-                this.onerror = null;
-            }
-            close() { this.readyState = 2; }
-        };
-    }
-
-    // CompressionStream / DecompressionStream are implemented natively in
-    // `webidl::streams::compression` (Wave 4, [Exposed=(Window,Worker)]).
+    // BroadcastChannel and EventSource (Wave 6), MessagePort and MessageChannel
+    // (Wave 2), and CompressionStream/DecompressionStream (Wave 4) are
+    // implemented natively in `webidl` ([Exposed=(Window,Worker)]).
     // end batch 2
 
     // SpeechSynthesis + SpeechSynthesisUtterance + SpeechSynthesisVoice +
@@ -2290,343 +2251,9 @@
     // requestIdleCallback/cancelIdleCallback (Wave 5), and getComputedStyle
     // (Wave 3A) are installed natively in `webidl`.
 
-    // XMLHttpRequest stub (built on fetch)
-    // XMLHttpRequest — must extend EventTarget and expose the full Chrome
-    // shape. Some scripts monkey-patch `XMLHttpRequest.prototype.send`
-    // and walk computed-name chains through the instance, so any missing
-    // property (upload, responseType, withCredentials, timeout, response,
-    // responseXML, abort, dispatchEvent, etc.) surfaces as
-    //   `obj[<computed>.<computed>.<computed>.<computed>] is not a function`
-    // during their execution.
-    globalThis.XMLHttpRequest = class XMLHttpRequest extends EventTarget {
-        constructor() {
-            super();
-            this.readyState = 0;
-            this.status = 0;
-            this.statusText = "";
-            this.responseText = "";
-            this.responseXML = null;
-            this.response = "";
-            this.responseType = "";
-            this.responseURL = "";
-            this.withCredentials = false;
-            this.timeout = 0;
-            this._method = "GET";
-            this._url = "";
-            this._async = true;
-            this._headers = {};
-            this._respHeaders = {};
-            this._aborted = false;
-            // Event handler properties — match Chrome's XHR interface.
-            this.onreadystatechange = null;
-            this.onload = null;
-            this.onloadstart = null;
-            this.onloadend = null;
-            this.onerror = null;
-            this.onabort = null;
-            this.ontimeout = null;
-            this.onprogress = null;
-            // upload — XMLHttpRequestUpload, also an EventTarget.
-            const _XHRU = class XMLHttpRequestUpload extends EventTarget {
-                constructor() {
-                    super();
-                    this.onload = null;
-                    this.onloadstart = null;
-                    this.onloadend = null;
-                    this.onerror = null;
-                    this.onabort = null;
-                    this.ontimeout = null;
-                    this.onprogress = null;
-                }
-            };
-            Object.defineProperty(_XHRU.prototype, Symbol.toStringTag, { value: "XMLHttpRequestUpload", configurable: true });
-            this.upload = new _XHRU();
-        }
-        static UNSENT = 0;
-        static OPENED = 1;
-        static HEADERS_RECEIVED = 2;
-        static LOADING = 3;
-        static DONE = 4;
-        open(method, url, async = true, user, password) {
-            console.log(`[XHR] open ${method} ${url}`);
-            this._method = String(method || "GET").toUpperCase();
-            let urlStr = String(url || "");
-            if (urlStr && !urlStr.startsWith('http') && !urlStr.startsWith('data:') && !urlStr.startsWith('blob:')) {
-                try {
-                    let base = globalThis.location ? globalThis.location.href : 'about:blank';
-                    if (base === 'about:blank' || base === 'javascript:;' || base === '') {
-                        try { base = globalThis.parent.location.href; } catch(e) {}
-                    }
-                    const old = urlStr;
-                    urlStr = new URL(urlStr, base).href;
-                } catch(e) {
-                }
-            }
-            this._url = urlStr;
-            this._async = async !== false;
-            this._headers = {};
-            this._respHeaders = {};
-            this._aborted = false;
-            this.readyState = 1;
-            this.status = 0;
-            this.statusText = "";
-            this.responseText = "";
-            this.response = "";
-            this.responseURL = "";
-            try {
-                const ev = new Event("readystatechange");
-                if (typeof this.dispatchEvent === 'function') this.dispatchEvent(ev);
-                if (this.onreadystatechange) this.onreadystatechange.call(this, ev);
-            } catch {}
-        }
-        setRequestHeader(name, value) {
-            this._headers[String(name)] = String(value);
-        }
-        overrideMimeType(mime) { this._overrideMime = String(mime); }
-        send(body) {
-            console.log(`[XHR] send ${this._method} ${this._url}`);
-            const xhr = this;
-            if (xhr._aborted) return;
-            const fireEvent = (type) => {
-                try {
-                    const ev = new Event(type);
-                    if (typeof xhr.dispatchEvent === 'function') xhr.dispatchEvent(ev);
-                    const handler = xhr['on' + type];
-                    if (typeof handler === 'function') handler.call(xhr, ev);
-                } catch {}
-            };
-
-            // Encode body for the sync op (marker-prefixed like op_fetch).
-            let bodyEncoded = '';
-            if (body !== null && body !== undefined) {
-                if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
-                    const bytes = body instanceof ArrayBuffer
-                        ? new Uint8Array(body)
-                        : new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
-                    let bin = '';
-                    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-                    bodyEncoded = 'b:' + btoa(bin);
-                } else if (typeof FormData !== 'undefined' && body instanceof FormData) {
-                    // Same multipart serialization
-                    // the fetch path does — XHR.send(formData) must produce a real
-                    // multipart/form-data body with a boundary, and the browser sets
-                    // the Content-Type itself (overriding any setRequestHeader). Used
-                    // by challenge scripts that POST proofs via
-                    // synchronous XHR.
-                    const boundary = '----browserOxideFormBoundary' +
-                        Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
-                    let mp = '';
-                    body.forEach((value, name) => {
-                        mp += '--' + boundary + '\r\n';
-                        if (typeof Blob !== 'undefined' && value instanceof Blob) {
-                            mp += 'Content-Disposition: form-data; name="' + name + '"; filename="' +
-                                (value.name || 'blob') + '"\r\n';
-                            mp += 'Content-Type: ' + (value.type || 'application/octet-stream') + '\r\n\r\n';
-                            mp += String(value) + '\r\n';
-                        } else {
-                            mp += 'Content-Disposition: form-data; name="' + name + '"\r\n\r\n';
-                            mp += String(value) + '\r\n';
-                        }
-                    });
-                    mp += '--' + boundary + '--\r\n';
-                    bodyEncoded = 's:' + mp;
-                    // Force the browser-controlled Content-Type (drop any prior variant).
-                    for (const k of Object.keys(xhr._headers)) {
-                        if (k.toLowerCase() === 'content-type') delete xhr._headers[k];
-                    }
-                    xhr._headers['Content-Type'] = 'multipart/form-data; boundary=' + boundary;
-                } else if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
-                    bodyEncoded = 's:' + body.toString();
-                    const hasCT = Object.keys(xhr._headers).some((k) => k.toLowerCase() === 'content-type');
-                    if (!hasCT) xhr._headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
-                } else {
-                    bodyEncoded = 's:' + String(body);
-                }
-            }
-
-            // For synchronous XHR (async=false) — required by scripts that call
-            // xhr.open('POST', url, false) + xhr.send() and read xhr.status immediately
-            // after send() returns. The async fetch() path can never satisfy this because
-            // it requires V8 to yield, which doesn't happen when a proof-of-work busy-wait is running.
-            if (!xhr._async && typeof ops !== 'undefined' && typeof ops.op_net_xhr_sync === 'function') {
-                const startTime = performance.now();
-                try {
-                    const origin = (globalThis.location && globalThis.location.origin !== 'null')
-                        ? globalThis.location.origin : '';
-                    const headersJson = JSON.stringify(
-                        Object.entries(xhr._headers).map(([k, v]) => [k, String(v)])
-                    );
-                    const resultJson = ops.op_net_xhr_sync(
-                        xhr._url, xhr._method, headersJson, bodyEncoded, origin
-                    );
-                    const result = JSON.parse(resultJson);
-                    
-                    const _internalEntries = _browser_oxide.__perfResourceEntries;
-                    if (_internalEntries) {
-                        _internalEntries.push({ url: xhr._url, type: "xmlhttprequest", startTime, duration: performance.now() - startTime, size: result.body ? result.body.length : 0 });
-                    }
-                    
-                    xhr.status = result.status || 0;
-                    xhr.statusText = '';
-                    xhr.responseURL = result.url || xhr._url;
-                    if (Array.isArray(result.headers)) {
-                        for (const [k, v] of result.headers) {
-                            xhr._respHeaders[String(k).toLowerCase()] = String(v);
-                        }
-                    }
-                    xhr.responseText = result.body || '';
-                    xhr.response = xhr.responseText;
-                    xhr.readyState = 2; fireEvent('readystatechange');
-                    xhr.readyState = 3; fireEvent('readystatechange');
-                    xhr.readyState = 4; fireEvent('readystatechange');
-                    fireEvent('load');
-                    fireEvent('loadend');
-                } catch(e) {
-                    xhr.readyState = 4;
-                    fireEvent('readystatechange');
-                    fireEvent('error');
-                    fireEvent('loadend');
-                }
-                return;
-            }
-
-            // Fallback: async fetch() path (used only when op_net_xhr_sync is unavailable).
-            fireEvent('loadstart');
-            fetch(xhr._url, {
-                method: xhr._method,
-                headers: xhr._headers,
-                body,
-                credentials: xhr.withCredentials ? 'include' : 'same-origin',
-            })
-                .then(async (resp) => {
-                    const _internalEntries = _browser_oxide.__perfResourceEntries;
-                    if (_internalEntries && _internalEntries.length > 0) {
-                        _internalEntries[_internalEntries.length - 1].type = "xmlhttprequest";
-                    }
-                    if (xhr._aborted) return;
-                    xhr.status = resp.status;
-                    xhr.statusText = resp.statusText || "";
-                    xhr.responseURL = resp.url || xhr._url;
-                    try {
-                        if (resp.headers && typeof resp.headers.forEach === 'function') {
-                            resp.headers.forEach((v, k) => { xhr._respHeaders[String(k).toLowerCase()] = String(v); });
-                        }
-                    } catch {}
-                    xhr.readyState = 2;
-                    fireEvent('readystatechange');
-                    xhr.readyState = 3;
-                    fireEvent('readystatechange');
-                    xhr.responseText = await resp.text();
-                    xhr.response = xhr.responseText;
-                    xhr.readyState = 4;
-                    fireEvent('readystatechange');
-                    fireEvent('load');
-                    fireEvent('loadend');
-                })
-                .catch((e) => {
-                    if (xhr._aborted) return;
-                    xhr.readyState = 4;
-                    fireEvent('readystatechange');
-                    fireEvent('error');
-                    fireEvent('loadend');
-                });
-        }
-        abort() {
-            this._aborted = true;
-            this.readyState = 0;
-            try {
-                const ev = new Event("abort");
-                if (typeof this.dispatchEvent === 'function') this.dispatchEvent(ev);
-                if (this.onabort) this.onabort.call(this, ev);
-            } catch {}
-        }
-        getResponseHeader(name) {
-            return this._respHeaders[String(name).toLowerCase()] || null;
-        }
-        getAllResponseHeaders() {
-            return Object.entries(this._respHeaders)
-                .map(([k, v]) => `${k}: ${v}`)
-                .join("\r\n");
-        }
-    };
-    Object.defineProperty(globalThis.XMLHttpRequest.prototype, Symbol.toStringTag, { value: "XMLHttpRequest", configurable: true });
-
-    // WebSocket — real connections via tokio-tungstenite ops
-    globalThis.WebSocket = class WebSocket extends EventTarget {
-        static CONNECTING = 0;
-        static OPEN = 1;
-        static CLOSING = 2;
-        static CLOSED = 3;
-        constructor(url, protocols) {
-            super();
-            this.url = url;
-            this.readyState = WebSocket.CONNECTING;
-            this.onopen = null;
-            this.onmessage = null;
-            this.onclose = null;
-            this.onerror = null;
-            this._wsId = -1;
-
-            // Connect asynchronously
-            ops.op_ws_connect(String(url)).then((result) => {
-                if (result.ok) {
-                    this._wsId = result.id;
-                    this.readyState = WebSocket.OPEN;
-                    if (this.onopen) this.onopen(new Event("open"));
-                    // Start receive loop
-                    this._pollMessages();
-                } else {
-                    this.readyState = WebSocket.CLOSED;
-                    if (this.onerror) this.onerror(new Event("error"));
-                    if (this.onclose) this.onclose(new CloseEvent("close", { code: 1006, reason: result.error }));
-                }
-            }).catch((e) => {
-                this.readyState = WebSocket.CLOSED;
-                if (this.onerror) this.onerror(new Event("error"));
-            });
-        }
-        async _pollMessages() {
-            while (this.readyState === WebSocket.OPEN && this._wsId >= 0) {
-                try {
-                    const msg = await ops.op_ws_recv(this._wsId);
-                    if (!msg && msg !== "") {
-                        // Connection closed
-                        this.readyState = WebSocket.CLOSED;
-                        if (this.onclose) this.onclose(new CloseEvent("close", { code: 1000 }));
-                        break;
-                    }
-                    if (msg !== "" && this.onmessage) {
-                        this.onmessage(new MessageEvent("message", { data: msg }));
-                    }
-                } catch (e) {
-                    this.readyState = WebSocket.CLOSED;
-                    if (this.onerror) this.onerror(new Event("error"));
-                    break;
-                }
-            }
-        }
-        send(data) {
-            if (this.readyState === WebSocket.OPEN && this._wsId >= 0) {
-                ops.op_ws_send(this._wsId, String(data));
-            }
-        }
-        close(code, reason) {
-            if (this._wsId >= 0) {
-                ops.op_ws_close(this._wsId);
-                this._wsId = -1;
-            }
-            this.readyState = WebSocket.CLOSED;
-            if (this.onclose) this.onclose(new CloseEvent("close", { code: code || 1000, reason: reason || "" }));
-        }
-        get bufferedAmount() { return 0; }
-        get extensions() { return ""; }
-        get protocol() { return ""; }
-        get binaryType() { return "blob"; }
-        set binaryType(v) {}
-    };
-
-    // CloseEvent (Wave 5), History (Wave 2), and MediaQueryList* (Wave 3A) are
-    // implemented natively in `webidl`.
+    // XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest, and
+    // WebSocket (Wave 6), CloseEvent (Wave 5), History (Wave 2), and
+    // MediaQueryList* (Wave 3A) are implemented natively in `webidl`.
 
         // --- window.open/close/postMessage ---
         globalThis.open = ({ open(url, target, features) { return null; } }).open;
@@ -2746,8 +2373,8 @@
 
     // Blob and File are installed natively by `webidl::blob` ahead of bootstrap.
     // OffscreenCanvas is installed canonically by `canvas_bootstrap.js`.
-    // IndexedDB (including __exportIndexedDB / __importIndexedDB) is installed by
-    // js/indexeddb_bootstrap.js and mirrored onto _browser_oxide at the top of this file.
+    // IndexedDB (including __exportIndexedDB / __importIndexedDB) is installed
+    // natively by `webidl::indexeddb` (Wave 6) and forwarded via `_browser_oxide`.
 
     // ================================================================
     // WebRTC leak prevention — block real IP exposure via ICE candidates
@@ -3140,11 +2767,10 @@
     if (navigator.permissions) _maskAsNative(navigator.permissions, 'query');
     if (navigator.mediaDevices) _maskAsNative(navigator.mediaDevices, 'enumerateDevices');
     if (navigator.clipboard) _maskAsNative(navigator.clipboard, 'readText', 'writeText');
-    if (navigator.storage) _maskAsNative(navigator.storage, 'estimate');
     if (navigator.serviceWorker) _maskAsNative(navigator.serviceWorker, 'register', 'getRegistrations', 'getRegistration', 'startMessages');
 
     // Mask window methods
-    _maskAsNative(globalThis, 'fetch', 'alert', 'confirm', 'prompt', 'open', 'close',
+    _maskAsNative(globalThis, 'alert', 'confirm', 'prompt', 'open', 'close',
         'scrollTo', 'scroll', 'scrollBy',
         'postMessage', 'requestIdleCallback', 'atob', 'btoa');
 
@@ -3842,78 +3468,10 @@
     //
     // ================================================================
 
-    // (1) globalThis.caches — CacheStorage (Service Worker spec)
-    // Spec: https://w3c.github.io/ServiceWorker/#cachestorage
-    // [SecureContext] — undefined on insecure contexts. Phase 7.
-    if (_secure() && typeof globalThis.caches === "undefined") {
-        class CacheStorage {
-            match(_request, _options) { return Promise.resolve(undefined); }
-            has(_cacheName) { return Promise.resolve(false); }
-            open(_cacheName) {
-                return Promise.resolve({
-                    match() { return Promise.resolve(undefined); },
-                    matchAll() { return Promise.resolve([]); },
-                    add() { return Promise.reject(new TypeError("Cache.add not supported")); },
-                    addAll() { return Promise.reject(new TypeError("Cache.addAll not supported")); },
-                    put() { return Promise.reject(new TypeError("Cache.put not supported")); },
-                    delete() { return Promise.resolve(false); },
-                    keys() { return Promise.resolve([]); },
-                });
-            }
-            delete(_cacheName) { return Promise.resolve(false); }
-            keys() { return Promise.resolve([]); }
-        }
-        Object.defineProperty(CacheStorage.prototype, Symbol.toStringTag, {
-            value: "CacheStorage", configurable: true,
-        });
-        globalThis.CacheStorage = CacheStorage;
-        Object.defineProperty(globalThis, "caches", {
-            value: new CacheStorage(), configurable: true, enumerable: true, writable: false,
-        });
-    }
-
-    // (2) globalThis.cookieStore — async Cookie Store API
-    // Spec: https://wicg.github.io/cookie-store/
-    // [SecureContext] — undefined on insecure contexts. Phase 7.
-    // Real Chrome exposes a CookieStore INSTANCE on globalThis (not a
-    // constructor) when secure. Our prior `_illegalCtor("CookieStore")`
-    // from interfaces_bootstrap is replaced unconditionally so the
-    // *constructor* exists on globalThis as a real class — but the
-    // instance binding `globalThis.cookieStore` is gated on secure.
-    {
-        // Real Chrome's CookieStore is [Exposed] but has no public
-        // constructor — `new CookieStore()` throws "Failed to construct
-        // 'CookieStore': Illegal constructor". We mirror that, while
-        // still being able to materialise the `globalThis.cookieStore`
-        // instance via a private symbol that's only known to this file.
-        const _internalBuild = Symbol("CookieStore.internalBuild");
-        class CookieStore extends EventTarget {
-            constructor(token) {
-                super();
-                if (token !== _internalBuild) {
-                    throw new TypeError(
-                        "Failed to construct 'CookieStore': Illegal constructor"
-                    );
-                }
-            }
-            get(_name) { return Promise.resolve(null); }
-            getAll(_name) { return Promise.resolve([]); }
-            set(_optionsOrName, _value) { return Promise.resolve(); }
-            delete(_optionsOrName) { return Promise.resolve(); }
-        }
-        Object.defineProperty(CookieStore.prototype, Symbol.toStringTag, {
-            value: "CookieStore", configurable: true,
-        });
-        // Override the earlier _illegalCtor binding from interfaces_bootstrap.
-        Object.defineProperty(globalThis, "CookieStore", {
-            value: CookieStore, configurable: true, writable: true,
-        });
-        if (_secure()) {
-            Object.defineProperty(globalThis, "cookieStore", {
-                value: new CookieStore(_internalBuild), configurable: true, enumerable: true,
-            });
-        }
-    }
+    // (1)-(2) Cache, CacheStorage (`globalThis.caches`), StorageManager
+    // (`navigator.storage`), CookieStore (`globalThis.cookieStore`), and
+    // CookieChangeEvent are implemented natively in `webidl::cache_storage`
+    // (Wave 6, with `[SecureContext]` gating).
 
     // (3) EventCounts class backing native `Performance.prototype.eventCounts`
     // (populated lazily in Rust with Chrome's 36 pre-populated EventTypeNames).
@@ -4367,8 +3925,8 @@
         });
     }
 
-    // fetch(), Headers, Request, Response are now provided by fetch_bootstrap.js
-    // (wired to real net::HttpClient via op_fetch)
+    // fetch() (Wave 6) and Headers/Request/Response (Wave 1) are implemented
+    // natively in `webidl` (wired to real net::HttpClient via op_fetch).
 
     // NOTE: secure-context API gating is split:
     // - Navigator getters (mediaDevices, clipboard, ...) lazily check

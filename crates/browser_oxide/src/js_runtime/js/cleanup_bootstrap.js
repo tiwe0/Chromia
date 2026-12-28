@@ -31,7 +31,8 @@
                 "CSSPseudoElement",
                 "ApplePaySession", "AuthenticatorAssertionResponse",
                 "AuthenticatorAttestationResponse", "AuthenticatorResponse",
-                "BatteryManager", "Bluetooth", "CacheStorage", "CookieStore",
+                "BatteryManager", "Bluetooth", "Cache", "CacheStorage",
+                "CookieChangeEvent", "CookieStore",
                 "Credential", "CredentialsContainer", "DevicePosture",
                 "FederatedCredential", "FileSystemDirectoryHandle",
                 "FileSystemFileHandle", "FileSystemHandle",
@@ -60,6 +61,12 @@
             // zero JS Proxy).
             if (typeof globalThis.__bo_crypto_set_secure === 'function') {
                 globalThis.__bo_crypto_set_secure(false);
+            }
+            // Native Cache/Storage/CookieStore `[SecureContext]` gating (Wave 6):
+            // strips Cache, CacheStorage, caches, StorageManager, CookieStore,
+            // CookieChangeEvent, cookieStore cleanly in Rust.
+            if (typeof globalThis.__bo_storage_set_secure === 'function') {
+                globalThis.__bo_storage_set_secure(false);
             }
         }
     } catch (_e) { /* secure-context cleanup is best-effort */ }
@@ -399,20 +406,19 @@
             } catch (_e) {}
 
             // JS-defined globals that must serialize as `[native code]`
-            // (Wave 1/2/3A/3B/4/5 native V8 WebIDL constructors & globals are already native).
+            // (Wave 1/2/3A/3B/4/5/6 native V8 WebIDL constructors & globals are already native).
             const _sfcNames = [
                 ['webkitMediaStream', 'MediaStream'],
                 ['webkitRTCPeerConnection', 'RTCPeerConnection'],
-                'fetch', 'OffscreenCanvas',
-                'Bluetooth', 'StorageManager', 'scrollTo', 'scroll', 'scrollBy',
+                'OffscreenCanvas',
+                'Bluetooth', 'scrollTo', 'scroll', 'scrollBy',
                 'Worker', 'SharedWorker', 'ServiceWorker', 'WorkerGlobalScope',
                 'DedicatedWorkerGlobalScope', 'SharedWorkerGlobalScope',
                 'WorkerNavigator', 'WorkerLocation',
-                'ReportingObserver', 'BroadcastChannel', 'EventSource',
+                'ReportingObserver',
                 'FileList', 'RTCPeerConnection', 'PressureObserver',
                 'InputDeviceCapabilities', 'MediaSession',
-                'EyeDropper', 'XMLHttpRequest', 'XMLHttpRequestUpload',
-                'WebSocket', 'Notification', 'Image', 'Audio',
+                'EyeDropper', 'Notification', 'Image', 'Audio',
                 'reportError', 'MediaStream',
                 'MediaStreamTrack', 'MediaRecorder',
                 // WebGL / Canvas context constructors
@@ -495,7 +501,6 @@
         '__browser_oxide',
         '__syncCookiesFromNet',
         '__documentReadyState',
-        '__drainCspViolations',
         '__onNodeInserted',
         '__errors',
         '__bo_notify_mo',
@@ -511,6 +516,9 @@
         '__bo_cssom_factories',
         '__bo_bind_cssom_factories',
         '__bo_crypto_set_secure',
+        '__bo_get_storage_manager',
+        '__bo_bind_storage_manager',
+        '__bo_storage_set_secure',
         '__bo_wire_serialize',
         '__bo_wire_deserialize',
         '__bo_bind_wire_serialize',
@@ -559,6 +567,7 @@
             'OfflineAudioCompletionEvent', 'webkitAudioContext', 'webkitOfflineAudioContext',
             'SpeechSynthesis', 'SpeechSynthesisUtterance', 'SpeechSynthesisVoice',
             'SpeechSynthesisEvent', 'speechSynthesis',
+            'CookieStore', 'CookieChangeEvent', 'cookieStore',
             'PermissionStatus', 'Screen', 'ScreenOrientation', 'VisualViewport',
             'ViewTransition', 'Highlight', 'HighlightRegistry',
             // Hardware/Media (not allowed in workers)

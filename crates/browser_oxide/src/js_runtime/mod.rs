@@ -392,14 +392,9 @@ impl BrowserJsRuntime {
 
     /// Export all in-memory IndexedDB databases, stores, indexes, and records as JSON.
     pub fn export_indexed_db(&mut self) -> Result<serde_json::Value, deno_core::error::AnyError> {
-        let raw = self.execute_script(
-            "typeof globalThis.__exportIndexedDB === 'function' ? globalThis.__exportIndexedDB() : '{\"version\":1,\"databases\":[]}'",
-            None,
-        )?;
-        let val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
-            deno_core::error::AnyError::msg(format!("failed to parse IndexedDB snapshot: {e}"))
-        })?;
-        Ok(val)
+        let state = self.inner.op_state();
+        let state = state.borrow();
+        Ok(webidl::indexeddb::export_state(&state))
     }
 
     /// Import a serialized IndexedDB JSON snapshot into the runtime, replacing any
@@ -408,23 +403,11 @@ impl BrowserJsRuntime {
         &mut self,
         snapshot: &serde_json::Value,
     ) -> Result<(), deno_core::error::AnyError> {
-        let snapshot_json = serde_json::to_string(snapshot).map_err(|e| {
-            deno_core::error::AnyError::msg(format!("failed to serialize IndexedDB snapshot: {e}"))
-        })?;
-        let js_str_lit = serde_json::to_string(&snapshot_json)
-            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?
-            .replace('\u{2028}', "\\u2028")
-            .replace('\u{2029}', "\\u2029");
-        let code = format!(
-            "typeof globalThis.__importIndexedDB === 'function' ? String(globalThis.__importIndexedDB({js_str_lit})) : 'false'"
-        );
-        let ok = self.execute_script(&code, None)?;
-        if ok != "true" {
-            return Err(deno_core::error::AnyError::msg(
-                "IndexedDB import hook rejected snapshot",
-            ));
-        }
-        Ok(())
+        let state = self.inner.op_state();
+        let mut state = state.borrow_mut();
+        webidl::indexeddb::import_state(&mut state, snapshot).map_err(|msg| {
+            deno_core::error::AnyError::msg(format!("IndexedDB import rejected snapshot: {msg}"))
+        })
     }
 
     /// Get the inner deno_core JsRuntime.

@@ -81,22 +81,6 @@ pub(crate) fn get_private_obj<'s>(
     v8::Local::<v8::Object>::try_from(val).ok()
 }
 
-/// Look up `Symbol.for(key)` in the JS global symbol registry via V8 API
-/// (no JS eval; guaranteed to match JS `Symbol.for(key)`).
-pub(crate) fn js_symbol_for<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    key: &str,
-) -> Option<v8::Local<'s, v8::Symbol>> {
-    let global = scope.get_current_context().global(scope);
-    let sym_ctor_val = get_prop(scope, global, "Symbol")?;
-    let sym_ctor = v8::Local::<v8::Object>::try_from(sym_ctor_val).ok()?;
-    let for_fn_val = get_prop(scope, sym_ctor, "for")?;
-    let for_fn = v8::Local::<v8::Function>::try_from(for_fn_val).ok()?;
-    let key_str = v8_str(scope, key)?;
-    let res = for_fn.call(scope, sym_ctor.into(), &[key_str.into()])?;
-    v8::Local::<v8::Symbol>::try_from(res).ok()
-}
-
 /// Allocate a `Uint8Array` backed by a fresh `ArrayBuffer` containing `bytes`
 /// (zero `unsafe`).
 pub(crate) fn make_u8_array<'s>(

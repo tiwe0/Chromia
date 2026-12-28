@@ -11,6 +11,7 @@ pub mod abort;
 pub mod audio;
 pub mod blob;
 pub mod builder;
+pub mod cache_storage;
 pub mod canvas;
 pub mod clone_encoding;
 pub mod collections;
@@ -22,12 +23,15 @@ pub mod dom_exception;
 pub mod encoding;
 pub mod events;
 pub mod events_ui;
+pub mod fetch_fn;
 pub mod fetch_types;
 pub mod form_data;
 pub mod geometry;
 pub mod headers;
+pub mod indexeddb;
 pub mod messaging;
 pub mod navigation;
+pub mod net_apis;
 pub mod observers;
 pub mod performance;
 pub mod range;
@@ -135,6 +139,31 @@ pub fn install_wave5(scope: &mut v8::PinScope, is_worker: bool) {
     events_ui::install(scope, is_worker);
 }
 
+/// Build and register all Wave 6 native WebIDL interfaces and globals
+/// (`fetch()`, `XMLHttpRequest*`, `WebSocket`, `EventSource`,
+/// `BroadcastChannel`, full IndexedDB engine, `Cache`, `CacheStorage`,
+/// `StorageManager`, `CookieStore`, `CookieChangeEvent`) into the current
+/// context.
+///
+/// `[Exposed=Window]`-only interfaces (`CookieStore`, `CookieChangeEvent`,
+/// `cookieStore`) are skipped when `is_worker == true`.
+pub fn install_wave6(scope: &mut v8::PinScope, is_worker: bool) {
+    WebIdlStore::ensure(scope);
+    fetch_fn::install(scope, is_worker);
+    net_apis::install(scope, is_worker);
+    indexeddb::install(scope, is_worker);
+    cache_storage::install(scope, is_worker);
+}
+
+/// Apply Chrome-148-accurate `[SecureContext]` gating across all native WebIDL
+/// subsystems (`Crypto`/`SubtleCrypto`/`CryptoKey` and Wave 6
+/// `Cache`/`CacheStorage`/`caches`/`StorageManager`/`CookieStore`/
+/// `CookieChangeEvent`/`cookieStore`).
+pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
+    crypto::apply_secure_context(scope, is_secure);
+    cache_storage::apply_secure_context(scope, is_secure);
+}
+
 /// Install all already-registered Wave 1 native WebIDL constructors into the
 /// CURRENT `v8::Context` (used for child iframe realms in
 /// `native_fns::create_child_realm` and post-bootstrap re-binding).
@@ -194,9 +223,10 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
     }
 
     // Stamp host-created EventTarget singletons (nested paths supported).
-    // Note: `performance` (Wave 2) and `speechSynthesis` (Wave 3A) are genuine
-    // native `EventTarget` subclasses, so they need no host-brand stamp.
-    const TOP_SINGLETONS: &[&str] = &["visualViewport", "cookieStore", "documentPictureInPicture"];
+    // Note: `performance` (Wave 2), `speechSynthesis` (Wave 3A), and
+    // `cookieStore` (Wave 6) are genuine native `EventTarget` subclasses, so
+    // they need no host-brand stamp.
+    const TOP_SINGLETONS: &[&str] = &["visualViewport", "documentPictureInPicture"];
     for &name in TOP_SINGLETONS {
         v8::tc_scope!(let tc, scope);
         if let Some(val) = builder::get_prop(tc, global, name) {
@@ -267,6 +297,18 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
             builder::define_on_global(scope, "__resetDomRegistries", wrapped.into());
         }
     }
+
+    // Apply `[SecureContext]` gating for Wave 6 secure-only APIs after
+    // `cleanup_bootstrap.js` finishes (matching `StealthState.is_secure_context`).
+    let is_secure = {
+        let op_state_rc = deno_core::JsRuntime::op_state_from(scope);
+        let op_state = op_state_rc.borrow();
+        op_state
+            .try_borrow::<crate::js_runtime::extensions::stealth_ext::StealthState>()
+            .map(|s| s.is_secure_context)
+            .unwrap_or(true)
+    };
+    cache_storage::apply_secure_context(scope, is_secure);
 }
 
 fn chained_cancel_all_listeners_cb<'s>(
@@ -310,4 +352,8 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     speech::reset_for_reuse(scope);
     dom::reset_for_reuse(scope);
     crypto::reset_for_reuse(scope);
+    fetch_fn::reset_for_reuse(scope);
+    net_apis::reset_for_reuse(scope);
+    indexeddb::reset_for_reuse(scope);
+    cache_storage::reset_for_reuse(scope);
 }

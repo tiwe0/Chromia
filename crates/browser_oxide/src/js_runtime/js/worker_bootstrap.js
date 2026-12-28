@@ -12,9 +12,14 @@
     const _wireDeserialize = typeof globalThis.__bo_wire_deserialize === "function"
         ? globalThis.__bo_wire_deserialize
         : null;
+    const _getStorageManager = typeof globalThis.__bo_get_storage_manager === "function"
+        ? globalThis.__bo_get_storage_manager
+        : null;
     try {
         delete globalThis.__bo_wire_serialize;
         delete globalThis.__bo_wire_deserialize;
+        delete globalThis.__bo_get_storage_manager;
+        delete globalThis.__bo_bind_storage_manager;
     } catch (_) {}
 
     // Helper: read from stealth profile or use default
@@ -305,6 +310,21 @@
             _mask(getter, "get " + prop);
             Object.defineProperty(WorkerNavigator.prototype, prop, {
                 get: getter, enumerable: true, configurable: true,
+            });
+        }
+        // Native `StorageManager` (`navigator.storage`, [SecureContext]) in
+        // DedicatedWorkerGlobalScope via `webidl::cache_storage` (Wave 6).
+        const _isSecureWorker = !(ops && typeof ops.op_is_secure_context === "function" && !ops.op_is_secure_context());
+        if (_isSecureWorker && _getStorageManager) {
+            const storageGetter = { storage() {
+                if (!(this instanceof WorkerNavigator)) {
+                    throw new TypeError("Illegal invocation");
+                }
+                return _getStorageManager();
+            } }.storage;
+            _mask(storageGetter, "get storage");
+            Object.defineProperty(WorkerNavigator.prototype, "storage", {
+                get: storageGetter, enumerable: true, configurable: true,
             });
         }
         self.navigator = Object.create(WorkerNavigator.prototype);

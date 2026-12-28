@@ -1,7 +1,7 @@
 //! Stable numeric brand registry (`InterfaceId`) for all native V8 WebIDL
-//! interfaces across Waves 1, 2, 3A, 3B, and 4.
+//! interfaces across Waves 1–6.
 
-/// Stable numeric brand identifying every native WebIDL interface in Waves 1–4.
+/// Stable numeric brand identifying every native WebIDL interface in Waves 1–6.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InterfaceId {
@@ -188,6 +188,33 @@ pub enum InterfaceId {
     DeviceMotionEventRotationRate = 149,
     DeviceOrientationEvent = 150,
     IdleDeadline = 151,
+
+    // === Wave 6: Networking & Storage (152..=173) ===
+    // [Exposed=(Window,Worker)] (152..=171)
+    XmlHttpRequestEventTarget = 152,
+    XmlHttpRequestUpload = 153,
+    XmlHttpRequest = 154,
+    WebSocket = 155,
+    EventSource = 156,
+    BroadcastChannel = 157,
+    IdbFactory = 158,
+    IdbRequest = 159,
+    IdbOpenDbRequest = 160,
+    IdbDatabase = 161,
+    IdbTransaction = 162,
+    IdbObjectStore = 163,
+    IdbIndex = 164,
+    IdbCursor = 165,
+    IdbCursorWithValue = 166,
+    IdbKeyRange = 167,
+    IdbVersionChangeEvent = 168,
+    Cache = 169,
+    CacheStorage = 170,
+    StorageManager = 171,
+
+    // [Exposed=Window] (172..=173, Chrome 148 verified)
+    CookieStore = 172,
+    CookieChangeEvent = 173,
 }
 
 impl InterfaceId {
@@ -345,6 +372,28 @@ impl InterfaceId {
             149 => Some(Self::DeviceMotionEventRotationRate),
             150 => Some(Self::DeviceOrientationEvent),
             151 => Some(Self::IdleDeadline),
+            152 => Some(Self::XmlHttpRequestEventTarget),
+            153 => Some(Self::XmlHttpRequestUpload),
+            154 => Some(Self::XmlHttpRequest),
+            155 => Some(Self::WebSocket),
+            156 => Some(Self::EventSource),
+            157 => Some(Self::BroadcastChannel),
+            158 => Some(Self::IdbFactory),
+            159 => Some(Self::IdbRequest),
+            160 => Some(Self::IdbOpenDbRequest),
+            161 => Some(Self::IdbDatabase),
+            162 => Some(Self::IdbTransaction),
+            163 => Some(Self::IdbObjectStore),
+            164 => Some(Self::IdbIndex),
+            165 => Some(Self::IdbCursor),
+            166 => Some(Self::IdbCursorWithValue),
+            167 => Some(Self::IdbKeyRange),
+            168 => Some(Self::IdbVersionChangeEvent),
+            169 => Some(Self::Cache),
+            170 => Some(Self::CacheStorage),
+            171 => Some(Self::StorageManager),
+            172 => Some(Self::CookieStore),
+            173 => Some(Self::CookieChangeEvent),
             _ => None,
         }
     }
@@ -504,6 +553,28 @@ impl InterfaceId {
             Self::DeviceMotionEventRotationRate => "DeviceMotionEventRotationRate",
             Self::DeviceOrientationEvent => "DeviceOrientationEvent",
             Self::IdleDeadline => "IdleDeadline",
+            Self::XmlHttpRequestEventTarget => "XMLHttpRequestEventTarget",
+            Self::XmlHttpRequestUpload => "XMLHttpRequestUpload",
+            Self::XmlHttpRequest => "XMLHttpRequest",
+            Self::WebSocket => "WebSocket",
+            Self::EventSource => "EventSource",
+            Self::BroadcastChannel => "BroadcastChannel",
+            Self::IdbFactory => "IDBFactory",
+            Self::IdbRequest => "IDBRequest",
+            Self::IdbOpenDbRequest => "IDBOpenDBRequest",
+            Self::IdbDatabase => "IDBDatabase",
+            Self::IdbTransaction => "IDBTransaction",
+            Self::IdbObjectStore => "IDBObjectStore",
+            Self::IdbIndex => "IDBIndex",
+            Self::IdbCursor => "IDBCursor",
+            Self::IdbCursorWithValue => "IDBCursorWithValue",
+            Self::IdbKeyRange => "IDBKeyRange",
+            Self::IdbVersionChangeEvent => "IDBVersionChangeEvent",
+            Self::Cache => "Cache",
+            Self::CacheStorage => "CacheStorage",
+            Self::StorageManager => "StorageManager",
+            Self::CookieStore => "CookieStore",
+            Self::CookieChangeEvent => "CookieChangeEvent",
         }
     }
 
@@ -533,7 +604,9 @@ impl InterfaceId {
             | Self::ToggleEvent
             | Self::BeforeUnloadEvent
             | Self::DeviceMotionEvent
-            | Self::DeviceOrientationEvent => Some(Self::Event),
+            | Self::DeviceOrientationEvent
+            | Self::IdbVersionChangeEvent
+            | Self::CookieChangeEvent => Some(Self::Event),
             Self::MouseEvent
             | Self::KeyboardEvent
             | Self::InputEvent
@@ -550,7 +623,20 @@ impl InterfaceId {
             | Self::BaseAudioContext
             | Self::SpeechSynthesis
             | Self::SpeechSynthesisUtterance
-            | Self::Node => Some(Self::EventTarget),
+            | Self::Node
+            | Self::XmlHttpRequestEventTarget
+            | Self::WebSocket
+            | Self::EventSource
+            | Self::BroadcastChannel
+            | Self::IdbRequest
+            | Self::IdbDatabase
+            | Self::IdbTransaction
+            | Self::CookieStore => Some(Self::EventTarget),
+            Self::XmlHttpRequestUpload | Self::XmlHttpRequest => {
+                Some(Self::XmlHttpRequestEventTarget)
+            }
+            Self::IdbOpenDbRequest => Some(Self::IdbRequest),
+            Self::IdbCursorWithValue => Some(Self::IdbCursor),
             Self::File => Some(Self::Blob),
             Self::DomRect => Some(Self::DomRectReadOnly),
             Self::DomPoint => Some(Self::DomPointReadOnly),
@@ -590,7 +676,7 @@ impl InterfaceId {
     /// Returns `true` iff this interface is `[Exposed=Window]` only and must
     /// NOT be installed into `DedicatedWorkerGlobalScope`.
     pub const fn is_window_only(self) -> bool {
-        matches!(self as i32, 49..=101 | 125..=151)
+        matches!(self as i32, 49..=101 | 125..=151 | 172..=173)
             || matches!(
                 self,
                 Self::History

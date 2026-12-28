@@ -41,6 +41,43 @@ struct NativeEntry {
 type ContextHook = fn(&mut v8::PinScope);
 type FreeEventTargetHook = fn(&mut dyn Any, u32);
 
+/// Pure-Rust specification for constructing a native WHATWG `Response`
+/// directly from peer WebIDL subsystems (`fetch_fn`, `cache_storage`) without
+/// any JS bridge symbol.
+#[derive(Debug, Clone)]
+pub struct NativeResponseSpec {
+    pub resp_type: String,
+    pub url: String,
+    pub redirected: bool,
+    pub status: u16,
+    pub status_text: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+}
+
+/// Pure-Rust snapshot extracted from a native WHATWG `Response` (e.g. for
+/// `Cache.put` / `CacheStorage`).
+#[derive(Debug, Clone)]
+pub struct NativeResponseSnapshot {
+    pub resp_type: String,
+    pub url: String,
+    pub redirected: bool,
+    pub status: u16,
+    pub status_text: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+    pub has_stream: bool,
+    pub body_used: bool,
+}
+
+/// Hook registered by `fetch_types` to construct a native `Response` directly.
+pub type NativeResponseCreateHook =
+    for<'s> fn(&mut v8::PinScope<'s, '_>, NativeResponseSpec) -> Option<v8::Local<'s, v8::Object>>;
+
+/// Hook registered by `fetch_types` to inspect a native `Response` directly.
+pub type NativeResponseInspectHook =
+    fn(&mut v8::PinScope, v8::Local<v8::Value>) -> Option<NativeResponseSnapshot>;
+
 /// Per-isolate storage for native WebIDL `FunctionTemplate`s, GC-managed
 /// instance state, per-context setup hooks, and shared event-listener tables.
 pub struct WebIdlStore {
@@ -66,6 +103,16 @@ pub struct WebIdlStore {
     /// registries for Wave 2+ subsystems — NEVER store `v8::Global` GC-cycle
     /// roots here; keep JS values in `v8::Private` slots or private `v8::Map`s).
     module_states: HashMap<TypeId, Box<dyn Any>>,
+    /// Direct Rust hooks registered by `fetch_types` for constructing and
+    /// inspecting native `Response` instances without JS bridge symbols.
+    response_create_hook: Option<NativeResponseCreateHook>,
+    response_inspect_hook: Option<NativeResponseInspectHook>,
+    /// Per-isolate singleton handles for built-in `Deno.core` / `Deno.core.ops`
+    /// functions captured before `cleanup_bootstrap.js` strips `Deno`. Holds
+    /// ONLY fixed built-in deno_core ops (zero user JS objects, zero GC
+    /// cycles) so child iframe realms created from JS or Rust always inherit
+    /// pristine ops reliably.
+    captured_ops: HashMap<String, v8::Global<v8::Function>>,
 }
 
 impl Default for WebIdlStore {
@@ -87,6 +134,9 @@ impl WebIdlStore {
             event_tables: None,
             on_free_event_target: None,
             module_states: HashMap::new(),
+            response_create_hook: None,
+            response_inspect_hook: None,
+            captured_ops: HashMap::new(),
         }
     }
 
@@ -429,5 +479,139 @@ impl WebIdlStore {
             .get_slot::<Self>()
             .map(|s| s.entries.len())
             .unwrap_or(0)
+    }
+
+    /// Register direct Rust `Response` creation and inspection hooks (called
+    /// by `webidl::fetch_types` during `install_wave1`).
+    pub fn register_response_hooks(
+        scope: &mut v8::PinScope,
+        create: NativeResponseCreateHook,
+        inspect: NativeResponseInspectHook,
+    ) {
+        Self::ensure(scope);
+        if let Some(store) = scope.get_slot_mut::<Self>() {
+            store.response_create_hook = Some(create);
+            store.response_inspect_hook = Some(inspect);
+        }
+    }
+
+    /// Construct a genuine native WHATWG `Response` in the current realm from a
+    /// [`NativeResponseSpec`] without going through JS constructors or symbols.
+    pub fn new_native_response<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        spec: NativeResponseSpec,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let hook = scope.get_slot::<Self>()?.response_create_hook?;
+        hook(scope, spec)
+    }
+
+    /// Extract a [`NativeResponseSnapshot`] from a native `Response` JS value.
+    pub fn inspect_native_response(
+        scope: &mut v8::PinScope,
+        val: v8::Local<v8::Value>,
+    ) -> Option<NativeResponseSnapshot> {
+        let hook = scope.get_slot::<Self>()?.response_inspect_hook?;
+        hook(scope, val)
+    }
+
+    /// Capture a pristine `Deno.core.ops.<op_name>` function into a
+    /// `v8::Private` slot on `globalThis` (or inherit it from the entered
+    /// parent realm for child iframe contexts created after
+    /// `cleanup_bootstrap.js` strips `Deno`). Zero `v8::Global` roots.
+    pub fn capture_deno_op(scope: &mut v8::PinScope, priv_key: &str, op_name: &str) {
+        Self::capture_deno_member(scope, priv_key, op_name, true);
+    }
+
+    /// Capture a pristine `Deno.core.<fn_name>` function (e.g.
+    /// `"unrefOpPromise"`) into a `v8::Private` slot on `globalThis` (with
+    /// child-realm inheritance fallback). Zero `v8::Global` roots.
+    pub fn capture_deno_core_fn(scope: &mut v8::PinScope, priv_key: &str, fn_name: &str) {
+        Self::capture_deno_member(scope, priv_key, fn_name, false);
+    }
+
+    fn capture_deno_member(
+        scope: &mut v8::PinScope,
+        priv_key: &str,
+        member_name: &str,
+        from_ops: bool,
+    ) {
+        let global = scope.get_current_context().global(scope);
+        let Some(key_str) = v8::String::new(scope, priv_key) else {
+            return;
+        };
+        let pkey = v8::Private::for_api(scope, Some(key_str));
+        if global
+            .get_private(scope, pkey)
+            .is_some_and(|v| v.is_function())
+        {
+            return;
+        }
+
+        // Path 1: read from `globalThis.Deno.core(.ops).<member_name>`.
+        let found = v8::String::new(scope, "Deno")
+            .and_then(|k| global.get(scope, k.into()))
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            .and_then(|deno| {
+                let k = v8::String::new(scope, "core")?;
+                deno.get(scope, k.into())
+            })
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            .and_then(|core| {
+                let container = if from_ops {
+                    let k = v8::String::new(scope, "ops")?;
+                    v8::Local::<v8::Object>::try_from(core.get(scope, k.into())?).ok()?
+                } else {
+                    core
+                };
+                let mk = v8::String::new(scope, member_name)?;
+                container.get(scope, mk.into())
+            })
+            .filter(|v| v.is_function());
+
+        if let Some(fn_val) = found {
+            let _ = global.set_private(scope, pkey, fn_val);
+            if let Ok(fn_obj) = v8::Local::<v8::Function>::try_from(fn_val) {
+                Self::ensure(scope);
+                let g = v8::Global::new(scope, fn_obj);
+                if let Some(store) = scope.get_slot_mut::<Self>() {
+                    store.captured_ops.insert(priv_key.to_string(), g);
+                }
+            }
+            return;
+        }
+
+        // Path 2: child iframe realm created post-cleanup — copy from the
+        // isolate's captured built-in op table onto this realm's private slot.
+        let cached = scope
+            .get_slot::<Self>()
+            .and_then(|s| s.captured_ops.get(priv_key))
+            .map(|g| v8::Local::new(scope, g));
+        if let Some(fn_obj) = cached {
+            let _ = global.set_private(scope, pkey, fn_obj.into());
+        }
+    }
+
+    /// Retrieve a previously captured `Deno.core` / `Deno.core.ops` function
+    /// from the current realm's `v8::Private` slot, falling back to the
+    /// isolate's captured built-in op table on first use in child realms and
+    /// caching it onto the realm's private slot.
+    pub fn get_captured_fn<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        priv_key: &str,
+    ) -> Option<v8::Local<'s, v8::Function>> {
+        let global = scope.get_current_context().global(scope);
+        let key_str = v8::String::new(scope, priv_key)?;
+        let pkey = v8::Private::for_api(scope, Some(key_str));
+        if let Some(val) = global.get_private(scope, pkey) {
+            if let Ok(f) = v8::Local::<v8::Function>::try_from(val) {
+                return Some(f);
+            }
+        }
+        let cached = scope
+            .get_slot::<Self>()
+            .and_then(|s| s.captured_ops.get(priv_key))
+            .map(|g| v8::Local::new(scope, g))?;
+        let _ = global.set_private(scope, pkey, cached.into());
+        Some(cached)
     }
 }
