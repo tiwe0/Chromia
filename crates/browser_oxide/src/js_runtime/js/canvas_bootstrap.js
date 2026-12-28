@@ -122,33 +122,67 @@
         _getOsName(), _getCanvasSeed()));
     class CanvasRenderingContext2D {
         #rawId;
-        get #id() { const c = _ctxCanvas.get(this); return c ? _ensureCanvasId(c) : this.#rawId; }
+        #m = [1, 0, 0, 1, 0, 0];
+        #dash = [];
+        #dashOffset = 0;
+        #stack = [];
+        #fill = "#000000";
+        #stroke = "#000000";
+        #lw = 1;
+        #alpha = 1;
+        #resetState() {
+            this.#m = [1, 0, 0, 1, 0, 0]; this.#dash = []; this.#dashOffset = 0;
+            this.#stack = []; this.#fill = "#000000"; this.#stroke = "#000000";
+            this.#lw = 1; this.#alpha = 1; this._font = "10px sans-serif";
+        }
+        get #id() {
+            const c = _ctxCanvas.get(this);
+            if (!c) return this.#rawId;
+            if (!c._canvasId) this.#resetState();
+            return _ensureCanvasId(c);
+        }
         constructor(id, canvas = null) { this.#rawId = id; _ctxCanvas.set(this, canvas); }
 
         // Style
+        get fillStyle() { void this.#id; return this.#fill; }
         set fillStyle(v) {
+            const id = this.#id;
             if (v && typeof v === "object" && v._type) {
                 // Gradient object
-                const stops = (v._stops || []).map(s => {
-                    const c = _parseColor(s.color);
-                    return [s.offset, c[0], c[1], c[2], c[3]];
-                });
-                let coords;
-                if (v._type === "linear") {
-                    coords = [v._x0, v._y0, v._x1, v._y1];
-                } else {
-                    coords = [v._x0, v._y0, v._r0, v._x1, v._y1, v._r1];
-                }
-                ops.op_canvas_set_fill_gradient(this.#id, v._type, JSON.stringify({ coords, stops }));
+                const stops = (v._stops || []).map(s => { const c = _parseColor(s.color); return [s.offset, c[0], c[1], c[2], c[3]]; });
+                const coords = v._type === "linear" ? [v._x0, v._y0, v._x1, v._y1] : [v._x0, v._y0, v._r0, v._x1, v._y1, v._r1];
+                this.#fill = v;
+                ops.op_canvas_set_fill_gradient(id, v._type, JSON.stringify({ coords, stops }));
             } else {
-                ops.op_canvas_set_fill_style(this.#id, String(v));
+                this.#fill = String(v);
+                ops.op_canvas_set_fill_style(id, this.#fill);
             }
         }
-        set strokeStyle(v) { ops.op_canvas_set_stroke_style(this.#id, String(v)); }
-        set lineWidth(v) { ops.op_canvas_set_line_width(this.#id, +v); }
-        set globalAlpha(v) { ops.op_canvas_set_global_alpha(this.#id, +v); }
-        set font(v) { this._font = String(v); ops.op_canvas_set_font(this.#id, this._font); }
-        get font() { return this._font || "10px sans-serif"; }
+        get strokeStyle() { void this.#id; return this.#stroke; }
+        set strokeStyle(v) { const id = this.#id; this.#stroke = (v && typeof v === "object") ? v : String(v); ops.op_canvas_set_stroke_style(id, String(v)); }
+        get lineWidth() { void this.#id; return this.#lw; }
+        set lineWidth(v) { const id = this.#id, n = +v; if (Number.isFinite(n) && n > 0) { this.#lw = n; ops.op_canvas_set_line_width(id, n); } }
+        get globalAlpha() { void this.#id; return this.#alpha; }
+        set globalAlpha(v) { const id = this.#id, n = +v; if (Number.isFinite(n) && n >= 0 && n <= 1) { this.#alpha = n; ops.op_canvas_set_global_alpha(id, n); } }
+        set font(v) { const id = this.#id; this._font = String(v); ops.op_canvas_set_font(id, this._font); }
+        get font() { void this.#id; return this._font || "10px sans-serif"; }
+        setLineDash(segments) {
+            void this.#id;
+            if (arguments.length < 1) throw new TypeError("Failed to execute 'setLineDash' on 'CanvasRenderingContext2D': 1 argument required, but only 0 present.");
+            if (segments == null || typeof segments[Symbol.iterator] !== "function") {
+                throw new TypeError("Failed to execute 'setLineDash' on 'CanvasRenderingContext2D': The provided value cannot be converted to a sequence.");
+            }
+            const out = [];
+            for (const raw of segments) {
+                const n = Number(raw);
+                if (!Number.isFinite(n) || n < 0) return;
+                out.push(n === 0 ? 0 : n);
+            }
+            this.#dash = (out.length & 1) ? out.concat(out) : out;
+        }
+        getLineDash() { void this.#id; return this.#dash.slice(); }
+        get lineDashOffset() { void this.#id; return this.#dashOffset; }
+        set lineDashOffset(v) { void this.#id; const n = Number(v); if (Number.isFinite(n)) this.#dashOffset = n; }
 
         // Rectangles
         fillRect(x, y, w, h) { ops.op_canvas_fill_rect(this.#id, x, y, w, h); }
@@ -162,22 +196,54 @@
         fill() { ops.op_canvas_fill(this.#id); }
         stroke() { ops.op_canvas_stroke(this.#id); }
         closePath() { ops.op_canvas_close_path(this.#id); }
-        arc(x, y, r, startAngle, endAngle, counterclockwise) {
-            ops.op_canvas_arc(this.#id, x, y, r, startAngle, endAngle, !!counterclockwise);
-        }
-        arcTo(x1, y1, x2, y2, r) {
-            ops.op_canvas_arc_to(this.#id, x1, y1, x2, y2, r);
-        }
-        bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y) {
-            ops.op_canvas_bezier_curve_to(this.#id, cp1x, cp1y, cp2x, cp2y, x, y);
-        }
-        quadraticCurveTo(cpx, cpy, x, y) {
-            ops.op_canvas_quadratic_curve_to(this.#id, cpx, cpy, x, y);
-        }
-        ellipse(x, y, rx, ry, rotation, startAngle, endAngle, counterclockwise) {
-            ops.op_canvas_ellipse(this.#id, x, y, rx, ry, rotation, startAngle, endAngle, !!counterclockwise);
-        }
+        arc(x, y, r, startAngle, endAngle, counterclockwise) { ops.op_canvas_arc(this.#id, x, y, r, startAngle, endAngle, !!counterclockwise); }
+        arcTo(x1, y1, x2, y2, r) { ops.op_canvas_arc_to(this.#id, x1, y1, x2, y2, r); }
+        bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y) { ops.op_canvas_bezier_curve_to(this.#id, cp1x, cp1y, cp2x, cp2y, x, y); }
+        quadraticCurveTo(cpx, cpy, x, y) { ops.op_canvas_quadratic_curve_to(this.#id, cpx, cpy, x, y); }
+        ellipse(x, y, rx, ry, rotation, startAngle, endAngle, counterclockwise) { ops.op_canvas_ellipse(this.#id, x, y, rx, ry, rotation, startAngle, endAngle, !!counterclockwise); }
         rect(x, y, w, h) { this.moveTo(x,y); this.lineTo(x+w,y); this.lineTo(x+w,y+h); this.lineTo(x,y+h); this.closePath(); }
+        roundRect(x, y, w, h, radii = 0) {
+            void this.#id;
+            if (arguments.length < 4) throw new TypeError("Failed to execute 'roundRect' on 'CanvasRenderingContext2D': 4 arguments required.");
+            const parseR = (r) => {
+                const p = (typeof r === "object" && r !== null) ? { x: Number(r.x ?? 0), y: Number(r.y ?? 0) } : { x: Number(r), y: Number(r) };
+                if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+                if (p.x < 0 || p.y < 0) throw new RangeError("Failed to execute 'roundRect' on 'CanvasRenderingContext2D': Radius value is negative.");
+                return (p.x === 0 || p.y === 0) ? { x: 0, y: 0 } : p;
+            };
+            let list;
+            if (typeof radii === "object" && radii !== null && typeof radii[Symbol.iterator] === "function") {
+                const raw = Array.from(radii);
+                if (raw.length < 1 || raw.length > 4) throw new RangeError("Failed to execute 'roundRect' on 'CanvasRenderingContext2D': Between one and four radii are necessary.");
+                list = raw.map(parseR);
+                if (list.some(v => !v)) return;
+            } else {
+                const one = parseR(radii);
+                if (!one) return;
+                list = [one];
+            }
+            x = +x; y = +y; w = +w; h = +h;
+            if (![x, y, w, h].every(Number.isFinite)) return;
+            let [tl, tr, br, bl] = (list.length === 1 ? [list[0], list[0], list[0], list[0]]
+                : list.length === 2 ? [list[0], list[1], list[0], list[1]]
+                : list.length === 3 ? [list[0], list[1], list[2], list[1]] : list).map(p => ({ x: p.x, y: p.y }));
+            if (w < 0) { x += w; w = -w; [tl, tr, br, bl] = [tr, tl, bl, br]; }
+            if (h < 0) { y += h; h = -h; [tl, tr, br, bl] = [bl, br, tr, tl]; }
+            const s = Math.min(1,
+                tl.x + tr.x > w ? w / (tl.x + tr.x) : 1, bl.x + br.x > w ? w / (bl.x + br.x) : 1,
+                tl.y + bl.y > h ? h / (tl.y + bl.y) : 1, tr.y + br.y > h ? h / (tr.y + br.y) : 1);
+            if (s < 1) for (const c of [tl, tr, br, bl]) { c.x *= s; c.y *= s; }
+            this.moveTo(x + tl.x, y);
+            this.lineTo(x + w - tr.x, y);
+            if (tr.x > 0) this.ellipse(x + w - tr.x, y + tr.y, tr.x, tr.y, 0, -Math.PI / 2, 0, false);
+            this.lineTo(x + w, y + h - br.y);
+            if (br.x > 0) this.ellipse(x + w - br.x, y + h - br.y, br.x, br.y, 0, 0, Math.PI / 2, false);
+            this.lineTo(x + bl.x, y + h);
+            if (bl.x > 0) this.ellipse(x + bl.x, y + h - bl.y, bl.x, bl.y, 0, Math.PI / 2, Math.PI, false);
+            this.lineTo(x, y + tl.y);
+            if (tl.x > 0) this.ellipse(x + tl.x, y + tl.y, tl.x, tl.y, 0, Math.PI, 1.5 * Math.PI, false);
+            this.closePath();
+        }
 
         // Text
         fillText(text, x, y) { ops.op_canvas_fill_text(this.#id, text, x, y); }
@@ -210,23 +276,47 @@
         }
 
         // Transform
-        save() { ops.op_canvas_save(this.#id); }
-        restore() { ops.op_canvas_restore(this.#id); }
-        translate(x, y) { ops.op_canvas_translate(this.#id, x, y); }
-        rotate(angle) { ops.op_canvas_rotate(this.#id, angle); }
-        scale(x, y) { ops.op_canvas_scale(this.#id, x, y); }
-        setTransform(a, b, c, d, e, f) {
-            // Spec also accepts a single DOMMatrix-init dict; handle both shapes.
-            if (typeof a === "object" && a !== null) {
-                ops.op_canvas_set_transform(
-                    this.#id, a.a ?? 1, a.b ?? 0, a.c ?? 0, a.d ?? 1, a.e ?? 0, a.f ?? 0
-                );
-            } else {
-                ops.op_canvas_set_transform(this.#id, a, b, c, d, e, f);
+        save() { const id = this.#id; this.#stack.push([this.#m.slice(), this.#dash.slice(), this.#dashOffset, this.#fill, this.#stroke, this.#lw, this.#alpha, this._font]); ops.op_canvas_save(id); }
+        restore() { const id = this.#id; if (this.#stack.length) [this.#m, this.#dash, this.#dashOffset, this.#fill, this.#stroke, this.#lw, this.#alpha, this._font] = this.#stack.pop(); ops.op_canvas_restore(id); }
+        translate(x, y) { const id = this.#id; x = +x; y = +y; if (Number.isFinite(x) && Number.isFinite(y)) { this.#m[4] += this.#m[0] * x + this.#m[2] * y; this.#m[5] += this.#m[1] * x + this.#m[3] * y; ops.op_canvas_translate(id, x, y); } }
+        rotate(angle) {
+            const id = this.#id; angle = +angle;
+            if (Number.isFinite(angle)) {
+                const c = Math.cos(angle), s = Math.sin(angle), [a, b, k, d] = this.#m;
+                this.#m[0] = a * c + k * s; this.#m[1] = b * c + d * s; this.#m[2] = k * c - a * s; this.#m[3] = d * c - b * s;
+                ops.op_canvas_rotate(id, angle);
             }
         }
-        resetTransform() { ops.op_canvas_reset_transform(this.#id); }
-        getTransform() { return {a:1,b:0,c:0,d:1,e:0,f:0}; }
+        scale(x, y) { const id = this.#id; x = +x; y = +y; if (Number.isFinite(x) && Number.isFinite(y)) { this.#m[0] *= x; this.#m[1] *= x; this.#m[2] *= y; this.#m[3] *= y; ops.op_canvas_scale(id, x, y); } }
+        transform(a, b, c, d, e, f) {
+            const id = this.#id, n = [+a, +b, +c, +d, +e, +f];
+            if (!n.every(Number.isFinite)) return;
+            const [m0, m1, m2, m3, m4, m5] = this.#m;
+            this.#m = [m0 * n[0] + m2 * n[1], m1 * n[0] + m3 * n[1], m0 * n[2] + m2 * n[3], m1 * n[2] + m3 * n[3], m0 * n[4] + m2 * n[5] + m4, m1 * n[4] + m3 * n[5] + m5];
+            ops.op_canvas_set_transform(id, ...this.#m);
+        }
+        setTransform(a, b, c, d, e, f) {
+            // Spec also accepts a single DOMMatrix-init dict; handle both shapes.
+            const id = this.#id;
+            if (arguments.length === 0) return this.resetTransform();
+            const m = (typeof a === "object" && a !== null)
+                ? [+(a.a ?? a.m11 ?? 1), +(a.b ?? a.m12 ?? 0), +(a.c ?? a.m21 ?? 0), +(a.d ?? a.m22 ?? 1), +(a.e ?? a.m41 ?? 0), +(a.f ?? a.m42 ?? 0)]
+                : [+a, +b, +c, +d, +e, +f];
+            if (m.every(Number.isFinite)) { this.#m = m; ops.op_canvas_set_transform(id, ...m); }
+        }
+        resetTransform() { const id = this.#id; this.#m = [1, 0, 0, 1, 0, 0]; ops.op_canvas_reset_transform(id); }
+        getTransform() { void this.#id; return typeof globalThis.DOMMatrix === "function" ? new globalThis.DOMMatrix(this.#m) : { a: this.#m[0], b: this.#m[1], c: this.#m[2], d: this.#m[3], e: this.#m[4], f: this.#m[5] }; }
+        reset() {
+            const id = this.#id, c = _ctxCanvas.get(this);
+            while (this.#stack.length) { this.#stack.pop(); ops.op_canvas_restore(id); }
+            this.#resetState();
+            const w = (c && (c.getAttribute ? parseInt(c.getAttribute("width")) : c.width)) || 300;
+            const h = (c && (c.getAttribute ? parseInt(c.getAttribute("height")) : c.height)) || 150;
+            ops.op_canvas_reset_transform(id); ops.op_canvas_begin_path(id);
+            ops.op_canvas_set_fill_style(id, "#000000"); ops.op_canvas_set_stroke_style(id, "#000000");
+            ops.op_canvas_set_line_width(id, 1); ops.op_canvas_set_global_alpha(id, 1); ops.op_canvas_set_font(id, "10px sans-serif");
+            ops.op_canvas_clear_rect(id, 0, 0, w, h);
+        }
 
         // Image data — real pixel ops
         getImageData(x, y, w, h) {
@@ -262,64 +352,14 @@
         createPattern(image, repetition) { return { _image: image, _repetition: repetition || 'repeat' }; }
 
         // Clip
-        clip() {}
-        isPointInPath() { return false; }
-        isPointInStroke() { return false; }
+        clip() { void this.#id; }
+        isPointInPath() { void this.#id; return false; }
+        isPointInStroke() { void this.#id; return false; }
     }
 
     // WebGL — routes through Canvas2D backend for real pixel output.
     // Some scripts call readPixels() after clearColor()+clear() and expect real data.
     class WebGLRenderingContext {
-        // WebGL constants
-        static COLOR_BUFFER_BIT = 0x4000;
-        static DEPTH_BUFFER_BIT = 0x0100;
-        static STENCIL_BUFFER_BIT = 0x0400;
-        static TRIANGLES = 4;
-        static TRIANGLE_STRIP = 5;
-        static TRIANGLE_FAN = 6;
-        static LINES = 1;
-        static LINE_STRIP = 3;
-        static POINTS = 0;
-        static RGBA = 0x1908;
-        static UNSIGNED_BYTE = 0x1401;
-        static FLOAT = 0x1406;
-        static ARRAY_BUFFER = 0x8892;
-        static ELEMENT_ARRAY_BUFFER = 0x8893;
-        static FRAGMENT_SHADER = 0x8B30;
-        static VERTEX_SHADER = 0x8B31;
-        static COMPILE_STATUS = 0x8B81;
-        static LINK_STATUS = 0x8B82;
-        // Parameter pname constants — scripts call e.g. gl.getParameter(gl.MAX_TEXTURE_SIZE).
-        static VENDOR = 0x1F00;
-        static RENDERER = 0x1F01;
-        static VERSION = 0x1F02;
-        static SHADING_LANGUAGE_VERSION = 0x8B8C;
-        static MAX_TEXTURE_SIZE = 0x0D33;
-        static MAX_CUBE_MAP_TEXTURE_SIZE = 0x851C;
-        static MAX_RENDERBUFFER_SIZE = 0x84E8;
-        static MAX_3D_TEXTURE_SIZE = 0x8073;
-        static MAX_VERTEX_ATTRIBS = 0x8869;
-        static MAX_VERTEX_UNIFORM_VECTORS = 0x8DFB;
-        static MAX_VARYING_VECTORS = 0x8DFD;
-        static MAX_FRAGMENT_UNIFORM_VECTORS = 0x8DFC;
-        static MAX_TEXTURE_IMAGE_UNITS = 0x8872;
-        static MAX_VERTEX_TEXTURE_IMAGE_UNITS = 0x8B4D;
-        static MAX_COMBINED_TEXTURE_IMAGE_UNITS = 0x8B4C;
-        static ALIASED_POINT_SIZE_RANGE = 0x846D;
-        static ALIASED_LINE_WIDTH_RANGE = 0x846E;
-        static MAX_VIEWPORT_DIMS = 0x0D3A;
-        static DEPTH_BITS = 0x0D56;
-        static STENCIL_BITS = 0x0D57;
-        static SAMPLE_BUFFERS = 0x80AA;
-        static SAMPLES = 0x80A9;
-        // Shader-precision-format types
-        static LOW_FLOAT = 0x8DF0;
-        static MEDIUM_FLOAT = 0x8DF1;
-        static HIGH_FLOAT = 0x8DF2;
-        static LOW_INT = 0x8DF3;
-        static MEDIUM_INT = 0x8DF4;
-        static HIGH_INT = 0x8DF5;
-
         constructor(canvasId, width, height, canvas = null) {
             this._canvasId = canvasId;
             this._width = width || 300;
@@ -415,27 +455,19 @@
                     version = s("webgl_version") || version;
                     shadingLang = s("webgl_shading_language_version") || shadingLang;
                     const extsJson = s("webgl_extensions");
-                    if (extsJson) {
-                        try { extensions = JSON.parse(extsJson); } catch {}
-                    }
+                    if (extsJson) try { extensions = JSON.parse(extsJson); } catch {}
                     const paramsJson = s("webgl_params");
-                    if (paramsJson) {
-                        try {
-                            const arr = JSON.parse(paramsJson);
-                            // Array of [glenum, value] pairs → keyed object
-                            for (const [k, v] of arr) params[k] = v;
-                        } catch {}
-                    }
+                    if (paramsJson) try {
+                        // Array of [glenum, value] pairs → keyed object
+                        for (const [k, v] of JSON.parse(paramsJson)) params[k] = v;
+                    } catch {}
                     const spJson = s("webgl_shader_precision");
-                    if (spJson) {
-                        try {
-                            // Array of [shader_type, precision_type, [min, max, precision]]
-                            const arr = JSON.parse(spJson);
-                            for (const [st, pt, v] of arr) {
-                                shaderPrec[`${st}:${pt}`] = { rangeMin: v[0], rangeMax: v[1], precision: v[2] };
-                            }
-                        } catch {}
-                    }
+                    if (spJson) try {
+                        // Array of [shader_type, precision_type, [min, max, precision]]
+                        for (const [st, pt, v] of JSON.parse(spJson)) {
+                            shaderPrec[`${st}:${pt}`] = { rangeMin: v[0], rangeMax: v[1], precision: v[2] };
+                        }
+                    } catch {}
                 }
             } catch {}
             // Firefox WebGL coherence: Gecko reports "Mozilla" for VENDOR /
@@ -444,22 +476,14 @@
             // ("WebKit" / "Google Inc." / "ANGLE (…)") under a Firefox UA is a
             // 100% tell, so override the whole GL identity for the FF profile.
             try {
-                if (ops.op_has_stealth_profile() &&
-                    /Firefox\//.test(ops.op_get_profile_value("user_agent") || "")) {
-                    vendor = "Mozilla";
-                    renderer = "Mozilla";
-                    unmaskedVendor = "Mozilla";
-                    unmaskedRenderer = "Mozilla";
-                    version = "WebGL 2.0";
-                    shadingLang = "WebGL GLSL ES 3.00";
+                if (ops.op_has_stealth_profile() && /Firefox\//.test(ops.op_get_profile_value("user_agent") || "")) {
+                    vendor = renderer = unmaskedVendor = unmaskedRenderer = "Mozilla";
+                    version = "WebGL 2.0"; shadingLang = "WebGL GLSL ES 3.00";
                 }
             } catch {}
-            WebGLRenderingContext._gpuCache = {
-                vendor, renderer, version, shadingLang,
-                unmaskedVendor, unmaskedRenderer,
-                extensions, params, shaderPrec,
-            };
-            return WebGLRenderingContext._gpuCache;
+            return (WebGLRenderingContext._gpuCache = {
+                vendor, renderer, version, shadingLang, unmaskedVendor, unmaskedRenderer, extensions, params, shaderPrec,
+            });
         }
         // FIX-D2: the WebGL **1.0** surface. `_g()` above is the WebGL **2.0**
         // surface; a `getContext("webgl")` context must NOT report the WebGL 2
@@ -537,41 +561,24 @@
             if (!gpu.extensions.length) {
                 if (this && this._isWebGL2 === false) {
                     return [
-                        "ANGLE_instanced_arrays","EXT_blend_minmax","EXT_clip_control",
-                        "EXT_color_buffer_half_float","EXT_depth_clamp","EXT_disjoint_timer_query",
-                        "EXT_float_blend","EXT_frag_depth","EXT_polygon_offset_clamp","EXT_sRGB",
-                        "EXT_shader_texture_lod","EXT_texture_compression_bptc",
-                        "EXT_texture_compression_rgtc","EXT_texture_filter_anisotropic",
-                        "EXT_texture_mirror_clamp_to_edge","KHR_parallel_shader_compile",
-                        "OES_element_index_uint","OES_fbo_render_mipmap","OES_standard_derivatives",
-                        "OES_texture_float","OES_texture_float_linear","OES_texture_half_float",
-                        "OES_texture_half_float_linear","OES_vertex_array_object",
-                        "WEBGL_blend_func_extended","WEBGL_color_buffer_float",
-                        "WEBGL_compressed_texture_astc","WEBGL_compressed_texture_etc",
-                        "WEBGL_compressed_texture_etc1","WEBGL_compressed_texture_pvrtc",
-                        "WEBGL_compressed_texture_s3tc","WEBGL_compressed_texture_s3tc_srgb",
-                        "WEBGL_debug_renderer_info","WEBGL_debug_shaders","WEBGL_depth_texture",
-                        "WEBGL_draw_buffers","WEBGL_lose_context","WEBGL_multi_draw",
-                        "WEBGL_polygon_mode",
+                        "ANGLE_instanced_arrays","EXT_blend_minmax","EXT_clip_control","EXT_color_buffer_half_float","EXT_depth_clamp",
+                        "EXT_disjoint_timer_query","EXT_float_blend","EXT_frag_depth","EXT_polygon_offset_clamp","EXT_sRGB",
+                        "EXT_shader_texture_lod","EXT_texture_compression_bptc","EXT_texture_compression_rgtc","EXT_texture_filter_anisotropic","EXT_texture_mirror_clamp_to_edge",
+                        "KHR_parallel_shader_compile","OES_element_index_uint","OES_fbo_render_mipmap","OES_standard_derivatives","OES_texture_float",
+                        "OES_texture_float_linear","OES_texture_half_float","OES_texture_half_float_linear","OES_vertex_array_object","WEBGL_blend_func_extended",
+                        "WEBGL_color_buffer_float","WEBGL_compressed_texture_astc","WEBGL_compressed_texture_etc","WEBGL_compressed_texture_etc1","WEBGL_compressed_texture_pvrtc",
+                        "WEBGL_compressed_texture_s3tc","WEBGL_compressed_texture_s3tc_srgb","WEBGL_debug_renderer_info","WEBGL_debug_shaders","WEBGL_depth_texture",
+                        "WEBGL_draw_buffers","WEBGL_lose_context","WEBGL_multi_draw","WEBGL_polygon_mode",
                     ];
                 }
                 return [
-                    "EXT_clip_control","EXT_color_buffer_float","EXT_color_buffer_half_float",
-                    "EXT_conservative_depth","EXT_depth_clamp","EXT_disjoint_timer_query_webgl2",
-                    "EXT_float_blend","EXT_polygon_offset_clamp","EXT_render_snorm",
-                    "EXT_texture_compression_bptc","EXT_texture_compression_rgtc",
-                    "EXT_texture_filter_anisotropic","EXT_texture_mirror_clamp_to_edge",
-                    "EXT_texture_norm16","KHR_parallel_shader_compile",
-                    "NV_shader_noperspective_interpolation","OES_draw_buffers_indexed",
-                    "OES_sample_variables","OES_shader_multisample_interpolation",
-                    "OES_texture_float_linear","WEBGL_blend_func_extended",
-                    "WEBGL_clip_cull_distance","WEBGL_compressed_texture_astc",
-                    "WEBGL_compressed_texture_etc","WEBGL_compressed_texture_etc1",
-                    "WEBGL_compressed_texture_pvrtc","WEBGL_compressed_texture_s3tc",
-                    "WEBGL_compressed_texture_s3tc_srgb","WEBGL_debug_renderer_info",
-                    "WEBGL_debug_shaders","WEBGL_lose_context","WEBGL_multi_draw",
-                    "WEBGL_polygon_mode","WEBGL_provoking_vertex",
-                    "WEBGL_render_shared_exponent","WEBGL_stencil_texturing",
+                    "EXT_clip_control","EXT_color_buffer_float","EXT_color_buffer_half_float","EXT_conservative_depth","EXT_depth_clamp",
+                    "EXT_disjoint_timer_query_webgl2","EXT_float_blend","EXT_polygon_offset_clamp","EXT_render_snorm","EXT_texture_compression_bptc",
+                    "EXT_texture_compression_rgtc","EXT_texture_filter_anisotropic","EXT_texture_mirror_clamp_to_edge","EXT_texture_norm16","KHR_parallel_shader_compile",
+                    "NV_shader_noperspective_interpolation","OES_draw_buffers_indexed","OES_sample_variables","OES_shader_multisample_interpolation","OES_texture_float_linear",
+                    "WEBGL_blend_func_extended","WEBGL_clip_cull_distance","WEBGL_compressed_texture_astc","WEBGL_compressed_texture_etc","WEBGL_compressed_texture_etc1",
+                    "WEBGL_compressed_texture_pvrtc","WEBGL_compressed_texture_s3tc","WEBGL_compressed_texture_s3tc_srgb","WEBGL_debug_renderer_info","WEBGL_debug_shaders",
+                    "WEBGL_lose_context","WEBGL_multi_draw","WEBGL_polygon_mode","WEBGL_provoking_vertex","WEBGL_render_shared_exponent","WEBGL_stencil_texturing",
                 ];
             }
             return gpu.extensions.slice();
@@ -591,16 +598,9 @@
         // creation. Real Chrome returns these specific defaults.
         getContextAttributes() {
             return {
-                alpha: true,
-                antialias: true,
-                depth: true,
-                failIfMajorPerformanceCaveat: false,
-                powerPreference: "default",
-                premultipliedAlpha: true,
-                preserveDrawingBuffer: false,
-                stencil: false,
-                desynchronized: false,
-                xrCompatible: false,
+                alpha: true, antialias: true, depth: true, failIfMajorPerformanceCaveat: false,
+                powerPreference: "default", premultipliedAlpha: true, preserveDrawingBuffer: false,
+                stencil: false, desynchronized: false, xrCompatible: false,
             };
         }
         isContextLost() { return false; }
@@ -672,8 +672,24 @@
         deleteTexture() {}
         deleteFramebuffer() {}
         deleteRenderbuffer() {}
-        isContextLost() { return false; }
     }
+    Object.assign(WebGLRenderingContext, {
+        // WebGL constants
+        COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x0100, STENCIL_BUFFER_BIT: 0x0400,
+        TRIANGLES: 4, TRIANGLE_STRIP: 5, TRIANGLE_FAN: 6, LINES: 1, LINE_STRIP: 3, POINTS: 0,
+        RGBA: 0x1908, UNSIGNED_BYTE: 0x1401, FLOAT: 0x1406, ARRAY_BUFFER: 0x8892, ELEMENT_ARRAY_BUFFER: 0x8893,
+        FRAGMENT_SHADER: 0x8B30, VERTEX_SHADER: 0x8B31, COMPILE_STATUS: 0x8B81, LINK_STATUS: 0x8B82,
+        // Parameter pname constants — scripts call e.g. gl.getParameter(gl.MAX_TEXTURE_SIZE).
+        VENDOR: 0x1F00, RENDERER: 0x1F01, VERSION: 0x1F02, SHADING_LANGUAGE_VERSION: 0x8B8C,
+        MAX_TEXTURE_SIZE: 0x0D33, MAX_CUBE_MAP_TEXTURE_SIZE: 0x851C, MAX_RENDERBUFFER_SIZE: 0x84E8,
+        MAX_3D_TEXTURE_SIZE: 0x8073, MAX_VERTEX_ATTRIBS: 0x8869, MAX_VERTEX_UNIFORM_VECTORS: 0x8DFB,
+        MAX_VARYING_VECTORS: 0x8DFD, MAX_FRAGMENT_UNIFORM_VECTORS: 0x8DFC, MAX_TEXTURE_IMAGE_UNITS: 0x8872,
+        MAX_VERTEX_TEXTURE_IMAGE_UNITS: 0x8B4D, MAX_COMBINED_TEXTURE_IMAGE_UNITS: 0x8B4C,
+        ALIASED_POINT_SIZE_RANGE: 0x846D, ALIASED_LINE_WIDTH_RANGE: 0x846E, MAX_VIEWPORT_DIMS: 0x0D3A,
+        DEPTH_BITS: 0x0D56, STENCIL_BITS: 0x0D57, SAMPLE_BUFFERS: 0x80AA, SAMPLES: 0x80A9,
+        // Shader-precision-format types
+        LOW_FLOAT: 0x8DF0, MEDIUM_FLOAT: 0x8DF1, HIGH_FLOAT: 0x8DF2, LOW_INT: 0x8DF3, MEDIUM_INT: 0x8DF4, HIGH_INT: 0x8DF5,
+    });
 
     // FIX-D2: WebGL2RenderingContext is a SEPARATE constructor from
     // WebGLRenderingContext (real Chrome: `WebGLRenderingContext !==
@@ -717,6 +733,11 @@
                 enumerable: true, configurable: true,
             });
             if (typeof _maskAsNative === 'function') _maskAsNative(_C.prototype, 'canvas');
+        }
+        for (const _n of Object.getOwnPropertyNames(CanvasRenderingContext2D.prototype)) {
+            if (_n === 'constructor') continue;
+            const _d = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, _n);
+            if (_d && _d.configurable && !_d.enumerable) Object.defineProperty(CanvasRenderingContext2D.prototype, _n, { ..._d, enumerable: true });
         }
     } catch {}
     globalThis.WebGL2RenderingContext = WebGL2RenderingContext;
@@ -930,16 +951,24 @@
 
     // Mask methods as native
     if (typeof _maskAsNative === 'function') {
-        _maskAsNative(CanvasRenderingContext2D.prototype, 
-            'fillRect', 'strokeRect', 'clearRect', 'beginPath', 'moveTo', 'lineTo',
-            'fill', 'stroke', 'closePath', 'arc', 'arcTo', 'bezierCurveTo',
-            'quadraticCurveTo', 'rect', 'fillText', 'strokeText', 'measureText',
-            'save', 'restore', 'translate', 'rotate', 'scale', 'setTransform',
-            'resetTransform', 'getTransform', 'createLinearGradient', 
-            'createRadialGradient', 'createPattern', 'getImageData', 'putImageData',
-            'drawImage', 'isPointInPath', 'isPointInStroke');
-        
-        _maskAsNative(RealOffscreenCanvas.prototype, 'getContext', 'transferToImageBitmap', 'convertToBlob');
+        // Mask every own-function method/accessor on Canvas2D, OffscreenCanvas,
+        // and WebGL[2]RenderingContext.prototype.
+        // Many scripts inspect Function.prototype.toString of
+        // these methods, which must serialize as native code. Iterating
+        // the prototype's own names is durable as the engine grows method
+        // coverage — every new method gets masked automatically.
+        const _maskAllProtoFns = (proto) => {
+            if (!proto) return;
+            const names = [];
+            for (const n of Object.getOwnPropertyNames(proto)) {
+                if (n === 'constructor') continue;
+                const d = Object.getOwnPropertyDescriptor(proto, n);
+                if (d && (typeof d.value === 'function' || typeof d.get === 'function' || typeof d.set === 'function')) names.push(n);
+            }
+            if (names.length) _maskAsNative(proto, ...names);
+        };
+        _maskAllProtoFns(CanvasRenderingContext2D.prototype);
+        _maskAllProtoFns(RealOffscreenCanvas.prototype);
 
         // HTMLCanvasElement.prototype.transferControlToOffscreen — Chrome
         // 69+ method that returns a new OffscreenCanvas bound to this
@@ -972,27 +1001,7 @@
         if (_HTMLCanvasProto) {
             _maskAsNative(_HTMLCanvasProto, 'getContext', 'toDataURL', 'toBlob');
         }
-
-        // Mask every own-function method on WebGL[2]RenderingContext.prototype.
-        // Many scripts inspect Function.prototype.toString of
-        // these methods, which must serialize as native code. Iterating
-        // the prototype's own names is durable as the engine grows method
-        // coverage — every new method gets masked automatically.
-        const _maskAllProtoFns = (proto) => {
-            if (!proto) return;
-            const names = [];
-            for (const n of Object.getOwnPropertyNames(proto)) {
-                if (n === 'constructor') continue;
-                const d = Object.getOwnPropertyDescriptor(proto, n);
-                if (d && typeof d.value === 'function') names.push(n);
-            }
-            if (names.length) _maskAsNative(proto, ...names);
-        };
-        if (globalThis.WebGLRenderingContext) {
-            _maskAllProtoFns(globalThis.WebGLRenderingContext.prototype);
-        }
-        if (globalThis.WebGL2RenderingContext) {
-            _maskAllProtoFns(globalThis.WebGL2RenderingContext.prototype);
-        }
+        if (globalThis.WebGLRenderingContext) _maskAllProtoFns(globalThis.WebGLRenderingContext.prototype);
+        if (globalThis.WebGL2RenderingContext) _maskAllProtoFns(globalThis.WebGL2RenderingContext.prototype);
     }
 })(globalThis);

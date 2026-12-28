@@ -473,3 +473,116 @@ async fn canvas_context_canvas_backref_and_descriptors() {
     assert_eq!(res["protoGl1Ok"], true, "res: {res:#}");
     assert_eq!(res["protoGl2Ok"], true, "res: {res:#}");
 }
+
+#[tokio::test]
+async fn canvas_2d_line_dash_transform_round_rect_and_reset() {
+    let res = eval_async_json(
+        r#"
+        const c = document.createElement('canvas');
+        c.width = 64;
+        c.height = 64;
+        const ctx = c.getContext('2d');
+
+        // Line dash odd-duplication, defensive copy, invalid-value ignore, and save/restore
+        ctx.setLineDash([5, 10, 15]);
+        const d1 = ctx.getLineDash();
+        const d2 = ctx.getLineDash();
+        d1.push(999);
+        const dAfterMutate = ctx.getLineDash();
+        ctx.setLineDash([4, -1]);
+        const dAfterNeg = ctx.getLineDash();
+        ctx.setLineDash([4, NaN]);
+        const dAfterNan = ctx.getLineDash();
+        ctx.setLineDash([]);
+        const dEmpty = ctx.getLineDash();
+        ctx.lineDashOffset = 3.5;
+        const off1 = ctx.lineDashOffset;
+        ctx.lineDashOffset = NaN;
+        const offAfterNan = ctx.lineDashOffset;
+        let badDashThrew = false;
+        try { ctx.setLineDash(42); } catch (e) { badDashThrew = e instanceof TypeError; }
+
+        ctx.save();
+        ctx.setLineDash([2, 3]);
+        ctx.lineDashOffset = 9;
+        ctx.translate(10, 20);
+        ctx.scale(2, 3);
+        const mScaled = ctx.getTransform();
+        ctx.restore();
+        const afterRestoreDash = ctx.getLineDash();
+        const afterRestoreOff = ctx.lineDashOffset;
+        const mRestored = ctx.getTransform();
+
+        // transform / setTransform / resetTransform returning native DOMMatrix
+        ctx.transform(1, 0, 0, 1, 5, 7);
+        const mTrans = ctx.getTransform();
+        ctx.resetTransform();
+        const mReset = ctx.getTransform();
+
+        // roundRect renders real pixels + rejects negative / >4 radii with RangeError
+        ctx.fillStyle = '#00ff00';
+        ctx.beginPath();
+        ctx.roundRect(4, 4, 40, 40, [6, 8]);
+        ctx.fill();
+        const rrGreen = ctx.getImageData(24, 24, 1, 1).data[1];
+        let negRadiusThrew = false;
+        try { ctx.roundRect(0, 0, 10, 10, -2); } catch (e) { negRadiusThrew = e instanceof RangeError; }
+        let tooManyRadiiThrew = false;
+        try { ctx.roundRect(0, 0, 10, 10, [1, 2, 3, 4, 5]); } catch (e) { tooManyRadiiThrew = e instanceof RangeError; }
+
+        // reset() clears pixels, dash, offset, and transform
+        ctx.setLineDash([7, 7]);
+        ctx.lineDashOffset = 4;
+        ctx.translate(3, 4);
+        ctx.reset();
+        const rrAfterReset = ctx.getImageData(24, 24, 1, 1).data[1];
+        const mAfterCtxReset = ctx.getTransform();
+
+        // Prototype descriptors + native code masking
+        const P = CanvasRenderingContext2D.prototype;
+        const methods = ['setLineDash', 'getLineDash', 'getTransform', 'resetTransform', 'transform', 'roundRect', 'ellipse', 'reset', 'isPointInPath', 'isPointInStroke'];
+        const allMethodsOk = methods.every((k) => {
+            const d = Object.getOwnPropertyDescriptor(P, k);
+            return d && d.enumerable === true && d.configurable === true
+                && typeof d.value === 'function'
+                && Function.prototype.toString.call(d.value).includes('[native code]');
+        });
+        const ldoDesc = Object.getOwnPropertyDescriptor(P, 'lineDashOffset');
+        const ldoOk = Boolean(
+            ldoDesc && ldoDesc.enumerable === true && ldoDesc.configurable === true
+            && typeof ldoDesc.get === 'function' && typeof ldoDesc.set === 'function'
+            && Function.prototype.toString.call(ldoDesc.get).includes('[native code]')
+            && Function.prototype.toString.call(ldoDesc.set).includes('[native code]')
+        );
+
+        return {
+            oddDup: JSON.stringify(d2) === '[5,10,15,5,10,15]' && d1 !== d2,
+            defensiveCopy: JSON.stringify(dAfterMutate) === '[5,10,15,5,10,15]',
+            ignoredInvalid: JSON.stringify(dAfterNeg) === '[5,10,15,5,10,15]'
+                && JSON.stringify(dAfterNan) === '[5,10,15,5,10,15]'
+                && JSON.stringify(dEmpty) === '[]',
+            dashOffsetOk: off1 === 3.5 && offAfterNan === 3.5 && badDashThrew,
+            saveRestoreOk: JSON.stringify(afterRestoreDash) === '[]' && afterRestoreOff === 3.5
+                && mScaled instanceof DOMMatrix
+                && [mScaled.a, mScaled.b, mScaled.c, mScaled.d, mScaled.e, mScaled.f].join(',') === '2,0,0,3,10,20'
+                && [mRestored.a, mRestored.b, mRestored.c, mRestored.d, mRestored.e, mRestored.f].join(',') === '1,0,0,1,0,0',
+            transformOk: mTrans instanceof DOMMatrix && mTrans.e === 5 && mTrans.f === 7
+                && mReset instanceof DOMMatrix && mReset.e === 0 && mReset.f === 0,
+            roundRectOk: rrGreen > 200 && negRadiusThrew && tooManyRadiiThrew,
+            resetOk: rrAfterReset === 0 && ctx.getLineDash().length === 0 && ctx.lineDashOffset === 0
+                && mAfterCtxReset.e === 0 && mAfterCtxReset.f === 0,
+            descriptorsOk: allMethodsOk && ldoOk,
+        };
+        "#,
+    )
+    .await;
+    assert_eq!(res["oddDup"], true, "res: {res:#}");
+    assert_eq!(res["defensiveCopy"], true, "res: {res:#}");
+    assert_eq!(res["ignoredInvalid"], true, "res: {res:#}");
+    assert_eq!(res["dashOffsetOk"], true, "res: {res:#}");
+    assert_eq!(res["saveRestoreOk"], true, "res: {res:#}");
+    assert_eq!(res["transformOk"], true, "res: {res:#}");
+    assert_eq!(res["roundRectOk"], true, "res: {res:#}");
+    assert_eq!(res["resetOk"], true, "res: {res:#}");
+    assert_eq!(res["descriptorsOk"], true, "res: {res:#}");
+}
