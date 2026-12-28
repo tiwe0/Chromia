@@ -506,11 +506,22 @@ impl NavBudget {
 
     /// Timeout for the per-iteration `run_until_idle` drain.
     ///
-    /// Adaptive mode keeps the legacy 8 s floor; explicit mode strictly uses
-    /// remaining wall time.
+    /// Adaptive mode keeps the legacy 8 s floor. Explicit mode caps a single
+    /// iteration's drain at 8 s and reserves 500 ms of headroom (when remaining
+    /// exceeds 500 ms) so recurring short timers on an already-hydrated page
+    /// cannot burn 100% of the caller's budget and starve post-drain fast-exit;
+    /// sub-500 ms remainders pass through verbatim so tight explicit timeouts
+    /// still fire promptly.
     pub(crate) fn iteration_drain_timeout(&self) -> std::time::Duration {
         if self.is_explicit {
-            self.remaining()
+            let rem = self.remaining();
+            let headroom = std::time::Duration::from_millis(500);
+            if rem > headroom {
+                rem.saturating_sub(headroom)
+                    .min(std::time::Duration::from_secs(8))
+            } else {
+                rem
+            }
         } else {
             self.remaining().max(std::time::Duration::from_secs(8))
         }
@@ -691,5 +702,39 @@ impl Drop for V8DeadlineWatcher {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NavBudget;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn explicit_iteration_drain_timeout_caps_at_8s_with_headroom() {
+        let default = Duration::from_secs(30);
+        // Large explicit budget: capped at 8s so a single drain never starves fast-exit.
+        let large = NavBudget::new(Instant::now(), Some(Duration::from_secs(25)), default);
+        assert_eq!(large.iteration_drain_timeout(), Duration::from_secs(8));
+
+        // Medium explicit budget (> 500ms, <= 8.5s): reserves >= 500ms headroom.
+        let medium = NavBudget::new(Instant::now(), Some(Duration::from_secs(3)), default);
+        let med_drain = medium.iteration_drain_timeout();
+        assert!(
+            med_drain <= Duration::from_millis(2500) && med_drain >= Duration::from_millis(2000),
+            "expected ~2.5s drain with 500ms headroom, got {med_drain:?}"
+        );
+
+        // Tight sub-500ms explicit budget: passes remainder through verbatim.
+        let tight = NavBudget::new(Instant::now(), Some(Duration::from_millis(300)), default);
+        let tight_drain = tight.iteration_drain_timeout();
+        assert!(
+            tight_drain <= Duration::from_millis(300) && tight_drain >= Duration::from_millis(150),
+            "expected verbatim sub-500ms remainder, got {tight_drain:?}"
+        );
+
+        // Adaptive mode keeps the legacy >= 8s floor.
+        let adaptive = NavBudget::new(Instant::now(), None, Duration::from_secs(2));
+        assert_eq!(adaptive.iteration_drain_timeout(), Duration::from_secs(8));
     }
 }

@@ -644,3 +644,115 @@ async fn dynamic_js_created_data_uri_scripts_and_fetch_execute_without_http_requ
         "dynamic data: and non-HTTP scripts/fetches must NEVER hit HTTP; saw {paths:?}"
     );
 }
+
+#[tokio::test]
+async fn navigate_with_budget_survives_recurring_interval_and_recursive_timeout() {
+    let interval_only_html = r#"<!doctype html>
+<html>
+<head><title>Interval Hydrated</title></head>
+<body>
+  <h1 id="title">ready</h1>
+  <script>
+    window.__ivCount = 0;
+    setInterval(() => { window.__ivCount++; }, 50);
+  </script>
+</body>
+</html>"#;
+
+    let recurring_both_html = r#"<!doctype html>
+<html>
+<head><title>Recurring Timers Hydrated</title></head>
+<body>
+  <h1 id="title">hydrated-ok</h1>
+  <script>
+    window.__ivCount = 0;
+    window.__toCount = 0;
+    setInterval(() => { window.__ivCount++; }, 50);
+    function poll() {
+      window.__toCount++;
+      setTimeout(poll, 100);
+    }
+    setTimeout(poll, 100);
+  </script>
+</body>
+</html>"#;
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        "/interval-only".to_string(),
+        RouteResponse::html(Vec::new(), interval_only_html),
+    );
+    routes.insert(
+        "/recurring-both".to_string(),
+        RouteResponse::html(Vec::new(), recurring_both_html),
+    );
+    let (base, _) = spawn_test_server(routes).await;
+
+    let profile = presets::chrome_160_ru();
+
+    // 1. A short `<2000ms` setInterval alone fires at least once, then unrefs
+    //    subsequent ticks so `run_until_idle` settles promptly without waiting
+    //    for the 8s drain cap.
+    let client1 = HttpClient::new(&profile).unwrap();
+    let t0 = Instant::now();
+    let mut page1 = Page::navigate_with_client_state_and_budget(
+        &format!("{base}/interval-only"),
+        profile.clone(),
+        client1,
+        None,
+        1,
+        Some(Duration::from_secs(15)),
+    )
+    .await
+    .expect("setInterval-only page must settle cleanly under explicit budget");
+    let elapsed1 = t0.elapsed();
+    assert!(
+        elapsed1 < Duration::from_secs(4),
+        "setInterval-only page should settle fast after first tick, took {elapsed1:?}"
+    );
+    let iv1: u64 = page1
+        .evaluate("String(window.__ivCount || 0)")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(iv1 >= 1, "setInterval must fire at least once; got {iv1}");
+
+    // 2. Even with BOTH `setInterval(50)` AND a never-ending recursive
+    //    `setTimeout(poll, 100)`, explicit-budget drain caps at <=8s and
+    //    reserves 500ms headroom so `build_drain` (8s) + `iter=0` drain never
+    //    exhausts the 15s caller budget — returning hydrated 200 OK instead of
+    //    timing out with `navigation_timeout`.
+    let client2 = HttpClient::new(&profile).unwrap();
+    let t1 = Instant::now();
+    let mut page2 = Page::navigate_with_client_state_and_budget(
+        &format!("{base}/recurring-both"),
+        profile,
+        client2,
+        None,
+        1,
+        Some(Duration::from_secs(15)),
+    )
+    .await
+    .expect("page with recurring interval + recursive timeout must return hydrated OK");
+    let elapsed2 = t1.elapsed();
+    assert!(
+        elapsed2 < Duration::from_secs(15),
+        "capped explicit drain must finish with headroom before 15s budget, took {elapsed2:?}"
+    );
+    assert_eq!(page2.title(), "Recurring Timers Hydrated");
+    let iv2: u64 = page2
+        .evaluate("String(window.__ivCount || 0)")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let to2: u64 = page2
+        .evaluate("String(window.__toCount || 0)")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(iv2 >= 1, "setInterval must fire at least once; got {iv2}");
+    assert!(
+        to2 >= 1,
+        "recursive setTimeout must fire at least once; got {to2}"
+    );
+}

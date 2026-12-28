@@ -126,15 +126,23 @@
         const id = ops.op_set_interval(ms);
 
         const myGen = _timerGen;
+        let firedOnce = false;
         function tick() {
             const p = ops.op_timer_sleep(ms);
-            // Intervals are by definition recurring — unref them at the
-            // same threshold. A 5 s recurring analytics ping shouldn't
-            // pin the loop any more than a 5 s setTimeout.
-            _maybeUnref(p, ms);
+            // Intervals are by definition recurring — keep only the first
+            // short tick ref'ed (respecting UNREF_THRESHOLD_MS), then unref
+            // subsequent ticks when not on a challenge page so infinite
+            // <2000 ms intervals still fire during active work without
+            // pinning `run_until_idle` forever.
+            if (firedOnce && _unrefRaw && !globalThis.__keepLongTimersRefed) {
+                _unrefRaw(p);
+            } else {
+                _maybeUnref(p, ms);
+            }
             p.then(() => {
                 if (myGen !== _timerGen) return;
                 if (!_cancelledTimers.has(id)) {
+                    firedOnce = true;
                     callback(...args);
                     tick();
                 }
