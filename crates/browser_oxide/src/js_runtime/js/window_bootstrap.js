@@ -1554,12 +1554,6 @@
         };
     }
 
-    // --- Document visibility/hidden stubs ---
-    Object.defineProperty(Document.prototype, 'visibilityState', { get() { return 'visible'; }, enumerable: false, configurable: true });
-    Object.defineProperty(Document.prototype, 'hidden', { get() { return false; }, enumerable: false, configurable: true });
-    Object.defineProperty(Document.prototype, 'webkitVisibilityState', { get() { return 'visible'; }, enumerable: false, configurable: true });
-    Object.defineProperty(Document.prototype, 'webkitHidden', { get() { return false; }, enumerable: false, configurable: true });
-
     if (globalThis.navigator) {
         // Match Chrome 148's exact descriptor for webdriver:
         //   { get: ƒ, set: undefined, enumerable: true, configurable: true }
@@ -1598,14 +1592,11 @@
         _defProtoGetter(_ScreenProto, 'pixelDepth', () => _pInt("screen_color_depth", 24));
     }
 
-    // Explicitly define documentMode as undefined to pass 'prop in document' checks quietly
-    Object.defineProperty(Document.prototype, 'documentMode', { value: undefined, enumerable: false, configurable: true });
-
     const _hunt = (obj, name) => {
         return obj;
     };
     globalThis.navigator = _hunt(globalThis.navigator, 'navigator');
-    globalThis.document = _hunt(globalThis.document, 'document');
+    if (globalThis.document) globalThis.document = _hunt(globalThis.document, 'document');
     // Only re-bind chrome where it was actually installed — assigning
     // `undefined` would still create a `chrome` own property and trip
     // a `('chrome' in window)` check on iOS or Firefox.
@@ -3281,32 +3272,28 @@
 
         // Removed redundant MediaSource definition here; it is defined further down.
 
-        // Patch HTMLMediaElement.canPlayType if document exists.
+        // Install HTMLMediaElement.prototype.canPlayType (inherited by
+        // HTMLVideoElement and HTMLAudioElement) rather than shadowing
+        // `document.createElement` with an own property.
         // The shim must be _maskFunction'd or its raw source leaks via
         // `el.canPlayType + ""`, `el.canPlayType.toString()`, AND
         // cross-realm `iframe.contentWindow.Function.prototype.toString.call(el.canPlayType)`.
-        if (globalThis.document) {
+        if (globalThis.HTMLMediaElement && globalThis.HTMLMediaElement.prototype) {
             const _canPlayTypeShim = function canPlayType(type) {
                 if (_supportedTypes.has(type)) return "probably";
-                const base = type.split(';')[0].trim();
+                const base = String(type).split(';')[0].trim();
                 if (_supportedTypes.has(base)) return "maybe";
                 return "";
             };
             if (typeof _maskFunction === "function") {
                 _maskFunction(_canPlayTypeShim, "canPlayType");
             }
-            const _origCreate = globalThis.document.createElement.bind(globalThis.document);
-            const _patchedCreate = function createElement(tag) {
-                const el = _origCreate(tag);
-                if (tag === 'video' || tag === 'audio') {
-                    el.canPlayType = _canPlayTypeShim;
-                }
-                return el;
-            };
-            if (typeof _maskFunction === "function") {
-                _maskFunction(_patchedCreate, "createElement");
-            }
-            globalThis.document.createElement = _patchedCreate;
+            Object.defineProperty(globalThis.HTMLMediaElement.prototype, 'canPlayType', {
+                value: _canPlayTypeShim,
+                writable: true,
+                enumerable: true,
+                configurable: true,
+            });
         }
 
         // MediaRecorder — Chrome ships this as a real constructor with

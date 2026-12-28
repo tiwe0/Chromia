@@ -442,61 +442,36 @@
             // native-masks toString [otherwise a probe would leak
             // "function getDetails() { return null; }"] and removes the
             // illegal `.prototype`/constructability.)
-            // The commonly probed names, plus adjacent
-            // standard constructors — all are
-            // genuinely `[native code]` in real Chrome, so masking any
-            // that exist on this profile is correct (missing ones are a
-            // safe no-op via `_maskFunction`'s `if (!fn) return`).
-            // [globalKey, maskName]. maskName differs from globalKey
-            // only for the legacy webkit-prefixed aliases: in real
-            // Chrome `webkitAudioContext === AudioContext` (same object),
-            // so `String(webkitAudioContext)` is
-            // `function AudioContext() { [native code] }`. Masking them
-            // to their prefixed key would itself be a divergence.
+            // JS-defined globals that must serialize as `[native code]`
+            // (Wave 1/2/3A/3B native V8 WebIDL constructors are already native).
             const _sfcNames = [
                 ['webkitMediaStream', 'MediaStream'],
-                ['webkitAudioContext', 'AudioContext'],
                 ['webkitRTCPeerConnection', 'RTCPeerConnection'],
                 'fetch', 'clearTimeout', 'clearInterval', 'setTimeout',
-                'setInterval', 'TouchEvent', 'AudioContext', 'OffscreenCanvas',
+                'setInterval', 'TouchEvent', 'OffscreenCanvas',
                 'Bluetooth', 'StorageManager', 'scrollTo', 'scroll', 'scrollBy',
                 'Worker', 'SharedWorker', 'ServiceWorker', 'WorkerGlobalScope',
                 'DedicatedWorkerGlobalScope', 'FileReader', 'ImageBitmap',
-                'DOMMatrix', 'DOMMatrixReadOnly', 'PerformanceObserver',
-                'PerformanceEntry', 'ReportingObserver', 'ReadableStream',
-                'WritableStream', 'TransformStream', 'ReadableStreamDefaultReader',
+                'ReportingObserver', 'ReadableStream', 'WritableStream',
+                'TransformStream', 'ReadableStreamDefaultReader',
                 'WritableStreamDefaultWriter', 'ReadableStreamDefaultController',
-                'BroadcastChannel', 'MessagePort', 'MessageChannel',
-                'EventSource', 'CompressionStream', 'DecompressionStream',
-                'Crypto', 'SubtleCrypto', 'CloseEvent', 'AbortController',
-                'AbortSignal', 'DOMException', 'URL', 'URLSearchParams',
-                'FormData', 'Blob', 'File', 'FileList', 'RTCPeerConnection',
-                'PressureObserver', 'InputDeviceCapabilities', 'MediaSession',
-                'Touch', 'TouchList', 'EyeDropper', 'XMLHttpRequest',
-                'XMLHttpRequestUpload', 'WebSocket', 'Notification', 'Image',
-                'Audio', 'Headers', 'Request', 'Response', 'createImageBitmap',
-                'structuredClone', 'queueMicrotask', 'reportError', 'atob',
-                'btoa', 'ResizeObserver', 'IntersectionObserver',
-                'MutationObserver', 'TextEncoder', 'TextDecoder', 'EventTarget',
-                'Event', 'CustomEvent', 'MediaStream', 'MediaStreamTrack',
-                'MediaRecorder', 'DOMRect', 'DOMRectReadOnly', 'DOMPoint',
-                'DOMPointReadOnly', 'DOMQuad',
-                // The WebGL/Canvas context
-                // constructor OBJECTS themselves. Their prototype methods are
-                // masked by the universal sweep, but String(WebGLRenderingContext)
-                // is commonly enumerated and must be `[native code]`.
+                'BroadcastChannel', 'EventSource', 'CompressionStream',
+                'DecompressionStream', 'Crypto', 'SubtleCrypto', 'CloseEvent',
+                'FileList', 'RTCPeerConnection', 'PressureObserver',
+                'InputDeviceCapabilities', 'MediaSession', 'Touch', 'TouchList',
+                'EyeDropper', 'XMLHttpRequest', 'XMLHttpRequestUpload',
+                'WebSocket', 'Notification', 'Image', 'Audio',
+                'createImageBitmap', 'structuredClone', 'queueMicrotask',
+                'reportError', 'atob', 'btoa', 'MediaStream',
+                'MediaStreamTrack', 'MediaRecorder',
+                // WebGL / Canvas context constructors
                 'WebGLRenderingContext', 'WebGL2RenderingContext',
                 'CanvasRenderingContext2D', 'WebGLContextEvent',
-                // Event-subclass constructor
-                // objects. event_bootstrap.js defines them as JS classes, so
-                // String(MouseEvent) leaked `class MouseEvent extends ...`,
-                // which differs from real Chrome. Masking sets `[native code]`
-                // + the correct own `.name`. Real Chrome: every one is native.
+                // JS-defined Event subclasses from event_bootstrap.js
                 'UIEvent', 'MouseEvent', 'KeyboardEvent', 'InputEvent',
-                'FocusEvent', 'PointerEvent', 'WheelEvent', 'MessageEvent',
-                'ErrorEvent', 'ProgressEvent', 'AnimationEvent',
-                'TransitionEvent', 'ClipboardEvent', 'PopStateEvent',
-                'HashChangeEvent', 'StorageEvent', 'PageTransitionEvent',
+                'FocusEvent', 'PointerEvent', 'WheelEvent', 'ProgressEvent',
+                'AnimationEvent', 'TransitionEvent', 'ClipboardEvent',
+                'PopStateEvent', 'HashChangeEvent', 'PageTransitionEvent',
                 'BeforeUnloadEvent', 'DragEvent', 'SecurityPolicyViolationEvent',
                 'CompositionEvent', 'DeviceMotionEvent', 'DeviceOrientationEvent',
             ];
@@ -580,6 +555,9 @@
         '__onNodeInserted',
         '__errors',
         '__bo_notify_mo',
+        '__bo_bind_mo_notify',
+        '__bo_bind_dom_hooks',
+        '__bo_bind_dom_hooks_deferred',
         '__bo_make_dom_token_list',
         '__bo_bind_make_dom_token_list',
         '__bo_make_node_list',
@@ -607,7 +585,8 @@
             'scroll', 'scrollBy', 'scrollTo', 'requestAnimationFrame', 
             'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback',
             // Constructors
-            'Node', 'Element', 'HTMLElement', 'HTMLDocument', 'Document', 
+            'Node', 'Element', 'HTMLElement', 'SVGElement', 'HTMLDocument', 'Document',
+            'HTMLTemplateElement', 'HTMLIFrameElement', 'DOMStringMap', 'ShadowRoot',
             'CharacterData', 'Text', 'Comment', 'CDATASection', 'DocumentFragment', 
             'DocumentType', 'NamedNodeMap', 'Attr', 'NodeList', 'HTMLCollection', 
             'HTMLAllCollection', 'DOMTokenList', 'DOMImplementation',

@@ -683,107 +683,12 @@
     // Web Audio API (15 interfaces + webkitAudioContext / webkitOfflineAudioContext)
     // is implemented natively in `webidl::audio` (Wave 3A, [Exposed=Window] only).
 
-    // HTMLCanvasElement: getContext returns the right context
-    class HTMLCanvasElement {
-        #canvasId;
-        #attrs;
-        constructor(width = 300, height = 150) {
-            this.#canvasId = ops.op_canvas_create(width, height, _getOsName(), _getCanvasSeed());
-            this.#attrs = { width: String(width), height: String(height) };
-            Object.defineProperty(this, 'width', { value: width, writable: true, enumerable: true, configurable: true });
-            Object.defineProperty(this, 'height', { value: height, writable: true, enumerable: true, configurable: true });
-            // Element base properties — fpCollect and bot.sannysoft expect these.
-            // Use defineProperty because Element.prototype (which we chain into
-            // at the bottom of this file) has tagName/nodeName/etc. as getters
-            // with no setters — direct assignment would fail.
-            Object.defineProperty(this, 'tagName', { value: 'CANVAS', configurable: true, writable: true });
-            Object.defineProperty(this, 'nodeName', { value: 'CANVAS', configurable: true, writable: true });
-            Object.defineProperty(this, 'nodeType', { value: 1, configurable: true, writable: true });
-            Object.defineProperty(this, 'style', { value: { cssText: "" }, configurable: true, writable: true });
-            Object.defineProperty(this, 'classList', {
-                value: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
-                configurable: true, writable: true,
-            });
-            Object.defineProperty(this, 'dataset', { value: {}, configurable: true, writable: true });
-            Object.defineProperty(this, 'childNodes', { value: [], configurable: true, writable: true });
-            Object.defineProperty(this, 'children', { value: [], configurable: true, writable: true });
-        }
-        // Attribute API — required by canvas fingerprinters that do
-        // `canvas.setAttribute('width', 200)` before drawing.
-        setAttribute(name, value) {
-            this.#attrs[name] = String(value);
-            if (name === "width") {
-                Object.defineProperty(this, 'width', { value: parseInt(value, 10) || this.width, writable: true, enumerable: true, configurable: true });
-            }
-            if (name === "height") {
-                Object.defineProperty(this, 'height', { value: parseInt(value, 10) || this.height, writable: true, enumerable: true, configurable: true });
-            }
-        }
-        getAttribute(name) { return this.#attrs[name] !== undefined ? this.#attrs[name] : null; }
-        removeAttribute(name) { delete this.#attrs[name]; }
-        hasAttribute(name) { return name in this.#attrs; }
-        getContext(type) {
-            if (type === "2d") return new CanvasRenderingContext2D(this.#canvasId);
-            if (type === "webgl" || type === "webgl2" || type === "experimental-webgl") {
-                // FIX-D2: webgl2 → WebGL2RenderingContext (distinct class +
-                // WebGL 2 surface); webgl/experimental-webgl → WebGLRenderingContext
-                // with the WebGL 1 surface (_isWebGL2 = false).
-                const isV2 = (type === "webgl2");
-                const gl = isV2 ? new WebGL2RenderingContext() : new WebGLRenderingContext();
-                gl._isWebGL2 = isV2;
-                gl.canvas = this;
-                gl.drawingBufferWidth = this.width;
-                gl.drawingBufferHeight = this.height;
-                return gl;
-            }
-            return null;
-        }
-        toDataURL(type) { return ops.op_canvas_to_data_url(this.#canvasId); }
-        toBlob(cb, type) { cb(new Blob([this.toDataURL()])); }
-        // Minimal Node API
-        appendChild(child) { this.childNodes.push(child); return child; }
-        removeChild(child) {
-            const i = this.childNodes.indexOf(child);
-            if (i >= 0) this.childNodes.splice(i, 1);
-            return child;
-        }
-        addEventListener(type, listener, options) {
-            // Inherit from Node -> EventTarget
-            return super.addEventListener(type, listener, options);
-        }
-        removeEventListener(type, listener, options) {
-            return super.removeEventListener(type, listener, options);
-        }
-        dispatchEvent(event) {
-            return super.dispatchEvent(event);
-        }
-        // Clone / get bounding box — fingerprint probes may call these
-        cloneNode() { return new HTMLCanvasElement(this.width, this.height); }
-        getBoundingClientRect() {
-            return { x: 0, y: 0, width: this.width, height: this.height, top: 0, left: 0, right: this.width, bottom: this.height };
-        }
-    }
-
-    // Do NOT replace globalThis.HTMLCanvasElement — dom_bootstrap already
-    // exposes it as a subclass of HTMLElement ← Element ← Node ← EventTarget.
-    // Instead, chain our standalone canvas class's prototype to the dom
-    // HTMLCanvasElement.prototype so `standalone instanceof HTMLCanvasElement`
-    // returns true.
-    //
-    // Capture the DOM-side HTMLCanvasElement.prototype BEFORE the swap so we
-    // can also install the lazy `_canvasId`-based methods (getContext,
-    // toDataURL, ...) onto it. HTML-parsed <canvas> elements have THIS
-    // prototype in their chain — not the standalone's — so without this
-    // double install they would not see `getContext`. The lazy methods
-    // installed further down work on both kinds of canvas (`_canvasId`
-    // is initialised on demand via `_lazyInitCanvas`).
-    let _domCanvasProto = null;
-    if (globalThis.HTMLCanvasElement) {
-        _domCanvasProto = globalThis.HTMLCanvasElement.prototype;
-        Object.setPrototypeOf(HTMLCanvasElement.prototype, globalThis.HTMLCanvasElement.prototype);
-        Object.setPrototypeOf(HTMLCanvasElement, globalThis.HTMLCanvasElement);
-    }
-    globalThis.HTMLCanvasElement = HTMLCanvasElement;
+    // HTMLCanvasElement lives on the native DOM prototype chain
+    // (EventTarget ← Node ← Element ← HTMLElement ← HTMLCanvasElement from
+    // dom_bootstrap.js), so `document.createElement("canvas")` returns a
+    // genuine native DOM Node that works with `appendChild` and receives
+    // `getContext` / `toDataURL` / `toBlob` / `transferControlToOffscreen`
+    // directly on `HTMLCanvasElement.prototype` below.
     globalThis.CanvasRenderingContext2D = CanvasRenderingContext2D;
     globalThis.WebGLRenderingContext = WebGLRenderingContext;
     // Symbol.toStringTag — some scripts check
@@ -823,16 +728,6 @@
         });
     } catch {}
     globalThis.WebGL2RenderingContext = WebGL2RenderingContext;
-
-    // Patch document.createElement to return HTMLCanvasElement for 'canvas'
-    const _origCreateElement = globalThis.document?.createElement?.bind(globalThis.document);
-    if (_origCreateElement) {
-        const _origFn = globalThis.document.createElement;
-        globalThis.document.createElement = function(tag) {
-            if (tag.toLowerCase() === "canvas") return new HTMLCanvasElement();
-            return _origFn.call(this, tag);
-        };
-    }
 
     // Install canvas-specific methods on `HTMLCanvasElement.prototype`
     // directly (NOT on Element.prototype). Real Chrome's DOM uses
@@ -896,6 +791,8 @@
                         : new WebGLRenderingContext(this._canvasId, w, h);
                     gl._isWebGL2 = isV2;
                     gl.canvas = this;
+                    gl.drawingBufferWidth = w;
+                    gl.drawingBufferHeight = h;
                     return gl;
                 }
                 return null;
@@ -1088,22 +985,6 @@
 
         if (_HTMLCanvasProto) {
             _maskAsNative(_HTMLCanvasProto, 'getContext', 'toDataURL', 'toBlob');
-        }
-
-        // Mirror the lazy-init canvas methods onto the DOM-side
-        // HTMLCanvasElement.prototype too. HTML-parsed <canvas> elements
-        // returned by `document.getElementById(...)` have that prototype
-        // in their chain — not the standalone one — so without this
-        // mirror, `elem.getContext` is `undefined` on every parsed canvas.
-        // The standalone methods read `this._canvasId` (initialised lazily
-        // via `_lazyInitCanvas`), which works for both kinds of canvas.
-        if (_domCanvasProto && _domCanvasProto !== _HTMLCanvasProto) {
-            for (const name of ['getContext', 'toDataURL', 'toBlob', 'transferControlToOffscreen']) {
-                const desc = Object.getOwnPropertyDescriptor(_HTMLCanvasProto, name);
-                if (desc && !Object.getOwnPropertyDescriptor(_domCanvasProto, name)) {
-                    Object.defineProperty(_domCanvasProto, name, desc);
-                }
-            }
         }
 
         // Mask every own-function method on WebGL[2]RenderingContext.prototype.

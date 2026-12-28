@@ -1,7 +1,7 @@
 //! Stable numeric brand registry (`InterfaceId`) for all native V8 WebIDL
-//! interfaces across Waves 1, 2, and 3A.
+//! interfaces across Waves 1, 2, 3A, and 3B.
 
-/// Stable numeric brand identifying every native WebIDL interface in Waves 1–3A.
+/// Stable numeric brand identifying every native WebIDL interface in Waves 1–3B.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InterfaceId {
@@ -110,6 +110,25 @@ pub enum InterfaceId {
     SpeechSynthesisUtterance = 82,
     SpeechSynthesisVoice = 83,
     SpeechSynthesisEvent = 84,
+
+    // === Wave 3B: Core DOM Tree (85..=101, all Window-only) ===
+    Node = 85,
+    Attr = 86,
+    NamedNodeMap = 87,
+    CharacterData = 88,
+    Text = 89,
+    Comment = 90,
+    DocumentType = 91,
+    DocumentFragment = 92,
+    ShadowRoot = 93,
+    Element = 94,
+    DomStringMap = 95,
+    HtmlElement = 96,
+    SvgElement = 97,
+    Document = 98,
+    HtmlDocument = 99,
+    HtmlTemplateElement = 100,
+    HtmlIFrameElement = 101,
 }
 
 impl InterfaceId {
@@ -200,6 +219,23 @@ impl InterfaceId {
             82 => Some(Self::SpeechSynthesisUtterance),
             83 => Some(Self::SpeechSynthesisVoice),
             84 => Some(Self::SpeechSynthesisEvent),
+            85 => Some(Self::Node),
+            86 => Some(Self::Attr),
+            87 => Some(Self::NamedNodeMap),
+            88 => Some(Self::CharacterData),
+            89 => Some(Self::Text),
+            90 => Some(Self::Comment),
+            91 => Some(Self::DocumentType),
+            92 => Some(Self::DocumentFragment),
+            93 => Some(Self::ShadowRoot),
+            94 => Some(Self::Element),
+            95 => Some(Self::DomStringMap),
+            96 => Some(Self::HtmlElement),
+            97 => Some(Self::SvgElement),
+            98 => Some(Self::Document),
+            99 => Some(Self::HtmlDocument),
+            100 => Some(Self::HtmlTemplateElement),
+            101 => Some(Self::HtmlIFrameElement),
             _ => None,
         }
     }
@@ -292,10 +328,27 @@ impl InterfaceId {
             Self::SpeechSynthesisUtterance => "SpeechSynthesisUtterance",
             Self::SpeechSynthesisVoice => "SpeechSynthesisVoice",
             Self::SpeechSynthesisEvent => "SpeechSynthesisEvent",
+            Self::Node => "Node",
+            Self::Attr => "Attr",
+            Self::NamedNodeMap => "NamedNodeMap",
+            Self::CharacterData => "CharacterData",
+            Self::Text => "Text",
+            Self::Comment => "Comment",
+            Self::DocumentType => "DocumentType",
+            Self::DocumentFragment => "DocumentFragment",
+            Self::ShadowRoot => "ShadowRoot",
+            Self::Element => "Element",
+            Self::DomStringMap => "DOMStringMap",
+            Self::HtmlElement => "HTMLElement",
+            Self::SvgElement => "SVGElement",
+            Self::Document => "Document",
+            Self::HtmlDocument => "HTMLDocument",
+            Self::HtmlTemplateElement => "HTMLTemplateElement",
+            Self::HtmlIFrameElement => "HTMLIFrameElement",
         }
     }
 
-    /// Direct parent WebIDL interface, if any, within the Waves 1–3A hierarchy.
+    /// Direct parent WebIDL interface, if any, within the Waves 1–3B hierarchy.
     pub const fn parent(self) -> Option<Self> {
         match self {
             Self::CustomEvent
@@ -314,7 +367,8 @@ impl InterfaceId {
             | Self::AudioNode
             | Self::BaseAudioContext
             | Self::SpeechSynthesis
-            | Self::SpeechSynthesisUtterance => Some(Self::EventTarget),
+            | Self::SpeechSynthesisUtterance
+            | Self::Node => Some(Self::EventTarget),
             Self::File => Some(Self::Blob),
             Self::DomRect => Some(Self::DomRectReadOnly),
             Self::DomPoint => Some(Self::DomPointReadOnly),
@@ -336,6 +390,17 @@ impl InterfaceId {
                 Some(Self::AudioScheduledSourceNode)
             }
             Self::AudioContext | Self::OfflineAudioContext => Some(Self::BaseAudioContext),
+            Self::Attr
+            | Self::CharacterData
+            | Self::DocumentType
+            | Self::DocumentFragment
+            | Self::Element
+            | Self::Document => Some(Self::Node),
+            Self::Text | Self::Comment => Some(Self::CharacterData),
+            Self::ShadowRoot => Some(Self::DocumentFragment),
+            Self::HtmlElement | Self::SvgElement => Some(Self::Element),
+            Self::HtmlDocument => Some(Self::Document),
+            Self::HtmlTemplateElement | Self::HtmlIFrameElement => Some(Self::HtmlElement),
             _ => None,
         }
     }

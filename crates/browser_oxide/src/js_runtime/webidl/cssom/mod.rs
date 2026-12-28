@@ -21,6 +21,30 @@ mod style_engine;
 mod stylesheet_list;
 mod stylesheets;
 
+/// Construct a native mutable inline `CSSStyleDeclaration` bound to `node_id`.
+pub(crate) fn new_inline_style<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node_id: i32,
+) -> Option<v8::Local<'s, v8::Object>> {
+    style_decl::new_inline_style(scope, node_id)
+}
+
+/// Apply `[PutForwards=cssText]` assignment to an element's `CSSStyleDeclaration`.
+pub(crate) fn set_style_css_text(
+    scope: &mut v8::PinScope,
+    style_obj: v8::Local<v8::Object>,
+    raw_val: v8::Local<v8::Value>,
+) {
+    style_decl::set_style_css_text(scope, style_obj, raw_val);
+}
+
+/// Return (or lazily create and cache `[SameObject]`) `document.styleSheets`.
+pub(crate) fn get_or_create_document_stylesheets<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    stylesheet_list::get_or_create_document_stylesheets(scope)
+}
+
 use crate::js_runtime::webidl::builder::{
     define_on_global, delete_private, get_private, get_prop, set_private, throw_type_error,
     to_rust_string, v8_str,
@@ -36,6 +60,9 @@ const PRIV_COMP_STYLE_CACHE: &str = "__bo_comp_style_cache__";
 /// `__browser_oxide._getNodeId` pre-cleanup) to obtain a DOM element's arena
 /// `NodeId` (`>= 0`).
 fn try_dom_node_id(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> Option<i32> {
+    if let Some(id) = crate::js_runtime::webidl::dom::try_node_id_i32(scope, obj.into()) {
+        return Some(id);
+    }
     let global = scope.get_current_context().global(scope);
     let mut found: Option<(v8::Local<v8::Object>, v8::Local<v8::Function>)> = None;
     for key in ["_browser_oxide", "__browser_oxide"] {

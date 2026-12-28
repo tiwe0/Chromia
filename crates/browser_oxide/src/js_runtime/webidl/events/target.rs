@@ -140,6 +140,9 @@ fn cb_map_delete(scope: &mut v8::PinScope, target: v8::Local<v8::Object>, listen
 /// `__browser_oxide._getNodeId` before `spa_compat_bootstrap.js` mirrors it) to
 /// check whether `obj` is a DOM node with a stable arena `NodeId` (`>= 0`).
 pub(super) fn try_dom_node_id(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> Option<u32> {
+    if let Some(id) = crate::js_runtime::webidl::dom::try_node_id(scope, obj.into()) {
+        return Some(id);
+    }
     let global = scope.get_current_context().global(scope);
     let mut found: Option<(v8::Local<v8::Object>, v8::Local<v8::Function>)> = None;
     for key in ["_browser_oxide", "__browser_oxide"] {
@@ -184,7 +187,7 @@ pub(super) fn resolve_event_target_key(
     if let Some((iface, handle_id)) =
         WebIdlStore::unwrap_handle(scope, this.into(), InterfaceId::EventTarget)
     {
-        if iface == InterfaceId::EventTarget {
+        if iface == InterfaceId::EventTarget || iface.is_subtype_of(InterfaceId::Node) {
             if let Some(node_id) = try_dom_node_id(scope, this) {
                 return Some(TargetKey::DomNode(node_id));
             }

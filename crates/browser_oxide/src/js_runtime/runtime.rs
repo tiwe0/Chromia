@@ -341,6 +341,7 @@ pub fn create_runtime_with_signals(
             crate::js_runtime::webidl::install_wave1(scope);
             crate::js_runtime::webidl::install_wave2(scope, false);
             crate::js_runtime::webidl::install_wave3a(scope, false);
+            crate::js_runtime::webidl::install_wave3b(scope, false);
         }
 
         const BOOTSTRAP_JS: &str = concat!(
@@ -373,8 +374,6 @@ pub fn create_runtime_with_signals(
             include_str!("js/structured_clone.js"),
             "\n",
             include_str!("js/spa_compat_bootstrap.js"),
-            "\n",
-            include_str!("js/spa_dom_extras_bootstrap.js"),
         );
 
         runtime
@@ -391,6 +390,7 @@ pub fn create_runtime_with_signals(
         crate::js_runtime::webidl::install_wave1(scope);
         crate::js_runtime::webidl::install_wave2(scope, false);
         crate::js_runtime::webidl::install_wave3a(scope, false);
+        crate::js_runtime::webidl::install_wave3b(scope, false);
     }
 
     // All bootstrap scripts run with name "<anonymous>" so V8 stack
@@ -571,6 +571,7 @@ pub fn create_worker_runtime(
         crate::js_runtime::webidl::install_wave1(scope);
         crate::js_runtime::webidl::install_wave2(scope, true);
         crate::js_runtime::webidl::install_wave3a(scope, true);
+        crate::js_runtime::webidl::install_wave3b(scope, true);
     }
 
     // Every worker bootstrap script runs with name "<anonymous>"

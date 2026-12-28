@@ -112,6 +112,15 @@
         "OfflineAudioCompletionEvent", "webkitAudioContext", "webkitOfflineAudioContext",
         "SpeechSynthesis", "SpeechSynthesisUtterance",
         "SpeechSynthesisVoice", "SpeechSynthesisEvent",
+        // Wave 3B Window-only native Core DOM WebIDL interfaces — skipped here
+        // so they never stub into DedicatedWorkerGlobalScope.
+        "Node", "Attr", "NamedNodeMap",
+        "CharacterData", "Text", "Comment",
+        "DocumentType", "DocumentFragment", "ShadowRoot",
+        "Element", "DOMStringMap",
+        "HTMLElement", "SVGElement",
+        "Document", "HTMLDocument",
+        "HTMLTemplateElement", "HTMLIFrameElement",
     ]);
     for (const name of _rest) {
         if (!(name in globalThis)) {

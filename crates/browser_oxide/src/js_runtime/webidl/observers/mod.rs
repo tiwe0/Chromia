@@ -15,6 +15,8 @@ mod mutation_notify;
 mod mutation_record;
 mod resize;
 
+pub use mutation_notify::{has_active_mutation_observers, notify_mutation_direct, DirectMutation};
+
 use super::builder::{get_opt_f64, get_prop, v8_str};
 use super::store::{InterfaceId, WebIdlStore};
 use crate::dom::NodeId;
@@ -165,6 +167,9 @@ pub(super) fn read_perf_now(scope: &mut v8::PinScope) -> f64 {
 /// `__browser_oxide._getNodeId` pre-cleanup) to obtain a DOM node's stable
 /// arena `NodeId` (`>= 0`).
 pub(super) fn try_dom_node_id(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> Option<i32> {
+    if let Some(id) = crate::js_runtime::webidl::dom::try_node_id(scope, obj.into()) {
+        return Some(id as i32);
+    }
     let global = scope.get_current_context().global(scope);
     let mut found: Option<(v8::Local<v8::Object>, v8::Local<v8::Function>)> = None;
     for key in ["_browser_oxide", "__browser_oxide"] {

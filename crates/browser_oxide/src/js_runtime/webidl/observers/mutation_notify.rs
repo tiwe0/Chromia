@@ -1,41 +1,52 @@
-//! Native `_notifyMO(type, targetNodeId, init)` mutation dispatch bridge and
-//! zero-leak bootstrap handoff for `MutationObserver`.
+//! Direct Rust `MutationObserver` mutation dispatch (`notify_mutation_direct`).
 //!
 //! Uses direct Rust `DomState` ancestor traversal (`collect_dom_ancestors`)
 //! for `subtree: true` matching, constructs native `MutationRecord`s, and
 //! schedules microtask delivery without holding any `RefCell` borrow across
-//! JS execution.
+//! JS execution. Replaces the legacy Wave 2 JS `__bo_notify_mo` bridge now
+//! that all Core DOM tree mutations live natively in `webidl::dom`.
 
 use super::mutation::{mo_deliver_microtask_cb, MutationObserverData, PRIV_MO_RECORDS};
 use super::mutation_record::{new_mutation_record, RecordParts};
 use super::{collect_dom_ancestors, schedule_microtask, ObserverRegistry};
-use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, set_private, to_rust_string, v8_str,
-};
+use crate::js_runtime::webidl::builder::{get_private, set_private};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
-const HOOK_NOTIFY_MO: &str = "__bo_notify_mo";
-const HOOK_BIND_MO_NOTIFY: &str = "__bo_bind_mo_notify";
+/// Direct Rust-to-`MutationObserver` notification payload (zero JS bridge
+/// round-trip). Construct only when [`has_active_mutation_observers`] is `true`.
+pub struct DirectMutation<'s> {
+    /// `"childList"`, `"attributes"`, or `"characterData"`.
+    pub record_type: &'static str,
+    /// Stable arena `NodeId` of the target node (`-1` if detached/synthetic).
+    pub target_node_id: i32,
+    /// JS target wrapper (`Node`, `Element`, `CharacterData`, etc.).
+    pub target: v8::Local<'s, v8::Value>,
+    /// Added child wrappers (`"childList"` only).
+    pub added_nodes: Vec<v8::Local<'s, v8::Value>>,
+    /// Removed child wrappers (`"childList"` only).
+    pub removed_nodes: Vec<v8::Local<'s, v8::Value>>,
+    /// Previous sibling wrapper (`None` → JS `null`).
+    pub previous_sibling: Option<v8::Local<'s, v8::Value>>,
+    /// Next sibling wrapper (`None` → JS `null`).
+    pub next_sibling: Option<v8::Local<'s, v8::Value>>,
+    /// Mutated attribute local name (`"attributes"` only).
+    pub attribute_name: Option<String>,
+    /// Mutated attribute namespace URI (`"attributes"` only).
+    pub attribute_namespace: Option<String>,
+    /// Previous attribute or characterData value (delivered only when observer
+    /// requested `attributeOldValue` / `characterDataOldValue`).
+    pub old_value: Option<String>,
+}
 
-fn clone_node_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    init: v8::Local<v8::Object>,
-    key: &str,
-) -> v8::Local<'s, v8::Array> {
-    if let Some(val) = get_prop(scope, init, key) {
-        if let Ok(src) = v8::Local::<v8::Array>::try_from(val) {
-            let len = src.length();
-            let mut items = Vec::with_capacity(len as usize);
-            for i in 0..len {
-                if let Some(elem) = src.get_index(scope, i) {
-                    items.push(elem);
-                }
-            }
-            return v8::Array::new_with_elements(scope, &items);
-        }
-    }
-    v8::Array::new(scope, 0)
+/// Returns `true` iff at least one `MutationObserver` is currently registered
+/// in this isolate. Allows native DOM mutations to skip wrapper construction
+/// completely on the common path when no observer is active.
+#[inline]
+pub fn has_active_mutation_observers(scope: &v8::PinScope) -> bool {
+    scope
+        .get_slot::<ObserverRegistry>()
+        .is_some_and(|r| !r.mutation.is_empty())
 }
 
 /// Evaluate whether `st` matches the incoming mutation and whether `oldValue`
@@ -55,9 +66,6 @@ fn match_observer_registrations(
     let mut want_old = false;
 
     for reg in &st.registrations {
-        // Match either by stable arena `NodeId` (survives wrapper recreation)
-        // or by V8 object identity hash (survives in-place leaf-node swaps
-        // such as `spa_dom_extras_bootstrap.js::_swapLeafNode` on `characterData`).
         let is_direct = target_hash.is_some_and(|h| h == reg.target_hash)
             || (target_node_id >= 0 && reg.node_id == Some(target_node_id));
         let is_subtree_ancestor = !is_direct
@@ -107,56 +115,25 @@ fn match_observer_registrations(
     (matched, want_old)
 }
 
-fn opt_nullable_string(
-    scope: &mut v8::PinScope,
-    obj: v8::Local<v8::Object>,
-    key: &str,
-) -> Option<String> {
-    let val = get_prop(scope, obj, key)?;
-    if val.is_null() || val.is_undefined() {
-        None
-    } else {
-        to_rust_string(scope, val)
-    }
+struct DispatchPayload<'s> {
+    rec_type: String,
+    target_node_id: i32,
+    target_val: v8::Local<'s, v8::Value>,
+    added_nodes: v8::Local<'s, v8::Array>,
+    removed_nodes: v8::Local<'s, v8::Array>,
+    prev_sib: v8::Local<'s, v8::Value>,
+    next_sib: v8::Local<'s, v8::Value>,
+    attr_name: Option<String>,
+    attr_ns: Option<String>,
+    raw_old_val: Option<String>,
 }
 
-/// Native notification entry point captured privately by `dom_bootstrap.js`:
-/// `_notifyMO(type, targetNodeId, init)`.
-fn mo_notify_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let has_any = scope
-        .get_slot::<ObserverRegistry>()
-        .is_some_and(|r| !r.mutation.is_empty());
-    if !has_any || args.length() < 3 {
-        return;
-    }
-
-    let Some(rec_type) = to_rust_string(scope, args.get(0)) else {
-        return;
-    };
-    let target_node_id = args.get(1).int32_value(scope).unwrap_or(-1);
-    let Ok(init) = v8::Local::<v8::Object>::try_from(args.get(2)) else {
-        return;
-    };
-
-    // Read all JS properties from `init` BEFORE borrowing any RefCell.
-    // Guard `null`/`undefined` on nullable string fields so `{ attributeNamespace: null }`
-    // stays JS `null` rather than coercing to `"null"`.
-    let target_val = get_prop(scope, init, "target").unwrap_or_else(|| v8::null(scope).into());
-    let target_hash = v8::Local::<v8::Object>::try_from(target_val)
+/// Dispatch a mutation record to all matching live observers. Holds ZERO
+/// `RefCell` borrows across V8/JS execution.
+fn dispatch_mutation_record<'s>(scope: &mut v8::PinScope<'s, '_>, p: DispatchPayload<'s>) {
+    let target_hash = v8::Local::<v8::Object>::try_from(p.target_val)
         .ok()
         .map(|o| o.get_identity_hash().get());
-    let added_nodes = clone_node_array(scope, init, "addedNodes");
-    let removed_nodes = clone_node_array(scope, init, "removedNodes");
-    let prev_sib =
-        get_prop(scope, init, "previousSibling").unwrap_or_else(|| v8::null(scope).into());
-    let next_sib = get_prop(scope, init, "nextSibling").unwrap_or_else(|| v8::null(scope).into());
-    let attr_name = opt_nullable_string(scope, init, "attributeName");
-    let attr_ns = opt_nullable_string(scope, init, "attributeNamespace");
-    let raw_old_val = opt_nullable_string(scope, init, "oldValue");
 
     // Collect live `v8::Local` observers from the weak registry and prune dead weaks.
     let mut live_observers: Vec<v8::Local<v8::Object>> = Vec::new();
@@ -193,8 +170,7 @@ fn mo_notify_cb<'s>(
         return;
     }
 
-    // Collect ancestor chain directly from Rust `DomState` (zero JS op calls).
-    let ancestors = collect_dom_ancestors(scope, target_node_id);
+    let ancestors = collect_dom_ancestors(scope, p.target_node_id);
 
     for obs in live_observers {
         let Some(rc) = WebIdlStore::clone_rc::<MutationObserverData>(
@@ -208,11 +184,11 @@ fn mo_notify_cb<'s>(
             let st = rc.borrow();
             match_observer_registrations(
                 &st,
-                &rec_type,
-                target_node_id,
+                &p.rec_type,
+                p.target_node_id,
                 target_hash,
                 &ancestors,
-                attr_name.as_deref(),
+                p.attr_name.as_deref(),
             )
         };
         if !matched {
@@ -220,15 +196,19 @@ fn mo_notify_cb<'s>(
         }
 
         let record_parts = RecordParts {
-            record_type: rec_type.clone(),
-            target: target_val,
-            added_nodes,
-            removed_nodes,
-            previous_sibling: prev_sib,
-            next_sibling: next_sib,
-            attribute_name: attr_name.clone(),
-            attribute_namespace: attr_ns.clone(),
-            old_value: if want_old { raw_old_val.clone() } else { None },
+            record_type: p.rec_type.clone(),
+            target: p.target_val,
+            added_nodes: p.added_nodes,
+            removed_nodes: p.removed_nodes,
+            previous_sibling: p.prev_sib,
+            next_sibling: p.next_sib,
+            attribute_name: p.attr_name.clone(),
+            attribute_namespace: p.attr_ns.clone(),
+            old_value: if want_old {
+                p.raw_old_val.clone()
+            } else {
+                None
+            },
         };
         let Some(rec_obj) = new_mutation_record(scope, record_parts) else {
             continue;
@@ -259,39 +239,68 @@ fn mo_notify_cb<'s>(
     }
 }
 
-/// Bind `mo_notify_cb` into `dom_bootstrap.js`'s private closure with ZERO
-/// permanent globals on `window` or child realms:
-/// - **Snapshot-restore mode**: `dom_bootstrap.js` exposed a configurable
-///   one-shot `globalThis.__bo_bind_mo_notify(fn)`; invoke and delete it.
-/// - **Non-snapshot mode**: expose configurable, non-enumerable
-///   `globalThis.__bo_notify_mo` that `dom_bootstrap.js` captures and deletes
-///   immediately (plus `cleanup_bootstrap.js` strips it as defense-in-depth).
-pub(super) fn bind_mo_notify_hook(scope: &mut v8::PinScope) {
-    let Some(notify_fn) = v8::Function::builder(mo_notify_cb)
-        .length(3)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    else {
+/// Notify all matching `MutationObserver`s directly from native Rust DOM
+/// mutation code (zero JS `__bo_notify_mo` round-trip, zero `RefCell` borrows
+/// held across V8 calls).
+pub fn notify_mutation_direct<'s, 'm>(
+    scope: &mut v8::PinScope<'s, '_>,
+    mutation: DirectMutation<'m>,
+) {
+    if !has_active_mutation_observers(scope) {
         return;
+    }
+    // Re-bind incoming `'m` locals to the current scope lifetime `'s` via
+    // V8 arrays (zero `unsafe`, zero `v8::Global`, zero caller lifetime noise).
+    let added_nodes = v8::Array::new(scope, mutation.added_nodes.len() as i32);
+    for (i, item) in mutation.added_nodes.iter().enumerate() {
+        let _ = added_nodes.set_index(scope, i as u32, *item);
+    }
+    let removed_nodes = v8::Array::new(scope, mutation.removed_nodes.len() as i32);
+    for (i, item) in mutation.removed_nodes.iter().enumerate() {
+        let _ = removed_nodes.set_index(scope, i as u32, *item);
+    }
+    let scratch = v8::Array::new(scope, 3);
+    let _ = scratch.set_index(scope, 0, mutation.target);
+    if let Some(prev) = mutation.previous_sibling {
+        let _ = scratch.set_index(scope, 1, prev);
+    }
+    if let Some(next) = mutation.next_sibling {
+        let _ = scratch.set_index(scope, 2, next);
+    }
+    let target_val = scratch
+        .get_index(scope, 0)
+        .unwrap_or_else(|| v8::null(scope).into());
+    let prev_sib = if mutation.previous_sibling.is_some() {
+        scratch
+            .get_index(scope, 1)
+            .unwrap_or_else(|| v8::null(scope).into())
+    } else {
+        v8::null(scope).into()
     };
-    let global = scope.get_current_context().global(scope);
-
-    if let Some(binder_val) = get_prop(scope, global, HOOK_BIND_MO_NOTIFY) {
-        if let Ok(binder_fn) = v8::Local::<v8::Function>::try_from(binder_val) {
-            let _ = binder_fn.call(scope, global.into(), &[notify_fn.into()]);
-            if let Some(k) = v8_str(scope, HOOK_BIND_MO_NOTIFY) {
-                let _ = global.delete(scope, k.into());
-            }
-            return;
-        }
-    }
-
-    if let Some(k) = v8_str(scope, HOOK_NOTIFY_MO) {
-        let _ = global.define_own_property(
-            scope,
-            k.into(),
-            notify_fn.into(),
-            v8::PropertyAttribute::DONT_ENUM,
-        );
-    }
+    let next_sib = if mutation.next_sibling.is_some() {
+        scratch
+            .get_index(scope, 2)
+            .unwrap_or_else(|| v8::null(scope).into())
+    } else {
+        v8::null(scope).into()
+    };
+    dispatch_mutation_record(
+        scope,
+        DispatchPayload {
+            rec_type: mutation.record_type.to_string(),
+            target_node_id: mutation.target_node_id,
+            target_val,
+            added_nodes,
+            removed_nodes,
+            prev_sib,
+            next_sib,
+            attr_name: mutation.attribute_name,
+            attr_ns: mutation.attribute_namespace,
+            raw_old_val: mutation.old_value,
+        },
+    );
 }
+
+/// Legacy JS `__bo_notify_mo` hook installer — retired in Wave 3B now that all
+/// DOM mutations invoke [`notify_mutation_direct`] directly in Rust.
+pub(super) fn bind_mo_notify_hook(_scope: &mut v8::PinScope) {}

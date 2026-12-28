@@ -164,8 +164,6 @@ pub fn get_snapshot() -> &'static [u8] {
             include_str!("js/structured_clone.js"),
             "\n",
             include_str!("js/spa_compat_bootstrap.js"),
-            "\n",
-            include_str!("js/spa_dom_extras_bootstrap.js"),
         );
 
         // Script name "<anonymous>" matches V8's eval-default so

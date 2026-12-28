@@ -13,6 +13,7 @@ pub mod blob;
 pub mod builder;
 pub mod collections;
 pub mod cssom;
+pub mod dom;
 pub mod dom_exception;
 pub mod encoding;
 pub mod events;
@@ -88,6 +89,20 @@ pub fn install_wave3a(scope: &mut v8::PinScope, is_worker: bool) {
     cssom::install(scope, is_worker);
     audio::install(scope, is_worker);
     speech::install(scope, is_worker);
+}
+
+/// Build and register all Wave 3B native WebIDL Core DOM `v8::FunctionTemplate`s
+/// (17 Window-only interfaces: `Node`, `Attr`, `NamedNodeMap`, `DOMStringMap`,
+/// `CharacterData`, `Text`, `Comment`, `DocumentType`, `DocumentFragment`,
+/// `ShadowRoot`, `Element`, `HTMLElement`, `SVGElement`, `HTMLTemplateElement`,
+/// `HTMLIFrameElement`, `Document`, `HTMLDocument`) and install them into the
+/// current context. Completely skipped when `is_worker == true`.
+pub fn install_wave3b(scope: &mut v8::PinScope, is_worker: bool) {
+    if is_worker {
+        return;
+    }
+    WebIdlStore::ensure(scope);
+    dom::install(scope, is_worker);
 }
 
 /// Install all already-registered Wave 1 native WebIDL constructors into the
@@ -261,4 +276,5 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     range::reset_for_reuse(scope);
     cssom::reset_for_reuse(scope);
     speech::reset_for_reuse(scope);
+    dom::reset_for_reuse(scope);
 }

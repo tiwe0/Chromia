@@ -330,6 +330,14 @@ impl BrowserJsRuntime {
     /// Replace the DOM in this runtime with a new one.
     /// Used for CDP Page.navigate to avoid recreating the V8 isolate.
     pub fn replace_dom(&mut self, dom: Dom, stylesheets: Vec<String>) {
+        // Clear DomWrapperCache before swapping DomState so stale NodeId -> Weak
+        // mappings from the previous document can never alias new arena NodeIds.
+        {
+            let __ctx = self.inner.main_context();
+            let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+            v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+            webidl::dom::reset_for_reuse(scope);
+        }
         let state = self.inner.op_state();
         let mut state = state.borrow_mut();
         // Replace DomState — ops will pick up the new DOM on next call

@@ -1,66 +1,19 @@
 ((globalThis) => {
     const core = Deno.core;
     const ops = core.ops;
-    const _nodeIds = new WeakMap();
-    const _nodeCache = new Map();
-    const _scrollState = new Map(); // nodeId -> {top, left}
 
+    // Unified native Wave 3B Core DOM bridge (`DomWrapperCache` in Rust).
+    // Bound via one-shot `__bo_bind_dom_hooks` (or `__bo_bind_dom_hooks_deferred`
+    // on snapshot restore) near the end of this IIFE once all hooks are defined.
+    let _nativeDom = null;
     function _getNodeId(node) {
         if (node === null || node === undefined) return -1;
         if (node === globalThis || node === globalThis.window) return -999;
-        // WeakMap.get on a non-object returns undefined per spec — no throw.
-        const id = _nodeIds.get(node);
-        if (id === undefined) {
-            // node is not a registered DOM node. Returning 0 (the DOCUMENT
-            // id) here used to be a "resilience" default, but it caused
-            // every appendChild(weirdValue) to surface as
-            // appendChild(parent, document) → cycle assertion fires.
-            // -1 makes the Rust op layer's `dom.get(NodeId(u32::MAX))` miss
-            // and silently no-op, which is the right behaviour for a JS
-            // mutation against a non-node argument.
-            return -1;
-        }
-        return id;
+        return _nativeDom ? _nativeDom.getNodeId(node) : -1;
     }
-
-    function _rebindNodeId(node, oldId, newId) {
-        _nodeIds.set(node, newId);
-        if (oldId !== undefined && oldId !== -1) _nodeCache.delete(oldId);
-        _nodeCache.set(newId, new WeakRef(node));
-    }
-
     function _wrapNode(nodeId) {
         if (nodeId === null || nodeId === undefined || nodeId === -1) return null;
-        const cached = _nodeCache.get(nodeId);
-        if (cached) {
-            const obj = cached.deref();
-            if (obj) return obj;
-        }
-        const nodeType = ops.op_dom_get_node_type(nodeId);
-        return _wrapNodeWithType(nodeId, nodeType);
-    }
-
-    function _wrapNodeWithType(nodeId, nodeType) {
-        if (nodeId === null || nodeId === undefined || nodeId === -1) return null;
-        const cached = _nodeCache.get(nodeId);
-        if (cached) {
-            const obj = cached.deref();
-            if (obj) return obj;
-        }
-        let node;
-        switch (nodeType) {
-            case 1:
-                node = new Element(nodeId);
-                _retargetElementProto(node);
-                break;
-            case 3: node = new Text(nodeId); break;
-            case 8: node = new Comment(nodeId); break;
-            case 9: node = _document; break;
-            case 11: node = new DocumentFragment(nodeId); break;
-            default: node = new Node(nodeId); break;
-        }
-        _nodeCache.set(nodeId, new WeakRef(node));
-        return node;
+        return _nativeDom ? _nativeDom.wrapNode(nodeId) : null;
     }
 
     // Tracks base URLs (query-stripped) of scripts currently being sync-fetched.
@@ -267,17 +220,10 @@
 
     globalThis.__onNodeInserted = _onNodeInserted;
 
-    // Transient native Wave 3A collection factories (dual non-snapshot &
-    // snapshot-restore handshake; deleted immediately from globalThis).
-    let _makeDOMTokenList = typeof globalThis.__bo_make_dom_token_list === "function"
-        ? globalThis.__bo_make_dom_token_list : null;
+    // Transient native Wave 3A collection factories (used by iframe document
+    // mirror; dual non-snapshot & snapshot-restore handshake, zero global leaks).
     try { delete globalThis.__bo_make_dom_token_list; } catch (_) {}
-    if (!_makeDOMTokenList) {
-        Object.defineProperty(globalThis, "__bo_bind_make_dom_token_list", {
-            value(fn) { _makeDOMTokenList = fn; },
-            configurable: true, enumerable: false, writable: true,
-        });
-    }
+    try { delete globalThis.__bo_cssom_factories; } catch (_) {}
     let _makeNodeList = typeof globalThis.__bo_make_node_list === "function"
         ? globalThis.__bo_make_node_list : null;
     try { delete globalThis.__bo_make_node_list; } catch (_) {}
@@ -296,635 +242,35 @@
             configurable: true, enumerable: false, writable: true,
         });
     }
-    const _classListCache = new WeakMap();
-    function _wrapIds(data, isTyped = false) {
+    function _newNodeList(ids) {
         const items = [];
-        if (isTyped) {
-            for (let i = 0; i < data.length; i += 2) {
-                items.push(_wrapNodeWithType(data[i], data[i + 1]));
-            }
-        } else {
-            for (let i = 0; i < data.length; i++) {
-                items.push(_wrapNode(data[i]));
-            }
-        }
-        return items;
-    }
-    function _newNodeList(data, isTyped = false) {
-        const items = _wrapIds(data, isTyped);
+        for (let i = 0; i < ids.length; i++) items.push(_wrapNode(ids[i]));
         return _makeNodeList ? _makeNodeList(items) : items;
     }
-    function _newHTMLCollection(data, isTyped = false) {
-        const items = _wrapIds(data, isTyped);
-        return _makeHTMLCollection ? _makeHTMLCollection(items) : items;
-    }
-    // Transient native Wave 3A CSSOM factories (dual non-snapshot &
-    // snapshot-restore handshake; deleted immediately from globalThis).
-    let _cssomFactories = (globalThis.__bo_cssom_factories && typeof globalThis.__bo_cssom_factories === "object")
-        ? globalThis.__bo_cssom_factories : null;
-    try { delete globalThis.__bo_cssom_factories; } catch (_) {}
-    if (!_cssomFactories) {
-        Object.defineProperty(globalThis, "__bo_bind_cssom_factories", {
-            value(f) { _cssomFactories = f; },
-            configurable: true, enumerable: false, writable: true,
-        });
-    }
 
-    // EventTarget is the base of the DOM prototype chain in real Chrome:
-    //   EventTarget ← Node ← Element ← HTMLElement ← HTMLDivElement etc.
-    // Some scripts check `document instanceof EventTarget === true`
-    // and walk Object.getPrototypeOf chains expecting this layout.
-    const EventTarget = globalThis.EventTarget || class EventTarget {
-        constructor() {}
-        addEventListener(type, listener, options) {}
-        removeEventListener(type, listener, options) {}
-        dispatchEvent(event) { return true; }
-    };
-    globalThis.EventTarget = EventTarget;
-
-    class Node extends EventTarget {
-        constructor(nodeId) {
-            super();
-            _nodeIds.set(this, nodeId);
-        }
-        // nodeType constants
-        static ELEMENT_NODE = 1;
-        static TEXT_NODE = 3;
-        static COMMENT_NODE = 8;
-        static DOCUMENT_NODE = 9;
-        static DOCUMENT_FRAGMENT_NODE = 11;
-        static DOCUMENT_TYPE_NODE = 10;
-        static PROCESSING_INSTRUCTION_NODE = 7;
-        static ATTRIBUTE_NODE = 2;
-        static CDATA_SECTION_NODE = 4;
-
-        get nodeType() { return ops.op_dom_get_node_type(_getNodeId(this)); }
-        get nodeName() {
-            const type = this.nodeType;
-            if (type === 1) return ops.op_dom_get_tag_name(_getNodeId(this)).toUpperCase();
-            if (type === 3) return "#text";
-            if (type === 8) return "#comment";
-            if (type === 9) return "#document";
-            if (type === 11) return "#document-fragment";
-            return "";
-        }
-        get nodeValue() {
-            const type = this.nodeType;
-            if (type === 3 || type === 8) return ops.op_dom_get_text_content(_getNodeId(this));
-            return null;
-        }
-        set nodeValue(val) {
-            const type = this.nodeType;
-            if (type === 3 || type === 8) {
-                const nid = _getNodeId(this);
-                const oldVal = ops.op_dom_get_text_content(nid);
-                ops.op_dom_set_text_content(nid, String(val));
-                _notifyMO("characterData", nid, { target: this, oldValue: oldVal });
-            }
-        }
-        get ownerDocument() {
-            return this.nodeType === 9 ? null : _document;
-        }
-        get isConnected() {
-            let n = this;
-            while (n) {
-                if (n.nodeType === 9) return true;
-                n = n.parentNode;
-            }
-            return false;
-        }
-        get baseURI() {
-            return globalThis.location?.href || "about:blank";
-        }
-        get parentNode() { return _wrapNode(ops.op_dom_get_parent(_getNodeId(this))); }
-        get parentElement() {
-            const p = this.parentNode;
-            return p && p.nodeType === 1 ? p : null;
-        }
-        get childNodes() { return _newNodeList(ops.op_dom_get_children_with_types(_getNodeId(this)), true); }
-        get firstChild() { return _wrapNode(ops.op_dom_get_first_child(_getNodeId(this))); }
-        get lastChild() { return _wrapNode(ops.op_dom_get_last_child(_getNodeId(this))); }
-        get nextSibling() { return _wrapNode(ops.op_dom_get_next_sibling(_getNodeId(this))); }
-        get previousSibling() { return _wrapNode(ops.op_dom_get_prev_sibling(_getNodeId(this))); }
-        get textContent() { return ops.op_dom_get_text_content(_getNodeId(this)); }
-        set textContent(val) { ops.op_dom_set_text_content(_getNodeId(this), String(val)); }
-        appendChild(child) {
-            ops.op_dom_append_child(_getNodeId(this), _getNodeId(child));
-            _onNodeInserted(child);
-            return child;
-        }
-        removeChild(child) {
-            _ceDisconnected(child);
-            ops.op_dom_remove_child(_getNodeId(this), _getNodeId(child));
-            return child;
-        }
-        replaceChild(newChild, oldChild) {
-            const parent = _getNodeId(this);
-            const oldId = _getNodeId(oldChild);
-            const newId = _getNodeId(newChild);
-            _ceDisconnected(oldChild);
-            ops.op_dom_insert_before(parent, newId, oldId);
-            ops.op_dom_remove_child(parent, oldId);
-            _onNodeInserted(newChild);
-            return oldChild;
-        }
-        insertBefore(newChild, refChild) {
-            if (refChild === null || refChild === undefined) return this.appendChild(newChild);
-            ops.op_dom_insert_before(_getNodeId(this), _getNodeId(newChild), _getNodeId(refChild));
-            _onNodeInserted(newChild);
-            return newChild;
-        }
-        cloneNode(deep = false) {
-            const newId = ops.op_dom_clone_node(_getNodeId(this), !!deep);
-            return _wrapNode(newId);
-        }
-        contains(other) {
-            if (!other) return false;
-            if (other === this) return true;
-            let p = other.parentNode;
-            while (p) {
-                if (p === this) return true;
-                p = p.parentNode;
-            }
-            return false;
-        }
-        hasChildNodes() { return ops.op_dom_get_children(_getNodeId(this)).length > 0; }
-        getRootNode() {
-            let n = this;
-            while (n.parentNode) n = n.parentNode;
-            return n;
-        }
-        normalize() {
-            // Merge adjacent text nodes
-            const children = ops.op_dom_get_children(_getNodeId(this));
-            let prevTextId = null;
-            for (const cid of children) {
-                if (ops.op_dom_get_node_type(cid) === 3) {
-                    if (prevTextId !== null) {
-                        const prevText = ops.op_dom_get_text_content(prevTextId);
-                        const curText = ops.op_dom_get_text_content(cid);
-                        ops.op_dom_set_text_content(prevTextId, prevText + curText);
-                        ops.op_dom_remove_child(_getNodeId(this), cid);
-                    } else {
-                        prevTextId = cid;
-                    }
-                } else {
-                    prevTextId = null;
-                }
-            }
-        }
-        isEqualNode(other) {
-            if (!other) return false;
-            if (this === other) return true;
-            if (this.nodeType !== other.nodeType) return false;
-            if (this.nodeType === 1) return this.outerHTML === other.outerHTML;
-            return this.textContent === other.textContent;
-        }
-        isSameNode(other) { return this === other; }
-        compareDocumentPosition(other) {
-            if (this === other) return 0;
-            if (this.contains(other)) return 20; // DOCUMENT_POSITION_CONTAINED_BY | FOLLOWING
-            if (other.contains(this)) return 10; // DOCUMENT_POSITION_CONTAINS | PRECEDING
-            return 4; // DOCUMENT_POSITION_FOLLOWING
-        }
-    }
+    // Core DOM interfaces (Node, Attr, NamedNodeMap, CharacterData, Text,
+    // Comment, DocumentType, DocumentFragment, ShadowRoot, Element,
+    // DOMStringMap, HTMLElement, SVGElement, Document, HTMLDocument,
+    // HTMLTemplateElement, HTMLIFrameElement) are implemented natively in
+    // `webidl::dom` (Wave 3B, [Exposed=Window] only). Under V8 snapshot
+    // creation, `install_wave3b` runs post-restore, so `_directHtmlSubclasses`
+    // are re-parented onto native `globalThis.HTMLElement` inside
+    // `__bo_bind_dom_hooks_deferred`.
+    const HTMLElement = globalThis.HTMLElement || class HTMLElement {};
 
     // --- Internal Bridge ---
     if (!globalThis.__browser_oxide) {
         Object.defineProperty(globalThis, '__browser_oxide', { value: {}, enumerable: false, configurable: true });
     }
+    globalThis.__browser_oxide._baseUrl = ops.op_dom_get_base_url && ops.op_dom_get_base_url();
     globalThis.__browser_oxide._getNodeId = _getNodeId;
     globalThis.__browser_oxide._wrapNode = _wrapNode;
     globalThis.__browser_oxide._setCurrentScript = _setCurrentScript;
     globalThis.__browser_oxide._newNodeList = _newNodeList;
 
-    // Element.prototype.style (`CSSStyleDeclaration`) and CSSOM classes are
-    // implemented natively in `webidl::cssom` (Wave 3A, [Exposed=Window] only).
-
-    class Element extends Node {
-        get tagName() { return ops.op_dom_get_tag_name(_getNodeId(this)).toUpperCase(); }
-        get localName() { return ops.op_dom_get_tag_name(_getNodeId(this)); }
-        get id() { return ops.op_dom_get_attribute(_getNodeId(this), "id") || ""; }
-        set id(val) { ops.op_dom_set_attribute(_getNodeId(this), "id", String(val)); }
-        get className() { return ops.op_dom_get_attribute(_getNodeId(this), "class") || ""; }
-        set className(val) { ops.op_dom_set_attribute(_getNodeId(this), "class", String(val)); }
-        // HTML attribute-backed properties (script.src, link.href, img.src, etc.)
-        // `.src` reflects the IDL attribute, which real Chrome returns as an
-        // ABSOLUTE URL (resolved against the document base) — not the raw
-        // relative attribute. Returning the raw relative value is a parity gap
-        // that breaks any script deriving paths from its own `.src`. Resolve
-        // against the document base; fall back to the raw value if URL parsing
-        // fails, and keep "" for an absent/empty attribute (Chrome parity).
-        get src() {
-            const _raw = this.getAttribute("src");
-            if (!_raw) return "";
-            try {
-                const _base = (globalThis.location && globalThis.location.href)
-                    || (globalThis.__browser_oxide && globalThis.__browser_oxide._baseUrl)
-                    || undefined;
-                return new URL(_raw, _base).href;
-            } catch (_) {
-                return _raw;
-            }
-        }
-        set src(val) { this.setAttribute("src", String(val)); }
-        get href() { return this.getAttribute("href") || ""; }
-        set href(val) { this.setAttribute("href", String(val)); }
-        get type() { return this.getAttribute("type") || ""; }
-        set type(val) { this.setAttribute("type", String(val)); }
-        get rel() { return this.getAttribute("rel") || ""; }
-        set rel(val) { this.setAttribute("rel", String(val)); }
-        get async() { return this.hasAttribute("async"); }
-        set async(val) { if (val) this.setAttribute("async", ""); else this.removeAttribute("async"); }
-        get defer() { return this.hasAttribute("defer"); }
-        set defer(val) { if (val) this.setAttribute("defer", ""); else this.removeAttribute("defer"); }
-        get crossOrigin() { return this.getAttribute("crossorigin"); }
-        set crossOrigin(val) { if (val != null) this.setAttribute("crossorigin", String(val)); else this.removeAttribute("crossorigin"); }
-        get integrity() { return this.getAttribute("integrity") || ""; }
-        set integrity(val) { this.setAttribute("integrity", String(val)); }
-        get referrerPolicy() { return this.getAttribute("referrerpolicy") || ""; }
-        set referrerPolicy(val) { this.setAttribute("referrerpolicy", String(val)); }
-        get classList() {
-            let list = _classListCache.get(this);
-            if (!list && _makeDOMTokenList) {
-                list = _makeDOMTokenList(_getNodeId(this), "class");
-                _classListCache.set(this, list);
-            }
-            return list;
-        }
-        get innerHTML() { return ops.op_dom_get_inner_html(_getNodeId(this)); }
-        set innerHTML(val) { ops.op_dom_set_inner_html(_getNodeId(this), String(val)); }
-        get outerHTML() { return ops.op_dom_get_outer_html(_getNodeId(this)); }
-        get children() {
-            return _newHTMLCollection(ops.op_dom_get_child_elements_with_types(_getNodeId(this)), true);
-        }
-        get firstElementChild() {
-            const els = ops.op_dom_get_child_elements(_getNodeId(this));
-            return els.length > 0 ? _wrapNode(els[0]) : null;
-        }
-        get lastElementChild() {
-            const els = ops.op_dom_get_child_elements(_getNodeId(this));
-            return els.length > 0 ? _wrapNode(els[els.length - 1]) : null;
-        }
-        getAttribute(name) { return ops.op_dom_get_attribute(_getNodeId(this), name); }
-        setAttribute(name, value) { ops.op_dom_set_attribute(_getNodeId(this), name, String(value)); }
-        removeAttribute(name) { ops.op_dom_remove_attribute(_getNodeId(this), name); }
-        hasAttribute(name) { return ops.op_dom_has_attribute(_getNodeId(this), name); }
-        querySelector(sel) {
-            const id = ops.op_dom_query_selector(_getNodeId(this), sel);
-            return id !== null ? _wrapNode(id) : null;
-        }
-        querySelectorAll(sel) {
-            return _newNodeList(ops.op_dom_query_selector_all(_getNodeId(this), sel));
-        }
-        matches(sel) {
-            const all = ops.op_dom_query_selector_all(
-                ops.op_dom_get_parent(_getNodeId(this)) || ops.op_dom_document_node(),
-                sel
-            );
-            return all.includes(_getNodeId(this));
-        }
-        closest(sel) {
-            let el = this;
-            while (el) {
-                if (el.matches && el.matches(sel)) return el;
-                el = el.parentElement;
-            }
-            return null;
-        }
-        getElementsByTagName(tag) {
-            return _newHTMLCollection(ops.op_dom_get_elements_by_tag_name(_getNodeId(this), tag));
-        }
-        getElementsByClassName(cls) {
-            return _newHTMLCollection(ops.op_dom_get_elements_by_class_name(_getNodeId(this), cls));
-        }
-        // Layout APIs (wired to taffy via layout_ext ops)
-        getBoundingClientRect() {
-            const r = ops.op_layout_get_bounding_rect(_getNodeId(this));
-            return new DOMRect(r.x, r.y, r.width, r.height);
-        }
-        getClientRects() { return [this.getBoundingClientRect()]; }
-        get offsetWidth() { return ops.op_layout_get_offset_width(_getNodeId(this)); }
-        get offsetHeight() { return ops.op_layout_get_offset_height(_getNodeId(this)); }
-        get offsetTop() { return ops.op_layout_get_offset_top(_getNodeId(this)); }
-        get offsetLeft() { return ops.op_layout_get_offset_left(_getNodeId(this)); }
-        get clientWidth() { return ops.op_layout_get_client_width(_getNodeId(this)); }
-        get clientHeight() { return ops.op_layout_get_client_height(_getNodeId(this)); }
-        get scrollWidth() { return this.offsetWidth; }
-        get scrollHeight() { return this.offsetHeight; }
-        get scrollTop() {
-            const s = _scrollState.get(_getNodeId(this));
-            return s ? s.top : 0;
-        }
-        set scrollTop(v) {
-            const id = _getNodeId(this);
-            const n = Number(v);
-            const top = Number.isFinite(n) ? n : 0;
-            const cur = _scrollState.get(id);
-            if (cur) cur.top = top; else _scrollState.set(id, { top, left: 0 });
-        }
-        get scrollLeft() {
-            const s = _scrollState.get(_getNodeId(this));
-            return s ? s.left : 0;
-        }
-        set scrollLeft(v) {
-            const id = _getNodeId(this);
-            const n = Number(v);
-            const left = Number.isFinite(n) ? n : 0;
-            const cur = _scrollState.get(id);
-            if (cur) cur.left = left; else _scrollState.set(id, { top: 0, left });
-        }
-        scrollIntoView(_arg) { /* spec no-op when no scrollable ancestor; safe stub */ }
-        scrollTo(xOrOpts, y) {
-            if (typeof xOrOpts === "object" && xOrOpts !== null) {
-                if (xOrOpts.left !== undefined) this.scrollLeft = xOrOpts.left;
-                if (xOrOpts.top !== undefined) this.scrollTop = xOrOpts.top;
-            } else {
-                this.scrollLeft = xOrOpts;
-                this.scrollTop = y;
-            }
-        }
-        scrollBy(xOrOpts, y) {
-            if (typeof xOrOpts === "object" && xOrOpts !== null) {
-                if (xOrOpts.left !== undefined) this.scrollLeft = this.scrollLeft + xOrOpts.left;
-                if (xOrOpts.top !== undefined) this.scrollTop = this.scrollTop + xOrOpts.top;
-            } else {
-                this.scrollLeft = this.scrollLeft + xOrOpts;
-                this.scrollTop = this.scrollTop + y;
-            }
-        }
-        get offsetParent() { return this.parentElement; }
-        // --- Modern DOM manipulation ---
-        remove() {
-            const parent = ops.op_dom_get_parent(_getNodeId(this));
-            if (parent !== -1 && parent !== null) {
-                ops.op_dom_remove_child(parent, _getNodeId(this));
-            }
-        }
-        append(...nodes) {
-            for (const node of nodes) {
-                if (typeof node === "string") {
-                    this.appendChild(_document.createTextNode(node));
-                } else {
-                    this.appendChild(node);
-                }
-            }
-        }
-        prepend(...nodes) {
-            const first = this.firstChild;
-            for (const node of nodes) {
-                const n = typeof node === "string" ? _document.createTextNode(node) : node;
-                if (first) {
-                    this.insertBefore(n, first);
-                } else {
-                    this.appendChild(n);
-                }
-            }
-        }
-        after(...nodes) {
-            const parent = this.parentNode;
-            if (!parent) return;
-            const next = this.nextSibling;
-            for (const node of nodes) {
-                const n = typeof node === "string" ? _document.createTextNode(node) : node;
-                if (next) {
-                    parent.insertBefore(n, next);
-                } else {
-                    parent.appendChild(n);
-                }
-            }
-        }
-        before(...nodes) {
-            const parent = this.parentNode;
-            if (!parent) return;
-            for (const node of nodes) {
-                const n = typeof node === "string" ? _document.createTextNode(node) : node;
-                parent.insertBefore(n, this);
-            }
-        }
-        replaceWith(...nodes) {
-            const parent = this.parentNode;
-            if (!parent) return;
-            const next = this.nextSibling;
-            this.remove();
-            for (const node of nodes) {
-                const n = typeof node === "string" ? _document.createTextNode(node) : node;
-                if (next) {
-                    parent.insertBefore(n, next);
-                } else {
-                    parent.appendChild(n);
-                }
-            }
-        }
-        replaceChildren(...nodes) {
-            // Remove all existing children
-            while (this.firstChild) this.removeChild(this.firstChild);
-            this.append(...nodes);
-        }
-        // --- insertAdjacent family ---
-        insertAdjacentHTML(position, html) {
-            ops.op_dom_insert_adjacent_html(_getNodeId(this), position, html);
-        }
-        insertAdjacentElement(position, element) {
-            const parent = this.parentNode;
-            switch (position) {
-                case "beforebegin":
-                    if (parent) parent.insertBefore(element, this);
-                    break;
-                case "afterbegin":
-                    this.insertBefore(element, this.firstChild);
-                    break;
-                case "beforeend":
-                    this.appendChild(element);
-                    break;
-                case "afterend":
-                    if (parent) {
-                        const next = this.nextSibling;
-                        if (next) parent.insertBefore(element, next);
-                        else parent.appendChild(element);
-                    }
-                    break;
-            }
-            return element;
-        }
-        insertAdjacentText(position, text) {
-            const textNode = _document.createTextNode(text);
-            this.insertAdjacentElement(position, textNode);
-        }
-        toggleAttribute(name, force) {
-            if (force !== undefined) {
-                if (force) { this.setAttribute(name, ""); return true; }
-                else { this.removeAttribute(name); return false; }
-            }
-            if (this.hasAttribute(name)) { this.removeAttribute(name); return false; }
-            this.setAttribute(name, ""); return true;
-        }
-        // --- Attribute helpers ---
-        get attributes() {
-            // NamedNodeMap-like object. Uses op_dom_get_attribute_names to
-            // enumerate real attributes; previous shim hardcoded length: 0
-            // which violates the V8 Proxy invariant ownKeys ⇔ has and made
-            // per-element attribute audits do redundant work.
-            const el = this;
-            const id = _getNodeId(this);
-            const namesOf = () => ops.op_dom_get_attribute_names(id);
-            const itemFor = (name) => {
-                const val = ops.op_dom_get_attribute(id, name);
-                return val ? { name, value: val, specified: true } : null;
-            };
-            return new Proxy([], {
-                get(target, prop) {
-                    // Real Chrome reports
-                    // Object.prototype.toString.call(el.attributes) ===
-                    // "[object NamedNodeMap]". The Proxy target is [], so
-                    // without this it leaked "[object Array]", which differs
-                    // from real Chrome. @@toStringTag (a string)
-                    // overrides the array builtin tag per spec step 5.
-                    if (prop === Symbol.toStringTag) return "NamedNodeMap";
-                    if (prop === "length") return namesOf().length;
-                    if (prop === "getNamedItem") return (name) => itemFor(String(name));
-                    if (prop === "item") return (i) => {
-                        const n = namesOf()[i];
-                        return n ? itemFor(n) : null;
-                    };
-                    if (prop === Symbol.iterator) return function* () {
-                        for (const n of namesOf()) yield itemFor(n);
-                    };
-                    if (typeof prop === "string" && /^\d+$/.test(prop)) {
-                        const n = namesOf()[parseInt(prop, 10)];
-                        return n ? itemFor(n) : undefined;
-                    }
-                    if (typeof prop === "string") return itemFor(prop);
-                    return undefined;
-                },
-                has(target, prop) {
-                    if (prop === "length" || prop === "getNamedItem" || prop === "item") return true;
-                    if (typeof prop === "string" && /^\d+$/.test(prop)) {
-                        return parseInt(prop, 10) < namesOf().length;
-                    }
-                    if (typeof prop === "string") return ops.op_dom_has_attribute(id, prop);
-                    return false;
-                },
-                ownKeys() {
-                    const names = namesOf();
-                    const keys = [];
-                    for (let i = 0; i < names.length; i++) keys.push(String(i));
-                    return keys.concat(["length"]);
-                },
-                getOwnPropertyDescriptor(target, prop) {
-                    if (prop === "length") {
-                        return { value: namesOf().length, enumerable: false, configurable: false, writable: false };
-                    }
-                    if (typeof prop === "string" && /^\d+$/.test(prop)) {
-                        const n = namesOf()[parseInt(prop, 10)];
-                        if (n) return { value: itemFor(n), enumerable: true, configurable: true, writable: false };
-                    }
-                    return undefined;
-                }
-            });
-        }
-        get dataset() {
-            const el = this;
-            const id = _getNodeId(this);
-            const toKebab = (p) => "data-" + p.replace(/[A-Z]/g, m => "-" + m.toLowerCase());
-            const fromKebab = (a) => a.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-            const dataNames = () => ops.op_dom_get_attribute_names(id).filter(n => n.startsWith("data-"));
-            return new Proxy({}, {
-                get(target, prop) {
-                    if (typeof prop !== "string") return undefined;
-                    return ops.op_dom_get_attribute(id, toKebab(prop)) || undefined;
-                },
-                set(target, prop, value) {
-                    el.setAttribute(toKebab(prop), String(value));
-                    return true;
-                },
-                has(target, prop) {
-                    if (typeof prop !== "string") return false;
-                    return ops.op_dom_has_attribute(id, toKebab(prop));
-                },
-                deleteProperty(target, prop) {
-                    if (typeof prop === "string") el.removeAttribute(toKebab(prop));
-                    return true;
-                },
-                ownKeys() {
-                    return dataNames().map(fromKebab);
-                },
-                getOwnPropertyDescriptor(target, prop) {
-                    if (typeof prop !== "string") return undefined;
-                    const attr = toKebab(prop);
-                    if (ops.op_dom_has_attribute(id, attr)) {
-                        return {
-                            value: ops.op_dom_get_attribute(id, attr) || "",
-                            enumerable: true, configurable: true, writable: true,
-                        };
-                    }
-                    return undefined;
-                }
-            });
-        }
-        get nextElementSibling() {
-            let n = this.nextSibling;
-            while (n) {
-                if (n.nodeType === 1) return n;
-                n = n.nextSibling;
-            }
-            return null;
-        }
-        get previousElementSibling() {
-            let n = this.previousSibling;
-            while (n) {
-                if (n.nodeType === 1) return n;
-                n = n.previousSibling;
-            }
-            return null;
-        }
-        get childElementCount() {
-            return ops.op_dom_get_child_elements(_getNodeId(this)).length;
-        }
-        // element.style — native CSSStyleDeclaration backed by DomState
-        get style() {
-            if (!this._style && _cssomFactories) {
-                this._style = _cssomFactories.createInlineStyle(_getNodeId(this));
-            }
-            return this._style;
-        }
-        // Interaction stubs
-        click() { this.dispatchEvent(new Event("click", { bubbles: true })); }
-        focus() { this.dispatchEvent(new Event("focus")); }
-        blur() { this.dispatchEvent(new Event("blur")); }
-        checkVisibility() { return true; }
-        animate() { return { finished: Promise.resolve(), cancel() {}, play() {}, pause() {} }; }
-        getAnimations() { return []; }
-        attachShadow(init = {}) {
-            const mode = init.mode || "open";
-            const shadowId = ops.op_dom_attach_shadow(_getNodeId(this), mode);
-            // Use _wrapNode — _wrap is not a defined helper. Was a stale
-            // reference that threw `ReferenceError: _wrap is not defined`
-            // whenever attachShadow was actually called — observable to
-            // scripts that exercise Shadow DOM.
-            const shadowRoot = _wrapNode(shadowId);
-            // ShadowRoot inherits Node methods (appendChild, querySelector, etc.)
-            Object.defineProperties(shadowRoot, {
-                mode: { value: mode, enumerable: true },
-                host: { value: this, enumerable: true },
-                innerHTML: {
-                    get() { return ops.op_dom_get_inner_html(shadowId); },
-                    set(html) { ops.op_dom_set_inner_html(shadowId, html); },
-                },
-            });
-            if (mode === "open") this._shadowRoot = shadowRoot;
-            return shadowRoot;
-        }
-        get shadowRoot() { return this._shadowRoot || null; }
-    }
-
-    // Full DOM prototype chain:
-    //   EventTarget ← Node ← Element ← HTMLElement ← HTML*Element
-    // Subclasses are mostly empty markers for instanceof checks. When an
-    // element is created via _wrapNode, we do setPrototypeOf based on the
-    // tag name to select the right specific class (HTMLDivElement etc.)
-    // without having to create a dedicated Rust-side dispatch.
-    class HTMLElement extends Element {}
+    // Tag-specific HTML*Element subclass markers inheriting native HTMLElement.
+    // Rust `DomWrapperCache::wrap_node` retargets each element's prototype via
+    // `_tagToProto` so `el instanceof HTMLDivElement` etc. match Chrome.
     class HTMLDivElement extends HTMLElement {}
     class HTMLSpanElement extends HTMLElement {}
     class HTMLParagraphElement extends HTMLElement {}
@@ -1028,7 +374,35 @@
             enumerable: true, configurable: true,
         });
     };
-    _reflectStr(HTMLElement.prototype, 'lang');
+    const _reflectUrl = (proto, prop, attr = prop) => {
+        Object.defineProperty(proto, prop, {
+            get() {
+                const raw = this.getAttribute(attr);
+                if (!raw) return "";
+                try {
+                    const base = (globalThis.location && globalThis.location.href)
+                        || (globalThis._browser_oxide && globalThis._browser_oxide._baseUrl)
+                        || (globalThis.__browser_oxide && globalThis.__browser_oxide._baseUrl)
+                        || undefined;
+                    return new URL(raw, base).href;
+                } catch (_) {
+                    return raw;
+                }
+            },
+            set(v) { this.setAttribute(attr, String(v)); },
+            enumerable: true, configurable: true,
+        });
+    };
+    const _reflectNullableStr = (proto, prop, attr = prop) => {
+        Object.defineProperty(proto, prop, {
+            get() { return this.getAttribute(attr); },
+            set(v) {
+                if (v != null) this.setAttribute(attr, String(v));
+                else this.removeAttribute(attr);
+            },
+            enumerable: true, configurable: true,
+        });
+    };
     _reflectStr(HTMLInputElement.prototype, 'name');
     _reflectStr(HTMLInputElement.prototype, 'value');
     _reflectStr(HTMLInputElement.prototype, 'type', 'type', 'text');
@@ -1115,7 +489,7 @@
             const attr = this.getAttribute("width");
             return attr ? parseInt(attr, 10) : 300;
         },
-        set(v) { this.setAttribute("width", v); },
+        set(v) { this.setAttribute("width", String(v)); this._canvasId = 0; },
         enumerable: true, configurable: true
     });
     Object.defineProperty(HTMLCanvasElement.prototype, "height", {
@@ -1123,7 +497,7 @@
             const attr = this.getAttribute("height");
             return attr ? parseInt(attr, 10) : 150;
         },
-        set(v) { this.setAttribute("height", v); },
+        set(v) { this.setAttribute("height", String(v)); this._canvasId = 0; },
         enumerable: true, configurable: true
     });
     HTMLCanvasElement.prototype.toDataURL = function(type, quality) {
@@ -1144,9 +518,9 @@
     class HTMLLinkElement extends HTMLElement {}
     class HTMLMetaElement extends HTMLElement {}
     class HTMLTableElement extends HTMLElement {}
-    class HTMLIFrameElement extends HTMLElement {}
-    class HTMLVideoElement extends HTMLElement {}
-    class HTMLAudioElement extends HTMLElement {}
+    class HTMLMediaElement extends HTMLElement {}
+    class HTMLVideoElement extends HTMLMediaElement {}
+    class HTMLAudioElement extends HTMLMediaElement {}
     class HTMLBodyElement extends HTMLElement {}
     class HTMLHeadElement extends HTMLElement {}
     class HTMLHtmlElement extends HTMLElement {}
@@ -1158,12 +532,60 @@
     class HTMLTableSectionElement extends HTMLElement {}
     class HTMLLabelElement extends HTMLElement {}
     class HTMLOptionElement extends HTMLElement {}
-    class HTMLTemplateElement extends HTMLElement {}
     class HTMLPreElement extends HTMLElement {}
     class HTMLQuoteElement extends HTMLElement {}
 
-    // Tag → specific HTML*Element prototype map. Anything not listed falls
-    // back to HTMLElement.prototype.
+    // Tag-specific reflected IDL properties (Chrome-accurate placement on
+    // HTML*Element subclasses rather than Element.prototype).
+    _reflectUrl(HTMLScriptElement.prototype, 'src');
+    _reflectStr(HTMLScriptElement.prototype, 'type');
+    _reflectBool(HTMLScriptElement.prototype, 'async');
+    _reflectBool(HTMLScriptElement.prototype, 'defer');
+    _reflectBool(HTMLScriptElement.prototype, 'noModule', 'nomodule');
+    _reflectNullableStr(HTMLScriptElement.prototype, 'crossOrigin', 'crossorigin');
+    _reflectStr(HTMLScriptElement.prototype, 'integrity');
+    _reflectStr(HTMLScriptElement.prototype, 'referrerPolicy', 'referrerpolicy');
+    Object.defineProperty(HTMLScriptElement.prototype, 'text', {
+        get() { return this.textContent; },
+        set(v) { this.textContent = String(v); },
+        enumerable: true, configurable: true,
+    });
+    _reflectUrl(HTMLImageElement.prototype, 'src');
+    _reflectStr(HTMLImageElement.prototype, 'alt');
+    _reflectNullableStr(HTMLImageElement.prototype, 'crossOrigin', 'crossorigin');
+    _reflectStr(HTMLImageElement.prototype, 'referrerPolicy', 'referrerpolicy');
+    _reflectStr(HTMLImageElement.prototype, 'loading');
+    _reflectStr(HTMLLinkElement.prototype, 'href');
+    _reflectStr(HTMLLinkElement.prototype, 'rel');
+    _reflectStr(HTMLLinkElement.prototype, 'type');
+    _reflectStr(HTMLLinkElement.prototype, 'as');
+    _reflectStr(HTMLLinkElement.prototype, 'media');
+    _reflectBool(HTMLLinkElement.prototype, 'disabled');
+    _reflectNullableStr(HTMLLinkElement.prototype, 'crossOrigin', 'crossorigin');
+    _reflectStr(HTMLLinkElement.prototype, 'integrity');
+    _reflectStr(HTMLLinkElement.prototype, 'referrerPolicy', 'referrerpolicy');
+    _reflectStr(HTMLAnchorElement.prototype, 'href');
+    _reflectStr(HTMLAnchorElement.prototype, 'rel');
+    _reflectStr(HTMLAnchorElement.prototype, 'target');
+    _reflectStr(HTMLAnchorElement.prototype, 'type');
+    _reflectStr(HTMLAnchorElement.prototype, 'download');
+    _reflectStr(HTMLAnchorElement.prototype, 'referrerPolicy', 'referrerpolicy');
+    _reflectUrl(HTMLMediaElement.prototype, 'src');
+    _reflectNullableStr(HTMLMediaElement.prototype, 'crossOrigin', 'crossorigin');
+    _reflectStr(HTMLButtonElement.prototype, 'name');
+    _reflectStr(HTMLButtonElement.prototype, 'value');
+    _reflectStr(HTMLButtonElement.prototype, 'type', 'type', 'submit');
+    _reflectBool(HTMLButtonElement.prototype, 'disabled');
+    _reflectStr(HTMLSelectElement.prototype, 'name');
+    _reflectBool(HTMLSelectElement.prototype, 'disabled');
+    _reflectStr(HTMLTextAreaElement.prototype, 'name');
+    _reflectStr(HTMLTextAreaElement.prototype, 'placeholder');
+    _reflectBool(HTMLTextAreaElement.prototype, 'disabled');
+    _reflectBool(HTMLTextAreaElement.prototype, 'readOnly', 'readonly');
+    _reflectBool(HTMLTextAreaElement.prototype, 'required');
+
+    // Tag → specific HTML*Element prototype map (template & iframe are
+    // wrapped directly as native HTMLTemplateElement / HTMLIFrameElement).
     const _tagToProto = {
         div: HTMLDivElement.prototype,
         span: HTMLSpanElement.prototype,
@@ -1187,7 +609,6 @@
         link: HTMLLinkElement.prototype,
         meta: HTMLMetaElement.prototype,
         table: HTMLTableElement.prototype,
-        iframe: HTMLIFrameElement.prototype,
         video: HTMLVideoElement.prototype,
         audio: HTMLAudioElement.prototype,
         body: HTMLBodyElement.prototype,
@@ -1204,353 +625,15 @@
         tfoot: HTMLTableSectionElement.prototype,
         label: HTMLLabelElement.prototype,
         option: HTMLOptionElement.prototype,
-        template: HTMLTemplateElement.prototype,
         pre: HTMLPreElement.prototype,
         blockquote: HTMLQuoteElement.prototype,
         q: HTMLQuoteElement.prototype,
     };
 
-    // Adjust an Element instance's prototype to the tag-specific subclass
-    // so `el instanceof HTMLDivElement` works as in real Chrome.
-    function _retargetElementProto(el) {
-        try {
-            const tag = ops.op_dom_get_tag_name(_getNodeId(el)).toLowerCase();
-            const proto = _tagToProto[tag] || HTMLElement.prototype;
-            Object.setPrototypeOf(el, proto);
-        } catch {}
-    }
-
-    class Text extends Node {
-        get data() { return ops.op_dom_get_text_content(_getNodeId(this)); }
-        set data(val) {
-            const nid = _getNodeId(this);
-            const oldVal = ops.op_dom_get_text_content(nid);
-            ops.op_dom_set_text_content(nid, String(val));
-            _notifyMO("characterData", nid, { target: this, oldValue: oldVal });
-        }
-        get length() { return this.data.length; }
-        get wholeText() { return this.data; }
-    }
-
-    class Comment extends Node {
-        get data() { return ops.op_dom_get_text_content(_getNodeId(this)); }
-        set data(val) {
-            const nid = _getNodeId(this);
-            const oldVal = ops.op_dom_get_text_content(nid);
-            ops.op_dom_set_text_content(nid, String(val));
-            _notifyMO("characterData", nid, { target: this, oldValue: oldVal });
-        }
-    }
-
-    class DocumentFragment extends Node {}
-
     let _currentScript = null;
     function _setCurrentScript(el) { _currentScript = el; }
 
-    class HTMLAllCollection {
-        constructor(doc) {
-            this._doc = doc;
-        }
-        get length() { return this._doc.querySelectorAll("*").length; }
-        item(i) { return this._doc.querySelectorAll("*")[i] || null; }
-        namedItem(n) {
-            return this._doc.getElementById(n) || 
-                   this._doc.querySelector(`[name="${CSS.escape(n)}"]`) || 
-                   null;
-        }
-        [Symbol.iterator]() {
-            const nodes = this._doc.querySelectorAll("*");
-            let i = 0;
-            return {
-                next() {
-                    return i < nodes.length ? { value: nodes[i++], done: false } : { value: undefined, done: true };
-                },
-                [Symbol.iterator]() { return this; }
-            };
-        }
-    }
-
-    class Document extends Node {
-        constructor(nodeId) {
-            // Forward the document node id to Node so _getNodeId returns
-            // the real Rust-side Document. Without this, document.nodeType
-            // resolved to 0 (the "no such node" sentinel), which broke
-            // anything walking parentNode→isConnected. Phase 7 follow-up.
-            super(nodeId);
-            if (!globalThis.__browser_oxide) {
-                Object.defineProperty(globalThis, '__browser_oxide', { value: {}, enumerable: false, configurable: true });
-            }
-            // Capture initial base URL from ops or a global hint
-            globalThis.__browser_oxide._baseUrl = ops.op_dom_get_base_url && ops.op_dom_get_base_url();
-
-            const all = new HTMLAllCollection(this);
-            // Hide 'all' from enumeration but keep it truthy
-            Object.defineProperty(this, 'all', {
-                get() { return all; },
-                enumerable: false,
-                configurable: true
-            });
-        }
-        get scripts() { return this.getElementsByTagName("script"); }
-        get currentScript() { return _currentScript; }
-        get visibilityState() { return "visible"; }
-        get hidden() { return false; }
-        get webkitVisibilityState() { return "visible"; }
-        get webkitHidden() { return false; }
-        get fullscreenEnabled() { return true; }
-        get webkitFullscreenEnabled() { return true; }
-        get webkitIsFullScreen() { return false; }
-
-        get documentElement() {
-            const els = ops.op_dom_get_child_elements(ops.op_dom_document_node());
-            return els.length > 0 ? _wrapNode(els[0]) : null;
-        }
-        get head() { return this.querySelector("head"); }
-        get body() { return this.querySelector("body"); }
-        get title() {
-            const el = this.querySelector("title");
-            return el ? el.textContent : "";
-        }
-        set title(val) {
-            let el = this.querySelector("title");
-            if (el) { el.textContent = val; }
-        }
-        getElementById(id) {
-            const nodeId = ops.op_dom_get_element_by_id(id);
-            return nodeId !== null ? _wrapNode(nodeId) : null;
-        }
-        getElementsByTagName(tag) {
-            return _newHTMLCollection(ops.op_dom_get_elements_by_tag_name(ops.op_dom_document_node(), tag));
-        }
-        getElementsByClassName(cls) {
-            return _newHTMLCollection(ops.op_dom_get_elements_by_class_name(ops.op_dom_document_node(), cls));
-        }
-        querySelector(sel) {
-            const id = ops.op_dom_query_selector(ops.op_dom_document_node(), sel);
-            return id !== null ? _wrapNode(id) : null;
-        }
-        querySelectorAll(sel) {
-            return _newNodeList(ops.op_dom_query_selector_all(ops.op_dom_document_node(), sel));
-        }
-        createElement(tag) {
-            return _wrapNode(ops.op_dom_create_element(tag));
-        }
-        createElementNS(ns, tag) {
-            // For now, treat namespaced elements same as regular ones.
-            return this.createElement(tag);
-        }
-        createTextNode(text) {
-            return _wrapNode(ops.op_dom_create_text_node(text));
-        }
-        createDocumentFragment() {
-            return _wrapNode(ops.op_dom_create_document_fragment());
-        }
-        createComment(text) {
-            // Comment nodes have nodeType 8 in the DOM; use text node with special handling
-            const id = ops.op_dom_create_text_node(""); // TODO: proper comment op
-            return _wrapNode(id);
-        }
-        createEvent(type) {
-            // Legacy event factory
-            return new Event(type);
-        }
-        createRange() {
-            return new Range();
-        }
-        createTreeWalker(root, whatToShow, filter) {
-            return { currentNode: root, nextNode() { return null; }, previousNode() { return null; } };
-        }
-        createNodeIterator(root, whatToShow, filter) {
-            return { nextNode() { return null; }, previousNode() { return null; } };
-        }
-        importNode(node, deep) { return node.cloneNode(deep); }
-        adoptNode(node) {
-            // Detach from current parent, adopt into this document
-            if (node.parentNode) node.parentNode.removeChild(node);
-            return node;
-        }
-        createAttribute(name) {
-            return { name, value: "", specified: true };
-        }
-        // document.open/close — reset and finalize document stream
-        open() { return this; }
-        close() {}
-        write(html) {
-            // Document.write in Chrome synchronously executes any <script> tags
-            // it inserts. Since op_dom_document_write returns the IDs of the
-            // newly created nodes, we wrap them and trigger our insertion logic.
-            const newIds = ops.op_dom_document_write(String(html));
-            if (Array.isArray(newIds)) {
-                for (const id of newIds) {
-                    const node = _wrapNode(id);
-                    if (node) _onNodeInserted(node, true); // Always sync for document.write
-                }
-            }
-        }
-        writeln(html) {
-            this.write(html + "\n");
-        }
-        // Selection and editing
-        execCommand(command, showUI, value) { return false; }
-        queryCommandSupported(command) { return false; }
-        queryCommandEnabled(command) { return false; }
-        getSelection() { return globalThis.getSelection ? globalThis.getSelection() : null; }
-        // Point-based queries. Per spec, a point OUTSIDE the viewport
-        // (negative, or >= innerWidth/innerHeight) returns null / []. Real
-        // Chrome returns null for elementFromPoint(-1,-1) and (99999,99999);
-        // the previous unconditional `return this.body` differed from
-        // real Chrome's layout behaviour for out-of-bounds points.
-        // We lack full layout, so an in-viewport
-        // point still approximates the topmost element with body (falling back
-        // to documentElement) — but the viewport-bounds null result, which is
-        // the detectable behaviour, is now spec-correct.
-        _pointInViewport(x, y) {
-            x = +x; y = +y;
-            const w = globalThis.innerWidth || 0;
-            const h = globalThis.innerHeight || 0;
-            return x >= 0 && y >= 0 && x < w && y < h;
-        }
-        elementFromPoint(x, y) {
-            if (!this._pointInViewport(x, y)) return null;
-            return this.body || this.documentElement || null;
-        }
-        elementsFromPoint(x, y) {
-            if (!this._pointInViewport(x, y)) return [];
-            return this.body ? [this.body] : [];
-        }
-        caretPositionFromPoint(x, y) { return null; }
-        hasFocus() { return true; }  // Anti-bot: must return true
-        get readyState() { 
-            return (globalThis._browser_oxide && globalThis._browser_oxide.__documentReadyState) || "complete"; 
-        }
-        get URL() { return globalThis.location?.href || "about:blank"; }
-        get documentURI() { return this.URL; }
-        get domain() { return globalThis.location?.hostname || ""; }
-        get location() { return globalThis.location; }
-        set location(val) { if (globalThis.location) globalThis.location.href = val; }
-        get referrer() { return ""; }
-        get hidden() { return false; }
-        get visibilityState() { return "visible"; }
-        get cookie() {
-            // Unified cookie jar: returns the mirror of net::cookies for this origin.
-            // The mirror is refreshed synchronously on every page navigation and after
-            // each fetch() response via _syncCookiesFromNet().
-            if (!globalThis.__jsCookies) globalThis.__jsCookies = Object.create(null);
-            return Object.entries(globalThis.__jsCookies)
-                .map(([k, v]) => `${k}=${v}`)
-                .join("; ");
-        }
-        set cookie(val) {
-            // Parse "name=value; path=/; ..." — update local mirror AND push to net::cookies.
-            if (!globalThis.__jsCookies) globalThis.__jsCookies = Object.create(null);
-            const parts = String(val).split(";");
-            const [name, ...rest] = (parts[0] || "").split("=");
-            const key = name.trim();
-            const value = rest.join("=").trim();
-            if (!key) return;
-            // Check for max-age=0 or expires in the past (delete cookie)
-            const lower = String(val).toLowerCase();
-            if (lower.includes("max-age=0") || lower.includes("max-age=-")) {
-                delete globalThis.__jsCookies[key];
-            } else {
-                globalThis.__jsCookies[key] = value;
-            }
-            // Fire-and-forget propagation to the net layer.
-            try {
-                let url = globalThis.location?.href;
-                if (!url || url === "about:blank" || url === "javascript:;" || url === "") {
-                    url = globalThis.__browser_oxide && globalThis.__browser_oxide._baseUrl;
-                }
-                if (url) {
-                    // Persist into the Rust
-                    // jar SYNCHRONOUSLY. The async op_cookie_set was
-                    // fire-and-forget, so a cookie set in the last microtasks
-                    // before location.reload() (e.g. a challenge token) was
-                    // lost — the reload re-fetched the stub. op_cookie_set_sync
-                    // writes immediately (try_lock) with an async fallback.
-                    if (ops.op_cookie_set_sync) {
-                        ops.op_cookie_set_sync(url, String(val));
-                    } else if (ops.op_cookie_set) {
-                        ops.op_cookie_set(url, String(val));
-                    }
-                }
-            } catch (e) { /* ignore */ }
-        }
-        // HTML legacy default per HTML Standard §2.4 — Chrome reports
-        // "windows-1252" for HTML documents without an explicit
-        // `<meta charset>` declaration. Verified against a real browser
-        // (which reports "windows-1252").
-        get characterSet() { return "windows-1252"; }
-        get charset() { return "windows-1252"; }
-        get contentType() { return "text/html"; }
-        get compatMode() { return "CSS1Compat"; }
-        // document.implementation — the DOMImplementation API. fpCollect and
-        // several bot tests call createHTMLDocument() to verify the surface.
-        get implementation() {
-            return {
-                createHTMLDocument(title) {
-                    // Return a stub document with just enough of the Document
-                    // API to satisfy fingerprinters. Real browsers return a
-                    // fully functional Document, but our stubs never read it.
-                    return {
-                        title: title || "",
-                        body: { innerHTML: "", appendChild: () => {} },
-                        head: { appendChild: () => {} },
-                        documentElement: { innerHTML: "" },
-                        createElement(tag) {
-                            return { tagName: tag.toUpperCase(), innerHTML: "", appendChild: () => {} };
-                        },
-                        createTextNode(t) { return { nodeValue: t }; },
-                        querySelector() { return null; },
-                        querySelectorAll() { return []; },
-                    };
-                },
-                createDocument(ns, qualifiedName, doctype) {
-                    return this.createHTMLDocument("");
-                },
-                createDocumentType(qualifiedName, publicId, systemId) {
-                    return { name: qualifiedName, publicId, systemId };
-                },
-                hasFeature() { return true; },
-            };
-        }
-        get doctype() { return null; }
-        get defaultView() { return globalThis; }
-        get activeElement() { return this.body; }
-        get scripts() { return this.getElementsByTagName("script"); }
-        get forms() { return this.getElementsByTagName("form"); }
-        get images() { return this.getElementsByTagName("img"); }
-        get links() { return this.getElementsByTagName("a"); }
-        get embeds() { return this.getElementsByTagName("embed"); }
-        get anchors() {
-            const items = Array.from(this.querySelectorAll("a[name]"));
-            return _makeHTMLCollection ? _makeHTMLCollection(items) : items;
-        }
-        get styleSheets() {
-            return _cssomFactories ? _cssomFactories.createStyleSheetList() : [];
-        }
-        get fullscreenElement() { return null; }
-        get pointerLockElement() { return null; }
-        exitFullscreen() { return Promise.resolve(); }
-        exitPointerLock() {}
-    }
-
-    // CSSStyleSheet, CSSStyleRule, StyleSheetList, CSSRuleList, etc. are
-    // implemented natively in `webidl::cssom` (Wave 3A, [Exposed=Window] only).
-
-    // Range, Selection, and globalThis.getSelection() are implemented natively
-    // in `webidl::range` (Wave 3A, [Exposed=Window] only).
-
-    // Create the global document
-    const _document = new Document(ops.op_dom_document_node());
-    _nodeCache.set(ops.op_dom_document_node(), new WeakRef(_document));
-
-    // Set globals
-    // Symbol.toStringTag on every DOM class — some scripts
-    // check Object.prototype.toString.call(node) and expect the Chrome
-    // WebIDL brand name like "[object HTMLDivElement]". Without these
-    // tags every node shows as "[object Object]", which differs from
-    // real Chrome.
+    // Set Symbol.toStringTag on JS HTML*Element tag subclasses
     const _tag = (cls, name) => {
         try {
             Object.defineProperty(cls.prototype, Symbol.toStringTag, {
@@ -1558,10 +641,6 @@
             });
         } catch {}
     };
-    _tag(EventTarget, "EventTarget");
-    _tag(Node, "Node");
-    _tag(Element, "Element");
-    _tag(HTMLElement, "HTMLElement");
     _tag(HTMLDivElement, "HTMLDivElement");
     _tag(HTMLSpanElement, "HTMLSpanElement");
     _tag(HTMLParagraphElement, "HTMLParagraphElement");
@@ -1579,7 +658,7 @@
     _tag(HTMLLinkElement, "HTMLLinkElement");
     _tag(HTMLMetaElement, "HTMLMetaElement");
     _tag(HTMLTableElement, "HTMLTableElement");
-    _tag(HTMLIFrameElement, "HTMLIFrameElement");
+    _tag(HTMLMediaElement, "HTMLMediaElement");
     _tag(HTMLVideoElement, "HTMLVideoElement");
     _tag(HTMLAudioElement, "HTMLAudioElement");
     _tag(HTMLBodyElement, "HTMLBodyElement");
@@ -1593,39 +672,24 @@
     _tag(HTMLTableSectionElement, "HTMLTableSectionElement");
     _tag(HTMLLabelElement, "HTMLLabelElement");
     _tag(HTMLOptionElement, "HTMLOptionElement");
-    _tag(HTMLTemplateElement, "HTMLTemplateElement");
     _tag(HTMLPreElement, "HTMLPreElement");
     _tag(HTMLQuoteElement, "HTMLQuoteElement");
-    _tag(Text, "Text");
-    _tag(Comment, "Comment");
-    _tag(DocumentFragment, "DocumentFragment");
-    // Chrome exposes document as HTMLDocument (which extends Document).
-    _tag(Document, "HTMLDocument");
 
-    // documentElement (HTMLHtmlElement) and body (HTMLBodyElement) layout
-    // dimensions in standards mode are viewport-clipped, NOT full document.
-    // Default Element getters return offsetWidth/Height = full document
-    // (e.g. 1914 × 28638 on some sites) which differs from real Chrome.
-    // Real Chrome returns innerWidth × innerHeight (1440 × 789 on a typical
-    // macOS 1440x900 viewport).
-    {
-        const _viewportW = () => (globalThis.innerWidth | 0) || 1440;
-        const _viewportH = () => (globalThis.innerHeight | 0) || 789;
-        Object.defineProperty(HTMLHtmlElement.prototype, 'clientWidth',  { get() { return this === _document.documentElement ? _viewportW() : ops.op_layout_get_client_width(_getNodeId(this)); }, configurable: true });
-        Object.defineProperty(HTMLHtmlElement.prototype, 'clientHeight', { get() { return this === _document.documentElement ? _viewportH() : ops.op_layout_get_client_height(_getNodeId(this)); }, configurable: true });
-        // documentElement.scrollWidth/Height are still full content size,
-        // so leave the inherited offset-based getters in place for those.
-    }
+    // Direct `extends HTMLElement` subclasses to re-parent onto native
+    // `globalThis.HTMLElement` on V8 snapshot restore (`HTMLVideoElement` and
+    // `HTMLAudioElement` inherit transitively via `HTMLMediaElement`).
+    const _directHtmlSubclasses = [
+        HTMLDivElement, HTMLSpanElement, HTMLParagraphElement, HTMLHeadingElement,
+        HTMLAnchorElement, HTMLImageElement, HTMLInputElement, HTMLFormElement,
+        HTMLButtonElement, HTMLSelectElement, HTMLTextAreaElement, HTMLCanvasElement,
+        HTMLScriptElement, HTMLStyleElement, HTMLLinkElement, HTMLMetaElement,
+        HTMLTableElement, HTMLMediaElement, HTMLBodyElement, HTMLHeadElement,
+        HTMLHtmlElement, HTMLUListElement, HTMLOListElement, HTMLLIElement,
+        HTMLTableRowElement, HTMLTableCellElement, HTMLTableSectionElement,
+        HTMLLabelElement, HTMLOptionElement, HTMLPreElement, HTMLQuoteElement,
+    ];
 
-    globalThis.document = _document;
-    globalThis.Document = Document;
-    globalThis.HTMLDocument = Document;
-    globalThis.Node = Node;
-    globalThis.Element = Element;
-    // Expose the real HTMLElement subclasses — the prototype chain is
-    // EventTarget ← Node ← Element ← HTMLElement ← HTML*Element so that
-    // `el instanceof HTMLDivElement` etc. works as in real Chrome.
-    globalThis.HTMLElement = HTMLElement;
+    // Expose JS HTML*Element tag subclass constructors on globalThis
     globalThis.HTMLDivElement = HTMLDivElement;
     globalThis.HTMLSpanElement = HTMLSpanElement;
     globalThis.HTMLParagraphElement = HTMLParagraphElement;
@@ -1643,7 +707,7 @@
     globalThis.HTMLLinkElement = HTMLLinkElement;
     globalThis.HTMLMetaElement = HTMLMetaElement;
     globalThis.HTMLTableElement = HTMLTableElement;
-    globalThis.HTMLIFrameElement = HTMLIFrameElement;
+    globalThis.HTMLMediaElement = HTMLMediaElement;
     globalThis.HTMLVideoElement = HTMLVideoElement;
     globalThis.HTMLAudioElement = HTMLAudioElement;
     globalThis.HTMLBodyElement = HTMLBodyElement;
@@ -1657,21 +721,13 @@
     globalThis.HTMLTableSectionElement = HTMLTableSectionElement;
     globalThis.HTMLLabelElement = HTMLLabelElement;
     globalThis.HTMLOptionElement = HTMLOptionElement;
-    globalThis.HTMLTemplateElement = HTMLTemplateElement;
     globalThis.HTMLPreElement = HTMLPreElement;
     globalThis.HTMLQuoteElement = HTMLQuoteElement;
-    globalThis.SVGElement = Element;
-    globalThis.Text = Text;
-    globalThis.Comment = Comment;
-    globalThis.DocumentFragment = DocumentFragment;
-    globalThis.Document = Document;
 
-    // Image constructor — new Image(width, height). Returns an
-    // HTMLImageElement whose naturalWidth/naturalHeight/complete are
-    // accessors defined on the prototype (getters; not writable).
-    // Constructor return of an object is the caller's `new Image(...)`.
+    // Image constructor — new Image(width, height). Returns a genuine
+    // HTMLImageElement from globalThis.document.createElement("img").
     globalThis.Image = function Image(width, height) {
-        const el = _document.createElement("img");
+        const el = globalThis.document.createElement("img");
         if (width !== undefined) el.setAttribute("width", String(width));
         if (height !== undefined) el.setAttribute("height", String(height));
         return el;
@@ -1680,8 +736,7 @@
     // DOMParser
     globalThis.DOMParser = class DOMParser {
         parseFromString(str, type) {
-            // Returns a minimal document-like object
-            const frag = _document.createElement("div");
+            const frag = globalThis.document.createElement("div");
             frag.innerHTML = str;
             return {
                 documentElement: frag,
@@ -1693,34 +748,17 @@
         }
     };
 
-    // --- MutationObserver notification bridge (native Wave 2 WebIDL) ---
-    // Non-snapshot mode: `webidl::observers::install` placed a transient
-    // `__bo_notify_mo` on globalThis; capture and delete it immediately.
-    // Snapshot-build mode: expose a one-shot non-enumerable binder that
-    // `webidl::observers::install` invokes and deletes on snapshot restore.
-    let _nativeNotifyMO = null;
-    if (typeof globalThis.__bo_notify_mo === "function") {
-        _nativeNotifyMO = globalThis.__bo_notify_mo;
-        try { delete globalThis.__bo_notify_mo; } catch (_) {}
-    } else {
-        Object.defineProperty(globalThis, "__bo_bind_mo_notify", {
-            value(fn) {
-                _nativeNotifyMO = typeof fn === "function" ? fn : null;
-                try { delete globalThis.__bo_bind_mo_notify; } catch (_) {}
-            },
-            writable: true,
-            configurable: true,
-            enumerable: false,
-        });
-    }
-
-    function _notifyMO(type, targetNodeId, init) {
-        if (typeof _nativeNotifyMO === "function") {
-            _nativeNotifyMO(type, targetNodeId, init);
+    // Custom element lifecycle helpers (invoked natively via dom_hooks)
+    function _ceUpgrade(el) {
+        if (!el || el._ceUpgraded) return;
+        const tag = (el.localName || el.tagName || "").toLowerCase();
+        const ceEntry = globalThis._customElementsRegistry && globalThis._customElementsRegistry.get(tag);
+        if (ceEntry) {
+            Object.setPrototypeOf(el, ceEntry.constructor.prototype);
+            try { ceEntry.constructor.call(el); } catch (e) { console.error(e); }
+            el._ceUpgraded = true;
         }
     }
-
-    // Custom element lifecycle helper
     function _ceConnected(el) {
         if (el && el._ceUpgraded && typeof el.connectedCallback === "function") {
             try { el.connectedCallback(); } catch (e) { console.error(e); }
@@ -1729,6 +767,14 @@
     function _ceDisconnected(el) {
         if (el && el._ceUpgraded && typeof el.disconnectedCallback === "function") {
             try { el.disconnectedCallback(); } catch (e) { console.error(e); }
+        }
+    }
+    function _ceAttrChanged(el, name, oldVal, newVal) {
+        if (el && el._ceUpgraded && typeof el.attributeChangedCallback === "function") {
+            const observed = el.constructor && el.constructor.observedAttributes;
+            if (Array.isArray(observed) && observed.includes(name)) {
+                try { el.attributeChangedCallback(name, oldVal, newVal); } catch (e) { console.error(e); }
+            }
         }
     }
 
@@ -1741,8 +787,9 @@
 
     function _registerAppendedIframes(node) {
         try {
-            if (!node || typeof HTMLIFrameElement === 'undefined') return;
-            const list = node instanceof HTMLIFrameElement
+            const IFrameCtor = globalThis.HTMLIFrameElement;
+            if (!node || typeof IFrameCtor !== 'function') return;
+            const list = node instanceof IFrameCtor
                 ? [node]
                 : (typeof node.getElementsByTagName === 'function'
                     ? Array.from(node.getElementsByTagName('iframe')) : []);
@@ -1767,103 +814,6 @@
             }
         } catch (_) {}
     }
-
-    // Wrap DOM mutation methods to fire MO notifications
-    const _origAppendChild = Node.prototype.appendChild;
-    Node.prototype.appendChild = function(child) {
-        const result = _origAppendChild.call(this, child);
-        // Register iframes (direct or nested) in the parent window's frame list (window[N] access)
-        _registerAppendedIframes(child);
-        _notifyMO("childList", _getNodeId(this), {
-            target: this,
-            addedNodes: [child],
-            previousSibling: child ? child.previousSibling : null,
-            nextSibling: child ? child.nextSibling : null,
-        });
-        return result;
-    };
-
-    const _origRemoveChild = Node.prototype.removeChild;
-    Node.prototype.removeChild = function(child) {
-        const prevSib = child ? child.previousSibling : null;
-        const nextSib = child ? child.nextSibling : null;
-        const result = _origRemoveChild.call(this, child);
-        _notifyMO("childList", _getNodeId(this), {
-            target: this,
-            removedNodes: [child],
-            previousSibling: prevSib,
-            nextSibling: nextSib,
-        });
-        return result;
-    };
-
-    const _origInsertBefore = Node.prototype.insertBefore;
-    Node.prototype.insertBefore = function(newChild, refChild) {
-        const result = _origInsertBefore.call(this, newChild, refChild);
-        // Register iframes inserted via insertBefore (same logic as appendChild)
-        _registerAppendedIframes(newChild);
-        _notifyMO("childList", _getNodeId(this), {
-            target: this,
-            addedNodes: [newChild],
-            previousSibling: newChild ? newChild.previousSibling : null,
-            nextSibling: newChild ? newChild.nextSibling : null,
-        });
-        return result;
-    };
-
-    const _origSetAttribute = Element.prototype.setAttribute;
-    Element.prototype.setAttribute = function(name, value) {
-        const oldVal = this.hasAttribute(name) ? this.getAttribute(name) : null;
-        _origSetAttribute.call(this, name, value);
-        _notifyMO("attributes", _getNodeId(this), {
-            target: this,
-            attributeName: name,
-            oldValue: oldVal,
-        });
-        // Custom element attributeChangedCallback
-        if (this._ceUpgraded && typeof this.attributeChangedCallback === "function") {
-            const observed = this.constructor.observedAttributes;
-            if (Array.isArray(observed) && observed.includes(name)) {
-                try { this.attributeChangedCallback(name, oldVal, value); } catch (e) { console.error(e); }
-            }
-        }
-    };
-
-    const _origRemoveAttribute = Element.prototype.removeAttribute;
-    Element.prototype.removeAttribute = function(name) {
-        const oldVal = this.hasAttribute(name) ? this.getAttribute(name) : null;
-        _origRemoveAttribute.call(this, name);
-        _notifyMO("attributes", _getNodeId(this), {
-            target: this,
-            attributeName: name,
-            oldValue: oldVal,
-        });
-        // Custom element attributeChangedCallback
-        if (this._ceUpgraded && typeof this.attributeChangedCallback === "function") {
-            const observed = this.constructor.observedAttributes;
-            if (Array.isArray(observed) && observed.includes(name)) {
-                try { this.attributeChangedCallback(name, oldVal, null); } catch (e) { console.error(e); }
-            }
-        }
-    };
-
-    // Element.remove() also triggers childList on parent
-    const _origRemove = Element.prototype.remove;
-    Element.prototype.remove = function() {
-        const parent = this.parentNode;
-        const prevSib = this.previousSibling;
-        const nextSib = this.nextSibling;
-        _ceDisconnected(this);
-        _origRemove.call(this);
-        if (parent) {
-            _notifyMO("childList", _getNodeId(parent), {
-                target: parent,
-                removedNodes: [this],
-                previousSibling: prevSib,
-                nextSibling: nextSib,
-            });
-        }
-    };
 
     // --- iframe support (contentWindow / contentDocument) ---
     //
@@ -2287,18 +1237,18 @@
                 if (t === "head" && _head) return _makeHTMLCollection ? _makeHTMLCollection([_head]) : [_head];
                 return _makeHTMLCollection ? _makeHTMLCollection([]) : [];
             },
-            createElement(tag) { return _document.createElement(tag); },
-            createElementNS(ns, tag) { return _document.createElementNS(ns, tag); },
-            createDocumentFragment() { return _document.createDocumentFragment(); },
-            createEvent(type) { return _document.createEvent(type); },
-            createRange() { return _document.createRange(); },
-            createTextNode(text) { return _document.createTextNode(text); },
-            createComment(text) { return _document.createComment(text); },
-            importNode(node, deep) { return _document.importNode(node, deep); },
-            write(html) { return _document.write(html); },
-            writeln(html) { return _document.writeln(html); },
-            open() { return _document.open(); },
-            close() { return _document.close(); },
+            createElement(tag) { return globalThis.document.createElement(tag); },
+            createElementNS(ns, tag) { return globalThis.document.createElementNS(ns, tag); },
+            createDocumentFragment() { return globalThis.document.createDocumentFragment(); },
+            createEvent(type) { return globalThis.document.createEvent(type); },
+            createRange() { return globalThis.document.createRange(); },
+            createTextNode(text) { return globalThis.document.createTextNode(text); },
+            createComment(text) { return globalThis.document.createComment(text); },
+            importNode(node, deep) { return globalThis.document.importNode(node, deep); },
+            write(html) { return globalThis.document.write(html); },
+            writeln(html) { return globalThis.document.writeln(html); },
+            open() { return globalThis.document.open(); },
+            close() { return globalThis.document.close(); },
         };
 
         // ── Screen mirror ─────────────────────────────────────────────────
@@ -2880,80 +1830,69 @@
         return _iframeState.get(el).contentDocument;
     }
 
-    // Install on HTMLIFrameElement.prototype — covers parsed AND created iframes.
-    if (typeof HTMLIFrameElement !== 'undefined') {
-        Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
-            get: function() {
-                return _getIframeWindow(this);
-            },
-            configurable: true,
-            enumerable: true,
-        });
-        Object.defineProperty(HTMLIFrameElement.prototype, 'contentDocument', {
-            get: function() { return _getIframeDocument(this); },
-            configurable: true,
-            enumerable: true,
-        });
-        // srcdoc setter: when a script sets iframe.srcdoc = "..." BEFORE the first
-        // contentWindow access, the value lands on the element's own property dict
-        // (no setter exists, so JS creates an own data property). Our fallback in
-        // _getIframeWindow reads el.srcdoc if getAttribute("srcdoc") is empty.
-        //
-        // When srcdoc is set AFTER the first contentWindow access (child realm
-        // already cached), this setter fires immediately and re-executes the scripts.
-        const _srcdocValues = new WeakMap();
-        Object.defineProperty(HTMLIFrameElement.prototype, 'srcdoc', {
-            get: function() { return _srcdocValues.get(this) || this.getAttribute('srcdoc') || ''; },
-            set: function(v) {
-                _srcdocValues.set(this, String(v));
-                const _st = _iframeState.get(this);
-                if (_st && _st._realmId !== undefined && v && String(v) !== _st._processedSrcdoc) {
-                    _st._processedSrcdoc = String(v);
-                    try {
-                        const _re = /<script[^>]*>([\s\S]*?)<\/script>/gi;
-                        let _m3;
-                        while ((_m3 = _re.exec(String(v))) !== null) {
-                            const _s3 = _m3[1];
-                            if (_s3 && _s3.trim()) {
-                                try { ops.op_eval_in_child_realm(_st._realmId, _s3); } catch (_) {}
-                            }
-                        }
-                    } catch (_) {}
+    const _srcdocValues = new WeakMap();
+    function _getIframeSrcdoc(el) {
+        return _srcdocValues.get(el) || (el && el.getAttribute && el.getAttribute('srcdoc')) || '';
+    }
+    function _setIframeSrcdoc(el, v) {
+        const str = String(v);
+        _srcdocValues.set(el, str);
+        const _st = _iframeState.get(el);
+        if (_st && _st._realmId !== undefined && str && str !== _st._processedSrcdoc) {
+            _st._processedSrcdoc = str;
+            try {
+                const _re = /<script[^>]*>([\s\S]*?)<\/script>/gi;
+                let _m3;
+                while ((_m3 = _re.exec(str)) !== null) {
+                    const _s3 = _m3[1];
+                    if (_s3 && _s3.trim()) {
+                        try { ops.op_eval_in_child_realm(_st._realmId, _s3); } catch (_) {}
+                    }
                 }
+            } catch (_) {}
+        }
+    }
+
+    // Bind JS ecosystem hooks into native `webidl::dom` (dual non-snapshot &
+    // snapshot-restore zero-leak handshake).
+    const _domHooksBag = {
+        tagProtos: _tagToProto,
+        onNodeInserted: _onNodeInserted,
+        ceUpgrade: _ceUpgrade,
+        ceConnected: _ceConnected,
+        ceDisconnected: _ceDisconnected,
+        ceAttrChanged: _ceAttrChanged,
+        iframeContentWindow: _getIframeWindow,
+        iframeContentDocument: _getIframeDocument,
+        iframeGetSrcdoc: _getIframeSrcdoc,
+        iframeSetSrcdoc: _setIframeSrcdoc,
+        registerAppendedIframes: _registerAppendedIframes,
+        getCurrentScript: () => _currentScript,
+    };
+    if (typeof globalThis.__bo_bind_dom_hooks === "function") {
+        _nativeDom = globalThis.__bo_bind_dom_hooks(_domHooksBag);
+        try { delete globalThis.__bo_bind_dom_hooks; } catch (_) {}
+    } else {
+        Object.defineProperty(globalThis, "__bo_bind_dom_hooks_deferred", {
+            value(bindFn) {
+                const realHtmlEl = globalThis.HTMLElement;
+                if (typeof realHtmlEl === "function" && realHtmlEl !== HTMLElement) {
+                    for (const sub of _directHtmlSubclasses) {
+                        Object.setPrototypeOf(sub, realHtmlEl);
+                        Object.setPrototypeOf(sub.prototype, realHtmlEl.prototype);
+                    }
+                }
+                _nativeDom = bindFn(_domHooksBag);
+                try { delete globalThis.__bo_bind_dom_hooks_deferred; } catch (_) {}
             },
+            writable: true,
             configurable: true,
-            enumerable: true,
+            enumerable: false,
         });
     }
 
-    // Keep the createElement customElements-upgrade hook — still needed for
-    // user-defined custom elements.
-    const _origCreateElement = Document.prototype.createElement;
-    Document.prototype.createElement = function(tag) {
-        const el = _origCreateElement.call(this, tag);
-        const ceEntry = globalThis._customElementsRegistry && globalThis._customElementsRegistry.get(tag.toLowerCase());
-        if (ceEntry) {
-            Object.setPrototypeOf(el, ceEntry.constructor.prototype);
-            try { ceEntry.constructor.call(el); } catch (e) { console.error(e); }
-            el._ceUpgraded = true;
-        }
-        return el;
-    };
-
-    // ================================================================
-    // Native-code mask sweep for every JS-defined Web API method.
-    //
-    // Without this, Function.prototype.toString called on attachShadow,
-    // queueMicrotask, Document.createElement, etc. returns the literal
-    // JS source — including our deno_core op names like
-    // `op_dom_attach_shadow`. Real Chrome returns
-    // `function NAME() { [native code] }`; without masking, scripts that
-    // inspect these would see our op names and detect the difference.
-    //
-    // Strategy: walk every named own property of every Web API
-    // prototype we define, find any function-typed values + getters +
-    // setters, and apply _maskFunction. Idempotent — re-masking a
-    // tagged function is a no-op.
+    // Native-code mask sweep for remaining JS-defined Web API classes
+    // (Wave 1/2/3A/3B native V8 WebIDL classes are already natively [native code]).
     if (typeof globalThis._maskFunction === 'function') {
         const _mask = globalThis._maskFunction;
         const _walkProto = (ctor, ctorName) => {
@@ -2972,34 +1911,20 @@
                 } catch (_) {}
             }
         };
-        // Every JS-defined Web API class in this bootstrap, plus
-        // siblings from window_bootstrap, fetch_bootstrap,
-        // canvas_bootstrap, etc. Listed by name so the sweep is
-        // conservative — only masks what we've verified exists.
         const _toMask = [
-            'EventTarget', 'Node', 'Element', 'HTMLElement',
-            'Document', 'HTMLDocument', 'DocumentFragment',
-            'ShadowRoot', 'Text', 'Comment', 'Attr',
-            'NamedNodeMap',
-            // Window-bootstrap-defined classes that previously leaked
-            // their JS source via Function.prototype.toString.
+            // Window-bootstrap-defined classes
             'Bluetooth', 'StorageManager', 'SharedWorker',
             'WorkerGlobalScope', 'NetworkInformation', 'MediaDevices',
             'ServiceWorkerContainer', 'Permissions', 'PermissionStatus',
             'Notification', 'Clipboard', 'CredentialsContainer',
             'PresentationConnection', 'XRSystem', 'GPUAdapter',
-            // AudioWorkletNode (other Web Audio classes are native Wave 3A)
-            'AudioWorkletNode',
-            // Workers
-            'Worker', 'BroadcastChannel', 'MessageChannel', 'MessagePort',
-            // Media
+            'AudioWorkletNode', 'Worker', 'BroadcastChannel',
             'MediaRecorder', 'MediaSource', 'MediaSession',
-            // HTML element subclasses (mostly empty markers, but their
-            // class source still leaks via toString without masking).
+            // JS HTML*Element tag subclasses
             'HTMLDivElement', 'HTMLSpanElement', 'HTMLParagraphElement',
             'HTMLAnchorElement', 'HTMLImageElement', 'HTMLCanvasElement',
             'HTMLScriptElement', 'HTMLStyleElement', 'HTMLLinkElement',
-            'HTMLMetaElement', 'HTMLTableElement', 'HTMLIFrameElement',
+            'HTMLMetaElement', 'HTMLTableElement',
             'HTMLBodyElement', 'HTMLHtmlElement', 'HTMLHeadElement',
             'HTMLInputElement', 'HTMLButtonElement', 'HTMLSelectElement',
             'HTMLTextAreaElement', 'HTMLFormElement', 'HTMLLabelElement',
@@ -3008,7 +1933,7 @@
             'HTMLBRElement', 'HTMLPreElement', 'HTMLBlockquoteElement',
             'HTMLVideoElement', 'HTMLAudioElement', 'HTMLMediaElement',
             'HTMLSourceElement', 'HTMLTrackElement', 'HTMLPictureElement',
-            'HTMLTemplateElement', 'HTMLSlotElement', 'HTMLDialogElement',
+            'HTMLSlotElement', 'HTMLDialogElement',
             'HTMLDetailsElement', 'HTMLProgressElement', 'HTMLMeterElement',
         ];
         for (const name of _toMask) {
@@ -3016,10 +1941,6 @@
             if (typeof ctor === 'function') _walkProto(ctor, name);
         }
 
-        // Top-level globalThis function-typed members that should be
-        // native. queueMicrotask + fetch were the worst offenders —
-        // both leaked their literal JS source via
-        // Function.prototype.toString.
         const _topLevelFns = [
             'queueMicrotask', 'fetch', 'setTimeout', 'clearTimeout',
             'setInterval', 'clearInterval', 'requestAnimationFrame',
@@ -3027,8 +1948,7 @@
             'structuredClone', 'reportError',
             'scroll', 'scrollTo', 'scrollBy',
             'alert', 'confirm', 'prompt', 'open', 'close', 'focus', 'blur',
-            'postMessage', 'addEventListener', 'removeEventListener',
-            'dispatchEvent',
+            'postMessage',
         ];
         for (const name of _topLevelFns) {
             const fn = globalThis[name];
@@ -3042,20 +1962,16 @@
     globalThis.window = globalThis;
     globalThis.self = globalThis;
 
-    // Expose node-id resolution to sibling bootstrap files that need it
-    // (event_bootstrap.js wires listeners by nodeId, not by Node identity).
-    // Installed non-enumerable; cleanup_bootstrap.js deletes __browser_oxide
-    // before page scripts run. Callers must CAPTURE the helper during
-    // their own bootstrap execution, not look it up per-call.
+    // Expose internal bridge to sibling bootstrap files (deleted by
+    // cleanup_bootstrap.js before page scripts run).
     Object.defineProperty(globalThis, '__browser_oxide', {
         value: {
             _getNodeId,
             _wrapNode,
-            _rebindNodeId,
             _tagToProto,
             _setCurrentScript,
             _registerAppendedIframes,
-            _notifyMO,
+            _newNodeList,
             _baseUrl: globalThis.__browser_oxide && globalThis.__browser_oxide._baseUrl,
         },
         enumerable: false,
@@ -3063,23 +1979,23 @@
         writable: false,
     });
 
-    // Warm-reuse DOM-registry reaper. Every registry below is module-private
-    // and keyed by (or holding) state that belongs to ONE document, yet it
-    // lives as long as the `JsRuntime`. On the cold path that is exactly the
-    // life of the page, so nothing was ever pruned; on the warm path
-    // (`PagePool` / `Page::navigate_warm`) `replace_dom` swaps the document
-    // underneath them and they accumulate forever. See
-    // `Page::reset_for_reuse`, which calls this.
-    //
-    // `_nodeCache` is doubly wrong across a swap: it is keyed by `nodeId`, and
-    // node IDs restart at zero for the new document, so a surviving entry
-    // hands the NEW page's node the OLD page's wrapper (with the old page's
-    // expandos on it). The `WeakRef` values do not save us — an old wrapper
-    // stays alive as long as any listener closure references it.
+    // Warm-reuse JS-side DOM registry reaper (native DomWrapperCache is reset
+    // directly by Rust `webidl::dom::reset_for_reuse`).
     Object.defineProperty(globalThis, '__resetDomRegistries', {
         value: function __resetDomRegistries() {
-            _nodeCache.clear();
-            _scrollState.clear();
+            const prevFrames = Math.max(
+                _appendedIframes.length,
+                _frameRegistry.length,
+                Number(globalThis.length) || 0,
+            );
+            for (let i = 0; i < prevFrames; i++) {
+                try { delete globalThis[String(i)]; } catch (_) {}
+            }
+            try {
+                Object.defineProperty(globalThis, 'length', {
+                    value: 0, configurable: true, writable: true,
+                });
+            } catch (_) {}
             _syncFetchInFlight.clear();
             _appendedIframes.length = 0;
             _frameRegistry.length = 0;
@@ -3091,10 +2007,6 @@
                 }
             }
             try { globalThis.__ifAppendCount = 0; } catch (_) {}
-            // Re-seed the document wrapper: `_wrapNode` must keep returning
-            // the singleton `_document` for the document node id, which
-            // `replace_dom` preserves.
-            try { _nodeCache.set(ops.op_dom_document_node(), new WeakRef(_document)); } catch (_) {}
         },
         writable: true,
         configurable: true,
