@@ -115,9 +115,15 @@
     globalThis.ImageData = ImageData;
     _maskFunction(ImageData, 'ImageData');
 
+    const _ctxCanvas = new WeakMap();
+    const _ensureCanvasId = (c) => c._canvasId || (c._canvasId = ops.op_canvas_create(
+        (c.getAttribute ? parseInt(c.getAttribute("width")) : c.width) || 300,
+        (c.getAttribute ? parseInt(c.getAttribute("height")) : c.height) || 150,
+        _getOsName(), _getCanvasSeed()));
     class CanvasRenderingContext2D {
-        #id;
-        constructor(id) { this.#id = id; }
+        #rawId;
+        get #id() { const c = _ctxCanvas.get(this); return c ? _ensureCanvasId(c) : this.#rawId; }
+        constructor(id, canvas = null) { this.#rawId = id; _ctxCanvas.set(this, canvas); }
 
         // Style
         set fillStyle(v) {
@@ -314,12 +320,12 @@
         static MEDIUM_INT = 0x8DF4;
         static HIGH_INT = 0x8DF5;
 
-        constructor(canvasId, width, height) {
+        constructor(canvasId, width, height, canvas = null) {
             this._canvasId = canvasId;
             this._width = width || 300;
             this._height = height || 150;
             this._clearColor = [0, 0, 0, 0];
-            this.canvas = null;
+            _ctxCanvas.set(this, canvas);
             this.drawingBufferWidth = this._width;
             this.drawingBufferHeight = this._height;
             // Copy constants to instance
@@ -696,36 +702,22 @@
     // "[object CanvasRenderingContext2D]" / "[object WebGLRenderingContext]"
     // (not "[object Object]"). Without this tag we show as a bot.
     try {
-        Object.defineProperty(CanvasRenderingContext2D.prototype, Symbol.toStringTag, {
-            value: "CanvasRenderingContext2D",
-            configurable: true,
-        });
-        Object.defineProperty(WebGLRenderingContext.prototype, Symbol.toStringTag, {
-            value: "WebGLRenderingContext",
-            configurable: true,
-        });
-        // FIX-D2: WebGL2RenderingContext is its own class now — give it its own
-        // toStringTag so `Object.prototype.toString.call(gl2)` returns
-        // "[object WebGL2RenderingContext]" (own prop shadows the inherited one).
-        Object.defineProperty(WebGL2RenderingContext.prototype, Symbol.toStringTag, {
-            value: "WebGL2RenderingContext",
-            configurable: true,
-        });
-        Object.defineProperty(WebGLRenderingContext.prototype, 'constructor', {
-            value: WebGLRenderingContext,
-            configurable: true,
-            writable: true,
-        });
-        Object.defineProperty(WebGL2RenderingContext.prototype, 'constructor', {
-            value: WebGL2RenderingContext,
-            configurable: true,
-            writable: true,
-        });
-        Object.defineProperty(CanvasRenderingContext2D.prototype, 'constructor', {
-            value: CanvasRenderingContext2D,
-            configurable: true,
-            writable: true,
-        });
+        for (const [_C, _tag] of [
+            [CanvasRenderingContext2D, "CanvasRenderingContext2D"],
+            [WebGLRenderingContext, "WebGLRenderingContext"],
+            // FIX-D2: WebGL2RenderingContext is its own class now — give it its own
+            // toStringTag so `Object.prototype.toString.call(gl2)` returns
+            // "[object WebGL2RenderingContext]" (own prop shadows the inherited one).
+            [WebGL2RenderingContext, "WebGL2RenderingContext"],
+        ]) {
+            Object.defineProperty(_C.prototype, Symbol.toStringTag, { value: _tag, configurable: true });
+            Object.defineProperty(_C.prototype, 'constructor', { value: _C, configurable: true, writable: true });
+            Object.defineProperty(_C.prototype, 'canvas', {
+                get() { if (!(this instanceof _C) || !_ctxCanvas.has(this)) throw new TypeError("Illegal invocation"); return _ctxCanvas.get(this); },
+                enumerable: true, configurable: true,
+            });
+            if (typeof _maskAsNative === 'function') _maskAsNative(_C.prototype, 'canvas');
+        }
     } catch {}
     globalThis.WebGL2RenderingContext = WebGL2RenderingContext;
 
@@ -764,35 +756,31 @@
                 );
             }
         }
-        function _lazyInitCanvas(self) {
-            if (!self._canvasId) {
-                const w = parseInt(self.getAttribute && self.getAttribute("width")) || 300;
-                const h = parseInt(self.getAttribute && self.getAttribute("height")) || 150;
-                self._canvasId = ops.op_canvas_create(w, h, _getOsName(), _getCanvasSeed());
-            }
-        }
-
         Object.defineProperty(_HTMLCanvasProto, "getContext", {
             value: function getContext(type) {
                 _requireCanvas(this, "getContext");
-                _lazyInitCanvas(this);
-                if (type === "2d") return new CanvasRenderingContext2D(this._canvasId);
-                if (
-                    type === "webgl" ||
-                    type === "webgl2" ||
-                    type === "experimental-webgl"
-                ) {
+                _ensureCanvasId(this);
+                if (type === "2d") {
+                    if (!this._ctx2d) this._ctx2d = new CanvasRenderingContext2D(this._canvasId, this);
+                    return this._ctx2d;
+                }
+                if (type === "webgl" || type === "webgl2" || type === "experimental-webgl") {
                     const w = parseInt(this.getAttribute("width")) || 300;
                     const h = parseInt(this.getAttribute("height")) || 150;
                     // FIX-D2: distinct class + surface per requested version.
                     const isV2 = (type === "webgl2");
-                    const gl = isV2
-                        ? new WebGL2RenderingContext(this._canvasId, w, h)
-                        : new WebGLRenderingContext(this._canvasId, w, h);
-                    gl._isWebGL2 = isV2;
-                    gl.canvas = this;
-                    gl.drawingBufferWidth = w;
-                    gl.drawingBufferHeight = h;
+                    const k = isV2 ? "_glctx2" : "_glctx1";
+                    let gl = this[k];
+                    if (!gl) {
+                        gl = isV2
+                            ? new WebGL2RenderingContext(this._canvasId, w, h, this)
+                            : new WebGLRenderingContext(this._canvasId, w, h, this);
+                        gl._isWebGL2 = isV2;
+                        this[k] = gl;
+                    }
+                    gl._canvasId = this._canvasId;
+                    gl._width = gl.drawingBufferWidth = w;
+                    gl._height = gl.drawingBufferHeight = h;
                     return gl;
                 }
                 return null;
@@ -878,8 +866,7 @@
                     this._canvasId = ops.op_canvas_create(this.width, this.height, _getOsName(), _getCanvasSeed());
                 }
                 if (!this._context) {
-                    this._context = new CanvasRenderingContext2D(this._canvasId);
-                    this._context.canvas = this;
+                    this._context = new CanvasRenderingContext2D(this._canvasId, this);
                 }
                 return this._context;
             }
@@ -899,10 +886,9 @@
                 if (!this[_k]) {
                     const isV2 = (type === "webgl2");
                     const gl = isV2
-                        ? new WebGL2RenderingContext(this._canvasId, this.width, this.height)
-                        : new WebGLRenderingContext(this._canvasId, this.width, this.height);
+                        ? new WebGL2RenderingContext(this._canvasId, this.width, this.height, this)
+                        : new WebGLRenderingContext(this._canvasId, this.width, this.height, this);
                     gl._isWebGL2 = isV2;
-                    gl.canvas = this;
                     this[_k] = gl;
                 }
                 return this[_k];

@@ -405,3 +405,71 @@ async fn wave3b_snapshot_restore_preserves_html_subclasses_iframes_and_native_la
     assert_eq!(res["nativeClientGetters"], true, "res: {res:#}");
     assert_eq!(res["noHookLeaks"], true, "res: {res:#}");
 }
+
+#[tokio::test]
+async fn canvas_context_canvas_backref_and_descriptors() {
+    let res = eval_async_json(
+        r#"
+        const c2d = document.createElement('canvas');
+        document.body.appendChild(c2d);
+        const ctx2d = c2d.getContext('2d');
+        // Verify resize keeps same context identity and updates backing store cleanly.
+        c2d.width = 64;
+        c2d.height = 32;
+        ctx2d.fillStyle = 'red';
+        ctx2d.fillRect(0, 0, 10, 10);
+        const pxAfterResize = ctx2d.getImageData(2, 2, 1, 1).data[0];
+
+        const cGl1 = document.createElement('canvas');
+        const gl1 = cGl1.getContext('webgl');
+        const cGl2 = document.createElement('canvas');
+        const gl2 = cGl2.getContext('webgl2');
+        const off = new OffscreenCanvas(16, 16);
+        const offCtx = off.getContext('2d');
+        const offGl = new OffscreenCanvas(16, 16);
+        const offGlCtx = offGl.getContext('webgl');
+
+        const checkProto = (P, wrongReceiver) => {
+            const d = Object.getOwnPropertyDescriptor(P, 'canvas');
+            let brandThrew = false;
+            try { d.get.call({}); } catch (e) { brandThrew = e instanceof TypeError; }
+            let crossThrew = false;
+            try { d.get.call(wrongReceiver); } catch (e) { crossThrew = e instanceof TypeError; }
+            return Boolean(
+                d && d.enumerable === true && d.configurable === true
+                && typeof d.get === 'function' && d.set === undefined
+                && d.get.name === 'get canvas'
+                && Function.prototype.toString.call(d.get).includes('[native code]')
+                && brandThrew && crossThrew
+            );
+        };
+
+        return {
+            ctx2dCanvas: ctx2d.canvas === c2d && c2d.getContext('2d') === ctx2d,
+            ctx2dOwnerDoc: ctx2d.canvas.ownerDocument === document,
+            resizedRed: pxAfterResize > 200,
+            gl1Canvas: gl1.canvas === cGl1 && cGl1.getContext('webgl') === gl1,
+            gl2Canvas: gl2.canvas === cGl2 && cGl2.getContext('webgl2') === gl2,
+            offCanvas: offCtx.canvas === off && offGlCtx.canvas === offGl,
+            noOwnCanvas: Object.getOwnPropertyDescriptor(ctx2d, 'canvas') === undefined
+                && Object.getOwnPropertyDescriptor(gl1, 'canvas') === undefined
+                && Object.getOwnPropertyDescriptor(gl2, 'canvas') === undefined
+                && Object.getOwnPropertyDescriptor(offCtx, 'canvas') === undefined,
+            proto2dOk: checkProto(CanvasRenderingContext2D.prototype, gl1),
+            protoGl1Ok: checkProto(WebGLRenderingContext.prototype, ctx2d),
+            protoGl2Ok: checkProto(WebGL2RenderingContext.prototype, gl1),
+        };
+        "#,
+    )
+    .await;
+    assert_eq!(res["ctx2dCanvas"], true, "res: {res:#}");
+    assert_eq!(res["ctx2dOwnerDoc"], true, "res: {res:#}");
+    assert_eq!(res["resizedRed"], true, "res: {res:#}");
+    assert_eq!(res["gl1Canvas"], true, "res: {res:#}");
+    assert_eq!(res["gl2Canvas"], true, "res: {res:#}");
+    assert_eq!(res["offCanvas"], true, "res: {res:#}");
+    assert_eq!(res["noOwnCanvas"], true, "res: {res:#}");
+    assert_eq!(res["proto2dOk"], true, "res: {res:#}");
+    assert_eq!(res["protoGl1Ok"], true, "res: {res:#}");
+    assert_eq!(res["protoGl2Ok"], true, "res: {res:#}");
+}
