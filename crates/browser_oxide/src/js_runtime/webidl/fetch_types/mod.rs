@@ -218,9 +218,13 @@ pub(crate) fn extract_body<'s>(
             stream: None,
         });
     }
-    if is_instance_of_global(scope, val, "ReadableStream") {
+    if WebIdlStore::is_instance(scope, val, InterfaceId::ReadableStream)
+        || is_instance_of_global(scope, val, "ReadableStream")
+    {
         let obj = v8::Local::<v8::Object>::try_from(val).map_err(|_| ())?;
-        if get_opt_bool(scope, obj, "locked").unwrap_or(false) {
+        if crate::js_runtime::webidl::streams::readable_is_locked(scope, obj)
+            || get_opt_bool(scope, obj, "locked").unwrap_or(false)
+        {
             throw_type_error(scope, "ReadableStream is locked");
             return Err(());
         }
@@ -243,8 +247,10 @@ pub(crate) fn extract_body<'s>(
 /// Callers MUST drop any `RefCell` borrow on the wrapper's Rust state before
 /// invoking this helper because reading `.locked` can execute user JS getters.
 pub(crate) fn is_stream_locked(scope: &mut v8::PinScope, wrapper: v8::Local<v8::Object>) -> bool {
-    get_private_obj(scope, wrapper, STREAM_PRIVATE_KEY)
-        .is_some_and(|stream_obj| get_opt_bool(scope, stream_obj, "locked").unwrap_or(false))
+    get_private_obj(scope, wrapper, STREAM_PRIVATE_KEY).is_some_and(|stream_obj| {
+        crate::js_runtime::webidl::streams::readable_is_locked(scope, stream_obj)
+            || get_opt_bool(scope, stream_obj, "locked").unwrap_or(false)
+    })
 }
 
 /// Native `start(controller)` callback for lazily constructed `ReadableStream`s.

@@ -1,7 +1,7 @@
 //! Stable numeric brand registry (`InterfaceId`) for all native V8 WebIDL
-//! interfaces across Waves 1, 2, 3A, and 3B.
+//! interfaces across Waves 1, 2, 3A, 3B, and 4.
 
-/// Stable numeric brand identifying every native WebIDL interface in Waves 1–3B.
+/// Stable numeric brand identifying every native WebIDL interface in Waves 1–4.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InterfaceId {
@@ -129,6 +129,26 @@ pub enum InterfaceId {
     HtmlDocument = 99,
     HtmlTemplateElement = 100,
     HtmlIFrameElement = 101,
+
+    // === Wave 4: Streams, Compression Streams & WebCrypto (102..=119, Window + Worker) ===
+    ReadableStream = 102,
+    ReadableStreamDefaultReader = 103,
+    ReadableStreamByobReader = 104,
+    ReadableStreamDefaultController = 105,
+    ReadableByteStreamController = 106,
+    ReadableStreamByobRequest = 107,
+    WritableStream = 108,
+    WritableStreamDefaultWriter = 109,
+    WritableStreamDefaultController = 110,
+    TransformStream = 111,
+    TransformStreamDefaultController = 112,
+    ByteLengthQueuingStrategy = 113,
+    CountQueuingStrategy = 114,
+    CompressionStream = 115,
+    DecompressionStream = 116,
+    Crypto = 117,
+    SubtleCrypto = 118,
+    CryptoKey = 119,
 }
 
 impl InterfaceId {
@@ -236,6 +256,24 @@ impl InterfaceId {
             99 => Some(Self::HtmlDocument),
             100 => Some(Self::HtmlTemplateElement),
             101 => Some(Self::HtmlIFrameElement),
+            102 => Some(Self::ReadableStream),
+            103 => Some(Self::ReadableStreamDefaultReader),
+            104 => Some(Self::ReadableStreamByobReader),
+            105 => Some(Self::ReadableStreamDefaultController),
+            106 => Some(Self::ReadableByteStreamController),
+            107 => Some(Self::ReadableStreamByobRequest),
+            108 => Some(Self::WritableStream),
+            109 => Some(Self::WritableStreamDefaultWriter),
+            110 => Some(Self::WritableStreamDefaultController),
+            111 => Some(Self::TransformStream),
+            112 => Some(Self::TransformStreamDefaultController),
+            113 => Some(Self::ByteLengthQueuingStrategy),
+            114 => Some(Self::CountQueuingStrategy),
+            115 => Some(Self::CompressionStream),
+            116 => Some(Self::DecompressionStream),
+            117 => Some(Self::Crypto),
+            118 => Some(Self::SubtleCrypto),
+            119 => Some(Self::CryptoKey),
             _ => None,
         }
     }
@@ -345,6 +383,24 @@ impl InterfaceId {
             Self::HtmlDocument => "HTMLDocument",
             Self::HtmlTemplateElement => "HTMLTemplateElement",
             Self::HtmlIFrameElement => "HTMLIFrameElement",
+            Self::ReadableStream => "ReadableStream",
+            Self::ReadableStreamDefaultReader => "ReadableStreamDefaultReader",
+            Self::ReadableStreamByobReader => "ReadableStreamBYOBReader",
+            Self::ReadableStreamDefaultController => "ReadableStreamDefaultController",
+            Self::ReadableByteStreamController => "ReadableByteStreamController",
+            Self::ReadableStreamByobRequest => "ReadableStreamBYOBRequest",
+            Self::WritableStream => "WritableStream",
+            Self::WritableStreamDefaultWriter => "WritableStreamDefaultWriter",
+            Self::WritableStreamDefaultController => "WritableStreamDefaultController",
+            Self::TransformStream => "TransformStream",
+            Self::TransformStreamDefaultController => "TransformStreamDefaultController",
+            Self::ByteLengthQueuingStrategy => "ByteLengthQueuingStrategy",
+            Self::CountQueuingStrategy => "CountQueuingStrategy",
+            Self::CompressionStream => "CompressionStream",
+            Self::DecompressionStream => "DecompressionStream",
+            Self::Crypto => "Crypto",
+            Self::SubtleCrypto => "SubtleCrypto",
+            Self::CryptoKey => "CryptoKey",
         }
     }
 
@@ -408,7 +464,7 @@ impl InterfaceId {
     /// Returns `true` iff this interface is `[Exposed=Window]` only and must
     /// NOT be installed into `DedicatedWorkerGlobalScope`.
     pub const fn is_window_only(self) -> bool {
-        (self as i32) >= 49
+        matches!(self as i32, 49..=101)
             || matches!(
                 self,
                 Self::History

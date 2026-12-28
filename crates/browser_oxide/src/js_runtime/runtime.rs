@@ -342,6 +342,7 @@ pub fn create_runtime_with_signals(
             crate::js_runtime::webidl::install_wave2(scope, false);
             crate::js_runtime::webidl::install_wave3a(scope, false);
             crate::js_runtime::webidl::install_wave3b(scope, false);
+            crate::js_runtime::webidl::install_wave4(scope, false);
         }
 
         const BOOTSTRAP_JS: &str = concat!(
@@ -369,8 +370,6 @@ pub fn create_runtime_with_signals(
             "\n",
             include_str!("js/window_bootstrap.js"),
             "\n",
-            include_str!("js/streams_bootstrap.js"),
-            "\n",
             include_str!("js/structured_clone.js"),
             "\n",
             include_str!("js/spa_compat_bootstrap.js"),
@@ -391,6 +390,7 @@ pub fn create_runtime_with_signals(
         crate::js_runtime::webidl::install_wave2(scope, false);
         crate::js_runtime::webidl::install_wave3a(scope, false);
         crate::js_runtime::webidl::install_wave3b(scope, false);
+        crate::js_runtime::webidl::install_wave4(scope, false);
     }
 
     // All bootstrap scripts run with name "<anonymous>" so V8 stack
@@ -572,6 +572,7 @@ pub fn create_worker_runtime(
         crate::js_runtime::webidl::install_wave2(scope, true);
         crate::js_runtime::webidl::install_wave3a(scope, true);
         crate::js_runtime::webidl::install_wave3b(scope, true);
+        crate::js_runtime::webidl::install_wave4(scope, true);
     }
 
     // Every worker bootstrap script runs with name "<anonymous>"
@@ -608,10 +609,6 @@ pub fn create_worker_runtime(
     runtime
         .execute_script("<anonymous>", include_str!("js/fetch_bootstrap.js"))
         .expect("worker: fetch bootstrap failed");
-
-    runtime
-        .execute_script("<anonymous>", include_str!("js/streams_bootstrap.js"))
-        .expect("worker: streams bootstrap failed");
 
     // event_bootstrap defines Event, MessageEvent, EventTarget, and wires
     // addEventListener / removeEventListener / dispatchEvent onto

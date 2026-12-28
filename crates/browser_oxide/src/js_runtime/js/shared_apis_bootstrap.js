@@ -76,62 +76,8 @@
         _maskAsNative(globalThis.btoa);
     }
 
-    // ================================================================
-    // Crypto / SubtleCrypto classes + prototype.
-    // ================================================================
-    class Crypto {}
-    globalThis.Crypto = Crypto;
-    const _CryptoProto = Crypto.prototype;
-
-    class SubtleCrypto {}
-    globalThis.SubtleCrypto = SubtleCrypto;
-    const _SubtleProto = SubtleCrypto.prototype;
-    const _subtleInstance = Object.create(_SubtleProto);
-
-    const _toBytes = (src) => {
-        if (src == null) return new Uint8Array(0);
-        if (src instanceof Uint8Array) return src;
-        if (src instanceof ArrayBuffer) return new Uint8Array(src);
-        if (ArrayBuffer.isView(src)) return new Uint8Array(src.buffer, src.byteOffset, src.byteLength);
-        return new Uint8Array(src);
-    };
-
-    _defProtoMethod(_SubtleProto, 'digest', function digest(algorithm, data) {
-        try {
-            const algName = typeof algorithm === 'string' ? algorithm : (algorithm && algorithm.name) || "";
-            const bytes = _toBytes(data);
-            const out = ops.op_crypto_digest(String(algName), bytes);
-            return Promise.resolve(out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength));
-        } catch (e) { return Promise.reject(e); }
-    });
-    const _subtleNotImplemented = (name) => function (...args) {
-        return Promise.reject(new DOMException(`${name} not implemented`, "NotSupportedError"));
-    };
-    for (const m of ['sign','verify','encrypt','decrypt','generateKey','importKey','exportKey','deriveKey','deriveBits','wrapKey','unwrapKey']) {
-        _defProtoMethod(_SubtleProto, m, _subtleNotImplemented(m));
-    }
-
-    _defProtoMethod(_CryptoProto, 'getRandomValues', function getRandomValues(arr) {
-        if (!ArrayBuffer.isView(arr)) throw new TypeError("getRandomValues expects an ArrayBufferView");
-        if (arr.byteLength > 65536) throw new DOMException("QuotaExceededError", "QuotaExceededError");
-        const u8 = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
-        ops.op_crypto_random_fill(u8);
-        return arr;
-    });
-    _defProtoMethod(_CryptoProto, 'randomUUID', function randomUUID() {
-        const b = new Uint8Array(16);
-        ops.op_crypto_random_fill(b);
-        b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
-        const hex = [];
-        for (let i = 0; i < 16; i++) hex.push(b[i].toString(16).padStart(2, '0'));
-        return `${hex.slice(0,4).join('')}-${hex.slice(4,6).join('')}-${hex.slice(6,8).join('')}-${hex.slice(8,10).join('')}-${hex.slice(10,16).join('')}`;
-    });
-    _defProtoGetter(_CryptoProto, 'subtle', () => _subtleInstance);
-
-    Object.defineProperty(_CryptoProto, Symbol.toStringTag, { value: "Crypto", configurable: true });
-    Object.defineProperty(_SubtleProto, Symbol.toStringTag, { value: "SubtleCrypto", configurable: true });
-
-    globalThis.crypto = Object.create(_CryptoProto);
+    // Crypto, SubtleCrypto, CryptoKey, and `crypto` singleton are installed
+    // natively by `webidl::crypto` (Wave 4, [Exposed=(Window,Worker)]).
 
     // TextEncoder, TextDecoder, URLSearchParams, URL, Blob, File, FileReader,
     // FormData, AbortController, and AbortSignal are installed natively by

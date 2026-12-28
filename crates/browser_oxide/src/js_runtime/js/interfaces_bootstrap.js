@@ -70,11 +70,17 @@
         "ServiceWorker",
         // Messaging primitives
         "MessageChannel", "MessagePort", "BroadcastChannel",
-        // Streams (real impls in streams_bootstrap.js)
-        "ReadableStream", "ReadableStreamDefaultReader",
-        "WritableStream", "WritableStreamDefaultWriter",
-        "TransformStream",
+        // Streams & Compression & WebCrypto (native Wave 4 WebIDL,
+        // [Exposed=(Window,Worker)] — skipped here so snapshot builds never
+        // stub them before native post-restore installation)
+        "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamBYOBReader",
+        "ReadableStreamDefaultController", "ReadableByteStreamController",
+        "ReadableStreamBYOBRequest",
+        "WritableStream", "WritableStreamDefaultWriter", "WritableStreamDefaultController",
+        "TransformStream", "TransformStreamDefaultController",
+        "ByteLengthQueuingStrategy", "CountQueuingStrategy",
         "CompressionStream", "DecompressionStream",
+        "Crypto", "SubtleCrypto", "CryptoKey",
         // DOM geometry helpers (native Wave 2 WebIDL — skipped here so
         // Window-only WebKitCSSMatrix never stubs into Worker scope)
         "DOMException", "DOMMatrix", "DOMMatrixReadOnly", "DOMPoint",

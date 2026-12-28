@@ -2075,23 +2075,8 @@
         };
     }
 
-    // CompressionStream / DecompressionStream (Chrome 80+)
-    if (!globalThis.CompressionStream) {
-        globalThis.CompressionStream = class CompressionStream {
-            constructor() {
-                this.readable = new globalThis.ReadableStream();
-                this.writable = new globalThis.WritableStream();
-            }
-        };
-    }
-    if (!globalThis.DecompressionStream) {
-        globalThis.DecompressionStream = class DecompressionStream {
-            constructor() {
-                this.readable = new globalThis.ReadableStream();
-                this.writable = new globalThis.WritableStream();
-            }
-        };
-    }
+    // CompressionStream / DecompressionStream are implemented natively in
+    // `webidl::streams::compression` (Wave 4, [Exposed=(Window,Worker)]).
     // end batch 2
 
     // SpeechSynthesis + SpeechSynthesisUtterance + SpeechSynthesisVoice +
@@ -2368,89 +2353,9 @@
     // =========================================================
 
     // ================================================================
-    // Crypto / SubtleCrypto classes + prototype — kNoScriptId-safe.
+    // Crypto / SubtleCrypto / CryptoKey + window.crypto are implemented
+    // natively in `webidl::crypto` (Wave 4, [Exposed=(Window,Worker)]).
     // ================================================================
-    // Real Chrome exposes `window.crypto` as an instance of `Crypto`
-    // with all methods on `Crypto.prototype` and a `subtle` accessor
-    // returning an instance of `SubtleCrypto`. The `digest` method is
-    // native-code backed; challenge scripts commonly call it to hash
-    // challenge payloads (SHA-256 over TextEncoder-produced bytes).
-    //
-    // Previously we had `globalThis.crypto = {}` with `getRandomValues`
-    // and `randomUUID` as own properties, and NO `subtle` at all —
-    // causing `crypto.subtle.digest` to throw "Cannot read properties
-    // of undefined (reading 'digest')". Now we expose full classes
-    // backed by Rust ops for real SHA-1/256/384/512 digest.
-    class Crypto {}
-    globalThis.Crypto = Crypto;
-    const _CryptoProto = Crypto.prototype;
-
-    class SubtleCrypto {}
-    globalThis.SubtleCrypto = SubtleCrypto;
-    const _SubtleProto = SubtleCrypto.prototype;
-    const _subtleInstance = Object.create(_SubtleProto);
-
-    // Coerce BufferSource → Uint8Array for op bridging.
-    const _toBytes = (src) => {
-        if (src == null) return new Uint8Array(0);
-        if (src instanceof Uint8Array) return src;
-        if (src instanceof ArrayBuffer) return new Uint8Array(src);
-        if (ArrayBuffer.isView(src)) return new Uint8Array(src.buffer, src.byteOffset, src.byteLength);
-        return new Uint8Array(src);
-    };
-
-    _defProtoMethod(_SubtleProto, 'digest', function digest(algorithm, data) {
-        try {
-            const algName = typeof algorithm === 'string' ? algorithm : (algorithm && algorithm.name) || "";
-            const bytes = _toBytes(data);
-            const out = ops.op_crypto_digest(String(algName), bytes);
-            // Real Web Crypto returns a Promise<ArrayBuffer>.
-            return Promise.resolve(out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength));
-        } catch (e) {
-            return Promise.reject(e);
-        }
-    });
-    // Stubs for sign/verify/encrypt/decrypt/generateKey/importKey/exportKey/deriveKey/deriveBits/wrapKey/unwrapKey.
-    // Real implementations are expensive; most callers only use digest(),
-    // so we expose the methods as native-shaped no-ops that reject.
-    const _subtleNotImplemented = (name) => function (...args) {
-        return Promise.reject(new DOMException(`${name} not implemented`, "NotSupportedError"));
-    };
-    for (const m of ['sign','verify','encrypt','decrypt','generateKey','importKey','exportKey','deriveKey','deriveBits','wrapKey','unwrapKey']) {
-        _defProtoMethod(_SubtleProto, m, _subtleNotImplemented(m));
-    }
-
-    // Crypto.prototype.getRandomValues — backed by the Rust op.
-    _defProtoMethod(_CryptoProto, 'getRandomValues', function getRandomValues(arr) {
-        if (!ArrayBuffer.isView(arr)) {
-            throw new TypeError("getRandomValues expects an ArrayBufferView");
-        }
-        if (arr.byteLength > 65536) {
-            throw new DOMException("QuotaExceededError", "QuotaExceededError");
-        }
-        // We need a Uint8Array view to pass to the op.
-        const u8 = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
-        ops.op_crypto_random_fill(u8);
-        return arr;
-    });
-    _defProtoMethod(_CryptoProto, 'randomUUID', function randomUUID() {
-        // Generate 16 random bytes, then format per RFC 4122 v4.
-        const b = new Uint8Array(16);
-        ops.op_crypto_random_fill(b);
-        b[6] = (b[6] & 0x0f) | 0x40; // version
-        b[8] = (b[8] & 0x3f) | 0x80; // variant
-        const hex = [];
-        for (let i = 0; i < 16; i++) hex.push(b[i].toString(16).padStart(2, '0'));
-        return `${hex.slice(0,4).join('')}-${hex.slice(4,6).join('')}-${hex.slice(6,8).join('')}-${hex.slice(8,10).join('')}-${hex.slice(10,16).join('')}`;
-    });
-    _defProtoGetter(_CryptoProto, 'subtle', () => _subtleInstance);
-
-    Object.defineProperty(_CryptoProto, Symbol.toStringTag, { value: "Crypto", configurable: true });
-    Object.defineProperty(_SubtleProto, Symbol.toStringTag, { value: "SubtleCrypto", configurable: true });
-
-    // Reparent or create the crypto instance.
-    let _cryptoInstance = Object.create(_CryptoProto);
-    globalThis.crypto = _cryptoInstance;
 
     // ================================================================
     // TextEncoder / TextDecoder — Chrome-shaped, kNoScriptId-safe.

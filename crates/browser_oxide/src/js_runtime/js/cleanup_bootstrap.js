@@ -40,6 +40,7 @@
                 "Presentation", "PresentationConnection",
                 "PublicKeyCredential", "ServiceWorker",
                 "ServiceWorkerContainer", "StorageManager", "SubtleCrypto",
+                "CryptoKey",
                 "VirtualKeyboard", "XRSession", "XRSystem",
                 // Generic Sensor API — also [SecureContext]
                 "Sensor", "Accelerometer", "AbsoluteOrientationSensor",
@@ -49,37 +50,12 @@
             ]) {
                 try { delete globalThis[k]; } catch (_e) {}
             }
-            // crypto.subtle + crypto.randomUUID are [SecureContext]. They
-            // come from deno_core's crypto extension and are non-configurable
-            // own properties. `delete` fails — replace `globalThis.crypto`
-            // with a Proxy that hides those two keys.
-            if (globalThis.crypto) {
-                const _origCrypto = globalThis.crypto;
-                const _maskedCrypto = new Proxy(_origCrypto, {
-                    get(target, prop, receiver) {
-                        if (prop === 'subtle' || prop === 'randomUUID') return undefined;
-                        const v = Reflect.get(target, prop, receiver);
-                        return typeof v === 'function' ? v.bind(target) : v;
-                    },
-                    has(target, prop) {
-                        if (prop === 'subtle' || prop === 'randomUUID') return false;
-                        return Reflect.has(target, prop);
-                    },
-                    ownKeys(target) {
-                        return Reflect.ownKeys(target).filter(
-                            (k) => k !== 'subtle' && k !== 'randomUUID',
-                        );
-                    },
-                    getOwnPropertyDescriptor(target, prop) {
-                        if (prop === 'subtle' || prop === 'randomUUID') return undefined;
-                        return Reflect.getOwnPropertyDescriptor(target, prop);
-                    },
-                });
-                try {
-                    Object.defineProperty(globalThis, 'crypto', {
-                        value: _maskedCrypto, configurable: true, enumerable: true, writable: true,
-                    });
-                } catch (_e) {}
+            // Native WebCrypto `[SecureContext]` gating (Wave 4): strips
+            // `SubtleCrypto`/`CryptoKey` and deletes `subtle`/`randomUUID`
+            // from `Crypto.prototype` (exact Chrome 148 insecure surface,
+            // zero JS Proxy).
+            if (typeof globalThis.__bo_crypto_set_secure === 'function') {
+                globalThis.__bo_crypto_set_secure(false);
             }
         }
     } catch (_e) { /* secure-context cleanup is best-effort */ }
@@ -443,7 +419,7 @@
             // "function getDetails() { return null; }"] and removes the
             // illegal `.prototype`/constructability.)
             // JS-defined globals that must serialize as `[native code]`
-            // (Wave 1/2/3A/3B native V8 WebIDL constructors are already native).
+            // (Wave 1/2/3A/3B/4 native V8 WebIDL constructors are already native).
             const _sfcNames = [
                 ['webkitMediaStream', 'MediaStream'],
                 ['webkitRTCPeerConnection', 'RTCPeerConnection'],
@@ -451,12 +427,8 @@
                 'setInterval', 'TouchEvent', 'OffscreenCanvas',
                 'Bluetooth', 'StorageManager', 'scrollTo', 'scroll', 'scrollBy',
                 'Worker', 'SharedWorker', 'ServiceWorker', 'WorkerGlobalScope',
-                'DedicatedWorkerGlobalScope', 'FileReader', 'ImageBitmap',
-                'ReportingObserver', 'ReadableStream', 'WritableStream',
-                'TransformStream', 'ReadableStreamDefaultReader',
-                'WritableStreamDefaultWriter', 'ReadableStreamDefaultController',
-                'BroadcastChannel', 'EventSource', 'CompressionStream',
-                'DecompressionStream', 'Crypto', 'SubtleCrypto', 'CloseEvent',
+                'DedicatedWorkerGlobalScope', 'ImageBitmap',
+                'ReportingObserver', 'BroadcastChannel', 'EventSource', 'CloseEvent',
                 'FileList', 'RTCPeerConnection', 'PressureObserver',
                 'InputDeviceCapabilities', 'MediaSession', 'Touch', 'TouchList',
                 'EyeDropper', 'XMLHttpRequest', 'XMLHttpRequestUpload',
@@ -566,6 +538,7 @@
         '__bo_bind_make_html_collection',
         '__bo_cssom_factories',
         '__bo_bind_cssom_factories',
+        '__bo_crypto_set_secure',
     ];
 
     // -- Worker Scope Isolation (Phase 8) ---------------------------

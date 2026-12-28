@@ -12,6 +12,7 @@ pub mod audio;
 pub mod blob;
 pub mod builder;
 pub mod collections;
+pub mod crypto;
 pub mod cssom;
 pub mod dom;
 pub mod dom_exception;
@@ -29,6 +30,7 @@ pub mod range;
 pub mod speech;
 pub mod storage;
 pub mod store;
+pub mod streams;
 pub mod url;
 pub mod url_search_params;
 
@@ -103,6 +105,16 @@ pub fn install_wave3b(scope: &mut v8::PinScope, is_worker: bool) {
     }
     WebIdlStore::ensure(scope);
     dom::install(scope, is_worker);
+}
+
+/// Build and register all Wave 4 native WebIDL `v8::FunctionTemplate`s
+/// (18 `[Exposed=(Window,Worker)]` interfaces: 13 Streams + 2 Compression
+/// Streams + 3 WebCrypto) and install them into the current context (both
+/// Window and DedicatedWorker realms).
+pub fn install_wave4(scope: &mut v8::PinScope, _is_worker: bool) {
+    WebIdlStore::ensure(scope);
+    streams::install(scope);
+    crypto::install(scope);
 }
 
 /// Install all already-registered Wave 1 native WebIDL constructors into the
@@ -277,4 +289,5 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     cssom::reset_for_reuse(scope);
     speech::reset_for_reuse(scope);
     dom::reset_for_reuse(scope);
+    crypto::reset_for_reuse(scope);
 }
