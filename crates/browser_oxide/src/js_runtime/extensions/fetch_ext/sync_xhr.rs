@@ -54,6 +54,7 @@ pub fn op_net_xhr_sync(
         url
     };
 
+    let _active_fetch_guard = super::track_active_fetch();
     let url_clone = url.clone();
     let method_upper = method.to_uppercase();
     let origin_str = if origin.is_empty() {

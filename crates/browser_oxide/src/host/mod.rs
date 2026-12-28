@@ -26,6 +26,7 @@ pub mod manager;
 
 #[cfg(feature = "debug")]
 pub use crate::page_diagnostics::DiagnosticsSnapshot;
+pub use crate::page_spa::SpaWaitOptions;
 pub use crate::stealth::{self, StealthProfile};
 pub use manager::{
     CreateInstanceRequest, InstanceHandle, InstanceInfo, InstanceManager, V8_THREAD_STACK_SIZE,

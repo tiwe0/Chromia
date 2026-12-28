@@ -541,6 +541,7 @@ impl Page {
             .execute_script(&format!("location.href = '{}';", url_js))
             .ok();
         event_loop.reset_nav_pending();
+        crate::js_runtime::module_loader::set_document_url(url);
 
         // Share the HTTP client with JS fetch()
         let client = crate::net::HttpClient::shared(&profile)
@@ -549,22 +550,18 @@ impl Page {
 
         // Execute inline scripts (fast mode skips external scripts by default)
         for (i, script) in scripts.iter().enumerate() {
-            if script.src.is_some() {
+            if script.is_nomodule || script.src.is_some() {
                 continue;
             }
             if !script.code.is_empty() {
                 // W2.7 — name inline scripts with document URL (Chrome
                 // parity) instead of letting V8 default to <anonymous>.
                 // document.currentScript parity (see build_page_with_scripts_init_and_storage).
-                let _ = event_loop.execute_script(&format!(
-                    "globalThis.__browser_oxide._setCurrentScript(globalThis.__browser_oxide._wrapNode({}))",
-                    script.node_id
-                ));
+                crate::page_spa::set_current_script(&mut event_loop, Some(script.node_id));
                 if let Err(e) = event_loop.execute_script_with_name(&script.code, url) {
                     tracing::warn!(script_index = i, error = %e, "Script error in inline script");
                 }
-                let _ =
-                    event_loop.execute_script("globalThis.__browser_oxide._setCurrentScript(null)");
+                crate::page_spa::set_current_script(&mut event_loop, None);
             }
         }
 
@@ -599,30 +596,26 @@ impl Page {
             .execute_script(&format!("location.href = '{}';", url_js))
             .ok();
         self.event_loop.reset_nav_pending();
+        crate::js_runtime::module_loader::set_document_url(url);
 
         // Execute inline scripts in document order
         for (i, script) in scripts.iter().enumerate() {
-            if script.src.is_some() {
-                continue; // skip external scripts — caller handles fetching
+            if script.is_nomodule || script.src.is_some() {
+                continue; // skip nomodule and external scripts — caller handles fetching
             }
             if script.code.trim().is_empty() {
                 continue;
             }
             // W2.7 — Chrome parity: inline scripts report the document URL.
             // document.currentScript parity (see build_page_with_scripts_init_and_storage).
-            let _ = self.event_loop.execute_script(&format!(
-                "globalThis.__browser_oxide._setCurrentScript(globalThis.__browser_oxide._wrapNode({}))",
-                script.node_id
-            ));
+            crate::page_spa::set_current_script(&mut self.event_loop, Some(script.node_id));
             if let Err(e) = self
                 .event_loop
                 .execute_script_with_name(&script.code, &self.url)
             {
                 tracing::warn!(script_index = i, error = %e, "Script error in inline script");
             }
-            let _ = self
-                .event_loop
-                .execute_script("globalThis.__browser_oxide._setCurrentScript(null)");
+            crate::page_spa::set_current_script(&mut self.event_loop, None);
         }
     }
 
@@ -682,6 +675,7 @@ impl Page {
             .execute_script(&format!("location.href = '{}';", url_js))
             .ok();
         event_loop.reset_nav_pending();
+        crate::js_runtime::module_loader::set_document_url(url);
 
         // Share the HTTP client with JS fetch()
         let p = profile.unwrap_or_else(crate::stealth::presets::chrome_148_ru);
@@ -691,32 +685,53 @@ impl Page {
 
         // Execute scripts in document order
         for (i, script) in scripts.iter().enumerate() {
+            if script.is_nomodule {
+                continue;
+            }
             if let Some(src) = &script.src {
                 if let Some(code) =
                     script_runner::load_script_src_for_html(url, script, src, &client).await
                 {
-                    // document.currentScript parity (see build_page_with_scripts_init_and_storage).
-                    let _ = event_loop.execute_script(&format!(
-                        "globalThis.__browser_oxide._setCurrentScript(globalThis.__browser_oxide._wrapNode({}))",
-                        script.node_id
-                    ));
-                    if let Err(e) = event_loop.execute_script(&code) {
-                        tracing::warn!(script_src = %src, error = %e, "Script error in external script");
+                    if script.is_module {
+                        crate::page_spa::eval_module_script(
+                            &mut event_loop,
+                            url,
+                            script,
+                            i,
+                            code,
+                            Duration::from_secs(10),
+                            "from_html",
+                        )
+                        .await;
+                    } else {
+                        // document.currentScript parity (see build_page_with_scripts_init_and_storage).
+                        crate::page_spa::set_current_script(&mut event_loop, Some(script.node_id));
+                        if let Err(e) = event_loop.execute_script(&code) {
+                            tracing::warn!(script_src = %src, error = %e, "Script error in external script");
+                        }
+                        crate::page_spa::set_current_script(&mut event_loop, None);
                     }
-                    let _ = event_loop
-                        .execute_script("globalThis.__browser_oxide._setCurrentScript(null)");
                 }
             } else if !script.code.is_empty() {
-                // document.currentScript parity (see build_page_with_scripts_init_and_storage).
-                let _ = event_loop.execute_script(&format!(
-                    "globalThis.__browser_oxide._setCurrentScript(globalThis.__browser_oxide._wrapNode({}))",
-                    script.node_id
-                ));
-                if let Err(e) = event_loop.execute_script(&script.code) {
-                    tracing::warn!(script_index = i, error = %e, "Script error in inline script");
+                if script.is_module {
+                    crate::page_spa::eval_module_script(
+                        &mut event_loop,
+                        url,
+                        script,
+                        i,
+                        script.code.clone(),
+                        Duration::from_secs(10),
+                        "from_html",
+                    )
+                    .await;
+                } else {
+                    // document.currentScript parity (see build_page_with_scripts_init_and_storage).
+                    crate::page_spa::set_current_script(&mut event_loop, Some(script.node_id));
+                    if let Err(e) = event_loop.execute_script(&script.code) {
+                        tracing::warn!(script_index = i, error = %e, "Script error in inline script");
+                    }
+                    crate::page_spa::set_current_script(&mut event_loop, None);
                 }
-                let _ =
-                    event_loop.execute_script("globalThis.__browser_oxide._setCurrentScript(null)");
             }
         }
 
@@ -909,6 +924,7 @@ impl Page {
 
     /// Evaluate arbitrary JavaScript and return the result as a string.
     pub fn evaluate(&mut self, js: &str) -> Result<String, deno_core::error::AnyError> {
+        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.event_loop.execute_script(js)
     }
 
@@ -936,6 +952,7 @@ impl Page {
         js: &str,
         timeout: Duration,
     ) -> Result<IdleReason, deno_core::error::AnyError> {
+        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.event_loop.execute_and_run(js, timeout).await
     }
 
@@ -1543,6 +1560,7 @@ impl Page {
                 try { delete g.__keepLongTimersRefed; } catch (_) {}
                 if (g._browser_oxide) {
                     g._browser_oxide.__pendingNavigation = null;
+                    g._browser_oxide.__pendingScripts = 0;
                     if (Array.isArray(g._browser_oxide.__fetchLog)) {
                         g._browser_oxide.__fetchLog.length = 0;
                     }
@@ -1744,6 +1762,9 @@ impl Page {
             .iter()
             .enumerate()
             .filter_map(|(i, script)| {
+                if script.is_nomodule {
+                    return None;
+                }
                 let src = script.src.as_ref()?;
                 let dbg = std::env::var("BROWSER_OXIDE_DEBUG_NAV").is_ok();
                 if script_runner::handle_data_script_prefetch(
@@ -1874,6 +1895,7 @@ impl Page {
             .event_loop
             .execute_script(&format!("location.href = '{}';", url_js));
         self.event_loop.reset_nav_pending();
+        crate::js_runtime::module_loader::set_document_url(&resp_url);
 
         // Refresh `document.cookie` for the new origin from the client's jar.
         crate::page_persistence::sync_js_cookies_from_client(
@@ -1887,6 +1909,9 @@ impl Page {
         // between each so microtasks land before the next script reads
         // them. Mirrors the cold path's script loop.
         for (i, script) in scripts_meta.iter().enumerate() {
+            if script.is_nomodule {
+                continue;
+            }
             let code = if script.src.is_some() {
                 match prefetched.get(&i) {
                     Some(c) => c.clone(),
@@ -1900,38 +1925,27 @@ impl Page {
             }
             let name = script.src.clone().unwrap_or_else(|| resp_url.clone());
             if script.is_module {
-                // Mirror the cold path (navigate_loop_internal): route
-                // `<script type="module">` through the ES-module loader instead
-                // of classic `execute_script`, which throws `SyntaxError: Cannot
-                // use import statement outside a module` and drops the whole
-                // bundle. Without this the warm/PagePool path serves only the
-                // server shell for every modern Vite/React/Vue SPA — reddit's
-                // 16 module scripts rendered 8 KB warm vs 676 KB cold (the
-                // dominant warm-pool thin-render artifact; the gate runs pooled).
-                // Bounded at 10s/module so a stalled import graph can't hang the
-                // nav; on timeout we log and continue with what rendered.
-                let eval_fut = async {
-                    if let Some(src) = &script.src {
-                        let module_url = script_runner::resolve_module_specifier(&resp_url, src, i);
-                        self.event_loop
-                            .eval_module_code(&module_url, code.clone())
-                            .await
-                    } else {
-                        let spec = format!("{resp_url}#oxide-mod-{i}");
-                        self.event_loop.eval_module_code(&spec, code.clone()).await
-                    }
-                };
-                match tokio::time::timeout(Duration::from_secs(10), eval_fut).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(e)) => {
-                        tracing::warn!(script = %name, error = %e, "warm ES module eval error")
-                    }
-                    Err(_) => {
-                        tracing::warn!(script = %name, "warm ES module eval timed out (10s) — continuing")
-                    }
+                // Mirror the cold path: route `<script type="module">` through
+                // side-module loading (supporting multiple modules per page)
+                // bounded at 10s/module.
+                crate::page_spa::eval_module_script(
+                    &mut self.event_loop,
+                    &resp_url,
+                    script,
+                    i,
+                    code,
+                    Duration::from_secs(10),
+                    "warm",
+                )
+                .await;
+            } else {
+                crate::page_spa::set_current_script(&mut self.event_loop, Some(script.node_id));
+                if let Err(e) = self.event_loop.execute_script_with_name(&code, &name) {
+                    tracing::warn!(script = %name, error = %e, "warm script error");
+                    #[cfg(feature = "debug")]
+                    crate::page_diagnostics::record_script_error(&mut self.event_loop, &name, &e);
                 }
-            } else if let Err(e) = self.event_loop.execute_script_with_name(&code, &name) {
-                tracing::warn!(script = %name, error = %e, "warm script error");
+                crate::page_spa::set_current_script(&mut self.event_loop, None);
             }
             let _ = self
                 .event_loop
@@ -3442,6 +3456,9 @@ impl Page {
             .iter()
             .enumerate()
             .filter_map(|(i, script)| {
+                if script.is_nomodule {
+                    return None;
+                }
                 let src = script.src.as_ref()?;
                 if script_runner::handle_data_script_prefetch(
                     i,
@@ -3643,6 +3660,7 @@ impl Page {
             tracing::error!(error = %e, "Failed to set location");
         }
         event_loop.reset_nav_pending();
+        crate::js_runtime::module_loader::set_document_url(url);
         let loc = event_loop
             .execute_script("globalThis.location.href")
             .unwrap_or_default();
@@ -3691,10 +3709,13 @@ impl Page {
         // Install error tracking + fetch/XHR logging BEFORE scripts run.
         // Generic request log, equivalent to DevTools' Network tab.
         event_loop
-            .execute_script(r#"Object.defineProperty(window, '__scriptErrors', { value: [], enumerable: false, configurable: true });
-            // Temporarily disable the stack filter so we can see the real
-            // call sites when a TypeError fires inside a challenge VM.
-            delete Error.prepareStackTrace;
+            .execute_script(r#"(function() {
+            const _nativeTag = Symbol.for('__browser_oxide_native__');
+            const _tagNative = (fn, name) => { try { Object.defineProperty(fn, 'name', { value: name, configurable: true }); Object.defineProperty(fn, _nativeTag, { value: name, configurable: true }); } catch (_) {} return fn; };
+            Object.defineProperty(window, '__scriptErrors', { value: [], enumerable: false, configurable: true });
+            // Keep Error.prepareStackTrace installed by window_bootstrap.js so
+            // internal deno:/ext:/<bootstrap> frames remain filtered out of
+            // stack traces while page call sites still appear in __scriptErrors.
             window.onerror = function(msg, src, line, col, err) {
                 window.__scriptErrors.push(msg + ' @' + (src||'?') + ':' + line + '\n' + (err && err.stack || '').substring(0, 800));
             };
@@ -3702,7 +3723,7 @@ impl Page {
                 window.__scriptErrors.push('REJECT:' + String(e.reason).substring(0,200));
             });
             const _origFetch = globalThis.fetch;
-            globalThis.fetch = async function(input, init) {
+            globalThis.fetch = _tagNative(async function fetch(input, init = undefined) {
                 const log = globalThis._browser_oxide && globalThis._browser_oxide.__fetchLog;
                 const entry = { method: 'GET', url: '', hasBody: false };
                 let args = Array.from(arguments);
@@ -3807,7 +3828,6 @@ impl Page {
                     }
                     entry.reqHeaders = hdrs;
                 } catch {}
-                const log = globalThis._browser_oxide && globalThis._browser_oxide.__fetchLog;
                 if (log) log.push(entry);
                 try {
                     const resp = await _origFetch.apply(this, args);
@@ -3828,7 +3848,7 @@ impl Page {
                     entry.error = String(e && e.message || e).substring(0, 200);
                     throw e;
                 }
-            };
+            }, 'fetch');
             // Also wrap XMLHttpRequest.send so XHR requests appear in __fetchLog.
             // This is critical for SDKs that use sync XHR for token fetches.
             (function() {
@@ -3836,27 +3856,26 @@ impl Page {
                 if (!_XHR) return;
                 const _origOpen = _XHR.prototype.open;
                 const _origSend = _XHR.prototype.send;
-                _XHR.prototype.open = function(method, url, async) {
-                    this.__logEntry = { method: String(method||'GET').toUpperCase(), url: String(url||''), sync: async === false };
+                const _xhrEntries = new WeakMap();
+                _XHR.prototype.open = _tagNative({ open(method, url, async = true) {
+                    _xhrEntries.set(this, { method: String(method||'GET').toUpperCase(), url: String(url||''), sync: async === false });
                     return _origOpen.apply(this, arguments);
-                };
-                _XHR.prototype.send = function(body) {
-                    const entry = this.__logEntry || { method: this._method||'GET', url: this._url||'', sync: !this._async };
+                } }.open, 'open');
+                _XHR.prototype.send = _tagNative({ send(body = null) {
+                    const entry = _xhrEntries.get(this) || { method: this._method||'GET', url: this._url||'', sync: !this._async };
                     entry.hasBody = body != null && body !== '';
                     const log = globalThis._browser_oxide && globalThis._browser_oxide.__fetchLog;
-                if (log) log.push(entry);
-                    const _origRSC = this.onreadystatechange;
+                    if (log) log.push(entry);
                     const self = this;
                     const _finish = function() {
                         if (self.readyState === 4) entry.status = self.status;
                     };
-                    const prev = this.onreadystatechange;
-                    this.onreadystatechange = function() {
-                        _finish();
-                        if (prev) prev.apply(this, arguments);
-                    };
+                    if (typeof this.addEventListener === 'function') {
+                        this.addEventListener('readystatechange', _finish);
+                    }
                     return _origSend.apply(this, arguments);
-                };
+                } }.send, 'send');
+            })();
             })();"#)
             .ok();
         mark!("install error + fetch/XHR instrumentation");
@@ -3901,6 +3920,9 @@ impl Page {
             if explicit_budget.is_some_and(|b| b.is_exhausted()) {
                 break;
             }
+            if script.is_nomodule {
+                continue;
+            }
             let code = if script.src.is_some() {
                 match prefetched.get(&i) {
                     Some(code) => code.clone(),
@@ -3931,63 +3953,35 @@ impl Page {
             };
 
             if script.is_module {
-                // P2 — `<script type="module">`: execute via the ES-module
-                // loader (resolves + fetches the import graph) instead of
-                // classic `v8::Script::compile`, which throws
-                // `SyntaxError: Cannot use import statement outside a module`
-                // and drops modern Vite/React/Vue bundles (the thin-render gap).
-                // BOUND the module eval: a module whose import graph stalls (a
-                // dep that never resolves) or whose top-level work never idles
-                // must NOT hang the whole navigation. 10s/module is generous;
-                // on timeout we log and continue so the page renders what it has.
-                let eval_fut = async {
-                    if let Some(src) = &script.src {
-                        // External module: resolve src to an absolute specifier
-                        // without joining data: URIs onto the document base.
-                        let module_url = script_runner::resolve_module_specifier(url, src, i);
-                        event_loop.eval_module_code(&module_url, code.clone()).await
-                    } else {
-                        // Inline module: unique specifier whose path is the doc
-                        // URL so its relative imports resolve against the document.
-                        let spec = format!("{url}#oxide-mod-{i}");
-                        event_loop.eval_module_code(&spec, code.clone()).await
-                    }
-                };
+                // `<script type="module">`: execute via side-module loading so
+                // multiple modules per document all run cleanly, bounded by the
+                // remaining nav budget (10s default per module).
                 let module_timeout = crate::page_persistence::clamp_optional_budget(
                     explicit_budget,
                     Duration::from_secs(10),
                 );
-                if !module_timeout.is_zero() {
-                    match tokio::time::timeout(module_timeout, eval_fut).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(e)) => {
-                            tracing::warn!(script = %name, error = %e, "ES module eval error")
-                        }
-                        Err(_) => {
-                            tracing::warn!(script = %name, "ES module eval timed out — continuing")
-                        }
-                    }
-                }
+                crate::page_spa::eval_module_script(
+                    &mut event_loop,
+                    url,
+                    script,
+                    i,
+                    code,
+                    module_timeout,
+                    "build",
+                )
+                .await;
             } else {
                 // Classic script. Set document.currentScript to THIS <script>
                 // element's wrapper for the duration of execution (the web-API
                 // contract: currentScript is the running classic script, null
-                // for modules and outside execution). Scripts that locate their
-                // own <script> via document.currentScript (to read a data-*
-                // attribute or resolve a relative path) get null otherwise and
-                // silently stall. The _wrapNode/_setCurrentScript hooks already
-                // exist + are exported; this is the missing call site.
-                let _ = event_loop.execute_script(&format!(
-                    "globalThis.__browser_oxide._setCurrentScript(globalThis.__browser_oxide._wrapNode({}))",
-                    script.node_id
-                ));
+                // for modules and outside execution).
+                crate::page_spa::set_current_script(&mut event_loop, Some(script.node_id));
                 if let Err(e) = event_loop.execute_script_with_name(&code, &name) {
                     tracing::warn!(script = %name, error = %e, "Script execution error");
                     #[cfg(feature = "debug")]
                     crate::page_diagnostics::record_script_error(&mut event_loop, &name, &e);
                 }
-                let _ =
-                    event_loop.execute_script("globalThis.__browser_oxide._setCurrentScript(null)");
+                crate::page_spa::set_current_script(&mut event_loop, None);
             }
 
             // Flush logs for this script

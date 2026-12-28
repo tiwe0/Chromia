@@ -23,6 +23,12 @@
         return id;
     }
 
+    function _rebindNodeId(node, oldId, newId) {
+        _nodeIds.set(node, newId);
+        if (oldId !== undefined && oldId !== -1) _nodeCache.delete(oldId);
+        _nodeCache.set(newId, new WeakRef(node));
+    }
+
     function _wrapNode(nodeId) {
         if (nodeId === null || nodeId === undefined || nodeId === -1) return null;
         const cached = _nodeCache.get(nodeId);
@@ -139,25 +145,49 @@
         _maskFunction(DOMRect, 'DOMRect');
     }
 
+    function _fireScript(el, type) {
+        const fn = globalThis._browser_oxide && globalThis._browser_oxide.__fireScriptEvent;
+        if (typeof fn === 'function') { fn(el, type); return; }
+        if (el.dispatchEvent) el.dispatchEvent(new Event(type));
+    }
+
+    function _evalClassicScript(scriptEl, code, label) {
+        const prev = _currentScript;
+        _setCurrentScript(scriptEl);
+        try {
+            (0, eval)(code);
+        } catch (e) {
+            console.log(`[DOM] ${label} error: ${e.message}\n${e.stack || ''}`);
+            const rec = globalThis._browser_oxide && globalThis._browser_oxide.__recordScriptError;
+            if (typeof rec === 'function') rec(e, label);
+        } finally {
+            _setCurrentScript(prev);
+        }
+    }
+
     function _onNodeInsertedInner(child, sync = true) {
         // 1. Dynamic script loading
         const childTag = (child.tagName || child.nodeName || "").toLowerCase();
-        const type = (child.getAttribute?.('type') || '').toLowerCase();
-        const isJs = !type || type === 'text/javascript' || type === 'application/javascript' || type === 'module';
+        const type = (child.getAttribute?.('type') || '').trim().toLowerCase();
+        const isModule = type === 'module';
+        const isJs = !type || isModule || type === 'text/javascript' || type === 'application/javascript' || type === 'text/ecmascript' || type === 'application/ecmascript';
         
-        if (childTag === 'script' && !isJs) {
-            return; // Skip non-JS scripts like application/ld+json
+        if (childTag === 'script' && (!isJs || (!isModule && child.hasAttribute?.('nomodule')))) {
+            return; // Skip non-JS scripts and classic nomodule fallbacks (HTML §4.12.1.1)
         }
 
-        const childSrc = (childTag === 'script') ? (child.src || child.getAttribute?.('src')) : null;
+        const childSrc = (childTag === 'script') ? (child.getAttribute?.('src') || child.src) : null;
 
         if (childTag === 'script' && !childSrc) {
             const code = child.textContent || child.innerText || '';
+            if (isModule) {
+                const modLoader = globalThis._browser_oxide && globalThis._browser_oxide.__loadDynamicModule;
+                if (code && code.trim() && typeof modLoader === 'function') modLoader(child, null, code);
+                return;
+            }
             if (code && code.trim()) {
                 console.log(`[DOM] executing inline script (${code.length} bytes)`);
-                try { (0, eval)(code); } catch (e) {
-                    console.log(`[DOM] inline eval error: ${e.message}`);
-                }
+                _evalClassicScript(child, code, 'inline');
             }
         }
 
@@ -170,6 +200,12 @@
                     const base = globalThis.location ? globalThis.location.href : 'about:blank';
                     fullUrl = new URL(src, base).href;
                 } catch(e) {}
+            }
+
+            if (isModule) {
+                const modLoader = globalThis._browser_oxide && globalThis._browser_oxide.__loadDynamicModule;
+                if (typeof modLoader === 'function') modLoader(scriptEl, fullUrl, null);
+                return;
             }
 
             // Third-party trackers known to trigger uncontrolled C-stack recursion
@@ -185,12 +221,32 @@
                 "mc.yandex.ru/webvisor/",
             ];
             for (const pat of _RECURSIVE_TRACKERS) {
-                if (fullUrl.includes(pat)) {
-                    if (scriptEl.onload) scriptEl.onload(new Event('load'));
-                    scriptEl.dispatchEvent && scriptEl.dispatchEvent(new Event('load'));
-                    return;
-                }
+                if (fullUrl.includes(pat)) { _fireScript(scriptEl, 'load'); return; }
             }
+
+            const _runAsyncClassic = () => {
+                const bo = globalThis._browser_oxide;
+                if (bo) bo.__pendingScripts = (bo.__pendingScripts || 0) + 1;
+                (async () => {
+                    try {
+                        const resp = await globalThis.fetch(fullUrl);
+                        if (resp.ok) {
+                            const code = await resp.text();
+                            console.log(`[DOM] async executing script (${code.length} bytes): ${fullUrl}`);
+                            _evalClassicScript(scriptEl, code, fullUrl);
+                            _fireScript(scriptEl, 'load');
+                        } else {
+                            console.log(`[DOM] async fetch FAILED (status ${resp.status}) for ${fullUrl}`);
+                            _fireScript(scriptEl, 'error');
+                        }
+                    } catch(e) {
+                        console.log(`[DOM] async fetch ERROR for ${fullUrl}: ${e.message}`);
+                        _fireScript(scriptEl, 'error');
+                    } finally {
+                        if (bo) bo.__pendingScripts = Math.max(0, (bo.__pendingScripts || 1) - 1);
+                    }
+                })();
+            };
 
             if (sync) {
                 // Strip query params for in-flight dedup: scripts that reload themselves
@@ -199,8 +255,7 @@
                 const baseUrl = fullUrl.split('?')[0];
                 if (_syncFetchInFlight.has(baseUrl)) {
                     // Re-entrant same-URL fetch — fire load event and bail to break the cycle.
-                    if (scriptEl.onload) scriptEl.onload(new Event('load'));
-                    scriptEl.dispatchEvent && scriptEl.dispatchEvent(new Event('load'));
+                    _fireScript(scriptEl, 'load');
                     return;
                 }
                 // Depth guard: if sync evals are already nested beyond the safe limit,
@@ -209,20 +264,7 @@
                 // thread inside op_net_fetch_sync while its eval frame stays on stack.
                 if (_syncEvalDepth >= _MAX_SYNC_EVAL_DEPTH) {
                     console.log(`[DOM] sync eval depth limit (${_MAX_SYNC_EVAL_DEPTH}) — falling back to async: ${fullUrl}`);
-                    (async () => {
-                        try {
-                            const resp = await globalThis.fetch(fullUrl);
-                            if (resp.ok) {
-                                const code = await resp.text();
-                                try { (0, eval)(code); } catch(_) {}
-                                if (scriptEl.onload) scriptEl.onload(new Event('load'));
-                                scriptEl.dispatchEvent && scriptEl.dispatchEvent(new Event('load'));
-                            }
-                        } catch(_) {
-                            if (scriptEl.onerror) scriptEl.onerror(new Event('error'));
-                            scriptEl.dispatchEvent && scriptEl.dispatchEvent(new Event('error'));
-                        }
-                    })();
+                    _runAsyncClassic();
                     return;
                 }
                 _syncFetchInFlight.add(baseUrl);
@@ -232,58 +274,22 @@
                     const code = ops.op_net_fetch_sync(fullUrl, globalThis.location?.href || "");
                     if (code) {
                         console.log(`[DOM] sync executing script (${code.length} bytes): ${fullUrl}`);
-                        try {
-                            (0, eval)(code);
-                            console.log(`[DOM] sync execution SUCCESS: ${fullUrl}`);
-                        } catch(e) {
-                            console.log(`[DOM] sync eval ERROR for ${fullUrl}: ${e.message}\n${e.stack}`);
-                            if (scriptEl.onerror) scriptEl.onerror(new Event('error'));
-                            scriptEl.dispatchEvent && scriptEl.dispatchEvent(new Event('error'));
-                        }
+                        _evalClassicScript(scriptEl, code, fullUrl);
+                        _fireScript(scriptEl, 'load');
                     } else {
                         console.log(`[DOM] sync fetch FAILED (empty) for ${fullUrl}`);
-                        if (scriptEl.onerror) scriptEl.onerror(new Event('error'));
-                        scriptEl.dispatchEvent && scriptEl.dispatchEvent(new Event('error'));
+                        _fireScript(scriptEl, 'error');
                     }
-                    if (scriptEl.onload) scriptEl.onload(new Event('load'));
-                    scriptEl.dispatchEvent && scriptEl.dispatchEvent(new Event('load'));
                 } catch(e) {
                     console.log(`[DOM] sync fetch OP error for ${fullUrl}: ${e.message}`);
-                    if (scriptEl.onerror) scriptEl.onerror(new Event('error'));
-                    scriptEl.dispatchEvent && scriptEl.dispatchEvent(new Event('error'));
+                    _fireScript(scriptEl, 'error');
                 } finally {
                     _syncFetchInFlight.delete(baseUrl);
                     _syncEvalDepth--;
                 }
             } else {
                 console.log(`[DOM] async fetching script: ${fullUrl}`);
-                (async () => {
-                    try {
-                        const resp = await globalThis.fetch(fullUrl);
-                        if (resp.ok) {
-                            const code = await resp.text();
-                            console.log(`[DOM] async executing script (${code.length} bytes): ${fullUrl}`);
-                            try {
-                                (0, eval)(code);
-                                console.log(`[DOM] async execution SUCCESS: ${fullUrl}`);
-                                if (scriptEl.onload) scriptEl.onload(new Event('load'));
-                                scriptEl.dispatchEvent && scriptEl.dispatchEvent(new Event('load'));
-                            } catch(e) {
-                                console.log(`[DOM] async eval ERROR for ${fullUrl}: ${e.message}\n${e.stack}`);
-                                if (scriptEl.onerror) scriptEl.onerror(new Event('error'));
-                                scriptEl.dispatchEvent && scriptEl.dispatchEvent(new Event('error'));
-                            }
-                        } else {
-                            console.log(`[DOM] async fetch FAILED (status ${resp.status}) for ${fullUrl}`);
-                            if (scriptEl.onerror) scriptEl.onerror(new Event('error'));
-                            scriptEl.dispatchEvent && scriptEl.dispatchEvent(new Event('error'));
-                        }
-                    } catch(e) {
-                        console.log(`[DOM] async fetch ERROR for ${fullUrl}: ${e.message}`);
-                        if (scriptEl.onerror) scriptEl.onerror(new Event('error'));
-                        scriptEl.dispatchEvent && scriptEl.dispatchEvent(new Event('error'));
-                    }
-                })();
+                _runAsyncClassic();
             }
         }
 
@@ -1452,30 +1458,7 @@
             return new NodeList(ops.op_dom_query_selector_all(ops.op_dom_document_node(), sel));
         }
         createElement(tag) {
-            const el = _wrapNode(ops.op_dom_create_element(tag));
-            if (tag.toLowerCase() === "script") {
-                let _src = "";
-                // Capture the real descriptor to avoid infinite recursion
-                const proto = Object.getPrototypeOf(el);
-                const origSrc = Object.getOwnPropertyDescriptor(proto, 'src');
-
-                Object.defineProperty(el, "src", {
-                    get: () => _src,
-                    set: (v) => {
-                        _src = v;
-                        if (v.includes("akam") || v.includes("ips.js") || v.includes("kpsdk")) {
-                            console.log(`[DOM] dynamic script: ${v}`);
-                        }
-                        if (origSrc && origSrc.set) {
-                            origSrc.set.call(el, v);
-                        } else {
-                            el.setAttribute("src", v);
-                        }
-                    },
-                    configurable: true,
-                });
-            }
-            return el;
+            return _wrapNode(ops.op_dom_create_element(tag));
         }
         createElementNS(ns, tag) {
             // For now, treat namespaced elements same as regular ones.
@@ -2034,17 +2017,20 @@
     // (reading 'webdriver')".
     const _appendedIframes = [];
 
-    // Wrap DOM mutation methods to fire MO notifications
-    const _origAppendChild = Node.prototype.appendChild;
-    Node.prototype.appendChild = function(child) {
-        const result = _origAppendChild.call(this, child);
-        // Register iframes in the parent window's frame list (window[N] access)
+    function _registerAppendedIframes(node) {
         try {
-            if (typeof HTMLIFrameElement !== 'undefined' && child instanceof HTMLIFrameElement) {
+            if (!node || typeof HTMLIFrameElement === 'undefined') return;
+            const list = node instanceof HTMLIFrameElement
+                ? [node]
+                : (typeof node.getElementsByTagName === 'function'
+                    ? Array.from(node.getElementsByTagName('iframe')) : []);
+            for (let i = 0; i < list.length; i++) {
+                const fr = list[i];
+                if (_appendedIframes.includes(fr)) continue;
                 const _fi = _appendedIframes.length;
-                _appendedIframes.push(child);
+                _appendedIframes.push(fr);
                 // Debug counter — readable via window.__ifAppendCount for diagnostics
-                try { globalThis.__ifAppendCount = (_appendedIframes.length); } catch (_) {}
+                try { globalThis.__ifAppendCount = _appendedIframes.length; } catch (_) {}
                 // Define lazy getter for window[N] — contentWindow is created on demand
                 Object.defineProperty(globalThis, String(_fi), {
                     get: function() { return _getIframeWindow(_appendedIframes[_fi]); },
@@ -2058,6 +2044,14 @@
                 } catch (_) {}
             }
         } catch (_) {}
+    }
+
+    // Wrap DOM mutation methods to fire MO notifications
+    const _origAppendChild = Node.prototype.appendChild;
+    Node.prototype.appendChild = function(child) {
+        const result = _origAppendChild.call(this, child);
+        // Register iframes (direct or nested) in the parent window's frame list (window[N] access)
+        _registerAppendedIframes(child);
         if (_moObservers.length > 0) {
             _notifyMO("childList", _getNodeId(this), { target: this, addedNodes: [child] });
         }
@@ -2077,23 +2071,7 @@
     Node.prototype.insertBefore = function(newChild, refChild) {
         const result = _origInsertBefore.call(this, newChild, refChild);
         // Register iframes inserted via insertBefore (same logic as appendChild)
-        try {
-            if (typeof HTMLIFrameElement !== 'undefined' && newChild instanceof HTMLIFrameElement
-                    && !_appendedIframes.includes(newChild)) {
-                const _fi = _appendedIframes.length;
-                _appendedIframes.push(newChild);
-                try { globalThis.__ifAppendCount = (_appendedIframes.length); } catch (_) {}
-                Object.defineProperty(globalThis, String(_fi), {
-                    get: function() { return _getIframeWindow(_appendedIframes[_fi]); },
-                    configurable: true, enumerable: false,
-                });
-                try {
-                    Object.defineProperty(globalThis, 'length', {
-                        value: _appendedIframes.length, configurable: true, writable: true,
-                    });
-                } catch (_) {}
-            }
-        } catch (_) {}
+        _registerAppendedIframes(newChild);
         if (_moObservers.length > 0) {
             _notifyMO("childList", _getNodeId(this), { target: this, addedNodes: [newChild] });
         }
@@ -2454,10 +2432,12 @@
 
     // Extract scheme+host+port from a URL without using new URL().
     // Returns "null" for non-http(s) URLs (data:, about:, etc.) or empty input.
-    const _xOrigin = function(u) {
-        var m = u && u.match(/^(https?:\/\/[^/?#:]+(?::\d+)?)/i);
-        return m ? m[1].toLowerCase() : "null";
-    };
+    // Delegate cross-origin iframe detection to spa_compat_bootstrap.js so
+    // relative URLs, about:blank, about:srcdoc, and javascript: stay same-origin.
+    function _makeCrossOriginProxy(el) {
+        const fn = globalThis._browser_oxide && globalThis._browser_oxide.__makeCrossOriginProxy;
+        return typeof fn === "function" ? fn(el) : null;
+    }
 
     function _getIframeWindow(el) {
         let state = _iframeState.get(el);
@@ -2466,26 +2446,12 @@
             // contentWindow (creates child realm), then sets src to a cross-origin URL and re-accesses.
             // When src changes to cross-origin, invalidate the cached realm and return a
             // SecurityError proxy — exactly what real Chrome does.
-            try {
-                const _cSrc = (el && typeof el.getAttribute === "function")
-                    ? (el.getAttribute("src") || el.src || "")
-                    : (el && el.src || "");
-                if (_cSrc && _cSrc !== "about:blank" && !/^javascript:/i.test(_cSrc) && _cSrc !== "") {
-                    const _pOrig = _xOrigin((globalThis.location && globalThis.location.href) || "");
-                    const _sOrig = _xOrigin(_cSrc);
-                    if (_sOrig !== _pOrig) {
-                        const _xM = 'Blocked a frame with origin "' + _pOrig + '" from accessing a cross-origin frame.';
-                        const _xo2 = new Proxy({}, {
-                            get(t, p) { if (typeof p === 'symbol') return undefined; throw new DOMException(_xM, 'SecurityError'); },
-                            set() { throw new DOMException(_xM, 'SecurityError'); },
-                            has() { return false; },
-                        });
-                        const _xoS2 = { contentWindow: _xo2, contentDocument: null, _realmId: undefined, _processedSrcdoc: '' };
-                        _iframeState.set(el, _xoS2);
-                        return _xo2;
-                    }
-                }
-            } catch (_) {}
+            const _xo2 = _makeCrossOriginProxy(el);
+            if (_xo2) {
+                const _xoS2 = { contentWindow: _xo2, contentDocument: null, _realmId: undefined, _processedSrcdoc: '' };
+                _iframeState.set(el, _xoS2);
+                return _xo2;
+            }
             // Re-run srcdoc scripts if srcdoc was set after initial contentWindow access.
             // A script may set iframe.srcdoc = "..." before or after first contentWindow
             // access; in either case we must execute the scripts in the child realm.
@@ -2514,30 +2480,13 @@
         // data: URI or cross-origin https URL) and expect a SecurityError
         // when accessing contentWindow.document. Return a Proxy that throws
         // SecurityError on any property read — matches real Chrome behaviour.
-        try {
-            const _iSrc = (el && typeof el.getAttribute === "function")
-                ? (el.getAttribute("src") || el.src || "")
-                : (el && el.src || "");
-            if (_iSrc && _iSrc !== "about:blank" && !/^javascript:/i.test(_iSrc) && _iSrc !== "") {
-                const _pOrigin = _xOrigin((globalThis.location && globalThis.location.href) || "");
-                const _srcOrigin = _xOrigin(_iSrc);
-                if (_srcOrigin !== _pOrigin) {
-                    const _xMsg = 'Blocked a frame with origin "' + _pOrigin + '" from accessing a cross-origin frame.';
-                    const _xo = new Proxy({}, {
-                        get(t, p) {
-                            if (typeof p === 'symbol') return undefined;
-                            throw new DOMException(_xMsg, 'SecurityError');
-                        },
-                        set() { throw new DOMException(_xMsg, 'SecurityError'); },
-                        has() { return false; },
-                    });
-                    const _xoState = { contentWindow: _xo, contentDocument: null, _realmId: undefined, _processedSrcdoc: '' };
-                    _iframeState.set(el, _xoState);
-                    _registerFrame(_xo, el);
-                    return _xo;
-                }
-            }
-        } catch (_) {}
+        const _xo = _makeCrossOriginProxy(el);
+        if (_xo) {
+            const _xoState = { contentWindow: _xo, contentDocument: null, _realmId: undefined, _processedSrcdoc: '' };
+            _iframeState.set(el, _xoState);
+            _registerFrame(_xo, el);
+            return _xo;
+        }
 
         // ── Build the iframe document shell ──────────────────────────────
         // srcdoc iframes: expose the source text for
@@ -2569,10 +2518,16 @@
             appendChild(_c) {},
             removeChild(_c) {},
         });
-        const _docEl = _srcdoc ? _mkHtmlMirror("html", _srcdoc) : null;
-        const _body = _srcdoc ? _mkHtmlMirror("body", _srcdoc) : null;
-        const _head = _srcdoc ? _mkHtmlMirror("head", "") : null;
+        const _tracker = globalThis._browser_oxide && globalThis._browser_oxide.__makeChildIframeTracker
+            ? globalThis._browser_oxide.__makeChildIframeTracker(_getIframeWindow) : null;
+        const _onChildAppend = _tracker ? _tracker.onAppend : null;
+        const _mkMirror = (globalThis._browser_oxide && globalThis._browser_oxide.__mkIframeMirror) || _mkHtmlMirror;
+        const _docEl = _mkMirror("html", _srcdoc, _onChildAppend);
+        const _body = _mkMirror("body", _srcdoc, _onChildAppend);
+        const _head = _mkMirror("head", "", _onChildAppend);
         const iframeDoc = {
+            nodeType: 9,
+            nodeName: "#document",
             documentElement: _docEl,
             head: _head,
             body: _body,
@@ -2586,16 +2541,19 @@
             getElementById() { return null; },
             getElementsByTagName(tag) {
                 const t = String(tag).toLowerCase();
-                if (_srcdoc && t === "html" && _docEl) return new NodeList([_docEl]);
-                if (_srcdoc && t === "body" && _body) return new NodeList([_body]);
-                if (_srcdoc && t === "head" && _head) return new NodeList([_head]);
+                if (t === "html" && _docEl) return new NodeList([_docEl]);
+                if (t === "body" && _body) return new NodeList([_body]);
+                if (t === "head" && _head) return new NodeList([_head]);
                 return new NodeList([]);
             },
             createElement(tag) { return _document.createElement(tag); },
             createElementNS(ns, tag) { return _document.createElementNS(ns, tag); },
+            createDocumentFragment() { return _document.createDocumentFragment(); },
             createEvent(type) { return _document.createEvent(type); },
             createRange() { return _document.createRange(); },
             createTextNode(text) { return _document.createTextNode(text); },
+            createComment(text) { return _document.createComment(text); },
+            importNode(node, deep) { return _document.importNode(node, deep); },
             write(html) { return _document.write(html); },
             writeln(html) { return _document.writeln(html); },
             open() { return _document.open(); },
@@ -2648,6 +2606,8 @@
             const _sp = (k, v) => {
                 try { ops.op_set_child_realm_prop(_realmId, k, v); } catch (_) {}
             };
+            if (_tracker) _tracker.bind(cw, _sp);
+            _sp("length", 0);
 
             // iframeDoc back-reference to default view (set before _sp calls)
             try { iframeDoc.defaultView = cw; } catch (_) {}
@@ -2941,7 +2901,11 @@
                 'Request', 'Response', 'Headers', 'FormData',
                 'XMLHttpRequest', 'DOMParser',
                 'Node', 'Element', 'Document',
-                'HTMLElement', 'DocumentFragment',
+                'HTMLElement', 'DocumentFragment', 'SVGElement', 'Range',
+                'HTMLTemplateElement', 'HTMLIFrameElement',
+                'CharacterData', 'Text', 'Comment',
+                'AudioBuffer', 'BaseAudioContext', 'WebKitMutationObserver',
+                'SpeechSynthesis', 'speechSynthesis',
                 'Notification',
                 // Singleton constructors the npc/crs probes expect in child realm.
                 'Navigator', 'Location', 'History', 'Screen',
@@ -3345,7 +3309,15 @@
     // before page scripts run. Callers must CAPTURE the helper during
     // their own bootstrap execution, not look it up per-call.
     Object.defineProperty(globalThis, '__browser_oxide', {
-        value: { _getNodeId },
+        value: {
+            _getNodeId,
+            _wrapNode,
+            _rebindNodeId,
+            _tagToProto,
+            _setCurrentScript,
+            _registerAppendedIframes,
+            _baseUrl: globalThis.__browser_oxide && globalThis.__browser_oxide._baseUrl,
+        },
         enumerable: false,
         configurable: true,
         writable: false,
@@ -3376,6 +3348,13 @@
             _moObservers.length = 0;
             _appendedIframes.length = 0;
             _frameRegistry.length = 0;
+            _currentScript = null;
+            if (globalThis._browser_oxide) {
+                globalThis._browser_oxide.__pendingScripts = 0;
+                if (typeof globalThis._browser_oxide.__resetSpaState === 'function') {
+                    globalThis._browser_oxide.__resetSpaState();
+                }
+            }
             try { globalThis.__ifAppendCount = 0; } catch (_) {}
             // Re-seed the document wrapper: `_wrapNode` must keep returning
             // the singleton `_document` for the document node id, which

@@ -208,6 +208,9 @@ async fn execute_method(
                     url: p.url,
                     max_iterations: p.max_iterations,
                     timeout_ms: p.timeout_ms,
+                    wait_for_selector: p.wait_for_selector,
+                    wait_for_function: p.wait_for_function,
+                    wait_for_network_idle_ms: p.wait_for_network_idle_ms,
                 },
             )
             .await?;
@@ -330,6 +333,12 @@ struct WsNavigateParams {
     max_iterations: Option<u8>,
     #[serde(default)]
     timeout_ms: Option<u64>,
+    #[serde(default)]
+    wait_for_selector: Option<String>,
+    #[serde(default)]
+    wait_for_function: Option<String>,
+    #[serde(default)]
+    wait_for_network_idle_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]

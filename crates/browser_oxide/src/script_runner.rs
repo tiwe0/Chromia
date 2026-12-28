@@ -13,10 +13,14 @@ pub struct ScriptInfo {
     /// `crate::net::csp::CheckCtx`.
     pub nonce: Option<String>,
     /// `<script type="module">` — must be executed via the ES-module path
-    /// (`load_main_es_module` + `mod_evaluate`) NOT classic `execute_script`,
+    /// (`load_side_es_module` + `mod_evaluate`) NOT classic `execute_script`,
     /// which throws `SyntaxError: Cannot use import statement outside a module`
     /// and silently drops modern Vite/React/Vue bundles. (P2 / thin-render fix.)
     pub is_module: bool,
+    /// `<script nomodule>` — per HTML §4.12.1.1, user agents that support
+    /// ES modules MUST NOT execute classic scripts carrying the boolean
+    /// `nomodule` attribute (legacy fallback bundles).
+    pub is_nomodule: bool,
     /// Raw `NodeId` of the `<script>` element in the arena DOM. Used to set
     /// `document.currentScript` to this element's wrapper for the duration of
     /// the script's execution (the standard web-API contract). Scripts that
@@ -78,15 +82,24 @@ fn collect_scripts(dom: &Dom, node_id: NodeId, scripts: &mut Vec<ScriptInfo>) {
                         .map(|a| a.value.to_string())
                         .filter(|n| !n.is_empty());
 
-                    // `type="module"` (and the rarer `type="text/javascript;
-                    // version=module"` is not a thing — only the exact "module"
-                    // token) routes to the ES-module path. `type="importmap"`
-                    // is handled separately (skipped here, not executable code).
-                    let is_module = script_type == Some("module");
-                    if script_type == Some("importmap") || script_type == Some("speculationrules") {
+                    // `type="module"` routes to the ES-module path (ASCII case-
+                    // insensitive per HTML spec). `type="importmap"` and
+                    // `type="speculationrules"` are skipped here.
+                    let is_module = script_type.is_some_and(|t| t.eq_ignore_ascii_case("module"));
+                    if script_type.is_some_and(|t| {
+                        t.eq_ignore_ascii_case("importmap")
+                            || t.eq_ignore_ascii_case("speculationrules")
+                    }) {
                         collect_scripts(dom, child_id, scripts);
                         continue;
                     }
+                    // Per WHATWG HTML §4.12.1.1, `nomodule` applies ONLY to
+                    // classic scripts and must be ignored on `type="module"`.
+                    let is_nomodule = !is_module
+                        && elem
+                            .attrs
+                            .iter()
+                            .any(|a| a.name.local.eq_ignore_ascii_case("nomodule"));
 
                     if src.is_some() {
                         // External script — store the URL for fetching
@@ -95,6 +108,7 @@ fn collect_scripts(dom: &Dom, node_id: NodeId, scripts: &mut Vec<ScriptInfo>) {
                             src,
                             nonce,
                             is_module,
+                            is_nomodule,
                             node_id: child_id.to_raw(),
                         });
                     } else {
@@ -106,6 +120,7 @@ fn collect_scripts(dom: &Dom, node_id: NodeId, scripts: &mut Vec<ScriptInfo>) {
                                 src: None,
                                 nonce,
                                 is_module,
+                                is_nomodule,
                                 node_id: child_id.to_raw(),
                             });
                         }
@@ -679,5 +694,24 @@ mod tests {
             decode_data_uri_bounded("data:text/javascript;base64,aGVsbG8h", 5, true),
             None
         );
+    }
+
+    #[test]
+    fn find_scripts_detects_nomodule_and_module_case_insensitively() {
+        let html = r#"<html><head>
+            <script nomodule src="/legacy.js"></script>
+            <script NOMODULE>window.old = 1;</script>
+            <script type="MODULE" src="/modern.js"></script>
+            <script type="module" nomodule src="/modern-both.js"></script>
+            <script>window.classic = 1;</script>
+        </head><body></body></html>"#;
+        let dom = crate::html_parser::parse_html(html);
+        let found = find_scripts(&dom);
+        assert_eq!(found.len(), 5);
+        assert!(found[0].is_nomodule && !found[0].is_module);
+        assert!(found[1].is_nomodule && !found[1].is_module);
+        assert!(!found[2].is_nomodule && found[2].is_module);
+        assert!(!found[3].is_nomodule && found[3].is_module);
+        assert!(!found[4].is_nomodule && !found[4].is_module);
     }
 }

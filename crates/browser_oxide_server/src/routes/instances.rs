@@ -14,10 +14,13 @@ use crate::AppState;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use browser_oxide::host::CreateInstanceRequest as EngineCreateInstanceRequest;
+use browser_oxide::host::{CreateInstanceRequest as EngineCreateInstanceRequest, SpaWaitOptions};
 use browser_oxide::net::geo_probe::GeoProbeConfig;
 use browser_oxide::profile_store::PersistedState;
 use std::time::Duration;
+
+/// Maximum accepted `wait_for_network_idle_ms` quiet window (30 seconds).
+pub const MAX_WAIT_NETWORK_IDLE_MS: u64 = 30_000;
 
 // ============================================================================
 // Shared Instance Operations (REST + WebSocket)
@@ -117,12 +120,78 @@ pub async fn navigate_instance_impl(
     };
 
     let timeout = resolve_nav_timeout(req.timeout_ms, state.config.default_nav_timeout_ms)?;
+    let wait_opts = build_spa_wait_options(
+        req.wait_for_selector,
+        req.wait_for_function,
+        req.wait_for_network_idle_ms,
+    )?;
 
     let snap = state
         .instances
-        .navigate_with_timeout(id, url, max_iterations, timeout)
+        .navigate_with_options(id, url, max_iterations, timeout, wait_opts)
         .await?;
     Ok(NavigateResponse::from(snap))
+}
+
+fn build_spa_wait_options(
+    wait_for_selector: Option<String>,
+    wait_for_function: Option<String>,
+    wait_for_network_idle_ms: Option<u64>,
+) -> Result<Option<SpaWaitOptions>, ApiError> {
+    let selector = match wait_for_selector {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(ApiError::bad_request(
+                    "invalid_wait_for_selector",
+                    "wait_for_selector cannot be empty or whitespace-only",
+                ));
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+
+    let function = match wait_for_function {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(ApiError::bad_request(
+                    "invalid_wait_for_function",
+                    "wait_for_function cannot be empty or whitespace-only",
+                ));
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+
+    let network_idle_ms = match wait_for_network_idle_ms {
+        Some(0) => {
+            return Err(ApiError::bad_request(
+                "invalid_wait_for_network_idle_ms",
+                format!("wait_for_network_idle_ms must be in 1..={MAX_WAIT_NETWORK_IDLE_MS}"),
+            ));
+        }
+        Some(ms) if ms > MAX_WAIT_NETWORK_IDLE_MS => {
+            return Err(ApiError::bad_request(
+                "invalid_wait_for_network_idle_ms",
+                format!("wait_for_network_idle_ms must not exceed {MAX_WAIT_NETWORK_IDLE_MS}"),
+            ));
+        }
+        Some(ms) => Some(ms),
+        None => None,
+    };
+
+    if selector.is_none() && function.is_none() && network_idle_ms.is_none() {
+        Ok(None)
+    } else {
+        Ok(Some(SpaWaitOptions {
+            wait_for_selector: selector,
+            wait_for_function: function,
+            wait_for_network_idle_ms: network_idle_ms,
+        }))
+    }
 }
 
 fn resolve_nav_timeout(
@@ -430,6 +499,46 @@ mod tests {
                 .unwrap_err()
                 .code(),
             "invalid_timeout_ms"
+        );
+    }
+
+    #[test]
+    fn build_spa_wait_options_validates_inputs() {
+        assert_eq!(build_spa_wait_options(None, None, None).unwrap(), None);
+        let opts = build_spa_wait_options(
+            Some("  #app  ".into()),
+            Some(" window.__ready ".into()),
+            Some(500),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(opts.wait_for_selector.as_deref(), Some("#app"));
+        assert_eq!(opts.wait_for_function.as_deref(), Some("window.__ready"));
+        assert_eq!(opts.wait_for_network_idle_ms, Some(500));
+
+        assert_eq!(
+            build_spa_wait_options(Some("   ".into()), None, None)
+                .unwrap_err()
+                .code(),
+            "invalid_wait_for_selector"
+        );
+        assert_eq!(
+            build_spa_wait_options(None, Some("".into()), None)
+                .unwrap_err()
+                .code(),
+            "invalid_wait_for_function"
+        );
+        assert_eq!(
+            build_spa_wait_options(None, None, Some(0))
+                .unwrap_err()
+                .code(),
+            "invalid_wait_for_network_idle_ms"
+        );
+        assert_eq!(
+            build_spa_wait_options(None, None, Some(MAX_WAIT_NETWORK_IDLE_MS + 1))
+                .unwrap_err()
+                .code(),
+            "invalid_wait_for_network_idle_ms"
         );
     }
 }

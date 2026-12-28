@@ -10,6 +10,7 @@ use crate::host::manager::types::InstanceInfo;
 use crate::host::{HostError, PageSnapshot};
 use crate::net::proxy::redact_raw_proxy_url;
 use crate::net::HttpClient;
+use crate::page_spa::SpaWaitOptions;
 use crate::profile_store::PersistedState;
 use crate::stealth::StealthProfile;
 
@@ -57,6 +58,7 @@ pub(super) fn instance_thread_loop(
                         url,
                         max_iter,
                         timeout,
+                        wait,
                         mut reply,
                     } => {
                         // Skip work entirely if caller already disconnected before
@@ -90,6 +92,7 @@ pub(super) fn instance_thread_loop(
                             cached_state.clone(),
                             max_iter,
                             timeout,
+                            wait,
                         );
 
                         let mut should_exit = false;
@@ -163,6 +166,10 @@ pub(super) fn instance_thread_loop(
                                             } else {
                                                 Err(HostError::Engine(err_msg))
                                             }
+                                        } else if is_budget_timeout_error(&err_msg) {
+                                            Err(HostError::Timeout(format!(
+                                                "navigation to {safe_url} timed out ({err_msg})"
+                                            )))
                                         } else {
                                             Err(HostError::Engine(err_msg))
                                         }
@@ -317,15 +324,17 @@ fn spawn_nav_task(
     initial_state: PersistedState,
     max_iter: u8,
     timeout: Option<Duration>,
+    wait: Option<SpaWaitOptions>,
 ) -> tokio::task::JoinHandle<Result<crate::Page, String>> {
     tokio::task::spawn_local(async move {
-        crate::Page::navigate_with_client_state_and_budget(
+        crate::Page::navigate_with_client_state_budget_and_wait(
             &url,
             profile,
             client,
             Some(&initial_state),
             max_iter,
             timeout,
+            wait.as_ref(),
         )
         .await
         .map_err(|e| e.to_string())
@@ -374,6 +383,9 @@ mod tests {
     fn budget_timeout_error_matcher_distinguishes_budget_and_transport_errors() {
         assert!(is_budget_timeout_error(
             "navigation timed out after 400ms (initial fetch)"
+        ));
+        assert!(is_budget_timeout_error(
+            "navigation timed out after 15000ms (SPA wait condition not met: selector '#missing')"
         ));
         assert!(is_budget_timeout_error(
             "Navigation Budget Exhausted before iter=1"

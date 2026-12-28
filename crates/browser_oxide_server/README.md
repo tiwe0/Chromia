@@ -117,7 +117,12 @@ curl -s http://127.0.0.1:8787/api/v1/profiles/acct-us-01/state
 - `POST /api/v1/instances` — Launch an isolated browser instance bound to `profile_id` or from inline `generate` / `preset` / `fingerprint`, with optional per-instance `proxy`, `auto_calibrate_geo`, and `geo_probe_url`.
 - `GET /api/v1/instances` — List active instances (including redacted proxy, calibrated `geo`/`timezone`/`language`, `current_url`, `verdict`).
 - `GET /api/v1/instances/{id}` — Get status/info of one active instance.
-- `POST /api/v1/instances/{id}/navigate` — Navigate to `{ "url": "...", "max_iterations": 5, "timeout_ms": 30000 }` (`timeout_ms` optional, defaults to `BROWSER_OXIDE_NAV_TIMEOUT_MS`; returns `504 Gateway Timeout` with `code: "navigation_timeout"` on timeout without head-of-line blocking subsequent commands). Returns `{ url, title, html, text, verdict, is_challenge }`.
+- `POST /api/v1/instances/{id}/navigate` — Navigate to `{ "url": "...", "max_iterations": 5, "timeout_ms": 30000, "wait_for_selector"?, "wait_for_function"?, "wait_for_network_idle_ms"? }`:
+  * `timeout_ms` (optional, defaults to `BROWSER_OXIDE_NAV_TIMEOUT_MS`): returns `504 Gateway Timeout` with `code: "navigation_timeout"` on timeout without head-of-line blocking subsequent commands.
+  * `wait_for_selector` (optional non-empty CSS selector): waits until `document.querySelector(selector) !== null` before capturing the page snapshot.
+  * `wait_for_function` (optional non-empty JS expression): polls until the expression evaluates truthy.
+  * `wait_for_network_idle_ms` (optional, `1..=30000`): waits until in-flight fetches and dynamic scripts remain idle continuously for the specified quiet window.
+  * Returns `{ url, title, html, text, verdict, is_challenge }`.
 - `POST /api/v1/instances/{id}/evaluate` — Evaluate JavaScript `{ "script": "document.title" }`. Returns `{ result }`.
 - `POST /api/v1/instances/{id}/query` — Query CSS selector `{ "selector": "h1" }`. Returns `{ text }`.
 - `GET /api/v1/instances/{id}/state` — Export live state (`cookies`, `local_storage`, `indexed_db`) from the running instance.
@@ -131,10 +136,10 @@ curl -s -X POST http://127.0.0.1:8787/api/v1/instances \
   -H 'Content-Type: application/json' \
   -d '{ "profile_id": "acct-us-01" }'
 
-# Navigate (with optional per-request timeout_ms)
+# Navigate (with optional per-request timeout_ms and SPA hydration wait conditions)
 curl -s -X POST http://127.0.0.1:8787/api/v1/instances/<INSTANCE_ID>/navigate \
   -H 'Content-Type: application/json' \
-  -d '{ "url": "https://example.com", "max_iterations": 5, "timeout_ms": 25000 }'
+  -d '{ "url": "https://example.com", "max_iterations": 5, "timeout_ms": 25000, "wait_for_selector": "h1", "wait_for_network_idle_ms": 800 }'
 
 # Evaluate JavaScript
 curl -s -X POST http://127.0.0.1:8787/api/v1/instances/<INSTANCE_ID>/evaluate \
@@ -205,7 +210,7 @@ Error response:
 | `instance.create` | Same JSON schema as `POST /api/v1/instances` | `InstanceView` |
 | `instance.list` | *(none)* | `{ "instances": [...], "total": N }` |
 | `instance.info` | `instance_id` *(optional on `/ws/instances/{id}`)* | `InstanceView` |
-| `page.navigate` | `instance_id`, `url`, `max_iterations` *(optional)*, `timeout_ms` *(optional)* | `{ url, title, html, text, verdict, is_challenge }` |
+| `page.navigate` | `instance_id`, `url`, `max_iterations` *(optional)*, `timeout_ms` *(optional)*, `wait_for_selector` *(optional)*, `wait_for_function` *(optional)*, `wait_for_network_idle_ms` *(optional)* | `{ url, title, html, text, verdict, is_challenge }` |
 | `page.evaluate` | `instance_id`, `script` | `{ result }` |
 | `page.query` | `instance_id`, `selector` | `{ text }` |
 | `state.export` | `instance_id` | `PersistedState` (`cookies`, `local_storage`, `indexed_db`) |

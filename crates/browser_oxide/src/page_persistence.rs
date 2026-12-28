@@ -84,11 +84,41 @@ impl Page {
         max_iterations: u8,
         nav_budget: Option<std::time::Duration>,
     ) -> Result<Self, deno_core::error::AnyError> {
+        Box::pin(Self::navigate_with_client_state_budget_and_wait(
+            url,
+            profile,
+            client,
+            initial_state,
+            max_iterations,
+            nav_budget,
+            None,
+        ))
+        .await
+    }
+
+    /// Navigate using an isolated [`HttpClient`], optional [`PersistedState`],
+    /// optional wall-clock navigation budget, and optional post-navigation
+    /// [`crate::page_spa::SpaWaitOptions`].
+    ///
+    /// When `wait_opts` is `Some(opts)` and `!opts.is_empty()`, [`Page::wait_for_spa`]
+    /// runs after the initial navigation completes using the remaining
+    /// `nav_budget` (or [`crate::page_spa::DEFAULT_SPA_WAIT_BUDGET`] when
+    /// `nav_budget` is `None`).
+    pub async fn navigate_with_client_state_budget_and_wait(
+        url: &str,
+        profile: StealthProfile,
+        client: HttpClient,
+        initial_state: Option<&PersistedState>,
+        max_iterations: u8,
+        nav_budget: Option<std::time::Duration>,
+        wait_opts: Option<&crate::page_spa::SpaWaitOptions>,
+    ) -> Result<Self, deno_core::error::AnyError> {
+        let started_at = std::time::Instant::now();
         let humanize = include_str!("js/humanize.js").to_string();
         // Heap-allocate the large internal navigation state machine so callers
         // on 2 MiB threads (including `#[tokio::test]` and `tokio::select!`
         // workers) stay well within V8's `IsOnCentralStack()` margin.
-        Box::pin(Self::navigate_with_client_internal(
+        let mut page = Box::pin(Self::navigate_with_client_internal(
             url,
             profile,
             client,
@@ -98,7 +128,27 @@ impl Page {
             Self::default_solvers(),
             nav_budget,
         ))
-        .await
+        .await?;
+
+        if let Some(opts) = wait_opts.filter(|o| !o.is_empty()) {
+            let wait_budget = match nav_budget {
+                Some(total) => {
+                    let rem = total.saturating_sub(started_at.elapsed());
+                    if opts.has_explicit_predicate() {
+                        rem
+                    } else {
+                        // Leave brief headroom before the outer timeout so an
+                        // idle-only best-effort settle returns the rendered
+                        // page instead of racing into an outer 504 timeout.
+                        rem.saturating_sub(std::time::Duration::from_millis(150))
+                    }
+                }
+                None => crate::page_spa::DEFAULT_SPA_WAIT_BUDGET,
+            };
+            Box::pin(page.wait_for_spa(opts, wait_budget)).await?;
+        }
+
+        Ok(page)
     }
 
     /// Export live cookies (from `client`), `localStorage`, and `IndexedDB`

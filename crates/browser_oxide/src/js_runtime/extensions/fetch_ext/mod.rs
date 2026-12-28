@@ -8,7 +8,44 @@ use deno_core::OpState;
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use url::Url;
+
+thread_local! {
+    /// Per-V8-thread counter of in-flight network requests (`op_fetch`,
+    /// `op_net_fetch_sync`, `op_net_xhr_sync`, and `BrowserModuleLoader::load`).
+    /// Backed by an `Arc<AtomicUsize>` so [`ActiveFetchGuard`] is `Send + 'static`
+    /// across async `.await` points and cancels cleanly on drop, while keeping
+    /// concurrent browser instances on separate OS threads completely isolated.
+    static ACTIVE_FETCH_COUNTER: RefCell<Arc<AtomicUsize>> = RefCell::new(Arc::new(AtomicUsize::new(0)));
+}
+
+/// RAII guard that increments the current thread's active-fetch counter on
+/// creation and decrements it on drop (covering normal completion, errors,
+/// timeouts, panics, and future cancellations).
+pub struct ActiveFetchGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for ActiveFetchGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Begin tracking an in-flight network fetch on the current V8 thread.
+pub fn track_active_fetch() -> ActiveFetchGuard {
+    let counter = ACTIVE_FETCH_COUNTER.with(|c| c.borrow().clone());
+    counter.fetch_add(1, Ordering::AcqRel);
+    ActiveFetchGuard { counter }
+}
+
+/// Return the number of in-flight network requests (JS `fetch`, sync script
+/// fetches, sync XHR, and ES module loads) currently active on this V8 thread.
+pub fn active_fetch_count() -> usize {
+    ACTIVE_FETCH_COUNTER.with(|c| c.borrow().load(Ordering::Acquire))
+}
 
 /// Per-page sync-fetch chain ceiling. Without this, sites like
 /// delta.com and taobao.com cascade nested document.write(<script src>)
@@ -380,6 +417,7 @@ pub async fn op_fetch(
     // Apply a 30-second hard timeout so hanging connections (e.g. a server
     // that black-holes requests it dislikes) don't hold the V8 event loop
     // open indefinitely.
+    let _active_fetch_guard = track_active_fetch();
     let fetch_timeout = std::time::Duration::from_secs(30);
     let resp_result = tokio::time::timeout(fetch_timeout, async {
         match method_upper.as_str() {
@@ -635,6 +673,7 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
         }
     }
 
+    let _active_fetch_guard = track_active_fetch();
     let url_clone = url.clone();
     let result = std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_current_thread()
@@ -661,10 +700,6 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
                             "[op_net_fetch_sync] empty body for {} (status={})",
                             url_clone, resp.status
                         );
-                    } else if url_clone.ends_with(".js") && body.len() > 10000 {
-                        let filename = format!("/tmp/fetched_script_{}.js", body.len());
-                        let _ = std::fs::write(&filename, &body);
-                        eprintln!("[op_net_fetch_sync] saved script to {}", filename);
                     }
                     body
                 }

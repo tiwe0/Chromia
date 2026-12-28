@@ -265,7 +265,7 @@ impl BrowserJsRuntime {
         // v8-149: see `run_event_loop` — module loading drives V8 and must
         // target this runtime's isolate, not a more-recently-entered child's.
         let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        let mod_id = self.inner.load_main_es_module(&spec).await?;
+        let mod_id = self.inner.load_side_es_module(&spec).await?;
         self.eval_module(mod_id).await
     }
 
@@ -286,7 +286,7 @@ impl BrowserJsRuntime {
         let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
         let mod_id = self
             .inner
-            .load_main_es_module_from_code(&spec, code)
+            .load_side_es_module_from_code(&spec, code)
             .await?;
         self.eval_module(mod_id).await
     }

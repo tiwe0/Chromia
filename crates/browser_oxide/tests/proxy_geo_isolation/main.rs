@@ -15,4 +15,5 @@ mod diagnostics_tests;
 mod isolation_tests;
 mod lifecycle_tests;
 mod mock_proxies;
+mod spa_wait_tests;
 mod timeout_tests;

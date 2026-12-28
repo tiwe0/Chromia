@@ -12,6 +12,7 @@ use crate::host::manager::types::InstanceInfo;
 use crate::host::{HostError, PageSnapshot};
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
+use crate::page_spa::SpaWaitOptions;
 use crate::profile_store::PersistedState;
 
 /// Shared shutdown & cancellation coordination state between an
@@ -65,6 +66,7 @@ pub(super) enum InstanceCmd {
         url: String,
         max_iter: u8,
         timeout: Option<Duration>,
+        wait: Option<SpaWaitOptions>,
         reply: oneshot::Sender<Result<PageSnapshot, HostError>>,
     },
     Evaluate {
@@ -138,24 +140,47 @@ impl InstanceHandle {
     /// Navigate this instance's isolated browser to `url` with an optional
     /// wall-clock `timeout`.
     ///
-    /// - When `timeout` is `Some(Duration::ZERO)`, returns
-    ///   [`HostError::InvalidConfig`] immediately.
-    /// - When `timeout` elapses, the worker thread cancels the in-flight
-    ///   navigation future (closing stalled sockets and unwinding V8 via the
-    ///   navigation budget) and returns [`HostError::Timeout`], leaving the
-    ///   instance ready for the next command with zero head-of-line blocking.
-    /// - Dropping the returned future before completion also cancels the
-    ///   in-flight navigation on the worker thread.
+    /// Equivalent to [`Self::navigate_with_options`] with `wait = None`.
     pub async fn navigate_with_timeout(
         &self,
         url: &str,
         max_iter: u8,
         timeout: Option<Duration>,
     ) -> Result<PageSnapshot, HostError> {
+        self.navigate_with_options(url, max_iter, timeout, None)
+            .await
+    }
+
+    /// Navigate this instance's isolated browser to `url` with an optional
+    /// wall-clock `timeout` and optional post-navigation [`SpaWaitOptions`].
+    ///
+    /// - When `timeout` is `Some(Duration::ZERO)`, returns
+    ///   [`HostError::InvalidConfig`] immediately.
+    /// - When `wait` contains an empty/whitespace-only `wait_for_selector` or
+    ///   `wait_for_function`, or `wait_for_network_idle_ms == Some(0)`, returns
+    ///   [`HostError::InvalidConfig`] immediately.
+    /// - When `timeout` elapses (or an explicit SPA wait predicate expires
+    ///   without matching), the worker thread cancels the in-flight navigation
+    ///   future (closing stalled sockets, aborting any SPA wait polling, and
+    ///   unwinding V8 via the navigation budget) and returns
+    ///   [`HostError::Timeout`], leaving the instance ready for the next
+    ///   command with zero head-of-line blocking.
+    /// - Dropping the returned future before completion also cancels the
+    ///   in-flight navigation and SPA wait on the worker thread.
+    pub async fn navigate_with_options(
+        &self,
+        url: &str,
+        max_iter: u8,
+        timeout: Option<Duration>,
+        wait: Option<SpaWaitOptions>,
+    ) -> Result<PageSnapshot, HostError> {
         if timeout == Some(Duration::ZERO) {
             return Err(HostError::InvalidConfig(
                 "navigation timeout must be greater than zero".into(),
             ));
+        }
+        if let Some(ref opts) = wait {
+            validate_spa_wait_options(opts)?;
         }
         let (reply, rx) = oneshot::channel();
         self.tx
@@ -163,6 +188,7 @@ impl InstanceHandle {
                 url: url.to_string(),
                 max_iter,
                 timeout,
+                wait,
                 reply,
             })
             .map_err(|_| HostError::Disconnected)?;
@@ -301,4 +327,31 @@ impl Drop for InstanceHandle {
             }
         }
     }
+}
+
+fn validate_spa_wait_options(opts: &SpaWaitOptions) -> Result<(), HostError> {
+    if opts
+        .wait_for_selector
+        .as_deref()
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        return Err(HostError::InvalidConfig(
+            "wait_for_selector must not be empty".into(),
+        ));
+    }
+    if opts
+        .wait_for_function
+        .as_deref()
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        return Err(HostError::InvalidConfig(
+            "wait_for_function must not be empty".into(),
+        ));
+    }
+    if opts.wait_for_network_idle_ms == Some(0) {
+        return Err(HostError::InvalidConfig(
+            "wait_for_network_idle_ms must be greater than zero".into(),
+        ));
+    }
+    Ok(())
 }

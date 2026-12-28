@@ -209,6 +209,15 @@ pub struct NavigateRequest {
     /// When omitted, falls back to `ServerConfig::default_nav_timeout_ms`.
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// Optional CSS selector to wait for (`document.querySelector(sel) !== null`) after initial load.
+    #[serde(default)]
+    pub wait_for_selector: Option<String>,
+    /// Optional JavaScript expression to poll until truthy after initial load.
+    #[serde(default)]
+    pub wait_for_function: Option<String>,
+    /// Optional network/script idle quiet window in milliseconds (`1..=30000`).
+    #[serde(default)]
+    pub wait_for_network_idle_ms: Option<u64>,
 }
 
 /// Response body for `POST /api/v1/instances/{id}/navigate` and WebSocket `page.navigate`.

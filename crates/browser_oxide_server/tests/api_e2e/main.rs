@@ -19,11 +19,14 @@
 //! 4. Navigation timeouts (`timeout_ms` -> HTTP 504 / WS `navigation_timeout`), zero
 //!    head-of-line blocking after timeouts, and non-blocking `DELETE /instances/{id}`
 //!    cancelling an in-flight stalled navigation.
+//! 5. SPA hydration wait primitives (`wait_for_selector`, `wait_for_function`,
+//!    `wait_for_network_idle_ms`) over REST and WebSocket, validation, and timeout recovery.
 
 mod auth_tests;
 #[cfg(feature = "debug")]
 mod debug_tests;
 mod fixtures;
 mod rest_tests;
+mod spa_tests;
 mod timeout_tests;
 mod ws_tests;

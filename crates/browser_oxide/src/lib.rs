@@ -28,6 +28,7 @@ mod page;
 #[cfg(feature = "debug")]
 pub mod page_diagnostics;
 mod page_persistence;
+pub mod page_spa;
 pub mod parallel;
 pub mod pool;
 mod script_runner;
@@ -41,6 +42,7 @@ pub use page_diagnostics::{
     ConsoleLogEntry, DiagnosticsSnapshot, DomStats, FetchLogEntry, LayoutBoxEntry,
     ViewportDiagnostics,
 };
+pub use page_spa::SpaWaitOptions;
 pub use parallel::{NavigateResult, ParallelPager};
 pub use pool::PagePool;
 pub use profile_store::{

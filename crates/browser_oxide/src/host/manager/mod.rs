@@ -30,6 +30,7 @@ use crate::net::proxy::ProxyConfig;
 use crate::net::HttpClient;
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
+use crate::page_spa::SpaWaitOptions;
 use crate::profile_store::{
     FsProfileStore, PersistedState, ProfileStorageBackend, ProfileStoreError,
 };
@@ -468,8 +469,26 @@ impl InstanceManager {
         max_iter: u8,
         timeout: Option<Duration>,
     ) -> Result<PageSnapshot, HostError> {
+        self.navigate_with_options(instance_id, url, max_iter, timeout, None)
+            .await
+    }
+
+    /// Navigate `instance_id` to `url` with an optional wall-clock `timeout`
+    /// and optional post-navigation [`SpaWaitOptions`].
+    ///
+    /// Timeout (`HostError::Timeout`), caller future drop, and
+    /// [`Self::destroy_instance`] cleanly cancel both the navigation and any
+    /// active SPA wait phase with zero head-of-line blocking.
+    pub async fn navigate_with_options(
+        &self,
+        instance_id: &str,
+        url: &str,
+        max_iter: u8,
+        timeout: Option<Duration>,
+        wait: Option<SpaWaitOptions>,
+    ) -> Result<PageSnapshot, HostError> {
         self.require_instance(instance_id)?
-            .navigate_with_timeout(url, max_iter, timeout)
+            .navigate_with_options(url, max_iter, timeout, wait)
             .await
     }
 
