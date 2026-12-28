@@ -1807,33 +1807,14 @@
                 // pending message — same correctness, no perpetual
                 // pinning.
                 const self = this;
-                const _drainOnce = () => {
-                    if (!self._id) return;
-                    _wops.op_worker_await_message(self._id).then((raw) => {
-                        if (!raw || !self._id) return; // worker died
-                        const deserializer =
-                            _browser_oxide && _browser_oxide.deserializeFromWire;
-                        let payload = null;
-                        try { payload = JSON.parse(raw); }
-                        catch (e) { return _drainOnce(); }
-                        const data = deserializer
-                            ? deserializer(payload && payload.data)
-                            : payload && payload.data;
-                        const event = {
-                            type: 'message',
-                            data,
-                            origin: '',
-                            lastEventId: '',
-                            source: null,
-                            ports: [],
-                            timeStamp: Date.now(),
-                        };
-                        try { self._fireEvent('message', event); }
-                        catch (_) {}
-                        _drainOnce(); // chain next await
-                    }).catch(() => {});
-                };
-                _drainOnce();
+                if (_bo && typeof _bo.__awaitWorkerMessages === 'function') {
+                    _bo.__awaitWorkerMessages(() => self._id, (data) => {
+                        self._fireEvent('message', {
+                            type: 'message', data, origin: '', lastEventId: '',
+                            source: null, ports: [], timeStamp: Date.now(),
+                        });
+                    });
+                }
             }
 
             _fireEvent(type, event) {

@@ -501,3 +501,69 @@ async fn shared_worker_onconnect_and_port_roundtrip() {
     assert_eq!(v["nameBrandCheck"], "TypeError", "{v}");
     assert_eq!(v["pathname"], "/sw.js", "{v}");
 }
+
+#[tokio::test]
+async fn idle_unclosed_worker_and_shared_worker_do_not_pin_event_loop() {
+    let html = r#"<!DOCTYPE html>
+<html><body>
+<div id="status">mounted</div>
+<script>
+    const idleW = new Worker(URL.createObjectURL(
+        new Blob(['self.onmessage = (e) => self.postMessage("w:" + e.data);'], { type: 'text/javascript' })
+    ));
+    const idleSW = new SharedWorker(URL.createObjectURL(
+        new Blob(['self.onconnect = (e) => { const p = e.ports[0]; p.onmessage = (ev) => p.postMessage("sw:" + ev.data); p.start(); };'], { type: 'text/javascript' })
+    ));
+    idleSW.port.start();
+    window.__idleW = idleW;
+    window.__idleSW = idleSW;
+    window.__lateReplies = [];
+    idleW.onmessage = (e) => window.__lateReplies.push(e.data);
+    idleSW.port.onmessage = (e) => window.__lateReplies.push(e.data);
+</script>
+</body></html>"#;
+
+    let started = std::time::Instant::now();
+    let mut page = tokio::time::timeout(
+        Duration::from_secs(4),
+        Page::from_html(html, Some(presets::chrome_160_windows())),
+    )
+    .await
+    .expect("Page::from_html must not time out with idle unclosed Worker + SharedWorker")
+    .expect("Page::from_html succeeded");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "idle workers pinned Page::from_html for {elapsed:?}"
+    );
+    assert_eq!(
+        page.evaluate("document.getElementById('status').textContent")
+            .unwrap(),
+        "mounted"
+    );
+
+    // Even after both background awaits have been unref'ed, posting a late
+    // message must still be delivered cleanly when the event loop drains.
+    page.evaluate(
+        "window.__idleW.postMessage('late1'); window.__idleSW.port.postMessage('late2');",
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut replies = String::new();
+    while std::time::Instant::now() < deadline {
+        let _ = page
+            .evaluate_async("void 0", Duration::from_millis(80))
+            .await;
+        replies = page
+            .evaluate("JSON.stringify(window.__lateReplies.slice().sort())")
+            .unwrap();
+        if replies == r#"["sw:late2","w:late1"]"# {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        replies, r#"["sw:late2","w:late1"]"#,
+        "unref'ed workers must still deliver late replies"
+    );
+}

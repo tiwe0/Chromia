@@ -16,6 +16,10 @@
     const _setCurrentScript = _domInternal._setCurrentScript;
     const _addDynamicStylesheet = _domInternal._addDynamicStylesheet;
     const _wops = (typeof Deno !== "undefined" && Deno.core && Deno.core.ops) || null;
+    const _unrefOp = (typeof Deno !== "undefined" && Deno.core && typeof Deno.core.unrefOpPromise === "function")
+        ? Deno.core.unrefOpPromise
+        : null;
+    const _bgSetTimeout = typeof globalThis.__bgSetTimeout === "function" ? globalThis.__bgSetTimeout : null;
     const _maskFn = typeof globalThis._maskFunction === "function" ? globalThis._maskFunction : null;
 
     if (!globalThis._browser_oxide) {
@@ -245,6 +249,44 @@
         return "";
     }
 
+    // Await messages from a Worker / SharedWorker without pinning the event loop
+    // forever when a long-lived background worker goes idle: keep the op ref'ed
+    // for 250ms so freshly spawned workers and active turns complete inside
+    // `evaluate_async`, then unref via `Deno.core.unrefOpPromise` (unless
+    // `__keepLongTimersRefed` is active for challenge pages).
+    function _awaitWorkerMessages(getId, onData) {
+        const drainOnce = () => {
+            const id = getId();
+            if (!id || !_wops || typeof _wops.op_worker_await_message !== "function") return;
+            const p = _wops.op_worker_await_message(id);
+            let settled = false;
+            if (_unrefOp && !globalThis.__keepLongTimersRefed) {
+                const unrefLater = () => {
+                    if (!settled && !globalThis.__keepLongTimersRefed) {
+                        try { _unrefOp(p); } catch (_) {}
+                    }
+                };
+                if (_bgSetTimeout) {
+                    _bgSetTimeout(unrefLater, 250);
+                } else {
+                    try { _unrefOp(p); } catch (_) {}
+                }
+            }
+            p.then((raw) => {
+                settled = true;
+                if (!raw || !getId()) return;
+                let parsed = null;
+                try { parsed = JSON.parse(raw); } catch (_) { return drainOnce(); }
+                const data = typeof _bo.deserializeFromWire === "function"
+                    ? _bo.deserializeFromWire(parsed && parsed.data)
+                    : (parsed && parsed.data);
+                try { onData(data); } catch (_) {}
+                drainOnce();
+            }).catch(() => { settled = true; });
+        };
+        drainOnce();
+    }
+
     function _initSharedWorker(sw, scriptURL, options) {
         const resolvedUrl = _resolveWorkerUrl(scriptURL);
         const name = typeof options === "string"
@@ -327,24 +369,14 @@
             try { _wops.op_worker_post_to_worker(wid, payload); } catch (_) {}
         };
 
-        const drainOnce = () => {
-            if (!wid) return;
-            _wops.op_worker_await_message(wid).then((raw) => {
-                if (!raw || !wid) return;
-                let parsed = null;
-                try { parsed = JSON.parse(raw); } catch (_) { return drainOnce(); }
-                const data = typeof _bo.deserializeFromWire === "function"
-                    ? _bo.deserializeFromWire(parsed && parsed.data)
-                    : (parsed && parsed.data);
-                try { bridgePort.postMessage(data); } catch (_) {}
-                drainOnce();
-            }).catch(() => {});
-        };
-        drainOnce();
+        _awaitWorkerMessages(() => wid, (data) => {
+            try { bridgePort.postMessage(data); } catch (_) {}
+        });
     }
 
     _bo.__resolveWorkerUrl = _resolveWorkerUrl;
     _bo.__resolveWorkerScript = _resolveWorkerScript;
+    _bo.__awaitWorkerMessages = _awaitWorkerMessages;
     _bo.__initSharedWorker = _initSharedWorker;
 
     // Warm-reuse reset hook invoked by dom_bootstrap.js:__resetDomRegistries()
