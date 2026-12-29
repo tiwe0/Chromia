@@ -327,6 +327,10 @@ pub(super) fn fire_move_pair(
 }
 
 pub(super) fn fire_scroll_step(scope: &mut v8::PinScope, delta_y: f64) {
+    fire_scroll_step_xy(scope, 0.0, delta_y);
+}
+
+pub(super) fn fire_scroll_step_xy(scope: &mut v8::PinScope, delta_x: f64, delta_y: f64) {
     let Some((doc, _body)) = get_doc_and_body(scope) else {
         return;
     };
@@ -336,17 +340,20 @@ pub(super) fn fire_scroll_step(scope: &mut v8::PinScope, delta_y: f64) {
     set_bool(scope, wheel_init, "bubbles", true);
     set_bool(scope, wheel_init, "cancelable", true);
     set_val(scope, wheel_init, "view", global.into());
+    set_f64(scope, wheel_init, "deltaX", delta_x);
     set_f64(scope, wheel_init, "deltaY", delta_y);
     set_i32(scope, wheel_init, "deltaMode", 0);
 
     if let Some(wev) = construct_event(scope, "WheelEvent", "wheel", wheel_init) {
         dispatch_trusted(scope, doc, wev);
+        dispatch_trusted(scope, global, wev);
     }
 
     if let Some(scroll_by) = get_prop(scope, global, "scrollBy")
         .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
     {
         let opts = v8::Object::new(scope);
+        set_f64(scope, opts, "left", delta_x);
         set_f64(scope, opts, "top", delta_y);
         set_str(scope, opts, "behavior", "instant");
         v8::tc_scope!(let tc, scope);
@@ -359,7 +366,7 @@ pub(super) fn fire_scroll_step(scope: &mut v8::PinScope, delta_y: f64) {
     if let Some(win_scroll) = new_event(scope, "scroll", false, false) {
         dispatch_trusted(scope, global, win_scroll);
     }
-    record_scroll_entry(scope, delta_y as i32);
+    record_scroll_entry(scope, delta_y.round() as i32);
 }
 
 pub(super) fn schedule_bg_timeout(

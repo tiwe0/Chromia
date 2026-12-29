@@ -426,14 +426,26 @@ async fn execute_method(
             to_json_value(snap)
         }
 
-        other => Err(ApiError::bad_request(
-            "unknown_method",
-            format!("unknown WebSocket method '{other}'"),
-        )),
+        other => {
+            if let Some(res) = crate::ws_interact::dispatch_interact_method(
+                state,
+                bound_instance_id,
+                other,
+                params,
+            )
+            .await
+            {
+                return res;
+            }
+            Err(ApiError::bad_request(
+                "unknown_method",
+                format!("unknown WebSocket method '{other}'"),
+            ))
+        }
     }
 }
 
-fn parse_params<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, ApiError> {
+pub(crate) fn parse_params<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, ApiError> {
     let normalized = if params.is_null() {
         Value::Object(serde_json::Map::new())
     } else {
@@ -443,11 +455,11 @@ fn parse_params<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, ApiE
         .map_err(|e| ApiError::bad_request("invalid_params", format!("invalid params: {e}")))
 }
 
-fn to_json_value<T: serde::Serialize>(val: T) -> Result<Value, ApiError> {
+pub(crate) fn to_json_value<T: serde::Serialize>(val: T) -> Result<Value, ApiError> {
     serde_json::to_value(val).map_err(|e| ApiError::internal(format!("serialization error: {e}")))
 }
 
-fn resolve_instance_id(
+pub(crate) fn resolve_instance_id(
     bound_instance_id: Option<&str>,
     param_instance_id: Option<&str>,
 ) -> Result<String, ApiError> {
@@ -466,7 +478,7 @@ fn resolve_instance_id(
     }
 }
 
-fn require_tab_id(tab_id: Option<&str>) -> Result<String, ApiError> {
+pub(crate) fn require_tab_id(tab_id: Option<&str>) -> Result<String, ApiError> {
     tab_id
         .map(str::trim)
         .filter(|s| !s.is_empty())

@@ -290,7 +290,7 @@ impl InstanceHandle {
         }
     }
 
-    fn active_tab(&self) -> Option<Arc<TabHandle>> {
+    pub(super) fn active_tab(&self) -> Option<Arc<TabHandle>> {
         let state = self.inner.state.read().unwrap_or_else(|e| e.into_inner());
         state
             .active_tab_id
@@ -299,7 +299,7 @@ impl InstanceHandle {
             .cloned()
     }
 
-    fn require_tab(&self, tab_id: &str) -> Result<Arc<TabHandle>, HostError> {
+    pub(super) fn require_tab(&self, tab_id: &str) -> Result<Arc<TabHandle>, HostError> {
         self.inner
             .state
             .read()

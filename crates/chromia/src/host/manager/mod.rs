@@ -14,8 +14,10 @@
 
 mod coordinator;
 mod handle;
+mod handle_interact;
 mod tab_handle;
 mod tab_worker;
+mod tab_worker_interact;
 mod types;
 
 use std::collections::{HashMap, HashSet};
@@ -395,7 +397,10 @@ impl InstanceManager {
             .cloned()
     }
 
-    fn require_instance(&self, instance_id: &str) -> Result<Arc<InstanceHandle>, HostError> {
+    pub(super) fn require_instance(
+        &self,
+        instance_id: &str,
+    ) -> Result<Arc<InstanceHandle>, HostError> {
         self.inner
             .state
             .read()

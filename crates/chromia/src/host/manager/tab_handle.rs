@@ -12,6 +12,10 @@ use crate::host::manager::types::TabInfo;
 use crate::host::{HostError, PageSnapshot};
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
+use crate::page_interact::{
+    ClickOptions, ClickResult, ScrollOptions, ScrollResult, TypeOptions, TypeResult,
+    WaitForOptions, WaitForResult,
+};
 use crate::page_spa::SpaWaitOptions;
 use crate::tab_context::TabInbox;
 
@@ -82,6 +86,22 @@ pub(super) enum TabCmd {
         await_promise: bool,
         timeout: Option<Duration>,
         reply: oneshot::Sender<Result<String, HostError>>,
+    },
+    Click {
+        opts: ClickOptions,
+        reply: oneshot::Sender<Result<ClickResult, HostError>>,
+    },
+    TypeText {
+        opts: TypeOptions,
+        reply: oneshot::Sender<Result<TypeResult, HostError>>,
+    },
+    Scroll {
+        opts: ScrollOptions,
+        reply: oneshot::Sender<Result<ScrollResult, HostError>>,
+    },
+    WaitFor {
+        opts: WaitForOptions,
+        reply: oneshot::Sender<Result<WaitForResult, HostError>>,
     },
     Content {
         reply: oneshot::Sender<Result<String, HostError>>,
@@ -259,6 +279,43 @@ impl TabHandle {
                 timeout,
                 reply,
             })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Click an element matching `opts.selector` on this tab's live page.
+    pub async fn click(&self, opts: ClickOptions) -> Result<ClickResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::Click { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Type text into an element matching `opts.selector` on this tab's live page.
+    pub async fn type_text(&self, opts: TypeOptions) -> Result<TypeResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::TypeText { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Scroll the window or a target element on this tab's live page.
+    pub async fn scroll(&self, opts: ScrollOptions) -> Result<ScrollResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::Scroll { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Wait for a selector, JS predicate, and/or network idle window on this
+    /// tab's live page without destroying the page on timeout.
+    pub async fn wait_for(&self, opts: WaitForOptions) -> Result<WaitForResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::WaitFor { opts, reply })
             .map_err(|_| HostError::Disconnected)?;
         rx.await.map_err(|_| HostError::Disconnected)?
     }

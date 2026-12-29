@@ -13,6 +13,7 @@ pub mod presets;
 pub mod routes;
 pub mod types;
 pub mod ws;
+mod ws_interact;
 
 use crate::auth::{AuthConfig, require_bearer_auth};
 pub use crate::config::{CliAction, ConfigError, ServerConfig};
@@ -149,6 +150,16 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::evaluate_instance),
         )
         .route("/api/v1/instances/{id}/query", post(routes::query_instance))
+        .route("/api/v1/instances/{id}/click", post(routes::click_instance))
+        .route("/api/v1/instances/{id}/type", post(routes::type_instance))
+        .route(
+            "/api/v1/instances/{id}/scroll",
+            post(routes::scroll_instance),
+        )
+        .route(
+            "/api/v1/instances/{id}/wait_for",
+            post(routes::wait_for_instance),
+        )
         .route(
             "/api/v1/instances/{id}/state",
             get(routes::export_instance_state),
@@ -185,6 +196,22 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/instances/{id}/tabs/{tab_id}/query",
             post(routes::query_tab),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/click",
+            post(routes::click_tab),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/type",
+            post(routes::type_tab),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/scroll",
+            post(routes::scroll_tab),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/wait_for",
+            post(routes::wait_for_tab),
         );
 
     #[cfg(feature = "debug")]

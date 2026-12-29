@@ -17,6 +17,8 @@
 //! - Trusted event minting calls `webidl::events::mark_event_trusted` directly
 //!   in Rust without exposing any page-reachable global minter.
 
+pub(crate) mod actions;
+mod actions_dom;
 mod events;
 
 use crate::js_runtime::webidl::builder::{
@@ -59,17 +61,23 @@ impl HumanizeState {
         }
     }
 
-    fn next_unit(&mut self) -> f64 {
+    pub(super) fn next_unit(&mut self) -> f64 {
         self.rng.random::<f64>()
     }
 
-    fn next_profile(&mut self, wpm: f32) -> BehaviorProfile {
+    pub(super) fn next_profile(&mut self, wpm: f32) -> BehaviorProfile {
         BehaviorProfile {
             seed: self.rng.random::<u64>(),
             typing_wpm_mean: wpm,
             ..BehaviorProfile::default()
         }
     }
+}
+
+pub(super) fn ensure_humanize_state(
+    scope: &mut v8::PinScope,
+) -> Option<std::rc::Rc<std::cell::RefCell<HumanizeState>>> {
+    WebIdlStore::clone_module_rc(scope, HumanizeState::new)
 }
 
 pub(super) fn current_generation(scope: &v8::PinScope) -> u64 {
@@ -486,6 +494,17 @@ pub fn install(scope: &mut v8::PinScope) {
     bind_focusin_listener(scope, doc);
     seed_historical_coords(scope);
     run_cycle(scope, generation);
+}
+
+/// Quiesce pending ambient background humanizer timers (`move_tick_cb`,
+/// `scroll_tick_cb`, `cycle_tick_cb`, `key_tick_cb`) by advancing the
+/// monotonic cycle generation in O(1), while preserving `last_pos`, `t0_ms`,
+/// the recorded behavioral tap, and the `focusin` binding.
+pub(crate) fn pause_ambient_cycle(scope: &mut v8::PinScope) {
+    if let Some(rc) = WebIdlStore::try_clone_module_rc::<HumanizeState>(scope) {
+        let mut st = rc.borrow_mut();
+        st.generation = st.generation.wrapping_add(1);
+    }
 }
 
 /// Reset the per-page humanizer tap buffer (`globalThis.__bo_input_events`),

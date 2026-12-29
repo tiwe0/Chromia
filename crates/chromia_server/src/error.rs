@@ -195,6 +195,12 @@ impl From<HostError> for ApiError {
             HostError::EvaluateTimeout(msg) => {
                 Self::gateway_timeout("evaluate_timeout", redact_proxy_urls_in_text(&msg))
             }
+            HostError::ElementNotFound(msg) => {
+                Self::not_found("element_not_found", redact_proxy_urls_in_text(&msg))
+            }
+            HostError::WaitTimeout(msg) => {
+                Self::gateway_timeout("wait_timeout", redact_proxy_urls_in_text(&msg))
+            }
             HostError::Cancelled => Self::conflict(
                 "navigation_cancelled",
                 "navigation cancelled because the instance was destroyed or the request was aborted",
@@ -412,5 +418,17 @@ mod tests {
         ));
         assert_eq!(eval_err.status(), StatusCode::GATEWAY_TIMEOUT);
         assert_eq!(eval_err.code(), "evaluate_timeout");
+
+        let not_found_err = ApiError::from(HostError::ElementNotFound(
+            "element '#missing' not found".to_string(),
+        ));
+        assert_eq!(not_found_err.status(), StatusCode::NOT_FOUND);
+        assert_eq!(not_found_err.code(), "element_not_found");
+
+        let wait_err = ApiError::from(HostError::WaitTimeout(
+            "wait_for timed out after 500ms".to_string(),
+        ));
+        assert_eq!(wait_err.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(wait_err.code(), "wait_timeout");
     }
 }

@@ -30,6 +30,7 @@ mod page;
 #[cfg(feature = "debug")]
 pub mod page_diagnostics;
 pub mod page_eval;
+pub mod page_interact;
 mod page_persistence;
 pub mod page_spa;
 mod page_verdict;
@@ -47,6 +48,11 @@ pub use page_diagnostics::{
     ViewportDiagnostics,
 };
 pub use page_eval::{DEFAULT_EVAL_TIMEOUT, is_eval_timeout_error};
+pub use page_interact::{
+    ClickOptions, ClickResult, DEFAULT_WAIT_FOR_TIMEOUT_MS, InteractError, MAX_INTERACT_TIMEOUT_MS,
+    MAX_TYPE_TEXT_LEN, MouseButton, ScrollOptions, ScrollResult, TypeOptions, TypeResult,
+    WaitForOptions, WaitForResult,
+};
 pub use page_spa::SpaWaitOptions;
 pub use parallel::{NavigateResult, ParallelPager};
 pub use pool::PagePool;

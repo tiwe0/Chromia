@@ -28,6 +28,7 @@ mod auth_tests;
 #[cfg(feature = "debug")]
 mod debug_tests;
 mod fixtures;
+mod interact_tests;
 mod proxy_tests;
 mod rest_tests;
 mod spa_tests;

@@ -94,6 +94,52 @@ impl Drop for V8DeadlineWatcher {
     }
 }
 
+/// Scoped RAII guard wrapping [`V8DeadlineWatcher`] for discrete interaction
+/// actions (`click`, `type_text`, `scroll`). Stops/joins the watcher and calls
+/// `cancel_terminate_execution()` on both normal completion and async drop
+/// without poisoning `InternalPageState.js_terminated`.
+pub(crate) struct V8ActionGuard {
+    watcher: Option<V8DeadlineWatcher>,
+    isolate: deno_core::v8::IsolateHandle,
+}
+
+impl V8ActionGuard {
+    pub(crate) fn new(isolate: deno_core::v8::IsolateHandle, deadline: Duration) -> Self {
+        let watcher = V8DeadlineWatcher::new(isolate.clone(), deadline);
+        Self {
+            watcher: Some(watcher),
+            isolate,
+        }
+    }
+
+    pub(crate) fn was_fired(&self) -> bool {
+        self.watcher
+            .as_ref()
+            .is_some_and(V8DeadlineWatcher::was_fired)
+    }
+
+    pub(crate) fn finish(mut self) -> bool {
+        let fired = self
+            .watcher
+            .take()
+            .is_some_and(V8DeadlineWatcher::stop_and_was_fired);
+        if fired {
+            self.isolate.cancel_terminate_execution();
+        }
+        fired
+    }
+}
+
+impl Drop for V8ActionGuard {
+    fn drop(&mut self) {
+        if let Some(w) = self.watcher.take()
+            && w.stop_and_was_fired()
+        {
+            self.isolate.cancel_terminate_execution();
+        }
+    }
+}
+
 /// Default wall-clock budget for [`Page::wait_for_spa`] when the caller did not
 /// supply an explicit navigation budget.
 pub const DEFAULT_SPA_WAIT_BUDGET: Duration = Duration::from_secs(15);
@@ -415,6 +461,19 @@ impl Page {
         opts: &SpaWaitOptions,
         budget: Duration,
     ) -> Result<(), deno_core::error::AnyError> {
+        self.wait_for_spa_inner(opts, budget, false).await
+    }
+
+    /// Internal SPA wait driver. When `strict_network_idle` is `true` (used by
+    /// [`Page::wait_for`]), budget expiry with an unsatisfied
+    /// `wait_for_network_idle_ms` returns an explicit timeout error instead of
+    /// falling back to `Ok(())`.
+    pub(crate) async fn wait_for_spa_inner(
+        &mut self,
+        opts: &SpaWaitOptions,
+        budget: Duration,
+        strict_network_idle: bool,
+    ) -> Result<(), deno_core::error::AnyError> {
         // Keep the thread-local active document URL aligned with this page so
         // dynamic `import(...)` never resolves against a sibling `Page` on the
         // same OS thread.
@@ -489,13 +548,24 @@ impl Page {
                     Some(expr) => check_function_ready(&mut self.event_loop, expr),
                     None => true,
                 };
-                if opts.has_explicit_predicate() && (!final_selector_ok || !final_fn_ok) {
+                let final_net_ok = match opts.wait_for_network_idle_ms {
+                    Some(idle_ms) => idle_since
+                        .is_some_and(|since| since.elapsed() >= Duration::from_millis(idle_ms)),
+                    None => true,
+                };
+                let failed_explicit =
+                    opts.has_explicit_predicate() && (!final_selector_ok || !final_fn_ok);
+                let failed_strict_net = strict_network_idle && !final_net_ok;
+                if failed_explicit || failed_strict_net {
                     let mut missing = Vec::new();
                     if !final_selector_ok && let Some(sel) = &opts.wait_for_selector {
                         missing.push(format!("selector '{sel}'"));
                     }
                     if !final_fn_ok {
                         missing.push("wait_for_function".to_string());
+                    }
+                    if failed_strict_net && let Some(ms) = opts.wait_for_network_idle_ms {
+                        missing.push(format!("network_idle({ms}ms)"));
                     }
                     break Err(deno_core::error::AnyError::msg(format!(
                         "navigation timed out after {}ms (SPA wait condition not met: {})",

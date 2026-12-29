@@ -3,12 +3,14 @@
 #[cfg(feature = "debug")]
 pub mod debug;
 pub mod instances;
+pub mod interact;
 pub mod profiles;
 #[cfg(feature = "debug")]
 pub mod sanitize;
 pub mod tabs;
 
 pub use instances::*;
+pub use interact::*;
 pub use profiles::*;
 pub use tabs::*;
 

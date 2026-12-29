@@ -26,6 +26,11 @@ pub mod manager;
 
 #[cfg(feature = "debug")]
 pub use crate::page_diagnostics::DiagnosticsSnapshot;
+pub use crate::page_interact::{
+    ClickOptions, ClickResult, DEFAULT_WAIT_FOR_TIMEOUT_MS, InteractError, MAX_INTERACT_TIMEOUT_MS,
+    MAX_TYPE_TEXT_LEN, MouseButton, ScrollOptions, ScrollResult, TypeOptions, TypeResult,
+    WaitForOptions, WaitForResult,
+};
 pub use crate::page_spa::SpaWaitOptions;
 pub use crate::stealth::{self, StealthProfile};
 pub use manager::{
@@ -81,12 +86,27 @@ pub enum HostError {
     Timeout(String),
     #[error("{0}")]
     EvaluateTimeout(String),
+    #[error("{0}")]
+    ElementNotFound(String),
+    #[error("{0}")]
+    WaitTimeout(String),
     #[error("operation cancelled")]
     Cancelled,
     #[error("tab not found: {0}")]
     TabNotFound(String),
     #[error("max concurrent tabs reached ({0})")]
     TooManyTabs(usize),
+}
+
+impl From<InteractError> for HostError {
+    fn from(err: InteractError) -> Self {
+        match err {
+            InteractError::InvalidOptions(msg) => Self::InvalidConfig(msg),
+            InteractError::ElementNotFound(msg) => Self::ElementNotFound(msg),
+            InteractError::WaitTimeout(msg) => Self::WaitTimeout(msg),
+            InteractError::Engine(msg) => Self::Engine(msg),
+        }
+    }
 }
 
 enum Cmd {
@@ -98,11 +118,29 @@ enum Cmd {
     },
     Evaluate {
         js: String,
+        await_promise: bool,
+        timeout: Option<std::time::Duration>,
         reply: Sender<Result<String, HostError>>,
     },
     QueryText {
         selector: String,
         reply: Sender<Result<Option<String>, HostError>>,
+    },
+    Click {
+        opts: ClickOptions,
+        reply: Sender<Result<ClickResult, HostError>>,
+    },
+    TypeText {
+        opts: TypeOptions,
+        reply: Sender<Result<TypeResult, HostError>>,
+    },
+    Scroll {
+        opts: ScrollOptions,
+        reply: Sender<Result<ScrollResult, HostError>>,
+    },
+    WaitFor {
+        opts: WaitForOptions,
+        reply: Sender<Result<WaitForResult, HostError>>,
     },
     Shutdown,
 }
@@ -158,12 +196,30 @@ impl EngineHandle {
 
     /// Evaluate JS against the page from the most recent `navigate`.
     pub fn evaluate(&self, js: &str) -> Result<String, HostError> {
+        self.evaluate_with_options(js, false, None)
+    }
+
+    /// Evaluate JS with optional Promise awaiting and timeout against the
+    /// current page.
+    pub fn evaluate_with_options(
+        &self,
+        js: &str,
+        await_promise: bool,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<String, HostError> {
+        if timeout == Some(std::time::Duration::ZERO) {
+            return Err(HostError::InvalidConfig(
+                "evaluate timeout must be greater than 0".to_string(),
+            ));
+        }
         let (reply, rx) = channel();
         self.tx
             .lock()
             .map_err(|_| HostError::Disconnected)?
             .send(Cmd::Evaluate {
                 js: js.to_string(),
+                await_promise,
+                timeout,
                 reply,
             })
             .map_err(|_| HostError::Disconnected)?;
@@ -180,6 +236,50 @@ impl EngineHandle {
                 selector: selector.to_string(),
                 reply,
             })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.recv().map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Click an element on the current page via the native Rust Σ-Λ driver.
+    pub fn click(&self, opts: ClickOptions) -> Result<ClickResult, HostError> {
+        let (reply, rx) = channel();
+        self.tx
+            .lock()
+            .map_err(|_| HostError::Disconnected)?
+            .send(Cmd::Click { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.recv().map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Type text into an element on the current page via the native Rust Σ-Λ driver.
+    pub fn type_text(&self, opts: TypeOptions) -> Result<TypeResult, HostError> {
+        let (reply, rx) = channel();
+        self.tx
+            .lock()
+            .map_err(|_| HostError::Disconnected)?
+            .send(Cmd::TypeText { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.recv().map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Scroll the window or a container element on the current page.
+    pub fn scroll(&self, opts: ScrollOptions) -> Result<ScrollResult, HostError> {
+        let (reply, rx) = channel();
+        self.tx
+            .lock()
+            .map_err(|_| HostError::Disconnected)?
+            .send(Cmd::Scroll { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.recv().map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Wait for a CSS selector, JS predicate, or network idle on the current page.
+    pub fn wait_for(&self, opts: WaitForOptions) -> Result<WaitForResult, HostError> {
+        let (reply, rx) = channel();
+        self.tx
+            .lock()
+            .map_err(|_| HostError::Disconnected)?
+            .send(Cmd::WaitFor { opts, reply })
             .map_err(|_| HostError::Disconnected)?;
         rx.recv().map_err(|_| HostError::Disconnected)?
     }
@@ -241,11 +341,29 @@ fn engine_loop(rx: Receiver<Cmd>) {
                             };
                         let _ = reply.send(res);
                     }
-                    Cmd::Evaluate { js, reply } => {
+                    Cmd::Evaluate {
+                        js,
+                        await_promise,
+                        timeout,
+                        reply,
+                    } => {
                         let res = match current.as_mut() {
-                            Some(p) => p
+                            Some(p) if !await_promise && timeout.is_none() => p
                                 .evaluate(&js)
                                 .map_err(|e| HostError::Engine(e.to_string())),
+                            Some(p) => {
+                                let eval_timeout = timeout.unwrap_or(crate::DEFAULT_EVAL_TIMEOUT);
+                                p.evaluate_with_options(&js, await_promise, eval_timeout)
+                                    .await
+                                    .map_err(|e| {
+                                        let msg = e.to_string();
+                                        if crate::is_eval_timeout_error(&msg) {
+                                            HostError::EvaluateTimeout(msg)
+                                        } else {
+                                            HostError::Engine(msg)
+                                        }
+                                    })
+                            }
                             None => Err(HostError::NoPage),
                         };
                         let _ = reply.send(res);
@@ -253,6 +371,34 @@ fn engine_loop(rx: Receiver<Cmd>) {
                     Cmd::QueryText { selector, reply } => {
                         let res = match current.as_mut() {
                             Some(p) => Ok(p.text_of(&selector)),
+                            None => Err(HostError::NoPage),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    Cmd::Click { opts, reply } => {
+                        let res = match current.as_mut() {
+                            Some(p) => p.click(&opts).await.map_err(HostError::from),
+                            None => Err(HostError::NoPage),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    Cmd::TypeText { opts, reply } => {
+                        let res = match current.as_mut() {
+                            Some(p) => p.type_text(&opts).await.map_err(HostError::from),
+                            None => Err(HostError::NoPage),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    Cmd::Scroll { opts, reply } => {
+                        let res = match current.as_mut() {
+                            Some(p) => p.scroll(&opts).await.map_err(HostError::from),
+                            None => Err(HostError::NoPage),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    Cmd::WaitFor { opts, reply } => {
+                        let res = match current.as_mut() {
+                            Some(p) => p.wait_for(&opts).await.map_err(HostError::from),
                             None => Err(HostError::NoPage),
                         };
                         let _ = reply.send(res);

@@ -5,17 +5,24 @@
 //!
 //! Tools:
 //!   - `fetch_page`       — render a URL, return html/text + the challenge verdict
-//!   - `evaluate`         — render a URL, then run JS in the page realm
+//!   - `evaluate`         — run JS in the active page (optionally navigating first & awaiting Promises)
 //!   - `check_protection` — render a URL, report the anti-bot verdict + vendor tag
+//!   - `click`            — click a selector with native Σ-Λ human mouse motion
+//!   - `type`             — type text into an element with native keystroke timing
+//!   - `scroll`           — scroll the window or a container with inertia-curved wheel events
+//!   - `wait_for`         — wait for selector, JS predicate, and/or network idle
 //!
 //! Wire it into an MCP client (Claude Desktop / Code / Cursor):
 //! ```json
 //! { "mcpServers": { "chromia": { "command": "chromia-mcp" } } }
 //! ```
 
-use chromia::host::{EngineHandle, StealthProfile};
+mod tools_interact;
+
+use chromia::host::{EngineHandle, HostError, MAX_INTERACT_TIMEOUT_MS, StealthProfile};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+use std::time::Duration;
 
 const SERVER_NAME: &str = "chromia-mcp";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -88,14 +95,14 @@ fn initialize_result() -> Value {
     })
 }
 
-fn tools_list() -> Value {
+pub(crate) fn tools_list() -> Value {
     let url = json!({ "type": "string", "description": "Absolute URL to load" });
     let profile = json!({
         "type": "string",
         "description": "Browser identity: chrome (default, Chrome 160 macOS), firefox, iphone, pixel (Chrome 160 Pixel 9 Pro), or an explicit preset such as chrome_160_macos, chrome_160_windows, chrome_160_linux, chrome_160_ru, chrome_160_cn, chrome_160_de, chrome_160_jp, pixel_9_pro_chrome_160 (legacy chrome_148_* aliases also accepted)"
     });
-    json!({ "tools": [
-        {
+    let mut tools = vec![
+        json!({
             "name": "fetch_page",
             "description": "Render a URL with a real stealth browser engine (own TLS + V8, no Chromium) and return its content. Returns the honest challenge verdict so you know if the body is real content vs. a bot wall.",
             "inputSchema": {
@@ -107,21 +114,23 @@ fn tools_list() -> Value {
                 },
                 "required": ["url"]
             }
-        },
-        {
+        }),
+        json!({
             "name": "evaluate",
-            "description": "Render a URL, then run a JavaScript expression in the page realm and return its string result.",
+            "description": "Run a JavaScript expression in the page realm and return its string result. Optionally navigates to `url` first; omit `url` to evaluate on the currently loaded page.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "url": url,
                     "js": { "type": "string", "description": "JavaScript to evaluate in the page" },
-                    "profile": profile
+                    "profile": profile,
+                    "await_promise": { "type": "boolean", "description": "Await a returned Promise before returning (default: false)" },
+                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_INTERACT_TIMEOUT_MS, "description": "Optional evaluation timeout in ms (default: 30000 when await_promise is true)" }
                 },
-                "required": ["url", "js"]
+                "required": ["js"]
             }
-        },
-        {
+        }),
+        json!({
             "name": "check_protection",
             "description": "Render a URL and report whether it is behind an anti-bot wall and whether a real render got through. Returns the verdict (pass / thin-shell / edge-block / sensor-fail / challenge-incomplete), whether it is a challenge, and the rendered byte size.",
             "inputSchema": {
@@ -129,11 +138,13 @@ fn tools_list() -> Value {
                 "properties": { "url": url, "profile": profile },
                 "required": ["url"]
             }
-        }
-    ]})
+        }),
+    ];
+    tools.extend(tools_interact::interact_tool_schemas(&url, &profile));
+    json!({ "tools": tools })
 }
 
-fn profile_from_name(name: Option<&str>) -> StealthProfile {
+pub(crate) fn profile_from_name(name: Option<&str>) -> StealthProfile {
     use chromia::host::stealth::presets;
     let normalized = name
         .unwrap_or("chrome")
@@ -177,29 +188,37 @@ fn profile_from_name(name: Option<&str>) -> StealthProfile {
 }
 
 /// Wrap a tool's text payload in the MCP `content` envelope.
-fn tool_text(id: Value, text: String) -> Value {
+pub(crate) fn tool_text(id: Value, text: String) -> Value {
     rpc_ok(id, json!({ "content": [{ "type": "text", "text": text }] }))
 }
 
-fn tool_err(id: Value, msg: String) -> Value {
+pub(crate) fn tool_err(id: Value, msg: String) -> Value {
     rpc_ok(
         id,
         json!({ "content": [{ "type": "text", "text": msg }], "isError": true }),
     )
 }
 
-fn handle_tool_call(engine: &EngineHandle, id: Value, params: &Value) -> Value {
+pub(crate) fn handle_tool_call(engine: &EngineHandle, id: Value, params: &Value) -> Value {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-    let url = args.get("url").and_then(|u| u.as_str());
-    let profile = profile_from_name(args.get("profile").and_then(|p| p.as_str()));
 
-    let Some(url) = url else {
-        return tool_err(id, "missing required argument: url".into());
-    };
+    if let Some(resp) = tools_interact::handle_interact_tool(engine, id.clone(), name, &args) {
+        return resp;
+    }
+
+    let url = args
+        .get("url")
+        .and_then(|u| u.as_str())
+        .map(str::trim)
+        .filter(|u| !u.is_empty());
+    let profile = profile_from_name(args.get("profile").and_then(|p| p.as_str()));
 
     match name {
         "fetch_page" => {
+            let Some(url) = url else {
+                return tool_err(id, "missing required argument: url".into());
+            };
             let fmt = args
                 .get("format")
                 .and_then(|f| f.as_str())
@@ -226,28 +245,62 @@ fn handle_tool_call(engine: &EngineHandle, id: Value, params: &Value) -> Value {
             let Some(js) = args.get("js").and_then(|j| j.as_str()) else {
                 return tool_err(id, "missing required argument: js".into());
             };
-            if let Err(e) = engine.navigate(url, profile, 5) {
+            let await_promise = args
+                .get("await_promise")
+                .or_else(|| args.get("awaitPromise"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let timeout = match args.get("timeout_ms") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_u64() {
+                    Some(ms) if (1..=MAX_INTERACT_TIMEOUT_MS).contains(&ms) => {
+                        Some(Duration::from_millis(ms))
+                    }
+                    _ => {
+                        return tool_err(
+                            id,
+                            format!("timeout_ms must be in 1..={MAX_INTERACT_TIMEOUT_MS}"),
+                        );
+                    }
+                },
+            };
+            if let Some(target_url) = url
+                && let Err(e) = engine.navigate(target_url, profile, 5)
+            {
                 return tool_err(id, format!("navigation failed: {e}"));
             }
-            match engine.evaluate(js) {
+            let res = if await_promise || timeout.is_some() {
+                engine.evaluate_with_options(js, await_promise, timeout)
+            } else {
+                engine.evaluate(js)
+            };
+            match res {
                 Ok(r) => tool_text(id, r),
+                Err(HostError::EvaluateTimeout(msg)) => {
+                    tool_err(id, format!("evaluate_timeout: {msg}"))
+                }
                 Err(e) => tool_err(id, format!("evaluate failed: {e}")),
             }
         }
-        "check_protection" => match engine.navigate(url, profile, 5) {
-            Ok(s) => tool_text(
-                id,
-                json!({
-                    "url": s.url,
-                    "verdict": s.verdict,
-                    "is_challenge": s.is_challenge,
-                    "rendered_bytes": s.html.len(),
-                    "title": s.title,
-                })
-                .to_string(),
-            ),
-            Err(e) => tool_err(id, format!("navigation failed: {e}")),
-        },
+        "check_protection" => {
+            let Some(url) = url else {
+                return tool_err(id, "missing required argument: url".into());
+            };
+            match engine.navigate(url, profile, 5) {
+                Ok(s) => tool_text(
+                    id,
+                    json!({
+                        "url": s.url,
+                        "verdict": s.verdict,
+                        "is_challenge": s.is_challenge,
+                        "rendered_bytes": s.html.len(),
+                        "title": s.title,
+                    })
+                    .to_string(),
+                ),
+                Err(e) => tool_err(id, format!("navigation failed: {e}")),
+            }
+        }
         other => rpc_error(id, -32602, &format!("unknown tool: {other}")),
     }
 }

@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::host::manager::tab_handle::{ShutdownChannel, TabCmd, TabMetaSnapshot};
+use crate::host::manager::tab_worker_interact::{
+    InteractCtx, handle_click, handle_scroll, handle_type_text, handle_wait_for,
+};
 use crate::host::{HostError, PageSnapshot};
 use crate::net::HttpClient;
 use crate::net::proxy::redact_raw_proxy_url;
@@ -25,7 +28,7 @@ use crate::tab_context::{NavigateTabOutcome, TabContextBinding, TabInbox, TabNav
 /// Short bounded pump duration after draining cross-tab events on an idle tab
 /// so async microtasks or `event.source.postMessage(...)` replies flush
 /// promptly without pinning idle tabs.
-const CROSS_TAB_PUMP_BUDGET: Duration = Duration::from_millis(50);
+pub(super) const CROSS_TAB_PUMP_BUDGET: Duration = Duration::from_millis(50);
 
 /// Bounded wind-down grace granted ONLY after a navigation has already
 /// committed (`BeforeCommitHook` fired) and the outer timeout elapsed, allowing
@@ -371,6 +374,30 @@ pub(super) fn tab_thread_loop(
                             }
                         }
                     }
+                    TabCmd::Click { opts, reply } => {
+                        let ctx = InteractCtx::new(&client, &meta, &binding, &inbox, &shutdown);
+                        if handle_click(&mut current, &ctx, opts, reply).await {
+                            break 'outer;
+                        }
+                    }
+                    TabCmd::TypeText { opts, reply } => {
+                        let ctx = InteractCtx::new(&client, &meta, &binding, &inbox, &shutdown);
+                        if handle_type_text(&mut current, &ctx, opts, reply).await {
+                            break 'outer;
+                        }
+                    }
+                    TabCmd::Scroll { opts, reply } => {
+                        let ctx = InteractCtx::new(&client, &meta, &binding, &inbox, &shutdown);
+                        if handle_scroll(&mut current, &ctx, opts, reply).await {
+                            break 'outer;
+                        }
+                    }
+                    TabCmd::WaitFor { opts, reply } => {
+                        let ctx = InteractCtx::new(&client, &meta, &binding, &inbox, &shutdown);
+                        if handle_wait_for(&mut current, &ctx, opts, reply).await {
+                            break 'outer;
+                        }
+                    }
                     TabCmd::Content { reply } => {
                         let res = match current.as_mut() {
                             Some(page) => {
@@ -493,14 +520,14 @@ fn spawn_blank_task(
     })
 }
 
-async fn sync_http_cookies(page: &mut crate::Page, client: &HttpClient) {
+pub(super) async fn sync_http_cookies(page: &mut crate::Page, client: &HttpClient) {
     let url = page.url().to_string();
     if url.starts_with("http://") || url.starts_with("https://") {
         crate::page_persistence::sync_js_cookies_from_client(page.event_loop(), client, &url).await;
     }
 }
 
-async fn pump_cross_tab_events(
+pub(super) async fn pump_cross_tab_events(
     page: &mut crate::Page,
     meta: &RwLock<TabMetaSnapshot>,
     binding: &TabContextBinding,
@@ -540,7 +567,7 @@ fn snapshot_and_record(
     snap
 }
 
-fn refresh_live_meta(
+pub(super) fn refresh_live_meta(
     page: &mut crate::Page,
     meta: &RwLock<TabMetaSnapshot>,
     binding: &TabContextBinding,

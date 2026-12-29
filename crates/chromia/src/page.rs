@@ -978,61 +978,20 @@ impl Page {
             .unwrap_or(false)
     }
 
-    /// Simulate a human-like mouse click on a CSS selector.
-    /// Generates a Bezier curve mouse path, dispatches mousemove events along
-    /// the path, then mousedown+mouseup+click at the target.
+    /// Simulate a human-like mouse click on a CSS selector using the native
+    /// Rust Σ-Λ mouse trajectory and trusted pointer/mouse events.
     pub fn human_click(&mut self, selector: &str) -> Result<String, deno_core::error::AnyError> {
-        let sel = selector.replace('\\', "\\\\").replace('"', "\\\"");
-        self.evaluate(&format!(r#"
-            (() => {{
-                const el = document.querySelector("{}");
-                if (!el) return "element not found";
-                const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : {{x:0,y:0,width:100,height:30}};
-                const tx = rect.x + rect.width / 2;
-                const ty = rect.y + rect.height / 2;
-                const path = __chromia.humanMousePath(0, 0, tx, ty, 15);
-                for (const p of path) {{
-                    el.dispatchEvent(new MouseEvent('mousemove', {{clientX: p.x, clientY: p.y, bubbles: true}}));
-                }}
-                el.dispatchEvent(new MouseEvent('mousedown', {{clientX: tx, clientY: ty, bubbles: true, button: 0}}));
-                el.dispatchEvent(new MouseEvent('mouseup', {{clientX: tx, clientY: ty, bubbles: true, button: 0}}));
-                el.dispatchEvent(new MouseEvent('click', {{clientX: tx, clientY: ty, bubbles: true, button: 0}}));
-                el.click && el.click();
-                return "clicked";
-            }})()
-        "#, sel))
+        self.click_sync(selector)
     }
 
-    /// Simulate human-like typing into a CSS selector (input/textarea).
-    /// Uses variable inter-key timing based on character pairs.
+    /// Simulate human-like typing into a CSS selector (input/textarea/contenteditable)
+    /// using trusted native keyboard and `InputEvent` dispatch.
     pub fn human_type(
         &mut self,
         selector: &str,
         text: &str,
     ) -> Result<String, deno_core::error::AnyError> {
-        let sel = selector.replace('\\', "\\\\").replace('"', "\\\"");
-        let text_escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
-        self.evaluate(&format!(
-            r#"
-            (() => {{
-                const el = document.querySelector("{}");
-                if (!el) return "element not found";
-                el.focus && el.focus();
-                const text = "{}";
-                const delays = __chromia.humanTypingDelays(text, 65);
-                for (let i = 0; i < text.length; i++) {{
-                    const ch = text[i];
-                    el.dispatchEvent(new KeyboardEvent('keydown', {{key: ch, bubbles: true}}));
-                    el.dispatchEvent(new KeyboardEvent('keypress', {{key: ch, bubbles: true}}));
-                    if (el.value !== undefined) el.value += ch;
-                    el.dispatchEvent(new KeyboardEvent('keyup', {{key: ch, bubbles: true}}));
-                    el.dispatchEvent(new Event('input', {{bubbles: true}}));
-                }}
-                return "typed " + text.length + " chars";
-            }})()
-        "#,
-            sel, text_escaped
-        ))
+        self.type_sync(selector, text)
     }
 
     /// Get the page URL.
