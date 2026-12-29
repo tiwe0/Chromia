@@ -115,6 +115,8 @@ async fn test_debug_inspector_ui_diagnostics_preview_ws_and_auth() {
         let html = String::from_utf8(body).expect("utf-8 index.html");
         assert!(html.contains("/ui/assets/app.js"));
         assert!(html.contains("/ui/assets/styles.css"));
+        assert!(html.contains("/ui/assets/favicon.png"));
+        assert!(html.contains("/ui/assets/logo.png"));
     }
 
     for (asset, expected_ct) in [
@@ -122,6 +124,8 @@ async fn test_debug_inspector_ui_diagnostics_preview_ws_and_auth() {
         ("app.js", "application/javascript"),
         ("inspector.js", "application/javascript"),
         ("preview.js", "application/javascript"),
+        ("logo.png", "image/png"),
+        ("favicon.png", "image/png"),
     ] {
         let (status, headers, body) = http_raw_response(
             Method::GET,
@@ -137,7 +141,15 @@ async fn test_debug_inspector_ui_diagnostics_preview_ws_and_auth() {
             .unwrap()
             .starts_with(expected_ct));
         assert_eq!(headers["x-content-type-options"], "nosniff");
+        assert_eq!(headers["referrer-policy"], "no-referrer");
+        assert_eq!(headers["cache-control"], "no-store");
         assert!(!body.is_empty());
+        if asset.ends_with(".png") {
+            assert!(
+                body.starts_with(b"\x89PNG\r\n\x1a\n"),
+                "{asset} must start with valid PNG magic bytes"
+            );
+        }
     }
 
     // Unknown or traversal asset names return uniform 404 JSON error

@@ -17,6 +17,8 @@ const STYLES_CSS: &str = include_str!("assets/styles.css");
 const APP_JS: &str = include_str!("assets/app.js");
 const INSPECTOR_JS: &str = include_str!("assets/inspector.js");
 const PREVIEW_JS: &str = include_str!("assets/preview.js");
+const LOGO_PNG: &[u8] = include_bytes!("assets/logo.png");
+const FAVICON_PNG: &[u8] = include_bytes!("assets/favicon.png");
 
 /// Strict Content-Security-Policy applied to `/ui` HTML responses.
 pub const UI_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https: http:; frame-src 'self' blob: data:; connect-src 'self' ws: wss:";
@@ -39,13 +41,21 @@ pub async fn serve_index() -> Response {
     resp
 }
 
-/// `GET /ui/assets/{file}` — serves allow-listed embedded CSS/JS assets (zero filesystem access).
+/// `GET /ui/assets/{file}` — serves allow-listed embedded CSS/JS/PNG assets (zero filesystem access).
 pub async fn serve_asset(Path(file): Path<String>) -> Result<Response, ApiError> {
-    let (content_type, body) = match file.as_str() {
-        "styles.css" => ("text/css; charset=utf-8", STYLES_CSS),
-        "app.js" => ("application/javascript; charset=utf-8", APP_JS),
-        "inspector.js" => ("application/javascript; charset=utf-8", INSPECTOR_JS),
-        "preview.js" => ("application/javascript; charset=utf-8", PREVIEW_JS),
+    let (content_type, body): (&'static str, &'static [u8]) = match file.as_str() {
+        "styles.css" => ("text/css; charset=utf-8", STYLES_CSS.as_bytes()),
+        "app.js" => ("application/javascript; charset=utf-8", APP_JS.as_bytes()),
+        "inspector.js" => (
+            "application/javascript; charset=utf-8",
+            INSPECTOR_JS.as_bytes(),
+        ),
+        "preview.js" => (
+            "application/javascript; charset=utf-8",
+            PREVIEW_JS.as_bytes(),
+        ),
+        "logo.png" => ("image/png", LOGO_PNG),
+        "favicon.png" => ("image/png", FAVICON_PNG),
         _ => {
             return Err(ApiError::not_found(
                 "not_found",

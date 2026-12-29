@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="../../assets/logo.png" alt="Chromia" width="96" />
+</p>
+
 # `chromia_server`
 
 Standardized HTTP REST + WebSocket control plane for **Chromia** multi-instance stealth browser management, designed for task schedulers, automation runners, and visual dashboards.
@@ -235,7 +239,7 @@ Then open `http://127.0.0.1:8787/ui` in a browser.
 
 ### Debug Endpoints
 
-- `GET /ui` (and `GET /ui/assets/{styles.css,app.js,inspector.js,preview.js}`) — Embedded zero-CDN developer console served with strict CSP (`script-src 'self'; style-src 'self'`) and `X-Content-Type-Options: nosniff`. Contains only static frontend shell code (no secrets or instance data); when `CHROMIA_API_TOKEN` is configured, enter the Bearer token in the UI top bar.
+- `GET /ui` (and `GET /ui/assets/{styles.css,app.js,inspector.js,preview.js,logo.png,favicon.png}`) — Embedded zero-CDN developer console served with strict CSP (`script-src 'self'; style-src 'self'`) and `X-Content-Type-Options: nosniff`. Contains only static frontend shell code (no secrets or instance data); when `CHROMIA_API_TOKEN` is configured, enter the Bearer token in the UI top bar.
 - `GET /api/v1/instances/{id}/diagnostics?max_boxes=250` *(Bearer-protected)* — Returns live `DiagnosticsSnapshot` (`url`, `title`, `ready_state`, `verdict`, `is_challenge`, `console_logs`, `script_errors`, `fetch_log`, `cookie_writes`, `dom_stats`, `viewport`, and bounded `layout_boxes` clamped to `1..=500`). Returns `409 no_page` before the first navigation.
 - `GET /api/v1/instances/{id}/preview` *(Bearer-protected)* — Returns `{ instance_id, url, title, base_href, html, sandbox_html }` where `sandbox_html` has `<script>`, `<meta http-equiv="refresh">`, pre-existing `<base>`, `on*` event handlers, `srcdoc`, and `javascript:`/`vbscript:`/`data:text/html` URLs stripped server-side and a properly escaped `<base href="...">` injected for safe `<iframe sandbox="allow-same-origin" srcdoc="...">` preview.
 
