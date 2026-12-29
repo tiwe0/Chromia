@@ -17,21 +17,22 @@
   <img src="https://img.shields.io/badge/built%20with-Rust%201.91+-orange.svg" alt="Rust" />
   <img src="https://img.shields.io/badge/V8-158%20(deno__core%200.415)-blue.svg" alt="V8 158" />
   <img src="https://img.shields.io/badge/identity-Chrome%20160-4285F4.svg" alt="Chrome 160" />
-  <img src="https://img.shields.io/badge/Native%20WebIDL-509+-brightgreen.svg" alt="Native WebIDL: 509+" />
+  <img src="https://img.shields.io/badge/JS%20bootstrap-0%20files%20(100%25%20Rust%2FV8)-brightgreen.svg" alt="Zero JS Bootstrap" />
+  <img src="https://img.shields.io/badge/Chrome%20148%20WebIDL-100%25%20(960%2F960)-brightgreen.svg" alt="Chrome 148 WebIDL: 100%" />
   <img src="https://img.shields.io/badge/bindings-Rust%20%C2%B7%20Python%20%C2%B7%20MCP%20%C2%B7%20REST%2FWS-informational.svg" alt="Bindings: Rust · Python · MCP · REST/WS" />
 </p>
 
 ---
 
-**Chromia** is a stealth headless browser engine written from scratch in Rust — combining an arena-allocated DOM/CSS/Layout engine, BoringSSL TLS/JA4 impersonation, V8 158 with **509+ native Rust/V8 WebIDL interfaces**, persistent fingerprint profiles, and a multi-instance HTTP REST / WebSocket control plane — with **no Chromium process and no Chrome DevTools Protocol (CDP) driver underneath**.
+**Chromia** is a zero-JS stealth headless browser engine written from scratch in Rust — combining an arena-allocated DOM/CSS/Layout engine, BoringSSL TLS/JA4 impersonation, V8 158 with **100% native Rust/V8 WebIDL (`0` `.js` bootstrap/humanize files in `crates/chromia/src/`)**, persistent fingerprint profiles, and a multi-instance HTTP REST / WebSocket control plane — with **no Chromium process and no Chrome DevTools Protocol (CDP) driver underneath**.
 
 > **Status: pre-1.0, build from source.** Crates and Python wheels are not yet published to crates.io or PyPI; build directly from source via Cargo and `maturin develop`. Dual-licensed under **MIT OR Apache-2.0**.
 
 ## Core Capabilities
 
 - **V8 158 (`deno_core` 0.415)**: Full ES2025/2026 JavaScript (including native `Temporal`), WebAssembly, JIT, and V8 startup snapshots.
-- **509+ Native Rust/V8 WebIDL Interfaces**: Genuine `v8::FunctionTemplate` + `v8::Signature` implementations (`[native code]`, strict brand checks, cycle-free `v8::Private` slots, zero JS closures) spanning DOM/HTML/Forms/SVG/MathML/XML/CustomElements, Canvas 2D (`tiny-skia`), WebGL 1/2, WebGPU, Fonts/Media/WebRTC, WebCrypto, Streams, Fetch/XHR/WebSocket/SSE/BroadcastChannel, native Rust `OpState` `IndexedDB`, `CacheStorage`, `Window`/`Screen`/`VisualViewport`/TrustedTypes/PaymentRequest, full `Navigator`/`WorkerNavigator` ecosystem, native `Intl`/`Date` timezone & locale wrappers, `Worker`/`SharedWorker`/`ServiceWorker*`, and cycle-free native V8 `v8::Context` iframe realms.
-  - Measured against live `/usr/bin/google-chrome` 148: **97.3% Window parity (934/960)** and **95.6% Worker parity (285/298)**, with only **3 small JS bootstrap files (895 lines total)** remaining ahead of the final zero-JS Wave 10 sweep.
+- **Zero-JS 100% Native Rust/V8 WebIDL Engine (`0` `.js` files in `crates/chromia/src/`)**: All 19 legacy JS bootstrap/humanizer files (12,979 lines) have been retired into genuine `v8::FunctionTemplate` + `v8::Signature` Rust implementations (`[native code]`, strict brand checks, cycle-free `v8::Private` slots, zero JS closures, zero `BOOTSTRAP_JS` snapshots) covering **509 full native interfaces + 401 table-driven native surface constructors + 7 legacy aliases + `NodeFilter`**: DOM/HTML/Forms/SVG/MathML/XML/CustomElements, Canvas 2D (`skia-safe` 0.99), WebGL 1/2, WebGPU, Fonts/Media/WebRTC, WebCrypto, Streams, Fetch/XHR/WebSocket/SSE/BroadcastChannel, native Rust `OpState` `IndexedDB`, `CacheStorage`, `Window`/`Screen`/`VisualViewport`/TrustedTypes/PaymentRequest, full `Navigator`/`WorkerNavigator` ecosystem, native per-realm `Intl`/`Date` timezone/locale/setter wrappers, `Worker`/`SharedWorker`/`ServiceWorker*`, native Σ-Λ behavioral humanizer, and cycle-free native V8 `v8::Context` iframe realms.
+  - Measured against live `/usr/bin/google-chrome` 148: **100.0% Secure Window parity (960/960)**, **100.0% Secure Worker parity (298/298)**, and **100.0% Insecure Window parity (735/735)** with **0 `[SecureContext]` leaks and 0 shape/prototype diffs**.
 - **Chrome 160 Full-Stack Alignment**: Custom BoringSSL (`boring2`) TLS/JA4 ClientHello, HTTP/1.1 + HTTP/2 (HTTP/3 wired but disabled by default while upstream `quinn-proto` randomizes transport parameters), deterministic Chromium GREASE Client Hints (`Sec-CH-UA*`) with byte-for-byte **3-layer HTTP ↔ Window ↔ Worker parity**, plus built-in `chrome_160_{macos,windows,linux}`, `firefox_135_{macos,windows,linux}`, `pixel_9_pro_chrome_160`, and `iphone_15_pro_safari_18` presets (YAML/JSON loadable).
 - **Persistent Fingerprint Profiles & Bayesian Generator**: `ProfileConfig` and `FsProfileStore` persist cookies, `localStorage`, and native Rust `OpState` `IndexedDB` across sessions; `FingerprintGenerator` synthesizes coherent cross-layer OS, browser, GPU/WebGL, screen geometry, locale, and deterministic canvas/audio seeds.
 - **Multi-Instance Isolation, Proxy & GeoIP Auto-Alignment**: `chromia::host::InstanceManager` and `EngineHandle` provide a `Send + Sync` bridge over dedicated per-thread `!Send` V8 isolates, per-instance SOCKS5/HTTP proxy routing with credential redaction, and pre-launch GeoIP timezone/locale auto-calibration.
@@ -44,7 +45,7 @@ Chromia is organized into **4 crates** (3 in the primary Cargo workspace + 1 sta
 
 | Crate / Path | Binary / Package | Purpose |
 |---|---|---|
-| [`crates/chromia`](crates/chromia) | `chromia` (lib) | Core headless engine: HTML5 parser (`html5ever`), arena DOM + Shadow DOM + native iframe realms, CSS Syntax L3 / Selectors L4 / Cascade, `taffy` layout, Canvas 2D (`tiny-skia`), V8 158 + 509+ native WebIDL interfaces, BoringSSL stealth HTTP/2, `FsProfileStore`, Bayesian `FingerprintGenerator`, `EngineHandle`/`InstanceManager`, `PagePool`, and `CdpServer`. |
+| [`crates/chromia`](crates/chromia) | `chromia` (lib) | Core headless engine: HTML5 parser (`html5ever`), arena DOM + Shadow DOM + native iframe realms, CSS Syntax L3 / Selectors L4 / Cascade, `taffy` layout, Canvas 2D (`skia-safe` 0.99), V8 158 + zero-JS 100%-native WebIDL (509 full interfaces + 401 surface constructors), BoringSSL stealth HTTP/2, `FsProfileStore`, Bayesian `FingerprintGenerator`, `EngineHandle`/`InstanceManager`, `PagePool`, and `CdpServer`. |
 | [`crates/chromia_server`](crates/chromia_server) | `chromia-server` | `axum` HTTP REST (`/api/v1/*`) + WebSocket (`/ws`, `/ws/instances/{id}`) multi-instance control plane and opt-in `--features debug` embedded Web Inspector (`/ui`). See [`crates/chromia_server/README.md`](crates/chromia_server/README.md). |
 | [`crates/chromia_mcp`](crates/chromia_mcp) | `chromia-mcp` | Model Context Protocol server exposing `fetch_page`, `evaluate`, and `check_protection` tools for AI agents. |
 | [`crates/chromia_py`](crates/chromia_py) + [`python/chromia`](python/chromia) | `chromia` (Python) | Standalone PyO3 workspace (`maturin develop`) providing `Browser`, `Page`, `Profile`, and `Verdict` with GIL release during navigation. |
@@ -162,19 +163,19 @@ let server = CdpServer::start_navigable(9222)?;
 
 ## Live Verification & Benchmarks
 
-### Verified Live Sites (Current Chromia Engine)
+### Verified Live Sites (Final Zero-JS `--release --features debug` Sweep — 7/7 Pass)
 
-Verified directly on live endpoints with release/debug builds:
+Verified contiguously on live endpoints with `chrome_160_windows` on the final zero-JS release binary (`0` `.js` files in `crates/chromia/src/`):
 
-| Target | Verification Scope |
+| Target | Live Verification Result |
 |---|---|
-| `crates.io/crates/tokio` | Full Ember/SPA hydration, dynamic DOM & API fetches |
-| `x.com/rustlang` | SPA bootstrap, multi-realm JS execution & dynamic hydration |
-| **CreepJS** | **22/22** core stealth & prototype-integrity checks (native `[native code]`, iframe purity, UA-CH) |
-| **Pixelscan** | Consistent Chrome 160 browser/TLS/timezone/hardware profile |
-| **Sannysoft** | **10/10** classic automation checks (`webdriver`, plugins, languages, WebGL, permissions) |
-| **BrowserLeaks** | JS/Canvas/WebGL/WebGPU/Fonts/Timezone/Client-Hints consistency |
-| **`tls.peet.ws`** | BoringSSL Chrome 160 TLS/JA4 & HTTP/2 fingerprint alignment |
+| `crates.io/crates/tokio` | **PASS** (200, 9.9s, 947 elems, 0 errors): full Ember SPA hydration (`<h1>tokio v1.55.1</h1>`), Chart.js `<canvas>` `960×404`, `21/21` fetches `200` |
+| `x.com/rustlang` | **PASS 3/3** (200, ~11.4s, 876 elems, 0 `script_errors`): full SPA bootstrap & timeline hydration (`5` `<article>` tweets, `UserByScreenName` GraphQL `200`) |
+| **CreepJS** | **PASS** (200, 7.4s, **22/22** timed modules, `FP ID` settled): isolated per-realm `America/New_York (300)` timezone parity across Window & `SharedWorkerGlobalScope` (year-1113 LMT `-27028667038000`, zero host offset leak) |
+| **Pixelscan** | **PASS** (200, 1,456 elems, 0 errors): full landing & checkers hydrated, consistent Chrome 160 browser/TLS/timezone/hardware profile |
+| **Sannysoft** | **PASS** (**10/10** passed / 0 failed / 0 warned): Chrome 160, WebDriver & WebDriver Advanced, `window.chrome`, Permissions, 5 `PluginArray` entries, NVIDIA RTX 3060 |
+| **BrowserLeaks** | **PASS** (200, 814 elems): `Chrome/160.0.0.0`, `userAgentData`, `crypto.subtle`, V8 158 `Temporal`, `America/New_York` `GMT-0500`, live `iframe.contentWindow` |
+| **`tls.peet.ws/api/all`** | **PASS** (200, 2.6s, 0 errors): HTTP/2 (`h2`), TLS 1.3 (`772`), Chrome 160 JA4 (`t13d1516h2_8daaf6152771_d8a2da3f94cd`), Akamai H2, and `Sec-CH-UA*` alignment |
 
 ### Historical Upstream Corpus & Memory Benchmarks
 
@@ -207,7 +208,7 @@ cargo fmt --all -- --check
 
 ## Origin, Attribution & Citation
 
-Chromia builds upon and extends the upstream Rust browser engine [`yfedoseev/browser_oxide`](https://github.com/yfedoseev/browser_oxide) by Yury Fedoseev (dual-licensed under **MIT OR Apache-2.0**), expanding it with 509+ native Rust/V8 WebIDL interfaces, native V8 iframe realms, Chrome 160 full-stack alignment, persistent `FsProfileStore` (`IndexedDB`/cookies/`localStorage`), Bayesian fingerprint generation, multi-instance proxy/GeoIP isolation, and the `chromia-server` REST/WebSocket control plane + Debug Web Inspector.
+Chromia builds upon and extends the upstream Rust browser engine [`yfedoseev/browser_oxide`](https://github.com/yfedoseev/browser_oxide) by Yury Fedoseev (dual-licensed under **MIT OR Apache-2.0**), expanding it into a zero-JS 100%-native Rust/V8 WebIDL engine (509 full interfaces + 401 table-driven surface constructors, 100% Chrome 148 differential parity), native V8 iframe realms, Chrome 160 full-stack alignment, persistent `FsProfileStore` (`IndexedDB`/cookies/`localStorage`), Bayesian fingerprint generation, multi-instance proxy/GeoIP isolation, and the `chromia-server` REST/WebSocket control plane + Debug Web Inspector.
 
 If you use Chromia in research or software, please cite both projects:
 

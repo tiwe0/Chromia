@@ -17,21 +17,22 @@
   <img src="https://img.shields.io/badge/built%20with-Rust%201.91+-orange.svg" alt="Rust" />
   <img src="https://img.shields.io/badge/V8-158%20(deno__core%200.415)-blue.svg" alt="V8 158" />
   <img src="https://img.shields.io/badge/identity-Chrome%20160-4285F4.svg" alt="Chrome 160" />
-  <img src="https://img.shields.io/badge/Native%20WebIDL-509+-brightgreen.svg" alt="Native WebIDL: 509+" />
+  <img src="https://img.shields.io/badge/JS%20bootstrap-0%20files%20(100%25%20Rust%2FV8)-brightgreen.svg" alt="Zero JS Bootstrap" />
+  <img src="https://img.shields.io/badge/Chrome%20148%20WebIDL-100%25%20(960%2F960)-brightgreen.svg" alt="Chrome 148 WebIDL: 100%" />
   <img src="https://img.shields.io/badge/bindings-Rust%20%C2%B7%20Python%20%C2%B7%20MCP%20%C2%B7%20REST%2FWS-informational.svg" alt="Bindings: Rust · Python · MCP · REST/WS" />
 </p>
 
 ---
 
-**Chromia** 是一款使用 Rust 从零构建的隐身无头浏览器引擎，集成了 Arena 内存布局的 DOM/CSS/Layout 引擎、BoringSSL TLS/JA4 指纹模拟、搭载 **509+ 原生 Rust/V8 WebIDL 接口** 的 V8 158 运行时、持久化指纹环境，以及多实例 HTTP REST / WebSocket 控制平面 —— **底层无 Chromium 进程，无 Chrome DevTools Protocol (CDP) 驱动痕迹**。
+**Chromia** 是一款使用 Rust 从零构建的零 JS 隐身无头浏览器引擎，集成了 Arena 内存布局的 DOM/CSS/Layout 引擎、BoringSSL TLS/JA4 指纹模拟、搭载 **100% 原生 Rust/V8 WebIDL（`crates/chromia/src/` 下 `0` 个 `.js` 引导或拟人化脚本）** 的 V8 158 运行时、持久化指纹环境，以及多实例 HTTP REST / WebSocket 控制平面 —— **底层无 Chromium 进程，无 Chrome DevTools Protocol (CDP) 驱动痕迹**。
 
 > **当前状态：pre-1.0，源码编译使用。** 尚未发布至 crates.io 或 PyPI，请通过 Cargo 与 `maturin develop` 从源码构建。采用 **MIT OR Apache-2.0** 双许可协议。
 
 ## 核心能力
 
 - **V8 158（`deno_core` 0.415）**：完整支持 ES2025/2026（含原生 `Temporal`）、WebAssembly、JIT 与 V8 启动快照。
-- **509+ 原生 Rust/V8 WebIDL 接口**：全部采用真实 `v8::FunctionTemplate` + `v8::Signature` 实现（原生 `[native code]`、严格 receiver 品牌校验、无 GC 环的 `v8::Private` 插槽、零 JS 闭包），覆盖 DOM/HTML/Forms/SVG/MathML/XML/CustomElements、Canvas 2D（`tiny-skia`）、WebGL 1/2、WebGPU、Fonts/Media/WebRTC、WebCrypto、Streams、Fetch/XHR/WebSocket/SSE/BroadcastChannel、原生 Rust `OpState` `IndexedDB`、`CacheStorage`、`Window`/`Screen`/`VisualViewport`/TrustedTypes/PaymentRequest、完整 `Navigator`/`WorkerNavigator` 生态、原生 `Intl`/`Date` 时区与语言包装、`Worker`/`SharedWorker`/`ServiceWorker*`，以及原生 V8 `v8::Context` iframe 隔离域。
-  - 与本地真实 `/usr/bin/google-chrome` 148 差分对比：**Window 表面覆盖率 97.3%（934/960）**、**Worker 表面覆盖率 95.6%（285/298）**；在最终零 JS 的 Wave 10 之前，整个引擎仅余 **3 个小型 JS 引导文件（共 895 行）**。
+- **零 JS 100% 原生 Rust/V8 WebIDL 引擎（`crates/chromia/src/` 下 `0` 个 `.js` 文件）**：全部 19 个遗留 JS 引导/拟人化脚本（12,979 行）已彻底退役并迁移为真实 `v8::FunctionTemplate` + `v8::Signature` 原生实现（原生 `[native code]`、严格 receiver 品牌校验、无 GC 环的 `v8::Private` 插槽、零 JS 闭包、零 `BOOTSTRAP_JS` 快照），完整覆盖 **509 个全功能原生接口 + 401 个表驱动原生表面构造器 + 7 个历史别名 + `NodeFilter`**：DOM/HTML/Forms/SVG/MathML/XML/CustomElements、Canvas 2D（`skia-safe` 0.99）、WebGL 1/2、WebGPU、Fonts/Media/WebRTC、WebCrypto、Streams、Fetch/XHR/WebSocket/SSE/BroadcastChannel、原生 Rust `OpState` `IndexedDB`、`CacheStorage`、`Window`/`Screen`/`VisualViewport`/TrustedTypes/PaymentRequest、完整 `Navigator`/`WorkerNavigator` 生态、按隔离域独立的原生 `Intl`/`Date` 时区/解析/Setter 包装、`Worker`/`SharedWorker`/`ServiceWorker*`、原生 Σ-Λ 行为拟人化器，以及无 GC 环的原生 V8 `v8::Context` iframe 隔离域。
+  - 与本地真实 `/usr/bin/google-chrome` 148 差分对比：**Secure Window 100.0%（960/960）**、**Secure Worker 100.0%（298/298）**、**Insecure Window 100.0%（735/735）**，**0 个 `[SecureContext]` 泄漏，0 处形态/原型链差异**。
 - **Chrome 160 全栈一致性**：基于 BoringSSL（`boring2`）的 TLS/JA4 ClientHello、HTTP/1.1 + HTTP/2（HTTP/3 已接入但默认关闭，因上游 `quinn-proto` 会随机打乱传输参数顺序）、确定性 Chromium GREASE Client Hints（`Sec-CH-UA*`）实现 **HTTP ↔ Window ↔ Worker 三层字节级一致**，内置 `chrome_160_{macos,windows,linux}`、`firefox_135_{macos,windows,linux}`、`pixel_9_pro_chrome_160` 与 `iphone_15_pro_safari_18` 预设（并支持 YAML/JSON 自定义加载）。
 - **持久化指纹环境与贝叶斯指纹生成器**：`ProfileConfig` 与 `FsProfileStore` 跨会话持久化 Cookies、`localStorage` 与原生 Rust `OpState` `IndexedDB`；`FingerprintGenerator` 基于贝叶斯网络生成跨层自洽的操作系统、浏览器、GPU/WebGL、屏幕几何、地区语言及确定性 Canvas/Audio 种子。
 - **多实例隔离、代理与 GeoIP 自动对齐**：`chromia::host::InstanceManager` 与 `EngineHandle` 为每线程 `!Send` V8 隔离区提供 `Send + Sync` 桥接，支持按实例独立的 SOCKS5/HTTP 代理（自动脱敏凭据）及启动前 GeoIP 时区/语言自动校准。
@@ -44,7 +45,7 @@ Chromia 由 **4 个 Crate** 构成（3 个位于主 Cargo Workspace，1 个独�
 
 | Crate / 路径 | 二进制 / 包名 | 职责 |
 |---|---|---|
-| [`crates/chromia`](crates/chromia) | `chromia`（lib） | 核心无头浏览器引擎：HTML5 解析器（`html5ever`）、Arena DOM / Shadow DOM / 原生 iframe 域、CSS Syntax L3 / Selectors L4 / Cascade、`taffy` 布局、Canvas 2D（`tiny-skia`）、V8 158 + 509+ 原生 WebIDL 接口、BoringSSL 隐身 HTTP/2、`FsProfileStore`、贝叶斯 `FingerprintGenerator`、`EngineHandle`/`InstanceManager`、`PagePool` 与 `CdpServer`。 |
+| [`crates/chromia`](crates/chromia) | `chromia`（lib） | 核心无头浏览器引擎：HTML5 解析器（`html5ever`）、Arena DOM / Shadow DOM / 原生 iframe 域、CSS Syntax L3 / Selectors L4 / Cascade、`taffy` 布局、Canvas 2D（`skia-safe` 0.99）、V8 158 + 零 JS 100% 原生 WebIDL（509 个全功能接口 + 401 个表面构造器）、BoringSSL 隐身 HTTP/2、`FsProfileStore`、贝叶斯 `FingerprintGenerator`、`EngineHandle`/`InstanceManager`、`PagePool` 与 `CdpServer`。 |
 | [`crates/chromia_server`](crates/chromia_server) | `chromia-server` | 基于 `axum` 的 HTTP REST（`/api/v1/*`）与 WebSocket（`/ws`、`/ws/instances/{id}`）多实例控制平面，以及可选 `--features debug` 嵌入式调试台（`/ui`）。详见 [`crates/chromia_server/README.md`](crates/chromia_server/README.md)。 |
 | [`crates/chromia_mcp`](crates/chromia_mcp) | `chromia-mcp` | 面向 AI Agent 的 Model Context Protocol 服务，提供 `fetch_page`、`evaluate` 与 `check_protection` 工具。 |
 | [`crates/chromia_py`](crates/chromia_py) + [`python/chromia`](python/chromia) | `chromia`（Python） | 独立 PyO3 工作区（通过 `maturin develop` 构建），暴露 `Browser`、`Page`、`Profile` 与 `Verdict`，导航期间自动释放 GIL。 |
@@ -162,19 +163,19 @@ let server = CdpServer::start_navigable(9222)?;
 
 ## 真实站点验证与基准说明
 
-### 真实站点实测（当前 Chromia 引擎）
+### 真实站点实测（最终零 JS `--release --features debug` 连续实测 —— 7/7 全部通过）
 
-以下真实目标站点均已在 release / debug 构建下实测验证：
+以下 7 个真实目标站点均已在最终零 JS 发布版二进制（`crates/chromia/src/` 下 `0` 个 `.js` 文件）搭配 `chrome_160_windows` 配置下连续实测通过：
 
-| 目标站点 | 验证内容 |
+| 目标站点 | 实测结果 |
 |---|---|
-| `crates.io/crates/tokio` | 完整 Ember SPA 水合、动态 DOM 渲染与 API 请求 |
-| `x.com/rustlang` | 复杂 SPA 引导、多域 JS 执行与动态页面渲染 |
-| **CreepJS** | **22/22** 核心隐身与原型链完整性检测（原生 `[native code]`、iframe 纯净度、UA-CH） |
-| **Pixelscan** | Chrome 160 浏览器 / TLS / 时区 / 硬件指纹一致性 |
-| **Sannysoft** | **10/10** 经典自动化检测项（`webdriver`、plugins、languages、WebGL、permissions） |
-| **BrowserLeaks** | JS / Canvas / WebGL / WebGPU / Fonts / 时区 / Client Hints 一致性 |
-| **`tls.peet.ws`** | BoringSSL Chrome 160 TLS/JA4 与 HTTP/2 指纹对齐 |
+| `crates.io/crates/tokio` | **通过**（200，9.9s，947 节点，0 报错）：完整 Ember SPA 水合（`<h1>tokio v1.55.1</h1>`）、Chart.js `<canvas>` `960×404`、`21/21` 请求 `200` |
+| `x.com/rustlang` | **连续 3/3 通过**（200，约 11.4s，876 节点，0 `script_errors`）：完整 SPA 引导与时间线推文水合（5 条 `<article>` 推文、`UserByScreenName` GraphQL `200`） |
+| **CreepJS** | **通过**（200，7.4s，**22/22** 计时模块全部完成、`FP ID` 收敛）：Window 与 `SharedWorkerGlobalScope` 隔离域均一致报告 `America/New_York (300)`（1113 年 LMT `-27028667038000`，零宿主机时区偏移泄漏） |
+| **Pixelscan** | **通过**（200，1,456 节点，0 报错）：首页与全部检测器完整水合，Chrome 160 浏览器 / TLS / 时区 / 硬件指纹一致 |
+| **Sannysoft** | **通过**（**10/10** 全部通过 / 0 失败 / 0 警告）：Chrome 160、WebDriver 与 WebDriver Advanced、`window.chrome`、Permissions、5 项 `PluginArray`、NVIDIA RTX 3060 |
+| **BrowserLeaks** | **通过**（200，814 节点）：`Chrome/160.0.0.0`、`userAgentData`、`crypto.subtle`、V8 158 原生 `Temporal`、`America/New_York` `GMT-0500`、真实 `iframe.contentWindow` |
+| **`tls.peet.ws/api/all`** | **通过**（200，2.6s，0 报错）：HTTP/2（`h2`）、TLS 1.3（`772`）、Chrome 160 JA4（`t13d1516h2_8daaf6152771_d8a2da3f94cd`）、Akamai H2 与 `Sec-CH-UA*` 完整对齐 |
 
 ### 上游历史语料库与内存基准
 
@@ -207,7 +208,7 @@ cargo fmt --all -- --check
 
 ## 项目来源、致谢与引用
 
-Chromia 基于并深度扩展了 Yury Fedoseev 创建的开源 Rust 浏览器引擎 [`yfedoseev/browser_oxide`](https://github.com/yfedoseev/browser_oxide)（采用 **MIT OR Apache-2.0** 双许可），在其基础上引入了 509+ 原生 Rust/V8 WebIDL 接口、原生 V8 iframe 隔离域、Chrome 160 全栈一致性对齐、`FsProfileStore`（`IndexedDB`/Cookies/`localStorage`）持久化环境、贝叶斯指纹生成器、多实例代理与 GeoIP 自动对齐，以及 `chromia-server` REST/WebSocket 控制平面与嵌入式 Debug Web Inspector。
+Chromia 基于并深度扩展了 Yury Fedoseev 创建的开源 Rust 浏览器引擎 [`yfedoseev/browser_oxide`](https://github.com/yfedoseev/browser_oxide)（采用 **MIT OR Apache-2.0** 双许可），在其基础上演进为零 JS 的 100% 原生 Rust/V8 WebIDL 引擎（509 个全功能原生接口 + 401 个表驱动表面构造器，100% Chrome 148 差分覆盖）、原生 V8 iframe 隔离域、Chrome 160 全栈一致性对齐、`FsProfileStore`（`IndexedDB`/Cookies/`localStorage`）持久化环境、贝叶斯指纹生成器、多实例代理与 GeoIP 自动对齐，以及 `chromia-server` REST/WebSocket 控制平面与嵌入式 Debug Web Inspector。
 
 如果在科研或项目中使用了 Chromia，请同时引用以下两个项目：
 
