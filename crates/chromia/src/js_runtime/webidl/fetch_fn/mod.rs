@@ -69,12 +69,11 @@ fn install_fetch_in_context(scope: &mut v8::PinScope) {
     capture_fetch_ops(scope);
 
     let global = scope.get_current_context().global(scope);
-    if get_private(scope, global, PRIV_ORIG_PROMISE).is_none_or(|v| !v.is_function()) {
-        if let Some(p) = get_prop(scope, global, "Promise") {
-            if p.is_function() {
-                set_private(scope, global, PRIV_ORIG_PROMISE, p);
-            }
-        }
+    if get_private(scope, global, PRIV_ORIG_PROMISE).is_none_or(|v| !v.is_function())
+        && let Some(p) = get_prop(scope, global, "Promise")
+        && p.is_function()
+    {
+        set_private(scope, global, PRIV_ORIG_PROMISE, p);
     }
 
     // `globalThis.fetch`: [Exposed=(Window,Worker)], length 1, non-constructable,
@@ -120,10 +119,10 @@ pub(super) fn abort_reason_or_default<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     signal: v8::Local<v8::Object>,
 ) -> v8::Local<'s, v8::Value> {
-    if let Some(reason) = get_prop(scope, signal, "reason") {
-        if !reason.is_undefined() {
-            return reason;
-        }
+    if let Some(reason) = get_prop(scope, signal, "reason")
+        && !reason.is_undefined()
+    {
+        return reason;
     }
     if let Some(ex) = new_dom_exception(scope, "The operation was aborted.", "AbortError") {
         return ex.into();
@@ -302,16 +301,14 @@ fn drain_csp_violations_cb<'s>(
         v8::tc_scope!(let tc, scope);
         if let Some(console_obj) =
             get_prop(tc, global, "console").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        {
-            if let Some(err_fn) = get_prop(tc, console_obj, "error")
+            && let Some(err_fn) = get_prop(tc, console_obj, "error")
                 .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-            {
-                let msg = format!(
-                    "Refused to load '{blocked_uri}' because it violates the following Content Security Policy directive: \"{effective_dir}\"."
-                );
-                if let Some(m) = v8_str(tc, &msg) {
-                    let _ = err_fn.call(tc, console_obj.into(), &[m.into()]);
-                }
+        {
+            let msg = format!(
+                "Refused to load '{blocked_uri}' because it violates the following Content Security Policy directive: \"{effective_dir}\"."
+            );
+            if let Some(m) = v8_str(tc, &msg) {
+                let _ = err_fn.call(tc, console_obj.into(), &[m.into()]);
             }
         }
     }

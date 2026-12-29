@@ -11,7 +11,7 @@ use crate::js_runtime::webidl::builder::{
     try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::events::{
-    current_timestamp, EventExtra, EventState, PRIV_EV_TARGET,
+    EventExtra, EventState, PRIV_EV_TARGET, current_timestamp,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -389,10 +389,10 @@ pub(super) fn validate_window_opt<'s>(
     if val.is_undefined() || val.is_null() {
         return Ok(v8::null(scope).into());
     }
-    if let Ok(obj) = v8::Local::<v8::Object>::try_from(val) {
-        if is_window_obj(scope, obj) {
-            return Ok(val);
-        }
+    if let Ok(obj) = v8::Local::<v8::Object>::try_from(val)
+        && is_window_obj(scope, obj)
+    {
+        return Ok(val);
     }
     throw_type_error(
         scope,
@@ -596,17 +596,17 @@ pub(super) fn clone_priv_array<'s>(
     this: v8::Local<v8::Object>,
     key: &str,
 ) -> v8::Local<'s, v8::Array> {
-    if let Some(val) = get_private(scope, this, key).filter(|v| !v.is_undefined()) {
-        if let Ok(src) = v8::Local::<v8::Array>::try_from(val) {
-            let len = src.length();
-            let copy = v8::Array::new(scope, len as i32);
-            for i in 0..len {
-                if let Some(el) = src.get_index(scope, i) {
-                    copy.set_index(scope, i, el);
-                }
+    if let Some(val) = get_private(scope, this, key).filter(|v| !v.is_undefined())
+        && let Ok(src) = v8::Local::<v8::Array>::try_from(val)
+    {
+        let len = src.length();
+        let copy = v8::Array::new(scope, len as i32);
+        for i in 0..len {
+            if let Some(el) = src.get_index(scope, i) {
+                copy.set_index(scope, i, el);
             }
-            return copy;
         }
+        return copy;
     }
     v8::Array::new(scope, 0)
 }

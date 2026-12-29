@@ -2,12 +2,12 @@
 //! `Document` & `HTMLDocument` (Wave 3B).
 
 use crate::{eval_async_json, html};
+use chromia::Page;
 use chromia::dom::Dom;
+use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::js_runtime::BrowserJsRuntime;
 use chromia::stealth::StealthProfile;
-use chromia::Page;
 use deno_core::v8;
 
 #[tokio::test]

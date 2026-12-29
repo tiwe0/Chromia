@@ -3,16 +3,16 @@
 //! - `MouseEvent` (inherits `UIEvent`)
 
 use super::shared::{
-    get_priv_f64, get_priv_i32, get_priv_nullable, get_priv_u32, modifier_state_for_key,
-    parse_ctor_args, parse_event_init_flags, parse_modifier_mask, reinit_event_base, set_priv_f64,
-    set_priv_i32, set_priv_u32, try_get_opt_finite_f64, validate_event_target_opt,
-    validate_object_opt, validate_window_opt, wrap_event_state, MOD_ALT, MOD_CTRL, MOD_META,
-    MOD_SHIFT, PRIV_MOD_MASK, PRIV_MOUSE_BUTTON, PRIV_UI_DETAIL, PRIV_UI_SOURCE_CAPS, PRIV_UI_VIEW,
-    PRIV_UI_WHICH,
+    MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, PRIV_MOD_MASK, PRIV_MOUSE_BUTTON, PRIV_UI_DETAIL,
+    PRIV_UI_SOURCE_CAPS, PRIV_UI_VIEW, PRIV_UI_WHICH, get_priv_f64, get_priv_i32,
+    get_priv_nullable, get_priv_u32, modifier_state_for_key, parse_ctor_args,
+    parse_event_init_flags, parse_modifier_mask, reinit_event_base, set_priv_f64, set_priv_i32,
+    set_priv_u32, try_get_opt_finite_f64, validate_event_target_opt, validate_object_opt,
+    validate_window_opt, wrap_event_state,
 };
 use crate::js_runtime::webidl::builder::{
-    set_private, throw_type_error, to_rust_string, try_get_opt_i32, try_get_opt_u32, try_get_prop,
-    InterfaceBuilder,
+    InterfaceBuilder, set_private, throw_type_error, to_rust_string, try_get_opt_i32,
+    try_get_opt_u32, try_get_prop,
 };
 use crate::js_runtime::webidl::events::{EventState, PRIV_EV_TARGET};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};

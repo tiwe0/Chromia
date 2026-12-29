@@ -3,11 +3,11 @@
 //! supporting both buffered byte bodies and live async `ReadableStream` bodies.
 
 use super::{
-    get_private_obj, make_u8_array, read_array_buffer_bytes, read_view_bytes, STREAM_PRIVATE_KEY,
+    STREAM_PRIVATE_KEY, get_private_obj, make_u8_array, read_array_buffer_bytes, read_view_bytes,
 };
 use crate::js_runtime::webidl::blob::{new_blob, new_file};
 use crate::js_runtime::webidl::builder::{get_prop, make_rejected_promise, v8_str};
-use crate::js_runtime::webidl::form_data::{new_form_data_object, ParsedFormValue};
+use crate::js_runtime::webidl::form_data::{ParsedFormValue, new_form_data_object};
 use deno_core::v8;
 
 /// Owned body payload snapshot extracted from `RequestData`/`ResponseData`
@@ -116,10 +116,10 @@ fn drain_stream_to_promise<'s>(
     // Mark `reader.closed` as handled so an errored stream rejects only the
     // returned body-consumer Promise without firing a spurious unhandled
     // rejection on the internal reader's `closed` Promise (WHATWG Fetch).
-    if let Some(closed_val) = get_prop(scope, reader_obj, "closed") {
-        if let Ok(closed_promise) = v8::Local::<v8::Promise>::try_from(closed_val) {
-            closed_promise.mark_as_handled();
-        }
+    if let Some(closed_val) = get_prop(scope, reader_obj, "closed")
+        && let Ok(closed_promise) = v8::Local::<v8::Promise>::try_from(closed_val)
+    {
+        closed_promise.mark_as_handled();
     }
 
     let chunks = v8::Array::new(scope, 0);
@@ -230,10 +230,10 @@ fn stream_on_chunk_cb<'s>(
     // Stream closed: concatenate all buffered Uint8Array chunks.
     let mut total = Vec::new();
     for i in 0..chunks.length() {
-        if let Some(item) = chunks.get_index(scope, i) {
-            if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(item) {
-                total.extend_from_slice(&read_view_bytes(view));
-            }
+        if let Some(item) = chunks.get_index(scope, i)
+            && let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(item)
+        {
+            total.extend_from_slice(&read_view_bytes(view));
         }
     }
     let kind_raw = state

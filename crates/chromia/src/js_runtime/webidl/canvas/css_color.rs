@@ -2,7 +2,7 @@
 //! micro-delta for native Canvas 2D (`CanvasGradient`, `CanvasRenderingContext2D`,
 //! `TextMetrics`).
 
-use crate::canvas::canvas2d::{make_color, Color};
+use crate::canvas::canvas2d::{Color, make_color};
 
 // ============================================================================
 // OS-installed-font measureText micro-delta (exact parity with canvas_bootstrap)

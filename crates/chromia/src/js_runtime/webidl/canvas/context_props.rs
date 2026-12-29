@@ -4,7 +4,7 @@
 
 use deno_core::v8;
 
-use super::context_state::{clone_ctx_rc, resolve_canvas_id, serialize_color, SavedDrawingState};
+use super::context_state::{SavedDrawingState, clone_ctx_rc, resolve_canvas_id, serialize_color};
 use super::css_color::parse_css_color;
 use super::with_canvas2d_mut;
 use crate::js_runtime::webidl::builder::{to_rust_string, v8_str};
@@ -94,10 +94,11 @@ pub(super) fn ctx_set_miter_limit<'s>(
         return;
     };
     let _ = resolve_canvas_id(scope, args.this(), &rc);
-    if let Some(v) = args.get(0).number_value(scope) {
-        if v.is_finite() && v > 0.0 {
-            rc.borrow_mut().cur.miter_limit = v;
-        }
+    if let Some(v) = args.get(0).number_value(scope)
+        && v.is_finite()
+        && v > 0.0
+    {
+        rc.borrow_mut().cur.miter_limit = v;
     }
 }
 
@@ -120,10 +121,10 @@ pub(super) fn ctx_set_line_dash_offset<'s>(
         return;
     };
     let _ = resolve_canvas_id(scope, args.this(), &rc);
-    if let Some(v) = args.get(0).number_value(scope) {
-        if v.is_finite() {
-            rc.borrow_mut().cur.dash_offset = v;
-        }
+    if let Some(v) = args.get(0).number_value(scope)
+        && v.is_finite()
+    {
+        rc.borrow_mut().cur.dash_offset = v;
     }
 }
 
@@ -369,12 +370,13 @@ pub(super) fn ctx_set_shadow_blur<'s>(
         return;
     };
     let id = resolve_canvas_id(scope, args.this(), &rc);
-    if let Some(v) = args.get(0).number_value(scope) {
-        if v.is_finite() && v >= 0.0 {
-            rc.borrow_mut().cur.shadow_blur = v;
-            if let Some(cid) = id {
-                with_canvas2d_mut(scope, cid, |c| c.set_shadow_blur(v as f32));
-            }
+    if let Some(v) = args.get(0).number_value(scope)
+        && v.is_finite()
+        && v >= 0.0
+    {
+        rc.borrow_mut().cur.shadow_blur = v;
+        if let Some(cid) = id {
+            with_canvas2d_mut(scope, cid, |c| c.set_shadow_blur(v as f32));
         }
     }
 }
@@ -427,12 +429,12 @@ pub(super) fn ctx_set_shadow_offset_x<'s>(
         return;
     };
     let id = resolve_canvas_id(scope, args.this(), &rc);
-    if let Some(v) = args.get(0).number_value(scope) {
-        if v.is_finite() {
-            rc.borrow_mut().cur.shadow_offset_x = v;
-            if let Some(cid) = id {
-                with_canvas2d_mut(scope, cid, |c| c.set_shadow_offset_x(v as f32));
-            }
+    if let Some(v) = args.get(0).number_value(scope)
+        && v.is_finite()
+    {
+        rc.borrow_mut().cur.shadow_offset_x = v;
+        if let Some(cid) = id {
+            with_canvas2d_mut(scope, cid, |c| c.set_shadow_offset_x(v as f32));
         }
     }
 }
@@ -456,12 +458,12 @@ pub(super) fn ctx_set_shadow_offset_y<'s>(
         return;
     };
     let id = resolve_canvas_id(scope, args.this(), &rc);
-    if let Some(v) = args.get(0).number_value(scope) {
-        if v.is_finite() {
-            rc.borrow_mut().cur.shadow_offset_y = v;
-            if let Some(cid) = id {
-                with_canvas2d_mut(scope, cid, |c| c.set_shadow_offset_y(v as f32));
-            }
+    if let Some(v) = args.get(0).number_value(scope)
+        && v.is_finite()
+    {
+        rc.borrow_mut().cur.shadow_offset_y = v;
+        if let Some(cid) = id {
+            with_canvas2d_mut(scope, cid, |c| c.set_shadow_offset_y(v as f32));
         }
     }
 }

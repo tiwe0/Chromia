@@ -20,8 +20,8 @@ use super::readable::{
 };
 use super::writable::{new_internal_writable_stream, writable_error_internal};
 use crate::js_runtime::webidl::builder::{
-    get_private, make_rejected_promise, make_resolved_promise, require_construct_call, set_private,
-    throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, make_rejected_promise, make_resolved_promise,
+    require_construct_call, set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -275,14 +275,14 @@ fn codec_write_cb<'s>(
             scope,
             "The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.",
         ) {
-            if let Some(r) = cs_readable(scope, owner) {
-                if let Some(m) = v8_str(
+            if let Some(r) = cs_readable(scope, owner)
+                && let Some(m) = v8_str(
                     scope,
                     "The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.",
-                ) {
-                    let err = v8::Exception::type_error(scope, m);
-                    readable_error(scope, r, err);
-                }
+                )
+            {
+                let err = v8::Exception::type_error(scope, m);
+                readable_error(scope, r, err);
             }
             rv.set(p.into());
         }
@@ -303,12 +303,11 @@ fn codec_write_cb<'s>(
 
     match result {
         Ok(out) => {
-            if !out.is_empty() {
-                if let (Some(r), Some(u8a)) =
+            if !out.is_empty()
+                && let (Some(r), Some(u8a)) =
                     (cs_readable(scope, owner), make_uint8_array(scope, &out))
-                {
-                    let _ = readable_enqueue(scope, r, u8a.into());
-                }
+            {
+                let _ = readable_enqueue(scope, r, u8a.into());
             }
             let undef = v8::undefined(scope);
             if let Some(p) = make_resolved_promise(scope, undef.into()) {
@@ -352,10 +351,10 @@ fn codec_close_cb<'s>(
     match result {
         Ok(out) => {
             if let Some(r) = cs_readable(scope, owner) {
-                if !out.is_empty() {
-                    if let Some(u8a) = make_uint8_array(scope, &out) {
-                        let _ = readable_enqueue(scope, r, u8a.into());
-                    }
+                if !out.is_empty()
+                    && let Some(u8a) = make_uint8_array(scope, &out)
+                {
+                    let _ = readable_enqueue(scope, r, u8a.into());
                 }
                 let _ = readable_close(scope, r);
             }

@@ -11,11 +11,11 @@ use rand::RngExt as _;
 
 use super::shared::{get_event_handler, set_event_handler};
 use crate::js_runtime::webidl::builder::{
-    get_private, require_construct_call, set_private, throw_type_error, to_rust_string,
-    try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, require_construct_call, set_private, throw_type_error,
+    to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::dom_exception::wrap_dom_exception_subclass;
-use crate::js_runtime::webidl::events::{current_timestamp, EventExtra, EventState};
+use crate::js_runtime::webidl::events::{EventExtra, EventState, current_timestamp};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 const PRIV_RTCERR_DETAIL: &str = "__bo_rtcerr_detail__";

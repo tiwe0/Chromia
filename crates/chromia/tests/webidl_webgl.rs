@@ -13,14 +13,14 @@
 //! - Child iframe realm parity, `reset_for_reuse`, and 100-graph cyclic GC
 //!   reclamation (`WebIdlStore::live_count`).
 
-use chromia::js_runtime::extensions::canvas_ext::{canvas_extension, CanvasState};
-use chromia::js_runtime::extensions::stealth_ext::{stealth_extension, StealthState};
+use chromia::js_runtime::extensions::canvas_ext::{CanvasState, canvas_extension};
+use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::stealth::presets::chrome_148_macos;
 use chromia::stealth::StealthProfile;
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use chromia::stealth::presets::chrome_148_macos;
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 
 fn eval_str(rt: &mut JsRuntime, code: &str) -> String {
     let val = rt.execute_script("<test>", code.to_string()).unwrap();

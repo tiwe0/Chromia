@@ -15,8 +15,8 @@ use super::validity::{
 use crate::js_runtime::extensions::nav_ext::NavSignal;
 use crate::js_runtime::webidl::builder::reflect::resolve_reflected_url;
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, set_private, throw_dom_exception, throw_type_error, to_rust_string,
-    v8_str, InterfaceBuilder, ReflectAttr,
+    InterfaceBuilder, ReflectAttr, get_private, get_prop, set_private, throw_dom_exception,
+    throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::collections::{new_form_controls_collection, new_radio_node_list};
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom, with_dom_state};
@@ -24,7 +24,7 @@ use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
 use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
 use crate::js_runtime::webidl::events::{dispatch_event_on, new_event};
 use crate::js_runtime::webidl::store::InterfaceId;
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 const PRIV_FORM_ELEMENTS: &str = "__bo_form_elements__";
 
@@ -173,11 +173,11 @@ fn form_get_elements<'s>(
     let Some(id) = try_node_id(scope, this.into()) else {
         return;
     };
-    if let Some(existing) = get_private(scope, this, PRIV_FORM_ELEMENTS) {
-        if existing.is_object() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_FORM_ELEMENTS)
+        && existing.is_object()
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(col) = new_form_controls_collection(scope, id) {
         set_private(scope, this, PRIV_FORM_ELEMENTS, col.into());
@@ -348,10 +348,10 @@ fn check_form_controls_validity(scope: &mut v8::PinScope, form_id: u32) -> bool 
     let ids = collect_form_listed_ids(scope, form_id);
     let mut all_valid = true;
     for cid in ids {
-        if let Some(el) = wrap_node(scope, cid) {
-            if !check_validity_common(scope, el, cid) {
-                all_valid = false;
-            }
+        if let Some(el) = wrap_node(scope, cid)
+            && !check_validity_common(scope, el, cid)
+        {
+            all_valid = false;
         }
     }
     all_valid
@@ -418,10 +418,10 @@ fn form_request_submit<'s>(
     if !skip_validate && !check_form_controls_validity(scope, form_id) {
         return;
     }
-    if let Some(ev) = new_event(scope, "submit", true, true) {
-        if !dispatch_event_on(scope, this, ev).unwrap_or(true) {
-            return;
-        }
+    if let Some(ev) = new_event(scope, "submit", true, true)
+        && !dispatch_event_on(scope, this, ev).unwrap_or(true)
+    {
+        return;
     }
     submit_form_impl(scope, form_id);
 }
@@ -435,10 +435,10 @@ fn form_reset<'s>(
     let Some(form_id) = try_node_id(scope, this.into()) else {
         return;
     };
-    if let Some(ev) = new_event(scope, "reset", true, true) {
-        if !dispatch_event_on(scope, this, ev).unwrap_or(true) {
-            return;
-        }
+    if let Some(ev) = new_event(scope, "reset", true, true)
+        && !dispatch_event_on(scope, this, ev).unwrap_or(true)
+    {
+        return;
     }
     reset_descendant_controls(scope, form_id);
 }

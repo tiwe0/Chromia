@@ -9,8 +9,8 @@
 //! Chrome-148-exact formatting).
 
 use super::{
-    define_hidden_method, get_realm_orig_fn, is_valid_iana_tz, is_valid_locale,
-    prepare_options_with_tz, profile_tz_locale, PRIV_ORIG_DTF,
+    PRIV_ORIG_DTF, define_hidden_method, get_realm_orig_fn, is_valid_iana_tz, is_valid_locale,
+    prepare_options_with_tz, profile_tz_locale,
 };
 use crate::js_runtime::webidl::builder::{get_private, get_prop, set_private, v8_str};
 use deno_core::v8;
@@ -91,11 +91,7 @@ impl TzDateParts {
 
     pub(super) fn offset_minutes(&self, date_ms: f64) -> f64 {
         let diff = (self.offset_ms_exact(date_ms) / 60_000.0).round();
-        if diff == 0.0 {
-            0.0
-        } else {
-            diff
-        }
+        if diff == 0.0 { 0.0 } else { diff }
     }
 
     pub(super) fn weekday_num(&self) -> Option<i32> {
@@ -134,15 +130,12 @@ fn get_or_create_cached_dtf<'s>(
     if let (Some(cached_tz_v), Some(cached_dtf_v)) = (
         get_private(scope, global, tz_slot),
         get_private(scope, global, dtf_slot),
-    ) {
-        if let (Ok(cached_tz_s), Ok(cached_dtf)) = (
-            v8::Local::<v8::String>::try_from(cached_tz_v),
-            v8::Local::<v8::Object>::try_from(cached_dtf_v),
-        ) {
-            if cached_tz_s.to_rust_string_lossy(scope) == tz {
-                return Some(cached_dtf);
-            }
-        }
+    ) && let (Ok(cached_tz_s), Ok(cached_dtf)) = (
+        v8::Local::<v8::String>::try_from(cached_tz_v),
+        v8::Local::<v8::Object>::try_from(cached_dtf_v),
+    ) && cached_tz_s.to_rust_string_lossy(scope) == tz
+    {
+        return Some(cached_dtf);
     }
 
     let fmt_obj = {
@@ -562,11 +555,7 @@ fn date_to_locale_cb<'s>(
                 let retry = {
                     v8::tc_scope!(let tc, scope);
                     let res = orig_fn.call(tc, date.into(), &[fb_loc, fb_opt]);
-                    if tc.has_caught() {
-                        None
-                    } else {
-                        res
-                    }
+                    if tc.has_caught() { None } else { res }
                 };
                 if let Some(v) = retry {
                     rv.set(v);
@@ -617,16 +606,13 @@ fn wrap_date_method(
 /// slots on `globalThis` and install Chrome-148-exact native wrappers.
 pub(super) fn install_in_context(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
-    if let Some(orig_dtf) = get_realm_orig_fn(scope, PRIV_ORIG_DTF) {
-        if let Some(dtf_proto) = get_prop(scope, orig_dtf.into(), "prototype")
+    if let Some(orig_dtf) = get_realm_orig_fn(scope, PRIV_ORIG_DTF)
+        && let Some(dtf_proto) = get_prop(scope, orig_dtf.into(), "prototype")
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        {
-            if let Some(orig_ftp) = get_prop(scope, dtf_proto, "formatToParts")
-                .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-            {
-                set_private(scope, global, PRIV_ORIG_DTF_FTP, orig_ftp.into());
-            }
-        }
+        && let Some(orig_ftp) = get_prop(scope, dtf_proto, "formatToParts")
+            .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+    {
+        set_private(scope, global, PRIV_ORIG_DTF_FTP, orig_ftp.into());
     }
     let Some(date_ctor_val) = get_prop(scope, global, "Date") else {
         return;

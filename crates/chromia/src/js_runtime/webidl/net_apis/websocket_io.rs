@@ -4,11 +4,11 @@
 use deno_core::v8;
 
 use super::shared::{
+    MAX_FRAME_BYTES, NetApisRegistry, PRIV_OP_WS_CLOSE, PRIV_OP_WS_CONNECT, PRIV_OP_WS_RECV,
     arm_grace_unref, current_generation, fire_close_event, fire_message_event, fire_simple_event,
-    get_net_op, mark_grace_settled, NetApisRegistry, MAX_FRAME_BYTES, PRIV_OP_WS_CLOSE,
-    PRIV_OP_WS_CONNECT, PRIV_OP_WS_RECV,
+    get_net_op, mark_grace_settled,
 };
-use super::websocket::{WebSocketState, WS_CLOSED, WS_CLOSING, WS_OPEN};
+use super::websocket::{WS_CLOSED, WS_CLOSING, WS_OPEN, WebSocketState};
 use crate::js_runtime::webidl::builder::{get_prop, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -40,24 +40,24 @@ pub(super) fn start_ws_connect(
     };
     let global = scope.get_current_context().global(scope);
     v8::tc_scope!(let tc, scope);
-    if let Some(raw_p) = conn_fn.call(tc, global.into(), &[url_v.into()]) {
-        if let Ok(promise) = v8::Local::<v8::Promise>::try_from(raw_p) {
-            let grace_state = arm_grace_unref(tc, raw_p);
-            let cb_data = v8::Array::new_with_elements(tc, &[ws_obj.into(), grace_state.into()]);
-            if let (Some(on_ok), Some(on_err)) = (
-                v8::Function::builder(ws_connect_ok_cb)
-                    .length(1)
-                    .data(cb_data.into())
-                    .constructor_behavior(v8::ConstructorBehavior::Throw)
-                    .build(tc),
-                v8::Function::builder(ws_connect_err_cb)
-                    .length(1)
-                    .data(cb_data.into())
-                    .constructor_behavior(v8::ConstructorBehavior::Throw)
-                    .build(tc),
-            ) {
-                let _ = promise.then2(tc, on_ok, on_err);
-            }
+    if let Some(raw_p) = conn_fn.call(tc, global.into(), &[url_v.into()])
+        && let Ok(promise) = v8::Local::<v8::Promise>::try_from(raw_p)
+    {
+        let grace_state = arm_grace_unref(tc, raw_p);
+        let cb_data = v8::Array::new_with_elements(tc, &[ws_obj.into(), grace_state.into()]);
+        if let (Some(on_ok), Some(on_err)) = (
+            v8::Function::builder(ws_connect_ok_cb)
+                .length(1)
+                .data(cb_data.into())
+                .constructor_behavior(v8::ConstructorBehavior::Throw)
+                .build(tc),
+            v8::Function::builder(ws_connect_err_cb)
+                .length(1)
+                .data(cb_data.into())
+                .constructor_behavior(v8::ConstructorBehavior::Throw)
+                .build(tc),
+        ) {
+            let _ = promise.then2(tc, on_ok, on_err);
         }
     }
 }
@@ -261,10 +261,10 @@ fn ws_recv_ok_cb<'s>(
         return;
     }
 
-    if msg.len() <= MAX_FRAME_BYTES {
-        if let Some(dv) = v8_str(scope, &msg) {
-            fire_message_event(scope, ws_obj, "message", dv.into(), &origin, "");
-        }
+    if msg.len() <= MAX_FRAME_BYTES
+        && let Some(dv) = v8_str(scope, &msg)
+    {
+        fire_message_event(scope, ws_obj, "message", dv.into(), &origin, "");
     }
 
     let still_open = {

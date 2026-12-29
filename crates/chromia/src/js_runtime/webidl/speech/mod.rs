@@ -14,10 +14,10 @@ mod utterance;
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, set_private, throw_type_error, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, set_private, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 use std::cell::RefCell;
 use std::rc::Rc;
 

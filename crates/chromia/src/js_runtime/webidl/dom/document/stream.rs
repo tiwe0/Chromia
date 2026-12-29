@@ -10,13 +10,13 @@ use super::super::spa_loader;
 use super::super::wrapper::wrap_node;
 use super::props::current_location_href;
 use super::{find_first_tag_id, require_doc_id};
-use crate::dom::node::QualName;
 use crate::dom::NodeId;
+use crate::dom::node::QualName;
 use crate::js_runtime::webidl::builder::{
     get_prop, make_resolved_promise, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::observers::{
-    has_active_mutation_observers, notify_mutation_direct, DirectMutation,
+    DirectMutation, has_active_mutation_observers, notify_mutation_direct,
 };
 use crate::js_runtime::webidl::range::get_window_selection;
 use deno_core::v8;
@@ -29,10 +29,10 @@ fn get_or_create_js_cookies<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_prop(scope, global, "__jsCookies") {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_prop(scope, global, "__jsCookies")
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let null_proto = v8::null(scope);
     let fresh = v8::Object::with_prototype_and_properties(scope, null_proto.into(), &[], &[]);
@@ -112,22 +112,22 @@ pub(super) fn doc_set_cookie<'s>(
     // Synchronously persist into Rust `net::cookies` (directly in Rust so it
     // continues working after `cleanup_bootstrap.js` removes `globalThis.Deno`).
     let mut url = current_location_href(scope);
-    if url == "about:blank" || url == "javascript:;" || url.is_empty() {
-        if let Some(base) =
+    if (url == "about:blank" || url == "javascript:;" || url.is_empty())
+        && let Some(base) =
             with_dom_state(scope, |ds| ds.base_url.as_ref().map(ToString::to_string)).flatten()
-        {
-            url = base;
-        }
+    {
+        url = base;
     }
-    if !url.is_empty() && url != "about:blank" {
-        if let (Some(client), Ok(parsed)) = (
+    if !url.is_empty()
+        && url != "about:blank"
+        && let (Some(client), Ok(parsed)) = (
             crate::js_runtime::extensions::fetch_ext::fetch_client(),
             url::Url::parse(&url),
-        ) {
-            let _ = client.set_cookie_str_sync(&parsed, &raw);
-            if !client.is_isolated() {
-                let _ = crate::net::set_shared_cookie_sync(&parsed, &raw);
-            }
+        )
+    {
+        let _ = client.set_cookie_str_sync(&parsed, &raw);
+        if !client.is_isolated() {
+            let _ = crate::net::set_shared_cookie_sync(&parsed, &raw);
         }
     }
 }
@@ -218,24 +218,24 @@ fn doc_write_impl(
             added_vals.push(obj.into());
         }
     }
-    if has_active_mutation_observers(scope) {
-        if let Some(body_obj) = wrap_node(scope, target_body_id) {
-            notify_mutation_direct(
-                scope,
-                DirectMutation {
-                    record_type: "childList",
-                    target_node_id: target_body_id as i32,
-                    target: body_obj.into(),
-                    added_nodes: added_vals,
-                    removed_nodes: Vec::new(),
-                    previous_sibling: None,
-                    next_sibling: None,
-                    attribute_name: None,
-                    attribute_namespace: None,
-                    old_value: None,
-                },
-            );
-        }
+    if has_active_mutation_observers(scope)
+        && let Some(body_obj) = wrap_node(scope, target_body_id)
+    {
+        notify_mutation_direct(
+            scope,
+            DirectMutation {
+                record_type: "childList",
+                target_node_id: target_body_id as i32,
+                target: body_obj.into(),
+                added_nodes: added_vals,
+                removed_nodes: Vec::new(),
+                previous_sibling: None,
+                next_sibling: None,
+                attribute_name: None,
+                attribute_namespace: None,
+                old_value: None,
+            },
+        );
     }
 }
 

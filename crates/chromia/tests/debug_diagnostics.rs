@@ -8,11 +8,11 @@
 
 #![cfg(feature = "debug")]
 
+use chromia::Page;
 use chromia::js_runtime::state::MAX_CONSOLE_HISTORY;
 use chromia::net::HttpClient;
 use chromia::page_diagnostics::MAX_LAYOUT_BOXES;
 use chromia::stealth::presets;
-use chromia::Page;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -279,7 +279,9 @@ async fn diagnostics_captures_console_errors_fetch_cookies_dom_viewport_and_layo
 
 #[tokio::test]
 async fn diagnostics_enforces_console_and_layout_box_caps_and_resets_on_reuse() {
-    let mut body = String::from("<!doctype html><html><head><title>Caps</title><style>div{width:20px;height:10px;display:block;}</style></head><body>");
+    let mut body = String::from(
+        "<!doctype html><html><head><title>Caps</title><style>div{width:20px;height:10px;display:block;}</style></head><body>",
+    );
     for i in 0..550 {
         body.push_str(&format!("<div id='b{i}'>x</div>"));
     }

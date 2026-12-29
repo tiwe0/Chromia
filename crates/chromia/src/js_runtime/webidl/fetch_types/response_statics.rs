@@ -2,12 +2,12 @@
 //! `Response.json()`) and direct Rust `WebIdlStore` hooks for constructing and
 //! inspecting native `Response` objects from Wave 6 `fetch()` and `Cache`.
 
-use super::response::{is_null_body_status, parse_response_init, ResponseData};
-use super::{resolve_url_against_location, set_private_obj, BodyState, HEADERS_PRIVATE_KEY};
+use super::response::{ResponseData, is_null_body_status, parse_response_init};
+use super::{BodyState, HEADERS_PRIVATE_KEY, resolve_url_against_location, set_private_obj};
 use crate::js_runtime::webidl::builder::{
     get_prop, throw_range_error, throw_type_error, to_rust_string,
 };
-use crate::js_runtime::webidl::headers::{new_headers_object, HeadersData};
+use crate::js_runtime::webidl::headers::{HeadersData, new_headers_object};
 use crate::js_runtime::webidl::store::{
     InterfaceId, NativeResponseSnapshot, NativeResponseSpec, WebIdlStore,
 };

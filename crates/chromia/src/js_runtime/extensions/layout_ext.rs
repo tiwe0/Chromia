@@ -2,8 +2,8 @@ use crate::dom::node::NodeId;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::state::DomState;
 use crate::layout::{LayoutRule, Viewport};
-use deno_core::op2;
 use deno_core::OpState;
+use deno_core::op2;
 use serde::Serialize;
 
 #[derive(Serialize)]

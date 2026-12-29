@@ -4,11 +4,11 @@
 
 #![cfg(feature = "debug")]
 
-use crate::fixtures::{http_json, http_raw_response, TestServer};
+use crate::fixtures::{TestServer, http_json, http_raw_response};
 use chromia_server::debug_ui::UI_CONTENT_SECURITY_POLICY;
 use futures_util::{SinkExt, StreamExt};
 use http::{Method, StatusCode};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::net::SocketAddr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -103,10 +103,12 @@ async fn test_debug_inspector_ui_diagnostics_preview_ws_and_auth() {
         let (status, headers, body) =
             http_raw_response(Method::GET, &format!("{base}{path}"), None, None, None).await;
         assert_eq!(status, StatusCode::OK, "expected 200 for {path}");
-        assert!(headers["content-type"]
-            .to_str()
-            .unwrap()
-            .starts_with("text/html"));
+        assert!(
+            headers["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/html")
+        );
         assert_eq!(headers["x-content-type-options"], "nosniff");
         assert_eq!(
             headers["content-security-policy"],
@@ -139,10 +141,12 @@ async fn test_debug_inspector_ui_diagnostics_preview_ws_and_auth() {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "expected 200 for {asset}");
-        assert!(headers["content-type"]
-            .to_str()
-            .unwrap()
-            .starts_with(expected_ct));
+        assert!(
+            headers["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with(expected_ct)
+        );
         assert_eq!(headers["x-content-type-options"], "nosniff");
         assert_eq!(headers["referrer-policy"], "no-referrer");
         assert_eq!(headers["cache-control"], "no-store");

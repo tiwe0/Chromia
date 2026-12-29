@@ -403,10 +403,10 @@ pub fn validate_cross_layer(profile: &StealthProfile) -> Result<(), Vec<String>>
     if profile.inner_height > profile.screen_height || profile.outer_height < profile.inner_height {
         errors.push("window inner/outer height inconsistency".into());
     }
-    if let Some(expected_app) = profile.user_agent.strip_prefix("Mozilla/") {
-        if profile.app_version != expected_app {
-            errors.push("app_version does not match user_agent without 'Mozilla/' prefix".into());
-        }
+    if let Some(expected_app) = profile.user_agent.strip_prefix("Mozilla/")
+        && profile.app_version != expected_app
+    {
+        errors.push("app_version does not match user_agent without 'Mozilla/' prefix".into());
     }
     if profile.allow_http3 {
         errors.push("allow_http3 must remain false (quinn TP order is randomized)".into());

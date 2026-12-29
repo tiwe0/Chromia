@@ -6,11 +6,11 @@
 //! - `GPUCompilationInfo`, `GPUCompilationMessage`
 
 use crate::js_runtime::webidl::builder::{
-    get_private, require_construct_call, set_private, throw_type_error, to_rust_string,
-    try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, require_construct_call, set_private, throw_type_error,
+    to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::dom_exception::wrap_dom_exception_subclass;
-use crate::js_runtime::webidl::events::{current_timestamp, EventExtra, EventState};
+use crate::js_runtime::webidl::events::{EventExtra, EventState, current_timestamp};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 use std::cell::RefCell;
@@ -203,11 +203,11 @@ fn uee_get_error<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_UEE_ERROR) {
-        if !v.is_undefined() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_UEE_ERROR)
+        && !v.is_undefined()
+    {
+        rv.set(v);
+        return;
     }
     rv.set(v8::null(scope).into());
 }
@@ -281,11 +281,11 @@ fn pipeline_error_get_reason<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_PE_REASON) {
-        if v.is_string() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_PE_REASON)
+        && v.is_string()
+    {
+        rv.set(v);
+        return;
     }
     if let Some(s) = v8_str(scope, "validation") {
         rv.set(s.into());
@@ -331,11 +331,11 @@ fn ci_get_messages<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_CI_MESSAGES) {
-        if v.is_array() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_CI_MESSAGES)
+        && v.is_array()
+    {
+        rv.set(v);
+        return;
     }
     let arr = v8::Array::new(scope, 0);
     let _ = arr.set_integrity_level(scope, v8::IntegrityLevel::Frozen);

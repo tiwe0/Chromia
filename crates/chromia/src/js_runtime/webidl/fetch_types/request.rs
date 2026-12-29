@@ -6,17 +6,17 @@
 //! roots) so cyclic JS references are always collected by V8 GC.
 
 use super::{
-    clone_wrapper_headers, consume_body_as, content_type_from_wrapper,
+    BodyState, ConsumeKind, HEADERS_PRIVATE_KEY, PreparedBody, SIGNAL_PRIVATE_KEY,
+    STREAM_PRIVATE_KEY, clone_wrapper_headers, consume_body_as, content_type_from_wrapper,
     create_and_cache_body_stream, extract_body, get_private_obj, is_stream_locked, require_rc,
-    resolve_url_against_location, set_private_obj, tee_body_stream, BodyState, ConsumeKind,
-    PreparedBody, HEADERS_PRIVATE_KEY, SIGNAL_PRIVATE_KEY, STREAM_PRIVATE_KEY,
+    resolve_url_against_location, set_private_obj, tee_body_stream,
 };
 use crate::js_runtime::webidl::builder::{
-    get_opt_bool, get_opt_string, get_prop, require_construct_call, throw_type_error,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_opt_bool, get_opt_string, get_prop, require_construct_call,
+    throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::headers::{
-    is_valid_header_name, new_headers_object, populate_headers_from_init, HeadersData,
+    HeadersData, is_valid_header_name, new_headers_object, populate_headers_from_init,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -368,39 +368,39 @@ fn request_ctor<'s>(
                 signal_local = v8::Local::<v8::Object>::try_from(sig_val).ok();
             }
         }
-        if let Some(hdr_val) = get_prop(scope, init, "headers") {
-            if !hdr_val.is_undefined() {
-                headers_data = HeadersData::default();
-                if !populate_headers_from_init(
-                    scope,
-                    &mut headers_data,
-                    hdr_val,
-                    "Failed to construct 'Request'",
-                ) {
-                    return;
-                }
+        if let Some(hdr_val) = get_prop(scope, init, "headers")
+            && !hdr_val.is_undefined()
+        {
+            headers_data = HeadersData::default();
+            if !populate_headers_from_init(
+                scope,
+                &mut headers_data,
+                hdr_val,
+                "Failed to construct 'Request'",
+            ) {
+                return;
             }
         }
-        if let Some(body_val) = get_prop(scope, init, "body") {
-            if !body_val.is_undefined() {
-                if !body_val.is_null() && matches!(method.as_str(), "GET" | "HEAD") {
-                    throw_type_error(
-                        scope,
-                        "Failed to construct 'Request': Request with GET/HEAD method cannot have body.",
-                    );
-                    return;
-                }
-                let Ok(extracted) = extract_body(scope, body_val) else {
-                    return;
-                };
-                default_content_type = extracted.content_type;
-                stream_local = extracted.stream;
-                body_state = BodyState {
-                    bytes: extracted.bytes,
-                    has_stream: stream_local.is_some(),
-                    used: false,
-                };
+        if let Some(body_val) = get_prop(scope, init, "body")
+            && !body_val.is_undefined()
+        {
+            if !body_val.is_null() && matches!(method.as_str(), "GET" | "HEAD") {
+                throw_type_error(
+                    scope,
+                    "Failed to construct 'Request': Request with GET/HEAD method cannot have body.",
+                );
+                return;
             }
+            let Ok(extracted) = extract_body(scope, body_val) else {
+                return;
+            };
+            default_content_type = extracted.content_type;
+            stream_local = extracted.stream;
+            body_state = BodyState {
+                bytes: extracted.bytes,
+                has_stream: stream_local.is_some(),
+                used: false,
+            };
         }
     }
 

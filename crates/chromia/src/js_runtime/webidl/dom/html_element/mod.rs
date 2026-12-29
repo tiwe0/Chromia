@@ -11,11 +11,11 @@ mod popover;
 use super::arena_ops::{get_attr, has_attr, is_connected, with_dom};
 use super::element_attrs::{remove_attribute_internal, set_attribute_internal};
 use super::element_layout::with_computed_layout_for_node;
-use super::wrapper::{try_node_id, wrap_node, DomWrapperCache};
+use super::wrapper::{DomWrapperCache, try_node_id, wrap_node};
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_dom_exception, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::cssom::{new_inline_style, set_style_css_text};
 use crate::js_runtime::webidl::events::{dispatch_event_on, new_event};
@@ -58,10 +58,10 @@ pub(crate) fn get_or_create_inline_style<'s>(
     el: v8::Local<v8::Object>,
     node_id: u32,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(existing) = get_private(scope, el, PRIV_EL_STYLE) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, el, PRIV_EL_STYLE)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let style_obj = new_inline_style(scope, node_id as i32)?;
     set_private(scope, el, PRIV_EL_STYLE, style_obj.into());
@@ -257,10 +257,10 @@ fn html_get_tab_index<'s>(
         return;
     };
     let val = with_dom(scope, |dom| {
-        if let Some(raw) = get_attr(dom, id, "tabindex") {
-            if let Ok(n) = raw.trim().parse::<i32>() {
-                return n;
-            }
+        if let Some(raw) = get_attr(dom, id, "tabindex")
+            && let Ok(n) = raw.trim().parse::<i32>()
+        {
+            return n;
         }
         let tag = dom
             .get(NodeId::from_raw(id))
@@ -335,7 +335,9 @@ fn html_set_content_editable<'s>(
         }
         _ => throw_dom_exception(
             scope,
-            &format!("The value provided ('{raw}') is not one of 'true', 'false', 'plaintext-only', or 'inherit'."),
+            &format!(
+                "The value provided ('{raw}') is not one of 'true', 'false', 'plaintext-only', or 'inherit'."
+            ),
             "SyntaxError",
         ),
     }
@@ -581,12 +583,11 @@ fn html_get_offset_parent<'s>(
                 if t == "body" || t == "td" || t == "th" || t == "table" {
                     return Some(nid.to_raw());
                 }
-                if let Some(st) = get_attr(dom, nid.to_raw(), "style") {
-                    if let Some(pos) = inline_style_prop(&st, "position") {
-                        if !pos.eq_ignore_ascii_case("static") {
-                            return Some(nid.to_raw());
-                        }
-                    }
+                if let Some(st) = get_attr(dom, nid.to_raw(), "style")
+                    && let Some(pos) = inline_style_prop(&st, "position")
+                    && !pos.eq_ignore_ascii_case("static")
+                {
+                    return Some(nid.to_raw());
                 }
             }
             cur = dom.get(nid).and_then(|n| n.parent);
@@ -614,10 +615,10 @@ pub(crate) fn focus_element_common(scope: &mut v8::PinScope, el: v8::Local<v8::O
 }
 
 pub(crate) fn blur_element_common(scope: &mut v8::PinScope, el: v8::Local<v8::Object>, id: u32) {
-    if let Some(cache) = scope.get_slot_mut::<DomWrapperCache>() {
-        if cache.active_element == Some(id) {
-            cache.active_element = None;
-        }
+    if let Some(cache) = scope.get_slot_mut::<DomWrapperCache>()
+        && cache.active_element == Some(id)
+    {
+        cache.active_element = None;
     }
     if let Some(ev) = new_event(scope, "blur", false, false) {
         let _ = dispatch_event_on(scope, el, ev);

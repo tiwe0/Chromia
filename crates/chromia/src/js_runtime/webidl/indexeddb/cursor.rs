@@ -15,11 +15,11 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::index::IdbIndexState;
-use super::key::{idb_key_to_v8, IdbKey};
-use super::key_range::{resolve_query_to_range, KeyRangeSpec};
-use super::object_store::{store_tx, IdbObjectStoreState};
+use super::key::{IdbKey, idb_key_to_v8};
+use super::key_range::{KeyRangeSpec, resolve_query_to_range};
+use super::object_store::{IdbObjectStoreState, store_tx};
 use super::request::{new_request, schedule_request_success};
-use super::state::{with_idb, StoredValue};
+use super::state::{StoredValue, with_idb};
 use super::transaction::ensure_tx_active;
 use super::value_codec::{decode_stored_value, ensure_store_hydrated};
 use crate::js_runtime::webidl::builder::{
@@ -115,10 +115,10 @@ fn collect_cursor_entries(
                     }
                     if dir.is_unique() {
                         // W3C IDB: prevunique picks the smallest primaryKey for each index key.
-                        if let Some(pk) = pks.iter().next() {
-                            if let Some(v) = st.records.get(pk) {
-                                out.push((ik.clone(), pk.clone(), v.clone()));
-                            }
+                        if let Some(pk) = pks.iter().next()
+                            && let Some(v) = st.records.get(pk)
+                        {
+                            out.push((ik.clone(), pk.clone(), v.clone()));
                         }
                     } else {
                         for pk in pks.iter().rev() {
@@ -134,10 +134,10 @@ fn collect_cursor_entries(
                         continue;
                     }
                     if dir.is_unique() {
-                        if let Some(pk) = pks.iter().next() {
-                            if let Some(v) = st.records.get(pk) {
-                                out.push((ik.clone(), pk.clone(), v.clone()));
-                            }
+                        if let Some(pk) = pks.iter().next()
+                            && let Some(v) = st.records.get(pk)
+                        {
+                            out.push((ik.clone(), pk.clone(), v.clone()));
                         }
                     } else {
                         for pk in pks {
@@ -208,7 +208,7 @@ pub(super) fn step_cursor_and_schedule(
 
     for (k, pk, val) in entries {
         // Check strictly past current position (if already positioned).
-        if let (Some(ref cur_k), Some(ref cur_pk)) = (&pos_key, &pos_pk) {
+        if let (Some(cur_k), Some(cur_pk)) = (&pos_key, &pos_pk) {
             let k_ord = k.cmp(cur_k);
             let past = if dir.is_reverse() {
                 if dir.is_unique() {
@@ -234,23 +234,21 @@ pub(super) fn step_cursor_and_schedule(
                 if k_ord == Ordering::Greater {
                     continue;
                 }
-                if k_ord == Ordering::Equal {
-                    if let Some(ref tpk) = target_primary {
-                        if pk.cmp(tpk) == Ordering::Greater {
-                            continue;
-                        }
-                    }
+                if k_ord == Ordering::Equal
+                    && let Some(ref tpk) = target_primary
+                    && pk.cmp(tpk) == Ordering::Greater
+                {
+                    continue;
                 }
             } else {
                 if k_ord == Ordering::Less {
                     continue;
                 }
-                if k_ord == Ordering::Equal {
-                    if let Some(ref tpk) = target_primary {
-                        if pk.cmp(tpk) == Ordering::Less {
-                            continue;
-                        }
-                    }
+                if k_ord == Ordering::Equal
+                    && let Some(ref tpk) = target_primary
+                    && pk.cmp(tpk) == Ordering::Less
+                {
+                    continue;
                 }
             }
         }

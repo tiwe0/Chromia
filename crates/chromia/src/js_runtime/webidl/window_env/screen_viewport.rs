@@ -7,7 +7,7 @@ use super::{
     read_profile_i32, set_handler_slot,
 };
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, get_prop, set_private, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -118,11 +118,11 @@ fn screen_orientation_get<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(existing) = get_private(scope, this, PRIV_SCREEN_ORIENTATION) {
-        if WebIdlStore::is_instance(scope, existing, InterfaceId::ScreenOrientation) {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_SCREEN_ORIENTATION)
+        && WebIdlStore::is_instance(scope, existing, InterfaceId::ScreenOrientation)
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(obj) = WebIdlStore::new_instance(scope, InterfaceId::ScreenOrientation, EmptyState)
     {
@@ -347,12 +347,11 @@ fn get_or_create_singleton<'s>(
     id: InterfaceId,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, slot) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            if WebIdlStore::is_instance(scope, obj.into(), id) {
-                return Some(obj);
-            }
-        }
+    if let Some(existing) = get_private(scope, global, slot)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+        && WebIdlStore::is_instance(scope, obj.into(), id)
+    {
+        return Some(obj);
     }
     let obj = WebIdlStore::new_instance(scope, id, EmptyState)?;
     set_private(scope, global, slot, obj.into());
@@ -437,11 +436,11 @@ fn win_style_media_get<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_WIN_STYLE_MEDIA) {
-        if existing.is_object() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_WIN_STYLE_MEDIA)
+        && existing.is_object()
+    {
+        rv.set(existing);
+        return;
     }
     let sm = v8::Object::new(scope);
     let tag_sym = v8::Symbol::get_to_string_tag(scope);

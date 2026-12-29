@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use chromia::host::{stealth::presets, EngineHandle, PageSnapshot, StealthProfile};
+use chromia::host::{EngineHandle, PageSnapshot, StealthProfile, stealth::presets};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 

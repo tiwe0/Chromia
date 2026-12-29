@@ -342,22 +342,22 @@ impl FingerprintGenerator {
             want_os = implied_os_from_device;
         }
 
-        if !want_os.is_empty() {
-            if let Some(node) = self.find_node(&["os", "*OPERATING_SYSTEM", "operatingSystem"]) {
-                let matched: Vec<String> = node
-                    .possible_values
-                    .iter()
-                    .filter(|v| consistency::canonical_os(v).is_some_and(|c| want_os.contains(c)))
-                    .cloned()
-                    .collect();
-                if matched.is_empty() {
-                    return Err(GeneratorError::UnsatisfiableConstraints(format!(
-                        "network node '{}' has no values matching operating_systems {:?}",
-                        node.name, constraints.operating_systems
-                    )));
-                }
-                node_constraints.insert(node.name.clone(), matched);
+        if !want_os.is_empty()
+            && let Some(node) = self.find_node(&["os", "*OPERATING_SYSTEM", "operatingSystem"])
+        {
+            let matched: Vec<String> = node
+                .possible_values
+                .iter()
+                .filter(|v| consistency::canonical_os(v).is_some_and(|c| want_os.contains(c)))
+                .cloned()
+                .collect();
+            if matched.is_empty() {
+                return Err(GeneratorError::UnsatisfiableConstraints(format!(
+                    "network node '{}' has no values matching operating_systems {:?}",
+                    node.name, constraints.operating_systems
+                )));
             }
+            node_constraints.insert(node.name.clone(), matched);
         }
 
         // 3. Browser constraints.

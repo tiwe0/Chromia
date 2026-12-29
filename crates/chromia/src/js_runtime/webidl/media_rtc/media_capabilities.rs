@@ -5,8 +5,8 @@ use deno_core::v8;
 
 use super::shared::make_rejected_type_error;
 use crate::js_runtime::webidl::builder::{
-    get_private, make_rejected_promise, make_resolved_promise, set_private, try_get_opt_string,
-    try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, make_rejected_promise, make_resolved_promise, set_private,
+    try_get_opt_string, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -76,10 +76,10 @@ fn mc_query_info<'s>(
         v8::tc_scope!(let tc, scope);
         let res = try_get_opt_string(tc, cfg_obj, "type");
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }
@@ -114,28 +114,28 @@ fn mc_query_info<'s>(
         for sub in ["audio", "video"] {
             let sub_res = try_get_prop(tc, cfg_obj, sub);
             if tc.has_caught() {
-                if let Some(exc) = tc.exception() {
-                    if let Some(p) = make_rejected_promise(tc, exc) {
-                        rv.set(p.into());
-                    }
+                if let Some(exc) = tc.exception()
+                    && let Some(p) = make_rejected_promise(tc, exc)
+                {
+                    rv.set(p.into());
                 }
                 return;
             }
-            if let Ok(sub_val) = sub_res {
-                if let Ok(sub_obj) = v8::Local::<v8::Object>::try_from(sub_val) {
-                    let ct_res = try_get_opt_string(tc, sub_obj, "contentType");
-                    if tc.has_caught() {
-                        if let Some(exc) = tc.exception() {
-                            if let Some(p) = make_rejected_promise(tc, exc) {
-                                rv.set(p.into());
-                            }
-                        }
-                        return;
+            if let Ok(sub_val) = sub_res
+                && let Ok(sub_obj) = v8::Local::<v8::Object>::try_from(sub_val)
+            {
+                let ct_res = try_get_opt_string(tc, sub_obj, "contentType");
+                if tc.has_caught() {
+                    if let Some(exc) = tc.exception()
+                        && let Some(p) = make_rejected_promise(tc, exc)
+                    {
+                        rv.set(p.into());
                     }
-                    let ct = ct_res.ok().flatten().unwrap_or_default();
-                    if !supports_cap_content_type(&ct) {
-                        ok = false;
-                    }
+                    return;
+                }
+                let ct = ct_res.ok().flatten().unwrap_or_default();
+                if !supports_cap_content_type(&ct) {
+                    ok = false;
                 }
             }
         }
@@ -178,12 +178,11 @@ pub(super) fn get_or_create_media_capabilities<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_NAV_MEDIA_CAPS) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::MediaCapabilities) {
-                return Some(obj);
-            }
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_NAV_MEDIA_CAPS)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+        && WebIdlStore::is_instance(scope, obj.into(), InterfaceId::MediaCapabilities)
+    {
+        return Some(obj);
     }
     let obj = WebIdlStore::new_instance(
         scope,

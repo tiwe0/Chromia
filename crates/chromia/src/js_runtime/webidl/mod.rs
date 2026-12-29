@@ -276,12 +276,11 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
     const TOP_SINGLETONS: &[&str] = &["visualViewport", "documentPictureInPicture"];
     for &name in TOP_SINGLETONS {
         v8::tc_scope!(let tc, scope);
-        if let Some(val) = builder::get_prop(tc, global, name) {
-            if let Ok(obj) = v8::Local::<v8::Object>::try_from(val) {
-                if !WebIdlStore::is_instance(tc, obj.into(), store::InterfaceId::EventTarget) {
-                    WebIdlStore::mark_host_event_target(tc, obj);
-                }
-            }
+        if let Some(val) = builder::get_prop(tc, global, name)
+            && let Ok(obj) = v8::Local::<v8::Object>::try_from(val)
+            && !WebIdlStore::is_instance(tc, obj.into(), store::InterfaceId::EventTarget)
+        {
+            WebIdlStore::mark_host_event_target(tc, obj);
         }
     }
     const NESTED_SINGLETONS: &[(&str, &str)] = &[
@@ -300,14 +299,12 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
     ];
     for &(parent, child) in NESTED_SINGLETONS {
         v8::tc_scope!(let tc, scope);
-        if let Some(pval) = builder::get_prop(tc, global, parent) {
-            if let Ok(pobj) = v8::Local::<v8::Object>::try_from(pval) {
-                if let Some(cval) = builder::get_prop(tc, pobj, child) {
-                    if let Ok(cobj) = v8::Local::<v8::Object>::try_from(cval) {
-                        WebIdlStore::mark_host_event_target(tc, cobj);
-                    }
-                }
-            }
+        if let Some(pval) = builder::get_prop(tc, global, parent)
+            && let Ok(pobj) = v8::Local::<v8::Object>::try_from(pval)
+            && let Some(cval) = builder::get_prop(tc, pobj, child)
+            && let Ok(cobj) = v8::Local::<v8::Object>::try_from(cval)
+        {
+            WebIdlStore::mark_host_event_target(tc, cobj);
         }
     }
 

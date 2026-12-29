@@ -6,7 +6,7 @@
 //! receiver brand checks (`Illegal invocation`), and zero `v8::Global` roots.
 
 use super::{
-    get_private, get_prop, set_private, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::collections::new_dom_token_list;
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom, with_dom_state};
@@ -174,12 +174,11 @@ pub fn resolve_reflected_url(scope: &mut v8::PinScope, raw: &str) -> String {
     }
     .or_else(|| with_dom_state(scope, |ds| ds.base_url.as_ref().map(|u| u.to_string())).flatten());
 
-    if let Some(base) = base_href {
-        if let Ok(base_url) = url::Url::parse(&base) {
-            if let Ok(joined) = base_url.join(trimmed) {
-                return joined.into();
-            }
-        }
+    if let Some(base) = base_href
+        && let Ok(base_url) = url::Url::parse(&base)
+        && let Ok(joined) = base_url.join(trimmed)
+    {
+        return joined.into();
     }
     if let Ok(parsed) = url::Url::parse(trimmed) {
         return parsed.into();
@@ -537,11 +536,11 @@ fn reflect_get_token_list<'s>(
     };
     let attr = data_str(scope, args.data());
     let priv_key = format!("__bo_dtl_{attr}__");
-    if let Some(existing) = get_private(scope, this, &priv_key) {
-        if !existing.is_undefined() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, &priv_key)
+        && !existing.is_undefined()
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(list) = new_dom_token_list(scope, id, &attr) {
         set_private(scope, this, &priv_key, list.into());

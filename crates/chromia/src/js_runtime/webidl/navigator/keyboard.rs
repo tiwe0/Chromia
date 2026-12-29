@@ -4,7 +4,7 @@
 
 use super::shared::{reject_type_error, resolve_undef, resolve_val};
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, set_private, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -129,10 +129,10 @@ fn kb_get_layout_map<'s>(
         }
         return;
     }
-    if let Some(klm) = new_keyboard_layout_map(scope) {
-        if let Some(p) = resolve_val(scope, klm.into()) {
-            rv.set(p.into());
-        }
+    if let Some(klm) = new_keyboard_layout_map(scope)
+        && let Some(p) = resolve_val(scope, klm.into())
+    {
+        rv.set(p.into());
     }
 }
 
@@ -189,11 +189,11 @@ fn klm_get<'s>(
     let Some(key_str) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    if let (Some(map), Some(k)) = (klm_map(scope, args.this()), v8_str(scope, &key_str)) {
-        if let Some(v) = map.get(scope, k.into()) {
-            rv.set(v);
-            return;
-        }
+    if let (Some(map), Some(k)) = (klm_map(scope, args.this()), v8_str(scope, &key_str))
+        && let Some(v) = map.get(scope, k.into())
+    {
+        rv.set(v);
+        return;
     }
     rv.set_undefined();
 }

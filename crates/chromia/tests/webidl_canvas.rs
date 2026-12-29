@@ -5,14 +5,14 @@
 //! `HTMLCanvasElement` native bindings, `structuredClone(ImageData)`,
 //! Worker exposure, child iframe realms, and cyclic GC reclamation.
 
-use chromia::js_runtime::extensions::canvas_ext::{canvas_extension, CanvasState};
-use chromia::js_runtime::extensions::stealth_ext::{stealth_extension, StealthState};
+use chromia::Page;
+use chromia::js_runtime::extensions::canvas_ext::{CanvasState, canvas_extension};
+use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::store::WebIdlStore;
 use chromia::stealth::StealthProfile;
-use chromia::Page;
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 
 async fn eval_json(script: &str) -> serde_json::Value {
     let html = format!(

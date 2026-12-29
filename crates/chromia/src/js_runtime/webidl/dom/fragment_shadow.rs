@@ -11,17 +11,17 @@ use super::node_mutations::{
     parent_node_prepend, parent_node_replace_children,
 };
 use super::wrapper::{
-    cache_wrapper, try_node_id, wrap_node, DomNodeState, DomWrapperCache, PRIV_SHADOW_HOST,
+    DomNodeState, DomWrapperCache, PRIV_SHADOW_HOST, cache_wrapper, try_node_id, wrap_node,
 };
-use crate::dom::node::{NodeData, ShadowRootMode};
 use crate::dom::NodeId;
+use crate::dom::node::{NodeData, ShadowRootMode};
 use crate::js_runtime::webidl::builder::{
-    get_private, require_construct_call, set_private, throw_dom_exception, throw_type_error,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, require_construct_call, set_private, throw_dom_exception,
+    throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::collections::{new_html_collection, new_node_list};
 use crate::js_runtime::webidl::observers::{
-    has_active_mutation_observers, notify_mutation_direct, DirectMutation,
+    DirectMutation, has_active_mutation_observers, notify_mutation_direct,
 };
 use crate::js_runtime::webidl::range::get_window_selection;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -417,11 +417,11 @@ fn sr_get_host<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(cached) = get_private(scope, this, PRIV_SHADOW_HOST) {
-        if cached.is_object() {
-            rv.set(cached);
-            return;
-        }
+    if let Some(cached) = get_private(scope, this, PRIV_SHADOW_HOST)
+        && cached.is_object()
+    {
+        rv.set(cached);
+        return;
     }
     let host_id = try_node_id(scope, this.into())
         .and_then(|id| {
@@ -431,12 +431,12 @@ fn sr_get_host<'s>(
             })
         })
         .flatten();
-    if let Some(hid) = host_id {
-        if let Some(host_obj) = wrap_node(scope, hid) {
-            set_private(scope, this, PRIV_SHADOW_HOST, host_obj.into());
-            rv.set(host_obj.into());
-            return;
-        }
+    if let Some(hid) = host_id
+        && let Some(host_obj) = wrap_node(scope, hid)
+    {
+        set_private(scope, this, PRIV_SHADOW_HOST, host_obj.into());
+        rv.set(host_obj.into());
+        return;
     }
     rv.set_null();
 }
@@ -456,11 +456,11 @@ fn sr_get_slot_assignment<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_SR_SLOT_ASSIGNMENT) {
-        if v.is_string() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_SR_SLOT_ASSIGNMENT)
+        && v.is_string()
+    {
+        rv.set(v);
+        return;
     }
     if let Some(s) = v8_str(scope, "named") {
         rv.set(s.into());
@@ -563,11 +563,9 @@ fn sr_get_active_element<'s>(
         super::arena_ops::is_ancestor_or_self(dom, sr_id, act_id)
     })
     .unwrap_or(false);
-    if inside {
-        if let Some(el) = wrap_node(scope, act_id) {
-            rv.set(el.into());
-            return;
-        }
+    if inside && let Some(el) = wrap_node(scope, act_id) {
+        rv.set(el.into());
+        return;
     }
     rv.set_null();
 }
@@ -578,11 +576,11 @@ fn sr_get_stylesheets<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(existing) = get_private(scope, this, PRIV_SR_STYLESHEETS) {
-        if existing.is_object() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_SR_STYLESHEETS)
+        && existing.is_object()
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(list) = WebIdlStore::new_instance(scope, InterfaceId::StyleSheetList, ()) {
         set_private(scope, this, PRIV_SR_STYLESHEETS, list.into());
@@ -595,11 +593,11 @@ fn sr_get_onslotchange<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_SR_ONSLOTCHANGE) {
-        if v.is_function() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_SR_ONSLOTCHANGE)
+        && v.is_function()
+    {
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }
@@ -624,11 +622,11 @@ fn sr_get_adopted_sheets<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(existing) = get_private(scope, this, PRIV_SR_ADOPTED_SHEETS) {
-        if existing.is_object() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_SR_ADOPTED_SHEETS)
+        && existing.is_object()
+    {
+        rv.set(existing);
+        return;
     }
     let arr = v8::Array::new(scope, 0);
     set_private(scope, this, PRIV_SR_ADOPTED_SHEETS, arr.into());

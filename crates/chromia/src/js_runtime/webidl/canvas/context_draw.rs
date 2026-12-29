@@ -7,14 +7,14 @@ use super::context_state::{clone_ctx_rc, resolve_canvas_id};
 use super::image_data::{
     extract_image_data_pixels, image_data_meta, new_image_data, parse_color_space_settings,
 };
-use super::metrics_style::{new_gradient, new_pattern, GradientKind};
+use super::metrics_style::{GradientKind, new_gradient, new_pattern};
 use super::{
-    canvas_dimensions, ensure_canvas_id, with_canvas2d, with_canvas2d_mut, MAX_CANVAS_BYTES,
-    MAX_CANVAS_DIM,
+    MAX_CANVAS_BYTES, MAX_CANVAS_DIM, canvas_dimensions, ensure_canvas_id, with_canvas2d,
+    with_canvas2d_mut,
 };
 use crate::canvas::canvas2d::{Pattern, PatternRepetition};
-use crate::dom::node::NodeData;
 use crate::dom::NodeId;
+use crate::dom::node::NodeData;
 use crate::js_runtime::webidl::builder::{
     throw_dom_exception, throw_range_error, throw_type_error, to_rust_string, try_get_opt_u32,
 };

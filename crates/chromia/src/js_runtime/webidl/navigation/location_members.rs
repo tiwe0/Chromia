@@ -1,7 +1,7 @@
 //! `[LegacyUnforgeable]` own accessors and methods on `Location` instances
 //! (WHATWG HTML §7.4.1).
 
-use super::location::{loc_state, signal_navigation, LocationState};
+use super::location::{LocationState, loc_state, signal_navigation};
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, make_array_iterator, set_private, throw_type_error, to_rust_string,
     v8_str,
@@ -332,11 +332,11 @@ pub(super) fn loc_get_ancestor_origins<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(cached) = get_private(scope, this, PRIV_LOC_ANCESTOR_ORIGINS) {
-        if cached.is_object() {
-            rv.set(cached);
-            return;
-        }
+    if let Some(cached) = get_private(scope, this, PRIV_LOC_ANCESTOR_ORIGINS)
+        && cached.is_object()
+    {
+        rv.set(cached);
+        return;
     }
 
     let obj = v8::Object::new(scope);
@@ -344,10 +344,9 @@ pub(super) fn loc_get_ancestor_origins<'s>(
     if let Some(dsl_proto) = get_prop(scope, global, "DOMStringList")
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
         .and_then(|c| get_prop(scope, c, "prototype"))
+        && dsl_proto.is_object()
     {
-        if dsl_proto.is_object() {
-            let _ = obj.set_prototype(scope, dsl_proto);
-        }
+        let _ = obj.set_prototype(scope, dsl_proto);
     }
     if let Some(lk) = v8_str(scope, "length") {
         let zero = v8::Integer::new(scope, 0);

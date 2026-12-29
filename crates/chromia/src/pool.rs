@@ -1,5 +1,5 @@
-use crate::stealth::StealthProfile;
 use crate::Page;
+use crate::stealth::StealthProfile;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 

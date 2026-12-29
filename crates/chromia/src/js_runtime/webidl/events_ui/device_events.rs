@@ -10,7 +10,7 @@ use super::shared::{
     wrap_event_state,
 };
 use crate::js_runtime::webidl::builder::{
-    set_private, throw_type_error, try_get_opt_bool, try_get_prop, InterfaceBuilder,
+    InterfaceBuilder, set_private, throw_type_error, try_get_opt_bool, try_get_prop,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;

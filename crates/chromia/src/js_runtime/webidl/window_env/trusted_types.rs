@@ -4,8 +4,8 @@
 
 use super::define_global_getter;
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, get_prop, set_private, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, get_prop, set_private, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -94,26 +94,24 @@ fn tt_policy_create<'s>(
     let mut final_s = raw;
     if let Some(rules) = get_private(scope, args.this(), PRIV_TT_POLICY_RULES)
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    {
-        if let Some(cb) = get_prop(scope, rules, rule_name)
+        && let Some(cb) = get_prop(scope, rules, rule_name)
             .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        {
-            let mut call_args = Vec::with_capacity(args.length().max(1) as usize);
-            if let Some(s) = v8_str(scope, &final_s) {
-                call_args.push(s.into());
-            }
-            for i in 1..args.length() {
-                call_args.push(args.get(i));
-            }
-            let undef = v8::undefined(scope);
-            let Some(res) = cb.call(scope, undef.into(), &call_args) else {
-                return;
-            };
-            let Some(converted) = to_rust_string(scope, res) else {
-                return;
-            };
-            final_s = converted;
+    {
+        let mut call_args = Vec::with_capacity(args.length().max(1) as usize);
+        if let Some(s) = v8_str(scope, &final_s) {
+            call_args.push(s.into());
         }
+        for i in 1..args.length() {
+            call_args.push(args.get(i));
+        }
+        let undef = v8::undefined(scope);
+        let Some(res) = cb.call(scope, undef.into(), &call_args) else {
+            return;
+        };
+        let Some(converted) = to_rust_string(scope, res) else {
+            return;
+        };
+        final_s = converted;
     }
     if let Some(obj) = WebIdlStore::new_instance(scope, target_id, TrustedStringState(final_s)) {
         rv.set(obj.into());
@@ -216,11 +214,11 @@ fn tt_factory_default_policy_get<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(p) = get_private(scope, args.this(), PRIV_TT_DEFAULT_POLICY) {
-        if WebIdlStore::is_instance(scope, p, InterfaceId::TrustedTypePolicy) {
-            rv.set(p);
-            return;
-        }
+    if let Some(p) = get_private(scope, args.this(), PRIV_TT_DEFAULT_POLICY)
+        && WebIdlStore::is_instance(scope, p, InterfaceId::TrustedTypePolicy)
+    {
+        rv.set(p);
+        return;
     }
     rv.set_null();
 }
@@ -231,11 +229,11 @@ fn tt_factory_empty_html_get<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(existing) = get_private(scope, this, PRIV_TT_EMPTY_HTML) {
-        if WebIdlStore::is_instance(scope, existing, InterfaceId::TrustedHtml) {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_TT_EMPTY_HTML)
+        && WebIdlStore::is_instance(scope, existing, InterfaceId::TrustedHtml)
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(obj) = WebIdlStore::new_instance(
         scope,
@@ -253,11 +251,11 @@ fn tt_factory_empty_script_get<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(existing) = get_private(scope, this, PRIV_TT_EMPTY_SCRIPT) {
-        if WebIdlStore::is_instance(scope, existing, InterfaceId::TrustedScript) {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_TT_EMPTY_SCRIPT)
+        && WebIdlStore::is_instance(scope, existing, InterfaceId::TrustedScript)
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(obj) = WebIdlStore::new_instance(
         scope,
@@ -283,11 +281,11 @@ fn global_trusted_types_get<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_WIN_TT) {
-        if WebIdlStore::is_instance(scope, existing, InterfaceId::TrustedTypePolicyFactory) {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_WIN_TT)
+        && WebIdlStore::is_instance(scope, existing, InterfaceId::TrustedTypePolicyFactory)
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(obj) =
         WebIdlStore::new_instance(scope, InterfaceId::TrustedTypePolicyFactory, EmptyState)

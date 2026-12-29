@@ -8,8 +8,8 @@
 
 use super::shared::{is_mobile_ios, with_profile};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, make_array_iterator, set_private, throw_type_error,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, make_array_iterator, set_private,
+    throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -80,15 +80,16 @@ fn ensure_caches<'s>(
         get_private(scope, global, PRIV_PLUGINS_CACHE_LEN).and_then(|v| v.uint32_value(scope));
     let cached_m =
         get_private(scope, global, PRIV_MIMES_CACHE_LEN).and_then(|v| v.uint32_value(scope));
-    if cached_p == Some(p_count) && cached_m == Some(m_count) {
-        if let (Some(pa), Some(ma)) = (
+    if cached_p == Some(p_count)
+        && cached_m == Some(m_count)
+        && let (Some(pa), Some(ma)) = (
             get_private(scope, global, PRIV_PLUGINS_ARR)
                 .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok()),
             get_private(scope, global, PRIV_MIMES_ARR)
                 .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok()),
-        ) {
-            return Some((pa, ma));
-        }
+        )
+    {
+        return Some((pa, ma));
     }
 
     let plugins_arr = v8::Array::new(scope, p_count as i32);
@@ -218,10 +219,10 @@ fn plugin_mimes<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     plugin: v8::Local<v8::Object>,
 ) -> Option<v8::Local<'s, v8::Array>> {
-    if let Some(v) = get_private(scope, plugin, PRIV_PLUGIN_MIMES) {
-        if let Ok(arr) = v8::Local::<v8::Array>::try_from(v) {
-            return Some(arr);
-        }
+    if let Some(v) = get_private(scope, plugin, PRIV_PLUGIN_MIMES)
+        && let Ok(arr) = v8::Local::<v8::Array>::try_from(v)
+    {
+        return Some(arr);
     }
     ensure_caches(scope).map(|(_, m)| m)
 }
@@ -245,13 +246,12 @@ fn item_from_array<'s>(
     let Some(idx) = args.get(0).uint32_value(scope) else {
         return;
     };
-    if let Some(a) = arr {
-        if idx < a.length() {
-            if let Some(v) = a.get_index(scope, idx) {
-                rv.set(v);
-                return;
-            }
-        }
+    if let Some(a) = arr
+        && idx < a.length()
+        && let Some(v) = a.get_index(scope, idx)
+    {
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }
@@ -288,11 +288,11 @@ fn pa_named<'s>(
     let Some(name) = to_rust_string(s, a.get(0)) else {
         return;
     };
-    if let Some((arr, _)) = ensure_caches(s) {
-        if let Some(v) = find_plugin(s, arr, &name) {
-            rv.set(v);
-            return;
-        }
+    if let Some((arr, _)) = ensure_caches(s)
+        && let Some(v) = find_plugin(s, arr, &name)
+    {
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }
@@ -321,13 +321,12 @@ fn pa_idx_get<'s>(
     _a: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<v8::Value>,
 ) -> v8::Intercepted {
-    if let Some((arr, _)) = ensure_caches(s) {
-        if idx < arr.length() {
-            if let Some(v) = arr.get_index(s, idx) {
-                rv.set(v);
-                return v8::Intercepted::kYes;
-            }
-        }
+    if let Some((arr, _)) = ensure_caches(s)
+        && idx < arr.length()
+        && let Some(v) = arr.get_index(s, idx)
+    {
+        rv.set(v);
+        return v8::Intercepted::kYes;
     }
     v8::Intercepted::kNo
 }
@@ -363,13 +362,12 @@ fn pa_named_get<'s>(
     mut rv: v8::ReturnValue<v8::Value>,
 ) -> v8::Intercepted {
     let name = prop.to_rust_string_lossy(s);
-    if !is_array_index(&name) {
-        if let Some((arr, _)) = ensure_caches(s) {
-            if let Some(v) = find_plugin(s, arr, &name) {
-                rv.set(v);
-                return v8::Intercepted::kYes;
-            }
-        }
+    if !is_array_index(&name)
+        && let Some((arr, _)) = ensure_caches(s)
+        && let Some(v) = find_plugin(s, arr, &name)
+    {
+        rv.set(v);
+        return v8::Intercepted::kYes;
     }
     v8::Intercepted::kNo
 }
@@ -472,11 +470,11 @@ fn pl_named<'s>(
     let Some(name) = to_rust_string(s, a.get(0)) else {
         return;
     };
-    if let Some(arr) = plugin_mimes(s, a.this()) {
-        if let Some(v) = find_mime(s, arr, &name) {
-            rv.set(v);
-            return;
-        }
+    if let Some(arr) = plugin_mimes(s, a.this())
+        && let Some(v) = find_mime(s, arr, &name)
+    {
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }
@@ -523,11 +521,11 @@ fn ma_named<'s>(
     let Some(name) = to_rust_string(s, a.get(0)) else {
         return;
     };
-    if let Some((_, arr)) = ensure_caches(s) {
-        if let Some(v) = find_mime(s, arr, &name) {
-            rv.set(v);
-            return;
-        }
+    if let Some((_, arr)) = ensure_caches(s)
+        && let Some(v) = find_mime(s, arr, &name)
+    {
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }
@@ -560,13 +558,12 @@ fn m_idx_get<'s>(
     a: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<v8::Value>,
 ) -> v8::Intercepted {
-    if let Some(arr) = holder_mimes(s, a.holder()) {
-        if idx < arr.length() {
-            if let Some(v) = arr.get_index(s, idx) {
-                rv.set(v);
-                return v8::Intercepted::kYes;
-            }
-        }
+    if let Some(arr) = holder_mimes(s, a.holder())
+        && idx < arr.length()
+        && let Some(v) = arr.get_index(s, idx)
+    {
+        rv.set(v);
+        return v8::Intercepted::kYes;
     }
     v8::Intercepted::kNo
 }
@@ -607,13 +604,12 @@ fn m_named_get<'s>(
     mut rv: v8::ReturnValue<v8::Value>,
 ) -> v8::Intercepted {
     let name = prop.to_rust_string_lossy(s);
-    if !is_array_index(&name) {
-        if let Some(arr) = holder_mimes(s, a.holder()) {
-            if let Some(v) = find_mime(s, arr, &name) {
-                rv.set(v);
-                return v8::Intercepted::kYes;
-            }
-        }
+    if !is_array_index(&name)
+        && let Some(arr) = holder_mimes(s, a.holder())
+        && let Some(v) = find_mime(s, arr, &name)
+    {
+        rv.set(v);
+        return v8::Intercepted::kYes;
     }
     v8::Intercepted::kNo
 }
@@ -686,11 +682,11 @@ fn mt_enabled<'s>(
     a: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(s, a.this(), PRIV_MIME_ENABLED_PLUGIN) {
-        if !v.is_undefined() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(s, a.this(), PRIV_MIME_ENABLED_PLUGIN)
+        && !v.is_undefined()
+    {
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }

@@ -7,7 +7,7 @@
 use deno_core::v8;
 
 use crate::js_runtime::webidl::builder::{
-    get_private, make_array_iterator, set_private, throw_type_error, InterfaceBuilder,
+    InterfaceBuilder, get_private, make_array_iterator, set_private, throw_type_error,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -73,13 +73,12 @@ fn rect_list_item<'s>(
     let Some(idx) = args.get(0).uint32_value(scope) else {
         return;
     };
-    if let Some(arr) = backing_array(scope, args.this()) {
-        if idx < arr.length() {
-            if let Some(el) = arr.get_index(scope, idx) {
-                rv.set(el);
-                return;
-            }
-        }
+    if let Some(arr) = backing_array(scope, args.this())
+        && idx < arr.length()
+        && let Some(el) = arr.get_index(scope, idx)
+    {
+        rv.set(el);
+        return;
     }
     rv.set_null();
 }
@@ -110,13 +109,12 @@ fn rect_list_indexed_getter<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<v8::Value>,
 ) -> v8::Intercepted {
-    if let Some(arr) = backing_array(scope, args.holder()) {
-        if index < arr.length() {
-            if let Some(el) = arr.get_index(scope, index) {
-                rv.set(el);
-                return v8::Intercepted::kYes;
-            }
-        }
+    if let Some(arr) = backing_array(scope, args.holder())
+        && index < arr.length()
+        && let Some(el) = arr.get_index(scope, index)
+    {
+        rv.set(el);
+        return v8::Intercepted::kYes;
     }
     v8::Intercepted::kNo
 }
@@ -127,12 +125,12 @@ fn rect_list_indexed_query<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<v8::Integer>,
 ) -> v8::Intercepted {
-    if let Some(arr) = backing_array(scope, args.holder()) {
-        if index < arr.length() {
-            // PropertyAttribute::READ_ONLY (1) => read-only, enumerable, configurable.
-            rv.set_int32(1);
-            return v8::Intercepted::kYes;
-        }
+    if let Some(arr) = backing_array(scope, args.holder())
+        && index < arr.length()
+    {
+        // PropertyAttribute::READ_ONLY (1) => read-only, enumerable, configurable.
+        rv.set_int32(1);
+        return v8::Intercepted::kYes;
     }
     v8::Intercepted::kNo
 }

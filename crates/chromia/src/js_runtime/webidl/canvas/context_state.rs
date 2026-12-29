@@ -14,12 +14,12 @@ use super::context_props;
 use super::context_state_ops;
 use super::css_color::parse_css_color;
 use super::metrics_style::{clone_gradient_from_value, clone_pattern_from_value};
-use super::{canvas_generation, ensure_canvas_id, with_canvas2d_mut, PRIV_CTX_CANVAS};
-use crate::canvas::canvas2d::Color;
+use super::{PRIV_CTX_CANVAS, canvas_generation, ensure_canvas_id, with_canvas2d_mut};
 use crate::canvas::Path2D;
+use crate::canvas::canvas2d::Color;
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, set_private, to_rust_string, try_get_opt_bool, try_get_opt_string,
-    v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, set_private, to_rust_string, try_get_opt_bool,
+    try_get_opt_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -172,24 +172,24 @@ pub(super) fn new_context_2d<'s>(
     canvas_obj: v8::Local<'s, v8::Object>,
     opts: Option<v8::Local<'s, v8::Value>>,
 ) -> Result<Option<v8::Local<'s, v8::Object>>, ()> {
-    let gen = canvas_generation(scope, canvas_obj);
-    let mut state = Context2DState::new(gen);
-    if let Some(opt_val) = opts {
-        if let Ok(opt_obj) = v8::Local::<v8::Object>::try_from(opt_val) {
-            if let Some(a) = try_get_opt_bool(scope, opt_obj, "alpha")? {
-                state.alpha = a;
-            }
-            if let Some(d) = try_get_opt_bool(scope, opt_obj, "desynchronized")? {
-                state.desynchronized = d;
-            }
-            if let Some(w) = try_get_opt_bool(scope, opt_obj, "willReadFrequently")? {
-                state.will_read_frequently = w;
-            }
-            if let Some(cs) = try_get_opt_string(scope, opt_obj, "colorSpace")? {
-                if cs == "display-p3" || cs == "srgb" {
-                    state.color_space = cs;
-                }
-            }
+    let generation = canvas_generation(scope, canvas_obj);
+    let mut state = Context2DState::new(generation);
+    if let Some(opt_val) = opts
+        && let Ok(opt_obj) = v8::Local::<v8::Object>::try_from(opt_val)
+    {
+        if let Some(a) = try_get_opt_bool(scope, opt_obj, "alpha")? {
+            state.alpha = a;
+        }
+        if let Some(d) = try_get_opt_bool(scope, opt_obj, "desynchronized")? {
+            state.desynchronized = d;
+        }
+        if let Some(w) = try_get_opt_bool(scope, opt_obj, "willReadFrequently")? {
+            state.will_read_frequently = w;
+        }
+        if let Some(cs) = try_get_opt_string(scope, opt_obj, "colorSpace")?
+            && (cs == "display-p3" || cs == "srgb")
+        {
+            state.color_space = cs;
         }
     }
     let Some(ctx_obj) = WebIdlStore::new_instance(scope, id, Rc::new(RefCell::new(state))) else {
@@ -551,11 +551,11 @@ fn ctx_get_fill_style<'s>(
         return;
     };
     let _ = resolve_canvas_id(scope, args.this(), &rc);
-    if rc.borrow().cur.fill_is_obj {
-        if let Some(obj_val) = get_private(scope, args.this(), PRIV_FILL_OBJ) {
-            rv.set(obj_val);
-            return;
-        }
+    if rc.borrow().cur.fill_is_obj
+        && let Some(obj_val) = get_private(scope, args.this(), PRIV_FILL_OBJ)
+    {
+        rv.set(obj_val);
+        return;
     }
     let s = rc.borrow().cur.fill_style.clone();
     if let Some(v) = v8_str(scope, &s) {
@@ -616,11 +616,11 @@ fn ctx_get_stroke_style<'s>(
         return;
     };
     let _ = resolve_canvas_id(scope, args.this(), &rc);
-    if rc.borrow().cur.stroke_is_obj {
-        if let Some(obj_val) = get_private(scope, args.this(), PRIV_STROKE_OBJ) {
-            rv.set(obj_val);
-            return;
-        }
+    if rc.borrow().cur.stroke_is_obj
+        && let Some(obj_val) = get_private(scope, args.this(), PRIV_STROKE_OBJ)
+    {
+        rv.set(obj_val);
+        return;
     }
     let s = rc.borrow().cur.stroke_style.clone();
     if let Some(v) = v8_str(scope, &s) {

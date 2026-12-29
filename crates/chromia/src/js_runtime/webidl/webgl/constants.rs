@@ -596,16 +596,15 @@ pub(super) fn install_timeout_ignored(scope: &mut v8::PinScope) {
         val.into(),
         v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE,
     );
-    if let Some(proto_key) = v8_str(scope, "prototype") {
-        if let Some(proto_val) = ctor.get(scope, proto_key.into()) {
-            if let Ok(proto) = v8::Local::<v8::Object>::try_from(proto_val) {
-                let _ = proto.define_own_property(
-                    scope,
-                    key.into(),
-                    val.into(),
-                    v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE,
-                );
-            }
-        }
+    if let Some(proto_key) = v8_str(scope, "prototype")
+        && let Some(proto_val) = ctor.get(scope, proto_key.into())
+        && let Ok(proto) = v8::Local::<v8::Object>::try_from(proto_val)
+    {
+        let _ = proto.define_own_property(
+            scope,
+            key.into(),
+            val.into(),
+            v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE,
+        );
     }
 }

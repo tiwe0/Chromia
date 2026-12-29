@@ -3,13 +3,13 @@
 
 use super::cache_add::{cache_add, cache_add_all};
 use super::cache_store::{
-    build_request_from_cached, build_response_from_cached, parse_query_options, parse_request_info,
-    request_matches_entry, store_put_entry, validate_cacheable_request,
-    validate_cacheable_response, CacheStoreState, CachedRequest, CachedResponse, ParseErr,
+    CacheStoreState, CachedRequest, CachedResponse, ParseErr, build_request_from_cached,
+    build_response_from_cached, parse_query_options, parse_request_info, request_matches_entry,
+    store_put_entry, validate_cacheable_request, validate_cacheable_response,
 };
 use super::{make_rejected_dom_error, make_rejected_type_error, make_rejected_with};
 use crate::js_runtime::webidl::builder::{
-    get_prop, make_resolved_promise, to_rust_string, InterfaceBuilder,
+    InterfaceBuilder, get_prop, make_resolved_promise, to_rust_string,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -226,11 +226,11 @@ fn cache_put<'s>(
         let on_err = v8::Function::builder(cache_put_stream_abort)
             .data(token_val.into())
             .build(scope);
-        if let (Some(ok_fn), Some(err_fn)) = (on_ok, on_err) {
-            if let Some(out) = ab_prom.then2(scope, ok_fn, err_fn) {
-                rv.set(out.into());
-                return;
-            }
+        if let (Some(ok_fn), Some(err_fn)) = (on_ok, on_err)
+            && let Some(out) = ab_prom.then2(scope, ok_fn, err_fn)
+        {
+            rv.set(out.into());
+            return;
         }
         rc.borrow_mut().pending_puts.remove(&token);
         return;

@@ -10,8 +10,9 @@ use deno_core::v8;
 use super::worker_location::{add_getter, add_method, new_scope_template};
 use super::{get_handler_slot, set_handler_slot};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, install_template_on_global, make_rejected_promise,
-    make_resolved_promise, set_private, to_rust_string, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, install_template_on_global,
+    make_rejected_promise, make_resolved_promise, set_private, to_rust_string, try_get_prop,
+    v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -76,10 +77,10 @@ fn coerce_str_async<'s>(
     v8::tc_scope!(let tc, scope);
     let parsed = to_rust_string(tc, val);
     if tc.has_caught() {
-        if let Some(exc) = tc.exception() {
-            if let Some(p) = make_rejected_promise(tc, exc) {
-                rv.set(p.into());
-            }
+        if let Some(exc) = tc.exception()
+            && let Some(p) = make_rejected_promise(tc, exc)
+        {
+            rv.set(p.into());
         }
         return None;
     }
@@ -97,10 +98,10 @@ fn read_opt_dict_str_async<'s>(
     v8::tc_scope!(let tc, scope);
     let prop = try_get_prop(tc, opts, key);
     if tc.has_caught() {
-        if let Some(exc) = tc.exception() {
-            if let Some(p) = make_rejected_promise(tc, exc) {
-                rv.set(p.into());
-            }
+        if let Some(exc) = tc.exception()
+            && let Some(p) = make_rejected_promise(tc, exc)
+        {
+            rv.set(p.into());
         }
         return Err(());
     }
@@ -112,10 +113,10 @@ fn read_opt_dict_str_async<'s>(
     }
     let s = to_rust_string(tc, v);
     if tc.has_caught() {
-        if let Some(exc) = tc.exception() {
-            if let Some(p) = make_rejected_promise(tc, exc) {
-                rv.set(p.into());
-            }
+        if let Some(exc) = tc.exception()
+            && let Some(p) = make_rejected_promise(tc, exc)
+        {
+            rv.set(p.into());
         }
         return Err(());
     }
@@ -445,11 +446,11 @@ fn swc_get_ready<'s>(
         rv.set(existing);
         return;
     }
-    if let Some(reg) = new_registration(scope, "/".to_string(), None) {
-        if let Some(p) = make_resolved_promise(scope, reg.into()) {
-            set_private(scope, this, PRIV_SWC_READY, p.into());
-            rv.set(p.into());
-        }
+    if let Some(reg) = new_registration(scope, "/".to_string(), None)
+        && let Some(p) = make_resolved_promise(scope, reg.into())
+    {
+        set_private(scope, this, PRIV_SWC_READY, p.into());
+        rv.set(p.into());
     }
 }
 
@@ -495,10 +496,10 @@ fn swc_register<'s>(
         }
     }
     let active = new_service_worker(scope, script_url);
-    if let Some(reg) = new_registration(scope, reg_scope, active) {
-        if let Some(p) = make_resolved_promise(scope, reg.into()) {
-            rv.set(p.into());
-        }
+    if let Some(reg) = new_registration(scope, reg_scope, active)
+        && let Some(p) = make_resolved_promise(scope, reg.into())
+    {
+        rv.set(p.into());
     }
 }
 
@@ -605,10 +606,10 @@ pub(super) fn get_or_create_service_worker_container<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_NAV_SW_CONTAINER) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_NAV_SW_CONTAINER)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let inst = WebIdlStore::new_instance(
         scope,

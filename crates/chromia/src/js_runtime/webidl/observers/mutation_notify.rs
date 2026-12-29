@@ -6,9 +6,9 @@
 //! JS execution. Replaces the legacy Wave 2 JS `__bo_notify_mo` bridge now
 //! that all Core DOM tree mutations live natively in `webidl::dom`.
 
-use super::mutation::{mo_deliver_microtask_cb, MutationObserverData, PRIV_MO_RECORDS};
-use super::mutation_record::{new_mutation_record, RecordParts};
-use super::{collect_dom_ancestors, schedule_microtask, ObserverRegistry};
+use super::mutation::{MutationObserverData, PRIV_MO_RECORDS, mo_deliver_microtask_cb};
+use super::mutation_record::{RecordParts, new_mutation_record};
+use super::{ObserverRegistry, collect_dom_ancestors, schedule_microtask};
 use crate::js_runtime::webidl::builder::{get_private, set_private};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -152,19 +152,19 @@ fn dispatch_mutation_record<'s>(scope: &mut v8::PinScope<'s, '_>, p: DispatchPay
             alive_indices.push(idx);
         }
     }
-    if alive_indices.len() != total {
-        if let Some(reg) = scope.get_slot_mut::<ObserverRegistry>() {
-            let mut keep_iter = alive_indices.into_iter().peekable();
-            let mut i = 0usize;
-            reg.mutation.retain(|_| {
-                let keep = keep_iter.peek().copied() == Some(i);
-                if keep {
-                    keep_iter.next();
-                }
-                i += 1;
-                keep
-            });
-        }
+    if alive_indices.len() != total
+        && let Some(reg) = scope.get_slot_mut::<ObserverRegistry>()
+    {
+        let mut keep_iter = alive_indices.into_iter().peekable();
+        let mut i = 0usize;
+        reg.mutation.retain(|_| {
+            let keep = keep_iter.peek().copied() == Some(i);
+            if keep {
+                keep_iter.next();
+            }
+            i += 1;
+            keep
+        });
     }
     if live_observers.is_empty() {
         return;

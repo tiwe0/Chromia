@@ -1,5 +1,5 @@
-use crate::dom::node::{NodeData, NodeId};
 use crate::dom::Dom;
+use crate::dom::node::{NodeData, NodeId};
 
 /// Information about a <script> element found in the DOM.
 pub struct ScriptInfo {
@@ -49,81 +49,81 @@ fn collect_scripts(dom: &Dom, node_id: NodeId, scripts: &mut Vec<ScriptInfo>) {
     let children = dom.children(node_id);
     for child_id in children {
         if let Some(node) = dom.get(child_id) {
-            if let NodeData::Element(elem) = &node.data {
-                if elem.name.local.eq_ignore_ascii_case("script") {
-                    // Skip non-JS script types (JSON-LD, templates, etc.)
-                    let script_type = elem
-                        .attrs
-                        .iter()
-                        .find(|a| a.name.local == "type")
-                        .map(|a| a.value.as_str());
-                    match script_type {
-                        Some("application/ld+json")
-                        | Some("application/json")
-                        | Some("text/template")
-                        | Some("text/html")
-                        | Some("text/x-template") => {
-                            collect_scripts(dom, child_id, scripts);
-                            continue;
-                        }
-                        _ => {}
-                    }
-
-                    let src = elem
-                        .attrs
-                        .iter()
-                        .find(|a| a.name.local == "src")
-                        .map(|a| decode_html_entities(a.value.as_str()));
-
-                    let nonce = elem
-                        .attrs
-                        .iter()
-                        .find(|a| a.name.local == "nonce")
-                        .map(|a| a.value.to_string())
-                        .filter(|n| !n.is_empty());
-
-                    // `type="module"` routes to the ES-module path (ASCII case-
-                    // insensitive per HTML spec). `type="importmap"` and
-                    // `type="speculationrules"` are skipped here.
-                    let is_module = script_type.is_some_and(|t| t.eq_ignore_ascii_case("module"));
-                    if script_type.is_some_and(|t| {
-                        t.eq_ignore_ascii_case("importmap")
-                            || t.eq_ignore_ascii_case("speculationrules")
-                    }) {
+            if let NodeData::Element(elem) = &node.data
+                && elem.name.local.eq_ignore_ascii_case("script")
+            {
+                // Skip non-JS script types (JSON-LD, templates, etc.)
+                let script_type = elem
+                    .attrs
+                    .iter()
+                    .find(|a| a.name.local == "type")
+                    .map(|a| a.value.as_str());
+                match script_type {
+                    Some("application/ld+json")
+                    | Some("application/json")
+                    | Some("text/template")
+                    | Some("text/html")
+                    | Some("text/x-template") => {
                         collect_scripts(dom, child_id, scripts);
                         continue;
                     }
-                    // Per WHATWG HTML §4.12.1.1, `nomodule` applies ONLY to
-                    // classic scripts and must be ignored on `type="module"`.
-                    let is_nomodule = !is_module
-                        && elem
-                            .attrs
-                            .iter()
-                            .any(|a| a.name.local.eq_ignore_ascii_case("nomodule"));
+                    _ => {}
+                }
 
-                    if src.is_some() {
-                        // External script — store the URL for fetching
+                let src = elem
+                    .attrs
+                    .iter()
+                    .find(|a| a.name.local == "src")
+                    .map(|a| decode_html_entities(a.value.as_str()));
+
+                let nonce = elem
+                    .attrs
+                    .iter()
+                    .find(|a| a.name.local == "nonce")
+                    .map(|a| a.value.to_string())
+                    .filter(|n| !n.is_empty());
+
+                // `type="module"` routes to the ES-module path (ASCII case-
+                // insensitive per HTML spec). `type="importmap"` and
+                // `type="speculationrules"` are skipped here.
+                let is_module = script_type.is_some_and(|t| t.eq_ignore_ascii_case("module"));
+                if script_type.is_some_and(|t| {
+                    t.eq_ignore_ascii_case("importmap")
+                        || t.eq_ignore_ascii_case("speculationrules")
+                }) {
+                    collect_scripts(dom, child_id, scripts);
+                    continue;
+                }
+                // Per WHATWG HTML §4.12.1.1, `nomodule` applies ONLY to
+                // classic scripts and must be ignored on `type="module"`.
+                let is_nomodule = !is_module
+                    && elem
+                        .attrs
+                        .iter()
+                        .any(|a| a.name.local.eq_ignore_ascii_case("nomodule"));
+
+                if src.is_some() {
+                    // External script — store the URL for fetching
+                    scripts.push(ScriptInfo {
+                        code: String::new(),
+                        src,
+                        nonce,
+                        is_module,
+                        is_nomodule,
+                        node_id: child_id.to_raw(),
+                    });
+                } else {
+                    // Inline script
+                    let code = dom.text_content(child_id);
+                    if !code.trim().is_empty() {
                         scripts.push(ScriptInfo {
-                            code: String::new(),
-                            src,
+                            code,
+                            src: None,
                             nonce,
                             is_module,
                             is_nomodule,
                             node_id: child_id.to_raw(),
                         });
-                    } else {
-                        // Inline script
-                        let code = dom.text_content(child_id);
-                        if !code.trim().is_empty() {
-                            scripts.push(ScriptInfo {
-                                code,
-                                src: None,
-                                nonce,
-                                is_module,
-                                is_nomodule,
-                                node_id: child_id.to_raw(),
-                            });
-                        }
                     }
                 }
             }
@@ -265,8 +265,8 @@ fn decode_data_uri_bounded(
         .map_or(raw_payload, |(body, _)| body);
 
     let bytes = if is_base64 {
-        use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
         use base64::Engine as _;
+        use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 
         // Maximum non-whitespace base64 chars that can decode to <= max_bytes.
         let max_b64_chars = (max_bytes / 3).saturating_mul(4).saturating_add(4);
@@ -436,19 +436,19 @@ pub(crate) async fn load_script_src_for_html(
         DataScriptResolution::NotDataUri => {}
     }
     let full_url = resolve_http_url(page_url, src)?;
-    if let Ok(parsed_url) = url::Url::parse(&full_url) {
-        if let Err(violated) = crate::js_runtime::extensions::fetch_ext::check_csp(
+    if let Ok(parsed_url) = url::Url::parse(&full_url)
+        && let Err(violated) = crate::js_runtime::extensions::fetch_ext::check_csp(
             crate::net::csp::Directive::ScriptSrcElem,
             &parsed_url,
             script.nonce.as_deref(),
             true,
-        ) {
-            eprintln!(
-                "[csp] Refused to load the script '{}' because it violates the following Content Security Policy directive: \"{}\".",
-                full_url, violated
-            );
-            return None;
-        }
+        )
+    {
+        eprintln!(
+            "[csp] Refused to load the script '{}' because it violates the following Content Security Policy directive: \"{}\".",
+            full_url, violated
+        );
+        return None;
     }
     match client.get_follow(&full_url, 10).await {
         Ok(resp) => Some(resp.text()),
@@ -496,10 +496,11 @@ fn starts_with_special_scheme(segment: &str) -> bool {
 ///   `https://www.reddit.com/r/rust/data:text/javascript,...`).
 pub fn resolve_http_url(base: &str, relative: &str) -> Option<String> {
     let rel = relative.trim();
-    if let Some(scheme) = leading_scheme(rel) {
-        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
-            return None;
-        }
+    if let Some(scheme) = leading_scheme(rel)
+        && !scheme.eq_ignore_ascii_case("http")
+        && !scheme.eq_ignore_ascii_case("https")
+    {
+        return None;
     }
     if rel.split('/').any(starts_with_special_scheme) {
         return None;

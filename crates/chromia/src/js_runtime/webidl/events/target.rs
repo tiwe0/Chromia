@@ -12,8 +12,8 @@ use super::dispatch::et_dispatch_event;
 use super::mark_trusted_cb;
 use crate::js_runtime::webidl::abort;
 use crate::js_runtime::webidl::builder::{
-    define_on_global, get_opt_bool, get_private, get_prop, require_construct_call, set_private,
-    throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, define_on_global, get_opt_bool, get_private, get_prop,
+    require_construct_call, set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -72,11 +72,11 @@ impl EventTables {
 
 fn ensure_event_tables(scope: &mut v8::PinScope) {
     WebIdlStore::ensure(scope);
-    if let Some(store) = scope.get_slot_mut::<WebIdlStore>() {
-        if store.event_tables.is_none() {
-            store.event_tables = Some(Box::new(EventTables::new()));
-            store.on_free_event_target = Some(free_handle_listeners);
-        }
+    if let Some(store) = scope.get_slot_mut::<WebIdlStore>()
+        && store.event_tables.is_none()
+    {
+        store.event_tables = Some(Box::new(EventTables::new()));
+        store.on_free_event_target = Some(free_handle_listeners);
     }
 }
 
@@ -146,26 +146,20 @@ pub(super) fn try_dom_node_id(scope: &mut v8::PinScope, obj: v8::Local<v8::Objec
     let global = scope.get_current_context().global(scope);
     let mut found: Option<(v8::Local<v8::Object>, v8::Local<v8::Function>)> = None;
     for key in ["_chromia", "__chromia"] {
-        if let Some(bo_val) = get_prop(scope, global, key) {
-            if let Ok(bo) = v8::Local::<v8::Object>::try_from(bo_val) {
-                if let Some(fn_val) = get_prop(scope, bo, "_getNodeId") {
-                    if let Ok(f) = v8::Local::<v8::Function>::try_from(fn_val) {
-                        found = Some((bo, f));
-                        break;
-                    }
-                }
-            }
+        if let Some(bo_val) = get_prop(scope, global, key)
+            && let Ok(bo) = v8::Local::<v8::Object>::try_from(bo_val)
+            && let Some(fn_val) = get_prop(scope, bo, "_getNodeId")
+            && let Ok(f) = v8::Local::<v8::Function>::try_from(fn_val)
+        {
+            found = Some((bo, f));
+            break;
         }
     }
     let (bo, get_id_fn) = found?;
     v8::tc_scope!(let tc, scope);
     let res = get_id_fn.call(tc, bo.into(), &[obj.into()])?;
     let n = res.int32_value(tc)?;
-    if n >= 0 {
-        Some(n as u32)
-    } else {
-        None
-    }
+    if n >= 0 { Some(n as u32) } else { None }
 }
 
 /// Resolve a valid `EventTarget` receiver to its [`TargetKey`], or `None`
@@ -187,10 +181,10 @@ pub(super) fn resolve_event_target_key(
     if let Some((iface, handle_id)) =
         WebIdlStore::unwrap_handle(scope, this.into(), InterfaceId::EventTarget)
     {
-        if iface == InterfaceId::EventTarget || iface.is_subtype_of(InterfaceId::Node) {
-            if let Some(node_id) = try_dom_node_id(scope, this) {
-                return Some(TargetKey::DomNode(node_id));
-            }
+        if (iface == InterfaceId::EventTarget || iface.is_subtype_of(InterfaceId::Node))
+            && let Some(node_id) = try_dom_node_id(scope, this)
+        {
+            return Some(TargetKey::DomNode(node_id));
         }
         return Some(TargetKey::Handle(handle_id));
     }
@@ -225,12 +219,13 @@ fn find_matching_listener(
         let list = tables.buckets.get(&target_key)?;
         if matches!(target_key, TargetKey::DomNode(_)) {
             for entry in list {
-                if !entry.removed && entry.capture == capture && entry.event_type == event_type {
-                    if let Some(ref g) = entry.dom_callback {
-                        if v8::Local::new(scope, g) == cb_obj {
-                            return Some(entry.id);
-                        }
-                    }
+                if !entry.removed
+                    && entry.capture == capture
+                    && entry.event_type == event_type
+                    && let Some(ref g) = entry.dom_callback
+                    && v8::Local::new(scope, g) == cb_obj
+                {
+                    return Some(entry.id);
                 }
             }
             return None;
@@ -243,10 +238,10 @@ fn find_matching_listener(
 
     let map = get_cb_map(scope, target)?;
     for id in candidate_ids {
-        if let Some(existing) = cb_map_get(scope, map, id) {
-            if existing == cb_obj {
-                return Some(id);
-            }
+        if let Some(existing) = cb_map_get(scope, map, id)
+            && existing == cb_obj
+        {
+            return Some(id);
         }
     }
     None
@@ -307,20 +302,20 @@ fn et_add_event_listener<'s>(
     } else if let Ok(dict) = v8::Local::<v8::Object>::try_from(opts) {
         capture = get_opt_bool(scope, dict, "capture").unwrap_or(false);
         once = get_opt_bool(scope, dict, "once").unwrap_or(false);
-        if let Some(sig) = get_prop(scope, dict, "signal") {
-            if !sig.is_undefined() {
-                if !WebIdlStore::is_instance(scope, sig, InterfaceId::AbortSignal) {
-                    throw_type_error(
-                        scope,
-                        "Failed to execute 'addEventListener' on 'EventTarget': Failed to read the 'signal' property from 'AddEventListenerOptions': Failed to convert value to 'AbortSignal'.",
-                    );
-                    return;
-                }
-                if abort::is_aborted(scope, sig) {
-                    return;
-                }
-                signal_val = Some(sig);
+        if let Some(sig) = get_prop(scope, dict, "signal")
+            && !sig.is_undefined()
+        {
+            if !WebIdlStore::is_instance(scope, sig, InterfaceId::AbortSignal) {
+                throw_type_error(
+                    scope,
+                    "Failed to execute 'addEventListener' on 'EventTarget': Failed to read the 'signal' property from 'AddEventListenerOptions': Failed to convert value to 'AbortSignal'.",
+                );
+                return;
             }
+            if abort::is_aborted(scope, sig) {
+                return;
+            }
+            signal_val = Some(sig);
         }
     }
 
@@ -425,10 +420,10 @@ pub(crate) fn remove_listener_by_id(
             list.retain(|e| !e.removed);
         }
     });
-    if let Some(obj) = target_obj {
-        if !matches!(target_key, TargetKey::DomNode(_)) {
-            cb_map_delete(scope, obj, listener_id);
-        }
+    if let Some(obj) = target_obj
+        && !matches!(target_key, TargetKey::DomNode(_))
+    {
+        cb_map_delete(scope, obj, listener_id);
     }
 }
 
@@ -454,26 +449,24 @@ pub(super) fn snapshot_listeners<'s>(
 ) -> Vec<(u64, v8::Local<'s, v8::Object>, bool)> {
     if matches!(target_key, TargetKey::DomNode(_)) {
         let mut out = Vec::new();
-        if let Some(store) = scope.get_slot::<WebIdlStore>() {
-            if let Some(tables) = store
+        if let Some(store) = scope.get_slot::<WebIdlStore>()
+            && let Some(tables) = store
                 .event_tables
                 .as_deref()
                 .and_then(|a| a.downcast_ref::<EventTables>())
-            {
-                if let Some(list) = tables.buckets.get(&target_key) {
-                    for entry in list {
-                        if entry.removed || entry.event_type != event_type {
-                            continue;
-                        }
-                        if let Some(want_cap) = capture_filter {
-                            if entry.capture != want_cap {
-                                continue;
-                            }
-                        }
-                        if let Some(ref g) = entry.dom_callback {
-                            out.push((entry.id, v8::Local::new(scope, g), entry.once));
-                        }
-                    }
+            && let Some(list) = tables.buckets.get(&target_key)
+        {
+            for entry in list {
+                if entry.removed || entry.event_type != event_type {
+                    continue;
+                }
+                if let Some(want_cap) = capture_filter
+                    && entry.capture != want_cap
+                {
+                    continue;
+                }
+                if let Some(ref g) = entry.dom_callback {
+                    out.push((entry.id, v8::Local::new(scope, g), entry.once));
                 }
             }
         }

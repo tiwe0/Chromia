@@ -6,12 +6,12 @@
 //! - V8 startup snapshot restore & 100-graph cyclic GC reclamation
 
 use super::{eval_async_json, eval_json, new_clean_runtime};
+use chromia::Page;
+use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::js_runtime::snapshot::get_snapshot;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::js_runtime::BrowserJsRuntime;
 use chromia::stealth::presets::chrome_160_windows;
-use chromia::Page;
 use deno_core::v8;
 use serde_json::Value;
 use std::time::Duration;

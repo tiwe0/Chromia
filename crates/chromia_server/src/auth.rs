@@ -58,11 +58,7 @@ fn extract_bearer_header(req: &Request) -> Option<&str> {
         return None;
     }
     let token = rest.trim();
-    if token.is_empty() {
-        None
-    } else {
-        Some(token)
-    }
+    if token.is_empty() { None } else { Some(token) }
 }
 
 /// Extracts and percent-decodes `?token=<token>` from query parameters (allowed for
@@ -74,12 +70,13 @@ fn extract_ws_query_token(req: &Request) -> Option<String> {
     }
     let query = req.uri().query()?;
     for pair in query.split('&') {
-        if let Some((key, val)) = pair.split_once('=') {
-            if key == "token" && !val.is_empty() {
-                let decoded = percent_decode_utf8(val)?;
-                if !decoded.is_empty() {
-                    return Some(decoded);
-                }
+        if let Some((key, val)) = pair.split_once('=')
+            && key == "token"
+            && !val.is_empty()
+        {
+            let decoded = percent_decode_utf8(val)?;
+            if !decoded.is_empty() {
+                return Some(decoded);
             }
         }
     }

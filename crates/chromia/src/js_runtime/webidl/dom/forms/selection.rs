@@ -4,7 +4,7 @@
 //! `HTMLTextAreaElement`.
 
 use super::state::{
-    get_input_value, get_textarea_value, input_type_of, tag_lower_of, FormControlStore,
+    FormControlStore, get_input_value, get_textarea_value, input_type_of, tag_lower_of,
 };
 use crate::js_runtime::webidl::builder::reflect::parse_html_i32;
 use crate::js_runtime::webidl::builder::{

@@ -23,7 +23,7 @@ use axum::extract::{Path, State};
 use axum::response::IntoResponse;
 use chromia::profile_store::PersistedState;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Maximum allowed WebSocket message size (4 MiB).
 pub const MAX_WS_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
@@ -118,10 +118,10 @@ async fn handle_ws_connection(
                         message: "expected UTF-8 JSON text frame".to_string(),
                     },
                 );
-                if let Ok(payload) = serde_json::to_string(&resp) {
-                    if socket.send(Message::Text(payload.into())).await.is_err() {
-                        break;
-                    }
+                if let Ok(payload) = serde_json::to_string(&resp)
+                    && socket.send(Message::Text(payload.into())).await.is_err()
+                {
+                    break;
                 }
             }
             Message::Close(_) => {

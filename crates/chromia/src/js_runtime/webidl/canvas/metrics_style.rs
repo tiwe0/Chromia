@@ -10,7 +10,7 @@ use super::css_color::{font_family_width_delta, parse_css_color, primary_font_fa
 use crate::canvas::canvas2d::{Color, Gradient, Pattern};
 use crate::canvas::text::TextMetrics as CanvasTextMetrics;
 use crate::js_runtime::webidl::builder::{
-    throw_dom_exception, throw_type_error, to_rust_string, try_get_opt_f64, InterfaceBuilder,
+    InterfaceBuilder, throw_dom_exception, throw_type_error, to_rust_string, try_get_opt_f64,
 };
 use crate::js_runtime::webidl::geometry::Matrix4;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};

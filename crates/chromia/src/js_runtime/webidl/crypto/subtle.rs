@@ -7,11 +7,11 @@ use super::asymmetric::{
     generate_ed25519_keypair, generate_rsa_keypair, rsa_pkcs1_sign, rsa_pkcs1_verify, rsa_pss_sign,
     rsa_pss_verify,
 };
-use super::derive_jwk::{export_key_material, jwk_to_js_val, ExportResult};
+use super::derive_jwk::{ExportResult, export_key_material, jwk_to_js_val};
 use super::import_key::{import_key_impl, read_import_data};
 use super::key::{
-    extract_key_state, new_crypto_key, new_crypto_key_pair, parse_usages, CryptoKeyState,
-    KeyAlgorithm, KeyMaterial, KeyType,
+    CryptoKeyState, KeyAlgorithm, KeyMaterial, KeyType, extract_key_state, new_crypto_key,
+    new_crypto_key_pair, parse_usages,
 };
 use super::subtle_ops::{
     subtle_decrypt, subtle_derive_bits, subtle_derive_key, subtle_encrypt, subtle_unwrap_key,
@@ -19,13 +19,13 @@ use super::subtle_ops::{
 };
 use super::symmetric::{compute_digest, hmac_sign, hmac_verify};
 use super::{
-    canonical_alg_name, extract_alg_name, extract_hash_prop, fill_csprng, read_buffer_source,
-    reject_promise, resolve_promise, try_get_opt_enforced_u32, CryptoErr, HashAlg, NamedCurve,
-    MAX_DERIVE_OR_KEY_BITS,
+    CryptoErr, HashAlg, MAX_DERIVE_OR_KEY_BITS, NamedCurve, canonical_alg_name, extract_alg_name,
+    extract_hash_prop, fill_csprng, read_buffer_source, reject_promise, resolve_promise,
+    try_get_opt_enforced_u32,
 };
 use crate::js_runtime::webidl::builder::{
-    make_rejected_promise, to_rust_string, try_get_opt_string, try_get_opt_u32, try_get_prop,
-    InterfaceBuilder,
+    InterfaceBuilder, make_rejected_promise, to_rust_string, try_get_opt_string, try_get_opt_u32,
+    try_get_prop,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -491,7 +491,7 @@ fn subtle_sign<'s>(
             _ => {
                 return Err(CryptoErr::invalid_access(
                     "CryptoKey type cannot be used for sign.",
-                ))
+                ));
             }
         };
         super::new_array_buffer_from_vec(scope, sig)
@@ -555,7 +555,7 @@ fn subtle_verify<'s>(
             _ => {
                 return Err(CryptoErr::invalid_access(
                     "CryptoKey type cannot be used for verify.",
-                ))
+                ));
             }
         };
         Ok(v8::Boolean::new(scope, ok).into())

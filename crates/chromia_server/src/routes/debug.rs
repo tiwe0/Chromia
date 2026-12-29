@@ -1,11 +1,11 @@
 //! Debug inspector REST handlers (`GET /api/v1/instances/{id}/diagnostics` and `/preview`),
 //! compiled strictly under `#[cfg(feature = "debug")]`.
 
-use crate::error::{redact_proxy_urls_in_text, ApiError, ApiQuery};
-use crate::routes::sanitize::{extract_html_title, sanitize_preview_html, valid_base_href};
 use crate::AppState;
-use axum::extract::{Path, State};
+use crate::error::{ApiError, ApiQuery, redact_proxy_urls_in_text};
+use crate::routes::sanitize::{extract_html_title, sanitize_preview_html, valid_base_href};
 use axum::Json;
+use axum::extract::{Path, State};
 use chromia::page_diagnostics::DiagnosticsSnapshot;
 use serde::{Deserialize, Serialize};
 

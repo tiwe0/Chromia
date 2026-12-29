@@ -4,20 +4,20 @@
 //! `notify_attr_changed`, `upgrade_subtree`).
 
 use super::{
-    get_map, get_or_create_window_registry, PRIV_CER_BY_CTOR, PRIV_CER_BY_NAME, PRIV_CE_DEF,
-    PRIV_CE_UPGRADED, PRIV_DEF_ATTR_CHANGED, PRIV_DEF_CONNECTED, PRIV_DEF_CTOR,
-    PRIV_DEF_DISCONNECTED, PRIV_DEF_NAME, PRIV_DEF_OBSERVED, PRIV_DEF_PROTO, PRIV_DEF_STACK,
+    PRIV_CE_DEF, PRIV_CE_UPGRADED, PRIV_CER_BY_CTOR, PRIV_CER_BY_NAME, PRIV_DEF_ATTR_CHANGED,
+    PRIV_DEF_CONNECTED, PRIV_DEF_CTOR, PRIV_DEF_DISCONNECTED, PRIV_DEF_NAME, PRIV_DEF_OBSERVED,
+    PRIV_DEF_PROTO, PRIV_DEF_STACK, get_map, get_or_create_window_registry,
 };
-use crate::dom::node::QualName;
 use crate::dom::NodeId;
+use crate::dom::node::QualName;
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, set_private, throw_dom_exception, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
-    is_in_active_document, list_attrs, with_dom, with_dom_mut, HTML_NS,
+    HTML_NS, is_in_active_document, list_attrs, with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::wrapper::{
-    cache_wrapper, try_node_id, wrap_node, DomNodeState,
+    DomNodeState, cache_wrapper, try_node_id, wrap_node,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -52,10 +52,10 @@ fn observed_includes(
     };
     let len = arr.length();
     for i in 0..len {
-        if let Some(v) = arr.get_index(scope, i) {
-            if v.to_rust_string_lossy(scope) == attr_name {
-                return true;
-            }
+        if let Some(v) = arr.get_index(scope, i)
+            && v.to_rust_string_lossy(scope) == attr_name
+        {
+            return true;
         }
     }
     false
@@ -120,17 +120,17 @@ pub(super) fn upgrade_element_with_def(
     if get_private(scope, def, PRIV_DEF_ATTR_CHANGED).is_some_and(|v| v.is_function()) {
         let attrs = with_dom(scope, |dom| list_attrs(dom, node_id)).unwrap_or_default();
         for (aname, _ns, aval) in attrs {
-            if observed_includes(scope, def, &aname) {
-                if let (Some(nk), Some(nv)) = (v8_str(scope, &aname), v8_str(scope, &aval)) {
-                    let null_v: v8::Local<v8::Value> = v8::null(scope).into();
-                    call_lifecycle_fn(
-                        scope,
-                        el,
-                        def,
-                        PRIV_DEF_ATTR_CHANGED,
-                        &[nk.into(), null_v, nv.into()],
-                    );
-                }
+            if observed_includes(scope, def, &aname)
+                && let (Some(nk), Some(nv)) = (v8_str(scope, &aname), v8_str(scope, &aval))
+            {
+                let null_v: v8::Local<v8::Value> = v8::null(scope).into();
+                call_lifecycle_fn(
+                    scope,
+                    el,
+                    def,
+                    PRIV_DEF_ATTR_CHANGED,
+                    &[nk.into(), null_v, nv.into()],
+                );
             }
         }
     }
@@ -398,10 +398,9 @@ pub(super) fn upgrade_subtree(
         if let Some(def) = by_name
             .get(scope, key.into())
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            && let Some(el) = wrap_node(scope, cid)
         {
-            if let Some(el) = wrap_node(scope, cid) {
-                upgrade_element_with_def(scope, el, cid, def);
-            }
+            upgrade_element_with_def(scope, el, cid, def);
         }
     }
 }

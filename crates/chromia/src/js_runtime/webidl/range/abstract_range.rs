@@ -13,8 +13,8 @@ use deno_core::v8;
 
 use super::dom_helpers::{get_document, node_length, require_node, to_webidl_u32, try_get_prop};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, require_construct_call, set_private, throw_dom_exception,
-    throw_type_error, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, require_construct_call, set_private,
+    throw_dom_exception, throw_type_error,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 

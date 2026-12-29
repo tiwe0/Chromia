@@ -5,14 +5,14 @@
 //! and `element.className`, with zero `v8::Global` GC-cycle roots and zero
 //! `RefCell` borrows held across V8/JS execution.
 
-use crate::dom::node::{Attribute, QualName};
 use crate::dom::NodeId;
+use crate::dom::node::{Attribute, QualName};
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
-    throw_dom_exception, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 /// Pure-POD Rust backing state for a native `DOMTokenList` instance.
 #[derive(Debug, Clone)]
@@ -97,20 +97,20 @@ fn write_raw_attr(scope: &v8::PinScope, st: &DomTokenListState, value: String) {
     let Some(dom) = borrowed.try_borrow_mut::<DomState>() else {
         return;
     };
-    if let Some(node) = dom.dom.get_mut(NodeId::from_raw(st.node_id)) {
-        if let Some(elem) = node.as_element_mut() {
-            if let Some(attr) = elem
-                .attrs
-                .iter_mut()
-                .find(|a| a.name.local.eq_ignore_ascii_case(&st.attr_name))
-            {
-                attr.value = value;
-            } else {
-                elem.attrs.push(Attribute {
-                    name: QualName::new(&st.attr_name),
-                    value,
-                });
-            }
+    if let Some(node) = dom.dom.get_mut(NodeId::from_raw(st.node_id))
+        && let Some(elem) = node.as_element_mut()
+    {
+        if let Some(attr) = elem
+            .attrs
+            .iter_mut()
+            .find(|a| a.name.local.eq_ignore_ascii_case(&st.attr_name))
+        {
+            attr.value = value;
+        } else {
+            elem.attrs.push(Attribute {
+                name: QualName::new(&st.attr_name),
+                value,
+            });
         }
     }
     if st.attr_name.eq_ignore_ascii_case("class") || st.attr_name.eq_ignore_ascii_case("style") {

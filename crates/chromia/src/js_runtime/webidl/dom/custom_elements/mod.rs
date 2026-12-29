@@ -15,8 +15,8 @@ use super::tag_dispatch::is_potential_custom_element_name;
 use super::wrapper::try_node_id;
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, set_private, throw_dom_exception, throw_type_error, to_rust_string,
-    try_get_opt_string, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, set_private, throw_dom_exception, throw_type_error,
+    to_rust_string, try_get_opt_string, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -74,10 +74,10 @@ pub(super) fn get_or_create_window_registry<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_WIN_CUSTOM_ELEMENTS) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_WIN_CUSTOM_ELEMENTS)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let reg = WebIdlStore::new_instance(
         scope,
@@ -130,10 +130,10 @@ fn make_resolvable_promise<'s>(
     let holder = v8::Object::new(scope);
     let capture_cb =
         |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, _rv: v8::ReturnValue| {
-            if let Ok(h) = v8::Local::<v8::Object>::try_from(a.data()) {
-                if a.length() >= 1 {
-                    set_private(s, h, PRIV_PEND_RESOLVE, a.get(0));
-                }
+            if let Ok(h) = v8::Local::<v8::Object>::try_from(a.data())
+                && a.length() >= 1
+            {
+                set_private(s, h, PRIV_PEND_RESOLVE, a.get(0));
             }
         };
     let executor = v8::Function::builder(capture_cb)
@@ -180,7 +180,9 @@ fn read_opt_lifecycle<'s>(
         Err(_) => {
             throw_type_error(
                 scope,
-                &format!("Failed to execute 'define' on 'CustomElementRegistry': '{name}' is not a function."),
+                &format!(
+                    "Failed to execute 'define' on 'CustomElementRegistry': '{name}' is not a function."
+                ),
             );
             None
         }
@@ -390,17 +392,16 @@ fn cer_define<'s>(
         lifecycle::upgrade_subtree(scope, reg, NodeId::DOCUMENT.to_raw(), Some(&name));
     }
 
-    if let Some(pending) = get_map(scope, reg, PRIV_CER_PENDING) {
-        if let Some(entry_val) = pending.get(scope, name_v.into()) {
-            let _ = pending.delete(scope, name_v.into());
-            if let Ok(entry) = v8::Local::<v8::Object>::try_from(entry_val) {
-                if let Some(res_fn) = get_private(scope, entry, PRIV_PEND_RESOLVE)
-                    .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-                {
-                    let undef = v8::undefined(scope);
-                    let _ = res_fn.call(scope, undef.into(), &[ctor.into()]);
-                }
-            }
+    if let Some(pending) = get_map(scope, reg, PRIV_CER_PENDING)
+        && let Some(entry_val) = pending.get(scope, name_v.into())
+    {
+        let _ = pending.delete(scope, name_v.into());
+        if let Ok(entry) = v8::Local::<v8::Object>::try_from(entry_val)
+            && let Some(res_fn) = get_private(scope, entry, PRIV_PEND_RESOLVE)
+                .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+        {
+            let undef = v8::undefined(scope);
+            let _ = res_fn.call(scope, undef.into(), &[ctor.into()]);
         }
     }
 }
@@ -450,7 +451,10 @@ fn cer_get_name<'s>(
         return;
     }
     let Ok(ctor) = v8::Local::<v8::Function>::try_from(args.get(0)) else {
-        throw_type_error(scope, "Failed to execute 'getName' on 'CustomElementRegistry': parameter 1 is not a Function.");
+        throw_type_error(
+            scope,
+            "Failed to execute 'getName' on 'CustomElementRegistry': parameter 1 is not a Function.",
+        );
         return;
     };
     if let Some(name) = get_map(scope, args.this(), PRIV_CER_BY_CTOR)
@@ -497,7 +501,9 @@ fn cer_when_defined<'s>(
     if !is_potential_custom_element_name(&name) {
         if let Some(dom_exc) = new_dom_exception(
             scope,
-            &format!("Failed to execute 'whenDefined' on 'CustomElementRegistry': \"{name}\" is not a valid custom element name"),
+            &format!(
+                "Failed to execute 'whenDefined' on 'CustomElementRegistry': \"{name}\" is not a valid custom element name"
+            ),
             "SyntaxError",
         ) {
             reject_with_exception(scope, dom_exc.into(), rv);
@@ -511,12 +517,11 @@ fn cer_when_defined<'s>(
         .and_then(|m| m.get(scope, key.into()))
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
         .and_then(|def| get_private(scope, def, PRIV_DEF_CTOR))
+        && let Some(resolver) = v8::PromiseResolver::new(scope)
     {
-        if let Some(resolver) = v8::PromiseResolver::new(scope) {
-            resolver.resolve(scope, ctor);
-            rv.set(resolver.get_promise(scope).into());
-            return;
-        }
+        resolver.resolve(scope, ctor);
+        rv.set(resolver.get_promise(scope).into());
+        return;
     }
     let Some(pending) = get_map(scope, this, PRIV_CER_PENDING) else {
         return;
@@ -554,7 +559,12 @@ fn cer_upgrade_or_init<'s>(
         return;
     }
     let Some(root_id) = try_node_id(scope, args.get(0)) else {
-        throw_type_error(scope, &format!("Failed to execute '{method}' on 'CustomElementRegistry': parameter 1 is not a Node."));
+        throw_type_error(
+            scope,
+            &format!(
+                "Failed to execute '{method}' on 'CustomElementRegistry': parameter 1 is not a Node."
+            ),
+        );
         return;
     };
     lifecycle::upgrade_subtree(scope, args.this(), root_id, None);

@@ -24,10 +24,10 @@ use crate::js_runtime::webidl::builder::{
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::stealth::DeviceClass;
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 use extras::{ALIAS_SPECS, NODE_FILTER_CONSTS, WINDOW_ON_HANDLERS};
 use std::collections::HashMap;
-use table::{StubSpec, STUB_SPECS};
+use table::{STUB_SPECS, StubSpec};
 
 /// Isolate-level cache of `FunctionTemplate`s for table-driven surface stubs
 /// and global helper callbacks (zero instance-held JS values, zero GC cycles).
@@ -140,16 +140,16 @@ fn invoke_fs_error_cb(
         args: v8::FunctionCallbackArguments<'s>,
         _rv: v8::ReturnValue,
     ) {
-        if let Ok(pair) = v8::Local::<v8::Array>::try_from(args.data()) {
-            if let (Some(f), Some(ex)) = (
+        if let Ok(pair) = v8::Local::<v8::Array>::try_from(args.data())
+            && let (Some(f), Some(ex)) = (
                 pair.get_index(scope, 0)
                     .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok()),
                 pair.get_index(scope, 1),
-            ) {
-                let u = v8::undefined(scope);
-                v8::tc_scope!(let tc, scope);
-                let _ = f.call(tc, u.into(), &[ex]);
-            }
+            )
+        {
+            let u = v8::undefined(scope);
+            v8::tc_scope!(let tc, scope);
+            let _ = f.call(tc, u.into(), &[ex]);
         }
     }
     let pair = v8::Array::new_with_elements(scope, &[err_cb.into(), ex.into()]);
@@ -429,12 +429,11 @@ fn apply_gating_impl(scope: &mut v8::PinScope, is_secure: bool, is_ios: bool) {
         for alias in ALIAS_SPECS {
             let expose = !(alias.ios_hidden && is_ios);
             if expose {
-                if get_prop(scope, global, alias.alias).is_none_or(|v| v.is_undefined()) {
-                    if let Some(target_v) =
+                if get_prop(scope, global, alias.alias).is_none_or(|v| v.is_undefined())
+                    && let Some(target_v) =
                         get_prop(scope, global, alias.target).filter(|v| v.is_function())
-                    {
-                        define_on_global(scope, alias.alias, target_v);
-                    }
+                {
+                    define_on_global(scope, alias.alias, target_v);
                 }
             } else if let Some(k) = v8_str(scope, alias.alias) {
                 let _ = global.delete(scope, k.into());

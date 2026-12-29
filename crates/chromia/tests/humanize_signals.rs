@@ -3,8 +3,8 @@
 //! keystroke burst / `__bo_input_events` tap / warm-reuse reset) with trusted
 //! events and right-skewed Plamondon inter-arrival distributions.
 
-use chromia::stealth::presets::chrome_148_macos;
 use chromia::Page;
+use chromia::stealth::presets::chrome_148_macos;
 
 const HTML: &str = r#"<!doctype html><html><head><title>humanize</title></head><body>
 <input id="inp" type="text" />

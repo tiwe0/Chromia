@@ -8,11 +8,11 @@ use super::super::arena_ops::{
 use super::super::html_element::set_reflected_attr;
 use super::super::mathml_xml::PRIV_DOC_CONTENT_TYPE;
 use super::super::spa_loader;
-use super::super::wrapper::{try_node_id, wrap_node, DomWrapperCache};
+use super::super::wrapper::{DomWrapperCache, try_node_id, wrap_node};
 use super::iframe_doc::PRIV_DOC_DEFAULT_VIEW;
 use super::{find_first_tag_id, queries, require_doc_id};
-use crate::dom::node::{NodeData, QualName};
 use crate::dom::NodeId;
+use crate::dom::node::{NodeData, QualName};
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, throw_dom_exception, to_rust_string, v8_str,
 };
@@ -218,16 +218,13 @@ pub(super) fn doc_get_doctype<'s>(
 
 pub(super) fn current_location_href(scope: &mut v8::PinScope) -> String {
     let global = scope.get_current_context().global(scope);
-    if let Some(loc_val) = get_prop(scope, global, "location") {
-        if let Ok(loc) = v8::Local::<v8::Object>::try_from(loc_val) {
-            if let Some(href_val) = get_prop(scope, loc, "href") {
-                if let Some(s) = to_rust_string(scope, href_val) {
-                    if !s.is_empty() {
-                        return s;
-                    }
-                }
-            }
-        }
+    if let Some(loc_val) = get_prop(scope, global, "location")
+        && let Ok(loc) = v8::Local::<v8::Object>::try_from(loc_val)
+        && let Some(href_val) = get_prop(scope, loc, "href")
+        && let Some(s) = to_rust_string(scope, href_val)
+        && !s.is_empty()
+    {
+        return s;
     }
     with_dom_state(scope, |ds| ds.base_url.as_ref().map(ToString::to_string))
         .flatten()
@@ -341,13 +338,12 @@ pub(super) fn doc_get_location<'s>(
         return;
     };
     if doc_id != NodeId::DOCUMENT.to_raw() {
-        if let Some(cw) = iframe_default_view(scope, args.this()) {
-            if let Some(loc) = get_prop(scope, cw, "location") {
-                if !loc.is_undefined() {
-                    rv.set(loc);
-                    return;
-                }
-            }
+        if let Some(cw) = iframe_default_view(scope, args.this())
+            && let Some(loc) = get_prop(scope, cw, "location")
+            && !loc.is_undefined()
+        {
+            rv.set(loc);
+            return;
         }
         rv.set_null();
         return;
@@ -374,12 +370,11 @@ pub(super) fn doc_set_location<'s>(
     } else {
         return;
     };
-    if let Some(loc_val) = get_prop(scope, win_obj, "location") {
-        if let Ok(loc) = v8::Local::<v8::Object>::try_from(loc_val) {
-            if let Some(k) = v8_str(scope, "href") {
-                let _ = loc.set(scope, k.into(), args.get(0));
-            }
-        }
+    if let Some(loc_val) = get_prop(scope, win_obj, "location")
+        && let Ok(loc) = v8::Local::<v8::Object>::try_from(loc_val)
+        && let Some(k) = v8_str(scope, "href")
+    {
+        let _ = loc.set(scope, k.into(), args.get(0));
     }
 }
 
@@ -505,11 +500,11 @@ pub(super) fn doc_get_content_type<'s>(
     if require_doc_id(scope, args.this()).is_none() {
         return;
     }
-    if let Some(ct) = get_private(scope, args.this(), PRIV_DOC_CONTENT_TYPE) {
-        if ct.is_string() {
-            rv.set(ct);
-            return;
-        }
+    if let Some(ct) = get_private(scope, args.this(), PRIV_DOC_CONTENT_TYPE)
+        && ct.is_string()
+    {
+        rv.set(ct);
+        return;
     }
     if let Some(s) = v8_str(scope, "text/html") {
         rv.set(s.into());
@@ -570,10 +565,10 @@ pub(super) fn doc_set_dir<'s>(
         return;
     };
     let html_id = with_dom(scope, |dom| child_element_ids(dom, doc_id).first().copied()).flatten();
-    if let Some(hid) = html_id {
-        if let Some(el) = wrap_node(scope, hid) {
-            set_reflected_attr(scope, el, hid, "dir", val);
-        }
+    if let Some(hid) = html_id
+        && let Some(el) = wrap_node(scope, hid)
+    {
+        set_reflected_attr(scope, el, hid, "dir", val);
     }
 }
 

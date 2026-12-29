@@ -12,7 +12,7 @@ use crate::js_runtime::webidl::dom::arena_ops::{
 };
 use crate::js_runtime::webidl::dom::wrapper::wrap_node;
 use crate::js_runtime::webidl::observers::{
-    has_active_mutation_observers, notify_mutation_direct, DirectMutation,
+    DirectMutation, has_active_mutation_observers, notify_mutation_direct,
 };
 use deno_core::v8;
 
@@ -70,12 +70,12 @@ fn is_block_tag(tag_upper: &str) -> bool {
 pub(super) fn inline_style_prop<'a>(style: &'a str, prop: &str) -> Option<&'a str> {
     let mut found = None;
     for part in style.split(';') {
-        if let Some(colon) = part.find(':') {
-            if part[..colon].trim().eq_ignore_ascii_case(prop) {
-                let rhs = part[colon + 1..].trim();
-                let clean = rhs.rfind('!').map(|i| rhs[..i].trim_end()).unwrap_or(rhs);
-                found = Some(clean);
-            }
+        if let Some(colon) = part.find(':')
+            && part[..colon].trim().eq_ignore_ascii_case(prop)
+        {
+            let rhs = part[colon + 1..].trim();
+            let clean = rhs.rfind('!').map(|i| rhs[..i].trim_end()).unwrap_or(rhs);
+            found = Some(clean);
         }
     }
     found
@@ -96,16 +96,16 @@ fn element_css_prop(ds: &DomState, id: NodeId, style_attr: &str, prop: &str) -> 
                 best_spec = Some(best_spec.map_or(spec, |p| p.max(spec)));
             }
         }
-        if let Some(spec) = best_spec {
-            if let Some(val) = rule.declarations.get(prop) {
-                let ord = order as u32;
-                let replace = match best {
-                    None => true,
-                    Some((ps, po, _)) => spec > ps || (spec == ps && ord >= po),
-                };
-                if replace {
-                    best = Some((spec, ord, val.as_str()));
-                }
+        if let Some(spec) = best_spec
+            && let Some(val) = rule.declarations.get(prop)
+        {
+            let ord = order as u32;
+            let replace = match best {
+                None => true,
+                Some((ps, po, _)) => spec > ps || (spec == ps && ord >= po),
+            };
+            if replace {
+                best = Some((spec, ord, val.as_str()));
             }
         }
     }
@@ -270,12 +270,13 @@ fn walk_inner_text(
                 if req > 0 {
                     items.push(InnerTextItem::Break(req));
                 }
-                if (tag == "TD" || tag == "TH") && i + 1 < kids.len() {
-                    if let Some(next_el) = ds.dom.get(kids[i + 1]).and_then(|n| n.as_element()) {
-                        let nt = next_el.name.local.to_ascii_uppercase();
-                        if nt == "TD" || nt == "TH" {
-                            items.push(InnerTextItem::Pre("\t".to_string()));
-                        }
+                if (tag == "TD" || tag == "TH")
+                    && i + 1 < kids.len()
+                    && let Some(next_el) = ds.dom.get(kids[i + 1]).and_then(|n| n.as_element())
+                {
+                    let nt = next_el.name.local.to_ascii_uppercase();
+                    if nt == "TD" || nt == "TH" {
+                        items.push(InnerTextItem::Pre("\t".to_string()));
                     }
                 }
             }

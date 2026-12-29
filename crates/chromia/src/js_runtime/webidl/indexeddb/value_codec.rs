@@ -8,14 +8,14 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::key::{extract_index_keys_from_v8, v8_to_idb_key};
-use super::state::{with_idb_mut, StoredValue, MAX_VALUE_BYTES};
+use super::state::{MAX_VALUE_BYTES, StoredValue, with_idb_mut};
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, make_array_iterator, set_private, throw_dom_exception,
     to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::clone_encoding::{deserialize_from_bytes, serialize_to_bytes};
 use crate::js_runtime::webidl::events::{
-    current_timestamp, dispatch_event_on, EventExtra, EventState,
+    EventExtra, EventState, current_timestamp, dispatch_event_on,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -104,12 +104,11 @@ pub(crate) fn ensure_store_hydrated(scope: &mut v8::PinScope, db_name: &str, sto
         let mut decoded = Vec::with_capacity(pending.len());
         for (raw_key_bytes, val) in pending {
             v8::tc_scope!(let tc, scope);
-            if let Some(kv) = deserialize_from_bytes(tc, &raw_key_bytes) {
-                if !tc.has_caught() {
-                    if let Ok(key) = v8_to_idb_key(tc, kv) {
-                        decoded.push((key, val));
-                    }
-                }
+            if let Some(kv) = deserialize_from_bytes(tc, &raw_key_bytes)
+                && !tc.has_caught()
+                && let Ok(key) = v8_to_idb_key(tc, kv)
+            {
+                decoded.push((key, val));
             }
         }
         with_idb_mut(scope, |idb| {
@@ -170,12 +169,11 @@ pub(crate) fn ensure_store_hydrated(scope: &mut v8::PinScope, db_name: &str, sto
             continue;
         }
         for (slot, (_, kp_opt, multi)) in rebuilt.iter_mut().zip(dirty_indexes.iter()) {
-            if let Some(ref kp) = kp_opt {
-                if let Ok(iks) = extract_index_keys_from_v8(tc, v8_val, kp, *multi) {
-                    if !iks.is_empty() {
-                        slot.1.push((iks, pk.clone()));
-                    }
-                }
+            if let Some(kp) = kp_opt
+                && let Ok(iks) = extract_index_keys_from_v8(tc, v8_val, kp, *multi)
+                && !iks.is_empty()
+            {
+                slot.1.push((iks, pk.clone()));
             }
         }
     }
@@ -213,11 +211,11 @@ fn dsl_item_cb<'s>(
         return;
     };
     let idx = args.get(0).uint32_value(scope).unwrap_or(u32::MAX);
-    if idx < arr.length() {
-        if let Some(val) = arr.get_index(scope, idx) {
-            rv.set(val);
-            return;
-        }
+    if idx < arr.length()
+        && let Some(val) = arr.get_index(scope, idx)
+    {
+        rv.set(val);
+        return;
     }
     rv.set_null();
 }
@@ -235,11 +233,11 @@ fn dsl_contains_cb<'s>(
         return;
     };
     for i in 0..arr.length() {
-        if let Some(el) = arr.get_index(scope, i) {
-            if el.to_rust_string_lossy(scope) == needle {
-                rv.set_bool(true);
-                return;
-            }
+        if let Some(el) = arr.get_index(scope, i)
+            && el.to_rust_string_lossy(scope) == needle
+        {
+            rv.set_bool(true);
+            return;
         }
     }
     rv.set_bool(false);
@@ -283,10 +281,9 @@ pub(crate) fn make_dom_string_list<'s>(
     if let Some(dsl_proto) = get_prop(scope, global, "DOMStringList")
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
         .and_then(|c| get_prop(scope, c, "prototype"))
+        && dsl_proto.is_object()
     {
-        if dsl_proto.is_object() {
-            let _ = obj.set_prototype(scope, dsl_proto);
-        }
+        let _ = obj.set_prototype(scope, dsl_proto);
     }
 
     for (i, name) in sorted.iter().enumerate() {
@@ -370,10 +367,10 @@ pub(crate) fn get_event_handler<'s>(
     this: v8::Local<v8::Object>,
     priv_key: &str,
 ) -> v8::Local<'s, v8::Value> {
-    if let Some(val) = get_private(scope, this, priv_key) {
-        if val.is_function() {
-            return val;
-        }
+    if let Some(val) = get_private(scope, this, priv_key)
+        && val.is_function()
+    {
+        return val;
     }
     v8::null(scope).into()
 }

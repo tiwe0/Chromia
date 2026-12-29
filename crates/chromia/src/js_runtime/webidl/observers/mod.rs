@@ -15,13 +15,13 @@ mod mutation_notify;
 mod mutation_record;
 mod resize;
 
-pub use mutation_notify::{has_active_mutation_observers, notify_mutation_direct, DirectMutation};
+pub use mutation_notify::{DirectMutation, has_active_mutation_observers, notify_mutation_direct};
 
 use super::builder::{get_opt_f64, get_prop, v8_str};
 use super::store::{InterfaceId, WebIdlStore};
 use crate::dom::NodeId;
 use crate::js_runtime::state::DomState;
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 /// Per-isolate weak registry of active Observer instances (ZERO `v8::Global`
 /// roots — every handle is a `v8::Weak<v8::Object>` so detached cyclic JS
@@ -173,26 +173,20 @@ pub(super) fn try_dom_node_id(scope: &mut v8::PinScope, obj: v8::Local<v8::Objec
     let global = scope.get_current_context().global(scope);
     let mut found: Option<(v8::Local<v8::Object>, v8::Local<v8::Function>)> = None;
     for key in ["_chromia", "__chromia"] {
-        if let Some(bo_val) = get_prop(scope, global, key) {
-            if let Ok(bo) = v8::Local::<v8::Object>::try_from(bo_val) {
-                if let Some(fn_val) = get_prop(scope, bo, "_getNodeId") {
-                    if let Ok(f) = v8::Local::<v8::Function>::try_from(fn_val) {
-                        found = Some((bo, f));
-                        break;
-                    }
-                }
-            }
+        if let Some(bo_val) = get_prop(scope, global, key)
+            && let Ok(bo) = v8::Local::<v8::Object>::try_from(bo_val)
+            && let Some(fn_val) = get_prop(scope, bo, "_getNodeId")
+            && let Ok(f) = v8::Local::<v8::Function>::try_from(fn_val)
+        {
+            found = Some((bo, f));
+            break;
         }
     }
     let (bo, f) = found?;
     v8::tc_scope!(let tc, scope);
     let res = f.call(tc, bo.into(), &[obj.into()])?;
     let id = res.int32_value(tc)?;
-    if id >= 0 {
-        Some(id)
-    } else {
-        None
-    }
+    if id >= 0 { Some(id) } else { None }
 }
 
 /// Walk the Rust `DomState` arena directly via `JsRuntime::op_state_from` to
@@ -275,10 +269,10 @@ pub(super) fn get_or_create_private_set<'s>(
 ) -> Option<v8::Local<'s, v8::Set>> {
     let ks = v8_str(scope, key_name)?;
     let key = v8::Private::for_api(scope, Some(ks));
-    if let Some(existing) = owner.get_private(scope, key) {
-        if let Ok(set) = v8::Local::<v8::Set>::try_from(existing) {
-            return Some(set);
-        }
+    if let Some(existing) = owner.get_private(scope, key)
+        && let Ok(set) = v8::Local::<v8::Set>::try_from(existing)
+    {
+        return Some(set);
     }
     let set = v8::Set::new(scope);
     let _ = owner.set_private(scope, key, set.into());
@@ -306,10 +300,10 @@ pub(super) fn set_objects<'s>(
     let len = arr.length();
     let mut out = Vec::with_capacity(len as usize);
     for i in 0..len {
-        if let Some(val) = arr.get_index(scope, i) {
-            if let Ok(obj) = v8::Local::<v8::Object>::try_from(val) {
-                out.push(obj);
-            }
+        if let Some(val) = arr.get_index(scope, i)
+            && let Ok(obj) = v8::Local::<v8::Object>::try_from(val)
+        {
+            out.push(obj);
         }
     }
     out

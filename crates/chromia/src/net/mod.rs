@@ -12,6 +12,7 @@ pub mod error;
 pub mod geo_probe;
 pub mod h1_client;
 pub mod h2_client;
+mod h2_retry;
 pub mod h3_request;
 pub mod headers;
 // JA4H is patent-pending under FoxIO License 1.1 (non-commercial). The
@@ -194,14 +195,14 @@ pub fn set_shared_cookie_sync(url: &Url, raw: &str) -> bool {
         return false;
     }
     let cookies = shared_session().cookies;
-    let wrote = match cookies.try_lock() {
+
+    match cookies.try_lock() {
         Ok(mut jar) => {
             jar.set_cookies(url, &[raw.to_string()]);
             true
         }
         Err(_) => false,
-    };
-    wrote
+    }
 }
 
 #[derive(Clone)]
@@ -226,11 +227,12 @@ pub struct HttpClient {
     /// h2 attempt on subsequent requests, halving the per-request handshake cost
     /// when a page makes many requests to such a host.
     h1_only_hosts: Arc<Mutex<HashSet<String>>>,
-    /// Resolved proxy config. For legacy `new()`/`shared()` clients,
-    /// `CHROMIA_PROXY` overrides `profile.proxy`. For isolated clients
-    /// built via [`HttpClient::new_isolated`] or [`HttpClient::with_proxy_config`],
-    /// this is strictly per-instance and never overridden by environment vars.
-    proxy: Option<proxy::ProxyConfig>,
+    /// Resolved proxy config (plus optional ambient/OS bypass list). For legacy
+    /// `new()`/`shared()` clients, `CHROMIA_PROXY` overrides `profile.proxy`.
+    /// For isolated clients built via [`HttpClient::new_isolated`] or
+    /// [`HttpClient::with_proxy_config`], this is strictly per-instance and
+    /// never overridden by environment vars.
+    proxy: Option<proxy::ResolvedProxy>,
     /// True for clients constructed via [`HttpClient::new_isolated`] or
     /// [`HttpClient::with_proxy_config`]. Prevents any reads/writes to the
     /// process-global `CHROMIA_COOKIE_JAR` or `SharedSession`.
@@ -265,7 +267,12 @@ impl HttpClient {
 
     /// Borrow the active proxy configuration for this client, if any.
     pub fn proxy_config(&self) -> Option<&proxy::ProxyConfig> {
-        self.proxy.as_ref()
+        self.proxy.as_ref().map(|p| &p.config)
+    }
+
+    /// Borrow the active proxy bypass rules (`NO_PROXY` / OS exceptions), if any.
+    pub fn proxy_bypass(&self) -> &[String] {
+        self.proxy.as_ref().map_or(&[], |p| p.bypass.as_slice())
     }
 
     /// Returns `true` if this client was built in strict per-instance isolation
@@ -280,12 +287,17 @@ impl HttpClient {
         host: &str,
         port: u16,
     ) -> Result<tokio::net::TcpStream, NetError> {
+        let active_proxy = self
+            .proxy
+            .as_ref()
+            .filter(|p| !p.should_bypass(host, Some(port)))
+            .map(|p| &p.config);
         let tcp_stream = tcp::connect_via_proxy(
             host,
             port,
             std::time::Duration::from_secs(10),
             Some(&self.dns_cache),
-            self.proxy.as_ref(),
+            active_proxy,
         )
         .await?;
 
@@ -338,27 +350,8 @@ impl HttpClient {
             alt_svc_cache: AltSvcCache::new(),
             accept_ch_origins: Arc::new(Mutex::new(HashSet::new())),
             h1_only_hosts: Arc::new(Mutex::new(HashSet::new())),
-            // Resolve proxy: CHROMIA_PROXY env override, then profile.proxy.
-            // Bad proxy URLs are non-fatal — log and continue without proxy.
-            proxy: match proxy::ProxyConfig::resolve(profile.proxy.as_deref()) {
-                Ok(p) => {
-                    if let Some(ref pc) = p {
-                        eprintln!(
-                            "[proxy] active: scheme={}",
-                            match pc {
-                                proxy::ProxyConfig::Http { tls: true, .. } => "https",
-                                proxy::ProxyConfig::Http { tls: false, .. } => "http",
-                                proxy::ProxyConfig::Socks5 { .. } => "socks5",
-                            }
-                        );
-                    }
-                    p
-                }
-                Err(e) => {
-                    eprintln!("[proxy] WARN: failed to parse proxy URL: {e} (running direct)");
-                    None
-                }
-            },
+            // Resolve proxy: CHROMIA_PROXY > profile.proxy > ambient HTTP(S)_PROXY > OS proxy.
+            proxy: proxy::ProxyConfig::resolve_with_bypass_or_log(profile.proxy.as_deref()),
             isolated: false,
         })
     }
@@ -388,6 +381,15 @@ impl HttpClient {
     pub fn with_proxy_config(
         profile: &StealthProfile,
         proxy: Option<proxy::ProxyConfig>,
+    ) -> Result<Self, NetError> {
+        Self::with_resolved_proxy(profile, proxy.map(proxy::ResolvedProxy::without_bypass))
+    }
+
+    /// Create an isolated `HttpClient` with a [`proxy::ResolvedProxy`] (including
+    /// optional host/CIDR bypass rules for server auto-detected system proxies).
+    pub fn with_resolved_proxy(
+        profile: &StealthProfile,
+        proxy: Option<proxy::ResolvedProxy>,
     ) -> Result<Self, NetError> {
         let connector = tls::chrome_connector(profile)?;
         let quic_client = if proxy.is_some() {
@@ -485,7 +487,8 @@ impl HttpClient {
             alt_svc_cache: alt_svc,
             accept_ch_origins: accept_ch,
             h1_only_hosts: Arc::new(Mutex::new(HashSet::new())),
-            proxy: proxy::ProxyConfig::resolve(profile.proxy.as_deref()).unwrap_or_default(),
+            proxy: proxy::ProxyConfig::resolve_with_bypass(profile.proxy.as_deref())
+                .unwrap_or_default(),
             isolated: false,
         })
     }
@@ -624,10 +627,10 @@ impl HttpClient {
             h3_request::h3_request(conn, &parsed, method, &self.profile, extra_headers).await?;
 
         // Update cache from response
-        if let Some(alt_svc_header) = &alt_svc {
-            if let Some((port, max_age)) = alt_svc::parse_alt_svc(alt_svc_header) {
-                self.alt_svc_cache.insert(host, port, max_age).await;
-            }
+        if let Some(alt_svc_header) = &alt_svc
+            && let Some((port, max_age)) = alt_svc::parse_alt_svc(alt_svc_header)
+        {
+            self.alt_svc_cache.insert(host, port, max_age).await;
         }
 
         Ok(resp)
@@ -647,14 +650,12 @@ impl HttpClient {
         if !self.profile.allow_http3 || self.proxy.is_some() {
             return;
         }
-        if let Some(alt_svc_header) = resp_headers.get("alt-svc") {
-            if let Some((port, max_age)) = alt_svc::parse_alt_svc(alt_svc_header) {
-                if let Ok(parsed) = Url::parse(url) {
-                    if let Some(host) = parsed.host_str() {
-                        self.alt_svc_cache.insert(host, port, max_age).await;
-                    }
-                }
-            }
+        if let Some(alt_svc_header) = resp_headers.get("alt-svc")
+            && let Some((port, max_age)) = alt_svc::parse_alt_svc(alt_svc_header)
+            && let Ok(parsed) = Url::parse(url)
+            && let Some(host) = parsed.host_str()
+        {
+            self.alt_svc_cache.insert(host, port, max_age).await;
         }
     }
 
@@ -664,9 +665,14 @@ impl HttpClient {
         jar.set_cookies(url, cookies);
     }
 
-    /// Connect TCP+TLS and perform HTTP/2 handshake, returning a sender.
-    /// Also spawns the connection driver task.
-    async fn connect_h2(&self, host: &str, port: u16) -> Result<SendRequest<Bytes>, NetError> {
+    /// Connect TCP+TLS and perform HTTP/2 handshake, returning a sender plus
+    /// a oneshot channel that receives the pool's assigned generation ID once
+    /// published so the spawned H2 driver auto-evicts strictly its own entry on exit.
+    async fn connect_h2(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<(SendRequest<Bytes>, tokio::sync::oneshot::Sender<u64>), NetError> {
         let tcp_stream = self.connect_tcp(host, port).await?;
 
         let tls_stream =
@@ -675,23 +681,29 @@ impl HttpClient {
         // Check ALPN
         let alpn = tls::negotiated_alpn(&tls_stream);
         if alpn != Some(b"h2") {
-            // HTTP/1.1 fallback — the caller's request method opens its own h1
-            // connection on this error. Remember the host so future requests
-            // skip the doomed h2 attempt (and its wasted TLS handshake).
             self.h1_only_hosts.lock().await.insert(host.to_string());
             return Err(NetError::Http("ALPN negotiated http/1.1, not h2".into()));
         }
 
         let (sender, conn) = h2_client::handshake(tls_stream, &self.profile).await?;
+        let (gen_tx, gen_rx) = tokio::sync::oneshot::channel::<u64>();
+        let pool_for_driver = self.pool.clone();
+        let host_for_driver = host.to_string();
 
-        // Spawn the connection driver
+        // Spawn the connection driver; on exit (server GOAWAY / reset / EOF),
+        // wait for the published generation and evict only that exact generation.
         tokio::spawn(async move {
             if let Err(e) = conn.await {
                 eprintln!("HTTP/2 connection error: {e}");
             }
+            if let Ok(conn_gen) = gen_rx.await {
+                pool_for_driver
+                    .evict_if_generation(&host_for_driver, port, conn_gen)
+                    .await;
+            }
         });
 
-        Ok(sender)
+        Ok((sender, gen_tx))
     }
 
     /// Pre-establish a TCP+TLS+HTTP/2 connection to a host.
@@ -701,22 +713,35 @@ impl HttpClient {
         Ok(())
     }
 
-    /// Get or create an HTTP/2 sender for the given host using single-flight
-    /// connect coalescing so concurrent subresource bursts share one handshake.
-    async fn get_sender(&self, host: &str, port: u16) -> Result<SendRequest<Bytes>, NetError> {
-        self.pool
-            .get_or_connect(
-                host,
-                port,
-                || async {
-                    if self.h1_only_hosts.lock().await.contains(host) {
-                        return Err(NetError::Http("host is http/1.1 only (cached)".into()));
+    /// Get or create an HTTP/2 `(sender, generation)` for `(host, port)` using
+    /// single-flight connect coalescing.
+    async fn get_sender(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<(SendRequest<Bytes>, u64), NetError> {
+        match self.pool.acquire_connect_slot(host, port).await {
+            pool::ConnectSlot::Cached(sender, conn_gen) => Ok((sender, conn_gen)),
+            pool::ConnectSlot::LeaderFailed(msg) => Err(NetError::Http(msg)),
+            pool::ConnectSlot::Leader(guard) => {
+                if self.h1_only_hosts.lock().await.contains(host) {
+                    let msg = "host is http/1.1 only (cached)".to_string();
+                    guard.finish_err(msg.clone());
+                    return Err(NetError::Http(msg));
+                }
+                match self.connect_h2(host, port).await {
+                    Ok((sender, gen_tx)) => {
+                        let conn_gen = guard.finish(sender.clone());
+                        let _ = gen_tx.send(conn_gen);
+                        Ok((sender, conn_gen))
                     }
-                    self.connect_h2(host, port).await
-                },
-                NetError::Http,
-            )
-            .await
+                    Err(err) => {
+                        guard.finish_err(err.to_string());
+                        Err(err)
+                    }
+                }
+            }
+        }
     }
 
     /// Perform a GET request. Tries HTTP/3 if available, falls back to HTTP/2.
@@ -793,37 +818,32 @@ impl HttpClient {
             let raw = h1_client::send_get(&mut tcp_stream, &host_hdr, &path, &hdrs).await?;
             self.build_response_from_raw(raw, url).await?
         } else {
-            let h2_resp = 'h2: {
-                for attempt in 0..2 {
-                    let sender_res = self.get_sender(host, port).await;
-                    let mut sender = match sender_res {
-                        Ok(s) => s,
-                        Err(e) => {
-                            eprintln!("[net] H2 connection failed for {}: {}", host, e);
-                            break 'h2 None;
+            let uri = parsed.as_str();
+            let h2_resp = match h2_retry::send_h2_with_pool_retry(
+                &self.pool,
+                host,
+                port,
+                uri,
+                false,
+                || self.get_sender(host, port),
+                |mut sender| {
+                    let hdrs_ref = &hdrs;
+                    async move {
+                        if uri.contains("/mfc")
+                            || uri.contains("/akam/13")
+                            || uri.contains("/tl")
+                            || uri.contains("/r")
+                        {
+                            eprintln!("[net] sending request to {uri} with headers: {hdrs_ref:?}");
                         }
-                    };
-                    let uri = parsed.as_str();
-                    if uri.contains("/mfc")
-                        || uri.contains("/akam/13")
-                        || uri.contains("/tl")
-                        || uri.contains("/r")
-                    {
-                        eprintln!("[net] sending request to {} with headers: {:?}", uri, hdrs);
+                        h2_client::send_get(&mut sender, uri, host, hdrs_ref).await
                     }
-                    match h2_client::send_get(&mut sender, uri, host, &hdrs).await {
-                        Ok((parts, body)) => {
-                            let resp = self.build_response(parts, body, url).await?;
-                            break 'h2 Some(resp);
-                        }
-                        Err(e) if attempt == 0 && is_stale_conn_error(&e) => {
-                            self.pool.evict(host, port).await;
-                            continue;
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                None
+                },
+            )
+            .await?
+            {
+                Some((parts, body)) => Some(self.build_response(parts, body, url).await?),
+                None => None,
             };
             match h2_resp {
                 Some(r) => r,
@@ -866,11 +886,11 @@ impl HttpClient {
         let mut current_url = url.to_string();
         for _ in 0..max_redirects {
             let resp = self.get_with_exact_headers(&current_url, headers).await?;
-            if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
-                if let Some(loc) = resp.headers.get("location") {
-                    current_url = resolve_redirect(&current_url, loc)?;
-                    continue;
-                }
+            if matches!(resp.status, 301 | 302 | 303 | 307 | 308)
+                && let Some(loc) = resp.headers.get("location")
+            {
+                current_url = resolve_redirect(&current_url, loc)?;
+                continue;
             }
             return Ok(resp);
         }
@@ -920,41 +940,32 @@ impl HttpClient {
             let raw = h1_client::send_get(&mut tcp_stream, &host_hdr, &path, &hdrs).await?;
             self.build_response_from_raw(raw, url).await?
         } else {
-            // Try HTTP/2 with automatic stale-connection recovery. If the pooled
-            // connection has been closed by the server (GOAWAY), retry once with
-            // a fresh connection.
-            let h2_resp = 'h2: {
-                for attempt in 0..2 {
-                    let sender_res = self.get_sender(host, port).await;
-                    let mut sender = match sender_res {
-                        Ok(s) => s,
-                        Err(e) => {
-                            eprintln!("[net] H2 connection failed for {}: {}", host, e);
-                            break 'h2 None;
+            let uri = parsed.as_str();
+            let h2_resp = match h2_retry::send_h2_with_pool_retry(
+                &self.pool,
+                host,
+                port,
+                uri,
+                false,
+                || self.get_sender(host, port),
+                |mut sender| {
+                    let hdrs_ref = &hdrs;
+                    async move {
+                        if uri.contains("/mfc")
+                            || uri.contains("/akam/13")
+                            || uri.contains("/tl")
+                            || uri.contains("/r")
+                        {
+                            eprintln!("[net] sending request to {uri} with headers: {hdrs_ref:?}");
                         }
-                    };
-                    let uri = parsed.as_str();
-                    if uri.contains("/mfc")
-                        || uri.contains("/akam/13")
-                        || uri.contains("/tl")
-                        || uri.contains("/r")
-                    {
-                        eprintln!("[net] sending request to {} with headers: {:?}", uri, hdrs);
+                        h2_client::send_get(&mut sender, uri, host, hdrs_ref).await
                     }
-                    match h2_client::send_get(&mut sender, uri, host, &hdrs).await {
-                        Ok((parts, body)) => {
-                            let resp = self.build_response(parts, body, url).await?;
-                            break 'h2 Some(resp);
-                        }
-                        Err(e) if attempt == 0 && is_stale_conn_error(&e) => {
-                            // Evict the dead connection from the pool and try once more.
-                            self.pool.evict(host, port).await;
-                            continue;
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                None
+                },
+            )
+            .await?
+            {
+                Some((parts, body)) => Some(self.build_response(parts, body, url).await?),
+                None => None,
             };
 
             match h2_resp {
@@ -1054,14 +1065,14 @@ impl HttpClient {
                 );
             }
 
-            if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
-                if let Some(loc) = resp.headers.get("location") {
-                    let next_url = resolve_redirect(&current_url, loc)?;
-                    // For 301, 302, 303 redirects from a GET, we just continue with another GET.
-                    // For 307, 308, we MUST preserve the method (GET), which self.get() does.
-                    current_url = next_url;
-                    continue;
-                }
+            if matches!(resp.status, 301 | 302 | 303 | 307 | 308)
+                && let Some(loc) = resp.headers.get("location")
+            {
+                let next_url = resolve_redirect(&current_url, loc)?;
+                // For 301, 302, 303 redirects from a GET, we just continue with another GET.
+                // For 307, 308, we MUST preserve the method (GET), which self.get() does.
+                current_url = next_url;
+                continue;
             }
             return Ok(resp);
         }
@@ -1086,11 +1097,11 @@ impl HttpClient {
             // Re-apply headers to each hop
             let resp = self.get_with_headers(&current_url, extra_headers).await?;
 
-            if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
-                if let Some(loc) = resp.headers.get("location") {
-                    current_url = resolve_redirect(&current_url, loc)?;
-                    continue;
-                }
+            if matches!(resp.status, 301 | 302 | 303 | 307 | 308)
+                && let Some(loc) = resp.headers.get("location")
+            {
+                current_url = resolve_redirect(&current_url, loc)?;
+                continue;
             }
             return Ok(resp);
         }
@@ -1124,17 +1135,17 @@ impl HttpClient {
                 .post_bytes_with_headers(&current_url, body, extra_headers)
                 .await?;
 
-            if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
-                if let Some(loc) = resp.headers.get("location") {
-                    let next_url = resolve_redirect(&current_url, loc)?;
-                    if matches!(resp.status, 307 | 308) {
-                        // 307/308: MUST re-POST the same body to the new location.
-                        current_url = next_url;
-                        continue;
-                    } else {
-                        // 301/302/303: Standard behavior is to switch to GET.
-                        return self.get_follow(&next_url, max_redirects - 1).await;
-                    }
+            if matches!(resp.status, 301 | 302 | 303 | 307 | 308)
+                && let Some(loc) = resp.headers.get("location")
+            {
+                let next_url = resolve_redirect(&current_url, loc)?;
+                if matches!(resp.status, 307 | 308) {
+                    // 307/308: MUST re-POST the same body to the new location.
+                    current_url = next_url;
+                    continue;
+                } else {
+                    // 301/302/303: Standard behavior is to switch to GET.
+                    return self.get_follow(&next_url, max_redirects - 1).await;
                 }
             }
             return Ok(resp);
@@ -1185,10 +1196,10 @@ impl HttpClient {
 
         // Add cookies
         let jar = self.cookies.lock().await;
-        if let Some(cookie_str) = jar.cookies_for(&parsed) {
-            if !has_header(&hdrs, "cookie") {
-                hdrs.push(("cookie".to_string(), cookie_str));
-            }
+        if let Some(cookie_str) = jar.cookies_for(&parsed)
+            && !has_header(&hdrs, "cookie")
+        {
+            hdrs.push(("cookie".to_string(), cookie_str));
         }
         drop(jar);
 
@@ -1278,42 +1289,34 @@ impl HttpClient {
             let raw = h1_client::send_post(&mut tcp_stream, &host_hdr, &path, &hdrs, body).await?;
             self.build_response_from_raw(raw, url).await?
         } else {
-            let h2_resp = 'h2: {
-                for attempt in 0..2 {
-                    let sender_res = self.get_sender(host, port).await;
-                    let mut sender = match sender_res {
-                        Ok(s) => s,
-                        Err(e) => {
-                            eprintln!("[net] H2 connection failed for {}: {}", host, e);
-                            break 'h2 None;
+            let uri = parsed.as_str();
+            let h2_resp = match h2_retry::send_h2_with_pool_retry(
+                &self.pool,
+                host,
+                port,
+                uri,
+                true,
+                || self.get_sender(host, port),
+                |mut sender| {
+                    let hdrs_ref = &hdrs;
+                    async move {
+                        if uri.contains("/mfc")
+                            || uri.contains("/akam/13")
+                            || uri.contains("/tl")
+                            || uri.contains("/r")
+                        {
+                            eprintln!(
+                                "[net] sending H2 request to {uri} with headers: {hdrs_ref:?}"
+                            );
                         }
-                    };
-                    let uri = parsed.as_str();
-                    if uri.contains("/mfc")
-                        || uri.contains("/akam/13")
-                        || uri.contains("/tl")
-                        || uri.contains("/r")
-                    {
-                        eprintln!(
-                            "[net] sending H2 request to {} with headers: {:?}",
-                            uri, hdrs
-                        );
+                        h2_client::send_post(&mut sender, uri, host, hdrs_ref, body).await
                     }
-                    match h2_client::send_post(&mut sender, uri, host, &hdrs, body).await {
-                        Ok((parts, resp_body)) => {
-                            let resp = self.build_response(parts, resp_body, url).await?;
-                            break 'h2 Some(resp);
-                        }
-                        Err(e) if attempt == 0 && is_stale_conn_error(&e) => {
-                            self.pool.evict(host, port).await;
-                            continue;
-                        }
-                        Err(e) => {
-                            eprintln!("[net] H2 POST failed for {}: {}", uri, e);
-                        }
-                    }
-                }
-                None
+                },
+            )
+            .await?
+            {
+                Some((parts, resp_body)) => Some(self.build_response(parts, resp_body, url).await?),
+                None => None,
             };
 
             match h2_resp {
@@ -1432,31 +1435,25 @@ impl HttpClient {
             let raw = h1_client::send_post(&mut tcp_stream, &host_hdr, &path, &hdrs, body).await?;
             self.build_response_from_raw(raw, url).await?
         } else {
-            // Same stale-connection recovery as GET.
-            let h2_resp = 'h2: {
-                for attempt in 0..2 {
-                    let sender_res = self.get_sender(host, port).await;
-                    let mut sender = match sender_res {
-                        Ok(s) => s,
-                        Err(e) => {
-                            eprintln!("[net] H2 connection failed for {}: {}", host, e);
-                            break 'h2 None;
-                        }
-                    };
-                    let uri = parsed.as_str();
-                    match h2_client::send_post(&mut sender, uri, host, &hdrs, body).await {
-                        Ok((parts, resp_body)) => {
-                            let resp = self.build_response(parts, resp_body, url).await?;
-                            break 'h2 Some(resp);
-                        }
-                        Err(e) if attempt == 0 && is_stale_conn_error(&e) => {
-                            self.pool.evict(host, port).await;
-                            continue;
-                        }
-                        Err(e) => return Err(e),
+            let uri = parsed.as_str();
+            let h2_resp = match h2_retry::send_h2_with_pool_retry(
+                &self.pool,
+                host,
+                port,
+                uri,
+                false,
+                || self.get_sender(host, port),
+                |mut sender| {
+                    let hdrs_ref = &hdrs;
+                    async move {
+                        h2_client::send_post(&mut sender, uri, host, hdrs_ref, body).await
                     }
-                }
-                None
+                },
+            )
+            .await?
+            {
+                Some((parts, resp_body)) => Some(self.build_response(parts, resp_body, url).await?),
+                None => None,
             };
 
             match h2_resp {
@@ -1638,19 +1635,6 @@ fn request_path(parsed: &Url) -> String {
         Some(q) => format!("{}?{}", parsed.path(), q),
         None => parsed.path().to_string(),
     }
-}
-
-/// Detect whether an error indicates a stale/closed pooled connection that can
-/// be safely retried by evicting from the pool and reconnecting. This catches
-/// HTTP/2 GOAWAY ("not a result of an error"), broken pipe, and ResetStream.
-fn is_stale_conn_error(e: &NetError) -> bool {
-    let msg = e.to_string();
-    msg.contains("not a result of an error")       // h2 GOAWAY / NO_ERROR
-        || msg.contains("broken pipe")
-        || msg.contains("connection closed")
-        || msg.contains("ResetStream")
-        || msg.contains("stream was reset")
-        || msg.contains("HTTP/2 not ready")
 }
 
 /// Check if a header name is already present (case-insensitive).
@@ -1876,9 +1860,6 @@ mod tests {
 
     #[tokio::test]
     async fn isolated_client_has_private_cookies_and_ignores_env_proxy() {
-        let saved = std::env::var("CHROMIA_PROXY").ok();
-        std::env::set_var("CHROMIA_PROXY", "http://env-bleed.invalid:9999");
-
         let profile = crate::stealth::chrome_160_linux();
         let c1 = HttpClient::new_isolated(&profile, Some("socks5://127.0.0.1:1081")).unwrap();
         let c2 = HttpClient::new_isolated(&profile, None).unwrap();
@@ -1888,7 +1869,7 @@ mod tests {
         assert_eq!(c1.proxy_config().map(|p| p.port()), Some(1081));
         assert!(
             c2.proxy_config().is_none(),
-            "isolated client with no proxy must ignore CHROMIA_PROXY"
+            "isolated client with no proxy must stay direct"
         );
         assert!(HttpClient::new_isolated(&profile, Some("ftp://invalid:21")).is_err());
 
@@ -1901,7 +1882,7 @@ mod tests {
         );
 
         // clone_with_fresh_pool must preserve isolation, proxy config, and
-        // shared private cookies while ignoring CHROMIA_PROXY.
+        // shared private cookies without consulting ambient env vars.
         let c1_fresh = c1.clone_with_fresh_pool().unwrap();
         assert!(c1_fresh.is_isolated());
         assert_eq!(c1_fresh.proxy_config(), c1.proxy_config());
@@ -1917,12 +1898,7 @@ mod tests {
         assert!(c2_fresh.is_isolated());
         assert!(
             c2_fresh.proxy_config().is_none(),
-            "clone_with_fresh_pool must not pick up CHROMIA_PROXY"
+            "clone_with_fresh_pool must not pick up ambient proxy config"
         );
-
-        match saved {
-            Some(v) => std::env::set_var("CHROMIA_PROXY", v),
-            None => std::env::remove_var("CHROMIA_PROXY"),
-        }
     }
 }

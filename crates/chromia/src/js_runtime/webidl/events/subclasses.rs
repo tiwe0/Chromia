@@ -6,10 +6,10 @@
 //! object so cyclic references (`ev.detail.self = ev`) are collected cleanly
 //! by V8 GC without leaking Rust state.
 
-use super::{current_timestamp, parse_event_init, EventExtra, EventState};
+use super::{EventExtra, EventState, current_timestamp, parse_event_init};
 use crate::js_runtime::webidl::builder::{
-    get_opt_f64, get_opt_string, get_private, get_prop, require_construct_call, set_private,
-    throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_opt_f64, get_opt_string, get_private, get_prop, require_construct_call,
+    set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -306,12 +306,10 @@ fn ee_get_message<'s>(
 ) {
     if let Some(rc) =
         WebIdlStore::clone_rc::<EventState>(scope, args.this().into(), InterfaceId::ErrorEvent)
+        && let EventExtra::Error { message, .. } = &rc.borrow().extra
+        && let Some(s) = v8_str(scope, message)
     {
-        if let EventExtra::Error { message, .. } = &rc.borrow().extra {
-            if let Some(s) = v8_str(scope, message) {
-                rv.set(s.into());
-            }
-        }
+        rv.set(s.into());
     }
 }
 
@@ -322,12 +320,10 @@ fn ee_get_filename<'s>(
 ) {
     if let Some(rc) =
         WebIdlStore::clone_rc::<EventState>(scope, args.this().into(), InterfaceId::ErrorEvent)
+        && let EventExtra::Error { filename, .. } = &rc.borrow().extra
+        && let Some(s) = v8_str(scope, filename)
     {
-        if let EventExtra::Error { filename, .. } = &rc.borrow().extra {
-            if let Some(s) = v8_str(scope, filename) {
-                rv.set(s.into());
-            }
-        }
+        rv.set(s.into());
     }
 }
 
@@ -338,10 +334,9 @@ fn ee_get_lineno<'s>(
 ) {
     if let Some(rc) =
         WebIdlStore::clone_rc::<EventState>(scope, args.this().into(), InterfaceId::ErrorEvent)
+        && let EventExtra::Error { lineno, .. } = &rc.borrow().extra
     {
-        if let EventExtra::Error { lineno, .. } = &rc.borrow().extra {
-            rv.set_uint32(*lineno);
-        }
+        rv.set_uint32(*lineno);
     }
 }
 
@@ -352,10 +347,9 @@ fn ee_get_colno<'s>(
 ) {
     if let Some(rc) =
         WebIdlStore::clone_rc::<EventState>(scope, args.this().into(), InterfaceId::ErrorEvent)
+        && let EventExtra::Error { colno, .. } = &rc.borrow().extra
     {
-        if let EventExtra::Error { colno, .. } = &rc.borrow().extra {
-            rv.set_uint32(*colno);
-        }
+        rv.set_uint32(*colno);
     }
 }
 
@@ -388,12 +382,10 @@ fn me_get_origin<'s>(
 ) {
     if let Some(rc) =
         WebIdlStore::clone_rc::<EventState>(scope, args.this().into(), InterfaceId::MessageEvent)
+        && let EventExtra::Message { origin, .. } = &rc.borrow().extra
+        && let Some(s) = v8_str(scope, origin)
     {
-        if let EventExtra::Message { origin, .. } = &rc.borrow().extra {
-            if let Some(s) = v8_str(scope, origin) {
-                rv.set(s.into());
-            }
-        }
+        rv.set(s.into());
     }
 }
 
@@ -404,12 +396,10 @@ fn me_get_last_event_id<'s>(
 ) {
     if let Some(rc) =
         WebIdlStore::clone_rc::<EventState>(scope, args.this().into(), InterfaceId::MessageEvent)
+        && let EventExtra::Message { last_event_id, .. } = &rc.borrow().extra
+        && let Some(s) = v8_str(scope, last_event_id)
     {
-        if let EventExtra::Message { last_event_id, .. } = &rc.borrow().extra {
-            if let Some(s) = v8_str(scope, last_event_id) {
-                rv.set(s.into());
-            }
-        }
+        rv.set(s.into());
     }
 }
 
@@ -429,11 +419,11 @@ fn me_get_ports<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(val) = get_private(scope, args.this(), PRIV_EV_PORTS) {
-        if !val.is_undefined() {
-            rv.set(val);
-            return;
-        }
+    if let Some(val) = get_private(scope, args.this(), PRIV_EV_PORTS)
+        && !val.is_undefined()
+    {
+        rv.set(val);
+        return;
     }
     let arr = v8::Array::new(scope, 0);
     let _ = arr.set_integrity_level(scope, v8::IntegrityLevel::Frozen);

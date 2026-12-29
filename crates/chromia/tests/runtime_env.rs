@@ -9,6 +9,9 @@
 //! property that the #37 regression depends on.
 
 use chromia::js_runtime::BrowserJsRuntime;
+use chromia::js_runtime::runtime::{
+    DEFAULT_HEAP_INITIAL_MB, DEFAULT_HEAP_MAX_MB, resolve_heap_limits_with_lookup,
+};
 
 fn dom() -> chromia::dom::Dom {
     chromia::html_parser::parse_html("<html><body></body></html>")
@@ -51,43 +54,42 @@ fn runtime_env_and_tokio_context() {
         assert_eq!(rt.execute_script("1 + 1", None).unwrap(), "2");
     }
 
-    // 2. Heap limits are read from the environment.
-    unsafe {
-        std::env::set_var("CHROMIA_HEAP_MAX_MB", "512");
-        std::env::set_var("CHROMIA_HEAP_INITIAL_MB", "64");
-    }
-    {
-        let mut rt = BrowserJsRuntime::new(dom());
-        assert_eq!(rt.execute_script("1 + 2", None).unwrap(), "3");
-    }
+    const MIB: usize = 1024 * 1024;
 
-    // 3. Garbage must fall back to the default, not panic — a typo in an env
-    //    var should not take down a scrape.
-    unsafe {
-        std::env::set_var("CHROMIA_HEAP_MAX_MB", "not-a-number");
-        std::env::set_var("CHROMIA_HEAP_INITIAL_MB", "0");
-    }
-    {
-        let mut rt = BrowserJsRuntime::new(dom());
-        assert_eq!(
-            rt.execute_script("1 + 2", None).unwrap(),
-            "3",
-            "unparseable/zero heap limits should fall back to defaults"
-        );
-    }
+    // 2. Heap limits are read from the environment (valid custom limits).
+    assert_eq!(
+        resolve_heap_limits_with_lookup(|k| match k {
+            "CHROMIA_HEAP_MAX_MB" => Some("512".to_string()),
+            "CHROMIA_HEAP_INITIAL_MB" => Some("64".to_string()),
+            _ => None,
+        }),
+        (64 * MIB, 512 * MIB)
+    );
 
-    // 4. Initial above the ceiling must be clamped — V8 rejects that pairing.
-    unsafe {
-        std::env::set_var("CHROMIA_HEAP_MAX_MB", "512");
-        std::env::set_var("CHROMIA_HEAP_INITIAL_MB", "4096");
-    }
-    {
-        let mut rt = BrowserJsRuntime::new(dom());
-        assert_eq!(rt.execute_script("1 + 2", None).unwrap(), "3");
-    }
+    // 3. Garbage/zero values fall back to defaults rather than panicking.
+    assert_eq!(
+        resolve_heap_limits_with_lookup(|k| match k {
+            "CHROMIA_HEAP_MAX_MB" => Some("not-a-number".to_string()),
+            "CHROMIA_HEAP_INITIAL_MB" => Some("0".to_string()),
+            _ => None,
+        }),
+        (DEFAULT_HEAP_INITIAL_MB * MIB, DEFAULT_HEAP_MAX_MB * MIB),
+        "unparseable/zero heap limits should fall back to defaults"
+    );
 
-    unsafe {
-        std::env::remove_var("CHROMIA_HEAP_MAX_MB");
-        std::env::remove_var("CHROMIA_HEAP_INITIAL_MB");
-    }
+    // 4. Initial above the ceiling is clamped down — V8 rejects initial > max.
+    assert_eq!(
+        resolve_heap_limits_with_lookup(|k| match k {
+            "CHROMIA_HEAP_MAX_MB" => Some("512".to_string()),
+            "CHROMIA_HEAP_INITIAL_MB" => Some("4096".to_string()),
+            _ => None,
+        }),
+        (512 * MIB, 512 * MIB)
+    );
+
+    // 5. Unset env vars use defaults.
+    assert_eq!(
+        resolve_heap_limits_with_lookup(|_| None),
+        (DEFAULT_HEAP_INITIAL_MB * MIB, DEFAULT_HEAP_MAX_MB * MIB)
+    );
 }

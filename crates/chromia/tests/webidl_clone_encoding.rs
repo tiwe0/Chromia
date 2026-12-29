@@ -3,13 +3,13 @@
 
 use std::time::Duration;
 
+use chromia::Page;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::clone_encoding::{deserialize_from_bytes, serialize_to_bytes};
 use chromia::js_runtime::webidl::store::WebIdlStore;
 use chromia::stealth::presets;
-use chromia::Page;
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 
 #[tokio::test]
 async fn structured_clone_primitives_builtins_cycles_and_errors() {

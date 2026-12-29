@@ -216,10 +216,10 @@ pub(super) fn read_buffer_source(
     val: v8::Local<v8::Value>,
 ) -> Result<Vec<u8>, CryptoErr> {
     if let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(val) {
-        if let Some(ab) = view.buffer(scope) {
-            if ab.was_detached() {
-                return Ok(Vec::new());
-            }
+        if let Some(ab) = view.buffer(scope)
+            && ab.was_detached()
+        {
+            return Ok(Vec::new());
         }
         let len = view.byte_length();
         let mut out = vec![0u8; len];
@@ -275,10 +275,10 @@ pub(super) fn resolve_promise<'s>(
 
 /// Reject a `SubtleCrypto` return value with `err`.
 pub(super) fn reject_promise(scope: &mut v8::PinScope, mut rv: v8::ReturnValue, err: CryptoErr) {
-    if let Some(reason) = err.to_v8_value(scope) {
-        if let Some(p) = make_rejected_promise(scope, reason) {
-            rv.set(p.into());
-        }
+    if let Some(reason) = err.to_v8_value(scope)
+        && let Some(p) = make_rejected_promise(scope, reason)
+    {
+        rv.set(p.into());
     }
 }
 

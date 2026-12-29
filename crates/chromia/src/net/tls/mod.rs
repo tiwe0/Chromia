@@ -16,8 +16,8 @@ use boring2::ssl::{
     CertCompressionAlgorithm, ConnectConfiguration, SslConnector, SslCurve, SslMethod, SslOptions,
     SslVersion,
 };
-use boring2::x509::store::X509StoreBuilder;
 use boring2::x509::X509;
+use boring2::x509::store::X509StoreBuilder;
 use foreign_types::ForeignTypeRef;
 use rand::prelude::SliceRandom;
 use tokio::net::TcpStream;

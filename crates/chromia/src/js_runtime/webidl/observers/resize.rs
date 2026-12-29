@@ -10,13 +10,12 @@
 //!   instances and native `DOMRectReadOnly` `contentRect`, matching Chrome 148.
 
 use super::{
-    dict_opt_string, get_or_create_private_set, get_private_set, is_dom_element,
+    ObserverRegistry, dict_opt_string, get_or_create_private_set, get_private_set, is_dom_element,
     new_dom_rect_readonly, read_rect_from_target, schedule_microtask, set_objects,
-    ObserverRegistry,
 };
 use crate::js_runtime::webidl::builder::{
-    get_opt_f64, get_private, require_construct_call, set_private, throw_type_error,
-    InterfaceBuilder,
+    InterfaceBuilder, get_opt_f64, get_private, require_construct_call, set_private,
+    throw_type_error,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -314,19 +313,19 @@ fn ro_observe<'s>(
         let Ok(box_opt) = dict_opt_string(scope, opts, "box") else {
             return;
         };
-        if let Some(box_opt) = box_opt {
-            if !matches!(
+        if let Some(box_opt) = box_opt
+            && !matches!(
                 box_opt.as_str(),
                 "content-box" | "border-box" | "device-pixel-content-box"
-            ) {
-                throw_type_error(
-                    scope,
-                    &format!(
-                        "Failed to execute 'observe' on 'ResizeObserver': Failed to read the 'box' property from 'ResizeObserverOptions': The provided value '{box_opt}' is not a valid enum value of type ResizeObserverBoxOptions."
-                    ),
-                );
-                return;
-            }
+            )
+        {
+            throw_type_error(
+                scope,
+                &format!(
+                    "Failed to execute 'observe' on 'ResizeObserver': Failed to read the 'box' property from 'ResizeObserverOptions': The provided value '{box_opt}' is not a valid enum value of type ResizeObserverBoxOptions."
+                ),
+            );
+            return;
         }
     }
 
@@ -350,10 +349,10 @@ fn ro_observe<'s>(
 
     ObserverRegistry::ensure(scope);
     let weak = v8::Weak::new(scope, this);
-    if let Some(reg) = scope.get_slot_mut::<ObserverRegistry>() {
-        if !reg.resize.iter().any(|(id, _)| *id == handle_id) {
-            reg.resize.push((handle_id, weak));
-        }
+    if let Some(reg) = scope.get_slot_mut::<ObserverRegistry>()
+        && !reg.resize.iter().any(|(id, _)| *id == handle_id)
+    {
+        reg.resize.push((handle_id, weak));
     }
 
     if should_schedule {
@@ -484,10 +483,10 @@ fn ro_deliver_microtask_cb<'s>(
         return;
     }
     let arr = v8::Array::new_with_elements(scope, &entries);
-    if let Some(cb_val) = get_private(scope, obs, PRIV_RO_CALLBACK) {
-        if let Ok(cb) = v8::Local::<v8::Function>::try_from(cb_val) {
-            let _ = cb.call(scope, obs.into(), &[arr.into(), obs.into()]);
-        }
+    if let Some(cb_val) = get_private(scope, obs, PRIV_RO_CALLBACK)
+        && let Ok(cb) = v8::Local::<v8::Function>::try_from(cb_val)
+    {
+        let _ = cb.call(scope, obs.into(), &[arr.into(), obs.into()]);
     }
 }
 

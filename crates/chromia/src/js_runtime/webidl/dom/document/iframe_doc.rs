@@ -12,8 +12,8 @@ use super::super::arena_ops::{
 };
 use super::super::iframe_realm;
 use super::super::wrapper::{
-    cache_wrapper, get_or_create_document, get_owner_doc, is_iframe_doc, register_iframe_doc,
-    set_owner_doc, try_node_id, wrap_node, DomNodeState, DomWrapperCache,
+    DomNodeState, DomWrapperCache, cache_wrapper, get_or_create_document, get_owner_doc,
+    is_iframe_doc, register_iframe_doc, set_owner_doc, try_node_id, wrap_node,
 };
 use super::find_first_tag_id;
 use crate::dom::node::{NodeData, QualName};
@@ -112,11 +112,7 @@ pub(crate) fn tree_root_info(dom: &Dom, id: u32) -> (u32, bool) {
 /// `id`, or `None` if `id` is in a detached subtree.
 pub(crate) fn root_document_id(dom: &Dom, id: u32) -> Option<u32> {
     let (root_id, is_doc) = tree_root_info(dom, id);
-    if is_doc {
-        Some(root_id)
-    } else {
-        None
-    }
+    if is_doc { Some(root_id) } else { None }
 }
 
 /// Resolve the arena `NodeId` (`u32`) of `id`'s `ownerDocument` per WHATWG DOM §4.4:
@@ -208,10 +204,10 @@ pub(crate) fn set_subtree_owner_doc(scope: &mut v8::PinScope, root_id: u32, doc_
             let Some(node) = dom.get(nid) else {
                 continue;
             };
-            if let Some(el) = node.as_element() {
-                if let Some(sr) = el.shadow_root {
-                    stack.push(sr);
-                }
+            if let Some(el) = node.as_element()
+                && let Some(sr) = el.shadow_root
+            {
+                stack.push(sr);
             }
             let mut child = node.last_child;
             while let Some(cid) = child {
@@ -241,11 +237,11 @@ pub(crate) fn on_detached_from_doc(
     removed_id: u32,
     prev_doc: Option<u32>,
 ) {
-    if let Some(pd) = prev_doc {
-        if pd != NodeId::DOCUMENT.to_raw() {
-            set_subtree_owner_doc(scope, removed_id, pd);
-            iframe_realm::unregister_nested_iframes(scope, pd, removed_id);
-        }
+    if let Some(pd) = prev_doc
+        && pd != NodeId::DOCUMENT.to_raw()
+    {
+        set_subtree_owner_doc(scope, removed_id, pd);
+        iframe_realm::unregister_nested_iframes(scope, pd, removed_id);
     }
 }
 

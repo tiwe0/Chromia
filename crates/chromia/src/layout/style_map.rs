@@ -1,7 +1,7 @@
 use crate::css_cascade::ComputedStyle;
 use crate::css_values::property::{CssValue, PropertyId};
 use crate::css_values::types::length::LengthPercentageAuto;
-use crate::layout::resolve::{resolve_length, resolve_length_percentage, ResolveContext};
+use crate::layout::resolve::{ResolveContext, resolve_length, resolve_length_percentage};
 
 /// Resolved CSS `top`/`right`/`bottom`/`left` inset declarations.
 #[derive(Debug, Clone, Default)]

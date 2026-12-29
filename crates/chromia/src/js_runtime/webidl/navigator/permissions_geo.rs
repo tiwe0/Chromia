@@ -6,8 +6,8 @@ use super::shared::{
     event_handler_cbs, is_mobile_ios, read_is_secure_context, reject_type_error, resolve_val,
 };
 use crate::js_runtime::webidl::builder::{
-    get_private, make_rejected_promise, throw_type_error, to_rust_string, try_get_prop, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, make_rejected_promise, throw_type_error, to_rust_string,
+    try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -98,10 +98,10 @@ fn perm_query<'s>(
         v8::tc_scope!(let tc, scope);
         let v = try_get_prop(tc, desc, "name");
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }
@@ -120,10 +120,10 @@ fn perm_query<'s>(
         v8::tc_scope!(let tc, scope);
         let coerced = to_rust_string(tc, name_v);
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }
@@ -159,10 +159,9 @@ fn perm_query<'s>(
             default_state,
             sc_gated,
         },
-    ) {
-        if let Some(p) = resolve_val(scope, status.into()) {
-            rv.set(p.into());
-        }
+    ) && let Some(p) = resolve_val(scope, status.into())
+    {
+        rv.set(p.into());
     }
 }
 

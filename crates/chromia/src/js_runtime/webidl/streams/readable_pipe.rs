@@ -59,10 +59,9 @@ fn pipe_cleanup_and_settle(
     if let (Some(sig), Some(afn)) = (
         get_private_obj(scope, carrier, PRIV_PIPE_SIGNAL),
         get_private(scope, carrier, PRIV_PIPE_ABORT_FN).filter(|v| v.is_function()),
-    ) {
-        if let Some(ev) = v8_str(scope, "abort") {
-            let _ = call_method(scope, sig, "removeEventListener", &[ev.into(), afn]);
-        }
+    ) && let Some(ev) = v8_str(scope, "abort")
+    {
+        let _ = call_method(scope, sig, "removeEventListener", &[ev.into(), afn]);
     }
     if let Some(reader) = get_private_obj(scope, carrier, PRIV_PIPE_READER) {
         release_reader_lock(scope, reader);
@@ -230,25 +229,21 @@ fn pipe_trigger_abort(
         return;
     }
     let mut last_p = None;
-    if (flags & PIPE_PREVENT_ABORT) == 0 {
-        if let Some(w) = get_private_obj(scope, carrier, PRIV_PIPE_WRITER) {
-            if let Some(p) = call_method(scope, w, "abort", &[reason])
-                .and_then(|v| promise_resolve_value(scope, v))
-            {
-                p.mark_as_handled();
-                last_p = Some(p);
-            }
-        }
+    if (flags & PIPE_PREVENT_ABORT) == 0
+        && let Some(w) = get_private_obj(scope, carrier, PRIV_PIPE_WRITER)
+        && let Some(p) =
+            call_method(scope, w, "abort", &[reason]).and_then(|v| promise_resolve_value(scope, v))
+    {
+        p.mark_as_handled();
+        last_p = Some(p);
     }
-    if (flags & PIPE_PREVENT_CANCEL) == 0 {
-        if let Some(r) = get_private_obj(scope, carrier, PRIV_PIPE_READER) {
-            if let Some(p) = call_method(scope, r, "cancel", &[reason])
-                .and_then(|v| promise_resolve_value(scope, v))
-            {
-                p.mark_as_handled();
-                last_p = Some(p);
-            }
-        }
+    if (flags & PIPE_PREVENT_CANCEL) == 0
+        && let Some(r) = get_private_obj(scope, carrier, PRIV_PIPE_READER)
+        && let Some(p) =
+            call_method(scope, r, "cancel", &[reason]).and_then(|v| promise_resolve_value(scope, v))
+    {
+        p.mark_as_handled();
+        last_p = Some(p);
     }
     pipe_shutdown(scope, carrier, last_p, Some(reason));
 }

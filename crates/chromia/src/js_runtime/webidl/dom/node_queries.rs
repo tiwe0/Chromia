@@ -4,7 +4,7 @@
 //! `isDefaultNamespace`).
 
 use super::arena_ops::{
-    is_ancestor_or_self, mark_layout_dirty, with_dom, with_dom_mut, HTML_NS, SVG_NS,
+    HTML_NS, SVG_NS, is_ancestor_or_self, mark_layout_dirty, with_dom, with_dom_mut,
 };
 use super::attr::{clone_attr_state, is_attr, read_attr_value};
 use super::wrapper::{try_node_id, wrap_node};
@@ -366,7 +366,7 @@ fn normalize_recursive(dom: &mut Dom, parent_id: NodeId, depth: usize) {
             if cur_text.is_empty() {
                 dom.detach(cid);
             } else if let Some(prev_id) = prev_text {
-                if let Some(NodeData::Text(ref mut s)) = dom.get_mut(prev_id).map(|n| &mut n.data) {
+                if let Some(NodeData::Text(s)) = dom.get_mut(prev_id).map(|n| &mut n.data) {
                     s.push_str(&cur_text);
                 }
                 dom.detach(cid);
@@ -427,11 +427,7 @@ pub(super) fn node_lookup_namespace_uri<'s>(
         let Some(s) = to_rust_string(scope, args.get(0)) else {
             return;
         };
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
-        }
+        if s.is_empty() { None } else { Some(s) }
     };
     if prefix.is_some() {
         rv.set_null();
@@ -485,11 +481,7 @@ pub(super) fn node_is_default_namespace<'s>(
         let Some(s) = to_rust_string(scope, args.get(0)) else {
             return;
         };
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
-        }
+        if s.is_empty() { None } else { Some(s) }
     };
     let ns = try_node_id(scope, args.this().into())
         .and_then(|id| with_dom(scope, |dom| element_ns_of(dom, id)))

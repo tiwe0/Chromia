@@ -4,10 +4,10 @@
 
 use super::{get_handler_slot, make_rejected_dom_error, make_resolved, set_handler_slot};
 use crate::js_runtime::webidl::builder::{
-    define_on_global, get_private, require_construct_call, set_private, throw_type_error,
-    to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, define_on_global, get_private, require_construct_call, set_private,
+    throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str,
 };
-use crate::js_runtime::webidl::events::{current_timestamp, EventExtra, EventState};
+use crate::js_runtime::webidl::events::{EventExtra, EventState, current_timestamp};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 use std::cell::RefCell;
@@ -225,10 +225,9 @@ fn pr_spc_avail_cb<'s>(
     if let Some(s) = v8_str(
         scope,
         "unavailable-no-user-verifying-platform-authenticator",
-    ) {
-        if let Some(p) = make_resolved(scope, s.into()) {
-            rv.set(p.into());
-        }
+    ) && let Some(p) = make_resolved(scope, s.into())
+    {
+        rv.set(p.into());
     }
 }
 

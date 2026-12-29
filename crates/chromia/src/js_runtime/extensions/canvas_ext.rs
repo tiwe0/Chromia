@@ -1,6 +1,6 @@
 use crate::canvas::Canvas2D;
-use deno_core::op2;
 use deno_core::OpState;
+use deno_core::op2;
 use std::collections::HashMap;
 
 /// Decoded image data stored for drawImage.
@@ -523,10 +523,10 @@ pub fn op_canvas_set_fill_gradient(
     #[string] params_json: &str,
 ) {
     let state = state.borrow_mut::<CanvasState>();
-    if let Some(grad) = parse_gradient(gradient_type, params_json) {
-        if let Some(c) = state.canvases.get_mut(&id) {
-            c.set_fill_gradient(grad);
-        }
+    if let Some(grad) = parse_gradient(gradient_type, params_json)
+        && let Some(c) = state.canvases.get_mut(&id)
+    {
+        c.set_fill_gradient(grad);
     }
 }
 
@@ -623,10 +623,10 @@ pub fn op_canvas_draw_image(
             c.height(),
         )
     });
-    if let Some((data, sw, sh)) = src_pixels {
-        if let Some(dst) = state.canvases.get_mut(&dst_id) {
-            dst.put_image_data(&data, dx as u32, dy as u32, sw, sh);
-        }
+    if let Some((data, sw, sh)) = src_pixels
+        && let Some(dst) = state.canvases.get_mut(&dst_id)
+    {
+        dst.put_image_data(&data, dx as u32, dy as u32, sw, sh);
     }
 }
 

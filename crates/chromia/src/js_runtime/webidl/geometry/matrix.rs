@@ -17,7 +17,7 @@ use super::matrix_ops::{
     mat_skew_x_self, mat_skew_y, mat_skew_y_self, mat_transform_point, mat_translate,
     mat_translate_self,
 };
-use crate::js_runtime::webidl::builder::{throw_dom_exception, v8_str, InterfaceBuilder};
+use crate::js_runtime::webidl::builder::{InterfaceBuilder, throw_dom_exception, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 macro_rules! mat_elem_accessors {

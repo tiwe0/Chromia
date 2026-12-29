@@ -179,14 +179,13 @@ impl WebIdlStore {
     /// interfaces are installed into a context (main window or child realm).
     pub fn register_context_hook(scope: &mut v8::PinScope, hook: ContextHook) {
         Self::ensure(scope);
-        if let Some(store) = scope.get_slot_mut::<Self>() {
-            if !store
+        if let Some(store) = scope.get_slot_mut::<Self>()
+            && !store
                 .context_hooks
                 .iter()
                 .any(|h| std::ptr::fn_addr_eq(*h, hook))
-            {
-                store.context_hooks.push(hook);
-            }
+        {
+            store.context_hooks.push(hook);
         }
     }
 
@@ -250,14 +249,12 @@ impl WebIdlStore {
 
     /// Free a slab entry when its V8 object is collected by GC.
     pub(crate) fn free_slot(&mut self, handle_id: u32) {
-        if let Some(entry) = self.entries.remove(&handle_id) {
-            if entry.iface.is_subtype_of(InterfaceId::EventTarget) {
-                if let (Some(hook), Some(tables)) =
-                    (self.on_free_event_target, self.event_tables.as_deref_mut())
-                {
-                    hook(tables, handle_id);
-                }
-            }
+        if let Some(entry) = self.entries.remove(&handle_id)
+            && entry.iface.is_subtype_of(InterfaceId::EventTarget)
+            && let (Some(hook), Some(tables)) =
+                (self.on_free_event_target, self.event_tables.as_deref_mut())
+        {
+            hook(tables, handle_id);
         }
     }
 
@@ -602,10 +599,10 @@ impl WebIdlStore {
         let global = scope.get_current_context().global(scope);
         let key_str = v8::String::new(scope, priv_key)?;
         let pkey = v8::Private::for_api(scope, Some(key_str));
-        if let Some(val) = global.get_private(scope, pkey) {
-            if let Ok(f) = v8::Local::<v8::Function>::try_from(val) {
-                return Some(f);
-            }
+        if let Some(val) = global.get_private(scope, pkey)
+            && let Ok(f) = v8::Local::<v8::Function>::try_from(val)
+        {
+            return Some(f);
         }
         let cached = scope
             .get_slot::<Self>()

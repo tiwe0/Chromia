@@ -1,4 +1,4 @@
-use crate::css_parser::{resolve_escapes, Token, TokenKind, Tokenizer};
+use crate::css_parser::{Token, TokenKind, Tokenizer, resolve_escapes};
 use crate::css_selectors::ast::*;
 use crate::css_selectors::error::SelectorParseError;
 use crate::css_selectors::nth::parse_nth;

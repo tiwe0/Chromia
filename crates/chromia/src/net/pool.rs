@@ -1,11 +1,16 @@
 //! HTTP/2 connection pool keyed by `(host, port)` with single-flight connect
-//! coalescing.
+//! coalescing and generation-guarded eviction.
 //!
 //! When dozens of concurrent subresource requests (e.g. parallel dynamic
 //! webpack script chunks) burst onto a cold host, only a single leader task
 //! performs the TCP+TLS+HTTP/2 handshake while all concurrent waiters coalesce
 //! onto the resulting multiplexed `SendRequest` without redundant handshakes,
 //! lost wakeups, or cancellation deadlocks.
+//!
+//! Each pooled connection carries a monotonically increasing `generation: u64`
+//! so stale concurrent failures or exiting H2 driver tasks only evict the exact
+//! connection generation they observed via [`ConnectionPool::evict_if_generation`],
+//! never evicting a freshly established replacement connection.
 
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -25,9 +30,10 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// mid-connect or evicted before the waiter wakes.
 const MAX_WAITER_ROUNDS: usize = 4;
 
-/// A pooled connection entry.
+/// A pooled connection entry tagged with its unique monotonic generation ID.
 struct PoolEntry<T> {
     value: T,
+    generation: u64,
     last_used: Instant,
 }
 
@@ -62,10 +68,17 @@ impl InFlightSlot {
 struct PoolState<T> {
     entries: HashMap<(String, u16), PoolEntry<T>>,
     in_flight: HashMap<(String, u16), Arc<InFlightSlot>>,
+    next_generation: u64,
 }
 
 impl<T: Clone> PoolState<T> {
-    fn get_live_and_touch(&mut self, key: &(String, u16)) -> Option<T> {
+    fn alloc_generation(&mut self) -> u64 {
+        let generation = self.next_generation;
+        self.next_generation = self.next_generation.saturating_add(1).max(1);
+        generation
+    }
+
+    fn get_live_and_touch(&mut self, key: &(String, u16)) -> Option<(T, u64)> {
         let is_live = self
             .entries
             .get(key)
@@ -73,7 +86,7 @@ impl<T: Clone> PoolState<T> {
         if is_live {
             if let Some(entry) = self.entries.get_mut(key) {
                 entry.last_used = Instant::now();
-                return Some(entry.value.clone());
+                return Some((entry.value.clone(), entry.generation));
             }
         } else {
             self.entries.remove(key);
@@ -85,7 +98,8 @@ impl<T: Clone> PoolState<T> {
 /// RAII single-flight leader guard for `(host, port)`.
 ///
 /// - Call [`Self::finish`] on successful connect to insert the sender into the
-///   pool BEFORE waking waiters so all waiters immediately observe a cache hit.
+///   pool (returning its assigned monotonic `generation`) BEFORE waking waiters
+///   so all waiters immediately observe a cache hit.
 /// - Call [`Self::finish_err`] on connect failure to propagate the failure to
 ///   waiting tasks without triggering sequential thundering-herd retries.
 /// - Dropping the guard without calling `finish` or `finish_err` (e.g. future
@@ -109,22 +123,27 @@ impl<T: Clone> ConnectLeaderGuard<T> {
         }
     }
 
-    /// Publish the established connection into the pool and wake all waiters.
-    pub fn finish(mut self, value: T) {
+    /// Publish the established connection into the pool, wake all waiters, and
+    /// return its assigned monotonic generation ID.
+    pub fn finish(mut self, value: T) -> u64 {
         self.completed = true;
-        {
+        let generation = {
             let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let generation = state.alloc_generation();
             state.entries.insert(
                 self.key.clone(),
                 PoolEntry {
                     value,
+                    generation,
                     last_used: Instant::now(),
                 },
             );
             self.remove_in_flight_locked(&mut state);
-        }
+            generation
+        };
         self.slot.done.store(true, Ordering::SeqCst);
         self.slot.notify.notify_waiters();
+        generation
     }
 
     /// Record a leader connect failure, clear the in-flight slot, and wake all waiters.
@@ -156,8 +175,8 @@ impl<T: Clone> Drop for ConnectLeaderGuard<T> {
 
 /// Outcome of [`ConnectionPool::acquire_connect_slot`].
 pub enum ConnectSlot<T: Clone = SendRequest<Bytes>> {
-    /// Warm cached sender already available in the pool.
-    Cached(T),
+    /// Warm cached sender and its generation ID already available in the pool.
+    Cached(T, u64),
     /// Caller won leadership and must perform the connect using the guard.
     Leader(ConnectLeaderGuard<T>),
     /// The in-flight leader failed with the reported error message.
@@ -165,7 +184,7 @@ pub enum ConnectSlot<T: Clone = SendRequest<Bytes>> {
 }
 
 enum SlotStep<T: Clone> {
-    Cached(T),
+    Cached(T, u64),
     Leader(ConnectLeaderGuard<T>),
     Wait(Arc<InFlightSlot>),
 }
@@ -182,6 +201,7 @@ impl<T: Clone> SingleFlightPool<T> {
             inner: Arc::new(Mutex::new(PoolState {
                 entries: HashMap::new(),
                 in_flight: HashMap::new(),
+                next_generation: 1,
             })),
         }
     }
@@ -198,15 +218,18 @@ impl<T: Clone> SingleFlightPool<T> {
         None
     }
 
-    fn put(&self, host: &str, port: u16, value: T) {
+    fn put(&self, host: &str, port: u16, value: T) -> u64 {
         let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let generation = state.alloc_generation();
         state.entries.insert(
             (host.to_string(), port),
             PoolEntry {
                 value,
+                generation,
                 last_used: Instant::now(),
             },
         );
+        generation
     }
 
     fn touch(&self, host: &str, port: u16) {
@@ -228,13 +251,28 @@ impl<T: Clone> SingleFlightPool<T> {
         state.entries.remove(&(host.to_string(), port));
     }
 
+    fn evict_if_generation(&self, host: &str, port: u16, generation: u64) -> bool {
+        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (host.to_string(), port);
+        if state
+            .entries
+            .get(&key)
+            .is_some_and(|entry| entry.generation == generation)
+        {
+            state.entries.remove(&key);
+            true
+        } else {
+            false
+        }
+    }
+
     async fn acquire_connect_slot(&self, host: &str, port: u16) -> ConnectSlot<T> {
         let key = (host.to_string(), port);
         for round in 0..=MAX_WAITER_ROUNDS {
             let step = {
                 let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(val) = state.get_live_and_touch(&key) {
-                    SlotStep::Cached(val)
+                if let Some((val, generation)) = state.get_live_and_touch(&key) {
+                    SlotStep::Cached(val, generation)
                 } else if let Some(slot) = state.in_flight.get(&key) {
                     SlotStep::Wait(Arc::clone(slot))
                 } else {
@@ -250,7 +288,7 @@ impl<T: Clone> SingleFlightPool<T> {
             };
 
             match step {
-                SlotStep::Cached(val) => return ConnectSlot::Cached(val),
+                SlotStep::Cached(val, generation) => return ConnectSlot::Cached(val, generation),
                 SlotStep::Leader(guard) => return ConnectSlot::Leader(guard),
                 SlotStep::Wait(slot) => {
                     slot.wait_done().await;
@@ -261,8 +299,8 @@ impl<T: Clone> SingleFlightPool<T> {
                     }
                     if round == MAX_WAITER_ROUNDS {
                         let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some(val) = state.get_live_and_touch(&key) {
-                            return ConnectSlot::Cached(val);
+                        if let Some((val, generation)) = state.get_live_and_touch(&key) {
+                            return ConnectSlot::Cached(val, generation);
                         }
                     }
                 }
@@ -279,7 +317,7 @@ impl<T: Clone> SingleFlightPool<T> {
         port: u16,
         connect: F,
         map_leader_err: M,
-    ) -> Result<T, E>
+    ) -> Result<(T, u64), E>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T, E>>,
@@ -287,12 +325,12 @@ impl<T: Clone> SingleFlightPool<T> {
         M: FnOnce(String) -> E,
     {
         match self.acquire_connect_slot(host, port).await {
-            ConnectSlot::Cached(val) => Ok(val),
+            ConnectSlot::Cached(val, generation) => Ok((val, generation)),
             ConnectSlot::LeaderFailed(msg) => Err(map_leader_err(msg)),
             ConnectSlot::Leader(guard) => match connect().await {
                 Ok(val) => {
-                    guard.finish(val.clone());
-                    Ok(val)
+                    let generation = guard.finish(val.clone());
+                    Ok((val, generation))
                 }
                 Err(err) => {
                     guard.finish_err(err.to_string());
@@ -304,7 +342,7 @@ impl<T: Clone> SingleFlightPool<T> {
 }
 
 /// Connection pool for HTTP/2 multiplexing with per-`(host, port)` single-flight
-/// connect coalescing.
+/// connect coalescing and generation-guarded eviction.
 #[derive(Clone)]
 pub struct ConnectionPool {
     pool: SingleFlightPool<SendRequest<Bytes>>,
@@ -323,9 +361,9 @@ impl ConnectionPool {
         self.pool.get(host, port)
     }
 
-    /// Store an HTTP/2 sender in the pool.
-    pub async fn put(&self, host: &str, port: u16, sender: SendRequest<Bytes>) {
-        self.pool.put(host, port, sender);
+    /// Store an HTTP/2 sender in the pool, returning its assigned generation ID.
+    pub async fn put(&self, host: &str, port: u16, sender: SendRequest<Bytes>) -> u64 {
+        self.pool.put(host, port, sender)
     }
 
     /// Update the last-used timestamp for a connection.
@@ -338,10 +376,16 @@ impl ConnectionPool {
         self.pool.cleanup();
     }
 
-    /// Explicitly evict a connection from the pool — used when we detect it
-    /// has been closed by the server (GOAWAY / broken pipe / etc.).
+    /// Unconditionally evict any pooled connection for `(host, port)`.
     pub async fn evict(&self, host: &str, port: u16) {
         self.pool.evict(host, port);
+    }
+
+    /// Evict the pooled connection for `(host, port)` ONLY if its generation
+    /// matches `generation`. Returns `true` if removed, `false` if absent or
+    /// already replaced by a newer connection.
+    pub async fn evict_if_generation(&self, host: &str, port: u16, generation: u64) -> bool {
+        self.pool.evict_if_generation(host, port, generation)
     }
 
     /// Acquire a cached sender or single-flight leader slot for `(host, port)`.
@@ -353,15 +397,15 @@ impl ConnectionPool {
         self.pool.acquire_connect_slot(host, port).await
     }
 
-    /// Return a pooled sender for `(host, port)` or coalesce concurrent callers
-    /// onto a single leader invocation of `connect`.
+    /// Return a pooled `(sender, generation)` for `(host, port)` or coalesce
+    /// concurrent callers onto a single leader invocation of `connect`.
     pub async fn get_or_connect<F, Fut, E, M>(
         &self,
         host: &str,
         port: u16,
         connect: F,
         map_leader_err: M,
-    ) -> Result<SendRequest<Bytes>, E>
+    ) -> Result<(SendRequest<Bytes>, u64), E>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<SendRequest<Bytes>, E>>,
@@ -382,11 +426,11 @@ impl Default for ConnectionPool {
 
 #[cfg(test)]
 mod tests {
-    use super::SingleFlightPool;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use super::{ConnectSlot, SingleFlightPool};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
-    use tokio::sync::Notify;
+    use tokio::sync::{Notify, oneshot};
 
     #[tokio::test]
     async fn coalesces_32_concurrent_connects_to_single_leader() {
@@ -413,8 +457,9 @@ mod tests {
         }
 
         for h in handles {
-            let val = h.await.expect("task join").expect("connect ok");
+            let (val, generation) = h.await.expect("task join").expect("connect ok");
             assert_eq!(val, 1, "all 32 callers must share the single leader sender");
+            assert_eq!(generation, 1);
         }
         assert_eq!(connect_calls.load(Ordering::SeqCst), 1);
     }
@@ -450,7 +495,7 @@ mod tests {
         assert_eq!(connect_calls.load(Ordering::SeqCst), 1);
 
         // Subsequent request after the failed wave must be free to retry.
-        let recovered = pool
+        let (recovered, generation) = pool
             .get_or_connect(
                 "broken.example",
                 443,
@@ -460,6 +505,7 @@ mod tests {
             .await
             .expect("retry after failed wave must succeed");
         assert_eq!(recovered, 77);
+        assert_eq!(generation, 1);
     }
 
     #[tokio::test]
@@ -505,12 +551,11 @@ mod tests {
                 .await
         });
 
-        // Give the waiter a tick to park on the leader's in-flight slot, then abort leader.
         tokio::time::sleep(Duration::from_millis(15)).await;
         leader_task.abort();
         let _ = leader_task.await;
 
-        let val = tokio::time::timeout(Duration::from_secs(2), waiter_task)
+        let (val, _) = tokio::time::timeout(Duration::from_secs(2), waiter_task)
             .await
             .expect("waiter must not deadlock after leader abort")
             .expect("waiter join")
@@ -543,12 +588,79 @@ mod tests {
         }
 
         for (host, h) in hosts.into_iter().zip(handles) {
-            assert_eq!(h.await.expect("join").expect("ok"), host);
+            assert_eq!(h.await.expect("join").expect("ok").0, host);
         }
         assert!(
             start.elapsed() < Duration::from_millis(320),
             "4 distinct hosts must connect in parallel, took {:?}",
             start.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn evict_if_generation_preserves_newer_replacement_connection() {
+        let pool: SingleFlightPool<&'static str> = SingleFlightPool::new();
+        let (first, gen1) = pool
+            .get_or_connect(
+                "api.x.com",
+                443,
+                || async { Ok::<_, String>("conn-1") },
+                |e| e,
+            )
+            .await
+            .unwrap();
+        assert_eq!(first, "conn-1");
+
+        // Task B detects stale gen1, evicts it, and connects healthy gen2.
+        assert!(pool.evict_if_generation("api.x.com", 443, gen1));
+        let (second, gen2) = pool
+            .get_or_connect(
+                "api.x.com",
+                443,
+                || async { Ok::<_, String>("conn-2") },
+                |e| e,
+            )
+            .await
+            .unwrap();
+        assert_eq!(second, "conn-2");
+        assert!(gen2 > gen1);
+
+        // Concurrent Task A later fails on old gen1 — must NOT evict gen2!
+        assert!(!pool.evict_if_generation("api.x.com", 443, gen1));
+        assert_eq!(pool.get("api.x.com", 443), Some("conn-2"));
+
+        // Evicting gen2 directly succeeds and empties the entry.
+        assert!(pool.evict_if_generation("api.x.com", 443, gen2));
+        assert_eq!(pool.get("api.x.com", 443), None);
+    }
+
+    #[tokio::test]
+    async fn driver_exit_oneshot_evicts_even_when_exiting_before_finish() {
+        let pool: SingleFlightPool<&'static str> = SingleFlightPool::new();
+        let slot = pool.acquire_connect_slot("edge.example", 443).await;
+        let ConnectSlot::Leader(guard) = slot else {
+            panic!("expected leader slot");
+        };
+
+        let (gen_tx, gen_rx) = oneshot::channel::<u64>();
+        let pool_driver = pool.clone();
+        // Simulate an H2 connection driver exiting BEFORE `guard.finish()` runs:
+        // waiting on `gen_rx` ensures eviction happens strictly AFTER insertion.
+        let driver = tokio::spawn(async move {
+            if let Ok(conn_gen) = gen_rx.await {
+                pool_driver.evict_if_generation("edge.example", 443, conn_gen);
+            }
+        });
+        tokio::task::yield_now().await;
+
+        let conn_gen = guard.finish("dead-on-arrival");
+        let _ = gen_tx.send(conn_gen);
+        driver.await.unwrap();
+
+        assert_eq!(
+            pool.get("edge.example", 443),
+            None,
+            "driver exit must evict dead connection even when racing finish()"
         );
     }
 }

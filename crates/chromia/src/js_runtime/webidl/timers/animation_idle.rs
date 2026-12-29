@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 
 use deno_core::v8;
 
-use super::{define_global_fn, sleep_and_attach, TimerRegistry, PRIV_RAF_CBS, PRIV_RIC_CBS};
+use super::{PRIV_RAF_CBS, PRIV_RIC_CBS, TimerRegistry, define_global_fn, sleep_and_attach};
 use crate::js_runtime::webidl::builder::{
-    get_or_create_global_private_map, get_prop, throw_type_error, try_get_opt_u32, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_or_create_global_private_map, get_prop, throw_type_error,
+    try_get_opt_u32, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -146,28 +146,20 @@ pub(super) fn install_window_animation_and_idle(scope: &mut v8::PinScope) {
         .build(scope)
     {
         let global = scope.get_current_context().global(scope);
-        if let Some(sym_ctor_val) = get_prop(scope, global, "Symbol") {
-            if let Ok(sym_ctor) = v8::Local::<v8::Object>::try_from(sym_ctor_val) {
-                if let Some(for_val) = get_prop(scope, sym_ctor, "for") {
-                    if let Ok(for_fn) = v8::Local::<v8::Function>::try_from(for_val) {
-                        if let Some(key_str) = v8_str(scope, "__chromia_raf_jitter_ms__") {
-                            if let Some(sym_val) =
-                                for_fn.call(scope, sym_ctor.into(), &[key_str.into()])
-                            {
-                                if let Ok(sym) = v8::Local::<v8::Name>::try_from(sym_val) {
-                                    let _ = global.define_own_property(
-                                        scope,
-                                        sym,
-                                        sampler_fn.into(),
-                                        v8::PropertyAttribute::READ_ONLY
-                                            | v8::PropertyAttribute::DONT_ENUM,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if let Some(sym_ctor_val) = get_prop(scope, global, "Symbol")
+            && let Ok(sym_ctor) = v8::Local::<v8::Object>::try_from(sym_ctor_val)
+            && let Some(for_val) = get_prop(scope, sym_ctor, "for")
+            && let Ok(for_fn) = v8::Local::<v8::Function>::try_from(for_val)
+            && let Some(key_str) = v8_str(scope, "__chromia_raf_jitter_ms__")
+            && let Some(sym_val) = for_fn.call(scope, sym_ctor.into(), &[key_str.into()])
+            && let Ok(sym) = v8::Local::<v8::Name>::try_from(sym_val)
+        {
+            let _ = global.define_own_property(
+                scope,
+                sym,
+                sampler_fn.into(),
+                v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
+            );
         }
     }
 }
@@ -217,7 +209,7 @@ fn schedule_raf_impl<'s>(
         return None;
     };
 
-    let (id, gen, delay_ms) = {
+    let (id, generation, delay_ms) = {
         let rc = WebIdlStore::clone_module_rc(scope, || TimerRegistry::new(false))?;
         let mut reg = rc.borrow_mut();
         let id = reg.next_raf_id.max(1);
@@ -236,7 +228,7 @@ fn schedule_raf_impl<'s>(
 
     let payload = v8::Array::new(scope, 2);
     let id_v = v8::Integer::new_from_unsigned(scope, id);
-    let gen_v = v8::Number::new(scope, gen as f64);
+    let gen_v = v8::Number::new(scope, generation as f64);
     payload.set_index(scope, 0, id_v.into());
     payload.set_index(scope, 1, gen_v.into());
 
@@ -263,7 +255,7 @@ fn raf_fire_cb<'s>(
         .get_index(scope, 0)
         .and_then(|v| v.uint32_value(scope))
         .unwrap_or(0);
-    let gen = payload
+    let generation = payload
         .get_index(scope, 1)
         .and_then(|v| v.number_value(scope))
         .unwrap_or(-1.0) as u64;
@@ -271,7 +263,7 @@ fn raf_fire_cb<'s>(
     let still_live = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope)
         .map(|rc| {
             let reg = rc.borrow();
-            reg.generation == gen && !reg.cancelled_rafs.contains(&id)
+            reg.generation == generation && !reg.cancelled_rafs.contains(&id)
         })
         .unwrap_or(false);
     if !still_live {
@@ -392,7 +384,7 @@ fn request_idle_callback_cb<'s>(
         }
     }
 
-    let (id, gen) = {
+    let (id, generation) = {
         let Some(rc) = WebIdlStore::clone_module_rc(scope, || TimerRegistry::new(false)) else {
             return;
         };
@@ -410,7 +402,7 @@ fn request_idle_callback_cb<'s>(
 
     let payload = v8::Array::new(scope, 2);
     let id_v = v8::Integer::new_from_unsigned(scope, id);
-    let gen_v = v8::Number::new(scope, gen as f64);
+    let gen_v = v8::Number::new(scope, generation as f64);
     payload.set_index(scope, 0, id_v.into());
     payload.set_index(scope, 1, gen_v.into());
 
@@ -437,7 +429,7 @@ fn ric_fire_cb<'s>(
         .get_index(scope, 0)
         .and_then(|v| v.uint32_value(scope))
         .unwrap_or(0);
-    let gen = payload
+    let generation = payload
         .get_index(scope, 1)
         .and_then(|v| v.number_value(scope))
         .unwrap_or(-1.0) as u64;
@@ -445,7 +437,7 @@ fn ric_fire_cb<'s>(
     let still_live = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope)
         .map(|rc| {
             let reg = rc.borrow();
-            reg.generation == gen && !reg.cancelled_rics.contains(&id)
+            reg.generation == generation && !reg.cancelled_rics.contains(&id)
         })
         .unwrap_or(false);
     if !still_live {

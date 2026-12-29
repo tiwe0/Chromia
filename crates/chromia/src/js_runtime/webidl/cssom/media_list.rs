@@ -100,11 +100,11 @@ fn media_item<'s>(
         return;
     };
     let items = parse_media_items(&rc.borrow().media_text);
-    if let Some(m) = items.get(idx as usize) {
-        if let Some(s) = v8_str(scope, m) {
-            rv.set(s.into());
-            return;
-        }
+    if let Some(m) = items.get(idx as usize)
+        && let Some(s) = v8_str(scope, m)
+    {
+        rv.set(s.into());
+        return;
     }
     rv.set_null();
 }
@@ -212,10 +212,10 @@ pub(super) fn get_or_create_media_obj<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     sheet: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(existing) = get_private(scope, sheet, PRIV_SHEET_MEDIA) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, sheet, PRIV_SHEET_MEDIA)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let obj = v8::Object::new(scope);
     let data: v8::Local<v8::Value> = sheet.into();

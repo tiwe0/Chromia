@@ -4,10 +4,10 @@ use crate::css_selectors::{compute_specificity, matches_selector};
 use crate::css_values::parse_property;
 use crate::css_values::property::{CssValue, PropertyId};
 use crate::css_values::types::length::{Length, LengthPercentageAuto};
+use crate::dom::Dom;
 use crate::dom::element::DomElement;
 use crate::dom::node::{ElementData, NodeId};
-use crate::dom::Dom;
-use crate::layout::resolve::{resolve_length, ResolveContext};
+use crate::layout::resolve::{ResolveContext, resolve_length};
 use crate::layout::style_map::EdgeInsets;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -114,62 +114,61 @@ impl<'a> LayoutRuleIndex<'a> {
     ) -> ElementLayoutStyle {
         let mut winning: HashMap<String, (CascadeRank, Cow<'a, str>)> = HashMap::new();
 
-        if !self.is_empty() {
-            if let Some(dom_el) = DomElement::new(dom, node_id) {
-                let mut consider = |bucket: &[IndexedSelector<'a>]| {
-                    for entry in bucket {
-                        if matches_selector(&dom_el, entry.selector) {
-                            let s = compute_specificity(entry.selector);
-                            for (name, val) in entry.declarations {
-                                if !is_layout_property(name) {
-                                    continue;
+        if !self.is_empty()
+            && let Some(dom_el) = DomElement::new(dom, node_id)
+        {
+            let mut consider = |bucket: &[IndexedSelector<'a>]| {
+                for entry in bucket {
+                    if matches_selector(&dom_el, entry.selector) {
+                        let s = compute_specificity(entry.selector);
+                        for (name, val) in entry.declarations {
+                            if !is_layout_property(name) {
+                                continue;
+                            }
+                            let (clean_val, is_important) = strip_important_flag(val.as_str());
+                            let rank: CascadeRank =
+                                (is_important, false, s.a, s.b, s.c, entry.source_order);
+                            let key = name.to_ascii_lowercase();
+                            match winning.get_mut(&key) {
+                                Some((best_rank, best_val)) if rank >= *best_rank => {
+                                    *best_rank = rank;
+                                    *best_val = Cow::Borrowed(clean_val);
                                 }
-                                let (clean_val, is_important) = strip_important_flag(val.as_str());
-                                let rank: CascadeRank =
-                                    (is_important, false, s.a, s.b, s.c, entry.source_order);
-                                let key = name.to_ascii_lowercase();
-                                match winning.get_mut(&key) {
-                                    Some((best_rank, best_val)) if rank >= *best_rank => {
-                                        *best_rank = rank;
-                                        *best_val = Cow::Borrowed(clean_val);
-                                    }
-                                    None => {
-                                        winning.insert(key, (rank, Cow::Borrowed(clean_val)));
-                                    }
-                                    _ => {}
+                                None => {
+                                    winning.insert(key, (rank, Cow::Borrowed(clean_val)));
                                 }
+                                _ => {}
                             }
                         }
                     }
-                };
+                }
+            };
 
-                if let Some(id_attr) = elem
-                    .attrs
-                    .iter()
-                    .find(|a| a.name.local.eq_ignore_ascii_case("id"))
-                {
-                    if let Some(bucket) = self.by_id.get(id_attr.value.as_str()) {
+            if let Some(id_attr) = elem
+                .attrs
+                .iter()
+                .find(|a| a.name.local.eq_ignore_ascii_case("id"))
+                && let Some(bucket) = self.by_id.get(id_attr.value.as_str())
+            {
+                consider(bucket);
+            }
+            if let Some(cls_attr) = elem
+                .attrs
+                .iter()
+                .find(|a| a.name.local.eq_ignore_ascii_case("class"))
+            {
+                for cls in cls_attr.value.split_whitespace() {
+                    if let Some(bucket) = self.by_class.get(cls) {
                         consider(bucket);
                     }
                 }
-                if let Some(cls_attr) = elem
-                    .attrs
-                    .iter()
-                    .find(|a| a.name.local.eq_ignore_ascii_case("class"))
-                {
-                    for cls in cls_attr.value.split_whitespace() {
-                        if let Some(bucket) = self.by_class.get(cls) {
-                            consider(bucket);
-                        }
-                    }
-                }
-                let tag_lower = elem.name.local.to_ascii_lowercase();
-                if let Some(bucket) = self.by_tag.get(&tag_lower) {
-                    consider(bucket);
-                }
-                if !self.universal.is_empty() {
-                    consider(&self.universal);
-                }
+            }
+            let tag_lower = elem.name.local.to_ascii_lowercase();
+            if let Some(bucket) = self.by_tag.get(&tag_lower) {
+                consider(bucket);
+            }
+            if !self.universal.is_empty() {
+                consider(&self.universal);
             }
         }
 
@@ -358,10 +357,10 @@ fn is_layout_property(name: &str) -> bool {
 
 fn strip_important_flag(raw: &str) -> (&str, bool) {
     let trimmed = raw.trim();
-    if let Some(idx) = trimmed.rfind('!') {
-        if trimmed[idx + 1..].trim().eq_ignore_ascii_case("important") {
-            return (trimmed[..idx].trim(), true);
-        }
+    if let Some(idx) = trimmed.rfind('!')
+        && trimmed[idx + 1..].trim().eq_ignore_ascii_case("important")
+    {
+        return (trimmed[..idx].trim(), true);
     }
     (trimmed, false)
 }
@@ -408,17 +407,17 @@ fn apply_declaration_str(
         "inset" => {
             let synth = format!("margin: {val}");
             let (decls, _) = parse_declaration_list(&synth);
-            if let Some(d) = decls.first() {
-                if let Ok(props) = parse_property("margin", &d.value, false) {
-                    for p in props {
-                        if let CssValue::LengthPercentageAuto(lpa) = p.value {
-                            match p.property {
-                                PropertyId::MarginTop => out.insets.top = Some(lpa),
-                                PropertyId::MarginRight => out.insets.right = Some(lpa),
-                                PropertyId::MarginBottom => out.insets.bottom = Some(lpa),
-                                PropertyId::MarginLeft => out.insets.left = Some(lpa),
-                                _ => {}
-                            }
+            if let Some(d) = decls.first()
+                && let Ok(props) = parse_property("margin", &d.value, false)
+            {
+                for p in props {
+                    if let CssValue::LengthPercentageAuto(lpa) = p.value {
+                        match p.property {
+                            PropertyId::MarginTop => out.insets.top = Some(lpa),
+                            PropertyId::MarginRight => out.insets.right = Some(lpa),
+                            PropertyId::MarginBottom => out.insets.bottom = Some(lpa),
+                            PropertyId::MarginLeft => out.insets.left = Some(lpa),
+                            _ => {}
                         }
                     }
                 }
@@ -599,10 +598,10 @@ fn apply_border_shorthand(
     for tok in raw.split_whitespace() {
         if let Some(vis) = parse_border_style(tok) {
             found_style = Some(vis);
-        } else if found_width.is_none() {
-            if let Some(w) = parse_border_width_token(tok, ctx) {
-                found_width = Some(w);
-            }
+        } else if found_width.is_none()
+            && let Some(w) = parse_border_width_token(tok, ctx)
+        {
+            found_width = Some(w);
         }
     }
     match found_style {

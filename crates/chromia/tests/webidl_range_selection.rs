@@ -2,11 +2,11 @@
 //! `AbstractRange`, `StaticRange`, `Range`, `DOMRectList`, `Selection`, and
 //! `window.getSelection()` (`[Exposed=Window]` only).
 
+use chromia::Page;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::webidl::{self, store::WebIdlStore};
 use chromia::stealth::StealthProfile;
-use chromia::Page;
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 
 fn new_wave3a_runtime(is_worker: bool) -> JsRuntime {
     let mut rt = JsRuntime::new(RuntimeOptions::default());

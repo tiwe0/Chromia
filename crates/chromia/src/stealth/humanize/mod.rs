@@ -24,12 +24,12 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::events::new_event;
 use crate::js_runtime::webidl::store::WebIdlStore;
-use crate::stealth::behavior::{keystroke_timings, mouse_trajectory, BehaviorProfile};
+use crate::stealth::behavior::{BehaviorProfile, keystroke_timings, mouse_trajectory};
 use deno_core::v8;
 use events::{
-    char_to_code, construct_event, current_now_ms, dispatch_trusted, fire_move_pair,
-    fire_scroll_step, get_doc_and_body, get_or_create_tap, record_key_entry, record_mouse_entry,
-    schedule_bg_timeout, set_bool, set_str, sync_last_pos, viewport_size, TAP_GLOBAL_KEY,
+    TAP_GLOBAL_KEY, char_to_code, construct_event, current_now_ms, dispatch_trusted,
+    fire_move_pair, fire_scroll_step, get_doc_and_body, get_or_create_tap, record_key_entry,
+    record_mouse_entry, schedule_bg_timeout, set_bool, set_str, sync_last_pos, viewport_size,
 };
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -94,13 +94,13 @@ fn move_tick_cb<'s>(
     let Ok(payload) = v8::Local::<v8::Array>::try_from(args.data()) else {
         return;
     };
-    let Some(gen) = payload
+    let Some(generation) = payload
         .get_index(scope, 0)
         .and_then(|v| extract_generation(scope, v))
     else {
         return;
     };
-    if gen != current_generation(scope) {
+    if generation != current_generation(scope) {
         return;
     }
     let px = payload
@@ -130,13 +130,13 @@ fn scroll_tick_cb<'s>(
     let Ok(payload) = v8::Local::<v8::Array>::try_from(args.data()) else {
         return;
     };
-    let Some(gen) = payload
+    let Some(generation) = payload
         .get_index(scope, 0)
         .and_then(|v| extract_generation(scope, v))
     else {
         return;
     };
-    if gen != current_generation(scope) {
+    if generation != current_generation(scope) {
         return;
     }
     let dy = payload
@@ -151,13 +151,13 @@ fn cycle_tick_cb<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(gen) = extract_generation(scope, args.data()) else {
+    let Some(generation) = extract_generation(scope, args.data()) else {
         return;
     };
-    if gen != current_generation(scope) {
+    if generation != current_generation(scope) {
         return;
     }
-    run_cycle(scope, gen);
+    run_cycle(scope, generation);
 }
 
 fn key_tick_cb<'s>(
@@ -168,13 +168,13 @@ fn key_tick_cb<'s>(
     let Ok(payload) = v8::Local::<v8::Array>::try_from(args.data()) else {
         return;
     };
-    let Some(gen) = payload
+    let Some(generation) = payload
         .get_index(scope, 0)
         .and_then(|v| extract_generation(scope, v))
     else {
         return;
     };
-    if gen != current_generation(scope) {
+    if generation != current_generation(scope) {
         return;
     }
     let Some(target) = payload
@@ -236,7 +236,7 @@ fn focusin_listener_cb<'s>(
     let Some(rc) = WebIdlStore::try_clone_module_rc::<HumanizeState>(scope) else {
         return;
     };
-    let (gen, profile) = {
+    let (generation, profile) = {
         let mut st = rc.borrow_mut();
         (st.generation, st.next_profile(50.0))
     };
@@ -250,7 +250,7 @@ fn focusin_listener_cb<'s>(
         let code_s = char_to_code(k.ch);
         for (kind, at_ms) in [(0_i32, down_ms), (1_i32, up_ms)] {
             let payload = v8::Array::new(scope, 5);
-            let gv = v8::Number::new(scope, gen as f64);
+            let gv = v8::Number::new(scope, generation as f64);
             let _ = payload.set_index(scope, 0, gv.into());
             let _ = payload.set_index(scope, 1, target.into());
             if let Some(ks) = v8_str(scope, &key_s) {
@@ -316,7 +316,7 @@ fn seed_historical_coords(scope: &mut v8::PinScope) {
     sync_last_pos(scope, last_x, last_y);
 }
 
-fn run_cycle(scope: &mut v8::PinScope, gen: u64) {
+fn run_cycle(scope: &mut v8::PinScope, generation: u64) {
     let Some((doc, _body)) = get_doc_and_body(scope) else {
         return;
     };
@@ -384,7 +384,7 @@ fn run_cycle(scope: &mut v8::PinScope, gen: u64) {
 
     for (px, py, mx, my, at_ms) in moves {
         let payload = v8::Array::new(scope, 5);
-        let v0 = v8::Number::new(scope, gen as f64);
+        let v0 = v8::Number::new(scope, generation as f64);
         let v1 = v8::Number::new(scope, px);
         let v2 = v8::Number::new(scope, py);
         let v3 = v8::Integer::new(scope, mx);
@@ -406,7 +406,7 @@ fn run_cycle(scope: &mut v8::PinScope, gen: u64) {
 
     for (dy, at_ms) in scrolls {
         let payload = v8::Array::new(scope, 2);
-        let v0 = v8::Number::new(scope, gen as f64);
+        let v0 = v8::Number::new(scope, generation as f64);
         let v1 = v8::Number::new(scope, dy);
         let _ = payload.set_index(scope, 0, v0.into());
         let _ = payload.set_index(scope, 1, v1.into());
@@ -420,7 +420,7 @@ fn run_cycle(scope: &mut v8::PinScope, gen: u64) {
         }
     }
 
-    let gen_v = v8::Number::new(scope, gen as f64);
+    let gen_v = v8::Number::new(scope, generation as f64);
     if let Some(cycle_cb) = v8::Function::builder(cycle_tick_cb)
         .data(gen_v.into())
         .length(0)
@@ -473,7 +473,7 @@ pub fn install(scope: &mut v8::PinScope) {
     }
 
     let now = current_now_ms(scope);
-    let gen = WebIdlStore::clone_module_rc(scope, HumanizeState::new)
+    let generation = WebIdlStore::clone_module_rc(scope, HumanizeState::new)
         .map(|rc| {
             let mut st = rc.borrow_mut();
             st.generation = st.generation.wrapping_add(1);
@@ -485,7 +485,7 @@ pub fn install(scope: &mut v8::PinScope) {
     let _ = get_or_create_tap(scope);
     bind_focusin_listener(scope, doc);
     seed_historical_coords(scope);
-    run_cycle(scope, gen);
+    run_cycle(scope, generation);
 }
 
 /// Reset the per-page humanizer tap buffer (`globalThis.__bo_input_events`),
@@ -515,11 +515,10 @@ pub fn reset_buffer(scope: &mut v8::PinScope) {
     for bucket in ["mouse", "key", "touch", "scroll"] {
         if let Some(arr) =
             get_prop(scope, tap, bucket).and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            && let Some(lk) = v8_str(scope, "length")
         {
-            if let Some(lk) = v8_str(scope, "length") {
-                let zero = v8::Integer::new(scope, 0);
-                let _ = arr.set(scope, lk.into(), zero.into());
-            }
+            let zero = v8::Integer::new(scope, 0);
+            let _ = arr.set(scope, lk.into(), zero.into());
         }
     }
     if let Some(counters) =

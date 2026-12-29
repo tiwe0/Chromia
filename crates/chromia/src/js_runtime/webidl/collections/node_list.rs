@@ -5,7 +5,7 @@
 //! and reclaim arbitrary JS cycles cleanly.
 
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_type_error, InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_type_error,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -77,11 +77,11 @@ fn nl_item<'s>(
     let Some(idx) = args.get(0).uint32_value(scope) else {
         return;
     };
-    if idx < arr.length() {
-        if let Some(val) = arr.get_index(scope, idx) {
-            rv.set(val);
-            return;
-        }
+    if idx < arr.length()
+        && let Some(val) = arr.get_index(scope, idx)
+    {
+        rv.set(val);
+        return;
     }
     rv.set_null();
 }

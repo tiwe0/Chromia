@@ -3,7 +3,7 @@
 //! `Gamepad`.
 
 use super::shared::{event_handler_cbs, reject_dom_error, reject_type_error, resolve_val};
-use crate::js_runtime::webidl::builder::{v8_str, InterfaceBuilder};
+use crate::js_runtime::webidl::builder::{InterfaceBuilder, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 

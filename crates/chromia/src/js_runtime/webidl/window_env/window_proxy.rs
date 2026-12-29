@@ -23,7 +23,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 use super::PRIV_WIN_PARENT;
 use crate::js_runtime::state::DomState;
@@ -36,8 +36,8 @@ use crate::js_runtime::webidl::clone_encoding::{
     deserialize_from_bytes, serialize_to_bytes, structured_clone_value,
 };
 use crate::js_runtime::webidl::events;
-use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore, INTERNAL_FIELD_COUNT};
-use crate::tab_context::{normalize_origin, TabContextBinding, TabId, MAX_CROSS_TAB_PAYLOAD_BYTES};
+use crate::js_runtime::webidl::store::{INTERNAL_FIELD_COUNT, InterfaceId, WebIdlStore};
+use crate::tab_context::{MAX_CROSS_TAB_PAYLOAD_BYTES, TabContextBinding, TabId, normalize_origin};
 
 const PRIV_WIN_PROXY_CTOR: &str = "__chromia_win_proxy_ctor__";
 const PRIV_WIN_PROXY_CACHE: &str = "__chromia_win_proxy_cache__";
@@ -98,10 +98,12 @@ fn read_location_prop(scope: &mut v8::PinScope, prop: &str) -> Option<String> {
 /// Read this window's current document URL (preferring `location.href`, falling
 /// back to `DomState.base_url` or `TabInbox::url`).
 fn current_document_href(scope: &mut v8::PinScope) -> Option<String> {
-    if let Some(href) = read_location_prop(scope, "href") {
-        if !href.is_empty() && href != "about:blank" && href != "javascript:;" {
-            return Some(href);
-        }
+    if let Some(href) = read_location_prop(scope, "href")
+        && !href.is_empty()
+        && href != "about:blank"
+        && href != "javascript:;"
+    {
+        return Some(href);
     }
     let op_state_rc = JsRuntime::op_state_from(scope);
     let op_state = op_state_rc.borrow();
@@ -120,10 +122,11 @@ fn current_document_href(scope: &mut v8::PinScope) -> Option<String> {
 
 /// Read this window's normalized origin (`"scheme://host[:port]"` or `"null"`).
 fn current_window_origin(scope: &mut v8::PinScope) -> String {
-    if let Some(orig) = read_location_prop(scope, "origin") {
-        if !orig.is_empty() && orig != "undefined" {
-            return orig;
-        }
+    if let Some(orig) = read_location_prop(scope, "origin")
+        && !orig.is_empty()
+        && orig != "undefined"
+    {
+        return orig;
     }
     if let Some(href) = current_document_href(scope) {
         return normalize_origin(&href);
@@ -232,15 +235,14 @@ pub(super) fn install_window_proxy_context(scope: &mut v8::PinScope) {
         get_prop(scope, ctor.into(), "prototype"),
         WebIdlStore::get_constructor(scope, InterfaceId::Window),
         v8_str(scope, "constructor"),
-    ) {
-        if let Ok(proto) = v8::Local::<v8::Object>::try_from(proto_val) {
-            let _ = proto.define_own_property(
-                scope,
-                ck.into(),
-                win_ctor.into(),
-                v8::PropertyAttribute::DONT_ENUM,
-            );
-        }
+    ) && let Ok(proto) = v8::Local::<v8::Object>::try_from(proto_val)
+    {
+        let _ = proto.define_own_property(
+            scope,
+            ck.into(),
+            win_ctor.into(),
+            v8::PropertyAttribute::DONT_ENUM,
+        );
     }
 
     set_private(scope, global, PRIV_WIN_PROXY_CTOR, ctor.into());
@@ -259,10 +261,10 @@ pub(super) fn get_or_create_window_proxy<'s>(
 
     let cache = get_or_create_global_private_map(scope, PRIV_WIN_PROXY_CACHE)?;
     let key = v8_str(scope, target_tab_id)?;
-    if let Some(existing) = cache.get(scope, key.into()) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = cache.get(scope, key.into())
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
 
     install_window_proxy_context(scope);
@@ -620,7 +622,9 @@ fn resolve_open_url(scope: &mut v8::PinScope, raw_url: &str) -> Result<String, (
     }
     throw_dom_exception(
         scope,
-        &format!("Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '{raw_url}'."),
+        &format!(
+            "Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '{raw_url}'."
+        ),
         "SyntaxError",
     );
     Err(())

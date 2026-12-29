@@ -22,8 +22,8 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::builder::{
-    delete_private, get_private, get_prop, require_construct_call, set_private, throw_type_error,
-    v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, get_prop, require_construct_call, set_private,
+    throw_type_error, v8_str,
 };
 use super::events;
 use super::store::{InterfaceId, WebIdlStore};
@@ -64,10 +64,10 @@ fn clone_message<'s>(
     data: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(sc_val) = get_prop(scope, global, "structuredClone") {
-        if let Ok(sc_fn) = v8::Local::<v8::Function>::try_from(sc_val) {
-            return sc_fn.call(scope, global.into(), &[data]);
-        }
+    if let Some(sc_val) = get_prop(scope, global, "structuredClone")
+        && let Ok(sc_fn) = v8::Local::<v8::Function>::try_from(sc_val)
+    {
+        return sc_fn.call(scope, global.into(), &[data]);
     }
     Some(data)
 }

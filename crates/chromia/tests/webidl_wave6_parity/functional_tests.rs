@@ -5,12 +5,12 @@
 //! - V8 startup snapshot restore & 100-graph cyclic GC reclamation
 
 use super::{eval_async_json, eval_async_json_at_url, new_clean_runtime};
+use chromia::Page;
+use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::js_runtime::snapshot::get_snapshot;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::js_runtime::BrowserJsRuntime;
 use chromia::stealth::presets::chrome_160_windows;
-use chromia::Page;
 use deno_core::v8;
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -405,8 +405,8 @@ async fn wave6_snapshot_restore_warm_reuse_and_100_graph_cyclic_gc() {
 #[tokio::test]
 async fn wave6_cookie_store_security_and_cache_add_atomicity_regressions() {
     use chromia::net::HttpClient;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     // 1. CookieStore security: reject Set-Cookie attribute injection & cross-domain
     //    spoofing in BOTH set() and delete(), and preserve future `expires` as Max-Age

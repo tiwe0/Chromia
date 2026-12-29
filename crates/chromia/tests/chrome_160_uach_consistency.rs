@@ -6,15 +6,15 @@
 //! (`chrome_160_macos`) and Android (`pixel_9_pro_chrome_160`), as well as
 //! dynamic GREASE on legacy `chrome_148_macos`.
 
-use chromia::net::headers::{chrome_headers_fetch, chrome_headers_with_accept_ch};
+use chromia::Page;
 use chromia::net::HttpClient;
+use chromia::net::headers::{chrome_headers_fetch, chrome_headers_with_accept_ch};
+use chromia::stealth::StealthProfile;
 use chromia::stealth::presets::{chrome_148_macos, chrome_160_macos, pixel_9_pro_chrome_160};
 use chromia::stealth::ua_ch::{
-    format_sec_ch_ua, format_sec_ch_ua_full_version_list, CHROME_ANDROID_FULL_VERSION,
-    CHROME_DESKTOP_FULL_VERSION, CHROME_MAJOR,
+    CHROME_ANDROID_FULL_VERSION, CHROME_DESKTOP_FULL_VERSION, CHROME_MAJOR, format_sec_ch_ua,
+    format_sec_ch_ua_full_version_list,
 };
-use chromia::stealth::StealthProfile;
-use chromia::Page;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{Read, Write};

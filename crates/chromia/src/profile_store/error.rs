@@ -6,7 +6,9 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum ProfileStoreError {
     /// Profile ID failed safety validation (empty, too long, or unsafe characters / path traversal).
-    #[error("invalid profile id '{0}': must be 1..=128 ASCII alphanumeric, '-', or '_' characters starting with alphanumeric")]
+    #[error(
+        "invalid profile id '{0}': must be 1..=128 ASCII alphanumeric, '-', or '_' characters starting with alphanumeric"
+    )]
     InvalidProfileId(String),
 
     /// Profile configuration metadata is invalid (e.g. empty name, invalid proxy URL).

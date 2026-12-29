@@ -90,10 +90,10 @@ impl Dom {
     /// Create a shadow root and attach it to the given host element.
     pub fn create_shadow_root(&mut self, host: NodeId, mode: ShadowRootMode) -> NodeId {
         let shadow_id = self.allocate(NodeData::ShadowRoot { mode, host });
-        if let Some(node) = self.get_mut(host) {
-            if let Some(elem) = node.as_element_mut() {
-                elem.shadow_root = Some(shadow_id);
-            }
+        if let Some(node) = self.get_mut(host)
+            && let Some(elem) = node.as_element_mut()
+        {
+            elem.shadow_root = Some(shadow_id);
         }
         shadow_id
     }
@@ -241,20 +241,20 @@ impl Dom {
             if let Some(node) = self.get_mut(prev_id) {
                 node.next_sibling = next;
             }
-        } else if let Some(parent_id) = parent {
-            if let Some(node) = self.get_mut(parent_id) {
-                node.first_child = next;
-            }
+        } else if let Some(parent_id) = parent
+            && let Some(node) = self.get_mut(parent_id)
+        {
+            node.first_child = next;
         }
 
         if let Some(next_id) = next {
             if let Some(node) = self.get_mut(next_id) {
                 node.prev_sibling = prev;
             }
-        } else if let Some(parent_id) = parent {
-            if let Some(node) = self.get_mut(parent_id) {
-                node.last_child = prev;
-            }
+        } else if let Some(parent_id) = parent
+            && let Some(node) = self.get_mut(parent_id)
+        {
+            node.last_child = prev;
         }
 
         if let Some(node) = self.get_mut(id) {
@@ -775,9 +775,10 @@ mod tests {
         assert_eq!(dom.get(c).unwrap().prev_sibling, Some(b));
         assert_eq!(dom.get(c).unwrap().next_sibling, None);
         assert_eq!(dom.get_elements_by_tag_name(NodeId::DOCUMENT, "p"), vec![a]);
-        assert!(dom
-            .get_elements_by_tag_name(NodeId::DOCUMENT, "meta")
-            .is_empty());
+        assert!(
+            dom.get_elements_by_tag_name(NodeId::DOCUMENT, "meta")
+                .is_empty()
+        );
 
         // Single-child parent case: `only` is both first_child and last_child.
         let solo_parent = dom.create_element(QualName::new("section"), vec![]);

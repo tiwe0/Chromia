@@ -1,5 +1,5 @@
-use crate::protocol::types::*;
 use crate::Page;
+use crate::protocol::types::*;
 use std::collections::HashSet;
 use std::time::SystemTime;
 
@@ -518,7 +518,11 @@ impl CdpSession {
                               t.dispatchEvent(e); \
                               t.dispatchEvent(m); \
                             }})()",
-                            pressure = if event_type == "mousePressed" || buttons != 0 { 0.5 } else { 0.0 },
+                            pressure = if event_type == "mousePressed" || buttons != 0 {
+                                0.5
+                            } else {
+                                0.0
+                            },
                             ctrl = (modifiers & 2) != 0,
                             shift = (modifiers & 8) != 0,
                             alt = (modifiers & 1) != 0,

@@ -221,10 +221,10 @@ fn fp_to_string_cb<'s>(
         .get_slot::<FpToStringSlot>()
         .is_some_and(|s| s.in_fp_tostring);
     if reentrant {
-        if let Some(orig) = orig_fn {
-            if let Some(res) = orig.call(scope, this, &[]) {
-                rv.set(res);
-            }
+        if let Some(orig) = orig_fn
+            && let Some(res) = orig.call(scope, this, &[])
+        {
+            rv.set(res);
         }
         return;
     }
@@ -271,24 +271,24 @@ fn fp_to_string_cb<'s>(
     // Proxy wraps a function (V8 checks the JSReceiver type directly, not
     // [[Call]]). Real Chrome returns a native string here; pre-detect
     // callable Proxies and do the same.
-    if this.is_proxy() {
-        if let Ok(proxy) = v8::Local::<v8::Proxy>::try_from(this) {
-            let target = proxy.get_target(scope);
-            if target.is_function() {
-                let name = v8::Local::<v8::Object>::try_from(target)
-                    .ok()
-                    .and_then(|to| {
-                        v8::String::new(scope, "name")
-                            .and_then(|k| to.get(scope, k.into()))
-                            .map(|nv| nv.to_rust_string_lossy(scope))
-                    })
-                    .unwrap_or_default();
-                let s = format!("function {name}() {{ [native code] }}");
-                if let Some(out) = v8::String::new(scope, &s) {
-                    rv.set(out.into());
-                }
-                return;
+    if this.is_proxy()
+        && let Ok(proxy) = v8::Local::<v8::Proxy>::try_from(this)
+    {
+        let target = proxy.get_target(scope);
+        if target.is_function() {
+            let name = v8::Local::<v8::Object>::try_from(target)
+                .ok()
+                .and_then(|to| {
+                    v8::String::new(scope, "name")
+                        .and_then(|k| to.get(scope, k.into()))
+                        .map(|nv| nv.to_rust_string_lossy(scope))
+                })
+                .unwrap_or_default();
+            let s = format!("function {name}() {{ [native code] }}");
+            if let Some(out) = v8::String::new(scope, &s) {
+                rv.set(out.into());
             }
+            return;
         }
     }
 
@@ -439,21 +439,19 @@ pub fn install_native_fp_tostring_in_current_context(scope: &mut v8::PinScope) -
         if !global
             .get_private(scope, op)
             .is_some_and(|v| v.is_function())
-        {
-            if let Some(orig_ts) = fproto
+            && let Some(orig_ts) = fproto
                 .get(scope, tskey.into())
                 .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-            {
-                let _ = global.set_private(scope, op, orig_ts.into());
-            }
+        {
+            let _ = global.set_private(scope, op, orig_ts.into());
         }
     }
     if let Some(sk) = v8::String::new(scope, PRIV_NATIVE_TAG_SYM) {
         let sp = v8::Private::for_api(scope, Some(sk));
-        if !global.get_private(scope, sp).is_some_and(|v| v.is_symbol()) {
-            if let Some(sym) = get_js_global_symbol(scope, NATIVE_TAG) {
-                let _ = global.set_private(scope, sp, sym.into());
-            }
+        if !global.get_private(scope, sp).is_some_and(|v| v.is_symbol())
+            && let Some(sym) = get_js_global_symbol(scope, NATIVE_TAG)
+        {
+            let _ = global.set_private(scope, sp, sym.into());
         }
     }
 
@@ -557,8 +555,10 @@ mod tests {
             let src = v8::String::new(cs, "typeof __testProp__ + ':' + __testProp__").unwrap();
             let script = v8::Script::compile(cs, src, None).unwrap();
             let res = script.run(cs).unwrap().to_rust_string_lossy(cs);
-            assert_eq!(res, "number:42",
-                "inner-global property must be visible inside realm after set_prototype; got: {res}");
+            assert_eq!(
+                res, "number:42",
+                "inner-global property must be visible inside realm after set_prototype; got: {res}"
+            );
         }
     }
 

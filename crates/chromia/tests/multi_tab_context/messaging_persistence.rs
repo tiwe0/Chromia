@@ -7,7 +7,7 @@ use chromia::host::{CreateInstanceRequest, CreateTabRequest, InstanceManager};
 use chromia::profile_store::{FsProfileStore, PersistedCookie, PersistedState, ProfileConfig};
 use chromia::stealth::presets;
 
-use crate::{poll_eval_eq, poll_tab_count, spawn_http_server, MockResp};
+use crate::{MockResp, poll_eval_eq, poll_tab_count, spawn_http_server};
 
 /// 3. Cross-tab `BroadcastChannel`, `window.open()` + bidirectional buffered
 ///    `opener.postMessage()` (`event.source` identity) + `window.close()`,
@@ -368,11 +368,13 @@ async fn multi_tab_unified_persistence_export_import_and_profile_store_roundtrip
             .unwrap(),
         "from_a"
     );
-    assert!(manager
-        .tab_evaluate("mt-persist-2", "tab-1", "document.cookie")
-        .await
-        .unwrap()
-        .contains("ck_a=va"));
+    assert!(
+        manager
+            .tab_evaluate("mt-persist-2", "tab-1", "document.cookie")
+            .await
+            .unwrap()
+            .contains("ck_a=va")
+    );
 
     let t2_re = manager
         .create_tab(
@@ -457,11 +459,13 @@ async fn multi_tab_unified_persistence_export_import_and_profile_store_roundtrip
             .unwrap(),
         "imported_v"
     );
-    assert!(manager
-        .tab_evaluate("mt-persist-2", "tab-1", "document.cookie")
-        .await
-        .unwrap()
-        .contains("live_ck=injected"));
+    assert!(
+        manager
+            .tab_evaluate("mt-persist-2", "tab-1", "document.cookie")
+            .await
+            .unwrap()
+            .contains("live_ck=injected")
+    );
 
     manager
         .destroy_instance("mt-persist-2", false)

@@ -15,13 +15,13 @@ use super::super::document::iframe_doc::{
     set_iframe_document_html,
 };
 use super::super::spa_loader;
-use super::super::wrapper::{try_node_id, PRIV_WIN_DOCUMENT};
+use super::super::wrapper::{PRIV_WIN_DOCUMENT, try_node_id};
 use super::mirror_msg::{eval_html_scripts_in_child, install_bidirectional_post_message};
 use super::register_nested_iframe;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{get_prop, set_private, to_rust_string, v8_str};
 use crate::js_runtime::webidl::{self, navigation, window_env};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 /// Snapshot of parent-window relationships & security metadata captured before
 /// entering `child_ctx`.
@@ -294,24 +294,25 @@ pub(super) fn create_same_origin_realm<'s>(
 
         // Inherit parent origin for `about:blank` / `srcdoc` iframes so
         // `cw.origin` matches Chrome 148 & `postMessage` targetOrigin checks.
-        if same_origin_src.is_none() && snap.parent_origin != "null" {
-            if let Some(os) = v8_str(cs, &snap.parent_origin) {
-                set_enum_prop(cs, child_global, "origin", os.into());
-            }
+        if same_origin_src.is_none()
+            && snap.parent_origin != "null"
+            && let Some(os) = v8_str(cs, &snap.parent_origin)
+        {
+            set_enum_prop(cs, child_global, "origin", os.into());
         }
 
         // 4. Standard `on*` event handler slots (null) & bidirectional postMessage.
         let null_v: v8::Local<v8::Value> = v8::null(cs).into();
         for &handler in WINDOW_ON_HANDLERS {
-            if let Some(k) = v8_str(cs, handler) {
-                if child_global.has_own_property(cs, k.into()) != Some(true) {
-                    let _ = child_global.define_own_property(
-                        cs,
-                        k.into(),
-                        null_v,
-                        v8::PropertyAttribute::NONE,
-                    );
-                }
+            if let Some(k) = v8_str(cs, handler)
+                && child_global.has_own_property(cs, k.into()) != Some(true)
+            {
+                let _ = child_global.define_own_property(
+                    cs,
+                    k.into(),
+                    null_v,
+                    v8::PropertyAttribute::NONE,
+                );
             }
         }
         install_bidirectional_post_message(cs, child_global, snap.parent_win);

@@ -19,7 +19,7 @@ pub(crate) mod sources;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::define_alias_on_global;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 /// Register and install all 15 native Web Audio interfaces and Window aliases
 /// (`webkitAudioContext`, `webkitOfflineAudioContext`) on Window realms.

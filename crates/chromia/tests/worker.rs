@@ -38,10 +38,9 @@ fn drive_runtime(code: &str, wait_ms: u64) -> String {
             // Check if we got an answer yet.
             if let Ok(val) =
                 runtime.execute_script("document.querySelector('#out').textContent || ''", None)
+                && !val.is_empty()
             {
-                if !val.is_empty() {
-                    return val;
-                }
+                return val;
             }
         }
         runtime

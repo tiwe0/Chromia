@@ -236,31 +236,35 @@ mod tests {
     fn nvidia_profile_params() {
         let p = WebGLParams::nvidia_rtx_3080();
         assert_eq!(p.get_parameter_int(MAX_TEXTURE_SIZE), Some(16384));
-        assert!(p
-            .get_parameter_string(UNMASKED_RENDERER_WEBGL)
-            .unwrap()
-            .contains("RTX 3080"));
-        assert!(p
-            .get_parameter_string(UNMASKED_VENDOR_WEBGL)
-            .unwrap()
-            .contains("NVIDIA"));
+        assert!(
+            p.get_parameter_string(UNMASKED_RENDERER_WEBGL)
+                .unwrap()
+                .contains("RTX 3080")
+        );
+        assert!(
+            p.get_parameter_string(UNMASKED_VENDOR_WEBGL)
+                .unwrap()
+                .contains("NVIDIA")
+        );
     }
 
     #[test]
     fn intel_profile_params() {
         let p = WebGLParams::intel_iris_xe();
-        assert!(p
-            .get_parameter_string(UNMASKED_RENDERER_WEBGL)
-            .unwrap()
-            .contains("Iris"));
+        assert!(
+            p.get_parameter_string(UNMASKED_RENDERER_WEBGL)
+                .unwrap()
+                .contains("Iris")
+        );
     }
 
     #[test]
     fn extensions_nonempty() {
         let p = WebGLParams::nvidia_rtx_3080();
         assert!(p.extensions.len() > 20);
-        assert!(p
-            .extensions
-            .contains(&"WEBGL_debug_renderer_info".to_string()));
+        assert!(
+            p.extensions
+                .contains(&"WEBGL_debug_renderer_info".to_string())
+        );
     }
 }

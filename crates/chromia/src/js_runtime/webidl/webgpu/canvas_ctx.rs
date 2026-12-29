@@ -3,10 +3,11 @@
 
 use super::device::MAX_GPU_TEX_DIM;
 use super::make_rejected_type_error;
-use super::resources::{label_get, label_set, new_gpu_texture, GpuTextureState};
+use super::resources::{GpuTextureState, label_get, label_set, new_gpu_texture};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, make_resolved_promise, set_private, throw_dom_exception,
-    throw_type_error, try_get_opt_string, try_get_opt_u32, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, make_resolved_promise, set_private,
+    throw_dom_exception, throw_type_error, try_get_opt_string, try_get_opt_u32, try_get_prop,
+    v8_str,
 };
 use crate::js_runtime::webidl::canvas::canvas_dimensions;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -86,10 +87,10 @@ fn ctx_get_canvas<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_CTX_CANVAS) {
-        if !v.is_undefined() {
-            rv.set(v);
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_CTX_CANVAS)
+        && !v.is_undefined()
+    {
+        rv.set(v);
     }
 }
 
@@ -167,10 +168,10 @@ fn ctx_get_configuration<'s>(
         return;
     };
     let out = v8::Object::new(scope);
-    if let Some(dev) = get_private(scope, args.this(), PRIV_CTX_DEVICE) {
-        if let Some(k) = v8_str(scope, "device") {
-            let _ = out.set(scope, k.into(), dev);
-        }
+    if let Some(dev) = get_private(scope, args.this(), PRIV_CTX_DEVICE)
+        && let Some(k) = v8_str(scope, "device")
+    {
+        let _ = out.set(scope, k.into(), dev);
     }
     if let (Some(k), Some(v)) = (v8_str(scope, "format"), v8_str(scope, &cfg.format)) {
         let _ = out.set(scope, k.into(), v.into());

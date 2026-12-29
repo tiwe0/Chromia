@@ -63,16 +63,15 @@ pub fn parse_geo_response(body: &[u8]) -> Result<GeoInfo, String> {
         extract_f64(obj, &["latitude", "lat"]),
         extract_f64(obj, &["longitude", "lon", "lng"]),
     );
-    if latitude.is_none() || longitude.is_none() {
-        if let Some(loc) = extract_str(obj, &["loc"]) {
-            if let Some((lat_s, lon_s)) = loc.split_once(',') {
-                if latitude.is_none() {
-                    latitude = lat_s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
-                }
-                if longitude.is_none() {
-                    longitude = lon_s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
-                }
-            }
+    if (latitude.is_none() || longitude.is_none())
+        && let Some(loc) = extract_str(obj, &["loc"])
+        && let Some((lat_s, lon_s)) = loc.split_once(',')
+    {
+        if latitude.is_none() {
+            latitude = lat_s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+        }
+        if longitude.is_none() {
+            longitude = lon_s.trim().parse::<f64>().ok().filter(|n| n.is_finite());
         }
     }
 
@@ -115,10 +114,10 @@ fn extract_f64(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<f6
                 }
             }
             Some(Value::String(s)) => {
-                if let Ok(f) = s.trim().parse::<f64>() {
-                    if f.is_finite() {
-                        return Some(f);
-                    }
+                if let Ok(f) = s.trim().parse::<f64>()
+                    && f.is_finite()
+                {
+                    return Some(f);
                 }
             }
             _ => {}

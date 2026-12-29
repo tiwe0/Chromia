@@ -5,7 +5,7 @@
 //! - `RSASSA-PKCS1-v1_5`, `RSA-PSS`, and `RSA-OAEP` (RFC 8017 EME-OAEP + MGF1)
 
 use super::symmetric::compute_digest;
-use super::{fill_csprng, CryptoErr, HashAlg, NamedCurve};
+use super::{CryptoErr, HashAlg, NamedCurve, fill_csprng};
 use boring2::bn::BigNum;
 use boring2::derive::Deriver;
 use boring2::ec::{EcGroup, EcKey};

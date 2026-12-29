@@ -5,8 +5,8 @@ use super::{
     get_handler_slot, make_rejected_dom_error, make_resolved, read_stealth_flags, set_handler_slot,
 };
 use crate::js_runtime::webidl::builder::{
-    get_private, require_construct_call, set_private, throw_type_error, to_rust_string,
-    try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, require_construct_call, set_private, throw_type_error,
+    to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -343,16 +343,16 @@ fn notif_request_perm_cb<'s>(
             args: v8::FunctionCallbackArguments<'s>,
             _rv: v8::ReturnValue,
         ) {
-            if let Ok(pair) = v8::Local::<v8::Array>::try_from(args.data()) {
-                if let (Some(f), Some(arg)) = (
+            if let Ok(pair) = v8::Local::<v8::Array>::try_from(args.data())
+                && let (Some(f), Some(arg)) = (
                     pair.get_index(scope, 0)
                         .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok()),
                     pair.get_index(scope, 1),
-                ) {
-                    let u = v8::undefined(scope);
-                    v8::tc_scope!(let tc, scope);
-                    let _ = f.call(tc, u.into(), &[arg]);
-                }
+                )
+            {
+                let u = v8::undefined(scope);
+                v8::tc_scope!(let tc, scope);
+                let _ = f.call(tc, u.into(), &[arg]);
             }
         }
         let pair = v8::Array::new_with_elements(scope, &[cb.into(), res.into()]);
@@ -421,10 +421,10 @@ fn idle_req_perm_cb<'s>(
     _a: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(s) = v8_str(scope, "default") {
-        if let Some(p) = make_resolved(scope, s.into()) {
-            rv.set(p.into());
-        }
+    if let Some(s) = v8_str(scope, "default")
+        && let Some(p) = make_resolved(scope, s.into())
+    {
+        rv.set(p.into());
     }
 }
 

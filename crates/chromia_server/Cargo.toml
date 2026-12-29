@@ -6,7 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "HTTP REST + WebSocket control plane server for Chromia multi-instance stealth browser management"
 keywords = [
   "stealth-browser",

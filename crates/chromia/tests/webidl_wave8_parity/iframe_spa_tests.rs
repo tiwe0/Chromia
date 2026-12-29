@@ -165,11 +165,7 @@ async fn wave8_native_spa_loader_scripts_modules_stylesheets_and_workers() {
             "application/javascript",
             "window.__modLoaded = 'esm-ok';",
         ),
-        (
-            "/dyn.css",
-            "text/css",
-            "#styled { color: rgb(7, 8, 9); }",
-        ),
+        ("/dyn.css", "text/css", "#styled { color: rgb(7, 8, 9); }"),
         (
             "/frame.html?k=v",
             "text/html; charset=utf-8",

@@ -11,8 +11,8 @@ use super::local_schemes::{dispatch_blob_fetch, dispatch_data_fetch};
 use super::request_parse::{FetchBody, FetchScheme, ParsedFetchRequest};
 use super::telemetry::{perf_now, record_fetch_telemetry, sync_cookies_then_resolve};
 use super::{
-    abort_reason_or_default, make_deferred, reject_deferred, MAX_FETCH_BODY_BYTES, PRIV_OP_FETCH,
-    PRIV_UNREF_OP,
+    MAX_FETCH_BODY_BYTES, PRIV_OP_FETCH, PRIV_UNREF_OP, abort_reason_or_default, make_deferred,
+    reject_deferred,
 };
 use crate::js_runtime::webidl::abort;
 use crate::js_runtime::webidl::builder::{
@@ -185,14 +185,14 @@ fn on_async_body_ready_cb<'s>(
     if is_settled(scope, settled_box) {
         return;
     }
-    if let Some(sig) = signal_opt {
-        if abort::is_aborted(scope, sig.into()) {
-            remove_abort_handler(scope, Some(sig), abort_fn_val);
-            mark_settled(scope, settled_box);
-            let reason = abort_reason_or_default(scope, sig);
-            reject_deferred(scope, deferred, reason);
-            return;
-        }
+    if let Some(sig) = signal_opt
+        && abort::is_aborted(scope, sig.into())
+    {
+        remove_abort_handler(scope, Some(sig), abort_fn_val);
+        mark_settled(scope, settled_box);
+        let reason = abort_reason_or_default(scope, sig);
+        reject_deferred(scope, deferred, reason);
+        return;
     }
 
     let bytes = if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(args.get(0)) {
@@ -359,10 +359,9 @@ fn remove_abort_handler(
     v8::tc_scope!(let tc, scope);
     if let Some(rem_fn) = get_prop(tc, sig, "removeEventListener")
         .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+        && let Some(ev_name) = v8_str(tc, "abort")
     {
-        if let Some(ev_name) = v8_str(tc, "abort") {
-            let _ = rem_fn.call(tc, sig.into(), &[ev_name.into(), listener.into()]);
-        }
+        let _ = rem_fn.call(tc, sig.into(), &[ev_name.into(), listener.into()]);
     }
 }
 
@@ -631,17 +630,14 @@ fn on_op_fetch_ok_cb<'s>(
     let mut headers_vec = Vec::new();
     if let Some(Ok(hdr_obj)) =
         get_prop(scope, res_obj, "headers").map(v8::Local::<v8::Object>::try_from)
-    {
-        if let Some(keys) =
+        && let Some(keys) =
             hdr_obj.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
-        {
-            for i in 0..keys.length() {
-                if let Some(k) = keys.get_index(scope, i) {
-                    if let Some(v) = hdr_obj.get(scope, k) {
-                        headers_vec
-                            .push((k.to_rust_string_lossy(scope), v.to_rust_string_lossy(scope)));
-                    }
-                }
+    {
+        for i in 0..keys.length() {
+            if let Some(k) = keys.get_index(scope, i)
+                && let Some(v) = hdr_obj.get(scope, k)
+            {
+                headers_vec.push((k.to_rust_string_lossy(scope), v.to_rust_string_lossy(scope)));
             }
         }
     }

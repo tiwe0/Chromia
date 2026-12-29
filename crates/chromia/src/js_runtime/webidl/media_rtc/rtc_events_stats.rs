@@ -8,11 +8,10 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use crate::js_runtime::webidl::builder::{
-    get_private, make_array_iterator, require_construct_call, set_private,
+    InterfaceBuilder, get_private, make_array_iterator, require_construct_call, set_private,
     set_symbol_iterator_alias, throw_type_error, to_rust_string, try_get_opt_bool, try_get_prop,
-    InterfaceBuilder,
 };
-use crate::js_runtime::webidl::events::{current_timestamp, EventExtra, EventState};
+use crate::js_runtime::webidl::events::{EventExtra, EventState, current_timestamp};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 const PRIV_ICE_EV_CAND: &str = "__bo_rtc_ice_ev_cand__";
@@ -137,11 +136,11 @@ fn ice_ev_get_candidate<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_ICE_EV_CAND) {
-        if !v.is_undefined() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_ICE_EV_CAND)
+        && !v.is_undefined()
+    {
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }
@@ -336,10 +335,10 @@ fn stats_map<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     this: v8::Local<v8::Object>,
 ) -> v8::Local<'s, v8::Map> {
-    if let Some(v) = get_private(scope, this, PRIV_STATS_MAP) {
-        if let Ok(m) = v8::Local::<v8::Map>::try_from(v) {
-            return m;
-        }
+    if let Some(v) = get_private(scope, this, PRIV_STATS_MAP)
+        && let Ok(m) = v8::Local::<v8::Map>::try_from(v)
+    {
+        return m;
     }
     let m = v8::Map::new(scope);
     set_private(scope, this, PRIV_STATS_MAP, m.into());

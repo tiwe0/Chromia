@@ -6,18 +6,18 @@ use std::rc::Rc;
 
 use deno_core::v8;
 
-use super::cursor::{open_index_cursor, CursorDirection};
-use super::key::{idb_key_to_v8, IdbKey, KeyPath};
-use super::key_range::{resolve_query_to_range, KeyRangeSpec};
-use super::object_store::{store_tx, IdbObjectStoreState};
+use super::cursor::{CursorDirection, open_index_cursor};
+use super::key::{IdbKey, KeyPath, idb_key_to_v8};
+use super::key_range::{KeyRangeSpec, resolve_query_to_range};
+use super::object_store::{IdbObjectStoreState, store_tx};
 use super::request::{new_request, schedule_request_success};
-use super::state::{with_idb, with_idb_mut, StoredValue};
+use super::state::{StoredValue, with_idb, with_idb_mut};
 use super::store_reads::parse_get_all_records_opts;
-use super::transaction::{ensure_tx_active, TxMode};
+use super::transaction::{TxMode, ensure_tx_active};
 use super::value_codec::{decode_stored_value, ensure_store_hydrated};
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_dom_exception, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -170,11 +170,11 @@ fn idx_get_object_store<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(s) = get_private(scope, args.this(), PRIV_INDEX_STORE) {
-        if !s.is_undefined() {
-            rv.set(s);
-            return;
-        }
+    if let Some(s) = get_private(scope, args.this(), PRIV_INDEX_STORE)
+        && !s.is_undefined()
+    {
+        rv.set(s);
+        return;
     }
     rv.set_null();
 }
@@ -301,10 +301,10 @@ fn collect_index_matches(
                     continue;
                 }
                 if dir.is_unique() {
-                    if let Some(pk) = pks.iter().next() {
-                        if let Some(val) = st.records.get(pk) {
-                            out.push((ik.clone(), pk.clone(), val.clone()));
-                        }
+                    if let Some(pk) = pks.iter().next()
+                        && let Some(val) = st.records.get(pk)
+                    {
+                        out.push((ik.clone(), pk.clone(), val.clone()));
                     }
                 } else {
                     for pk in pks.iter().rev() {
@@ -320,10 +320,10 @@ fn collect_index_matches(
                     continue;
                 }
                 if dir.is_unique() {
-                    if let Some(pk) = pks.iter().next() {
-                        if let Some(val) = st.records.get(pk) {
-                            out.push((ik.clone(), pk.clone(), val.clone()));
-                        }
+                    if let Some(pk) = pks.iter().next()
+                        && let Some(val) = st.records.get(pk)
+                    {
+                        out.push((ik.clone(), pk.clone(), val.clone()));
                     }
                 } else {
                     for pk in pks {

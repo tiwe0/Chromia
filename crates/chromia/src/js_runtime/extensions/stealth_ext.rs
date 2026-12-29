@@ -1,6 +1,6 @@
 use crate::stealth::StealthProfile;
-use deno_core::op2;
 use deno_core::OpState;
+use deno_core::op2;
 
 /// Stealth profile stored in OpState. Optional — if absent, defaults apply.
 ///

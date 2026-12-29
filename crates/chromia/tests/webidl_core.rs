@@ -7,10 +7,10 @@
 //! - Genuine realm-distinct native constructors in child realms (`create_child_realm`)
 //! - Warm-reuse listener clearing (`__cancelAllListeners` / `reset_for_reuse`).
 
+use chromia::Page;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::webidl::{self, store::WebIdlStore};
-use chromia::Page;
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 use std::time::Duration;
 
 fn eval_v8(rt: &mut JsRuntime, code: &str) -> String {

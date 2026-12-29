@@ -8,8 +8,8 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::abstract_range::{
-    new_range, read_endpoints, set_endpoints, validate_range_boundary, RangeState, PRIV_RANGE_END,
-    PRIV_RANGE_SELECTED, PRIV_RANGE_START,
+    PRIV_RANGE_END, PRIV_RANGE_SELECTED, PRIV_RANGE_START, RangeState, new_range, read_endpoints,
+    set_endpoints, validate_range_boundary,
 };
 use super::dom_helpers::{
     common_ancestor, compare_boundary, get_document, node_children, node_index, node_length,
@@ -21,8 +21,8 @@ use super::range_dom::{
 };
 use super::rect_list::new_dom_rect_list;
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, require_construct_call, set_private, throw_dom_exception,
-    throw_type_error, InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, require_construct_call, set_private,
+    throw_dom_exception, throw_type_error,
 };
 use crate::js_runtime::webidl::geometry::new_dom_rect;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -343,7 +343,9 @@ fn range_compare_boundary_points<'s>(
     if how > 3 {
         throw_dom_exception(
             scope,
-            &format!("{caller}: The comparison method provided must be one of START_TO_START, START_TO_END, END_TO_END, or END_TO_START."),
+            &format!(
+                "{caller}: The comparison method provided must be one of START_TO_START, START_TO_END, END_TO_END, or END_TO_START."
+            ),
             "NotSupportedError",
         );
         return;
@@ -556,21 +558,21 @@ fn collect_range_rects<'s>(
         rect_for_element(scope, pe)
     };
 
-    if let Some(sel_val) = get_private(scope, range, PRIV_RANGE_SELECTED) {
-        if let Ok(sel) = v8::Local::<v8::Object>::try_from(sel_val) {
-            let nt = read_node_type(scope, sel).unwrap_or(0);
-            if nt == 1 {
-                if let Some(r) = rect_for_element(scope, sel) {
-                    rects.push(r);
-                }
-                return rects;
+    if let Some(sel_val) = get_private(scope, range, PRIV_RANGE_SELECTED)
+        && let Ok(sel) = v8::Local::<v8::Object>::try_from(sel_val)
+    {
+        let nt = read_node_type(scope, sel).unwrap_or(0);
+        if nt == 1 {
+            if let Some(r) = rect_for_element(scope, sel) {
+                rects.push(r);
             }
-            if nt == 3 {
-                if let Some(r) = parent_el_rect(scope, sel) {
-                    rects.push(r);
-                }
-                return rects;
+            return rects;
+        }
+        if nt == 3 {
+            if let Some(r) = parent_el_rect(scope, sel) {
+                rects.push(r);
             }
+            return rects;
         }
     }
 
@@ -584,32 +586,32 @@ fn collect_range_rects<'s>(
         }
         return rects;
     }
-    if ep.start_node == ep.end_node {
-        if let Ok(kids) = node_children(scope, ep.start_node) {
-            let s = (ep.start_offset as usize).min(kids.len());
-            let e = (ep.end_offset as usize).min(kids.len());
-            for &child in &kids[s..e] {
-                let cnt = read_node_type(scope, child).unwrap_or(0);
-                let maybe_r = if cnt == 1 {
-                    rect_for_element(scope, child)
-                } else if cnt == 3 {
-                    parent_el_rect(scope, child)
-                } else {
-                    None
-                };
-                if let Some(r) = maybe_r {
-                    rects.push(r);
-                }
+    if ep.start_node == ep.end_node
+        && let Ok(kids) = node_children(scope, ep.start_node)
+    {
+        let s = (ep.start_offset as usize).min(kids.len());
+        let e = (ep.end_offset as usize).min(kids.len());
+        for &child in &kids[s..e] {
+            let cnt = read_node_type(scope, child).unwrap_or(0);
+            let maybe_r = if cnt == 1 {
+                rect_for_element(scope, child)
+            } else if cnt == 3 {
+                parent_el_rect(scope, child)
+            } else {
+                None
+            };
+            if let Some(r) = maybe_r {
+                rects.push(r);
             }
-            if !rects.is_empty() {
-                return rects;
-            }
+        }
+        if !rects.is_empty() {
+            return rects;
         }
     }
-    if sc_nt == 1 {
-        if let Some(r) = rect_for_element(scope, ep.start_node) {
-            rects.push(r);
-        }
+    if sc_nt == 1
+        && let Some(r) = rect_for_element(scope, ep.start_node)
+    {
+        rects.push(r);
     }
     rects
 }

@@ -1,11 +1,11 @@
 //! Integration tests for native V8 WHATWG `URL`, `URLSearchParams`,
 //! `TextEncoder`, and `TextDecoder` (`js_runtime::webidl::{url, url_search_params, encoding}`).
 
+use chromia::Page;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::webidl::{self, store::WebIdlStore};
 use chromia::stealth::StealthProfile;
-use chromia::Page;
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 
 async fn eval(js: &str) -> String {
     let mut page = Page::from_html("<html><body></body></html>", None::<StealthProfile>)

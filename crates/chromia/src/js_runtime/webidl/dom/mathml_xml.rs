@@ -11,17 +11,17 @@
 
 use deno_core::v8;
 
-use super::arena_ops::{child_element_ids, get_attr, with_dom, with_dom_mut, HTML_NS, SVG_NS};
+use super::arena_ops::{HTML_NS, SVG_NS, child_element_ids, get_attr, with_dom, with_dom_mut};
 use super::html_element::{
     blur_element_common, focus_element_common, get_or_create_inline_style, set_inline_style_val,
     set_reflected_attr,
 };
-use super::wrapper::{cache_wrapper, try_node_id, DomNodeState};
+use super::wrapper::{DomNodeState, cache_wrapper, try_node_id};
 use crate::dom::node::{Attribute, NodeData, QualName};
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::webidl::builder::{
-    require_construct_call, set_private, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder, ReflectAttr,
+    InterfaceBuilder, ReflectAttr, require_construct_call, set_private, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -617,18 +617,16 @@ fn serialize_node_xml(dom: &Dom, id: NodeId, out: &mut String, depth: usize) {
                 push_escaped(out, &attr.value, true);
                 out.push('"');
             }
-            if !has_xmlns {
-                if let Some(ns) = &el.name.ns {
-                    let parent_ns = node
-                        .parent
-                        .and_then(|p| dom.get(p))
-                        .and_then(|p| p.as_element())
-                        .and_then(|pe| pe.name.ns.as_deref());
-                    if parent_ns != Some(ns.as_str()) {
-                        out.push_str(" xmlns=\"");
-                        push_escaped(out, ns, true);
-                        out.push('"');
-                    }
+            if !has_xmlns && let Some(ns) = &el.name.ns {
+                let parent_ns = node
+                    .parent
+                    .and_then(|p| dom.get(p))
+                    .and_then(|p| p.as_element())
+                    .and_then(|pe| pe.name.ns.as_deref());
+                if parent_ns != Some(ns.as_str()) {
+                    out.push_str(" xmlns=\"");
+                    push_escaped(out, ns, true);
+                    out.push('"');
                 }
             }
             let children = dom.children(id);

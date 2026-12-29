@@ -26,7 +26,7 @@
 //! independent reimplementation (not a direct copy of Blink code) so the
 //! MIT/Apache-2.0 project policy is unaffected. `rustfft` is MIT.
 
-use rustfft::{num_complex::Complex, FftPlanner};
+use rustfft::{FftPlanner, num_complex::Complex};
 
 /// Length of each per-range wavetable. Blink uses 4096 by default; we
 /// match the "small-buffer" variant (2048) which is what non-WebAudio

@@ -22,7 +22,7 @@
 //!   <outdir>/SUMMARY.md    — verdict table
 
 use chromia::Page;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -88,10 +88,10 @@ fn write_artifacts(site: &str, html: &str, extracted: &Value) {
 /// Steps the event loop in 1s slices via `evaluate_async`.
 async fn wait_for(page: &mut Page, predicate_js: &str, max_secs: u64) -> bool {
     for _ in 0..max_secs {
-        if let Ok(v) = page.evaluate(predicate_js) {
-            if v == "true" {
-                return true;
-            }
+        if let Ok(v) = page.evaluate(predicate_js)
+            && v == "true"
+        {
+            return true;
         }
         // Drive scheduled timers / microtasks for ~1s.
         let _ = page

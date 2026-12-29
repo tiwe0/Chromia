@@ -9,9 +9,8 @@ use super::selection::{
     sel_set_range_text, sel_set_selection_range, sel_set_start,
 };
 use super::state::{
-    find_first_element_by_id, find_form_owner_in_dom, first_labelable_descendant,
+    FormControlStore, find_first_element_by_id, find_form_owner_in_dom, first_labelable_descendant,
     get_textarea_value, is_labelable_tag, is_listed_form_tag, tag_lower_of, tree_root_of,
-    FormControlStore,
 };
 use super::validity::{
     ctrl_check_validity, ctrl_get_form, ctrl_get_labels, ctrl_get_validation_message,
@@ -19,7 +18,7 @@ use super::validity::{
     set_element_ref_private,
 };
 use crate::dom::NodeId;
-use crate::js_runtime::webidl::builder::{to_rust_string, v8_str, InterfaceBuilder, ReflectAttr};
+use crate::js_runtime::webidl::builder::{InterfaceBuilder, ReflectAttr, to_rust_string, v8_str};
 use crate::js_runtime::webidl::collections::new_html_collection;
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom, with_dom_mut};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
@@ -110,10 +109,10 @@ fn ta_get_type<'s>(
     a: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if try_node_id(s, a.this().into()).is_some() {
-        if let Some(st) = v8_str(s, "textarea") {
-            rv.set(st.into());
-        }
+    if try_node_id(s, a.this().into()).is_some()
+        && let Some(st) = v8_str(s, "textarea")
+    {
+        rv.set(st.into());
     }
 }
 
@@ -231,10 +230,10 @@ fn fieldset_get_type<'s>(
     a: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if try_node_id(s, a.this().into()).is_some() {
-        if let Some(st) = v8_str(s, "fieldset") {
-            rv.set(st.into());
-        }
+    if try_node_id(s, a.this().into()).is_some()
+        && let Some(st) = v8_str(s, "fieldset")
+    {
+        rv.set(st.into());
     }
 }
 

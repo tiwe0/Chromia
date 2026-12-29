@@ -20,10 +20,10 @@ use super::location_members::{
 use crate::js_runtime::extensions::nav_ext::NavSignal;
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, set_private, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, set_private, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -156,10 +156,10 @@ fn get_or_create_chromia<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_prop(scope, global, "_chromia") {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_prop(scope, global, "_chromia")
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let obj = v8::Object::new(scope);
     let key = v8_str(scope, "_chromia")?;
@@ -205,10 +205,10 @@ pub(super) fn get_or_create_location<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_LOCATION_INST) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_LOCATION_INST)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let mut state = LocationState::about_blank();
     let base_url = {
@@ -291,10 +291,10 @@ pub(crate) fn set_context_location_url(scope: &mut v8::PinScope, raw: &str) {
 /// `NavSignal` (called during `Page::reset_for_reuse`).
 pub(super) fn reset_location_for_reuse(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_LOCATION_INST) {
-        if let Some(rc) = loc_state(scope, existing) {
-            *rc.borrow_mut() = LocationState::about_blank();
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_LOCATION_INST)
+        && let Some(rc) = loc_state(scope, existing)
+    {
+        *rc.borrow_mut() = LocationState::about_blank();
     }
 }
 
@@ -346,11 +346,10 @@ fn get_pending_nav_cb<'s>(
     let global = scope.get_current_context().global(scope);
     if let Some(bo) =
         get_prop(scope, global, "_chromia").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+        && let Some(v) = get_prop(scope, bo, "__pendingNavigation")
     {
-        if let Some(v) = get_prop(scope, bo, "__pendingNavigation") {
-            rv.set(v);
-            return;
-        }
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }
@@ -361,10 +360,10 @@ fn set_pending_nav_cb<'s>(
     _rv: v8::ReturnValue,
 ) {
     let val = args.get(0);
-    if let Some(bo) = get_or_create_chromia(scope) {
-        if let Some(pk) = v8_str(scope, "__pendingNavigation") {
-            bo.set(scope, pk.into(), val);
-        }
+    if let Some(bo) = get_or_create_chromia(scope)
+        && let Some(pk) = v8_str(scope, "__pendingNavigation")
+    {
+        bo.set(scope, pk.into(), val);
     }
     if !val.is_null_or_undefined() {
         raise_nav_signal(scope);

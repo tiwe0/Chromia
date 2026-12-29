@@ -7,7 +7,7 @@
 
 use super::{dict_get, dict_opt_bool, new_dom_rect_readonly, read_rect_from_target};
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_range_error, throw_type_error, InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_range_error, throw_type_error,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;

@@ -13,10 +13,10 @@
 //! microtask tail to let in-flight `fetch().then(setCookie)` land in the
 //! jar before the retry).
 
-use deno_core::op2;
 use deno_core::OpState;
-use std::sync::atomic::{AtomicBool, Ordering};
+use deno_core::op2;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// State stored in OpState. Cloned by `BrowserJsRuntime::nav_pending_signal`
 /// so the event loop can read the flag without going through V8.

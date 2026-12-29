@@ -15,8 +15,8 @@
 //! full GC recovered only 1-2% of the growth, which is what identified the
 //! leak as live references rather than deferred garbage.
 
-use chromia::stealth::StealthProfile;
 use chromia::Page;
+use chromia::stealth::StealthProfile;
 
 /// Each load retains ~1 MB behind a `window` listener closure — the exact
 /// shape that leaked, and a signal far above GC noise.

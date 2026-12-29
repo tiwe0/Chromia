@@ -7,8 +7,8 @@
 //! - `AES-KW` RFC 3394 key wrap & unwrap (128/192/256-bit keys)
 
 use super::{CryptoErr, HashAlg};
-use boring2::aes::{unwrap_key as aes_unwrap_key, wrap_key as aes_wrap_key, AesKey};
-use boring2::symm::{decrypt, decrypt_aead, encrypt, encrypt_aead, Cipher, Crypter, Mode};
+use boring2::aes::{AesKey, unwrap_key as aes_unwrap_key, wrap_key as aes_wrap_key};
+use boring2::symm::{Cipher, Crypter, Mode, decrypt, decrypt_aead, encrypt, encrypt_aead};
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 

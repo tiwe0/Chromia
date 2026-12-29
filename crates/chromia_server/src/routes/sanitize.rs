@@ -49,24 +49,23 @@ pub fn extract_html_title(html: &str) -> Option<String> {
     let bytes = html.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'<' {
-            if let Some(tag_end) = find_tag_end(bytes, i) {
-                let inner = &html[i + 1..tag_end];
-                let trimmed = inner.trim_start();
-                if let Some((name, _rest)) = split_tag_name(trimmed) {
-                    if name.eq_ignore_ascii_case("title") && !trimmed.ends_with('/') {
-                        let content_start = tag_end + 1;
-                        if let Some((close_start, _)) =
-                            find_closing_tag(html, content_start, "title")
-                        {
-                            let raw_title = html[content_start..close_start].trim();
-                            return Some(decode_basic_entities(raw_title));
-                        }
-                    }
+        if bytes[i] == b'<'
+            && let Some(tag_end) = find_tag_end(bytes, i)
+        {
+            let inner = &html[i + 1..tag_end];
+            let trimmed = inner.trim_start();
+            if let Some((name, _rest)) = split_tag_name(trimmed)
+                && name.eq_ignore_ascii_case("title")
+                && !trimmed.ends_with('/')
+            {
+                let content_start = tag_end + 1;
+                if let Some((close_start, _)) = find_closing_tag(html, content_start, "title") {
+                    let raw_title = html[content_start..close_start].trim();
+                    return Some(decode_basic_entities(raw_title));
                 }
-                i = tag_end + 1;
-                continue;
             }
+            i = tag_end + 1;
+            continue;
         }
         i += 1;
     }
@@ -192,11 +191,13 @@ pub fn sanitize_preview_html(html: &str, base_url: Option<&str>) -> String {
         out.push('>');
 
         // 5. Inject `<base href="...">` immediately inside `<head>` (never inside `<header>`).
-        if !base_injected && !self_closing && tag_name.eq_ignore_ascii_case("head") {
-            if let Some(ref base) = base_tag {
-                out.push_str(base);
-                base_injected = true;
-            }
+        if !base_injected
+            && !self_closing
+            && tag_name.eq_ignore_ascii_case("head")
+            && let Some(ref base) = base_tag
+        {
+            out.push_str(base);
+            base_injected = true;
         }
 
         // 6. Copy RAWTEXT/RCDATA bodies (`<style>`, `<textarea>`, `<title>`) verbatim up to
@@ -219,13 +220,11 @@ pub fn sanitize_preview_html(html: &str, base_url: Option<&str>) -> String {
     }
 
     // If the document had no `<head>` tag, prepend `<base href="...">` so relative URLs resolve.
-    if !base_injected {
-        if let Some(base) = base_tag {
-            let mut prefixed = String::with_capacity(base.len() + out.len());
-            prefixed.push_str(&base);
-            prefixed.push_str(&out);
-            return prefixed;
-        }
+    if !base_injected && let Some(base) = base_tag {
+        let mut prefixed = String::with_capacity(base.len() + out.len());
+        prefixed.push_str(&base);
+        prefixed.push_str(&out);
+        return prefixed;
     }
 
     out
@@ -391,12 +390,11 @@ fn find_closing_tag(html: &str, from: usize, tag_name: &str) -> Option<(usize, u
             {
                 // Ensure the tag name ends at whitespace, `/`, or `>`.
                 let next = bytes.get(name_end).copied();
-                if matches!(next, Some(b'>' | b'/') | None)
-                    || next.is_some_and(|b| b.is_ascii_whitespace())
+                if (matches!(next, Some(b'>' | b'/') | None)
+                    || next.is_some_and(|b| b.is_ascii_whitespace()))
+                    && let Some(rel_gt) = bytes[name_end..].iter().position(|&b| b == b'>')
                 {
-                    if let Some(rel_gt) = bytes[name_end..].iter().position(|&b| b == b'>') {
-                        return Some((i, name_end + rel_gt + 1));
-                    }
+                    return Some((i, name_end + rel_gt + 1));
                 }
             }
         }
@@ -515,10 +513,9 @@ fn should_strip_attribute(attr: &ParsedAttr<'_>) -> bool {
     if matches!(
         lower.as_str(),
         "href" | "src" | "action" | "formaction" | "xlink:href" | "poster" | "data" | "background"
-    ) {
-        if let Some(val) = attr.value {
-            return is_dangerous_url(val);
-        }
+    ) && let Some(val) = attr.value
+    {
+        return is_dangerous_url(val);
     }
     false
 }
@@ -549,12 +546,12 @@ fn decode_basic_entities(input: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'&' {
             // Numeric character reference: `&#x[0-9a-fA-F]+;?` or `&#[0-9]+;?`
-            if bytes.get(i + 1) == Some(&b'#') {
-                if let Some((ch, next_i)) = decode_numeric_entity(input, i) {
-                    out.push(ch);
-                    i = next_i;
-                    continue;
-                }
+            if bytes.get(i + 1) == Some(&b'#')
+                && let Some((ch, next_i)) = decode_numeric_entity(input, i)
+            {
+                out.push(ch);
+                i = next_i;
+                continue;
             }
             // Named character reference (`&colon;`, `&tab;`, `&amp;`, ...)
             if let Some(rel_semi) = bytes[i + 1..].iter().take(12).position(|&b| b == b';') {

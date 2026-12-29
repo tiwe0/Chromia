@@ -14,10 +14,10 @@ use deno_core::v8;
 
 use super::shared::make_rejected_type_error;
 use crate::js_runtime::webidl::builder::{
-    get_private, make_resolved_promise, require_construct_call, set_private, throw_type_error,
-    to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, make_resolved_promise, require_construct_call, set_private,
+    throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str,
 };
-use crate::js_runtime::webidl::events::{current_timestamp, EventExtra, EventState};
+use crate::js_runtime::webidl::events::{EventExtra, EventState, current_timestamp};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 const MAX_FONT_BUFFER_BYTES: usize = 32 * 1024 * 1024;
@@ -241,10 +241,10 @@ fn ff_get_or_create_loaded_promise<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     this: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    if let Some(existing) = get_private(scope, this, PRIV_FF_LOADED_PROM) {
-        if existing.is_promise() {
-            return Some(existing);
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_FF_LOADED_PROM)
+        && existing.is_promise()
+    {
+        return Some(existing);
     }
     let p = make_resolved_promise(scope, this.into())?;
     set_private(scope, this, PRIV_FF_LOADED_PROM, p.into());
@@ -384,11 +384,11 @@ fn ffsle_get_fontfaces<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_FFSLE_FACES) {
-        if v.is_array() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_FFSLE_FACES)
+        && v.is_array()
+    {
+        rv.set(v);
+        return;
     }
     rv.set(v8::Array::new(scope, 0).into());
 }

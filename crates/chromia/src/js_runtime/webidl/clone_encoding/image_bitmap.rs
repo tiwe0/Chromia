@@ -13,12 +13,12 @@ use std::rc::Rc;
 
 use deno_core::v8;
 
-use crate::dom::node::NodeData;
 use crate::dom::NodeId;
+use crate::dom::node::NodeData;
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{
-    get_prop, make_rejected_promise, make_resolved_promise, try_get_opt_string, try_get_opt_u32,
-    try_get_prop, InterfaceBuilder,
+    InterfaceBuilder, get_prop, make_rejected_promise, make_resolved_promise, try_get_opt_string,
+    try_get_opt_u32, try_get_prop,
 };
 use crate::js_runtime::webidl::dom;
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
@@ -249,30 +249,27 @@ fn parse_options(
     }
     if let Some(pm) =
         try_get_opt_string(scope, obj, "premultiplyAlpha").map_err(|()| BitmapErr::JsException)?
+        && !matches!(pm.as_str(), "none" | "premultiply" | "default")
     {
-        if !matches!(pm.as_str(), "none" | "premultiply" | "default") {
-            return Err(BitmapErr::Type(format!(
-                "Failed to execute 'createImageBitmap': The provided value '{pm}' is not a valid enum value of type PremultiplyAlpha."
-            )));
-        }
+        return Err(BitmapErr::Type(format!(
+            "Failed to execute 'createImageBitmap': The provided value '{pm}' is not a valid enum value of type PremultiplyAlpha."
+        )));
     }
     if let Some(cs) = try_get_opt_string(scope, obj, "colorSpaceConversion")
         .map_err(|()| BitmapErr::JsException)?
+        && !matches!(cs.as_str(), "none" | "default")
     {
-        if !matches!(cs.as_str(), "none" | "default") {
-            return Err(BitmapErr::Type(format!(
-                "Failed to execute 'createImageBitmap': The provided value '{cs}' is not a valid enum value of type ColorSpaceConversion."
-            )));
-        }
+        return Err(BitmapErr::Type(format!(
+            "Failed to execute 'createImageBitmap': The provided value '{cs}' is not a valid enum value of type ColorSpaceConversion."
+        )));
     }
     if let Some(rq) =
         try_get_opt_string(scope, obj, "resizeQuality").map_err(|()| BitmapErr::JsException)?
+        && !matches!(rq.as_str(), "pixelated" | "low" | "medium" | "high")
     {
-        if !matches!(rq.as_str(), "pixelated" | "low" | "medium" | "high") {
-            return Err(BitmapErr::Type(format!(
-                "Failed to execute 'createImageBitmap': The provided value '{rq}' is not a valid enum value of type ResizeQuality."
-            )));
-        }
+        return Err(BitmapErr::Type(format!(
+            "Failed to execute 'createImageBitmap': The provided value '{rq}' is not a valid enum value of type ResizeQuality."
+        )));
     }
     if let Some(rw) =
         try_get_opt_u32(scope, obj, "resizeWidth").map_err(|()| BitmapErr::JsException)?
@@ -710,13 +707,13 @@ fn run_create_image_bitmap(
         }
     };
 
-    if let Some((_, _, sw, sh)) = crop {
-        if sw == 0 || sh == 0 {
-            return Err(BitmapErr::Range(
-                "Failed to execute 'createImageBitmap': The crop rect width or height is 0."
-                    .to_string(),
-            ));
-        }
+    if let Some((_, _, sw, sh)) = crop
+        && (sw == 0 || sh == 0)
+    {
+        return Err(BitmapErr::Range(
+            "Failed to execute 'createImageBitmap': The crop rect width or height is 0."
+                .to_string(),
+        ));
     }
 
     let opts = parse_options(scope, opts_val)?;
@@ -784,10 +781,10 @@ pub(super) fn create_image_bitmap_cb<'s>(
     };
     match result {
         Ok(state) => {
-            if let Some(bm) = new_image_bitmap(scope, state) {
-                if let Some(p) = make_resolved_promise(scope, bm.into()) {
-                    rv.set(p.into());
-                }
+            if let Some(bm) = new_image_bitmap(scope, state)
+                && let Some(p) = make_resolved_promise(scope, bm.into())
+            {
+                rv.set(p.into());
             }
         }
         Err((err, caught)) => {

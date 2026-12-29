@@ -5,13 +5,13 @@
 //! `HTMLElement` construction stack (`new MyEl()` + upgrades).
 
 use chromia::dom::node::QualName;
+use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::js_runtime::BrowserJsRuntime;
 use chromia::stealth::presets::chrome_160_windows;
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 
 const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
 
@@ -528,18 +528,24 @@ async fn child_realm_isolation_and_100_graph_cyclic_gc_reclamation() {
         let k_cer = v8::String::new(scope, "CustomElementRegistry").unwrap();
         let k_opt = v8::String::new(scope, "Option").unwrap();
         let k_ce = v8::String::new(scope, "customElements").unwrap();
-        assert!(!main_global
-            .get(scope, k_cer.into())
-            .unwrap()
-            .strict_equals(child_global.get(scope, k_cer.into()).unwrap()));
-        assert!(!main_global
-            .get(scope, k_opt.into())
-            .unwrap()
-            .strict_equals(child_global.get(scope, k_opt.into()).unwrap()));
-        assert!(!main_global
-            .get(scope, k_ce.into())
-            .unwrap()
-            .strict_equals(child_global.get(scope, k_ce.into()).unwrap()));
+        assert!(
+            !main_global
+                .get(scope, k_cer.into())
+                .unwrap()
+                .strict_equals(child_global.get(scope, k_cer.into()).unwrap())
+        );
+        assert!(
+            !main_global
+                .get(scope, k_opt.into())
+                .unwrap()
+                .strict_equals(child_global.get(scope, k_opt.into()).unwrap())
+        );
+        assert!(
+            !main_global
+                .get(scope, k_ce.into())
+                .unwrap()
+                .strict_equals(child_global.get(scope, k_ce.into()).unwrap())
+        );
 
         for _ in 0..3 {
             scope.low_memory_notification();

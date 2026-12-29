@@ -25,14 +25,14 @@ use super::node_queries::{
     node_normalize,
 };
 use super::wrapper::{get_or_create_document, try_node_id, wrap_node};
-use crate::dom::node::NodeData;
 use crate::dom::NodeId;
+use crate::dom::node::NodeData;
 use crate::js_runtime::webidl::builder::{
-    get_prop, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_prop, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::collections::new_node_list;
 use crate::js_runtime::webidl::observers::{
-    has_active_mutation_observers, notify_mutation_direct, DirectMutation,
+    DirectMutation, has_active_mutation_observers, notify_mutation_direct,
 };
 use crate::js_runtime::webidl::store::InterfaceId;
 use deno_core::v8;
@@ -138,15 +138,13 @@ fn node_get_base_uri<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let global = scope.get_current_context().global(scope);
-    if let Some(loc_val) = get_prop(scope, global, "location") {
-        if let Ok(loc) = v8::Local::<v8::Object>::try_from(loc_val) {
-            if let Some(href_val) = get_prop(scope, loc, "href") {
-                if href_val.is_string() {
-                    rv.set(href_val);
-                    return;
-                }
-            }
-        }
+    if let Some(loc_val) = get_prop(scope, global, "location")
+        && let Ok(loc) = v8::Local::<v8::Object>::try_from(loc_val)
+        && let Some(href_val) = get_prop(scope, loc, "href")
+        && href_val.is_string()
+    {
+        rv.set(href_val);
+        return;
     }
     let fallback = with_dom_state(scope, |ds| {
         ds.base_url

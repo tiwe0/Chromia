@@ -7,10 +7,10 @@ use super::asymmetric::{
 use super::derive_jwk::{
     aes_jwk_alg, b64u_decode, hmac_jwk_alg, js_val_to_jwk, jwk_str, rsa_jwk_alg, validate_jwk_meta,
 };
-use super::key::{parse_usages, CryptoKeyState, KeyAlgorithm, KeyMaterial, KeyType};
+use super::key::{CryptoKeyState, KeyAlgorithm, KeyMaterial, KeyType, parse_usages};
 use super::{
-    canonical_alg_name, extract_alg_name, extract_hash_prop, read_buffer_source,
-    try_get_opt_enforced_u32, CryptoErr, NamedCurve,
+    CryptoErr, NamedCurve, canonical_alg_name, extract_alg_name, extract_hash_prop,
+    read_buffer_source, try_get_opt_enforced_u32,
 };
 use crate::js_runtime::webidl::builder::try_get_opt_string;
 use boring2::bn::{BigNum, BigNumContext};
@@ -98,7 +98,7 @@ fn import_aes(
         _ => {
             return Err(CryptoErr::not_supported(format!(
                 "{name} does not support '{format}' import."
-            )))
+            )));
         }
     };
     if !matches!(raw.len(), 16 | 24 | 32) {
@@ -140,19 +140,19 @@ fn import_hmac(
         _ => {
             return Err(CryptoErr::not_supported(format!(
                 "HMAC does not support '{format}' import."
-            )))
+            )));
         }
     };
     if raw.is_empty() {
         return Err(CryptoErr::data_err("HMAC key data must not be empty."));
     }
     let bit_len = (raw.len() * 8) as u32;
-    if let Some(req) = explicit_len {
-        if req == 0 || req > bit_len || req <= bit_len.saturating_sub(8) {
-            return Err(CryptoErr::data_err(
-                "HMAC explicit length does not match key byte length.",
-            ));
-        }
+    if let Some(req) = explicit_len
+        && (req == 0 || req > bit_len || req <= bit_len.saturating_sub(8))
+    {
+        return Err(CryptoErr::data_err(
+            "HMAC explicit length does not match key byte length.",
+        ));
     }
     Ok(CryptoKeyState {
         key_type: KeyType::Secret,

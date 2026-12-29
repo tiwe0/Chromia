@@ -8,9 +8,9 @@ use super::super::arena_ops::{child_element_ids, get_attr, with_dom};
 use super::super::svg_element::require_svg_iface_id;
 use super::super::wrapper::wrap_node;
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_type_error, to_rust_string, v8_str,
 };
-use crate::js_runtime::webidl::geometry::{new_dom_matrix, new_dom_point, new_dom_rect, Matrix4};
+use crate::js_runtime::webidl::geometry::{Matrix4, new_dom_matrix, new_dom_point, new_dom_rect};
 use crate::js_runtime::webidl::store::InterfaceId;
 
 const PRIV_SVG_CUR_SCALE: &str = "__bo_svg_cur_scale__";
@@ -51,11 +51,11 @@ fn svgsvg_get_translate<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(existing) = get_private(scope, this, PRIV_SVG_CUR_TRANSLATE) {
-        if existing.is_object() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_SVG_CUR_TRANSLATE)
+        && existing.is_object()
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(pt) = new_dom_point(scope, 0.0, 0.0, 0.0, 1.0) {
         set_private(scope, this, PRIV_SVG_CUR_TRANSLATE, pt.into());

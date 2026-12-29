@@ -11,7 +11,7 @@ pub mod fs_store;
 pub mod state;
 
 pub use crate::net::cookies::PersistedCookie;
-pub use config::{derive_sub_seeds, generate_profile_id, validate_profile_id, ProfileConfig};
+pub use config::{ProfileConfig, derive_sub_seeds, generate_profile_id, validate_profile_id};
 pub use error::ProfileStoreError;
 pub use fs_store::{FsProfileStore, ProfileStorageBackend};
-pub use state::{origin_key, PersistedState, ProfileBundle, PROFILE_BUNDLE_VERSION};
+pub use state::{PROFILE_BUNDLE_VERSION, PersistedState, ProfileBundle, origin_key};

@@ -9,8 +9,8 @@
 
 use super::nav_methods;
 use super::shared::{
-    is_firefox, is_mobile_ios, is_worker_realm, sync_gated_proto_prop, NavPropTemplate,
-    NavigatorGatingStore,
+    NavPropTemplate, NavigatorGatingStore, is_firefox, is_mobile_ios, is_worker_realm,
+    sync_gated_proto_prop,
 };
 use super::{
     nav_get_battery, nav_get_bluetooth, nav_get_build_id, nav_get_clipboard, nav_get_connection,

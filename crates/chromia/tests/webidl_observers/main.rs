@@ -12,12 +12,12 @@
 mod edge_gc_tests;
 mod functional_tests;
 
+use chromia::Page;
 use chromia::dom::Dom;
+use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::runtime::BrowserRuntimeOptions;
-use chromia::js_runtime::BrowserJsRuntime;
 use chromia::stealth::StealthProfile;
-use chromia::Page;
 use deno_core::v8;
 use std::time::Duration;
 

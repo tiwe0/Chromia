@@ -9,7 +9,7 @@ use super::shared::{
     read_profile_media_devices, set_event_handler,
 };
 use crate::js_runtime::webidl::builder::{
-    get_private, make_resolved_promise, set_private, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, make_resolved_promise, set_private, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -290,12 +290,11 @@ pub(super) fn get_or_create_media_devices<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_NAV_MEDIA_DEVICES) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::MediaDevices) {
-                return Some(obj);
-            }
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_NAV_MEDIA_DEVICES)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+        && WebIdlStore::is_instance(scope, obj.into(), InterfaceId::MediaDevices)
+    {
+        return Some(obj);
     }
     let obj = WebIdlStore::new_instance(scope, InterfaceId::MediaDevices, MediaDevicesState)?;
     set_private(scope, global, PRIV_NAV_MEDIA_DEVICES, obj.into());

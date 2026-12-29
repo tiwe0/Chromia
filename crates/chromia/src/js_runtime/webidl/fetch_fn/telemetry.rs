@@ -3,7 +3,7 @@
 //!
 //! Zero `unsafe`, zero `#[allow(`, zero `v8::Global` cycles.
 
-use super::{resolve_deferred, PRIV_OP_COOKIE_GET};
+use super::{PRIV_OP_COOKIE_GET, resolve_deferred};
 use crate::js_runtime::webidl::builder::{get_opt_string, get_prop, v8_str};
 use crate::js_runtime::webidl::store::WebIdlStore;
 use deno_core::v8;
@@ -58,39 +58,38 @@ pub(super) fn record_fetch_telemetry(
                 v8::Integer::new_from_unsigned(tc, u32::from(status)).into(),
             );
         }
-        if let Some(err_str) = error {
-            if let (Some(k), Some(v)) = (v8_str(tc, "error"), v8_str(tc, err_str)) {
-                let _ = entry.set(tc, k.into(), v.into());
-            }
+        if let Some(err_str) = error
+            && let (Some(k), Some(v)) = (v8_str(tc, "error"), v8_str(tc, err_str))
+        {
+            let _ = entry.set(tc, k.into(), v.into());
         }
         let idx = log_arr.length();
         let _ = log_arr.set_index(tc, idx, entry.into());
     }
 
-    if error.is_none() {
-        if let Some(perf_arr) = get_prop(tc, bo_obj, "__perfResourceEntries")
+    if error.is_none()
+        && let Some(perf_arr) = get_prop(tc, bo_obj, "__perfResourceEntries")
             .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-        {
-            let duration = (perf_now(tc) - start_ms).max(0.0);
-            let entry = v8::Object::new(tc);
-            if let (Some(k), Some(v)) = (v8_str(tc, "url"), v8_str(tc, url)) {
-                let _ = entry.set(tc, k.into(), v.into());
-            }
-            if let (Some(k), Some(v)) = (v8_str(tc, "type"), v8_str(tc, "fetch")) {
-                let _ = entry.set(tc, k.into(), v.into());
-            }
-            if let Some(k) = v8_str(tc, "startTime") {
-                let _ = entry.set(tc, k.into(), v8::Number::new(tc, start_ms).into());
-            }
-            if let Some(k) = v8_str(tc, "duration") {
-                let _ = entry.set(tc, k.into(), v8::Number::new(tc, duration).into());
-            }
-            if let Some(k) = v8_str(tc, "size") {
-                let _ = entry.set(tc, k.into(), v8::Number::new(tc, body_len as f64).into());
-            }
-            let idx = perf_arr.length();
-            let _ = perf_arr.set_index(tc, idx, entry.into());
+    {
+        let duration = (perf_now(tc) - start_ms).max(0.0);
+        let entry = v8::Object::new(tc);
+        if let (Some(k), Some(v)) = (v8_str(tc, "url"), v8_str(tc, url)) {
+            let _ = entry.set(tc, k.into(), v.into());
         }
+        if let (Some(k), Some(v)) = (v8_str(tc, "type"), v8_str(tc, "fetch")) {
+            let _ = entry.set(tc, k.into(), v.into());
+        }
+        if let Some(k) = v8_str(tc, "startTime") {
+            let _ = entry.set(tc, k.into(), v8::Number::new(tc, start_ms).into());
+        }
+        if let Some(k) = v8_str(tc, "duration") {
+            let _ = entry.set(tc, k.into(), v8::Number::new(tc, duration).into());
+        }
+        if let Some(k) = v8_str(tc, "size") {
+            let _ = entry.set(tc, k.into(), v8::Number::new(tc, body_len as f64).into());
+        }
+        let idx = perf_arr.length();
+        let _ = perf_arr.set_index(tc, idx, entry.into());
     }
 }
 

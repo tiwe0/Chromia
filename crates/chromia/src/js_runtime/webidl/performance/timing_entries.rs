@@ -2,9 +2,9 @@
 //! bindings (W3C Resource Timing Level 2 & Navigation Timing Level 2).
 
 use super::entries::{
-    populate_base_json, set_json_f64, set_json_str, set_json_u64, with_entry, ResourceTimingData,
+    ResourceTimingData, populate_base_json, set_json_f64, set_json_str, set_json_u64, with_entry,
 };
-use crate::js_runtime::webidl::builder::{v8_str, InterfaceBuilder};
+use crate::js_runtime::webidl::builder::{InterfaceBuilder, v8_str};
 use crate::js_runtime::webidl::store::InterfaceId;
 use deno_core::v8;
 

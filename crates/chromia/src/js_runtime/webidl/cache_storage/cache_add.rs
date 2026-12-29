@@ -8,9 +8,9 @@
 
 use super::cache::{call_response_array_buffer, read_ab_bytes, require_cache_name};
 use super::cache_store::{
+    CacheStoreState, CachedEntry, CachedRequest, CachedResponse, ParseErr, PendingAddBatch,
     build_request_from_cached, make_cached_entry, parse_request_info, validate_cacheable_request,
-    validate_cacheable_response, CacheStoreState, CachedEntry, CachedRequest, CachedResponse,
-    ParseErr, PendingAddBatch,
+    validate_cacheable_response,
 };
 use super::{make_rejected_dom_error, make_rejected_type_error, make_rejected_with};
 use crate::js_runtime::webidl::builder::{get_prop, make_resolved_promise, v8_str};
@@ -37,10 +37,10 @@ fn cache_batch_on_body<'s>(
     let bytes = read_ab_bytes(scope, args.get(0));
     if let Some(rc) = WebIdlStore::try_clone_module_rc::<CacheStoreState>(scope) {
         let mut st = rc.borrow_mut();
-        if let Some(batch) = st.pending_batches.get_mut(&batch_id) {
-            if let Some(Some(resp)) = batch.responses.get_mut(idx) {
-                resp.body = Some(bytes);
-            }
+        if let Some(batch) = st.pending_batches.get_mut(&batch_id)
+            && let Some(Some(resp)) = batch.responses.get_mut(idx)
+        {
+            resp.body = Some(bytes);
         }
     }
     rv.set(v8::undefined(scope).into());
@@ -82,10 +82,10 @@ fn cache_batch_on_resp<'s>(
     let needs_stream = cached_resp.body.is_none() && snap.has_stream;
     if let Some(rc) = WebIdlStore::try_clone_module_rc::<CacheStoreState>(scope) {
         let mut st = rc.borrow_mut();
-        if let Some(batch) = st.pending_batches.get_mut(&batch_id) {
-            if let Some(slot) = batch.responses.get_mut(idx) {
-                *slot = Some(cached_resp);
-            }
+        if let Some(batch) = st.pending_batches.get_mut(&batch_id)
+            && let Some(slot) = batch.responses.get_mut(idx)
+        {
+            *slot = Some(cached_resp);
         }
     }
     if needs_stream {
@@ -101,11 +101,10 @@ fn cache_batch_on_resp<'s>(
         if let Some(on_body) = v8::Function::builder(cache_batch_on_body)
             .data(args.data())
             .build(scope)
+            && let Some(chained) = ab_prom.then(scope, on_body)
         {
-            if let Some(chained) = ab_prom.then(scope, on_body) {
-                rv.set(chained.into());
-                return;
-            }
+            rv.set(chained.into());
+            return;
         }
         return;
     }
@@ -287,10 +286,10 @@ fn run_atomic_add_batch<'s>(
     let on_abort = v8::Function::builder(cache_batch_abort)
         .data(id_val.into())
         .build(scope);
-    if let (Some(commit_fn), Some(abort_fn)) = (on_commit, on_abort) {
-        if let Some(final_prom) = all_prom.then2(scope, commit_fn, abort_fn) {
-            return Some(final_prom);
-        }
+    if let (Some(commit_fn), Some(abort_fn)) = (on_commit, on_abort)
+        && let Some(final_prom) = all_prom.then2(scope, commit_fn, abort_fn)
+    {
+        return Some(final_prom);
     }
     rc.borrow_mut().pending_batches.remove(&batch_id);
     None

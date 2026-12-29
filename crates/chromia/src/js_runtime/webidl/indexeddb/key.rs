@@ -176,7 +176,9 @@ pub(crate) fn parse_key_path(
         }
         throw_dom_exception(
             scope,
-            &format!("Failed to execute '{ctx_name}': The keyPath argument contains an invalid key path."),
+            &format!(
+                "Failed to execute '{ctx_name}': The keyPath argument contains an invalid key path."
+            ),
             "SyntaxError",
         );
         return Err(());
@@ -186,7 +188,9 @@ pub(crate) fn parse_key_path(
         if len == 0 || len > 256 {
             throw_dom_exception(
                 scope,
-                &format!("Failed to execute '{ctx_name}': The keyPath argument contains an invalid key path."),
+                &format!(
+                    "Failed to execute '{ctx_name}': The keyPath argument contains an invalid key path."
+                ),
                 "SyntaxError",
             );
             return Err(());
@@ -198,7 +202,9 @@ pub(crate) fn parse_key_path(
             if !is_valid_key_path_str(&s) {
                 throw_dom_exception(
                     scope,
-                    &format!("Failed to execute '{ctx_name}': The keyPath argument contains an invalid key path."),
+                    &format!(
+                        "Failed to execute '{ctx_name}': The keyPath argument contains an invalid key path."
+                    ),
                     "SyntaxError",
                 );
                 return Err(());
@@ -211,7 +217,9 @@ pub(crate) fn parse_key_path(
     if !is_valid_key_path_str(&s) {
         throw_dom_exception(
             scope,
-            &format!("Failed to execute '{ctx_name}': The keyPath argument contains an invalid key path."),
+            &format!(
+                "Failed to execute '{ctx_name}': The keyPath argument contains an invalid key path."
+            ),
             "SyntaxError",
         );
         return Err(());
@@ -460,28 +468,26 @@ pub(crate) fn extract_index_keys_from_v8<'s>(
     key_path: &KeyPath,
     multi_entry: bool,
 ) -> Result<Vec<IdbKey>, KeyConvErr> {
-    if multi_entry {
-        if let KeyPath::Single(p) = key_path {
-            let Some(raw) = eval_single_path(scope, val, p)? else {
-                return Ok(Vec::new());
-            };
-            if let Ok(arr) = v8::Local::<v8::Array>::try_from(raw) {
-                let len = (arr.length() as usize).min(MAX_KEY_ARRAY_LEN);
-                let mut out = Vec::new();
-                for i in 0..len {
-                    let Some(elem) = arr.get_index(scope, i as u32) else {
-                        return Err(KeyConvErr::JsException);
-                    };
-                    if let Ok(k) = v8_to_idb_key(scope, elem) {
-                        if !out.contains(&k) {
-                            out.push(k);
-                        }
-                    }
+    if multi_entry && let KeyPath::Single(p) = key_path {
+        let Some(raw) = eval_single_path(scope, val, p)? else {
+            return Ok(Vec::new());
+        };
+        if let Ok(arr) = v8::Local::<v8::Array>::try_from(raw) {
+            let len = (arr.length() as usize).min(MAX_KEY_ARRAY_LEN);
+            let mut out = Vec::new();
+            for i in 0..len {
+                let Some(elem) = arr.get_index(scope, i as u32) else {
+                    return Err(KeyConvErr::JsException);
+                };
+                if let Ok(k) = v8_to_idb_key(scope, elem)
+                    && !out.contains(&k)
+                {
+                    out.push(k);
                 }
-                return Ok(out);
             }
-            return Ok(v8_to_idb_key(scope, raw).into_iter().collect());
+            return Ok(out);
         }
+        return Ok(v8_to_idb_key(scope, raw).into_iter().collect());
     }
     Ok(extract_key_from_v8(scope, val, key_path, false)?
         .into_iter()

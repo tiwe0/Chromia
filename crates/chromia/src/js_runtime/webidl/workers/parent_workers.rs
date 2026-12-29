@@ -19,8 +19,8 @@ use super::{
     set_handler_slot, validate_transfer_arg,
 };
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, require_construct_call, set_private, throw_type_error, to_rust_string,
-    try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, require_construct_call, set_private, throw_type_error,
+    to_rust_string, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -241,13 +241,11 @@ fn sw_port_close_cb<'s>(
     if let Some(bridge_port) = arr
         .get_index(scope, 3)
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    {
-        if let Some(close_fn) = get_prop(scope, bridge_port, "close")
+        && let Some(close_fn) = get_prop(scope, bridge_port, "close")
             .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        {
-            v8::tc_scope!(let tc, scope);
-            let _ = close_fn.call(tc, bridge_port.into(), &[]);
-        }
+    {
+        v8::tc_scope!(let tc, scope);
+        let _ = close_fn.call(tc, bridge_port.into(), &[]);
     }
 }
 

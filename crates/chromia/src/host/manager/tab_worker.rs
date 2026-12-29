@@ -13,8 +13,8 @@ use tokio::sync::mpsc;
 
 use crate::host::manager::tab_handle::{ShutdownChannel, TabCmd, TabMetaSnapshot};
 use crate::host::{HostError, PageSnapshot};
-use crate::net::proxy::redact_raw_proxy_url;
 use crate::net::HttpClient;
+use crate::net::proxy::redact_raw_proxy_url;
 use crate::page_spa::SpaWaitOptions;
 use crate::stealth::StealthProfile;
 use crate::tab_context::{TabContextBinding, TabInbox};

@@ -9,7 +9,7 @@
 //!   -- --ignored --exact chrome_diff::chrome_wave9_webidl_parity --test-threads=1
 //! ```
 
-use crate::{eval_async_json_at_url, WAVE9_WINDOW_80_JS, WAVE9_WORKER_26_JS};
+use crate::{WAVE9_WINDOW_80_JS, WAVE9_WORKER_26_JS, eval_async_json_at_url};
 use base64::Engine as _;
 use serde_json::Value;
 use std::io::{Read, Write};

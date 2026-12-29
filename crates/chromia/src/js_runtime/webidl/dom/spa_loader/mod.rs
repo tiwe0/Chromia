@@ -155,10 +155,10 @@ pub(super) fn resolve_url_against_location(scope: &mut v8::PinScope, raw: &str) 
         }
     }
     let base = current_location_href(scope);
-    if let Ok(base_url) = url::Url::parse(&base) {
-        if let Ok(joined) = base_url.join(trimmed) {
-            return joined.into();
-        }
+    if let Ok(base_url) = url::Url::parse(&base)
+        && let Ok(joined) = base_url.join(trimmed)
+    {
+        return joined.into();
     }
     trimmed.to_string()
 }
@@ -174,10 +174,11 @@ pub(super) fn eval_classic_script(
     if let Some(src) = v8_str(scope, code) {
         v8::tc_scope!(let tc, scope);
         let ran = v8::Script::compile(tc, src, None).and_then(|s| s.run(tc));
-        if ran.is_none() && tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                async_loaders::record_script_error(tc, exc, label);
-            }
+        if ran.is_none()
+            && tc.has_caught()
+            && let Some(exc) = tc.exception()
+        {
+            async_loaders::record_script_error(tc, exc, label);
         }
     }
     set_current_script(scope, prev);
@@ -447,20 +448,18 @@ pub(crate) fn install_post_bootstrap(scope: &mut v8::PinScope) {
             chromia_set_current_script_cb,
         );
 
-        if get_prop(scope, bo, "__pendingScripts").is_none_or(|v| v.is_undefined()) {
-            if let Some(k) = v8_str(scope, "__pendingScripts") {
-                let zero = v8::Integer::new(scope, 0);
-                let _ = bo.set(scope, k.into(), zero.into());
-            }
+        if get_prop(scope, bo, "__pendingScripts").is_none_or(|v| v.is_undefined())
+            && let Some(k) = v8_str(scope, "__pendingScripts")
+        {
+            let zero = v8::Integer::new(scope, 0);
+            let _ = bo.set(scope, k.into(), zero.into());
         }
-        if get_prop(scope, bo, "_baseUrl").is_none_or(|v| v.is_undefined()) {
-            if let Some(base) =
+        if get_prop(scope, bo, "_baseUrl").is_none_or(|v| v.is_undefined())
+            && let Some(base) =
                 with_dom_state(scope, |ds| ds.base_url.as_ref().map(ToString::to_string)).flatten()
-            {
-                if let (Some(k), Some(v)) = (v8_str(scope, "_baseUrl"), v8_str(scope, &base)) {
-                    let _ = bo.set(scope, k.into(), v.into());
-                }
-            }
+            && let (Some(k), Some(v)) = (v8_str(scope, "_baseUrl"), v8_str(scope, &base))
+        {
+            let _ = bo.set(scope, k.into(), v.into());
         }
     }
 
@@ -500,10 +499,9 @@ pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
     delete_private(scope, global, PRIV_CURRENT_SCRIPT);
     if let Some(bo) =
         get_prop(scope, global, "_chromia").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+        && let Some(k) = v8_str(scope, "__pendingScripts")
     {
-        if let Some(k) = v8_str(scope, "__pendingScripts") {
-            let zero = v8::Integer::new(scope, 0);
-            let _ = bo.set(scope, k.into(), zero.into());
-        }
+        let zero = v8::Integer::new(scope, 0);
+        let _ = bo.set(scope, k.into(), zero.into());
     }
 }

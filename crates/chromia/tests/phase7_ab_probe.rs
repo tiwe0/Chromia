@@ -8,8 +8,8 @@
 //!   cargo test -p browser --test phase7_ab_probe -- --test-threads=1 --nocapture phase7_ab_probe_insecure
 //!   cargo test -p browser --test phase7_ab_probe -- --test-threads=1 --nocapture phase7_ab_probe_secure
 
-use chromia::stealth::presets::chrome_148_macos;
 use chromia::Page;
+use chromia::stealth::presets::chrome_148_macos;
 use std::collections::HashMap;
 
 const PROBE_HTML: &str = r#"<!doctype html><html><head><title>probe</title></head><body><canvas id=c width=300 height=80></canvas><div id=test>x</div><script>
@@ -119,8 +119,7 @@ async fn run_probe(_url_label: &str) -> HashMap<String, String> {
     // Use the SAME data: URL the MCP probe captured against so the
     // url field is byte-exact (and isSecureContext stays false to
     // match Chrome's insecure-context capture). Phase 7 follow-up.
-    const PROBE_URL: &str =
-        "data:text/html,<!doctype html><html><head><title>probe</title></head><body><canvas id=c width=300 height=80></canvas><div id=test>x</div></body></html>";
+    const PROBE_URL: &str = "data:text/html,<!doctype html><html><head><title>probe</title></head><body><canvas id=c width=300 height=80></canvas><div id=test>x</div></body></html>";
     let mut page = Page::from_html_with_url(PROBE_HTML, PROBE_URL, Some(chrome_148_macos()))
         .await
         .unwrap();
@@ -183,8 +182,8 @@ async fn phase7_ab_probe_capture_oxide() {
 #[tokio::test]
 #[ignore = "diagnostic"]
 async fn diag_dump_own_property_names() {
-    use chromia::stealth::presets::chrome_148_macos;
     use chromia::Page;
+    use chromia::stealth::presets::chrome_148_macos;
     let mut p = Page::from_html(
         "<!DOCTYPE html><html><body></body></html>",
         Some(chrome_148_macos()),
@@ -206,8 +205,8 @@ async fn diag_dump_own_property_names() {
 /// explicit <meta charset>.
 #[tokio::test]
 async fn phase7_d5_doc_charset_default() {
-    use chromia::stealth::presets::chrome_148_macos;
     use chromia::Page;
+    use chromia::stealth::presets::chrome_148_macos;
     let mut p = Page::from_html_with_url(
         "<!doctype html><html><body></body></html>",
         "https://example.com/",
@@ -230,8 +229,8 @@ async fn phase7_d5_doc_charset_default() {
 /// Phase 7 D4 gates — screen preset, WebGL renderer, Symbol.toStringTag.
 #[tokio::test]
 async fn phase7_d4_screen_webgl_tostringtag() {
-    use chromia::stealth::presets::chrome_148_macos;
     use chromia::Page;
+    use chromia::stealth::presets::chrome_148_macos;
     let mut p = Page::from_html_with_url(
         "<!doctype html><html><body><canvas id=c></canvas></body></html>",
         "https://example.com/",
@@ -306,8 +305,8 @@ async fn phase7_d4_screen_webgl_tostringtag() {
 /// revert), eventCounts pre-population, userAgentData deterministic Chromium GREASE.
 #[tokio::test]
 async fn phase7_d3_scroll_eventcounts_grease() {
-    use chromia::stealth::presets::chrome_160_macos;
     use chromia::Page;
+    use chromia::stealth::presets::chrome_160_macos;
     let mut p = Page::from_html_with_url(
         "<!doctype html><html></html>",
         "https://example.com/",
@@ -377,8 +376,8 @@ async fn phase7_d3_scroll_eventcounts_grease() {
 #[tokio::test]
 #[ignore = "not yet implemented: insecure-context stripping of optional Web API stubs"]
 async fn phase7_d2_secure_context_gating() {
-    use chromia::stealth::presets::chrome_148_macos;
     use chromia::Page;
+    use chromia::stealth::presets::chrome_148_macos;
 
     // INSECURE: about:blank — every gated API should be undefined
     let mut p = Page::from_html(
@@ -484,8 +483,8 @@ async fn phase7_d2_secure_context_gating() {
 /// hides depend on (D2).
 #[tokio::test]
 async fn phase7_d1_is_secure_context_per_scheme() {
-    use chromia::stealth::presets::chrome_148_macos;
     use chromia::Page;
+    use chromia::stealth::presets::chrome_148_macos;
 
     // about:blank — the default `from_html` URL — is insecure
     let mut p = Page::from_html("<!doctype html><html></html>", Some(chrome_148_macos()))

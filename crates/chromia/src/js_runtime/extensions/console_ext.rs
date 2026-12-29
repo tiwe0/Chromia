@@ -1,6 +1,6 @@
 use crate::js_runtime::state::{ConsoleLevel, ConsoleMessage, DomState};
-use deno_core::op2;
 use deno_core::OpState;
+use deno_core::op2;
 
 #[op2(fast)]
 pub fn op_console_log(state: &mut OpState, #[string] msg: String) {

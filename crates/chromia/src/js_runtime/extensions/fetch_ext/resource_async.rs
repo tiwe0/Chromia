@@ -341,8 +341,8 @@ pub async fn op_fetch_resource_async(
             if current_async_resource_gen() != start_gen {
                 return ResourceFetchResult::failed(0, current_url);
             }
-            if matches!(resp.status, 301 | 302 | 303 | 307 | 308) && hop < MAX_RESOURCE_REDIRECTS {
-                if let Some(loc) = resp.headers.get("location") {
+            if matches!(resp.status, 301 | 302 | 303 | 307 | 308) && hop < MAX_RESOURCE_REDIRECTS
+                && let Some(loc) = resp.headers.get("location") {
                     let Some(next_url) = crate::script_runner::resolve_http_url(&current_url, loc)
                     else {
                         return ResourceFetchResult::failed(0, current_url);
@@ -370,7 +370,6 @@ pub async fn op_fetch_resource_async(
                     current_url = next_url;
                     continue;
                 }
-            }
             if resp.body.len() > MAX_RESOURCE_BODY_BYTES {
                 tracing::warn!(url = %resp.url, bytes = resp.body.len(), "[op_fetch_resource_async] body > 16MiB");
                 return ResourceFetchResult::failed(resp.status, resp.url);
@@ -396,8 +395,8 @@ pub async fn op_fetch_resource_async(
 #[cfg(test)]
 mod tests {
     use super::{
-        current_async_resource_gen, is_blob_uri, reset_async_resource_count, sanitize_referer,
-        ResourceKind, ASYNC_RESOURCE_COUNT,
+        ASYNC_RESOURCE_COUNT, ResourceKind, current_async_resource_gen, is_blob_uri,
+        reset_async_resource_count, sanitize_referer,
     };
     use crate::net::csp::Directive;
 

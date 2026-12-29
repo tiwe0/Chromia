@@ -16,8 +16,8 @@
 mod attr_dataset;
 mod element;
 
-use chromia::stealth::presets;
 use chromia::Page;
+use chromia::stealth::presets;
 use serde_json::Value;
 
 pub(crate) async fn page_with_html(html: &str) -> Page {

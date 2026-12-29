@@ -45,11 +45,11 @@ fn chromia_export_idb_cb<'s>(
         .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
     {
         v8::tc_scope!(let tc, scope);
-        if let Some(res) = fn_val.call(tc, global.into(), &[]) {
-            if !tc.has_caught() {
-                rv.set(res);
-                return;
-            }
+        if let Some(res) = fn_val.call(tc, global.into(), &[])
+            && !tc.has_caught()
+        {
+            rv.set(res);
+            return;
         }
     }
     if let Some(s) = v8_str(scope, r#"{"version":1,"databases":[]}"#) {
@@ -68,11 +68,11 @@ fn chromia_import_idb_cb<'s>(
     {
         let input = args.get(0);
         v8::tc_scope!(let tc, scope);
-        if let Some(res) = fn_val.call(tc, global.into(), &[input]) {
-            if !tc.has_caught() {
-                rv.set(res);
-                return;
-            }
+        if let Some(res) = fn_val.call(tc, global.into(), &[input])
+            && !tc.has_caught()
+        {
+            rv.set(res);
+            return;
         }
     }
     rv.set_bool(false);
@@ -84,10 +84,10 @@ fn set_if_missing(
     name: &str,
     val: v8::Local<v8::Value>,
 ) {
-    if let Some(k) = v8_str(scope, name) {
-        if obj.has_own_property(scope, k.into()) != Some(true) {
-            let _ = obj.set(scope, k.into(), val);
-        }
+    if let Some(k) = v8_str(scope, name)
+        && obj.has_own_property(scope, k.into()) != Some(true)
+    {
+        let _ = obj.set(scope, k.into(), val);
     }
 }
 
@@ -165,11 +165,10 @@ pub(super) fn reset_chromia_buffers(scope: &mut v8::PinScope) {
     for name in ["__perfResourceEntries", "__fetchLog", "__cspViolations"] {
         if let Some(arr) =
             get_prop(scope, bo, name).and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
+            && let Some(lk) = v8_str(scope, "length")
         {
-            if let Some(lk) = v8_str(scope, "length") {
-                let z = v8::Integer::new(scope, 0);
-                let _ = arr.set(scope, lk.into(), z.into());
-            }
+            let z = v8::Integer::new(scope, 0);
+            let _ = arr.set(scope, lk.into(), z.into());
         }
     }
 }
@@ -492,34 +491,32 @@ pub(super) fn apply_sab_coi_gate(scope: &mut v8::PinScope, coi: bool) {
         return;
     };
     if coi {
-        if get_prop(scope, global, "SharedArrayBuffer").is_none_or(|v| v.is_undefined()) {
-            if let Some(orig) =
+        if get_prop(scope, global, "SharedArrayBuffer").is_none_or(|v| v.is_undefined())
+            && let Some(orig) =
                 get_private(scope, global, PRIV_ORIG_SAB).filter(|v| v.is_function())
-            {
-                let _ = global.delete(scope, key.into());
-                let _ = global.define_own_property(
-                    scope,
-                    key.into(),
-                    orig,
-                    v8::PropertyAttribute::DONT_ENUM,
-                );
-            }
+        {
+            let _ = global.delete(scope, key.into());
+            let _ = global.define_own_property(
+                scope,
+                key.into(),
+                orig,
+                v8::PropertyAttribute::DONT_ENUM,
+            );
         }
         return;
     }
     let _ = global.delete(scope, key.into());
-    if global.has_own_property(scope, key.into()) == Some(true) {
-        if let Some(g) = v8::Function::builder(sab_undefined_getter)
+    if global.has_own_property(scope, key.into()) == Some(true)
+        && let Some(g) = v8::Function::builder(sab_undefined_getter)
             .length(0)
             .constructor_behavior(v8::ConstructorBehavior::Throw)
             .build(scope)
-        {
-            let mut desc =
-                v8::PropertyDescriptor::new_from_get_set(g.into(), v8::undefined(scope).into());
-            desc.set_enumerable(false);
-            desc.set_configurable(true);
-            let _ = global.define_property(scope, key.into(), &desc);
-        }
+    {
+        let mut desc =
+            v8::PropertyDescriptor::new_from_get_set(g.into(), v8::undefined(scope).into());
+        desc.set_enumerable(false);
+        desc.set_configurable(true);
+        let _ = global.define_property(scope, key.into(), &desc);
     }
 }
 

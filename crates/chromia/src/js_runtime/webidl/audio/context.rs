@@ -8,9 +8,9 @@ use super::nodes::{new_compressor_node, new_destination_node, new_gain_node, new
 use super::read_profile_audio_metrics;
 use super::sources::{new_buffer_source_node, new_oscillator_node, new_scheduled_source_node};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, make_rejected_promise, make_resolved_promise,
+    InterfaceBuilder, delete_private, get_private, make_rejected_promise, make_resolved_promise,
     require_construct_call, set_private, throw_dom_exception, throw_type_error, try_get_opt_f64,
-    v8_str, InterfaceBuilder,
+    v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -286,10 +286,10 @@ fn bac_create_biquad_cb<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(rc) = get_context_state(scope, args.this()) {
-        if let Some(node) = new_biquad_filter_node(scope, args.this(), &rc) {
-            rv.set(node.into());
-        }
+    if let Some(rc) = get_context_state(scope, args.this())
+        && let Some(node) = new_biquad_filter_node(scope, args.this(), &rc)
+    {
+        rv.set(node.into());
     }
 }
 
@@ -410,10 +410,10 @@ fn bac_create_comp_cb<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(rc) = get_context_state(scope, args.this()) {
-        if let Some(node) = new_compressor_node(scope, args.this(), &rc) {
-            rv.set(node.into());
-        }
+    if let Some(rc) = get_context_state(scope, args.this())
+        && let Some(node) = new_compressor_node(scope, args.this(), &rc)
+    {
+        rv.set(node.into());
     }
 }
 
@@ -432,10 +432,10 @@ fn bac_create_osc_cb<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(rc) = get_context_state(scope, args.this()) {
-        if let Some(node) = new_oscillator_node(scope, args.this(), &rc) {
-            rv.set(node.into());
-        }
+    if let Some(rc) = get_context_state(scope, args.this())
+        && let Some(node) = new_oscillator_node(scope, args.this(), &rc)
+    {
+        rv.set(node.into());
     }
 }
 

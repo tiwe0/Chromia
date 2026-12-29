@@ -15,11 +15,12 @@ use super::html_collection::{
 };
 use super::is_v8_array_index;
 use super::node_list::{
-    indexed_enumerator as nl_indexed_enumerator, indexed_getter as nl_indexed_getter,
-    indexed_query as nl_indexed_query, items_of as nl_items_of, PRIV_NL_ITEMS,
+    PRIV_NL_ITEMS, indexed_enumerator as nl_indexed_enumerator,
+    indexed_getter as nl_indexed_getter, indexed_query as nl_indexed_query,
+    items_of as nl_items_of,
 };
 use crate::js_runtime::webidl::builder::{
-    set_private, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom};
 use crate::js_runtime::webidl::dom::forms::{

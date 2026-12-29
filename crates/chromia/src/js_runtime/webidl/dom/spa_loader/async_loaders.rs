@@ -8,9 +8,9 @@ use super::super::document::iframe_doc::add_dynamic_stylesheet;
 use super::super::wrapper::try_node_id;
 use super::ordered_queue::{complete_ordered_script, enqueue_ordered_script};
 use super::{
-    adjust_pending_scripts, current_generation, current_location_href, eval_classic_script,
-    is_current_generation, resolve_url_against_location, SpaLoaderState, OP_FETCH_RESOURCE_ASYNC,
-    PRIV_DYNAMIC_IMPORT_FN,
+    OP_FETCH_RESOURCE_ASYNC, PRIV_DYNAMIC_IMPORT_FN, SpaLoaderState, adjust_pending_scripts,
+    current_generation, current_location_href, eval_classic_script, is_current_generation,
+    resolve_url_against_location,
 };
 use crate::js_runtime::extensions::fetch_ext;
 use crate::js_runtime::webidl::builder::{
@@ -160,10 +160,10 @@ fn get_or_create_dynamic_import_fn<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Function>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_DYNAMIC_IMPORT_FN) {
-        if let Ok(f) = v8::Local::<v8::Function>::try_from(existing) {
-            return Some(f);
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_DYNAMIC_IMPORT_FN)
+        && let Ok(f) = v8::Local::<v8::Function>::try_from(existing)
+    {
+        return Some(f);
     }
     let src = v8_str(scope, "(s) => import(s)")?;
     v8::tc_scope!(let tc, scope);
@@ -236,22 +236,21 @@ fn mod_load_ok_cb<'s>(
     if payload_is_stale(scope, arr, 2) {
         return;
     }
-    let gen = arr
+    let generation = arr
         .get_index(scope, 2)
         .and_then(|v| v.number_value(scope))
         .unwrap_or(-1.0);
     let has_url = arr
         .get_index(scope, 1)
         .is_some_and(|v| v.is_string() && !v.to_rust_string_lossy(scope).is_empty());
-    if has_url {
-        if let Some(el) = arr
+    if has_url
+        && let Some(el) = arr
             .get_index(scope, 0)
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        {
-            fire_script_event(scope, el, "load");
-        }
+    {
+        fire_script_event(scope, el, "load");
     }
-    if is_current_generation(scope, gen) {
+    if is_current_generation(scope, generation) {
         adjust_pending_scripts(scope, -1);
     }
 }
@@ -267,7 +266,7 @@ fn mod_load_err_cb<'s>(
     if payload_is_stale(scope, arr, 2) {
         return;
     }
-    let gen = arr
+    let generation = arr
         .get_index(scope, 2)
         .and_then(|v| v.number_value(scope))
         .unwrap_or(-1.0);
@@ -282,15 +281,14 @@ fn mod_load_err_cb<'s>(
         url.as_str()
     };
     record_script_error(scope, args.get(0), label);
-    if !url.is_empty() {
-        if let Some(el) = arr
+    if !url.is_empty()
+        && let Some(el) = arr
             .get_index(scope, 0)
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        {
-            fire_script_event(scope, el, "error");
-        }
+    {
+        fire_script_event(scope, el, "error");
     }
-    if is_current_generation(scope, gen) {
+    if is_current_generation(scope, generation) {
         adjust_pending_scripts(scope, -1);
     }
 }
@@ -345,11 +343,11 @@ pub(super) fn load_dynamic_module(
     adjust_pending_scripts(scope, 1);
     let recv: v8::Local<v8::Value> = v8::undefined(scope).into();
     v8::tc_scope!(let tc, scope);
-    if let Some(p_val) = import_fn.call(tc, recv, &[spec_v.into()]) {
-        if let Ok(promise) = v8::Local::<v8::Promise>::try_from(p_val) {
-            let _ = promise.then2(tc, on_ok, on_err);
-            return;
-        }
+    if let Some(p_val) = import_fn.call(tc, recv, &[spec_v.into()])
+        && let Ok(promise) = v8::Local::<v8::Promise>::try_from(p_val)
+    {
+        let _ = promise.then2(tc, on_ok, on_err);
+        return;
     }
     adjust_pending_scripts(tc, -1);
 }
@@ -369,12 +367,12 @@ fn async_script_res_cb<'s>(
     if payload_is_stale(scope, arr, 2) {
         return;
     }
-    let gen = arr
+    let generation = arr
         .get_index(scope, 2)
         .and_then(|v| v.number_value(scope))
         .unwrap_or(-1.0);
     drain_and_dispatch_csp_violations(scope);
-    if !is_current_generation(scope, gen) {
+    if !is_current_generation(scope, generation) {
         return;
     }
     let Some(el) = arr
@@ -390,13 +388,13 @@ fn async_script_res_cb<'s>(
         .unwrap_or_default();
     if let Some(code) = parse_resource_result(scope, args.get(0)) {
         eval_classic_script(scope, el, &code, &url);
-        if is_current_generation(scope, gen) {
+        if is_current_generation(scope, generation) {
             fire_script_event(scope, el, "load");
         }
     } else {
         fire_script_event(scope, el, "error");
     }
-    if is_current_generation(scope, gen) {
+    if is_current_generation(scope, generation) {
         adjust_pending_scripts(scope, -1);
     }
 }
@@ -412,12 +410,12 @@ fn async_script_fail_cb<'s>(
     if payload_is_stale(scope, arr, 2) {
         return;
     }
-    let gen = arr
+    let generation = arr
         .get_index(scope, 2)
         .and_then(|v| v.number_value(scope))
         .unwrap_or(-1.0);
     drain_and_dispatch_csp_violations(scope);
-    if !is_current_generation(scope, gen) {
+    if !is_current_generation(scope, generation) {
         return;
     }
     if let Some(el) = arr
@@ -426,7 +424,7 @@ fn async_script_fail_cb<'s>(
     {
         fire_script_event(scope, el, "error");
     }
-    if is_current_generation(scope, gen) {
+    if is_current_generation(scope, generation) {
         adjust_pending_scripts(scope, -1);
     }
 }
@@ -519,12 +517,12 @@ pub(super) fn run_async_classic_script(
 
     // Ordered dynamic script (`script.async === false`): fetch immediately in
     // parallel over HTTP/2, execute strictly in DOM insertion order.
-    let Some((slot_id, gen)) = enqueue_ordered_script(scope, script_el, full_url) else {
+    let Some((slot_id, generation)) = enqueue_ordered_script(scope, script_el, full_url) else {
         fire_script_event(scope, script_el, "error");
         return;
     };
     let slot_v: v8::Local<v8::Value> = v8::Number::new(scope, slot_id as f64).into();
-    let gen_v: v8::Local<v8::Value> = v8::Number::new(scope, gen as f64).into();
+    let gen_v: v8::Local<v8::Value> = v8::Number::new(scope, generation as f64).into();
     let data = v8::Array::new_with_elements(scope, &[slot_v, gen_v]);
     let (Some(on_res), Some(on_fail)) = (
         v8::Function::builder(ordered_script_res_cb)
@@ -538,7 +536,7 @@ pub(super) fn run_async_classic_script(
             .constructor_behavior(v8::ConstructorBehavior::Throw)
             .build(scope),
     ) else {
-        complete_ordered_script(scope, slot_id, gen, Err(()));
+        complete_ordered_script(scope, slot_id, generation, Err(()));
         return;
     };
     if let Some(promise) = invoke_resource_async(scope, full_url, &referer, "script", nonce) {
@@ -546,7 +544,7 @@ pub(super) fn run_async_classic_script(
         let _ = promise.then2(tc, on_res, on_fail);
         return;
     }
-    complete_ordered_script(scope, slot_id, gen, Err(()));
+    complete_ordered_script(scope, slot_id, generation, Err(()));
 }
 
 // ---------------------------------------------------------------------------
@@ -564,12 +562,12 @@ fn css_res_cb<'s>(
     if payload_is_stale(scope, arr, 1) {
         return;
     }
-    let gen = arr
+    let generation = arr
         .get_index(scope, 1)
         .and_then(|v| v.number_value(scope))
         .unwrap_or(-1.0);
     drain_and_dispatch_csp_violations(scope);
-    if !is_current_generation(scope, gen) {
+    if !is_current_generation(scope, generation) {
         return;
     }
     let Some(link_el) = arr
@@ -581,7 +579,7 @@ fn css_res_cb<'s>(
     };
     let Some(css) = parse_resource_result(scope, args.get(0)) else {
         fire_script_event(scope, link_el, "error");
-        if is_current_generation(scope, gen) {
+        if is_current_generation(scope, generation) {
             adjust_pending_scripts(scope, -1);
         }
         return;
@@ -625,7 +623,7 @@ fn css_res_cb<'s>(
         }
     }
     fire_script_event(scope, link_el, "load");
-    if is_current_generation(scope, gen) {
+    if is_current_generation(scope, generation) {
         adjust_pending_scripts(scope, -1);
     }
 }
@@ -641,12 +639,12 @@ fn css_fail_cb<'s>(
     if payload_is_stale(scope, arr, 1) {
         return;
     }
-    let gen = arr
+    let generation = arr
         .get_index(scope, 1)
         .and_then(|v| v.number_value(scope))
         .unwrap_or(-1.0);
     drain_and_dispatch_csp_violations(scope);
-    if !is_current_generation(scope, gen) {
+    if !is_current_generation(scope, generation) {
         return;
     }
     if let Some(link_el) = arr
@@ -655,7 +653,7 @@ fn css_fail_cb<'s>(
     {
         fire_script_event(scope, link_el, "error");
     }
-    if is_current_generation(scope, gen) {
+    if is_current_generation(scope, generation) {
         adjust_pending_scripts(scope, -1);
     }
 }

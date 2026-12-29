@@ -2,16 +2,16 @@
 //! `[SameObject]` `document.styleSheets` cache.
 
 use super::rules::{new_css_rule_list, parse_rules_from_css, set_rule_list_items};
-use super::stylesheets::{new_doc_stylesheet, StyleSheetState};
+use super::stylesheets::{StyleSheetState, new_doc_stylesheet};
 use crate::dom::NodeId;
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, make_array_iterator, set_private, throw_type_error,
-    InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, make_array_iterator, set_private,
+    throw_type_error,
 };
 use crate::js_runtime::webidl::dom::wrap_node;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -138,10 +138,10 @@ fn get_or_create_node_sheet_map<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     ssl: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Map> {
-    if let Some(existing) = get_private(scope, ssl, PRIV_SSL_NODE_SHEETS) {
-        if let Ok(map) = v8::Local::<v8::Map>::try_from(existing) {
-            return map;
-        }
+    if let Some(existing) = get_private(scope, ssl, PRIV_SSL_NODE_SHEETS)
+        && let Ok(map) = v8::Local::<v8::Map>::try_from(existing)
+    {
+        return map;
     }
     let fresh = v8::Map::new(scope);
     set_private(scope, ssl, PRIV_SSL_NODE_SHEETS, fresh.into());
@@ -170,18 +170,16 @@ fn get_or_create_doc_sheet<'s>(
                 set_private(scope, ssl, PRIV_SSL_SHEETS, fresh.into());
                 fresh
             };
-            if let Some(existing) = cache.get_index(scope, main_idx as u32) {
-                if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-                    if let Some(rc) = WebIdlStore::clone_rc::<StyleSheetState>(
-                        scope,
-                        obj.into(),
-                        InterfaceId::CssStyleSheet,
-                    ) {
-                        if rc.borrow().doc_index == Some(main_idx) {
-                            return Some(obj);
-                        }
-                    }
-                }
+            if let Some(existing) = cache.get_index(scope, main_idx as u32)
+                && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+                && let Some(rc) = WebIdlStore::clone_rc::<StyleSheetState>(
+                    scope,
+                    obj.into(),
+                    InterfaceId::CssStyleSheet,
+                )
+                && rc.borrow().doc_index == Some(main_idx)
+            {
+                return Some(obj);
             }
             let sheet_obj = new_doc_stylesheet(scope, main_idx)?;
             let _ = cache.set_index(scope, main_idx as u32, sheet_obj.into());
@@ -231,10 +229,10 @@ pub(super) fn get_or_create_document_stylesheets<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_DOC_STYLESHEETS) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_DOC_STYLESHEETS)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let list = WebIdlStore::new_instance(
         scope,
@@ -257,10 +255,10 @@ pub(super) fn get_or_create_document_stylesheets_for_doc<'s>(
     if doc_id == NodeId::DOCUMENT.to_raw() {
         return get_or_create_document_stylesheets(scope);
     }
-    if let Some(existing) = get_private(scope, doc_obj, PRIV_DOC_STYLESHEETS) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, doc_obj, PRIV_DOC_STYLESHEETS)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let list = WebIdlStore::new_instance(
         scope,

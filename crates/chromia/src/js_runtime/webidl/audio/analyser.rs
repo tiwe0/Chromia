@@ -3,13 +3,13 @@
 
 use super::buffer::write_f32_array;
 use super::nodes::{
-    apply_node_options, require_audio_context, try_get_opt_finite_f64, AudioNodeState, NodeExtra,
-    PRIV_NODE_CONTEXT,
+    AudioNodeState, NodeExtra, PRIV_NODE_CONTEXT, apply_node_options, require_audio_context,
+    try_get_opt_finite_f64,
 };
 use crate::js_runtime::extensions::audio_ext::analyser_freq_data_f32;
 use crate::js_runtime::webidl::builder::{
-    require_construct_call, set_private, throw_dom_exception, throw_type_error, try_get_opt_u32,
-    InterfaceBuilder,
+    InterfaceBuilder, require_construct_call, set_private, throw_dom_exception, throw_type_error,
+    try_get_opt_u32,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -181,10 +181,9 @@ fn analyser_fft_size_get<'s>(
         scope,
         args.this().into(),
         InterfaceId::AnalyserNode,
-    ) {
-        if let NodeExtra::Analyser { fft_size, .. } = rc.borrow().extra {
-            rv.set_uint32(fft_size);
-        }
+    ) && let NodeExtra::Analyser { fft_size, .. } = rc.borrow().extra
+    {
+        rv.set_uint32(fft_size);
     }
 }
 
@@ -208,16 +207,14 @@ fn analyser_fft_size_set<'s>(
         scope,
         args.this().into(),
         InterfaceId::AnalyserNode,
-    ) {
-        if let NodeExtra::Analyser {
-            ref mut fft_size,
-            ref mut prev_mags,
-            ..
-        } = rc.borrow_mut().extra
-        {
-            *fft_size = n;
-            *prev_mags = None;
-        }
+    ) && let NodeExtra::Analyser {
+        ref mut fft_size,
+        ref mut prev_mags,
+        ..
+    } = rc.borrow_mut().extra
+    {
+        *fft_size = n;
+        *prev_mags = None;
     }
 }
 
@@ -230,10 +227,9 @@ fn analyser_bin_count_get<'s>(
         scope,
         args.this().into(),
         InterfaceId::AnalyserNode,
-    ) {
-        if let NodeExtra::Analyser { fft_size, .. } = rc.borrow().extra {
-            rv.set_uint32(fft_size / 2);
-        }
+    ) && let NodeExtra::Analyser { fft_size, .. } = rc.borrow().extra
+    {
+        rv.set_uint32(fft_size / 2);
     }
 }
 
@@ -246,10 +242,9 @@ fn analyser_min_db_get<'s>(
         scope,
         args.this().into(),
         InterfaceId::AnalyserNode,
-    ) {
-        if let NodeExtra::Analyser { min_decibels, .. } = rc.borrow().extra {
-            rv.set_double(min_decibels);
-        }
+    ) && let NodeExtra::Analyser { min_decibels, .. } = rc.borrow().extra
+    {
+        rv.set_double(min_decibels);
     }
 }
 
@@ -307,10 +302,9 @@ fn analyser_max_db_get<'s>(
         scope,
         args.this().into(),
         InterfaceId::AnalyserNode,
-    ) {
-        if let NodeExtra::Analyser { max_decibels, .. } = rc.borrow().extra {
-            rv.set_double(max_decibels);
-        }
+    ) && let NodeExtra::Analyser { max_decibels, .. } = rc.borrow().extra
+    {
+        rv.set_double(max_decibels);
     }
 }
 
@@ -368,10 +362,9 @@ fn analyser_smoothing_get<'s>(
         scope,
         args.this().into(),
         InterfaceId::AnalyserNode,
-    ) {
-        if let NodeExtra::Analyser { smoothing, .. } = rc.borrow().extra {
-            rv.set_double(smoothing);
-        }
+    ) && let NodeExtra::Analyser { smoothing, .. } = rc.borrow().extra
+    {
+        rv.set_double(smoothing);
     }
 }
 
@@ -402,13 +395,11 @@ fn analyser_smoothing_set<'s>(
         scope,
         args.this().into(),
         InterfaceId::AnalyserNode,
-    ) {
-        if let NodeExtra::Analyser {
-            ref mut smoothing, ..
-        } = rc.borrow_mut().extra
-        {
-            *smoothing = n;
-        }
+    ) && let NodeExtra::Analyser {
+        ref mut smoothing, ..
+    } = rc.borrow_mut().extra
+    {
+        *smoothing = n;
     }
 }
 
@@ -426,19 +417,19 @@ fn compute_analyser_float_freq(rc: &Rc<RefCell<AudioNodeState>>) -> (Vec<f32>, f
         return (Vec::new(), -100.0, -30.0);
     };
     let bins = (fft_size / 2) as usize;
-    if let Some(td) = time_domain {
-        if td.len() >= fft_size as usize {
-            let (mags, db) = analyser_freq_data_f32(
-                td,
-                fft_size as usize,
-                smoothing as f32,
-                prev_mags.as_deref(),
-                min_decibels as f32,
-                max_decibels as f32,
-            );
-            *prev_mags = Some(mags);
-            return (db, min_decibels, max_decibels);
-        }
+    if let Some(td) = time_domain
+        && td.len() >= fft_size as usize
+    {
+        let (mags, db) = analyser_freq_data_f32(
+            td,
+            fft_size as usize,
+            smoothing as f32,
+            prev_mags.as_deref(),
+            min_decibels as f32,
+            max_decibels as f32,
+        );
+        *prev_mags = Some(mags);
+        return (db, min_decibels, max_decibels);
     }
     (vec![min_decibels as f32; bins], min_decibels, max_decibels)
 }

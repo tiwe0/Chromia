@@ -12,11 +12,11 @@ pub use instances::*;
 pub use profiles::*;
 pub use tabs::*;
 
-use crate::error::{redact_proxy_urls_in_text, ApiError, ApiJson};
+use crate::error::{ApiError, ApiJson, redact_proxy_urls_in_text};
 use crate::types::HealthResponse;
 use crate::{AppState, SERVER_VERSION};
-use axum::extract::State;
 use axum::Json;
+use axum::extract::State;
 use chromia::net::proxy::ProxyConfig;
 use chromia::stealth::generator::{GeneratedFingerprint, GeneratorConstraints};
 
@@ -32,6 +32,7 @@ pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
         active_instances,
         max_instances: state.instances.max_instances(),
         debug_enabled: cfg!(feature = "debug"),
+        default_proxy: state.default_proxy().map(ProxyConfig::redacted_url),
     })
 }
 

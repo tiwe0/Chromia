@@ -6,11 +6,11 @@
 //! use safe V8 element / `copy_contents` APIs (V8 158 resizable-buffer safe).
 
 use crate::js_runtime::webidl::builder::{
-    get_private, require_construct_call, set_private, throw_dom_exception, throw_type_error,
-    to_rust_string, try_get_opt_f64, try_get_opt_i32, try_get_prop, InterfaceBuilder,
+    InterfaceBuilder, get_private, require_construct_call, set_private, throw_dom_exception,
+    throw_type_error, to_rust_string, try_get_opt_f64, try_get_opt_i32, try_get_prop,
 };
 use crate::js_runtime::webidl::events::{
-    current_timestamp, parse_event_init, EventExtra, EventState,
+    EventExtra, EventState, current_timestamp, parse_event_init,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -61,7 +61,9 @@ pub(crate) fn validate_audio_buffer_params(
     if length <= 0 {
         throw_dom_exception(
             scope,
-            &format!("{ctx_msg}: The number of frames provided ({length}) is less than or equal to the minimum bound (0)."),
+            &format!(
+                "{ctx_msg}: The number of frames provided ({length}) is less than or equal to the minimum bound (0)."
+            ),
             "NotSupportedError",
         );
         return None;
@@ -69,7 +71,9 @@ pub(crate) fn validate_audio_buffer_params(
     if !(1..=32).contains(&channels) {
         throw_dom_exception(
             scope,
-            &format!("{ctx_msg}: The number of channels provided ({channels}) is outside the range [1, 32]."),
+            &format!(
+                "{ctx_msg}: The number of channels provided ({channels}) is outside the range [1, 32]."
+            ),
             "NotSupportedError",
         );
         return None;
@@ -77,7 +81,9 @@ pub(crate) fn validate_audio_buffer_params(
     if !sample_rate.is_finite() || !(3_000.0..=768_000.0).contains(&sample_rate) {
         throw_dom_exception(
             scope,
-            &format!("{ctx_msg}: The sample rate provided ({sample_rate}) is outside the range [3000, 768000]."),
+            &format!(
+                "{ctx_msg}: The sample rate provided ({sample_rate}) is outside the range [3000, 768000]."
+            ),
             "NotSupportedError",
         );
         return None;

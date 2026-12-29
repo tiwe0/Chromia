@@ -7,8 +7,8 @@ use std::cmp::Ordering;
 use deno_core::v8;
 
 use super::cursor::{
-    step_cursor_and_schedule, IdbCursorState, PRIV_CUR_KEY, PRIV_CUR_PRIMARY, PRIV_CUR_REQ,
-    PRIV_CUR_SOURCE, PRIV_CUR_TX, PRIV_CUR_VALUE,
+    IdbCursorState, PRIV_CUR_KEY, PRIV_CUR_PRIMARY, PRIV_CUR_REQ, PRIV_CUR_SOURCE, PRIV_CUR_TX,
+    PRIV_CUR_VALUE, step_cursor_and_schedule,
 };
 use super::key::v8_to_idb_key;
 use super::object_store::write_record_into_store;
@@ -17,7 +17,7 @@ use super::state::with_idb_mut;
 use super::transaction::{ensure_tx_active, ensure_tx_writable};
 use super::value_codec::ensure_store_hydrated;
 use crate::js_runtime::webidl::builder::{
-    get_private, throw_dom_exception, throw_type_error, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, throw_dom_exception, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -30,11 +30,11 @@ fn cur_get_source<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_CUR_SOURCE) {
-        if !v.is_undefined() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_CUR_SOURCE)
+        && !v.is_undefined()
+    {
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }
@@ -82,11 +82,11 @@ fn cur_get_request<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_CUR_REQ) {
-        if !v.is_undefined() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_CUR_REQ)
+        && !v.is_undefined()
+    {
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }
@@ -210,7 +210,7 @@ fn cur_continue<'s>(
             );
             return;
         }
-        if let (Some(ref tk), Some(ref cur_k)) = (&target_key, &st.position_key) {
+        if let (Some(tk), Some(cur_k)) = (&target_key, &st.position_key) {
             let bad = if st.direction.is_reverse() {
                 tk.cmp(cur_k) != Ordering::Less
             } else {
@@ -303,7 +303,7 @@ fn cur_continue_primary_key<'s>(
             );
             return;
         }
-        if let (Some(ref cur_k), Some(ref cur_pk)) = (&st.position_key, &st.position_primary) {
+        if let (Some(cur_k), Some(cur_pk)) = (&st.position_key, &st.position_primary) {
             let k_ord = target_key.cmp(cur_k);
             let bad = if st.direction.is_reverse() {
                 k_ord == Ordering::Greater

@@ -11,8 +11,8 @@
 
 #![cfg(feature = "webgl-render")]
 
-use chromia::stealth;
 use chromia::Page;
+use chromia::stealth;
 
 fn html(body: &str) -> String {
     format!(

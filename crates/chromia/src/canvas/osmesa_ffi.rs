@@ -14,7 +14,7 @@ use std::os::raw::{c_char, c_int, c_void};
 pub const OSMESA_RGBA: u32 = 0x1908;
 pub const GL_UNSIGNED_BYTE: u32 = 0x1401;
 
-extern "C" {
+unsafe extern "C" {
     pub fn OSMesaCreateContextExt(
         format: u32,
         depth_bits: c_int,

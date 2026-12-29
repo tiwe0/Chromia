@@ -7,8 +7,8 @@
 //! BeCAPTCHA-Mouse benchmarks against.
 
 use crate::stealth::BehaviorProfile;
-use deno_core::op2;
 use deno_core::OpState;
+use deno_core::op2;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use serde::Serialize;

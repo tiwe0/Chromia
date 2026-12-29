@@ -8,7 +8,7 @@ use super::shared::{
     reject_dom_error, reject_type_error, resolve_undef, resolve_val, with_profile,
 };
 use crate::js_runtime::webidl::builder::{
-    get_prop, make_rejected_promise, throw_type_error, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_prop, make_rejected_promise, throw_type_error, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -206,10 +206,10 @@ fn cc_create<'s>(
         v8::tc_scope!(let tc, scope);
         let res = try_get_prop(tc, opts, "publicKey");
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }
@@ -248,19 +248,19 @@ fn cc_get<'s>(
             v8::tc_scope!(let tc, scope);
             let id_v = try_get_prop(tc, opts, "identity");
             if tc.has_caught() {
-                if let Some(exc) = tc.exception() {
-                    if let Some(p) = make_rejected_promise(tc, exc) {
-                        rv.set(p.into());
-                    }
+                if let Some(exc) = tc.exception()
+                    && let Some(p) = make_rejected_promise(tc, exc)
+                {
+                    rv.set(p.into());
                 }
                 return;
             }
             let pk_v = try_get_prop(tc, opts, "publicKey");
             if tc.has_caught() {
-                if let Some(exc) = tc.exception() {
-                    if let Some(p) = make_rejected_promise(tc, exc) {
-                        rv.set(p.into());
-                    }
+                if let Some(exc) = tc.exception()
+                    && let Some(p) = make_rejected_promise(tc, exc)
+                {
+                    rv.set(p.into());
                 }
                 return;
             }

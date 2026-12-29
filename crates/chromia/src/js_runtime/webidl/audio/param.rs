@@ -3,7 +3,7 @@
 
 use super::context::ContextState;
 use crate::js_runtime::webidl::builder::{
-    throw_range_error, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, throw_range_error, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -170,14 +170,14 @@ fn param_automation_rate_set<'s>(
     let Some(s) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    if s == "a-rate" || s == "k-rate" {
-        if let Some(rc) = WebIdlStore::clone_rc::<AudioParamState>(
+    if (s == "a-rate" || s == "k-rate")
+        && let Some(rc) = WebIdlStore::clone_rc::<AudioParamState>(
             scope,
             args.this().into(),
             InterfaceId::AudioParam,
-        ) {
-            rc.borrow_mut().automation_rate = s;
-        }
+        )
+    {
+        rc.borrow_mut().automation_rate = s;
     }
 }
 

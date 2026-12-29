@@ -4,9 +4,9 @@
 //! Wave 4 stream interfaces.
 
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, make_rejected_promise, make_resolved_promise, require_construct_call,
-    set_private, throw_range_error, throw_type_error, try_get_opt_f64, try_get_prop, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, make_rejected_promise, make_resolved_promise,
+    require_construct_call, set_private, throw_range_error, throw_type_error, try_get_opt_f64,
+    try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -354,10 +354,10 @@ fn get_or_create_realm_size_fn<'s>(
     cb: impl v8::MapFnTo<v8::FunctionCallback>,
 ) -> Option<v8::Local<'s, v8::Function>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, priv_key) {
-        if let Ok(f) = v8::Local::<v8::Function>::try_from(existing) {
-            return Some(f);
-        }
+    if let Some(existing) = get_private(scope, global, priv_key)
+        && let Ok(f) = v8::Local::<v8::Function>::try_from(existing)
+    {
+        return Some(f);
     }
     let f = v8::Function::builder(cb)
         .length(len)
@@ -406,10 +406,10 @@ fn cache_promise_ctor(scope: &mut v8::PinScope) {
     if get_private(scope, global, PRIV_ORIG_PROMISE).is_some_and(|v| v.is_function()) {
         return;
     }
-    if let Some(p) = get_prop(scope, global, "Promise") {
-        if p.is_function() {
-            set_private(scope, global, PRIV_ORIG_PROMISE, p);
-        }
+    if let Some(p) = get_prop(scope, global, "Promise")
+        && p.is_function()
+    {
+        set_private(scope, global, PRIV_ORIG_PROMISE, p);
     }
 }
 
@@ -477,12 +477,11 @@ pub(crate) fn reject_deferred(
         let undef = v8::undefined(scope).into();
         let _ = reject_fn.call(scope, undef, &[reason]);
     }
-    if mark_handled {
-        if let Some(pval) = arr.get_index(scope, 0) {
-            if let Ok(p) = v8::Local::<v8::Promise>::try_from(pval) {
-                p.mark_as_handled();
-            }
-        }
+    if mark_handled
+        && let Some(pval) = arr.get_index(scope, 0)
+        && let Ok(p) = v8::Local::<v8::Promise>::try_from(pval)
+    {
+        p.mark_as_handled();
     }
 }
 

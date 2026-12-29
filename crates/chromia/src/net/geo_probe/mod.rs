@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::net::HttpClient;
 use crate::stealth::StealthProfile;
 
-pub use locales::{fallback_locale, lookup_country_locale, CountryLocale};
+pub use locales::{CountryLocale, fallback_locale, lookup_country_locale};
 pub use parser::{is_valid_iana_timezone, parse_geo_response};
 
 /// Default lightweight HTTPS JSON endpoints tried in order when probing an

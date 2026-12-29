@@ -10,14 +10,29 @@
 //! - Worker scope isolation (`History`/`Location`/`Storage`/`StorageEvent` absent)
 //! - Cyclic JS reference GC reclamation (zero `v8::Global` leaks)
 
-use chromia::dom::Dom;
-use chromia::js_runtime::native_fns::create_child_realm;
-use chromia::js_runtime::runtime::{create_worker_runtime, BrowserRuntimeOptions};
-use chromia::js_runtime::BrowserJsRuntime;
-use chromia::stealth::presets;
 use chromia::Page;
+use chromia::dom::Dom;
+use chromia::js_runtime::BrowserJsRuntime;
+use chromia::js_runtime::native_fns::create_child_realm;
+use chromia::js_runtime::runtime::{BrowserRuntimeOptions, create_worker_runtime};
+use chromia::stealth::presets;
 use deno_core::v8;
 use serde_json::Value;
+
+fn assert_illegal_ctor_and_brand(v: &Value) {
+    assert!(
+        v["ctorErr"]
+            .as_str()
+            .unwrap()
+            .contains("Illegal constructor")
+    );
+    assert!(
+        v["brandErr"]
+            .as_str()
+            .unwrap()
+            .contains("Illegal invocation")
+    );
+}
 
 async fn page_at(url: &str) -> Page {
     Page::from_html_with_url(
@@ -165,14 +180,7 @@ async fn storage_native_descriptors_interceptors_and_quota() {
     assert_eq!(v["ssInstanceOf"], true);
     assert_eq!(v["sameIdentity"], true);
     assert_eq!(v["tag"], "[object Storage]");
-    assert!(v["ctorErr"]
-        .as_str()
-        .unwrap()
-        .contains("Illegal constructor"));
-    assert!(v["brandErr"]
-        .as_str()
-        .unwrap()
-        .contains("Illegal invocation"));
+    assert_illegal_ctor_and_brand(&v);
     assert_eq!(v["winLsHasGet"], true);
     assert_eq!(v["winSsHasGet"], true);
     assert_eq!(v["setItemNative"], true);
@@ -382,14 +390,7 @@ async fn history_native_stack_cloning_url_sync_and_warm_reset() {
 
     assert_eq!(v["isInstance"], true);
     assert_eq!(v["tag"], "[object History]");
-    assert!(v["ctorErr"]
-        .as_str()
-        .unwrap()
-        .contains("Illegal constructor"));
-    assert!(v["brandErr"]
-        .as_str()
-        .unwrap()
-        .contains("Illegal invocation"));
+    assert_illegal_ctor_and_brand(&v);
     assert_eq!(v["argErr"], "TypeError");
     assert_eq!(v["pushLen"], 2);
     assert_eq!(v["replaceLen"], 2);
@@ -507,14 +508,7 @@ async fn location_unforgeable_chrome_layout_parsing_and_nav_signal() {
 
     assert_eq!(v["isInstance"], true);
     assert_eq!(v["tag"], "[object Location]");
-    assert!(v["ctorErr"]
-        .as_str()
-        .unwrap()
-        .contains("Illegal constructor"));
-    assert!(v["brandErr"]
-        .as_str()
-        .unwrap()
-        .contains("Illegal invocation"));
+    assert_illegal_ctor_and_brand(&v);
     assert_eq!(v["protoKeys"], serde_json::json!(["constructor"]));
     assert_eq!(v["hrefUnforgeable"], true);
     assert_eq!(v["assignUnforgeable"], true);

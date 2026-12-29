@@ -6,9 +6,9 @@
 use deno_core::v8;
 
 use super::arena_ops::{
-    collect_custom_elements, element_matches_selector, is_in_active_document, is_svg_tag,
-    mark_layout_dirty, parse_html_fragment_nodes, query_selector_in_root,
-    replace_children_with_html, subtree_contains_tag, with_dom, with_dom_mut, HTML_NS, SVG_NS,
+    HTML_NS, SVG_NS, collect_custom_elements, element_matches_selector, is_in_active_document,
+    is_svg_tag, mark_layout_dirty, parse_html_fragment_nodes, query_selector_in_root,
+    replace_children_with_html, subtree_contains_tag, with_dom, with_dom_mut,
 };
 use super::custom_elements;
 use super::document::iframe_doc::{
@@ -69,10 +69,8 @@ fn notify_html_inserted(scope: &mut v8::PinScope, inserted_ids: &[u32]) {
                 custom_elements::lifecycle::notify_connected(scope, el);
             }
         }
-        if has_iframe {
-            if let Some(obj) = wrap_node(scope, id) {
-                iframe_realm::register_appended_iframes(scope, obj);
-            }
+        if has_iframe && let Some(obj) = wrap_node(scope, id) {
+            iframe_realm::register_appended_iframes(scope, obj);
         }
     }
     notify_iframe_tree_inserted(scope, inserted_ids);
@@ -468,7 +466,9 @@ pub(super) fn el_query_selector<'s>(
         },
         Some(Err(e)) => throw_dom_exception(
             scope,
-            &format!("Failed to execute 'querySelector' on 'Element': '{sel}' is not a valid selector ({e})."),
+            &format!(
+                "Failed to execute 'querySelector' on 'Element': '{sel}' is not a valid selector ({e})."
+            ),
             "SyntaxError",
         ),
         None => rv.set_null(),
@@ -498,7 +498,9 @@ pub(super) fn el_query_selector_all<'s>(
         }
         Some(Err(e)) => throw_dom_exception(
             scope,
-            &format!("Failed to execute 'querySelectorAll' on 'Element': '{sel}' is not a valid selector ({e})."),
+            &format!(
+                "Failed to execute 'querySelectorAll' on 'Element': '{sel}' is not a valid selector ({e})."
+            ),
             "SyntaxError",
         ),
         None => {
@@ -547,7 +549,9 @@ pub(super) fn el_closest<'s>(
         Err(e) => {
             throw_dom_exception(
                 scope,
-                &format!("Failed to execute 'closest' on 'Element': '{sel}' is not a valid selector ({e:?})."),
+                &format!(
+                    "Failed to execute 'closest' on 'Element': '{sel}' is not a valid selector ({e:?})."
+                ),
                 "SyntaxError",
             );
             return;
@@ -562,10 +566,10 @@ pub(super) fn el_closest<'s>(
         let mut cur = Some(NodeId::from_raw(nid));
         for _ in 0..10_000 {
             let Some(cid) = cur else { break };
-            if let Some(el) = DomElement::with_scope_mode(dom, cid, scope_mode) {
-                if matches_any(&el, &selectors) {
-                    return Some(cid.to_raw());
-                }
+            if let Some(el) = DomElement::with_scope_mode(dom, cid, scope_mode)
+                && matches_any(&el, &selectors)
+            {
+                return Some(cid.to_raw());
             }
             cur = dom.get(cid).and_then(|n| n.parent);
         }
@@ -601,10 +605,10 @@ fn walk_descendant_elements(
         let Some(node) = dom.get(nid) else {
             continue;
         };
-        if let Some(el) = node.as_element() {
-            if predicate(el) {
-                out.push(nid.to_raw());
-            }
+        if let Some(el) = node.as_element()
+            && predicate(el)
+        {
+            out.push(nid.to_raw());
         }
         let mut child = node.last_child;
         while let Some(cid) = child {
@@ -658,11 +662,7 @@ pub(super) fn el_get_elements_by_tag_name_ns<'s>(
         let Some(s) = to_rust_string(scope, ns_arg) else {
             return;
         };
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
-        }
+        if s.is_empty() { None } else { Some(s) }
     };
     let Some(local) = to_rust_string(scope, args.get(1)) else {
         return;

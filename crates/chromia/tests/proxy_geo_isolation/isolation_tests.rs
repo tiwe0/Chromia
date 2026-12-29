@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use chromia::host::{CreateInstanceRequest, InstanceManager};
-use chromia::net::geo_probe::{probe_geo, GeoProbeConfig};
 use chromia::net::HttpClient;
+use chromia::net::geo_probe::{GeoProbeConfig, probe_geo};
 use chromia::stealth::presets;
 
 use crate::mock_proxies::{

@@ -1,7 +1,7 @@
 use crate::dom::Dom;
 use crate::event_loop::{BrowserEventLoop, IdleReason};
 use crate::iframe;
-use crate::js_runtime::{runtime::BrowserRuntimeOptions, BrowserJsRuntime};
+use crate::js_runtime::{BrowserJsRuntime, runtime::BrowserRuntimeOptions};
 use crate::script_runner;
 use crate::stylesheet_collector;
 use std::time::Duration;
@@ -246,10 +246,9 @@ fn is_awswaf_challenge(html: &str) -> bool {
 /// matches `example.com`). When several entries match, the longest suffix
 /// wins, so a more specific override takes precedence. Returns the 15 s
 /// baseline when the variable is unset, empty, or has no matching entry.
-fn host_budget_default_ms(host: Option<&str>) -> u64 {
+fn host_budget_default_ms_from(host: Option<&str>, spec: Option<&str>) -> u64 {
     const BASELINE_MS: u64 = 15_000;
-    let Some(host) = host else { return BASELINE_MS };
-    let Ok(spec) = std::env::var("CHROMIA_HOST_BUDGET_MS") else {
+    let (Some(host), Some(spec)) = (host, spec) else {
         return BASELINE_MS;
     };
     spec.split(',')
@@ -261,6 +260,13 @@ fn host_budget_default_ms(host: Option<&str>) -> u64 {
         })
         .max_by_key(|(suffix_len, _)| *suffix_len)
         .map_or(BASELINE_MS, |(_, ms)| ms)
+}
+
+fn host_budget_default_ms(host: Option<&str>) -> u64 {
+    host_budget_default_ms_from(
+        host,
+        std::env::var("CHROMIA_HOST_BUDGET_MS").ok().as_deref(),
+    )
 }
 
 /// Geo country-selection splash follow (e.g. bestbuy "Best Buy
@@ -300,14 +306,13 @@ fn geo_country_splash_target(body: &str, current_url: &str) -> Option<String> {
         };
         let href = body[start..start + rel_end].replace("&amp;", "&");
         idx = start + rel_end + 1;
-        if let Ok(u) = cur.join(&href) {
-            if u.host_str() == Some(cur_host)
-                && u.path() == "/"
-                && u.query().is_some()
-                && u.as_str() != cur.as_str()
-            {
-                return Some(u.to_string());
-            }
+        if let Ok(u) = cur.join(&href)
+            && u.host_str() == Some(cur_host)
+            && u.path() == "/"
+            && u.query().is_some()
+            && u.as_str() != cur.as_str()
+        {
+            return Some(u.to_string());
         }
     }
     None
@@ -1366,13 +1371,13 @@ impl Page {
         if let Some(v) = resp.headers.get("cf-mitigated") {
             eprintln!("[challenge-detect] managed-mitigated {} on {}", v, resp.url);
         }
-        if let Some(v) = resp.headers.get("cf-ray") {
-            if matches!(resp.status, 403 | 429 | 498 | 503) {
-                eprintln!(
-                    "[challenge-detect] managed cf-ray={} status={} on {}",
-                    v, resp.status, resp.url
-                );
-            }
+        if let Some(v) = resp.headers.get("cf-ray")
+            && matches!(resp.status, 403 | 429 | 498 | 503)
+        {
+            eprintln!(
+                "[challenge-detect] managed cf-ray={} status={} on {}",
+                v, resp.status, resp.url
+            );
         }
         if let Some(v) = resp.headers.get("x-iinfo") {
             eprintln!("[challenge-detect] edge-vendor-a {} on {}", v, resp.url);
@@ -1776,8 +1781,8 @@ impl Page {
                     return None;
                 }
                 let full_url = Self::resolve_url(&resp_url, src)?;
-                if let Ok(parsed_url) = url::Url::parse(&full_url) {
-                    if crate::js_runtime::extensions::fetch_ext::check_csp(
+                if let Ok(parsed_url) = url::Url::parse(&full_url)
+                    && crate::js_runtime::extensions::fetch_ext::check_csp(
                         crate::net::csp::Directive::ScriptSrcElem,
                         &parsed_url,
                         script.nonce.as_deref(),
@@ -1790,7 +1795,6 @@ impl Page {
                         }
                         return None;
                     }
-                }
                 if dbg {
                     eprintln!("[navigate] script[{i}] PREFETCH {full_url}");
                 }
@@ -2322,10 +2326,10 @@ impl Page {
             // Drain the event loop (adaptive mode keeps the 8s floor; explicit
             // caller budget strictly uses remaining wall time).
             let drain_timeout = budget.iteration_drain_timeout();
-            if !drain_timeout.is_zero() {
-                if let Err(e) = page.event_loop().run_until_idle(drain_timeout).await {
-                    tracing::warn!(error = %e, "navigate event loop error");
-                }
+            if !drain_timeout.is_zero()
+                && let Err(e) = page.event_loop().run_until_idle(drain_timeout).await
+            {
+                tracing::warn!(error = %e, "navigate event loop error");
             }
 
             // Always drop the V8 deadline watcher BEFORE cancelling termination
@@ -2548,27 +2552,25 @@ impl Page {
                     // setting a pending nav — break as soon as it does so
                     // the cookie-diff retry below re-issues the original
                     // URL (instead of burning the full 90 s deadline).
-                    if started_as_interstitial_challenge {
-                        if let Some(p) = parsed_current.as_ref() {
-                            let now = client.cookies_for_url(p).await.unwrap_or_default();
-                            // A `datadome=` cookie is set on every
-                            // nav incl. the failing 403 — break only on a
-                            // genuine solve (cookie present AND the body
-                            // is no longer a challenge document), not
-                            // on a bare/gained cookie (false success).
-                            // Any registered solver reporting solved on
-                            // this (cookies, body) pair breaks the poll.
-                            //
-                            // Public primitive: also break on the
-                            // engine-side `is_interstitial_solved` check so the
-                            // cookie-diff retry fires even without a
-                            // registered solver.
-                            let body = page.content();
-                            if solvers.iter().any(|s| s.solved_signal(&now, &body))
-                                || is_interstitial_solved(&now, &body)
-                            {
-                                break;
-                            }
+                    if started_as_interstitial_challenge && let Some(p) = parsed_current.as_ref() {
+                        let now = client.cookies_for_url(p).await.unwrap_or_default();
+                        // A `datadome=` cookie is set on every
+                        // nav incl. the failing 403 — break only on a
+                        // genuine solve (cookie present AND the body
+                        // is no longer a challenge document), not
+                        // on a bare/gained cookie (false success).
+                        // Any registered solver reporting solved on
+                        // this (cookies, body) pair breaks the poll.
+                        //
+                        // Public primitive: also break on the
+                        // engine-side `is_interstitial_solved` check so the
+                        // cookie-diff retry fires even without a
+                        // registered solver.
+                        let body = page.content();
+                        if solvers.iter().any(|s| s.solved_signal(&now, &body))
+                            || is_interstitial_solved(&now, &body)
+                        {
+                            break;
                         }
                     }
                     // Deterministic sec-cpt break: the sec-cpt
@@ -2580,39 +2582,37 @@ impl Page {
                     // deterministic, not dependent on incidental budget
                     // stacking. Gated by `started_as_seccpt_challenge` ⇒
                     // false for every non-sec-cpt site ⇒ zero regression.
-                    if started_as_seccpt_challenge {
-                        if let Some(p) = parsed_current.as_ref() {
-                            let now = client.cookies_for_url(p).await.unwrap_or_default();
-                            // A registered solver's `solved_signal` reports
-                            // the solve. Public-engine fallback
-                            // `is_seccpt_solved` recognizes the solved-state
-                            // cookie marker even when no solver is
-                            // registered — mirrors is_interstitial_solved's shape.
-                            let body = page.content();
-                            if solvers.iter().any(|s| s.solved_signal(&now, &body))
-                                || is_seccpt_solved(&now, &body)
-                            {
-                                // A cookie-only sec-cpt solve must
-                                // get guaranteed build+drain budget for the
-                                // post-solve reload. The +45 s bump on the
-                                // JS-pending-nav branch (≈:2760) is unreachable
-                                // from this cookie-only path, so a solve that
-                                // doesn't also arm a JS pending-nav falls into
-                                // the MIN_RETRY_BUDGET early-return and returns
-                                // the ~2.7 KB interstitial when <15 s remain.
-                                // Arm +45 s here, once. Gated by
-                                // `started_as_seccpt_challenge` ⇒ zero non-sec-cpt
-                                // regression.
-                                if !budget_extended && budget.extend(Duration::from_secs(45)) {
-                                    budget_extended = true;
-                                }
-                                if debug_nav {
-                                    eprintln!(
-                                        "[solver] solved_signal fired (likely sec-cpt ~3~) — armed +45s budget, breaking poll"
-                                    );
-                                }
-                                break;
+                    if started_as_seccpt_challenge && let Some(p) = parsed_current.as_ref() {
+                        let now = client.cookies_for_url(p).await.unwrap_or_default();
+                        // A registered solver's `solved_signal` reports
+                        // the solve. Public-engine fallback
+                        // `is_seccpt_solved` recognizes the solved-state
+                        // cookie marker even when no solver is
+                        // registered — mirrors is_interstitial_solved's shape.
+                        let body = page.content();
+                        if solvers.iter().any(|s| s.solved_signal(&now, &body))
+                            || is_seccpt_solved(&now, &body)
+                        {
+                            // A cookie-only sec-cpt solve must
+                            // get guaranteed build+drain budget for the
+                            // post-solve reload. The +45 s bump on the
+                            // JS-pending-nav branch (≈:2760) is unreachable
+                            // from this cookie-only path, so a solve that
+                            // doesn't also arm a JS pending-nav falls into
+                            // the MIN_RETRY_BUDGET early-return and returns
+                            // the ~2.7 KB interstitial when <15 s remain.
+                            // Arm +45 s here, once. Gated by
+                            // `started_as_seccpt_challenge` ⇒ zero non-sec-cpt
+                            // regression.
+                            if !budget_extended && budget.extend(Duration::from_secs(45)) {
+                                budget_extended = true;
                             }
+                            if debug_nav {
+                                eprintln!(
+                                    "[solver] solved_signal fired (likely sec-cpt ~3~) — armed +45s budget, breaking poll"
+                                );
+                            }
+                            break;
                         }
                     }
                     // AWS-WAF analog of the interstitial /
@@ -2623,20 +2623,18 @@ impl Page {
                     // is no longer the stub, letting the cookie-diff retry
                     // re-issue the original URL. Gated on
                     // `started_as_awswaf_challenge` ⇒ zero non-AWS impact.
-                    if started_as_awswaf_challenge {
-                        if let Some(p) = parsed_current.as_ref() {
-                            let now = client.cookies_for_url(p).await.unwrap_or_default();
-                            let body = page.content();
-                            if solvers.iter().any(|s| s.solved_signal(&now, &body))
-                                || is_awswaf_solved(&now, &body)
-                            {
-                                if debug_nav {
-                                    eprintln!(
-                                        "[awswaf] aws-waf-token landed + stub gone — breaking poll"
-                                    );
-                                }
-                                break;
+                    if started_as_awswaf_challenge && let Some(p) = parsed_current.as_ref() {
+                        let now = client.cookies_for_url(p).await.unwrap_or_default();
+                        let body = page.content();
+                        if solvers.iter().any(|s| s.solved_signal(&now, &body))
+                            || is_awswaf_solved(&now, &body)
+                        {
+                            if debug_nav {
+                                eprintln!(
+                                    "[awswaf] aws-waf-token landed + stub gone — breaking poll"
+                                );
                             }
+                            break;
                         }
                     }
                 }
@@ -2668,10 +2666,9 @@ impl Page {
                     state
                         .try_borrow_mut::<crate::js_runtime::extensions::stealth_ext::StealthState>(
                         )
+                    && let Some(profile) = &mut stealth_state.profile
                 {
-                    if let Some(profile) = &mut stealth_state.profile {
-                        profile.enforce_csp = false;
-                    }
+                    profile.enforce_csp = false;
                 }
             }
 
@@ -3227,11 +3224,7 @@ impl Page {
                     && !html.contains("kpsdk")
                     && !html.contains("_abck")
                     && !html.contains("bm_sz");
-                if looks_real {
-                    Some(html)
-                } else {
-                    None
-                }
+                if looks_real { Some(html) } else { None }
             } else {
                 None
             };
@@ -3471,8 +3464,8 @@ impl Page {
                 // `'strict-dynamic'`. Without this gate, chromia
                 // would fetch a `/akam/13/<hash>` bootstrap that real
                 // Chrome blocks under CSP — a fidelity divergence.
-                if let Ok(parsed_url) = url::Url::parse(&full_url) {
-                    if let Err(violated) = crate::js_runtime::extensions::fetch_ext::check_csp(
+                if let Ok(parsed_url) = url::Url::parse(&full_url)
+                    && let Err(violated) = crate::js_runtime::extensions::fetch_ext::check_csp(
                         crate::net::csp::Directive::ScriptSrcElem,
                         &parsed_url,
                         script.nonce.as_deref(),
@@ -3484,7 +3477,6 @@ impl Page {
                         );
                         return None;
                     }
-                }
                 let client = client.clone();
                 let profile = profile.clone();
                 Some(async move {
@@ -4001,13 +3993,13 @@ impl Page {
                 explicit_budget,
                 Duration::from_millis(50),
             );
-            if !step_drain.is_zero() {
-                if let Err(e) = event_loop.run_until_idle(step_drain).await {
-                    #[cfg(feature = "debug")]
-                    crate::page_diagnostics::record_script_error(&mut event_loop, &name, &e);
-                    #[cfg(not(feature = "debug"))]
-                    let _ = e;
-                }
+            if !step_drain.is_zero()
+                && let Err(e) = event_loop.run_until_idle(step_drain).await
+            {
+                #[cfg(feature = "debug")]
+                crate::page_diagnostics::record_script_error(&mut event_loop, &name, &e);
+                #[cfg(not(feature = "debug"))]
+                let _ = e;
             }
         }
         mark!("inline scripts + interleaved drains");
@@ -4096,39 +4088,38 @@ impl Page {
         // "rendered" page.
         let build_drain =
             crate::page_persistence::clamp_optional_budget(explicit_budget, Duration::from_secs(8));
-        if !build_drain.is_zero() {
-            if let Err(e) = event_loop.run_until_idle(build_drain).await {
-                tracing::warn!(error = %e, "Event loop error during run");
-                #[cfg(feature = "debug")]
-                crate::page_diagnostics::record_script_error(&mut event_loop, url, &e);
-            }
+        if !build_drain.is_zero()
+            && let Err(e) = event_loop.run_until_idle(build_drain).await
+        {
+            tracing::warn!(error = %e, "Event loop error during run");
+            #[cfg(feature = "debug")]
+            crate::page_diagnostics::record_script_error(&mut event_loop, url, &e);
         }
         mark!("build-phase run_until_idle");
 
         // Log errors captured during script execution
         if let Ok(errors) = event_loop.execute_script("JSON.stringify(window.__scriptErrors || [])")
+            && errors != "[]"
         {
-            if errors != "[]" {
-                let trimmed: String = errors.chars().take(500).collect();
-                tracing::warn!(errors = %trimmed, "Script errors during page run");
-            }
+            let trimmed: String = errors.chars().take(500).collect();
+            tracing::warn!(errors = %trimmed, "Script errors during page run");
         }
 
         // Dump any cookie-set assignments that scripts made during the run.
         if let Ok(cookie_writes) =
             event_loop.execute_script("JSON.stringify(window.__cookieWrites || [])")
+            && cookie_writes != "[]"
+            && !cookie_writes.is_empty()
         {
-            if cookie_writes != "[]" && !cookie_writes.is_empty() {
-                use deno_core::serde_json;
-                if let Ok(arr) = serde_json::from_str::<serde_json::Value>(&cookie_writes) {
-                    if let Some(arr) = arr.as_array() {
-                        tracing::debug!(count = arr.len(), "Cookie writes");
-                        for (i, w) in arr.iter().take(20).enumerate() {
-                            if let Some(s) = w.as_str() {
-                                let trim: String = s.chars().take(140).collect();
-                                tracing::debug!(index = i, value = %trim, "Cookie write");
-                            }
-                        }
+            use deno_core::serde_json;
+            if let Ok(arr) = serde_json::from_str::<serde_json::Value>(&cookie_writes)
+                && let Some(arr) = arr.as_array()
+            {
+                tracing::debug!(count = arr.len(), "Cookie writes");
+                for (i, w) in arr.iter().take(20).enumerate() {
+                    if let Some(s) = w.as_str() {
+                        let trim: String = s.chars().take(140).collect();
+                        tracing::debug!(index = i, value = %trim, "Cookie write");
                     }
                 }
             }
@@ -4142,24 +4133,23 @@ impl Page {
                 s: f.status,
                 e: f.error,
             })))"#,
-        ) {
-            if fetches_json != "[]" {
-                use deno_core::serde_json;
-                if let Ok(arr) = serde_json::from_str::<serde_json::Value>(&fetches_json) {
-                    if let Some(arr) = arr.as_array() {
-                        tracing::debug!(count = arr.len(), "Page fetches");
-                        for f in arr {
-                            let m = f.get("m").and_then(|v| v.as_str()).unwrap_or("");
-                            let u = f.get("u").and_then(|v| v.as_str()).unwrap_or("");
-                            let s = f.get("s").and_then(|v| v.as_u64()).unwrap_or(0);
-                            let e = f.get("e").and_then(|v| v.as_str()).unwrap_or("");
-                            let u_trim: String = u.chars().take(100).collect();
-                            if s == 0 {
-                                tracing::warn!(method = m, status = s, url = %u_trim, error = e, "Page fetch failed");
-                            } else {
-                                tracing::debug!(method = m, status = s, url = %u_trim, "Page fetch");
-                            }
-                        }
+        ) && fetches_json != "[]"
+        {
+            use deno_core::serde_json;
+            if let Ok(arr) = serde_json::from_str::<serde_json::Value>(&fetches_json)
+                && let Some(arr) = arr.as_array()
+            {
+                tracing::debug!(count = arr.len(), "Page fetches");
+                for f in arr {
+                    let m = f.get("m").and_then(|v| v.as_str()).unwrap_or("");
+                    let u = f.get("u").and_then(|v| v.as_str()).unwrap_or("");
+                    let s = f.get("s").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let e = f.get("e").and_then(|v| v.as_str()).unwrap_or("");
+                    let u_trim: String = u.chars().take(100).collect();
+                    if s == 0 {
+                        tracing::warn!(method = m, status = s, url = %u_trim, error = e, "Page fetch failed");
+                    } else {
+                        tracing::debug!(method = m, status = s, url = %u_trim, "Page fetch");
                     }
                 }
             }
@@ -4943,20 +4933,23 @@ mod tests {
 
     #[test]
     fn host_budget_env_overrides_and_longest_suffix_wins() {
-        // Unset → baseline regardless of host.
-        std::env::remove_var("CHROMIA_HOST_BUDGET_MS");
-        assert_eq!(host_budget_default_ms(Some("www.example.com")), 15_000);
-        assert_eq!(host_budget_default_ms(None), 15_000);
-
-        // Suffix match (www.* matches the bare suffix); more specific suffix wins.
-        std::env::set_var(
-            "CHROMIA_HOST_BUDGET_MS",
-            "example.com=45000, shop.example.com=90000 , bad=notanumber",
+        assert_eq!(
+            host_budget_default_ms_from(Some("www.example.com"), None),
+            15_000
         );
-        assert_eq!(host_budget_default_ms(Some("www.example.com")), 45_000);
-        assert_eq!(host_budget_default_ms(Some("shop.example.com")), 90_000);
-        // No match → baseline; malformed entry is ignored, not fatal.
-        assert_eq!(host_budget_default_ms(Some("other.test")), 15_000);
-        std::env::remove_var("CHROMIA_HOST_BUDGET_MS");
+        assert_eq!(host_budget_default_ms_from(None, None), 15_000);
+        let spec = Some("example.com=45000, shop.example.com=90000 , bad=notanumber");
+        assert_eq!(
+            host_budget_default_ms_from(Some("www.example.com"), spec),
+            45_000
+        );
+        assert_eq!(
+            host_budget_default_ms_from(Some("shop.example.com"), spec),
+            90_000
+        );
+        assert_eq!(
+            host_budget_default_ms_from(Some("other.test"), spec),
+            15_000
+        );
     }
 }

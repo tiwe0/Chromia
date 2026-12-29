@@ -37,8 +37,8 @@ pub(crate) mod template_iframe;
 pub(crate) mod wrapper;
 
 pub use wrapper::{
-    get_or_create_document, reset_for_reuse, try_node_id, try_node_id_i32, wrap_node, DomNodeState,
-    DomWrapperCache, PRIV_SHADOW_HOST, PRIV_TEMPLATE_CONTENT, PRIV_WIN_DOCUMENT,
+    DomNodeState, DomWrapperCache, PRIV_SHADOW_HOST, PRIV_TEMPLATE_CONTENT, PRIV_WIN_DOCUMENT,
+    get_or_create_document, reset_for_reuse, try_node_id, try_node_id_i32, wrap_node,
 };
 
 use deno_core::v8;

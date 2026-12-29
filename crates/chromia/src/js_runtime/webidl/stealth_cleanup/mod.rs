@@ -22,7 +22,7 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::stealth::{BehaviorProfile, DeviceClass};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
@@ -151,13 +151,13 @@ fn behavior_rand_cb<'s>(
     let global = scope.get_current_context().global(scope);
     if let Some(op_fn) = WebIdlStore::get_captured_fn(scope, PRIV_OP_BEHAVIOR_RANDOM) {
         v8::tc_scope!(let tc, scope);
-        if let Some(res) = op_fn.call(tc, global.into(), &[]) {
-            if let Some(n) = res.number_value(tc) {
-                if n.is_finite() && (0.0..1.0).contains(&n) {
-                    rv.set_double(n);
-                    return;
-                }
-            }
+        if let Some(res) = op_fn.call(tc, global.into(), &[])
+            && let Some(n) = res.number_value(tc)
+            && n.is_finite()
+            && (0.0..1.0).contains(&n)
+        {
+            rv.set_double(n);
+            return;
         }
     }
     let val =
@@ -245,48 +245,44 @@ fn install_stealth_slots_in_context(scope: &mut v8::PinScope) {
     WebIdlStore::capture_deno_op(scope, PRIV_OP_BEHAVIOR_RANDOM, "op_behavior_random");
 
     let global = scope.get_current_context().global(scope);
-    if let Some(sym) = get_js_global_symbol(scope, SYM_BEHAVIOR_RAND) {
-        if global.has_own_property(scope, sym.into()) != Some(true) {
-            if let Some(tmpl) = get_or_build_tmpl(
-                scope,
-                |s| s.behavior_rand_tmpl.clone(),
-                |s, g| s.behavior_rand_tmpl = Some(g),
-                behavior_rand_cb,
-                0,
-                "",
-            ) {
-                if let Some(func) = tmpl.get_function(scope) {
-                    let _ = global.define_own_property(
-                        scope,
-                        sym.into(),
-                        func.into(),
-                        v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
-                    );
-                }
-            }
-        }
+    if let Some(sym) = get_js_global_symbol(scope, SYM_BEHAVIOR_RAND)
+        && global.has_own_property(scope, sym.into()) != Some(true)
+        && let Some(tmpl) = get_or_build_tmpl(
+            scope,
+            |s| s.behavior_rand_tmpl.clone(),
+            |s, g| s.behavior_rand_tmpl = Some(g),
+            behavior_rand_cb,
+            0,
+            "",
+        )
+        && let Some(func) = tmpl.get_function(scope)
+    {
+        let _ = global.define_own_property(
+            scope,
+            sym.into(),
+            func.into(),
+            v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
+        );
     }
 
-    if let Some(sym) = get_js_global_symbol(scope, SYM_KEYSTROKE_SCHEDULE) {
-        if global.has_own_property(scope, sym.into()) != Some(true) {
-            if let Some(tmpl) = get_or_build_tmpl(
-                scope,
-                |s| s.keystroke_schedule_tmpl.clone(),
-                |s, g| s.keystroke_schedule_tmpl = Some(g),
-                keystroke_schedule_cb,
-                2,
-                "",
-            ) {
-                if let Some(func) = tmpl.get_function(scope) {
-                    let _ = global.define_own_property(
-                        scope,
-                        sym.into(),
-                        func.into(),
-                        v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
-                    );
-                }
-            }
-        }
+    if let Some(sym) = get_js_global_symbol(scope, SYM_KEYSTROKE_SCHEDULE)
+        && global.has_own_property(scope, sym.into()) != Some(true)
+        && let Some(tmpl) = get_or_build_tmpl(
+            scope,
+            |s| s.keystroke_schedule_tmpl.clone(),
+            |s, g| s.keystroke_schedule_tmpl = Some(g),
+            keystroke_schedule_cb,
+            2,
+            "",
+        )
+        && let Some(func) = tmpl.get_function(scope)
+    {
+        let _ = global.define_own_property(
+            scope,
+            sym.into(),
+            func.into(),
+            v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
+        );
     }
 }
 
@@ -309,10 +305,10 @@ fn ios_request_permission_cb<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(denied) = v8_str(scope, "denied") {
-        if let Some(p) = make_resolved_promise(scope, denied.into()) {
-            rv.set(p.into());
-        }
+    if let Some(denied) = v8_str(scope, "denied")
+        && let Some(p) = make_resolved_promise(scope, denied.into())
+    {
+        rv.set(p.into());
     }
 }
 
@@ -348,16 +344,15 @@ pub fn apply_ios_device_event_permissions(scope: &mut v8::PinScope) {
             ios_request_permission_cb,
             0,
             "requestPermission",
-        ) {
-            if let Some(func) = tmpl.get_function(scope) {
-                func.set_name(req_k);
-                let _ = ctor.define_own_property(
-                    scope,
-                    req_k.into(),
-                    func.into(),
-                    v8::PropertyAttribute::DONT_ENUM,
-                );
-            }
+        ) && let Some(func) = tmpl.get_function(scope)
+        {
+            func.set_name(req_k);
+            let _ = ctor.define_own_property(
+                scope,
+                req_k.into(),
+                func.into(),
+                v8::PropertyAttribute::DONT_ENUM,
+            );
         }
     }
 }
@@ -563,13 +558,12 @@ fn ensure_baseline_fns(scope: &mut v8::PinScope) {
         mark_baseline_cb,
         0,
         "__markGlobalsBaseline",
-    ) {
-        if let Some(f) = tmpl.get_function(scope) {
-            if let Some(n) = v8_str(scope, "__markGlobalsBaseline") {
-                f.set_name(n);
-            }
-            define_on_global(scope, "__markGlobalsBaseline", f.into());
+    ) && let Some(f) = tmpl.get_function(scope)
+    {
+        if let Some(n) = v8_str(scope, "__markGlobalsBaseline") {
+            f.set_name(n);
         }
+        define_on_global(scope, "__markGlobalsBaseline", f.into());
     }
     if let Some(tmpl) = get_or_build_tmpl(
         scope,
@@ -578,13 +572,12 @@ fn ensure_baseline_fns(scope: &mut v8::PinScope) {
         reset_globals_cb,
         0,
         "__resetPageGlobals",
-    ) {
-        if let Some(f) = tmpl.get_function(scope) {
-            if let Some(n) = v8_str(scope, "__resetPageGlobals") {
-                f.set_name(n);
-            }
-            define_on_global(scope, "__resetPageGlobals", f.into());
+    ) && let Some(f) = tmpl.get_function(scope)
+    {
+        if let Some(n) = v8_str(scope, "__resetPageGlobals") {
+            f.set_name(n);
         }
+        define_on_global(scope, "__resetPageGlobals", f.into());
     }
     if !already_seeded {
         mark_globals_baseline(scope);
@@ -610,10 +603,9 @@ pub fn purge_internal_globals(scope: &mut v8::PinScope) {
     purge_on_target(scope, global);
     if let Some(win) =
         get_prop(scope, global, "window").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+        && !win.strict_equals(global.into())
     {
-        if !win.strict_equals(global.into()) {
-            purge_on_target(scope, win);
-        }
+        purge_on_target(scope, win);
     }
 }
 

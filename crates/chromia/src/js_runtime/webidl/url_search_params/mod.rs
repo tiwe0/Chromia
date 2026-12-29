@@ -12,11 +12,11 @@ use std::rc::Rc;
 
 use deno_core::v8;
 
-pub use init::{parse_urlencoded, serialize_urlencoded, UrlSearchParamsState};
+pub use init::{UrlSearchParamsState, parse_urlencoded, serialize_urlencoded};
 
 use super::builder::{
-    make_array_iterator, require_construct_call, set_symbol_iterator_alias, throw_type_error,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, make_array_iterator, require_construct_call, set_symbol_iterator_alias,
+    throw_type_error, to_rust_string, v8_str,
 };
 use super::store::{InterfaceId, WebIdlStore};
 

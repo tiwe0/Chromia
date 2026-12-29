@@ -7,9 +7,9 @@
 //! `gl.readPixels()` share one pixel buffer and preserve deterministic
 //! `canvas_seed` fingerprint noise.
 
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
-use super::state::{clone_ctx_state, MAX_WEBGL_BUFFER_BYTES, PRIV_WEBGL_CANVAS};
+use super::state::{MAX_WEBGL_BUFFER_BYTES, PRIV_WEBGL_CANVAS, clone_ctx_state};
 use super::{sync_canvas_backing, sync_canvas_dims};
 use crate::js_runtime::extensions::canvas_ext::CanvasState;
 use crate::js_runtime::webidl::builder::{get_private, get_prop, to_rust_string, v8_str};
@@ -130,11 +130,7 @@ pub(super) fn gl_get_drawing_buffer_format<'s>(
 
 #[inline]
 pub(super) fn clamp_unit(v: f32) -> f32 {
-    if v.is_nan() {
-        0.0
-    } else {
-        v.clamp(0.0, 1.0)
-    }
+    if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }
 }
 
 pub(super) fn gl_clear_color<'s>(
@@ -190,13 +186,12 @@ pub(super) fn gl_clear<'s>(
     let b = (cc[2] * 255.0).round() as u8;
     let color = format!("rgba({r},{g},{b},{})", cc[3]);
     let op_state_rc = JsRuntime::op_state_from(scope);
-    if let Ok(mut op_state) = op_state_rc.try_borrow_mut() {
-        if let Some(canvas_state) = op_state.try_borrow_mut::<CanvasState>() {
-            if let Some(c) = canvas_state.get_canvas_mut(canvas_id) {
-                c.set_fill_color_str(&color);
-                c.fill_rect(0.0, 0.0, w as f32, h as f32);
-            }
-        }
+    if let Ok(mut op_state) = op_state_rc.try_borrow_mut()
+        && let Some(canvas_state) = op_state.try_borrow_mut::<CanvasState>()
+        && let Some(c) = canvas_state.get_canvas_mut(canvas_id)
+    {
+        c.set_fill_color_str(&color);
+        c.fill_rect(0.0, 0.0, w as f32, h as f32);
     };
 }
 

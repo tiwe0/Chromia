@@ -12,12 +12,12 @@ mod event;
 
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_dom_exception, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use crate::tab_context::{normalize_origin, StorageSetOutcome, TabContextBinding};
-use deno_core::{v8, JsRuntime};
+use crate::tab_context::{StorageSetOutcome, TabContextBinding, normalize_origin};
+use deno_core::{JsRuntime, v8};
 use std::collections::HashMap;
 
 /// 5 MiB per storage area in UTF-16 code units (matching Chrome and legacy JS shim).
@@ -93,11 +93,11 @@ fn with_bucket<R>(
     bucket: StorageBucket,
     f: impl FnOnce(&HashMap<String, String>) -> R,
 ) -> Option<R> {
-    if bucket == StorageBucket::Local {
-        if let Some((binding, _, origin)) = shared_local_binding(scope) {
-            let snap = binding.context.local_storage().snapshot_origin(&origin);
-            return Some(f(&snap));
-        }
+    if bucket == StorageBucket::Local
+        && let Some((binding, _, origin)) = shared_local_binding(scope)
+    {
+        let snap = binding.context.local_storage().snapshot_origin(&origin);
+        return Some(f(&snap));
     }
     let op_state = JsRuntime::op_state_from(scope);
     let borrowed = op_state.borrow();
@@ -124,36 +124,36 @@ fn storage_set_checked(
     key: String,
     value: String,
 ) -> bool {
-    if bucket == StorageBucket::Local {
-        if let Some((binding, url, origin)) = shared_local_binding(scope) {
-            match binding.context.local_storage().set_item_checked(
-                &origin,
-                key.clone(),
-                value.clone(),
-                STORAGE_QUOTA_UNITS,
-            ) {
-                StorageSetOutcome::Changed { old_value } => {
-                    binding.context.broadcast_storage_event(
-                        &binding.tab_id,
-                        &origin,
-                        &url,
-                        Some(key),
-                        old_value,
-                        Some(value),
-                    );
-                    return true;
-                }
-                StorageSetOutcome::Unchanged => return true,
-                StorageSetOutcome::QuotaExceeded => {
-                    throw_dom_exception(
-                        scope,
-                        &format!(
-                            "Failed to execute 'setItem' on 'Storage': Setting the value of '{key}' exceeded the quota."
-                        ),
-                        "QuotaExceededError",
-                    );
-                    return false;
-                }
+    if bucket == StorageBucket::Local
+        && let Some((binding, url, origin)) = shared_local_binding(scope)
+    {
+        match binding.context.local_storage().set_item_checked(
+            &origin,
+            key.clone(),
+            value.clone(),
+            STORAGE_QUOTA_UNITS,
+        ) {
+            StorageSetOutcome::Changed { old_value } => {
+                binding.context.broadcast_storage_event(
+                    &binding.tab_id,
+                    &origin,
+                    &url,
+                    Some(key),
+                    old_value,
+                    Some(value),
+                );
+                return true;
+            }
+            StorageSetOutcome::Unchanged => return true,
+            StorageSetOutcome::QuotaExceeded => {
+                throw_dom_exception(
+                    scope,
+                    &format!(
+                        "Failed to execute 'setItem' on 'Storage': Setting the value of '{key}' exceeded the quota."
+                    ),
+                    "QuotaExceededError",
+                );
+                return false;
             }
         }
     }
@@ -187,40 +187,40 @@ fn storage_set_checked(
 }
 
 fn storage_remove_key(scope: &v8::PinScope, bucket: StorageBucket, key: &str) -> bool {
-    if bucket == StorageBucket::Local {
-        if let Some((binding, url, origin)) = shared_local_binding(scope) {
-            if let Some(old_val) = binding.context.local_storage().remove_item(&origin, key) {
-                binding.context.broadcast_storage_event(
-                    &binding.tab_id,
-                    &origin,
-                    &url,
-                    Some(key.to_string()),
-                    Some(old_val),
-                    None,
-                );
-                return true;
-            }
-            return false;
+    if bucket == StorageBucket::Local
+        && let Some((binding, url, origin)) = shared_local_binding(scope)
+    {
+        if let Some(old_val) = binding.context.local_storage().remove_item(&origin, key) {
+            binding.context.broadcast_storage_event(
+                &binding.tab_id,
+                &origin,
+                &url,
+                Some(key.to_string()),
+                Some(old_val),
+                None,
+            );
+            return true;
         }
+        return false;
     }
     with_bucket_mut(scope, bucket, |m| m.remove(key).is_some()).unwrap_or(false)
 }
 
 fn storage_clear_bucket(scope: &v8::PinScope, bucket: StorageBucket) {
-    if bucket == StorageBucket::Local {
-        if let Some((binding, url, origin)) = shared_local_binding(scope) {
-            if binding.context.local_storage().clear(&origin) {
-                binding.context.broadcast_storage_event(
-                    &binding.tab_id,
-                    &origin,
-                    &url,
-                    None,
-                    None,
-                    None,
-                );
-            }
-            return;
+    if bucket == StorageBucket::Local
+        && let Some((binding, url, origin)) = shared_local_binding(scope)
+    {
+        if binding.context.local_storage().clear(&origin) {
+            binding.context.broadcast_storage_event(
+                &binding.tab_id,
+                &origin,
+                &url,
+                None,
+                None,
+                None,
+            );
         }
+        return;
     }
     with_bucket_mut(scope, bucket, |m| {
         m.clear();
@@ -632,10 +632,10 @@ fn get_or_create_storage<'s>(
     bucket: StorageBucket,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, priv_key) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, global, priv_key)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let inst = WebIdlStore::new_instance(scope, InterfaceId::Storage, bucket)?;
     set_private(scope, global, priv_key, inst.into());

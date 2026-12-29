@@ -3,12 +3,12 @@
 
 use deno_core::v8;
 
-use super::cursor::{parse_cursor_direction, CursorDirection};
-use super::key::{idb_key_to_v8, IdbKey};
-use super::key_range::{resolve_query_to_range, KeyRangeSpec};
-use super::object_store::{store_tx, IdbObjectStoreState};
+use super::cursor::{CursorDirection, parse_cursor_direction};
+use super::key::{IdbKey, idb_key_to_v8};
+use super::key_range::{KeyRangeSpec, resolve_query_to_range};
+use super::object_store::{IdbObjectStoreState, store_tx};
 use super::request::{new_request, schedule_request_success};
-use super::state::{with_idb, StoredValue};
+use super::state::{StoredValue, with_idb};
 use super::transaction::ensure_tx_active;
 use super::value_codec::{decode_stored_value, ensure_store_hydrated};
 use crate::js_runtime::webidl::builder::{

@@ -10,11 +10,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
-use deno_core::{v8, JsRuntime, OpState};
+use deno_core::{JsRuntime, OpState, v8};
 
 use super::key::{IdbKey, KeyPath};
 use crate::js_runtime::state::DomState;
-use crate::tab_context::{normalize_origin, TabContextBinding};
+use crate::tab_context::{TabContextBinding, normalize_origin};
 
 /// Maximum databases per isolate.
 pub(crate) const MAX_DATABASES: usize = 256;
@@ -121,10 +121,10 @@ impl IndexData {
             return true;
         }
         for ik in index_keys {
-            if let Some(existing) = self.entries.get(ik) {
-                if existing.iter().any(|pk| pk != primary_key) {
-                    return false;
-                }
+            if let Some(existing) = self.entries.get(ik)
+                && existing.iter().any(|pk| pk != primary_key)
+            {
+                return false;
             }
         }
         true
@@ -185,12 +185,13 @@ impl StoreData {
         if !self.auto_increment {
             return;
         }
-        if let IdbKey::Number(n) = key {
-            if n.is_finite() && *n >= 1.0 {
-                let floor = n.floor() as u64;
-                if floor >= self.next_key {
-                    self.next_key = floor.saturating_add(1);
-                }
+        if let IdbKey::Number(n) = key
+            && n.is_finite()
+            && *n >= 1.0
+        {
+            let floor = n.floor() as u64;
+            if floor >= self.next_key {
+                self.next_key = floor.saturating_add(1);
             }
         }
     }
@@ -428,20 +429,15 @@ fn encode_value_json(val: &StoredValue) -> serde_json::Value {
 }
 
 fn decode_value_json(val: &serde_json::Value) -> StoredValue {
-    if let serde_json::Value::Object(map) = val {
-        if map.len() == 1 {
-            if let Some(b64) = map
-                .get(WIRE_ENVELOPE_KEY)
-                .and_then(serde_json::Value::as_str)
-            {
-                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes())
-                {
-                    if bytes.len() <= MAX_VALUE_BYTES {
-                        return StoredValue::V8Bytes(bytes);
-                    }
-                }
-            }
-        }
+    if let serde_json::Value::Object(map) = val
+        && map.len() == 1
+        && let Some(b64) = map
+            .get(WIRE_ENVELOPE_KEY)
+            .and_then(serde_json::Value::as_str)
+        && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes())
+        && bytes.len() <= MAX_VALUE_BYTES
+    {
+        return StoredValue::V8Bytes(bytes);
     }
     StoredValue::Json(val.clone())
 }
@@ -516,18 +512,16 @@ fn extract_index_keys_from_json(
             let Some(found) = eval_json_path(val, p) else {
                 return Vec::new();
             };
-            if multi_entry {
-                if let serde_json::Value::Array(arr) = found {
-                    let mut out = Vec::new();
-                    for elem in arr {
-                        if let Some(k) = json_to_idb_key(elem, 0) {
-                            if !out.contains(&k) {
-                                out.push(k);
-                            }
-                        }
+            if multi_entry && let serde_json::Value::Array(arr) = found {
+                let mut out = Vec::new();
+                for elem in arr {
+                    if let Some(k) = json_to_idb_key(elem, 0)
+                        && !out.contains(&k)
+                    {
+                        out.push(k);
                     }
-                    return out;
                 }
+                return out;
             }
             json_to_idb_key(found, 0).into_iter().collect()
         }
@@ -655,10 +649,10 @@ pub fn import_idb_state(state: &mut IdbState, snapshot: &serde_json::Value) -> R
                         .and_then(serde_json::Value::as_bool)
                         .unwrap_or(false);
                     let mut store = StoreData::new(st_name.to_string(), key_path, auto_inc);
-                    if let Some(nk) = st_obj.get("nextKey").and_then(serde_json::Value::as_u64) {
-                        if nk >= 1 {
-                            store.next_key = nk;
-                        }
+                    if let Some(nk) = st_obj.get("nextKey").and_then(serde_json::Value::as_u64)
+                        && nk >= 1
+                    {
+                        store.next_key = nk;
                     }
                     if let Some(idx_specs) =
                         st_obj.get("indexes").and_then(serde_json::Value::as_array)
@@ -668,23 +662,22 @@ pub fn import_idb_state(state: &mut IdbState, snapshot: &serde_json::Value) -> R
                                 store.indexes.entry(s.to_string()).or_insert_with(|| {
                                     IndexData::new(s.to_string(), None, false, false)
                                 });
-                            } else if let Some(idx_obj) = idx_spec.as_object() {
-                                if let Some(iname) =
+                            } else if let Some(idx_obj) = idx_spec.as_object()
+                                && let Some(iname) =
                                     idx_obj.get("name").and_then(serde_json::Value::as_str)
-                                {
-                                    let ikp = decode_key_path_json(idx_obj.get("keyPath"));
-                                    let unique = idx_obj
-                                        .get("unique")
-                                        .and_then(serde_json::Value::as_bool)
-                                        .unwrap_or(false);
-                                    let multi = idx_obj
-                                        .get("multiEntry")
-                                        .and_then(serde_json::Value::as_bool)
-                                        .unwrap_or(false);
-                                    store.indexes.entry(iname.to_string()).or_insert_with(|| {
-                                        IndexData::new(iname.to_string(), ikp, unique, multi)
-                                    });
-                                }
+                            {
+                                let ikp = decode_key_path_json(idx_obj.get("keyPath"));
+                                let unique = idx_obj
+                                    .get("unique")
+                                    .and_then(serde_json::Value::as_bool)
+                                    .unwrap_or(false);
+                                let multi = idx_obj
+                                    .get("multiEntry")
+                                    .and_then(serde_json::Value::as_bool)
+                                    .unwrap_or(false);
+                                store.indexes.entry(iname.to_string()).or_insert_with(|| {
+                                    IndexData::new(iname.to_string(), ikp, unique, multi)
+                                });
                             }
                         }
                     }

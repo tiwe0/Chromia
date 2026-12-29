@@ -6,9 +6,9 @@ use deno_core::v8;
 
 use super::OP_WORKER_SELF_URL;
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_type_error, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_type_error, v8_str,
 };
-use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore, INTERNAL_FIELD_COUNT};
+use crate::js_runtime::webidl::store::{INTERNAL_FIELD_COUNT, InterfaceId, WebIdlStore};
 
 const PRIV_WGS_LOCATION: &str = "__chromia_wgs_location__";
 
@@ -117,10 +117,10 @@ pub(super) fn ensure_worker_location<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_WGS_LOCATION) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_WGS_LOCATION)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let raw = read_worker_self_url(scope);
     if raw.is_empty() {

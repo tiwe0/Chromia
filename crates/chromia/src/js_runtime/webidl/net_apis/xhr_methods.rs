@@ -10,8 +10,8 @@ use super::shared::{
     resolve_url_against_location,
 };
 use super::xhr::{
-    unref_and_clear_pending_promise, XhrState, PRIV_XHR_CACHED_RESPONSE, PRIV_XHR_CACHED_XML,
-    XHR_DONE, XHR_HEADERS_RECEIVED, XHR_LOADING, XHR_OPENED, XHR_UNSENT,
+    PRIV_XHR_CACHED_RESPONSE, PRIV_XHR_CACHED_XML, XHR_DONE, XHR_HEADERS_RECEIVED, XHR_LOADING,
+    XHR_OPENED, XHR_UNSENT, XhrState, unref_and_clear_pending_promise,
 };
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{
@@ -335,7 +335,7 @@ pub(super) fn xhr_open<'s>(
         return;
     }
 
-    let gen = current_generation(scope);
+    let generation = current_generation(scope);
     let fire_rsc = {
         let mut st = rc.borrow_mut();
         let was_opened = st.ready_state == XHR_OPENED;
@@ -345,7 +345,7 @@ pub(super) fn xhr_open<'s>(
         st.send_flag = false;
         st.aborted = false;
         st.send_seq = st.send_seq.wrapping_add(1);
-        st.generation = gen;
+        st.generation = generation;
         st.req_headers.clear();
         st.resp_headers.clear();
         st.raw_bytes.clear();

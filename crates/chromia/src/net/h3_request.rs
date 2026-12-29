@@ -1,9 +1,9 @@
 //! HTTP/3 request execution using the h3 crate over quinn.
 
-use crate::net::error::NetError;
-use crate::net::headers;
 use crate::net::Response;
 use crate::net::TimingStats;
+use crate::net::error::NetError;
+use crate::net::headers;
 use crate::stealth::profile::StealthProfile;
 use bytes::Buf;
 use std::collections::HashMap;

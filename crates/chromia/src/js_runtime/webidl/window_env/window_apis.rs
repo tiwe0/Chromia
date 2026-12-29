@@ -7,8 +7,8 @@ use super::{
     set_handler_slot,
 };
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, get_prop, require_construct_call, set_private, throw_type_error,
-    to_rust_string, try_get_opt_bool, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, get_prop, require_construct_call, set_private,
+    throw_type_error, to_rust_string, try_get_opt_bool, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -77,11 +77,11 @@ fn global_doc_pip_get<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_WIN_DOC_PIP) {
-        if WebIdlStore::is_instance(scope, existing, InterfaceId::DocumentPictureInPicture) {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_WIN_DOC_PIP)
+        && WebIdlStore::is_instance(scope, existing, InterfaceId::DocumentPictureInPicture)
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(obj) =
         WebIdlStore::new_instance(scope, InterfaceId::DocumentPictureInPicture, EmptyState)
@@ -143,10 +143,10 @@ fn ec_map<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     this: v8::Local<v8::Object>,
 ) -> v8::Local<'s, v8::Map> {
-    if let Some(v) = get_private(scope, this, PRIV_EC_MAP) {
-        if let Ok(m) = v8::Local::<v8::Map>::try_from(v) {
-            return m;
-        }
+    if let Some(v) = get_private(scope, this, PRIV_EC_MAP)
+        && let Ok(m) = v8::Local::<v8::Map>::try_from(v)
+    {
+        return m;
     }
     let m = v8::Map::new(scope);
     set_private(scope, this, PRIV_EC_MAP, m.into());

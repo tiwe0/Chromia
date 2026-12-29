@@ -9,8 +9,8 @@
 //! - Non-root elements' `clientWidth`/`clientHeight` vs `offsetWidth`/`offsetHeight`
 //!   (border exclusion, positioned ancestor containing blocks, detached `<html>`)
 
-use chromia::stealth::presets;
 use chromia::Page;
+use chromia::stealth::presets;
 
 #[tokio::test]
 async fn viewport_metrics_consistent_across_profiles() {

@@ -6,8 +6,8 @@ use deno_core::v8;
 
 use super::handles::{extract_handle_id, new_webgl_handle};
 use super::state::{
-    clone_ctx_state, BufferRecord, MAX_WEBGL_BUFFER_BYTES, PRIV_BIND_ARRAY_BUF, PRIV_BIND_ELEM_BUF,
-    PRIV_BIND_FBO, PRIV_BIND_RBO, PRIV_BIND_TEX_2D, PRIV_BIND_TEX_CUBE,
+    BufferRecord, MAX_WEBGL_BUFFER_BYTES, PRIV_BIND_ARRAY_BUF, PRIV_BIND_ELEM_BUF, PRIV_BIND_FBO,
+    PRIV_BIND_RBO, PRIV_BIND_TEX_2D, PRIV_BIND_TEX_CUBE, clone_ctx_state,
 };
 use crate::js_runtime::webidl::builder::{delete_private, set_private};
 use crate::js_runtime::webidl::store::InterfaceId;
@@ -32,11 +32,11 @@ pub(super) fn gl_create_buffer<'s>(
             (st.ctx_id, id)
         })
     };
-    if let Some((ctx_id, id)) = allocated {
-        if let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlBuffer, ctx_id, id) {
-            rv.set(obj.into());
-            return;
-        }
+    if let Some((ctx_id, id)) = allocated
+        && let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlBuffer, ctx_id, id)
+    {
+        rv.set(obj.into());
+        return;
     }
     rv.set_null();
 }
@@ -204,11 +204,11 @@ pub(super) fn gl_create_texture<'s>(
             (st.ctx_id, id)
         })
     };
-    if let Some((ctx_id, id)) = allocated {
-        if let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlTexture, ctx_id, id) {
-            rv.set(obj.into());
-            return;
-        }
+    if let Some((ctx_id, id)) = allocated
+        && let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlTexture, ctx_id, id)
+    {
+        rv.set(obj.into());
+        return;
     }
     rv.set_null();
 }
@@ -345,11 +345,11 @@ pub(super) fn gl_create_framebuffer<'s>(
             (st.ctx_id, id)
         })
     };
-    if let Some((ctx_id, id)) = allocated {
-        if let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlFramebuffer, ctx_id, id) {
-            rv.set(obj.into());
-            return;
-        }
+    if let Some((ctx_id, id)) = allocated
+        && let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlFramebuffer, ctx_id, id)
+    {
+        rv.set(obj.into());
+        return;
     }
     rv.set_null();
 }
@@ -446,11 +446,11 @@ pub(super) fn gl_create_renderbuffer<'s>(
             (st.ctx_id, id)
         })
     };
-    if let Some((ctx_id, id)) = allocated {
-        if let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlRenderbuffer, ctx_id, id) {
-            rv.set(obj.into());
-            return;
-        }
+    if let Some((ctx_id, id)) = allocated
+        && let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlRenderbuffer, ctx_id, id)
+    {
+        rv.set(obj.into());
+        return;
     }
     rv.set_null();
 }

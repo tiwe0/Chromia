@@ -14,9 +14,9 @@ use super::shared::{
     set_event_handler,
 };
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, make_array_iterator, make_rejected_promise, make_resolved_promise,
-    set_private, set_symbol_iterator_alias, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, make_array_iterator, make_rejected_promise,
+    make_resolved_promise, set_private, set_symbol_iterator_alias, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -92,10 +92,10 @@ fn ffs_faces_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     this: v8::Local<v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
-    if let Some(val) = get_private(scope, this, PRIV_FFS_FACES) {
-        if let Ok(arr) = v8::Local::<v8::Array>::try_from(val) {
-            return arr;
-        }
+    if let Some(val) = get_private(scope, this, PRIV_FFS_FACES)
+        && let Ok(arr) = v8::Local::<v8::Array>::try_from(val)
+    {
+        return arr;
     }
     let arr = v8::Array::new(scope, 0);
     set_private(scope, this, PRIV_FFS_FACES, arr.into());
@@ -107,18 +107,19 @@ fn parse_css_font_families(font_spec: &str) -> Vec<String> {
     let mut after_size = font_spec;
     let bytes = font_spec.as_bytes();
     for unit in ["px", "pt", "em", "rem", "%", "vh", "vw"] {
-        if let Some(pos) = font_spec.to_ascii_lowercase().find(unit) {
-            if pos > 0 && bytes[pos - 1].is_ascii_digit() {
-                let end = pos + unit.len();
-                let mut rest = font_spec[end..].trim_start();
-                if let Some(stripped) = rest.strip_prefix('/') {
-                    rest = stripped
-                        .trim_start_matches(|c: char| !c.is_whitespace())
-                        .trim_start();
-                }
-                after_size = rest;
-                break;
+        if let Some(pos) = font_spec.to_ascii_lowercase().find(unit)
+            && pos > 0
+            && bytes[pos - 1].is_ascii_digit()
+        {
+            let end = pos + unit.len();
+            let mut rest = font_spec[end..].trim_start();
+            if let Some(stripped) = rest.strip_prefix('/') {
+                rest = stripped
+                    .trim_start_matches(|c: char| !c.is_whitespace())
+                    .trim_start();
             }
+            after_size = rest;
+            break;
         }
     }
     after_size
@@ -193,11 +194,11 @@ fn ffs_get_ready<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(existing) = get_private(scope, this, PRIV_FFS_READY_PROM) {
-        if existing.is_promise() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_FFS_READY_PROM)
+        && existing.is_promise()
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(p) = make_resolved_promise(scope, this.into()) {
         set_private(scope, this, PRIV_FFS_READY_PROM, p.into());
@@ -248,10 +249,10 @@ fn ffs_load<'s>(
         v8::tc_scope!(let tc, scope);
         let parsed = to_rust_string(tc, args.get(0));
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }
@@ -516,12 +517,11 @@ pub(super) fn get_or_create_font_face_set<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_REALM_FONTS) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::FontFaceSet) {
-                return Some(obj);
-            }
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_REALM_FONTS)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+        && WebIdlStore::is_instance(scope, obj.into(), InterfaceId::FontFaceSet)
+    {
+        return Some(obj);
     }
     let ffs = WebIdlStore::new_instance(
         scope,
@@ -569,12 +569,11 @@ pub(super) fn install_fonts_accessors(scope: &mut v8::PinScope, is_worker: bool)
             doc_or_self_get_fonts,
         );
         let global = scope.get_current_context().global(scope);
-        if let Some(doc_val) = get_prop(scope, global, "document") {
-            if let Ok(doc_obj) = v8::Local::<v8::Object>::try_from(doc_val) {
-                if let Some(k) = v8_str(scope, "fonts") {
-                    let _ = doc_obj.delete(scope, k.into());
-                }
-            }
+        if let Some(doc_val) = get_prop(scope, global, "document")
+            && let Ok(doc_obj) = v8::Local::<v8::Object>::try_from(doc_val)
+            && let Some(k) = v8_str(scope, "fonts")
+        {
+            let _ = doc_obj.delete(scope, k.into());
         }
     }
 }

@@ -23,9 +23,9 @@ use crate::canvas::text::{self, ParsedFont, TextMetrics};
 )]
 use skia_safe::gradient_shader;
 use skia_safe::{
-    image_filters, surfaces, AlphaType, BlendMode, Canvas as SkCanvas, Color4f, ColorFilter,
-    ColorType, Font, FontHinting, FontMgr, ImageInfo, Matrix, Paint, PaintStyle, Point,
-    Rect as SkRect, TileMode,
+    AlphaType, BlendMode, Canvas as SkCanvas, Color4f, ColorFilter, ColorType, Font, FontHinting,
+    FontMgr, ImageInfo, Matrix, Paint, PaintStyle, Point, Rect as SkRect, TileMode, image_filters,
+    surfaces,
 };
 
 /// Simple 0-255 RGBA color. This is the public color type exposed to

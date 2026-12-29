@@ -12,13 +12,13 @@ use tokio::sync::mpsc;
 
 use crate::host::manager::coordinator::InstanceCoordinator;
 use crate::host::manager::tab_handle::{
-    validate_spa_wait_options, ShutdownChannel, TabHandle, TabMetaSnapshot,
+    ShutdownChannel, TabHandle, TabMetaSnapshot, validate_spa_wait_options,
 };
 use crate::host::manager::tab_worker::tab_thread_loop;
 use crate::host::manager::types::{CreateTabRequest, InstanceInfo, TabInfo, V8_THREAD_STACK_SIZE};
 use crate::host::{HostError, PageSnapshot};
-use crate::net::geo_probe::GeoInfo;
 use crate::net::HttpClient;
+use crate::net::geo_probe::GeoInfo;
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
 use crate::page_spa::SpaWaitOptions;

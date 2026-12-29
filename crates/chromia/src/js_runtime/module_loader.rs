@@ -14,8 +14,8 @@ use crate::net::HttpClient;
 use crate::stealth::StealthProfile;
 use deno_core::error::ModuleLoaderError;
 use deno_core::{
-    resolve_import, ModuleLoadOptions, ModuleLoadReferrer, ModuleLoadResponse, ModuleLoader,
-    ModuleSource, ModuleSourceCode, ModuleSpecifier, ModuleType, ResolutionKind,
+    ModuleLoadOptions, ModuleLoadReferrer, ModuleLoadResponse, ModuleLoader, ModuleSource,
+    ModuleSourceCode, ModuleSpecifier, ModuleType, ResolutionKind, resolve_import,
 };
 use std::cell::RefCell;
 use std::time::Duration;

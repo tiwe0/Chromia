@@ -6,8 +6,8 @@
 
 use crate::js_runtime::webidl::builder::reflect::resolve_reflected_url;
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, make_resolved_promise, set_private, throw_dom_exception,
-    throw_type_error, to_rust_string, v8_str, InterfaceBuilder, ReflectAttr,
+    InterfaceBuilder, ReflectAttr, delete_private, get_private, make_resolved_promise, set_private,
+    throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom};
 use crate::js_runtime::webidl::dom::try_node_id;

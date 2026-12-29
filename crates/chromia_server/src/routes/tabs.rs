@@ -2,17 +2,17 @@
 //! (`/api/v1/instances/{id}/tabs/...`), shared by both REST endpoints and
 //! the WebSocket JSON RPC protocol.
 
+use crate::AppState;
 use crate::error::{ApiError, ApiJson};
-use crate::routes::instances::{build_spa_wait_options, resolve_nav_timeout, validate_http_url};
 use crate::routes::DEFAULT_MAX_ITERATIONS;
+use crate::routes::instances::{build_spa_wait_options, resolve_nav_timeout, validate_http_url};
 use crate::types::{
     CloseTabResponse, CreateTabApiRequest, EvaluateRequest, EvaluateResponse, NavigateRequest,
     NavigateResponse, QueryRequest, QueryResponse, TabListResponse, TabView,
 };
-use crate::AppState;
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::Json;
 use chromia::host::CreateTabRequest as EngineCreateTabRequest;
 
 // ============================================================================

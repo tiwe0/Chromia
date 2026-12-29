@@ -4,7 +4,7 @@
 use super::entries::{new_mark_entry, new_measure_entry};
 use super::observer::notify_observers;
 use super::perf_object::{
-    delete_detail, now_for_perf, store_detail, MarkRecord, MeasureRecord, PerformanceState,
+    MarkRecord, MeasureRecord, PerformanceState, delete_detail, now_for_perf, store_detail,
 };
 use super::{structured_clone_value, try_get_opt_f64, try_get_prop};
 use crate::js_runtime::webidl::builder::{throw_dom_exception, throw_type_error, to_rust_string};
@@ -185,14 +185,14 @@ pub(crate) fn perf_measure_cb<'s>(
         let Ok(dur_v) = try_get_opt_f64(scope, opts, "duration") else {
             return;
         };
-        if let Some(dv) = dur_v {
-            if !dv.is_finite() {
-                throw_type_error(
-                    scope,
-                    "Failed to execute 'measure' on 'Performance': The provided double value is non-finite.",
-                );
-                return;
-            }
+        if let Some(dv) = dur_v
+            && !dv.is_finite()
+        {
+            throw_type_error(
+                scope,
+                "Failed to execute 'measure' on 'Performance': The provided double value is non-finite.",
+            );
+            return;
         }
         let Ok(end_v) = try_get_prop(scope, opts, "end") else {
             return;

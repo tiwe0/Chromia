@@ -274,7 +274,7 @@ where
             None => {
                 return Err(NetError::Http(
                     "malformed chunked encoding: missing CRLF".into(),
-                ))
+                ));
             }
         };
         let size_str = std::str::from_utf8(&raw[..crlf_pos])

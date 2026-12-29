@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use rand::RngExt;
-use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use rand_chacha::rand_core::SeedableRng;
 use serde_json::Value;
 
 use crate::stealth::generator::consistency::apify::{
@@ -525,10 +525,10 @@ fn resolve_hardware(
     gpu_id: &str,
 ) -> (u8, u8) {
     // 1. Native `"<cores>c_<ram>g"` token from bundled CPT.
-    if let Some(hw) = first_non_empty(sampled, &["hardware"]) {
-        if let Some((c, m)) = parse_hw_token(hw) {
-            return clamp_hardware(c, m, os_family);
-        }
+    if let Some(hw) = first_non_empty(sampled, &["hardware"])
+        && let Some((c, m)) = parse_hw_token(hw)
+    {
+        return clamp_hardware(c, m, os_family);
     }
     // 2. Apify `navigator` JSON object.
     if let Some(nav) = nav_json {
@@ -576,10 +576,10 @@ fn resolve_locale(
     nav_json: Option<&Value>,
     locale_override: Option<&str>,
 ) -> LocaleSpec {
-    if let Some(ov) = locale_override {
-        if let Some(spec) = dataset::locale_spec(ov) {
-            return spec;
-        }
+    if let Some(ov) = locale_override
+        && let Some(spec) = dataset::locale_spec(ov)
+    {
+        return spec;
     }
     if let Some(raw) = first_non_empty(
         sampled,
@@ -596,12 +596,11 @@ fn resolve_locale(
             return spec;
         }
     }
-    if let Some(nav) = nav_json {
-        if let Some(lang) = nav.get("language").and_then(Value::as_str) {
-            if let Some(spec) = dataset::locale_spec(lang) {
-                return spec;
-            }
-        }
+    if let Some(nav) = nav_json
+        && let Some(lang) = nav.get("language").and_then(Value::as_str)
+        && let Some(spec) = dataset::locale_spec(lang)
+    {
+        return spec;
     }
     dataset::locale_spec("en-US").expect("en-US must exist in locale catalog")
 }

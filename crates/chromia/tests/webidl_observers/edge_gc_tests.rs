@@ -2,12 +2,12 @@
 //! rubber-duck regression tests for Wave 2 Observers.
 
 use crate::{eval_async_json, html};
+use chromia::Page;
 use chromia::dom::Dom;
+use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::js_runtime::BrowserJsRuntime;
 use chromia::stealth::StealthProfile;
-use chromia::Page;
 use deno_core::v8;
 use std::time::Duration;
 
@@ -292,31 +292,41 @@ async fn observers_exception_preservation_and_leaf_swap_reobserve_regressions() 
         res["thresholdErrs"]["bigintDirect"]
     );
     assert_eq!(res["thresholdErrs"]["valueOfThrow"], "Error:boom-val");
-    assert!(res["thresholdErrs"]["badIterProp"]
-        .as_str()
-        .unwrap()
-        .starts_with("TypeError:"));
-    assert!(res["thresholdErrs"]["badIterReturn"]
-        .as_str()
-        .unwrap()
-        .starts_with("TypeError:"));
-    assert!(res["thresholdErrs"]["delaySym"]
-        .as_str()
-        .unwrap()
-        .starts_with("TypeError:"));
+    assert!(
+        res["thresholdErrs"]["badIterProp"]
+            .as_str()
+            .unwrap()
+            .starts_with("TypeError:")
+    );
+    assert!(
+        res["thresholdErrs"]["badIterReturn"]
+            .as_str()
+            .unwrap()
+            .starts_with("TypeError:")
+    );
+    assert!(
+        res["thresholdErrs"]["delaySym"]
+            .as_str()
+            .unwrap()
+            .starts_with("TypeError:")
+    );
 
     // Verify #7.
     assert_eq!(res["getterErrs"]["moChildList"], "Error:mo-cl-boom");
     assert_eq!(res["getterErrs"]["moAttrFilter"], "Error:mo-af-boom");
-    assert!(res["getterErrs"]["moAttrFilterBadIter"]
-        .as_str()
-        .unwrap()
-        .starts_with("TypeError:"));
+    assert!(
+        res["getterErrs"]["moAttrFilterBadIter"]
+            .as_str()
+            .unwrap()
+            .starts_with("TypeError:")
+    );
     assert_eq!(res["getterErrs"]["roBox"], "Error:ro-box-boom");
-    assert!(res["getterErrs"]["roBoxSym"]
-        .as_str()
-        .unwrap()
-        .starts_with("TypeError:"));
+    assert!(
+        res["getterErrs"]["roBoxSym"]
+            .as_str()
+            .unwrap()
+            .starts_with("TypeError:")
+    );
     assert_eq!(res["getterErrs"]["ioRoot"], "Error:io-root-boom");
     assert_eq!(res["getterErrs"]["ioRootMargin"], "Error:io-rm-boom");
     assert_eq!(res["getterErrs"]["ioScrollMargin"], "Error:io-sm-boom");

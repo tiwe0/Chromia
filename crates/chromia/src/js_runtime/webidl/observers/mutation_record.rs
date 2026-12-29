@@ -6,7 +6,7 @@
 //! wrapper (zero `v8::Global` strong roots).
 
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_type_error, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;

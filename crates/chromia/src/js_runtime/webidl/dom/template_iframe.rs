@@ -12,11 +12,11 @@ use super::arena_ops::{get_attr, has_attr, replace_children_with_html, with_dom,
 use super::html_element::{remove_reflected_attr, set_reflected_attr};
 use super::iframe_realm;
 use super::wrapper::{
-    get_or_create_template_content_id, try_node_id, wrap_node, PRIV_TEMPLATE_CONTENT,
+    PRIV_TEMPLATE_CONTENT, get_or_create_template_content_id, try_node_id, wrap_node,
 };
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::collections::new_dom_token_list;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -42,12 +42,11 @@ fn get_or_create_template_fragment<'s>(
     tpl_id: u32,
 ) -> Option<(u32, v8::Local<'s, v8::Object>)> {
     let frag_id = get_or_create_template_content_id(scope, tpl_id)?;
-    if let Some(existing) = get_private(scope, tpl_obj, PRIV_TEMPLATE_CONTENT) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            if try_node_id(scope, obj.into()) == Some(frag_id) {
-                return Some((frag_id, obj));
-            }
-        }
+    if let Some(existing) = get_private(scope, tpl_obj, PRIV_TEMPLATE_CONTENT)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+        && try_node_id(scope, obj.into()) == Some(frag_id)
+    {
+        return Some((frag_id, obj));
     }
     let frag_obj = wrap_node(scope, frag_id)?;
     set_private(scope, tpl_obj, PRIV_TEMPLATE_CONTENT, frag_obj.into());
@@ -524,11 +523,11 @@ fn iframe_get_sandbox<'s>(
     let Some(id) = require_iframe_id(scope, this) else {
         return;
     };
-    if let Some(existing) = get_private(scope, this, PRIV_IFRAME_SANDBOX) {
-        if !existing.is_undefined() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_IFRAME_SANDBOX)
+        && !existing.is_undefined()
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(list) = new_dom_token_list(scope, id, "sandbox") {
         set_private(scope, this, PRIV_IFRAME_SANDBOX, list.into());

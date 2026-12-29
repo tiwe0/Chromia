@@ -5,13 +5,13 @@
 //! getters, or invalid cookie options (never throwing synchronously).
 
 use super::cookie_event::{
-    cookie_item_to_v8, current_page_url, dispatch_cookie_change, get_or_create_js_cookies,
-    persist_cookie_to_net, read_all_cookies, CookieItem,
+    CookieItem, cookie_item_to_v8, current_page_url, dispatch_cookie_change,
+    get_or_create_js_cookies, persist_cookie_to_net, read_all_cookies,
 };
 use super::{make_rejected_type_error, make_rejected_with};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, make_resolved_promise, set_private, throw_type_error,
-    to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, make_resolved_promise, set_private,
+    throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -29,10 +29,10 @@ pub(super) fn new_cookie_store<'s>(
 
 pub(super) fn reset_cookie_store_handler(scope: &mut v8::PinScope, priv_key: &str) {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, priv_key) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            delete_private(scope, obj, PRIV_CS_ONCHANGE);
-        }
+    if let Some(existing) = get_private(scope, global, priv_key)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        delete_private(scope, obj, PRIV_CS_ONCHANGE);
     }
 }
 
@@ -181,12 +181,12 @@ fn parse_get_filter<'s>(
                     .and_then(|b| b.join(&u).map_err(|_| ()))
             })
             .map_err(|_| CookieErr::TypeErr(format!("Invalid URL: {u}")))?;
-        if let Some(b) = base {
-            if parsed.origin() != b.origin() {
-                return Err(CookieErr::TypeErr(
-                    "URL must match the document origin.".to_string(),
-                ));
-            }
+        if let Some(b) = base
+            && parsed.origin() != b.origin()
+        {
+            return Err(CookieErr::TypeErr(
+                "URL must match the document origin.".to_string(),
+            ));
         }
     }
     Ok(name_opt)
@@ -228,7 +228,7 @@ fn parse_set_args<'s>(
                 return Err(tc
                     .exception()
                     .map(CookieErr::JsException)
-                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read name".to_string())))
+                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read name".to_string())));
             }
         };
         let value = match try_get_opt_string(tc, obj, "value") {
@@ -241,7 +241,7 @@ fn parse_set_args<'s>(
                 return Err(tc
                     .exception()
                     .map(CookieErr::JsException)
-                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read value".to_string())))
+                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read value".to_string())));
             }
         };
         let Ok(domain) = try_get_opt_string(tc, obj, "domain") else {
@@ -257,7 +257,7 @@ fn parse_set_args<'s>(
                 return Err(tc
                     .exception()
                     .map(CookieErr::JsException)
-                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read path".to_string())))
+                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read path".to_string())));
             }
         };
         let expires = match try_get_prop(tc, obj, "expires") {
@@ -276,7 +276,7 @@ fn parse_set_args<'s>(
                 return Err(tc
                     .exception()
                     .map(CookieErr::JsException)
-                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read expires".to_string())))
+                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read expires".to_string())));
             }
         };
         let same_site = match try_get_opt_string(tc, obj, "sameSite") {
@@ -284,14 +284,14 @@ fn parse_set_args<'s>(
             Ok(Some(bad)) => {
                 return Err(CookieErr::TypeErr(format!(
                     "The provided value '{bad}' is not a valid enum value of type CookieSameSite."
-                )))
+                )));
             }
             Ok(None) => "strict".to_string(),
             Err(()) => {
                 return Err(tc
                     .exception()
                     .map(CookieErr::JsException)
-                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read sameSite".to_string())))
+                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read sameSite".to_string())));
             }
         };
         let Ok(partitioned) = try_get_opt_bool(tc, obj, "partitioned") else {
@@ -367,7 +367,7 @@ fn parse_delete_args<'s>(
                 return Err(tc
                     .exception()
                     .map(CookieErr::JsException)
-                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read name".to_string())))
+                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read name".to_string())));
             }
         };
         let Ok(domain) = try_get_opt_string(tc, obj, "domain") else {
@@ -383,7 +383,7 @@ fn parse_delete_args<'s>(
                 return Err(tc
                     .exception()
                     .map(CookieErr::JsException)
-                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read path".to_string())))
+                    .unwrap_or_else(|| CookieErr::TypeErr("Failed to read path".to_string())));
             }
         };
         return Ok((name, domain, path));
@@ -524,13 +524,13 @@ fn cs_set<'s>(
         partitioned: parsed.partitioned,
     };
 
-    if let Some(map) = get_or_create_js_cookies(scope) {
-        if let Some(k) = v8_str(scope, &parsed.name) {
-            if expired {
-                let _ = map.delete(scope, k.into());
-            } else if let Some(v) = v8_str(scope, &parsed.value) {
-                let _ = map.set(scope, k.into(), v.into());
-            }
+    if let Some(map) = get_or_create_js_cookies(scope)
+        && let Some(k) = v8_str(scope, &parsed.name)
+    {
+        if expired {
+            let _ = map.delete(scope, k.into());
+        } else if let Some(v) = v8_str(scope, &parsed.value) {
+            let _ = map.set(scope, k.into(), v.into());
         }
     }
     let mut raw = if expired {
@@ -610,10 +610,10 @@ fn cs_delete<'s>(
         return;
     }
     let prev = read_all_cookies(scope).into_iter().find(|c| c.name == name);
-    if let Some(map) = get_or_create_js_cookies(scope) {
-        if let Some(k) = v8_str(scope, &name) {
-            let _ = map.delete(scope, k.into());
-        }
+    if let Some(map) = get_or_create_js_cookies(scope)
+        && let Some(k) = v8_str(scope, &name)
+    {
+        let _ = map.delete(scope, k.into());
     }
     let mut raw = format!("{name}=; Path={path}; Max-Age=0");
     if let Some(ref d) = validated_domain {
@@ -640,11 +640,11 @@ fn cs_get_onchange<'s>(
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    if let Some(v) = get_private(scope, this, PRIV_CS_ONCHANGE) {
-        if v.is_function() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, this, PRIV_CS_ONCHANGE)
+        && v.is_function()
+    {
+        rv.set(v);
+        return;
     }
     rv.set(v8::null(scope).into());
 }

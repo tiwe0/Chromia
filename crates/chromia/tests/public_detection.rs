@@ -1,5 +1,5 @@
-use chromia::stealth::presets;
 use chromia::Page;
+use chromia::stealth::presets;
 use std::time::Duration;
 
 #[tokio::test]

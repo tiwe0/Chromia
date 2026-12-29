@@ -7,7 +7,7 @@
 
 use deno_core::v8;
 
-use super::constants::{install_timeout_ignored, WEBGL1_CONSTANTS, WEBGL2_EXTRA_CONSTANTS};
+use super::constants::{WEBGL1_CONSTANTS, WEBGL2_EXTRA_CONSTANTS, install_timeout_ignored};
 use super::ops_buffers::{
     gl_active_texture, gl_bind_buffer, gl_bind_framebuffer, gl_bind_renderbuffer, gl_bind_texture,
     gl_buffer_data, gl_create_buffer, gl_create_framebuffer, gl_create_renderbuffer,

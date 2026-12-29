@@ -16,7 +16,7 @@ use rand::RngExt;
 
 use super::blob;
 use super::builder::{
-    get_prop, require_construct_call, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_prop, require_construct_call, throw_type_error, to_rust_string, v8_str,
 };
 use super::store::{InterfaceId, WebIdlStore};
 
@@ -113,11 +113,22 @@ fn random_uuid_v4() -> String {
     b[8] = (b[8] & 0x3f) | 0x80;
     format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0], b[1], b[2], b[3],
-        b[4], b[5],
-        b[6], b[7],
-        b[8], b[9],
-        b[10], b[11], b[12], b[13], b[14], b[15]
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
     )
 }
 
@@ -325,11 +336,11 @@ fn url_revoke_object_url<'s>(
         .get_slot::<BlobOpsSlot>()
         .and_then(|s| s.revoke.as_ref())
         .map(|g| v8::Local::new(scope, g));
-    if let Some(f) = rev_fn {
-        if let Some(u_js) = v8_str(scope, &url_str) {
-            let undef = v8::undefined(scope);
-            let _ = f.call(scope, undef.into(), &[u_js.into()]);
-        }
+    if let Some(f) = rev_fn
+        && let Some(u_js) = v8_str(scope, &url_str)
+    {
+        let undef = v8::undefined(scope);
+        let _ = f.call(scope, undef.into(), &[u_js.into()]);
     }
 }
 

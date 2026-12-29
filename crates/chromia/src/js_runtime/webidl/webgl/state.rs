@@ -342,12 +342,10 @@ impl WebGlContextState {
             .programs
             .values()
             .any(|p| !p.deleted && p.attached_shaders.contains(&sid));
-        if !still_attached {
-            if let Some(sh) = self.shaders.remove(&sid) {
-                self.total_shader_source_bytes = self
-                    .total_shader_source_bytes
-                    .saturating_sub(sh.source.len());
-            }
+        if !still_attached && let Some(sh) = self.shaders.remove(&sid) {
+            self.total_shader_source_bytes = self
+                .total_shader_source_bytes
+                .saturating_sub(sh.source.len());
         }
     }
 

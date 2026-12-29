@@ -25,7 +25,7 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::collections::new_dom_token_list;
 use crate::js_runtime::webidl::observers::{
-    has_active_mutation_observers, notify_mutation_direct, DirectMutation,
+    DirectMutation, has_active_mutation_observers, notify_mutation_direct,
 };
 
 const PRIV_EL_CLASS_LIST: &str = "__bo_el_class_list__";
@@ -186,13 +186,12 @@ pub(crate) fn remove_attribute_internal(
     let norm = name.to_ascii_lowercase();
     let old_val = with_dom_mut(scope, |dom| {
         let old = remove_attr(dom, node_id, &norm);
-        if norm == "popover" {
-            if let Some(el_data) = dom
+        if norm == "popover"
+            && let Some(el_data) = dom
                 .get_mut(crate::dom::NodeId::from_raw(node_id))
                 .and_then(|n| n.as_element_mut())
-            {
-                el_data.popover_open = false;
-            }
+        {
+            el_data.popover_open = false;
         }
         old
     })
@@ -346,11 +345,11 @@ pub(super) fn el_get_class_list<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(existing) = get_private(scope, this, PRIV_EL_CLASS_LIST) {
-        if existing.is_object() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_EL_CLASS_LIST)
+        && existing.is_object()
+    {
+        rv.set(existing);
+        return;
     }
     let Some(nid) = try_node_id(scope, this.into()) else {
         return;

@@ -305,11 +305,7 @@ fn discrete_time_constant_for_sample_rate(tc: f32, sample_rate: f32) -> f32 {
 fn flush_denormal(x: f32) -> f32 {
     // Blink's DenormalDisabler flushes denormals to zero to keep the inner
     // loop fast. In Rust we approximate: any subnormal becomes 0.
-    if x.abs() < f32::MIN_POSITIVE {
-        0.0
-    } else {
-        x
-    }
+    if x.abs() < f32::MIN_POSITIVE { 0.0 } else { x }
 }
 
 impl DynamicsCompressorKernel {

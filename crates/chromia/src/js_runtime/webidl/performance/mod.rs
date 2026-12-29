@@ -20,7 +20,7 @@ pub(crate) mod user_timing;
 
 use crate::js_runtime::extensions::perf_ext::PerfState;
 use crate::js_runtime::webidl::store::WebIdlStore;
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Per-isolate pure-POD configuration for the native Performance subsystem.

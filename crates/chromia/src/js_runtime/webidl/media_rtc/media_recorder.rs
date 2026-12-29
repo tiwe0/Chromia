@@ -8,11 +8,11 @@ use deno_core::v8;
 
 use super::shared::{get_event_handler, is_media_type_supported, set_event_handler};
 use crate::js_runtime::webidl::builder::{
-    get_private, require_construct_call, set_private, throw_dom_exception, throw_type_error,
-    to_rust_string, try_get_opt_bool, try_get_opt_f64, try_get_opt_string, try_get_opt_u32,
-    try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, require_construct_call, set_private, throw_dom_exception,
+    throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_f64, try_get_opt_string,
+    try_get_opt_u32, try_get_prop, v8_str,
 };
-use crate::js_runtime::webidl::events::{current_timestamp, EventExtra, EventState};
+use crate::js_runtime::webidl::events::{EventExtra, EventState, current_timestamp};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 const PRIV_MR_STREAM: &str = "__bo_mr_stream__";
@@ -191,11 +191,11 @@ fn mr_get_stream<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_MR_STREAM) {
-        if !v.is_undefined() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_MR_STREAM)
+        && !v.is_undefined()
+    {
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }
@@ -559,11 +559,11 @@ fn me_get_message<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_ME_MESSAGE) {
-        if v.is_string() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_ME_MESSAGE)
+        && v.is_string()
+    {
+        rv.set(v);
+        return;
     }
     if let Some(s) = v8_str(scope, "") {
         rv.set(s.into());

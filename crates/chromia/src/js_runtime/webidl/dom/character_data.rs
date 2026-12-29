@@ -12,12 +12,12 @@ use super::node_mutations::{
     child_node_after, child_node_before, child_node_remove, child_node_replace_with,
     insert_node_before,
 };
-use super::wrapper::{cache_wrapper, try_node_id, wrap_node, DomNodeState};
-use crate::dom::node::NodeData;
+use super::wrapper::{DomNodeState, cache_wrapper, try_node_id, wrap_node};
 use crate::dom::NodeId;
+use crate::dom::node::NodeData;
 use crate::js_runtime::webidl::builder::{
-    require_construct_call, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, require_construct_call, throw_dom_exception, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;

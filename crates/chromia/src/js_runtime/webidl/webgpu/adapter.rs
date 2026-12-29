@@ -6,9 +6,8 @@
 use super::device::new_gpu_device;
 use super::{make_rejected_type_error, profile_gpu_info, profile_preferred_canvas_format};
 use crate::js_runtime::webidl::builder::{
-    get_private, make_array_iterator, make_resolved_promise, set_private,
+    InterfaceBuilder, get_private, make_array_iterator, make_resolved_promise, set_private,
     set_symbol_iterator_alias, throw_type_error, to_rust_string, try_get_opt_string, v8_str,
-    InterfaceBuilder,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -174,11 +173,11 @@ fn gpu_get_wgsl<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_GPU_WGSL) {
-        if WebIdlStore::is_instance(scope, v, InterfaceId::WgslLanguageFeatures) {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_GPU_WGSL)
+        && WebIdlStore::is_instance(scope, v, InterfaceId::WgslLanguageFeatures)
+    {
+        rv.set(v);
+        return;
     }
     if let Some(wgsl) = new_wgsl_language_features(scope) {
         set_private(scope, args.this(), PRIV_GPU_WGSL, wgsl.into());
@@ -257,10 +256,10 @@ fn adapter_get_features<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_ADAPTER_FEATURES) {
-        if !v.is_undefined() {
-            rv.set(v);
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_ADAPTER_FEATURES)
+        && !v.is_undefined()
+    {
+        rv.set(v);
     }
 }
 
@@ -269,10 +268,10 @@ fn adapter_get_limits<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_ADAPTER_LIMITS) {
-        if !v.is_undefined() {
-            rv.set(v);
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_ADAPTER_LIMITS)
+        && !v.is_undefined()
+    {
+        rv.set(v);
     }
 }
 
@@ -281,10 +280,10 @@ fn adapter_get_info<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_ADAPTER_INFO) {
-        if !v.is_undefined() {
-            rv.set(v);
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_ADAPTER_INFO)
+        && !v.is_undefined()
+    {
+        rv.set(v);
     }
 }
 

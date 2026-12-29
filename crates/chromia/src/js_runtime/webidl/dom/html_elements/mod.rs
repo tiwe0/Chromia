@@ -11,7 +11,7 @@ mod table_rows;
 mod tables;
 mod video_audio;
 
-use super::arena_ops::{child_node_ids, has_attr, with_dom, HTML_NS};
+use super::arena_ops::{HTML_NS, child_node_ids, has_attr, with_dom};
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::canvas;
 use deno_core::v8;
@@ -27,13 +27,12 @@ pub(crate) fn mark_cloned_scripts_force_async(scope: &mut v8::PinScope, root_id:
         let mut out = Vec::new();
         let mut stack = vec![root_id];
         while let Some(cur) = stack.pop() {
-            if let Some(el) = dom.get(NodeId::from_raw(cur)).and_then(|n| n.as_element()) {
-                if matches!(el.name.ns.as_deref(), None | Some(HTML_NS))
-                    && el.name.local.eq_ignore_ascii_case("script")
-                    && !has_attr(dom, cur, "async")
-                {
-                    out.push(cur);
-                }
+            if let Some(el) = dom.get(NodeId::from_raw(cur)).and_then(|n| n.as_element())
+                && matches!(el.name.ns.as_deref(), None | Some(HTML_NS))
+                && el.name.local.eq_ignore_ascii_case("script")
+                && !has_attr(dom, cur, "async")
+            {
+                out.push(cur);
             }
             for cid in child_node_ids(dom, cur) {
                 stack.push(cid);

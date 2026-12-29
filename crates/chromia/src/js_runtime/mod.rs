@@ -13,10 +13,10 @@ pub mod webidl;
 
 use crate::dom::Dom;
 use crate::stealth::StealthProfile;
-use deno_core::v8;
 use deno_core::JsRuntime;
+use deno_core::v8;
 use extensions::nav_ext::NavSignal;
-use runtime::{create_runtime_with_signals, BrowserRuntimeOptions};
+use runtime::{BrowserRuntimeOptions, create_runtime_with_signals};
 use state::{ConsoleMessage, DomState};
 
 /// A V8 JavaScript runtime with browser DOM bindings.

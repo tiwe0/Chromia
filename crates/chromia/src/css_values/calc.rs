@@ -671,11 +671,7 @@ fn guess_output_unit(original: &str) -> &'static str {
         }
         false
     }
-    if has_dim(&decl.value) {
-        "px"
-    } else {
-        ""
-    }
+    if has_dim(&decl.value) { "px" } else { "" }
 }
 
 #[cfg(test)]

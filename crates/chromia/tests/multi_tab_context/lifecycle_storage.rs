@@ -7,7 +7,7 @@ use std::time::Duration;
 use chromia::host::{CreateInstanceRequest, CreateTabRequest, HostError, InstanceManager};
 use chromia::stealth::presets;
 
-use crate::{poll_eval_eq, spawn_http_server, MockResp};
+use crate::{MockResp, poll_eval_eq, spawn_http_server};
 
 /// 1. Multi-tab lifecycle, active-tab routing, `max_tabs`, `TabNotFound`,
 ///    and backward-compatible auto-recreate when all tabs are closed.
@@ -129,11 +129,13 @@ async fn multi_tab_lifecycle_active_tab_routing_max_tabs_and_close_semantics() {
     // Per-tab snapshot, content, query_text, evaluate, and activate_tab.
     let s3 = manager.tab_snapshot("mt-life", &t3.tab_id).await.unwrap();
     assert_eq!(s3.title, "Page Three");
-    assert!(manager
-        .tab_content("mt-life", &t3.tab_id)
-        .await
-        .unwrap()
-        .contains("Three"));
+    assert!(
+        manager
+            .tab_content("mt-life", &t3.tab_id)
+            .await
+            .unwrap()
+            .contains("Three")
+    );
     assert_eq!(
         manager
             .tab_query_text("mt-life", &t3.tab_id, "h1")

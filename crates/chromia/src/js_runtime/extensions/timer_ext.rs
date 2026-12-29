@@ -1,5 +1,5 @@
-use deno_core::op2;
 use deno_core::OpState;
+use deno_core::op2;
 use std::collections::HashMap;
 
 /// Timer state stored in OpState.

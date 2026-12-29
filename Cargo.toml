@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/chromia", "crates/chromia_mcp", "crates/chromia_server"]
 # chromia_py is a STANDALONE workspace (own [workspace] in its Cargo.toml),
 # excluded here so `cargo build --workspace` for the engine skips the V8-cdylib.
@@ -9,11 +9,10 @@ exclude = ["crates/chromia_py"]
 
 [workspace.package]
 version = "0.1.3"
-edition = "2021"
+edition = "2024"
 license = "MIT OR Apache-2.0"
 authors = ["Yury Fedoseev"]
-repository = "https://github.com/yfedoseev/browser_oxide"
-homepage = "https://github.com/yfedoseev/browser_oxide"
+repository = "https://github.com/tiwe0/Chromia"
 rust-version = "1.91"
 
 # Central lint policy. CI runs `cargo clippy --workspace -- -D warnings`;

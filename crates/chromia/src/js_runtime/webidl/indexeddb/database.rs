@@ -6,17 +6,17 @@ use std::rc::Rc;
 
 use deno_core::v8;
 
-use super::key::{parse_key_path, KeyPath};
+use super::key::{KeyPath, parse_key_path};
 use super::object_store::new_object_store;
-use super::state::{with_idb, with_idb_mut, StoreData, MAX_STORES_PER_DB};
+use super::state::{MAX_STORES_PER_DB, StoreData, with_idb, with_idb_mut};
 use super::transaction::{
-    ensure_tx_active, schedule_tx_auto_complete, IdbTxState, TxLifecycle, TxMode, TxRollback,
-    PRIV_TX_DB,
+    IdbTxState, PRIV_TX_DB, TxLifecycle, TxMode, TxRollback, ensure_tx_active,
+    schedule_tx_auto_complete,
 };
 use super::value_codec::{get_event_handler, make_dom_string_list, set_event_handler};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, set_private, throw_dom_exception, throw_type_error,
-    to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, set_private, throw_dom_exception,
+    throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 

@@ -15,7 +15,7 @@ pub use decoder::decode_windows_1252;
 
 use deno_core::v8;
 
-use super::builder::{require_construct_call, throw_type_error, v8_str, InterfaceBuilder};
+use super::builder::{InterfaceBuilder, require_construct_call, throw_type_error, v8_str};
 use super::store::{InterfaceId, WebIdlStore};
 
 /// Marker state stored on native `TextEncoder` instances (always UTF-8).
@@ -38,11 +38,11 @@ fn v8_string_to_utf16(scope: &mut v8::PinScope, s: v8::Local<v8::String>) -> Vec
 fn next_usv(units: &[u16], idx: usize) -> (char, usize) {
     let unit = units[idx];
     if (0xD800..=0xDBFF).contains(&unit) {
-        if let Some(&low) = units.get(idx + 1) {
-            if (0xDC00..=0xDFFF).contains(&low) {
-                let cp = 0x10000 + (((unit as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
-                return (char::from_u32(cp).unwrap_or('\u{FFFD}'), 2);
-            }
+        if let Some(&low) = units.get(idx + 1)
+            && (0xDC00..=0xDFFF).contains(&low)
+        {
+            let cp = 0x10000 + (((unit as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+            return (char::from_u32(cp).unwrap_or('\u{FFFD}'), 2);
         }
         return ('\u{FFFD}', 1);
     }

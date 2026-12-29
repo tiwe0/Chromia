@@ -81,11 +81,13 @@ async fn instance_manager_lifecycle_max_limit_and_profile_state_persistence() {
             .as_deref(),
         Some("Hello Lifecycle")
     );
-    assert!(manager
-        .content("env-1")
-        .await
-        .unwrap()
-        .contains("Hello Lifecycle"));
+    assert!(
+        manager
+            .content("env-1")
+            .await
+            .unwrap()
+            .contains("Hello Lifecycle")
+    );
 
     manager
         .evaluate("env-1", "localStorage.setItem('theme', 'dark-mode'); 'ok'")
@@ -163,10 +165,12 @@ async fn instance_manager_lifecycle_max_limit_and_profile_state_persistence() {
         .await
         .expect("import_state should succeed");
     let after_import = manager.export_state("env-1-reborn").await.unwrap();
-    assert!(after_import
-        .cookies
-        .iter()
-        .any(|c| c.name == "imported_flag" && c.value == "yes"));
+    assert!(
+        after_import
+            .cookies
+            .iter()
+            .any(|c| c.name == "imported_flag" && c.value == "yes")
+    );
     // Verify import_state kept the current origin's localStorage intact.
     assert_eq!(
         manager

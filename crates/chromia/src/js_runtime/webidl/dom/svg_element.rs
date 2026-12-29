@@ -16,8 +16,8 @@ use super::html_element::{
 use super::wrapper::{try_node_id, wrap_node};
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
-    ReflectAttr,
+    InterfaceBuilder, ReflectAttr, get_private, set_private, throw_type_error, to_rust_string,
+    v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -122,12 +122,11 @@ pub(crate) fn get_or_create_animated_string<'s>(
     attr_name: &'static str,
     fallback_attr: Option<&'static str>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(existing) = get_private(scope, owner_el, priv_key) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::SvgAnimatedString) {
-                return Some(obj);
-            }
-        }
+    if let Some(existing) = get_private(scope, owner_el, priv_key)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+        && WebIdlStore::is_instance(scope, obj.into(), InterfaceId::SvgAnimatedString)
+    {
+        return Some(obj);
     }
     let obj = WebIdlStore::new_instance(
         scope,
@@ -169,10 +168,10 @@ fn svg_get_owner_svg<'s>(
         let mut cur = dom.get(NodeId::from_raw(id)).and_then(|n| n.parent);
         for _ in 0..256 {
             let Some(nid) = cur else { break };
-            if let Some(el) = dom.get(nid).and_then(|n| n.as_element()) {
-                if el.name.local.eq_ignore_ascii_case("svg") {
-                    return Some(nid.to_raw());
-                }
+            if let Some(el) = dom.get(nid).and_then(|n| n.as_element())
+                && el.name.local.eq_ignore_ascii_case("svg")
+            {
+                return Some(nid.to_raw());
             }
             cur = dom.get(nid).and_then(|n| n.parent);
         }

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::host::manager::types::TabInfo;
 use crate::host::{HostError, PageSnapshot};
@@ -153,11 +153,7 @@ impl TabHandle {
         };
         let url = meta.url.or_else(|| {
             let u = self.inbox.url();
-            if u.is_empty() {
-                None
-            } else {
-                Some(u)
-            }
+            if u.is_empty() { None } else { Some(u) }
         });
         TabInfo {
             tab_id: self.tab_id.clone(),
@@ -313,13 +309,13 @@ impl TabHandle {
     pub(super) async fn shutdown_and_join(&self) {
         self.signal_shutdown();
         let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(handle) = handle {
-            if handle.thread().id() != std::thread::current().id() {
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ = handle.join();
-                })
-                .await;
-            }
+        if let Some(handle) = handle
+            && handle.thread().id() != std::thread::current().id()
+        {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = handle.join();
+            })
+            .await;
         }
     }
 }
@@ -328,10 +324,10 @@ impl Drop for TabHandle {
     fn drop(&mut self) {
         self.signal_shutdown();
         let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(handle) = handle {
-            if handle.thread().id() != std::thread::current().id() {
-                let _ = handle.join();
-            }
+        if let Some(handle) = handle
+            && handle.thread().id() != std::thread::current().id()
+        {
+            let _ = handle.join();
         }
     }
 }

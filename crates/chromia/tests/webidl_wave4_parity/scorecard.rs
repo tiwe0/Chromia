@@ -389,7 +389,9 @@ async fn chrome_full_webidl_surface_scorecard() {
     }
 
     eprintln!("\n=== FULL CHROME 148 WEBIDL SURFACE DIFFERENTIAL SCORECARD (WAVES 1–4) ===");
-    eprintln!("Cumulative Native V8 WebIDL Globals: 119 standard + 4 aliases = 123 (100% parity vs Chrome 148)");
+    eprintln!(
+        "Cumulative Native V8 WebIDL Globals: 119 standard + 4 aliases = 123 (100% parity vs Chrome 148)"
+    );
     eprintln!(
         "Window Surface : Chrome={} | Chromia Covered={} ({:.1}%) [Native V8={}, JS/V8-Builtin={}] | Missing={}",
         chrome_win.len(),

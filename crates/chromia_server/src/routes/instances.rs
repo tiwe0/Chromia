@@ -1,19 +1,19 @@
 //! Instance lifecycle, page control, and state handlers (`/api/v1/instances/...`),
 //! shared by both REST endpoints and the WebSocket JSON RPC protocol.
 
+use crate::AppState;
 use crate::config::MAX_NAV_TIMEOUT_MS;
-use crate::error::{redact_proxy_url, ApiError, ApiJson, ApiQuery};
-use crate::presets::{resolve_preset, KNOWN_PRESETS};
-use crate::routes::{validate_proxy_url, DEFAULT_MAX_ITERATIONS};
+use crate::error::{ApiError, ApiJson, ApiQuery, redact_proxy_url};
+use crate::presets::{KNOWN_PRESETS, resolve_preset};
+use crate::routes::{DEFAULT_MAX_ITERATIONS, validate_proxy_url};
 use crate::types::{
     CreateInstanceApiRequest, DestroyInstanceQuery, DestroyInstanceResponse, EvaluateRequest,
     EvaluateResponse, ImportStateResponse, InstanceListResponse, InstanceView, NavigateRequest,
     NavigateResponse, QueryRequest, QueryResponse, SaveStateResponse,
 };
-use crate::AppState;
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::Json;
 use chromia::host::{CreateInstanceRequest as EngineCreateInstanceRequest, SpaWaitOptions};
 use chromia::net::geo_probe::GeoProbeConfig;
 use chromia::profile_store::PersistedState;
@@ -43,6 +43,12 @@ pub async fn create_instance_impl(
     }
 
     if let Some(proxy) = req.proxy.as_deref() {
+        if req.direct == Some(true) {
+            return Err(ApiError::bad_request(
+                "conflicting_proxy_options",
+                "cannot specify both 'proxy' and 'direct: true'",
+            ));
+        }
         validate_proxy_url(proxy)?;
     }
 
@@ -63,12 +69,44 @@ pub async fn create_instance_impl(
 
     let geo_probe = build_geo_probe_override(req.geo_probe_url, req.geo_probe_endpoints)?;
 
+    // Resolve server default proxy fallback when neither per-instance nor
+    // profile proxy is configured (unless the caller opted into `direct: true`).
+    let (effective_proxy, effective_bypass) = if req.proxy.is_some() || req.direct == Some(true) {
+        (req.proxy, Vec::new())
+    } else if let Some(default_proxy) = state.default_proxy() {
+        let profile_has_proxy = if let Some(ref pid) = req.profile_id {
+            let store = state.store.clone();
+            let pid_owned = pid.clone();
+            matches!(
+                tokio::task::spawn_blocking(move || store.get(&pid_owned)).await,
+                Ok(Ok(cfg)) if cfg.effective_proxy().is_some()
+            )
+        } else {
+            profile
+                .as_ref()
+                .and_then(|p| p.proxy.as_deref())
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+        };
+        if profile_has_proxy {
+            (None, Vec::new())
+        } else {
+            (
+                Some(default_proxy.to_url_string()),
+                state.config.default_proxy_bypass.clone(),
+            )
+        }
+    } else {
+        (None, Vec::new())
+    };
+
     let engine_req = EngineCreateInstanceRequest {
         instance_id: req.instance_id,
         profile_id: req.profile_id,
         profile,
         generate: req.generate,
-        proxy: req.proxy,
+        proxy: effective_proxy,
+        proxy_bypass: effective_bypass,
         auto_calibrate_geo: req.auto_calibrate_geo,
         geo_probe,
         initial_state: req.initial_state,

@@ -5,14 +5,14 @@
 use crate::dom::node::QualName;
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::webidl::builder::{
-    throw_dom_exception, throw_type_error, InterfaceBuilder, ReflectAttr,
+    InterfaceBuilder, ReflectAttr, throw_dom_exception, throw_type_error,
 };
 use crate::js_runtime::webidl::collections::new_html_collection;
 use crate::js_runtime::webidl::dom::arena_ops::{
-    child_element_ids, is_ancestor_or_self, mark_layout_dirty, with_dom, with_dom_mut, HTML_NS,
+    HTML_NS, child_element_ids, is_ancestor_or_self, mark_layout_dirty, with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::wrapper::{cache_wrapper, get_cached_wrapper};
-use crate::js_runtime::webidl::dom::{try_node_id, wrap_node, DomNodeState};
+use crate::js_runtime::webidl::dom::{DomNodeState, try_node_id, wrap_node};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
@@ -147,10 +147,10 @@ fn replace_single_section(
         return;
     }
     let _ = with_dom_mut(scope, |dom| {
-        if let Some(&old) = direct_children_with_tags(dom, table_id, &[tag]).first() {
-            if old != new_id {
-                dom.detach(NodeId::from_raw(old));
-            }
+        if let Some(&old) = direct_children_with_tags(dom, table_id, &[tag]).first()
+            && old != new_id
+        {
+            dom.detach(NodeId::from_raw(old));
         }
         dom.detach(NodeId::from_raw(new_id));
         let tbl = NodeId::from_raw(table_id);

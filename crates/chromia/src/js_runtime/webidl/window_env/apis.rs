@@ -4,8 +4,8 @@
 
 use super::{define_global_accessor, make_resolved};
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, require_construct_call, set_private, throw_type_error, try_get_opt_f64,
-    v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, require_construct_call, set_private, throw_type_error,
+    try_get_opt_f64, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -218,10 +218,9 @@ fn sched_post_task_cb<'s>(
         .data(cfg.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
+        && let Some(p) = new_promise_with_executor(scope, exec)
     {
-        if let Some(p) = new_promise_with_executor(scope, exec) {
-            rv.set(p);
-        }
+        rv.set(p);
     }
 }
 
@@ -234,10 +233,9 @@ fn sched_yield_cb<'s>(
         .length(2)
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
+        && let Some(p) = new_promise_with_executor(scope, exec)
     {
-        if let Some(p) = new_promise_with_executor(scope, exec) {
-            rv.set(p);
-        }
+        rv.set(p);
     }
 }
 
@@ -247,11 +245,11 @@ fn global_scheduler_get<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_WIN_SCHEDULER) {
-        if WebIdlStore::is_instance(scope, existing, InterfaceId::Scheduler) {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_WIN_SCHEDULER)
+        && WebIdlStore::is_instance(scope, existing, InterfaceId::Scheduler)
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(obj) = WebIdlStore::new_instance(scope, InterfaceId::Scheduler, EmptyState) {
         set_private(scope, global, PRIV_WIN_SCHEDULER, obj.into());

@@ -34,7 +34,7 @@ use deno_core::v8;
 use crate::js_runtime::webidl::store::WebIdlStore;
 
 pub use state::{
-    estimated_usage_bytes, export_idb_state, export_state, import_idb_state, import_state, IdbState,
+    IdbState, estimated_usage_bytes, export_idb_state, export_state, import_idb_state, import_state,
 };
 
 /// Return `true` if a serialized IndexedDB JSON snapshot contains zero databases.

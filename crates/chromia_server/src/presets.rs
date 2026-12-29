@@ -1,7 +1,7 @@
 //! Built-in stealth preset resolver for REST / WebSocket creation requests.
 
-use chromia::stealth::presets;
 use chromia::stealth::StealthProfile;
+use chromia::stealth::presets;
 
 /// Canonical list of preset names accepted by `POST /api/v1/profiles` and `POST /api/v1/instances`.
 pub const KNOWN_PRESETS: &[&str] = &[

@@ -12,17 +12,17 @@
 //!   isolation, self-exclusion, `DataCloneError`, `InvalidStateError` on close)
 //! - Child iframe realms & 100-graph cyclic GC reclamation (`WebIdlStore::live_count`).
 
-use chromia::js_runtime::extensions::fetch_ext::{fetch_extension, set_fetch_client, FetchState};
-use chromia::js_runtime::extensions::sse_ext::{sse_extension, SseState};
-use chromia::js_runtime::extensions::timer_ext::{timer_extension, TimerState};
-use chromia::js_runtime::extensions::websocket_ext::{websocket_extension, WebSocketState};
+use chromia::js_runtime::extensions::fetch_ext::{FetchState, fetch_extension, set_fetch_client};
+use chromia::js_runtime::extensions::sse_ext::{SseState, sse_extension};
+use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
+use chromia::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_extension};
 use chromia::js_runtime::extensions::worker_ext::worker_extension;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::store::WebIdlStore;
 use chromia::net::HttpClient;
 use chromia::stealth::presets::chrome_160_linux;
-use deno_core::{v8, JsRuntime, PollEventLoopOptions, RuntimeOptions};
+use deno_core::{JsRuntime, PollEventLoopOptions, RuntimeOptions, v8};
 use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -96,25 +96,22 @@ fn spawn_http_and_sse_server() -> String {
                             break;
                         }
                         raw.extend_from_slice(&tmp[..n]);
-                        if header_end.is_none() {
-                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        if header_end.is_none()
+                            && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
                                 let end = pos + 4;
                                 header_end = Some(end);
                                 let hdr_text = String::from_utf8_lossy(&raw[..pos]);
                                 for line in hdr_text.lines().skip(1) {
-                                    if let Some((k, v)) = line.split_once(':') {
-                                        if k.eq_ignore_ascii_case("content-length") {
+                                    if let Some((k, v)) = line.split_once(':')
+                                        && k.eq_ignore_ascii_case("content-length") {
                                             content_len = v.trim().parse().unwrap_or(0);
                                         }
-                                    }
                                 }
                             }
-                        }
-                        if let Some(end) = header_end {
-                            if raw.len() >= end + content_len {
+                        if let Some(end) = header_end
+                            && raw.len() >= end + content_len {
                                 break;
                             }
-                        }
                     }
                     if raw.is_empty() {
                         return;

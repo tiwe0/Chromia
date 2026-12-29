@@ -77,10 +77,10 @@ impl ParsedFont {
                 "lighter" => parsed.weight = 300,
                 _ => {
                     // Numeric weight (100..900 in 100 steps).
-                    if let Ok(w) = lower.parse::<u16>() {
-                        if (100..=900).contains(&w) {
-                            parsed.weight = w;
-                        }
+                    if let Ok(w) = lower.parse::<u16>()
+                        && (100..=900).contains(&w)
+                    {
+                        parsed.weight = w;
                     }
                 }
             }

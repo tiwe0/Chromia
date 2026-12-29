@@ -12,8 +12,8 @@ use super::arena_ops::{get_attr, has_attr, list_attrs, with_dom};
 use super::element_attrs::{remove_attribute_internal, set_attribute_internal};
 use super::wrapper::try_node_id;
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_dom_exception, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -71,14 +71,13 @@ fn data_attr_to_prop(attr_name: &str) -> Option<String> {
     let mut out = String::with_capacity(rest.len());
     let mut chars = rest.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch == '-' {
-            if let Some(&next) = chars.peek() {
-                if next.is_ascii_lowercase() {
-                    let _ = chars.next();
-                    out.push(next.to_ascii_uppercase());
-                    continue;
-                }
-            }
+        if ch == '-'
+            && let Some(&next) = chars.peek()
+            && next.is_ascii_lowercase()
+        {
+            let _ = chars.next();
+            out.push(next.to_ascii_uppercase());
+            continue;
         }
         out.push(ch);
     }
@@ -91,10 +90,10 @@ pub(crate) fn get_or_create_dataset<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     el: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(existing) = get_private(scope, el, PRIV_EL_DATASET) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, el, PRIV_EL_DATASET)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let node_id = try_node_id(scope, el.into())?;
     let ds = WebIdlStore::new_instance(scope, InterfaceId::DomStringMap, DatasetState { node_id })?;

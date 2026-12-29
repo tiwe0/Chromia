@@ -10,7 +10,7 @@
 
 use deno_core::v8;
 
-use super::arena_ops::{child_element_ids, is_svg_tag, with_dom, with_dom_mut, HTML_NS, SVG_NS};
+use super::arena_ops::{HTML_NS, SVG_NS, child_element_ids, is_svg_tag, with_dom, with_dom_mut};
 use super::element_manip::wrap_ids_values;
 use super::fragment_shadow::{PRIV_SR_DELEGATES_FOCUS, PRIV_SR_SLOT_ASSIGNMENT};
 use super::node_mutations::{
@@ -19,11 +19,11 @@ use super::node_mutations::{
 };
 use super::wrapper::{try_node_id, wrap_node};
 use super::{element_attrs, element_layout, element_manip};
-use crate::dom::node::{NodeData, ShadowRootMode};
 use crate::dom::NodeId;
+use crate::dom::node::{NodeData, ShadowRootMode};
 use crate::js_runtime::webidl::builder::{
-    set_private, throw_dom_exception, throw_type_error, try_get_opt_bool, try_get_opt_string,
-    v8_str, InterfaceBuilder,
+    InterfaceBuilder, set_private, throw_dom_exception, throw_type_error, try_get_opt_bool,
+    try_get_opt_string, v8_str,
 };
 use crate::js_runtime::webidl::collections::new_html_collection;
 use crate::js_runtime::webidl::store::InterfaceId;

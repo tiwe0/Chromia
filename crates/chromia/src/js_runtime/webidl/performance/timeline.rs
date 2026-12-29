@@ -3,12 +3,12 @@
 //! and `setResourceTimingBufferSize`.
 
 use super::entries::{
-    new_basic_entry, new_mark_entry, new_measure_entry, new_navigation_entry, new_resource_entry,
-    read_entry_meta, read_entry_start_time, NavTimingData, ResourceTimingData,
+    NavTimingData, ResourceTimingData, new_basic_entry, new_mark_entry, new_measure_entry,
+    new_navigation_entry, new_resource_entry, read_entry_meta, read_entry_start_time,
 };
 use super::perf_object::{
-    clear_js_perf_resource_entries, load_detail, now_for_perf, read_document_ready_state,
-    read_location_href_and_origin, MarkRecord, MeasureRecord, PerformanceState,
+    MarkRecord, MeasureRecord, PerformanceState, clear_js_perf_resource_entries, load_detail,
+    now_for_perf, read_document_ready_state, read_location_href_and_origin,
 };
 use super::{is_worker_isolate, system_unix_ms};
 use crate::js_runtime::state::DomState;
@@ -16,7 +16,7 @@ use crate::js_runtime::webidl::builder::{
     get_opt_f64, get_prop, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 pub(crate) fn perf_clear_resource_timings_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -241,29 +241,27 @@ fn collect_dom_resource_entries<'s>(
         ("scripts", "src", 50.0, "script", 48_600u64, 15.0),
         ("images", "src", 80.0, "img", 25_000u64, 20.0),
     ] {
-        if let Some(list_v) = get_prop(scope, doc_obj, prop) {
-            if let Ok(list) = v8::Local::<v8::Object>::try_from(list_v) {
-                let len = get_opt_f64(scope, list, "length").unwrap_or(0.0) as u32;
-                for i in 0..len {
-                    if let Some(el_v) = list.get_index(scope, i) {
-                        if let Ok(el) = v8::Local::<v8::Object>::try_from(el_v) {
-                            if let Some(src) = get_prop(scope, el, attr)
-                                .and_then(|v| to_rust_string(scope, v))
-                                .filter(|s| !s.is_empty())
-                            {
-                                let st = base + *offset;
-                                if let Some(obj) = new_resource_entry(
-                                    scope,
-                                    src,
-                                    st,
-                                    dur,
-                                    mk_resource_data(st, dur, init, size),
-                                ) {
-                                    out.push(obj);
-                                    *offset += step;
-                                }
-                            }
-                        }
+        if let Some(list_v) = get_prop(scope, doc_obj, prop)
+            && let Ok(list) = v8::Local::<v8::Object>::try_from(list_v)
+        {
+            let len = get_opt_f64(scope, list, "length").unwrap_or(0.0) as u32;
+            for i in 0..len {
+                if let Some(el_v) = list.get_index(scope, i)
+                    && let Ok(el) = v8::Local::<v8::Object>::try_from(el_v)
+                    && let Some(src) = get_prop(scope, el, attr)
+                        .and_then(|v| to_rust_string(scope, v))
+                        .filter(|s| !s.is_empty())
+                {
+                    let st = base + *offset;
+                    if let Some(obj) = new_resource_entry(
+                        scope,
+                        src,
+                        st,
+                        dur,
+                        mk_resource_data(st, dur, init, size),
+                    ) {
+                        out.push(obj);
+                        *offset += step;
                     }
                 }
             }
@@ -271,37 +269,34 @@ fn collect_dom_resource_entries<'s>(
     }
 
     // Stylesheet `<link>` elements via `document.getElementsByTagName('link')`.
-    if let Some(fn_v) = get_prop(scope, doc_obj, "getElementsByTagName") {
-        if let Ok(f) = v8::Local::<v8::Function>::try_from(fn_v) {
-            if let Some(arg) = v8_str(scope, "link") {
-                if let Some(list_v) = f.call(scope, doc_obj.into(), &[arg.into()]) {
-                    if let Ok(list) = v8::Local::<v8::Object>::try_from(list_v) {
-                        let len = get_opt_f64(scope, list, "length").unwrap_or(0.0) as u32;
-                        for i in 0..len {
-                            if let Some(el_v) = list.get_index(scope, i) {
-                                if let Ok(el) = v8::Local::<v8::Object>::try_from(el_v) {
-                                    let rel = get_prop(scope, el, "rel")
-                                        .and_then(|v| to_rust_string(scope, v))
-                                        .unwrap_or_default();
-                                    let href = get_prop(scope, el, "href")
-                                        .and_then(|v| to_rust_string(scope, v))
-                                        .unwrap_or_default();
-                                    if rel == "stylesheet" && !href.is_empty() {
-                                        let st = base + *offset;
-                                        if let Some(obj) = new_resource_entry(
-                                            scope,
-                                            href,
-                                            st,
-                                            30.0,
-                                            mk_resource_data(st, 30.0, "link", 12_500),
-                                        ) {
-                                            out.push(obj);
-                                            *offset += 10.0;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+    if let Some(fn_v) = get_prop(scope, doc_obj, "getElementsByTagName")
+        && let Ok(f) = v8::Local::<v8::Function>::try_from(fn_v)
+        && let Some(arg) = v8_str(scope, "link")
+        && let Some(list_v) = f.call(scope, doc_obj.into(), &[arg.into()])
+        && let Ok(list) = v8::Local::<v8::Object>::try_from(list_v)
+    {
+        let len = get_opt_f64(scope, list, "length").unwrap_or(0.0) as u32;
+        for i in 0..len {
+            if let Some(el_v) = list.get_index(scope, i)
+                && let Ok(el) = v8::Local::<v8::Object>::try_from(el_v)
+            {
+                let rel = get_prop(scope, el, "rel")
+                    .and_then(|v| to_rust_string(scope, v))
+                    .unwrap_or_default();
+                let href = get_prop(scope, el, "href")
+                    .and_then(|v| to_rust_string(scope, v))
+                    .unwrap_or_default();
+                if rel == "stylesheet" && !href.is_empty() {
+                    let st = base + *offset;
+                    if let Some(obj) = new_resource_entry(
+                        scope,
+                        href,
+                        st,
+                        30.0,
+                        mk_resource_data(st, 30.0, "link", 12_500),
+                    ) {
+                        out.push(obj);
+                        *offset += 10.0;
                     }
                 }
             }
@@ -337,37 +332,29 @@ fn collect_resource_entries<'s>(
 
     // Live JS fetch/XHR entries recorded into `_chromia.__perfResourceEntries`.
     let global = scope.get_current_context().global(scope);
-    if let Some(bo_val) = get_prop(scope, global, "_chromia") {
-        if let Ok(bo_obj) = v8::Local::<v8::Object>::try_from(bo_val) {
-            if let Some(arr_val) = get_prop(scope, bo_obj, "__perfResourceEntries") {
-                if let Ok(arr) = v8::Local::<v8::Array>::try_from(arr_val) {
-                    for i in 0..arr.length() {
-                        if let Some(item_v) = arr.get_index(scope, i) {
-                            if let Ok(item) = v8::Local::<v8::Object>::try_from(item_v) {
-                                let url = get_prop(scope, item, "url")
-                                    .and_then(|v| to_rust_string(scope, v))
-                                    .unwrap_or_default();
-                                let st =
-                                    get_opt_f64(scope, item, "startTime").unwrap_or(base + offset);
-                                let dur = get_opt_f64(scope, item, "duration").unwrap_or(100.0);
-                                let itype = get_prop(scope, item, "type")
-                                    .and_then(|v| to_rust_string(scope, v))
-                                    .unwrap_or_else(|| "xmlhttprequest".to_string());
-                                let size =
-                                    get_opt_f64(scope, item, "size").unwrap_or(1024.0) as u64;
-                                if let Some(obj) = new_resource_entry(
-                                    scope,
-                                    url,
-                                    st,
-                                    dur,
-                                    mk_resource_data(st, dur, &itype, size),
-                                ) {
-                                    entries.push(obj);
-                                    offset += (dur * 0.1).max(10.0);
-                                }
-                            }
-                        }
-                    }
+    if let Some(bo_val) = get_prop(scope, global, "_chromia")
+        && let Ok(bo_obj) = v8::Local::<v8::Object>::try_from(bo_val)
+        && let Some(arr_val) = get_prop(scope, bo_obj, "__perfResourceEntries")
+        && let Ok(arr) = v8::Local::<v8::Array>::try_from(arr_val)
+    {
+        for i in 0..arr.length() {
+            if let Some(item_v) = arr.get_index(scope, i)
+                && let Ok(item) = v8::Local::<v8::Object>::try_from(item_v)
+            {
+                let url = get_prop(scope, item, "url")
+                    .and_then(|v| to_rust_string(scope, v))
+                    .unwrap_or_default();
+                let st = get_opt_f64(scope, item, "startTime").unwrap_or(base + offset);
+                let dur = get_opt_f64(scope, item, "duration").unwrap_or(100.0);
+                let itype = get_prop(scope, item, "type")
+                    .and_then(|v| to_rust_string(scope, v))
+                    .unwrap_or_else(|| "xmlhttprequest".to_string());
+                let size = get_opt_f64(scope, item, "size").unwrap_or(1024.0) as u64;
+                if let Some(obj) =
+                    new_resource_entry(scope, url, st, dur, mk_resource_data(st, dur, &itype, size))
+                {
+                    entries.push(obj);
+                    offset += (dur * 0.1).max(10.0);
                 }
             }
         }
@@ -532,10 +519,8 @@ fn collect_all_entries<'s>(
             .map(|rc| rc.borrow().is_worker)
             .unwrap_or_else(|| is_worker_isolate(scope));
     let mut all = Vec::new();
-    if !is_worker {
-        if let Some(nav) = build_nav_entry(scope, perf_obj) {
-            all.push(nav);
-        }
+    if !is_worker && let Some(nav) = build_nav_entry(scope, perf_obj) {
+        all.push(nav);
     }
     all.extend(collect_resource_entries(scope, perf_obj));
     all.extend(collect_paint_entries(scope, is_worker));

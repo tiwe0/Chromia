@@ -7,17 +7,16 @@ use super::queuing::{
     resolve_deferred,
 };
 use super::readable::{
-    call_pull_if_needed, close_stream_now, get_private_obj, get_stream_state, peek_read_req,
-    pop_read_req, push_read_req, readable_cancel, readable_desired_size, readable_error,
-    ReaderKind, StreamState, PRIV_BYOB_CONTROLLER, PRIV_BYOB_VIEW, PRIV_CTL_BYOB_REQ,
-    PRIV_CTL_STREAM, PRIV_RDR_CLOSED_PROMISE, PRIV_RDR_STREAM, PRIV_RS_CONTROLLER, PRIV_RS_READER,
-    PRIV_RS_STORED_ERROR,
+    PRIV_BYOB_CONTROLLER, PRIV_BYOB_VIEW, PRIV_CTL_BYOB_REQ, PRIV_CTL_STREAM,
+    PRIV_RDR_CLOSED_PROMISE, PRIV_RDR_STREAM, PRIV_RS_CONTROLLER, PRIV_RS_READER,
+    PRIV_RS_STORED_ERROR, ReaderKind, StreamState, call_pull_if_needed, close_stream_now,
+    get_private_obj, get_stream_state, peek_read_req, pop_read_req, push_read_req, readable_cancel,
+    readable_desired_size, readable_error,
 };
 use super::readable_reader::{init_reader_closed_promise, release_reader_lock};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, make_rejected_promise, make_resolved_promise,
+    InterfaceBuilder, delete_private, get_private, make_rejected_promise, make_resolved_promise,
     require_construct_call, set_private, throw_range_error, throw_type_error, v8_str,
-    InterfaceBuilder,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -185,15 +184,16 @@ fn deliver_bytes(scope: &mut v8::PinScope, stream: v8::Local<v8::Object>, mut by
     }
     let kind = rc.borrow().reader_kind;
 
-    if kind == ReaderKind::Default && rc.borrow().pending_read_count() > 0 {
-        if let Some(entry) = pop_read_req(scope, stream) {
-            if let Some(u8a) = make_uint8_array(scope, &bytes) {
-                let res = make_read_result(scope, u8a.into(), false);
-                resolve_deferred(scope, entry, res.into());
-            }
-            call_pull_if_needed(scope, stream);
-            return;
+    if kind == ReaderKind::Default
+        && rc.borrow().pending_read_count() > 0
+        && let Some(entry) = pop_read_req(scope, stream)
+    {
+        if let Some(u8a) = make_uint8_array(scope, &bytes) {
+            let res = make_read_result(scope, u8a.into(), false);
+            resolve_deferred(scope, entry, res.into());
         }
+        call_pull_if_needed(scope, stream);
+        return;
     }
 
     if kind == ReaderKind::Byob && rc.borrow().pending_read_count() > 0 {
@@ -263,13 +263,12 @@ fn byte_ctl_get_byob_request<'s>(
     let has_byob = get_stream_state(scope, stream).is_some_and(|rc| {
         rc.borrow().reader_kind == ReaderKind::Byob && rc.borrow().pending_read_count() > 0
     });
-    if has_byob {
-        if let Some(view) = peek_read_req(scope, stream).and_then(|e| byob_entry_view(scope, e)) {
-            if let Some(req) = make_byob_request(scope, ctl, view.byte_length()) {
-                rv.set(req.into());
-                return;
-            }
-        }
+    if has_byob
+        && let Some(view) = peek_read_req(scope, stream).and_then(|e| byob_entry_view(scope, e))
+        && let Some(req) = make_byob_request(scope, ctl, view.byte_length())
+    {
+        rv.set(req.into());
+        return;
     }
     rv.set_null();
 }
@@ -348,20 +347,21 @@ fn byte_ctl_close<'s>(
     // WHATWG Streams §4.10.3: closing with unaligned leftover bytes for a
     // pending typed BYOB read errors the stream and throws TypeError instead
     // of leaving the BYOB read hanging forever.
-    if q_len > 0 && has_byob_pending {
-        if let Some(tv) = peek_read_req(scope, stream).and_then(|e| byob_entry_view(scope, e)) {
-            let elem = ViewKind::from_view(tv).element_size();
-            if elem > q_len || !q_len.is_multiple_of(elem) {
-                if let Some(msg) = v8_str(
-                    scope,
-                    "Cannot close byte stream with unaligned trailing bytes for pending BYOB read.",
-                ) {
-                    let err = v8::Exception::type_error(scope, msg);
-                    readable_error(scope, stream, err);
-                    scope.throw_exception(err);
-                }
-                return;
+    if q_len > 0
+        && has_byob_pending
+        && let Some(tv) = peek_read_req(scope, stream).and_then(|e| byob_entry_view(scope, e))
+    {
+        let elem = ViewKind::from_view(tv).element_size();
+        if elem > q_len || !q_len.is_multiple_of(elem) {
+            if let Some(msg) = v8_str(
+                scope,
+                "Cannot close byte stream with unaligned trailing bytes for pending BYOB read.",
+            ) {
+                let err = v8::Exception::type_error(scope, msg);
+                readable_error(scope, stream, err);
+                scope.throw_exception(err);
             }
+            return;
         }
     }
     let close_now = {
@@ -400,13 +400,12 @@ fn byob_req_get_view<'s>(
 }
 
 fn settle_closed_byob_read(scope: &mut v8::PinScope, stream: v8::Local<v8::Object>) {
-    if let Some(entry) = pop_read_req(scope, stream) {
-        if let Some(tv) = byob_entry_view(scope, entry) {
-            if let Some(empty) = ViewKind::from_view(tv).make_view(scope, Vec::new()) {
-                let res = make_read_result(scope, empty, true);
-                resolve_deferred(scope, entry, res.into());
-            }
-        }
+    if let Some(entry) = pop_read_req(scope, stream)
+        && let Some(tv) = byob_entry_view(scope, entry)
+        && let Some(empty) = ViewKind::from_view(tv).make_view(scope, Vec::new())
+    {
+        let res = make_read_result(scope, empty, true);
+        resolve_deferred(scope, entry, res.into());
     }
 }
 

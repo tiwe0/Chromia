@@ -22,8 +22,8 @@ pub fn parse_html(html: &str) -> Dom {
 mod tests {
     use super::*;
     use crate::css_selectors::Element as _;
-    use crate::dom::node::NodeId;
     use crate::dom::DomElement;
+    use crate::dom::node::NodeId;
 
     #[test]
     fn parse_basic_html() {

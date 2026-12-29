@@ -12,14 +12,14 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::shared::{
+    MAX_FRAME_BYTES, NetApisRegistry, PRIV_OP_SSE_CLOSE, PRIV_OP_SSE_CONNECT, PRIV_OP_SSE_RECV,
     arm_grace_unref, current_generation, fire_message_event, fire_simple_event, get_event_handler,
     get_net_op, mark_grace_settled, resolve_url_against_location, set_event_handler,
-    url_origin_string, NetApisRegistry, MAX_FRAME_BYTES, PRIV_OP_SSE_CLOSE, PRIV_OP_SSE_CONNECT,
-    PRIV_OP_SSE_RECV,
+    url_origin_string,
 };
 use crate::js_runtime::webidl::builder::{
-    get_prop, require_construct_call, throw_dom_exception, throw_type_error, to_rust_string,
-    try_get_opt_bool, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_prop, require_construct_call, throw_dom_exception, throw_type_error,
+    to_rust_string, try_get_opt_bool, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -266,10 +266,10 @@ fn sse_recv_ok_cb<'s>(
             .and_then(|v| v.to_string(scope))
             .map(|s| s.to_rust_string_lossy(scope))
             .unwrap_or_default();
-        if data_str.len() <= MAX_FRAME_BYTES {
-            if let Some(dv) = v8_str(scope, &data_str) {
-                fire_message_event(scope, es_obj, &event_name, dv.into(), &origin, &last_id);
-            }
+        if data_str.len() <= MAX_FRAME_BYTES
+            && let Some(dv) = v8_str(scope, &data_str)
+        {
+            fire_message_event(scope, es_obj, &event_name, dv.into(), &origin, &last_id);
         }
     }
 
@@ -359,7 +359,9 @@ fn es_ctor<'s>(
         Err(_) => {
             throw_dom_exception(
                 scope,
-                &format!("Failed to construct 'EventSource': Cannot open an EventSource to '{raw_url}'. The URL is invalid."),
+                &format!(
+                    "Failed to construct 'EventSource': Cannot open an EventSource to '{raw_url}'. The URL is invalid."
+                ),
                 "SyntaxError",
             );
             return;
@@ -380,30 +382,29 @@ fn es_ctor<'s>(
     WebIdlStore::wrap(scope, this, InterfaceId::EventSource, state);
 
     // Kick off SSE connection asynchronously via captured op_sse_connect.
-    if let Some(conn_fn) = get_net_op(scope, PRIV_OP_SSE_CONNECT) {
-        if let Some(url_v) = v8_str(scope, &resolved_url) {
-            let global = scope.get_current_context().global(scope);
-            v8::tc_scope!(let tc, scope);
-            if let Some(raw_p) = conn_fn.call(tc, global.into(), &[url_v.into()]) {
-                if let Ok(promise) = v8::Local::<v8::Promise>::try_from(raw_p) {
-                    let grace_state = arm_grace_unref(tc, raw_p);
-                    let cb_data =
-                        v8::Array::new_with_elements(tc, &[this.into(), grace_state.into()]);
-                    if let (Some(on_ok), Some(on_err)) = (
-                        v8::Function::builder(sse_connect_ok_cb)
-                            .length(1)
-                            .data(cb_data.into())
-                            .constructor_behavior(v8::ConstructorBehavior::Throw)
-                            .build(tc),
-                        v8::Function::builder(sse_connect_err_cb)
-                            .length(1)
-                            .data(cb_data.into())
-                            .constructor_behavior(v8::ConstructorBehavior::Throw)
-                            .build(tc),
-                    ) {
-                        let _ = promise.then2(tc, on_ok, on_err);
-                    }
-                }
+    if let Some(conn_fn) = get_net_op(scope, PRIV_OP_SSE_CONNECT)
+        && let Some(url_v) = v8_str(scope, &resolved_url)
+    {
+        let global = scope.get_current_context().global(scope);
+        v8::tc_scope!(let tc, scope);
+        if let Some(raw_p) = conn_fn.call(tc, global.into(), &[url_v.into()])
+            && let Ok(promise) = v8::Local::<v8::Promise>::try_from(raw_p)
+        {
+            let grace_state = arm_grace_unref(tc, raw_p);
+            let cb_data = v8::Array::new_with_elements(tc, &[this.into(), grace_state.into()]);
+            if let (Some(on_ok), Some(on_err)) = (
+                v8::Function::builder(sse_connect_ok_cb)
+                    .length(1)
+                    .data(cb_data.into())
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
+                    .build(tc),
+                v8::Function::builder(sse_connect_err_cb)
+                    .length(1)
+                    .data(cb_data.into())
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
+                    .build(tc),
+            ) {
+                let _ = promise.then2(tc, on_ok, on_err);
             }
         }
     }

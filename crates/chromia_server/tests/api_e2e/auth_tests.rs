@@ -1,11 +1,11 @@
 //! Bearer authentication, input validation, capacity limit, and graceful shutdown tests.
 
-use crate::fixtures::{http_json, http_raw, TestServer};
+use crate::fixtures::{TestServer, http_json, http_raw};
 use futures_util::{SinkExt, StreamExt};
 use http::{Method, StatusCode};
-use serde_json::{json, Value};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 #[tokio::test]
 async fn test_bearer_auth_validation_capacity_and_graceful_shutdown() {
@@ -256,10 +256,12 @@ async fn test_chrome_160_primary_and_legacy_chrome_148_presets() {
         assert_eq!(status, StatusCode::CREATED, "preset {preset}: {body}");
         assert_eq!(body["fingerprint"]["browser_version"], "160.0.8195.45");
         assert_eq!(body["fingerprint"]["tls_impersonate"], "chrome_160");
-        assert!(body["fingerprint"]["user_agent"]
-            .as_str()
-            .unwrap_or("")
-            .contains("Chrome/160.0.0.0"));
+        assert!(
+            body["fingerprint"]["user_agent"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Chrome/160.0.0.0")
+        );
     }
 
     // Primary Chrome 160 Android & alias
@@ -296,14 +298,18 @@ async fn test_chrome_160_primary_and_legacy_chrome_148_presets() {
             StatusCode::CREATED,
             "legacy preset {preset}: {body}"
         );
-        assert!(body["fingerprint"]["browser_version"]
-            .as_str()
-            .unwrap_or("")
-            .starts_with("148."));
-        assert!(body["fingerprint"]["user_agent"]
-            .as_str()
-            .unwrap_or("")
-            .contains("Chrome/148.0.0.0"));
+        assert!(
+            body["fingerprint"]["browser_version"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("148.")
+        );
+        assert!(
+            body["fingerprint"]["user_agent"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Chrome/148.0.0.0")
+        );
     }
 
     server.stop().await;

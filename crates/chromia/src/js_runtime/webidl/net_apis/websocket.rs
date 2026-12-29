@@ -10,15 +10,15 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::shared::{
-    copy_buffer_source_bytes, current_generation, fire_close_event, get_event_handler, get_net_op,
-    resolve_url_against_location, schedule_macrotask, set_event_handler, url_origin_string,
-    MAX_FRAME_BYTES, PRIV_OP_WS_SEND,
+    MAX_FRAME_BYTES, PRIV_OP_WS_SEND, copy_buffer_source_bytes, current_generation,
+    fire_close_event, get_event_handler, get_net_op, resolve_url_against_location,
+    schedule_macrotask, set_event_handler, url_origin_string,
 };
 use super::websocket_io::{close_ws_id, start_ws_connect};
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{
-    get_prop, require_construct_call, throw_dom_exception, throw_type_error, to_rust_string,
-    v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_prop, require_construct_call, throw_dom_exception, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -325,13 +325,13 @@ fn ws_send<'s>(
         }
     };
 
-    if let Some(send_fn) = get_net_op(scope, PRIV_OP_WS_SEND) {
-        if let Some(sv) = v8_str(scope, &payload_str) {
-            let global = scope.get_current_context().global(scope);
-            let id_v = v8::Integer::new(scope, ws_id);
-            v8::tc_scope!(let tc, scope);
-            let _ = send_fn.call(tc, global.into(), &[id_v.into(), sv.into()]);
-        }
+    if let Some(send_fn) = get_net_op(scope, PRIV_OP_WS_SEND)
+        && let Some(sv) = v8_str(scope, &payload_str)
+    {
+        let global = scope.get_current_context().global(scope);
+        let id_v = v8::Integer::new(scope, ws_id);
+        v8::tc_scope!(let tc, scope);
+        let _ = send_fn.call(tc, global.into(), &[id_v.into(), sv.into()]);
     }
 }
 

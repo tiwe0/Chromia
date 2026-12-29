@@ -327,10 +327,10 @@ pub(super) fn fire_message_event(
     if let (Some(k), Some(v)) = (v8_str(scope, "origin"), v8_str(scope, origin)) {
         let _ = init.set(scope, k.into(), v.into());
     }
-    if !last_event_id.is_empty() {
-        if let (Some(k), Some(v)) = (v8_str(scope, "lastEventId"), v8_str(scope, last_event_id)) {
-            let _ = init.set(scope, k.into(), v.into());
-        }
+    if !last_event_id.is_empty()
+        && let (Some(k), Some(v)) = (v8_str(scope, "lastEventId"), v8_str(scope, last_event_id))
+    {
+        let _ = init.set(scope, k.into(), v.into());
     }
     v8::tc_scope!(let tc, scope);
     if let Some(ev_obj) = ctor.new_instance(tc, &[et.into(), init.into()]) {
@@ -393,24 +393,22 @@ pub(super) fn current_location_href(scope: &mut v8::PinScope) -> Option<String> 
 pub(super) fn current_origin(scope: &mut v8::PinScope) -> String {
     let global = scope.get_current_context().global(scope);
     v8::tc_scope!(let tc, scope);
-    if let Some(loc_val) = get_prop(tc, global, "location") {
-        if let Ok(loc_obj) = v8::Local::<v8::Object>::try_from(loc_val) {
-            if let Some(orig_val) = get_prop(tc, loc_obj, "origin") {
-                if let Some(s) = orig_val.to_string(tc) {
-                    let orig = s.to_rust_string_lossy(tc);
-                    if !orig.is_empty() && orig != "null" && orig != "undefined" {
-                        return orig;
-                    }
-                }
-            }
+    if let Some(loc_val) = get_prop(tc, global, "location")
+        && let Ok(loc_obj) = v8::Local::<v8::Object>::try_from(loc_val)
+        && let Some(orig_val) = get_prop(tc, loc_obj, "origin")
+        && let Some(s) = orig_val.to_string(tc)
+    {
+        let orig = s.to_rust_string_lossy(tc);
+        if !orig.is_empty() && orig != "null" && orig != "undefined" {
+            return orig;
         }
     }
-    if let Some(href) = current_location_href(tc) {
-        if let Ok(parsed) = url::Url::parse(&href) {
-            let orig = parsed.origin().ascii_serialization();
-            if orig != "null" {
-                return orig;
-            }
+    if let Some(href) = current_location_href(tc)
+        && let Ok(parsed) = url::Url::parse(&href)
+    {
+        let orig = parsed.origin().ascii_serialization();
+        if orig != "null" {
+            return orig;
         }
     }
     String::new()
@@ -420,11 +418,7 @@ pub(super) fn url_origin_string(raw: &str) -> String {
     match url::Url::parse(raw) {
         Ok(u) => {
             let o = u.origin().ascii_serialization();
-            if o == "null" {
-                String::new()
-            } else {
-                o
-            }
+            if o == "null" { String::new() } else { o }
         }
         Err(_) => String::new(),
     }
@@ -442,10 +436,10 @@ pub(super) fn resolve_url_against_location(
         if raw_url.is_empty() {
             return Ok(base_str);
         }
-        if let Ok(base) = url::Url::parse(&base_str) {
-            if let Ok(joined) = base.join(raw_url) {
-                return Ok(joined.to_string());
-            }
+        if let Ok(base) = url::Url::parse(&base_str)
+            && let Ok(joined) = base.join(raw_url)
+        {
+            return Ok(joined.to_string());
         }
     }
     Err(format!("Invalid URL '{raw_url}'"))
@@ -536,27 +530,26 @@ pub(super) fn serialize_xhr_body(
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         return Ok((format!("b:{b64}"), None));
     }
-    if WebIdlStore::is_instance(scope, body_val, InterfaceId::FormData) {
-        if let Ok(fd_obj) = v8::Local::<v8::Object>::try_from(body_val) {
-            let entries =
-                WebIdlStore::clone_rc::<FormDataData>(scope, body_val, InterfaceId::FormData)
-                    .map(|rc| rc.borrow().entries.clone())
-                    .unwrap_or_default();
-            let (bytes, content_type) =
-                form_data::serialize_multipart(scope, fd_obj, &entries, |s, v| {
-                    blob::blob_bytes_and_type(s, v)
-                });
-            if bytes.len() > MAX_BODY_BYTES {
-                throw_dom_exception(
-                    scope,
-                    "FormData body exceeds maximum size.",
-                    "QuotaExceededError",
-                );
-                return Err(());
-            }
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            return Ok((format!("b:{b64}"), Some((content_type, true))));
+    if WebIdlStore::is_instance(scope, body_val, InterfaceId::FormData)
+        && let Ok(fd_obj) = v8::Local::<v8::Object>::try_from(body_val)
+    {
+        let entries = WebIdlStore::clone_rc::<FormDataData>(scope, body_val, InterfaceId::FormData)
+            .map(|rc| rc.borrow().entries.clone())
+            .unwrap_or_default();
+        let (bytes, content_type) =
+            form_data::serialize_multipart(scope, fd_obj, &entries, |s, v| {
+                blob::blob_bytes_and_type(s, v)
+            });
+        if bytes.len() > MAX_BODY_BYTES {
+            throw_dom_exception(
+                scope,
+                "FormData body exceeds maximum size.",
+                "QuotaExceededError",
+            );
+            return Err(());
         }
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        return Ok((format!("b:{b64}"), Some((content_type, true))));
     }
     if WebIdlStore::is_instance(scope, body_val, InterfaceId::UrlSearchParams) {
         let s = body_val
@@ -588,19 +581,19 @@ pub(super) fn serialize_xhr_body(
         };
         return Ok((format!("b:{b64}"), ct));
     }
-    if WebIdlStore::is_instance(scope, body_val, InterfaceId::Document) {
-        if let Ok(doc_obj) = v8::Local::<v8::Object>::try_from(body_val) {
-            let html = get_prop(scope, doc_obj, "documentElement")
-                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                .and_then(|el| get_prop(scope, el, "outerHTML"))
-                .and_then(|v| v.to_string(scope))
-                .map(|s| s.to_rust_string_lossy(scope))
-                .unwrap_or_default();
-            return Ok((
-                format!("s:{html}"),
-                Some(("text/html;charset=UTF-8".to_string(), false)),
-            ));
-        }
+    if WebIdlStore::is_instance(scope, body_val, InterfaceId::Document)
+        && let Ok(doc_obj) = v8::Local::<v8::Object>::try_from(body_val)
+    {
+        let html = get_prop(scope, doc_obj, "documentElement")
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            .and_then(|el| get_prop(scope, el, "outerHTML"))
+            .and_then(|v| v.to_string(scope))
+            .map(|s| s.to_rust_string_lossy(scope))
+            .unwrap_or_default();
+        return Ok((
+            format!("s:{html}"),
+            Some(("text/html;charset=UTF-8".to_string(), false)),
+        ));
     }
     let Some(s) = body_val.to_string(scope) else {
         return Err(());

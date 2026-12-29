@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::js_runtime::webidl::indexeddb::{
-    export_idb_state, import_idb_state, is_empty_idb_snapshot, IdbState,
+    IdbState, export_idb_state, import_idb_state, is_empty_idb_snapshot,
 };
 
 fn utf16_len(s: &str) -> usize {

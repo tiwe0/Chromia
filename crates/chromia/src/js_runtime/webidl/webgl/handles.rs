@@ -16,10 +16,10 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use crate::js_runtime::webidl::builder::{
-    get_private, require_construct_call, set_private, throw_type_error, to_rust_string,
-    try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, require_construct_call, set_private, throw_type_error,
+    to_rust_string, try_get_prop, v8_str,
 };
-use crate::js_runtime::webidl::events::{current_timestamp, EventExtra, EventState};
+use crate::js_runtime::webidl::events::{EventExtra, EventState, current_timestamp};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 const PRIV_WCE_STATUS_MSG: &str = "__bo_wce_status_msg__";

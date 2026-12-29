@@ -54,10 +54,11 @@ async fn html_to_dom_to_js_roundtrip() {
             .unwrap(),
         "true"
     );
-    assert!(page
-        .evaluate("document.getElementById('data').textContent")
-        .unwrap()
-        .contains("item-2"));
+    assert!(
+        page.evaluate("document.getElementById('data').textContent")
+            .unwrap()
+            .contains("item-2")
+    );
 }
 
 // ================================================================
@@ -964,10 +965,11 @@ async fn spa_like_render_cycle() {
             .unwrap(),
         "true"
     );
-    assert!(page
-        .evaluate("document.getElementById('user-list').textContent")
-        .unwrap()
-        .contains("Bob (25)"));
+    assert!(
+        page.evaluate("document.getElementById('user-list').textContent")
+            .unwrap()
+            .contains("Bob (25)")
+    );
 }
 
 // ================================================================

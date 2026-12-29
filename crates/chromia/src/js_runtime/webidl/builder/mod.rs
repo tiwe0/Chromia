@@ -25,10 +25,10 @@ pub(crate) use helpers::{
     try_get_prop,
 };
 pub use reflect::{
-    parse_html_f64, parse_html_i32, parse_html_u32, resolve_reflected_url, ReflectAttr, ReflectKind,
+    ReflectAttr, ReflectKind, parse_html_f64, parse_html_i32, parse_html_u32, resolve_reflected_url,
 };
 
-use super::store::{InterfaceId, WebIdlStore, INTERNAL_FIELD_COUNT};
+use super::store::{INTERNAL_FIELD_COUNT, InterfaceId, WebIdlStore};
 use deno_core::v8;
 
 /// Constructor callback for non-constructable interfaces (e.g. `AbortSignal`).

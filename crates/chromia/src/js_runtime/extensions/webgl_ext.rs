@@ -4,8 +4,8 @@
 //! libOSMesa is available, these ops provide real shader compilation,
 //! draw calls, and pixel readback. Otherwise, the existing JS stubs are used.
 
-use deno_core::op2;
 use deno_core::OpState;
+use deno_core::op2;
 
 #[cfg(feature = "webgl-render")]
 use crate::canvas::webgl_render::WebGLContext;

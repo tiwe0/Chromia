@@ -10,15 +10,15 @@
 //! - Zero ref'ed timers at `install()` time; `install_worker_realm()` starts
 //!   the 5ms `op_worker_self_recv` pump and `self.close()` clears it cleanly.
 
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 use super::worker_location::{
-    add_constant_u32, add_getter, add_getter_setter, add_method, ensure_worker_location,
-    install_worker_location, new_scope_template, WorkerLocationState,
+    WorkerLocationState, add_constant_u32, add_getter, add_getter_setter, add_method,
+    ensure_worker_location, install_worker_location, new_scope_template,
 };
 use super::{
-    deserialize_wire_json, get_handler_slot, resolve_worker_script, serialize_wire_json,
-    set_handler_slot, validate_transfer_arg, OP_WORKER_SELF_POST, OP_WORKER_SELF_RECV,
+    OP_WORKER_SELF_POST, OP_WORKER_SELF_RECV, deserialize_wire_json, get_handler_slot,
+    resolve_worker_script, serialize_wire_json, set_handler_slot, validate_transfer_arg,
 };
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
@@ -400,13 +400,11 @@ fn drain_worker_messages_cb<'s>(
         if is_shared {
             if let Some(bridge) = get_private(scope, global, PRIV_SWGS_BRIDGE_PORT)
                 .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            {
-                if let Some(post_fn) = get_prop(scope, bridge, "postMessage")
+                && let Some(post_fn) = get_prop(scope, bridge, "postMessage")
                     .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-                {
-                    v8::tc_scope!(let tc, scope);
-                    let _ = post_fn.call(tc, bridge.into(), &[data]);
-                }
+            {
+                v8::tc_scope!(let tc, scope);
+                let _ = post_fn.call(tc, bridge.into(), &[data]);
             }
             continue;
         }
@@ -576,26 +574,25 @@ pub(super) fn install_worker_realm(scope: &mut v8::PinScope, worker_name: &str, 
             global.set_prototype(scope, proto.into());
         }
 
-        if let Some(mc_ctor) = WebIdlStore::get_constructor(scope, InterfaceId::MessageChannel) {
-            if let Some(ch) = mc_ctor.new_instance(scope, &[]) {
-                if let (Some(port), Some(bridge)) = (
-                    get_prop(scope, ch, "port1")
-                        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok()),
-                    get_prop(scope, ch, "port2")
-                        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok()),
-                ) {
-                    set_private(scope, global, PRIV_SWGS_CONNECT_PORT, port.into());
-                    set_private(scope, global, PRIV_SWGS_BRIDGE_PORT, bridge.into());
-                    if let (Some(k), Some(on_msg)) = (
-                        v8_str(scope, "onmessage"),
-                        v8::Function::builder(swgs_bridge_onmessage_cb)
-                            .length(1)
-                            .constructor_behavior(v8::ConstructorBehavior::Throw)
-                            .build(scope),
-                    ) {
-                        let _ = bridge.set(scope, k.into(), on_msg.into());
-                    }
-                }
+        if let Some(mc_ctor) = WebIdlStore::get_constructor(scope, InterfaceId::MessageChannel)
+            && let Some(ch) = mc_ctor.new_instance(scope, &[])
+            && let (Some(port), Some(bridge)) = (
+                get_prop(scope, ch, "port1")
+                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok()),
+                get_prop(scope, ch, "port2")
+                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok()),
+            )
+        {
+            set_private(scope, global, PRIV_SWGS_CONNECT_PORT, port.into());
+            set_private(scope, global, PRIV_SWGS_BRIDGE_PORT, bridge.into());
+            if let (Some(k), Some(on_msg)) = (
+                v8_str(scope, "onmessage"),
+                v8::Function::builder(swgs_bridge_onmessage_cb)
+                    .length(1)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
+                    .build(scope),
+            ) {
+                let _ = bridge.set(scope, k.into(), on_msg.into());
             }
         }
     }

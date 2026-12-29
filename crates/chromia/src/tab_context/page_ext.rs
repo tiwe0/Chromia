@@ -5,12 +5,12 @@
 use std::time::Duration;
 
 use crate::event_loop::BrowserEventLoop;
-use crate::js_runtime::runtime::BrowserRuntimeOptions;
 use crate::js_runtime::BrowserJsRuntime;
+use crate::js_runtime::runtime::BrowserRuntimeOptions;
 use crate::net::HttpClient;
-use crate::page::{is_secure_url, Page};
+use crate::page::{Page, is_secure_url};
 use crate::page_persistence::{NavInitConfig, StorageAreas};
-use crate::page_spa::{SpaWaitOptions, DEFAULT_SPA_WAIT_BUDGET};
+use crate::page_spa::{DEFAULT_SPA_WAIT_BUDGET, SpaWaitOptions};
 use crate::profile_store::PersistedState;
 use crate::script_runner;
 use crate::stealth::StealthProfile;

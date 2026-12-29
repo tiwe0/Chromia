@@ -9,12 +9,12 @@
 
 mod data;
 
-pub use data::{is_valid_header_name, normalize_header_value, HeadersData};
+pub use data::{HeadersData, is_valid_header_name, normalize_header_value};
 pub(crate) use data::{new_headers_object, populate_headers_from_init};
 
 use super::builder::{
-    make_array_iterator, require_construct_call, set_symbol_iterator_alias, throw_type_error,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, make_array_iterator, require_construct_call, set_symbol_iterator_alias,
+    throw_type_error, to_rust_string, v8_str,
 };
 use super::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;

@@ -16,23 +16,23 @@
 //! - Child realm distinctness, Worker isolation, warm-reuse reset & cyclic GC.
 
 use chromia::dom::Dom;
-use chromia::js_runtime::extensions::canvas_ext::{canvas_extension, CanvasState};
+use chromia::js_runtime::extensions::canvas_ext::{CanvasState, canvas_extension};
 use chromia::js_runtime::extensions::console_ext::console_extension;
 use chromia::js_runtime::extensions::crypto_ext::crypto_extension;
 use chromia::js_runtime::extensions::dom_ext::dom_extension;
-use chromia::js_runtime::extensions::fetch_ext::{fetch_extension, FetchState};
+use chromia::js_runtime::extensions::fetch_ext::{FetchState, fetch_extension};
 use chromia::js_runtime::extensions::layout_ext::layout_extension;
-use chromia::js_runtime::extensions::nav_ext::{nav_extension, NavSignal};
-use chromia::js_runtime::extensions::perf_ext::{perf_extension, PerfState};
-use chromia::js_runtime::extensions::stealth_ext::{stealth_extension, StealthState};
-use chromia::js_runtime::extensions::timer_ext::{timer_extension, TimerState};
-use chromia::js_runtime::extensions::webgl_ext::{webgl_extension, WebGLState};
+use chromia::js_runtime::extensions::nav_ext::{NavSignal, nav_extension};
+use chromia::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
+use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
+use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
+use chromia::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::state::DomState;
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::stealth::{presets, StealthProfile};
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use chromia::stealth::{StealthProfile, presets};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 use serde_json::Value;
 
 fn make_runtime(
@@ -714,29 +714,37 @@ async fn slice_a_round1_coi_warm_reuse_exceptions_and_insecure_notifications() {
     )
     .await;
     assert_eq!(exc["scrollGetterErr"], "RangeError:scroll-left");
-    assert!(exc["scrollSymErr"]
-        .as_str()
-        .unwrap()
-        .starts_with("TypeError:"));
-    assert!(exc["scrollBySymErr"]
-        .as_str()
-        .unwrap()
-        .starts_with("TypeError:"));
+    assert!(
+        exc["scrollSymErr"]
+            .as_str()
+            .unwrap()
+            .starts_with("TypeError:")
+    );
+    assert!(
+        exc["scrollBySymErr"]
+            .as_str()
+            .unwrap()
+            .starts_with("TypeError:")
+    );
     assert_eq!(exc["scrollUnchanged"], true);
     assert_eq!(exc["pmOriginGetterErr"], "RangeError:pm-origin");
-    assert!(exc["pmOriginSymErr"]
-        .as_str()
-        .unwrap()
-        .starts_with("TypeError:"));
+    assert!(
+        exc["pmOriginSymErr"]
+            .as_str()
+            .unwrap()
+            .starts_with("TypeError:")
+    );
     assert_eq!(exc["pmTransferGetterErr"], "RangeError:pm-transfer");
     assert_eq!(exc["pmCount"], 0);
     assert_eq!(exc["schedDelayErr"], "RangeError:sched-delay");
     assert_eq!(exc["schedSymDelayErr"], "TypeError");
     assert_eq!(exc["schedBadOptsErr"], "TypeError");
-    assert!(exc["notifSymErr"]
-        .as_str()
-        .unwrap()
-        .starts_with("TypeError:"));
+    assert!(
+        exc["notifSymErr"]
+            .as_str()
+            .unwrap()
+            .starts_with("TypeError:")
+    );
     assert_eq!(exc["notifGetterErr"], "RangeError:notif-body");
     assert_eq!(exc["prTotalGetterErr"], "RangeError:pr-total");
     assert_eq!(exc["prMethodGetterErr"], "RangeError:pr-method");

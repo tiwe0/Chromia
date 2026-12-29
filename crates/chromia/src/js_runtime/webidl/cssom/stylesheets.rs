@@ -13,12 +13,12 @@ use super::rules::{
 };
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
-    get_private, make_rejected_promise, make_resolved_promise, require_construct_call, set_private,
-    throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, make_rejected_promise, make_resolved_promise,
+    require_construct_call, set_private, throw_type_error, to_rust_string, try_get_opt_bool,
+    try_get_opt_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -87,12 +87,12 @@ fn read_dom_stylesheet(scope: &mut v8::PinScope, idx: usize) -> Option<String> {
 fn write_dom_stylesheet(scope: &mut v8::PinScope, idx: usize, css_text: String) {
     let op_state_rc = JsRuntime::op_state_from(scope);
     let mut op_state = op_state_rc.borrow_mut();
-    if let Some(ds) = op_state.try_borrow_mut::<DomState>() {
-        if idx < ds.stylesheets.len() {
-            ds.stylesheets[idx] = css_text;
-            ds.cached_rules.clear();
-            ds.layout_engine.mark_dirty();
-        }
+    if let Some(ds) = op_state.try_borrow_mut::<DomState>()
+        && idx < ds.stylesheets.len()
+    {
+        ds.stylesheets[idx] = css_text;
+        ds.cached_rules.clear();
+        ds.layout_engine.mark_dirty();
     }
 }
 
@@ -548,10 +548,10 @@ fn css_sheet_replace<'s>(
         match to_rust_string(tc, args.get(0)) {
             Some(s) => s,
             None => {
-                if let Some(exc) = tc.exception() {
-                    if let Some(p) = make_rejected_promise(tc, exc) {
-                        rv.set(p.into());
-                    }
+                if let Some(exc) = tc.exception()
+                    && let Some(p) = make_rejected_promise(tc, exc)
+                {
+                    rv.set(p.into());
                 }
                 return;
             }

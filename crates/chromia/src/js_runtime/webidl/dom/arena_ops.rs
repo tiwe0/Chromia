@@ -5,12 +5,12 @@
 //! across JS callbacks, MutationObserver delivery, or custom-element hooks.
 
 use super::wrapper::{get_template_content_id, set_template_content_id};
-use crate::css_selectors::{matches_any, parse_selector_list, SelectorList};
+use crate::css_selectors::{SelectorList, matches_any, parse_selector_list};
 use crate::dom::element::{DomElement, ScopeMode};
 use crate::dom::node::{Attribute, NodeData, QualName};
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::state::DomState;
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 /// SVG namespace URI (W3C SVG 2 / WHATWG Infra).
 pub const SVG_NS: &str = "http://www.w3.org/2000/svg";
@@ -247,10 +247,10 @@ pub(crate) fn subtree_contains_tag(dom: &Dom, root: u32, tag_lower: &str) -> boo
         let Some(node) = dom.get(nid) else {
             continue;
         };
-        if let Some(el) = node.as_element() {
-            if el.name.local.eq_ignore_ascii_case(tag_lower) {
-                return true;
-            }
+        if let Some(el) = node.as_element()
+            && el.name.local.eq_ignore_ascii_case(tag_lower)
+        {
+            return true;
         }
         let mut child = node.last_child;
         while let Some(cid) = child {
@@ -275,10 +275,10 @@ pub(crate) fn collect_custom_elements(dom: &Dom, root: u32) -> Vec<u32> {
         let Some(node) = dom.get(nid) else {
             continue;
         };
-        if let Some(el) = node.as_element() {
-            if el.name.local.contains('-') {
-                out.push(nid.to_raw());
-            }
+        if let Some(el) = node.as_element()
+            && el.name.local.contains('-')
+        {
+            out.push(nid.to_raw());
         }
         let mut child = node.last_child;
         while let Some(cid) = child {
@@ -502,14 +502,13 @@ pub(crate) fn find_element_by_id_in_root(dom: &Dom, root_id: u32, target: &str) 
         let Some(node) = dom.get(nid) else {
             continue;
         };
-        if let Some(el) = node.as_element() {
-            if el
+        if let Some(el) = node.as_element()
+            && el
                 .attrs
                 .iter()
                 .any(|a| a.name.local.eq_ignore_ascii_case("id") && a.value == target)
-            {
-                return Some(nid.to_raw());
-            }
+        {
+            return Some(nid.to_raw());
         }
         let mut child = node.last_child;
         while let Some(cid) = child {

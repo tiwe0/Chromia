@@ -17,7 +17,7 @@ pub use browsers::{
     safari_headers_fetch, safari_headers_reload,
 };
 pub use policy::{
-    is_cross_origin_isolated, parse_document_policy, CoepValue, CoopValue, DocumentPolicy,
+    CoepValue, CoopValue, DocumentPolicy, is_cross_origin_isolated, parse_document_policy,
 };
 
 use crate::stealth::ua_ch::{

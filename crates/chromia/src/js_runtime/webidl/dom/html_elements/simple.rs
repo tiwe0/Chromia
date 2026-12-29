@@ -7,7 +7,7 @@
 //! per-attribute boilerplate and zero `v8::Global` roots.
 
 use crate::dom::NodeId;
-use crate::js_runtime::webidl::builder::{to_rust_string, v8_str, InterfaceBuilder, ReflectAttr};
+use crate::js_runtime::webidl::builder::{InterfaceBuilder, ReflectAttr, to_rust_string, v8_str};
 use crate::js_runtime::webidl::collections::new_html_collection;
 use crate::js_runtime::webidl::dom::arena_ops::{mark_layout_dirty, with_dom, with_dom_mut};
 use crate::js_runtime::webidl::dom::{try_node_id, wrap_node};

@@ -5,17 +5,17 @@
 //! - `CompositionEvent` (inherits `UIEvent`)
 
 use super::shared::{
+    MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, PRIV_MOD_MASK, PRIV_UI_VIEW, PRIV_UI_WHICH,
     clone_priv_array, get_priv_bool, get_priv_nullable, get_priv_str, get_priv_u32,
     modifier_state_for_key, parse_ctor_args, parse_event_init_flags, parse_modifier_mask,
     read_webidl_sequence, reinit_event_base, set_priv_bool, set_priv_str, set_priv_u32,
     try_get_opt_nullable_string, validate_event_target_opt, validate_object_opt,
-    validate_window_opt, wrap_event_state, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, PRIV_MOD_MASK,
-    PRIV_UI_VIEW, PRIV_UI_WHICH,
+    validate_window_opt, wrap_event_state,
 };
 use super::ui_mouse::init_ui_event_fields;
 use crate::js_runtime::webidl::builder::{
-    set_private, throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string,
-    try_get_opt_u32, try_get_prop, InterfaceBuilder,
+    InterfaceBuilder, set_private, throw_type_error, to_rust_string, try_get_opt_bool,
+    try_get_opt_string, try_get_opt_u32, try_get_prop,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;

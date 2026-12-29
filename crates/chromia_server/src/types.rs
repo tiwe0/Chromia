@@ -1,11 +1,11 @@
 //! Versioned JSON request and response DTOs for REST and WebSocket endpoints.
 
-use crate::error::{redact_optional_proxy, redact_proxy_urls_in_text, ErrorDetail};
+use crate::error::{ErrorDetail, redact_optional_proxy, redact_proxy_urls_in_text};
 use chromia::host::{InstanceInfo, PageSnapshot, TabInfo};
 use chromia::net::geo_probe::GeoInfo;
 use chromia::profile_store::{PersistedState, ProfileConfig};
-use chromia::stealth::generator::GeneratorConstraints;
 use chromia::stealth::StealthProfile;
+use chromia::stealth::generator::GeneratorConstraints;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -27,6 +27,9 @@ pub struct HealthResponse {
     pub active_instances: usize,
     pub max_instances: usize,
     pub debug_enabled: bool,
+    /// Credential-redacted server-wide default proxy URL, if configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_proxy: Option<String>,
 }
 
 /// Request body for `POST /api/v1/profiles`.
@@ -147,6 +150,9 @@ pub struct CreateInstanceApiRequest {
     pub fingerprint: Option<StealthProfile>,
     #[serde(default)]
     pub proxy: Option<String>,
+    /// Explicitly opt this instance out of the server's default/system proxy.
+    #[serde(default)]
+    pub direct: Option<bool>,
     #[serde(default)]
     pub auto_calibrate_geo: Option<bool>,
     #[serde(default)]

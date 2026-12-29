@@ -5,8 +5,8 @@ use deno_core::v8;
 
 use super::handles::{extract_handle_id, new_active_info, new_uniform_location, new_webgl_handle};
 use super::state::{
-    clone_ctx_state, ProgramRecord, ShaderRecord, MAX_ATTRIB_LOCATIONS_PER_PROGRAM,
-    MAX_SHADER_SOURCE_BYTES, MAX_TOTAL_SHADER_SOURCE_BYTES, PRIV_BIND_PROGRAM,
+    MAX_ATTRIB_LOCATIONS_PER_PROGRAM, MAX_SHADER_SOURCE_BYTES, MAX_TOTAL_SHADER_SOURCE_BYTES,
+    PRIV_BIND_PROGRAM, ProgramRecord, ShaderRecord, clone_ctx_state,
 };
 use crate::js_runtime::webidl::builder::{delete_private, set_private, to_rust_string, v8_str};
 use crate::js_runtime::webidl::store::InterfaceId;
@@ -47,11 +47,11 @@ pub(super) fn gl_create_shader<'s>(
             (st.ctx_id, id)
         })
     };
-    if let Some((ctx_id, id)) = allocated {
-        if let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlShader, ctx_id, id) {
-            rv.set(obj.into());
-            return;
-        }
+    if let Some((ctx_id, id)) = allocated
+        && let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlShader, ctx_id, id)
+    {
+        rv.set(obj.into());
+        return;
     }
     rv.set_null();
 }
@@ -115,20 +115,20 @@ pub(super) fn gl_shader_source<'s>(
     }
     if let Some((cid, id)) = extract_handle_id(scope, args.get(0), InterfaceId::WebGlShader) {
         let mut st = rc.borrow_mut();
-        if st.ctx_id == cid {
-            if let Some(old_len) = st.shaders.get(&id).map(|s| s.source.len()) {
-                let next_total = st
-                    .total_shader_source_bytes
-                    .saturating_sub(old_len)
-                    .saturating_add(src.len());
-                if next_total > MAX_TOTAL_SHADER_SOURCE_BYTES {
-                    st.record_error(0x0505);
-                    return;
-                }
-                if let Some(sh) = st.shaders.get_mut(&id) {
-                    sh.source = src;
-                    st.total_shader_source_bytes = next_total;
-                }
+        if st.ctx_id == cid
+            && let Some(old_len) = st.shaders.get(&id).map(|s| s.source.len())
+        {
+            let next_total = st
+                .total_shader_source_bytes
+                .saturating_sub(old_len)
+                .saturating_add(src.len());
+            if next_total > MAX_TOTAL_SHADER_SOURCE_BYTES {
+                st.record_error(0x0505);
+                return;
+            }
+            if let Some(sh) = st.shaders.get_mut(&id) {
+                sh.source = src;
+                st.total_shader_source_bytes = next_total;
             }
         }
     }
@@ -151,11 +151,11 @@ pub(super) fn gl_get_shader_source<'s>(
                 None
             }
         });
-    if let Some(src) = src_opt {
-        if let Some(s) = v8_str(scope, &src) {
-            rv.set(s.into());
-            return;
-        }
+    if let Some(src) = src_opt
+        && let Some(s) = v8_str(scope, &src)
+    {
+        rv.set(s.into());
+        return;
     }
     rv.set_null();
 }
@@ -170,10 +170,10 @@ pub(super) fn gl_compile_shader<'s>(
     };
     if let Some((cid, id)) = extract_handle_id(scope, args.get(0), InterfaceId::WebGlShader) {
         let mut st = rc.borrow_mut();
-        if st.ctx_id == cid {
-            if let Some(sh) = st.shaders.get_mut(&id) {
-                sh.compiled = true;
-            }
+        if st.ctx_id == cid
+            && let Some(sh) = st.shaders.get_mut(&id)
+        {
+            sh.compiled = true;
         }
     }
 }
@@ -240,11 +240,11 @@ pub(super) fn gl_create_program<'s>(
             (st.ctx_id, id)
         })
     };
-    if let Some((ctx_id, id)) = allocated {
-        if let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlProgram, ctx_id, id) {
-            rv.set(obj.into());
-            return;
-        }
+    if let Some((ctx_id, id)) = allocated
+        && let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlProgram, ctx_id, id)
+    {
+        rv.set(obj.into());
+        return;
     }
     rv.set_null();
 }
@@ -318,12 +318,13 @@ pub(super) fn gl_attach_shader<'s>(
         return;
     };
     let mut st = rc.borrow_mut();
-    if st.ctx_id == pcid && st.ctx_id == scid && st.shaders.contains_key(&sid) {
-        if let Some(pr) = st.programs.get_mut(&pid) {
-            if !pr.attached_shaders.contains(&sid) {
-                pr.attached_shaders.push(sid);
-            }
-        }
+    if st.ctx_id == pcid
+        && st.ctx_id == scid
+        && st.shaders.contains_key(&sid)
+        && let Some(pr) = st.programs.get_mut(&pid)
+        && !pr.attached_shaders.contains(&sid)
+    {
+        pr.attached_shaders.push(sid);
     }
 }
 
@@ -392,10 +393,10 @@ pub(super) fn gl_link_program<'s>(
     };
     if let Some((cid, pid)) = extract_handle_id(scope, args.get(0), InterfaceId::WebGlProgram) {
         let mut st = rc.borrow_mut();
-        if st.ctx_id == cid {
-            if let Some(pr) = st.programs.get_mut(&pid) {
-                pr.linked = true;
-            }
+        if st.ctx_id == cid
+            && let Some(pr) = st.programs.get_mut(&pid)
+        {
+            pr.linked = true;
         }
     }
 }
@@ -410,10 +411,10 @@ pub(super) fn gl_validate_program<'s>(
     };
     if let Some((cid, pid)) = extract_handle_id(scope, args.get(0), InterfaceId::WebGlProgram) {
         let mut st = rc.borrow_mut();
-        if st.ctx_id == cid {
-            if let Some(pr) = st.programs.get_mut(&pid) {
-                pr.validated = true;
-            }
+        if st.ctx_id == cid
+            && let Some(pr) = st.programs.get_mut(&pid)
+        {
+            pr.validated = true;
         }
     }
 }
@@ -510,15 +511,15 @@ pub(super) fn gl_bind_attrib_location<'s>(
     };
     if let Some((cid, pid)) = extract_handle_id(scope, args.get(0), InterfaceId::WebGlProgram) {
         let mut st = rc.borrow_mut();
-        if st.ctx_id == cid {
-            if let Some(pr) = st.programs.get_mut(&pid) {
-                if pr.attrib_locations.contains_key(&name)
-                    || pr.attrib_locations.len() < MAX_ATTRIB_LOCATIONS_PER_PROGRAM
-                {
-                    pr.attrib_locations.insert(name, index);
-                } else {
-                    st.record_error(0x0501);
-                }
+        if st.ctx_id == cid
+            && let Some(pr) = st.programs.get_mut(&pid)
+        {
+            if pr.attrib_locations.contains_key(&name)
+                || pr.attrib_locations.len() < MAX_ATTRIB_LOCATIONS_PER_PROGRAM
+            {
+                pr.attrib_locations.insert(name, index);
+            } else {
+                st.record_error(0x0501);
             }
         }
     }
@@ -537,12 +538,12 @@ pub(super) fn gl_get_attrib_location<'s>(
     };
     if let Some((cid, pid)) = extract_handle_id(scope, args.get(0), InterfaceId::WebGlProgram) {
         let st = rc.borrow();
-        if st.ctx_id == cid {
-            if let Some(pr) = st.programs.get(&pid) {
-                let loc = pr.attrib_locations.get(&name).copied().unwrap_or(0);
-                rv.set_int32(loc);
-                return;
-            }
+        if st.ctx_id == cid
+            && let Some(pr) = st.programs.get(&pid)
+        {
+            let loc = pr.attrib_locations.get(&name).copied().unwrap_or(0);
+            rv.set_int32(loc);
+            return;
         }
     }
     rv.set_int32(-1);
@@ -565,11 +566,9 @@ pub(super) fn gl_get_uniform_location<'s>(
             st.ctx_id == cid && st.programs.contains_key(&pid)
         },
     );
-    if matched {
-        if let Some(loc) = new_uniform_location(scope) {
-            rv.set(loc.into());
-            return;
-        }
+    if matched && let Some(loc) = new_uniform_location(scope) {
+        rv.set(loc.into());
+        return;
     }
     rv.set_null();
 }
@@ -597,11 +596,11 @@ pub(super) fn gl_get_active_attrib<'s>(
                 None
             }
         });
-    if let Some((name, size, ty)) = info {
-        if let Some(obj) = new_active_info(scope, size, ty, name) {
-            rv.set(obj.into());
-            return;
-        }
+    if let Some((name, size, ty)) = info
+        && let Some(obj) = new_active_info(scope, size, ty, name)
+    {
+        rv.set(obj.into());
+        return;
     }
     rv.set_null();
 }
@@ -629,11 +628,11 @@ pub(super) fn gl_get_active_uniform<'s>(
                 None
             }
         });
-    if let Some((name, size, ty)) = info {
-        if let Some(obj) = new_active_info(scope, size, ty, name) {
-            rv.set(obj.into());
-            return;
-        }
+    if let Some((name, size, ty)) = info
+        && let Some(obj) = new_active_info(scope, size, ty, name)
+    {
+        rv.set(obj.into());
+        return;
     }
     rv.set_null();
 }

@@ -4,15 +4,15 @@
 use super::asymmetric::{ed25519_pub_from_seed, ed25519_raw_to_spki, ed25519_seed_to_pkcs8};
 use super::key::{CryptoKeyState, KeyAlgorithm, KeyMaterial};
 use super::symmetric::hmac_sign;
-use super::{CryptoErr, HashAlg, NamedCurve, MAX_DERIVE_OR_KEY_BITS};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use super::{CryptoErr, HashAlg, MAX_DERIVE_OR_KEY_BITS, NamedCurve};
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use boring2::bn::{BigNum, BigNumContext};
 use boring2::ec::PointConversionForm;
 use boring2::pkcs5::pbkdf2_hmac;
 use boring2::pkey::PKey;
 use deno_core::v8;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 // ---------------------------------------------------------------------------
 // PBKDF2 & HKDF
@@ -120,12 +120,13 @@ pub(super) fn validate_jwk_meta(
     expected_use: &str,
     expected_algs: &[&str],
 ) -> Result<(), CryptoErr> {
-    if let Some(ext) = jwk.get("ext").and_then(Value::as_bool) {
-        if !ext && extractable {
-            return Err(CryptoErr::data_err(
-                "JWK has ext=false and cannot be imported as extractable.",
-            ));
-        }
+    if let Some(ext) = jwk.get("ext").and_then(Value::as_bool)
+        && !ext
+        && extractable
+    {
+        return Err(CryptoErr::data_err(
+            "JWK has ext=false and cannot be imported as extractable.",
+        ));
     }
     if let Some(use_val) = jwk.get("use") {
         let Some(use_str) = use_val.as_str() else {
@@ -137,16 +138,16 @@ pub(super) fn validate_jwk_meta(
             )));
         }
     }
-    if !expected_algs.is_empty() {
-        if let Some(alg_val) = jwk.get("alg") {
-            let Some(alg_str) = alg_val.as_str() else {
-                return Err(CryptoErr::data_err("JWK 'alg' field must be a string."));
-            };
-            if !expected_algs.contains(&alg_str) {
-                return Err(CryptoErr::data_err(format!(
-                    "JWK 'alg' ('{alg_str}') does not match target WebCrypto algorithm."
-                )));
-            }
+    if !expected_algs.is_empty()
+        && let Some(alg_val) = jwk.get("alg")
+    {
+        let Some(alg_str) = alg_val.as_str() else {
+            return Err(CryptoErr::data_err("JWK 'alg' field must be a string."));
+        };
+        if !expected_algs.contains(&alg_str) {
+            return Err(CryptoErr::data_err(format!(
+                "JWK 'alg' ('{alg_str}') does not match target WebCrypto algorithm."
+            )));
         }
     }
     if let Some(ops) = jwk.get("key_ops").and_then(Value::as_array) {
@@ -411,14 +412,13 @@ fn export_jwk(key: &CryptoKeyState) -> Result<Value, CryptoErr> {
             });
             if let (Some(p), Some(q), Some(dp), Some(dq), Some(qi)) =
                 (rsa.p(), rsa.q(), rsa.dmp1(), rsa.dmq1(), rsa.iqmp())
+                && let Some(m) = obj.as_object_mut()
             {
-                if let Some(m) = obj.as_object_mut() {
-                    m.insert("p".into(), json!(b64u_encode(&p.to_vec())));
-                    m.insert("q".into(), json!(b64u_encode(&q.to_vec())));
-                    m.insert("dp".into(), json!(b64u_encode(&dp.to_vec())));
-                    m.insert("dq".into(), json!(b64u_encode(&dq.to_vec())));
-                    m.insert("qi".into(), json!(b64u_encode(&qi.to_vec())));
-                }
+                m.insert("p".into(), json!(b64u_encode(&p.to_vec())));
+                m.insert("q".into(), json!(b64u_encode(&q.to_vec())));
+                m.insert("dp".into(), json!(b64u_encode(&dp.to_vec())));
+                m.insert("dq".into(), json!(b64u_encode(&dq.to_vec())));
+                m.insert("qi".into(), json!(b64u_encode(&qi.to_vec())));
             }
             Ok(obj)
         }

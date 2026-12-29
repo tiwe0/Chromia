@@ -3,11 +3,11 @@
 
 use super::{estimated_cache_bytes, make_rejected_dom_error, make_rejected_type_error};
 use crate::js_runtime::webidl::builder::{
-    get_private, make_resolved_promise, set_private, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, make_resolved_promise, set_private, v8_str,
 };
 use crate::js_runtime::webidl::indexeddb;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 /// Plausible Chrome desktop storage quota (~120 GiB, matching Chrome's ~60%
 /// free-disk estimate on modern desktops).
@@ -24,12 +24,11 @@ pub(super) fn get_or_create_storage_manager<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_STORAGE_MANAGER) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::StorageManager) {
-                return Some(obj);
-            }
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_STORAGE_MANAGER)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+        && WebIdlStore::is_instance(scope, obj.into(), InterfaceId::StorageManager)
+    {
+        return Some(obj);
     }
     let obj = WebIdlStore::new_instance(scope, InterfaceId::StorageManager, StorageManagerState)?;
     set_private(scope, global, PRIV_STORAGE_MANAGER, obj.into());

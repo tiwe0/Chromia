@@ -5,8 +5,8 @@
 use super::resources::{label_get, label_set, set_obj_label};
 use super::{make_rejected_dom_error, make_rejected_type_error, make_rejected_with};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, make_resolved_promise, set_private, throw_dom_exception,
-    throw_range_error, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, make_resolved_promise, set_private,
+    throw_dom_exception, throw_range_error, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -49,25 +49,25 @@ fn push_mapped_buffer(
 }
 
 fn detach_and_clear_mapped_buffers(scope: &mut v8::PinScope, buf_obj: v8::Local<v8::Object>) {
-    if let Some(existing) = get_private(scope, buf_obj, PRIV_BUF_MAPPED_RANGES) {
-        if let Ok(arr) = v8::Local::<v8::Array>::try_from(existing) {
-            for i in 0..arr.length() {
-                if let Some(v) = arr.get_index(scope, i) {
-                    if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(v) {
-                        if !ab.was_detached() && ab.is_detachable() {
-                            let _ = ab.detach(None);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if let Some(existing) = get_private(scope, buf_obj, PRIV_BUF_ARRAY) {
-        if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(existing) {
-            if !ab.was_detached() && ab.is_detachable() {
+    if let Some(existing) = get_private(scope, buf_obj, PRIV_BUF_MAPPED_RANGES)
+        && let Ok(arr) = v8::Local::<v8::Array>::try_from(existing)
+    {
+        for i in 0..arr.length() {
+            if let Some(v) = arr.get_index(scope, i)
+                && let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(v)
+                && !ab.was_detached()
+                && ab.is_detachable()
+            {
                 let _ = ab.detach(None);
             }
         }
+    }
+    if let Some(existing) = get_private(scope, buf_obj, PRIV_BUF_ARRAY)
+        && let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(existing)
+        && !ab.was_detached()
+        && ab.is_detachable()
+    {
+        let _ = ab.detach(None);
     }
     delete_private(scope, buf_obj, PRIV_BUF_MAPPED_RANGES);
     delete_private(scope, buf_obj, PRIV_BUF_ARRAY);
@@ -203,15 +203,14 @@ fn buf_get_mapped_range<'s>(
         throw_range_error(scope, "GPUBuffer.getMappedRange out of range");
         return;
     }
-    if offset == 0 && req_size == size {
-        if let Some(existing) = get_private(scope, args.this(), PRIV_BUF_ARRAY) {
-            if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(existing) {
-                if !ab.was_detached() {
-                    rv.set(ab.into());
-                    return;
-                }
-            }
-        }
+    if offset == 0
+        && req_size == size
+        && let Some(existing) = get_private(scope, args.this(), PRIV_BUF_ARRAY)
+        && let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(existing)
+        && !ab.was_detached()
+    {
+        rv.set(ab.into());
+        return;
     }
     let ab = v8::ArrayBuffer::new(scope, req_size as usize);
     push_mapped_buffer(scope, args.this(), ab);

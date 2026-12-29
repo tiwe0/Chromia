@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 use super::builder::{define_on_global, v8_str};
 use super::store::{InterfaceId, WebIdlStore};
@@ -116,16 +116,15 @@ fn define_console_method(
         .length(0)
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
+        && let Some(k) = v8_str(scope, name)
     {
-        if let Some(k) = v8_str(scope, name) {
-            fn_obj.set_name(k);
-            let _ = console_obj.define_own_property(
-                scope,
-                k.into(),
-                fn_obj.into(),
-                v8::PropertyAttribute::NONE,
-            );
-        }
+        fn_obj.set_name(k);
+        let _ = console_obj.define_own_property(
+            scope,
+            k.into(),
+            fn_obj.into(),
+            v8::PropertyAttribute::NONE,
+        );
     }
 }
 
@@ -158,14 +157,14 @@ fn safe_data_prop<'s>(
             return None;
         };
         v8::tc_scope!(let tc, scope);
-        if let Some(desc_val) = cur_obj.get_own_property_descriptor(tc, key.into()) {
-            if let Ok(desc_obj) = v8::Local::<v8::Object>::try_from(desc_val) {
-                if desc_obj.has_own_property(tc, value_key.into()) == Some(true) {
-                    return desc_obj.get(tc, value_key.into());
-                }
-                // Found an accessor descriptor — stop immediately without calling getter.
-                return None;
+        if let Some(desc_val) = cur_obj.get_own_property_descriptor(tc, key.into())
+            && let Ok(desc_obj) = v8::Local::<v8::Object>::try_from(desc_val)
+        {
+            if desc_obj.has_own_property(tc, value_key.into()) == Some(true) {
+                return desc_obj.get(tc, value_key.into());
             }
+            // Found an accessor descriptor — stop immediately without calling getter.
+            return None;
         }
         cur = cur_obj.get_prototype(tc)?;
     }
@@ -334,13 +333,14 @@ fn format_json_safe<'s>(
                 let Ok(kname) = v8::Local::<v8::Name>::try_from(kval) else {
                     continue;
                 };
-                if let Some(prop_val) = safe_own_data_prop(tc, obj, kname) {
-                    if !prop_val.is_undefined() && !prop_val.is_function() {
-                        let kstr = kval.to_rust_string_lossy(tc);
-                        let kjson = serde_json::to_string(&kstr).unwrap_or_default();
-                        let vjson = format_json_safe(tc, prop_val, depth + 1, seen);
-                        parts.push(format!("{kjson}:{vjson}"));
-                    }
+                if let Some(prop_val) = safe_own_data_prop(tc, obj, kname)
+                    && !prop_val.is_undefined()
+                    && !prop_val.is_function()
+                {
+                    let kstr = kval.to_rust_string_lossy(tc);
+                    let kjson = serde_json::to_string(&kstr).unwrap_or_default();
+                    let vjson = format_json_safe(tc, prop_val, depth + 1, seen);
+                    parts.push(format!("{kjson}:{vjson}"));
                 }
             }
         }

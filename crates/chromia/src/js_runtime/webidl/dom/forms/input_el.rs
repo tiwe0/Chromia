@@ -6,8 +6,8 @@ use super::selection::{
     sel_set_range_text, sel_set_selection_range, sel_set_start,
 };
 use super::state::{
-    find_first_element_by_id, get_input_value, input_type_of, is_input_checked, set_input_checked,
-    tag_lower_of, tree_root_of, FormControlStore,
+    FormControlStore, find_first_element_by_id, get_input_value, input_type_of, is_input_checked,
+    set_input_checked, tag_lower_of, tree_root_of,
 };
 use super::validity::{
     ctrl_check_validity, ctrl_get_form, ctrl_get_labels, ctrl_get_validation_message,
@@ -16,8 +16,8 @@ use super::validity::{
 };
 use crate::js_runtime::webidl::builder::reflect::parse_html_f64;
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_dom_exception, to_rust_string, v8_str, InterfaceBuilder,
-    ReflectAttr,
+    InterfaceBuilder, ReflectAttr, get_private, set_private, throw_dom_exception, to_rust_string,
+    v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
@@ -187,11 +187,11 @@ fn input_get_files<'s>(
         rv.set_null();
         return;
     }
-    if let Some(existing) = get_private(scope, this, PRIV_INPUT_FILES) {
-        if !existing.is_undefined() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_INPUT_FILES)
+        && !existing.is_undefined()
+    {
+        rv.set(existing);
+        return;
     }
     let arr = v8::Array::new(scope, 0);
     set_private(scope, this, PRIV_INPUT_FILES, arr.into());

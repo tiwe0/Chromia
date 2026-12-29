@@ -15,7 +15,7 @@ mod intl;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{get_private, set_private, try_get_prop, v8_str};
 use crate::js_runtime::webidl::store::WebIdlStore;
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 /// Per-realm idempotency sentinel on `globalThis` so repeated installs never
 /// double-wrap pristine built-ins.

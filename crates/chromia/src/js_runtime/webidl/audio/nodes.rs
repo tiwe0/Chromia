@@ -5,11 +5,11 @@
 //! strictly in `v8::Private` slots on the wrapper object so V8 GC traces
 //! cyclic graphs cleanly with zero `v8::Global` roots.
 
-use super::context::{get_context_state, ContextState};
-use super::param::{new_audio_param, set_param_value_direct, ParamHook};
+use super::context::{ContextState, get_context_state};
+use super::param::{ParamHook, new_audio_param, set_param_value_direct};
 use crate::js_runtime::webidl::builder::{
-    get_private, require_construct_call, set_private, throw_dom_exception, throw_type_error,
-    to_rust_string, try_get_opt_f64, try_get_opt_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, require_construct_call, set_private, throw_dom_exception,
+    throw_type_error, to_rust_string, try_get_opt_f64, try_get_opt_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -485,14 +485,14 @@ fn an_ch_mode_set<'s>(
     let Some(s) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    if matches!(s.as_str(), "max" | "clamped-max" | "explicit") {
-        if let Some(rc) = WebIdlStore::clone_rc::<AudioNodeState>(
+    if matches!(s.as_str(), "max" | "clamped-max" | "explicit")
+        && let Some(rc) = WebIdlStore::clone_rc::<AudioNodeState>(
             scope,
             args.this().into(),
             InterfaceId::AudioNode,
-        ) {
-            rc.borrow_mut().channel_count_mode = s;
-        }
+        )
+    {
+        rc.borrow_mut().channel_count_mode = s;
     }
 }
 
@@ -519,14 +519,14 @@ fn an_ch_interp_set<'s>(
     let Some(s) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    if matches!(s.as_str(), "speakers" | "discrete") {
-        if let Some(rc) = WebIdlStore::clone_rc::<AudioNodeState>(
+    if matches!(s.as_str(), "speakers" | "discrete")
+        && let Some(rc) = WebIdlStore::clone_rc::<AudioNodeState>(
             scope,
             args.this().into(),
             InterfaceId::AudioNode,
-        ) {
-            rc.borrow_mut().channel_interpretation = s;
-        }
+        )
+    {
+        rc.borrow_mut().channel_interpretation = s;
     }
 }
 
@@ -571,11 +571,10 @@ fn dest_max_ch_get<'s>(
         scope,
         args.this().into(),
         InterfaceId::AudioDestinationNode,
-    ) {
-        if let NodeExtra::Destination { max_channel_count } = rc.borrow().extra {
-            rv.set_uint32(max_channel_count);
-            return;
-        }
+    ) && let NodeExtra::Destination { max_channel_count } = rc.borrow().extra
+    {
+        rv.set_uint32(max_channel_count);
+        return;
     }
     rv.set_uint32(2);
 }

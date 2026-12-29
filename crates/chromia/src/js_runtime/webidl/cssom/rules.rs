@@ -9,8 +9,8 @@ use super::style_engine::DeclList;
 use crate::css_parser::ast::Rule;
 use crate::js_runtime::utils::tokens_to_string;
 use crate::js_runtime::webidl::builder::{
-    get_private, make_array_iterator, set_private, throw_dom_exception, throw_type_error,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, make_array_iterator, set_private, throw_dom_exception,
+    throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -71,10 +71,10 @@ pub(super) fn get_rule_list_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     list: v8::Local<v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
-    if let Some(val) = get_private(scope, list, PRIV_RULELIST_ITEMS) {
-        if let Ok(arr) = v8::Local::<v8::Array>::try_from(val) {
-            return arr;
-        }
+    if let Some(val) = get_private(scope, list, PRIV_RULELIST_ITEMS)
+        && let Ok(arr) = v8::Local::<v8::Array>::try_from(val)
+    {
+        return arr;
     }
     let arr = v8::Array::new(scope, 0);
     set_private(scope, list, PRIV_RULELIST_ITEMS, arr.into());
@@ -142,12 +142,11 @@ pub(super) fn serialize_rule_list(scope: &mut v8::PinScope, list: v8::Local<v8::
     let len = arr.length();
     let mut parts = Vec::with_capacity(len as usize);
     for i in 0..len {
-        if let Some(val) = arr.get_index(scope, i) {
-            if let Some(rc) =
+        if let Some(val) = arr.get_index(scope, i)
+            && let Some(rc) =
                 WebIdlStore::clone_rc::<CssRuleState>(scope, val, InterfaceId::CssRule)
-            {
-                parts.push(rc.borrow().format_css_text());
-            }
+        {
+            parts.push(rc.borrow().format_css_text());
         }
     }
     parts.join("\n")
@@ -216,10 +215,10 @@ pub(super) fn delete_rule_from_list(
     }
     let mut items: Vec<v8::Local<v8::Value>> = Vec::with_capacity(len as usize - 1);
     for i in 0..len {
-        if i != index {
-            if let Some(v) = arr.get_index(scope, i) {
-                items.push(v);
-            }
+        if i != index
+            && let Some(v) = arr.get_index(scope, i)
+        {
+            items.push(v);
         }
     }
     set_rule_list_items(scope, list, &items);
@@ -360,10 +359,10 @@ fn get_or_create_rule_style<'s>(
     this: v8::Local<'s, v8::Object>,
     rc: &Rc<RefCell<CssRuleState>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(existing) = get_private(scope, this, PRIV_RULE_STYLE) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_RULE_STYLE)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let decls_rc = rc.borrow().decls.clone();
     let style_obj = new_rule_style(scope, this, decls_rc)?;
@@ -403,10 +402,10 @@ fn get_or_create_nested_rules<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     this: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(existing) = get_private(scope, this, PRIV_RULE_NESTED_RULES) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_RULE_NESTED_RULES)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let list = new_css_rule_list(scope, &[])?;
     set_private(scope, this, PRIV_RULE_NESTED_RULES, list.into());
@@ -530,11 +529,11 @@ fn rl_item<'s>(
         return;
     };
     let arr = get_rule_list_array(scope, this);
-    if idx < arr.length() {
-        if let Some(val) = arr.get_index(scope, idx) {
-            rv.set(val);
-            return;
-        }
+    if idx < arr.length()
+        && let Some(val) = arr.get_index(scope, idx)
+    {
+        rv.set(val);
+        return;
     }
     rv.set_null();
 }

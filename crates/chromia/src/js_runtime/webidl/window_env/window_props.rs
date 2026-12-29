@@ -6,10 +6,9 @@
 use super::payments::install_apple_pay_session;
 use super::window_proxy;
 use super::{
-    define_global_accessor, define_global_fn, define_global_getter, get_scroll_xy,
+    PRIV_WIN_FRAME_ELEMENT, PRIV_WIN_NAME, PRIV_WIN_PARENT, PRIV_WIN_STATUS, PRIV_WIN_TOP,
+    StealthFlags, define_global_accessor, define_global_fn, define_global_getter, get_scroll_xy,
     read_profile_f64, read_profile_i32, read_stealth_flags, set_method, set_scroll_xy,
-    StealthFlags, PRIV_WIN_FRAME_ELEMENT, PRIV_WIN_NAME, PRIV_WIN_PARENT, PRIV_WIN_STATUS,
-    PRIV_WIN_TOP,
 };
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, set_private, to_rust_string, try_get_prop, v8_str,
@@ -465,10 +464,13 @@ fn win_post_message_cb<'s>(
         .and_then(|l| get_prop(scope, l, "origin"))
         .and_then(|v| to_rust_string(scope, v))
         .unwrap_or_default();
-    if let Some(ref to) = target_origin {
-        if to != "*" && to != "/" && !own_origin.is_empty() && to != &own_origin {
-            return;
-        }
+    if let Some(ref to) = target_origin
+        && to != "*"
+        && to != "/"
+        && !own_origin.is_empty()
+        && to != &own_origin
+    {
+        return;
     }
     let origin_str = v8_str(scope, &own_origin)
         .map(Into::into)
@@ -667,12 +669,11 @@ pub(super) fn install_window_context(scope: &mut v8::PinScope) {
     define_global_accessor(scope, "status", win_status_get, win_status_set, true);
 
     let global = scope.get_current_context().global(scope);
-    if let Some(k) = v8_str(scope, "length") {
-        if global.has_own_property(scope, k.into()) != Some(true) {
-            let z = v8::Integer::new(scope, 0);
-            let _ =
-                global.define_own_property(scope, k.into(), z.into(), v8::PropertyAttribute::NONE);
-        }
+    if let Some(k) = v8_str(scope, "length")
+        && global.has_own_property(scope, k.into()) != Some(true)
+    {
+        let z = v8::Integer::new(scope, 0);
+        let _ = global.define_own_property(scope, k.into(), z.into(), v8::PropertyAttribute::NONE);
     }
 
     define_global_accessor(scope, "innerWidth", win_inner_width, win_noop, true);

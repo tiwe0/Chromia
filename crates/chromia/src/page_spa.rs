@@ -215,10 +215,8 @@ impl Page {
             if rem.is_zero() {
                 if opts.has_explicit_predicate() && (!selector_ok || !fn_ok) {
                     let mut missing = Vec::new();
-                    if !selector_ok {
-                        if let Some(sel) = &opts.wait_for_selector {
-                            missing.push(format!("selector '{sel}'"));
-                        }
+                    if !selector_ok && let Some(sel) = &opts.wait_for_selector {
+                        missing.push(format!("selector '{sel}'"));
                     }
                     if !fn_ok {
                         missing.push("wait_for_function".to_string());

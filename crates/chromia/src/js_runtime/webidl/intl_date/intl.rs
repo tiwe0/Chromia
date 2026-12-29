@@ -8,8 +8,8 @@
 //! `resolvedOptions()` objects with spurious `timeZone` properties.
 
 use super::{
-    define_hidden_method, get_realm_orig_fn, is_valid_iana_tz, is_valid_locale,
-    prepare_options_with_tz, profile_tz_locale, PRIV_ORIG_DTF,
+    PRIV_ORIG_DTF, define_hidden_method, get_realm_orig_fn, is_valid_iana_tz, is_valid_locale,
+    prepare_options_with_tz, profile_tz_locale,
 };
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, set_private, throw_type_error, v8_str,
@@ -182,11 +182,7 @@ fn intl_ctor_cb<'s>(
                             receiver,
                             &[fallback_locales, fallback_opts],
                         );
-                        if tc.has_caught() {
-                            None
-                        } else {
-                            res
-                        }
+                        if tc.has_caught() { None } else { res }
                     };
                     if let Some(v) = retry {
                         v
@@ -214,14 +210,12 @@ fn intl_ctor_cb<'s>(
     if let Ok(inst_obj) = v8::Local::<v8::Object>::try_from(instance_val) {
         // Preserve ES6 `class Sub extends Intl.<K> {}` prototype chain when
         // constructed via a subclass (`new.target !== Intl.<K>`).
-        if is_construct {
-            if let Some(this_proto) = args.this().get_prototype(scope) {
-                if let Some(orig_proto) = get_prop(scope, orig_ctor.into(), "prototype") {
-                    if !this_proto.strict_equals(orig_proto) {
-                        let _ = inst_obj.set_prototype(scope, this_proto);
-                    }
-                }
-            }
+        if is_construct
+            && let Some(this_proto) = args.this().get_prototype(scope)
+            && let Some(orig_proto) = get_prop(scope, orig_ctor.into(), "prototype")
+            && !this_proto.strict_equals(orig_proto)
+        {
+            let _ = inst_obj.set_prototype(scope, this_proto);
         }
         let yes = v8::Boolean::new(scope, true);
         set_private(scope, inst_obj, PRIV_WRAPPED_INSTANCE, yes.into());
@@ -276,24 +270,20 @@ fn intl_resolved_options_cb<'s>(
     // Only synthesize validated profile defaults for pre-install instances.
     let constructed_by_wrapper =
         get_private(scope, this_obj, PRIV_WRAPPED_INSTANCE).is_some_and(|v| v.is_true());
-    if !constructed_by_wrapper {
-        if let Ok(res_obj) = v8::Local::<v8::Object>::try_from(res_val) {
-            let (profile_tz, profile_locale) = profile_tz_locale(scope);
-            if let Some(orig_ctor) = get_realm_orig_fn(scope, spec.orig_ctor_key) {
-                if spec.has_tz && is_valid_iana_tz(scope, orig_ctor, &profile_tz) {
-                    if let (Some(k), Some(v)) =
-                        (v8_str(scope, "timeZone"), v8_str(scope, &profile_tz))
-                    {
-                        let _ = res_obj.set(scope, k.into(), v.into());
-                    }
-                }
-                if is_valid_locale(scope, orig_ctor, &profile_locale) {
-                    if let (Some(k), Some(v)) =
-                        (v8_str(scope, "locale"), v8_str(scope, &profile_locale))
-                    {
-                        let _ = res_obj.set(scope, k.into(), v.into());
-                    }
-                }
+    if !constructed_by_wrapper && let Ok(res_obj) = v8::Local::<v8::Object>::try_from(res_val) {
+        let (profile_tz, profile_locale) = profile_tz_locale(scope);
+        if let Some(orig_ctor) = get_realm_orig_fn(scope, spec.orig_ctor_key) {
+            if spec.has_tz
+                && is_valid_iana_tz(scope, orig_ctor, &profile_tz)
+                && let (Some(k), Some(v)) = (v8_str(scope, "timeZone"), v8_str(scope, &profile_tz))
+            {
+                let _ = res_obj.set(scope, k.into(), v.into());
+            }
+            if is_valid_locale(scope, orig_ctor, &profile_locale)
+                && let (Some(k), Some(v)) =
+                    (v8_str(scope, "locale"), v8_str(scope, &profile_locale))
+            {
+                let _ = res_obj.set(scope, k.into(), v.into());
             }
         }
     }
@@ -330,20 +320,20 @@ pub(super) fn install_in_context(scope: &mut v8::PinScope) {
         let tag = v8::Integer::new_from_unsigned(scope, idx as u32);
 
         // 1. Wrap `Intl.<K>.prototype.resolvedOptions`
-        if let Some(orig_ro_val) = get_prop(scope, orig_proto, "resolvedOptions") {
-            if let Ok(orig_ro) = v8::Local::<v8::Function>::try_from(orig_ro_val) {
-                set_private(scope, global, spec.orig_ro_key, orig_ro.into());
-                if let Some(ro_fn) = v8::Function::builder(intl_resolved_options_cb)
-                    .data(tag.into())
-                    .length(0)
-                    .constructor_behavior(v8::ConstructorBehavior::Throw)
-                    .build(scope)
-                {
-                    if let Some(n) = v8_str(scope, "resolvedOptions") {
-                        ro_fn.set_name(n);
-                    }
-                    define_hidden_method(scope, orig_proto, "resolvedOptions", ro_fn.into());
+        if let Some(orig_ro_val) = get_prop(scope, orig_proto, "resolvedOptions")
+            && let Ok(orig_ro) = v8::Local::<v8::Function>::try_from(orig_ro_val)
+        {
+            set_private(scope, global, spec.orig_ro_key, orig_ro.into());
+            if let Some(ro_fn) = v8::Function::builder(intl_resolved_options_cb)
+                .data(tag.into())
+                .length(0)
+                .constructor_behavior(v8::ConstructorBehavior::Throw)
+                .build(scope)
+            {
+                if let Some(n) = v8_str(scope, "resolvedOptions") {
+                    ro_fn.set_name(n);
                 }
+                define_hidden_method(scope, orig_proto, "resolvedOptions", ro_fn.into());
             }
         }
 
@@ -373,25 +363,25 @@ pub(super) fn install_in_context(scope: &mut v8::PinScope) {
         }
         define_hidden_method(scope, orig_proto, "constructor", patched_ctor.into());
 
-        if let Some(orig_sl_val) = get_prop(scope, orig_ctor.into(), "supportedLocalesOf") {
-            if let Ok(orig_sl) = v8::Local::<v8::Function>::try_from(orig_sl_val) {
-                set_private(scope, global, spec.orig_sl_key, orig_sl.into());
-                if let Some(sl_fn) = v8::Function::builder(intl_supported_locales_cb)
-                    .data(tag.into())
-                    .length(1)
-                    .constructor_behavior(v8::ConstructorBehavior::Throw)
-                    .build(scope)
-                {
-                    if let Some(n) = v8_str(scope, "supportedLocalesOf") {
-                        sl_fn.set_name(n);
-                    }
-                    define_hidden_method(
-                        scope,
-                        patched_ctor.into(),
-                        "supportedLocalesOf",
-                        sl_fn.into(),
-                    );
+        if let Some(orig_sl_val) = get_prop(scope, orig_ctor.into(), "supportedLocalesOf")
+            && let Ok(orig_sl) = v8::Local::<v8::Function>::try_from(orig_sl_val)
+        {
+            set_private(scope, global, spec.orig_sl_key, orig_sl.into());
+            if let Some(sl_fn) = v8::Function::builder(intl_supported_locales_cb)
+                .data(tag.into())
+                .length(1)
+                .constructor_behavior(v8::ConstructorBehavior::Throw)
+                .build(scope)
+            {
+                if let Some(n) = v8_str(scope, "supportedLocalesOf") {
+                    sl_fn.set_name(n);
                 }
+                define_hidden_method(
+                    scope,
+                    patched_ctor.into(),
+                    "supportedLocalesOf",
+                    sl_fn.into(),
+                );
             }
         }
 

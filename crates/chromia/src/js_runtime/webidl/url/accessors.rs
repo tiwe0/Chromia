@@ -220,10 +220,10 @@ pub(super) fn set_host<'s>(
     if u.set_host(Some(host_part)).is_ok() {
         // Per WHATWG: `u.host = "other.com"` or `"other.com:"` preserves existing
         // port; only an explicit numeric port updates it.
-        if let Some(p_str) = port_part {
-            if let Some(port) = parse_leading_port_digits(p_str) {
-                let _ = u.set_port(Some(port));
-            }
+        if let Some(p_str) = port_part
+            && let Some(port) = parse_leading_port_digits(p_str)
+        {
+            let _ = u.set_port(Some(port));
         }
     }
 }
@@ -393,11 +393,11 @@ pub(super) fn get_search_params<'s>(
     let Some(pkey) = search_params_private_key(scope) else {
         return;
     };
-    if let Some(existing) = this.get_private(scope, pkey) {
-        if existing.is_object() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = this.get_private(scope, pkey)
+        && existing.is_object()
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(sp) = url_search_params::new_linked(scope, rc) {
         let _ = this.set_private(scope, pkey, sp.into());

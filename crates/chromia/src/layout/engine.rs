@@ -1,11 +1,11 @@
 use crate::css_cascade::ComputedStyle;
 use crate::css_values::property::{CssValue, PropertyId};
 use crate::css_values::types::display::{Display, Position};
-use crate::dom::node::{NodeData, NodeId};
 use crate::dom::Dom;
+use crate::dom::node::{NodeData, NodeId};
 use crate::layout::query::DOMRect;
 use crate::layout::resolve::ResolveContext;
-use crate::layout::rules::{is_non_rendered_tag, LayoutRule, LayoutRuleIndex};
+use crate::layout::rules::{LayoutRule, LayoutRuleIndex, is_non_rendered_tag};
 use crate::layout::style_map::computed_to_taffy_with_extras;
 use crate::layout::viewport::Viewport;
 use std::collections::{HashMap, HashSet};

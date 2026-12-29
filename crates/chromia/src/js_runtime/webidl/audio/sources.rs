@@ -3,14 +3,14 @@
 
 use super::context::ContextState;
 use super::nodes::{
-    apply_node_options, require_audio_context, try_get_opt_finite_f64, AudioNodeState, NodeExtra,
-    PRIV_NODE_CONTEXT,
+    AudioNodeState, NodeExtra, PRIV_NODE_CONTEXT, apply_node_options, require_audio_context,
+    try_get_opt_finite_f64,
 };
-use super::param::{new_audio_param, set_param_value_direct, ParamHook};
+use super::param::{ParamHook, new_audio_param, set_param_value_direct};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, require_construct_call, set_private, throw_dom_exception,
-    throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, require_construct_call, set_private,
+    throw_dom_exception, throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string,
+    try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -237,11 +237,11 @@ fn osc_ctor_cb<'s>(
             let Ok(t_opt) = try_get_opt_string(scope, opts, "type") else {
                 return;
             };
-            if let Some(t) = t_opt {
-                if matches!(t.as_str(), "sine" | "square" | "sawtooth" | "triangle") {
-                    osc_type = t;
-                    osc_type_changed = true;
-                }
+            if let Some(t) = t_opt
+                && matches!(t.as_str(), "sine" | "square" | "sawtooth" | "triangle")
+            {
+                osc_type = t;
+                osc_type_changed = true;
             }
             let Some(f) = try_get_opt_finite_f64(scope, opts, "frequency", "OscillatorNode") else {
                 return;
@@ -288,12 +288,10 @@ fn osc_type_get<'s>(
         scope,
         args.this().into(),
         InterfaceId::OscillatorNode,
-    ) {
-        if let NodeExtra::Oscillator { ref osc_type, .. } = rc.borrow().extra {
-            if let Some(s) = v8_str(scope, osc_type) {
-                rv.set(s.into());
-            }
-        }
+    ) && let NodeExtra::Oscillator { ref osc_type, .. } = rc.borrow().extra
+        && let Some(s) = v8_str(scope, osc_type)
+    {
+        rv.set(s.into());
     }
 }
 
@@ -376,13 +374,11 @@ fn osc_set_periodic_wave_cb<'s>(
         scope,
         args.this().into(),
         InterfaceId::OscillatorNode,
-    ) {
-        if let NodeExtra::Oscillator {
-            ref mut osc_type, ..
-        } = rc.borrow_mut().extra
-        {
-            *osc_type = "custom".to_string();
-        }
+    ) && let NodeExtra::Oscillator {
+        ref mut osc_type, ..
+    } = rc.borrow_mut().extra
+    {
+        *osc_type = "custom".to_string();
     }
 }
 
@@ -552,13 +548,11 @@ fn abs_loop_set<'s>(
         scope,
         args.this().into(),
         InterfaceId::AudioBufferSourceNode,
-    ) {
-        if let NodeExtra::BufferSource {
-            ref mut loop_flag, ..
-        } = rc.borrow_mut().extra
-        {
-            *loop_flag = b;
-        }
+    ) && let NodeExtra::BufferSource {
+        ref mut loop_flag, ..
+    } = rc.borrow_mut().extra
+    {
+        *loop_flag = b;
     }
 }
 
@@ -596,13 +590,11 @@ fn abs_loop_start_set<'s>(
         scope,
         args.this().into(),
         InterfaceId::AudioBufferSourceNode,
-    ) {
-        if let NodeExtra::BufferSource {
-            ref mut loop_start, ..
-        } = rc.borrow_mut().extra
-        {
-            *loop_start = n;
-        }
+    ) && let NodeExtra::BufferSource {
+        ref mut loop_start, ..
+    } = rc.borrow_mut().extra
+    {
+        *loop_start = n;
     }
 }
 
@@ -640,13 +632,11 @@ fn abs_loop_end_set<'s>(
         scope,
         args.this().into(),
         InterfaceId::AudioBufferSourceNode,
-    ) {
-        if let NodeExtra::BufferSource {
-            ref mut loop_end, ..
-        } = rc.borrow_mut().extra
-        {
-            *loop_end = n;
-        }
+    ) && let NodeExtra::BufferSource {
+        ref mut loop_end, ..
+    } = rc.borrow_mut().extra
+    {
+        *loop_end = n;
     }
 }
 

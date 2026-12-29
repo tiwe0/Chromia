@@ -21,7 +21,7 @@ mod animation_idle;
 
 use std::collections::HashSet;
 
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
@@ -148,43 +148,39 @@ fn capture_deno_timer_ops(scope: &mut v8::PinScope) {
     }
 
     // Path 1: read directly from `globalThis.Deno.core` (main / snapshot-restore / worker).
-    if let Some(deno_val) = get_prop(scope, global, "Deno") {
-        if let Ok(deno_obj) = v8::Local::<v8::Object>::try_from(deno_val) {
-            if let Some(core_val) = get_prop(scope, deno_obj, "core") {
-                if let Ok(core_obj) = v8::Local::<v8::Object>::try_from(core_val) {
-                    if let Some(ops_val) = get_prop(scope, core_obj, "ops") {
-                        if let Ok(ops_obj) = v8::Local::<v8::Object>::try_from(ops_val) {
-                            if let Some(sleep_fn) = get_prop(scope, ops_obj, "op_timer_sleep") {
-                                if sleep_fn.is_function() {
-                                    set_private(scope, global, PRIV_OP_TIMER_SLEEP, sleep_fn);
-                                }
-                            }
-                        }
-                    }
-                    if let Some(unref_fn) = get_prop(scope, core_obj, "unrefOpPromise") {
-                        if unref_fn.is_function() {
-                            set_private(scope, global, PRIV_UNREF_OP, unref_fn);
-                        }
-                    }
-                    return;
-                }
-            }
+    if let Some(deno_val) = get_prop(scope, global, "Deno")
+        && let Ok(deno_obj) = v8::Local::<v8::Object>::try_from(deno_val)
+        && let Some(core_val) = get_prop(scope, deno_obj, "core")
+        && let Ok(core_obj) = v8::Local::<v8::Object>::try_from(core_val)
+    {
+        if let Some(ops_val) = get_prop(scope, core_obj, "ops")
+            && let Ok(ops_obj) = v8::Local::<v8::Object>::try_from(ops_val)
+            && let Some(sleep_fn) = get_prop(scope, ops_obj, "op_timer_sleep")
+            && sleep_fn.is_function()
+        {
+            set_private(scope, global, PRIV_OP_TIMER_SLEEP, sleep_fn);
         }
+        if let Some(unref_fn) = get_prop(scope, core_obj, "unrefOpPromise")
+            && unref_fn.is_function()
+        {
+            set_private(scope, global, PRIV_UNREF_OP, unref_fn);
+        }
+        return;
     }
 
     // Path 2: child iframe realm created post-cleanup — inherit from entered context.
     let entered = scope.get_entered_or_microtask_context();
     let parent_global = entered.global(scope);
     if parent_global != global {
-        if let Some(sleep_fn) = get_private(scope, parent_global, PRIV_OP_TIMER_SLEEP) {
-            if sleep_fn.is_function() {
-                set_private(scope, global, PRIV_OP_TIMER_SLEEP, sleep_fn);
-            }
+        if let Some(sleep_fn) = get_private(scope, parent_global, PRIV_OP_TIMER_SLEEP)
+            && sleep_fn.is_function()
+        {
+            set_private(scope, global, PRIV_OP_TIMER_SLEEP, sleep_fn);
         }
-        if let Some(unref_fn) = get_private(scope, parent_global, PRIV_UNREF_OP) {
-            if unref_fn.is_function() {
-                set_private(scope, global, PRIV_UNREF_OP, unref_fn);
-            }
+        if let Some(unref_fn) = get_private(scope, parent_global, PRIV_UNREF_OP)
+            && unref_fn.is_function()
+        {
+            set_private(scope, global, PRIV_UNREF_OP, unref_fn);
         }
     }
 }
@@ -289,12 +285,11 @@ pub(super) fn sleep_and_attach(
     };
     let should_unref =
         force_unref || (delay_ms >= UNREF_THRESHOLD_MS && !is_keep_long_timers_refed(scope));
-    if should_unref {
-        if let Some(unref_val) = get_private(scope, global, PRIV_UNREF_OP) {
-            if let Ok(unref_fn) = v8::Local::<v8::Function>::try_from(unref_val) {
-                let _ = unref_fn.call(scope, global.into(), &[promise.into()]);
-            }
-        }
+    if should_unref
+        && let Some(unref_val) = get_private(scope, global, PRIV_UNREF_OP)
+        && let Ok(unref_fn) = v8::Local::<v8::Function>::try_from(unref_val)
+    {
+        let _ = unref_fn.call(scope, global.into(), &[promise.into()]);
     }
     let _ = promise.then(scope, on_fulfilled);
     true
@@ -319,14 +314,14 @@ fn compile_string_callback<'s>(
 fn schedule_timer_tick(
     scope: &mut v8::PinScope,
     id: i32,
-    gen: u64,
+    generation: u64,
     is_interval: bool,
     delay_ms: i32,
     force_unref: bool,
 ) {
     let payload = v8::Array::new(scope, 4);
     let id_v = v8::Integer::new(scope, id);
-    let gen_v = v8::Number::new(scope, gen as f64);
+    let gen_v = v8::Number::new(scope, generation as f64);
     let iv_v = v8::Boolean::new(scope, is_interval);
     let ms_v = v8::Integer::new(scope, delay_ms);
     payload.set_index(scope, 0, id_v.into());
@@ -382,7 +377,7 @@ fn schedule_timer_common<'s>(
     entry.set_index(scope, 0, cb.into());
     entry.set_index(scope, 1, extra_arr.into());
 
-    let (id, gen) = {
+    let (id, generation) = {
         let rc = WebIdlStore::clone_module_rc(scope, || TimerRegistry::new(false))?;
         let mut reg = rc.borrow_mut();
         let id = reg.alloc_timer_id();
@@ -410,7 +405,7 @@ fn schedule_timer_common<'s>(
         }
     }
 
-    schedule_timer_tick(scope, id, gen, is_interval, delay_ms, force_unref);
+    schedule_timer_tick(scope, id, generation, is_interval, delay_ms, force_unref);
     Some(id)
 }
 
@@ -426,7 +421,7 @@ fn timer_fire_cb<'s>(
         .get_index(scope, 0)
         .and_then(|v| v.int32_value(scope))
         .unwrap_or(0);
-    let gen = payload
+    let generation = payload
         .get_index(scope, 1)
         .and_then(|v| v.number_value(scope))
         .unwrap_or(-1.0) as u64;
@@ -442,7 +437,7 @@ fn timer_fire_cb<'s>(
     let still_live = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope)
         .map(|rc| {
             let reg = rc.borrow();
-            reg.generation == gen && !reg.cancelled_timers.contains(&id)
+            reg.generation == generation && !reg.cancelled_timers.contains(&id)
         })
         .unwrap_or(false);
     if !still_live {
@@ -467,14 +462,14 @@ fn timer_fire_cb<'s>(
     };
 
     let mut call_args = Vec::new();
-    if let Some(args_val) = entry.get_index(scope, 1) {
-        if let Ok(args_arr) = v8::Local::<v8::Array>::try_from(args_val) {
-            let len = args_arr.length();
-            call_args.reserve(len as usize);
-            for i in 0..len {
-                if let Some(a) = args_arr.get_index(scope, i) {
-                    call_args.push(a);
-                }
+    if let Some(args_val) = entry.get_index(scope, 1)
+        && let Ok(args_arr) = v8::Local::<v8::Array>::try_from(args_val)
+    {
+        let len = args_arr.length();
+        call_args.reserve(len as usize);
+        for i in 0..len {
+            if let Some(a) = args_arr.get_index(scope, i) {
+                call_args.push(a);
             }
         }
     }
@@ -505,7 +500,7 @@ fn timer_fire_cb<'s>(
         let still_live_after = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope)
             .map(|rc| {
                 let reg = rc.borrow();
-                reg.generation == gen && !reg.cancelled_timers.contains(&id)
+                reg.generation == generation && !reg.cancelled_timers.contains(&id)
             })
             .unwrap_or(false);
         if still_live_after {
@@ -513,7 +508,7 @@ fn timer_fire_cb<'s>(
             // when not on a challenge page so infinite <2000ms intervals do not
             // pin `run_until_idle` forever.
             let unref_next = !is_keep_long_timers_refed(scope);
-            schedule_timer_tick(scope, id, gen, true, delay_ms, unref_next);
+            schedule_timer_tick(scope, id, generation, true, delay_ms, unref_next);
         } else {
             let _ = map.delete(scope, id_key.into());
             let op_state = JsRuntime::op_state_from(scope);

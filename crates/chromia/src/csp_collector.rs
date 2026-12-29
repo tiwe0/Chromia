@@ -13,8 +13,8 @@
 //! collector we'd never see the strict-dynamic that blocks the
 //! bot-detection bundle.
 
-use crate::dom::node::{NodeData, NodeId};
 use crate::dom::Dom;
+use crate::dom::node::{NodeData, NodeId};
 use crate::net::csp::PolicySet;
 
 /// Build a complete `PolicySet` from response-header CSP value(s) plus
@@ -60,18 +60,16 @@ fn walk_head_for_meta_csp(dom: &Dom, set: &mut PolicySet) {
 fn find_head(dom: &Dom) -> Option<NodeId> {
     // <html> is the first element under DOCUMENT in a well-formed page.
     for child in dom.children(NodeId::DOCUMENT) {
-        if let Some(node) = dom.get(child) {
-            if let NodeData::Element(e) = &node.data {
-                if e.name.local.eq_ignore_ascii_case("html") {
-                    for h in dom.children(child) {
-                        if let Some(hn) = dom.get(h) {
-                            if let NodeData::Element(he) = &hn.data {
-                                if he.name.local.eq_ignore_ascii_case("head") {
-                                    return Some(h);
-                                }
-                            }
-                        }
-                    }
+        if let Some(node) = dom.get(child)
+            && let NodeData::Element(e) = &node.data
+            && e.name.local.eq_ignore_ascii_case("html")
+        {
+            for h in dom.children(child) {
+                if let Some(hn) = dom.get(h)
+                    && let NodeData::Element(he) = &hn.data
+                    && he.name.local.eq_ignore_ascii_case("head")
+                {
+                    return Some(h);
                 }
             }
         }
@@ -89,16 +87,14 @@ fn visit_for_meta_csp(dom: &Dom, node_id: NodeId, set: &mut PolicySet) {
                         .iter()
                         .find(|a| a.name.local.eq_ignore_ascii_case("http-equiv"))
                         .map(|a| a.value.as_str());
-                    if let Some(eq) = http_equiv {
-                        if eq.eq_ignore_ascii_case("content-security-policy") {
-                            if let Some(content) = e
-                                .attrs
-                                .iter()
-                                .find(|a| a.name.local.eq_ignore_ascii_case("content"))
-                            {
-                                set.push_meta(content.value.as_str());
-                            }
-                        }
+                    if let Some(eq) = http_equiv
+                        && eq.eq_ignore_ascii_case("content-security-policy")
+                        && let Some(content) = e
+                            .attrs
+                            .iter()
+                            .find(|a| a.name.local.eq_ignore_ascii_case("content"))
+                    {
+                        set.push_meta(content.value.as_str());
                     }
                 }
                 // Don't recurse into <body>; meta tags inside body are
@@ -127,9 +123,11 @@ mod tests {
         );
         let set = collect_csp(&[], &dom);
         assert_eq!(set.policies.len(), 1);
-        assert!(set.policies[0]
-            .directives
-            .contains_key(&Directive::ScriptSrc));
+        assert!(
+            set.policies[0]
+                .directives
+                .contains_key(&Directive::ScriptSrc)
+        );
     }
 
     #[test]

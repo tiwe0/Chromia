@@ -2,22 +2,22 @@
 //! `<select>` mutation operations reused by `HTMLOptionsCollection`.
 
 use super::state::{
-    collect_select_option_ids, is_option_selected, option_value_in_dom, select_selected_index,
-    tag_lower_of, FormControlStore,
+    FormControlStore, collect_select_option_ids, is_option_selected, option_value_in_dom,
+    select_selected_index, tag_lower_of,
 };
 use super::validity::{
     ctrl_check_validity, ctrl_get_form, ctrl_get_labels, ctrl_get_validation_message,
     ctrl_get_validity, ctrl_get_will_validate, ctrl_set_custom_validity,
 };
-use crate::dom::node::QualName;
 use crate::dom::NodeId;
+use crate::dom::node::QualName;
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder, ReflectAttr,
+    InterfaceBuilder, ReflectAttr, get_private, set_private, throw_dom_exception, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::collections::{new_html_collection, new_options_collection};
 use crate::js_runtime::webidl::dom::arena_ops::{
-    get_attr, has_attr, with_dom, with_dom_mut, HTML_NS,
+    HTML_NS, get_attr, has_attr, with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
 use crate::js_runtime::webidl::store::InterfaceId;
@@ -219,11 +219,11 @@ fn sel_get_options<'s>(
     let Some(id) = try_node_id(scope, this.into()) else {
         return;
     };
-    if let Some(existing) = get_private(scope, this, PRIV_SELECT_OPTIONS) {
-        if existing.is_object() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_SELECT_OPTIONS)
+        && existing.is_object()
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(col) = new_options_collection(scope, id) {
         set_private(scope, this, PRIV_SELECT_OPTIONS, col.into());

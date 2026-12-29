@@ -22,8 +22,8 @@ use super::store::{InterfaceId, WebIdlStore};
 
 pub use matrix_init::{new_dom_matrix, new_dom_matrix_readonly};
 pub use matrix_math::Matrix4;
-pub use point_quad::{new_dom_point, new_dom_point_readonly, new_dom_quad, DomPointState};
-pub use rect::{new_dom_rect, new_dom_rect_readonly, DomRectState};
+pub use point_quad::{DomPointState, new_dom_point, new_dom_point_readonly, new_dom_quad};
+pub use rect::{DomRectState, new_dom_rect, new_dom_rect_readonly};
 
 fn install_webkit_css_matrix_alias(scope: &mut v8::PinScope) {
     if let Some(ctor) = WebIdlStore::get_constructor(scope, InterfaceId::DomMatrix) {

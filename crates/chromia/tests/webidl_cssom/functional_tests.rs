@@ -124,10 +124,12 @@ async fn css_style_declaration_inline_and_computed_semantics() {
     assert_eq!(res["inlineBefore"]["inWebkit"], true);
     assert_eq!(res["inlineBefore"]["inBogus"], false);
 
-    assert!(res["attrAfterMut"]
-        .as_str()
-        .unwrap()
-        .contains("padding-left: 12px !important;"));
+    assert!(
+        res["attrAfterMut"]
+            .as_str()
+            .unwrap()
+            .contains("padding-left: 12px !important;")
+    );
     assert_eq!(res["impPrio"], "important");
     assert_eq!(res["customVal"], "#123456");
     assert_eq!(res["customBracket"], "undefined");

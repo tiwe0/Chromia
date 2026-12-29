@@ -6,13 +6,13 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chromia::Page;
 use chromia::net::HttpClient;
 use chromia::stealth::presets::chrome_160_windows;
 use chromia::tab_context::{
-    CrossTabEvent, SharedBrowserContext, TabContextBinding, TabHostCallbacks, WindowOpenRequest,
-    MAX_TAB_INBOX_EVENTS,
+    CrossTabEvent, MAX_TAB_INBOX_EVENTS, SharedBrowserContext, TabContextBinding, TabHostCallbacks,
+    WindowOpenRequest,
 };
-use chromia::Page;
 use serde_json::Value;
 
 const STORAGE_LISTENER_HTML: &str = r#"<!doctype html><html><body><script>
@@ -396,8 +396,8 @@ async fn tab_context_max_tabs_named_reuse_inbox_bounds_and_callbacks() {
     );
 
     // Third distinct tab rejected by max_tabs=2
-    assert!(ctx
-        .request_open_tab(
+    assert!(
+        ctx.request_open_tab(
             "tab-1",
             "https://a.test",
             "https://a.test/third",
@@ -405,7 +405,8 @@ async fn tab_context_max_tabs_named_reuse_inbox_bounds_and_callbacks() {
             false,
             false
         )
-        .is_none());
+        .is_none()
+    );
 
     // Named target reuse succeeds even at max_tabs=2 without prematurely
     // mutating the reused tab's live TabInbox URL/origin before navigation runs.

@@ -14,13 +14,14 @@ pub mod routes;
 pub mod types;
 pub mod ws;
 
-use crate::auth::{require_bearer_auth, AuthConfig};
+use crate::auth::{AuthConfig, require_bearer_auth};
 pub use crate::config::{CliAction, ConfigError, ServerConfig};
+use axum::Router;
 use axum::middleware;
 use axum::routing::{get, post};
-use axum::Router;
 use chromia::host::InstanceManager;
 use chromia::net::geo_probe::GeoProbeConfig;
+use chromia::net::proxy::ProxyConfig;
 use chromia::profile_store::{FsProfileStore, ProfileStoreError};
 use chromia::stealth::generator::FingerprintGenerator;
 use std::future::Future;
@@ -79,6 +80,11 @@ impl AppState {
             config: Arc::new(config),
             shutdown_tx: Arc::new(shutdown_tx),
         })
+    }
+
+    /// Returns the optional server-wide default proxy configured via CLI/env/system.
+    pub fn default_proxy(&self) -> Option<&ProxyConfig> {
+        self.config.default_proxy.as_ref()
     }
 
     /// Subscribes to server shutdown notifications (used by WebSocket tasks to close cleanly).
@@ -241,13 +247,18 @@ pub async fn serve(config: ServerConfig) -> Result<(), ServerError> {
     let state = AppState::from_config(config)?;
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
+    let proxy_log = state
+        .default_proxy()
+        .map(ProxyConfig::redacted_url)
+        .unwrap_or_else(|| "none".to_string());
     tracing::info!(
-        "chromia-server v{} listening on http://{} (data_dir={}, max_instances={}, nav_timeout_ms={:?}, auth={})",
+        "chromia-server v{} listening on http://{} (data_dir={}, max_instances={}, nav_timeout_ms={:?}, default_proxy={}, auth={})",
         SERVER_VERSION,
         local_addr,
         state.config.data_dir.display(),
         state.config.max_instances,
         state.config.default_nav_timeout_ms,
+        proxy_log,
         if state.auth.is_enabled() {
             "bearer"
         } else {

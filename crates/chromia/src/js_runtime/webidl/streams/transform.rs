@@ -18,8 +18,8 @@ use super::writable::{
 };
 use super::writable_writer::{new_deferred, reject_deferred, resolve_deferred};
 use crate::js_runtime::webidl::builder::{
-    get_private, make_rejected_promise, make_resolved_promise, require_construct_call, set_private,
-    throw_range_error, throw_type_error, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, make_rejected_promise, make_resolved_promise,
+    require_construct_call, set_private, throw_range_error, throw_type_error, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -383,10 +383,10 @@ fn ts_start_ok_cb<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if let Ok(ts) = v8::Local::<v8::Object>::try_from(args.data()) {
-        if let Some(w) = ts_writable(scope, ts) {
-            writable_mark_started(scope, w);
-        }
+    if let Ok(ts) = v8::Local::<v8::Object>::try_from(args.data())
+        && let Some(w) = ts_writable(scope, ts)
+    {
+        writable_mark_started(scope, w);
     }
 }
 
@@ -546,8 +546,8 @@ fn ts_ctor<'s>(
         let Some(v) = sf.call(scope, recv, &[ctrl.into()]) else {
             return;
         };
-        if let Some(p) = promise_resolve_value(scope, v) {
-            if let (Some(ok_f), Some(err_f)) = (
+        if let Some(p) = promise_resolve_value(scope, v)
+            && let (Some(ok_f), Some(err_f)) = (
                 v8::Function::builder(ts_start_ok_cb)
                     .length(1)
                     .data(this.into())
@@ -556,9 +556,9 @@ fn ts_ctor<'s>(
                     .length(1)
                     .data(this.into())
                     .build(scope),
-            ) {
-                then_handled(scope, p, ok_f, err_f);
-            }
+            )
+        {
+            then_handled(scope, p, ok_f, err_f);
         }
     }
 }
@@ -643,11 +643,11 @@ fn tsc_terminate<'s>(
     if let Some(r) = ts_readable(scope, ts) {
         let _ = readable_close(scope, r);
     }
-    if let Some(w) = ts_writable(scope, ts) {
-        if let Some(m) = v8_str(scope, "TransformStream has been terminated.") {
-            let err = v8::Exception::type_error(scope, m);
-            writable_error_internal(scope, w, err);
-        }
+    if let Some(w) = ts_writable(scope, ts)
+        && let Some(m) = v8_str(scope, "TransformStream has been terminated.")
+    {
+        let err = v8::Exception::type_error(scope, m);
+        writable_error_internal(scope, w, err);
     }
 }
 

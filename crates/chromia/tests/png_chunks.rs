@@ -26,8 +26,10 @@ fn png_uses_minimal_chunks() {
     // Allowed: any non-ancillary chunks, but never pHYs/tIME/tEXt/iTXt.
     for c in &chunks {
         assert!(
-            !["pHYs", "tIME", "tEXt", "iTXt", "zTXt", "bKGD", "cHRM", "sRGB", "gAMA"]
-                .contains(&c.as_str()),
+            ![
+                "pHYs", "tIME", "tEXt", "iTXt", "zTXt", "bKGD", "cHRM", "sRGB", "gAMA"
+            ]
+            .contains(&c.as_str()),
             "PNG must not emit metadata chunk: {c}"
         );
     }

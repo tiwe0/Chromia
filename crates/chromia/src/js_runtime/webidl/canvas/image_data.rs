@@ -15,8 +15,8 @@ use deno_core::v8;
 
 use super::{MAX_CANVAS_BYTES, MAX_CANVAS_DIM};
 use crate::js_runtime::webidl::builder::{
-    get_private, require_construct_call, set_private, throw_dom_exception, throw_range_error,
-    throw_type_error, try_get_opt_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, require_construct_call, set_private, throw_dom_exception,
+    throw_range_error, throw_type_error, try_get_opt_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -433,10 +433,9 @@ fn id_get_color_space<'s>(
         args.this().into(),
         InterfaceId::ImageData,
         |st| st.color_space.clone(),
-    ) {
-        if let Some(s) = v8_str(scope, &cs) {
-            rv.set(s.into());
-        }
+    ) && let Some(s) = v8_str(scope, &cs)
+    {
+        rv.set(s.into());
     }
 }
 

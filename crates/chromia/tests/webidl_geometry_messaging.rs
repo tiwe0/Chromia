@@ -2,11 +2,11 @@
 //! Window-only `WebKitCSSMatrix` alias) and Channel Messaging (`MessageChannel`,
 //! `MessagePort`).
 
+use chromia::Page;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::webidl::{self, store::WebIdlStore};
 use chromia::stealth::StealthProfile;
-use chromia::Page;
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 use std::time::Duration;
 
 fn new_wave2_runtime(is_worker: bool) -> JsRuntime {

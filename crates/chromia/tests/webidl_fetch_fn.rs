@@ -12,19 +12,19 @@ use chromia::js_runtime::extensions::console_ext::console_extension;
 use chromia::js_runtime::extensions::crypto_ext::crypto_extension;
 use chromia::js_runtime::extensions::dom_ext::dom_extension;
 use chromia::js_runtime::extensions::fetch_ext::{
-    check_csp, clear_csp_policy, fetch_extension, set_csp_policy, set_fetch_client, FetchState,
+    FetchState, check_csp, clear_csp_policy, fetch_extension, set_csp_policy, set_fetch_client,
 };
-use chromia::js_runtime::extensions::perf_ext::{perf_extension, PerfState};
-use chromia::js_runtime::extensions::stealth_ext::{stealth_extension, StealthState};
-use chromia::js_runtime::extensions::timer_ext::{timer_extension, TimerState};
+use chromia::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
+use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
+use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
 use chromia::js_runtime::extensions::worker_ext::worker_extension;
 use chromia::js_runtime::state::DomState;
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::net::csp::Directive;
 use chromia::net::HttpClient;
+use chromia::net::csp::Directive;
 use chromia::stealth::chrome_160_linux;
-use deno_core::{v8, JsRuntime, PollEventLoopOptions, RuntimeOptions};
+use deno_core::{JsRuntime, PollEventLoopOptions, RuntimeOptions, v8};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -129,23 +129,23 @@ async fn spawn_test_server() -> (String, tokio::task::JoinHandle<()>) {
                         Ok(n) => n,
                     };
                     buf.extend_from_slice(&tmp[..n]);
-                    if header_end.is_none() {
-                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            header_end = Some(pos + 4);
-                            let hdr_str = String::from_utf8_lossy(&buf[..pos]);
-                            for line in hdr_str.lines() {
-                                if let Some((k, v)) = line.split_once(':') {
-                                    if k.trim().eq_ignore_ascii_case("content-length") {
-                                        content_len = v.trim().parse().unwrap_or(0);
-                                    }
-                                }
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let hdr_str = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr_str.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
                             }
                         }
                     }
-                    if let Some(he) = header_end {
-                        if buf.len() >= he + content_len {
-                            break;
-                        }
+                    if let Some(he) = header_end
+                        && buf.len() >= he + content_len
+                    {
+                        break;
                     }
                 }
                 let he = header_end.unwrap_or(buf.len());

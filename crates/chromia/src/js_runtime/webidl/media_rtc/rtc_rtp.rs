@@ -9,8 +9,8 @@ use deno_core::v8;
 use super::rtc_events_stats::new_empty_stats_report;
 use super::shared::{build_rtp_capabilities, make_rejected_type_error};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, make_resolved_promise, set_private, throw_type_error,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, make_resolved_promise, set_private,
+    throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -185,10 +185,10 @@ fn sender_get_stats<'s>(
         }
         return;
     }
-    if let Some(rep) = new_empty_stats_report(scope) {
-        if let Some(p) = make_resolved_promise(scope, rep.into()) {
-            rv.set(p.into());
-        }
+    if let Some(rep) = new_empty_stats_report(scope)
+        && let Some(p) = make_resolved_promise(scope, rep.into())
+    {
+        rv.set(p.into());
     }
 }
 fn sender_replace_track<'s>(
@@ -282,10 +282,10 @@ fn receiver_get_stats<'s>(
         }
         return;
     }
-    if let Some(rep) = new_empty_stats_report(scope) {
-        if let Some(p) = make_resolved_promise(scope, rep.into()) {
-            rv.set(p.into());
-        }
+    if let Some(rep) = new_empty_stats_report(scope)
+        && let Some(p) = make_resolved_promise(scope, rep.into())
+    {
+        rv.set(p.into());
     }
 }
 fn receiver_get_playout<'s>(

@@ -68,7 +68,8 @@ pub fn op_net_xhr_sync(
     // main client in by ownership and share its state into a fresh client
     // owned by the spawned runtime.
     let main_client = super::fetch_client();
-    let result = std::thread::spawn(move || {
+
+    std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -126,13 +127,12 @@ pub fn op_net_xhr_sync(
                     // Write response cookies back to the main client (whose
                     // jar is shared with the cookies-Arc above, so the write
                     // is observable from the V8 thread).
-                    if let Some(main) = main_client.as_ref() {
-                        if let Ok(parsed) = url::Url::parse(&url_clone) {
+                    if let Some(main) = main_client.as_ref()
+                        && let Ok(parsed) = url::Url::parse(&url_clone) {
                             for ck in &resp.set_cookies {
                                 main.set_cookie_str(&parsed, ck).await;
                             }
                         }
-                    }
                     let status = resp.status;
                     let resp_url = resp.url.clone();
                     let body_text = resp.text();
@@ -159,7 +159,5 @@ pub fn op_net_xhr_sync(
         })
     })
     .join()
-    .unwrap_or_else(|_| "{}".to_string());
-
-    result
+    .unwrap_or_else(|_| "{}".to_string())
 }

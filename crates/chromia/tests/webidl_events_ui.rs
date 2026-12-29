@@ -17,11 +17,11 @@
 //! - Child iframe realm distinctness & cross-realm `UIEvent.view`.
 //! - 100-graph cyclic GC reclamation (`WebIdlStore::live_count`).
 
+use chromia::Page;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::Page;
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 
 fn eval_str(rt: &mut JsRuntime, code: &str) -> String {
     let val = rt.execute_script("<test>", code.to_string()).unwrap();

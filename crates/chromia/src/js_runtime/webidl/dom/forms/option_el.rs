@@ -6,19 +6,19 @@ use super::state::{
     is_option_selected, option_text_in_dom, option_value_in_dom, owning_select_of,
     select_selected_index, set_option_selected,
 };
-use crate::dom::node::QualName;
 use crate::dom::NodeId;
+use crate::dom::node::QualName;
 use crate::js_runtime::webidl::builder::{
-    throw_type_error, to_rust_string, v8_str, InterfaceBuilder, ReflectAttr,
+    InterfaceBuilder, ReflectAttr, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
-    get_attr, has_attr, set_attr, with_dom, with_dom_mut, HTML_NS,
+    HTML_NS, get_attr, has_attr, set_attr, with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::element_attrs::{
     remove_attribute_internal, set_attribute_internal,
 };
 use crate::js_runtime::webidl::dom::wrapper::{
-    cache_wrapper, try_node_id, wrap_node, DomNodeState,
+    DomNodeState, cache_wrapper, try_node_id, wrap_node,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;

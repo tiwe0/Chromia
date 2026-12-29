@@ -2,10 +2,10 @@
 //! `deriveKey`), and key wrapping (`wrapKey` / `unwrapKey`) operations.
 
 use super::asymmetric::{ecdh_derive_bits, rsa_oaep_decrypt, rsa_oaep_encrypt};
-use super::derive_jwk::{export_key_material, hkdf_derive_bits, pbkdf2_derive_bits, ExportResult};
-use super::import_key::{import_key_impl, ImportData};
+use super::derive_jwk::{ExportResult, export_key_material, hkdf_derive_bits, pbkdf2_derive_bits};
+use super::import_key::{ImportData, import_key_impl};
 use super::key::{
-    extract_key_state, new_crypto_key, CryptoKeyState, KeyAlgorithm, KeyMaterial, KeyType,
+    CryptoKeyState, KeyAlgorithm, KeyMaterial, KeyType, extract_key_state, new_crypto_key,
 };
 use super::subtle::{opt_buf_prop, require_buf_prop, run_subtle};
 use super::symmetric::{
@@ -13,8 +13,8 @@ use super::symmetric::{
     aes_kw_unwrap, aes_kw_wrap,
 };
 use super::{
-    canonical_alg_name, enforce_range_u32, extract_alg_name, extract_hash_prop, read_buffer_source,
-    try_get_opt_enforced_u32, CryptoErr, MAX_DERIVE_OR_KEY_BITS,
+    CryptoErr, MAX_DERIVE_OR_KEY_BITS, canonical_alg_name, enforce_range_u32, extract_alg_name,
+    extract_hash_prop, read_buffer_source, try_get_opt_enforced_u32,
 };
 use crate::js_runtime::webidl::builder::{to_rust_string, try_get_opt_u32, try_get_prop};
 use deno_core::v8;
@@ -302,7 +302,7 @@ pub(super) fn subtle_derive_key<'s>(
             _ => {
                 return Err(CryptoErr::not_supported(format!(
                     "Unsupported derivedKeyType '{derived_canon}'."
-                )))
+                )));
             }
         };
         let raw_bytes =

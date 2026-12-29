@@ -1,5 +1,5 @@
-use chromia::stealth::StealthProfile;
 use chromia::Page;
+use chromia::stealth::StealthProfile;
 
 #[derive(Debug, PartialEq)]
 enum Verdict {

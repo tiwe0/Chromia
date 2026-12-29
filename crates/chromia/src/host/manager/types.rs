@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::net::geo_probe::{GeoInfo, GeoProbeConfig};
 use crate::page_spa::SpaWaitOptions;
 use crate::profile_store::PersistedState;
-use crate::stealth::generator::GeneratorConstraints;
 use crate::stealth::StealthProfile;
+use crate::stealth::generator::GeneratorConstraints;
 
 /// Stack size (64 MiB) for every dedicated V8 tab thread, matching
 /// `.cargo/config.toml` (`RUST_MIN_STACK`) and Chrome's renderer budget so
@@ -40,6 +40,11 @@ pub struct CreateInstanceRequest {
     /// `StealthProfile.proxy`.
     #[serde(default)]
     pub proxy: Option<String>,
+    /// Optional host/CIDR bypass rules applied when the proxy came from an
+    /// auto-detected ambient/OS default proxy (always empty for explicit
+    /// per-instance or profile proxies).
+    #[serde(default)]
+    pub proxy_bypass: Vec<String>,
     /// Override exit-IP geolocation auto-calibration on launch. When `None`,
     /// inherits `ProfileConfig.auto_calibrate_geo` (or `false` for ephemeral
     /// instances).

@@ -1,7 +1,8 @@
 //! Shared hermetic test fixtures: ephemeral `TestServer`, HTTP/1.1 client helpers,
 //! mock GeoIP server, and mock target application server.
 
-use chromia_server::{serve_on_listener, AppState, ServerConfig};
+use chromia::net::proxy::ProxyConfig;
+use chromia_server::{AppState, ServerConfig, serve_on_listener};
 use http::{Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -10,11 +11,11 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{oneshot, Notify};
+use tokio::sync::{Notify, oneshot};
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -59,6 +60,36 @@ impl TestServer {
         api_token: Option<String>,
         geo_probe_endpoints: Vec<String>,
     ) -> Self {
+        Self::start_with_default_proxy(prefix, max_instances, api_token, geo_probe_endpoints, None)
+            .await
+    }
+
+    pub(crate) async fn start_with_default_proxy(
+        prefix: &str,
+        max_instances: usize,
+        api_token: Option<String>,
+        geo_probe_endpoints: Vec<String>,
+        default_proxy: Option<ProxyConfig>,
+    ) -> Self {
+        Self::start_with_proxy_and_bypass(
+            prefix,
+            max_instances,
+            api_token,
+            geo_probe_endpoints,
+            default_proxy,
+            Vec::new(),
+        )
+        .await
+    }
+
+    pub(crate) async fn start_with_proxy_and_bypass(
+        prefix: &str,
+        max_instances: usize,
+        api_token: Option<String>,
+        geo_probe_endpoints: Vec<String>,
+        default_proxy: Option<ProxyConfig>,
+        default_proxy_bypass: Vec<String>,
+    ) -> Self {
         let temp_dir = TempDir::new(prefix);
         let config = ServerConfig {
             bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
@@ -66,6 +97,8 @@ impl TestServer {
             max_instances,
             geo_probe_endpoints,
             api_token,
+            default_proxy,
+            default_proxy_bypass,
             ..ServerConfig::default()
         };
         let state = AppState::from_config(config).expect("init AppState");

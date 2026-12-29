@@ -1,9 +1,9 @@
 //! WebSocket control protocol end-to-end tests (`/ws` multiplexed and `/ws/instances/{id}`).
 
-use crate::fixtures::{http_json, spawn_mock_target_server, TestServer};
+use crate::fixtures::{TestServer, http_json, spawn_mock_target_server};
 use futures_util::{SinkExt, StreamExt};
 use http::{Method, StatusCode};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 /// Helper to send a JSON RPC message and read JSON response on a WS stream.

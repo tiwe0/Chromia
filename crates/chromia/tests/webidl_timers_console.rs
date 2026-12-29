@@ -12,11 +12,11 @@
 
 use chromia::dom::Dom;
 use chromia::js_runtime::extensions::console_ext::console_extension;
-use chromia::js_runtime::extensions::timer_ext::{timer_extension, TimerState};
+use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::state::{ConsoleLevel, DomState};
 use chromia::js_runtime::webidl;
-use deno_core::{v8, JsRuntime, PollEventLoopOptions, RuntimeOptions};
+use deno_core::{JsRuntime, PollEventLoopOptions, RuntimeOptions, v8};
 use serde_json::Value;
 use std::time::Instant;
 
@@ -175,15 +175,21 @@ async fn console_native_shape_formatting_and_svebaa_safety() {
         .into_iter()
         .map(|m| (m.level, m.args.join(" ")))
         .collect();
-    assert!(rendered
-        .iter()
-        .any(|(l, t)| *l == ConsoleLevel::Log && t.contains("hello") && t.contains("42")));
-    assert!(rendered
-        .iter()
-        .any(|(l, t)| *l == ConsoleLevel::Warn && t.contains("warn-msg")));
-    assert!(rendered
-        .iter()
-        .any(|(l, t)| *l == ConsoleLevel::Error && t.contains("err-msg")));
+    assert!(
+        rendered
+            .iter()
+            .any(|(l, t)| *l == ConsoleLevel::Log && t.contains("hello") && t.contains("42"))
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|(l, t)| *l == ConsoleLevel::Warn && t.contains("warn-msg"))
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|(l, t)| *l == ConsoleLevel::Error && t.contains("err-msg"))
+    );
     assert!(rendered.iter().any(|(l, t)| *l == ConsoleLevel::Error
         && t.contains("Assertion failed")
         && t.contains("assert-boom")));
@@ -191,12 +197,16 @@ async fn console_native_shape_formatting_and_svebaa_safety() {
     assert!(rendered.iter().any(|(l, t)| *l == ConsoleLevel::Error
         && t.contains("NotFoundError")
         && t.contains("missing-node")));
-    assert!(rendered
-        .iter()
-        .any(|(l, t)| *l == ConsoleLevel::Log && t == "hit: 2"));
-    assert!(rendered
-        .iter()
-        .any(|(l, t)| *l == ConsoleLevel::Log && t.starts_with("t1:") && t.contains("ms")));
+    assert!(
+        rendered
+            .iter()
+            .any(|(l, t)| *l == ConsoleLevel::Log && t == "hit: 2")
+    );
+    assert!(
+        rendered
+            .iter()
+            .any(|(l, t)| *l == ConsoleLevel::Log && t.starts_with("t1:") && t.contains("ms"))
+    );
 
     // Warm-reuse reset clears console counters & timers cleanly
     {

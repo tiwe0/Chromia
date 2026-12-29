@@ -18,9 +18,9 @@
 
 #[cfg(feature = "blocker")]
 mod engine {
+    use adblock::Engine;
     use adblock::lists::{FilterFormat, FilterSet, ParseOptions};
     use adblock::request::Request;
-    use adblock::Engine;
     use std::cell::OnceCell;
 
     /// Top tracker / ad-network domains that show up in the holistic-sweep
@@ -89,7 +89,9 @@ mod engine {
         static ENGINE: OnceCell<Option<Engine>> = const { OnceCell::new() };
     }
 
-    fn build_engine() -> Option<Engine> {
+    pub(super) fn build_engine_with_lookup(
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Option<Engine> {
         // Opt-in by default. Holistic-sweep testing (Phase E) showed the
         // blocker does NOT speed things up materially in the parallel-pager
         // configuration (Phase D already eliminated the dominant network
@@ -99,12 +101,10 @@ mod engine {
         //
         // Default off; users who want to drop tracker requests for batch
         // scraping where stealth doesn't matter can set CHROMIA_BLOCKER=1.
-        if std::env::var("CHROMIA_BLOCKER").is_err() {
-            return None;
-        }
+        lookup("CHROMIA_BLOCKER")?;
 
         let mut rules = String::from(BUILTIN_RULES);
-        if let Ok(path) = std::env::var("CHROMIA_BLOCKER_RULES") {
+        if let Some(path) = lookup("CHROMIA_BLOCKER_RULES") {
             match std::fs::read_to_string(&path) {
                 Ok(extra) => {
                     rules.push('\n');
@@ -128,6 +128,10 @@ mod engine {
         Some(Engine::new_with_filter_set(filter_set))
     }
 
+    fn build_engine() -> Option<Engine> {
+        build_engine_with_lookup(|k| std::env::var(k).ok())
+    }
+
     fn with_engine<R>(f: impl FnOnce(Option<&Engine>) -> R) -> R {
         ENGINE.with(|cell| {
             let opt = cell.get_or_init(build_engine);
@@ -135,16 +139,25 @@ mod engine {
         })
     }
 
+    pub(super) fn should_block_with_engine(
+        eng: &Engine,
+        url: &str,
+        source_url: &str,
+        request_type: &str,
+    ) -> bool {
+        // Falls back to `false` on any parse error — fail-open is safer
+        // than fail-closed for an opt-in blocker.
+        let req = match Request::new(url, source_url, request_type, "") {
+            Ok(r) => r,
+            Err(_) => return false,
+        };
+        eng.check_network_request(&req).should_block()
+    }
+
     pub fn should_block(url: &str, source_url: &str, request_type: &str) -> bool {
         with_engine(|opt_eng| {
             let Some(eng) = opt_eng else { return false };
-            // Falls back to `false` on any parse error — fail-open is safer
-            // than fail-closed for an opt-in blocker.
-            let req = match Request::new(url, source_url, request_type, "") {
-                Ok(r) => r,
-                Err(_) => return false,
-            };
-            eng.check_network_request(&req).should_block()
+            should_block_with_engine(eng, url, source_url, request_type)
         })
     }
 }
@@ -224,8 +237,11 @@ mod tests {
     #[test]
     #[ignore]
     fn blocks_known_tracker_when_enabled() {
-        std::env::set_var("CHROMIA_BLOCKER", "1");
-        assert!(should_block(
+        let eng =
+            engine::build_engine_with_lookup(|k| (k == "CHROMIA_BLOCKER").then(|| "1".to_string()))
+                .expect("blocker enabled");
+        assert!(engine::should_block_with_engine(
+            &eng,
             "https://www.google-analytics.com/analytics.js",
             "https://www.example.com/",
             "script"
@@ -236,9 +252,12 @@ mod tests {
     #[test]
     #[ignore]
     fn allows_legitimate_request_when_enabled() {
-        std::env::set_var("CHROMIA_BLOCKER", "1");
+        let eng =
+            engine::build_engine_with_lookup(|k| (k == "CHROMIA_BLOCKER").then(|| "1".to_string()))
+                .expect("blocker enabled");
         // First-party CDN-fetched JS should NOT match (no rule covers it).
-        assert!(!should_block(
+        assert!(!engine::should_block_with_engine(
+            &eng,
             "https://www.example.com/static/main.js",
             "https://www.example.com/",
             "script"

@@ -2,12 +2,12 @@
 //! `SpeechSynthesisEvent` bindings.
 
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, require_construct_call, set_private, throw_type_error,
-    to_rust_string, try_get_opt_f64, try_get_opt_string, try_get_opt_u32, try_get_prop, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, require_construct_call, set_private,
+    throw_type_error, to_rust_string, try_get_opt_f64, try_get_opt_string, try_get_opt_u32,
+    try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::events::{
-    current_timestamp, parse_event_init, EventExtra, EventState,
+    EventExtra, EventState, current_timestamp, parse_event_init,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -120,10 +120,9 @@ fn voice_uri_get<'s>(
         args.this().into(),
         InterfaceId::SpeechSynthesisVoice,
         |d| d.voice_uri.clone(),
-    ) {
-        if let Some(v) = v8_str(scope, &s) {
-            rv.set(v.into());
-        }
+    ) && let Some(v) = v8_str(scope, &s)
+    {
+        rv.set(v.into());
     }
 }
 
@@ -137,10 +136,9 @@ fn voice_name_get<'s>(
         args.this().into(),
         InterfaceId::SpeechSynthesisVoice,
         |d| d.name.clone(),
-    ) {
-        if let Some(v) = v8_str(scope, &s) {
-            rv.set(v.into());
-        }
+    ) && let Some(v) = v8_str(scope, &s)
+    {
+        rv.set(v.into());
     }
 }
 
@@ -154,10 +152,9 @@ fn voice_lang_get<'s>(
         args.this().into(),
         InterfaceId::SpeechSynthesisVoice,
         |d| d.lang.clone(),
-    ) {
-        if let Some(v) = v8_str(scope, &s) {
-            rv.set(v.into());
-        }
+    ) && let Some(v) = v8_str(scope, &s)
+    {
+        rv.set(v.into());
     }
 }
 

@@ -9,8 +9,8 @@ mod compose_realm_gc_tests;
 mod default_and_byob_tests;
 mod descriptors_and_queuing;
 
-use chromia::stealth::presets;
 use chromia::Page;
+use chromia::stealth::presets;
 use serde_json::Value;
 use std::time::Duration;
 

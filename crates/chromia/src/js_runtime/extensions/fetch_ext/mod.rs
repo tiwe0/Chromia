@@ -2,19 +2,19 @@ mod resource_async;
 mod sync_xhr;
 
 pub use resource_async::{
-    op_fetch_resource_async, reset_async_resource_count, ResourceFetchResult,
-    MAX_ASYNC_RESOURCES_PER_PAGE,
+    MAX_ASYNC_RESOURCES_PER_PAGE, ResourceFetchResult, op_fetch_resource_async,
+    reset_async_resource_count,
 };
 pub use sync_xhr::op_net_xhr_sync;
 
 use crate::js_runtime::state::DomState;
-use deno_core::op2;
 use deno_core::OpState;
+use deno_core::op2;
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use url::Url;
 
 thread_local! {
@@ -311,23 +311,22 @@ pub async fn op_fetch(
             .then(|| Url::parse("data:,").ok())
             .flatten()
     });
-    if let Some(parsed) = csp_url.as_ref() {
-        if let Err(violated) =
+    if let Some(parsed) = csp_url.as_ref()
+        && let Err(violated) =
             check_csp(crate::net::csp::Directive::ConnectSrc, parsed, None, false)
-        {
-            eprintln!(
-                "[csp] Refused to connect to '{}' because it violates the following Content Security Policy directive: \"{}\".",
-                url, violated
-            );
-            return Ok(FetchResponse {
-                status: 0,
-                status_text: "".to_string(),
-                headers: HashMap::new(),
-                body: String::new(),
-                url: url.clone(),
-                ok: false,
-            });
-        }
+    {
+        eprintln!(
+            "[csp] Refused to connect to '{}' because it violates the following Content Security Policy directive: \"{}\".",
+            url, violated
+        );
+        return Ok(FetchResponse {
+            status: 0,
+            status_text: "".to_string(),
+            headers: HashMap::new(),
+            body: String::new(),
+            url: url.clone(),
+            ok: false,
+        });
     }
 
     // Inline `data:` URI resolution (zero HTTP requests; enforces pre-allocation
@@ -601,19 +600,19 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
     // identically to parser-injected scripts. Without a nonce on the
     // dynamically-inserted script (we don't track them today), under
     // strict-dynamic this fetch will block.
-    if let Ok(parsed) = Url::parse(&url) {
-        if let Err(violated) = check_csp(
+    if let Ok(parsed) = Url::parse(&url)
+        && let Err(violated) = check_csp(
             crate::net::csp::Directive::ScriptSrcElem,
             &parsed,
             None,
             false,
-        ) {
-            eprintln!(
-                "[csp] Refused to load the script '{}' (sync-fetch) — violates: \"{}\".",
-                url, violated
-            );
-            return String::new();
-        }
+        )
+    {
+        eprintln!(
+            "[csp] Refused to load the script '{}' (sync-fetch) — violates: \"{}\".",
+            url, violated
+        );
+        return String::new();
     }
 
     // Resource blocker — return empty body for ad/tracker URLs without
@@ -676,10 +675,10 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
         ("sec-fetch-mode".to_string(), "no-cors".to_string()),
         ("sec-fetch-site".to_string(), "same-origin".to_string()),
     ];
-    if let Ok(parsed) = Url::parse(&referer) {
-        if let Some(origin) = parsed.origin().ascii_serialization().into() {
-            extra_headers.push(("origin".to_string(), origin));
-        }
+    if let Ok(parsed) = Url::parse(&referer)
+        && let Some(origin) = parsed.origin().ascii_serialization().into()
+    {
+        extra_headers.push(("origin".to_string(), origin));
     }
 
     let _active_fetch_guard = track_active_fetch();

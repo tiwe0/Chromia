@@ -9,9 +9,9 @@
 
 use crate::eval_async_json;
 use chromia::html_parser::parse_html;
+use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::js_runtime::BrowserJsRuntime;
 use chromia::stealth::presets;
 use deno_core::v8;
 

@@ -2,8 +2,8 @@
 //! cancellation, and non-blocking `destroy_instance` against a local TCP tarpit
 //! server (verifying zero head-of-line blocking on the dedicated V8 OS thread).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use chromia::host::{CreateInstanceRequest, HostError, InstanceManager};

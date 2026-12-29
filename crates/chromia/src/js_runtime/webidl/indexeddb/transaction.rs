@@ -7,16 +7,16 @@ use std::rc::Rc;
 
 use deno_core::v8;
 
-use super::database::{clear_versionchange_link, IdbDatabaseState, PRIV_DB_VC_TX};
+use super::database::{IdbDatabaseState, PRIV_DB_VC_TX, clear_versionchange_link};
 use super::object_store::new_object_store;
-use super::state::{with_idb, with_idb_mut, DatabaseData, StoreData};
+use super::state::{DatabaseData, StoreData, with_idb, with_idb_mut};
 use super::value_codec::{
     dispatch_trusted_event, get_event_handler, make_dom_string_list, schedule_microtask,
     set_event_handler,
 };
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_dom_exception, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::events::dispatch_event_on;
@@ -258,18 +258,16 @@ pub(crate) fn complete_transaction_now(scope: &mut v8::PinScope, tx_obj: v8::Loc
         false
     };
     if should_fire {
-        if let Some(db_val) = get_private(scope, tx_obj, PRIV_TX_DB) {
-            if let Ok(db_obj) = v8::Local::<v8::Object>::try_from(db_val) {
-                if let Some(rc) = WebIdlStore::clone_rc::<IdbTxState>(
-                    scope,
-                    tx_obj.into(),
-                    InterfaceId::IdbTransaction,
-                ) {
-                    if rc.borrow().mode == TxMode::VersionChange {
-                        clear_versionchange_link(scope, db_obj);
-                    }
-                }
-            }
+        if let Some(db_val) = get_private(scope, tx_obj, PRIV_TX_DB)
+            && let Ok(db_obj) = v8::Local::<v8::Object>::try_from(db_val)
+            && let Some(rc) = WebIdlStore::clone_rc::<IdbTxState>(
+                scope,
+                tx_obj.into(),
+                InterfaceId::IdbTransaction,
+            )
+            && rc.borrow().mode == TxMode::VersionChange
+        {
+            clear_versionchange_link(scope, db_obj);
         }
         let _ = dispatch_trusted_event(scope, tx_obj, "complete", false, false);
     }
@@ -317,17 +315,16 @@ pub(crate) fn abort_transaction(
                 },
             });
         }
-        if mode == TxMode::VersionChange {
-            if let Some(db_val) = get_private(scope, tx_obj, PRIV_TX_DB) {
-                if let Ok(db_obj) = v8::Local::<v8::Object>::try_from(db_val) {
-                    clear_versionchange_link(scope, db_obj);
-                }
-            }
+        if mode == TxMode::VersionChange
+            && let Some(db_val) = get_private(scope, tx_obj, PRIV_TX_DB)
+            && let Ok(db_obj) = v8::Local::<v8::Object>::try_from(db_val)
+        {
+            clear_versionchange_link(scope, db_obj);
         }
-        if let (Some(en), Some(em)) = (err_name, err_msg) {
-            if let Some(ex) = new_dom_exception(scope, em, en) {
-                set_private(scope, tx_obj, PRIV_TX_ERROR, ex.into());
-            }
+        if let (Some(en), Some(em)) = (err_name, err_msg)
+            && let Some(ex) = new_dom_exception(scope, em, en)
+        {
+            set_private(scope, tx_obj, PRIV_TX_ERROR, ex.into());
         }
         schedule_microtask(scope, tx_fire_abort_cb, tx_obj.into());
     }
@@ -363,10 +360,10 @@ fn tx_fire_abort_cb<'s>(
         return;
     };
     let _ = dispatch_trusted_event(scope, tx_obj, "abort", true, false);
-    if let Some(db_val) = get_private(scope, tx_obj, PRIV_TX_DB) {
-        if let Ok(db_obj) = v8::Local::<v8::Object>::try_from(db_val) {
-            let _ = dispatch_trusted_event(scope, db_obj, "abort", true, false);
-        }
+    if let Some(db_val) = get_private(scope, tx_obj, PRIV_TX_DB)
+        && let Ok(db_obj) = v8::Local::<v8::Object>::try_from(db_val)
+    {
+        let _ = dispatch_trusted_event(scope, db_obj, "abort", true, false);
     }
 }
 
@@ -377,10 +374,10 @@ pub(crate) fn bubble_error_to_tx_and_db(
     ev_obj: v8::Local<v8::Object>,
 ) {
     let _ = dispatch_event_on(scope, tx_obj, ev_obj);
-    if let Some(db_val) = get_private(scope, tx_obj, PRIV_TX_DB) {
-        if let Ok(db_obj) = v8::Local::<v8::Object>::try_from(db_val) {
-            let _ = dispatch_event_on(scope, db_obj, ev_obj);
-        }
+    if let Some(db_val) = get_private(scope, tx_obj, PRIV_TX_DB)
+        && let Ok(db_obj) = v8::Local::<v8::Object>::try_from(db_val)
+    {
+        let _ = dispatch_event_on(scope, db_obj, ev_obj);
     }
 }
 
@@ -435,11 +432,11 @@ fn tx_get_db<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(db) = get_private(scope, args.this(), PRIV_TX_DB) {
-        if !db.is_undefined() {
-            rv.set(db);
-            return;
-        }
+    if let Some(db) = get_private(scope, args.this(), PRIV_TX_DB)
+        && !db.is_undefined()
+    {
+        rv.set(db);
+        return;
     }
     rv.set_null();
 }
@@ -449,11 +446,11 @@ fn tx_get_error<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(err) = get_private(scope, args.this(), PRIV_TX_ERROR) {
-        if !err.is_undefined() {
-            rv.set(err);
-            return;
-        }
+    if let Some(err) = get_private(scope, args.this(), PRIV_TX_ERROR)
+        && !err.is_undefined()
+    {
+        rv.set(err);
+        return;
     }
     rv.set_null();
 }

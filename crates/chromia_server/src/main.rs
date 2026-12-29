@@ -19,7 +19,7 @@ async fn main() {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let config = match ServerConfig::from_env_and_args(&args) {
-        Ok(CliAction::Run(cfg)) => cfg,
+        Ok(CliAction::Run(cfg)) => *cfg,
         Ok(CliAction::PrintHelp) => {
             print!("{}", ServerConfig::usage());
             return;

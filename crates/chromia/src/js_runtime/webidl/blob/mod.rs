@@ -11,8 +11,8 @@ mod file;
 mod file_reader;
 
 use super::builder::{
-    get_opt_string, get_prop, make_resolved_promise, require_construct_call, throw_type_error,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_opt_string, get_prop, make_resolved_promise, require_construct_call,
+    throw_type_error, to_rust_string, v8_str,
 };
 use super::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -257,12 +257,12 @@ fn append_blob_part(
     }
     if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(part) {
         let len = ab.byte_length();
-        if len > 0 {
-            if let Some(u8view) = v8::Uint8Array::new(scope, ab, 0, len) {
-                let mut buf = vec![0u8; len];
-                let copied = u8view.copy_contents(&mut buf);
-                out.extend_from_slice(&buf[..copied]);
-            }
+        if len > 0
+            && let Some(u8view) = v8::Uint8Array::new(scope, ab, 0, len)
+        {
+            let mut buf = vec![0u8; len];
+            let copied = u8view.copy_contents(&mut buf);
+            out.extend_from_slice(&buf[..copied]);
         }
         return Some(());
     }
@@ -455,10 +455,10 @@ fn blob_text<'s>(
         return;
     };
     let decoded = decode_utf8_strip_bom(&rc.borrow().bytes);
-    if let Some(s) = v8_str(scope, &decoded) {
-        if let Some(p) = make_resolved_promise(scope, s.into()) {
-            rv.set(p.into());
-        }
+    if let Some(s) = v8_str(scope, &decoded)
+        && let Some(p) = make_resolved_promise(scope, s.into())
+    {
+        rv.set(p.into());
     }
 }
 
@@ -490,10 +490,10 @@ fn blob_bytes<'s>(
         return;
     };
     let bytes = rc.borrow().bytes.clone();
-    if let Some(u8arr) = vec_to_uint8_array(scope, bytes) {
-        if let Some(p) = make_resolved_promise(scope, u8arr.into()) {
-            rv.set(p.into());
-        }
+    if let Some(u8arr) = vec_to_uint8_array(scope, bytes)
+        && let Some(p) = make_resolved_promise(scope, u8arr.into())
+    {
+        rv.set(p.into());
     }
 }
 
@@ -510,17 +510,16 @@ fn blob_stream_start_cb<'s>(
     let non_empty = v8::Local::<v8::Uint8Array>::try_from(chunk)
         .map(|u| u.byte_length() > 0)
         .unwrap_or(false);
-    if non_empty {
-        if let Some(enq_val) = get_prop(scope, ctrl, "enqueue") {
-            if let Ok(enq_fn) = v8::Local::<v8::Function>::try_from(enq_val) {
-                let _ = enq_fn.call(scope, ctrl.into(), &[chunk]);
-            }
-        }
+    if non_empty
+        && let Some(enq_val) = get_prop(scope, ctrl, "enqueue")
+        && let Ok(enq_fn) = v8::Local::<v8::Function>::try_from(enq_val)
+    {
+        let _ = enq_fn.call(scope, ctrl.into(), &[chunk]);
     }
-    if let Some(close_val) = get_prop(scope, ctrl, "close") {
-        if let Ok(close_fn) = v8::Local::<v8::Function>::try_from(close_val) {
-            let _ = close_fn.call(scope, ctrl.into(), &[]);
-        }
+    if let Some(close_val) = get_prop(scope, ctrl, "close")
+        && let Ok(close_fn) = v8::Local::<v8::Function>::try_from(close_val)
+    {
+        let _ = close_fn.call(scope, ctrl.into(), &[]);
     }
 }
 
@@ -551,13 +550,12 @@ fn blob_stream<'s>(
         source.set(scope, k.into(), start_fn.into());
     }
     let global = scope.get_current_context().global(scope);
-    if let Some(rs_val) = get_prop(scope, global, "ReadableStream") {
-        if let Ok(rs_ctor) = v8::Local::<v8::Function>::try_from(rs_val) {
-            if let Some(stream) = rs_ctor.new_instance(scope, &[source.into()]) {
-                rv.set(stream.into());
-                return;
-            }
-        }
+    if let Some(rs_val) = get_prop(scope, global, "ReadableStream")
+        && let Ok(rs_ctor) = v8::Local::<v8::Function>::try_from(rs_val)
+        && let Some(stream) = rs_ctor.new_instance(scope, &[source.into()])
+    {
+        rv.set(stream.into());
+        return;
     }
     throw_type_error(scope, "ReadableStream is not available in this realm");
 }

@@ -4,7 +4,7 @@
 use crate::{eval_async_json, eval_json};
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 use serde_json::Value;
 
 #[tokio::test]

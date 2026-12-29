@@ -14,8 +14,8 @@
 //! Gated behind `#[cfg(feature = "debug")]` so default production builds incur
 //! zero overhead. Never defines enumerable properties on `window`/`globalThis`.
 
-use crate::dom::node::{NodeData, NodeId};
 use crate::dom::Dom;
+use crate::dom::node::{NodeData, NodeId};
 use crate::event_loop::BrowserEventLoop;
 use crate::js_runtime::state::{ConsoleLevel, DomState, MAX_SCRIPT_ERROR_HISTORY};
 use crate::page::Page;

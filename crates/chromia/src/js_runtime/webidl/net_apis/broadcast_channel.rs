@@ -19,12 +19,12 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::shared::{
-    current_generation, current_origin, fire_message_event, get_event_handler, schedule_macrotask,
-    set_event_handler, BroadcastPeerEntry, NetApisRegistry,
+    BroadcastPeerEntry, NetApisRegistry, current_generation, current_origin, fire_message_event,
+    get_event_handler, schedule_macrotask, set_event_handler,
 };
 use crate::js_runtime::webidl::builder::{
-    clear_global_private_map, get_or_create_global_private_map, require_construct_call,
-    throw_dom_exception, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, clear_global_private_map, get_or_create_global_private_map,
+    require_construct_call, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::clone_encoding::{deserialize_from_bytes, serialize_to_bytes};
 use crate::js_runtime::webidl::events;
@@ -204,11 +204,11 @@ fn deliver_bc_message_cb<'s>(
     ) else {
         return;
     };
-    let (closed, gen) = {
+    let (closed, generation) = {
         let st = rc.borrow();
         (st.closed, st.generation)
     };
-    if closed || gen != current_generation(scope) {
+    if closed || generation != current_generation(scope) {
         return;
     }
     fire_message_event(scope, peer_obj, "message", data, &origin, "");

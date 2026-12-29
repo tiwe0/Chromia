@@ -8,7 +8,7 @@ use deno_core::v8;
 
 use super::shared::{get_event_handler, set_event_handler};
 use crate::js_runtime::webidl::builder::{
-    throw_dom_exception, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 

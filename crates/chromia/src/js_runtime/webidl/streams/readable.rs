@@ -490,8 +490,8 @@ pub(crate) fn readable_desired_size(
     stream: v8::Local<v8::Object>,
 ) -> Option<f64> {
     let rc = get_stream_state(scope, stream)?;
-    let res = rc.borrow().desired_size();
-    res
+
+    rc.borrow().desired_size()
 }
 
 pub(crate) fn readable_enqueue(
@@ -515,13 +515,11 @@ pub(crate) fn readable_enqueue(
         return Err(());
     }
 
-    if has_pending {
-        if let Some(entry) = pop_read_req(scope, stream) {
-            let res = make_read_result(scope, chunk, false);
-            resolve_deferred(scope, entry, res.into());
-            call_pull_if_needed(scope, stream);
-            return Ok(());
-        }
+    if has_pending && let Some(entry) = pop_read_req(scope, stream) {
+        let res = make_read_result(scope, chunk, false);
+        resolve_deferred(scope, entry, res.into());
+        call_pull_if_needed(scope, stream);
+        return Ok(());
     }
 
     let size_fn = get_private(scope, stream, PRIV_RS_SIZE_FN)

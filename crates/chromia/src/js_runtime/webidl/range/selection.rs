@@ -16,7 +16,7 @@ use std::rc::Rc;
 
 use deno_core::v8;
 
-use super::abstract_range::{read_endpoints, RangeEndpoints};
+use super::abstract_range::{RangeEndpoints, read_endpoints};
 use super::selection_ops::{
     sel_add_range, sel_collapse, sel_collapse_to_end, sel_collapse_to_start, sel_contains_node,
     sel_delete_from_document, sel_extend, sel_get_composed_ranges, sel_get_range_at, sel_modify,
@@ -24,7 +24,7 @@ use super::selection_ops::{
     sel_to_string,
 };
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, set_private, throw_type_error, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, set_private, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -130,10 +130,10 @@ pub fn get_window_selection<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_WIN_SELECTION) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_WIN_SELECTION)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let state = Rc::new(RefCell::new(SelectionState {
         direction: SelectionDirection::None,
@@ -179,10 +179,10 @@ pub(super) fn install_get_selection_in_context(scope: &mut v8::PinScope) {
 /// during warm page reuse (safe even if page JS shadowed `window.getSelection`).
 pub(super) fn reset_selection_for_reuse(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_WIN_SELECTION) {
-        if let Ok(sel) = v8::Local::<v8::Object>::try_from(existing) {
-            clear_selection(scope, sel);
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_WIN_SELECTION)
+        && let Ok(sel) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        clear_selection(scope, sel);
     }
     install_get_selection_in_context(scope);
 }

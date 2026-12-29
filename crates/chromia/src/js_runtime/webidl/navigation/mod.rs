@@ -11,8 +11,8 @@ mod location_members;
 pub(crate) use location::set_context_location_url;
 
 use crate::js_runtime::webidl::builder::{
-    clear_global_private_map, get_or_create_global_private_map, get_private, get_prop, set_private,
-    throw_dom_exception, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, clear_global_private_map, get_or_create_global_private_map, get_private,
+    get_prop, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -198,11 +198,11 @@ fn hist_get_state<'s>(
     }
     if let Some(map) = get_or_create_global_private_map(scope, PRIV_HISTORY_STATES_MAP) {
         let key = v8::Integer::new_from_unsigned(scope, state_id);
-        if let Some(val) = map.get(scope, key.into()) {
-            if !val.is_undefined() {
-                rv.set(val);
-                return;
-            }
+        if let Some(val) = map.get(scope, key.into())
+            && !val.is_undefined()
+        {
+            rv.set(val);
+            return;
         }
     }
     rv.set_null();
@@ -341,10 +341,11 @@ fn hist_move_by(scope: &mut v8::PinScope, this: v8::Local<v8::Object>, delta: i6
             None
         }
     };
-    if let Some(u) = target_url {
-        if !u.is_empty() && u != "about:blank" {
-            let _ = location::silent_update_from_history(scope, &u);
-        }
+    if let Some(u) = target_url
+        && !u.is_empty()
+        && u != "about:blank"
+    {
+        let _ = location::silent_update_from_history(scope, &u);
     }
 }
 
@@ -387,10 +388,10 @@ fn get_or_create_history<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_HISTORY_INST) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_HISTORY_INST)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let initial_url = location::current_href(scope);
     let state = Rc::new(RefCell::new(HistoryState::new(initial_url)));
@@ -466,10 +467,10 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     clear_global_private_map(scope, PRIV_HISTORY_STATES_MAP);
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_HISTORY_INST) {
-        if let Some(rc) = hist_state(scope, existing) {
-            rc.borrow_mut().reset();
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_HISTORY_INST)
+        && let Some(rc) = hist_state(scope, existing)
+    {
+        rc.borrow_mut().reset();
     }
     location::reset_location_for_reuse(scope);
 }

@@ -6,11 +6,11 @@
 //!   uppercase/whitespace, empty MIME, ES module, CSP enforcement) and
 //!   rejection of non-HTTP(S) schemes without issuing HTTP requests.
 
-use crate::fixtures::{spawn_test_server, RouteResponse};
+use crate::fixtures::{RouteResponse, spawn_test_server};
+use chromia::Page;
 use chromia::net::HttpClient;
 use chromia::profile_store::PersistedState;
 use chromia::stealth::presets;
-use chromia::Page;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

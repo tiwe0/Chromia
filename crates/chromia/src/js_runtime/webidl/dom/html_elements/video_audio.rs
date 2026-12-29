@@ -6,14 +6,14 @@ use super::media::{media_zero_u32, with_media_state_mut};
 use crate::dom::node::QualName;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
-    define_on_global, get_prop, require_construct_call, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder, ReflectAttr,
+    InterfaceBuilder, ReflectAttr, define_on_global, get_prop, require_construct_call,
+    throw_type_error, to_rust_string, v8_str,
 };
-use crate::js_runtime::webidl::dom::arena_ops::{with_dom_mut, HTML_NS};
+use crate::js_runtime::webidl::dom::arena_ops::{HTML_NS, with_dom_mut};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
-use crate::js_runtime::webidl::dom::{try_node_id, wrap_node, DomNodeState};
+use crate::js_runtime::webidl::dom::{DomNodeState, try_node_id, wrap_node};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 fn is_gecko_ua(scope: &v8::PinScope) -> bool {
     let op_state = JsRuntime::op_state_from(scope);
@@ -122,12 +122,11 @@ fn video_request_vfc<'s>(
     {
         let delay = v8::Integer::new(scope, 16);
         if let Some(handle_val) = st_fn.call(scope, global.into(), &[fire_fn.into(), delay.into()])
+            && let Some(handle) = handle_val.int32_value(scope)
         {
-            if let Some(handle) = handle_val.int32_value(scope) {
-                with_media_state_mut(scope, |s| {
-                    s.pending_rvfc.insert(id, handle);
-                });
-            }
+            with_media_state_mut(scope, |s| {
+                s.pending_rvfc.insert(id, handle);
+            });
         }
     }
     rv.set_uint32(id);

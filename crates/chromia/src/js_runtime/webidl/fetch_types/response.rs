@@ -10,17 +10,17 @@ use super::response_statics::{
     response_static_redirect,
 };
 use super::{
+    BodyState, ConsumeKind, ExtractedBody, HEADERS_PRIVATE_KEY, PreparedBody, STREAM_PRIVATE_KEY,
     clone_wrapper_headers, consume_body_as, content_type_from_wrapper,
     create_and_cache_body_stream, extract_body, get_private_obj, is_stream_locked, require_rc,
-    set_private_obj, tee_body_stream, BodyState, ConsumeKind, ExtractedBody, PreparedBody,
-    HEADERS_PRIVATE_KEY, STREAM_PRIVATE_KEY,
+    set_private_obj, tee_body_stream,
 };
 use crate::js_runtime::webidl::builder::{
-    get_opt_string, get_prop, require_construct_call, throw_range_error, throw_type_error, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_opt_string, get_prop, require_construct_call, throw_range_error,
+    throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::headers::{
-    new_headers_object, populate_headers_from_init, HeadersData,
+    HeadersData, new_headers_object, populate_headers_from_init,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -73,20 +73,20 @@ pub(super) fn parse_response_init(
         return None;
     };
 
-    if let Some(status_prop) = get_prop(scope, init, "status") {
-        if !status_prop.is_undefined() {
-            let num = status_prop.number_value(scope).unwrap_or(f64::NAN);
-            if !num.is_finite() || !(200.0..=599.0).contains(&num) {
-                throw_range_error(
-                    scope,
-                    &format!(
-                        "{context_label}: The status provided ({num}) is outside the range [200, 599]."
-                    ),
-                );
-                return None;
-            }
-            status = num.trunc() as u16;
+    if let Some(status_prop) = get_prop(scope, init, "status")
+        && !status_prop.is_undefined()
+    {
+        let num = status_prop.number_value(scope).unwrap_or(f64::NAN);
+        if !num.is_finite() || !(200.0..=599.0).contains(&num) {
+            throw_range_error(
+                scope,
+                &format!(
+                    "{context_label}: The status provided ({num}) is outside the range [200, 599]."
+                ),
+            );
+            return None;
         }
+        status = num.trunc() as u16;
     }
     if let Some(st) = get_opt_string(scope, init, "statusText") {
         if let Err(msg) = validate_status_text(&st) {
@@ -95,12 +95,11 @@ pub(super) fn parse_response_init(
         }
         status_text = st;
     }
-    if let Some(hdr_val) = get_prop(scope, init, "headers") {
-        if !hdr_val.is_undefined()
-            && !populate_headers_from_init(scope, &mut headers_data, hdr_val, context_label)
-        {
-            return None;
-        }
+    if let Some(hdr_val) = get_prop(scope, init, "headers")
+        && !hdr_val.is_undefined()
+        && !populate_headers_from_init(scope, &mut headers_data, hdr_val, context_label)
+    {
+        return None;
     }
     Some((status, status_text, headers_data))
 }

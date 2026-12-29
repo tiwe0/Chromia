@@ -7,12 +7,12 @@
 
 use std::collections::HashMap;
 
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 use super::state::{
-    clone_ctx_state, new_f32_array, new_i32_array, WebGlContextState, PRIV_BIND_ARRAY_BUF,
-    PRIV_BIND_ELEM_BUF, PRIV_BIND_FBO, PRIV_BIND_PROGRAM, PRIV_BIND_RBO, PRIV_BIND_TEX_2D,
-    PRIV_BIND_TEX_CUBE, PRIV_BIND_TFO, PRIV_BIND_VAO,
+    PRIV_BIND_ARRAY_BUF, PRIV_BIND_ELEM_BUF, PRIV_BIND_FBO, PRIV_BIND_PROGRAM, PRIV_BIND_RBO,
+    PRIV_BIND_TEX_2D, PRIV_BIND_TEX_CUBE, PRIV_BIND_TFO, PRIV_BIND_VAO, WebGlContextState,
+    clone_ctx_state, new_f32_array, new_i32_array,
 };
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{get_private, v8_str};
@@ -186,46 +186,45 @@ pub(super) fn resolve_gpu_surface(scope: &mut v8::PinScope, is_webgl2: bool) -> 
     let mut webgl1_override: Option<(String, String, Vec<String>)> = None;
 
     let op_state_rc = JsRuntime::op_state_from(scope);
-    if let Ok(state) = op_state_rc.try_borrow() {
-        if let Some(stealth) = state.try_borrow::<StealthState>() {
-            if let Some(p) = stealth.profile.as_ref() {
-                let gpu = &p.gpu_profile;
-                if !gpu.vendor.is_empty() {
-                    vendor = gpu.vendor.clone();
-                }
-                if !gpu.renderer.is_empty() {
-                    renderer = gpu.renderer.clone();
-                }
-                if !gpu.unmasked_vendor.is_empty() {
-                    unmasked_vendor = gpu.unmasked_vendor.clone();
-                }
-                if !gpu.unmasked_renderer.is_empty() {
-                    unmasked_renderer = gpu.unmasked_renderer.clone();
-                }
-                if !gpu.version.is_empty() {
-                    version = gpu.version.clone();
-                }
-                if !gpu.shading_language_version.is_empty() {
-                    shading_lang = gpu.shading_language_version.clone();
-                }
-                if !gpu.extensions.is_empty() {
-                    extensions = gpu.extensions.clone();
-                }
-                for (k, v) in &gpu.params {
-                    params.insert(*k, v.clone());
-                }
-                for &(st, pt, arr) in &gpu.shader_precision {
-                    shader_prec.insert((st, pt), arr);
-                }
-                is_firefox = p.user_agent.contains("Firefox/");
-                if let Some(w1) = gpu.webgl1.as_ref() {
-                    webgl1_override = Some((
-                        w1.version.clone(),
-                        w1.shading_language_version.clone(),
-                        w1.extensions.clone(),
-                    ));
-                }
-            }
+    if let Ok(state) = op_state_rc.try_borrow()
+        && let Some(stealth) = state.try_borrow::<StealthState>()
+        && let Some(p) = stealth.profile.as_ref()
+    {
+        let gpu = &p.gpu_profile;
+        if !gpu.vendor.is_empty() {
+            vendor = gpu.vendor.clone();
+        }
+        if !gpu.renderer.is_empty() {
+            renderer = gpu.renderer.clone();
+        }
+        if !gpu.unmasked_vendor.is_empty() {
+            unmasked_vendor = gpu.unmasked_vendor.clone();
+        }
+        if !gpu.unmasked_renderer.is_empty() {
+            unmasked_renderer = gpu.unmasked_renderer.clone();
+        }
+        if !gpu.version.is_empty() {
+            version = gpu.version.clone();
+        }
+        if !gpu.shading_language_version.is_empty() {
+            shading_lang = gpu.shading_language_version.clone();
+        }
+        if !gpu.extensions.is_empty() {
+            extensions = gpu.extensions.clone();
+        }
+        for (k, v) in &gpu.params {
+            params.insert(*k, v.clone());
+        }
+        for &(st, pt, arr) in &gpu.shader_precision {
+            shader_prec.insert((st, pt), arr);
+        }
+        is_firefox = p.user_agent.contains("Firefox/");
+        if let Some(w1) = gpu.webgl1.as_ref() {
+            webgl1_override = Some((
+                w1.version.clone(),
+                w1.shading_language_version.clone(),
+                w1.extensions.clone(),
+            ));
         }
     }
 
@@ -254,17 +253,15 @@ pub(super) fn resolve_gpu_surface(scope: &mut v8::PinScope, is_webgl2: bool) -> 
                 "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)".to_string()
             };
         }
-        if !is_firefox {
-            if let Some((w1_ver, w1_sl, w1_ext)) = webgl1_override {
-                if !w1_ver.is_empty() {
-                    version = w1_ver;
-                }
-                if !w1_sl.is_empty() {
-                    shading_lang = w1_sl;
-                }
-                if !w1_ext.is_empty() {
-                    extensions = w1_ext;
-                }
+        if !is_firefox && let Some((w1_ver, w1_sl, w1_ext)) = webgl1_override {
+            if !w1_ver.is_empty() {
+                version = w1_ver;
+            }
+            if !w1_sl.is_empty() {
+                shading_lang = w1_sl;
+            }
+            if !w1_ext.is_empty() {
+                extensions = w1_ext;
             }
         }
     }
@@ -584,25 +581,23 @@ pub(super) fn build_extension_object<'s>(
             }
         }
         "webgl_lose_context" => {
-            if let Some(k) = v8_str(scope, "loseContext") {
-                if let Some(f) = v8::Function::builder(ext_lose_context_cb)
+            if let Some(k) = v8_str(scope, "loseContext")
+                && let Some(f) = v8::Function::builder(ext_lose_context_cb)
                     .length(0)
                     .data(ctx_obj.into())
                     .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .build(scope)
-                {
-                    let _ = obj.set(scope, k.into(), f.into());
-                }
+            {
+                let _ = obj.set(scope, k.into(), f.into());
             }
-            if let Some(k) = v8_str(scope, "restoreContext") {
-                if let Some(f) = v8::Function::builder(ext_restore_context_cb)
+            if let Some(k) = v8_str(scope, "restoreContext")
+                && let Some(f) = v8::Function::builder(ext_restore_context_cb)
                     .length(0)
                     .data(ctx_obj.into())
                     .constructor_behavior(v8::ConstructorBehavior::Throw)
                     .build(scope)
-                {
-                    let _ = obj.set(scope, k.into(), f.into());
-                }
+            {
+                let _ = obj.set(scope, k.into(), f.into());
             }
         }
         _ => {}
@@ -616,10 +611,10 @@ fn ext_lose_context_cb<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if let Ok(ctx_obj) = v8::Local::<v8::Object>::try_from(args.data()) {
-        if let Some(rc) = clone_ctx_state(scope, ctx_obj) {
-            rc.borrow_mut().context_lost = true;
-        }
+    if let Ok(ctx_obj) = v8::Local::<v8::Object>::try_from(args.data())
+        && let Some(rc) = clone_ctx_state(scope, ctx_obj)
+    {
+        rc.borrow_mut().context_lost = true;
     }
 }
 
@@ -628,10 +623,10 @@ fn ext_restore_context_cb<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if let Ok(ctx_obj) = v8::Local::<v8::Object>::try_from(args.data()) {
-        if let Some(rc) = clone_ctx_state(scope, ctx_obj) {
-            rc.borrow_mut().context_lost = false;
-        }
+    if let Ok(ctx_obj) = v8::Local::<v8::Object>::try_from(args.data())
+        && let Some(rc) = clone_ctx_state(scope, ctx_obj)
+    {
+        rc.borrow_mut().context_lost = false;
     }
 }
 

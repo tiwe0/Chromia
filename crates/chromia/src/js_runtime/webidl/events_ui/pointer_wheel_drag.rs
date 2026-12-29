@@ -11,8 +11,8 @@ use super::shared::{
 };
 use super::ui_mouse::init_mouse_event_fields;
 use crate::js_runtime::webidl::builder::{
-    set_private, throw_type_error, try_get_opt_bool, try_get_opt_i32, try_get_opt_string,
-    try_get_opt_u32, try_get_prop, InterfaceBuilder,
+    InterfaceBuilder, set_private, throw_type_error, try_get_opt_bool, try_get_opt_i32,
+    try_get_opt_string, try_get_opt_u32, try_get_prop,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;

@@ -18,8 +18,8 @@ mod subclasses;
 mod target;
 
 use super::builder::{
-    delete_private, get_opt_bool, get_private, get_prop, require_construct_call, throw_type_error,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_opt_bool, get_private, get_prop, require_construct_call,
+    throw_type_error, to_rust_string, v8_str,
 };
 use super::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -28,7 +28,7 @@ use std::rc::Rc;
 
 pub use dispatch::dispatch_event_on;
 pub use target::reset_for_reuse;
-pub(crate) use target::{remove_listener_by_id, TargetKey};
+pub(crate) use target::{TargetKey, remove_listener_by_id};
 
 pub(super) const PRIV_EV_TARGET: &str = "__bo_ev_target__";
 pub(super) const PRIV_EV_CURRENT_TARGET: &str = "__bo_ev_current_target__";
@@ -178,10 +178,9 @@ fn ev_get_type<'s>(
 ) {
     if let Some(rc) =
         WebIdlStore::clone_rc::<EventState>(scope, args.this().into(), InterfaceId::Event)
+        && let Some(s) = v8_str(scope, &rc.borrow().event_type)
     {
-        if let Some(s) = v8_str(scope, &rc.borrow().event_type) {
-            rv.set(s.into());
-        }
+        rv.set(s.into());
     }
 }
 
@@ -308,12 +307,11 @@ fn ev_set_cancel_bubble<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if args.get(0).boolean_value(scope) {
-        if let Some(rc) =
+    if args.get(0).boolean_value(scope)
+        && let Some(rc) =
             WebIdlStore::clone_rc::<EventState>(scope, args.this().into(), InterfaceId::Event)
-        {
-            rc.borrow_mut().stop_propagation = true;
-        }
+    {
+        rc.borrow_mut().stop_propagation = true;
     }
 }
 
@@ -334,14 +332,13 @@ fn ev_set_return_value<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if !args.get(0).boolean_value(scope) {
-        if let Some(rc) =
+    if !args.get(0).boolean_value(scope)
+        && let Some(rc) =
             WebIdlStore::clone_rc::<EventState>(scope, args.this().into(), InterfaceId::Event)
-        {
-            let mut s = rc.borrow_mut();
-            if s.cancelable {
-                s.default_prevented = true;
-            }
+    {
+        let mut s = rc.borrow_mut();
+        if s.cancelable {
+            s.default_prevented = true;
         }
     }
 }
@@ -392,18 +389,18 @@ fn ev_composed_path<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(path_val) = get_private(scope, args.this(), PRIV_EV_PATH) {
-        if let Ok(src) = v8::Local::<v8::Array>::try_from(path_val) {
-            let len = src.length();
-            let copy = v8::Array::new(scope, len as i32);
-            for i in 0..len {
-                if let Some(el) = src.get_index(scope, i) {
-                    copy.set_index(scope, i, el);
-                }
+    if let Some(path_val) = get_private(scope, args.this(), PRIV_EV_PATH)
+        && let Ok(src) = v8::Local::<v8::Array>::try_from(path_val)
+    {
+        let len = src.length();
+        let copy = v8::Array::new(scope, len as i32);
+        for i in 0..len {
+            if let Some(el) = src.get_index(scope, i) {
+                copy.set_index(scope, i, el);
             }
-            rv.set(copy.into());
-            return;
         }
+        rv.set(copy.into());
+        return;
     }
     rv.set(v8::Array::new(scope, 0).into());
 }

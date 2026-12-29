@@ -67,26 +67,20 @@ fn try_dom_node_id(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> Opti
     let global = scope.get_current_context().global(scope);
     let mut found: Option<(v8::Local<v8::Object>, v8::Local<v8::Function>)> = None;
     for key in ["_chromia", "__chromia"] {
-        if let Some(bo_val) = get_prop(scope, global, key) {
-            if let Ok(bo) = v8::Local::<v8::Object>::try_from(bo_val) {
-                if let Some(fn_val) = get_prop(scope, bo, "_getNodeId") {
-                    if let Ok(f) = v8::Local::<v8::Function>::try_from(fn_val) {
-                        found = Some((bo, f));
-                        break;
-                    }
-                }
-            }
+        if let Some(bo_val) = get_prop(scope, global, key)
+            && let Ok(bo) = v8::Local::<v8::Object>::try_from(bo_val)
+            && let Some(fn_val) = get_prop(scope, bo, "_getNodeId")
+            && let Ok(f) = v8::Local::<v8::Function>::try_from(fn_val)
+        {
+            found = Some((bo, f));
+            break;
         }
     }
     let (bo, f) = found?;
     v8::tc_scope!(let tc, scope);
     let res = f.call(tc, bo.into(), &[obj.into()])?;
     let id = res.int32_value(tc)?;
-    if id >= 0 {
-        Some(id)
-    } else {
-        None
-    }
+    if id >= 0 { Some(id) } else { None }
 }
 
 fn is_dom_element(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> bool {
@@ -94,10 +88,10 @@ fn is_dom_element(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> bool 
         return true;
     }
     let global = scope.get_current_context().global(scope);
-    if let Some(ctor_val) = get_prop(scope, global, "Element") {
-        if let Ok(ctor_obj) = v8::Local::<v8::Object>::try_from(ctor_val) {
-            return obj.instance_of(scope, ctor_obj).unwrap_or(false);
-        }
+    if let Some(ctor_val) = get_prop(scope, global, "Element")
+        && let Ok(ctor_obj) = v8::Local::<v8::Object>::try_from(ctor_val)
+    {
+        return obj.instance_of(scope, ctor_obj).unwrap_or(false);
     }
     // Minimal non-DOM runtime without Element template or globalThis.Element: accept any object.
     WebIdlStore::get_template(scope, InterfaceId::Element).is_none()
@@ -110,10 +104,10 @@ fn get_or_create_comp_style_weakmap<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_COMP_STYLE_CACHE) {
-        if let Ok(wm) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(wm);
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_COMP_STYLE_CACHE)
+        && let Ok(wm) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(wm);
     }
     let wm_ctor_val = get_prop(scope, global, "WeakMap")?;
     let wm_ctor = v8::Local::<v8::Function>::try_from(wm_ctor_val).ok()?;
@@ -184,19 +178,17 @@ fn get_computed_style_cb<'s>(
         false
     };
 
-    if !has_pseudo {
-        if let Some(wm) = get_or_create_comp_style_weakmap(scope) {
-            if let Some(cached) = weakmap_get(scope, wm, elt) {
-                rv.set(cached.into());
-                return;
-            }
-            let node_id = try_dom_node_id(scope, elt).unwrap_or(-1);
-            if let Some(style_obj) = style_decl::new_computed_style(scope, node_id) {
-                weakmap_set(scope, wm, elt, style_obj);
-                rv.set(style_obj.into());
-            }
+    if !has_pseudo && let Some(wm) = get_or_create_comp_style_weakmap(scope) {
+        if let Some(cached) = weakmap_get(scope, wm, elt) {
+            rv.set(cached.into());
             return;
         }
+        let node_id = try_dom_node_id(scope, elt).unwrap_or(-1);
+        if let Some(style_obj) = style_decl::new_computed_style(scope, node_id) {
+            weakmap_set(scope, wm, elt, style_obj);
+            rv.set(style_obj.into());
+        }
+        return;
     }
 
     let node_id = try_dom_node_id(scope, elt).unwrap_or(-1);

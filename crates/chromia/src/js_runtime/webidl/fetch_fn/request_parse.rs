@@ -5,13 +5,13 @@
 //! throwing getters as Promise rejections, and avoids holding any `RefCell`
 //! borrow across JS/V8 calls.
 
-use super::{abort_reason_or_default, MAX_FETCH_BODY_BYTES};
+use super::{MAX_FETCH_BODY_BYTES, abort_reason_or_default};
 use crate::js_runtime::webidl::abort;
 use crate::js_runtime::webidl::blob::blob_bytes_and_type;
 use crate::js_runtime::webidl::builder::{get_opt_string, get_prop, to_rust_string, try_get_prop};
-use crate::js_runtime::webidl::form_data::{is_blob_value, serialize_multipart, FormDataData};
+use crate::js_runtime::webidl::form_data::{FormDataData, is_blob_value, serialize_multipart};
 use crate::js_runtime::webidl::headers::{
-    is_valid_header_name, populate_headers_from_init, HeadersData,
+    HeadersData, is_valid_header_name, populate_headers_from_init,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::js_runtime::webidl::url as webidl_url;
@@ -172,10 +172,10 @@ fn copy_view_bytes(
     scope: &mut v8::PinScope,
     view: v8::Local<v8::ArrayBufferView>,
 ) -> Result<Vec<u8>, String> {
-    if let Some(ab) = view.buffer(scope) {
-        if ab.was_detached() {
-            return Ok(Vec::new());
-        }
+    if let Some(ab) = view.buffer(scope)
+        && ab.was_detached()
+    {
+        return Ok(Vec::new());
     }
     let len = view.byte_length();
     if len > MAX_FETCH_BODY_BYTES {
@@ -459,11 +459,11 @@ pub(super) fn parse_fetch_args<'s>(
     }
 
     // Honor pre-aborted `AbortSignal` immediately per Fetch spec.
-    if let Some(sig_obj) = signal {
-        if abort::is_aborted(scope, sig_obj.into()) {
-            let reason = abort_reason_or_default(scope, sig_obj);
-            return Err(ParseErr::RejectValue(reason));
-        }
+    if let Some(sig_obj) = signal
+        && abort::is_aborted(scope, sig_obj.into())
+    {
+        let reason = abort_reason_or_default(scope, sig_obj);
+        return Err(ParseErr::RejectValue(reason));
     }
 
     let (url, scheme) = resolve_fetch_url(scope, &raw_url).map_err(ParseErr::TypeError)?;
@@ -558,20 +558,21 @@ fn attach_page_origin_header(scope: &mut v8::PinScope, headers: &mut HeadersData
     else {
         return;
     };
-    if let Some(orig) = get_opt_string(scope, loc, "origin") {
+    if let Some(orig) = get_opt_string(scope, loc, "origin")
+        && !orig.is_empty()
+        && orig != "null"
+    {
+        let _ = headers.set("x-chromia-origin", &orig);
+        return;
+    }
+    if let Some(href) = get_opt_string(scope, loc, "href")
+        && !href.is_empty()
+        && href != "about:blank"
+        && let Ok(parsed) = url::Url::parse(&href)
+    {
+        let orig = parsed.origin().ascii_serialization();
         if !orig.is_empty() && orig != "null" {
             let _ = headers.set("x-chromia-origin", &orig);
-            return;
-        }
-    }
-    if let Some(href) = get_opt_string(scope, loc, "href") {
-        if !href.is_empty() && href != "about:blank" {
-            if let Ok(parsed) = url::Url::parse(&href) {
-                let orig = parsed.origin().ascii_serialization();
-                if !orig.is_empty() && orig != "null" {
-                    let _ = headers.set("x-chromia-origin", &orig);
-                }
-            }
         }
     }
 }

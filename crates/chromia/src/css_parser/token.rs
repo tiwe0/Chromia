@@ -144,10 +144,10 @@ pub fn resolve_escapes(raw: &str) -> Cow<'_, str> {
                         }
                     }
                     // Optional trailing whitespace after hex escape
-                    if let Some(&ws) = chars.as_str().as_bytes().first() {
-                        if ws == b' ' || ws == b'\t' || ws == b'\n' {
-                            chars.next();
-                        }
+                    if let Some(&ws) = chars.as_str().as_bytes().first()
+                        && (ws == b' ' || ws == b'\t' || ws == b'\n')
+                    {
+                        chars.next();
                     }
                     if let Ok(code) = u32::from_str_radix(&hex, 16) {
                         if let Some(c) = char::from_u32(code) {

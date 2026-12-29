@@ -7,7 +7,7 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use crate::js_runtime::webidl::builder::{
-    get_prop, require_construct_call, throw_type_error, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_prop, require_construct_call, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 

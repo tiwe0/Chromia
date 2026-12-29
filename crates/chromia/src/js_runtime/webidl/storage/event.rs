@@ -6,11 +6,11 @@
 //! reclaimed cleanly by V8 GC without Rust-held `v8::Global` roots.
 
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, require_construct_call, set_private, throw_type_error, to_rust_string,
-    v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, require_construct_call, set_private, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::events::{
-    current_timestamp, dispatch_event_on, parse_event_init, EventExtra, EventState,
+    EventExtra, EventState, current_timestamp, dispatch_event_on, parse_event_init,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -189,11 +189,11 @@ fn se_get_url<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(val) = get_private(scope, args.this(), PRIV_SE_URL) {
-        if !val.is_undefined() {
-            rv.set(val);
-            return;
-        }
+    if let Some(val) = get_private(scope, args.this(), PRIV_SE_URL)
+        && !val.is_undefined()
+    {
+        rv.set(val);
+        return;
     }
     if let Some(s) = v8_str(scope, "") {
         rv.set(s.into());

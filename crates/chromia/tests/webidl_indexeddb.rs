@@ -12,13 +12,13 @@
 
 use std::time::Duration;
 
+use chromia::Page;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::webidl::indexeddb::{estimated_usage_bytes, export_state, import_state};
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::js_runtime::{webidl, BrowserJsRuntime};
+use chromia::js_runtime::{BrowserJsRuntime, webidl};
 use chromia::stealth::presets;
-use chromia::Page;
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 
 #[tokio::test]
 async fn indexeddb_surface_descriptors_and_brand_checks() {

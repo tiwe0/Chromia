@@ -165,7 +165,9 @@ async fn engine_self_capture_succeeds() {
     let hash = hasher.finalize();
     let hex: String = hash.iter().map(|b| format!("{:02x}", b)).collect();
     eprintln!("Engine canvas SHA-256: {hex}");
-    eprintln!("Chrome 147 canvas SHA-256: 2ea9a50df41d1a1d3b367aff9f9c69af8610c3f04b8f38e09ef185d5862624d6 (deferred — libpng-sys required)");
+    eprintln!(
+        "Chrome 147 canvas SHA-256: 2ea9a50df41d1a1d3b367aff9f9c69af8610c3f04b8f38e09ef185d5862624d6 (deferred — libpng-sys required)"
+    );
 
     // ---- Constructor existence (P7 surface) ----
     for ctor in [

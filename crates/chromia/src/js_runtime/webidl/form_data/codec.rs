@@ -77,10 +77,10 @@ fn get_or_create_blobs_map<'s>(
     wrapper: v8::Local<v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let key = fd_blobs_key(scope)?;
-    if let Some(existing) = wrapper.get_private(scope, key) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = wrapper.get_private(scope, key)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let null_proto = v8::null(scope).into();
     let map = v8::Object::with_prototype_and_properties(scope, null_proto, &[], &[]);

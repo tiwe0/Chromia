@@ -6,8 +6,8 @@
 //! uncollectable GC reference cycles.
 
 use super::super::builder::{
-    get_prop, make_resolved_promise, require_construct_call, throw_dom_exception, throw_type_error,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_prop, make_resolved_promise, require_construct_call, throw_dom_exception,
+    throw_type_error, to_rust_string, v8_str,
 };
 use super::super::encoding::decode_windows_1252;
 use super::super::store::{InterfaceId, WebIdlStore};
@@ -251,10 +251,10 @@ fn dispatch_fr_event(scope: &mut v8::PinScope, reader: v8::Local<v8::Object>, ev
     let Some(ev) = event_obj else {
         return;
     };
-    if let Some(dispatch_val) = get_prop(scope, reader, "dispatchEvent") {
-        if let Ok(dispatch_fn) = v8::Local::<v8::Function>::try_from(dispatch_val) {
-            let _ = dispatch_fn.call(scope, reader.into(), &[ev.into()]);
-        }
+    if let Some(dispatch_val) = get_prop(scope, reader, "dispatchEvent")
+        && let Ok(dispatch_fn) = v8::Local::<v8::Function>::try_from(dispatch_val)
+    {
+        let _ = dispatch_fn.call(scope, reader.into(), &[ev.into()]);
     }
 }
 

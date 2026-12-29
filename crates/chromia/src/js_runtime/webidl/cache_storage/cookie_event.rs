@@ -3,11 +3,11 @@
 
 use crate::js_runtime::extensions::fetch_ext::fetch_client;
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, set_private, throw_type_error, to_rust_string, try_get_opt_bool,
-    try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, set_private, throw_type_error, to_rust_string,
+    try_get_opt_bool, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::events::{
-    current_timestamp, dispatch_event_on, EventExtra, EventState,
+    EventExtra, EventState, current_timestamp, dispatch_event_on,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -44,10 +44,10 @@ pub(super) fn get_or_create_js_cookies<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_prop(scope, global, "__jsCookies") {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_prop(scope, global, "__jsCookies")
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let null_proto = v8::null(scope);
     let fresh = v8::Object::with_prototype_and_properties(scope, null_proto.into(), &[], &[]);
@@ -70,65 +70,63 @@ pub(super) fn read_all_cookies(scope: &mut v8::PinScope) -> Vec<CookieItem> {
         .as_ref()
         .is_some_and(|u| u.scheme().eq_ignore_ascii_case("https"));
 
-    if let (Some(client), Some(ref parsed)) = (fetch_client(), &parsed_url) {
-        if let Ok(jar) = client.cookies().try_lock() {
-            if let Some(raw) = jar.js_cookies_for(parsed) {
-                for pair in raw.split(';') {
-                    let trimmed = pair.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let (name, value) = trimmed.split_once('=').unwrap_or((trimmed, ""));
-                    let name = name.trim();
-                    if name.is_empty() {
-                        continue;
-                    }
-                    items.push(CookieItem {
-                        name: name.to_string(),
-                        value: value.trim().to_string(),
-                        domain: parsed.host_str().map(ToString::to_string),
-                        path: "/".to_string(),
-                        expires: None,
-                        secure: default_secure,
-                        same_site: "lax".to_string(),
-                        partitioned: false,
-                    });
-                }
+    if let (Some(client), Some(parsed)) = (fetch_client(), &parsed_url)
+        && let Ok(jar) = client.cookies().try_lock()
+        && let Some(raw) = jar.js_cookies_for(parsed)
+    {
+        for pair in raw.split(';') {
+            let trimmed = pair.trim();
+            if trimmed.is_empty() {
+                continue;
             }
+            let (name, value) = trimmed.split_once('=').unwrap_or((trimmed, ""));
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            items.push(CookieItem {
+                name: name.to_string(),
+                value: value.trim().to_string(),
+                domain: parsed.host_str().map(ToString::to_string),
+                path: "/".to_string(),
+                expires: None,
+                secure: default_secure,
+                same_site: "lax".to_string(),
+                partitioned: false,
+            });
         }
     }
 
-    if let Some(map) = get_or_create_js_cookies(scope) {
-        if let Some(names) = map.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
-        {
-            for i in 0..names.length() {
-                let Some(k) = names.get_index(scope, i) else {
-                    continue;
-                };
-                let Some(ks) = to_rust_string(scope, k) else {
-                    continue;
-                };
-                let vs = map
-                    .get(scope, k)
-                    .and_then(|v| to_rust_string(scope, v))
-                    .unwrap_or_default();
-                if let Some(existing) = items.iter_mut().find(|c| c.name == ks) {
-                    existing.value = vs;
-                } else {
-                    items.push(CookieItem {
-                        name: ks,
-                        value: vs,
-                        domain: parsed_url
-                            .as_ref()
-                            .and_then(|u| u.host_str())
-                            .map(ToString::to_string),
-                        path: "/".to_string(),
-                        expires: None,
-                        secure: default_secure,
-                        same_site: "lax".to_string(),
-                        partitioned: false,
-                    });
-                }
+    if let Some(map) = get_or_create_js_cookies(scope)
+        && let Some(names) = map.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
+    {
+        for i in 0..names.length() {
+            let Some(k) = names.get_index(scope, i) else {
+                continue;
+            };
+            let Some(ks) = to_rust_string(scope, k) else {
+                continue;
+            };
+            let vs = map
+                .get(scope, k)
+                .and_then(|v| to_rust_string(scope, v))
+                .unwrap_or_default();
+            if let Some(existing) = items.iter_mut().find(|c| c.name == ks) {
+                existing.value = vs;
+            } else {
+                items.push(CookieItem {
+                    name: ks,
+                    value: vs,
+                    domain: parsed_url
+                        .as_ref()
+                        .and_then(|u| u.host_str())
+                        .map(ToString::to_string),
+                    path: "/".to_string(),
+                    expires: None,
+                    secure: default_secure,
+                    same_site: "lax".to_string(),
+                    partitioned: false,
+                });
             }
         }
     }
@@ -182,12 +180,13 @@ pub(super) fn cookie_item_to_v8<'s>(
 
 pub(super) fn persist_cookie_to_net(scope: &mut v8::PinScope, raw_set_cookie: &str) {
     let url = current_page_url(scope);
-    if !url.is_empty() && url != "about:blank" {
-        if let (Some(client), Ok(parsed)) = (fetch_client(), Url::parse(&url)) {
-            let _ = client.set_cookie_str_sync(&parsed, raw_set_cookie);
-            if !client.is_isolated() {
-                let _ = crate::net::set_shared_cookie_sync(&parsed, raw_set_cookie);
-            }
+    if !url.is_empty()
+        && url != "about:blank"
+        && let (Some(client), Ok(parsed)) = (fetch_client(), Url::parse(&url))
+    {
+        let _ = client.set_cookie_str_sync(&parsed, raw_set_cookie);
+        if !client.is_isolated() {
+            let _ = crate::net::set_shared_cookie_sync(&parsed, raw_set_cookie);
         }
     }
 }
@@ -361,11 +360,11 @@ fn cce_get_changed<'s>(
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    if let Some(v) = get_private(scope, this, PRIV_CCE_CHANGED) {
-        if v.is_array() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, this, PRIV_CCE_CHANGED)
+        && v.is_array()
+    {
+        rv.set(v);
+        return;
     }
     rv.set(freeze_array(scope, v8::Array::new(scope, 0)));
 }
@@ -380,11 +379,11 @@ fn cce_get_deleted<'s>(
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    if let Some(v) = get_private(scope, this, PRIV_CCE_DELETED) {
-        if v.is_array() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, this, PRIV_CCE_DELETED)
+        && v.is_array()
+    {
+        rv.set(v);
+        return;
     }
     rv.set(freeze_array(scope, v8::Array::new(scope, 0)));
 }

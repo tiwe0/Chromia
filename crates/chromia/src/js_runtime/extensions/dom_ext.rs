@@ -1,14 +1,14 @@
 use crate::css_values::calc::resolve_computed_value;
 use crate::css_values::types::length::CalcContext;
-use crate::dom::node::NodeId;
 use crate::dom::DomElement;
-use crate::js_runtime::native_fns::{install_native_fp_tostring, IframeRealmStore};
+use crate::dom::node::NodeId;
+use crate::js_runtime::native_fns::{IframeRealmStore, install_native_fp_tostring};
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::utils::tokens_to_string;
-use deno_core::op2;
-use deno_core::v8;
 use deno_core::JsRuntime;
 use deno_core::OpState;
+use deno_core::op2;
+use deno_core::v8;
 use std::collections::HashMap;
 
 /// Build a `CalcContext` from the current DOM state's stealth profile.
@@ -425,20 +425,20 @@ pub fn op_dom_set_attribute(
 ) {
     let state = state.borrow_mut::<DomState>();
     let id = NodeId::from_raw(node_id as u32);
-    if let Some(node) = state.dom.get_mut(id) {
-        if let Some(elem) = node.as_element_mut() {
-            if let Some(attr) = elem
-                .attrs
-                .iter_mut()
-                .find(|a| a.name.local.eq_ignore_ascii_case(name))
-            {
-                attr.value = value.to_string();
-            } else {
-                elem.attrs.push(crate::dom::node::Attribute {
-                    name: crate::dom::node::QualName::new(name),
-                    value: value.to_string(),
-                });
-            }
+    if let Some(node) = state.dom.get_mut(id)
+        && let Some(elem) = node.as_element_mut()
+    {
+        if let Some(attr) = elem
+            .attrs
+            .iter_mut()
+            .find(|a| a.name.local.eq_ignore_ascii_case(name))
+        {
+            attr.value = value.to_string();
+        } else {
+            elem.attrs.push(crate::dom::node::Attribute {
+                name: crate::dom::node::QualName::new(name),
+                value: value.to_string(),
+            });
         }
     }
     if name.eq_ignore_ascii_case("style") || name.eq_ignore_ascii_case("class") {
@@ -450,11 +450,11 @@ pub fn op_dom_set_attribute(
 pub fn op_dom_remove_attribute(state: &mut OpState, #[smi] node_id: i32, #[string] name: &str) {
     let state = state.borrow_mut::<DomState>();
     let id = NodeId::from_raw(node_id as u32);
-    if let Some(node) = state.dom.get_mut(id) {
-        if let Some(elem) = node.as_element_mut() {
-            elem.attrs
-                .retain(|a| !a.name.local.eq_ignore_ascii_case(name));
-        }
+    if let Some(node) = state.dom.get_mut(id)
+        && let Some(elem) = node.as_element_mut()
+    {
+        elem.attrs
+            .retain(|a| !a.name.local.eq_ignore_ascii_case(name));
     }
     if name.eq_ignore_ascii_case("style") || name.eq_ignore_ascii_case("class") {
         state.layout_engine.mark_dirty();
@@ -703,28 +703,28 @@ pub fn op_dom_document_write(state: &mut OpState, #[string] html: &str) -> Vec<i
 pub fn op_dom_class_list_add(state: &mut OpState, #[smi] node_id: i32, #[string] class: &str) {
     let state = state.borrow_mut::<DomState>();
     let id = NodeId::from_raw(node_id as u32);
-    if let Some(node) = state.dom.get_mut(id) {
-        if let Some(elem) = node.as_element_mut() {
-            let current = elem
-                .attrs
-                .iter()
-                .find(|a| a.name.local == "class")
-                .map(|a| a.value.clone())
-                .unwrap_or_default();
-            if !current.split_whitespace().any(|c| c == class) {
-                let new_val = if current.is_empty() {
-                    class.to_string()
-                } else {
-                    format!("{} {}", current, class)
-                };
-                if let Some(attr) = elem.attrs.iter_mut().find(|a| a.name.local == "class") {
-                    attr.value = new_val;
-                } else {
-                    elem.attrs.push(crate::dom::node::Attribute {
-                        name: crate::dom::node::QualName::new("class"),
-                        value: new_val,
-                    });
-                }
+    if let Some(node) = state.dom.get_mut(id)
+        && let Some(elem) = node.as_element_mut()
+    {
+        let current = elem
+            .attrs
+            .iter()
+            .find(|a| a.name.local == "class")
+            .map(|a| a.value.clone())
+            .unwrap_or_default();
+        if !current.split_whitespace().any(|c| c == class) {
+            let new_val = if current.is_empty() {
+                class.to_string()
+            } else {
+                format!("{} {}", current, class)
+            };
+            if let Some(attr) = elem.attrs.iter_mut().find(|a| a.name.local == "class") {
+                attr.value = new_val;
+            } else {
+                elem.attrs.push(crate::dom::node::Attribute {
+                    name: crate::dom::node::QualName::new("class"),
+                    value: new_val,
+                });
             }
         }
     }
@@ -734,18 +734,17 @@ pub fn op_dom_class_list_add(state: &mut OpState, #[smi] node_id: i32, #[string]
 pub fn op_dom_class_list_remove(state: &mut OpState, #[smi] node_id: i32, #[string] class: &str) {
     let state = state.borrow_mut::<DomState>();
     let id = NodeId::from_raw(node_id as u32);
-    if let Some(node) = state.dom.get_mut(id) {
-        if let Some(elem) = node.as_element_mut() {
-            if let Some(attr) = elem.attrs.iter_mut().find(|a| a.name.local == "class") {
-                let new_val: String = attr
-                    .value
-                    .split_whitespace()
-                    .filter(|c| *c != class)
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                attr.value = new_val;
-            }
-        }
+    if let Some(node) = state.dom.get_mut(id)
+        && let Some(elem) = node.as_element_mut()
+        && let Some(attr) = elem.attrs.iter_mut().find(|a| a.name.local == "class")
+    {
+        let new_val: String = attr
+            .value
+            .split_whitespace()
+            .filter(|c| *c != class)
+            .collect::<Vec<_>>()
+            .join(" ");
+        attr.value = new_val;
     }
 }
 
@@ -798,18 +797,17 @@ pub fn op_dom_get_all_computed_styles(
     }
 
     // Add inline styles (highest specificity)
-    if let Some(el) = state.dom.get(id).and_then(|n| n.as_element()) {
-        if let Some(style) = el
+    if let Some(el) = state.dom.get(id).and_then(|n| n.as_element())
+        && let Some(style) = el
             .attrs
             .iter()
             .find(|a| a.name.local.eq_ignore_ascii_case("style"))
-        {
-            for decl in style.value.split(';') {
-                if let Some(colon) = decl.find(':') {
-                    let name = decl[..colon].trim().to_string();
-                    let val = decl[colon + 1..].trim().to_string();
-                    declarations.insert(name, (999999, 999999, val));
-                }
+    {
+        for decl in style.value.split(';') {
+            if let Some(colon) = decl.find(':') {
+                let name = decl[..colon].trim().to_string();
+                let val = decl[colon + 1..].trim().to_string();
+                declarations.insert(name, (999999, 999999, val));
             }
         }
     }
@@ -843,10 +841,10 @@ pub fn op_dom_get_computed_style(
 
     // 1. Check inline style (highest specificity)
     let inline_val = get_inline_style_value(&state.dom, id, property);
-    if let Some(val) = &inline_val {
-        if !val.is_empty() {
-            return resolve_computed_value(val, &ctx);
-        }
+    if let Some(val) = &inline_val
+        && !val.is_empty()
+    {
+        return resolve_computed_value(val, &ctx);
     }
 
     // 2. Check <style> block rules (matched by selector)
@@ -889,10 +887,10 @@ pub fn op_dom_get_computed_style(
     if INHERITED.contains(&property) {
         let mut current = id;
         while let Some(parent_id) = state.dom.get(current).and_then(|n| n.parent) {
-            if let Some(val) = get_inline_style_value(&state.dom, parent_id, property) {
-                if !val.is_empty() {
-                    return resolve_computed_value(&val, &ctx);
-                }
+            if let Some(val) = get_inline_style_value(&state.dom, parent_id, property)
+                && !val.is_empty()
+            {
+                return resolve_computed_value(&val, &ctx);
             }
             if let Some(val) = get_stylesheet_value(state, parent_id, property) {
                 return resolve_computed_value(&val, &ctx);
@@ -954,10 +952,8 @@ fn get_stylesheet_value(state: &DomState, id: NodeId, property: &str) -> Option<
             }
         }
 
-        if matched {
-            if let Some(val) = rule.declarations.get(property) {
-                matches.push((best_spec, source_order, val.clone()));
-            }
+        if matched && let Some(val) = rule.declarations.get(property) {
+            matches.push((best_spec, source_order, val.clone()));
         }
         source_order += 1;
     }
@@ -1167,10 +1163,10 @@ pub fn op_create_child_realm<'s>(
     // Fast path: cached realm — return the previously-created global.
     {
         let op_state = op_state_rc.borrow();
-        if let Some(store) = op_state.try_borrow::<IframeRealmStore>() {
-            if let Some(global) = store.globals.get(&rid) {
-                return v8::Local::new(scope, global).into();
-            }
+        if let Some(store) = op_state.try_borrow::<IframeRealmStore>()
+            && let Some(global) = store.globals.get(&rid)
+        {
+            return v8::Local::new(scope, global).into();
         }
     }
 
@@ -1227,11 +1223,11 @@ pub fn op_create_child_realm<'s>(
 
         // child_global.[[Prototype]] = Window.prototype
         // → child_global.constructor.name === "Window"
-        if let Some(pk) = v8::String::new(cs, "prototype") {
-            if let Some(proto_val) = window_fn.get(cs, pk.into()) {
-                let child_global = child_ctx.global(cs);
-                child_global.set_prototype(cs, proto_val);
-            }
+        if let Some(pk) = v8::String::new(cs, "prototype")
+            && let Some(proto_val) = window_fn.get(cs, pk.into())
+        {
+            let child_global = child_ctx.global(cs);
+            child_global.set_prototype(cs, proto_val);
         }
 
         let child_global = child_ctx.global(cs);
@@ -1342,10 +1338,9 @@ pub fn op_set_child_realm_prop<'s>(
     if let Some(inner) = child_proxy
         .get_prototype(cs)
         .and_then(|p| v8::Local::<v8::Object>::try_from(p).ok())
+        && let Ok(k) = v8::Local::<v8::Name>::try_from(key)
     {
-        if let Ok(k) = v8::Local::<v8::Name>::try_from(key) {
-            inner.create_data_property(cs, k, value);
-        }
+        inner.create_data_property(cs, k, value);
     }
 
     // Path 2: proxy own property (cross-context parent-side visibility).

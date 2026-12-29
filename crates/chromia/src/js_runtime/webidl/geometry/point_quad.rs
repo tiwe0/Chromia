@@ -14,8 +14,8 @@ use super::rect::{
     dict_opt_f64, js_max, js_min, new_dom_rect, opt_f64_arg, parse_rect_init, set_num_prop,
 };
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, require_construct_call, set_private, throw_type_error, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, require_construct_call, set_private, throw_type_error,
+    v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 

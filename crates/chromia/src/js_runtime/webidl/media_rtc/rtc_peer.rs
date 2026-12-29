@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use deno_core::v8;
 
-use super::rtc_data_channel::{new_rtc_data_channel, DataChannelInit};
+use super::rtc_data_channel::{DataChannelInit, new_rtc_data_channel};
 use super::rtc_desc_ice::{new_ice_candidate, new_session_description};
 use super::rtc_events_stats::new_ice_event;
 use super::rtc_peer_members::{
@@ -26,11 +26,11 @@ use super::shared::{
     set_event_handler,
 };
 use crate::js_runtime::webidl::builder::{
-    define_alias_on_global, delete_private, get_private, get_prop, make_rejected_promise,
-    make_resolved_promise, require_construct_call, set_private, throw_type_error, to_rust_string,
-    try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, define_alias_on_global, delete_private, get_private, get_prop,
+    make_rejected_promise, make_resolved_promise, require_construct_call, set_private,
+    throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str,
 };
-use crate::js_runtime::webidl::events::{current_timestamp, EventExtra, EventState};
+use crate::js_runtime::webidl::events::{EventExtra, EventState, current_timestamp};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 const PRIV_PC_LOCAL_DESC: &str = "__bo_pc_local_desc__";
@@ -70,10 +70,10 @@ pub(super) fn priv_array<'s>(
     this: v8::Local<v8::Object>,
     key: &str,
 ) -> v8::Local<'s, v8::Array> {
-    if let Some(v) = get_private(scope, this, key) {
-        if let Ok(a) = v8::Local::<v8::Array>::try_from(v) {
-            return a;
-        }
+    if let Some(v) = get_private(scope, this, key)
+        && let Ok(a) = v8::Local::<v8::Array>::try_from(v)
+    {
+        return a;
     }
     let a = v8::Array::new(scope, 0);
     set_private(scope, this, key, a.into());
@@ -99,11 +99,11 @@ fn dispatch_event_on(
     ev: v8::Local<v8::Object>,
 ) {
     let ev_val: v8::Local<v8::Value> = ev.into();
-    if let Some(disp) = get_prop(scope, target, "dispatchEvent") {
-        if let Ok(func) = v8::Local::<v8::Function>::try_from(disp) {
-            v8::tc_scope!(let tc, scope);
-            let _ = func.call(tc, target.into(), &[ev_val]);
-        }
+    if let Some(disp) = get_prop(scope, target, "dispatchEvent")
+        && let Ok(func) = v8::Local::<v8::Function>::try_from(disp)
+    {
+        v8::tc_scope!(let tc, scope);
+        let _ = func.call(tc, target.into(), &[ev_val]);
     }
 }
 
@@ -186,10 +186,10 @@ fn pc_generate_certificate<'s>(
         .map(|d| d.as_secs_f64() * 1000.0)
         .unwrap_or(1_700_000_000_000.0);
     let expires = now_ms + 30.0 * 24.0 * 60.0 * 60.0 * 1000.0;
-    if let Some(cert) = new_rtc_certificate(scope, expires) {
-        if let Some(p) = make_resolved_promise(scope, cert.into()) {
-            rv.set(p.into());
-        }
+    if let Some(cert) = new_rtc_certificate(scope, expires)
+        && let Some(p) = make_resolved_promise(scope, cert.into())
+    {
+        rv.set(p.into());
     }
 }
 
@@ -375,10 +375,10 @@ fn ice_gather_microtask<'s>(
 
     let mdns_host = format!("{}.local", generate_uuid_v4());
     let cand_str = format!("candidate:1 1 udp 2122260223 {mdns_host} 54321 typ host generation 0");
-    if let Some(cand) = new_ice_candidate(scope, &cand_str, Some("0"), Some(0), None) {
-        if let Some(ev) = new_ice_event(scope, "icecandidate", Some(cand.into())) {
-            dispatch_event_on(scope, pc_obj, ev);
-        }
+    if let Some(cand) = new_ice_candidate(scope, &cand_str, Some("0"), Some(0), None)
+        && let Some(ev) = new_ice_event(scope, "icecandidate", Some(cand.into()))
+    {
+        dispatch_event_on(scope, pc_obj, ev);
     }
 
     if rc.borrow().signaling_state == "closed" {
@@ -437,19 +437,19 @@ fn pc_set_local_desc<'s>(
         v8::tc_scope!(let tc, scope);
         let t_res = try_get_opt_string(tc, obj, "type");
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }
         let s_res = try_get_opt_string(tc, obj, "sdp");
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }
@@ -507,19 +507,19 @@ fn pc_set_remote_desc<'s>(
         v8::tc_scope!(let tc, scope);
         let t_res = try_get_opt_string(tc, obj, "type");
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }
         let s_res = try_get_opt_string(tc, obj, "sdp");
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }

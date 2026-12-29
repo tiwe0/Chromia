@@ -463,11 +463,7 @@ fn append_svg_arc(
             1.0
         };
         let a = cos_a.acos();
-        if ux * vy - uy * vx < 0.0 {
-            -a
-        } else {
-            a
-        }
+        if ux * vy - uy * vx < 0.0 { -a } else { a }
     };
 
     let ux = (x1p - cxp) / rx;

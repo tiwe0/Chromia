@@ -1,16 +1,16 @@
 //! Profile CRUD and persisted-state REST handlers (`/api/v1/profiles/...`).
 
+use crate::AppState;
 use crate::error::{ApiError, ApiJson};
-use crate::presets::{resolve_preset, KNOWN_PRESETS};
+use crate::presets::{KNOWN_PRESETS, resolve_preset};
 use crate::routes::validate_proxy_url;
 use crate::types::{
     CreateProfileRequest, DeleteProfileResponse, ProfileListResponse, ProfileStateSavedResponse,
     ProfileView, UpdateProfileRequest,
 };
-use crate::AppState;
+use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::Json;
 use chromia::profile_store::{PersistedState, ProfileConfig};
 use chromia::stealth::generator::GeneratorConstraints;
 
@@ -33,13 +33,13 @@ pub async fn create_profile(
         ));
     }
 
-    if let Some(name) = req.name.as_deref() {
-        if name.trim().is_empty() {
-            return Err(ApiError::bad_request(
-                "invalid_config",
-                "profile name cannot be empty",
-            ));
-        }
+    if let Some(name) = req.name.as_deref()
+        && name.trim().is_empty()
+    {
+        return Err(ApiError::bad_request(
+            "invalid_config",
+            "profile name cannot be empty",
+        ));
     }
 
     if let Some(proxy) = req.proxy.as_deref() {
@@ -50,13 +50,13 @@ pub async fn create_profile(
     let store = state.store.clone();
     let created = tokio::task::spawn_blocking(move || -> Result<ProfileConfig, ApiError> {
         let mut config = if let Some(constraints) = req.generate {
-            let gen = generator.generate(&constraints)?;
+            let generated = generator.generate(&constraints)?;
             let name = req
                 .name
                 .clone()
                 .or_else(|| req.id.clone())
-                .unwrap_or_else(|| format!("profile-{}", gen.seed));
-            ProfileConfig::with_seed(name, gen.seed, gen.profile)
+                .unwrap_or_else(|| format!("profile-{}", generated.seed));
+            ProfileConfig::with_seed(name, generated.seed, generated.profile)
         } else if let Some(preset_name) = req.preset {
             let fp = resolve_preset(&preset_name).ok_or_else(|| {
                 ApiError::bad_request(
@@ -81,13 +81,13 @@ pub async fn create_profile(
                 .unwrap_or_else(|| "custom-profile".to_string());
             ProfileConfig::from_stealth_profile(name, fp)
         } else {
-            let gen = generator.generate(&GeneratorConstraints::default())?;
+            let generated = generator.generate(&GeneratorConstraints::default())?;
             let name = req
                 .name
                 .clone()
                 .or_else(|| req.id.clone())
-                .unwrap_or_else(|| format!("profile-{}", gen.seed));
-            ProfileConfig::with_seed(name, gen.seed, gen.profile)
+                .unwrap_or_else(|| format!("profile-{}", generated.seed));
+            ProfileConfig::with_seed(name, generated.seed, generated.profile)
         };
 
         if let Some(id) = req.id {
@@ -148,13 +148,13 @@ pub async fn update_profile(
     Path(id): Path<String>,
     ApiJson(req): ApiJson<UpdateProfileRequest>,
 ) -> Result<Json<ProfileView>, ApiError> {
-    if let Some(name) = req.name.as_deref() {
-        if name.trim().is_empty() {
-            return Err(ApiError::bad_request(
-                "invalid_config",
-                "profile name cannot be empty",
-            ));
-        }
+    if let Some(name) = req.name.as_deref()
+        && name.trim().is_empty()
+    {
+        return Err(ApiError::bad_request(
+            "invalid_config",
+            "profile name cannot be empty",
+        ));
     }
     if let Some(Some(proxy)) = req.proxy.as_ref() {
         validate_proxy_url(proxy)?;
@@ -206,7 +206,9 @@ pub async fn delete_profile(
     if state.instances.is_profile_in_use(&id).await {
         return Err(ApiError::conflict(
             "profile_in_use",
-            format!("profile '{id}' is in use by an active or launching instance; destroy the instance first"),
+            format!(
+                "profile '{id}' is in use by an active or launching instance; destroy the instance first"
+            ),
         ));
     }
 

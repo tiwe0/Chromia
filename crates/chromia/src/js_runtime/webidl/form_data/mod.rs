@@ -8,12 +8,12 @@
 
 mod codec;
 
-pub(crate) use codec::{is_blob_value, new_form_data_object, serialize_multipart, ParsedFormValue};
 pub use codec::{FormDataData, FormDataEntry, FormDataValue};
+pub(crate) use codec::{ParsedFormValue, is_blob_value, new_form_data_object, serialize_multipart};
 
 use super::builder::{
-    make_array_iterator, require_construct_call, set_symbol_iterator_alias, throw_type_error,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, make_array_iterator, require_construct_call, set_symbol_iterator_alias,
+    throw_type_error, to_rust_string, v8_str,
 };
 use super::store::{InterfaceId, WebIdlStore};
 use codec::{delete_blob_slot, parse_entry_args, populate_from_form_element, set_blob_slot};

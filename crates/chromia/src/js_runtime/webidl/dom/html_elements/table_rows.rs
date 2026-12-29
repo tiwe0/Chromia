@@ -5,13 +5,13 @@ use super::tables::{
     collect_table_rows, direct_children_with_tags, parse_optional_index, tag_of, wrap_collection,
     wrap_table_el,
 };
-use crate::dom::node::QualName;
 use crate::dom::NodeId;
+use crate::dom::node::QualName;
 use crate::js_runtime::webidl::builder::{
-    throw_dom_exception, throw_type_error, InterfaceBuilder, ReflectAttr,
+    InterfaceBuilder, ReflectAttr, throw_dom_exception, throw_type_error,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
-    mark_layout_dirty, with_dom, with_dom_mut, HTML_NS,
+    HTML_NS, mark_layout_dirty, with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::try_node_id;
 use crate::js_runtime::webidl::store::InterfaceId;

@@ -1,16 +1,16 @@
 use crate::dom::Dom;
 use crate::js_runtime::extensions::audio_ext::audio_extension;
-use crate::js_runtime::extensions::canvas_ext::{canvas_extension, CanvasState};
+use crate::js_runtime::extensions::canvas_ext::{CanvasState, canvas_extension};
 use crate::js_runtime::extensions::console_ext::console_extension;
 use crate::js_runtime::extensions::crypto_ext::crypto_extension;
 use crate::js_runtime::extensions::dom_ext::dom_extension;
-use crate::js_runtime::extensions::fetch_ext::{fetch_extension, FetchState};
+use crate::js_runtime::extensions::fetch_ext::{FetchState, fetch_extension};
 use crate::js_runtime::extensions::layout_ext::layout_extension;
-use crate::js_runtime::extensions::sse_ext::{sse_extension, SseState};
-use crate::js_runtime::extensions::stealth_ext::{stealth_extension, StealthState};
-use crate::js_runtime::extensions::timer_ext::{timer_extension, TimerState};
-use crate::js_runtime::extensions::webgl_ext::{webgl_extension, WebGLState};
-use crate::js_runtime::extensions::websocket_ext::{websocket_extension, WebSocketState};
+use crate::js_runtime::extensions::sse_ext::{SseState, sse_extension};
+use crate::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
+use crate::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
+use crate::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
+use crate::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_extension};
 use crate::js_runtime::extensions::worker_ext::worker_extension;
 use crate::js_runtime::state::DomState;
 use deno_core::{JsRuntimeForSnapshot, RuntimeOptions};
@@ -64,17 +64,16 @@ pub fn get_snapshot() -> &'static [u8] {
         // Fast path: restore a previously-built blob from the disk cache.
         // The cache file only ever appears via an atomic rename (below), so a
         // concurrent build in a sibling process can never expose a partial read.
-        if let Some(ref path) = cache_path {
-            if let Ok(bytes) = std::fs::read(path) {
-                if !bytes.is_empty() {
-                    tracing::info!(
-                        "Restored V8 snapshot from cache ({} bytes): {}",
-                        bytes.len(),
-                        path.display()
-                    );
-                    return bytes.into_boxed_slice();
-                }
-            }
+        if let Some(ref path) = cache_path
+            && let Ok(bytes) = std::fs::read(path)
+            && !bytes.is_empty()
+        {
+            tracing::info!(
+                "Restored V8 snapshot from cache ({} bytes): {}",
+                bytes.len(),
+                path.display()
+            );
+            return bytes.into_boxed_slice();
         }
 
         tracing::info!("Creating cold V8 snapshot");

@@ -7,19 +7,19 @@
 //! `port`, `pathname`, `search`, `hash`, `toString`) shared cleanly between
 //! `<a>` and `<area>`.
 
-use crate::dom::node::QualName;
 use crate::dom::NodeId;
+use crate::dom::node::QualName;
 use crate::js_runtime::webidl::builder::reflect::{parse_html_u32, resolve_reflected_url};
 use crate::js_runtime::webidl::builder::{
-    define_on_global, make_resolved_promise, require_construct_call, to_rust_string, v8_str,
-    InterfaceBuilder, ReflectAttr,
+    InterfaceBuilder, ReflectAttr, define_on_global, make_resolved_promise, require_construct_call,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
-    get_attr, mark_layout_dirty, with_dom, with_dom_mut, HTML_NS,
+    HTML_NS, get_attr, mark_layout_dirty, with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
 use crate::js_runtime::webidl::dom::html_element::computed_bounding_rect;
-use crate::js_runtime::webidl::dom::{try_node_id, wrap_node, DomNodeState};
+use crate::js_runtime::webidl::dom::{DomNodeState, try_node_id, wrap_node};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 

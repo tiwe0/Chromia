@@ -4,7 +4,7 @@
 //!
 //! Zero `unsafe`, zero `#[allow(`, zero `v8::Global` cycles.
 
-use super::{reject_type_error, MAX_DATA_URI_BYTES, MAX_FETCH_BODY_BYTES, PRIV_OP_BLOB_FETCH};
+use super::{MAX_DATA_URI_BYTES, MAX_FETCH_BODY_BYTES, PRIV_OP_BLOB_FETCH, reject_type_error};
 use crate::js_runtime::extensions::fetch_ext::check_csp;
 use crate::js_runtime::webidl::builder::{
     get_opt_string, get_prop, make_resolved_promise, to_rust_string, v8_str,
@@ -122,29 +122,28 @@ pub(super) fn dispatch_data_fetch<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     url: &str,
 ) -> Option<v8::Local<'s, v8::Promise>> {
-    if let Ok(csp_url) = url::Url::parse("data:,") {
-        if check_csp(
+    if let Ok(csp_url) = url::Url::parse("data:,")
+        && check_csp(
             crate::net::csp::Directive::ConnectSrc,
             &csp_url,
             None,
             false,
         )
         .is_err()
-        {
-            let response = WebIdlStore::new_native_response(
-                scope,
-                NativeResponseSpec {
-                    resp_type: "opaque".to_string(),
-                    url: url.to_string(),
-                    redirected: false,
-                    status: 0,
-                    status_text: String::new(),
-                    headers: Vec::new(),
-                    body: None,
-                },
-            )?;
-            return make_resolved_promise(scope, response.into());
-        }
+    {
+        let response = WebIdlStore::new_native_response(
+            scope,
+            NativeResponseSpec {
+                resp_type: "opaque".to_string(),
+                url: url.to_string(),
+                redirected: false,
+                status: 0,
+                status_text: String::new(),
+                headers: Vec::new(),
+                body: None,
+            },
+        )?;
+        return make_resolved_promise(scope, response.into());
     }
 
     let Some((mime, bytes)) = decode_data_url_bytes(url) else {
@@ -180,11 +179,11 @@ fn decode_data_url_bytes(raw: &str) -> Option<(String, Vec<u8>)> {
 
     let mut is_base64 = false;
     let mut mime = meta_raw.trim();
-    if let Some((prefix, last)) = mime.rsplit_once(';') {
-        if last.trim().eq_ignore_ascii_case("base64") {
-            is_base64 = true;
-            mime = prefix.trim();
-        }
+    if let Some((prefix, last)) = mime.rsplit_once(';')
+        && last.trim().eq_ignore_ascii_case("base64")
+    {
+        is_base64 = true;
+        mime = prefix.trim();
     }
     let content_type = if mime.is_empty() {
         "text/plain;charset=US-ASCII".to_string()
@@ -230,12 +229,13 @@ fn percent_decode_bytes(input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len());
     let mut i = 0;
     while i < input.len() {
-        if input[i] == b'%' && i + 2 < input.len() {
-            if let (Some(h), Some(l)) = (hex_nibble(input[i + 1]), hex_nibble(input[i + 2])) {
-                out.push((h << 4) | l);
-                i += 3;
-                continue;
-            }
+        if input[i] == b'%'
+            && i + 2 < input.len()
+            && let (Some(h), Some(l)) = (hex_nibble(input[i + 1]), hex_nibble(input[i + 2]))
+        {
+            out.push((h << 4) | l);
+            i += 3;
+            continue;
         }
         out.push(input[i]);
         i += 1;

@@ -347,7 +347,7 @@ impl<'a> Tokenizer<'a> {
         // Check for url( special case
         if name.eq_ignore_ascii_case("url") && self.input.current_char() == Some('(') {
             self.input.next_char(); // (
-                                    // Skip whitespace
+            // Skip whitespace
             self.consume_while(|c| c == ' ' || c == '\t' || c == '\n');
             // If next is quote, it's a regular function (not url token)
             match self.input.current_char() {

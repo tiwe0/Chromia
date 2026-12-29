@@ -27,14 +27,14 @@ mod uadata;
 pub use nav_gating::apply_secure_context;
 
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, set_private, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, set_private, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::js_runtime::webidl::{cache_storage, media_rtc, webgpu, workers};
 use deno_core::v8;
 use shared::{
-    derive_firefox_oscpu, is_firefox, is_mobile_ios, is_worker_realm, read_is_secure_context,
-    reject_type_error, resolve_val, with_profile, DEFAULT_USER_AGENT,
+    DEFAULT_USER_AGENT, derive_firefox_oscpu, is_firefox, is_mobile_ios, is_worker_realm,
+    read_is_secure_context, reject_type_error, resolve_val, with_profile,
 };
 
 const PRIV_GLOBAL_NAVIGATOR: &str = "__bo_global_navigator__";
@@ -111,12 +111,11 @@ pub fn get_or_create_navigator<'s>(
     } else {
         InterfaceId::Navigator
     };
-    if let Some(existing) = get_private(scope, global, PRIV_GLOBAL_NAVIGATOR) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            if WebIdlStore::is_instance(scope, obj.into(), id) {
-                return Some(obj);
-            }
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_GLOBAL_NAVIGATOR)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+        && WebIdlStore::is_instance(scope, obj.into(), id)
+    {
+        return Some(obj);
     }
     let nav = if is_worker {
         WebIdlStore::new_instance(scope, InterfaceId::WorkerNavigator, WorkerNavigatorState)?
@@ -311,13 +310,12 @@ fn nav_get_languages<'s>(
     let cached_tag = get_private(scope, args.this(), PRIV_NAV_LANGUAGES_TAG)
         .and_then(|v| v.to_string(scope))
         .map(|s| s.to_rust_string_lossy(scope));
-    if cached_tag.as_deref() == Some(tag.as_str()) {
-        if let Some(arr) = get_private(scope, args.this(), PRIV_NAV_LANGUAGES) {
-            if arr.is_array() {
-                rv.set(arr);
-                return;
-            }
-        }
+    if cached_tag.as_deref() == Some(tag.as_str())
+        && let Some(arr) = get_private(scope, args.this(), PRIV_NAV_LANGUAGES)
+        && arr.is_array()
+    {
+        rv.set(arr);
+        return;
     }
     let arr = v8::Array::new(scope, langs.len() as i32);
     for (i, lang) in langs.iter().enumerate() {
@@ -430,10 +428,10 @@ fn get_or_init_sub<'s>(
     priv_key: &str,
     ctor: for<'a> fn(&mut v8::PinScope<'a, '_>) -> Option<v8::Local<'a, v8::Object>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(v) = get_private(scope, holder, priv_key) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(v) {
-            return Some(obj);
-        }
+    if let Some(v) = get_private(scope, holder, priv_key)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(v)
+    {
+        return Some(obj);
     }
     let obj = ctor(scope)?;
     set_private(scope, holder, priv_key, obj.into());
@@ -507,10 +505,9 @@ pub(super) fn nav_get_battery<'s>(
         args.this(),
         PRIV_NAV_BATTERY,
         clipboard_battery_net_eme::new_battery_manager,
-    ) {
-        if let Some(p) = resolve_val(scope, bat.into()) {
-            rv.set(p.into());
-        }
+    ) && let Some(p) = resolve_val(scope, bat.into())
+    {
+        rv.set(p.into());
     }
 }
 
@@ -656,11 +653,11 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     plugins::clear_plugin_mime_caches(scope);
     let global = scope.get_current_context().global(scope);
-    if let Some(nav_val) = get_private(scope, global, PRIV_GLOBAL_NAVIGATOR) {
-        if let Ok(nav) = v8::Local::<v8::Object>::try_from(nav_val) {
-            for &key in ALL_NAV_SUB_SLOTS {
-                delete_private(scope, nav, key);
-            }
+    if let Some(nav_val) = get_private(scope, global, PRIV_GLOBAL_NAVIGATOR)
+        && let Ok(nav) = v8::Local::<v8::Object>::try_from(nav_val)
+    {
+        for &key in ALL_NAV_SUB_SLOTS {
+            delete_private(scope, nav, key);
         }
     }
     let is_secure = read_is_secure_context(scope);

@@ -6,15 +6,15 @@ use super::queuing::{
     extract_strategy, promise_resolve_value, reject_type_error, then_handled, try_get_opt_method,
 };
 use super::readable::{
+    ControllerTag, PRIV_CTL_STREAM, PRIV_RS_CANCEL_FN, PRIV_RS_CONTROLLER, PRIV_RS_PULL_FN,
+    PRIV_RS_QUEUE, PRIV_RS_READ_REQS, PRIV_RS_SIZE_FN, PRIV_RS_SOURCE_OBJ, ReadableStreamState,
     call_pull_if_needed, get_private_obj, get_stream_state, readable_cancel, readable_close,
-    readable_desired_size, readable_enqueue, readable_error, readable_is_locked, ControllerTag,
-    ReadableStreamState, PRIV_CTL_STREAM, PRIV_RS_CANCEL_FN, PRIV_RS_CONTROLLER, PRIV_RS_PULL_FN,
-    PRIV_RS_QUEUE, PRIV_RS_READ_REQS, PRIV_RS_SIZE_FN, PRIV_RS_SOURCE_OBJ,
+    readable_desired_size, readable_enqueue, readable_error, readable_is_locked,
 };
 use super::{readable_byob, readable_pipe, readable_reader, readable_tee};
 use crate::js_runtime::webidl::builder::{
-    get_prop, require_construct_call, set_private, throw_range_error, throw_type_error,
-    try_get_opt_string, try_get_prop, InterfaceBuilder,
+    InterfaceBuilder, get_prop, require_construct_call, set_private, throw_range_error,
+    throw_type_error, try_get_opt_string, try_get_prop,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -173,17 +173,17 @@ fn rs_ctor<'s>(
         v8::undefined(scope).into()
     };
 
-    if let Some(promise) = promise_resolve_value(scope, start_res) {
-        if let (Some(ok), Some(err)) = (
+    if let Some(promise) = promise_resolve_value(scope, start_res)
+        && let (Some(ok), Some(err)) = (
             v8::Function::builder(on_start_fulfilled)
                 .data(this.into())
                 .build(scope),
             v8::Function::builder(on_start_rejected)
                 .data(this.into())
                 .build(scope),
-        ) {
-            then_handled(scope, promise, ok, err);
-        }
+        )
+    {
+        then_handled(scope, promise, ok, err);
     }
 }
 

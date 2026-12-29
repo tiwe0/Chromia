@@ -7,7 +7,7 @@ use super::shared::{
     event_handler_cbs, reject_type_error, resolve_undef, resolve_val, with_profile,
 };
 use crate::js_runtime::webidl::builder::{
-    get_private, make_rejected_promise, set_private, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, make_rejected_promise, set_private, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -81,10 +81,10 @@ fn clip_read_text<'s>(
         |st| st.text.borrow().clone(),
     )
     .unwrap_or_default();
-    if let Some(s) = v8_str(scope, &text) {
-        if let Some(p) = resolve_val(scope, s.into()) {
-            rv.set(p.into());
-        }
+    if let Some(s) = v8_str(scope, &text)
+        && let Some(p) = resolve_val(scope, s.into())
+    {
+        rv.set(p.into());
     }
 }
 
@@ -137,10 +137,10 @@ fn clip_write_text<'s>(
         v8::tc_scope!(let tc, scope);
         let s = to_rust_string(tc, args.get(0));
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }
@@ -378,23 +378,22 @@ fn mksa_get_configuration<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let out = v8::Object::new(scope);
-    if let Some(cfg_val) = get_private(scope, args.this(), PRIV_MKSA_CONFIG) {
-        if let Ok(cfg) = v8::Local::<v8::Object>::try_from(cfg_val) {
-            let Some(names) =
-                cfg.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
-            else {
+    if let Some(cfg_val) = get_private(scope, args.this(), PRIV_MKSA_CONFIG)
+        && let Ok(cfg) = v8::Local::<v8::Object>::try_from(cfg_val)
+    {
+        let Some(names) = cfg.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
+        else {
+            return;
+        };
+        for i in 0..names.length() {
+            let Some(k) = names.get_index(scope, i) else {
                 return;
             };
-            for i in 0..names.length() {
-                let Some(k) = names.get_index(scope, i) else {
-                    return;
-                };
-                let Some(v) = cfg.get(scope, k) else {
-                    return;
-                };
-                if out.set(scope, k, v).is_none() {
-                    return;
-                }
+            let Some(v) = cfg.get(scope, k) else {
+                return;
+            };
+            if out.set(scope, k, v).is_none() {
+                return;
             }
         }
     }
@@ -412,10 +411,10 @@ fn mksa_create_media_keys<'s>(
         }
         return;
     }
-    if let Some(mk) = WebIdlStore::new_instance(scope, InterfaceId::MediaKeys, MediaKeysState) {
-        if let Some(p) = resolve_val(scope, mk.into()) {
-            rv.set(p.into());
-        }
+    if let Some(mk) = WebIdlStore::new_instance(scope, InterfaceId::MediaKeys, MediaKeysState)
+        && let Some(p) = resolve_val(scope, mk.into())
+    {
+        rv.set(p.into());
     }
 }
 
@@ -464,10 +463,10 @@ fn mk_get_status_for_policy<'s>(
         }
         return;
     }
-    if let Some(s) = v8_str(scope, "usable") {
-        if let Some(p) = resolve_val(scope, s.into()) {
-            rv.set(p.into());
-        }
+    if let Some(s) = v8_str(scope, "usable")
+        && let Some(p) = resolve_val(scope, s.into())
+    {
+        rv.set(p.into());
     }
 }
 

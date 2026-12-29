@@ -16,8 +16,8 @@
 //! let ua = engine.evaluate("navigator.userAgent").unwrap();
 //! ```
 
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};

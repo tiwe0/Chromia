@@ -26,9 +26,9 @@ use chrono::Utc;
 use rand::RngExt;
 
 use crate::host::{HostError, PageSnapshot};
-use crate::net::geo_probe::{self, GeoProbeConfig};
-use crate::net::proxy::ProxyConfig;
 use crate::net::HttpClient;
+use crate::net::geo_probe::{self, GeoProbeConfig};
+use crate::net::proxy::{ProxyConfig, ResolvedProxy};
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
 use crate::page_spa::SpaWaitOptions;
@@ -36,7 +36,7 @@ use crate::profile_store::{
     FsProfileStore, PersistedState, ProfileStorageBackend, ProfileStoreError,
 };
 use crate::stealth::generator::FingerprintGenerator;
-use crate::tab_context::{SharedBrowserContext, DEFAULT_MAX_TABS};
+use crate::tab_context::{DEFAULT_MAX_TABS, SharedBrowserContext};
 
 pub use handle::InstanceHandle;
 pub use tab_handle::TabHandle;
@@ -233,15 +233,14 @@ impl InstanceManager {
             if guard.instances.contains_key(&instance_id) || guard.pending.contains(&instance_id) {
                 return Err(HostError::InstanceAlreadyExists(instance_id));
             }
-            if let Some(ref pid) = req.profile_id {
-                if guard.pending_profiles.contains(pid)
+            if let Some(ref pid) = req.profile_id
+                && (guard.pending_profiles.contains(pid)
                     || guard
                         .instances
                         .values()
-                        .any(|h| h.profile_id() == Some(pid.as_str()))
-                {
-                    return Err(HostError::ProfileInUse(pid.clone()));
-                }
+                        .any(|h| h.profile_id() == Some(pid.as_str())))
+            {
+                return Err(HostError::ProfileInUse(pid.clone()));
             }
             if guard.instances.len() + guard.pending.len() >= self.inner.max_instances {
                 return Err(HostError::MaxInstancesReached(self.inner.max_instances));
@@ -309,13 +308,16 @@ impl InstanceManager {
             .map(str::to_owned)
             .or(profile_proxy);
 
+        let resolved_proxy =
+            proxy_cfg.map(|cfg| ResolvedProxy::with_bypass(cfg, req.proxy_bypass.clone()));
+
         // Build isolated HttpClient for probing (and reuse directly if no calibration).
-        let probe_client = HttpClient::with_proxy_config(&profile, proxy_cfg.clone())
+        let probe_client = HttpClient::with_resolved_proxy(&profile, resolved_proxy.clone())
             .map_err(|e| HostError::Proxy(format!("failed to build isolated HttpClient: {e}")))?;
 
         // Step 3: Optional exit-IP geolocation probe & locale/timezone calibration.
         let should_calibrate = req.auto_calibrate_geo.unwrap_or(default_auto_cal);
-        let has_probe_trigger = proxy_cfg.is_some()
+        let has_probe_trigger = resolved_proxy.is_some()
             || req.geo_probe.is_some()
             || self.inner.default_geo_probe.is_some();
 
@@ -331,7 +333,7 @@ impl InstanceManager {
             // Rebuild a spotless isolated HttpClient with the calibrated profile
             // so Accept-Language reflects the calibrated locale and probe
             // cookies never pollute the instance jar.
-            let calibrated_client = HttpClient::with_proxy_config(&profile, proxy_cfg)
+            let calibrated_client = HttpClient::with_resolved_proxy(&profile, resolved_proxy)
                 .map_err(|e| HostError::Proxy(format!("failed to rebuild HttpClient: {e}")))?;
             (Some(geo), calibrated_client)
         } else {

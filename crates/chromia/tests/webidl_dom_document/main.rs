@@ -7,12 +7,12 @@ mod document_tests;
 mod elements_tests;
 mod iframe_doc_tests;
 
-use chromia::dom::Dom;
-use chromia::js_runtime::native_fns::create_child_realm;
-use chromia::js_runtime::runtime::{create_worker_runtime, BrowserRuntimeOptions};
-use chromia::js_runtime::BrowserJsRuntime;
-use chromia::stealth::{presets, StealthProfile};
 use chromia::Page;
+use chromia::dom::Dom;
+use chromia::js_runtime::BrowserJsRuntime;
+use chromia::js_runtime::native_fns::create_child_realm;
+use chromia::js_runtime::runtime::{BrowserRuntimeOptions, create_worker_runtime};
+use chromia::stealth::{StealthProfile, presets};
 use deno_core::v8;
 use std::time::Duration;
 
@@ -249,9 +249,11 @@ async fn dom_document_webidl_authenticity_descriptors_child_realm_and_worker_gat
         let cs = &mut v8::ContextScope::new(scope, child_ctx);
         let doc_k = v8::String::new(cs, "document").unwrap();
         let custom_doc = v8::Object::new(cs);
-        assert!(child_global
-            .set(cs, doc_k.into(), custom_doc.into())
-            .unwrap_or(false));
+        assert!(
+            child_global
+                .set(cs, doc_k.into(), custom_doc.into())
+                .unwrap_or(false)
+        );
     }
 
     // Worker realm gating: NONE of the 6 Window-only DOM interfaces exist in Workers.

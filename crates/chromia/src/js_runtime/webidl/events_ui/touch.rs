@@ -8,14 +8,14 @@
 //! slots (zero `v8::Global` GC-cycle roots).
 
 use super::shared::{
-    get_priv_nullable, get_priv_u32, is_event_target_val, parse_ctor_args, parse_event_init_flags,
-    parse_modifier_mask, read_webidl_sequence, set_priv_u32, try_get_opt_finite_f64,
-    wrap_event_state, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, PRIV_MOD_MASK,
+    MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, PRIV_MOD_MASK, get_priv_nullable, get_priv_u32,
+    is_event_target_val, parse_ctor_args, parse_event_init_flags, parse_modifier_mask,
+    read_webidl_sequence, set_priv_u32, try_get_opt_finite_f64, wrap_event_state,
 };
 use super::ui_mouse::init_ui_event_fields;
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, require_construct_call, set_private, throw_type_error, try_get_prop,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, require_construct_call, set_private, throw_type_error,
+    try_get_prop,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -327,11 +327,11 @@ fn tl_item<'s>(
     let Some(idx) = args.get(0).uint32_value(scope) else {
         return;
     };
-    if idx < arr.length() {
-        if let Some(val) = arr.get_index(scope, idx) {
-            rv.set(val);
-            return;
-        }
+    if idx < arr.length()
+        && let Some(val) = arr.get_index(scope, idx)
+    {
+        rv.set(val);
+        return;
     }
     rv.set_null();
 }

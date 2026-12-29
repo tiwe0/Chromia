@@ -12,9 +12,9 @@
 //!
 //! Run with `cargo bench -p chromia --bench page_throughput`.
 
-use chromia::stealth::presets::chrome_160_windows;
 use chromia::Page;
-use criterion::{criterion_group, criterion_main, BatchSize, Criterion};
+use chromia::stealth::presets::chrome_160_windows;
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use std::time::Duration;
 use tokio::runtime::Builder;
 

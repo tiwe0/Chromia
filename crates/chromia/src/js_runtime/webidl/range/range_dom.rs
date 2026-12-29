@@ -6,7 +6,7 @@
 
 use deno_core::v8;
 
-use super::abstract_range::{read_endpoints, set_endpoints, RangeEndpoints, PRIV_RANGE_SELECTED};
+use super::abstract_range::{PRIV_RANGE_SELECTED, RangeEndpoints, read_endpoints, set_endpoints};
 use super::dom_helpers::{
     call_method, common_ancestor, compare_boundary, delete_character_data, get_document,
     node_ancestors, node_children, node_index, node_length, node_parent, read_node_type,
@@ -141,41 +141,41 @@ pub(super) fn range_clone_contents<'s>(
         return;
     }
 
-    if let Some(sel_val) = get_private(scope, this, PRIV_RANGE_SELECTED) {
-        if let Ok(sel) = v8::Local::<v8::Object>::try_from(sel_val) {
-            let Ok(sel_nt) = read_node_type(scope, sel) else {
+    if let Some(sel_val) = get_private(scope, this, PRIV_RANGE_SELECTED)
+        && let Ok(sel) = v8::Local::<v8::Object>::try_from(sel_val)
+    {
+        let Ok(sel_nt) = read_node_type(scope, sel) else {
+            return;
+        };
+        // Only use the child-loop fast path for non-CharacterData nodes;
+        // Text/Comment selected via selectNodeContents fall through below.
+        if ep.start_node != sel {
+            let Ok(cloned) = clone_node(scope, sel, true) else {
                 return;
             };
-            // Only use the child-loop fast path for non-CharacterData nodes;
-            // Text/Comment selected via selectNodeContents fall through below.
-            if ep.start_node != sel {
-                let Ok(cloned) = clone_node(scope, sel, true) else {
-                    return;
-                };
-                if let Some(c) = cloned {
-                    if call_method(scope, frag, "appendChild", &[c.into()]).is_err() {
-                        return;
-                    }
-                }
-                rv.set(frag.into());
-                return;
-            } else if !is_char_data(sel_nt) {
-                let Ok(kids) = node_children(scope, sel) else {
-                    return;
-                };
-                for k in kids {
-                    let Ok(cloned) = clone_node(scope, k, true) else {
-                        return;
-                    };
-                    if let Some(c) = cloned {
-                        if call_method(scope, frag, "appendChild", &[c.into()]).is_err() {
-                            return;
-                        }
-                    }
-                }
-                rv.set(frag.into());
+            if let Some(c) = cloned
+                && call_method(scope, frag, "appendChild", &[c.into()]).is_err()
+            {
                 return;
             }
+            rv.set(frag.into());
+            return;
+        } else if !is_char_data(sel_nt) {
+            let Ok(kids) = node_children(scope, sel) else {
+                return;
+            };
+            for k in kids {
+                let Ok(cloned) = clone_node(scope, k, true) else {
+                    return;
+                };
+                if let Some(c) = cloned
+                    && call_method(scope, frag, "appendChild", &[c.into()]).is_err()
+                {
+                    return;
+                }
+            }
+            rv.set(frag.into());
+            return;
         }
     }
 
@@ -189,10 +189,10 @@ pub(super) fn range_clone_contents<'s>(
             else {
                 return;
             };
-            if !slice.is_empty() {
-                if let Ok(Some(tn)) = create_text_node(scope, &slice) {
-                    let _ = call_method(scope, frag, "appendChild", &[tn.into()]);
-                }
+            if !slice.is_empty()
+                && let Ok(Some(tn)) = create_text_node(scope, &slice)
+            {
+                let _ = call_method(scope, frag, "appendChild", &[tn.into()]);
             }
         } else if let Ok(kids) = node_children(scope, ep.start_node) {
             let s = (ep.start_offset as usize).min(kids.len());
@@ -260,18 +260,18 @@ pub(super) fn range_clone_contents<'s>(
                 } else {
                     c_len
                 };
-                if let Ok(slice) = slice_character_data(scope, child, s, e) {
-                    if let Ok(Some(tn)) = create_text_node(scope, &slice) {
-                        let _ = call_method(scope, frag, "appendChild", &[tn.into()]);
-                    }
+                if let Ok(slice) = slice_character_data(scope, child, s, e)
+                    && let Ok(Some(tn)) = create_text_node(scope, &slice)
+                {
+                    let _ = call_method(scope, frag, "appendChild", &[tn.into()]);
                 }
             } else if let Ok(Some(partial)) = clone_node(scope, child, false) {
                 let mut text = String::new();
                 let _ = collect_range_text_in_tree(scope, child, &ep, &mut text);
-                if !text.is_empty() {
-                    if let Ok(Some(tn)) = create_text_node(scope, &text) {
-                        let _ = call_method(scope, partial, "appendChild", &[tn.into()]);
-                    }
+                if !text.is_empty()
+                    && let Ok(Some(tn)) = create_text_node(scope, &text)
+                {
+                    let _ = call_method(scope, partial, "appendChild", &[tn.into()]);
                 }
                 let _ = call_method(scope, frag, "appendChild", &[partial.into()]);
             }
@@ -292,24 +292,24 @@ pub(super) fn delete_range_contents<'s>(
         return Ok(());
     }
 
-    if let Some(sel_val) = get_private(scope, range, PRIV_RANGE_SELECTED) {
-        if let Ok(sel) = v8::Local::<v8::Object>::try_from(sel_val) {
-            let sel_nt = read_node_type(scope, sel)?;
-            if ep.start_node != sel {
-                if let Some(parent) = node_parent(scope, sel)? {
-                    let idx = node_index(scope, sel)?;
-                    let _ = call_method(scope, parent, "removeChild", &[sel.into()])?;
-                    set_endpoints(scope, range, parent, idx, parent, idx, None);
-                    return Ok(());
-                }
-            } else if !is_char_data(sel_nt) {
-                let kids = node_children(scope, sel)?;
-                for k in kids {
-                    let _ = call_method(scope, sel, "removeChild", &[k.into()])?;
-                }
-                set_endpoints(scope, range, sel, 0, sel, 0, None);
+    if let Some(sel_val) = get_private(scope, range, PRIV_RANGE_SELECTED)
+        && let Ok(sel) = v8::Local::<v8::Object>::try_from(sel_val)
+    {
+        let sel_nt = read_node_type(scope, sel)?;
+        if ep.start_node != sel {
+            if let Some(parent) = node_parent(scope, sel)? {
+                let idx = node_index(scope, sel)?;
+                let _ = call_method(scope, parent, "removeChild", &[sel.into()])?;
+                set_endpoints(scope, range, parent, idx, parent, idx, None);
                 return Ok(());
             }
+        } else if !is_char_data(sel_nt) {
+            let kids = node_children(scope, sel)?;
+            for k in kids {
+                let _ = call_method(scope, sel, "removeChild", &[k.into()])?;
+            }
+            set_endpoints(scope, range, sel, 0, sel, 0, None);
+            return Ok(());
         }
     }
 

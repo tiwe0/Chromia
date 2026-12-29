@@ -5,8 +5,8 @@
 use crate::dom::node::NodeData;
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, set_private, throw_dom_exception, throw_type_error, to_rust_string,
-    try_get_opt_bool, v8_str, InterfaceBuilder, ReflectAttr,
+    InterfaceBuilder, ReflectAttr, get_private, get_prop, set_private, throw_dom_exception,
+    throw_type_error, to_rust_string, try_get_opt_bool, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
     child_node_ids, get_attr, has_attr, is_connected, mark_layout_dirty, with_dom, with_dom_mut,
@@ -167,22 +167,21 @@ fn get_or_create_css_sheet<'s>(
     el: v8::Local<'s, v8::Object>,
     css_text: &str,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    if let Some(existing) = get_private(scope, el, PRIV_EL_SHEET) {
-        if !existing.is_undefined() && !existing.is_null() {
-            return Some(existing);
-        }
+    if let Some(existing) = get_private(scope, el, PRIV_EL_SHEET)
+        && !existing.is_undefined()
+        && !existing.is_null()
+    {
+        return Some(existing);
     }
     let ctor = WebIdlStore::get_constructor(scope, InterfaceId::CssStyleSheet)?;
     let sheet = ctor.new_instance(scope, &[])?;
-    if !css_text.is_empty() {
-        if let Some(rs_fn) = get_prop(scope, sheet, "replaceSync")
+    if !css_text.is_empty()
+        && let Some(rs_fn) = get_prop(scope, sheet, "replaceSync")
             .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        {
-            if let Some(cs) = v8_str(scope, css_text) {
-                v8::tc_scope!(let tc, scope);
-                let _ = rs_fn.call(tc, sheet.into(), &[cs.into()]);
-            }
-        }
+        && let Some(cs) = v8_str(scope, css_text)
+    {
+        v8::tc_scope!(let tc, scope);
+        let _ = rs_fn.call(tc, sheet.into(), &[cs.into()]);
     }
     set_private(scope, el, PRIV_EL_SHEET, sheet.into());
     Some(sheet.into())
@@ -268,27 +267,25 @@ fn collect_assigned_nodes(
     elements_only: bool,
 ) -> Vec<u32> {
     // 1. Imperative manual slot assignment (`slot.assign(...)`) takes priority.
-    if let Some(manual_val) = get_private(scope, slot_obj, PRIV_SLOT_MANUAL) {
-        if let Ok(arr) = v8::Local::<v8::Array>::try_from(manual_val) {
-            let mut out = Vec::new();
-            for i in 0..arr.length() {
-                if let Some(v) = arr.get_index(scope, i) {
-                    if let Some(nid) = try_node_id(scope, v) {
-                        if !elements_only
-                            || with_dom(scope, |dom| {
-                                dom.get(NodeId::from_raw(nid))
-                                    .is_some_and(|n| n.as_element().is_some())
-                            })
-                            .unwrap_or(false)
-                        {
-                            out.push(nid);
-                        }
-                    }
-                }
+    if let Some(manual_val) = get_private(scope, slot_obj, PRIV_SLOT_MANUAL)
+        && let Ok(arr) = v8::Local::<v8::Array>::try_from(manual_val)
+    {
+        let mut out = Vec::new();
+        for i in 0..arr.length() {
+            if let Some(v) = arr.get_index(scope, i)
+                && let Some(nid) = try_node_id(scope, v)
+                && (!elements_only
+                    || with_dom(scope, |dom| {
+                        dom.get(NodeId::from_raw(nid))
+                            .is_some_and(|n| n.as_element().is_some())
+                    })
+                    .unwrap_or(false))
+            {
+                out.push(nid);
             }
-            if !out.is_empty() || !flatten {
-                return out;
-            }
+        }
+        if !out.is_empty() || !flatten {
+            return out;
         }
     }
 
@@ -515,10 +512,10 @@ fn close_dialog_inner(
     if !is_open {
         return;
     }
-    if let Some(rv_str) = ret_val {
-        if let Some(rc) = WebIdlStore::clone_module_rc(scope, DialogModuleState::default) {
-            rc.borrow_mut().return_values.insert(id, rv_str);
-        }
+    if let Some(rv_str) = ret_val
+        && let Some(rc) = WebIdlStore::clone_module_rc(scope, DialogModuleState::default)
+    {
+        rc.borrow_mut().return_values.insert(id, rv_str);
     }
     if let Some(rc) = WebIdlStore::clone_module_rc(scope, DialogModuleState::default) {
         rc.borrow_mut().modal_open.remove(&id);
@@ -571,10 +568,10 @@ fn dialog_request_close<'s>(
     } else {
         None
     };
-    if let Some(ev) = new_event(scope, "cancel", false, true) {
-        if dispatch_event_on(scope, this, ev) == Some(false) {
-            return;
-        }
+    if let Some(ev) = new_event(scope, "cancel", false, true)
+        && dispatch_event_on(scope, this, ev) == Some(false)
+    {
+        return;
     }
     close_dialog_inner(scope, this, id, ret);
 }
@@ -595,10 +592,10 @@ fn obj_get_form<'s>(
         let mut cur = dom.get(NodeId::from_raw(id)).and_then(|n| n.parent);
         for _ in 0..512 {
             let nid = cur?;
-            if let Some(el) = dom.get(nid).and_then(|n| n.as_element()) {
-                if el.name.local.eq_ignore_ascii_case("form") {
-                    return Some(nid.to_raw());
-                }
+            if let Some(el) = dom.get(nid).and_then(|n| n.as_element())
+                && el.name.local.eq_ignore_ascii_case("form")
+            {
+                return Some(nid.to_raw());
             }
             cur = dom.get(nid).and_then(|n| n.parent);
         }

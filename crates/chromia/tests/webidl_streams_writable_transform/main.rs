@@ -7,8 +7,8 @@
 mod transform_compression_tests;
 mod writable_tests;
 
-use chromia::stealth::presets;
 use chromia::Page;
+use chromia::stealth::presets;
 use serde_json::Value;
 use std::time::Duration;
 

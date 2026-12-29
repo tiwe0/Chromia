@@ -7,12 +7,12 @@
 mod asymmetric_kdf_gc_tests;
 mod symmetric_tests;
 
-use chromia::dom::Dom;
-use chromia::js_runtime::native_fns::create_child_realm;
-use chromia::js_runtime::runtime::{create_worker_runtime, BrowserRuntimeOptions};
-use chromia::js_runtime::BrowserJsRuntime;
-use chromia::stealth::presets;
 use chromia::Page;
+use chromia::dom::Dom;
+use chromia::js_runtime::BrowserJsRuntime;
+use chromia::js_runtime::native_fns::create_child_realm;
+use chromia::js_runtime::runtime::{BrowserRuntimeOptions, create_worker_runtime};
+use chromia::stealth::presets;
 use deno_core::v8;
 use std::time::Duration;
 

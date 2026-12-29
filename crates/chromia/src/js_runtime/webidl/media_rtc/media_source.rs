@@ -9,8 +9,8 @@ use deno_core::v8;
 
 use super::shared::{get_event_handler, is_media_type_supported, set_event_handler};
 use crate::js_runtime::webidl::builder::{
-    get_private, make_array_iterator, require_construct_call, set_private, throw_dom_exception,
-    throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, make_array_iterator, require_construct_call, set_private,
+    throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -112,11 +112,11 @@ fn ms_get_source_buffers<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_MS_SBL) {
-        if v.is_object() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_MS_SBL)
+        && v.is_object()
+    {
+        rv.set(v);
+        return;
     }
     if let Some(sbl) = new_source_buffer_list(scope) {
         set_private(scope, args.this(), PRIV_MS_SBL, sbl.into());
@@ -129,11 +129,11 @@ fn ms_get_active_source_buffers<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_MS_ASBL) {
-        if v.is_object() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_MS_ASBL)
+        && v.is_object()
+    {
+        rv.set(v);
+        return;
     }
     if let Some(sbl) = new_source_buffer_list(scope) {
         set_private(scope, args.this(), PRIV_MS_ASBL, sbl.into());
@@ -426,14 +426,14 @@ fn sb_set_ts_offset<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if let Some(n) = args.get(0).number_value(scope) {
-        if let Some(rc) = WebIdlStore::clone_rc::<SourceBufferState>(
+    if let Some(n) = args.get(0).number_value(scope)
+        && let Some(rc) = WebIdlStore::clone_rc::<SourceBufferState>(
             scope,
             args.this().into(),
             InterfaceId::SourceBuffer,
-        ) {
-            rc.borrow_mut().timestamp_offset = n;
-        }
+        )
+    {
+        rc.borrow_mut().timestamp_offset = n;
     }
 }
 fn sb_get_aw_start<'s>(
@@ -455,14 +455,14 @@ fn sb_set_aw_start<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if let Some(n) = args.get(0).number_value(scope) {
-        if let Some(rc) = WebIdlStore::clone_rc::<SourceBufferState>(
+    if let Some(n) = args.get(0).number_value(scope)
+        && let Some(rc) = WebIdlStore::clone_rc::<SourceBufferState>(
             scope,
             args.this().into(),
             InterfaceId::SourceBuffer,
-        ) {
-            rc.borrow_mut().append_window_start = n;
-        }
+        )
+    {
+        rc.borrow_mut().append_window_start = n;
     }
 }
 fn sb_get_aw_end<'s>(
@@ -484,14 +484,14 @@ fn sb_set_aw_end<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if let Some(n) = args.get(0).number_value(scope) {
-        if let Some(rc) = WebIdlStore::clone_rc::<SourceBufferState>(
+    if let Some(n) = args.get(0).number_value(scope)
+        && let Some(rc) = WebIdlStore::clone_rc::<SourceBufferState>(
             scope,
             args.this().into(),
             InterfaceId::SourceBuffer,
-        ) {
-            rc.borrow_mut().append_window_end = n;
-        }
+        )
+    {
+        rc.borrow_mut().append_window_end = n;
     }
 }
 fn sb_noop<'s>(

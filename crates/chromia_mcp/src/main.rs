@@ -14,7 +14,7 @@
 //! ```
 
 use chromia::host::{EngineHandle, StealthProfile};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 
 const SERVER_NAME: &str = "chromia-mcp";

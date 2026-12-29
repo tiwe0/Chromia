@@ -5,9 +5,9 @@ use std::cmp::Ordering;
 
 use deno_core::v8;
 
-use super::key::{idb_key_to_v8, v8_to_idb_key, IdbKey, KeyConvErr};
+use super::key::{IdbKey, KeyConvErr, idb_key_to_v8, v8_to_idb_key};
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_dom_exception, throw_type_error, InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_dom_exception, throw_type_error,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -231,11 +231,11 @@ fn kr_get_lower<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(cached) = get_private(scope, this, PRIV_KR_LOWER) {
-        if !cached.is_undefined() {
-            rv.set(cached);
-            return;
-        }
+    if let Some(cached) = get_private(scope, this, PRIV_KR_LOWER)
+        && !cached.is_undefined()
+    {
+        rv.set(cached);
+        return;
     }
     let key_opt = WebIdlStore::with_state::<KeyRangeSpec, _>(
         scope,
@@ -244,12 +244,12 @@ fn kr_get_lower<'s>(
         |s| s.lower.clone(),
     )
     .flatten();
-    if let Some(k) = key_opt {
-        if let Some(v) = idb_key_to_v8(scope, &k) {
-            set_private(scope, this, PRIV_KR_LOWER, v);
-            rv.set(v);
-            return;
-        }
+    if let Some(k) = key_opt
+        && let Some(v) = idb_key_to_v8(scope, &k)
+    {
+        set_private(scope, this, PRIV_KR_LOWER, v);
+        rv.set(v);
+        return;
     }
     rv.set_undefined();
 }
@@ -260,11 +260,11 @@ fn kr_get_upper<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(cached) = get_private(scope, this, PRIV_KR_UPPER) {
-        if !cached.is_undefined() {
-            rv.set(cached);
-            return;
-        }
+    if let Some(cached) = get_private(scope, this, PRIV_KR_UPPER)
+        && !cached.is_undefined()
+    {
+        rv.set(cached);
+        return;
     }
     let key_opt = WebIdlStore::with_state::<KeyRangeSpec, _>(
         scope,
@@ -273,12 +273,12 @@ fn kr_get_upper<'s>(
         |s| s.upper.clone(),
     )
     .flatten();
-    if let Some(k) = key_opt {
-        if let Some(v) = idb_key_to_v8(scope, &k) {
-            set_private(scope, this, PRIV_KR_UPPER, v);
-            rv.set(v);
-            return;
-        }
+    if let Some(k) = key_opt
+        && let Some(v) = idb_key_to_v8(scope, &k)
+    {
+        set_private(scope, this, PRIV_KR_UPPER, v);
+        rv.set(v);
+        return;
     }
     rv.set_undefined();
 }

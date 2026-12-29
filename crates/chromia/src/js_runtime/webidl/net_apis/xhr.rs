@@ -23,8 +23,8 @@ use super::xhr_methods::{
 };
 use super::xhr_send::xhr_send;
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, require_construct_call, set_private, throw_dom_exception,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, require_construct_call, set_private,
+    throw_dom_exception, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -185,8 +185,8 @@ fn xhr_ctor<'s>(
     if !require_construct_call(scope, &args, "XMLHttpRequest") {
         return;
     }
-    let gen = current_generation(scope);
-    let state = Rc::new(RefCell::new(XhrState::new(gen)));
+    let generation = current_generation(scope);
+    let state = Rc::new(RefCell::new(XhrState::new(generation)));
     let this = args.this();
     if let Some(upload) =
         WebIdlStore::new_instance(scope, InterfaceId::XmlHttpRequestUpload, XhrUploadMarker)

@@ -7,13 +7,13 @@
 //! microtask continuation, and resolves with `buf` (zero `v8::Global` roots).
 
 use super::buffer::{new_audio_buffer, new_offline_completion_event, validate_audio_buffer_params};
-use super::context::{get_context_state, init_context_slots, ContextState};
+use super::context::{ContextState, get_context_state, init_context_slots};
 use super::{read_profile_audio_metrics, read_profile_audio_seed_i32};
-use crate::js_runtime::extensions::audio_ext::{offline_audio_render_samples, OfflineRenderParams};
+use crate::js_runtime::extensions::audio_ext::{OfflineRenderParams, offline_audio_render_samples};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, make_rejected_promise, make_resolved_promise,
+    InterfaceBuilder, delete_private, get_private, make_rejected_promise, make_resolved_promise,
     require_construct_call, set_private, throw_type_error, try_get_opt_f64, try_get_opt_i32,
-    v8_str, InterfaceBuilder,
+    v8_str,
 };
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::events::dispatch_event_on;
@@ -72,18 +72,18 @@ fn oac_ctor_cb<'s>(
         };
         let Some(sr) = sr_opt else {
             throw_type_error(
-                    scope,
-                    "Failed to construct 'OfflineAudioContext': Required member 'sampleRate' is undefined.",
-                );
+                scope,
+                "Failed to construct 'OfflineAudioContext': Required member 'sampleRate' is undefined.",
+            );
             return;
         };
         (ch_opt.unwrap_or(1), len_i, sr)
     } else {
         if args.length() < 3 {
             throw_type_error(
-                    scope,
-                    "Failed to construct 'OfflineAudioContext': 3 arguments required for positional overload.",
-                );
+                scope,
+                "Failed to construct 'OfflineAudioContext': 3 arguments required for positional overload.",
+            );
             return;
         }
         let Some(ch) = args.get(0).int32_value(scope) else {
@@ -268,10 +268,9 @@ fn oac_start_rendering_cb<'s>(
             scope,
             "Failed to execute 'startRendering' on 'OfflineAudioContext': cannot call startRendering more than once.",
             "InvalidStateError",
-        ) {
-            if let Some(p) = make_rejected_promise(scope, ex.into()) {
-                rv.set(p.into());
-            }
+        ) && let Some(p) = make_rejected_promise(scope, ex.into())
+        {
+            rv.set(p.into());
         }
         return;
     };
@@ -293,11 +292,10 @@ fn oac_start_rendering_cb<'s>(
     if let Some(on_fulfilled) = v8::Function::builder(finish_offline_render_cb)
         .data(payload.into())
         .build(scope)
+        && let Some(chained) = seed_promise.then(scope, on_fulfilled)
     {
-        if let Some(chained) = seed_promise.then(scope, on_fulfilled) {
-            rv.set(chained.into());
-            return;
-        }
+        rv.set(chained.into());
+        return;
     }
     if let Some(p) = make_resolved_promise(scope, buf_obj.into()) {
         rv.set(p.into());

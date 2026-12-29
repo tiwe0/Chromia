@@ -17,11 +17,11 @@ use super::offscreen::{
     encode_canvas_png_bytes, new_bitmap_renderer_context, new_offscreen_canvas,
 };
 use super::{
-    bump_canvas_generation, ensure_canvas_id, with_canvas2d, PRIV_CTX_2D, PRIV_CTX_BMP,
-    PRIV_CTX_GL1, PRIV_CTX_GL2, PRIV_CTX_GPU, PRIV_OFFSCREEN_TRANSFERRED,
+    PRIV_CTX_2D, PRIV_CTX_BMP, PRIV_CTX_GL1, PRIV_CTX_GL2, PRIV_CTX_GPU,
+    PRIV_OFFSCREEN_TRANSFERRED, bump_canvas_generation, ensure_canvas_id, with_canvas2d,
 };
-use crate::dom::node::NodeData;
 use crate::dom::NodeId;
+use crate::dom::node::NodeData;
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, set_private, throw_dom_exception, throw_type_error, to_rust_string,
@@ -40,20 +40,20 @@ pub(super) fn is_html_canvas_element(scope: &mut v8::PinScope, obj: v8::Local<v8
     if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::HtmlCanvasElement) {
         return true;
     }
-    if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::Element) {
-        if let Some(node_id) = dom::try_node_id(scope, obj.into()) {
-            let is_canvas = dom::arena_ops::with_dom(scope, |arena| {
-                let node = arena.get(NodeId::from_raw(node_id))?;
-                match &node.data {
-                    NodeData::Element(el) => Some(el.name.local.eq_ignore_ascii_case("canvas")),
-                    _ => None,
-                }
-            })
-            .flatten()
-            .unwrap_or(false);
-            if is_canvas {
-                return true;
+    if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::Element)
+        && let Some(node_id) = dom::try_node_id(scope, obj.into())
+    {
+        let is_canvas = dom::arena_ops::with_dom(scope, |arena| {
+            let node = arena.get(NodeId::from_raw(node_id))?;
+            match &node.data {
+                NodeData::Element(el) => Some(el.name.local.eq_ignore_ascii_case("canvas")),
+                _ => None,
             }
+        })
+        .flatten()
+        .unwrap_or(false);
+        if is_canvas {
+            return true;
         }
     }
     let global = scope.get_current_context().global(scope);
@@ -110,8 +110,8 @@ pub(super) fn html_canvas_dimensions(
     scope: &mut v8::PinScope,
     obj: v8::Local<v8::Object>,
 ) -> (u32, u32) {
-    if let Some(node_id) = dom::try_node_id(scope, obj.into()) {
-        if let Some((w, h)) = dom::arena_ops::with_dom(scope, |arena| {
+    if let Some(node_id) = dom::try_node_id(scope, obj.into())
+        && let Some((w, h)) = dom::arena_ops::with_dom(scope, |arena| {
             let w = dom::arena_ops::get_attr(arena, node_id, "width")
                 .as_deref()
                 .and_then(parse_non_negative_dim)
@@ -121,9 +121,9 @@ pub(super) fn html_canvas_dimensions(
                 .and_then(parse_non_negative_dim)
                 .unwrap_or(150);
             (w, h)
-        }) {
-            return (w, h);
-        }
+        })
+    {
+        return (w, h);
     }
     let w = get_prop(scope, obj, "width")
         .and_then(|v| v.uint32_value(scope))
@@ -396,11 +396,11 @@ fn hc_get_context<'s>(
                 rv.set_null();
                 return;
             }
-            if let Some(existing) = get_private(scope, this, PRIV_CTX_2D) {
-                if existing.is_object() {
-                    rv.set(existing);
-                    return;
-                }
+            if let Some(existing) = get_private(scope, this, PRIV_CTX_2D)
+                && existing.is_object()
+            {
+                rv.set(existing);
+                return;
             }
             match new_context_2d(scope, InterfaceId::CanvasRenderingContext2D, this, opts) {
                 Ok(Some(ctx)) => {
@@ -417,11 +417,11 @@ fn hc_get_context<'s>(
                 rv.set_null();
                 return;
             }
-            if let Some(existing) = get_private(scope, this, PRIV_CTX_GL1) {
-                if existing.is_object() {
-                    rv.set(existing);
-                    return;
-                }
+            if let Some(existing) = get_private(scope, this, PRIV_CTX_GL1)
+                && existing.is_object()
+            {
+                rv.set(existing);
+                return;
             }
             let _ = ensure_canvas_id(scope, this);
             if let Some(gl) = webgl::new_webgl_context(scope, this, false, opts) {
@@ -437,11 +437,11 @@ fn hc_get_context<'s>(
                 rv.set_null();
                 return;
             }
-            if let Some(existing) = get_private(scope, this, PRIV_CTX_GL2) {
-                if existing.is_object() {
-                    rv.set(existing);
-                    return;
-                }
+            if let Some(existing) = get_private(scope, this, PRIV_CTX_GL2)
+                && existing.is_object()
+            {
+                rv.set(existing);
+                return;
             }
             let _ = ensure_canvas_id(scope, this);
             if let Some(gl) = webgl::new_webgl_context(scope, this, true, opts) {
@@ -457,11 +457,11 @@ fn hc_get_context<'s>(
                 rv.set_null();
                 return;
             }
-            if let Some(existing) = get_private(scope, this, PRIV_CTX_BMP) {
-                if existing.is_object() {
-                    rv.set(existing);
-                    return;
-                }
+            if let Some(existing) = get_private(scope, this, PRIV_CTX_BMP)
+                && existing.is_object()
+            {
+                rv.set(existing);
+                return;
             }
             if let Some(ctx) = new_bitmap_renderer_context(scope, this) {
                 set_mode(scope, this, "bitmaprenderer");
@@ -476,11 +476,11 @@ fn hc_get_context<'s>(
                 rv.set_null();
                 return;
             }
-            if let Some(existing) = get_private(scope, this, PRIV_CTX_GPU) {
-                if existing.is_object() {
-                    rv.set(existing);
-                    return;
-                }
+            if let Some(existing) = get_private(scope, this, PRIV_CTX_GPU)
+                && existing.is_object()
+            {
+                rv.set(existing);
+                return;
             }
             if let Some(ctx) = webgpu::new_gpu_canvas_context(scope, this) {
                 set_mode(scope, this, "webgpu");

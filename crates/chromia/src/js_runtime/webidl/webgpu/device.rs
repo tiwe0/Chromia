@@ -2,18 +2,18 @@
 //! (`[Exposed=(Window,Worker), SecureContext]`).
 
 use super::adapter::{new_supported_features, new_supported_limits};
-use super::buffer::{new_gpu_buffer, MAX_GPU_BUFFER_BYTES};
+use super::buffer::{MAX_GPU_BUFFER_BYTES, new_gpu_buffer};
 use super::canvas_ctx::new_gpu_queue;
 use super::errors::new_device_lost_info;
 use super::resources::{
-    label_get, label_set, new_gpu_query_set, new_gpu_texture, new_labeled_handle, set_obj_label,
-    GpuTextureState,
+    GpuTextureState, label_get, label_set, new_gpu_query_set, new_gpu_texture, new_labeled_handle,
+    set_obj_label,
 };
 use super::{make_rejected_dom_error, make_rejected_type_error};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, get_prop, make_resolved_promise, set_private, throw_range_error,
-    throw_type_error, try_get_opt_bool, try_get_opt_f64, try_get_opt_string, try_get_opt_u32,
-    try_get_prop, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, get_prop, make_resolved_promise, set_private,
+    throw_range_error, throw_type_error, try_get_opt_bool, try_get_opt_f64, try_get_opt_string,
+    try_get_opt_u32, try_get_prop,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -100,10 +100,10 @@ fn dev_priv_getter(
     mut rv: v8::ReturnValue,
     key: &str,
 ) {
-    if let Some(v) = get_private(scope, args.this(), key) {
-        if !v.is_undefined() {
-            rv.set(v);
-        }
+    if let Some(v) = get_private(scope, args.this(), key)
+        && !v.is_undefined()
+    {
+        rv.set(v);
     }
 }
 
@@ -152,11 +152,11 @@ fn dev_get_onuncapturederror<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_DEV_ONUNCAPTURED) {
-        if v.is_function() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_DEV_ONUNCAPTURED)
+        && v.is_function()
+    {
+        rv.set(v);
+        return;
     }
     rv.set(v8::null(scope).into());
 }
@@ -470,10 +470,10 @@ fn dev_create_pipeline_async(
             }
         }
     };
-    if let Some(obj) = new_labeled_handle(scope, id, &label) {
-        if let Some(p) = make_resolved_promise(scope, obj.into()) {
-            rv.set(p.into());
-        }
+    if let Some(obj) = new_labeled_handle(scope, id, &label)
+        && let Some(p) = make_resolved_promise(scope, obj.into())
+    {
+        rv.set(p.into());
     }
 }
 
@@ -521,15 +521,12 @@ fn dev_destroy<'s>(
     )
     .unwrap_or(true);
     if !already {
-        if let Some(res_val) = get_private(scope, args.this(), PRIV_DEV_LOST_RESOLVER) {
-            if let Ok(resolve_fn) = v8::Local::<v8::Function>::try_from(res_val) {
-                if let Some(info) =
-                    new_device_lost_info(scope, "destroyed", "Device was destroyed.")
-                {
-                    let undef = v8::undefined(scope);
-                    let _ = resolve_fn.call(scope, undef.into(), &[info.into()]);
-                }
-            }
+        if let Some(res_val) = get_private(scope, args.this(), PRIV_DEV_LOST_RESOLVER)
+            && let Ok(resolve_fn) = v8::Local::<v8::Function>::try_from(res_val)
+            && let Some(info) = new_device_lost_info(scope, "destroyed", "Device was destroyed.")
+        {
+            let undef = v8::undefined(scope);
+            let _ = resolve_fn.call(scope, undef.into(), &[info.into()]);
         }
         delete_private(scope, args.this(), PRIV_DEV_LOST_RESOLVER);
     }

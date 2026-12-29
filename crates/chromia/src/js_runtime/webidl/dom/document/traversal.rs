@@ -79,11 +79,7 @@ fn impl_create_document<'s>(
         let Some(s) = to_rust_string(scope, ns_arg) else {
             return;
         };
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
-        }
+        if s.is_empty() { None } else { Some(s) }
     };
     let qname = if args.length() >= 2 && !args.get(1).is_null_or_undefined() {
         let Some(s) = to_rust_string(scope, args.get(1)) else {
@@ -183,11 +179,11 @@ pub(crate) fn doc_get_implementation<'s>(
     if require_doc_id(scope, this).is_none() {
         return;
     }
-    if let Some(existing) = get_private(scope, this, PRIV_DOC_IMPL) {
-        if !existing.is_undefined() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_DOC_IMPL)
+        && !existing.is_undefined()
+    {
+        rv.set(existing);
+        return;
     }
     let obj = v8::Object::new(scope);
     attach_method(
@@ -452,7 +448,9 @@ fn build_traversal_obj<'s>(
     if args.length() < 1 {
         throw_type_error(
             scope,
-            &format!("Failed to execute '{iface}' on 'Document': 1 argument required, but only 0 present."),
+            &format!(
+                "Failed to execute '{iface}' on 'Document': 1 argument required, but only 0 present."
+            ),
         );
         return None;
     }

@@ -1,5 +1,5 @@
-use crate::dom::node::{NodeData, NodeId};
 use crate::dom::Dom;
+use crate::dom::node::{NodeData, NodeId};
 
 /// A stylesheet entry — either inline CSS or an external URL to fetch.
 #[derive(Debug, Clone)]
@@ -47,17 +47,15 @@ fn collect_stylesheets(dom: &Dom, node_id: NodeId, entries: &mut Vec<StylesheetE
                         a.name.local.eq_ignore_ascii_case("rel")
                             && a.value.to_lowercase().contains("stylesheet")
                     });
-                    if is_stylesheet {
-                        if let Some(href) = elem
+                    if is_stylesheet
+                        && let Some(href) = elem
                             .attrs
                             .iter()
                             .find(|a| a.name.local.eq_ignore_ascii_case("href"))
                             .map(|a| a.value.clone())
-                        {
-                            if !href.trim().is_empty() {
-                                entries.push(StylesheetEntry::External(href));
-                            }
-                        }
+                        && !href.trim().is_empty()
+                    {
+                        entries.push(StylesheetEntry::External(href));
                     }
                 }
             }

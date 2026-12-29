@@ -19,8 +19,8 @@ use std::fs;
 use std::path::Path;
 
 use rand::RngExt;
-use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use rand_chacha::rand_core::SeedableRng;
 
 use crate::stealth::generator::GeneratorError;
 
@@ -318,10 +318,10 @@ impl BayesianNetwork {
                 if weight <= 0.0 || !weight.is_finite() {
                     return None;
                 }
-                if let Some(allowed_set) = allowed {
-                    if !allowed_set.contains(val.as_str()) {
-                        return None;
-                    }
+                if let Some(allowed_set) = allowed
+                    && !allowed_set.contains(val.as_str())
+                {
+                    return None;
                 }
                 Some((val.as_str(), weight))
             })

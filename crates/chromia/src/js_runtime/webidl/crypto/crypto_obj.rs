@@ -5,11 +5,11 @@
 use super::{fill_csprng, key, new_array_buffer_from_vec, subtle};
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, install_template_on_global, set_private, throw_dom_exception,
-    throw_type_error, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, install_template_on_global, set_private,
+    throw_dom_exception, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 const PRIV_WIN_CRYPTO: &str = "__bo_win_crypto__";
 const PRIV_CRYPTO_SUBTLE: &str = "__bo_crypto_subtle__";
@@ -61,12 +61,10 @@ fn cache_native_u8_set(scope: &mut v8::PinScope) {
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
         .and_then(|c| get_prop(scope, c, "prototype"))
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+        && let Some(set_fn) = get_prop(scope, u8_proto, "set")
+        && set_fn.is_function()
     {
-        if let Some(set_fn) = get_prop(scope, u8_proto, "set") {
-            if set_fn.is_function() {
-                set_private(scope, global, PRIV_U8_SET, set_fn);
-            }
-        }
+        set_private(scope, global, PRIV_U8_SET, set_fn);
     }
 }
 
@@ -92,14 +90,12 @@ fn write_bytes_to_view(
     let global = scope.get_current_context().global(scope);
     if let Some(set_fn) = get_private(scope, global, PRIV_U8_SET)
         .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+        && let Some(src_ab) = new_array_buffer_from_vec(scope, bytes.clone())
+        && let Some(src) = v8::Uint8Array::new(scope, src_ab, 0, byte_len)
     {
-        if let Some(src_ab) = new_array_buffer_from_vec(scope, bytes.clone()) {
-            if let Some(src) = v8::Uint8Array::new(scope, src_ab, 0, byte_len) {
-                v8::tc_scope!(let tc, scope);
-                if set_fn.call(tc, dst.into(), &[src.into()]).is_some() {
-                    return;
-                }
-            }
+        v8::tc_scope!(let tc, scope);
+        if set_fn.call(tc, dst.into(), &[src.into()]).is_some() {
+            return;
         }
     }
     for (i, &b) in bytes.iter().enumerate() {
@@ -175,8 +171,22 @@ fn crypto_random_uuid<'s>(
     b[8] = (b[8] & 0x3f) | 0x80;
     let uuid = format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-        b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
     );
     if let Some(s) = v8_str(scope, &uuid) {
         rv.set(s.into());
@@ -192,11 +202,11 @@ fn crypto_get_subtle<'s>(
     if !require_crypto_receiver(scope, this.into()) {
         return;
     }
-    if let Some(existing) = get_private(scope, this, PRIV_CRYPTO_SUBTLE) {
-        if WebIdlStore::is_instance(scope, existing, InterfaceId::SubtleCrypto) {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_CRYPTO_SUBTLE)
+        && WebIdlStore::is_instance(scope, existing, InterfaceId::SubtleCrypto)
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(s) = subtle::new_subtle_crypto(scope) {
         set_private(scope, this, PRIV_CRYPTO_SUBTLE, s.into());
@@ -210,12 +220,11 @@ fn crypto_get_subtle<'s>(
 
 fn get_or_create_crypto<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_WIN_CRYPTO) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::Crypto) {
-                return Some(obj);
-            }
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_WIN_CRYPTO)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+        && WebIdlStore::is_instance(scope, obj.into(), InterfaceId::Crypto)
+    {
+        return Some(obj);
     }
     let obj = WebIdlStore::new_instance(scope, InterfaceId::Crypto, CryptoState)?;
     set_private(scope, global, PRIV_WIN_CRYPTO, obj.into());

@@ -18,8 +18,8 @@ use deno_core::v8;
 use super::arena_ops::{get_attr, get_attr_ns, with_dom};
 use super::element_attrs::{set_attribute_internal, set_attribute_ns_internal};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, set_private, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, set_private, throw_type_error, to_rust_string,
+    v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -102,24 +102,16 @@ pub(crate) fn write_attr_value(
             st.namespace.clone(),
         )
     };
-    if let Some(nid) = owner_id {
-        if let Some(owner_val) = get_private(scope, attr_obj, PRIV_ATTR_OWNER_EL) {
-            if let Ok(owner_el) = v8::Local::<v8::Object>::try_from(owner_val) {
-                match ns.as_deref() {
-                    Some(uri) => {
-                        set_attribute_ns_internal(
-                            scope,
-                            owner_el,
-                            nid,
-                            Some(uri),
-                            &local_name,
-                            new_value,
-                        );
-                    }
-                    None => {
-                        set_attribute_internal(scope, owner_el, nid, &local_name, new_value);
-                    }
-                }
+    if let Some(nid) = owner_id
+        && let Some(owner_val) = get_private(scope, attr_obj, PRIV_ATTR_OWNER_EL)
+        && let Ok(owner_el) = v8::Local::<v8::Object>::try_from(owner_val)
+    {
+        match ns.as_deref() {
+            Some(uri) => {
+                set_attribute_ns_internal(scope, owner_el, nid, Some(uri), &local_name, new_value);
+            }
+            None => {
+                set_attribute_internal(scope, owner_el, nid, &local_name, new_value);
             }
         }
     }
@@ -285,10 +277,10 @@ fn attr_get_value<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(val) = read_attr_value(scope, args.this().into()) {
-        if let Some(s) = v8_str(scope, &val) {
-            rv.set(s.into());
-        }
+    if let Some(val) = read_attr_value(scope, args.this().into())
+        && let Some(s) = v8_str(scope, &val)
+    {
+        rv.set(s.into());
     }
 }
 

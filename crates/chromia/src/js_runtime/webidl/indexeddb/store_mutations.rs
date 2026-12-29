@@ -6,12 +6,12 @@ use deno_core::v8;
 
 use super::cursor::open_store_cursor;
 use super::index::new_index;
-use super::key::{extract_index_keys_from_v8, parse_key_path, IdbKey, KeyPath};
+use super::key::{IdbKey, KeyPath, extract_index_keys_from_v8, parse_key_path};
 use super::key_range::resolve_query_to_range;
-use super::object_store::{store_tx, IdbObjectStoreState};
+use super::object_store::{IdbObjectStoreState, store_tx};
 use super::request::{new_request, schedule_request_success};
-use super::state::{with_idb, with_idb_mut, IndexData, StoredValue, MAX_INDEXES_PER_STORE};
-use super::transaction::{abort_transaction, ensure_tx_active, ensure_tx_writable, TxMode};
+use super::state::{IndexData, MAX_INDEXES_PER_STORE, StoredValue, with_idb, with_idb_mut};
+use super::transaction::{TxMode, abort_transaction, ensure_tx_active, ensure_tx_writable};
 use super::value_codec::{decode_stored_value, ensure_store_hydrated};
 use crate::js_runtime::webidl::builder::{
     throw_dom_exception, throw_type_error, to_rust_string, try_get_opt_bool,

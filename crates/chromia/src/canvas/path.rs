@@ -526,7 +526,9 @@ mod tests {
 
     #[test]
     fn svg_path_parsing_and_invalid_returns_empty() {
-        let p = Path2D::from_svg("M 10 20 L 30 40 h 10 v -5 C 1 2 3 4 5 6 S 7 8 9 10 Q 1 2 3 4 T 5 6 A 10 10 0 0120 20 Z");
+        let p = Path2D::from_svg(
+            "M 10 20 L 30 40 h 10 v -5 C 1 2 3 4 5 6 S 7 8 9 10 Q 1 2 3 4 T 5 6 A 10 10 0 0120 20 Z",
+        );
         assert!(p.command_count() >= 8);
         assert!(p.to_skia_path().is_some());
 

@@ -3,11 +3,11 @@
 
 use deno_core::v8;
 
-use super::media_stream_track::{new_media_stream_track, MediaStreamTrackState};
+use super::media_stream_track::{MediaStreamTrackState, new_media_stream_track};
 use super::rtc_events_stats::new_empty_stats_report;
 use super::rtc_peer::{
-    clone_array, priv_array, RtcPeerConnectionState, PRIV_PC_CONFIG, PRIV_PC_LOCAL_STREAMS,
-    PRIV_PC_RECEIVERS, PRIV_PC_SENDERS, PRIV_PC_TXCVRS,
+    PRIV_PC_CONFIG, PRIV_PC_LOCAL_STREAMS, PRIV_PC_RECEIVERS, PRIV_PC_SENDERS, PRIV_PC_TXCVRS,
+    RtcPeerConnectionState, clone_array, priv_array,
 };
 use super::rtc_rtp::{new_rtp_receiver, new_rtp_sender, new_rtp_transceiver};
 use super::shared::make_rejected_type_error;
@@ -78,11 +78,11 @@ pub(super) fn pc_add_transceiver<'s>(
         };
         if k != "audio" && k != "video" {
             throw_type_error(
-                    scope,
-                    &format!(
-                        "Failed to execute 'addTransceiver' on 'RTCPeerConnection': Invalid kind '{k}'."
-                    ),
-                );
+                scope,
+                &format!(
+                    "Failed to execute 'addTransceiver' on 'RTCPeerConnection': Invalid kind '{k}'."
+                ),
+            );
             return;
         }
         (None, k)
@@ -161,10 +161,10 @@ pub(super) fn pc_remove_stream<'s>(
     let arr = priv_array(scope, args.this(), PRIV_PC_LOCAL_STREAMS);
     let mut kept = Vec::new();
     for i in 0..arr.length() {
-        if let Some(el) = arr.get_index(scope, i) {
-            if !el.strict_equals(target) {
-                kept.push(el);
-            }
+        if let Some(el) = arr.get_index(scope, i)
+            && !el.strict_equals(target)
+        {
+            kept.push(el);
         }
     }
     let next = v8::Array::new_with_elements(scope, &kept);
@@ -247,10 +247,10 @@ pub(super) fn pc_get_stats<'s>(
         }
         return;
     }
-    if let Some(rep) = new_empty_stats_report(scope) {
-        if let Some(p) = make_resolved_promise(scope, rep.into()) {
-            rv.set(p.into());
-        }
+    if let Some(rep) = new_empty_stats_report(scope)
+        && let Some(p) = make_resolved_promise(scope, rep.into())
+    {
+        rv.set(p.into());
     }
 }
 

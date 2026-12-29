@@ -3,11 +3,11 @@
 //! Each iframe with `srcdoc` gets its own DOM tree, V8 runtime, and event loop.
 //! Communication between parent and child is via serialized postMessage.
 
-use crate::dom::node::{NodeData, NodeId};
 use crate::dom::Dom;
+use crate::dom::node::{NodeData, NodeId};
 use crate::event_loop::BrowserEventLoop;
-use crate::js_runtime::runtime::BrowserRuntimeOptions;
 use crate::js_runtime::BrowserJsRuntime;
+use crate::js_runtime::runtime::BrowserRuntimeOptions;
 use std::time::Duration;
 use tracing;
 
@@ -80,22 +80,22 @@ impl ChildIframe {
         // default-src). Real Chrome refuses to navigate iframes whose
         // src violates the parent's CSP, surfacing the same network-
         // error shape we return on op_fetch blocks.
-        if let Ok(parsed_url) = url::Url::parse(url) {
-            if let Err(violated) = crate::js_runtime::extensions::fetch_ext::check_csp(
+        if let Ok(parsed_url) = url::Url::parse(url)
+            && let Err(violated) = crate::js_runtime::extensions::fetch_ext::check_csp(
                 crate::net::csp::Directive::FrameSrc,
                 &parsed_url,
                 None,
                 false,
-            ) {
-                eprintln!(
-                    "[csp] Refused to frame '{}' because it violates the following Content Security Policy directive: \"{}\".",
-                    url, violated
-                );
-                return Err(deno_core::error::AnyError::msg(format!(
-                    "iframe blocked by CSP: {}",
-                    url
-                )));
-            }
+            )
+        {
+            eprintln!(
+                "[csp] Refused to frame '{}' because it violates the following Content Security Policy directive: \"{}\".",
+                url, violated
+            );
+            return Err(deno_core::error::AnyError::msg(format!(
+                "iframe blocked by CSP: {}",
+                url
+            )));
         }
 
         let resp = client
@@ -149,12 +149,12 @@ impl ChildIframe {
                     } else {
                         continue;
                     };
-                    if let Ok(resp) = client.get(&full_url).await {
-                        if resp.ok() {
-                            let text = resp.text();
-                            if !text.trim_start().starts_with("<!") {
-                                stylesheets.push(text);
-                            }
+                    if let Ok(resp) = client.get(&full_url).await
+                        && resp.ok()
+                    {
+                        let text = resp.text();
+                        if !text.trim_start().starts_with("<!") {
+                            stylesheets.push(text);
                         }
                     }
                 }
@@ -262,24 +262,24 @@ fn collect_iframes(dom: &Dom, node_id: NodeId, iframes: &mut Vec<IframeInfo>) {
     let children = dom.children(node_id);
     for child_id in children {
         if let Some(node) = dom.get(child_id) {
-            if let NodeData::Element(elem) = &node.data {
-                if elem.name.local.eq_ignore_ascii_case("iframe") {
-                    let srcdoc = elem
-                        .attrs
-                        .iter()
-                        .find(|a| a.name.local == "srcdoc")
-                        .map(|a| a.value.clone());
-                    let src = elem
-                        .attrs
-                        .iter()
-                        .find(|a| a.name.local == "src")
-                        .map(|a| a.value.clone());
-                    iframes.push(IframeInfo {
-                        node_id: child_id,
-                        srcdoc,
-                        src,
-                    });
-                }
+            if let NodeData::Element(elem) = &node.data
+                && elem.name.local.eq_ignore_ascii_case("iframe")
+            {
+                let srcdoc = elem
+                    .attrs
+                    .iter()
+                    .find(|a| a.name.local == "srcdoc")
+                    .map(|a| a.value.clone());
+                let src = elem
+                    .attrs
+                    .iter()
+                    .find(|a| a.name.local == "src")
+                    .map(|a| a.value.clone());
+                iframes.push(IframeInfo {
+                    node_id: child_id,
+                    srcdoc,
+                    src,
+                });
             }
             collect_iframes(dom, child_id, iframes);
         }

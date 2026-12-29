@@ -2857,7 +2857,10 @@ async fn webauthn_attestation_extends_response() {
 #[tokio::test]
 async fn webauthn_isuvpa_returns_promise() {
     assert_eq!(
-        check_secure("PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable() instanceof Promise").await,
+        check_secure(
+            "PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable() instanceof Promise"
+        )
+        .await,
         "true"
     );
 }
@@ -3493,7 +3496,10 @@ async fn coi_property_descriptor_is_configurable_getter() {
     // configurable=true. Plain `globalThis.X = false` would set it as a
     // value property — detectable.
     assert_eq!(
-        coi_check(false, "Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated').get instanceof Function"),
+        coi_check(
+            false,
+            "Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated').get instanceof Function"
+        ),
         "true"
     );
 }

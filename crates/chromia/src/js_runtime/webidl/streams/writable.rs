@@ -15,15 +15,14 @@ use super::queuing::{
     try_get_opt_method,
 };
 use super::writable_writer::{
-    self, abort_controller_signal, array_push, array_shift, attach_then_with_data, clone_ws_state,
-    create_controller_with_abort, deferred_promise_from_cell, get_queue_arrays, new_deferred,
-    reject_all_queued, reject_deferred, reject_fwd_cb, resolve_deferred, resolve_undef_cb,
-    stored_error_or_type_error, WritablePhase, WritableState,
+    self, WritablePhase, WritableState, abort_controller_signal, array_push, array_shift,
+    attach_then_with_data, clone_ws_state, create_controller_with_abort,
+    deferred_promise_from_cell, get_queue_arrays, new_deferred, reject_all_queued, reject_deferred,
+    reject_fwd_cb, resolve_deferred, resolve_undef_cb, stored_error_or_type_error,
 };
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, make_rejected_promise, make_resolved_promise,
+    InterfaceBuilder, delete_private, get_private, make_rejected_promise, make_resolved_promise,
     require_construct_call, set_private, throw_range_error, throw_type_error, try_get_prop, v8_str,
-    InterfaceBuilder,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -264,12 +263,11 @@ pub(super) fn abort_stream<'s>(
         let err = stored_error_or_type_error(scope, stream, "WritableStream is errored");
         return make_rejected_promise(scope, err);
     }
-    if has_pending_abort {
-        if let Some(cell) = get_private(scope, stream, PRIV_WS_ABORT_CELL) {
-            if let Some(p) = deferred_promise_from_cell(scope, cell) {
-                return Some(p);
-            }
-        }
+    if has_pending_abort
+        && let Some(cell) = get_private(scope, stream, PRIV_WS_ABORT_CELL)
+        && let Some(p) = deferred_promise_from_cell(scope, cell)
+    {
+        return Some(p);
     }
 
     let (promise, cell) = new_deferred(scope)?;

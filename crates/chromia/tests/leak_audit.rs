@@ -1,5 +1,5 @@
-use chromia::stealth::presets;
 use chromia::Page;
+use chromia::stealth::presets;
 
 #[tokio::test]
 async fn audit_global_this_leaks() {

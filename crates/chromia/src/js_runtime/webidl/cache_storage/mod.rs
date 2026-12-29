@@ -23,9 +23,9 @@ use crate::js_runtime::webidl::builder::{
     get_private, install_template_on_global, set_private, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
-pub(crate) use cache_store::{estimated_cache_bytes, CacheStoreState};
+pub(crate) use cache_store::{CacheStoreState, estimated_cache_bytes};
 
 const PRIV_WIN_CACHES: &str = "__bo_win_caches__";
 const PRIV_WIN_COOKIE_STORE: &str = "__bo_win_cookie_store__";
@@ -110,11 +110,11 @@ fn global_get_caches<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_WIN_CACHES) {
-        if WebIdlStore::is_instance(scope, existing, InterfaceId::CacheStorage) {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_WIN_CACHES)
+        && WebIdlStore::is_instance(scope, existing, InterfaceId::CacheStorage)
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(cs) = cache_storage_iface::new_cache_storage(scope) {
         set_private(scope, global, PRIV_WIN_CACHES, cs.into());
@@ -128,11 +128,11 @@ fn global_get_cookie_store<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_WIN_COOKIE_STORE) {
-        if WebIdlStore::is_instance(scope, existing, InterfaceId::CookieStore) {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_WIN_COOKIE_STORE)
+        && WebIdlStore::is_instance(scope, existing, InterfaceId::CookieStore)
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(cs) = cookie_store::new_cookie_store(scope) {
         set_private(scope, global, PRIV_WIN_COOKIE_STORE, cs.into());

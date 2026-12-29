@@ -3,11 +3,11 @@
 
 use super::cache::{coerce_string_or_reject, new_cache_instance, reject_parse_err};
 use super::cache_store::{
-    build_response_from_cached, parse_query_options, parse_request_info, request_matches_entry,
-    CacheStoreState,
+    CacheStoreState, build_response_from_cached, parse_query_options, parse_request_info,
+    request_matches_entry,
 };
 use super::make_rejected_type_error;
-use crate::js_runtime::webidl::builder::{make_resolved_promise, v8_str, InterfaceBuilder};
+use crate::js_runtime::webidl::builder::{InterfaceBuilder, make_resolved_promise, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
@@ -49,10 +49,10 @@ fn cs_open<'s>(
     if let Some(rc) = WebIdlStore::clone_module_rc(scope, CacheStoreState::default) {
         rc.borrow_mut().open_or_create(&name);
     }
-    if let Some(c) = new_cache_instance(scope, name) {
-        if let Some(p) = make_resolved_promise(scope, c.into()) {
-            rv.set(p.into());
-        }
+    if let Some(c) = new_cache_instance(scope, name)
+        && let Some(p) = make_resolved_promise(scope, c.into())
+    {
+        rv.set(p.into());
     }
 }
 

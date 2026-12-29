@@ -7,8 +7,8 @@ use deno_core::v8;
 
 use super::shared::make_rejected_type_error;
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, make_resolved_promise, require_construct_call, set_private,
-    throw_type_error, to_rust_string, try_get_opt_string, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, make_resolved_promise, require_construct_call,
+    set_private, throw_type_error, to_rust_string, try_get_opt_string, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -206,11 +206,11 @@ fn mm_get_artwork<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_MM_ARTWORK) {
-        if v.is_array() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_MM_ARTWORK)
+        && v.is_array()
+    {
+        rv.set(v);
+        return;
     }
     rv.set(v8::Array::new(scope, 0).into());
 }
@@ -236,11 +236,11 @@ fn mses_get_metadata<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_MSES_META) {
-        if !v.is_undefined() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_MSES_META)
+        && !v.is_undefined()
+    {
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }
@@ -378,12 +378,11 @@ pub(super) fn get_or_create_media_session<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_NAV_MEDIA_SESSION) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::MediaSession) {
-                return Some(obj);
-            }
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_NAV_MEDIA_SESSION)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+        && WebIdlStore::is_instance(scope, obj.into(), InterfaceId::MediaSession)
+    {
+        return Some(obj);
     }
     let obj = WebIdlStore::new_instance(
         scope,

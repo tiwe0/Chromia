@@ -10,17 +10,18 @@ use deno_core::v8;
 
 use super::context_state::new_context_2d;
 use super::{
-    bump_canvas_generation, canvas_dimensions, ensure_canvas_id, with_canvas2d, with_canvas2d_mut,
     MAX_CANVAS_BYTES, MAX_CANVAS_DIM, PRIV_CTX_2D, PRIV_CTX_BMP, PRIV_CTX_CANVAS, PRIV_CTX_GL1,
-    PRIV_CTX_GL2, PRIV_CTX_GPU,
+    PRIV_CTX_GL2, PRIV_CTX_GPU, bump_canvas_generation, canvas_dimensions, ensure_canvas_id,
+    with_canvas2d, with_canvas2d_mut,
 };
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{
-    get_private, make_rejected_promise, make_resolved_promise, require_construct_call, set_private,
-    throw_dom_exception, throw_type_error, to_rust_string, try_get_opt_string, InterfaceBuilder,
+    InterfaceBuilder, get_private, make_rejected_promise, make_resolved_promise,
+    require_construct_call, set_private, throw_dom_exception, throw_type_error, to_rust_string,
+    try_get_opt_string,
 };
 use crate::js_runtime::webidl::clone_encoding::{
-    new_image_bitmap, take_image_bitmap_for_transfer, ImageBitmapState,
+    ImageBitmapState, new_image_bitmap, take_image_bitmap_for_transfer,
 };
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -332,11 +333,11 @@ fn oc_get_context<'s>(
                 rv.set_null();
                 return;
             }
-            if let Some(existing) = get_private(scope, this, PRIV_CTX_2D) {
-                if existing.is_object() {
-                    rv.set(existing);
-                    return;
-                }
+            if let Some(existing) = get_private(scope, this, PRIV_CTX_2D)
+                && existing.is_object()
+            {
+                rv.set(existing);
+                return;
             }
             match new_context_2d(
                 scope,
@@ -358,11 +359,11 @@ fn oc_get_context<'s>(
                 rv.set_null();
                 return;
             }
-            if let Some(existing) = get_private(scope, this, PRIV_CTX_GL1) {
-                if existing.is_object() {
-                    rv.set(existing);
-                    return;
-                }
+            if let Some(existing) = get_private(scope, this, PRIV_CTX_GL1)
+                && existing.is_object()
+            {
+                rv.set(existing);
+                return;
             }
             let _ = ensure_canvas_id(scope, this);
             if let Some(gl) = webgl::new_webgl_context(scope, this, false, opts) {
@@ -378,11 +379,11 @@ fn oc_get_context<'s>(
                 rv.set_null();
                 return;
             }
-            if let Some(existing) = get_private(scope, this, PRIV_CTX_GL2) {
-                if existing.is_object() {
-                    rv.set(existing);
-                    return;
-                }
+            if let Some(existing) = get_private(scope, this, PRIV_CTX_GL2)
+                && existing.is_object()
+            {
+                rv.set(existing);
+                return;
             }
             let _ = ensure_canvas_id(scope, this);
             if let Some(gl) = webgl::new_webgl_context(scope, this, true, opts) {
@@ -398,11 +399,11 @@ fn oc_get_context<'s>(
                 rv.set_null();
                 return;
             }
-            if let Some(existing) = get_private(scope, this, PRIV_CTX_BMP) {
-                if existing.is_object() {
-                    rv.set(existing);
-                    return;
-                }
+            if let Some(existing) = get_private(scope, this, PRIV_CTX_BMP)
+                && existing.is_object()
+            {
+                rv.set(existing);
+                return;
             }
             if let Some(ctx) = new_bitmap_renderer_context(scope, this) {
                 rc.borrow_mut().mode = ContextMode::BitmapRenderer;
@@ -417,11 +418,11 @@ fn oc_get_context<'s>(
                 rv.set_null();
                 return;
             }
-            if let Some(existing) = get_private(scope, this, PRIV_CTX_GPU) {
-                if existing.is_object() {
-                    rv.set(existing);
-                    return;
-                }
+            if let Some(existing) = get_private(scope, this, PRIV_CTX_GPU)
+                && existing.is_object()
+            {
+                rv.set(existing);
+                return;
             }
             if let Some(ctx) = webgpu::new_gpu_canvas_context(scope, this) {
                 rc.borrow_mut().mode = ContextMode::WebGpu;
@@ -475,19 +476,18 @@ fn oc_convert_to_blob<'s>(
             scope,
             "Failed to execute 'convertToBlob' on 'OffscreenCanvas': The width or height of the canvas is 0.",
             "IndexSizeError",
-        ) {
-            if let Some(p) = make_rejected_promise(scope, ex.into()) {
-                rv.set(p.into());
-            }
+        ) && let Some(p) = make_rejected_promise(scope, ex.into())
+        {
+            rv.set(p.into());
         }
         return;
     }
 
     let bytes = encode_canvas_png_bytes(scope, this).unwrap_or_default();
-    if let Some(blob_obj) = blob::new_blob(scope, bytes, mime) {
-        if let Some(p) = make_resolved_promise(scope, blob_obj.into()) {
-            rv.set(p.into());
-        }
+    if let Some(blob_obj) = blob::new_blob(scope, bytes, mime)
+        && let Some(p) = make_resolved_promise(scope, blob_obj.into())
+    {
+        rv.set(p.into());
     }
 }
 

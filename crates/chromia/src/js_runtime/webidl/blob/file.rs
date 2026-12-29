@@ -1,10 +1,10 @@
 //! Native V8 W3C `File` interface (inherits `Blob`).
 
 use super::super::builder::{
-    get_opt_f64, require_construct_call, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_opt_f64, require_construct_call, throw_type_error, to_rust_string, v8_str,
 };
 use super::super::store::{InterfaceId, WebIdlStore};
-use super::{collect_blob_parts, parse_blob_options, BlobState, FileMeta};
+use super::{BlobState, FileMeta, collect_blob_parts, parse_blob_options};
 use deno_core::v8;
 use std::cell::RefCell;
 use std::rc::Rc;

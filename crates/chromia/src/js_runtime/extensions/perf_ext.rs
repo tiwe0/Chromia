@@ -18,8 +18,8 @@
 //!   result  = (q + jitter + spike) ms
 
 use crate::js_runtime::state::DomState;
-use deno_core::op2;
 use deno_core::OpState;
+use deno_core::op2;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use rand_distr::{Distribution, Exp, LogNormal};

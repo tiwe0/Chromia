@@ -11,12 +11,12 @@
 //!    `v8::Global` GC cycles).
 
 use super::style_engine::{
-    compute_all_styles, compute_single_style, js_prop_to_css_name, read_inline_decls,
-    write_inline_decls, DeclList,
+    DeclList, compute_all_styles, compute_single_style, js_prop_to_css_name, read_inline_decls,
+    write_inline_decls,
 };
 use crate::js_runtime::webidl::builder::{
-    get_private, make_array_iterator, set_private, throw_dom_exception, throw_type_error,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, make_array_iterator, set_private, throw_dom_exception,
+    throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;

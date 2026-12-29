@@ -8,8 +8,8 @@ use crate::dom::node::{Attribute, NodeId, QualName};
 use crate::dom::{Dom, DomElement};
 use crate::js_runtime::extensions::layout_ext::css_default;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
-use crate::js_runtime::state::{root_document_id, CachedRule, DomState};
-use deno_core::{v8, JsRuntime};
+use crate::js_runtime::state::{CachedRule, DomState, root_document_id};
+use deno_core::{JsRuntime, v8};
 use std::collections::HashMap;
 
 /// A single CSS property declaration inside a `CSSStyleDeclaration`.
@@ -396,16 +396,16 @@ fn stylesheet_value_for_node(
                 best_spec = Some(best_spec.map_or(spec, |prev| prev.max(spec)));
             }
         }
-        if let Some(spec) = best_spec {
-            if let Some(val) = rule.declarations.get(property) {
-                let order = source_order as u32;
-                let replace = match best {
-                    None => true,
-                    Some((ps, po, _)) => spec > ps || (spec == ps && order >= po),
-                };
-                if replace {
-                    best = Some((spec, order, val.as_str()));
-                }
+        if let Some(spec) = best_spec
+            && let Some(val) = rule.declarations.get(property)
+        {
+            let order = source_order as u32;
+            let replace = match best {
+                None => true,
+                Some((ps, po, _)) => spec > ps || (spec == ps && order >= po),
+            };
+            if replace {
+                best = Some((spec, order, val.as_str()));
             }
         }
     }
@@ -454,15 +454,14 @@ pub(super) fn compute_all_styles(scope: &mut v8::PinScope, node_id: i32) -> Vec<
         }
     }
 
-    if let Some(el) = ds.dom.get(id).and_then(|n| n.as_element()) {
-        if let Some(style) = el
+    if let Some(el) = ds.dom.get(id).and_then(|n| n.as_element())
+        && let Some(style) = el
             .attrs
             .iter()
             .find(|a| a.name.local.eq_ignore_ascii_case("style"))
-        {
-            for d in DeclList::parse(&style.value).decls {
-                decls.insert(d.name, (999_999, 999_999, d.value));
-            }
+    {
+        for d in DeclList::parse(&style.value).decls {
+            decls.insert(d.name, (999_999, 999_999, d.value));
         }
     }
 

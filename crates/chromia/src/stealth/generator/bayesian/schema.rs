@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::stealth::generator::bayesian::BayesianNode;
 use crate::stealth::generator::GeneratorError;
+use crate::stealth::generator::bayesian::BayesianNode;
 
 /// A recursive conditional probability table for a single [`BayesianNode`].
 #[derive(Debug, Clone, PartialEq)]
@@ -31,10 +31,10 @@ impl ConditionalTable {
             ConditionalTable::Distribution(dist) => Some(dist),
             ConditionalTable::Branch { branches, skip } => {
                 if let Some((&head, tail)) = parent_values.split_first() {
-                    if let Some(child) = branches.get(head) {
-                        if let Some(found) = child.lookup(tail) {
-                            return Some(found);
-                        }
+                    if let Some(child) = branches.get(head)
+                        && let Some(found) = child.lookup(tail)
+                    {
+                        return Some(found);
                     }
                     if let Some(fallback) = skip {
                         return fallback.lookup(tail);
@@ -126,10 +126,10 @@ impl ConditionalTable {
         })?;
 
         if depth == 0 {
-            if map.len() == 1 {
-                if let Some(skip_obj) = map.get("skip").and_then(Value::as_object) {
-                    return parse_distribution(skip_obj, node_name);
-                }
+            if map.len() == 1
+                && let Some(skip_obj) = map.get("skip").and_then(Value::as_object)
+            {
+                return parse_distribution(skip_obj, node_name);
             }
             return parse_distribution(map, node_name);
         }

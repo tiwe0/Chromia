@@ -79,21 +79,21 @@ pub(super) fn resolve_gpu(
 ) -> GpuSpec {
     if let Some(raw_gpu) = first_non_empty(sampled, &["gpu", "videoCard", "webgl"]) {
         // 1. Direct bundled catalog ID.
-        if let Some(spec) = dataset::gpu_spec(raw_gpu) {
-            if spec.os_family == os_family && spec.cpu_arch == cpu_arch {
-                return spec;
-            }
+        if let Some(spec) = dataset::gpu_spec(raw_gpu)
+            && spec.os_family == os_family
+            && spec.cpu_arch == cpu_arch
+        {
+            return spec;
         }
         // 2. Apify `*STRINGIFIED*{"vendor":"...","renderer":"..."}` videoCard node.
-        if let Some(val) = parse_apify_json(raw_gpu) {
-            if let (Some(vendor), Some(renderer)) = (
+        if let Some(val) = parse_apify_json(raw_gpu)
+            && let (Some(vendor), Some(renderer)) = (
                 val.get("vendor").and_then(Value::as_str),
                 val.get("renderer").and_then(Value::as_str),
-            ) {
-                if let Some(matched) = match_external_gpu(vendor, renderer, os_family, cpu_arch) {
-                    return matched;
-                }
-            }
+            )
+            && let Some(matched) = match_external_gpu(vendor, renderer, os_family, cpu_arch)
+        {
+            return matched;
         }
     }
     dataset::default_gpu_for(os_family, cpu_arch)

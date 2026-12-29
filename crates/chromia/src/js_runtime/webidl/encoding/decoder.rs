@@ -5,8 +5,8 @@ use std::cell::Cell;
 use deno_core::v8;
 
 use crate::js_runtime::webidl::builder::{
-    get_opt_bool, require_construct_call, throw_range_error, throw_type_error, to_rust_string,
-    v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_opt_bool, require_construct_call, throw_range_error, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -138,10 +138,10 @@ fn text_decoder_get_encoding<'s>(
         InterfaceId::TextDecoder,
         |s| s.kind.canonical_name(),
     );
-    if let Some(enc) = name {
-        if let Some(s) = v8_str(scope, enc) {
-            rv.set(s.into());
-        }
+    if let Some(enc) = name
+        && let Some(s) = v8_str(scope, enc)
+    {
+        rv.set(s.into());
     }
 }
 
@@ -193,11 +193,11 @@ fn extract_buffer_source(scope: &mut v8::PinScope, val: v8::Local<v8::Value>) ->
     if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(val) {
         let len = ab.byte_length();
         let mut out = vec![0u8; len];
-        if len > 0 {
-            if let Some(u8view) = v8::Uint8Array::new(scope, ab, 0, len) {
-                let copied = u8view.copy_contents(&mut out);
-                out.truncate(copied);
-            }
+        if len > 0
+            && let Some(u8view) = v8::Uint8Array::new(scope, ab, 0, len)
+        {
+            let copied = u8view.copy_contents(&mut out);
+            out.truncate(copied);
         }
         return Some(out);
     }
@@ -305,13 +305,12 @@ fn decode_utf16(
     // If streaming and the last complete u16 is a dangling lead surrogate, defer
     // its 2 bytes PLUS any trailing odd byte so it can pair cleanly across chunks.
     let mut deferred_tail_start: Option<usize> = None;
-    if stream {
-        if let Some(&last) = units.last() {
-            if (0xD800..=0xDBFF).contains(&last) {
-                units.pop();
-                deferred_tail_start = Some(pair_bytes - 2);
-            }
-        }
+    if stream
+        && let Some(&last) = units.last()
+        && (0xD800..=0xDBFF).contains(&last)
+    {
+        units.pop();
+        deferred_tail_start = Some(pair_bytes - 2);
     }
 
     let mut out = String::with_capacity(units.len());

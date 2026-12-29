@@ -11,15 +11,14 @@ use crate::js_runtime::webidl::builder::{
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::stealth::{DeviceClass, StealthProfile};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 use std::collections::HashMap;
 
 /// Maximum elements accepted when converting a JS iterable to a WebIDL sequence.
 const MAX_SEQUENCE_LEN: usize = 10_000;
 
 /// Default Chrome 160 Windows User-Agent used when no stealth profile is loaded.
-pub(super) const DEFAULT_USER_AGENT: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+pub(super) const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
      (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36";
 
 /// Execute `f` with an immutable reference to the active [`StealthProfile`]
@@ -262,10 +261,10 @@ pub(super) fn get_event_handler<'s>(
     this: v8::Local<v8::Object>,
     priv_key: &str,
 ) -> v8::Local<'s, v8::Value> {
-    if let Some(v) = get_private(scope, this, priv_key) {
-        if v.is_function() {
-            return v;
-        }
+    if let Some(v) = get_private(scope, this, priv_key)
+        && v.is_function()
+    {
+        return v;
     }
     v8::null(scope).into()
 }

@@ -1,8 +1,8 @@
 //! Query and collection helpers for native V8 `Document` (Wave 3B).
 
 use super::super::arena_ops::{
-    child_element_ids, find_element_by_id_in_root, get_attr, query_selector_in_root, with_dom,
-    SVG_NS,
+    SVG_NS, child_element_ids, find_element_by_id_in_root, get_attr, query_selector_in_root,
+    with_dom,
 };
 use super::super::wrapper::{try_node_id, wrap_node};
 use super::require_doc_id;
@@ -40,10 +40,10 @@ fn collect_elements_matching(
         let Some(node) = dom.get(nid) else {
             continue;
         };
-        if let Some(el) = node.as_element() {
-            if pred(el) {
-                out.push(nid.to_raw());
-            }
+        if let Some(el) = node.as_element()
+            && pred(el)
+        {
+            out.push(nid.to_raw());
         }
         let mut child = node.last_child;
         while let Some(cid) = child {
@@ -164,11 +164,7 @@ pub(crate) fn doc_get_elements_by_tag_name_ns<'s>(
         let Some(s) = to_rust_string(scope, ns_arg) else {
             return;
         };
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
-        }
+        if s.is_empty() { None } else { Some(s) }
     };
     let Some(local) = to_rust_string(scope, args.get(1)) else {
         return;
@@ -296,7 +292,9 @@ pub(crate) fn doc_query_selector<'s>(
         },
         Some(Err(err)) => throw_dom_exception(
             scope,
-            &format!("Failed to execute 'querySelector' on 'Document': '{sel}' is not a valid selector ({err})."),
+            &format!(
+                "Failed to execute 'querySelector' on 'Document': '{sel}' is not a valid selector ({err})."
+            ),
             "SyntaxError",
         ),
         None => rv.set_null(),
@@ -332,7 +330,9 @@ pub(crate) fn doc_query_selector_all<'s>(
         }
         Some(Err(err)) => throw_dom_exception(
             scope,
-            &format!("Failed to execute 'querySelectorAll' on 'Document': '{sel}' is not a valid selector ({err})."),
+            &format!(
+                "Failed to execute 'querySelectorAll' on 'Document': '{sel}' is not a valid selector ({err})."
+            ),
             "SyntaxError",
         ),
         None => {
@@ -596,11 +596,11 @@ pub(crate) fn doc_get_all<'s>(
     if require_doc_id(scope, this).is_none() {
         return;
     }
-    if let Some(existing) = get_private(scope, this, PRIV_DOC_ALL) {
-        if !existing.is_undefined() {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, this, PRIV_DOC_ALL)
+        && !existing.is_undefined()
+    {
+        rv.set(existing);
+        return;
     }
     let obj = v8::Object::new(scope);
     let data: v8::Local<v8::Value> = this.into();

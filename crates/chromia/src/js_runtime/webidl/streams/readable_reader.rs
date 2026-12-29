@@ -6,14 +6,14 @@ use super::queuing::{
     reject_type_error,
 };
 use super::readable::{
-    call_pull_if_needed, close_stream_now, get_private_obj, get_stream_state, push_read_req,
-    readable_cancel, reject_all_pending_reads, shift_chunk, ReaderKind, StreamState,
     PRIV_RDR_CLOSED_DEFERRED, PRIV_RDR_CLOSED_PROMISE, PRIV_RDR_STREAM, PRIV_RS_READER,
-    PRIV_RS_STORED_ERROR,
+    PRIV_RS_STORED_ERROR, ReaderKind, StreamState, call_pull_if_needed, close_stream_now,
+    get_private_obj, get_stream_state, push_read_req, readable_cancel, reject_all_pending_reads,
+    shift_chunk,
 };
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, make_rejected_promise, make_resolved_promise,
-    require_construct_call, set_private, throw_type_error, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, make_rejected_promise, make_resolved_promise,
+    require_construct_call, set_private, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -31,11 +31,11 @@ pub(super) fn init_reader_closed_promise(
     let state = rc.borrow().state;
     match state {
         StreamState::Readable => {
-            if let Some(def) = make_deferred(scope) {
-                if let Some(p) = deferred_promise(scope, def.into()) {
-                    set_private(scope, reader, PRIV_RDR_CLOSED_DEFERRED, def.into());
-                    set_private(scope, reader, PRIV_RDR_CLOSED_PROMISE, p.into());
-                }
+            if let Some(def) = make_deferred(scope)
+                && let Some(p) = deferred_promise(scope, def.into())
+            {
+                set_private(scope, reader, PRIV_RDR_CLOSED_DEFERRED, def.into());
+                set_private(scope, reader, PRIV_RDR_CLOSED_PROMISE, p.into());
             }
         }
         StreamState::Closed => {
@@ -75,14 +75,13 @@ pub(super) fn release_reader_lock(scope: &mut v8::PinScope, reader: v8::Local<v8
     delete_private(scope, stream, PRIV_RS_READER);
     delete_private(scope, reader, PRIV_RDR_STREAM);
 
-    if was_readable {
-        if let Some(def) =
+    if was_readable
+        && let Some(def) =
             get_private(scope, reader, PRIV_RDR_CLOSED_DEFERRED).filter(|v| v.is_array())
-        {
-            delete_private(scope, reader, PRIV_RDR_CLOSED_DEFERRED);
-            reject_deferred(scope, def, release_err, true);
-            return;
-        }
+    {
+        delete_private(scope, reader, PRIV_RDR_CLOSED_DEFERRED);
+        reject_deferred(scope, def, release_err, true);
+        return;
     }
 
     delete_private(scope, reader, PRIV_RDR_CLOSED_DEFERRED);

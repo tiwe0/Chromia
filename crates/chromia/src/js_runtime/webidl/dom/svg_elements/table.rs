@@ -16,8 +16,8 @@ use super::constants::{
 };
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{
-    get_private, make_rejected_promise, make_resolved_promise, set_private, v8_str,
-    InterfaceBuilder, ReflectAttr,
+    InterfaceBuilder, ReflectAttr, get_private, make_rejected_promise, make_resolved_promise,
+    set_private, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 

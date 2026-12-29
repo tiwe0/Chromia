@@ -4,14 +4,14 @@
 //! `scrollIntoView`, `checkVisibility`, `animate`, `getAnimations`), plus
 //! shared layout metrics exported for `HTMLElement` & `SVGElement`.
 
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 use super::arena_ops::{with_dom, with_dom_state_mut};
 use super::wrapper::{get_scroll, set_scroll, try_node_id};
-use crate::dom::node::NodeData;
 use crate::dom::NodeId;
+use crate::dom::node::NodeData;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
-use crate::js_runtime::state::{root_document_id, DomState};
+use crate::js_runtime::state::{DomState, root_document_id};
 use crate::js_runtime::webidl::builder::{
     get_prop, make_resolved_promise, try_get_opt_f64, v8_str,
 };
@@ -308,10 +308,9 @@ fn parse_scroll_args(
     let first = args.get(0);
     if first.is_object() && !first.is_null() {
         let obj = v8::Local::<v8::Object>::try_from(first).ok()?;
-        let left =
-            try_get_opt_f64(scope, obj, "left")
-                .ok()?
-                .map(|n| if n.is_finite() { n } else { 0.0 });
+        let left = try_get_opt_f64(scope, obj, "left")
+            .ok()?
+            .map(|n| if n.is_finite() { n } else { 0.0 });
         let top = try_get_opt_f64(scope, obj, "top")
             .ok()?
             .map(|n| if n.is_finite() { n } else { 0.0 });
@@ -396,10 +395,10 @@ pub(super) fn el_animate<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let obj = v8::Object::new(scope);
-    if let Some(p) = make_resolved_promise(scope, obj.into()) {
-        if let Some(k) = v8_str(scope, "finished") {
-            let _ = obj.set(scope, k.into(), p.into());
-        }
+    if let Some(p) = make_resolved_promise(scope, obj.into())
+        && let Some(k) = v8_str(scope, "finished")
+    {
+        let _ = obj.set(scope, k.into(), p.into());
     }
     for name in ["cancel", "play", "pause", "finish"] {
         if let (Some(k), Some(f)) = (

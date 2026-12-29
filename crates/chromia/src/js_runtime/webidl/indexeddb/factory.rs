@@ -1,24 +1,24 @@
 //! Native V8 `IDBFactory` (`InterfaceId::IdbFactory`), `globalThis.indexedDB`
 //! accessor, and non-enumerable `__exportIndexedDB` / `__importIndexedDB` hooks.
 
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 use super::database::{clear_versionchange_link, new_database};
 use super::key::v8_to_idb_key;
 use super::request::{
-    deliver_error_now, new_request, new_version_change_event, IdbRequestState, PendingOp,
-    ReadyState, PRIV_REQ_RESULT, PRIV_REQ_TX,
+    IdbRequestState, PRIV_REQ_RESULT, PRIV_REQ_TX, PendingOp, ReadyState, deliver_error_now,
+    new_request, new_version_change_event,
 };
 use super::state::{
-    export_state, import_state, with_idb, with_idb_mut, DatabaseData, MAX_DATABASES,
+    DatabaseData, MAX_DATABASES, export_state, import_state, with_idb, with_idb_mut,
 };
 use super::transaction::{
     complete_transaction_now, is_tx_aborted, new_versionchange_tx, tx_has_pending,
 };
 use super::value_codec::{dispatch_trusted_event, schedule_microtask};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, get_prop, make_resolved_promise, set_private, throw_type_error,
-    to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, get_prop, make_resolved_promise, set_private,
+    throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::events::dispatch_event_on;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -168,10 +168,10 @@ fn upgrade_finish_microtask_cb<'s>(
             return;
         }
         let aborted = is_tx_aborted(scope, tx_obj);
-        if let Some(db_val) = get_private(scope, req, PRIV_REQ_RESULT) {
-            if let Ok(db_obj) = v8::Local::<v8::Object>::try_from(db_val) {
-                clear_versionchange_link(scope, db_obj);
-            }
+        if let Some(db_val) = get_private(scope, req, PRIV_REQ_RESULT)
+            && let Ok(db_obj) = v8::Local::<v8::Object>::try_from(db_val)
+        {
+            clear_versionchange_link(scope, db_obj);
         }
         delete_private(scope, req, PRIV_REQ_TX);
         if aborted {
@@ -362,11 +362,11 @@ fn global_get_indexeddb<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_WIN_INDEXEDDB) {
-        if WebIdlStore::is_instance(scope, existing, InterfaceId::IdbFactory) {
-            rv.set(existing);
-            return;
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_WIN_INDEXEDDB)
+        && WebIdlStore::is_instance(scope, existing, InterfaceId::IdbFactory)
+    {
+        rv.set(existing);
+        return;
     }
     if let Some(factory) =
         WebIdlStore::new_instance(scope, InterfaceId::IdbFactory, IdbFactoryState)

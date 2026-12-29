@@ -1,8 +1,8 @@
 use crate::css_parser::ast::{Block, ComponentValue, Rule};
 use crate::css_parser::token::TokenKind;
-use crate::dom::node::{NodeData, NodeId};
 use crate::dom::Dom;
-use crate::js_runtime::webidl::cssom::media_query::{eval_media_query_with_env, MediaEnv};
+use crate::dom::node::{NodeData, NodeId};
+use crate::js_runtime::webidl::cssom::media_query::{MediaEnv, eval_media_query_with_env};
 use crate::layout::{LayoutEngine, Viewport};
 use std::collections::HashMap;
 #[cfg(feature = "debug")]
@@ -190,13 +190,14 @@ impl DomState {
     /// (including matching `@media` blocks and live `<style>` elements) scoped
     /// strictly to `root_doc`.
     pub(crate) fn ensure_doc_rules(&mut self, root_doc: NodeId, media_env: &MediaEnv) {
-        let gen = self.layout_engine.generation();
+        let generation = self.layout_engine.generation();
         let media_sig = media_env.cache_key();
         let key = root_doc.to_raw();
-        if let Some((cached_gen, cached_sig, _)) = self.doc_rules_cache.get(&key) {
-            if *cached_gen == gen && *cached_sig == media_sig {
-                return;
-            }
+        if let Some((cached_gen, cached_sig, _)) = self.doc_rules_cache.get(&key)
+            && *cached_gen == generation
+            && *cached_sig == media_sig
+        {
+            return;
         }
         let mut rules = Vec::new();
         if root_doc == NodeId::DOCUMENT {
@@ -205,14 +206,16 @@ impl DomState {
             }
         }
         for (_, media_attr, css_text) in self.dynamic_doc_style_elements(root_doc) {
-            if let Some(m) = media_attr.as_deref() {
-                if !m.trim().is_empty() && !eval_media_query_with_env(media_env, m) {
-                    continue;
-                }
+            if let Some(m) = media_attr.as_deref()
+                && !m.trim().is_empty()
+                && !eval_media_query_with_env(media_env, m)
+            {
+                continue;
             }
             parse_css_rules_into(&css_text, media_env, &mut rules);
         }
-        self.doc_rules_cache.insert(key, (gen, media_sig, rules));
+        self.doc_rules_cache
+            .insert(key, (generation, media_sig, rules));
     }
 
     pub fn with_base_url(mut self, url: url::Url) -> Self {
@@ -468,15 +471,15 @@ fn collect_rules_recursive(
             Rule::At(at) => {
                 if at.name.eq_ignore_ascii_case("media") {
                     let prelude = component_values_to_css(&at.prelude);
-                    if eval_media_query_with_env(media_env, &prelude) {
-                        if let Some(Block::RuleList(inner)) = &at.block {
-                            collect_rules_recursive(inner, media_env, out, depth + 1);
-                        }
-                    }
-                } else if at.name.eq_ignore_ascii_case("layer") {
-                    if let Some(Block::RuleList(inner)) = &at.block {
+                    if eval_media_query_with_env(media_env, &prelude)
+                        && let Some(Block::RuleList(inner)) = &at.block
+                    {
                         collect_rules_recursive(inner, media_env, out, depth + 1);
                     }
+                } else if at.name.eq_ignore_ascii_case("layer")
+                    && let Some(Block::RuleList(inner)) = &at.block
+                {
+                    collect_rules_recursive(inner, media_env, out, depth + 1);
                 }
             }
         }

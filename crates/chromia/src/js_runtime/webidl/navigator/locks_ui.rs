@@ -8,7 +8,7 @@ use super::shared::{
     event_handler_cbs, reject_dom_error, reject_type_error, resolve_undef, resolve_val,
 };
 use crate::js_runtime::webidl::builder::{
-    make_rejected_promise, to_rust_string, try_get_opt_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, make_rejected_promise, to_rust_string, try_get_opt_string, v8_str,
 };
 use crate::js_runtime::webidl::geometry::new_dom_rect;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -149,10 +149,10 @@ fn lm_request<'s>(
         v8::tc_scope!(let tc, scope);
         let s = to_rust_string(tc, args.get(0));
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }
@@ -166,10 +166,10 @@ fn lm_request<'s>(
             v8::tc_scope!(let tc, scope);
             let mv = try_get_opt_string(tc, opts, "mode");
             if tc.has_caught() {
-                if let Some(exc) = tc.exception() {
-                    if let Some(p) = make_rejected_promise(tc, exc) {
-                        rv.set(p.into());
-                    }
+                if let Some(exc) = tc.exception()
+                    && let Some(p) = make_rejected_promise(tc, exc)
+                {
+                    rv.set(p.into());
                 }
                 return;
             }
@@ -281,10 +281,10 @@ fn wl_request<'s>(
             v8::tc_scope!(let tc, scope);
             let s = to_rust_string(tc, args.get(0));
             if tc.has_caught() {
-                if let Some(exc) = tc.exception() {
-                    if let Some(p) = make_rejected_promise(tc, exc) {
-                        rv.set(p.into());
-                    }
+                if let Some(exc) = tc.exception()
+                    && let Some(p) = make_rejected_promise(tc, exc)
+                {
+                    rv.set(p.into());
                 }
                 return;
             }
@@ -308,10 +308,9 @@ fn wl_request<'s>(
         WakeLockSentinelState {
             released: Cell::new(false),
         },
-    ) {
-        if let Some(p) = resolve_val(scope, sentinel.into()) {
-            rv.set(p.into());
-        }
+    ) && let Some(p) = resolve_val(scope, sentinel.into())
+    {
+        rv.set(p.into());
     }
 }
 
@@ -502,10 +501,10 @@ fn login_set_status<'s>(
         v8::tc_scope!(let tc, scope);
         let s = to_rust_string(tc, args.get(0));
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }
@@ -514,7 +513,9 @@ fn login_set_status<'s>(
     if status != "logged-in" && status != "logged-out" {
         if let Some(p) = reject_type_error(
             scope,
-            &format!("Failed to execute 'setStatus' on 'NavigatorLogin': Invalid LoginStatus '{status}'."),
+            &format!(
+                "Failed to execute 'setStatus' on 'NavigatorLogin': Invalid LoginStatus '{status}'."
+            ),
         ) {
             rv.set(p.into());
         }

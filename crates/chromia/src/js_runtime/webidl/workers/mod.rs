@@ -123,12 +123,12 @@ pub(super) fn resolve_worker_url(scope: &mut v8::PinScope, raw: &str) -> String 
         return raw.to_string();
     }
     let base = current_location_href(scope);
-    if !base.is_empty() && base != "about:blank" {
-        if let Ok(b) = url::Url::parse(&base) {
-            if let Ok(u) = b.join(raw) {
-                return u.into();
-            }
-        }
+    if !base.is_empty()
+        && base != "about:blank"
+        && let Ok(b) = url::Url::parse(&base)
+        && let Ok(u) = b.join(raw)
+    {
+        return u.into();
     }
     url::Url::parse(raw)
         .map(String::from)
@@ -140,14 +140,14 @@ fn percent_decode(input: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(v) = u8::from_str_radix(hex, 16) {
-                    out.push(v);
-                    i += 3;
-                    continue;
-                }
-            }
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(v) = u8::from_str_radix(hex, 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;
@@ -212,18 +212,18 @@ pub(super) fn resolve_worker_script(scope: &mut v8::PinScope, url_str: &str) -> 
         }
         return decoded;
     }
-    if url_str.starts_with("http://") || url_str.starts_with("https://") {
-        if let (Some(op), Some(u)) = (
+    if (url_str.starts_with("http://") || url_str.starts_with("https://"))
+        && let (Some(op), Some(u)) = (
             WebIdlStore::get_captured_fn(scope, OP_WORKER_SYNC_FETCH),
             v8_str(scope, url_str),
-        ) {
-            v8::tc_scope!(let tc, scope);
-            return op
-                .call(tc, recv, &[u.into()])
-                .filter(|v| v.is_string())
-                .map(|v| v.to_rust_string_lossy(tc))
-                .unwrap_or_default();
-        }
+        )
+    {
+        v8::tc_scope!(let tc, scope);
+        return op
+            .call(tc, recv, &[u.into()])
+            .filter(|v| v.is_string())
+            .map(|v| v.to_rust_string_lossy(tc))
+            .unwrap_or_default();
     }
     String::new()
 }
@@ -252,9 +252,9 @@ pub(super) fn validate_transfer_arg(
             Some(a)
         } else {
             throw_type_error(
-                    scope,
-                    "Failed to execute 'postMessage': Failed to read the 'transfer' property: The provided value cannot be converted to a sequence.",
-                );
+                scope,
+                "Failed to execute 'postMessage': Failed to read the 'transfer' property: The provided value cannot be converted to a sequence.",
+            );
             return false;
         }
     } else {

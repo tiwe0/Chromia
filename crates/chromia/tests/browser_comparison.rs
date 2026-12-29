@@ -17,7 +17,7 @@
 //! ```
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -178,10 +178,10 @@ impl CdpClient {
                 Ok(Some(Ok(Message::Text(text)))) => text,
                 _ => break,
             };
-            if let Ok(val) = serde_json::from_str::<Value>(&msg) {
-                if val.get("method").and_then(|v| v.as_str()) == Some(event_name) {
-                    return;
-                }
+            if let Ok(val) = serde_json::from_str::<Value>(&msg)
+                && val.get("method").and_then(|v| v.as_str()) == Some(event_name)
+            {
+                return;
             }
         }
     }
@@ -243,35 +243,33 @@ const LIGHTPANDA_PORT: u16 = 9223;
 async fn discover_ws_url(port: u16) -> Option<String> {
     // Try /json/list first (Chrome returns page targets with webSocketDebuggerUrl)
     let http_url = format!("http://127.0.0.1:{}/json/list", port);
-    if let Ok(resp) = reqwest_get(&http_url).await {
-        if let Ok(list) = serde_json::from_str::<Value>(&resp) {
-            if let Some(targets) = list.as_array() {
-                // Find first "page" type target
-                for target in targets {
-                    if target["type"].as_str() == Some("page") {
-                        if let Some(ws) = target["webSocketDebuggerUrl"].as_str() {
-                            return Some(ws.to_string());
-                        }
-                    }
-                }
-                // No page target — try first target
-                if let Some(first) = targets.first() {
-                    if let Some(ws) = first["webSocketDebuggerUrl"].as_str() {
-                        return Some(ws.to_string());
-                    }
-                }
+    if let Ok(resp) = reqwest_get(&http_url).await
+        && let Ok(list) = serde_json::from_str::<Value>(&resp)
+        && let Some(targets) = list.as_array()
+    {
+        // Find first "page" type target
+        for target in targets {
+            if target["type"].as_str() == Some("page")
+                && let Some(ws) = target["webSocketDebuggerUrl"].as_str()
+            {
+                return Some(ws.to_string());
             }
+        }
+        // No page target — try first target
+        if let Some(first) = targets.first()
+            && let Some(ws) = first["webSocketDebuggerUrl"].as_str()
+        {
+            return Some(ws.to_string());
         }
     }
 
     // Try /json/version (has a browser-level webSocketDebuggerUrl)
     let http_url = format!("http://127.0.0.1:{}/json/version", port);
-    if let Ok(resp) = reqwest_get(&http_url).await {
-        if let Ok(ver) = serde_json::from_str::<Value>(&resp) {
-            if let Some(ws) = ver["webSocketDebuggerUrl"].as_str() {
-                return Some(ws.to_string());
-            }
-        }
+    if let Ok(resp) = reqwest_get(&http_url).await
+        && let Ok(ver) = serde_json::from_str::<Value>(&resp)
+        && let Some(ws) = ver["webSocketDebuggerUrl"].as_str()
+    {
+        return Some(ws.to_string());
     }
 
     // Fallback: plain ws://host:port (works for chromia and Lightpanda)
@@ -2156,11 +2154,7 @@ async fn compare_resource_usage() {
                 total_kb += get_rss_kb(pid).unwrap_or(0);
             }
         }
-        if total_kb > 0 {
-            Some(total_kb)
-        } else {
-            None
-        }
+        if total_kb > 0 { Some(total_kb) } else { None }
     }
 
     println!(
@@ -2417,52 +2411,50 @@ async fn compare_quic_support() {
     }
 
     // Chrome — check QUIC via CDP
-    if is_port_open(CHROME_PORT).await {
-        if let Ok(mut client) =
+    if is_port_open(CHROME_PORT).await
+        && let Ok(mut client) =
             connect_browser(&discover_ws_url(CHROME_PORT).await.unwrap(), "chrome").await
-        {
-            let _ = client.send("Page.enable", json!({})).await;
-            let _ = client.send("Runtime.enable", json!({})).await;
-            let start = Instant::now();
-            client
-                .navigate_and_wait("https://www.google.com/", 10_000)
-                .await;
-            let proto = client.send("Runtime.evaluate", json!({
+    {
+        let _ = client.send("Page.enable", json!({})).await;
+        let _ = client.send("Runtime.enable", json!({})).await;
+        let start = Instant::now();
+        client
+            .navigate_and_wait("https://www.google.com/", 10_000)
+            .await;
+        let proto = client.send("Runtime.evaluate", json!({
                 "expression": "performance.getEntriesByType('navigation')[0]?.nextHopProtocol || 'unknown'"
             })).await.map(|v| extract_value(&v)).unwrap_or("?".into());
-            let elapsed = start.elapsed();
-            println!(
-                "{:<20} {:<40} {:>8.0?} protocol={}",
-                "chrome", "google.com (navigation)", elapsed, proto
-            );
-            client.close().await;
-        }
+        let elapsed = start.elapsed();
+        println!(
+            "{:<20} {:<40} {:>8.0?} protocol={}",
+            "chrome", "google.com (navigation)", elapsed, proto
+        );
+        client.close().await;
     }
 
     // Lightpanda
-    if is_port_open(LIGHTPANDA_PORT).await {
-        if let Ok(mut client) = connect_browser(
+    if is_port_open(LIGHTPANDA_PORT).await
+        && let Ok(mut client) = connect_browser(
             &discover_ws_url(LIGHTPANDA_PORT).await.unwrap(),
             "lightpanda",
         )
         .await
-        {
-            let _ = client.send("Page.enable", json!({})).await;
-            let _ = client.send("Runtime.enable", json!({})).await;
-            let start = Instant::now();
-            client
-                .navigate_and_wait("https://www.google.com/", 10_000)
-                .await;
-            let proto = client.send("Runtime.evaluate", json!({
+    {
+        let _ = client.send("Page.enable", json!({})).await;
+        let _ = client.send("Runtime.enable", json!({})).await;
+        let start = Instant::now();
+        client
+            .navigate_and_wait("https://www.google.com/", 10_000)
+            .await;
+        let proto = client.send("Runtime.evaluate", json!({
                 "expression": "performance.getEntriesByType('navigation')[0]?.nextHopProtocol || 'unknown'"
             })).await.map(|v| extract_value(&v)).unwrap_or("?".into());
-            let elapsed = start.elapsed();
-            println!(
-                "{:<20} {:<40} {:>8.0?} protocol={}",
-                "lightpanda", "google.com (navigation)", elapsed, proto
-            );
-            client.close().await;
-        }
+        let elapsed = start.elapsed();
+        println!(
+            "{:<20} {:<40} {:>8.0?} protocol={}",
+            "lightpanda", "google.com (navigation)", elapsed, proto
+        );
+        client.close().await;
     }
 
     println!("{}", sep);
@@ -2629,66 +2621,64 @@ async fn compare_websocket_support() {
     }
 
     // Chrome — navigate to about:blank first to ensure JS context exists
-    if is_port_open(CHROME_PORT).await {
-        if let Ok(mut client) =
+    if is_port_open(CHROME_PORT).await
+        && let Ok(mut client) =
             connect_browser(&discover_ws_url(CHROME_PORT).await.unwrap(), "chrome").await
-        {
-            let _ = client.send("Page.enable", json!({})).await;
-            let _ = client.send("Runtime.enable", json!({})).await;
-            client.navigate_and_wait("about:blank", 5_000).await;
-            for (expr, expected) in &checks {
-                let start = Instant::now();
-                let result = client
-                    .send("Runtime.evaluate", json!({"expression": expr}))
-                    .await
-                    .map(|v| extract_value(&v))
-                    .unwrap_or("?".into());
-                let elapsed = start.elapsed();
-                let pass = result == *expected;
-                println!(
-                    "{:<20} {:<40} {:>8.0?} {} (got={})",
-                    "chrome",
-                    expr,
-                    elapsed,
-                    if pass { "PASS" } else { "FAIL" },
-                    result
-                );
-            }
-            client.close().await;
+    {
+        let _ = client.send("Page.enable", json!({})).await;
+        let _ = client.send("Runtime.enable", json!({})).await;
+        client.navigate_and_wait("about:blank", 5_000).await;
+        for (expr, expected) in &checks {
+            let start = Instant::now();
+            let result = client
+                .send("Runtime.evaluate", json!({"expression": expr}))
+                .await
+                .map(|v| extract_value(&v))
+                .unwrap_or("?".into());
+            let elapsed = start.elapsed();
+            let pass = result == *expected;
+            println!(
+                "{:<20} {:<40} {:>8.0?} {} (got={})",
+                "chrome",
+                expr,
+                elapsed,
+                if pass { "PASS" } else { "FAIL" },
+                result
+            );
         }
+        client.close().await;
     }
 
     // Lightpanda
-    if is_port_open(LIGHTPANDA_PORT).await {
-        if let Ok(mut client) = connect_browser(
+    if is_port_open(LIGHTPANDA_PORT).await
+        && let Ok(mut client) = connect_browser(
             &discover_ws_url(LIGHTPANDA_PORT).await.unwrap(),
             "lightpanda",
         )
         .await
-        {
-            let _ = client.send("Page.enable", json!({})).await;
-            let _ = client.send("Runtime.enable", json!({})).await;
-            client.navigate_and_wait("about:blank", 5_000).await;
-            for (expr, expected) in &checks {
-                let start = Instant::now();
-                let result = client
-                    .send("Runtime.evaluate", json!({"expression": expr}))
-                    .await
-                    .map(|v| extract_value(&v))
-                    .unwrap_or("?".into());
-                let elapsed = start.elapsed();
-                let pass = result == *expected;
-                println!(
-                    "{:<20} {:<40} {:>8.0?} {} (got={})",
-                    "lightpanda",
-                    expr,
-                    elapsed,
-                    if pass { "PASS" } else { "FAIL" },
-                    result
-                );
-            }
-            client.close().await;
+    {
+        let _ = client.send("Page.enable", json!({})).await;
+        let _ = client.send("Runtime.enable", json!({})).await;
+        client.navigate_and_wait("about:blank", 5_000).await;
+        for (expr, expected) in &checks {
+            let start = Instant::now();
+            let result = client
+                .send("Runtime.evaluate", json!({"expression": expr}))
+                .await
+                .map(|v| extract_value(&v))
+                .unwrap_or("?".into());
+            let elapsed = start.elapsed();
+            let pass = result == *expected;
+            println!(
+                "{:<20} {:<40} {:>8.0?} {} (got={})",
+                "lightpanda",
+                expr,
+                elapsed,
+                if pass { "PASS" } else { "FAIL" },
+                result
+            );
         }
+        client.close().await;
     }
 
     println!("{}", sep);

@@ -32,7 +32,7 @@ pub use ast::*;
 pub use error::ParseError;
 pub use parser::Parser;
 pub use source::SourceLocation;
-pub use token::{resolve_escapes, Token, TokenKind};
+pub use token::{Token, TokenKind, resolve_escapes};
 pub use tokenizer::Tokenizer;
 
 /// Parse a complete CSS stylesheet.

@@ -36,7 +36,7 @@ mod script_runner;
 pub mod stylesheet_collector;
 
 pub use challenge::{ChallengeKind, ChallengeSolver, SolveOutcome};
-pub use classify::{engine_classify, EngineClass};
+pub use classify::{EngineClass, engine_classify};
 pub use page::{ChallengeVerdict, Page};
 #[cfg(feature = "debug")]
 pub use page_diagnostics::{
@@ -51,6 +51,6 @@ pub use profile_store::{
     ProfileStorageBackend, ProfileStoreError,
 };
 pub use tab_context::{
-    CrossTabEvent, SharedBrowserContext, TabContextBinding, TabHostCallbacks, TabId, TabInbox,
-    WindowOpenRequest, DEFAULT_MAX_TABS,
+    CrossTabEvent, DEFAULT_MAX_TABS, SharedBrowserContext, TabContextBinding, TabHostCallbacks,
+    TabId, TabInbox, WindowOpenRequest,
 };

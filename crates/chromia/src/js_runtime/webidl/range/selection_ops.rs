@@ -15,7 +15,7 @@ use super::dom_helpers::{
 };
 use super::range_dom::{delete_range_contents, range_to_string_rust};
 use super::selection::{
-    active_range, clear_selection, read_anchor_focus, set_selection_range, SelectionDirection,
+    SelectionDirection, active_range, clear_selection, read_anchor_focus, set_selection_range,
 };
 use crate::js_runtime::webidl::builder::{throw_dom_exception, throw_type_error, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -35,11 +35,11 @@ pub(super) fn sel_get_range_at<'s>(
     let Ok(idx) = to_webidl_u32(scope, args.get(0)) else {
         return;
     };
-    if idx == 0 {
-        if let Some(range) = active_range(scope, args.this()) {
-            rv.set(range.into());
-            return;
-        }
+    if idx == 0
+        && let Some(range) = active_range(scope, args.this())
+    {
+        rv.set(range.into());
+        return;
     }
     throw_dom_exception(
         scope,
@@ -95,11 +95,11 @@ pub(super) fn sel_remove_range<'s>(
         return;
     }
     let this = args.this();
-    if let Some(cur) = active_range(scope, this) {
-        if v8::Local::<v8::Value>::from(cur) == val {
-            clear_selection(scope, this);
-            return;
-        }
+    if let Some(cur) = active_range(scope, this)
+        && v8::Local::<v8::Value>::from(cur) == val
+    {
+        clear_selection(scope, this);
+        return;
     }
     throw_dom_exception(
         scope,
@@ -445,20 +445,19 @@ pub(super) fn sel_get_composed_ranges<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(range) = active_range(scope, args.this()) {
-        if let Some(ep) = read_endpoints(scope, range) {
-            if let Some(sr) = new_static_range(
-                scope,
-                ep.start_node,
-                ep.start_offset,
-                ep.end_node,
-                ep.end_offset,
-            ) {
-                let arr = v8::Array::new_with_elements(scope, &[sr.into()]);
-                rv.set(arr.into());
-                return;
-            }
-        }
+    if let Some(range) = active_range(scope, args.this())
+        && let Some(ep) = read_endpoints(scope, range)
+        && let Some(sr) = new_static_range(
+            scope,
+            ep.start_node,
+            ep.start_offset,
+            ep.end_node,
+            ep.end_offset,
+        )
+    {
+        let arr = v8::Array::new_with_elements(scope, &[sr.into()]);
+        rv.set(arr.into());
+        return;
     }
     rv.set(v8::Array::new(scope, 0).into());
 }

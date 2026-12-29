@@ -9,7 +9,7 @@ use super::validity::{
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::reflect::parse_html_f64;
 use crate::js_runtime::webidl::builder::{
-    throw_type_error, to_rust_string, v8_str, InterfaceBuilder, ReflectAttr,
+    InterfaceBuilder, ReflectAttr, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom, with_dom_mut};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
@@ -295,10 +295,10 @@ fn output_get_type<'s>(
     a: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if try_node_id(s, a.this().into()).is_some() {
-        if let Some(st) = v8_str(s, "output") {
-            rv.set(st.into());
-        }
+    if try_node_id(s, a.this().into()).is_some()
+        && let Some(st) = v8_str(s, "output")
+    {
+        rv.set(st.into());
     }
 }
 

@@ -11,8 +11,8 @@ use super::super::html_element::computed_bounding_rect;
 use super::super::svg_element::require_svg_iface_id;
 use super::super::wrapper::wrap_node;
 use crate::dom::{Dom, NodeId};
-use crate::js_runtime::webidl::builder::{throw_dom_exception, throw_type_error, InterfaceBuilder};
-use crate::js_runtime::webidl::geometry::{new_dom_matrix, new_dom_point, new_dom_rect, Matrix4};
+use crate::js_runtime::webidl::builder::{InterfaceBuilder, throw_dom_exception, throw_type_error};
+use crate::js_runtime::webidl::geometry::{Matrix4, new_dom_matrix, new_dom_point, new_dom_rect};
 use crate::js_runtime::webidl::store::InterfaceId;
 
 // ---------------------------------------------------------------------------
@@ -44,17 +44,18 @@ fn svg_font_size(dom: &Dom, start_id: u32) -> f64 {
         let raw_id = nid.to_raw();
         if let Some(st) = get_attr(dom, raw_id, "style") {
             for part in st.split(';') {
-                if let Some(colon) = part.find(':') {
-                    if part[..colon].trim().eq_ignore_ascii_case("font-size") {
-                        let rhs = part[colon + 1..].trim();
-                        let end = rhs
-                            .find(|c: char| !matches!(c, '0'..='9' | '.'))
-                            .unwrap_or(rhs.len());
-                        if let Ok(v) = rhs[..end].parse::<f64>() {
-                            if v > 0.0 && v.is_finite() {
-                                return v;
-                            }
-                        }
+                if let Some(colon) = part.find(':')
+                    && part[..colon].trim().eq_ignore_ascii_case("font-size")
+                {
+                    let rhs = part[colon + 1..].trim();
+                    let end = rhs
+                        .find(|c: char| !matches!(c, '0'..='9' | '.'))
+                        .unwrap_or(rhs.len());
+                    if let Ok(v) = rhs[..end].parse::<f64>()
+                        && v > 0.0
+                        && v.is_finite()
+                    {
+                        return v;
                     }
                 }
             }
@@ -118,10 +119,10 @@ fn parse_coord_pairs(raw: &str) -> Vec<(f64, f64)> {
                 break;
             }
         }
-        if let Ok(v) = raw[start..i].parse::<f64>() {
-            if v.is_finite() {
-                nums.push(v);
-            }
+        if let Ok(v) = raw[start..i].parse::<f64>()
+            && v.is_finite()
+        {
+            nums.push(v);
         }
     }
     let mut out = Vec::with_capacity(nums.len() / 2);
@@ -214,12 +215,11 @@ fn compute_svg_bbox_dom(dom: &Dom, id: u32, depth: usize) -> Option<(f64, f64, f
         }
         "path" | "polygon" | "polyline" => {
             let attr = if tag == "path" { "d" } else { "points" };
-            if let Some(raw) = get_attr(dom, id, attr) {
-                if let Some(b) = parse_coord_list_bbox(&raw) {
-                    if b.2 > 0.0 || b.3 > 0.0 {
-                        return Some(b);
-                    }
-                }
+            if let Some(raw) = get_attr(dom, id, attr)
+                && let Some(b) = parse_coord_list_bbox(&raw)
+                && (b.2 > 0.0 || b.3 > 0.0)
+            {
+                return Some(b);
             }
         }
         _ => {}
@@ -232,13 +232,13 @@ fn compute_svg_bbox_dom(dom: &Dom, id: u32, depth: usize) -> Option<(f64, f64, f
         let mut max_x = f64::NEG_INFINITY;
         let mut max_y = f64::NEG_INFINITY;
         for cid in kids {
-            if let Some((bx, by, bw, bh)) = compute_svg_bbox_dom(dom, cid, depth + 1) {
-                if bw > 0.0 || bh > 0.0 {
-                    min_x = min_x.min(bx);
-                    min_y = min_y.min(by);
-                    max_x = max_x.max(bx + bw);
-                    max_y = max_y.max(by + bh);
-                }
+            if let Some((bx, by, bw, bh)) = compute_svg_bbox_dom(dom, cid, depth + 1)
+                && (bw > 0.0 || bh > 0.0)
+            {
+                min_x = min_x.min(bx);
+                min_y = min_y.min(by);
+                max_x = max_x.max(bx + bw);
+                max_y = max_y.max(by + bh);
             }
         }
         if min_x.is_finite() {

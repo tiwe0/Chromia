@@ -26,8 +26,8 @@ use crate::net::HttpClient;
 use crate::profile_store::PersistedState;
 
 pub use inbox::{
-    normalize_origin, CrossTabEvent, TabHostCallbacks, TabId, TabInbox, WindowOpenRequest,
-    DEFAULT_MAX_TABS, MAX_CROSS_TAB_PAYLOAD_BYTES, MAX_TABS_CEILING, MAX_TAB_INBOX_EVENTS,
+    CrossTabEvent, DEFAULT_MAX_TABS, MAX_CROSS_TAB_PAYLOAD_BYTES, MAX_TAB_INBOX_EVENTS,
+    MAX_TABS_CEILING, TabHostCallbacks, TabId, TabInbox, WindowOpenRequest, normalize_origin,
 };
 pub(crate) use page_ext::PageRuntimeBuild;
 pub use storage::{SharedIdbStore, SharedLocalStorageStore, StorageSetOutcome};
@@ -163,10 +163,10 @@ impl SharedBrowserContext {
         name: &str,
     ) -> Result<Arc<TabInbox>, usize> {
         let mut guard = self.tabs.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = guard.get(&tab_id) {
-            if !existing.is_closed() {
-                return Ok(Arc::clone(existing));
-            }
+        if let Some(existing) = guard.get(&tab_id)
+            && !existing.is_closed()
+        {
+            return Ok(Arc::clone(existing));
         }
         let open_count = guard.values().filter(|i| !i.is_closed()).count();
         if open_count >= self.max_tabs {

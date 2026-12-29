@@ -9,7 +9,7 @@ use super::shared::{
     try_get_opt_finite_f64, wrap_event_state,
 };
 use crate::js_runtime::webidl::builder::{
-    throw_type_error, try_get_opt_bool, try_get_opt_string, try_get_opt_u32, InterfaceBuilder,
+    InterfaceBuilder, throw_type_error, try_get_opt_bool, try_get_opt_string, try_get_opt_u32,
 };
 use crate::js_runtime::webidl::store::InterfaceId;
 use deno_core::v8;

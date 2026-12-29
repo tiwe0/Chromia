@@ -2,7 +2,7 @@ use chromia::js_runtime::BrowserJsRuntime;
 
 fn create_test_runtime() -> BrowserJsRuntime {
     let dom = chromia::html_parser::parse_html(
-        "<html><head><title>Test</title></head><body><div id=\"main\" class=\"container\"><p>Hello world</p></div></body></html>"
+        "<html><head><title>Test</title></head><body><div id=\"main\" class=\"container\"><p>Hello world</p></div></body></html>",
     );
     BrowserJsRuntime::new(dom)
 }

@@ -7,8 +7,8 @@
 use deno_core::v8;
 
 use super::image_bitmap::{
-    clone_image_bitmap_state, is_image_bitmap_detached, new_image_bitmap, ImageBitmapState,
-    MAX_BITMAP_BYTES, MAX_BITMAP_DIM,
+    ImageBitmapState, MAX_BITMAP_BYTES, MAX_BITMAP_DIM, clone_image_bitmap_state,
+    is_image_bitmap_detached, new_image_bitmap,
 };
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::get_private;
@@ -16,8 +16,8 @@ use crate::js_runtime::webidl::canvas;
 use crate::js_runtime::webidl::crypto;
 use crate::js_runtime::webidl::dom_exception;
 use crate::js_runtime::webidl::geometry::{
-    new_dom_matrix, new_dom_matrix_readonly, new_dom_point, new_dom_point_readonly, new_dom_quad,
-    new_dom_rect, new_dom_rect_readonly, DomPointState, DomRectState, Matrix4,
+    DomPointState, DomRectState, Matrix4, new_dom_matrix, new_dom_matrix_readonly, new_dom_point,
+    new_dom_point_readonly, new_dom_quad, new_dom_rect, new_dom_rect_readonly,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -100,10 +100,10 @@ pub(super) fn is_custom_host_object(
     if object.same_value(global.into()) {
         return true;
     }
-    if let Some(creation_ctx) = object.get_creation_context(scope) {
-        if creation_ctx.global(scope).same_value(object.into()) {
-            return true;
-        }
+    if let Some(creation_ctx) = object.get_creation_context(scope)
+        && creation_ctx.global(scope).same_value(object.into())
+    {
+        return true;
     }
     if WebIdlStore::is_host_event_target(scope, object) {
         return true;
@@ -270,13 +270,12 @@ pub(super) fn write_custom_host_object<'s>(
             }
             if let Some((_, handle_id)) =
                 WebIdlStore::unwrap_handle(scope, object.into(), InterfaceId::ImageBitmap)
+                && let Some(pos) = transfer_bitmap_handles.iter().position(|&h| h == handle_id)
             {
-                if let Some(pos) = transfer_bitmap_handles.iter().position(|&h| h == handle_id) {
-                    ser.write_uint32(HOST_FORMAT_VERSION);
-                    ser.write_uint32(TAG_IMAGE_BITMAP_TRANSFER);
-                    ser.write_uint32(u32::try_from(pos).ok()?);
-                    return Some(true);
-                }
+                ser.write_uint32(HOST_FORMAT_VERSION);
+                ser.write_uint32(TAG_IMAGE_BITMAP_TRANSFER);
+                ser.write_uint32(u32::try_from(pos).ok()?);
+                return Some(true);
             }
             match clone_image_bitmap_state(scope, object.into()) {
                 Ok(Some(st)) => {

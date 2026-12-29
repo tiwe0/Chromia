@@ -6,8 +6,8 @@
 
 use super::{read_now_ms, structured_clone_value, try_get_opt_f64, try_get_prop};
 use crate::js_runtime::webidl::builder::{
-    get_private, require_construct_call, set_private, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, require_construct_call, set_private, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -329,10 +329,10 @@ fn entry_name_get<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(s) = with_entry(scope, &args, |d| d.name.clone()) {
-        if let Some(v) = v8_str(scope, &s) {
-            rv.set(v.into());
-        }
+    if let Some(s) = with_entry(scope, &args, |d| d.name.clone())
+        && let Some(v) = v8_str(scope, &s)
+    {
+        rv.set(v.into());
     }
 }
 
@@ -341,10 +341,10 @@ fn entry_type_get<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(s) = with_entry(scope, &args, |d| d.entry_type.clone()) {
-        if let Some(v) = v8_str(scope, &s) {
-            rv.set(v.into());
-        }
+    if let Some(s) = with_entry(scope, &args, |d| d.entry_type.clone())
+        && let Some(v) = v8_str(scope, &s)
+    {
+        rv.set(v.into());
     }
 }
 

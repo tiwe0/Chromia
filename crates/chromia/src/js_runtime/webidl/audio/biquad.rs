@@ -5,14 +5,14 @@
 use super::buffer::{read_f32_array, write_f32_array};
 use super::context::ContextState;
 use super::nodes::{
-    apply_node_options, require_audio_context, try_get_opt_finite_f64, AudioNodeState, NodeExtra,
-    PRIV_NODE_CONTEXT,
+    AudioNodeState, NodeExtra, PRIV_NODE_CONTEXT, apply_node_options, require_audio_context,
+    try_get_opt_finite_f64,
 };
-use super::param::{new_audio_param, read_param_value, set_param_value_direct, ParamHook};
+use super::param::{ParamHook, new_audio_param, read_param_value, set_param_value_direct};
 use crate::js_runtime::extensions::audio_ext::biquad_frequency_response;
 use crate::js_runtime::webidl::builder::{
-    get_private, require_construct_call, set_private, throw_dom_exception, throw_type_error,
-    to_rust_string, try_get_opt_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, require_construct_call, set_private, throw_dom_exception,
+    throw_type_error, to_rust_string, try_get_opt_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -128,10 +128,10 @@ fn bq_ctor_cb<'s>(
             let Ok(t_opt) = try_get_opt_string(scope, opts, "type") else {
                 return;
             };
-            if let Some(t) = t_opt {
-                if biquad_type_id(&t).is_some() {
-                    filter_type = t;
-                }
+            if let Some(t) = t_opt
+                && biquad_type_id(&t).is_some()
+            {
+                filter_type = t;
             }
             let Some(f) = try_get_opt_finite_f64(scope, opts, "frequency", "BiquadFilterNode")
             else {
@@ -181,15 +181,12 @@ fn bq_type_get<'s>(
         scope,
         args.this().into(),
         InterfaceId::BiquadFilterNode,
-    ) {
-        if let NodeExtra::Biquad {
-            ref filter_type, ..
-        } = rc.borrow().extra
-        {
-            if let Some(s) = v8_str(scope, filter_type) {
-                rv.set(s.into());
-            }
-        }
+    ) && let NodeExtra::Biquad {
+        ref filter_type, ..
+    } = rc.borrow().extra
+        && let Some(s) = v8_str(scope, filter_type)
+    {
+        rv.set(s.into());
     }
 }
 
@@ -208,14 +205,12 @@ fn bq_type_set<'s>(
         scope,
         args.this().into(),
         InterfaceId::BiquadFilterNode,
-    ) {
-        if let NodeExtra::Biquad {
-            ref mut filter_type,
-            ..
-        } = rc.borrow_mut().extra
-        {
-            *filter_type = s;
-        }
+    ) && let NodeExtra::Biquad {
+        ref mut filter_type,
+        ..
+    } = rc.borrow_mut().extra
+    {
+        *filter_type = s;
     }
 }
 

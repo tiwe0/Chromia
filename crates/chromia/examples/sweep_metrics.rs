@@ -92,12 +92,11 @@ struct CategoryStats {
 
 fn self_rss_mb() -> f64 {
     // Read /proc/self/statm — column 2 is RSS in pages.
-    if let Ok(s) = fs::read_to_string("/proc/self/statm") {
-        if let Some(pages) = s.split_whitespace().nth(1) {
-            if let Ok(pages) = pages.parse::<u64>() {
-                return pages as f64 * 4.0 / 1024.0;
-            }
-        }
+    if let Ok(s) = fs::read_to_string("/proc/self/statm")
+        && let Some(pages) = s.split_whitespace().nth(1)
+        && let Ok(pages) = pages.parse::<u64>()
+    {
+        return pages as f64 * 4.0 / 1024.0;
     }
     0.0
 }

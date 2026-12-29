@@ -12,24 +12,24 @@ mod stream;
 mod traversal;
 
 use super::arena_ops::{
-    clone_node_in_dom, is_svg_tag, mark_layout_dirty, with_dom, with_dom_mut, HTML_NS, SVG_NS,
+    HTML_NS, SVG_NS, clone_node_in_dom, is_svg_tag, mark_layout_dirty, with_dom, with_dom_mut,
 };
 use super::custom_elements;
 use super::node_mutations::{
     parent_node_append, parent_node_prepend, parent_node_replace_children,
 };
 use super::wrapper::{
-    cache_wrapper, get_or_create_document, set_owner_doc, try_node_id, wrap_node, DomNodeState,
+    DomNodeState, cache_wrapper, get_or_create_document, set_owner_doc, try_node_id, wrap_node,
 };
 use crate::dom::node::{NodeData, QualName};
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::webidl::builder::{
-    get_prop, require_construct_call, throw_dom_exception, throw_type_error, to_rust_string,
-    v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_prop, require_construct_call, throw_dom_exception, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::events::new_event;
 use crate::js_runtime::webidl::observers::{
-    has_active_mutation_observers, notify_mutation_direct, DirectMutation,
+    DirectMutation, has_active_mutation_observers, notify_mutation_direct,
 };
 use crate::js_runtime::webidl::range::new_range;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -166,11 +166,7 @@ fn doc_create_element_ns<'s>(
         let Some(s) = to_rust_string(scope, ns_arg) else {
             return;
         };
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
-        }
+        if s.is_empty() { None } else { Some(s) }
     };
     let Some(qname) = to_rust_string(scope, args.get(1)) else {
         return;
@@ -344,11 +340,7 @@ fn doc_create_attribute_ns<'s>(
         let Some(s) = to_rust_string(scope, ns_arg) else {
             return;
         };
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
-        }
+        if s.is_empty() { None } else { Some(s) }
     };
     let Some(qname) = to_rust_string(scope, args.get(1)) else {
         return;
@@ -413,17 +405,15 @@ fn doc_create_event<'s>(
         "uievent" | "uievents" => Some("UIEvent"),
         _ => None,
     };
-    if let Some(name) = ctor_name {
-        if let Some(ctor_val) = get_prop(scope, global, name) {
-            if let Ok(ctor) = v8::Local::<v8::Function>::try_from(ctor_val) {
-                if let Some(empty) = v8_str(scope, "") {
-                    v8::tc_scope!(let tc, scope);
-                    if let Some(ev) = ctor.new_instance(tc, &[empty.into()]) {
-                        rv.set(ev.into());
-                        return;
-                    }
-                }
-            }
+    if let Some(name) = ctor_name
+        && let Some(ctor_val) = get_prop(scope, global, name)
+        && let Ok(ctor) = v8::Local::<v8::Function>::try_from(ctor_val)
+        && let Some(empty) = v8_str(scope, "")
+    {
+        v8::tc_scope!(let tc, scope);
+        if let Some(ev) = ctor.new_instance(tc, &[empty.into()]) {
+            rv.set(ev.into());
+            return;
         }
     }
     if let Some(ev) = new_event(scope, "", false, false) {
@@ -571,24 +561,24 @@ fn doc_adopt_node<'s>(
     .flatten();
     if let Some(pid) = old_parent {
         mark_layout_dirty(scope);
-        if has_active_mutation_observers(scope) {
-            if let Some(p_obj) = wrap_node(scope, pid) {
-                notify_mutation_direct(
-                    scope,
-                    DirectMutation {
-                        record_type: "childList",
-                        target_node_id: pid as i32,
-                        target: p_obj.into(),
-                        added_nodes: Vec::new(),
-                        removed_nodes: vec![node_val],
-                        previous_sibling: None,
-                        next_sibling: None,
-                        attribute_name: None,
-                        attribute_namespace: None,
-                        old_value: None,
-                    },
-                );
-            }
+        if has_active_mutation_observers(scope)
+            && let Some(p_obj) = wrap_node(scope, pid)
+        {
+            notify_mutation_direct(
+                scope,
+                DirectMutation {
+                    record_type: "childList",
+                    target_node_id: pid as i32,
+                    target: p_obj.into(),
+                    added_nodes: Vec::new(),
+                    removed_nodes: vec![node_val],
+                    previous_sibling: None,
+                    next_sibling: None,
+                    attribute_name: None,
+                    attribute_namespace: None,
+                    old_value: None,
+                },
+            );
         }
     }
     set_subtree_owner_doc(scope, nid, doc_id);

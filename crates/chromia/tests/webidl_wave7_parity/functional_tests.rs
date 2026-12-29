@@ -8,12 +8,12 @@
 //! - Real V8 startup snapshot restore, warm reuse, and 100-graph cyclic GC
 
 use super::{eval_async_json, new_secure_runtime};
+use chromia::Page;
+use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::js_runtime::snapshot::get_snapshot;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::js_runtime::BrowserJsRuntime;
 use chromia::stealth::presets::{chrome_160_windows, iphone_15_pro_safari_18};
-use chromia::Page;
 use deno_core::v8;
 use serde_json::Value;
 

@@ -21,15 +21,15 @@
 
 mod chrome_diff;
 
+use chromia::Page;
 use chromia::html_parser::parse_html;
+use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::extensions::stealth_ext::StealthState;
 use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::js_runtime::snapshot::get_snapshot;
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::js_runtime::BrowserJsRuntime;
 use chromia::stealth::presets::{chrome_160_windows, iphone_15_pro_safari_18};
-use chromia::Page;
 use deno_core::v8;
 use serde_json::Value;
 use std::path::{Path, PathBuf};

@@ -301,10 +301,10 @@ fn resolve_request_url(scope: &mut v8::PinScope, raw: &str) -> Result<Url, Strin
     if let Ok(u) = Url::parse(raw) {
         return Ok(u);
     }
-    if let Some(base) = current_base_url(scope) {
-        if let Ok(joined) = base.join(raw) {
-            return Ok(joined);
-        }
+    if let Some(base) = current_base_url(scope)
+        && let Ok(joined) = base.join(raw)
+    {
+        return Ok(joined);
     }
     Err(format!("Failed to parse URL from {raw}"))
 }

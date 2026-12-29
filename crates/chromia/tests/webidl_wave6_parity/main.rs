@@ -7,12 +7,12 @@
 mod chrome_diff;
 mod functional_tests;
 
+use chromia::Page;
+use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::webidl;
-use chromia::js_runtime::BrowserJsRuntime;
 use chromia::stealth::presets::chrome_160_windows;
-use chromia::Page;
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 use serde_json::Value;
 use std::time::Duration;
 

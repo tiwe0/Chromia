@@ -4,10 +4,10 @@
 
 use crate::eval_secure_json;
 use chromia::dom::Dom;
+use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::js_runtime::webidl::crypto::{apply_secure_context, reset_for_reuse};
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::js_runtime::BrowserJsRuntime;
 use deno_core::v8;
 
 #[tokio::test]

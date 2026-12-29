@@ -3,7 +3,7 @@
 //! rejection builders, UUIDv4 generator, Chrome 148 codec support tables, and
 //! RTP capabilities.
 
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 use rand::RngExt as _;
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
@@ -76,10 +76,10 @@ pub(super) fn get_event_handler<'s>(
     this: v8::Local<v8::Object>,
     priv_key: &str,
 ) -> v8::Local<'s, v8::Value> {
-    if let Some(v) = get_private(scope, this, priv_key) {
-        if v.is_function() {
-            return v;
-        }
+    if let Some(v) = get_private(scope, this, priv_key)
+        && v.is_function()
+    {
+        return v;
     }
     v8::null(scope).into()
 }
@@ -158,8 +158,22 @@ pub(super) fn generate_uuid_v4() -> String {
     b[8] = (b[8] & 0x3f) | 0x80;
     format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-        b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
     )
 }
 
@@ -254,16 +268,16 @@ pub(super) fn build_rtp_capabilities<'s>(
             let v = v8::Integer::new_from_unsigned(scope, *rate);
             let _ = obj.create_data_property(scope, k.into(), v.into());
         }
-        if let Some(ch) = channels {
-            if let Some(k) = v8_str(scope, "channels") {
-                let v = v8::Integer::new_from_unsigned(scope, *ch);
-                let _ = obj.create_data_property(scope, k.into(), v.into());
-            }
+        if let Some(ch) = channels
+            && let Some(k) = v8_str(scope, "channels")
+        {
+            let v = v8::Integer::new_from_unsigned(scope, *ch);
+            let _ = obj.create_data_property(scope, k.into(), v.into());
         }
-        if let Some(line) = fmtp {
-            if let (Some(k), Some(v)) = (v8_str(scope, "sdpFmtpLine"), v8_str(scope, line)) {
-                let _ = obj.create_data_property(scope, k.into(), v.into());
-            }
+        if let Some(line) = fmtp
+            && let (Some(k), Some(v)) = (v8_str(scope, "sdpFmtpLine"), v8_str(scope, line))
+        {
+            let _ = obj.create_data_property(scope, k.into(), v.into());
         }
         codecs.set_index(scope, i as u32, obj.into());
     }

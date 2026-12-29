@@ -26,7 +26,7 @@ mod xhr_send;
 use deno_core::v8;
 
 use crate::js_runtime::webidl::store::WebIdlStore;
-use shared::{capture_net_ops, NetApisRegistry};
+use shared::{NetApisRegistry, capture_net_ops};
 
 fn install_net_apis_context_hook(scope: &mut v8::PinScope) {
     capture_net_ops(scope);

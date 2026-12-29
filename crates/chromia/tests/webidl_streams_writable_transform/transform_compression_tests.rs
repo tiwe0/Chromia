@@ -3,8 +3,8 @@
 //! `deflate-raw` via `flate2`), including corrupt & truncated error paths.
 
 use crate::{eval_async_json, page_with_html};
-use flate2::write::GzEncoder;
 use flate2::Compression;
+use flate2::write::GzEncoder;
 use std::io::Write;
 
 #[tokio::test]

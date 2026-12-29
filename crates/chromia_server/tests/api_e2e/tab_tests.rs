@@ -5,10 +5,10 @@
 //! - Debug feature (`#[cfg(feature = "debug")]`) tab-scoped `/diagnostics`, `/preview`,
 //!   and WebSocket `debug.diagnostics` / `tab.diagnostics`.
 
-use crate::fixtures::{http_json, TestServer};
+use crate::fixtures::{TestServer, http_json};
 use futures_util::{SinkExt, StreamExt};
 use http::{Method, StatusCode};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -609,11 +609,13 @@ async fn test_debug_tab_scoped_diagnostics_and_preview() {
     assert_eq!(prev2["tab_id"], tab2_id);
     assert_eq!(prev2["title"], "Tab Gamma");
     assert!(prev2["html"].as_str().unwrap().contains("<script>"));
-    assert!(!prev2["sandbox_html"]
-        .as_str()
-        .unwrap()
-        .to_ascii_lowercase()
-        .contains("<script"));
+    assert!(
+        !prev2["sandbox_html"]
+            .as_str()
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("<script")
+    );
 
     // Unknown tab -> 404 not_found
     let (status, missing_diag) = http_json(

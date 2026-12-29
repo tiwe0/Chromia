@@ -15,12 +15,12 @@ use super::queuing::{
     resolve_deferred as queuing_resolve_deferred, then_handled,
 };
 use super::writable::{
-    abort_stream, enqueue_close, enqueue_write, error_writable_stream, PRIV_WS_CONTROLLER,
-    PRIV_WS_QUEUE_CELLS, PRIV_WS_QUEUE_CHUNKS, PRIV_WS_STORED_ERROR, PRIV_WS_WRITER,
+    PRIV_WS_CONTROLLER, PRIV_WS_QUEUE_CELLS, PRIV_WS_QUEUE_CHUNKS, PRIV_WS_STORED_ERROR,
+    PRIV_WS_WRITER, abort_stream, enqueue_close, enqueue_write, error_writable_stream,
 };
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, get_prop, make_resolved_promise, require_construct_call,
-    set_private, throw_type_error, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, get_prop, make_resolved_promise,
+    require_construct_call, set_private, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -150,10 +150,8 @@ pub(super) fn reject_deferred(
     reason: v8::Local<v8::Value>,
     mark_handled: bool,
 ) {
-    if mark_handled {
-        if let Some(p) = deferred_promise(scope, cell) {
-            p.mark_as_handled();
-        }
+    if mark_handled && let Some(p) = deferred_promise(scope, cell) {
+        p.mark_as_handled();
     }
     queuing_reject_deferred(scope, cell, reason, mark_handled);
 }
@@ -231,12 +229,12 @@ pub(super) fn create_controller_with_abort<'s>(
         WritableControllerMarker,
     )?;
     set_private(scope, ctrl, PRIV_WSC_STREAM, stream.into());
-    if let Some(ac_ctor) = WebIdlStore::get_constructor(scope, InterfaceId::AbortController) {
-        if let Some(ac) = ac_ctor.new_instance(scope, &[]) {
-            set_private(scope, ctrl, PRIV_WSC_ABORT_CTRL, ac.into());
-            if let Some(sig) = get_prop(scope, ac, "signal") {
-                set_private(scope, ctrl, PRIV_WSC_SIGNAL, sig);
-            }
+    if let Some(ac_ctor) = WebIdlStore::get_constructor(scope, InterfaceId::AbortController)
+        && let Some(ac) = ac_ctor.new_instance(scope, &[])
+    {
+        set_private(scope, ctrl, PRIV_WSC_ABORT_CTRL, ac.into());
+        if let Some(sig) = get_prop(scope, ac, "signal") {
+            set_private(scope, ctrl, PRIV_WSC_SIGNAL, sig);
         }
     }
     Some(ctrl)
@@ -293,10 +291,10 @@ fn wsc_error<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if let Some(sv) = get_private(scope, args.this(), PRIV_WSC_STREAM) {
-        if let Ok(stream) = v8::Local::<v8::Object>::try_from(sv) {
-            error_writable_stream(scope, stream, args.get(0));
-        }
+    if let Some(sv) = get_private(scope, args.this(), PRIV_WSC_STREAM)
+        && let Ok(stream) = v8::Local::<v8::Object>::try_from(sv)
+    {
+        error_writable_stream(scope, stream, args.get(0));
     }
 }
 

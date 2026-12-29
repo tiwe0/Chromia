@@ -12,7 +12,7 @@
 //! machines and matches the StealthProfile's nominal Chrome-on-X
 //! behaviour rather than the developer's laptop.
 
-use fontdb::{Database, Family, Query, Stretch, Style, Weight, ID};
+use fontdb::{Database, Family, ID, Query, Stretch, Style, Weight};
 use std::sync::OnceLock;
 
 pub struct FontDatabase {
@@ -283,9 +283,10 @@ mod tests {
     fn fallback_when_family_unknown() {
         let db = FontDatabase::get();
         // Should still return something via the sans-serif fallback.
-        assert!(db
-            .query("NonexistentFamily42", 400, false, "Linux")
-            .is_some());
+        assert!(
+            db.query("NonexistentFamily42", 400, false, "Linux")
+                .is_some()
+        );
     }
 
     #[test]

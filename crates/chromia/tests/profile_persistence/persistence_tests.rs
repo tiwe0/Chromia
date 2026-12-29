@@ -2,13 +2,13 @@
 //! `IndexedDB`, multi-origin preservation, bundle export/import, nested keyPath
 //! `autoIncrement`, and malformed snapshot resilience).
 
-use crate::fixtures::{spawn_test_server, temp_dir, RouteResponse};
+use crate::fixtures::{RouteResponse, spawn_test_server, temp_dir};
+use chromia::Page;
 use chromia::net::HttpClient;
 use chromia::profile_store::{
-    origin_key, FsProfileStore, PersistedState, ProfileBundle, ProfileConfig,
+    FsProfileStore, PersistedState, ProfileBundle, ProfileConfig, origin_key,
 };
 use chromia::stealth::presets;
-use chromia::Page;
 use std::collections::HashMap;
 
 #[tokio::test]

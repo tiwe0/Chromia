@@ -6,10 +6,10 @@
 //! - `__proto__` cookie names never pollute `Object.prototype`
 //! - Non-enumerable IndexedDB snapshot hooks never leak onto `window`
 
-use crate::fixtures::{spawn_threaded_test_server, RouteResponse};
-use chromia::net::{shared_session, HttpClient};
-use chromia::stealth::presets;
+use crate::fixtures::{RouteResponse, spawn_threaded_test_server};
 use chromia::Page;
+use chromia::net::{HttpClient, shared_session};
+use chromia::stealth::presets;
 use std::collections::HashMap;
 use url::Url;
 

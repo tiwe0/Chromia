@@ -130,7 +130,7 @@ fn parse_display(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
             return Err(ValueError::InvalidValue(format!(
                 "invalid display: {}",
                 ident
-            )))
+            )));
         }
     };
     Ok(CssValue::Display(d))
@@ -148,7 +148,7 @@ fn parse_position(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> 
             return Err(ValueError::InvalidValue(format!(
                 "invalid position: {}",
                 ident
-            )))
+            )));
         }
     };
     Ok(CssValue::Position(p))
@@ -156,10 +156,10 @@ fn parse_position(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> 
 
 fn parse_length_percentage_auto(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     if value.len() == 1 {
-        if let Some(ident) = try_ident(&value[0]) {
-            if ident.eq_ignore_ascii_case("auto") {
-                return Ok(CssValue::LengthPercentageAuto(LengthPercentageAuto::Auto));
-            }
+        if let Some(ident) = try_ident(&value[0])
+            && ident.eq_ignore_ascii_case("auto")
+        {
+            return Ok(CssValue::LengthPercentageAuto(LengthPercentageAuto::Auto));
         }
         if let Some(lp) = try_length_percentage(&value[0]) {
             return Ok(CssValue::LengthPercentageAuto(match lp {
@@ -175,22 +175,21 @@ fn parse_length_percentage_auto(value: &[ComponentValue<'_>]) -> Result<CssValue
 }
 
 fn parse_length_percentage_auto_none(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
-    if value.len() == 1 {
-        if let Some(ident) = try_ident(&value[0]) {
-            if ident.eq_ignore_ascii_case("none") {
-                // max-width: none → no limit (represented as auto)
-                return Ok(CssValue::LengthPercentageAuto(LengthPercentageAuto::Auto));
-            }
-        }
+    if value.len() == 1
+        && let Some(ident) = try_ident(&value[0])
+        && ident.eq_ignore_ascii_case("none")
+    {
+        // max-width: none → no limit (represented as auto)
+        return Ok(CssValue::LengthPercentageAuto(LengthPercentageAuto::Auto));
     }
     parse_length_percentage_auto(value)
 }
 
 fn parse_length_percentage(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
-    if value.len() == 1 {
-        if let Some(lp) = try_length_percentage(&value[0]) {
-            return Ok(CssValue::LengthPercentage(lp));
-        }
+    if value.len() == 1
+        && let Some(lp) = try_length_percentage(&value[0])
+    {
+        return Ok(CssValue::LengthPercentage(lp));
     }
     Err(ValueError::InvalidValue(
         "expected length or percentage".into(),
@@ -208,7 +207,7 @@ fn parse_border_width(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueErr
                     return Err(ValueError::InvalidValue(format!(
                         "invalid border-width: {}",
                         ident
-                    )))
+                    )));
                 }
             };
             return Ok(CssValue::Length(Length::Px(px)));
@@ -219,7 +218,7 @@ fn parse_border_width(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueErr
                 _ => {
                     return Err(ValueError::InvalidValue(
                         "border-width must be a length".into(),
-                    ))
+                    ));
                 }
             });
         }
@@ -253,7 +252,7 @@ fn parse_overflow(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> 
             return Err(ValueError::InvalidValue(format!(
                 "invalid overflow: {}",
                 ident
-            )))
+            )));
         }
     };
     Ok(CssValue::Overflow(o))
@@ -269,7 +268,7 @@ fn parse_float(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
             return Err(ValueError::InvalidValue(format!(
                 "invalid float: {}",
                 ident
-            )))
+            )));
         }
     };
     Ok(CssValue::Float(f))
@@ -286,7 +285,7 @@ fn parse_clear(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
             return Err(ValueError::InvalidValue(format!(
                 "invalid clear: {}",
                 ident
-            )))
+            )));
         }
     };
     Ok(CssValue::Clear(c))
@@ -303,7 +302,7 @@ fn parse_flex_direction(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueE
             return Err(ValueError::InvalidValue(format!(
                 "invalid flex-direction: {}",
                 ident
-            )))
+            )));
         }
     };
     Ok(CssValue::FlexDirection(d))
@@ -319,7 +318,7 @@ fn parse_flex_wrap(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError>
             return Err(ValueError::InvalidValue(format!(
                 "invalid flex-wrap: {}",
                 ident
-            )))
+            )));
         }
     };
     Ok(CssValue::FlexWrap(w))
@@ -343,21 +342,20 @@ fn parse_alignment(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError>
             return Err(ValueError::InvalidValue(format!(
                 "invalid alignment: {}",
                 ident
-            )))
+            )));
         }
     };
     Ok(CssValue::Alignment(a))
 }
 
 fn parse_number(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
-    if value.len() == 1 {
-        if let ComponentValue::Token(Token {
+    if value.len() == 1
+        && let ComponentValue::Token(Token {
             kind: TokenKind::Number { value: v, .. },
             ..
         }) = &value[0]
-        {
-            return Ok(CssValue::Number(*v));
-        }
+    {
+        return Ok(CssValue::Number(*v));
     }
     Err(ValueError::InvalidValue("expected number".into()))
 }
@@ -388,7 +386,7 @@ fn parse_font_size(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError>
                     return Err(ValueError::InvalidValue(format!(
                         "invalid font-size: {}",
                         ident
-                    )))
+                    )));
                 }
             };
             return Ok(CssValue::LengthPercentage(LengthPercentage::Length(
@@ -478,7 +476,7 @@ fn parse_font_weight(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueErro
                     return Err(ValueError::InvalidValue(format!(
                         "invalid font-weight: {}",
                         ident
-                    )))
+                    )));
                 }
             };
             return Ok(CssValue::FontWeight(w));
@@ -506,7 +504,7 @@ fn parse_font_style(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError
             return Err(ValueError::InvalidValue(format!(
                 "invalid font-style: {}",
                 ident
-            )))
+            )));
         }
     };
     Ok(CssValue::FontStyle(s))
@@ -514,10 +512,10 @@ fn parse_font_style(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError
 
 fn parse_line_height(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     if value.len() == 1 {
-        if let Some(ident) = try_ident(&value[0]) {
-            if ident.eq_ignore_ascii_case("normal") {
-                return Ok(CssValue::LineHeight(LineHeight::Normal));
-            }
+        if let Some(ident) = try_ident(&value[0])
+            && ident.eq_ignore_ascii_case("normal")
+        {
+            return Ok(CssValue::LineHeight(LineHeight::Normal));
         }
         if let ComponentValue::Token(Token {
             kind: TokenKind::Number { value: v, .. },
@@ -552,7 +550,7 @@ fn parse_text_align(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError
             return Err(ValueError::InvalidValue(format!(
                 "invalid text-align: {}",
                 ident
-            )))
+            )));
         }
     };
     Ok(CssValue::TextAlign(a))
@@ -571,7 +569,7 @@ fn parse_white_space(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueErro
             return Err(ValueError::InvalidValue(format!(
                 "invalid white-space: {}",
                 ident
-            )))
+            )));
         }
     };
     Ok(CssValue::WhiteSpace(w))
@@ -580,30 +578,29 @@ fn parse_white_space(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueErro
 fn parse_color(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     // Named color or currentcolor
     if value.len() == 1 {
-        if let Some(ident) = try_ident(&value[0]) {
-            if let Some(c) = color::named_color(&ident) {
-                return Ok(CssValue::Color(c));
-            }
+        if let Some(ident) = try_ident(&value[0])
+            && let Some(c) = color::named_color(&ident)
+        {
+            return Ok(CssValue::Color(c));
         }
         // Hex color
         if let ComponentValue::Token(Token {
             kind: TokenKind::Hash { value: hex, .. },
             ..
         }) = &value[0]
+            && let Some(c) = parse_hex_color(hex)
         {
-            if let Some(c) = parse_hex_color(hex) {
-                return Ok(CssValue::Color(c));
-            }
+            return Ok(CssValue::Color(c));
         }
     }
     // rgb() / rgba() / hsl() / hsla() functions
-    if value.len() == 1 {
-        if let ComponentValue::Function(f) = &value[0] {
-            match f.name.to_ascii_lowercase().as_str() {
-                "rgb" | "rgba" => return parse_rgb_function(&f.arguments),
-                "hsl" | "hsla" => return parse_hsl_function(&f.arguments),
-                _ => {}
-            }
+    if value.len() == 1
+        && let ComponentValue::Function(f) = &value[0]
+    {
+        match f.name.to_ascii_lowercase().as_str() {
+            "rgb" | "rgba" => return parse_rgb_function(&f.arguments),
+            "hsl" | "hsla" => return parse_hsl_function(&f.arguments),
+            _ => {}
         }
     }
     Err(ValueError::InvalidValue("expected color value".into()))
@@ -688,7 +685,7 @@ fn parse_visibility(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError
             return Err(ValueError::InvalidValue(format!(
                 "invalid visibility: {}",
                 ident
-            )))
+            )));
         }
     };
     Ok(CssValue::Visibility(v))
@@ -696,10 +693,10 @@ fn parse_visibility(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError
 
 fn parse_z_index(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     if value.len() == 1 {
-        if let Some(ident) = try_ident(&value[0]) {
-            if ident.eq_ignore_ascii_case("auto") {
-                return Ok(CssValue::Integer(0));
-            }
+        if let Some(ident) = try_ident(&value[0])
+            && ident.eq_ignore_ascii_case("auto")
+        {
+            return Ok(CssValue::Integer(0));
         }
         if let ComponentValue::Token(Token {
             kind: TokenKind::Number {
@@ -724,7 +721,7 @@ fn parse_content_visibility(value: &[ComponentValue<'_>]) -> Result<CssValue, Va
             return Err(ValueError::InvalidValue(format!(
                 "invalid content-visibility: {}",
                 ident
-            )))
+            )));
         }
     };
     Ok(CssValue::ContentVisibility(cv))
@@ -760,7 +757,7 @@ fn parse_box_shorthand(
             return Err(ValueError::InvalidValue(format!(
                 "invalid {} shorthand",
                 prefix
-            )))
+            )));
         }
     };
 
@@ -837,7 +834,7 @@ fn parse_overflow_shorthand(
         _ => {
             return Err(ValueError::InvalidValue(
                 "invalid overflow shorthand".into(),
-            ))
+            ));
         }
     };
 
@@ -899,10 +896,10 @@ fn trim_whitespace<'a, 'b>(value: &'a [ComponentValue<'b>]) -> &'a [ComponentVal
 }
 
 fn expect_single_ident(value: &[ComponentValue<'_>]) -> Result<String, ValueError> {
-    if value.len() == 1 {
-        if let Some(ident) = try_ident(&value[0]) {
-            return Ok(ident);
-        }
+    if value.len() == 1
+        && let Some(ident) = try_ident(&value[0])
+    {
+        return Ok(ident);
     }
     Err(ValueError::InvalidValue(
         "expected single identifier".into(),

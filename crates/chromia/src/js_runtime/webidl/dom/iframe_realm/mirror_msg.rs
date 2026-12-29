@@ -179,10 +179,10 @@ fn reply_proxy_get_cb<'s>(
         rv.set(args.data());
         return;
     }
-    if let Ok(target) = v8::Local::<v8::Object>::try_from(args.get(0)) {
-        if let Some(v) = target.get(scope, prop) {
-            rv.set(v);
-        }
+    if let Ok(target) = v8::Local::<v8::Object>::try_from(args.get(0))
+        && let Some(v) = target.get(scope, prop)
+    {
+        rv.set(v);
     }
 }
 
@@ -236,16 +236,15 @@ pub(super) fn install_bidirectional_post_message(
         .data(to_child_cfg.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(cs)
+        && let Some(k) = v8_str(cs, "postMessage")
     {
-        if let Some(k) = v8_str(cs, "postMessage") {
-            pm_fn.set_name(k);
-            let _ = child_global.define_own_property(
-                cs,
-                k.into(),
-                pm_fn.into(),
-                v8::PropertyAttribute::NONE,
-            );
-        }
+        pm_fn.set_name(k);
+        let _ = child_global.define_own_property(
+            cs,
+            k.into(),
+            pm_fn.into(),
+            v8::PropertyAttribute::NONE,
+        );
     }
 }
 
@@ -318,11 +317,11 @@ pub(super) fn eval_html_scripts_in_child(
         };
         let open_idx = pos + rel_open;
         let after_tag = open_idx + 7;
-        if let Some(&b) = html.as_bytes().get(after_tag) {
-            if is_ascii_ident_char(b) {
-                pos = after_tag;
-                continue;
-            }
+        if let Some(&b) = html.as_bytes().get(after_tag)
+            && is_ascii_ident_char(b)
+        {
+            pos = after_tag;
+            continue;
         }
         let Some(rel_gt) = html[after_tag..].find('>') else {
             break;

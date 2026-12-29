@@ -22,8 +22,8 @@ use super::element_attrs::{
     set_attribute_ns_internal,
 };
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, set_private, throw_dom_exception, throw_type_error, to_rust_string,
-    v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, set_private, throw_dom_exception, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -71,10 +71,10 @@ fn nnm_attr_cache<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     nnm: v8::Local<v8::Object>,
 ) -> v8::Local<'s, v8::Map> {
-    if let Some(v) = get_private(scope, nnm, PRIV_NNM_ATTR_CACHE) {
-        if let Ok(m) = v8::Local::<v8::Map>::try_from(v) {
-            return m;
-        }
+    if let Some(v) = get_private(scope, nnm, PRIV_NNM_ATTR_CACHE)
+        && let Ok(m) = v8::Local::<v8::Map>::try_from(v)
+    {
+        return m;
     }
     let m = v8::Map::new(scope);
     set_private(scope, nnm, PRIV_NNM_ATTR_CACHE, m.into());
@@ -88,10 +88,10 @@ pub(crate) fn get_or_create_named_node_map<'s>(
     el: v8::Local<'s, v8::Object>,
     node_id: u32,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(existing) = get_private(scope, el, PRIV_EL_ATTRIBUTES) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, el, PRIV_EL_ATTRIBUTES)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let nnm = WebIdlStore::new_instance(
         scope,
@@ -129,10 +129,10 @@ pub(crate) fn get_or_create_attr_for_element<'s>(
     let cache = nnm_attr_cache(scope, nnm);
     let key_str = attr_cache_key(actual_ns.as_deref(), &actual_local);
     let k = v8_str(scope, &key_str)?;
-    if let Some(cached) = cache.get(scope, k.into()) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(cached) {
-            return Some(obj);
-        }
+    if let Some(cached) = cache.get(scope, k.into())
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(cached)
+    {
+        return Some(obj);
     }
     let attr = new_owned_attr(scope, el, node_id, actual_local, actual_ns, None, value)?;
     let _ = cache.set(scope, k.into(), attr.into());
@@ -389,11 +389,7 @@ fn nnm_get_named_item_ns<'s>(
         let Some(s) = to_rust_string(scope, ns_arg) else {
             return;
         };
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
-        }
+        if s.is_empty() { None } else { Some(s) }
     };
     let Some(local) = to_rust_string(scope, args.get(1)) else {
         return;
@@ -476,11 +472,7 @@ fn nnm_remove_named_item_ns<'s>(
         let Some(s) = to_rust_string(scope, ns_arg) else {
             return;
         };
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
-        }
+        if s.is_empty() { None } else { Some(s) }
     };
     let Some(local) = to_rust_string(scope, args.get(1)) else {
         return;

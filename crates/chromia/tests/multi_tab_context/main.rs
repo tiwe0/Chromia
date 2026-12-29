@@ -82,10 +82,10 @@ where
                 let path = req_line.split_whitespace().nth(1).unwrap_or("/");
                 let mut cookie_hdr = String::new();
                 for line in lines {
-                    if let Some((k, v)) = line.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("cookie") {
-                            cookie_hdr = v.trim().to_string();
-                        }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("cookie")
+                    {
+                        cookie_hdr = v.trim().to_string();
                     }
                 }
                 let resp = h(path, &cookie_hdr);

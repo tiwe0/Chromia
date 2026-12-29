@@ -19,19 +19,24 @@
 //! ## Selection
 //!
 //! For legacy shared/default clients ([`ProxyConfig::resolve`]):
-//! 1. `CHROMIA_PROXY` env var (override; useful for one-off CI runs)
+//! 1. `CHROMIA_PROXY` env var (explicit override; useful for one-off CI runs)
 //! 2. `StealthProfile.proxy` field on the active profile
+//! 3. Standard proxy env vars (`HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`)
+//! 4. OS system proxy (`scutil --proxy` on macOS, Internet Settings on Windows)
+//!    (steps 3–4 are skipped when `CHROMIA_NO_SYSTEM_PROXY=1`)
 //!
 //! For isolated per-instance clients ([`ProxyConfig::resolve_isolated`]):
 //! 1. Explicit per-instance `proxy_override`
 //! 2. `StealthProfile.proxy` field on the profile
 //!
-//! `resolve_isolated` NEVER reads `CHROMIA_PROXY`, guaranteeing zero
-//! cross-instance bleed or silent env overrides.
+//! `resolve_isolated` NEVER reads `CHROMIA_PROXY`, `HTTP(S)_PROXY`, or OS
+//! system proxy settings, guaranteeing zero cross-instance bleed or silent env
+//! overrides.
 //!
 //! If absent, no proxy is used (direct connect via `tcp::happy_eyeballs`).
 
 mod handshake;
+pub mod system;
 #[cfg(test)]
 mod tests;
 
@@ -64,23 +69,147 @@ pub enum ProxyConfig {
     },
 }
 
+/// Resolved outbound proxy paired with optional host/CIDR bypass rules
+/// (`NO_PROXY` / `no_proxy`, macOS `ExceptionsList`, or Windows `ProxyOverride`).
+///
+/// `bypass` is populated **only** for ambient environment (`HTTP(S)_PROXY` /
+/// `ALL_PROXY`) or OS system proxies. Explicit proxies (`CHROMIA_PROXY`,
+/// `profile.proxy`, `ProxyConfig::parse`, `ProxyConfig::resolve_isolated`,
+/// `--default-proxy`) always carry an empty bypass list so loopback test
+/// proxies and explicit overrides are never silently skipped.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedProxy {
+    pub config: ProxyConfig,
+    pub bypass: Vec<String>,
+}
+
+impl ResolvedProxy {
+    /// Wrap a [`ProxyConfig`] with no bypass rules (explicit/isolated proxy).
+    pub fn without_bypass(config: ProxyConfig) -> Self {
+        Self {
+            config,
+            bypass: Vec::new(),
+        }
+    }
+
+    /// Wrap a [`ProxyConfig`] with explicit host/CIDR bypass rules.
+    pub fn with_bypass(config: ProxyConfig, bypass: Vec<String>) -> Self {
+        Self { config, bypass }
+    }
+
+    /// Return `true` iff `(host, port)` matches any rule in [`Self::bypass`].
+    pub fn should_bypass(&self, host: &str, port: Option<u16>) -> bool {
+        system::matches_no_proxy_list(host, port, &self.bypass)
+    }
+
+    /// Return a credential-redacted URL suitable for logs and API responses.
+    pub fn redacted_url(&self) -> String {
+        self.config.redacted_url()
+    }
+}
+
 impl ProxyConfig {
-    /// Resolve the active proxy config:
+    /// Resolve the active proxy config for standalone/shared clients:
     ///
-    /// 1. `CHROMIA_PROXY` env var (override)
+    /// 1. `CHROMIA_PROXY` env var (explicit override)
     /// 2. `profile_proxy` (the `StealthProfile.proxy` string)
+    /// 3. `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` env vars (unless `CHROMIA_NO_SYSTEM_PROXY=1`)
+    /// 4. OS system proxy via [`system::detect_system_proxy`] (unless `CHROMIA_NO_SYSTEM_PROXY=1`)
     ///
-    /// Returns `None` if neither is set.
+    /// Returns `None` if none is configured.
     pub fn resolve(profile_proxy: Option<&str>) -> Result<Option<Self>, NetError> {
-        if let Ok(env) = std::env::var("CHROMIA_PROXY") {
-            if !env.is_empty() {
-                return Self::parse(&env).map(Some);
+        Self::resolve_with_bypass(profile_proxy).map(|opt| opt.map(|r| r.config))
+    }
+
+    /// Resolve the active proxy together with any ambient `NO_PROXY` or OS
+    /// bypass rules (`ExceptionsList` / `ProxyOverride`).
+    ///
+    /// Explicit `CHROMIA_PROXY` and `profile_proxy` always return an empty
+    /// bypass list.
+    pub fn resolve_with_bypass(
+        profile_proxy: Option<&str>,
+    ) -> Result<Option<ResolvedProxy>, NetError> {
+        Self::resolve_with_bypass_and_system(
+            profile_proxy,
+            |k| std::env::var(k).ok(),
+            system::detect_system_proxy_settings,
+        )
+    }
+
+    /// Resolve proxy + bypass for non-isolated clients, logging active scheme
+    /// or warning on invalid proxy URLs while falling back to direct connect.
+    pub(crate) fn resolve_with_bypass_or_log(profile_proxy: Option<&str>) -> Option<ResolvedProxy> {
+        match Self::resolve_with_bypass(profile_proxy) {
+            Ok(p) => {
+                if let Some(ref rp) = p {
+                    eprintln!("[proxy] active: scheme={}", rp.config.scheme());
+                }
+                p
+            }
+            Err(e) => {
+                eprintln!("[proxy] WARN: failed to parse proxy URL: {e} (running direct)");
+                None
             }
         }
-        match profile_proxy {
-            Some(s) if !s.is_empty() => Self::parse(s).map(Some),
-            _ => Ok(None),
+    }
+
+    /// Resolve the active proxy config using an injected environment-lookup
+    /// closure without querying OS system proxy settings (enabling deterministic,
+    /// race-free unit tests regardless of host proxy settings).
+    pub fn resolve_with_lookup(
+        profile_proxy: Option<&str>,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<Self>, NetError> {
+        Self::resolve_with_bypass_and_system(profile_proxy, lookup, || None)
+            .map(|opt| opt.map(|r| r.config))
+    }
+
+    /// Resolve the active proxy config using both an injected env lookup and an
+    /// injected OS system-proxy detector (full precedence chain).
+    pub fn resolve_with_lookup_and_system(
+        profile_proxy: Option<&str>,
+        lookup: impl Fn(&str) -> Option<String>,
+        detect_system: impl FnOnce() -> Option<Self>,
+    ) -> Result<Option<Self>, NetError> {
+        Self::resolve_with_bypass_and_system(profile_proxy, lookup, || {
+            detect_system().map(|proxy| system::SystemProxySettings {
+                proxy,
+                exceptions: Vec::new(),
+            })
+        })
+        .map(|opt| opt.map(|r| r.config))
+    }
+
+    /// Full precedence resolver returning both [`ProxyConfig`] and any ambient
+    /// `NO_PROXY` / OS bypass exceptions.
+    pub fn resolve_with_bypass_and_system(
+        profile_proxy: Option<&str>,
+        lookup: impl Fn(&str) -> Option<String>,
+        detect_system: impl FnOnce() -> Option<system::SystemProxySettings>,
+    ) -> Result<Option<ResolvedProxy>, NetError> {
+        if let Some(env) = lookup("CHROMIA_PROXY")
+            && !env.trim().is_empty()
+        {
+            return Self::parse(&env).map(|c| Some(ResolvedProxy::without_bypass(c)));
         }
+        if let Some(s) = profile_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+            return Self::parse(s).map(|c| Some(ResolvedProxy::without_bypass(c)));
+        }
+        if !system::is_system_proxy_disabled(&lookup) {
+            if let Some(env_proxy) = system::from_env_lookup_with_bypass(&lookup)? {
+                return Ok(Some(env_proxy));
+            }
+            if let Some(sys) = detect_system() {
+                return Ok(Some(ResolvedProxy::with_bypass(sys.proxy, sys.exceptions)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Resolve standard proxy environment variables (`HTTPS_PROXY`, `HTTP_PROXY`,
+    /// `ALL_PROXY`, honoring `NO_PROXY`) for a specific target URL.
+    pub fn from_env_for_url(target_url: &str) -> Result<Option<Self>, NetError> {
+        system::from_env_for_url(target_url)
     }
 
     /// Resolve an explicit proxy configuration for an isolated browser instance.
@@ -227,6 +356,57 @@ impl ProxyConfig {
             format!("{scheme}://***@{host}:{port}")
         } else {
             format!("{scheme}://{host}:{port}")
+        }
+    }
+
+    /// Format this proxy back into a full parseable URL string preserving any
+    /// percent-encoded credentials.
+    ///
+    /// **NEVER** log or return this value in HTTP/WS responses — use
+    /// [`Self::redacted_url`] for logs and external views.
+    pub fn to_url_string(&self) -> String {
+        const USERINFO_SET: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS
+            .add(b' ')
+            .add(b'"')
+            .add(b'#')
+            .add(b'%')
+            .add(b'/')
+            .add(b':')
+            .add(b'<')
+            .add(b'>')
+            .add(b'?')
+            .add(b'@')
+            .add(b'[')
+            .add(b'\\')
+            .add(b']')
+            .add(b'^')
+            .add(b'`')
+            .add(b'{')
+            .add(b'|')
+            .add(b'}');
+
+        let scheme = self.scheme();
+        let raw_host = self.host();
+        let host = if raw_host.contains(':') && !raw_host.starts_with('[') {
+            format!("[{raw_host}]")
+        } else {
+            raw_host.to_string()
+        };
+        let port = self.port();
+        let auth = match self {
+            Self::Http { auth, .. } | Self::Socks5 { auth, .. } => auth,
+        };
+        match auth {
+            ProxyAuth::None => format!("{scheme}://{host}:{port}"),
+            ProxyAuth::UserPass(user, pass) => {
+                let enc_u = percent_encoding::utf8_percent_encode(user, USERINFO_SET);
+                if pass.is_empty() {
+                    format!("{scheme}://{enc_u}@{host}:{port}")
+                } else {
+                    let enc_p = percent_encoding::utf8_percent_encode(pass, USERINFO_SET);
+                    format!("{scheme}://{enc_u}:{enc_p}@{host}:{port}")
+                }
+            }
         }
     }
 }

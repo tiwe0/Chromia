@@ -1,9 +1,9 @@
-use crate::dom::node::*;
 use crate::dom::Dom;
-use html5ever::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
+use crate::dom::node::*;
 use html5ever::Attribute as H5Attribute;
 use html5ever::ExpandedName;
 use html5ever::QualName as H5QualName;
+use html5ever::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::{local_name, ns};
 use std::borrow::Cow;
 use std::cell::UnsafeCell;
@@ -188,13 +188,12 @@ impl TreeSink for DomTreeSink {
             }
             NodeOrText::AppendText(text) => {
                 // Merge with previous text node if possible
-                if let Some(last_child) = dom.get(*parent).and_then(|n| n.last_child) {
-                    if let Some(node) = dom.get_mut(last_child) {
-                        if let NodeData::Text(ref mut existing) = node.data {
-                            existing.push_str(&text);
-                            return;
-                        }
-                    }
+                if let Some(last_child) = dom.get(*parent).and_then(|n| n.last_child)
+                    && let Some(node) = dom.get_mut(last_child)
+                    && let NodeData::Text(ref mut existing) = node.data
+                {
+                    existing.push_str(&text);
+                    return;
                 }
                 let text_id = dom.create_text(text.to_string());
                 dom.append_child(*parent, text_id);
@@ -267,12 +266,12 @@ impl TreeSink for DomTreeSink {
 
     fn add_attrs_if_missing(&self, target: &NodeId, attrs: Vec<H5Attribute>) {
         let dom = self.dom_mut();
-        if let Some(node) = dom.get_mut(*target) {
-            if let Some(elem) = node.as_element_mut() {
-                for attr in convert_attrs(attrs) {
-                    if !elem.attrs.iter().any(|a| a.name == attr.name) {
-                        elem.attrs.push(attr);
-                    }
+        if let Some(node) = dom.get_mut(*target)
+            && let Some(elem) = node.as_element_mut()
+        {
+            for attr in convert_attrs(attrs) {
+                if !elem.attrs.iter().any(|a| a.name == attr.name) {
+                    elem.attrs.push(attr);
                 }
             }
         }

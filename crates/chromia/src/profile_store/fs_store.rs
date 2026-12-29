@@ -10,10 +10,10 @@
 //! so mid-write crashes never leave truncated or half-written JSON on disk.
 
 use crate::net::cookies::PersistedCookie;
-use crate::profile_store::config::{validate_profile_id, ProfileConfig};
+use crate::profile_store::config::{ProfileConfig, validate_profile_id};
 use crate::profile_store::error::ProfileStoreError;
 use crate::profile_store::state::{PersistedState, ProfileBundle};
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;

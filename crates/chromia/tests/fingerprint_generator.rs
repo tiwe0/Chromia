@@ -5,23 +5,23 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chromia::net::headers::nav_headers;
 use chromia::net::tls::chrome_connector;
+use chromia::stealth::DeviceClass;
 use chromia::stealth::generator::{
-    validate_cross_layer, BayesianNetwork, FingerprintGenerator, GeneratedFingerprint,
-    GeneratorConstraints, GeneratorError,
+    BayesianNetwork, FingerprintGenerator, GeneratedFingerprint, GeneratorConstraints,
+    GeneratorError, validate_cross_layer,
 };
 use chromia::stealth::ua_ch::{
-    format_sec_ch_ua, format_sec_ch_ua_full_version_list, CHROME_ANDROID_FULL_VERSION,
-    CHROME_DESKTOP_FULL_VERSION, CHROME_MAJOR,
+    CHROME_ANDROID_FULL_VERSION, CHROME_DESKTOP_FULL_VERSION, CHROME_MAJOR, format_sec_ch_ua,
+    format_sec_ch_ua_full_version_list,
 };
-use chromia::stealth::DeviceClass;
 
 #[test]
 fn deterministic_reproducibility_for_same_seed() {
-    let gen = FingerprintGenerator::default_bayesian();
+    let generator = FingerprintGenerator::default_bayesian();
 
     for seed in [0_u64, 1, 42, 1337, 0xDEAD_BEEF_CAFE_BABE, u64::MAX] {
-        let a = gen.generate_for_seed(seed).expect("sample A");
-        let b = gen.generate_for_seed(seed).expect("sample B");
+        let a = generator.generate_for_seed(seed).expect("sample A");
+        let b = generator.generate_for_seed(seed).expect("sample B");
 
         assert_eq!(a.seed, seed);
         assert_eq!(b.seed, seed);
@@ -39,8 +39,8 @@ fn deterministic_reproducibility_for_same_seed() {
         .with_browsers(["firefox"])
         .with_locales(["de-DE"])
         .with_seed(987_654_321);
-    let x = gen.generate(&c).expect("constrained A");
-    let y = gen.generate(&c).expect("constrained B");
+    let x = generator.generate(&c).expect("constrained A");
+    let y = generator.generate(&c).expect("constrained B");
     assert_eq!(
         serde_json::to_string(&x).unwrap(),
         serde_json::to_string(&y).unwrap()
@@ -49,7 +49,7 @@ fn deterministic_reproducibility_for_same_seed() {
 
 #[test]
 fn diversity_across_different_seeds() {
-    let gen = FingerprintGenerator::default_bayesian();
+    let generator = FingerprintGenerator::default_bayesian();
 
     let mut os_set = HashSet::new();
     let mut browser_set = HashSet::new();
@@ -62,7 +62,7 @@ fn diversity_across_different_seeds() {
     let mut schemes = HashSet::new();
 
     for seed in 1_u64..=200 {
-        let fp = gen.generate_for_seed(seed).expect("sample");
+        let fp = generator.generate_for_seed(seed).expect("sample");
         os_set.insert(fp.profile.os_name.clone());
         browser_set.insert(fp.profile.browser_name.clone());
         device_set.insert(fp.profile.device_class);
@@ -107,10 +107,10 @@ fn diversity_across_different_seeds() {
 
 #[test]
 fn zero_cross_layer_contradictions_across_200_samples() {
-    let gen = FingerprintGenerator::default_bayesian();
+    let generator = FingerprintGenerator::default_bayesian();
 
     for seed in 1_000_u64..1_200 {
-        let fp = gen
+        let fp = generator
             .generate_for_seed(seed)
             .unwrap_or_else(|e| panic!("seed {seed} failed to generate: {e}"));
 
@@ -201,7 +201,7 @@ fn zero_cross_layer_contradictions_across_200_samples() {
 
 #[test]
 fn constraint_filtering_windows_only() {
-    let gen = FingerprintGenerator::default_bayesian();
+    let generator = FingerprintGenerator::default_bayesian();
     let mut gpu_families = HashSet::new();
     let mut platform_versions = HashSet::new();
 
@@ -209,7 +209,7 @@ fn constraint_filtering_windows_only() {
         let c = GeneratorConstraints::default()
             .with_operating_systems(["Windows"])
             .with_seed(seed);
-        let fp = gen.generate(&c).expect("windows sample");
+        let fp = generator.generate(&c).expect("windows sample");
         assert_eq!(fp.profile.os_name, "Windows");
         assert_eq!(fp.profile.platform, "Win32");
         assert_eq!(fp.profile.device_class, DeviceClass::Desktop);
@@ -217,11 +217,12 @@ fn constraint_filtering_windows_only() {
         assert_eq!(fp.profile.screen_avail_top, 0);
         assert_eq!(fp.profile.max_touch_points, 0);
         assert!(fp.profile.user_agent.contains("Windows NT 10.0"));
-        assert!(fp
-            .profile
-            .gpu_profile
-            .unmasked_renderer
-            .contains("Direct3D11"));
+        assert!(
+            fp.profile
+                .gpu_profile
+                .unmasked_renderer
+                .contains("Direct3D11")
+        );
         gpu_families.insert(fp.metadata.gpu_family.clone());
         platform_versions.insert(fp.profile.platform_version.clone());
     }
@@ -240,7 +241,7 @@ fn constraint_filtering_windows_only() {
 
 #[test]
 fn constraint_filtering_macos_only_covers_arm_and_intel() {
-    let gen = FingerprintGenerator::default_bayesian();
+    let generator = FingerprintGenerator::default_bayesian();
     let mut archs = HashSet::new();
     let mut gpu_families = HashSet::new();
 
@@ -248,7 +249,7 @@ fn constraint_filtering_macos_only_covers_arm_and_intel() {
         let c = GeneratorConstraints::default()
             .with_operating_systems(["macos"])
             .with_seed(seed);
-        let fp = gen.generate(&c).expect("macos sample");
+        let fp = generator.generate(&c).expect("macos sample");
         assert_eq!(fp.profile.os_name, "macOS");
         assert_eq!(fp.profile.platform, "MacIntel");
         assert_eq!(fp.profile.device_class, DeviceClass::Desktop);
@@ -283,14 +284,14 @@ fn constraint_filtering_macos_only_covers_arm_and_intel() {
 
 #[test]
 fn constraint_filtering_linux_only() {
-    let gen = FingerprintGenerator::default_bayesian();
+    let generator = FingerprintGenerator::default_bayesian();
     let mut gpu_families = HashSet::new();
 
     for seed in 1..=50 {
         let c = GeneratorConstraints::default()
             .with_operating_systems(["linux"])
             .with_seed(seed);
-        let fp = gen.generate(&c).expect("linux sample");
+        let fp = generator.generate(&c).expect("linux sample");
         assert_eq!(fp.profile.os_name, "Linux");
         assert_eq!(fp.profile.platform, "Linux x86_64");
         assert_eq!(fp.profile.platform_version, "");
@@ -311,14 +312,14 @@ fn constraint_filtering_linux_only() {
 
 #[test]
 fn constraint_filtering_firefox_only() {
-    let gen = FingerprintGenerator::default_bayesian();
+    let generator = FingerprintGenerator::default_bayesian();
     let mut os_seen = HashSet::new();
 
     for seed in 1..=50 {
         let c = GeneratorConstraints::default()
             .with_browsers(["firefox"])
             .with_seed(seed);
-        let fp = gen.generate(&c).expect("firefox sample");
+        let fp = generator.generate(&c).expect("firefox sample");
         assert_eq!(fp.profile.browser_name, "Firefox");
         assert_eq!(fp.profile.browser_version, "135.0");
         assert_eq!(fp.profile.tls_impersonate, "firefox_135");
@@ -326,10 +327,11 @@ fn constraint_filtering_firefox_only() {
         assert_eq!(fp.profile.product_sub, "20100101");
         assert_eq!(fp.profile.webgl_vendor, "Mozilla");
         assert_eq!(fp.profile.webgl_renderer, "Mozilla");
-        assert!(fp
-            .profile
-            .user_agent
-            .contains("Gecko/20100101 Firefox/135.0"));
+        assert!(
+            fp.profile
+                .user_agent
+                .contains("Gecko/20100101 Firefox/135.0")
+        );
         assert_eq!(fp.profile.device_class, DeviceClass::Desktop);
         os_seen.insert(fp.profile.os_name.clone());
     }
@@ -342,7 +344,7 @@ fn constraint_filtering_firefox_only() {
 
 #[test]
 fn constraint_filtering_android_only() {
-    let gen = FingerprintGenerator::default_bayesian();
+    let generator = FingerprintGenerator::default_bayesian();
     let mut gpu_families = HashSet::new();
     let mut models = HashSet::new();
 
@@ -350,7 +352,7 @@ fn constraint_filtering_android_only() {
         let c = GeneratorConstraints::default()
             .with_operating_systems(["android"])
             .with_seed(seed);
-        let fp = gen.generate(&c).expect("android sample");
+        let fp = generator.generate(&c).expect("android sample");
         assert_eq!(fp.profile.os_name, "Android");
         assert_eq!(fp.profile.browser_name, "Chrome");
         assert_eq!(fp.profile.browser_version, CHROME_ANDROID_FULL_VERSION);
@@ -389,14 +391,14 @@ fn constraint_filtering_android_only() {
 
 #[test]
 fn constraint_filtering_ios_only() {
-    let gen = FingerprintGenerator::default_bayesian();
+    let generator = FingerprintGenerator::default_bayesian();
     let mut screens = HashSet::new();
 
     for seed in 1..=40 {
         let c = GeneratorConstraints::default()
             .with_operating_systems(["ios"])
             .with_seed(seed);
-        let fp = gen.generate(&c).expect("ios sample");
+        let fp = generator.generate(&c).expect("ios sample");
         assert_eq!(fp.profile.os_name, "iOS");
         assert_eq!(fp.profile.browser_name, "Safari");
         assert_eq!(fp.profile.device_class, DeviceClass::MobileIOS);
@@ -421,10 +423,10 @@ fn constraint_filtering_ios_only() {
 
 #[test]
 fn constraint_filtering_locales_and_unsatisfiable_errors() {
-    let gen = FingerprintGenerator::default_bayesian();
+    let generator = FingerprintGenerator::default_bayesian();
 
     // Exact locale constraint.
-    let fp_jp = gen
+    let fp_jp = generator
         .generate(
             &GeneratorConstraints::default()
                 .with_locales(["ja-JP"])
@@ -438,7 +440,7 @@ fn constraint_filtering_locales_and_unsatisfiable_errors() {
     // Bare language prefix constraint ("en" -> en-US / en-GB / en-CA / en-AU).
     let mut en_variants = HashSet::new();
     for seed in 1..=40 {
-        let fp = gen
+        let fp = generator
             .generate(
                 &GeneratorConstraints::default()
                     .with_locales(["en"])
@@ -470,7 +472,7 @@ fn constraint_filtering_locales_and_unsatisfiable_errors() {
         GeneratorConstraints::default().with_devices(["smartfridge"]),
     ];
     for case in impossible_cases {
-        let err = gen
+        let err = generator
             .generate(&case)
             .expect_err("impossible constraints must fail");
         assert!(
@@ -600,18 +602,21 @@ fn loads_external_apify_veilus_bayesian_json_file() {
         std::env::temp_dir().join(format!("chromia_apify_net_{}.json", std::process::id()));
     std::fs::write(&tmp_path, apify_json).expect("write temp network JSON");
 
-    let gen = FingerprintGenerator::from_network_file(&tmp_path).expect("load external JSON file");
+    let generator =
+        FingerprintGenerator::from_network_file(&tmp_path).expect("load external JSON file");
     let _ = std::fs::remove_file(&tmp_path);
 
     // 1. Sample across 50 seeds and confirm 100% validation + cross-layer coherence.
     for seed in 1..=50 {
-        let fp = gen.generate_for_seed(seed).expect("external net sample");
+        let fp = generator
+            .generate_for_seed(seed)
+            .expect("external net sample");
         fp.profile.validate().expect("validate()");
         validate_cross_layer(&fp.profile).expect("validate_cross_layer()");
     }
 
     // 2. Verify explicit constraints work seamlessly on Apify `*OPERATING_SYSTEM` / `*BROWSER` / `Accept-Language`.
-    let win_fp = gen
+    let win_fp = generator
         .generate(
             &GeneratorConstraints::default()
                 .with_operating_systems(["windows"])
@@ -627,7 +632,7 @@ fn loads_external_apify_veilus_bayesian_json_file() {
     assert!(win_fp.profile.webgl_renderer.contains("RTX 4070"));
 
     // 3. Verify `ios` exercises `skip` fallback on `screen` and `videoCard` cleanly.
-    let ios_fp = gen
+    let ios_fp = generator
         .generate(
             &GeneratorConstraints::default()
                 .with_operating_systems(["ios"])
@@ -674,8 +679,10 @@ fn constraints_json_serde_matches_api_payload_shape() {
     assert!(c.locales.is_empty());
     assert_eq!(c.seed, Some(42));
 
-    let gen = FingerprintGenerator::default_bayesian();
-    let fp = gen.generate(&c).expect("generate from JSON constraints");
+    let generator = FingerprintGenerator::default_bayesian();
+    let fp = generator
+        .generate(&c)
+        .expect("generate from JSON constraints");
     let serialized = serde_json::to_string(&fp).expect("serialize GeneratedFingerprint");
     let roundtrip: GeneratedFingerprint =
         serde_json::from_str(&serialized).expect("deserialize GeneratedFingerprint");
@@ -711,11 +718,11 @@ fn rejects_malformed_external_networks_gracefully() {
 
 #[test]
 fn mixed_device_and_os_constraints_work_without_false_rejection() {
-    let gen = FingerprintGenerator::default_bayesian();
+    let generator = FingerprintGenerator::default_bayesian();
 
     // Mixed `devices: ["desktop", "mobile_android"]` + `operating_systems: ["windows"]`
     // must succeed with Windows desktop instead of intersecting against `{"android"}` alone.
-    let fp = gen
+    let fp = generator
         .generate(
             &GeneratorConstraints::default()
                 .with_devices(["desktop", "mobile_android"])
@@ -729,7 +736,7 @@ fn mixed_device_and_os_constraints_work_without_false_rejection() {
     // Mixed `devices: ["desktop", "mobile_android"]` without OS filter must allow
     // desktop OSes and Android while excluding iOS.
     for seed in 1..=40 {
-        let fp = gen
+        let fp = generator
             .generate(
                 &GeneratorConstraints::default()
                     .with_devices(["desktop", "mobile_android"])
@@ -741,7 +748,7 @@ fn mixed_device_and_os_constraints_work_without_false_rejection() {
 
     // Conflicting `devices: ["desktop", "mobile_android"]` + `operating_systems: ["ios"]`
     // must still fail cleanly.
-    let err = gen
+    let err = generator
         .generate(
             &GeneratorConstraints::default()
                 .with_devices(["desktop", "mobile_android"])
@@ -769,8 +776,8 @@ fn overflowing_external_screen_dimensions_fall_back_safely() {
             }
         ]
     }"#;
-    let gen = FingerprintGenerator::from_network_json(json).expect("valid network");
-    let fp = gen.generate_for_seed(1).expect("falls back cleanly");
+    let generator = FingerprintGenerator::from_network_json(json).expect("valid network");
+    let fp = generator.generate_for_seed(1).expect("falls back cleanly");
     assert_eq!(fp.profile.screen_width, 1920);
     assert_eq!(fp.profile.screen_height, 1080);
 

@@ -12,7 +12,7 @@
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::state::DomState;
-use deno_core::{op2, v8, OpState};
+use deno_core::{OpState, op2, v8};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

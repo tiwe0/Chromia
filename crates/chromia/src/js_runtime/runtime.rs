@@ -1,23 +1,23 @@
 use crate::dom::Dom;
 use crate::js_runtime::extensions::audio_ext::audio_extension;
-use crate::js_runtime::extensions::canvas_ext::{canvas_extension, CanvasState};
+use crate::js_runtime::extensions::canvas_ext::{CanvasState, canvas_extension};
 use crate::js_runtime::extensions::console_ext::console_extension;
 use crate::js_runtime::extensions::crypto_ext::crypto_extension;
 use crate::js_runtime::extensions::dom_ext::dom_extension;
-use crate::js_runtime::extensions::fetch_ext::{fetch_extension, FetchState};
+use crate::js_runtime::extensions::fetch_ext::{FetchState, fetch_extension};
 use crate::js_runtime::extensions::input_ext::input_extension;
 use crate::js_runtime::extensions::layout_ext::layout_extension;
-use crate::js_runtime::extensions::nav_ext::{nav_extension, NavSignal};
-use crate::js_runtime::extensions::perf_ext::{perf_extension, PerfState};
-use crate::js_runtime::extensions::sse_ext::{sse_extension, SseState};
-use crate::js_runtime::extensions::stealth_ext::{stealth_extension, StealthState};
-use crate::js_runtime::extensions::timer_ext::{timer_extension, TimerState};
-use crate::js_runtime::extensions::webgl_ext::{webgl_extension, WebGLState};
-use crate::js_runtime::extensions::websocket_ext::{websocket_extension, WebSocketState};
+use crate::js_runtime::extensions::nav_ext::{NavSignal, nav_extension};
+use crate::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
+use crate::js_runtime::extensions::sse_ext::{SseState, sse_extension};
+use crate::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
+use crate::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
+use crate::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
+use crate::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_extension};
 use crate::js_runtime::extensions::worker_ext::worker_extension;
 use crate::js_runtime::state::DomState;
 use crate::stealth::StealthProfile;
-use deno_core::{v8, JsRuntime, RuntimeOptions, SharedArrayBufferStore};
+use deno_core::{JsRuntime, RuntimeOptions, SharedArrayBufferStore, v8};
 
 use std::collections::HashMap;
 
@@ -103,10 +103,12 @@ pub const DEFAULT_HEAP_INITIAL_MB: usize = 1024;
 /// a typo in an env var should not take down a scrape. An initial larger than
 /// the max is clamped down to the max, since V8 treats that combination as a
 /// hard error.
-fn heap_limits() -> (usize, usize) {
-    fn mb_from_env(key: &str, default_mb: usize) -> usize {
-        match std::env::var(key) {
-            Ok(raw) => match raw.trim().parse::<usize>() {
+/// Resolve `(initial, max)` V8 heap limits in bytes using an injected
+/// environment lookup closure (pure and race-free for tests).
+pub fn resolve_heap_limits_with_lookup(lookup: impl Fn(&str) -> Option<String>) -> (usize, usize) {
+    let mb_from_env = |key: &str, default_mb: usize| -> usize {
+        match lookup(key) {
+            Some(raw) => match raw.trim().parse::<usize>() {
                 Ok(mb) if mb > 0 => mb,
                 _ => {
                     tracing::warn!(
@@ -118,9 +120,9 @@ fn heap_limits() -> (usize, usize) {
                     default_mb
                 }
             },
-            Err(_) => default_mb,
+            None => default_mb,
         }
-    }
+    };
 
     let max_mb = mb_from_env("CHROMIA_HEAP_MAX_MB", DEFAULT_HEAP_MAX_MB);
     let initial_mb = mb_from_env("CHROMIA_HEAP_INITIAL_MB", DEFAULT_HEAP_INITIAL_MB);
@@ -128,6 +130,10 @@ fn heap_limits() -> (usize, usize) {
 
     const MIB: usize = 1024 * 1024;
     (initial_mb * MIB, max_mb * MIB)
+}
+
+fn heap_limits() -> (usize, usize) {
+    resolve_heap_limits_with_lookup(|k| std::env::var(k).ok())
 }
 
 /// Guarantee a tokio runtime is entered for the duration of `JsRuntime`

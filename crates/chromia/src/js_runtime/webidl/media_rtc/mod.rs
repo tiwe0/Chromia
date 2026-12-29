@@ -112,10 +112,9 @@ fn clear_own_navigator_prop(scope: &mut v8::PinScope, prop_name: &str) {
     let global = scope.get_current_context().global(scope);
     if let Some(nav_obj) =
         get_prop(scope, global, "navigator").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+        && let Some(k) = v8_str(scope, prop_name)
     {
-        if let Some(k) = v8_str(scope, prop_name) {
-            let _ = nav_obj.delete(scope, k.into());
-        }
+        let _ = nav_obj.delete(scope, k.into());
     }
 }
 
@@ -241,10 +240,10 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
             }
         }
         clear_own_navigator_prop(scope, "mediaDevices");
-        if let Some(nav_proto) = find_navigator_proto(scope, "Navigator") {
-            if let Some(k) = v8_str(scope, "mediaDevices") {
-                let _ = nav_proto.delete(scope, k.into());
-            }
+        if let Some(nav_proto) = find_navigator_proto(scope, "Navigator")
+            && let Some(k) = v8_str(scope, "mediaDevices")
+        {
+            let _ = nav_proto.delete(scope, k.into());
         }
     }
 }

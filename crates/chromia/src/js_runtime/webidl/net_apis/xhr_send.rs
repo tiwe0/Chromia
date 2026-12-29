@@ -7,15 +7,15 @@
 use deno_core::v8;
 
 use super::shared::{
+    MAX_BODY_BYTES, PRIV_OP_BLOB_FETCH, PRIV_OP_COOKIE_GET, PRIV_OP_FETCH, PRIV_OP_XHR_SYNC,
     copy_buffer_source_bytes, current_generation, current_location_href, current_origin,
     fire_progress_event, fire_simple_event, get_net_op, perf_now, record_fetch_log,
     record_perf_entry, schedule_bg_timeout, schedule_macrotask, serialize_xhr_body,
-    unref_op_promise, MAX_BODY_BYTES, PRIV_OP_BLOB_FETCH, PRIV_OP_COOKIE_GET, PRIV_OP_FETCH,
-    PRIV_OP_XHR_SYNC,
+    unref_op_promise,
 };
 use super::xhr::{
-    XhrState, PRIV_XHR_CACHED_RESPONSE, PRIV_XHR_CACHED_XML, PRIV_XHR_PENDING_PROMISE, XHR_DONE,
-    XHR_HEADERS_RECEIVED, XHR_LOADING, XHR_OPENED,
+    PRIV_XHR_CACHED_RESPONSE, PRIV_XHR_CACHED_XML, PRIV_XHR_PENDING_PROMISE, XHR_DONE,
+    XHR_HEADERS_RECEIVED, XHR_LOADING, XHR_OPENED, XhrState,
 };
 use crate::js_runtime::webidl::builder::{
     delete_private, get_prop, set_private, throw_dom_exception, v8_str,
@@ -49,10 +49,10 @@ fn sync_cookies_cb<'s>(
         if let Some(eq) = pair.find('=') {
             let k = pair[..eq].trim();
             let v = pair[eq + 1..].trim();
-            if !k.is_empty() {
-                if let (Some(ks), Some(vs)) = (v8_str(tc, k), v8_str(tc, v)) {
-                    let _ = js_cookies.set(tc, ks.into(), vs.into());
-                }
+            if !k.is_empty()
+                && let (Some(ks), Some(vs)) = (v8_str(tc, k), v8_str(tc, v))
+            {
+                let _ = js_cookies.set(tc, ks.into(), vs.into());
             }
         }
     }
@@ -73,16 +73,14 @@ fn trigger_cookie_sync(scope: &mut v8::PinScope) {
     };
     let global = scope.get_current_context().global(scope);
     v8::tc_scope!(let tc, scope);
-    if let Some(p_val) = op_ck.call(tc, global.into(), &[url_v.into()]) {
-        if let Ok(p) = v8::Local::<v8::Promise>::try_from(p_val) {
-            if let Some(cb) = v8::Function::builder(sync_cookies_cb)
-                .length(1)
-                .constructor_behavior(v8::ConstructorBehavior::Throw)
-                .build(tc)
-            {
-                let _ = p.then(tc, cb);
-            }
-        }
+    if let Some(p_val) = op_ck.call(tc, global.into(), &[url_v.into()])
+        && let Ok(p) = v8::Local::<v8::Promise>::try_from(p_val)
+        && let Some(cb) = v8::Function::builder(sync_cookies_cb)
+            .length(1)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(tc)
+    {
+        let _ = p.then(tc, cb);
     }
 }
 
@@ -263,25 +261,21 @@ fn xhr_fetch_ok_cb<'s>(
         .unwrap_or_default();
 
     let mut resp_headers: Vec<(String, String)> = Vec::new();
-    if let Some(hdrs_val) = get_prop(scope, res_obj, "headers") {
-        if let Ok(hdrs_obj) = v8::Local::<v8::Object>::try_from(hdrs_val) {
-            if let Some(keys) =
-                hdrs_obj.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
+    if let Some(hdrs_val) = get_prop(scope, res_obj, "headers")
+        && let Ok(hdrs_obj) = v8::Local::<v8::Object>::try_from(hdrs_val)
+        && let Some(keys) =
+            hdrs_obj.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
+    {
+        let len = keys.length();
+        for i in 0..len {
+            if let Some(kv) = keys.get_index(scope, i)
+                && let (Some(ks), Some(vv)) = (kv.to_string(scope), hdrs_obj.get(scope, kv))
+                && let Some(vs) = vv.to_string(scope)
             {
-                let len = keys.length();
-                for i in 0..len {
-                    if let Some(kv) = keys.get_index(scope, i) {
-                        if let (Some(ks), Some(vv)) = (kv.to_string(scope), hdrs_obj.get(scope, kv))
-                        {
-                            if let Some(vs) = vv.to_string(scope) {
-                                resp_headers.push((
-                                    ks.to_rust_string_lossy(scope).to_ascii_lowercase(),
-                                    vs.to_rust_string_lossy(scope),
-                                ));
-                            }
-                        }
-                    }
-                }
+                resp_headers.push((
+                    ks.to_rust_string_lossy(scope).to_ascii_lowercase(),
+                    vs.to_rust_string_lossy(scope),
+                ));
             }
         }
     }
@@ -517,13 +511,13 @@ fn execute_sync_xhr(
     let mut resp_headers = Vec::new();
     if let Some(arr) = parsed.get("headers").and_then(|v| v.as_array()) {
         for item in arr {
-            if let Some(pair) = item.as_array() {
-                if let (Some(k), Some(v)) = (
+            if let Some(pair) = item.as_array()
+                && let (Some(k), Some(v)) = (
                     pair.first().and_then(|x| x.as_str()),
                     pair.get(1).and_then(|x| x.as_str()),
-                ) {
-                    resp_headers.push((k.to_ascii_lowercase(), v.to_string()));
-                }
+                )
+            {
+                resp_headers.push((k.to_ascii_lowercase(), v.to_string()));
             }
         }
     }
@@ -665,10 +659,10 @@ pub(super) fn xhr_send<'s>(
         }
     }
     let origin = current_origin(scope);
-    if !origin.is_empty() {
-        if let (Some(ks), Some(vs)) = (v8_str(scope, "x-chromia-origin"), v8_str(scope, &origin)) {
-            let _ = headers_obj.set(scope, ks.into(), vs.into());
-        }
+    if !origin.is_empty()
+        && let (Some(ks), Some(vs)) = (v8_str(scope, "x-chromia-origin"), v8_str(scope, &origin))
+    {
+        let _ = headers_obj.set(scope, ks.into(), vs.into());
     }
 
     let start_time = perf_now(scope);

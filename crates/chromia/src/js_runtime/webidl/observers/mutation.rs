@@ -13,12 +13,12 @@
 use super::mutation_notify::bind_mo_notify_hook;
 use super::mutation_record::install_mutation_record;
 use super::{
-    dict_get, dict_opt_bool, get_or_create_private_set, get_private_set, is_dom_node, set_objects,
-    try_dom_node_id, ObserverRegistry,
+    ObserverRegistry, dict_get, dict_opt_bool, get_or_create_private_set, get_private_set,
+    is_dom_node, set_objects, try_dom_node_id,
 };
 use crate::js_runtime::webidl::builder::{
-    define_on_global, get_private, require_construct_call, set_private, throw_type_error,
-    to_rust_string, InterfaceBuilder,
+    InterfaceBuilder, define_on_global, get_private, require_construct_call, set_private,
+    throw_type_error, to_rust_string,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -350,10 +350,10 @@ fn mo_observe<'s>(
 
     ObserverRegistry::ensure(scope);
     let weak = v8::Weak::new(scope, this);
-    if let Some(reg) = scope.get_slot_mut::<ObserverRegistry>() {
-        if !reg.mutation.iter().any(|(id, _)| *id == handle_id) {
-            reg.mutation.push((handle_id, weak));
-        }
+    if let Some(reg) = scope.get_slot_mut::<ObserverRegistry>()
+        && !reg.mutation.iter().any(|(id, _)| *id == handle_id)
+    {
+        reg.mutation.push((handle_id, weak));
     }
 }
 
@@ -448,10 +448,10 @@ pub(super) fn mo_deliver_microtask_cb<'s>(
     if batch.length() == 0 {
         return;
     }
-    if let Some(cb_val) = get_private(scope, obs, PRIV_MO_CALLBACK) {
-        if let Ok(cb) = v8::Local::<v8::Function>::try_from(cb_val) {
-            let _ = cb.call(scope, obs.into(), &[batch.into(), obs.into()]);
-        }
+    if let Some(cb_val) = get_private(scope, obs, PRIV_MO_CALLBACK)
+        && let Ok(cb) = v8::Local::<v8::Function>::try_from(cb_val)
+    {
+        let _ = cb.call(scope, obs.into(), &[batch.into(), obs.into()]);
     }
 }
 

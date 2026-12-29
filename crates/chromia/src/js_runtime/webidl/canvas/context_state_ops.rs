@@ -5,8 +5,8 @@
 use deno_core::v8;
 
 use super::context_state::{
-    clone_ctx_rc, ctx_owner_canvas, resolve_canvas_id, PRIV_FILL_OBJ, PRIV_STROKE_OBJ,
-    PRIV_STYLE_STACK,
+    PRIV_FILL_OBJ, PRIV_STROKE_OBJ, PRIV_STYLE_STACK, clone_ctx_rc, ctx_owner_canvas,
+    resolve_canvas_id,
 };
 use super::metrics_style::parse_dom_matrix_2d_init;
 use super::{canvas_dimensions, with_canvas2d_mut};
@@ -14,7 +14,7 @@ use crate::canvas::Canvas2D;
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, set_private, throw_type_error, v8_str,
 };
-use crate::js_runtime::webidl::geometry::{new_dom_matrix, Matrix4};
+use crate::js_runtime::webidl::geometry::{Matrix4, new_dom_matrix};
 
 pub(super) fn read_f64s<const N: usize>(
     scope: &mut v8::PinScope,
@@ -216,10 +216,10 @@ pub(super) fn ctx_get_context_attributes<'s>(
         let v = v8::Boolean::new(scope, st.alpha);
         let _ = obj.set(scope, k.into(), v.into());
     }
-    if let Some(k) = v8_str(scope, "colorSpace") {
-        if let Some(v) = v8_str(scope, &st.color_space) {
-            let _ = obj.set(scope, k.into(), v.into());
-        }
+    if let Some(k) = v8_str(scope, "colorSpace")
+        && let Some(v) = v8_str(scope, &st.color_space)
+    {
+        let _ = obj.set(scope, k.into(), v.into());
     }
     if let Some(k) = v8_str(scope, "desynchronized") {
         let v = v8::Boolean::new(scope, st.desynchronized);

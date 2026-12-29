@@ -14,8 +14,8 @@
 //!   script insertions or warm resets during execution never panic or deadlock.
 
 use super::{
-    adjust_pending_scripts, async_loaders::fire_script_event, current_generation,
-    eval_classic_script, SpaLoaderState,
+    SpaLoaderState, adjust_pending_scripts, async_loaders::fire_script_event, current_generation,
+    eval_classic_script,
 };
 use crate::js_runtime::webidl::builder::{
     clear_global_private_map, get_or_create_global_private_map,
@@ -42,7 +42,7 @@ pub(super) fn enqueue_ordered_script(
     full_url: &str,
 ) -> Option<(u64, u64)> {
     let rc = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default)?;
-    let (slot_id, gen) = {
+    let (slot_id, generation) = {
         let mut st = rc.borrow_mut();
         st.next_ordered_slot = st.next_ordered_slot.wrapping_add(1).max(1);
         let id = st.next_ordered_slot;
@@ -58,7 +58,7 @@ pub(super) fn enqueue_ordered_script(
         let _ = map.set(scope, key.into(), script_el.into());
     }
     adjust_pending_scripts(scope, 1);
-    Some((slot_id, gen))
+    Some((slot_id, generation))
 }
 
 fn take_script_element<'s>(

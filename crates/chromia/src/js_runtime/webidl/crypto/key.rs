@@ -6,7 +6,7 @@
 
 use super::{CryptoErr, HashAlg, NamedCurve};
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -258,12 +258,11 @@ fn build_algorithm_object<'s>(
                 let v = v8::Integer::new_from_unsigned(scope, *modulus_length);
                 let _ = obj.set(scope, k.into(), v.into());
             }
-            if let Some(ab) = super::new_array_buffer_from_vec(scope, public_exponent.clone()) {
-                if let Some(u8a) = v8::Uint8Array::new(scope, ab, 0, public_exponent.len()) {
-                    if let Some(k) = v8_str(scope, "publicExponent") {
-                        let _ = obj.set(scope, k.into(), u8a.into());
-                    }
-                }
+            if let Some(ab) = super::new_array_buffer_from_vec(scope, public_exponent.clone())
+                && let Some(u8a) = v8::Uint8Array::new(scope, ab, 0, public_exponent.len())
+                && let Some(k) = v8_str(scope, "publicExponent")
+            {
+                let _ = obj.set(scope, k.into(), u8a.into());
             }
             let hash_obj = v8::Object::new(scope);
             set_str_prop(scope, hash_obj, "name", hash.as_str());
@@ -320,11 +319,11 @@ fn ck_get_algorithm<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(cached) = get_private(scope, this, PRIV_KEY_ALGORITHM) {
-        if cached.is_object() {
-            rv.set(cached);
-            return;
-        }
+    if let Some(cached) = get_private(scope, this, PRIV_KEY_ALGORITHM)
+        && cached.is_object()
+    {
+        rv.set(cached);
+        return;
     }
     let Some(alg) = WebIdlStore::with_state::<CryptoKeyState, _>(
         scope,
@@ -345,11 +344,11 @@ fn ck_get_usages<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(cached) = get_private(scope, this, PRIV_KEY_USAGES) {
-        if cached.is_array() {
-            rv.set(cached);
-            return;
-        }
+    if let Some(cached) = get_private(scope, this, PRIV_KEY_USAGES)
+        && cached.is_array()
+    {
+        rv.set(cached);
+        return;
     }
     let Some(usages) = WebIdlStore::with_state::<CryptoKeyState, _>(
         scope,

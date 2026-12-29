@@ -18,7 +18,7 @@ mod realm_init;
 
 use super::arena_ops::{get_attr, has_attr, with_dom};
 use super::document::iframe_doc::{
-    root_document_id, set_iframe_document_html, PRIV_DOC_DEFAULT_VIEW,
+    PRIV_DOC_DEFAULT_VIEW, root_document_id, set_iframe_document_html,
 };
 use super::wrapper::{get_cached_wrapper, is_iframe_doc, try_node_id, wrap_node};
 use crate::dom::NodeId;
@@ -40,19 +40,19 @@ const PRIV_WIN_FRAMES: &str = "__bo_win_frames__";
 // ---------------------------------------------------------------------------
 
 fn extract_http_origin(u: &str) -> String {
-    if let Ok(parsed) = url::Url::parse(u) {
-        if matches!(parsed.scheme(), "http" | "https") {
-            return parsed.origin().ascii_serialization().to_ascii_lowercase();
-        }
+    if let Ok(parsed) = url::Url::parse(u)
+        && matches!(parsed.scheme(), "http" | "https")
+    {
+        return parsed.origin().ascii_serialization().to_ascii_lowercase();
     }
     "null".to_string()
 }
 
 fn read_iframe_raw_src(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::Object>) -> String {
-    if let Some(id) = try_node_id(scope, iframe_el.into()) {
-        if let Some(attr) = with_dom(scope, |dom| get_attr(dom, id, "src")).flatten() {
-            return attr;
-        }
+    if let Some(id) = try_node_id(scope, iframe_el.into())
+        && let Some(attr) = with_dom(scope, |dom| get_attr(dom, id, "src")).flatten()
+    {
+        return attr;
     }
     String::new()
 }
@@ -80,10 +80,10 @@ fn classify_iframe_src(
     parent_win: v8::Local<v8::Object>,
     iframe_el: v8::Local<v8::Object>,
 ) -> IframeSrcClass {
-    if let Some(id) = try_node_id(scope, iframe_el.into()) {
-        if with_dom(scope, |dom| has_attr(dom, id, "srcdoc")).unwrap_or(false) {
-            return IframeSrcClass::BlankOrInline;
-        }
+    if let Some(id) = try_node_id(scope, iframe_el.into())
+        && with_dom(scope, |dom| has_attr(dom, id, "srcdoc")).unwrap_or(false)
+    {
+        return IframeSrcClass::BlankOrInline;
     }
     let raw = read_iframe_raw_src(scope, iframe_el);
     let trimmed = raw.trim();
@@ -253,21 +253,20 @@ fn owner_window_of<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     iframe_el: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {
-    if let Some(id) = try_node_id(scope, iframe_el.into()) {
-        if let Some(doc_id) = super::document::iframe_doc::owner_doc_id(scope, id) {
-            if doc_id != NodeId::DOCUMENT.to_raw() {
-                if let Some(doc_obj) = wrap_node(scope, doc_id) {
-                    if let Some(dv) = get_private(scope, doc_obj, PRIV_DOC_DEFAULT_VIEW)
-                        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                    {
-                        return dv;
-                    }
-                }
-            } else if let Some(main_doc) = get_cached_wrapper(scope, doc_id) {
-                if let Some(main_ctx) = main_doc.get_creation_context(scope) {
-                    return main_ctx.global(scope);
-                }
+    if let Some(id) = try_node_id(scope, iframe_el.into())
+        && let Some(doc_id) = super::document::iframe_doc::owner_doc_id(scope, id)
+    {
+        if doc_id != NodeId::DOCUMENT.to_raw() {
+            if let Some(doc_obj) = wrap_node(scope, doc_id)
+                && let Some(dv) = get_private(scope, doc_obj, PRIV_DOC_DEFAULT_VIEW)
+                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            {
+                return dv;
             }
+        } else if let Some(main_doc) = get_cached_wrapper(scope, doc_id)
+            && let Some(main_ctx) = main_doc.get_creation_context(scope)
+        {
+            return main_ctx.global(scope);
         }
     }
     scope.get_current_context().global(scope)
@@ -324,15 +323,13 @@ fn apply_srcdoc_into_existing_realm(
         set_iframe_document_html(scope, doc_obj, new_srcdoc);
     }
 
-    if !new_srcdoc.is_empty() {
-        if let Some(anchor) = get_private(scope, iframe_el, PRIV_IFRAME_ANCHOR)
+    if !new_srcdoc.is_empty()
+        && let Some(anchor) = get_private(scope, iframe_el, PRIV_IFRAME_ANCHOR)
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        {
-            if let Some(child_ctx) = anchor.get_creation_context(scope) {
-                let cs = &mut v8::ContextScope::new(scope, child_ctx);
-                mirror_msg::eval_html_scripts_in_child(cs, new_srcdoc, None);
-            }
-        }
+        && let Some(child_ctx) = anchor.get_creation_context(scope)
+    {
+        let cs = &mut v8::ContextScope::new(scope, child_ctx);
+        mirror_msg::eval_html_scripts_in_child(cs, new_srcdoc, None);
     }
 }
 
@@ -366,40 +363,38 @@ pub(crate) fn get_iframe_content_window<'s>(
     let parent_win = owner_window_of(scope, iframe_el);
     let src_class = classify_iframe_src(scope, parent_win, iframe_el);
 
-    if let Some(existing_cw) = get_private(scope, iframe_el, PRIV_IFRAME_CW) {
-        if existing_cw.is_object() {
-            let was_xo = get_private(scope, iframe_el, PRIV_IFRAME_IS_XO)
-                .map(|v| v.boolean_value(scope))
-                .unwrap_or(false);
-            if let IframeSrcClass::CrossOrigin { parent_origin } = src_class {
-                if !was_xo {
-                    if let Some(proxy) = make_cross_origin_proxy(scope, &parent_origin) {
-                        set_private(scope, iframe_el, PRIV_IFRAME_CW, proxy.into());
-                        set_private(scope, iframe_el, PRIV_IFRAME_CD, v8::null(scope).into());
-                        delete_private(scope, iframe_el, PRIV_IFRAME_ANCHOR);
-                        delete_private(scope, iframe_el, PRIV_IFRAME_SRCDOC_PROC);
-                        set_private(
-                            scope,
-                            iframe_el,
-                            PRIV_IFRAME_IS_XO,
-                            v8::Boolean::new(scope, true).into(),
-                        );
-                        return Some(proxy.into());
-                    }
-                }
-                return Some(existing_cw);
+    if let Some(existing_cw) = get_private(scope, iframe_el, PRIV_IFRAME_CW)
+        && existing_cw.is_object()
+    {
+        let was_xo = get_private(scope, iframe_el, PRIV_IFRAME_IS_XO)
+            .map(|v| v.boolean_value(scope))
+            .unwrap_or(false);
+        if let IframeSrcClass::CrossOrigin { parent_origin } = src_class {
+            if !was_xo && let Some(proxy) = make_cross_origin_proxy(scope, &parent_origin) {
+                set_private(scope, iframe_el, PRIV_IFRAME_CW, proxy.into());
+                set_private(scope, iframe_el, PRIV_IFRAME_CD, v8::null(scope).into());
+                delete_private(scope, iframe_el, PRIV_IFRAME_ANCHOR);
+                delete_private(scope, iframe_el, PRIV_IFRAME_SRCDOC_PROC);
+                set_private(
+                    scope,
+                    iframe_el,
+                    PRIV_IFRAME_IS_XO,
+                    v8::Boolean::new(scope, true).into(),
+                );
+                return Some(proxy.into());
             }
-            if was_xo {
-                // Transitioned from cross-origin back to same-origin / about:blank / srcdoc:
-                // drop stale cross-origin proxy slots and materialize a fresh realm below.
-                clear_iframe_realm_slots(scope, iframe_el);
-            } else {
-                let cur_srcdoc = get_iframe_srcdoc(scope, iframe_el);
-                if !cur_srcdoc.is_empty() {
-                    apply_srcdoc_into_existing_realm(scope, iframe_el, &cur_srcdoc);
-                }
-                return Some(existing_cw);
+            return Some(existing_cw);
+        }
+        if was_xo {
+            // Transitioned from cross-origin back to same-origin / about:blank / srcdoc:
+            // drop stale cross-origin proxy slots and materialize a fresh realm below.
+            clear_iframe_realm_slots(scope, iframe_el);
+        } else {
+            let cur_srcdoc = get_iframe_srcdoc(scope, iframe_el);
+            if !cur_srcdoc.is_empty() {
+                apply_srcdoc_into_existing_realm(scope, iframe_el, &cur_srcdoc);
             }
+            return Some(existing_cw);
         }
     }
 
@@ -484,10 +479,10 @@ fn get_or_create_win_frames<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     win: v8::Local<v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
-    if let Some(existing) = get_private(scope, win, PRIV_WIN_FRAMES) {
-        if let Ok(arr) = v8::Local::<v8::Array>::try_from(existing) {
-            return arr;
-        }
+    if let Some(existing) = get_private(scope, win, PRIV_WIN_FRAMES)
+        && let Ok(arr) = v8::Local::<v8::Array>::try_from(existing)
+    {
+        return arr;
     }
     let arr = v8::Array::new(scope, 0);
     set_private(scope, win, PRIV_WIN_FRAMES, arr.into());
@@ -533,10 +528,10 @@ fn register_single_frame_on_window(
     let frames = get_or_create_win_frames(scope, win);
     let cur_len = frames.length();
     for i in 0..cur_len {
-        if let Some(existing) = frames.get_index(scope, i) {
-            if existing.strict_equals(iframe_el.into()) {
-                return;
-            }
+        if let Some(existing) = frames.get_index(scope, i)
+            && existing.strict_equals(iframe_el.into())
+        {
+            return;
         }
     }
     let idx = cur_len;
@@ -607,14 +602,14 @@ fn unregister_iframes_from_window(
                 let _ = win.delete(ws, k.into());
             }
         }
-        if new_len == 0 {
-            if let Some(len_key) = v8_str(ws, "length") {
-                let zero = v8::Integer::new(ws, 0);
-                let mut pd = v8::PropertyDescriptor::new_from_value_writable(zero.into(), true);
-                pd.set_enumerable(true);
-                pd.set_configurable(true);
-                let _ = win.define_property(ws, len_key.into(), &pd);
-            }
+        if new_len == 0
+            && let Some(len_key) = v8_str(ws, "length")
+        {
+            let zero = v8::Integer::new(ws, 0);
+            let mut pd = v8::PropertyDescriptor::new_from_value_writable(zero.into(), true);
+            pd.set_enumerable(true);
+            pd.set_configurable(true);
+            let _ = win.define_property(ws, len_key.into(), &pd);
         }
     };
     if let Some(win_ctx) = win.get_creation_context(scope) {
@@ -670,10 +665,10 @@ fn collect_iframe_node_ids(scope: &v8::PinScope, root_id: u32) -> Vec<u32> {
             let Some(node) = dom.get(nid) else {
                 continue;
             };
-            if let Some(el) = node.as_element() {
-                if el.name.local.eq_ignore_ascii_case("iframe") {
-                    out.push(nid.to_raw());
-                }
+            if let Some(el) = node.as_element()
+                && el.name.local.eq_ignore_ascii_case("iframe")
+            {
+                out.push(nid.to_raw());
             }
             let mut child = node.last_child;
             while let Some(cid) = child {

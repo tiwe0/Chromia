@@ -5,7 +5,7 @@
 use deno_core::v8;
 
 use super::handles::{extract_handle_id, new_webgl_handle};
-use super::state::{clone_ctx_state, PRIV_BIND_TFO, PRIV_BIND_VAO};
+use super::state::{PRIV_BIND_TFO, PRIV_BIND_VAO, clone_ctx_state};
 use crate::js_runtime::webidl::builder::{delete_private, set_private};
 use crate::js_runtime::webidl::store::InterfaceId;
 
@@ -29,11 +29,11 @@ pub(super) fn gl2_create_query<'s>(
             (st.ctx_id, id)
         })
     };
-    if let Some((ctx_id, id)) = allocated {
-        if let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlQuery, ctx_id, id) {
-            rv.set(obj.into());
-            return;
-        }
+    if let Some((ctx_id, id)) = allocated
+        && let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlQuery, ctx_id, id)
+    {
+        rv.set(obj.into());
+        return;
     }
     rv.set_null();
 }
@@ -105,11 +105,11 @@ pub(super) fn gl2_create_sampler<'s>(
             (st.ctx_id, id)
         })
     };
-    if let Some((ctx_id, id)) = allocated {
-        if let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlSampler, ctx_id, id) {
-            rv.set(obj.into());
-            return;
-        }
+    if let Some((ctx_id, id)) = allocated
+        && let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlSampler, ctx_id, id)
+    {
+        rv.set(obj.into());
+        return;
     }
     rv.set_null();
 }
@@ -180,11 +180,11 @@ pub(super) fn gl2_fence_sync<'s>(
             (st.ctx_id, id)
         })
     };
-    if let Some((ctx_id, id)) = allocated {
-        if let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlSync, ctx_id, id) {
-            rv.set(obj.into());
-            return;
-        }
+    if let Some((ctx_id, id)) = allocated
+        && let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlSync, ctx_id, id)
+    {
+        rv.set(obj.into());
+        return;
     }
     rv.set_null();
 }
@@ -266,12 +266,11 @@ pub(super) fn gl2_create_transform_feedback<'s>(
             (st.ctx_id, id)
         })
     };
-    if let Some((ctx_id, id)) = allocated {
-        if let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlTransformFeedback, ctx_id, id)
-        {
-            rv.set(obj.into());
-            return;
-        }
+    if let Some((ctx_id, id)) = allocated
+        && let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlTransformFeedback, ctx_id, id)
+    {
+        rv.set(obj.into());
+        return;
     }
     rv.set_null();
 }
@@ -375,12 +374,11 @@ pub(super) fn gl2_create_vertex_array<'s>(
             (st.ctx_id, id)
         })
     };
-    if let Some((ctx_id, id)) = allocated {
-        if let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlVertexArrayObject, ctx_id, id)
-        {
-            rv.set(obj.into());
-            return;
-        }
+    if let Some((ctx_id, id)) = allocated
+        && let Some(obj) = new_webgl_handle(scope, InterfaceId::WebGlVertexArrayObject, ctx_id, id)
+    {
+        rv.set(obj.into());
+        return;
     }
     rv.set_null();
 }

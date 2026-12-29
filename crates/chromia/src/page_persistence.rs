@@ -7,7 +7,7 @@
 use crate::event_loop::BrowserEventLoop;
 use crate::net::HttpClient;
 use crate::page::Page;
-use crate::profile_store::{origin_key, PersistedState};
+use crate::profile_store::{PersistedState, origin_key};
 use crate::stealth::StealthProfile;
 use crate::tab_context::TabContextBinding;
 use std::collections::HashMap;
@@ -269,10 +269,10 @@ pub(crate) async fn restore_initial_cookies(
     client: &HttpClient,
     initial_state: Option<&PersistedState>,
 ) {
-    if let Some(state) = initial_state {
-        if !state.cookies.is_empty() {
-            client.cookies().lock().await.import_cookies(&state.cookies);
-        }
+    if let Some(state) = initial_state
+        && !state.cookies.is_empty()
+    {
+        client.cookies().lock().await.import_cookies(&state.cookies);
     }
 }
 

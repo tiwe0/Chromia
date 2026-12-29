@@ -18,7 +18,7 @@ use super::user_timing::{
 };
 use super::{anchor_time_origin_ms, is_worker_isolate, read_now_ms, system_unix_ms};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, get_prop, set_private, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -173,12 +173,11 @@ pub(crate) fn get_canonical_performance<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(val) = get_private(scope, global, PRIV_PERF_INST) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(val) {
-            if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::Performance) {
-                return Some(obj);
-            }
-        }
+    if let Some(val) = get_private(scope, global, PRIV_PERF_INST)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(val)
+        && WebIdlStore::is_instance(scope, obj.into(), InterfaceId::Performance)
+    {
+        return Some(obj);
     }
     get_prop(scope, global, "performance")
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
@@ -227,10 +226,10 @@ pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
         st.cleared_rust_timings = 0;
         st.mem_cache = None;
     }
-    if let Some(val) = get_private(scope, perf_obj, PRIV_DETAIL_MAP) {
-        if let Ok(map) = v8::Local::<v8::Map>::try_from(val) {
-            map.clear();
-        }
+    if let Some(val) = get_private(scope, perf_obj, PRIV_DETAIL_MAP)
+        && let Ok(map) = v8::Local::<v8::Map>::try_from(val)
+    {
+        map.clear();
     }
     delete_private(scope, perf_obj, PRIV_ON_RTBF);
     delete_private(scope, perf_obj, PRIV_EVENT_COUNTS);
@@ -277,14 +276,14 @@ pub(crate) fn load_detail<'s>(
     perf_obj: v8::Local<v8::Object>,
     entry_id: u64,
 ) -> v8::Local<'s, v8::Value> {
-    if let Some(existing) = get_private(scope, perf_obj, PRIV_DETAIL_MAP) {
-        if let Ok(map) = v8::Local::<v8::Map>::try_from(existing) {
-            let key = v8::Number::new(scope, entry_id as f64);
-            if let Some(v) = map.get(scope, key.into()) {
-                if !v.is_undefined() {
-                    return v;
-                }
-            }
+    if let Some(existing) = get_private(scope, perf_obj, PRIV_DETAIL_MAP)
+        && let Ok(map) = v8::Local::<v8::Map>::try_from(existing)
+    {
+        let key = v8::Number::new(scope, entry_id as f64);
+        if let Some(v) = map.get(scope, key.into())
+            && !v.is_undefined()
+        {
+            return v;
         }
     }
     v8::null(scope).into()
@@ -295,11 +294,11 @@ pub(crate) fn delete_detail(
     perf_obj: v8::Local<v8::Object>,
     entry_id: u64,
 ) {
-    if let Some(existing) = get_private(scope, perf_obj, PRIV_DETAIL_MAP) {
-        if let Ok(map) = v8::Local::<v8::Map>::try_from(existing) {
-            let key = v8::Number::new(scope, entry_id as f64);
-            let _ = map.delete(scope, key.into());
-        }
+    if let Some(existing) = get_private(scope, perf_obj, PRIV_DETAIL_MAP)
+        && let Ok(map) = v8::Local::<v8::Map>::try_from(existing)
+    {
+        let key = v8::Number::new(scope, entry_id as f64);
+        let _ = map.delete(scope, key.into());
     }
 }
 
@@ -311,13 +310,12 @@ pub(crate) fn clear_js_perf_resource_entries(scope: &mut v8::PinScope) {
     let Ok(bo_obj) = v8::Local::<v8::Object>::try_from(bo_val) else {
         return;
     };
-    if let Some(arr_val) = get_prop(scope, bo_obj, "__perfResourceEntries") {
-        if let Ok(arr) = v8::Local::<v8::Array>::try_from(arr_val) {
-            if let Some(k) = v8_str(scope, "length") {
-                let z = v8::Integer::new(scope, 0);
-                arr.set(scope, k.into(), z.into());
-            }
-        }
+    if let Some(arr_val) = get_prop(scope, bo_obj, "__perfResourceEntries")
+        && let Ok(arr) = v8::Local::<v8::Array>::try_from(arr_val)
+        && let Some(k) = v8_str(scope, "length")
+    {
+        let z = v8::Integer::new(scope, 0);
+        arr.set(scope, k.into(), z.into());
     }
 }
 
@@ -458,11 +456,11 @@ fn perf_event_counts_get<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if let Some(cached) = get_private(scope, this, PRIV_EVENT_COUNTS) {
-        if cached.is_object() {
-            rv.set(cached);
-            return;
-        }
+    if let Some(cached) = get_private(scope, this, PRIV_EVENT_COUNTS)
+        && cached.is_object()
+    {
+        rv.set(cached);
+        return;
     }
     let global = scope.get_current_context().global(scope);
     let ec_val: v8::Local<v8::Value> =
@@ -473,13 +471,13 @@ fn perf_event_counts_get<'s>(
                     .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
                     .and_then(|ctor| ctor.new_instance(scope, &[]))
                     .map(|inst| {
-                        if let Some(inner_val) = get_prop(scope, inst, "_inner") {
-                            if let Ok(inner_map) = v8::Local::<v8::Map>::try_from(inner_val) {
-                                let zero = v8::Integer::new(scope, 0);
-                                for &k in EVENT_COUNTS_KEYS {
-                                    if let Some(ks) = v8_str(scope, k) {
-                                        let _ = inner_map.set(scope, ks.into(), zero.into());
-                                    }
+                        if let Some(inner_val) = get_prop(scope, inst, "_inner")
+                            && let Ok(inner_map) = v8::Local::<v8::Map>::try_from(inner_val)
+                        {
+                            let zero = v8::Integer::new(scope, 0);
+                            for &k in EVENT_COUNTS_KEYS {
+                                if let Some(ks) = v8_str(scope, k) {
+                                    let _ = inner_map.set(scope, ks.into(), zero.into());
                                 }
                             }
                         }

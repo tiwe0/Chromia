@@ -7,12 +7,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chromia::Page;
 use chromia::net::HttpClient;
 use chromia::stealth::presets::chrome_160_windows;
 use chromia::tab_context::{
     CrossTabEvent, SharedBrowserContext, TabContextBinding, TabHostCallbacks, WindowOpenRequest,
 };
-use chromia::Page;
 use serde_json::Value;
 
 #[derive(Debug, Default)]

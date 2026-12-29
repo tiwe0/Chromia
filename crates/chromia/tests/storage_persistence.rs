@@ -1,5 +1,5 @@
-use chromia::stealth::presets::chrome_148_ru;
 use chromia::Page;
+use chromia::stealth::presets::chrome_148_ru;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 

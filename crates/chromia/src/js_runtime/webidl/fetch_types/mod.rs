@@ -7,14 +7,14 @@ mod request;
 mod response;
 mod response_statics;
 
-pub(crate) use body_consume::{consume_body_as, ConsumeKind, PreparedBody};
+pub(crate) use body_consume::{ConsumeKind, PreparedBody, consume_body_as};
 
 use super::blob::blob_bytes_and_type;
 use super::builder::{
     get_opt_bool, get_opt_string, get_prop, throw_type_error, to_rust_string, v8_str,
 };
-use super::form_data::{is_blob_value, serialize_multipart, FormDataData};
-use super::headers::{new_headers_object, HeadersData};
+use super::form_data::{FormDataData, is_blob_value, serialize_multipart};
+use super::headers::{HeadersData, new_headers_object};
 use super::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 use std::cell::RefCell;
@@ -247,19 +247,17 @@ fn body_stream_start_cb<'s>(
         return;
     };
     let data = args.data();
-    if let Ok(u8a) = v8::Local::<v8::Uint8Array>::try_from(data) {
-        if u8a.byte_length() > 0 {
-            if let Some(enq_val) = get_prop(scope, controller, "enqueue") {
-                if let Ok(enq_fn) = v8::Local::<v8::Function>::try_from(enq_val) {
-                    let _ = enq_fn.call(scope, controller.into(), &[u8a.into()]);
-                }
-            }
-        }
+    if let Ok(u8a) = v8::Local::<v8::Uint8Array>::try_from(data)
+        && u8a.byte_length() > 0
+        && let Some(enq_val) = get_prop(scope, controller, "enqueue")
+        && let Ok(enq_fn) = v8::Local::<v8::Function>::try_from(enq_val)
+    {
+        let _ = enq_fn.call(scope, controller.into(), &[u8a.into()]);
     }
-    if let Some(close_val) = get_prop(scope, controller, "close") {
-        if let Ok(close_fn) = v8::Local::<v8::Function>::try_from(close_val) {
-            let _ = close_fn.call(scope, controller.into(), &[]);
-        }
+    if let Some(close_val) = get_prop(scope, controller, "close")
+        && let Ok(close_fn) = v8::Local::<v8::Function>::try_from(close_val)
+    {
+        let _ = close_fn.call(scope, controller.into(), &[]);
     }
 }
 
@@ -358,17 +356,17 @@ pub(crate) fn resolve_url_against_location(
     let base_href = get_prop(scope, global, "location")
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
         .and_then(|loc| get_opt_string(scope, loc, "href"));
-    if let Some(base_str) = base_href {
-        if !base_str.is_empty() && base_str != "about:blank" {
-            if let Ok(base) = url::Url::parse(&base_str) {
-                if raw.is_empty() {
-                    return Ok(base);
-                }
-                return base
-                    .join(raw)
-                    .map_err(|e| format!("Failed to parse URL from {raw}: {e}"));
-            }
+    if let Some(base_str) = base_href
+        && !base_str.is_empty()
+        && base_str != "about:blank"
+        && let Ok(base) = url::Url::parse(&base_str)
+    {
+        if raw.is_empty() {
+            return Ok(base);
         }
+        return base
+            .join(raw)
+            .map_err(|e| format!("Failed to parse URL from {raw}: {e}"));
     }
     url::Url::parse(raw).map_err(|e| format!("Failed to parse URL from {raw}: {e}"))
 }

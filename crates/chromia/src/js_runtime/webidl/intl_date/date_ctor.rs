@@ -12,7 +12,7 @@
 use super::date::{
     compute_tz_parts, days_from_civil, format_date_in_profile_tz, valid_date_and_tz,
 };
-use super::{define_hidden_method, get_realm_orig_fn, profile_tz_locale, PRIV_ORIG_DTF};
+use super::{PRIV_ORIG_DTF, define_hidden_method, get_realm_orig_fn, profile_tz_locale};
 use crate::js_runtime::webidl::builder::{
     get_prop, set_private, throw_type_error, to_rust_string, v8_str,
 };
@@ -177,10 +177,10 @@ pub(super) fn is_local_date_string(raw: &str) -> bool {
         }
     }
     // Check explicit numeric offset (`±HH:MM` / `±HHMM`) after the date part.
-    if let Some(split_pos) = s.find(['T', 't', ' ']) {
-        if has_explicit_numeric_offset(&s[split_pos + 1..]) {
-            return false;
-        }
+    if let Some(split_pos) = s.find(['T', 't', ' '])
+        && has_explicit_numeric_offset(&s[split_pos + 1..])
+    {
+        return false;
     }
     true
 }
@@ -365,12 +365,11 @@ fn finish_date_instance<'s>(
     orig_ctor: v8::Local<'s, v8::Function>,
     inst: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Value> {
-    if let Some(this_proto) = args.this().get_prototype(scope) {
-        if let Some(orig_proto) = get_prop(scope, orig_ctor.into(), "prototype") {
-            if !this_proto.strict_equals(orig_proto) {
-                let _ = inst.set_prototype(scope, this_proto);
-            }
-        }
+    if let Some(this_proto) = args.this().get_prototype(scope)
+        && let Some(orig_proto) = get_prop(scope, orig_ctor.into(), "prototype")
+        && !this_proto.strict_equals(orig_proto)
+    {
+        let _ = inst.set_prototype(scope, this_proto);
     }
     inst.into()
 }
@@ -388,22 +387,17 @@ fn date_ctor_cb<'s>(
     // Calling `Date()` without `new` returns the current time formatted as a
     // string in the active profile timezone (ECMA-262 §21.4.2.1).
     if !args.is_construct_call() {
-        if !tz.is_empty() {
-            if let Some(orig_now) = get_realm_orig_fn(scope, PRIV_ORIG_DATE_NOW) {
-                if let Some(now_ms) = orig_now
-                    .call(scope, orig_ctor.into(), &[])
-                    .and_then(|v| v.number_value(scope))
-                {
-                    if let Some(d) = v8::Date::new(scope, now_ms) {
-                        if let Some(formatted) = format_date_in_profile_tz(scope, d, now_ms, &tz) {
-                            if let Some(s) = v8_str(scope, &formatted) {
-                                rv.set(s.into());
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
+        if !tz.is_empty()
+            && let Some(orig_now) = get_realm_orig_fn(scope, PRIV_ORIG_DATE_NOW)
+            && let Some(now_ms) = orig_now
+                .call(scope, orig_ctor.into(), &[])
+                .and_then(|v| v.number_value(scope))
+            && let Some(d) = v8::Date::new(scope, now_ms)
+            && let Some(formatted) = format_date_in_profile_tz(scope, d, now_ms, &tz)
+            && let Some(s) = v8_str(scope, &formatted)
+        {
+            rv.set(s.into());
+            return;
         }
         if let Some(res) = orig_ctor.call(scope, args.this().into(), &[]) {
             rv.set(res);
@@ -439,14 +433,14 @@ fn date_ctor_cb<'s>(
         };
         if let Ok(s_local) = v8::Local::<v8::String>::try_from(prim) {
             let raw = s_local.to_rust_string_lossy(scope);
-            if is_local_date_string(&raw) {
-                if let Some(ms) = parse_str_in_profile_tz(scope, s_local.into(), &raw, &tz) {
-                    if let Some(d) = v8::Date::new(scope, ms) {
-                        let out = finish_date_instance(scope, &args, orig_ctor, d.into());
-                        rv.set(out);
-                    }
-                    return;
+            if is_local_date_string(&raw)
+                && let Some(ms) = parse_str_in_profile_tz(scope, s_local.into(), &raw, &tz)
+            {
+                if let Some(d) = v8::Date::new(scope, ms) {
+                    let out = finish_date_instance(scope, &args, orig_ctor, d.into());
+                    rv.set(out);
                 }
+                return;
             }
         }
         if let Some(inst) = orig_ctor.new_instance(scope, &[prim]) {
@@ -505,36 +499,36 @@ fn date_local_getter_cb<'s>(
         return;
     };
     let Some((date, _ms, tz)) = valid_date_and_tz(scope, args.this()) else {
-        if let Some(orig) = get_realm_orig_fn(scope, spec.orig_key) {
-            if let Some(res) = orig.call(scope, args.this().into(), &[]) {
-                rv.set(res);
-            }
+        if let Some(orig) = get_realm_orig_fn(scope, spec.orig_key)
+            && let Some(res) = orig.call(scope, args.this().into(), &[])
+        {
+            rv.set(res);
         }
         return;
     };
-    if let Some(orig_dtf) = get_realm_orig_fn(scope, PRIV_ORIG_DTF) {
-        if let Some(p) = compute_tz_parts(scope, orig_dtf, date, &tz) {
-            let val_opt: Option<f64> = match idx {
-                0 => Some(p.year_num as f64),
-                1 => Some((p.year_num - 1900) as f64),
-                2 => Some((p.month_num as i64 - 1) as f64),
-                3 => Some(p.day_num as f64),
-                4 => p.weekday_num().map(f64::from),
-                5 => Some(p.hour_num as f64),
-                6 => Some(p.minute_num as f64),
-                7 => Some(p.second_num as f64),
-                _ => None,
-            };
-            if let Some(n) = val_opt {
-                rv.set_double(n);
-                return;
-            }
+    if let Some(orig_dtf) = get_realm_orig_fn(scope, PRIV_ORIG_DTF)
+        && let Some(p) = compute_tz_parts(scope, orig_dtf, date, &tz)
+    {
+        let val_opt: Option<f64> = match idx {
+            0 => Some(p.year_num as f64),
+            1 => Some((p.year_num - 1900) as f64),
+            2 => Some((p.month_num as i64 - 1) as f64),
+            3 => Some(p.day_num as f64),
+            4 => p.weekday_num().map(f64::from),
+            5 => Some(p.hour_num as f64),
+            6 => Some(p.minute_num as f64),
+            7 => Some(p.second_num as f64),
+            _ => None,
+        };
+        if let Some(n) = val_opt {
+            rv.set_double(n);
+            return;
         }
     }
-    if let Some(orig) = get_realm_orig_fn(scope, spec.orig_key) {
-        if let Some(res) = orig.call(scope, args.this().into(), &[]) {
-            rv.set(res);
-        }
+    if let Some(orig) = get_realm_orig_fn(scope, spec.orig_key)
+        && let Some(res) = orig.call(scope, args.this().into(), &[])
+    {
+        rv.set(res);
     }
 }
 

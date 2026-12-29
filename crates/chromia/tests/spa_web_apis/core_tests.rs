@@ -2,7 +2,7 @@
 
 use crate::{assert_eval_json, nav_spa, page_json, spawn_fixture_server};
 use chromia::{Page, SpaWaitOptions};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::time::Duration;
 
 #[tokio::test]
@@ -38,7 +38,10 @@ async fn dynamic_module_script_and_nomodule_skip() {
 
     let base = spawn_fixture_server(&[
         ("/", html),
-        ("/entry.mjs", "import { tag } from './dep.mjs'; window.__mod = { val: tag('entry'), metaUrl: import.meta.url, csIsNull: document.currentScript === null };"),
+        (
+            "/entry.mjs",
+            "import { tag } from './dep.mjs'; window.__mod = { val: tag('entry'), metaUrl: import.meta.url, csIsNull: document.currentScript === null };",
+        ),
         ("/dep.mjs", "export const tag = (s) => `esm:${s}`;"),
         ("/nomod.js", "window.__log.nomod += 100;"),
     ]);
@@ -410,7 +413,10 @@ async fn chrome_spa_core_parity() {
         ("/", html),
         ("/boot.mjs", boot_mjs),
         ("/dep.mjs", "export const fmt = (k) => `mod:${k}`;"),
-        ("/dyn.mjs", "import { fmt } from './dep.mjs'; window.__state.dynMod = fmt('dynamic'); window.__state.dynMeta = import.meta.url;"),
+        (
+            "/dyn.mjs",
+            "import { fmt } from './dep.mjs'; window.__state.dynMod = fmt('dynamic'); window.__state.dynMeta = import.meta.url;",
+        ),
     ]);
     let url = format!("{base}/");
 

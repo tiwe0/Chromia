@@ -23,13 +23,13 @@ mod window_proxy;
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
-    define_on_global, delete_private, get_private, get_prop, install_template_on_global,
-    set_private, v8_str, InterfaceBuilder,
+    InterfaceBuilder, define_on_global, delete_private, get_private, get_prop,
+    install_template_on_global, set_private, v8_str,
 };
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::stealth::{DeviceClass, StealthProfile};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 pub use apis::new_pressure_record;
 pub use globals::get_or_create_chromia;
@@ -249,10 +249,10 @@ pub(super) fn get_handler_slot<'s>(
     this: v8::Local<v8::Object>,
     slot: &str,
 ) -> v8::Local<'s, v8::Value> {
-    if let Some(val) = get_private(scope, this, slot) {
-        if val.is_function() {
-            return val;
-        }
+    if let Some(val) = get_private(scope, this, slot)
+        && val.is_function()
+    {
+        return val;
     }
     v8::null(scope).into()
 }
@@ -418,12 +418,11 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     }
     if is_secure {
         window_apis::install_doc_pip_singleton(scope);
-        if flags.is_ios {
-            if let Some(proto) = WebIdlStore::get_prototype(scope, InterfaceId::PaymentRequest) {
-                if let Some(k) = v8_str(scope, "hasEnrolledInstrument") {
-                    let _ = proto.delete(scope, k.into());
-                }
-            }
+        if flags.is_ios
+            && let Some(proto) = WebIdlStore::get_prototype(scope, InterfaceId::PaymentRequest)
+            && let Some(k) = v8_str(scope, "hasEnrolledInstrument")
+        {
+            let _ = proto.delete(scope, k.into());
         }
     } else if let Some(k) = v8_str(scope, "documentPictureInPicture") {
         let _ = global.delete(scope, k.into());
@@ -449,11 +448,10 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     let flags = read_stealth_flags(scope);
     apply_secure_context(scope, flags.is_secure);
 
-    if !is_worker_realm(scope) {
-        if let Some(ctor) = WebIdlStore::get_constructor(scope, InterfaceId::Window) {
-            if get_prop(scope, global, "Window").is_none_or(|v| v.is_undefined()) {
-                define_on_global(scope, "Window", ctor.into());
-            }
-        }
+    if !is_worker_realm(scope)
+        && let Some(ctor) = WebIdlStore::get_constructor(scope, InterfaceId::Window)
+        && get_prop(scope, global, "Window").is_none_or(|v| v.is_undefined())
+    {
+        define_on_global(scope, "Window", ctor.into());
     }
 }

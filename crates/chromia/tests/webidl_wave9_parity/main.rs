@@ -9,13 +9,13 @@
 mod chrome_diff;
 mod worker_sw_tests;
 
+use chromia::Page;
 use chromia::html_parser::parse_html;
+use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::js_runtime::snapshot::get_snapshot;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::js_runtime::BrowserJsRuntime;
 use chromia::stealth::presets::chrome_160_windows;
-use chromia::Page;
 use deno_core::v8;
 use serde_json::Value;
 use std::time::Duration;

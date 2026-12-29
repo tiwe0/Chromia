@@ -22,8 +22,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::stealth::StealthProfile;
 use crate::Page;
+use crate::stealth::StealthProfile;
 
 /// Result of a single navigation. Always returned (Err just sets `error`)
 /// so a single bad URL never blocks the worker.

@@ -7,8 +7,8 @@
 //! were failing to do before, causing chromia to issue
 //! `/akam/13/...` requests that Chrome never makes.
 
-use chromia::stealth::presets::chrome_148_macos;
 use chromia::Page;
+use chromia::stealth::presets::chrome_148_macos;
 
 /// A miniaturized Walmart-style CSP. The page declares strict-dynamic
 /// + nonce, then includes one parser-injected script with a matching

@@ -14,7 +14,7 @@
 
 use crate::canvas::{AudioFingerprint, AudioParams, WaveType};
 use deno_core::op2;
-use rustfft::{num_complex::Complex32, FftPlanner};
+use rustfft::{FftPlanner, num_complex::Complex32};
 use std::f64::consts::PI;
 use std::sync::OnceLock;
 
@@ -184,11 +184,12 @@ pub(crate) fn analyser_freq_data_f32(
 
     // Smoothing: smoothed = prev * τ + current * (1 - τ).
     let tau = smoothing.clamp(0.0, 1.0);
-    if let Some(prev) = prev_mags {
-        if prev.len() >= half && tau > 0.0 {
-            for (i, m) in mags.iter_mut().enumerate() {
-                *m = prev[i] * tau + *m * (1.0 - tau);
-            }
+    if let Some(prev) = prev_mags
+        && prev.len() >= half
+        && tau > 0.0
+    {
+        for (i, m) in mags.iter_mut().enumerate() {
+            *m = prev[i] * tau + *m * (1.0 - tau);
         }
     }
 

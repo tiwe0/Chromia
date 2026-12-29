@@ -20,7 +20,7 @@ use super::host_objects::{
     write_custom_host_object,
 };
 use super::image_bitmap::{
-    is_image_bitmap_detached, take_image_bitmap_for_transfer, ImageBitmapState,
+    ImageBitmapState, is_image_bitmap_detached, take_image_bitmap_for_transfer,
 };
 use crate::js_runtime::webidl::builder::{
     get_prop, throw_dom_exception, throw_type_error, try_get_prop, v8_str,
@@ -85,10 +85,10 @@ fn capture_non_cloneable_singletons<'s>(
     let global = scope.get_current_context().global(scope);
     let mut out = Vec::with_capacity(2);
     for key in ["navigator", "screen"] {
-        if let Some(val) = get_prop(scope, global, key) {
-            if val.is_object() {
-                out.push(val);
-            }
+        if let Some(val) = get_prop(scope, global, key)
+            && val.is_object()
+        {
+            out.push(val);
         }
     }
     out
@@ -281,77 +281,78 @@ pub fn structured_clone_value<'s>(
     let mut transfer_bitmaps: Vec<(u32, v8::Local<'s, v8::Object>)> = Vec::new();
     let mut transfer_bitmap_handles: Vec<u32> = Vec::new();
 
-    if let Some(opts_val) = options {
-        if !opts_val.is_undefined() && !opts_val.is_null() {
-            let Ok(opts_obj) = v8::Local::<v8::Object>::try_from(opts_val) else {
-                throw_type_error(
-                    scope,
-                    "Failed to execute 'structuredClone': The provided value is not of type 'StructuredSerializeOptions'.",
-                );
-                return None;
-            };
-            let transfer_val = try_get_prop(scope, opts_obj, "transfer").ok()?;
-            if !transfer_val.is_undefined() {
-                let items = collect_js_iterable(scope, transfer_val)?;
-                for (idx, item) in items.into_iter().enumerate() {
-                    if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(item) {
-                        if transfer_buffers
-                            .iter()
-                            .any(|(_, prev)| prev.same_value(ab.into()))
-                        {
-                            throw_dom_exception(
-                                scope,
-                                &format!(
-                                    "Failed to execute 'structuredClone' on 'Window': ArrayBuffer at index {idx} is a duplicate of an earlier ArrayBuffer."
-                                ),
-                                "DataCloneError",
-                            );
-                            return None;
-                        }
-                        if ab.was_detached() || !ab.is_detachable() {
-                            throw_dom_exception(
-                                scope,
-                                "Failed to execute 'structuredClone' on 'Window': An ArrayBuffer is detached and could not be cloned.",
-                                "DataCloneError",
-                            );
-                            return None;
-                        }
-                        let tid = u32::try_from(transfer_buffers.len()).ok()?;
-                        transfer_buffers.push((tid, ab));
-                    } else if let Some((_, handle_id)) =
-                        WebIdlStore::unwrap_handle(scope, item, InterfaceId::ImageBitmap)
+    if let Some(opts_val) = options
+        && !opts_val.is_undefined()
+        && !opts_val.is_null()
+    {
+        let Ok(opts_obj) = v8::Local::<v8::Object>::try_from(opts_val) else {
+            throw_type_error(
+                scope,
+                "Failed to execute 'structuredClone': The provided value is not of type 'StructuredSerializeOptions'.",
+            );
+            return None;
+        };
+        let transfer_val = try_get_prop(scope, opts_obj, "transfer").ok()?;
+        if !transfer_val.is_undefined() {
+            let items = collect_js_iterable(scope, transfer_val)?;
+            for (idx, item) in items.into_iter().enumerate() {
+                if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(item) {
+                    if transfer_buffers
+                        .iter()
+                        .any(|(_, prev)| prev.same_value(ab.into()))
                     {
-                        if transfer_bitmap_handles.contains(&handle_id) {
-                            throw_dom_exception(
-                                scope,
-                                &format!(
-                                    "Failed to execute 'structuredClone' on 'Window': ImageBitmap at index {idx} is a duplicate of an earlier ImageBitmap."
-                                ),
-                                "DataCloneError",
-                            );
-                            return None;
-                        }
-                        if is_image_bitmap_detached(scope, item) {
-                            throw_dom_exception(
-                                scope,
-                                "Failed to execute 'structuredClone' on 'Window': An ImageBitmap is detached and could not be cloned.",
-                                "DataCloneError",
-                            );
-                            return None;
-                        }
-                        let obj = v8::Local::<v8::Object>::try_from(item).ok()?;
-                        transfer_bitmap_handles.push(handle_id);
-                        transfer_bitmaps.push((handle_id, obj));
-                    } else {
                         throw_dom_exception(
                             scope,
                             &format!(
-                                "Failed to execute 'structuredClone' on 'Window': Value at index {idx} does not have a transferable type."
+                                "Failed to execute 'structuredClone' on 'Window': ArrayBuffer at index {idx} is a duplicate of an earlier ArrayBuffer."
                             ),
                             "DataCloneError",
                         );
                         return None;
                     }
+                    if ab.was_detached() || !ab.is_detachable() {
+                        throw_dom_exception(
+                            scope,
+                            "Failed to execute 'structuredClone' on 'Window': An ArrayBuffer is detached and could not be cloned.",
+                            "DataCloneError",
+                        );
+                        return None;
+                    }
+                    let tid = u32::try_from(transfer_buffers.len()).ok()?;
+                    transfer_buffers.push((tid, ab));
+                } else if let Some((_, handle_id)) =
+                    WebIdlStore::unwrap_handle(scope, item, InterfaceId::ImageBitmap)
+                {
+                    if transfer_bitmap_handles.contains(&handle_id) {
+                        throw_dom_exception(
+                            scope,
+                            &format!(
+                                "Failed to execute 'structuredClone' on 'Window': ImageBitmap at index {idx} is a duplicate of an earlier ImageBitmap."
+                            ),
+                            "DataCloneError",
+                        );
+                        return None;
+                    }
+                    if is_image_bitmap_detached(scope, item) {
+                        throw_dom_exception(
+                            scope,
+                            "Failed to execute 'structuredClone' on 'Window': An ImageBitmap is detached and could not be cloned.",
+                            "DataCloneError",
+                        );
+                        return None;
+                    }
+                    let obj = v8::Local::<v8::Object>::try_from(item).ok()?;
+                    transfer_bitmap_handles.push(handle_id);
+                    transfer_bitmaps.push((handle_id, obj));
+                } else {
+                    throw_dom_exception(
+                        scope,
+                        &format!(
+                            "Failed to execute 'structuredClone' on 'Window': Value at index {idx} does not have a transferable type."
+                        ),
+                        "DataCloneError",
+                    );
+                    return None;
                 }
             }
         }
@@ -535,14 +536,12 @@ pub fn deserialize_wire_envelope<'s>(
             .filter(|_| !tc.has_caught())
             .and_then(|v| v8::Local::<v8::String>::try_from(v).ok())
             .map(|s| s.to_rust_string_lossy(tc));
-        if let Some(b64) = b64_opt {
-            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) {
-                if let Some(restored) = deserialize_from_bytes(tc, &bytes) {
-                    if !tc.has_caught() {
-                        return restored;
-                    }
-                }
-            }
+        if let Some(b64) = b64_opt
+            && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes())
+            && let Some(restored) = deserialize_from_bytes(tc, &bytes)
+            && !tc.has_caught()
+        {
+            return restored;
         }
     }
     val

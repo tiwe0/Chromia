@@ -10,8 +10,8 @@
 //! before firing `"abort"` events.
 
 use super::builder::{
-    delete_private, get_private, get_prop, require_construct_call, set_private, throw_type_error,
-    InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, get_prop, require_construct_call, set_private,
+    throw_type_error,
 };
 use super::dom_exception::new_dom_exception;
 use super::events::{self, TargetKey};
@@ -95,13 +95,12 @@ pub(crate) fn register_listener_removal(
 ) {
     if let Some(rc) =
         WebIdlStore::clone_rc::<AbortSignalState>(scope, signal_val, InterfaceId::AbortSignal)
+        && !rc.borrow().aborted
     {
-        if !rc.borrow().aborted {
-            let weak_target = v8::Weak::new(scope, target_obj);
-            rc.borrow_mut()
-                .listener_removals
-                .push((target_key, listener_id, weak_target));
-        }
+        let weak_target = v8::Weak::new(scope, target_obj);
+        rc.borrow_mut()
+            .listener_removals
+            .push((target_key, listener_id, weak_target));
     }
 }
 
@@ -341,16 +340,14 @@ fn sig_static_timeout<'s>(
     // Schedule via `globalThis.setTimeout` so the timer integrates with
     // `BrowserEventLoop` and is automatically cancelled by `__cancelAllTimers`.
     let global = scope.get_current_context().global(scope);
-    if let Some(st_val) = get_prop(scope, global, "setTimeout") {
-        if let Ok(st_fn) = v8::Local::<v8::Function>::try_from(st_val) {
-            if let Some(cb) = v8::Function::builder(timeout_fire_cb)
-                .data(signal_obj.into())
-                .build(scope)
-            {
-                let delay = v8::Number::new(scope, ms);
-                let _ = st_fn.call(scope, global.into(), &[cb.into(), delay.into()]);
-            }
-        }
+    if let Some(st_val) = get_prop(scope, global, "setTimeout")
+        && let Ok(st_fn) = v8::Local::<v8::Function>::try_from(st_val)
+        && let Some(cb) = v8::Function::builder(timeout_fire_cb)
+            .data(signal_obj.into())
+            .build(scope)
+    {
+        let delay = v8::Number::new(scope, ms);
+        let _ = st_fn.call(scope, global.into(), &[cb.into(), delay.into()]);
     }
 
     rv.set(signal_obj.into());
@@ -472,10 +469,10 @@ fn sig_static_any<'s>(
         if rc.borrow().dependent {
             let st = rc.borrow();
             for (root_id, root_weak) in &st.source_signals {
-                if seen_roots.insert(*root_id) {
-                    if let Some(root_obj) = root_weak.to_local(scope) {
-                        root_sources.push((*root_id, root_obj));
-                    }
+                if seen_roots.insert(*root_id)
+                    && let Some(root_obj) = root_weak.to_local(scope)
+                {
+                    root_sources.push((*root_id, root_obj));
                 }
             }
         } else if seen_roots.insert(src_id) {
@@ -558,11 +555,11 @@ fn ac_abort<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if let Some(sig_val) = get_private(scope, args.this(), PRIV_AC_SIGNAL) {
-        if let Ok(sig) = v8::Local::<v8::Object>::try_from(sig_val) {
-            let reason = (args.length() >= 1).then(|| args.get(0));
-            signal_abort(scope, sig, reason);
-        }
+    if let Some(sig_val) = get_private(scope, args.this(), PRIV_AC_SIGNAL)
+        && let Ok(sig) = v8::Local::<v8::Object>::try_from(sig_val)
+    {
+        let reason = (args.length() >= 1).then(|| args.get(0));
+        signal_abort(scope, sig, reason);
     }
 }
 

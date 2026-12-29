@@ -13,24 +13,24 @@
 //!   child iframe realm distinctness, warm-reuse reset, and 100-graph cyclic GC.
 
 use chromia::dom::Dom;
-use chromia::js_runtime::extensions::canvas_ext::{canvas_extension, CanvasState};
+use chromia::js_runtime::extensions::canvas_ext::{CanvasState, canvas_extension};
 use chromia::js_runtime::extensions::console_ext::console_extension;
 use chromia::js_runtime::extensions::crypto_ext::crypto_extension;
 use chromia::js_runtime::extensions::dom_ext::dom_extension;
-use chromia::js_runtime::extensions::fetch_ext::{fetch_extension, FetchState};
+use chromia::js_runtime::extensions::fetch_ext::{FetchState, fetch_extension};
 use chromia::js_runtime::extensions::layout_ext::layout_extension;
-use chromia::js_runtime::extensions::nav_ext::{nav_extension, NavSignal};
-use chromia::js_runtime::extensions::perf_ext::{perf_extension, PerfState};
-use chromia::js_runtime::extensions::stealth_ext::{stealth_extension, StealthState};
-use chromia::js_runtime::extensions::timer_ext::{timer_extension, TimerState};
-use chromia::js_runtime::extensions::webgl_ext::{webgl_extension, WebGLState};
+use chromia::js_runtime::extensions::nav_ext::{NavSignal, nav_extension};
+use chromia::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
+use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
+use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
+use chromia::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::state::DomState;
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::store::WebIdlStore;
 use chromia::stealth::ua_ch::{chrome_brand_version_lists, resolve_chrome_versions};
-use chromia::stealth::{presets, DeviceClass, StealthProfile};
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use chromia::stealth::{DeviceClass, StealthProfile, presets};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 use serde_json::Value;
 
 fn make_runtime(profile: Option<StealthProfile>, is_worker: bool, is_secure: bool) -> JsRuntime {

@@ -12,9 +12,8 @@ use super::entries::read_entry_meta;
 use super::perf_object::get_canonical_performance;
 use super::{is_worker_isolate, try_get_opt_bool, try_get_prop};
 use crate::js_runtime::webidl::builder::{
-    clear_global_private_map, get_or_create_global_private_map, get_private, get_prop,
-    require_construct_call, set_private, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, clear_global_private_map, get_or_create_global_private_map, get_private,
+    get_prop, require_construct_call, set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -121,21 +120,21 @@ pub(crate) fn notify_observers(
     let len = pairs.length();
     let mut i = 0;
     while i < len {
-        if let Some(obs_val) = pairs.get_index(scope, i) {
-            if let Ok(obs_obj) = v8::Local::<v8::Object>::try_from(obs_val) {
-                let should_queue = WebIdlStore::clone_rc::<ObserverState>(
-                    scope,
-                    obs_val,
-                    InterfaceId::PerformanceObserver,
-                )
-                .map(|rc| {
-                    let st = rc.borrow();
-                    st.active && st.entry_types.contains(entry_type)
-                })
-                .unwrap_or(false);
-                if should_queue {
-                    enqueue_entry_for_observer(scope, obs_obj, entry_obj.into());
-                }
+        if let Some(obs_val) = pairs.get_index(scope, i)
+            && let Ok(obs_obj) = v8::Local::<v8::Object>::try_from(obs_val)
+        {
+            let should_queue = WebIdlStore::clone_rc::<ObserverState>(
+                scope,
+                obs_val,
+                InterfaceId::PerformanceObserver,
+            )
+            .map(|rc| {
+                let st = rc.borrow();
+                st.active && st.entry_types.contains(entry_type)
+            })
+            .unwrap_or(false);
+            if should_queue {
+                enqueue_entry_for_observer(scope, obs_obj, entry_obj.into());
             }
         }
         i += 2;
@@ -157,10 +156,10 @@ fn get_or_create_records_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     obs_obj: v8::Local<v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
-    if let Some(existing) = get_private(scope, obs_obj, PRIV_PO_RECORDS) {
-        if let Ok(arr) = v8::Local::<v8::Array>::try_from(existing) {
-            return arr;
-        }
+    if let Some(existing) = get_private(scope, obs_obj, PRIV_PO_RECORDS)
+        && let Ok(arr) = v8::Local::<v8::Array>::try_from(existing)
+    {
+        return arr;
     }
     let arr = v8::Array::new(scope, 0);
     set_private(scope, obs_obj, PRIV_PO_RECORDS, arr.into());
@@ -455,22 +454,17 @@ fn po_observe_cb<'s>(
     }
 
     // Deliver buffered entries asynchronously on microtask queue (W3C §4.2).
-    if let Some(btype) = buffered_type {
-        if let Some(perf_obj) = get_canonical_performance(scope) {
-            if let Some(fn_val) = get_prop(scope, perf_obj, "getEntriesByType") {
-                if let Ok(f) = v8::Local::<v8::Function>::try_from(fn_val) {
-                    if let Some(arg) = v8_str(scope, &btype) {
-                        if let Some(res) = f.call(scope, perf_obj.into(), &[arg.into()]) {
-                            if let Ok(arr) = v8::Local::<v8::Array>::try_from(res) {
-                                for i in 0..arr.length() {
-                                    if let Some(item) = arr.get_index(scope, i) {
-                                        enqueue_entry_for_observer(scope, this, item);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+    if let Some(btype) = buffered_type
+        && let Some(perf_obj) = get_canonical_performance(scope)
+        && let Some(fn_val) = get_prop(scope, perf_obj, "getEntriesByType")
+        && let Ok(f) = v8::Local::<v8::Function>::try_from(fn_val)
+        && let Some(arg) = v8_str(scope, &btype)
+        && let Some(res) = f.call(scope, perf_obj.into(), &[arg.into()])
+        && let Ok(arr) = v8::Local::<v8::Array>::try_from(res)
+    {
+        for i in 0..arr.length() {
+            if let Some(item) = arr.get_index(scope, i) {
+                enqueue_entry_for_observer(scope, this, item);
             }
         }
     }
@@ -532,15 +526,15 @@ fn filter_entry_list<'s>(
             let Some((name, etype)) = read_entry_meta(scope, item) else {
                 continue;
             };
-            if let Some(fnm) = filter_name {
-                if name != fnm {
-                    continue;
-                }
+            if let Some(fnm) = filter_name
+                && name != fnm
+            {
+                continue;
             }
-            if let Some(ft) = filter_type {
-                if etype != ft {
-                    continue;
-                }
+            if let Some(ft) = filter_type
+                && etype != ft
+            {
+                continue;
             }
         }
         out.set_index(scope, out_idx, item);

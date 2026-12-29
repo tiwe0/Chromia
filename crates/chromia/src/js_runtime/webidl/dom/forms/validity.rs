@@ -4,15 +4,15 @@
 //! `setCustomValidity`, and private `Element` ref accessors).
 
 use super::state::{
-    collect_form_listed_ids_in_dom, collect_select_option_ids, collect_select_option_ids_in_dom,
-    find_form_owner_in_dom, get_input_value, get_textarea_value, input_type_of, is_input_checked,
-    labels_node_list, normalize_input_type, option_value_in_dom, select_selected_index,
-    tag_lower_of, FormControlStore,
+    FormControlStore, collect_form_listed_ids_in_dom, collect_select_option_ids,
+    collect_select_option_ids_in_dom, find_form_owner_in_dom, get_input_value, get_textarea_value,
+    input_type_of, is_input_checked, labels_node_list, normalize_input_type, option_value_in_dom,
+    select_selected_index, tag_lower_of,
 };
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::webidl::builder::reflect::{parse_html_f64, parse_html_i32};
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom, with_dom_mut};
 use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
@@ -158,20 +158,18 @@ fn check_len_limits(scope: &v8::PinScope, id: u32, val: &str, flags: &mut Validi
         .as_deref()
         .and_then(parse_html_i32)
         .filter(|&n| n >= 0)
+        && u16_len > max_l as usize
     {
-        if u16_len > max_l as usize {
-            flags.too_long = true;
-        }
+        flags.too_long = true;
     }
     if let Some(min_l) = with_dom(scope, |dom| get_attr(dom, id, "minlength"))
         .flatten()
         .as_deref()
         .and_then(parse_html_i32)
         .filter(|&n| n >= 0)
+        && u16_len < min_l as usize
     {
-        if u16_len < min_l as usize {
-            flags.too_short = true;
-        }
+        flags.too_short = true;
     }
 }
 
@@ -212,10 +210,10 @@ pub(crate) fn compute_validity_flags(scope: &mut v8::PinScope, id: u32) -> Valid
                 {
                     flags.type_mismatch = true;
                 }
-                if let Some(pat) = with_dom(scope, |dom| get_attr(dom, id, "pattern")).flatten() {
-                    if check_pattern_mismatch(scope, &pat, &val) {
-                        flags.pattern_mismatch = true;
-                    }
+                if let Some(pat) = with_dom(scope, |dom| get_attr(dom, id, "pattern")).flatten()
+                    && check_pattern_mismatch(scope, &pat, &val)
+                {
+                    flags.pattern_mismatch = true;
                 }
                 if dirty {
                     check_len_limits(scope, id, &val, &mut flags);
@@ -226,35 +224,31 @@ pub(crate) fn compute_validity_flags(scope: &mut v8::PinScope, id: u32) -> Valid
                             .flatten()
                             .as_deref()
                             .and_then(parse_html_f64)
+                            && num < min_v
                         {
-                            if num < min_v {
-                                flags.range_underflow = true;
-                            }
+                            flags.range_underflow = true;
                         }
                         if let Some(max_v) = with_dom(scope, |dom| get_attr(dom, id, "max"))
                             .flatten()
                             .as_deref()
                             .and_then(parse_html_f64)
+                            && num > max_v
                         {
-                            if num > max_v {
-                                flags.range_overflow = true;
-                            }
+                            flags.range_overflow = true;
                         }
                         if let Some(step_s) =
                             with_dom(scope, |dom| get_attr(dom, id, "step")).flatten()
+                            && !step_s.eq_ignore_ascii_case("any")
+                            && let Some(step) = parse_html_f64(&step_s).filter(|&s| s > 0.0)
                         {
-                            if !step_s.eq_ignore_ascii_case("any") {
-                                if let Some(step) = parse_html_f64(&step_s).filter(|&s| s > 0.0) {
-                                    let base: f64 = with_dom(scope, |dom| get_attr(dom, id, "min"))
-                                        .flatten()
-                                        .as_deref()
-                                        .and_then(parse_html_f64)
-                                        .unwrap_or(0.0);
-                                    let rem = ((num - base) / step).fract().abs();
-                                    if rem > 1e-9 && (1.0 - rem) > 1e-9 {
-                                        flags.step_mismatch = true;
-                                    }
-                                }
+                            let base: f64 = with_dom(scope, |dom| get_attr(dom, id, "min"))
+                                .flatten()
+                                .as_deref()
+                                .and_then(parse_html_f64)
+                                .unwrap_or(0.0);
+                            let rem = ((num - base) / step).fract().abs();
+                            if rem > 1e-9 && (1.0 - rem) > 1e-9 {
+                                flags.step_mismatch = true;
                             }
                         }
                     } else if ty == "number" {
@@ -344,10 +338,10 @@ pub(crate) fn get_or_create_validity<'s>(
     el: v8::Local<v8::Object>,
     node_id: u32,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if let Some(existing) = get_private(scope, el, PRIV_EL_VALIDITY) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, el, PRIV_EL_VALIDITY)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let obj = WebIdlStore::new_instance(
         scope,
@@ -485,11 +479,11 @@ pub(crate) fn get_element_ref_private<'s>(
     key: &str,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(val) = get_private(scope, this, key) {
-        if val.is_object() {
-            rv.set(val);
-            return;
-        }
+    if let Some(val) = get_private(scope, this, key)
+        && val.is_object()
+    {
+        rv.set(val);
+        return;
     }
     rv.set_null();
 }

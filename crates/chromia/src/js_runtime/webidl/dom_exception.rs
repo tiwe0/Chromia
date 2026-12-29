@@ -5,7 +5,7 @@
 //! prototype, populates `.stack` via `Error.captureStackTrace`, and provides
 //! [`new_dom_exception`] for Rust callers.
 
-use super::builder::{get_prop, require_construct_call, to_rust_string, v8_str, InterfaceBuilder};
+use super::builder::{InterfaceBuilder, get_prop, require_construct_call, to_rust_string, v8_str};
 use super::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
@@ -150,10 +150,10 @@ fn get_name<'s>(
         InterfaceId::DomException,
         |s| s.name.clone(),
     );
-    if let Some(name) = val {
-        if let Some(s) = v8_str(scope, &name) {
-            rv.set(s.into());
-        }
+    if let Some(name) = val
+        && let Some(s) = v8_str(scope, &name)
+    {
+        rv.set(s.into());
     }
 }
 
@@ -168,10 +168,10 @@ fn get_message<'s>(
         InterfaceId::DomException,
         |s| s.message.clone(),
     );
-    if let Some(msg) = val {
-        if let Some(s) = v8_str(scope, &msg) {
-            rv.set(s.into());
-        }
+    if let Some(msg) = val
+        && let Some(s) = v8_str(scope, &msg)
+    {
+        rv.set(s.into());
     }
 }
 

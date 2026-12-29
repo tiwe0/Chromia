@@ -9,7 +9,7 @@
 use super::form_collections::live_collection_items;
 use super::is_v8_array_index;
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, set_private, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, get_prop, set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -43,31 +43,28 @@ pub(super) fn read_elem_attr(
     attr: &str,
 ) -> Option<String> {
     v8::tc_scope!(let tc, scope);
-    if let Some(ga_val) = get_prop(tc, elem, "getAttribute") {
-        if let Ok(ga_fn) = v8::Local::<v8::Function>::try_from(ga_val) {
-            if let Some(arg) = v8_str(tc, attr) {
-                if let Some(res) = ga_fn.call(tc, elem.into(), &[arg.into()]) {
-                    if !res.is_null_or_undefined() {
-                        if let Some(s) = res.to_string(tc) {
-                            let val = s.to_rust_string_lossy(tc);
-                            if !val.is_empty() {
-                                return Some(val);
-                            }
-                        }
-                    }
-                    return None;
-                }
+    if let Some(ga_val) = get_prop(tc, elem, "getAttribute")
+        && let Ok(ga_fn) = v8::Local::<v8::Function>::try_from(ga_val)
+        && let Some(arg) = v8_str(tc, attr)
+        && let Some(res) = ga_fn.call(tc, elem.into(), &[arg.into()])
+    {
+        if !res.is_null_or_undefined()
+            && let Some(s) = res.to_string(tc)
+        {
+            let val = s.to_rust_string_lossy(tc);
+            if !val.is_empty() {
+                return Some(val);
             }
         }
+        return None;
     }
-    if let Some(v) = get_prop(tc, elem, attr) {
-        if v.is_string() {
-            if let Some(s) = v.to_string(tc) {
-                let val = s.to_rust_string_lossy(tc);
-                if !val.is_empty() {
-                    return Some(val);
-                }
-            }
+    if let Some(v) = get_prop(tc, elem, attr)
+        && v.is_string()
+        && let Some(s) = v.to_string(tc)
+    {
+        let val = s.to_rust_string_lossy(tc);
+        if !val.is_empty() {
+            return Some(val);
         }
     }
     None
@@ -151,11 +148,11 @@ fn hc_item<'s>(
     let Some(idx) = args.get(0).uint32_value(scope) else {
         return;
     };
-    if idx < arr.length() {
-        if let Some(val) = arr.get_index(scope, idx) {
-            rv.set(val);
-            return;
-        }
+    if idx < arr.length()
+        && let Some(val) = arr.get_index(scope, idx)
+    {
+        rv.set(val);
+        return;
     }
     rv.set_null();
 }
@@ -312,10 +309,11 @@ pub(super) fn named_enumerator<'s>(
             continue;
         };
         for attr in ["id", "name"] {
-            if let Some(v) = read_elem_attr(scope, elem, attr) {
-                if !is_v8_array_index(&v) && !names.iter().any(|n| n == &v) {
-                    names.push(v);
-                }
+            if let Some(v) = read_elem_attr(scope, elem, attr)
+                && !is_v8_array_index(&v)
+                && !names.iter().any(|n| n == &v)
+            {
+                names.push(v);
             }
         }
     }

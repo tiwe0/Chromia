@@ -32,7 +32,7 @@ use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{delete_private, get_private, set_private};
 use crate::js_runtime::webidl::store::InterfaceId;
 
-pub use image_data::{extract_image_data_for_clone, new_image_data, ImageDataParts};
+pub use image_data::{ImageDataParts, extract_image_data_for_clone, new_image_data};
 
 pub(super) const MAX_CANVAS_DIM: u32 = 16_384;
 pub(super) const MAX_CANVAS_BYTES: usize = 64 * 1024 * 1024;

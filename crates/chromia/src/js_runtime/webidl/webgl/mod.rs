@@ -28,7 +28,7 @@ mod state;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 
 use crate::js_runtime::extensions::canvas_ext::CanvasState;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
@@ -39,7 +39,7 @@ use constants::install_timeout_ignored;
 use handles::install_handles;
 use install_ctx::install_contexts;
 use state::{
-    parse_context_attrs, WebGlContextState, WebGlModuleState, MAX_WEBGL_DIM, PRIV_WEBGL_CANVAS,
+    MAX_WEBGL_DIM, PRIV_WEBGL_CANVAS, WebGlContextState, WebGlModuleState, parse_context_attrs,
 };
 
 /// Context hook run in every child iframe realm so `WebGL2RenderingContext.TIMEOUT_IGNORED`
@@ -71,16 +71,15 @@ fn sync_canvas_dims(
     ctx_obj: v8::Local<v8::Object>,
     rc: &Rc<RefCell<WebGlContextState>>,
 ) -> (u32, u32) {
-    if !rc.borrow().custom_storage_dims {
-        if let Some(canvas_obj) = get_private(scope, ctx_obj, PRIV_WEBGL_CANVAS)
+    if !rc.borrow().custom_storage_dims
+        && let Some(canvas_obj) = get_private(scope, ctx_obj, PRIV_WEBGL_CANVAS)
             .filter(|v| !v.is_undefined())
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        {
-            let (w, h) = canvas_dimensions(scope, canvas_obj);
-            let mut st = rc.borrow_mut();
-            st.width = w.min(MAX_WEBGL_DIM);
-            st.height = h.min(MAX_WEBGL_DIM);
-        }
+    {
+        let (w, h) = canvas_dimensions(scope, canvas_obj);
+        let mut st = rc.borrow_mut();
+        st.width = w.min(MAX_WEBGL_DIM);
+        st.height = h.min(MAX_WEBGL_DIM);
     }
     let st = rc.borrow();
     (st.width, st.height)
@@ -121,19 +120,18 @@ fn sync_canvas_backing(
     rc: &Rc<RefCell<WebGlContextState>>,
 ) -> (i32, u32, u32) {
     let custom = rc.borrow().custom_storage_dims;
-    if !custom {
-        if let Some(canvas_obj) = get_private(scope, ctx_obj, PRIV_WEBGL_CANVAS)
+    if !custom
+        && let Some(canvas_obj) = get_private(scope, ctx_obj, PRIV_WEBGL_CANVAS)
             .filter(|v| !v.is_undefined())
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        {
-            let (w, h) = canvas_dimensions(scope, canvas_obj);
-            let new_id = ensure_canvas_id(scope, canvas_obj).unwrap_or(-1);
-            let mut st = rc.borrow_mut();
-            st.width = w.min(MAX_WEBGL_DIM);
-            st.height = h.min(MAX_WEBGL_DIM);
-            st.canvas_id = new_id;
-            return (st.canvas_id, st.width, st.height);
-        }
+    {
+        let (w, h) = canvas_dimensions(scope, canvas_obj);
+        let new_id = ensure_canvas_id(scope, canvas_obj).unwrap_or(-1);
+        let mut st = rc.borrow_mut();
+        st.width = w.min(MAX_WEBGL_DIM);
+        st.height = h.min(MAX_WEBGL_DIM);
+        st.canvas_id = new_id;
+        return (st.canvas_id, st.width, st.height);
     }
     let (cur_id, w, h) = {
         let st = rc.borrow();
@@ -141,7 +139,8 @@ fn sync_canvas_backing(
     };
     let alive = if cur_id > 0 {
         let op_state_rc = JsRuntime::op_state_from(scope);
-        let ok = op_state_rc
+
+        op_state_rc
             .try_borrow()
             .ok()
             .and_then(|op| {
@@ -149,8 +148,7 @@ fn sync_canvas_backing(
                     .and_then(|cs| cs.get_canvas(cur_id))
                     .map(|c| c.width() == w && c.height() == h)
             })
-            .unwrap_or(false);
-        ok
+            .unwrap_or(false)
     } else {
         false
     };

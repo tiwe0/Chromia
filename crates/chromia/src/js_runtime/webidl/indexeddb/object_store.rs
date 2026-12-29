@@ -7,11 +7,11 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::key::{
-    extract_index_keys_from_v8, extract_key_from_v8, idb_key_to_v8, inject_key_into_v8,
-    v8_to_idb_key, IdbKey, KeyPath,
+    IdbKey, KeyPath, extract_index_keys_from_v8, extract_key_from_v8, idb_key_to_v8,
+    inject_key_into_v8, v8_to_idb_key,
 };
 use super::request::{new_request, schedule_request_error, schedule_request_success};
-use super::state::{with_idb, with_idb_mut, MAX_RECORDS_PER_STORE, MAX_TOTAL_IDB_BYTES};
+use super::state::{MAX_RECORDS_PER_STORE, MAX_TOTAL_IDB_BYTES, with_idb, with_idb_mut};
 use super::store_mutations::{
     store_clear, store_create_index, store_delete, store_delete_index, store_index,
     store_open_cursor, store_open_key_cursor,
@@ -19,11 +19,11 @@ use super::store_mutations::{
 use super::store_reads::{
     store_count, store_get, store_get_all, store_get_all_keys, store_get_all_records, store_get_key,
 };
-use super::transaction::{ensure_tx_active, ensure_tx_writable, IdbTxState, TxMode};
+use super::transaction::{IdbTxState, TxMode, ensure_tx_active, ensure_tx_writable};
 use super::value_codec::{encode_v8_value, ensure_store_hydrated, make_dom_string_list};
 use crate::js_runtime::webidl::builder::{
-    get_private, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, set_private, throw_dom_exception, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::clone_encoding::structured_clone_value;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -110,7 +110,9 @@ pub(crate) fn write_record_into_store<'s>(
                 Ok(_) => {
                     throw_dom_exception(
                         scope,
-                        &format!("{ctx}: Evaluating the object store's key path did not yield a value matching the cursor's effective key."),
+                        &format!(
+                            "{ctx}: Evaluating the object store's key path did not yield a value matching the cursor's effective key."
+                        ),
                         "DataError",
                     );
                     return None;
@@ -170,23 +172,24 @@ pub(crate) fn write_record_into_store<'s>(
     } else {
         throw_dom_exception(
             scope,
-            &format!("{ctx}: The object store uses out-of-line keys and has no key generator and the key parameter was not provided."),
+            &format!(
+                "{ctx}: The object store uses out-of-line keys and has no key generator and the key parameter was not provided."
+            ),
             "DataError",
         );
         return None;
     };
 
-    if generated_key {
-        if let Some(ref kp) = key_path {
-            if !inject_key_into_v8(scope, cloned_val, kp, &resolved_key) {
-                throw_dom_exception(
-                    scope,
-                    &format!("{ctx}: Unable to inject generated key into value along keyPath."),
-                    "DataError",
-                );
-                return None;
-            }
-        }
+    if generated_key
+        && let Some(ref kp) = key_path
+        && !inject_key_into_v8(scope, cloned_val, kp, &resolved_key)
+    {
+        throw_dom_exception(
+            scope,
+            &format!("{ctx}: Unable to inject generated key into value along keyPath."),
+            "DataError",
+        );
+        return None;
     }
 
     let stored = encode_v8_value(scope, cloned_val)?;
@@ -194,7 +197,7 @@ pub(crate) fn write_record_into_store<'s>(
     // Extract index keys from cloned_val before borrowing OpState.
     let mut new_idx_keys: Vec<(String, Vec<IdbKey>)> = Vec::with_capacity(idx_defs.len());
     for (iname, ikp_opt, _, multi) in &idx_defs {
-        if let Some(ref ikp) = ikp_opt {
+        if let Some(ikp) = ikp_opt {
             match extract_index_keys_from_v8(scope, cloned_val, ikp, *multi) {
                 Ok(keys) => new_idx_keys.push((iname.clone(), keys)),
                 Err(super::key::KeyConvErr::JsException) => return None,
@@ -243,13 +246,13 @@ pub(crate) fn write_record_into_store<'s>(
         }
         // Validate unique constraints across all indexes before mutating.
         for (iname, iks) in &new_idx_keys {
-            if let Some(idx) = st.indexes.get(iname) {
-                if !idx.check_unique(iks, &resolved_key) {
-                    return Err((
-                        "ConstraintError",
-                        "Unable to add key to index: uniqueness requirement failed.",
-                    ));
-                }
+            if let Some(idx) = st.indexes.get(iname)
+                && !idx.check_unique(iks, &resolved_key)
+            {
+                return Err((
+                    "ConstraintError",
+                    "Unable to add key to index: uniqueness requirement failed.",
+                ));
             }
         }
         // Remove previous index entries if overwriting an existing primary key.

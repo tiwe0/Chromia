@@ -7,11 +7,11 @@ use std::rc::Rc;
 
 use deno_core::v8;
 
-use super::parent_workers::{SharedWorkerState, WorkerState, PRIV_SW_BRIDGE};
+use super::parent_workers::{PRIV_SW_BRIDGE, SharedWorkerState, WorkerState};
 use super::{
-    current_pump_generation, deserialize_wire_json, is_current_pump_generation,
     CORE_UNREF_OP_PROMISE, OP_WORKER_AWAIT_MSG, OP_WORKER_POST, OP_WORKER_SPAWN,
-    OP_WORKER_TERMINATE,
+    OP_WORKER_TERMINATE, current_pump_generation, deserialize_wire_json,
+    is_current_pump_generation,
 };
 use crate::js_runtime::webidl::builder::{get_private, get_prop, v8_str};
 use crate::js_runtime::webidl::events;
@@ -236,11 +236,10 @@ fn worker_await_then_cb<'s>(
     if let Some(flag) = arr
         .get_index(scope, 0)
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+        && let Some(k) = v8_str(scope, "done")
     {
-        if let Some(k) = v8_str(scope, "done") {
-            let t = v8::Boolean::new(scope, true);
-            let _ = flag.set(scope, k.into(), t.into());
-        }
+        let t = v8::Boolean::new(scope, true);
+        let _ = flag.set(scope, k.into(), t.into());
     }
     let gen_stale = arr
         .get_index(scope, 3)
@@ -272,25 +271,22 @@ fn worker_await_then_cb<'s>(
         if is_shared {
             if let Some(bridge_port) = get_private(scope, worker_obj, PRIV_SW_BRIDGE)
                 .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            {
-                if let Some(post_fn) = get_prop(scope, bridge_port, "postMessage")
+                && let Some(post_fn) = get_prop(scope, bridge_port, "postMessage")
                     .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-                {
-                    v8::tc_scope!(let tc, scope);
-                    let _ = post_fn.call(tc, bridge_port.into(), &[data]);
-                }
+            {
+                v8::tc_scope!(let tc, scope);
+                let _ = post_fn.call(tc, bridge_port.into(), &[data]);
             }
         } else if let Some(me_ctor) = WebIdlStore::get_constructor(scope, InterfaceId::MessageEvent)
+            && let Some(ev_type) = v8_str(scope, "message")
         {
-            if let Some(ev_type) = v8_str(scope, "message") {
-                let init = v8::Object::new(scope);
-                if let Some(k) = v8_str(scope, "data") {
-                    let _ = init.set(scope, k.into(), data);
-                }
-                v8::tc_scope!(let tc, scope);
-                if let Some(ev) = me_ctor.new_instance(tc, &[ev_type.into(), init.into()]) {
-                    let _ = events::dispatch_event_on(tc, worker_obj, ev);
-                }
+            let init = v8::Object::new(scope);
+            if let Some(k) = v8_str(scope, "data") {
+                let _ = init.set(scope, k.into(), data);
+            }
+            v8::tc_scope!(let tc, scope);
+            if let Some(ev) = me_ctor.new_instance(tc, &[ev_type.into(), init.into()]) {
+                let _ = events::dispatch_event_on(tc, worker_obj, ev);
             }
         }
     }
@@ -303,11 +299,11 @@ fn worker_await_catch_cb<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if let Ok(flag) = v8::Local::<v8::Object>::try_from(args.data()) {
-        if let Some(k) = v8_str(scope, "done") {
-            let t = v8::Boolean::new(scope, true);
-            let _ = flag.set(scope, k.into(), t.into());
-        }
+    if let Ok(flag) = v8::Local::<v8::Object>::try_from(args.data())
+        && let Some(k) = v8_str(scope, "done")
+    {
+        let t = v8::Boolean::new(scope, true);
+        let _ = flag.set(scope, k.into(), t.into());
     }
 }
 

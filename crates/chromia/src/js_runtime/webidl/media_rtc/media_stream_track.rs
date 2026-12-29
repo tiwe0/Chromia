@@ -10,7 +10,7 @@ use super::shared::{
     generate_uuid_v4, get_event_handler, make_rejected_type_error, set_event_handler,
 };
 use crate::js_runtime::webidl::builder::{
-    make_resolved_promise, to_rust_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, make_resolved_promise, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 

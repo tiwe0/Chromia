@@ -14,34 +14,30 @@ pub(super) fn current_now_ms(scope: &mut v8::PinScope) -> f64 {
     let global = scope.get_current_context().global(scope);
     if let Some(perf) = get_prop(scope, global, "performance")
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    {
-        if let Some(now_fn) =
+        && let Some(now_fn) =
             get_prop(scope, perf, "now").and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+    {
+        v8::tc_scope!(let tc, scope);
+        if let Some(n) = now_fn
+            .call(tc, perf.into(), &[])
+            .and_then(|v| v.number_value(tc))
+            .filter(|v| v.is_finite())
         {
-            v8::tc_scope!(let tc, scope);
-            if let Some(n) = now_fn
-                .call(tc, perf.into(), &[])
-                .and_then(|v| v.number_value(tc))
-                .filter(|v| v.is_finite())
-            {
-                return n;
-            }
+            return n;
         }
     }
     if let Some(date_ctor) =
         get_prop(scope, global, "Date").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    {
-        if let Some(now_fn) = get_prop(scope, date_ctor, "now")
+        && let Some(now_fn) = get_prop(scope, date_ctor, "now")
             .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+    {
+        v8::tc_scope!(let tc, scope);
+        if let Some(n) = now_fn
+            .call(tc, date_ctor.into(), &[])
+            .and_then(|v| v.number_value(tc))
+            .filter(|v| v.is_finite())
         {
-            v8::tc_scope!(let tc, scope);
-            if let Some(n) = now_fn
-                .call(tc, date_ctor.into(), &[])
-                .and_then(|v| v.number_value(tc))
-                .filter(|v| v.is_finite())
-            {
-                return n;
-            }
+            return n;
         }
     }
     0.0
@@ -123,10 +119,10 @@ pub(super) fn get_or_create_tap<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_prop(scope, global, TAP_GLOBAL_KEY) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_prop(scope, global, TAP_GLOBAL_KEY)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let tap = v8::Object::new(scope);
     for arr_k in ["mouse", "key", "touch", "scroll"] {

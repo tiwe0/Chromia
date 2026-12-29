@@ -10,12 +10,12 @@
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, get_prop, require_construct_call, set_private, throw_type_error,
-    to_rust_string, try_get_opt_bool, try_get_opt_string, v8_str, InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, get_prop, require_construct_call, set_private,
+    throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string, v8_str,
 };
-use crate::js_runtime::webidl::events::{current_timestamp, EventExtra, EventState};
+use crate::js_runtime::webidl::events::{EventExtra, EventState, current_timestamp};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{v8, JsRuntime};
+use deno_core::{JsRuntime, v8};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -658,11 +658,11 @@ fn mqle_get_media<'s>(
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    if let Some(v) = get_private(scope, this, PRIV_MQLE_MEDIA) {
-        if !v.is_undefined() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, this, PRIV_MQLE_MEDIA)
+        && !v.is_undefined()
+    {
+        rv.set(v);
+        return;
     }
     if let Some(s) = v8_str(scope, "") {
         rv.set(s.into());

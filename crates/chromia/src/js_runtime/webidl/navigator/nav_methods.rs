@@ -65,16 +65,14 @@ fn beacon_microtask_cb<'s>(
         return;
     };
     v8::tc_scope!(let tc, scope);
-    if let Some(res) = fetch_fn.call(tc, global.into(), &[url_val, init_val]) {
-        if let Ok(promise) = v8::Local::<v8::Promise>::try_from(res) {
-            if let Some(noop) = v8::Function::builder(noop_catch_cb)
-                .length(0)
-                .constructor_behavior(v8::ConstructorBehavior::Throw)
-                .build(tc)
-            {
-                let _ = promise.catch(tc, noop);
-            }
-        }
+    if let Some(res) = fetch_fn.call(tc, global.into(), &[url_val, init_val])
+        && let Ok(promise) = v8::Local::<v8::Promise>::try_from(res)
+        && let Some(noop) = v8::Function::builder(noop_catch_cb)
+            .length(0)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(tc)
+    {
+        let _ = promise.catch(tc, noop);
     }
 }
 
@@ -116,13 +114,12 @@ pub(super) fn nav_send_beacon<'s>(
             set_ct = Some("text/plain;charset=UTF-8".to_string());
             data
         } else if WebIdlStore::is_instance(scope, data, InterfaceId::Blob) {
-            if let Ok(obj) = v8::Local::<v8::Object>::try_from(data) {
-                if let Some(ct) = get_prop(scope, obj, "type")
+            if let Ok(obj) = v8::Local::<v8::Object>::try_from(data)
+                && let Some(ct) = get_prop(scope, obj, "type")
                     .and_then(|v| to_rust_string(scope, v))
                     .filter(|s| !s.is_empty())
-                {
-                    set_ct = Some(ct);
-                }
+            {
+                set_ct = Some(ct);
             }
             data
         } else if data.is_array_buffer() || data.is_array_buffer_view() {
@@ -146,15 +143,15 @@ pub(super) fn nav_send_beacon<'s>(
         if let Some(k) = v8_str(scope, "body") {
             let _ = init.set(scope, k.into(), body_val);
         }
-        if let Some(ct) = set_ct {
-            if let (Some(k), Some(v), Some(hk)) = (
+        if let Some(ct) = set_ct
+            && let (Some(k), Some(v), Some(hk)) = (
                 v8_str(scope, "content-type"),
                 v8_str(scope, &ct),
                 v8_str(scope, "headers"),
-            ) {
-                let _ = headers.set(scope, k.into(), v.into());
-                let _ = init.set(scope, hk.into(), headers.into());
-            }
+            )
+        {
+            let _ = headers.set(scope, k.into(), v.into());
+            let _ = init.set(scope, hk.into(), headers.into());
         }
     }
 
@@ -202,10 +199,10 @@ pub(super) fn nav_request_media_key_system_access<'s>(
         v8::tc_scope!(let tc, scope);
         let s = to_rust_string(tc, args.get(0));
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }
@@ -224,10 +221,10 @@ pub(super) fn nav_request_media_key_system_access<'s>(
         v8::tc_scope!(let tc, scope);
         let item = arr.get_index(tc, 0);
         if tc.has_caught() {
-            if let Some(exc) = tc.exception() {
-                if let Some(p) = make_rejected_promise(tc, exc) {
-                    rv.set(p.into());
-                }
+            if let Some(exc) = tc.exception()
+                && let Some(p) = make_rejected_promise(tc, exc)
+            {
+                rv.set(p.into());
             }
             return;
         }
@@ -256,10 +253,10 @@ pub(super) fn nav_request_media_key_system_access<'s>(
         }
         return;
     }
-    if let Some(access) = new_media_key_system_access(scope, key_system, first_cfg) {
-        if let Some(p) = resolve_val(scope, access.into()) {
-            rv.set(p.into());
-        }
+    if let Some(access) = new_media_key_system_access(scope, key_system, first_cfg)
+        && let Some(p) = resolve_val(scope, access.into())
+    {
+        rv.set(p.into());
     }
 }
 
@@ -330,18 +327,18 @@ pub(super) fn nav_get_user_media<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if args.length() >= 3 {
-        if let Ok(err_cb) = v8::Local::<v8::Function>::try_from(args.get(2)) {
-            let err_val: v8::Local<v8::Value> =
-                new_dom_exception(scope, "Permission denied", "NotAllowedError")
-                    .map(Into::into)
-                    .or_else(|| {
-                        v8_str(scope, "Permission denied").map(|s| v8::Exception::error(scope, s))
-                    })
-                    .unwrap_or_else(|| v8::undefined(scope).into());
-            let global = scope.get_current_context().global(scope);
-            let _ = err_cb.call(scope, global.into(), &[err_val]);
-        }
+    if args.length() >= 3
+        && let Ok(err_cb) = v8::Local::<v8::Function>::try_from(args.get(2))
+    {
+        let err_val: v8::Local<v8::Value> =
+            new_dom_exception(scope, "Permission denied", "NotAllowedError")
+                .map(Into::into)
+                .or_else(|| {
+                    v8_str(scope, "Permission denied").map(|s| v8::Exception::error(scope, s))
+                })
+                .unwrap_or_else(|| v8::undefined(scope).into());
+        let global = scope.get_current_context().global(scope);
+        let _ = err_cb.call(scope, global.into(), &[err_val]);
     }
 }
 

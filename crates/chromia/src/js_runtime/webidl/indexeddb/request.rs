@@ -19,13 +19,13 @@ use super::value_codec::{
     dispatch_trusted_event, get_event_handler, schedule_microtask, set_event_handler,
 };
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, require_construct_call, set_private, throw_dom_exception,
-    throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, delete_private, get_private, require_construct_call, set_private,
+    throw_dom_exception, throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string,
+    try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::events::{
-    current_timestamp, dispatch_event_on, EventExtra, EventState,
+    EventExtra, EventState, current_timestamp, dispatch_event_on,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -257,11 +257,11 @@ fn vce_get_new_version<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_VCE_NEW_VER) {
-        if !v.is_undefined() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_VCE_NEW_VER)
+        && !v.is_undefined()
+    {
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }
@@ -271,11 +271,11 @@ fn vce_get_data_loss<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_VCE_DATA_LOSS) {
-        if v.is_string() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_VCE_DATA_LOSS)
+        && v.is_string()
+    {
+        rv.set(v);
+        return;
     }
     if let Some(s) = v8_str(scope, "none") {
         rv.set(s.into());
@@ -287,11 +287,11 @@ fn vce_get_data_loss_msg<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_VCE_DATA_LOSS_MSG) {
-        if v.is_string() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_VCE_DATA_LOSS_MSG)
+        && v.is_string()
+    {
+        rv.set(v);
+        return;
     }
     if let Some(s) = v8_str(scope, "") {
         rv.set(s.into());
@@ -393,22 +393,21 @@ pub(super) fn deliver_error_now(
     let mut not_canceled = true;
     if let Some(ev_obj) = WebIdlStore::new_instance(scope, InterfaceId::Event, ev_rc.clone()) {
         not_canceled = dispatch_event_on(scope, req, ev_obj).unwrap_or(true);
-        if !ev_rc.borrow().stop_propagation {
-            if let Some(tx_val) = get_private(scope, req, PRIV_REQ_TX) {
-                if let Ok(tx_obj) = v8::Local::<v8::Object>::try_from(tx_val) {
-                    bubble_error_to_tx_and_db(scope, tx_obj, ev_obj);
-                    not_canceled = !ev_rc.borrow().default_prevented;
-                }
-            }
+        if !ev_rc.borrow().stop_propagation
+            && let Some(tx_val) = get_private(scope, req, PRIV_REQ_TX)
+            && let Ok(tx_obj) = v8::Local::<v8::Object>::try_from(tx_val)
+        {
+            bubble_error_to_tx_and_db(scope, tx_obj, ev_obj);
+            not_canceled = !ev_rc.borrow().default_prevented;
         }
     }
-    if let Some(tx_val) = get_private(scope, req, PRIV_REQ_TX) {
-        if let Ok(tx_obj) = v8::Local::<v8::Object>::try_from(tx_val) {
-            if not_canceled && !is_tx_aborted(scope, tx_obj) {
-                abort_transaction(scope, tx_obj, Some(err_name), Some(err_msg));
-            }
-            tx_finish_pending(scope, tx_obj);
+    if let Some(tx_val) = get_private(scope, req, PRIV_REQ_TX)
+        && let Ok(tx_obj) = v8::Local::<v8::Object>::try_from(tx_val)
+    {
+        if not_canceled && !is_tx_aborted(scope, tx_obj) {
+            abort_transaction(scope, tx_obj, Some(err_name), Some(err_msg));
         }
+        tx_finish_pending(scope, tx_obj);
     }
 }
 
@@ -422,11 +421,11 @@ fn req_deliver_success_cb<'s>(
     };
     let tx_opt = get_private(scope, req, PRIV_REQ_TX)
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
-    if let Some(tx_obj) = tx_opt {
-        if is_tx_aborted(scope, tx_obj) {
-            deliver_error_now(scope, req, "AbortError", "The transaction was aborted.");
-            return;
-        }
+    if let Some(tx_obj) = tx_opt
+        && is_tx_aborted(scope, tx_obj)
+    {
+        deliver_error_now(scope, req, "AbortError", "The transaction was aborted.");
+        return;
     }
     let res_val = get_private(scope, req, PRIV_REQ_PENDING_RESULT)
         .unwrap_or_else(|| v8::undefined(scope).into());
@@ -500,11 +499,11 @@ fn req_get_error<'s>(
         );
         return;
     }
-    if let Some(val) = get_private(scope, this, PRIV_REQ_ERROR) {
-        if !val.is_undefined() {
-            rv.set(val);
-            return;
-        }
+    if let Some(val) = get_private(scope, this, PRIV_REQ_ERROR)
+        && !val.is_undefined()
+    {
+        rv.set(val);
+        return;
     }
     rv.set_null();
 }
@@ -514,11 +513,11 @@ fn req_get_source<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(val) = get_private(scope, args.this(), PRIV_REQ_SOURCE) {
-        if !val.is_undefined() {
-            rv.set(val);
-            return;
-        }
+    if let Some(val) = get_private(scope, args.this(), PRIV_REQ_SOURCE)
+        && !val.is_undefined()
+    {
+        rv.set(val);
+        return;
     }
     rv.set_null();
 }
@@ -528,11 +527,11 @@ fn req_get_transaction<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(val) = get_private(scope, args.this(), PRIV_REQ_TX) {
-        if !val.is_undefined() {
-            rv.set(val);
-            return;
-        }
+    if let Some(val) = get_private(scope, args.this(), PRIV_REQ_TX)
+        && !val.is_undefined()
+    {
+        rv.set(val);
+        return;
     }
     rv.set_null();
 }

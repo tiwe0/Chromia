@@ -10,13 +10,13 @@ use super::intersection_entry::{
     build_intersection_entry, install_intersection_entry, normalize_margin, parse_thresholds,
 };
 use super::{
-    dict_get, dict_opt_bool, dict_opt_f64, dict_opt_string, get_or_create_private_set,
-    get_private_set, is_dom_element, is_io_root, new_dom_rect_readonly, read_perf_now,
-    read_rect_from_target, schedule_microtask, set_objects, ObserverRegistry,
+    ObserverRegistry, dict_get, dict_opt_bool, dict_opt_f64, dict_opt_string,
+    get_or_create_private_set, get_private_set, is_dom_element, is_io_root, new_dom_rect_readonly,
+    read_perf_now, read_rect_from_target, schedule_microtask, set_objects,
 };
 use crate::js_runtime::webidl::builder::{
-    get_opt_f64, get_private, require_construct_call, set_private, throw_dom_exception,
-    throw_type_error, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_opt_f64, get_private, require_construct_call, set_private,
+    throw_dom_exception, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -102,24 +102,24 @@ fn io_ctor<'s>(
         let Ok(root_opt) = dict_get(scope, opts, "root") else {
             return;
         };
-        if let Some(rv_val) = root_opt {
-            if !rv_val.is_null() {
-                let Ok(root_obj) = v8::Local::<v8::Object>::try_from(rv_val) else {
-                    throw_type_error(
-                        scope,
-                        "Failed to construct 'IntersectionObserver': Failed to read the 'root' property from 'IntersectionObserverInit': Failed to convert value to '(Element or Document)'.",
-                    );
-                    return;
-                };
-                if !is_io_root(scope, root_obj) {
-                    throw_type_error(
-                        scope,
-                        "Failed to construct 'IntersectionObserver': Failed to read the 'root' property from 'IntersectionObserverInit': Failed to convert value to '(Element or Document)'.",
-                    );
-                    return;
-                }
-                root_val = root_obj.into();
+        if let Some(rv_val) = root_opt
+            && !rv_val.is_null()
+        {
+            let Ok(root_obj) = v8::Local::<v8::Object>::try_from(rv_val) else {
+                throw_type_error(
+                    scope,
+                    "Failed to construct 'IntersectionObserver': Failed to read the 'root' property from 'IntersectionObserverInit': Failed to convert value to '(Element or Document)'.",
+                );
+                return;
+            };
+            if !is_io_root(scope, root_obj) {
+                throw_type_error(
+                    scope,
+                    "Failed to construct 'IntersectionObserver': Failed to read the 'root' property from 'IntersectionObserverInit': Failed to convert value to '(Element or Document)'.",
+                );
+                return;
             }
+            root_val = root_obj.into();
         }
         let Ok(rm_opt) = dict_opt_string(scope, opts, "rootMargin") else {
             return;
@@ -171,10 +171,11 @@ fn io_ctor<'s>(
         let Ok(d_opt) = dict_opt_f64(scope, opts, "delay") else {
             return;
         };
-        if let Some(d) = d_opt {
-            if d.is_finite() && d >= 0.0 {
-                delay = d.trunc() as i32;
-            }
+        if let Some(d) = d_opt
+            && d.is_finite()
+            && d >= 0.0
+        {
+            delay = d.trunc() as i32;
         }
         if track_visibility && delay < 100 {
             throw_dom_exception(
@@ -347,10 +348,10 @@ fn io_observe<'s>(
 
     ObserverRegistry::ensure(scope);
     let weak = v8::Weak::new(scope, this);
-    if let Some(reg) = scope.get_slot_mut::<ObserverRegistry>() {
-        if !reg.intersection.iter().any(|(id, _)| *id == handle_id) {
-            reg.intersection.push((handle_id, weak));
-        }
+    if let Some(reg) = scope.get_slot_mut::<ObserverRegistry>()
+        && !reg.intersection.iter().any(|(id, _)| *id == handle_id)
+    {
+        reg.intersection.push((handle_id, weak));
     }
 
     if should_schedule {
@@ -453,12 +454,12 @@ fn compute_root_bounds<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     obs: v8::Local<v8::Object>,
 ) -> v8::Local<'s, v8::Value> {
-    if let Some(root_val) = get_private(scope, obs, PRIV_IO_ROOT) {
-        if let Ok(root_obj) = v8::Local::<v8::Object>::try_from(root_val) {
-            let (x, y, w, h) = read_rect_from_target(scope, root_obj);
-            if let Some(r) = new_dom_rect_readonly(scope, x, y, w, h) {
-                return r.into();
-            }
+    if let Some(root_val) = get_private(scope, obs, PRIV_IO_ROOT)
+        && let Ok(root_obj) = v8::Local::<v8::Object>::try_from(root_val)
+    {
+        let (x, y, w, h) = read_rect_from_target(scope, root_obj);
+        if let Some(r) = new_dom_rect_readonly(scope, x, y, w, h) {
+            return r.into();
         }
     }
     let global = scope.get_current_context().global(scope);
@@ -528,10 +529,10 @@ fn io_deliver_microtask_cb<'s>(
         return;
     }
     let arr = v8::Array::new_with_elements(scope, &entries);
-    if let Some(cb_val) = get_private(scope, obs, PRIV_IO_CALLBACK) {
-        if let Ok(cb) = v8::Local::<v8::Function>::try_from(cb_val) {
-            let _ = cb.call(scope, obs.into(), &[arr.into(), obs.into()]);
-        }
+    if let Some(cb_val) = get_private(scope, obs, PRIV_IO_CALLBACK)
+        && let Ok(cb) = v8::Local::<v8::Function>::try_from(cb_val)
+    {
+        let _ = cb.call(scope, obs.into(), &[arr.into(), obs.into()]);
     }
 }
 

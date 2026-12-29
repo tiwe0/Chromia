@@ -13,8 +13,8 @@
 //! instead proven by reachability — a listener that still fires, or a global
 //! that still resolves, is a listener/global that is still retained.
 
-use chromia::stealth::StealthProfile;
 use chromia::Page;
+use chromia::stealth::StealthProfile;
 
 const BLANK: &str = "<html><head></head><body></body></html>";
 

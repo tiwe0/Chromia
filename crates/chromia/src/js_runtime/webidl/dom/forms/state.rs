@@ -90,14 +90,13 @@ pub(crate) fn find_first_element_by_id(dom: &Dom, root: NodeId, target_id: &str)
         if visited > 100_000 {
             break;
         }
-        if let Some(el) = dom.get(nid).and_then(|n| n.as_element()) {
-            if el
+        if let Some(el) = dom.get(nid).and_then(|n| n.as_element())
+            && el
                 .attrs
                 .iter()
                 .any(|a| a.name.local == "id" && a.value == target_id)
-            {
-                return Some(nid.to_raw());
-            }
+        {
+            return Some(nid.to_raw());
         }
         for kid in dom.children(nid).into_iter().rev() {
             stack.push(kid);
@@ -109,16 +108,16 @@ pub(crate) fn find_first_element_by_id(dom: &Dom, root: NodeId, target_id: &str)
 /// Resolve the form owner of a form-associated element (`form="id"` attribute
 /// first, falling back to nearest ancestor `<form>`).
 pub(crate) fn find_form_owner_in_dom(dom: &Dom, id: u32) -> Option<u32> {
-    if let Some(form_attr) = get_attr(dom, id, "form") {
-        if !form_attr.is_empty() {
-            let root = tree_root_of(dom, id);
-            if let Some(target) = find_first_element_by_id(dom, root, &form_attr) {
-                if tag_lower_of(dom, target).as_deref() == Some("form") {
-                    return Some(target);
-                }
-            }
-            return None;
+    if let Some(form_attr) = get_attr(dom, id, "form")
+        && !form_attr.is_empty()
+    {
+        let root = tree_root_of(dom, id);
+        if let Some(target) = find_first_element_by_id(dom, root, &form_attr)
+            && tag_lower_of(dom, target).as_deref() == Some("form")
+        {
+            return Some(target);
         }
+        return None;
     }
     let mut cur = dom.get(NodeId::from_raw(id)).and_then(|n| n.parent);
     for _ in 0..256 {
@@ -148,17 +147,14 @@ pub(crate) fn collect_form_listed_ids_in_dom(dom: &Dom, form_id: u32) -> Vec<u32
             break;
         }
         let raw = nid.to_raw();
-        if raw != form_id {
-            if let Some(tag) = tag_lower_of(dom, raw) {
-                if is_listed_form_tag(&tag)
-                    && !(tag == "input"
-                        && get_attr(dom, raw, "type")
-                            .is_some_and(|t| t.eq_ignore_ascii_case("image")))
-                    && find_form_owner_in_dom(dom, raw) == Some(form_id)
-                {
-                    out.push(raw);
-                }
-            }
+        if raw != form_id
+            && let Some(tag) = tag_lower_of(dom, raw)
+            && is_listed_form_tag(&tag)
+            && !(tag == "input"
+                && get_attr(dom, raw, "type").is_some_and(|t| t.eq_ignore_ascii_case("image")))
+            && find_form_owner_in_dom(dom, raw) == Some(form_id)
+        {
+            out.push(raw);
         }
         for kid in dom.children(nid).into_iter().rev() {
             stack.push(kid);
@@ -408,12 +404,12 @@ pub(crate) fn set_option_selected(scope: &mut v8::PinScope, opt_id: u32, selecte
             Some(collect_select_option_ids_in_dom(dom, sel_id))
         })
         .flatten();
-        if let Some(sibs) = single_select_siblings {
-            if let Some(s) = scope.get_slot_mut::<FormControlStore>() {
-                for sid in sibs {
-                    if sid != opt_id {
-                        s.option_selected.insert(sid, false);
-                    }
+        if let Some(sibs) = single_select_siblings
+            && let Some(s) = scope.get_slot_mut::<FormControlStore>()
+        {
+            for sid in sibs {
+                if sid != opt_id {
+                    s.option_selected.insert(sid, false);
                 }
             }
         }
@@ -457,9 +453,5 @@ pub(crate) fn select_selected_index(scope: &v8::PinScope, select_id: u32) -> i32
     let any_explicitly_cleared = scope
         .get_slot::<FormControlStore>()
         .is_some_and(|s| opts.iter().any(|id| s.option_selected.contains_key(id)));
-    if !any_explicitly_cleared {
-        0
-    } else {
-        -1
-    }
+    if !any_explicitly_cleared { 0 } else { -1 }
 }

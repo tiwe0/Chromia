@@ -8,7 +8,7 @@ use super::gpu_surface::{
 };
 use super::handles::new_shader_precision;
 use super::ops_core::clamp_unit;
-use super::state::{attrs_to_v8_object, clone_ctx_state, MAX_WEBGL_DIM};
+use super::state::{MAX_WEBGL_DIM, attrs_to_v8_object, clone_ctx_state};
 use crate::js_runtime::webidl::builder::{throw_type_error, to_rust_string, v8_str};
 
 // ---------------------------------------------------------------------------

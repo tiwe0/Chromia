@@ -5,8 +5,8 @@ mod fetch_types_tests;
 mod headers_form_tests;
 mod stream_and_gc_tests;
 
-use chromia::stealth::presets;
 use chromia::Page;
+use chromia::stealth::presets;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -54,23 +54,23 @@ pub(crate) async fn spawn_echo_server() -> u16 {
                         break;
                     }
                     buf.extend_from_slice(&tmp[..n]);
-                    if header_end.is_none() {
-                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                            header_end = Some(pos + 4);
-                            let head_str = String::from_utf8_lossy(&buf[..pos]);
-                            for line in head_str.lines().skip(1) {
-                                if let Some((k, v)) = line.split_once(':') {
-                                    if k.trim().eq_ignore_ascii_case("content-length") {
-                                        content_len = v.trim().parse().unwrap_or(0);
-                                    }
-                                }
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        header_end = Some(pos + 4);
+                        let head_str = String::from_utf8_lossy(&buf[..pos]);
+                        for line in head_str.lines().skip(1) {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
                             }
                         }
                     }
-                    if let Some(he) = header_end {
-                        if buf.len() >= he + content_len {
-                            break;
-                        }
+                    if let Some(he) = header_end
+                        && buf.len() >= he + content_len
+                    {
+                        break;
                     }
                 }
                 let he = header_end.unwrap_or(buf.len());

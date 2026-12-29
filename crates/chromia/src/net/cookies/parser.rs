@@ -156,10 +156,10 @@ pub(super) fn parse_set_cookie(
             "secure" => secure = true,
             "httponly" => http_only = true,
             "samesite" => {
-                if let Some(v) = attr_value {
-                    if !v.is_empty() {
-                        same_site = Some(v.to_string());
-                    }
+                if let Some(v) = attr_value
+                    && !v.is_empty()
+                {
+                    same_site = Some(v.to_string());
                 }
             }
             _ => {}

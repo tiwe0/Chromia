@@ -8,8 +8,8 @@ use deno_core::v8;
 
 use crate::canvas::Path2D;
 use crate::js_runtime::webidl::builder::{
-    get_prop, require_construct_call, throw_dom_exception, throw_range_error, throw_type_error,
-    to_rust_string, try_get_opt_f64, InterfaceBuilder,
+    InterfaceBuilder, get_prop, require_construct_call, throw_dom_exception, throw_range_error,
+    throw_type_error, to_rust_string, try_get_opt_f64,
 };
 use crate::js_runtime::webidl::geometry::Matrix4;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -337,7 +337,9 @@ fn path2d_arc_to<'s>(
     if radius < 0.0 {
         throw_dom_exception(
             scope,
-            &format!("Failed to execute 'arcTo' on 'Path2D': The radius provided ({radius}) is negative."),
+            &format!(
+                "Failed to execute 'arcTo' on 'Path2D': The radius provided ({radius}) is negative."
+            ),
             "IndexSizeError",
         );
         return;

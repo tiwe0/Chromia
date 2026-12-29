@@ -200,10 +200,10 @@ pub fn get_or_create_global_private_map<'s>(
     priv_key: &str,
 ) -> Option<v8::Local<'s, v8::Map>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, priv_key) {
-        if let Ok(map) = v8::Local::<v8::Map>::try_from(existing) {
-            return Some(map);
-        }
+    if let Some(existing) = get_private(scope, global, priv_key)
+        && let Ok(map) = v8::Local::<v8::Map>::try_from(existing)
+    {
+        return Some(map);
     }
     let map = v8::Map::new(scope);
     set_private(scope, global, priv_key, map.into());
@@ -214,10 +214,10 @@ pub fn get_or_create_global_private_map<'s>(
 /// (no-op if never created). Useful in `reset_for_reuse` hooks.
 pub fn clear_global_private_map(scope: &mut v8::PinScope, priv_key: &str) {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, priv_key) {
-        if let Ok(map) = v8::Local::<v8::Map>::try_from(existing) {
-            map.clear();
-        }
+    if let Some(existing) = get_private(scope, global, priv_key)
+        && let Ok(map) = v8::Local::<v8::Map>::try_from(existing)
+    {
+        map.clear();
     }
 }
 
@@ -250,15 +250,15 @@ pub fn install_transient_hook(
     hook_fn: v8::Local<v8::Function>,
 ) {
     let global = scope.get_current_context().global(scope);
-    if let Some(binder_val) = get_prop(scope, global, binder_name) {
-        if let Ok(binder_fn) = v8::Local::<v8::Function>::try_from(binder_val) {
-            v8::tc_scope!(let tc, scope);
-            let _ = binder_fn.call(tc, global.into(), &[hook_fn.into()]);
-            if let Some(bk) = v8_str(tc, binder_name) {
-                let _ = global.delete(tc, bk.into());
-            }
-            return;
+    if let Some(binder_val) = get_prop(scope, global, binder_name)
+        && let Ok(binder_fn) = v8::Local::<v8::Function>::try_from(binder_val)
+    {
+        v8::tc_scope!(let tc, scope);
+        let _ = binder_fn.call(tc, global.into(), &[hook_fn.into()]);
+        if let Some(bk) = v8_str(tc, binder_name) {
+            let _ = global.delete(tc, bk.into());
         }
+        return;
     }
     define_on_global(scope, hook_name, hook_fn.into());
 }
@@ -335,10 +335,10 @@ pub fn install_template_on_global<'s>(
     // for `CustomEvent -> Event`, `AbortSignal -> EventTarget`, `File -> Blob`,
     // `Range -> AbstractRange`, `AudioContext -> BaseAudioContext`, etc.,
     // while `DOMException.parent() == None` stays `Function.prototype`).
-    if let Some(parent_id) = id.parent() {
-        if let Some(parent_ctor) = WebIdlStore::get_constructor(scope, parent_id) {
-            func.set_prototype(scope, parent_ctor.into());
-        }
+    if let Some(parent_id) = id.parent()
+        && let Some(parent_ctor) = WebIdlStore::get_constructor(scope, parent_id)
+    {
+        func.set_prototype(scope, parent_ctor.into());
     }
     if !id.is_no_interface_object() {
         define_on_global(scope, id.name(), func.into());

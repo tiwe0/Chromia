@@ -7,8 +7,8 @@ use super::queuing::{
     reject_type_error, resolve_deferred, then_handled,
 };
 use super::readable::{
-    get_private_obj, new_internal_readable_stream, readable_cancel, readable_close,
-    readable_enqueue, readable_error, PRIV_RDR_CLOSED_PROMISE,
+    PRIV_RDR_CLOSED_PROMISE, get_private_obj, new_internal_readable_stream, readable_cancel,
+    readable_close, readable_enqueue, readable_error,
 };
 use super::readable_reader::{default_reader_read, new_default_reader, release_reader_lock};
 use crate::js_runtime::webidl::builder::{
@@ -71,15 +71,15 @@ fn tee_on_read_ok<'s>(
     };
     if get_prop(scope, res_obj, "done").is_some_and(|v| v.boolean_value(scope)) {
         set_flags(scope, carrier, flags | TEE_SETTLED);
-        if (flags & TEE_CANCELED_1) == 0 {
-            if let Some(b1) = get_private_obj(scope, carrier, PRIV_TEE_B1) {
-                let _ = readable_close(scope, b1);
-            }
+        if (flags & TEE_CANCELED_1) == 0
+            && let Some(b1) = get_private_obj(scope, carrier, PRIV_TEE_B1)
+        {
+            let _ = readable_close(scope, b1);
         }
-        if (flags & TEE_CANCELED_2) == 0 {
-            if let Some(b2) = get_private_obj(scope, carrier, PRIV_TEE_B2) {
-                let _ = readable_close(scope, b2);
-            }
+        if (flags & TEE_CANCELED_2) == 0
+            && let Some(b2) = get_private_obj(scope, carrier, PRIV_TEE_B2)
+        {
+            let _ = readable_close(scope, b2);
         }
         if let Some(def) = get_private(scope, carrier, PRIV_TEE_CANCEL_DEF) {
             let undef = v8::undefined(scope).into();
@@ -89,15 +89,15 @@ fn tee_on_read_ok<'s>(
     }
 
     let chunk = get_prop(scope, res_obj, "value").unwrap_or_else(|| v8::undefined(scope).into());
-    if (flags & TEE_CANCELED_1) == 0 {
-        if let Some(b1) = get_private_obj(scope, carrier, PRIV_TEE_B1) {
-            let _ = readable_enqueue(scope, b1, chunk);
-        }
+    if (flags & TEE_CANCELED_1) == 0
+        && let Some(b1) = get_private_obj(scope, carrier, PRIV_TEE_B1)
+    {
+        let _ = readable_enqueue(scope, b1, chunk);
     }
-    if (flags & TEE_CANCELED_2) == 0 {
-        if let Some(b2) = get_private_obj(scope, carrier, PRIV_TEE_B2) {
-            let _ = readable_enqueue(scope, b2, chunk);
-        }
+    if (flags & TEE_CANCELED_2) == 0
+        && let Some(b2) = get_private_obj(scope, carrier, PRIV_TEE_B2)
+    {
+        let _ = readable_enqueue(scope, b2, chunk);
     }
     if read_again {
         tee_pull_impl(scope, carrier);
@@ -118,25 +118,24 @@ fn tee_on_error<'s>(
     }
     set_flags(scope, carrier, (flags & !TEE_READING) | TEE_SETTLED);
     let reason = args.get(0);
-    if (flags & TEE_CANCELED_1) == 0 {
-        if let Some(b1) = get_private_obj(scope, carrier, PRIV_TEE_B1) {
-            readable_error(scope, b1, reason);
-        }
+    if (flags & TEE_CANCELED_1) == 0
+        && let Some(b1) = get_private_obj(scope, carrier, PRIV_TEE_B1)
+    {
+        readable_error(scope, b1, reason);
     }
-    if (flags & TEE_CANCELED_2) == 0 {
-        if let Some(b2) = get_private_obj(scope, carrier, PRIV_TEE_B2) {
-            readable_error(scope, b2, reason);
-        }
+    if (flags & TEE_CANCELED_2) == 0
+        && let Some(b2) = get_private_obj(scope, carrier, PRIV_TEE_B2)
+    {
+        readable_error(scope, b2, reason);
     }
     // WHATWG Streams §4.3.14 step 17: if either branch is not yet canceled,
     // settle the shared cancelPromise with undefined so a canceled sibling
     // never hangs forever when the source errors.
-    if (flags & (TEE_CANCELED_1 | TEE_CANCELED_2)) != (TEE_CANCELED_1 | TEE_CANCELED_2) {
-        if let Some(def) = get_private(scope, carrier, PRIV_TEE_CANCEL_DEF).filter(|v| v.is_array())
-        {
-            let undef = v8::undefined(scope).into();
-            resolve_deferred(scope, def, undef);
-        }
+    if (flags & (TEE_CANCELED_1 | TEE_CANCELED_2)) != (TEE_CANCELED_1 | TEE_CANCELED_2)
+        && let Some(def) = get_private(scope, carrier, PRIV_TEE_CANCEL_DEF).filter(|v| v.is_array())
+    {
+        let undef = v8::undefined(scope).into();
+        resolve_deferred(scope, def, undef);
     }
 }
 
@@ -212,21 +211,19 @@ fn tee_cancel_branch<'s>(
         let r2 =
             get_private(scope, carrier, PRIV_TEE_R2).unwrap_or_else(|| v8::undefined(scope).into());
         let composite = v8::Array::new_with_elements(scope, &[r1, r2]);
-        if let Some(stream) = get_private_obj(scope, carrier, PRIV_TEE_STREAM) {
-            if let Some(cp) = readable_cancel(scope, stream, composite.into()) {
-                if let Some(def) = get_private(scope, carrier, PRIV_TEE_CANCEL_DEF) {
-                    if let (Some(ok), Some(err)) = (
-                        v8::Function::builder(tee_cancel_resolve_cb)
-                            .data(def)
-                            .build(scope),
-                        v8::Function::builder(tee_cancel_reject_cb)
-                            .data(def)
-                            .build(scope),
-                    ) {
-                        then_handled(scope, cp, ok, err);
-                    }
-                }
-            }
+        if let Some(stream) = get_private_obj(scope, carrier, PRIV_TEE_STREAM)
+            && let Some(cp) = readable_cancel(scope, stream, composite.into())
+            && let Some(def) = get_private(scope, carrier, PRIV_TEE_CANCEL_DEF)
+            && let (Some(ok), Some(err)) = (
+                v8::Function::builder(tee_cancel_resolve_cb)
+                    .data(def)
+                    .build(scope),
+                v8::Function::builder(tee_cancel_reject_cb)
+                    .data(def)
+                    .build(scope),
+            )
+        {
+            then_handled(scope, cp, ok, err);
         }
     }
     let def = get_private(scope, carrier, PRIV_TEE_CANCEL_DEF)?;
@@ -238,11 +235,10 @@ fn tee_cancel1_cb<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Ok(carrier) = v8::Local::<v8::Object>::try_from(args.data()) {
-        if let Some(p) = tee_cancel_branch(scope, carrier, TEE_CANCELED_1, PRIV_TEE_R1, args.get(0))
-        {
-            rv.set(p);
-        }
+    if let Ok(carrier) = v8::Local::<v8::Object>::try_from(args.data())
+        && let Some(p) = tee_cancel_branch(scope, carrier, TEE_CANCELED_1, PRIV_TEE_R1, args.get(0))
+    {
+        rv.set(p);
     }
 }
 
@@ -251,11 +247,10 @@ fn tee_cancel2_cb<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Ok(carrier) = v8::Local::<v8::Object>::try_from(args.data()) {
-        if let Some(p) = tee_cancel_branch(scope, carrier, TEE_CANCELED_2, PRIV_TEE_R2, args.get(0))
-        {
-            rv.set(p);
-        }
+    if let Ok(carrier) = v8::Local::<v8::Object>::try_from(args.data())
+        && let Some(p) = tee_cancel_branch(scope, carrier, TEE_CANCELED_2, PRIV_TEE_R2, args.get(0))
+    {
+        rv.set(p);
     }
 }
 
@@ -319,17 +314,16 @@ pub(super) fn rs_tee_cb<'s>(
     set_private(scope, carrier, PRIV_TEE_B1, b1.into());
     set_private(scope, carrier, PRIV_TEE_B2, b2.into());
 
-    if let Some(cval) = get_private(scope, reader, PRIV_RDR_CLOSED_PROMISE) {
-        if let Ok(cp) = v8::Local::<v8::Promise>::try_from(cval) {
-            if let (Some(noop), Some(err_fn)) = (
-                v8::Function::builder(noop_cb).build(scope),
-                v8::Function::builder(tee_on_error)
-                    .data(carrier.into())
-                    .build(scope),
-            ) {
-                then_handled(scope, cp, noop, err_fn);
-            }
-        }
+    if let Some(cval) = get_private(scope, reader, PRIV_RDR_CLOSED_PROMISE)
+        && let Ok(cp) = v8::Local::<v8::Promise>::try_from(cval)
+        && let (Some(noop), Some(err_fn)) = (
+            v8::Function::builder(noop_cb).build(scope),
+            v8::Function::builder(tee_on_error)
+                .data(carrier.into())
+                .build(scope),
+        )
+    {
+        then_handled(scope, cp, noop, err_fn);
     }
 
     let out = v8::Array::new_with_elements(scope, &[b1.into(), b2.into()]);
@@ -349,13 +343,12 @@ fn iter_on_read_ok<'s>(
     if let (Ok(iter), Ok(res_obj)) = (
         v8::Local::<v8::Object>::try_from(args.data()),
         v8::Local::<v8::Object>::try_from(val),
-    ) {
-        if get_prop(scope, res_obj, "done").is_some_and(|v| v.boolean_value(scope)) {
-            let t = v8::Boolean::new(scope, true);
-            set_private(scope, iter, PRIV_ITER_DONE, t.into());
-            if let Some(r) = get_private_obj(scope, iter, PRIV_ITER_READER) {
-                release_reader_lock(scope, r);
-            }
+    ) && get_prop(scope, res_obj, "done").is_some_and(|v| v.boolean_value(scope))
+    {
+        let t = v8::Boolean::new(scope, true);
+        set_private(scope, iter, PRIV_ITER_DONE, t.into());
+        if let Some(r) = get_private_obj(scope, iter, PRIV_ITER_READER) {
+            release_reader_lock(scope, r);
         }
     }
     rv.set(val);
@@ -408,10 +401,9 @@ fn iter_next_cb<'s>(
         v8::Function::builder(iter_on_read_err)
             .data(this.into())
             .build(scope),
-    ) {
-        if let Some(chained) = read_p.then2(scope, ok, err) {
-            rv.set(chained.into());
-        }
+    ) && let Some(chained) = read_p.then2(scope, ok, err)
+    {
+        rv.set(chained.into());
     }
 }
 
@@ -465,16 +457,14 @@ fn iter_return_cb<'s>(
         .and_then(|f| f.call(scope, reader.into(), &[ret_val]))
         .and_then(|v| promise_resolve_value(scope, v));
     release_reader_lock(scope, reader);
-    if let Some(cp) = cancel_p {
-        if let Some(fin) = v8::Function::builder(iter_return_finish_cb)
+    if let Some(cp) = cancel_p
+        && let Some(fin) = v8::Function::builder(iter_return_finish_cb)
             .data(ret_val)
             .build(scope)
-        {
-            if let Some(chained) = cp.then(scope, fin) {
-                rv.set(chained.into());
-                return;
-            }
-        }
+        && let Some(chained) = cp.then(scope, fin)
+    {
+        rv.set(chained.into());
+        return;
     }
     let res = make_read_result(scope, ret_val, true);
     if let Some(p) = make_resolved_promise(scope, res.into()) {
@@ -494,10 +484,10 @@ fn get_or_create_async_iter_proto<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_ITER_PROTO) {
-        if let Ok(o) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(o);
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_ITER_PROTO)
+        && let Ok(o) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(o);
     }
     let proto = v8::Object::new(scope);
     let next_fn = v8::Function::builder(iter_next_cb)

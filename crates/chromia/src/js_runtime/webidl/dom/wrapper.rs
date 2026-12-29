@@ -9,11 +9,11 @@
 
 use super::arena_ops::{with_dom, with_dom_mut};
 use super::tag_dispatch::element_interface_id;
-use crate::dom::node::NodeData;
 use crate::dom::NodeId;
+use crate::dom::node::NodeData;
 use crate::js_runtime::webidl::builder::{get_private, set_private};
 use crate::js_runtime::webidl::observers::{
-    has_active_mutation_observers, notify_mutation_direct, DirectMutation,
+    DirectMutation, has_active_mutation_observers, notify_mutation_direct,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -210,10 +210,10 @@ pub fn get_or_create_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_WIN_DOCUMENT) {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
+    if let Some(existing) = get_private(scope, global, PRIV_WIN_DOCUMENT)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
+    {
+        return Some(obj);
     }
     let iface = if WebIdlStore::get_template(scope, InterfaceId::HtmlDocument).is_some() {
         InterfaceId::HtmlDocument
@@ -323,10 +323,10 @@ pub fn wrap_node<'s>(
     let obj = WebIdlStore::new_instance(scope, iface, DomNodeState { node_id })?;
     cache_wrapper(scope, node_id, obj);
 
-    if let Some(host_id) = shadow_host {
-        if let Some(host_obj) = wrap_node(scope, host_id) {
-            set_private(scope, obj, PRIV_SHADOW_HOST, host_obj.into());
-        }
+    if let Some(host_id) = shadow_host
+        && let Some(host_obj) = wrap_node(scope, host_id)
+    {
+        set_private(scope, obj, PRIV_SHADOW_HOST, host_obj.into());
     }
 
     Some(obj)
@@ -349,10 +349,10 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
         cache.owner_docs.clear();
     }
     let global = scope.get_current_context().global(scope);
-    if let Some(doc_val) = get_private(scope, global, PRIV_WIN_DOCUMENT) {
-        if let Ok(doc_obj) = v8::Local::<v8::Object>::try_from(doc_val) {
-            cache_wrapper(scope, NodeId::DOCUMENT.to_raw(), doc_obj);
-        }
+    if let Some(doc_val) = get_private(scope, global, PRIV_WIN_DOCUMENT)
+        && let Ok(doc_obj) = v8::Local::<v8::Object>::try_from(doc_val)
+    {
+        cache_wrapper(scope, NodeId::DOCUMENT.to_raw(), doc_obj);
     }
 }
 

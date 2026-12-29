@@ -301,10 +301,12 @@ async fn fetch_returns_native_response_and_handles_request_formdata_blob() {
     assert_eq!(res["j2ClientHdr"], "native-req");
     assert_eq!(res["j2Body"], "{\"ok\":123}");
     assert_eq!(res["reqBodyUsed"], true);
-    assert!(res["j3Ct"]
-        .as_str()
-        .unwrap_or("")
-        .starts_with("multipart/form-data; boundary="));
+    assert!(
+        res["j3Ct"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("multipart/form-data; boundary=")
+    );
     assert_eq!(res["j3HasField"], true);
     assert_eq!(res["j3HasFile"], true);
     assert_eq!(res["abortErr"], "AbortError");

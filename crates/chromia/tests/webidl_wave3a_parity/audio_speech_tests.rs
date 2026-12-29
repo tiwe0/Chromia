@@ -3,11 +3,11 @@
 //! Speech Synthesis (4 interfaces + `window.speechSynthesis`).
 
 use super::{eval_async_json, eval_json};
+use chromia::Page;
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::store::WebIdlStore;
 use chromia::stealth::presets::{chrome_148_macos, chrome_160_windows};
-use chromia::Page;
-use deno_core::{v8, JsRuntime, RuntimeOptions};
+use deno_core::{JsRuntime, RuntimeOptions, v8};
 use serde_json::Value;
 use std::time::Duration;
 

@@ -7,14 +7,14 @@
 //! versions, and permutation order.
 
 use super::shared::{
-    collect_string_sequence, is_mobile_android, is_mobile_ios, reject_type_error, resolve_val,
-    with_profile, DEFAULT_USER_AGENT,
+    DEFAULT_USER_AGENT, collect_string_sequence, is_mobile_android, is_mobile_ios,
+    reject_type_error, resolve_val, with_profile,
 };
 use crate::js_runtime::webidl::builder::{
-    get_private, make_rejected_promise, set_private, v8_str, InterfaceBuilder,
+    InterfaceBuilder, get_private, make_rejected_promise, set_private, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use crate::stealth::ua_ch::{chrome_brand_version_lists, resolve_chrome_versions, BrandVersion};
+use crate::stealth::ua_ch::{BrandVersion, chrome_brand_version_lists, resolve_chrome_versions};
 use deno_core::v8;
 
 const PRIV_UA_CACHE_TAG: &str = "__bo_uadata_tag__";

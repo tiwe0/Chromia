@@ -25,12 +25,12 @@ fn report_listener_exception(scope: &mut v8::PinScope, exc: v8::Local<v8::Value>
         .map(|s| s.to_rust_string_lossy(scope))
         .unwrap_or_else(|| "Uncaught event listener error".to_string());
     let global = scope.get_current_context().global(scope);
-    if let Some(errs_val) = get_prop(scope, global, "__scriptErrors") {
-        if let Ok(arr) = v8::Local::<v8::Array>::try_from(errs_val) {
-            let idx = arr.length();
-            if let Some(s) = v8_str(scope, &msg) {
-                arr.set_index(scope, idx, s.into());
-            }
+    if let Some(errs_val) = get_prop(scope, global, "__scriptErrors")
+        && let Ok(arr) = v8::Local::<v8::Array>::try_from(errs_val)
+    {
+        let idx = arr.length();
+        if let Some(s) = v8_str(scope, &msg) {
+            arr.set_index(scope, idx, s.into());
         }
     }
 }
@@ -45,21 +45,22 @@ fn fire_listeners_on(
 ) {
     if capture_filter != Some(true) && !event_state.borrow().stop_immediate_propagation {
         let on_name = format!("on{event_type}");
-        if let Some(handler_val) = get_prop(scope, target, &on_name) {
-            if let Ok(handler_fn) = v8::Local::<v8::Function>::try_from(handler_val) {
-                v8::tc_scope!(let tc, scope);
-                let res = handler_fn.call(tc, target.into(), &[event_obj.into()]);
-                if tc.has_caught() {
-                    if let Some(exc) = tc.exception() {
-                        report_listener_exception(tc, exc);
-                    }
-                } else if let Some(v) = res {
-                    if v.is_boolean() && !v.boolean_value(tc) {
-                        let mut st = event_state.borrow_mut();
-                        if st.cancelable {
-                            st.default_prevented = true;
-                        }
-                    }
+        if let Some(handler_val) = get_prop(scope, target, &on_name)
+            && let Ok(handler_fn) = v8::Local::<v8::Function>::try_from(handler_val)
+        {
+            v8::tc_scope!(let tc, scope);
+            let res = handler_fn.call(tc, target.into(), &[event_obj.into()]);
+            if tc.has_caught() {
+                if let Some(exc) = tc.exception() {
+                    report_listener_exception(tc, exc);
+                }
+            } else if let Some(v) = res
+                && v.is_boolean()
+                && !v.boolean_value(tc)
+            {
+                let mut st = event_state.borrow_mut();
+                if st.cancelable {
+                    st.default_prevented = true;
                 }
             }
         }
@@ -82,20 +83,20 @@ fn fire_listeners_on(
         if let Ok(cb_fn) = v8::Local::<v8::Function>::try_from(cb_obj) {
             v8::tc_scope!(let tc, scope);
             let _ = cb_fn.call(tc, target.into(), &[event_obj.into()]);
-            if tc.has_caught() {
-                if let Some(exc) = tc.exception() {
-                    report_listener_exception(tc, exc);
-                }
+            if tc.has_caught()
+                && let Some(exc) = tc.exception()
+            {
+                report_listener_exception(tc, exc);
             }
-        } else if let Some(he_val) = get_prop(scope, cb_obj, "handleEvent") {
-            if let Ok(he_fn) = v8::Local::<v8::Function>::try_from(he_val) {
-                v8::tc_scope!(let tc, scope);
-                let _ = he_fn.call(tc, cb_obj.into(), &[event_obj.into()]);
-                if tc.has_caught() {
-                    if let Some(exc) = tc.exception() {
-                        report_listener_exception(tc, exc);
-                    }
-                }
+        } else if let Some(he_val) = get_prop(scope, cb_obj, "handleEvent")
+            && let Ok(he_fn) = v8::Local::<v8::Function>::try_from(he_val)
+        {
+            v8::tc_scope!(let tc, scope);
+            let _ = he_fn.call(tc, cb_obj.into(), &[event_obj.into()]);
+            if tc.has_caught()
+                && let Some(exc) = tc.exception()
+            {
+                report_listener_exception(tc, exc);
             }
         }
     }

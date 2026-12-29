@@ -431,12 +431,16 @@ async fn svg_template_and_iframe_elements() {
     assert_eq!(res["ifrInfo"]["loading"], "lazy");
     assert_eq!(res["ifrInfo"]["hasContentWin"], true);
     assert_eq!(res["ifrInfo"]["hasContentDoc"], true);
-    assert!(res["ifrInfo"]["srcdocVal"]
-        .as_str()
-        .unwrap()
-        .contains("HelloIframe"));
-    assert!(res["ifrInfo"]["childBodyHtml"]
-        .as_str()
-        .unwrap()
-        .contains("HelloIframe"));
+    assert!(
+        res["ifrInfo"]["srcdocVal"]
+            .as_str()
+            .unwrap()
+            .contains("HelloIframe")
+    );
+    assert!(
+        res["ifrInfo"]["childBodyHtml"]
+            .as_str()
+            .unwrap()
+            .contains("HelloIframe")
+    );
 }

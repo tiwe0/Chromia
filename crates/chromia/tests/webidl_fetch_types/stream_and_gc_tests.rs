@@ -10,10 +10,10 @@
 
 use crate::{eval_async_json, spawn_echo_server};
 use chromia::dom::Dom;
+use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::js_runtime::webidl::store::WebIdlStore;
-use chromia::js_runtime::BrowserJsRuntime;
 use deno_core::v8;
 
 #[tokio::test]

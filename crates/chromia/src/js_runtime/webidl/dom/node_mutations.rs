@@ -21,8 +21,8 @@ use super::document::iframe_doc::{
 use super::iframe_realm;
 use super::spa_loader;
 use super::wrapper::{emit_child_list_mo, try_node_id, wrap_node};
-use crate::dom::node::NodeData;
 use crate::dom::NodeId;
+use crate::dom::node::NodeData;
 use crate::js_runtime::webidl::builder::{throw_dom_exception, throw_type_error, to_rust_string};
 use deno_core::v8;
 
@@ -55,15 +55,11 @@ pub(crate) fn notify_subtree_inserted(
                 custom_elements::lifecycle::notify_connected(scope, el);
             }
         }
-        if has_iframe {
-            if let Some(obj) = wrap_node(scope, id) {
-                iframe_realm::register_appended_iframes(scope, obj);
-            }
+        if has_iframe && let Some(obj) = wrap_node(scope, id) {
+            iframe_realm::register_appended_iframes(scope, obj);
         }
-        if has_loadable {
-            if let Some(obj) = wrap_node(scope, id) {
-                spa_loader::on_node_inserted(scope, obj.into(), sync_scripts);
-            }
+        if has_loadable && let Some(obj) = wrap_node(scope, id) {
+            spa_loader::on_node_inserted(scope, obj.into(), sync_scripts);
         }
     }
     notify_iframe_tree_inserted(scope, inserted_ids);
@@ -339,10 +335,11 @@ pub(crate) fn insert_node_before<'s>(
     })
     .unwrap_or((None, ref_id));
     let target_doc = node_document_id(scope, parent_id);
-    if let Some(pd) = old_doc {
-        if pd != NodeId::DOCUMENT.to_raw() && Some(pd) != target_doc {
-            iframe_realm::unregister_nested_iframes(scope, pd, child_id);
-        }
+    if let Some(pd) = old_doc
+        && pd != NodeId::DOCUMENT.to_raw()
+        && Some(pd) != target_doc
+    {
+        iframe_realm::unregister_nested_iframes(scope, pd, child_id);
     }
     if let Some(td) = target_doc {
         set_subtree_owner_doc(scope, child_id, td);
@@ -522,10 +519,10 @@ pub(crate) fn replace_child_node<'s>(
     let new_was_connected = prev_parent_info.is_some_and(|(_, _, _, c)| c);
     if is_frag && !added_ids.is_empty() {
         emit_child_list_mo(scope, new_id, &[], &added_ids, None, None);
-    } else if let Some((Some(old_new_pid), pprev, pnext, _)) = prev_parent_info {
-        if old_new_pid != parent_id {
-            emit_child_list_mo(scope, old_new_pid, &[], &[new_id], pprev, pnext);
-        }
+    } else if let Some((Some(old_new_pid), pprev, pnext, _)) = prev_parent_info
+        && old_new_pid != parent_id
+    {
+        emit_child_list_mo(scope, old_new_pid, &[], &[new_id], pprev, pnext);
     }
     emit_child_list_mo(scope, parent_id, &added_ids, &[old_id], old_prev, ref_after);
     let parent_connected =

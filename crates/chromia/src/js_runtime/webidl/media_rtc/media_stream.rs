@@ -9,10 +9,10 @@ use deno_core::v8;
 use super::media_stream_track::MediaStreamTrackState;
 use super::shared::{generate_uuid_v4, get_event_handler, set_event_handler};
 use crate::js_runtime::webidl::builder::{
-    define_alias_on_global, get_private, require_construct_call, set_private, throw_type_error,
-    to_rust_string, try_get_opt_bool, try_get_prop, v8_str, InterfaceBuilder,
+    InterfaceBuilder, define_alias_on_global, get_private, require_construct_call, set_private,
+    throw_type_error, to_rust_string, try_get_opt_bool, try_get_prop, v8_str,
 };
-use crate::js_runtime::webidl::events::{current_timestamp, EventExtra, EventState};
+use crate::js_runtime::webidl::events::{EventExtra, EventState, current_timestamp};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 const MAX_TRACKS: usize = 256;
@@ -55,10 +55,10 @@ fn mstream_tracks<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     this: v8::Local<v8::Object>,
 ) -> v8::Local<'s, v8::Array> {
-    if let Some(v) = get_private(scope, this, PRIV_MS_TRACKS) {
-        if let Ok(arr) = v8::Local::<v8::Array>::try_from(v) {
-            return arr;
-        }
+    if let Some(v) = get_private(scope, this, PRIV_MS_TRACKS)
+        && let Ok(arr) = v8::Local::<v8::Array>::try_from(v)
+    {
+        return arr;
     }
     let arr = v8::Array::new(scope, 0);
     set_private(scope, this, PRIV_MS_TRACKS, arr.into());
@@ -146,17 +146,16 @@ fn mstream_get_active<'s>(
     let arr = mstream_tracks(scope, args.this());
     let mut active = false;
     for i in 0..arr.length() {
-        if let Some(el) = arr.get_index(scope, i) {
-            if let Some(rc) = WebIdlStore::clone_rc::<MediaStreamTrackState>(
+        if let Some(el) = arr.get_index(scope, i)
+            && let Some(rc) = WebIdlStore::clone_rc::<MediaStreamTrackState>(
                 scope,
                 el,
                 InterfaceId::MediaStreamTrack,
-            ) {
-                if rc.borrow().ready_state == "live" {
-                    active = true;
-                    break;
-                }
-            }
+            )
+            && rc.borrow().ready_state == "live"
+        {
+            active = true;
+            break;
         }
     }
     rv.set_bool(active);
@@ -226,17 +225,16 @@ fn mstream_get_track_by_id<'s>(
     };
     let arr = mstream_tracks(scope, args.this());
     for i in 0..arr.length() {
-        if let Some(el) = arr.get_index(scope, i) {
-            if WebIdlStore::clone_rc::<MediaStreamTrackState>(
+        if let Some(el) = arr.get_index(scope, i)
+            && WebIdlStore::clone_rc::<MediaStreamTrackState>(
                 scope,
                 el,
                 InterfaceId::MediaStreamTrack,
             )
             .is_some_and(|rc| rc.borrow().id == target)
-            {
-                rv.set(el);
-                return;
-            }
+        {
+            rv.set(el);
+            return;
         }
     }
     rv.set_null();
@@ -292,10 +290,10 @@ fn mstream_remove_track<'s>(
     let arr = mstream_tracks(scope, this);
     let mut kept = Vec::new();
     for i in 0..arr.length() {
-        if let Some(e) = arr.get_index(scope, i) {
-            if !e.strict_equals(track) {
-                kept.push(e);
-            }
+        if let Some(e) = arr.get_index(scope, i)
+            && !e.strict_equals(track)
+        {
+            kept.push(e);
         }
     }
     let next = v8::Array::new_with_elements(scope, &kept);
@@ -404,11 +402,11 @@ fn mse_get_stream<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_MSE_STREAM) {
-        if !v.is_undefined() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_MSE_STREAM)
+        && !v.is_undefined()
+    {
+        rv.set(v);
+        return;
     }
     rv.set_null();
 }

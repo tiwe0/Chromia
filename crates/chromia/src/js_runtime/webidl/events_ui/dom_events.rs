@@ -16,8 +16,8 @@ use super::shared::{
     validate_interface_opt, validate_object_opt, wrap_event_state,
 };
 use crate::js_runtime::webidl::builder::{
-    set_private, throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string,
-    try_get_prop, InterfaceBuilder,
+    InterfaceBuilder, set_private, throw_type_error, to_rust_string, try_get_opt_bool,
+    try_get_opt_string, try_get_prop,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;

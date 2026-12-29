@@ -9,8 +9,8 @@
 use super::errors::new_compilation_info;
 use super::make_rejected_type_error;
 use crate::js_runtime::webidl::builder::{
-    get_private, make_resolved_promise, set_private, to_rust_string, try_get_opt_string, v8_str,
-    InterfaceBuilder,
+    InterfaceBuilder, get_private, make_resolved_promise, set_private, to_rust_string,
+    try_get_opt_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -37,10 +37,10 @@ pub(super) struct GpuQuerySetState {
 struct GpuHandleState;
 
 pub(super) fn set_obj_label(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>, label: &str) {
-    if !label.is_empty() {
-        if let Some(s) = v8_str(scope, label) {
-            set_private(scope, obj, PRIV_LABEL, s.into());
-        }
+    if !label.is_empty()
+        && let Some(s) = v8_str(scope, label)
+    {
+        set_private(scope, obj, PRIV_LABEL, s.into());
     }
 }
 
@@ -88,11 +88,11 @@ pub(super) fn label_get<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_LABEL) {
-        if v.is_string() {
-            rv.set(v);
-            return;
-        }
+    if let Some(v) = get_private(scope, args.this(), PRIV_LABEL)
+        && v.is_string()
+    {
+        rv.set(v);
+        return;
     }
     if let Some(empty) = v8_str(scope, "") {
         rv.set(empty.into());
@@ -104,10 +104,10 @@ pub(super) fn label_set<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if let Some(s) = to_rust_string(scope, args.get(0)) {
-        if let Some(vs) = v8_str(scope, &s) {
-            set_private(scope, args.this(), PRIV_LABEL, vs.into());
-        }
+    if let Some(s) = to_rust_string(scope, args.get(0))
+        && let Some(vs) = v8_str(scope, &s)
+    {
+        set_private(scope, args.this(), PRIV_LABEL, vs.into());
     }
 }
 
@@ -281,10 +281,10 @@ fn shader_get_compilation_info<'s>(
         }
         return;
     }
-    if let Some(info) = new_compilation_info(scope) {
-        if let Some(p) = make_resolved_promise(scope, info.into()) {
-            rv.set(p.into());
-        }
+    if let Some(info) = new_compilation_info(scope)
+        && let Some(p) = make_resolved_promise(scope, info.into())
+    {
+        rv.set(p.into());
     }
 }
 
