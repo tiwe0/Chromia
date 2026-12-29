@@ -29,6 +29,17 @@ use deno_core::v8;
 use std::collections::HashMap;
 
 const NATIVE_TAG: &str = "__chromia_native__";
+const PRIV_ORIG_FP_TOSTRING: &str = "__bo_orig_fp_tostring__";
+const PRIV_NATIVE_TAG_SYM: &str = "__bo_native_tag_sym__";
+const PRIV_FP_TOSTRING_INSTALLED: &str = "__bo_native_fp_tostring_installed__";
+
+/// Isolate-level cache for the shared `Function.prototype.toString` template
+/// and re-entrancy guard (zero JS instance `v8::Global` roots).
+#[derive(Default)]
+struct FpToStringSlot {
+    tmpl: Option<v8::Global<v8::FunctionTemplate>>,
+    in_fp_tostring: bool,
+}
 
 /// Per-runtime storage for child iframe realms (genuine v8::Context instances).
 ///
@@ -68,6 +79,28 @@ impl IframeRealmStore {
             native_tag_sym: None,
         }
     }
+}
+
+/// Resolve a symbol from the JS global symbol registry (`Symbol.for(key)`)
+/// using pure V8 API calls (zero JS `eval` / `Script::compile`).
+///
+/// Unlike `v8::Symbol::for_api` (which uses V8's separate internal API
+/// registry), this returns the exact symbol visible to JS `Symbol.for(key)`
+/// across main window, child iframe, and Worker realms.
+pub fn get_js_global_symbol<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    key: &str,
+) -> Option<v8::Local<'s, v8::Symbol>> {
+    let global = scope.get_current_context().global(scope);
+    let sym_k = v8::String::new(scope, "Symbol")?;
+    let sym_ctor_v = global.get(scope, sym_k.into())?;
+    let sym_ctor = v8::Local::<v8::Object>::try_from(sym_ctor_v).ok()?;
+    let for_k = v8::String::new(scope, "for")?;
+    let for_fn_v = sym_ctor.get(scope, for_k.into())?;
+    let for_fn = v8::Local::<v8::Function>::try_from(for_fn_v).ok()?;
+    let key_s = v8::String::new(scope, key)?;
+    let res = for_fn.call(scope, sym_ctor.into(), &[key_s.into()])?;
+    v8::Local::<v8::Symbol>::try_from(res).ok()
 }
 
 /// Create a GENUINE child realm — a second `v8::Context` in the same
@@ -146,8 +179,9 @@ fn fp_to_string_cb<'s>(
     let this: v8::Local<v8::Value> = args.this().into();
     let data = args.data();
 
-    // Extract [orig, sym] from Array data, falling back to direct-function
-    // data for contexts where no symbol was available at install time.
+    // Extract [orig, sym] from Array data, direct-function data, or (when data
+    // is undefined, from the isolate-cached template) from cycle-free
+    // `v8::Private` slots on the current realm's `globalThis`.
     let orig_fn: Option<v8::Local<v8::Function>>;
     let tag_sym: Option<v8::Local<v8::Symbol>>;
     if let Ok(arr) = v8::Local::<v8::Array>::try_from(data) {
@@ -157,54 +191,71 @@ fn fp_to_string_cb<'s>(
         tag_sym = arr
             .get_index(scope, 1)
             .and_then(|v| v8::Local::<v8::Symbol>::try_from(v).ok());
-    } else {
-        orig_fn = v8::Local::<v8::Function>::try_from(data).ok();
+    } else if let Ok(f) = v8::Local::<v8::Function>::try_from(data) {
+        orig_fn = Some(f);
         tag_sym = None;
+    } else {
+        let global = scope.get_current_context().global(scope);
+        orig_fn = v8::String::new(scope, PRIV_ORIG_FP_TOSTRING).and_then(|k| {
+            let p = v8::Private::for_api(scope, Some(k));
+            global
+                .get_private(scope, p)
+                .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+        });
+        tag_sym = v8::String::new(scope, PRIV_NATIVE_TAG_SYM)
+            .and_then(|k| {
+                let p = v8::Private::for_api(scope, Some(k));
+                global
+                    .get_private(scope, p)
+                    .and_then(|v| v8::Local::<v8::Symbol>::try_from(v).ok())
+            })
+            .or_else(|| get_js_global_symbol(scope, NATIVE_TAG));
+    }
+
+    // Re-entrancy guard: if a hostile Proxy trap calls `Function.prototype.toString`
+    // recursively during tag lookup, delegate straight to the original builtin.
+    if scope.get_slot::<FpToStringSlot>().is_none() {
+        scope.set_slot(FpToStringSlot::default());
+    }
+    let reentrant = scope
+        .get_slot::<FpToStringSlot>()
+        .is_some_and(|s| s.in_fp_tostring);
+    if reentrant {
+        if let Some(orig) = orig_fn {
+            if let Some(res) = orig.call(scope, this, &[]) {
+                rv.set(res);
+            }
+        }
+        return;
     }
 
     // Masked host fn? Check via the JS-global-registry Symbol before the
     // is_function() guard, so Proxy-wrapped tagged objects also stringify.
-    // stealth_bootstrap.js sets `fn[Symbol.for('__chromia_native__')] = name`.
     if let Ok(this_obj) = v8::Local::<v8::Object>::try_from(this) {
-        // Resolve which symbol to use for the tag lookup.
-        // Primary path: the JS-registry symbol from Array data.
-        // Fallback: v8::Symbol::for_global (V8 API registry, won't find
-        // JS-tagged symbols but avoids hard failure in no-sym contexts).
-        let maybe_tag: Option<String> = if let Some(sym) = tag_sym {
-            // Gate on own-property so subclasses (`Object.setPrototypeOf(Sub, Super)`
-            // or `class Sub extends Event {}`) never inherit their superclass's
-            // `_nativeTag` and misreport their own `Function.prototype.toString()`.
-            if this_obj.has_own_property(scope, sym.into()) == Some(true) {
-                if let Some(tagv) = this_obj.get(scope, sym.into()) {
-                    if tagv.is_string() {
-                        Some(tagv.to_rust_string_lossy(scope))
-                    } else {
-                        None
-                    }
+        if let Some(slot) = scope.get_slot_mut::<FpToStringSlot>() {
+            slot.in_fp_tostring = true;
+        }
+        let maybe_tag: Option<String> = {
+            v8::tc_scope!(let tc, scope);
+            let sym_opt = tag_sym.or_else(|| {
+                v8::String::new(tc, NATIVE_TAG).map(|key| v8::Symbol::for_api(tc, key))
+            });
+            if let Some(sym) = sym_opt {
+                if this_obj.has_own_property(tc, sym.into()) == Some(true) {
+                    this_obj
+                        .get(tc, sym.into())
+                        .filter(|v| v.is_string())
+                        .map(|v| v.to_rust_string_lossy(tc))
                 } else {
                     None
                 }
             } else {
                 None
             }
-        } else if let Some(key) = v8::String::new(scope, NATIVE_TAG) {
-            let sym = v8::Symbol::for_api(scope, key);
-            if this_obj.has_own_property(scope, sym.into()) == Some(true) {
-                if let Some(tagv) = this_obj.get(scope, sym.into()) {
-                    if tagv.is_string() {
-                        Some(tagv.to_rust_string_lossy(scope))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else {
-            None
         };
+        if let Some(slot) = scope.get_slot_mut::<FpToStringSlot>() {
+            slot.in_fp_tostring = false;
+        }
         if let Some(tag) = maybe_tag {
             let s = format!("function {tag}() {{ [native code] }}");
             if let Some(out) = v8::String::new(scope, &s) {
@@ -339,6 +390,117 @@ pub fn install_native_fp_tostring(
         func.into(),
         v8::PropertyAttribute::DONT_ENUM,
     );
+    true
+}
+
+/// Idempotently install the genuine-native `Function.prototype.toString` in the
+/// current realm (Window, Dedicated/Shared Worker, or child iframe) with zero
+/// JS `eval`, zero instance `v8::Global` GC-cycle roots, and zero per-realm
+/// `v8::FunctionTemplate` leaks.
+pub fn install_native_fp_tostring_in_current_context(scope: &mut v8::PinScope) -> bool {
+    let global = scope.get_current_context().global(scope);
+    if let Some(pk) = v8::String::new(scope, PRIV_FP_TOSTRING_INSTALLED) {
+        let p = v8::Private::for_api(scope, Some(pk));
+        if global
+            .get_private(scope, p)
+            .is_some_and(|v| v.is_boolean() && v.boolean_value(scope))
+        {
+            return true;
+        }
+    }
+
+    let Some(fkey) = v8::String::new(scope, "Function") else {
+        return false;
+    };
+    let Some(fctor) = global
+        .get(scope, fkey.into())
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    else {
+        return false;
+    };
+    let Some(pkey) = v8::String::new(scope, "prototype") else {
+        return false;
+    };
+    let Some(fproto) = fctor
+        .get(scope, pkey.into())
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    else {
+        return false;
+    };
+    let Some(tskey) = v8::String::new(scope, "toString") else {
+        return false;
+    };
+
+    // Preserve the genuine builtin `Function.prototype.toString` and the JS
+    // global symbol `Symbol.for('__chromia_native__')` in cycle-free,
+    // snapshot-safe `v8::Private` slots on this realm's `globalThis`.
+    if let Some(ok) = v8::String::new(scope, PRIV_ORIG_FP_TOSTRING) {
+        let op = v8::Private::for_api(scope, Some(ok));
+        if !global
+            .get_private(scope, op)
+            .is_some_and(|v| v.is_function())
+        {
+            if let Some(orig_ts) = fproto
+                .get(scope, tskey.into())
+                .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+            {
+                let _ = global.set_private(scope, op, orig_ts.into());
+            }
+        }
+    }
+    if let Some(sk) = v8::String::new(scope, PRIV_NATIVE_TAG_SYM) {
+        let sp = v8::Private::for_api(scope, Some(sk));
+        if !global.get_private(scope, sp).is_some_and(|v| v.is_symbol()) {
+            if let Some(sym) = get_js_global_symbol(scope, NATIVE_TAG) {
+                let _ = global.set_private(scope, sp, sym.into());
+            }
+        }
+    }
+
+    if scope.get_slot::<FpToStringSlot>().is_none() {
+        scope.set_slot(FpToStringSlot::default());
+    }
+    let tmpl_global = {
+        let existing = scope
+            .get_slot::<FpToStringSlot>()
+            .and_then(|s| s.tmpl.clone());
+        if let Some(g) = existing {
+            g
+        } else {
+            let tmpl = v8::FunctionTemplate::builder(fp_to_string_cb)
+                .length(0)
+                .constructor_behavior(v8::ConstructorBehavior::Throw)
+                .side_effect_type(v8::SideEffectType::HasNoSideEffect)
+                .build(scope);
+            if let Some(name) = v8::String::new(scope, "toString") {
+                tmpl.set_class_name(name);
+            }
+            let g = v8::Global::new(scope, tmpl);
+            if let Some(slot) = scope.get_slot_mut::<FpToStringSlot>() {
+                slot.tmpl = Some(g.clone());
+            }
+            g
+        }
+    };
+
+    let tmpl = v8::Local::new(scope, &tmpl_global);
+    let Some(func) = tmpl.get_function(scope) else {
+        return false;
+    };
+    if let Some(name) = v8::String::new(scope, "toString") {
+        func.set_name(name);
+    }
+    fproto.define_own_property(
+        scope,
+        tskey.into(),
+        func.into(),
+        v8::PropertyAttribute::DONT_ENUM,
+    );
+    if let Some(pk) = v8::String::new(scope, PRIV_FP_TOSTRING_INSTALLED) {
+        let p = v8::Private::for_api(scope, Some(pk));
+        let t = v8::Boolean::new(scope, true);
+        let _ = global.set_private(scope, p, t.into());
+    }
     true
 }
 
@@ -563,5 +725,55 @@ mod tests {
             s2.contains("[native code]"),
             "real native should return [native code]; got: {s2}"
         );
+    }
+
+    #[test]
+    fn native_fp_tostring_in_current_context_zero_eval_and_reentrant_safe() {
+        let _tokio_guard = crate::js_runtime::runtime::ensure_tokio_context();
+        let mut rt = JsRuntime::new(RuntimeOptions::default());
+        {
+            let main_ctx = rt.main_context();
+            v8::scope_with_context!(let scope, rt.v8_isolate(), &main_ctx);
+            assert!(install_native_fp_tostring_in_current_context(scope));
+            assert!(install_native_fp_tostring_in_current_context(scope));
+        }
+        let out = rt
+            .execute_script(
+                "<test>",
+                r#"(() => {
+                    const sym = Symbol.for('__chromia_native__');
+                    function userFn() { return 7; }
+                    function taggedFn() { return 8; }
+                    taggedFn[sym] = 'taggedFn';
+                    const p = new Proxy(function prox() {}, {
+                        get(t, k, r) {
+                            if (k === sym) return Function.prototype.toString.call(p);
+                            return Reflect.get(t, k, r);
+                        }
+                    });
+                    return JSON.stringify({
+                        selfStr: Function.prototype.toString.call(Function.prototype.toString),
+                        userStr: Function.prototype.toString.call(userFn),
+                        tagStr: Function.prototype.toString.call(taggedFn),
+                        proxyOk: typeof Function.prototype.toString.call(p) === 'string',
+                    });
+                })()"#,
+            )
+            .map(|v| {
+                let main_ctx = rt.main_context();
+                v8::scope_with_context!(let scope, rt.v8_isolate(), &main_ctx);
+                v8::Local::new(scope, &v).to_rust_string_lossy(scope)
+            })
+            .expect("eval");
+        assert!(
+            out.contains("\"selfStr\":\"function toString() { [native code] }\""),
+            "got: {out}"
+        );
+        assert!(out.contains("return 7;"), "user source lost: {out}");
+        assert!(
+            out.contains("\"tagStr\":\"function taggedFn() { [native code] }\""),
+            "tag broken: {out}"
+        );
+        assert!(out.contains("\"proxyOk\":true"), "reentrant proxy: {out}");
     }
 }

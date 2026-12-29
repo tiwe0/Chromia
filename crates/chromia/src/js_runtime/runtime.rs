@@ -56,6 +56,10 @@ pub struct BrowserRuntimeOptions {
     /// `[SecureContext]` extended attribute. Phase 7 fix. Default false —
     /// callers (e.g. Page::from_html_with_url) classify the URL scheme.
     pub is_secure_context: bool,
+    /// When `true`, install the native Rust/V8 behavioral input humanizer
+    /// (`crate::stealth::humanize::install`) after WebIDL/cleanup setup and
+    /// before caller `init_scripts` and document `<script>` tags execute.
+    pub enable_humanize: bool,
 }
 
 /// Create a deno_core JsRuntime configured with browser extensions.
@@ -300,69 +304,33 @@ pub fn create_runtime_with_signals(
         .borrow_mut()
         .put(crate::js_runtime::extensions::worker_ext::WorkerOwnership::default());
 
-    // Capture the GENUINE `Function.prototype.toString` before any
-    // bootstrap replaces it. Untagged functions delegate to
-    // this so real-JS source / real-native `[native code]` stay exactly
-    // V8-correct; tagged host fns get the synthetic native string from
-    // the API-function callback (which V8 itself renders `[native code]`
-    // in class-extends/NoSideEffectsToString — closing the source leak).
-    let orig_fp_tostring: Option<deno_core::v8::Global<deno_core::v8::Function>> = {
+    // Capture the GENUINE `Function.prototype.toString` and JS-global-registry
+    // `Symbol.for('__chromia_native__')` (pure V8 API, zero JS eval) before
+    // native WebIDL installation replaces `Function.prototype.toString`.
+    let (orig_fp_tostring, native_tag_sym): (
+        Option<deno_core::v8::Global<deno_core::v8::Function>>,
+        Option<deno_core::v8::Global<deno_core::v8::Symbol>>,
+    ) = {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
-        crate::js_runtime::native_fns::capture_original_fp_tostring(scope)
+        let orig = crate::js_runtime::native_fns::capture_original_fp_tostring(scope);
+        let sym = crate::js_runtime::native_fns::get_js_global_symbol(scope, "__chromia_native__")
+            .map(|s| v8::Global::new(scope, s));
+        (orig, sym)
     };
 
-    // IframeRealmStore: holds genuine child v8::Context instances (one per
-    // iframe) so `iframe.contentWindow` returns a real realm instead of a
-    // Proxy — matching real Chrome, where contentWindow is a genuine realm.
-    // Store orig_fp_tostring so op_create_child_realm can install the same
-    // genuine-native toString into every child context (cross-realm parity).
+    // IframeRealmStore: holds child-realm metadata for legacy op callers.
     {
         let mut realm_store = crate::js_runtime::native_fns::IframeRealmStore::new();
-        if let Some(ref orig) = orig_fp_tostring {
-            // Clone the Global (separate handle, same V8 heap object).
-            let __ctx = runtime.main_context();
-            v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
-            let local = v8::Local::new(scope, orig);
-            realm_store.orig_fp_tostring = Some(v8::Global::new(scope, local));
-        }
+        realm_store.orig_fp_tostring = orig_fp_tostring;
+        realm_store.native_tag_sym = native_tag_sym;
         runtime.op_state().borrow_mut().put(realm_store);
     }
 
-    // Execute bootstrap JS only if NOT starting from snapshot
-    if options.startup_snapshot.is_none() {
-        // Install native Wave 1 + Wave 2 + Wave 3A WebIDL interfaces (`v8::FunctionTemplate`)
-        // BEFORE JS bootstraps so DOM/Web subclasses (`Node extends EventTarget`,
-        // `UIEvent extends Event`, `XMLHttpRequest extends EventTarget`, etc.)
-        // inherit natively from real V8 API prototypes.
-        {
-            let __ctx = runtime.main_context();
-            v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
-            crate::js_runtime::webidl::install_wave1(scope);
-            crate::js_runtime::webidl::install_wave2(scope, false);
-            crate::js_runtime::webidl::install_wave3a(scope, false);
-            crate::js_runtime::webidl::install_wave3b(scope, false);
-            crate::js_runtime::webidl::install_wave4(scope, false);
-            crate::js_runtime::webidl::install_wave5(scope, false);
-            crate::js_runtime::webidl::install_wave6(scope, false);
-            crate::js_runtime::webidl::install_wave7(scope, false);
-            crate::js_runtime::webidl::install_wave8(scope, false);
-            crate::js_runtime::webidl::install_wave9(scope, false);
-        }
-
-        const BOOTSTRAP_JS: &str = concat!(
-            include_str!("js/stealth_bootstrap.js"),
-            "\n",
-            include_str!("js/interfaces_bootstrap.js"),
-        );
-
-        runtime
-            .execute_script("<anonymous>", BOOTSTRAP_JS)
-            .expect("bootstrap failed");
-    } else {
-        // Restoring from V8 snapshot: install native WebIDL templates (Waves 1..9)
-        // BEFORE `cleanup_bootstrap.js` so `__markGlobalsBaseline()` sees the final
-        // native global surface identically to the non-snapshot path.
+    // Unified Zero-JS native WebIDL installation (Waves 1..10) + post-install
+    // hooks + native stealth/SC/profile cleanup & baseline marking. Identical
+    // for both cold start and zero-BOOTSTRAP_JS V8 snapshot restore.
+    {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
         crate::js_runtime::webidl::install_wave1(scope);
@@ -375,80 +343,13 @@ pub fn create_runtime_with_signals(
         crate::js_runtime::webidl::install_wave7(scope, false);
         crate::js_runtime::webidl::install_wave8(scope, false);
         crate::js_runtime::webidl::install_wave9(scope, false);
-    }
-
-    // All bootstrap scripts run with name "<anonymous>" so V8 stack
-    // frames don't leak chromia-specific tags — real Chrome's
-    // Error.stack does not reference internal bootstrap scripts.
-    // Always run cleanup to hide internals, even when restoring from snapshot.
-    runtime
-        .execute_script("<anonymous>", include_str!("js/cleanup_bootstrap.js"))
-        .expect("cleanup failed");
-
-    // Capture Symbol.for('__chromia_native__') from the JS global registry
-    // AFTER bootstrap runs (stealth_bootstrap.js creates it at startup).
-    // This is the CORRECT symbol: v8::Symbol::for_global uses V8's API
-    // registry (Symbol::ForApi), which is a DIFFERENT table from the JS
-    // global registry (Symbol::For). Tags set via Symbol.for() in JS are
-    // invisible to for_global lookups — so we must capture the symbol
-    // from JS and pass it into the native FP.toString callback via Array data.
-    let native_tag_sym: Option<v8::Global<v8::Symbol>> = {
-        let __ctx = runtime.main_context();
-        v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
-        let src = v8::String::new(scope, "Symbol.for('__chromia_native__')");
-        src.and_then(|s| {
-            let script = v8::Script::compile(scope, s, None)?;
-            let val = script.run(scope)?;
-            let sym = v8::Local::<v8::Symbol>::try_from(val).ok()?;
-            Some(v8::Global::new(scope, sym))
-        })
-    };
-
-    // Store the symbol in IframeRealmStore so op_create_child_realm can
-    // pass it to install_native_fp_tostring for child realm contexts.
-    // Two separate blocks avoid double-borrowing `runtime`: the scope borrow
-    // must be dropped before the op_state borrow can be taken.
-    if let Some(ref sym) = native_tag_sym {
-        let sym_clone = {
-            let __ctx = runtime.main_context();
-            v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
-            let local = v8::Local::new(scope, sym);
-            v8::Global::new(scope, local)
-        };
-        runtime
-            .op_state()
-            .borrow_mut()
-            .borrow_mut::<crate::js_runtime::native_fns::IframeRealmStore>()
-            .native_tag_sym = Some(sym_clone);
-    }
-
-    // Install the genuine-native `Function.prototype.toString` (raw
-    // v8::FunctionTemplate API function) AFTER all bootstrap/cleanup,
-    // replacing the JS-level patch. Closes the structurally-JS-
-    // unpatchable [[SourceText]] leak (class-extends TypeError /
-    // NoSideEffectsToString / error stacks / eval), which differs from
-    // real Chrome. Behaviour preserved via the captured genuine original
-    // + the `Symbol.for('__chromia_native__')` tag scheme.
-    if let Some(ref orig) = orig_fp_tostring {
-        let __ctx = runtime.main_context();
-        v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
-        crate::js_runtime::native_fns::install_native_fp_tostring(
-            scope,
-            orig,
-            native_tag_sym.as_ref(),
-        );
-    }
-
-    // Complete Wave 1 + Wave 2 + Wave 3A native WebIDL setup (brand host
-    // EventTarget singletons and chain warm-reuse hooks).
-    {
-        let __ctx = runtime.main_context();
-        v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
+        crate::js_runtime::webidl::install_wave10(scope, false);
         crate::js_runtime::webidl::install_post_bootstrap(scope);
+        crate::js_runtime::webidl::stealth_cleanup::run_cleanup(scope, false);
     }
 
     // Hydrate persisted IndexedDB snapshot directly into Rust `OpState` after
-    // bootstrap/cleanup and before any caller init scripts or `<script>` tags.
+    // native setup/cleanup and before humanizer, init scripts, or `<script>` tags.
     if let Some(ref idb_snapshot) = options.indexed_db {
         let op_state = runtime.op_state();
         let mut op_state = op_state.borrow_mut();
@@ -457,6 +358,13 @@ pub fn create_runtime_with_signals(
         {
             tracing::warn!(error = %e, "IndexedDB snapshot hydration failed");
         }
+    }
+
+    // Install native Rust/V8 behavioral input humanizer when requested.
+    if options.enable_humanize {
+        let __ctx = runtime.main_context();
+        v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
+        crate::stealth::humanize::install(scope);
     }
 
     // Run caller-provided init scripts after built-in cleanup.
@@ -546,9 +454,9 @@ pub fn create_worker_runtime(
         .borrow_mut()
         .put(crate::js_runtime::extensions::worker_ext::WorkerOwnership::default());
 
-    // Install native WebIDL interfaces (Waves 1..9, worker-exposed subset)
-    // before remaining JS bootstraps so workers get genuine native APIs
-    // without leaking Window-only interfaces into DedicatedWorkerGlobalScope.
+    // Install Zero-JS native WebIDL interfaces (Waves 1..10, worker-exposed
+    // subset) + post-install hooks + native stealth/SC/Deno cleanup — zero JS
+    // bootstrap evaluation in Worker isolates.
     {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
@@ -562,32 +470,9 @@ pub fn create_worker_runtime(
         crate::js_runtime::webidl::install_wave7(scope, true);
         crate::js_runtime::webidl::install_wave8(scope, true);
         crate::js_runtime::webidl::install_wave9(scope, true);
-    }
-
-    // Every worker bootstrap script runs with name "<anonymous>"
-    // (V8's eval-default) so Error.stack frames don't leak our internal
-    // tags — matching real Chrome, whose stacks don't reference them.
-    //
-    // stealth_bootstrap must run first: installs Function.prototype.toString
-    // patch and the _nativeTag/_maskFunction/_maskAsNative helpers used by
-    // remaining Wave 10 interface stubs.
-    runtime
-        .execute_script("<anonymous>", include_str!("js/stealth_bootstrap.js"))
-        .expect("worker: stealth bootstrap failed");
-
-    runtime
-        .execute_script("<anonymous>", include_str!("js/interfaces_bootstrap.js"))
-        .expect("worker: interfaces bootstrap failed");
-
-    // Final cleanup in worker
-    runtime
-        .execute_script("<anonymous>", include_str!("js/cleanup_bootstrap.js"))
-        .expect("worker: cleanup bootstrap failed");
-
-    {
-        let __ctx = runtime.main_context();
-        v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
+        crate::js_runtime::webidl::install_wave10(scope, true);
         crate::js_runtime::webidl::install_post_bootstrap(scope);
+        crate::js_runtime::webidl::stealth_cleanup::run_cleanup(scope, true);
     }
 
     runtime

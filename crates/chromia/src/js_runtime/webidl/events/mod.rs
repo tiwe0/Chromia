@@ -464,6 +464,18 @@ pub fn new_event<'s>(
     WebIdlStore::new_instance(scope, InterfaceId::Event, state)
 }
 
+/// Mark a native `Event` (or `Event` subclass) instance as `isTrusted = true`
+/// directly from Rust (used by `crate::stealth::humanize` for synthesized user
+/// input without exposing any JS bridge hook on `globalThis`).
+pub(crate) fn mark_event_trusted(scope: &v8::PinScope, ev: v8::Local<v8::Value>) -> bool {
+    if let Some(rc) = WebIdlStore::clone_rc::<EventState>(scope, ev, InterfaceId::Event) {
+        rc.borrow_mut().is_trusted = true;
+        true
+    } else {
+        false
+    }
+}
+
 /// Privileged callback exposed transiently as `globalThis.__bo_mark_trusted`
 /// for `humanize.js` to mint `isTrusted = true` before page scripts run.
 pub(super) fn mark_trusted_cb<'s>(
@@ -472,9 +484,7 @@ pub(super) fn mark_trusted_cb<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let ev = args.get(0);
-    if let Some(rc) = WebIdlStore::clone_rc::<EventState>(scope, ev, InterfaceId::Event) {
-        rc.borrow_mut().is_trusted = true;
-    }
+    let _ = mark_event_trusted(scope, ev);
     rv.set(ev);
 }
 

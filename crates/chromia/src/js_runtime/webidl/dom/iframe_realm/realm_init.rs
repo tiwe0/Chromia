@@ -19,7 +19,6 @@ use super::super::wrapper::{try_node_id, PRIV_WIN_DOCUMENT};
 use super::mirror_msg::{eval_html_scripts_in_child, install_bidirectional_post_message};
 use super::register_nested_iframe;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
-use crate::js_runtime::native_fns::{install_native_fp_tostring, IframeRealmStore};
 use crate::js_runtime::webidl::builder::{get_prop, set_private, to_rust_string, v8_str};
 use crate::js_runtime::webidl::{self, navigation, window_env};
 use deno_core::{v8, JsRuntime};
@@ -32,8 +31,6 @@ struct ParentSnapshot<'s> {
     parent_href: String,
     parent_origin: String,
     is_secure: bool,
-    orig_fp_tostring: Option<v8::Global<v8::Function>>,
-    native_tag_sym: Option<v8::Global<v8::Symbol>>,
 }
 
 fn resolve_top_window<'s>(
@@ -81,28 +78,13 @@ fn capture_parent_snapshot<'s>(
         (href, origin)
     };
 
-    let (is_secure, orig_fp_tostring, native_tag_sym) = {
+    let is_secure = {
         let op_state_rc = JsRuntime::op_state_from(scope);
         let op_state = op_state_rc.borrow();
-        let sec = op_state
+        op_state
             .try_borrow::<StealthState>()
             .map(|s| s.is_secure_context)
-            .unwrap_or(true);
-        let (orig, sym) = op_state
-            .try_borrow::<IframeRealmStore>()
-            .map(|st| {
-                let o = st
-                    .orig_fp_tostring
-                    .as_ref()
-                    .map(|g| v8::Global::new(scope, v8::Local::new(scope, g)));
-                let s = st
-                    .native_tag_sym
-                    .as_ref()
-                    .map(|g| v8::Global::new(scope, v8::Local::new(scope, g)));
-                (o, s)
-            })
-            .unwrap_or((None, None));
-        (sec, orig, sym)
+            .unwrap_or(true)
     };
 
     ParentSnapshot {
@@ -111,8 +93,6 @@ fn capture_parent_snapshot<'s>(
         parent_href,
         parent_origin,
         is_secure,
-        orig_fp_tostring,
-        native_tag_sym,
     }
 }
 
@@ -281,14 +261,12 @@ pub(super) fn create_same_origin_realm<'s>(
 
         // 1. Install all registered native WebIDL interfaces & context hooks
         //    (Window -> WindowProperties -> EventTarget, Screen, Navigator,
-        //    Intl/Date TZ wrappers, DOM, CSSOM, Canvas, WebGL, WebGPU, etc.).
+        //    Intl/Date TZ wrappers, DOM, CSSOM, Canvas, WebGL, WebGPU,
+        //    surface stubs, and native Function.prototype.toString).
         webidl::install_in_current_context(cs);
         webidl::apply_secure_context(cs, snap.is_secure);
-
-        // 2. Genuine-native Function.prototype.toString in child realm.
-        if let Some(ref orig) = snap.orig_fp_tostring {
-            install_native_fp_tostring(cs, orig, snap.native_tag_sym.as_ref());
-        }
+        webidl::stealth_cleanup::apply_ios_device_event_permissions(cs);
+        webidl::stealth_cleanup::purge_internal_globals(cs);
 
         // 3. Wire iframe-specific frame-tree slots (`parent`, `top`, `frameElement`,
         //    `name`, `origin`) without redefining non-configurable `window`/`top`.

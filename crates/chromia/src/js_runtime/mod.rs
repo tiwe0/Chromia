@@ -23,11 +23,16 @@ use state::{ConsoleMessage, DomState};
 pub struct BrowserJsRuntime {
     inner: JsRuntime,
     /// Per-runtime navigation-pending signal. JS sets it via
-    /// `op_set_pending_nav` (called from window_bootstrap.js whenever
-    /// `__pendingNavigation` is assigned). The event loop polls it to
-    /// short-circuit `run_until_idle` for fast nav handoff (some sites
-    /// expect a navigation to begin within a few seconds).
+    /// `op_set_pending_nav` whenever `__pendingNavigation` is assigned. The
+    /// event loop polls it to short-circuit `run_until_idle` for fast nav
+    /// handoff (some sites expect a navigation to begin within a few seconds).
     nav_signal: NavSignal,
+}
+
+impl Drop for BrowserJsRuntime {
+    fn drop(&mut self) {
+        webidl::dispose_isolate_weak_slots(self.inner.v8_isolate());
+    }
 }
 
 /// RAII guard that enters a V8 isolate on creation and exits it on drop,
@@ -317,6 +322,34 @@ impl BrowserJsRuntime {
         let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         webidl::reset_for_reuse(scope);
+    }
+
+    /// Install the native Rust/V8 behavioral input humanizer on the current
+    /// document (retiring `src/js/humanize.js`).
+    pub fn install_humanize(&mut self) {
+        let __ctx = self.inner.main_context();
+        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        crate::stealth::humanize::install(scope);
+    }
+
+    /// Purge residual internal globals (`Deno`, retired hooks) after page
+    /// scripts execute without re-running `[SecureContext]` constructor
+    /// re-installation (which would clobber page-authored polyfills/wrappers).
+    pub fn run_stealth_cleanup(&mut self) {
+        let __ctx = self.inner.main_context();
+        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        webidl::stealth_cleanup::purge_internal_globals(scope);
+    }
+
+    /// Snapshot engine-owned globals and `on*` handlers as the warm-reuse
+    /// reset baseline (native equivalent of `globalThis.__markGlobalsBaseline()`).
+    pub fn mark_globals_baseline(&mut self) {
+        let __ctx = self.inner.main_context();
+        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        webidl::stealth_cleanup::mark_globals_baseline(scope);
     }
 
     /// Get console output captured so far.

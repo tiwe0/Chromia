@@ -317,6 +317,28 @@ async fn dom_token_list_live_sync_validation_and_iterators() {
                 setterArity: catchName(() => Object.getOwnPropertyDescriptor(DOMTokenList.prototype, 'value').set.call(cl)),
             };
 
+            // WHATWG / Chrome 148 DOMTokenList.supports() token sets (relList, sandbox, blocking, controlsList)
+            const link = document.createElement('link');
+            const a = document.createElement('a');
+            const area = document.createElement('area');
+            const form = document.createElement('form');
+            const svgA = document.createElementNS('http://www.w3.org/2000/svg', 'a');
+            const ifr = document.createElement('iframe');
+            const scriptEl = document.createElement('script');
+            const styleEl = document.createElement('style');
+            const video = document.createElement('video');
+            const audio = document.createElement('audio');
+            const supportsParity = {
+                linkModPreload: link.relList.supports('modulepreload') && link.relList.supports('MODULEPRELOAD'),
+                linkCore: ['preload','prefetch','preconnect','dns-prefetch','stylesheet','icon','canonical','manifest','alternate','compression-dictionary'].every((t) => link.relList.supports(t)),
+                linkEdgeFalse: !link.relList.supports('bogus') && !link.relList.supports('') && !link.relList.supports('a b') && link.relList.supports({ toString() { return 'preload'; } }),
+                anchorRel: [a, area, form, svgA].every((e) => e.relList.supports('noopener') && e.relList.supports('NOREFERRER') && e.relList.supports('opener') && !e.relList.supports('preload')),
+                sandbox: ifr.sandbox.supports('allow-scripts') && ifr.sandbox.supports('ALLOW-SAME-ORIGIN') && ifr.sandbox.supports('allow-downloads') && !ifr.sandbox.supports('bogus'),
+                blocking: [link, scriptEl, styleEl].every((e) => e.blocking.supports('render') && e.blocking.supports('RENDER') && !e.blocking.supports('bogus')),
+                controls: [video, audio].every((e) => e.controlsList.supports('nodownload') && e.controlsList.supports('NOPLAYBACKRATE') && !e.controlsList.supports('bogus')),
+                linkClassThrows: catchName(() => link.classList.supports('modulepreload')),
+            };
+
             // Iterators + forEach (with thisArg & throwing callback propagation)
             cl.value = 'p q r';
             const spread = [...cl];
@@ -351,6 +373,7 @@ async fn dom_token_list_live_sync_validation_and_iterators() {
                 addEmptyAttr,
                 clearRemAttr,
                 errors,
+                supportsParity,
                 spread,
                 entries,
                 iterKeys,
@@ -429,6 +452,19 @@ async fn dom_token_list_live_sync_validation_and_iterators() {
     assert_eq!(v["errors"]["repSpace"], "InvalidCharacterError");
     assert_eq!(v["errors"]["supportsErr"], "TypeError");
     assert_eq!(v["errors"]["setterArity"], "TypeError");
+    assert_eq!(
+        v["supportsParity"],
+        serde_json::json!({
+            "linkModPreload": true,
+            "linkCore": true,
+            "linkEdgeFalse": true,
+            "anchorRel": true,
+            "sandbox": true,
+            "blocking": true,
+            "controls": true,
+            "linkClassThrows": "TypeError",
+        })
+    );
 
     assert_eq!(v["spread"], serde_json::json!(["p", "q", "r"]));
     assert_eq!(

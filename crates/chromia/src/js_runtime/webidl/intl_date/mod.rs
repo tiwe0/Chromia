@@ -8,6 +8,8 @@
 //! all share exact DST/offset/locale/timezone fidelity.
 
 mod date;
+mod date_ctor;
+mod date_setters;
 mod intl;
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
@@ -203,6 +205,8 @@ pub fn install_in_context(scope: &mut v8::PinScope) {
     set_private(scope, global, PRIV_INTL_DATE_INSTALLED, marker.into());
     intl::install_in_context(scope);
     date::install_in_context(scope);
+    date_ctor::install_in_context(scope);
+    date_setters::install_in_context(scope);
 }
 
 /// Install native `Intl` and `Date.prototype` timezone/locale wrappers in the

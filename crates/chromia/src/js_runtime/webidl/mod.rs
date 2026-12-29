@@ -39,9 +39,11 @@ pub mod observers;
 pub mod performance;
 pub mod range;
 pub mod speech;
+pub mod stealth_cleanup;
 pub mod storage;
 pub mod store;
 pub mod streams;
+pub mod surface_stubs;
 pub mod timers;
 pub mod url;
 pub mod url_search_params;
@@ -206,19 +208,33 @@ pub fn install_wave9(scope: &mut v8::PinScope, is_worker: bool) {
     workers::install(scope, is_worker);
 }
 
+/// Build and register Wave 10: table-driven native Chrome 148 surface stubs
+/// (`surface_stubs`, including `NodeFilter`, `webkit*` aliases, and Window `on*`
+/// slots) and native stealth slots + genuine `Function.prototype.toString`
+/// (`stealth_cleanup`), retiring all remaining JS bootstrap files completely.
+pub fn install_wave10(scope: &mut v8::PinScope, is_worker: bool) {
+    WebIdlStore::ensure(scope);
+    surface_stubs::install(scope, is_worker);
+    stealth_cleanup::install_stealth_slots(scope);
+}
+
 /// Apply Chrome-148-accurate `[SecureContext]` gating across all native WebIDL
 /// subsystems (`Crypto`/`SubtleCrypto`/`CryptoKey`, Wave 6
 /// `Cache`/`CacheStorage`/`caches`/`StorageManager`/`CookieStore`/
 /// `CookieChangeEvent`/`cookieStore`, Wave 7 `MediaDevices`/`MediaDeviceInfo`
-/// + full WebGPU surface, and Wave 9 Window/Navigator/Worker secure surfaces).
+/// + full WebGPU surface, Wave 9 Window/Navigator/Worker secure surfaces, and
+/// Wave 10 table-driven surface stubs).
 pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     crypto::apply_secure_context(scope, is_secure);
+    events_ui::apply_secure_context(scope, is_secure);
+    stealth_cleanup::apply_ios_device_event_permissions(scope);
     cache_storage::apply_secure_context(scope, is_secure);
     media_rtc::apply_secure_context(scope, is_secure);
     webgpu::apply_secure_context(scope, is_secure);
     window_env::apply_secure_context(scope, is_secure);
     navigator::apply_secure_context(scope, is_secure);
     workers::apply_secure_context(scope, is_secure);
+    surface_stubs::apply_secure_context(scope, is_secure);
 }
 
 /// Install all already-registered Wave 1 native WebIDL constructors into the
@@ -242,42 +258,16 @@ pub fn install_in_current_context(scope: &mut v8::PinScope) {
     }
 }
 
-/// Post-bootstrap integration run after `BOOTSTRAP_JS` and `cleanup_bootstrap.js`:
+/// Post-install native integration run after Waves 1–10:
 /// - Stamps host-created `EventTarget` singletons (`navigator.mediaDevices`,
 ///   `navigator.permissions`, `screen.orientation`, `visualViewport`,
 ///   `cookieStore`, `documentPictureInPicture`) with the private host-brand
 ///   key so native `EventTarget` methods accept them while rejecting plain
-///   objects. (`performance` and `speechSynthesis` are genuine native
-///   `EventTarget` subclasses.)
-/// - Ensures `__cancelAllListeners` and `__resetDomRegistries` clear native
-///   Wave 1/2 state (chaining onto any legacy JS cleanup if present).
+///   objects.
+/// - Installs `__cancelAllListeners`, `__resetDomRegistries`, and Wave 7/8
+///   post-install hooks.
 pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
-
-    // Ensure host EventTarget interfaces whose stub constructors came from
-    // `interfaces_bootstrap.js` (e.g. `NetworkInformation`) inherit from
-    // native `EventTarget.prototype`, matching real Chrome.
-    if let Some(et_proto) = WebIdlStore::get_prototype(scope, store::InterfaceId::EventTarget) {
-        if let Some(obj_proto) = builder::get_prop(scope, global, "Object")
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            .and_then(|o| builder::get_prop(scope, o, "prototype"))
-        {
-            for iface_name in ["NetworkInformation", "ServiceWorkerContainer"] {
-                v8::tc_scope!(let tc, scope);
-                if let Some(ctor) = builder::get_prop(tc, global, iface_name)
-                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                {
-                    if let Some(proto) = builder::get_prop(tc, ctor, "prototype")
-                        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                    {
-                        if proto.get_prototype(tc) == Some(obj_proto) {
-                            let _ = proto.set_prototype(tc, et_proto.into());
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     // Stamp host-created EventTarget singletons (nested paths supported).
     // Note: `performance` (Wave 2), `speechSynthesis` (Wave 3A), and
@@ -348,8 +338,8 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
         dom::spa_loader::install_post_bootstrap(scope);
     }
 
-    // Apply `[SecureContext]` gating for Wave 6 & Wave 7 secure-only APIs after
-    // `cleanup_bootstrap.js` finishes (matching `StealthState.is_secure_context`).
+    // Apply `[SecureContext]` gating across all native WebIDL subsystems
+    // (matching `StealthState.is_secure_context`).
     let is_secure = {
         let op_state_rc = deno_core::JsRuntime::op_state_from(scope);
         let op_state = op_state_rc.borrow();
@@ -358,12 +348,7 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
             .map(|s| s.is_secure_context)
             .unwrap_or(true)
     };
-    cache_storage::apply_secure_context(scope, is_secure);
-    media_rtc::apply_secure_context(scope, is_secure);
-    webgpu::apply_secure_context(scope, is_secure);
-    window_env::apply_secure_context(scope, is_secure);
-    navigator::apply_secure_context(scope, is_secure);
-    workers::apply_secure_context(scope, is_secure);
+    apply_secure_context(scope, is_secure);
 }
 
 fn chained_cancel_all_listeners_cb<'s>(
@@ -394,6 +379,7 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     speech::reset_for_reuse(scope);
     dom::reset_for_reuse(scope);
     dom::reset_wave8_for_reuse(scope);
+    events_ui::reset_for_reuse(scope);
     crypto::reset_for_reuse(scope);
     fetch_fn::reset_for_reuse(scope);
     net_apis::reset_for_reuse(scope);
@@ -407,4 +393,22 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     navigator::reset_for_reuse(scope);
     intl_date::reset_for_reuse(scope);
     workers::reset_for_reuse(scope);
+    surface_stubs::reset_for_reuse(scope);
+    stealth_cleanup::reset_for_reuse(scope);
+    crate::stealth::humanize::reset_buffer(scope);
+}
+
+/// Drop all isolate slots that hold `v8::Weak<v8::Object>` handles **before**
+/// `v8::OwnedIsolate::drop` nulls `isolate_handle`.
+///
+/// In `v8 158.1.0`, `prepare_annex_for_dispose` nulls `isolate_handle` before
+/// dropping annex slots, which causes `v8::Weak::drop` to skip
+/// `v8__Global__Reset` while freeing `Box<WeakData<T>>`; `v8__Isolate__Dispose`
+/// then runs final GC weak callbacks against freed memory (SIGABRT/UAF).
+/// Removing these slots while `isolate_handle` is still live ensures every
+/// `v8::Weak::drop` cleanly unregisters its finalizer with V8.
+pub fn dispose_isolate_weak_slots(isolate: &mut v8::Isolate) {
+    let _ = isolate.remove_slot::<observers::ObserverRegistry>();
+    let _ = isolate.remove_slot::<dom::wrapper::DomWrapperCache>();
+    let _ = isolate.remove_slot::<store::WebIdlStore>();
 }

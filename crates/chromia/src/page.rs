@@ -1103,7 +1103,14 @@ impl Page {
     ) -> Result<Self, deno_core::error::AnyError> {
         let client = crate::net::HttpClient::shared(&profile)
             .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
-        Self::build_page_with_scripts_and_init(html, url, &profile, &client, &[]).await
+        Self::build_page_with_scripts_and_init(
+            html,
+            url,
+            &profile,
+            &client,
+            &crate::page_persistence::NavInitConfig::default(),
+        )
+        .await
     }
 
     pub fn consume_and_print_logs(&mut self) {
@@ -1188,8 +1195,7 @@ impl Page {
         // Opt-out via `navigate_pure(url, profile, max_iter)` for
         // deterministic snapshot tests where synthetic input would skew
         // results.
-        let humanize = include_str!("js/humanize.js").to_string();
-        Self::navigate_with_init(url, profile, max_iterations, vec![humanize]).await
+        Self::navigate_with_solvers(url, profile, max_iterations, Self::default_solvers()).await
     }
 
     /// Like [`Page::navigate`] but with a caller-supplied
@@ -1203,9 +1209,19 @@ impl Page {
         max_iterations: u8,
         solvers: std::sync::Arc<[std::sync::Arc<dyn crate::ChallengeSolver>]>,
     ) -> Result<Self, deno_core::error::AnyError> {
-        let humanize = include_str!("js/humanize.js").to_string();
-        Self::navigate_with_init_solvers(url, profile, max_iterations, vec![humanize], solvers)
-            .await
+        let client = crate::net::HttpClient::shared(&profile)
+            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
+        Self::navigate_with_client_internal(
+            url,
+            profile,
+            client,
+            None,
+            max_iterations,
+            crate::page_persistence::NavInitConfig::humanized(),
+            solvers,
+            None,
+        )
+        .await
     }
 
     /// Pure navigation — no humanization, no synthetic events. Use for
@@ -1230,11 +1246,6 @@ impl Page {
         Self::navigate(url, profile, max_iterations).await
     }
 
-    /// Like [`Page::navigate`], but installs caller-supplied init scripts on
-    /// every iteration's fresh runtime. Used by [`Page::navigate_humanized`]
-    /// and any future feature that wants to carry JS across navigations
-    /// within a single frame (equivalent to Chromium's
-    /// `Page.addScriptToEvaluateOnNewDocument`).
     /// Like [`Page::navigate`], but installs caller-supplied init scripts on
     /// every iteration's fresh runtime. Used by [`Page::navigate_humanized`]
     /// and any future feature that wants to carry JS across navigations
@@ -1273,7 +1284,7 @@ impl Page {
             client,
             None,
             max_iterations,
-            init_scripts,
+            crate::page_persistence::NavInitConfig::scripts_only(init_scripts),
             solvers,
             None,
         )
@@ -1290,7 +1301,7 @@ impl Page {
         client: crate::net::HttpClient,
         initial_state: Option<crate::profile_store::PersistedState>,
         max_iterations: u8,
-        init_scripts: Vec<String>,
+        init_cfg: crate::page_persistence::NavInitConfig,
         solvers: std::sync::Arc<[std::sync::Arc<dyn crate::ChallengeSolver>]>,
         nav_budget: Option<Duration>,
     ) -> Result<Self, deno_core::error::AnyError> {
@@ -1442,7 +1453,7 @@ impl Page {
             client,
             iterations,
             0,
-            init_scripts,
+            init_cfg,
             debug_nav,
             csp_headers,
             csp_headers_ro,
@@ -1484,7 +1495,7 @@ impl Page {
             client,
             iterations,
             0,
-            vec![],
+            crate::page_persistence::NavInitConfig::default(),
             debug_nav,
             Vec::new(),
             Vec::new(),
@@ -1568,19 +1579,6 @@ impl Page {
                 const w = (g.window && g.window !== g) ? g.window : g;
                 try { if (Array.isArray(w.__cookieWrites)) w.__cookieWrites.length = 0; } catch (_) {}
                 try { if (Array.isArray(w.__scriptErrors)) w.__scriptErrors.length = 0; } catch (_) {}
-                if (g.__bo_input_events) {
-                    g.__bo_input_events.mouse.length = 0;
-                    g.__bo_input_events.key.length = 0;
-                    g.__bo_input_events.touch.length = 0;
-                    g.__bo_input_events.scroll.length = 0;
-                    if (g.__bo_input_events.counters) {
-                        g.__bo_input_events.counters.key = 0;
-                        g.__bo_input_events.counters.mouse = 0;
-                        g.__bo_input_events.counters.touch = 0;
-                        g.__bo_input_events.counters.scroll = 0;
-                        g.__bo_input_events.counters.accel = 0;
-                    }
-                }
                 if (g.__jsCookies) g.__jsCookies = Object.create(null);
                 // Last: drop everything the previous page's scripts hung
                 // off `window`. Runs after the buffer resets above so those
@@ -1954,12 +1952,8 @@ impl Page {
         }
         wmark!("scripts executed");
 
-        // Re-install `humanize.js` on the fresh DOM. The previous page's
-        // humanize closure captured the old `document.body`; its setInterval
-        // has been cancelled by the generation bump, so we install fresh.
-        let _ = self
-            .event_loop
-            .execute_script(include_str!("js/humanize.js"));
+        // Re-install native behavioral humanizer on the fresh DOM.
+        self.install_humanize();
 
         // DOMContentLoaded + load events — same setTimeout(0) trick the
         // cold build uses so dispatched handlers run inside the event
@@ -2021,7 +2015,7 @@ impl Page {
         client: crate::net::HttpClient,
         iterations: u8,
         start_iter: u8,
-        init_scripts: Vec<String>,
+        init_cfg: crate::page_persistence::NavInitConfig,
         debug_nav: bool,
         csp_headers: Vec<String>,
         csp_headers_ro: Vec<String>,
@@ -2302,7 +2296,7 @@ impl Page {
                 &current_url,
                 &profile,
                 &client,
-                &init_scripts,
+                &init_cfg,
                 storage_for_iter,
                 idb_for_iter,
                 origin_carry.snapshot_origins(),
@@ -3370,14 +3364,14 @@ impl Page {
         url: &str,
         profile: &crate::stealth::StealthProfile,
         client: &crate::net::HttpClient,
-        init_scripts: &[String],
+        init_cfg: &crate::page_persistence::NavInitConfig,
     ) -> Result<Self, deno_core::error::AnyError> {
         Self::build_page_with_scripts_init_and_storage(
             html,
             url,
             profile,
             client,
-            init_scripts,
+            init_cfg,
             None,
             None,
             crate::profile_store::PersistedState::default(),
@@ -3395,7 +3389,7 @@ impl Page {
         url: &str,
         profile: &crate::stealth::StealthProfile,
         client: &crate::net::HttpClient,
-        init_scripts: &[String],
+        init_cfg: &crate::page_persistence::NavInitConfig,
         storage: Option<
             std::collections::HashMap<String, std::collections::HashMap<String, String>>,
         >,
@@ -3611,11 +3605,12 @@ impl Page {
             BrowserRuntimeOptions {
                 stealth_profile: Some(profile.clone()),
                 stylesheets,
-                init_scripts: init_scripts.to_vec(),
+                init_scripts: init_cfg.init_scripts.clone(),
                 storage,
                 indexed_db,
                 http_client: Some(client.clone()),
                 is_secure_context: is_secure_url(url),
+                enable_humanize: init_cfg.enable_humanize,
                 ..Default::default()
             },
         );
@@ -3888,11 +3883,7 @@ impl Page {
         // anything a page adds later is what `Page::reset_for_reuse`
         // (`__resetPageGlobals`) sweeps. Must run BEFORE the page's own
         // scripts, which start below.
-        event_loop
-            .execute_script(
-                "globalThis.__markGlobalsBaseline && globalThis.__markGlobalsBaseline();",
-            )
-            .ok();
+        event_loop.runtime_mut().mark_globals_baseline();
         mark!("__markGlobalsBaseline");
 
         // If the initial document is an anti-bot
@@ -4021,11 +4012,9 @@ impl Page {
         }
         mark!("inline scripts + interleaved drains");
 
-        // Final cleanup — hides Deno and internal globals from user JS.
-        event_loop
-            .execute_script(include_str!("js_runtime/js/cleanup_bootstrap.js"))
-            .ok();
-        mark!("cleanup_bootstrap.js");
+        // Final native cleanup — hides Deno and internal globals from user JS.
+        event_loop.runtime_mut().run_stealth_cleanup();
+        mark!("stealth_cleanup");
 
         // Fire DOMContentLoaded and load events via setTimeout so they execute
         // within the event loop (not synchronously during script setup).

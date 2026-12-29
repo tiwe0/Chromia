@@ -118,6 +118,85 @@ fn write_raw_attr(scope: &v8::PinScope, st: &DomTokenListState, value: String) {
     }
 }
 
+/// Chrome 148 / WHATWG HTML supported token sets for `DOMTokenList.supports()`.
+const LINK_REL_SUPPORTED_TOKENS: &[&str] = &[
+    "alternate",
+    "apple-touch-icon",
+    "apple-touch-icon-precomposed",
+    "canonical",
+    "compression-dictionary",
+    "dns-prefetch",
+    "icon",
+    "manifest",
+    "modulepreload",
+    "next",
+    "preconnect",
+    "prefetch",
+    "preload",
+    "prerender",
+    "stylesheet",
+];
+
+const ANCHOR_REL_SUPPORTED_TOKENS: &[&str] = &["noopener", "noreferrer", "opener"];
+
+const IFRAME_SANDBOX_SUPPORTED_TOKENS: &[&str] = &[
+    "allow-downloads",
+    "allow-forms",
+    "allow-modals",
+    "allow-orientation-lock",
+    "allow-pointer-lock",
+    "allow-popups",
+    "allow-popups-to-escape-sandbox",
+    "allow-presentation",
+    "allow-same-origin",
+    "allow-same-site-none-cookies",
+    "allow-scripts",
+    "allow-storage-access-by-user-activation",
+    "allow-top-navigation",
+    "allow-top-navigation-by-user-activation",
+];
+
+const BLOCKING_SUPPORTED_TOKENS: &[&str] = &["render"];
+
+const CONTROLS_LIST_SUPPORTED_TOKENS: &[&str] = &[
+    "nodownload",
+    "nofullscreen",
+    "noplaybackrate",
+    "noremoteplayback",
+];
+
+/// Return the WHATWG/Chrome 148 supported token set for `(tag_lower, attr)`,
+/// or `None` when the token list has no defined supported tokens (e.g. `classList`).
+fn supported_tokens_for(tag_lower: &str, attr_name: &str) -> Option<&'static [&'static str]> {
+    if attr_name.eq_ignore_ascii_case("rel") {
+        match tag_lower {
+            "link" => Some(LINK_REL_SUPPORTED_TOKENS),
+            "a" | "area" | "form" => Some(ANCHOR_REL_SUPPORTED_TOKENS),
+            _ => None,
+        }
+    } else if attr_name.eq_ignore_ascii_case("sandbox") && tag_lower == "iframe" {
+        Some(IFRAME_SANDBOX_SUPPORTED_TOKENS)
+    } else if attr_name.eq_ignore_ascii_case("blocking")
+        && matches!(tag_lower, "link" | "script" | "style")
+    {
+        Some(BLOCKING_SUPPORTED_TOKENS)
+    } else if attr_name.eq_ignore_ascii_case("controlslist")
+        && matches!(tag_lower, "audio" | "video")
+    {
+        Some(CONTROLS_LIST_SUPPORTED_TOKENS)
+    } else {
+        None
+    }
+}
+
+fn read_element_tag_name(scope: &v8::PinScope, st: &DomTokenListState) -> Option<String> {
+    let op_state = JsRuntime::op_state_from(scope);
+    let borrowed = op_state.borrow();
+    let dom = borrowed.try_borrow::<DomState>()?;
+    let elem = dom.dom.get(NodeId::from_raw(st.node_id))?.as_element()?;
+    Some(elem.name.local.to_ascii_lowercase())
+}
+
 fn read_tokens(scope: &v8::PinScope, st: &DomTokenListState) -> Vec<String> {
     match read_raw_attr(scope, st) {
         Some(raw) => parse_ordered_set(&raw),
@@ -406,7 +485,7 @@ fn dtl_replace<'s>(
 fn dtl_supports<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
+    mut rv: v8::ReturnValue,
 ) {
     if args.length() < 1 {
         throw_type_error(
@@ -415,16 +494,22 @@ fn dtl_supports<'s>(
         );
         return;
     }
-    if state_of(scope, args.this()).is_none() {
+    let Some(st) = state_of(scope, args.this()) else {
         return;
-    }
-    if to_rust_string(scope, args.get(0)).is_none() {
+    };
+    let Some(token) = to_rust_string(scope, args.get(0)) else {
         return;
-    }
-    throw_type_error(
-        scope,
-        "Failed to execute 'supports' on 'DOMTokenList': DOMTokenList has no supported tokens.",
-    );
+    };
+    let supported =
+        read_element_tag_name(scope, &st).and_then(|tag| supported_tokens_for(&tag, &st.attr_name));
+    let Some(tokens) = supported else {
+        throw_type_error(
+            scope,
+            "Failed to execute 'supports' on 'DOMTokenList': DOMTokenList has no supported tokens.",
+        );
+        return;
+    };
+    rv.set_bool(tokens.iter().any(|t| t.eq_ignore_ascii_case(&token)));
 }
 
 // ---------------------------------------------------------------------------

@@ -81,7 +81,7 @@ pub fn get_snapshot() -> &'static [u8] {
 
         let _tokio_guard = crate::js_runtime::runtime::ensure_tokio_context();
 
-        let mut runtime = JsRuntimeForSnapshot::new(RuntimeOptions {
+        let runtime = JsRuntimeForSnapshot::new(RuntimeOptions {
             extensions: vec![
                 console_extension::init(),
                 crypto_extension::init(),
@@ -113,18 +113,15 @@ pub fn get_snapshot() -> &'static [u8] {
             ..Default::default()
         });
 
-        // Insert states into OpState for bootstrap execution
+        // Insert states into OpState so deno_core extension registration
+        // matches runtime.rs identically. Zero JS bootstrap is evaluated
+        // into the snapshot (Wave 10 Zero-JS): all WebIDL interfaces and
+        // surface stubs install natively in Rust on restore.
         {
             let op_state = runtime.op_state();
             let mut op_state = op_state.borrow_mut();
             op_state.put(DomState::new(Dom::new()));
             op_state.put(TimerState::new());
-            // Build the snapshot with `is_secure_context = true` so the
-            // bootstrap registers ALL secure-context-only APIs (getBattery,
-            // caches, cookieStore, IdleDetector, EyeDropper, WebTransport).
-            // Per-page gating runs lazily — navigator getters call _secure()
-            // at access time, and cleanup_bootstrap.js strips the rest on
-            // insecure pages. Phase 7.
             op_state.put(StealthState::new_with_flags(None, false, true));
             op_state.put(FetchState::new(None));
             op_state.put(CanvasState::new());
@@ -134,21 +131,6 @@ pub fn get_snapshot() -> &'static [u8] {
             op_state.put(crate::js_runtime::extensions::perf_ext::PerfState::new());
             op_state.put(crate::js_runtime::extensions::nav_ext::NavSignal::new());
         }
-
-        // Execute bootstrap JS
-        const BOOTSTRAP_JS: &str = concat!(
-            include_str!("js/stealth_bootstrap.js"),
-            "\n",
-            include_str!("js/interfaces_bootstrap.js"),
-        );
-
-        // Script name "<anonymous>" matches V8's eval-default so
-        // Error.stack frames from inside the bootstrap don't leak
-        // `<bootstrap>` (a non-Chrome filename) — real Chrome's stacks
-        // don't reference internal bootstrap scripts.
-        runtime
-            .execute_script("<anonymous>", BOOTSTRAP_JS)
-            .expect("snapshot bootstrap failed");
 
         let snapshot = runtime.snapshot();
 

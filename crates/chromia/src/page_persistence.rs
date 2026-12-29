@@ -15,7 +15,36 @@ use std::collections::HashMap;
 /// inside `DomState` across same-origin navigation iterations.
 pub(crate) type StorageAreas = HashMap<String, HashMap<String, String>>;
 
+/// Per-navigation runtime initialization configuration threading caller
+/// `init_scripts` alongside the native behavioral humanizer toggle.
+#[derive(Clone, Default)]
+pub(crate) struct NavInitConfig {
+    pub(crate) init_scripts: Vec<String>,
+    pub(crate) enable_humanize: bool,
+}
+
+impl NavInitConfig {
+    pub(crate) fn humanized() -> Self {
+        Self {
+            init_scripts: Vec::new(),
+            enable_humanize: true,
+        }
+    }
+
+    pub(crate) fn scripts_only(init_scripts: Vec<String>) -> Self {
+        Self {
+            init_scripts,
+            enable_humanize: false,
+        }
+    }
+}
+
 impl Page {
+    /// Install the native Rust/V8 behavioral input humanizer on this page's
+    /// live document (replaces legacy `humanize.js` injection).
+    pub fn install_humanize(&mut self) {
+        self.event_loop.runtime_mut().install_humanize();
+    }
     /// Navigate using a caller-provided isolated [`HttpClient`] instead of the
     /// process-wide shared session.
     pub async fn navigate_with_client(
@@ -114,7 +143,6 @@ impl Page {
         wait_opts: Option<&crate::page_spa::SpaWaitOptions>,
     ) -> Result<Self, deno_core::error::AnyError> {
         let started_at = std::time::Instant::now();
-        let humanize = include_str!("js/humanize.js").to_string();
         // Heap-allocate the large internal navigation state machine so callers
         // on 2 MiB threads (including `#[tokio::test]` and `tokio::select!`
         // workers) stay well within V8's `IsOnCentralStack()` margin.
@@ -124,7 +152,7 @@ impl Page {
             client,
             initial_state.cloned(),
             max_iterations,
-            vec![humanize],
+            NavInitConfig::humanized(),
             Self::default_solvers(),
             nav_budget,
         ))

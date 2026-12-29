@@ -5,8 +5,8 @@
 use super::{fill_csprng, key, new_array_buffer_from_vec, subtle};
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
-    define_on_global, get_private, get_prop, install_template_on_global, set_private,
-    throw_dom_exception, throw_type_error, v8_str, InterfaceBuilder,
+    get_private, get_prop, install_template_on_global, set_private, throw_dom_exception,
+    throw_type_error, v8_str, InterfaceBuilder,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::{v8, JsRuntime};
@@ -14,7 +14,6 @@ use deno_core::{v8, JsRuntime};
 const PRIV_WIN_CRYPTO: &str = "__bo_win_crypto__";
 const PRIV_CRYPTO_SUBTLE: &str = "__bo_crypto_subtle__";
 const PRIV_U8_SET: &str = "__bo_crypto_u8_set__";
-const HOOK_CRYPTO_SET_SECURE: &str = "__bo_crypto_set_secure";
 const MAX_RANDOM_BYTES: usize = 65_536;
 
 struct CryptoState;
@@ -316,35 +315,6 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     }
 }
 
-fn hook_crypto_set_secure<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let is_secure = args.length() >= 1 && args.get(0).boolean_value(scope);
-    apply_secure_context(scope, is_secure);
-    let global = scope.get_current_context().global(scope);
-    if let Some(k) = v8_str(scope, HOOK_CRYPTO_SET_SECURE) {
-        let _ = global.delete(scope, k.into());
-    }
-}
-
-fn install_secure_context_hook(scope: &mut v8::PinScope) {
-    // Only expose the transient hook in Window contexts (where `cleanup_bootstrap.js`
-    // runs and deletes it); Worker contexts already get exact `[SecureContext]`
-    // gating directly from `StealthState.is_secure_context`.
-    if WebIdlStore::get_template(scope, InterfaceId::Document).is_none() {
-        return;
-    }
-    if let Some(f) = v8::Function::builder(hook_crypto_set_secure)
-        .length(1)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    {
-        define_on_global(scope, HOOK_CRYPTO_SET_SECURE, f.into());
-    }
-}
-
 fn crypto_context_hook(scope: &mut v8::PinScope) {
     cache_native_u8_set(scope);
     install_crypto_accessor(scope);
@@ -364,7 +334,6 @@ pub fn install(scope: &mut v8::PinScope) {
 
     WebIdlStore::register_context_hook(scope, crypto_context_hook);
     crypto_context_hook(scope);
-    install_secure_context_hook(scope);
 }
 
 /// Restore canonical `globalThis.crypto` and `[SecureContext]` state on warm

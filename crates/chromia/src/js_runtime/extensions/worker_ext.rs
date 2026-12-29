@@ -220,6 +220,27 @@ struct WorkerSelf {
     url: String,
 }
 
+struct WorkerRuntimeGuard(deno_core::JsRuntime);
+
+impl std::ops::Deref for WorkerRuntimeGuard {
+    type Target = deno_core::JsRuntime;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for WorkerRuntimeGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for WorkerRuntimeGuard {
+    fn drop(&mut self) {
+        crate::js_runtime::webidl::dispose_isolate_weak_slots(self.0.v8_isolate());
+    }
+}
+
 thread_local! {
     static WORKER_SELF: RefCell<Option<WorkerSelf>> = const { RefCell::new(None) };
 }
@@ -340,8 +361,9 @@ pub fn op_worker_spawn(
 
             let local = tokio::task::LocalSet::new();
             local.block_on(&rt, async move {
-                let mut runtime =
-                    crate::js_runtime::runtime::create_worker_runtime(profile, is_secure_context);
+                let mut runtime = WorkerRuntimeGuard(
+                    crate::js_runtime::runtime::create_worker_runtime(profile, is_secure_context),
+                );
 
                 // Configure Worker global scope (`DedicatedWorkerGlobalScope` or
                 // `SharedWorkerGlobalScope`), `self.name`, message pump, and

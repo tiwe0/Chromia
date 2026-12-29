@@ -20,8 +20,8 @@ mod resources;
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
-    define_on_global, delete_private, get_private, get_prop, install_template_on_global,
-    set_private, throw_type_error, v8_str,
+    delete_private, get_private, get_prop, install_template_on_global, set_private,
+    throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::stealth::DeviceClass;
@@ -30,7 +30,6 @@ use deno_core::{v8, JsRuntime};
 use namespaces::{install_namespaces, WEBGPU_GLOBAL_NAMES};
 
 const PRIV_WIN_GPU: &str = "__bo_win_gpu__";
-const HOOK_GPU_SET_SECURE: &str = "__bo_gpu_set_secure";
 
 const WEBGPU_INTERFACE_IDS: &[InterfaceId] = &[
     InterfaceId::Gpu,
@@ -230,19 +229,6 @@ pub fn get_or_create_gpu<'s>(
     Some(gpu)
 }
 
-fn hook_gpu_set_secure<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let is_secure = args.length() >= 1 && args.get(0).boolean_value(scope);
-    apply_secure_context(scope, is_secure);
-    let global = scope.get_current_context().global(scope);
-    if let Some(k) = v8_str(scope, HOOK_GPU_SET_SECURE) {
-        let _ = global.delete(scope, k.into());
-    }
-}
-
 fn nav_get_gpu_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -350,7 +336,7 @@ fn webgpu_context_hook(scope: &mut v8::PinScope) {
 
 /// Install all Wave 7 WebGPU interfaces (35) and namespace objects (5) into the
 /// current Window or Worker realm.
-pub fn install(scope: &mut v8::PinScope<'_, '_>, is_worker: bool) {
+pub fn install(scope: &mut v8::PinScope<'_, '_>, _is_worker: bool) {
     errors::install(scope);
     buffer::install(scope);
     resources::install(scope);
@@ -360,16 +346,6 @@ pub fn install(scope: &mut v8::PinScope<'_, '_>, is_worker: bool) {
 
     WebIdlStore::register_context_hook(scope, webgpu_context_hook);
     webgpu_context_hook(scope);
-
-    if !is_worker {
-        if let Some(sec_hook) = v8::Function::builder(hook_gpu_set_secure)
-            .length(1)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope)
-        {
-            define_on_global(scope, HOOK_GPU_SET_SECURE, sec_hook.into());
-        }
-    }
 }
 
 /// Reset per-page cached `navigator.gpu` singleton and re-sync `[SecureContext]`

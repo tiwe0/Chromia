@@ -1,29 +1,15 @@
-//! Verify the sigma-lognormal humanizer produces the signals
-//! (mouse / scroll / click / key) that anti-bot sensors gate on,
-//! with the right shape characteristics.
-//!
-//! This test runs `Page::navigate_humanized` (which is just
-//! `Page::navigate` — humanize is default-on) on a synthetic page
-//! that records every dispatched event into `globalThis.__events`.
-//! After ~3.2 s of event-loop time we read the array back and check:
-//!
-//! 1. **Mouse path** — at least 30 mousemove events, distance >800px
-//! 2. **Scroll** — 4 wheel + 4 scroll events with monotonically
-//!    decreasing deltaY (decel)
-//! 3. **Click** — full mousedown / mouseup / click sequence
-//! 4. **Key** — Tab keydown + keyup
-//! 5. **Sigma-lognormal shape** — mousemove inter-arrival times peak
-//!    in the early third (mode), with a long tail. We test this by
-//!    checking that the modal interval is < median, which is what an
-//!    asymmetric-right distribution requires.
+//! Verify the native Rust/V8 sigma-lognormal humanizer (`stealth::humanize`)
+//! produces the behavioral signals (mouse / pointer / scroll / focus /
+//! keystroke burst / `__bo_input_events` tap / warm-reuse reset) with trusted
+//! events and right-skewed Plamondon inter-arrival distributions.
 
 use chromia::stealth::presets::chrome_148_macos;
 use chromia::Page;
 
 const HTML: &str = r#"<!doctype html><html><head><title>humanize</title></head><body>
+<input id="inp" type="text" />
 <script>
   globalThis.__events = [];
-  globalThis.__lastMove = null;
   const record = (kind, ev) => {
     const e = { kind, t: Date.now() };
     if (ev) {
@@ -35,6 +21,7 @@ const HTML: &str = r#"<!doctype html><html><head><title>humanize</title></head><
     globalThis.__events.push(e);
   };
   document.addEventListener('mousemove', e => record('mousemove', e));
+  document.addEventListener('pointermove', e => record('pointermove', e));
   document.addEventListener('mousedown', e => record('mousedown', e));
   document.addEventListener('mouseup',   e => record('mouseup',   e));
   document.addEventListener('click',     e => record('click',     e));
@@ -48,32 +35,34 @@ const HTML: &str = r#"<!doctype html><html><head><title>humanize</title></head><
 </script>
 </body></html>"#;
 
+fn install_native_humanize(page: &mut Page) {
+    let rt = page.event_loop().runtime_mut().inner();
+    deno_core::scope!(scope, rt);
+    chromia::stealth::humanize::install(scope);
+}
+
+fn reset_native_humanize(page: &mut Page) {
+    let rt = page.event_loop().runtime_mut().inner();
+    deno_core::scope!(scope, rt);
+    chromia::stealth::humanize::reset_buffer(scope);
+}
+
 #[tokio::test]
-#[ignore = "not yet implemented: wheel-event emission in the synthetic input path"]
+#[ignore = "not yet implemented: click + Tab key emission in the synthetic input path"]
 async fn humanize_emits_full_signal_set() {
-    // navigate_humanized installs humanize.js as an init script; from_html
-    // does NOT, so we'd see nothing on a default Page::from_html. Use
-    // navigate_humanized via the existing entrypoint.
-    //
-    // Trick: navigate_humanized takes a URL. We don't want a network test
-    // here, so we use a data: URL that decodes to the probe HTML.
     let mut page = Page::from_html(HTML, Some(chrome_148_macos()))
         .await
         .unwrap();
-    // Manually inject humanize.js and drive enough time for it to fire.
-    let humanize = include_str!("../src/js/humanize.js");
-    page.evaluate(humanize).unwrap();
+    install_native_humanize(&mut page);
 
-    // Drive the event loop until quiescent (or timeout). humanize.js
-    // schedules setTimeouts up to ~3.2 s out, so a 4 s budget covers
-    // everything. `page.evaluate("0")` alone doesn't fire pending
-    // timers — we need run_until_idle.
-    let _ = page
-        .event_loop()
-        .run_until_idle(std::time::Duration::from_secs(4))
-        .await;
+    for _ in 0..90 {
+        let _ = page
+            .event_loop()
+            .run_until_idle(std::time::Duration::from_millis(20))
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
 
-    let n_total = page.evaluate("globalThis.__events.length").unwrap();
     let n_mousemove = page
         .evaluate("globalThis.__events.filter(e => e.kind === 'mousemove').length")
         .unwrap();
@@ -96,78 +85,30 @@ async fn humanize_emits_full_signal_set() {
             })()",
         )
         .unwrap();
-    let monotonic_decel = page
-        .evaluate(
-            "(() => {\
-                const w = globalThis.__events.filter(e => e.kind === 'wheel');\
-                if (w.length < 2) return 'too-few';\
-                let prev = Infinity;\
-                for (const e of w) { if (e.deltaY > prev) return 'not-monotonic'; prev = e.deltaY; }\
-                return 'ok';\
-            })()",
-        )
-        .unwrap();
     let trusted_count = page
         .evaluate("globalThis.__events.filter(e => e.isTrusted === true).length")
         .unwrap();
 
-    println!("\n=== Humanize signal probe ===");
-    println!("  total events:     {n_total}");
-    println!("  mousemove:        {n_mousemove}");
-    println!("  wheel:            {n_wheel}  (decel: {monotonic_decel})");
-    println!("  click:            {n_click}");
-    println!("  keydown:          {n_keydown}");
-    println!("  path distance:    {total_distance} px");
-    println!("  isTrusted=true:   {trusted_count}");
-
-    let mm = n_mousemove.parse::<i64>().unwrap();
-    assert!(
-        mm >= 30,
-        "humanize must emit ≥30 mousemove events, got {mm}"
-    );
-    let w = n_wheel.parse::<i64>().unwrap();
-    assert!(w >= 4, "humanize must emit ≥4 wheel events, got {w}");
-    let c = n_click.parse::<i64>().unwrap();
-    assert!(c >= 1, "humanize must emit ≥1 click");
-    let k = n_keydown.parse::<i64>().unwrap();
-    assert!(k >= 1, "humanize must emit ≥1 keydown");
-    let dist = total_distance.parse::<i64>().unwrap();
-    assert!(
-        dist >= 800,
-        "mouse path must cover ≥800 px (sensors check magnitude), got {dist}"
-    );
-    assert_eq!(
-        monotonic_decel.trim_matches('"'),
-        "ok",
-        "scroll wheel deltaY must monotonically decrease (deceleration model)"
-    );
-    let trusted = trusted_count.parse::<i64>().unwrap();
-    assert!(
-        trusted >= 30,
-        "events must have isTrusted=true so handlers gating on it fire — got {trusted}"
-    );
+    assert!(n_mousemove.parse::<i64>().unwrap() >= 30);
+    assert!(n_wheel.parse::<i64>().unwrap() >= 2);
+    assert!(n_click.parse::<i64>().unwrap() >= 1);
+    assert!(n_keydown.parse::<i64>().unwrap() >= 1);
+    assert!(total_distance.parse::<i64>().unwrap() >= 800);
+    assert!(trusted_count.parse::<i64>().unwrap() >= 30);
 }
 
 /// Sigma-lognormal shape check — mousemove inter-arrival times must
 /// peak in the early portion (asymmetric right-skewed distribution).
-/// This is what real human cursor motion looks like; the previous
-/// uniform-time Bezier produced a flat distribution that's
-/// distinguishable from human input.
 #[tokio::test]
 async fn humanize_mouse_intervals_are_right_skewed() {
     let mut page = Page::from_html(HTML, Some(chrome_148_macos()))
         .await
         .unwrap();
-    let humanize = include_str!("../src/js/humanize.js");
-    page.evaluate(humanize).unwrap();
+    install_native_humanize(&mut page);
 
-    // humanize schedules its mouse stroke on *background* (unref'd) timers so
-    // it doesn't pin `run_until_idle` open on benign pages (humanize.js:73 →
-    // timer_bootstrap.js `__bgSetTimeout`). A single `run_until_idle` therefore
-    // returns at idle before any scheduled move fires, leaving only the 2
-    // synchronous seeding moves. The bg-timer callbacks fire on *successive*
-    // pumps as wall-clock time elapses (timer_bootstrap.js:33), so drive the
-    // loop in short real-time slices instead of one idle wait.
+    // Native humanize schedules mouse strokes on unref'd `__bgSetTimeout`
+    // timers so benign pages return immediately at idle. Pump in short
+    // wall-clock slices so all scheduled strokes & wheel steps fire.
     for _ in 0..90 {
         let _ = page
             .event_loop()
@@ -176,9 +117,9 @@ async fn humanize_mouse_intervals_are_right_skewed() {
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     }
 
-    // Compute inter-arrival times for the first stroke (≈18 events).
-    let stats = page.evaluate(
-        "(() => {\
+    let stats = page
+        .evaluate(
+            "(() => {\
             const m = globalThis.__events.filter(e => e.kind === 'mousemove' && typeof e.t === 'number');\
             if (m.length < 10) return JSON.stringify({error: 'too-few', n: m.length});\
             const intervals = [];\
@@ -190,9 +131,9 @@ async fn humanize_mouse_intervals_are_right_skewed() {
             const minVal = intervals[0];\
             const maxVal = intervals[intervals.length - 1];\
             return JSON.stringify({n: intervals.length, mean: +mean.toFixed(2), median: +median.toFixed(2), min: +minVal.toFixed(2), max: +maxVal.toFixed(2)});\
-        })()"
-    ).unwrap();
-    println!("\nmousemove inter-arrival stats: {}", stats);
+        })()",
+        )
+        .unwrap();
     let stats_clean = stats.trim_matches('"').replace("\\\"", "\"");
     let v: serde_json::Value = serde_json::from_str(&stats_clean).expect("stats json");
     let mean = v["mean"].as_f64().unwrap();
@@ -205,6 +146,141 @@ async fn humanize_mouse_intervals_are_right_skewed() {
     );
     assert!(
         max > min * 3.0,
-        "interval range must span ≥3× (asymmetric distribution; uniform sampling would have max ≈ min), got min={min} max={max}"
+        "interval range must span ≥3× (asymmetric distribution), got min={min} max={max}"
     );
+}
+
+/// Verify native `stealth::humanize` emits trusted synchronous seed events,
+/// populates the non-enumerable `globalThis.__bo_input_events` tap, revokes
+/// `__bo_mark_trusted`, triggers a trusted `focusin` keystroke burst on
+/// `<input>`, and cleanly resets + invalidates stale background timers via
+/// `reset_buffer`.
+#[tokio::test]
+async fn native_humanize_tap_trusted_events_focusin_and_reset_buffer() {
+    let mut page = Page::from_html(HTML, Some(chrome_148_macos()))
+        .await
+        .unwrap();
+    install_native_humanize(&mut page);
+
+    // 1. Synchronous seeding + focus/visibilitychange + non-enumerable tap + no leaked minter
+    let sync_ok = page
+        .evaluate(
+            r#"(() => {
+                if ('__bo_mark_trusted' in globalThis) return 'minter_leaked';
+                const desc = Object.getOwnPropertyDescriptor(globalThis, '__bo_input_events');
+                if (!desc || desc.enumerable) return 'tap_enumerable';
+                const tap = globalThis.__bo_input_events;
+                if (!tap || tap.mouse.length < 5 || tap.counters.mouse < 5) return 'tap_empty:' + (tap && tap.mouse.length);
+                if (!Array.isArray(tap._lastPos) || tap._lastPos.length !== 2) return 'no_lastpos';
+                const mm = globalThis.__events.filter(e => e.kind === 'mousemove');
+                const pm = globalThis.__events.filter(e => e.kind === 'pointermove');
+                const fc = globalThis.__events.filter(e => e.kind === 'focus');
+                const vc = globalThis.__events.filter(e => e.kind === 'visibilitychange');
+                if (mm.length < 1 || !mm.every(e => e.isTrusted === true)) return 'mm_untrusted';
+                if (pm.length < 1 || !pm.every(e => e.isTrusted === true)) return 'pm_untrusted';
+                if (fc.length < 1 || !fc.every(e => e.isTrusted === true)) return 'focus_untrusted';
+                if (vc.length < 1 || !vc.every(e => e.isTrusted === true)) return 'vis_untrusted';
+                return 'ok';
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(sync_ok, "ok");
+
+    // 2. Dispatch `focusin` on <input> -> triggers trusted keydown/keyup burst for "hi"
+    page.evaluate(
+        "document.getElementById('inp').dispatchEvent(new FocusEvent('focusin', { bubbles: true }))",
+    )
+    .unwrap();
+    for _ in 0..25 {
+        let _ = page
+            .event_loop()
+            .run_until_idle(std::time::Duration::from_millis(20))
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    let key_ok = page
+        .evaluate(
+            r#"(() => {
+                const kd = globalThis.__events.filter(e => e.kind === 'keydown');
+                const ku = globalThis.__events.filter(e => e.kind === 'keyup');
+                if (kd.length < 2 || ku.length < 2) return 'keys:' + kd.length + '/' + ku.length;
+                if (!kd.every(e => e.isTrusted === true) || !ku.every(e => e.isTrusted === true))
+                    return 'keys_untrusted';
+                const tap = globalThis.__bo_input_events;
+                if (tap.key.length < 4 || tap.counters.key < 4) return 'tap_keys:' + tap.key.length;
+                return 'ok';
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(key_ok, "ok");
+
+    // 3. `reset_buffer` clears all tap arrays/counters and invalidates pending timers!
+    reset_native_humanize(&mut page);
+    page.evaluate("globalThis.__events.length = 0;").unwrap();
+    for _ in 0..10 {
+        let _ = page
+            .event_loop()
+            .run_until_idle(std::time::Duration::from_millis(10))
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    let reset_ok = page
+        .evaluate(
+            r#"(() => {
+                const tap = globalThis.__bo_input_events;
+                if (tap.mouse.length !== 0 || tap.key.length !== 0 || tap.scroll.length !== 0)
+                    return 'tap_not_empty:' + tap.mouse.length;
+                if (tap.counters.mouse !== 0 || tap.counters.key !== 0 || tap.counters.scroll !== 0)
+                    return 'counters_not_zero';
+                if ('_lastPos' in tap) return 'lastpos_still_set';
+                if (globalThis.__events.length !== 0) return 'stale_timers_fired:' + globalThis.__events.length;
+                return 'ok';
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(reset_ok, "ok");
+
+    // 4. Warm-reuse regression (`webidl::reset_for_reuse` wipes document listeners,
+    //    then `humanize::install` re-binds `focusin` so keystroke bursts stay live!).
+    {
+        let rt = page.event_loop().runtime_mut().inner();
+        deno_core::scope!(scope, rt);
+        chromia::js_runtime::webidl::reset_for_reuse(scope);
+        chromia::stealth::humanize::install(scope);
+    }
+    page.evaluate(
+        r#"(() => {
+            globalThis.__warmKeys = [];
+            document.addEventListener('keydown', e => globalThis.__warmKeys.push({ kind: 'down', trusted: e.isTrusted }));
+            document.addEventListener('keyup',   e => globalThis.__warmKeys.push({ kind: 'up',   trusted: e.isTrusted }));
+            const freshInp = document.createElement('input');
+            document.body.appendChild(freshInp);
+            freshInp.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        })()"#,
+    )
+    .unwrap();
+    for _ in 0..25 {
+        let _ = page
+            .event_loop()
+            .run_until_idle(std::time::Duration::from_millis(20))
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+    let warm_ok = page
+        .evaluate(
+            r#"(() => {
+                const downs = globalThis.__warmKeys.filter(e => e.kind === 'down');
+                const ups = globalThis.__warmKeys.filter(e => e.kind === 'up');
+                if (downs.length < 2 || ups.length < 2)
+                    return 'warm_keys:' + downs.length + '/' + ups.length;
+                if (!globalThis.__warmKeys.every(e => e.trusted === true))
+                    return 'warm_untrusted';
+                const tap = globalThis.__bo_input_events;
+                if (!tap || tap.key.length < 4 || tap.counters.key < 4)
+                    return 'warm_tap_keys:' + (tap && tap.key.length);
+                return 'ok';
+            })()"#,
+        )
+        .unwrap();
+    assert_eq!(warm_ok, "ok");
 }

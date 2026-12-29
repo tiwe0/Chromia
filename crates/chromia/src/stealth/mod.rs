@@ -9,6 +9,7 @@ pub mod behavior;
 pub mod config;
 pub mod generator;
 pub mod gpu;
+pub mod humanize;
 pub mod presets;
 pub mod profile;
 pub mod ua_ch;

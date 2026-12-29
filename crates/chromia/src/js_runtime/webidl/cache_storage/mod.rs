@@ -20,7 +20,7 @@ mod storage_manager;
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
-    define_on_global, get_private, install_template_on_global, set_private, v8_str,
+    get_private, install_template_on_global, set_private, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::{v8, JsRuntime};
@@ -29,7 +29,6 @@ pub(crate) use cache_store::{estimated_cache_bytes, CacheStoreState};
 
 const PRIV_WIN_CACHES: &str = "__bo_win_caches__";
 const PRIV_WIN_COOKIE_STORE: &str = "__bo_win_cookie_store__";
-const HOOK_STORAGE_SET_SECURE: &str = "__bo_storage_set_secure";
 
 pub(super) fn read_is_secure_context(scope: &v8::PinScope) -> bool {
     let op_state_rc = JsRuntime::op_state_from(scope);
@@ -152,19 +151,6 @@ pub fn get_or_create_storage_manager<'s>(
     storage_manager::get_or_create_storage_manager(scope)
 }
 
-fn hook_storage_set_secure<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let is_secure = args.length() >= 1 && args.get(0).boolean_value(scope);
-    apply_secure_context(scope, is_secure);
-    let global = scope.get_current_context().global(scope);
-    if let Some(k) = v8_str(scope, HOOK_STORAGE_SET_SECURE) {
-        let _ = global.delete(scope, k.into());
-    }
-}
-
 /// Apply Chrome-148-accurate `[SecureContext]` gating for Wave 6 secure-only
 /// Storage/Cache/Cookie interfaces and globals.
 pub fn apply_secure_context(scope: &mut v8::PinScope<'_, '_>, is_secure: bool) {
@@ -221,16 +207,6 @@ pub fn install(scope: &mut v8::PinScope<'_, '_>, is_worker: bool) {
 
     WebIdlStore::register_context_hook(scope, cache_storage_context_hook);
     cache_storage_context_hook(scope);
-
-    if !is_worker {
-        if let Some(sec_hook) = v8::Function::builder(hook_storage_set_secure)
-            .length(1)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope)
-        {
-            define_on_global(scope, HOOK_STORAGE_SET_SECURE, sec_hook.into());
-        }
-    }
 }
 
 /// Clear per-page cached responses & `cookieStore.onchange`, and re-sync

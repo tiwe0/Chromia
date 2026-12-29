@@ -12,9 +12,14 @@ use super::{
     define_hidden_method, get_realm_orig_fn, is_valid_iana_tz, is_valid_locale,
     prepare_options_with_tz, profile_tz_locale, PRIV_ORIG_DTF,
 };
-use crate::js_runtime::webidl::builder::{get_prop, set_private, v8_str};
+use crate::js_runtime::webidl::builder::{get_private, get_prop, set_private, v8_str};
 use deno_core::v8;
 
+const PRIV_ORIG_DTF_FTP: &str = "__chromia_orig_dtf_format_to_parts__";
+const PRIV_CACHED_PARTS_TZ: &str = "__chromia_cached_parts_tz__";
+const PRIV_CACHED_PARTS_DTF: &str = "__chromia_cached_parts_dtf__";
+const PRIV_CACHED_LONG_TZ: &str = "__chromia_cached_long_tz__";
+const PRIV_CACHED_LONG_DTF: &str = "__chromia_cached_long_dtf__";
 const PRIV_ORIG_GET_TZ_OFF: &str = "__chromia_orig_date_get_tz_off__";
 const PRIV_ORIG_TO_STRING: &str = "__chromia_orig_date_to_string__";
 const PRIV_ORIG_TO_DATE_STRING: &str = "__chromia_orig_date_to_date_string__";
@@ -30,7 +35,7 @@ const LOCALE_ORIG_KEYS: &[&str] = &[
 ];
 
 /// Howard Hinnant's civil-from-days inverse: days since 1970-01-01 UTC.
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+pub(super) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = (y - era * 400) as u64;
@@ -58,34 +63,51 @@ fn month_short_to_num(s: &str) -> Option<u32> {
     }
 }
 
-struct TzDateParts {
-    weekday: String,
-    month: String,
-    month_num: u32,
-    day: String,
-    day_num: u32,
-    year_num: i64,
-    year_str: String,
-    hour: String,
-    hour_num: i64,
-    minute: String,
-    minute_num: i64,
-    second: String,
-    second_num: i64,
+pub(super) struct TzDateParts {
+    pub(super) weekday: String,
+    pub(super) month: String,
+    pub(super) month_num: u32,
+    pub(super) day: String,
+    pub(super) day_num: u32,
+    pub(super) year_num: i64,
+    pub(super) year_str: String,
+    pub(super) hour: String,
+    pub(super) hour_num: i64,
+    pub(super) minute: String,
+    pub(super) minute_num: i64,
+    pub(super) second: String,
+    pub(super) second_num: i64,
 }
 
 impl TzDateParts {
-    fn offset_minutes(&self, date_ms: f64) -> f64 {
+    pub(super) fn offset_ms_exact(&self, date_ms: f64) -> f64 {
         let wall_sec = days_from_civil(self.year_num, self.month_num, self.day_num) * 86_400
             + self.hour_num * 3_600
             + self.minute_num * 60
             + self.second_num;
         let epoch_sec = (date_ms / 1_000.0).floor() as i64;
-        let diff = ((epoch_sec - wall_sec) as f64 / 60.0).round();
+        ((epoch_sec - wall_sec) * 1_000) as f64
+    }
+
+    pub(super) fn offset_minutes(&self, date_ms: f64) -> f64 {
+        let diff = (self.offset_ms_exact(date_ms) / 60_000.0).round();
         if diff == 0.0 {
             0.0
         } else {
             diff
+        }
+    }
+
+    pub(super) fn weekday_num(&self) -> Option<i32> {
+        match self.weekday.as_str() {
+            "Sun" => Some(0),
+            "Mon" => Some(1),
+            "Tue" => Some(2),
+            "Wed" => Some(3),
+            "Thu" => Some(4),
+            "Fri" => Some(5),
+            "Sat" => Some(6),
+            _ => None,
         }
     }
 }
@@ -96,17 +118,79 @@ fn set_str_prop(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>, k: &str, v
     }
 }
 
-fn extract_format_parts(
+/// Return a cached realm-local `Intl.DateTimeFormat("en-US", ...)` instance for
+/// `tz`, creating and caching it in `v8::Private` slots on `globalThis` on
+/// first use or whenever `tz` changes (zero `v8::Global`, zero page-visible
+/// state, and null-prototype options immune to `Object.prototype` pollution).
+fn get_or_create_cached_dtf<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    orig_dtf: v8::Local<'_, v8::Function>,
+    tz: &str,
+    tz_slot: &str,
+    dtf_slot: &str,
+    long_name_only: bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let global = scope.get_current_context().global(scope);
+    if let (Some(cached_tz_v), Some(cached_dtf_v)) = (
+        get_private(scope, global, tz_slot),
+        get_private(scope, global, dtf_slot),
+    ) {
+        if let (Ok(cached_tz_s), Ok(cached_dtf)) = (
+            v8::Local::<v8::String>::try_from(cached_tz_v),
+            v8::Local::<v8::Object>::try_from(cached_dtf_v),
+        ) {
+            if cached_tz_s.to_rust_string_lossy(scope) == tz {
+                return Some(cached_dtf);
+            }
+        }
+    }
+
+    let fmt_obj = {
+        v8::tc_scope!(let tc, scope);
+        let loc = v8_str(tc, "en-US")?;
+        let null_proto: v8::Local<v8::Value> = v8::null(tc).into();
+        let opts = v8::Object::with_prototype_and_properties(tc, null_proto, &[], &[]);
+        set_str_prop(tc, opts, "timeZone", tz);
+        if long_name_only {
+            set_str_prop(tc, opts, "timeZoneName", "long");
+        } else {
+            set_str_prop(tc, opts, "era", "short");
+            set_str_prop(tc, opts, "weekday", "short");
+            set_str_prop(tc, opts, "month", "short");
+            set_str_prop(tc, opts, "day", "2-digit");
+            set_str_prop(tc, opts, "year", "numeric");
+            set_str_prop(tc, opts, "hour", "2-digit");
+            set_str_prop(tc, opts, "minute", "2-digit");
+            set_str_prop(tc, opts, "second", "2-digit");
+            set_str_prop(tc, opts, "hourCycle", "h23");
+        }
+        let inst = orig_dtf.new_instance(tc, &[loc.into(), opts.into()])?;
+        if tc.has_caught() {
+            return None;
+        }
+        inst
+    };
+    if let Some(tz_s) = v8_str(scope, tz) {
+        set_private(scope, global, tz_slot, tz_s.into());
+        set_private(scope, global, dtf_slot, fmt_obj.into());
+    }
+    Some(fmt_obj)
+}
+
+fn extract_format_parts_from_dtf(
     scope: &mut v8::PinScope,
-    orig_dtf: v8::Local<v8::Function>,
+    fmt_obj: v8::Local<v8::Object>,
     date: v8::Local<v8::Date>,
-    opts: v8::Local<v8::Object>,
 ) -> Option<Vec<(String, String)>> {
+    let cached_ftp = get_realm_orig_fn(scope, PRIV_ORIG_DTF_FTP);
     v8::tc_scope!(let tc, scope);
-    let loc = v8_str(tc, "en-US")?;
-    let fmt_obj = orig_dtf.new_instance(tc, &[loc.into(), opts.into()])?;
-    let ftp_val = get_prop(tc, fmt_obj, "formatToParts")?;
-    let ftp_fn = v8::Local::<v8::Function>::try_from(ftp_val).ok()?;
+    let ftp_fn = match cached_ftp {
+        Some(f) => f,
+        None => {
+            let ftp_val = get_prop(tc, fmt_obj, "formatToParts")?;
+            v8::Local::<v8::Function>::try_from(ftp_val).ok()?
+        }
+    };
     let arr_val = ftp_fn.call(tc, fmt_obj.into(), &[date.into()])?;
     let arr = v8::Local::<v8::Array>::try_from(arr_val).ok()?;
     let len = arr.length();
@@ -122,6 +206,9 @@ fn extract_format_parts(
             .and_then(|v| v.to_string(tc))
             .map(|s| s.to_rust_string_lossy(tc))
             .unwrap_or_default();
+        if t == "literal" {
+            continue;
+        }
         let v = get_prop(tc, item, "value")
             .and_then(|v| v.to_string(tc))
             .map(|s| s.to_rust_string_lossy(tc))
@@ -134,25 +221,21 @@ fn extract_format_parts(
     Some(out)
 }
 
-fn compute_tz_parts(
+pub(super) fn compute_tz_parts(
     scope: &mut v8::PinScope,
     orig_dtf: v8::Local<v8::Function>,
     date: v8::Local<v8::Date>,
     tz: &str,
 ) -> Option<TzDateParts> {
-    let opts = v8::Object::new(scope);
-    set_str_prop(scope, opts, "timeZone", tz);
-    set_str_prop(scope, opts, "era", "short");
-    set_str_prop(scope, opts, "weekday", "short");
-    set_str_prop(scope, opts, "month", "short");
-    set_str_prop(scope, opts, "day", "2-digit");
-    set_str_prop(scope, opts, "year", "numeric");
-    set_str_prop(scope, opts, "hour", "2-digit");
-    set_str_prop(scope, opts, "minute", "2-digit");
-    set_str_prop(scope, opts, "second", "2-digit");
-    set_str_prop(scope, opts, "hourCycle", "h23");
-
-    let parts = extract_format_parts(scope, orig_dtf, date, opts)?;
+    let fmt_obj = get_or_create_cached_dtf(
+        scope,
+        orig_dtf,
+        tz,
+        PRIV_CACHED_PARTS_TZ,
+        PRIV_CACHED_PARTS_DTF,
+        false,
+    )?;
+    let parts = extract_format_parts_from_dtf(scope, fmt_obj, date)?;
     let find = |k: &str| {
         parts
             .iter()
@@ -209,10 +292,17 @@ fn compute_tz_long_name(
     date: v8::Local<v8::Date>,
     tz: &str,
 ) -> String {
-    let opts = v8::Object::new(scope);
-    set_str_prop(scope, opts, "timeZone", tz);
-    set_str_prop(scope, opts, "timeZoneName", "long");
-    let Some(parts) = extract_format_parts(scope, orig_dtf, date, opts) else {
+    let Some(fmt_obj) = get_or_create_cached_dtf(
+        scope,
+        orig_dtf,
+        tz,
+        PRIV_CACHED_LONG_TZ,
+        PRIV_CACHED_LONG_DTF,
+        true,
+    ) else {
+        return String::new();
+    };
+    let Some(parts) = extract_format_parts_from_dtf(scope, fmt_obj, date) else {
         return String::new();
     };
     parts
@@ -250,7 +340,7 @@ fn forward_orig<'s>(
     }
 }
 
-fn valid_date_and_tz<'s>(
+pub(super) fn valid_date_and_tz<'s>(
     scope: &v8::PinScope<'s, '_>,
     this: v8::Local<'s, v8::Object>,
 ) -> Option<(v8::Local<'s, v8::Date>, f64, String)> {
@@ -286,26 +376,17 @@ fn date_get_timezone_offset_cb<'s>(
     }
 }
 
-fn date_to_string_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let Some((date, ms, tz)) = valid_date_and_tz(scope, args.this()) else {
-        forward_orig(scope, &args, rv, PRIV_ORIG_TO_STRING, 0);
-        return;
-    };
-    let Some(orig_dtf) = get_realm_orig_fn(scope, PRIV_ORIG_DTF) else {
-        forward_orig(scope, &args, rv, PRIV_ORIG_TO_STRING, 0);
-        return;
-    };
-    let Some(p) = compute_tz_parts(scope, orig_dtf, date, &tz) else {
-        forward_orig(scope, &args, rv, PRIV_ORIG_TO_STRING, 0);
-        return;
-    };
+pub(super) fn format_date_in_profile_tz(
+    scope: &mut v8::PinScope,
+    date: v8::Local<v8::Date>,
+    ms: f64,
+    tz: &str,
+) -> Option<String> {
+    let orig_dtf = get_realm_orig_fn(scope, PRIV_ORIG_DTF)?;
+    let p = compute_tz_parts(scope, orig_dtf, date, tz)?;
     let off_str = format_gmt_offset(p.offset_minutes(ms));
-    let long_name = compute_tz_long_name(scope, orig_dtf, date, &tz);
-    let formatted = if long_name.is_empty() {
+    let long_name = compute_tz_long_name(scope, orig_dtf, date, tz);
+    Some(if long_name.is_empty() {
         format!(
             "{} {} {} {} {}:{}:{} {}",
             p.weekday, p.month, p.day, p.year_str, p.hour, p.minute, p.second, off_str
@@ -315,6 +396,21 @@ fn date_to_string_cb<'s>(
             "{} {} {} {} {}:{}:{} {} ({})",
             p.weekday, p.month, p.day, p.year_str, p.hour, p.minute, p.second, off_str, long_name
         )
+    })
+}
+
+fn date_to_string_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let Some((date, ms, tz)) = valid_date_and_tz(scope, args.this()) else {
+        forward_orig(scope, &args, rv, PRIV_ORIG_TO_STRING, 0);
+        return;
+    };
+    let Some(formatted) = format_date_in_profile_tz(scope, date, ms, &tz) else {
+        forward_orig(scope, &args, rv, PRIV_ORIG_TO_STRING, 0);
+        return;
     };
     if let Some(s) = v8_str(scope, &formatted) {
         rv.set(s.into());
@@ -521,6 +617,17 @@ fn wrap_date_method(
 /// slots on `globalThis` and install Chrome-148-exact native wrappers.
 pub(super) fn install_in_context(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
+    if let Some(orig_dtf) = get_realm_orig_fn(scope, PRIV_ORIG_DTF) {
+        if let Some(dtf_proto) = get_prop(scope, orig_dtf.into(), "prototype")
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+        {
+            if let Some(orig_ftp) = get_prop(scope, dtf_proto, "formatToParts")
+                .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+            {
+                set_private(scope, global, PRIV_ORIG_DTF_FTP, orig_ftp.into());
+            }
+        }
+    }
     let Some(date_ctor_val) = get_prop(scope, global, "Date") else {
         return;
     };

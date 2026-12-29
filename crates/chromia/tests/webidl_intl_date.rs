@@ -474,3 +474,280 @@ async fn worker_realm_child_iframe_realm_and_snapshot_lazy_activation() {
         "ok"
     );
 }
+
+/// Regression for `#685`/`#686`: CreepJS computes `offsetComputed` via
+/// `(+new Date("MM/DD/YYYY") - +new Date("YYYY-MM-DD")) / 60000` and
+/// decrypts location via year-1113 LMT (`+new Date("7/1/1113")`). Both MUST
+/// match `America/New_York` (`+300` EST and `-27028667038000` LMT), NEVER
+/// leaking the host OS timezone (`-480`), across Window, iframe, and Worker!
+#[tokio::test]
+async fn creepjs_local_date_parsing_year1113_lmt_and_date_ctor_parity() {
+    let mut rt = fresh_intl_date_runtime(
+        Some(profile_with_tz_lang("America/New_York", "en-US")),
+        false,
+    );
+    assert_eq!(
+        eval_str(
+            &mut rt,
+            r#"(() => {
+                // 1. Chrome 148 Date constructor & static descriptors
+                const dd = Object.getOwnPropertyDescriptor(globalThis, 'Date');
+                if (!dd || !dd.writable || dd.enumerable || !dd.configurable) return 'date_gdesc';
+                if (Date.length !== 7 || Date.name !== 'Date') return 'date_meta';
+                if (Function.prototype.toString.call(Date) !== 'function Date() { [native code] }')
+                    return 'date_tostr';
+                const pd = Object.getOwnPropertyDescriptor(Date, 'prototype');
+                if (!pd || pd.writable || pd.enumerable || pd.configurable) return 'date_pdesc';
+                if (Date.prototype.constructor !== Date) return 'date_pctor';
+                const keys = Object.getOwnPropertyNames(Date).sort().join(',');
+                if (keys !== 'UTC,length,name,now,parse,prototype') return 'date_keys:' + keys;
+                if (Date.parse.length !== 1 || Date.parse.name !== 'parse') return 'parse_meta';
+                if (Function.prototype.toString.call(Date.parse) !== 'function parse() { [native code] }')
+                    return 'parse_tostr';
+                if (typeof Date() !== 'string' || !Date().includes('Eastern')) return 'date_call:' + Date();
+                class SubDate extends Date {}
+                const sd = new SubDate('12/29/2026');
+                if (!(sd instanceof SubDate) || !(sd instanceof Date)) return 'sub_date';
+
+                // 2. CreepJS offsetComputed === getTimezoneOffset() === 300 (NEVER host -480!)
+                const now = +new Date('12/29/2026');
+                const utc = +new Date('2026-12-29');
+                const offsetComputed = ~~((now - utc) / 60000);
+                const offset = new Date('2026-12-29T12:00:00Z').getTimezoneOffset();
+                if (offset !== 300 || offsetComputed !== 300)
+                    return 'creep_off:' + offset + '/' + offsetComputed;
+                if (Date.parse('12/29/2026') !== now) return 'date_parse_mismatch';
+
+                // 3. CreepJS year-1113 LMT decryptLocation exact match with Chrome 148 TZ=America/New_York
+                const fmt = new Intl.DateTimeFormat('en', {
+                    timeZone: 'America/New_York',
+                    year: 'numeric', month: 'numeric', day: 'numeric',
+                    hour: 'numeric', minute: 'numeric', second: 'numeric',
+                });
+                const y1113Sys = +new Date('7/1/1113');
+                const y1113Fmt = +new Date(fmt.format(new Date('7/1/1113')));
+                if (y1113Sys !== -27028667038000) return 'y1113_sys:' + y1113Sys;
+                if (y1113Fmt !== y1113Sys) return 'y1113_mismatch:' + y1113Sys + '!=' + y1113Fmt;
+
+                // 4. ISO local datetime, ISO date-only UTC, multi-arg Date, explicit TZ, and local getters
+                if (+new Date('2026-12-29T00:00:00') - utc !== 18000000) return 'iso_local';
+                if (+new Date('2026-12-29') - utc !== 0) return 'iso_date_only';
+                if (+new Date(2026, 11, 29, 0, 0, 0) - utc !== 18000000) return 'multi_arg';
+                if (+new Date('2026-12-29T00:00:00+02:00') - utc !== -7200000) return 'explicit_tz';
+                if (+new Date('2026-12-29T00:00:00Z') - utc !== 0) return 'explicit_z';
+
+                // Local component getters reflect America/New_York (2026-12-29T00:00:00Z == Dec 28 19:00 EST)
+                const dUtc = new Date('2026-12-29T00:00:00Z');
+                if (dUtc.getFullYear() !== 2026 || dUtc.getMonth() !== 11 || dUtc.getDate() !== 28 ||
+                    dUtc.getDay() !== 1 || dUtc.getHours() !== 19 || dUtc.getMinutes() !== 0 ||
+                    dUtc.getSeconds() !== 0)
+                    return 'local_getters:' + [dUtc.getFullYear(), dUtc.getMonth(), dUtc.getDate(), dUtc.getDay(), dUtc.getHours()];
+
+                // Error propagation for Symbol() in Date.parse & multi-arg Date
+                try { Date.parse(Symbol()); return 'parse_sym_ok'; }
+                catch (e) { if (!(e instanceof TypeError)) return 'parse_sym_err'; }
+                try { new Date(2026, Symbol()); return 'ctor_sym_ok'; }
+                catch (e) { if (!(e instanceof TypeError)) return 'ctor_sym_err'; }
+
+                // Round 3 P1 regressions:
+                // (a) Single-arg ToPrimitive(default) routes string-coerced objects
+                //     through profile TZ, respects valueOf-first on String objects,
+                //     and propagates thrown exceptions cleanly without falling through.
+                if (+new Date({ toString() { return '12/29/2026'; } }) !== now)
+                    return 'obj_tostr_host_leak';
+                if (+new Date({ [Symbol.toPrimitive]() { return '7/1/1113'; } }) !== -27028667038000)
+                    return 'obj_toprim_host_leak';
+                const so = new String('12/29/2026');
+                let soReads = 0;
+                const soBoom = new Error('so-valof-boom');
+                so.valueOf = () => { soReads++; throw soBoom; };
+                try { new Date(so); return 'so_throw_ok'; }
+                catch (e) { if (e !== soBoom || soReads !== 1) return 'so_throw_err:' + soReads; }
+
+                // (b) Multi-arg BCE fallback evaluates { valueOf() } exactly ONCE
+                let bceReads = 0;
+                new Date(-1, 0, { valueOf() { bceReads++; return 1; } });
+                if (bceReads !== 1) return 'bce_double_eval:' + bceReads;
+
+                // (c) Hyphenated 4-digit years MUST parse as local time (NOT ±HHMM offset)
+                const jan70 = +new Date(1970, 0, 1);
+                if (+new Date('Thu, 01-Jan-1970') !== jan70) return 'hyph_1970:' + (+new Date('Thu, 01-Jan-1970'));
+                if (+new Date('Tue, 29-Dec-2026') !== now) return 'hyph_2026:' + (+new Date('Tue, 29-Dec-2026'));
+                if (+new Date('Mon, 29 Dec 2026 12:00:00 -0500') !== +new Date('2026-12-29T17:00:00Z'))
+                    return 'rfc_offset_broken';
+                return 'ok';
+            })()"#
+        ),
+        "ok"
+    );
+
+    // 5. Same parity in Worker realm (SharedWorker / DedicatedWorker)
+    let mut w_rt = fresh_intl_date_runtime(
+        Some(profile_with_tz_lang("America/New_York", "en-US")),
+        true,
+    );
+    assert_eq!(
+        eval_str(
+            &mut w_rt,
+            r#"(() => {
+                const off = ~~((+new Date('12/29/2026') - +new Date('2026-12-29')) / 60000);
+                if (off !== 300) return 'worker_off:' + off;
+                if (+new Date('7/1/1113') !== -27028667038000) return 'worker_1113:' + (+new Date('7/1/1113'));
+                return 'ok';
+            })()"#
+        ),
+        "ok"
+    );
+}
+
+/// Regression for `#694` (`crates.io/crates/tokio` Chart.js / `date-fns` hang):
+/// all 8 local `Date.prototype.set*` mutators MUST operate in the active
+/// profile timezone (100% symmetric with local getters), pass Chrome 148
+/// metadata / Annex B `setYear` / `NaN` / DST spring-forward & fall-back
+/// semantics, and reuse per-realm cached `Intl.DateTimeFormat` instances.
+#[tokio::test]
+async fn date_local_setters_chartjs_loop_dst_and_dtf_cache_parity() {
+    let mut rt = fresh_intl_date_runtime(
+        Some(profile_with_tz_lang("America/New_York", "en-US")),
+        false,
+    );
+    assert_eq!(
+        eval_str(
+            &mut rt,
+            r#"(() => {
+                // 1. Chrome 148 metadata, descriptors & non-constructor check for all 8 setters
+                const specs = [
+                    ['setFullYear', 3], ['setYear', 1], ['setMonth', 2], ['setDate', 1],
+                    ['setHours', 4], ['setMinutes', 3], ['setSeconds', 2], ['setMilliseconds', 1],
+                ];
+                for (const [name, len] of specs) {
+                    const desc = Object.getOwnPropertyDescriptor(Date.prototype, name);
+                    if (!desc || !desc.writable || desc.enumerable || !desc.configurable)
+                        return 'desc:' + name;
+                    const fn = desc.value;
+                    if (fn.length !== len || fn.name !== name) return 'meta:' + name;
+                    if (Object.getOwnPropertyNames(fn).sort().join(',') !== 'length,name')
+                        return 'keys:' + name;
+                    if (Function.prototype.toString.call(fn) !== `function ${name}() { [native code] }`)
+                        return 'tostr:' + name;
+                    try { new fn(); return 'ctor_ok:' + name; }
+                    catch (e) { if (!(e instanceof TypeError)) return 'ctor_err:' + name; }
+                }
+
+                // 2. Exact crates.io Chart.js / date-fns 90-day loop crossing Nov 1 DST fall-back
+                const d = new Date('2026-10-02T00:00:00');
+                const end = +new Date('2026-12-31T00:00:00');
+                d.setHours(0, 0, 0, 0);
+                if (+d !== 1790913600000) return 'chart_start:' + (+d);
+                let steps = 0;
+                let saw25h = false;
+                while (+d < end) {
+                    const prev = +d;
+                    d.setDate(d.getDate() + 1);
+                    d.setHours(0, 0, 0, 0);
+                    const dh = (+d - prev) / 3600000;
+                    if (dh !== 24 && dh !== 25) return 'chart_dh:' + dh + '@' + steps;
+                    if (dh === 25) saw25h = true;
+                    if (d.getHours() !== 0 || d.getMinutes() !== 0 || d.getSeconds() !== 0)
+                        return 'chart_hms:' + steps;
+                    if (++steps > 100) return 'chart_loop_hang';
+                }
+                if (steps !== 90 || !saw25h) return 'chart_steps:' + steps + '/' + saw25h;
+
+                // 3. Spring-forward Mar 8, 2026 (23h day + nonexistent 02:30 -> 03:30 EDT)
+                const sp = new Date(2026, 2, 8, 0, 0, 0);
+                const sp0 = +sp;
+                sp.setDate(sp.getDate() + 1);
+                if ((+sp - sp0) / 3600000 !== 23 || sp.getHours() !== 0) return 'spring_23h';
+                const gap = new Date(2026, 2, 8, 0, 0, 0);
+                if (gap.setHours(2, 30, 0, 0) !== 1772955000000 || gap.getHours() !== 3)
+                    return 'spring_gap:' + (+gap) + '/' + gap.getHours();
+
+                // 4. setFullYear vs Annex B setYear + NaN Date semantics (exact Chrome 148 values)
+                const y50 = new Date(2026, 5, 15, 12, 0, 0);
+                y50.setFullYear(50);
+                if (y50.getFullYear() !== 50) return 'setFullYear_50:' + y50.getFullYear();
+                const sy99 = new Date(2026, 5, 15, 12, 0, 0);
+                if (sy99.setYear(99.9) !== 929462400000 || sy99.getFullYear() !== 1999) return 'setYear_999';
+                const syNeg05 = new Date(2026, 5, 15, 12, 0, 0);
+                if (syNeg05.setYear(-0.5) !== -2194671600000 || syNeg05.getFullYear() !== 1900)
+                    return 'setYear_neg05';
+                const sy2030 = new Date(2026, 5, 15, 12, 0, 0);
+                sy2030.setYear(2030);
+                if (sy2030.getFullYear() !== 2030) return 'setYear_2030';
+                if (!Number.isNaN(new Date(2026, 5, 15).setYear(Infinity))) return 'setYear_inf';
+                if (new Date(NaN).setFullYear(2026) !== 1767243600000) return 'nan_setFullYear';
+                if (new Date(NaN).setYear(99) !== 915166800000) return 'nan_setYear';
+                if (!Number.isNaN(new Date(NaN).setMonth(1))) return 'nan_setMonth';
+                if (!Number.isNaN(new Date(NaN).setDate(1))) return 'nan_setDate';
+                if (!Number.isNaN(new Date(NaN).setHours(1))) return 'nan_setHours';
+
+                // 5. setMonth / setMinutes / setSeconds / setMilliseconds + rollover + 0-arg NaN
+                const m = new Date(2026, 0, 15, 10, 20, 30, 400);
+                m.setMonth(6, 4);
+                m.setMinutes(45, 12, 250);
+                if (m.getMonth() !== 6 || m.getDate() !== 4 || m.getHours() !== 10 ||
+                    m.getMinutes() !== 45 || m.getSeconds() !== 12 || m.getMilliseconds() !== 250)
+                    return 'set_parts_mismatch';
+                m.setSeconds(59, 1200);
+                if (m.getMinutes() !== 46 || m.getSeconds() !== 0 || m.getMilliseconds() !== 200)
+                    return 'set_sec_rollover';
+                m.setMilliseconds(1500);
+                if (m.getSeconds() !== 1 || m.getMilliseconds() !== 500) return 'set_ms_rollover';
+                if (!Number.isNaN(m.setDate()) || !Number.isNaN(+m)) return 'zero_arg_nan';
+
+                // 6. Error propagation, non-Date receiver, single-eval ToNumber & tamper immunity
+                try { Date.prototype.setHours.call({}, 1); return 'non_date_ok'; }
+                catch (e) { if (!(e instanceof TypeError)) return 'non_date_err'; }
+                try { new Date(NaN).setDate(Symbol()); return 'nan_sym_ok'; }
+                catch (e) { if (!(e instanceof TypeError)) return 'nan_sym_err'; }
+                let extraEval = 0;
+                new Date(2026, 0, 1).setDate(2, { valueOf() { extraEval++; return 9; } });
+                if (extraEval !== 0) return 'extra_arg_eval:' + extraEval;
+                let bceEval = 0;
+                new Date(2026, 0, 1).setFullYear({ valueOf() { bceEval++; return -1; } });
+                if (bceEval !== 1) return 'bce_setter_double_eval:' + bceEval;
+
+                // Tampering Date.prototype.setTime or Intl.DateTimeFormat.prototype.formatToParts
+                // must NOT break wrapped local setters or cached DTF extraction.
+                const savedSetTime = Date.prototype.setTime;
+                const savedFtp = Intl.DateTimeFormat.prototype.formatToParts;
+                Date.prototype.setTime = () => { throw new Error('tampered_setTime'); };
+                Intl.DateTimeFormat.prototype.formatToParts = () => { throw new Error('tampered_ftp'); };
+                try {
+                    const t = new Date('2026-10-02T00:00:00');
+                    t.setDate(t.getDate() + 1);
+                    if (+t !== 1791000000000) return 'tamper_res:' + (+t);
+                } finally {
+                    Date.prototype.setTime = savedSetTime;
+                    Intl.DateTimeFormat.prototype.formatToParts = savedFtp;
+                }
+                return 'ok';
+            })()"#
+        ),
+        "ok"
+    );
+
+    // 7. Dynamic profile timezone swap invalidates per-realm DTF cache cleanly
+    {
+        let op_state = rt.op_state();
+        let mut st = op_state.borrow_mut();
+        st.borrow_mut::<StealthState>().profile = Some(profile_with_tz_lang("Asia/Tokyo", "ja-JP"));
+    }
+    assert_eq!(
+        eval_str(
+            &mut rt,
+            r#"(() => {
+                const d = new Date('2026-10-02T00:00:00');
+                d.setHours(0, 0, 0, 0);
+                // 2026-10-02 00:00 JST (UTC+9) == 2026-10-01T15:00:00Z == 1790866800000
+                if (+d !== 1790866800000) return 'tokyo_start:' + (+d);
+                d.setDate(d.getDate() + 1);
+                if (+d !== 1790953200000 || d.getHours() !== 0 || d.getTimezoneOffset() !== -540)
+                    return 'tokyo_next:' + (+d);
+                return 'ok';
+            })()"#
+        ),
+        "ok"
+    );
+}
