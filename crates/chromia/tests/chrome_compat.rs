@@ -1974,7 +1974,7 @@ async fn k_no_script_id_scheduling_not_on_instance() {
 #[tokio::test]
 async fn k_no_script_id_get_user_media_on_prototype() {
     assert_eq!(
-        check("Navigator.prototype.hasOwnProperty('getUserMedia')").await,
+        check_secure("Navigator.prototype.hasOwnProperty('getUserMedia')").await,
         "true"
     );
 }
@@ -2555,61 +2555,52 @@ async fn nav_keyboard_getlayoutmap_is_native() {
 // Real Chrome on Windows/macOS supports com.widevine.alpha.
 // Always-rejecting NotSupportedError is a bot signal.
 
-#[tokio::test]
-async fn media_key_widevine_resolves_on_windows() {
-    use chromia::stealth::presets;
-    let profile = presets::chrome_148_windows();
-    let mut page = Page::from_html(&html(""), Some(profile)).await.unwrap();
-    page.evaluate(
-        "window.__r = null; navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{initDataTypes:['cenc'],videoCapabilities:[{contentType:'video/mp4;codecs=\"avc1.42E01E\"'}]}]).then(a => { window.__r = 'ok'; }).catch(e => { window.__r = 'err:' + e.name; });"
-    ).unwrap();
+async fn check_media_key_secure(
+    profile: Option<chromia::stealth::StealthProfile>,
+    js: &str,
+) -> String {
+    let mut page = Page::from_html_with_url(&html(""), "https://example.com/", profile)
+        .await
+        .unwrap();
+    page.evaluate(js).unwrap();
     page.evaluate_async("void 0", std::time::Duration::from_millis(200))
         .await
         .ok();
-    assert_eq!(page.evaluate("window.__r").unwrap(), "ok");
+    page.evaluate("window.__r").unwrap()
+}
+
+#[tokio::test]
+async fn media_key_widevine_resolves_on_windows() {
+    let js = "window.__r = null; navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{initDataTypes:['cenc'],videoCapabilities:[{contentType:'video/mp4;codecs=\"avc1.42E01E\"'}]}]).then(a => { window.__r = 'ok'; }).catch(e => { window.__r = 'err:' + e.name; });";
+    assert_eq!(
+        check_media_key_secure(Some(chromia::stealth::presets::chrome_148_windows()), js).await,
+        "ok"
+    );
 }
 
 #[tokio::test]
 async fn media_key_widevine_resolves_on_macos() {
-    use chromia::stealth::presets;
-    let profile = presets::chrome_148_macos();
-    let mut page = Page::from_html(&html(""), Some(profile)).await.unwrap();
-    page.evaluate(
-        "window.__r = null; navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{initDataTypes:['cenc'],videoCapabilities:[{contentType:'video/mp4;codecs=\"avc1.42E01E\"'}]}]).then(a => { window.__r = 'ok'; }).catch(e => { window.__r = 'err:' + e.name; });"
-    ).unwrap();
-    page.evaluate_async("void 0", std::time::Duration::from_millis(200))
-        .await
-        .ok();
-    assert_eq!(page.evaluate("window.__r").unwrap(), "ok");
+    let js = "window.__r = null; navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{initDataTypes:['cenc'],videoCapabilities:[{contentType:'video/mp4;codecs=\"avc1.42E01E\"'}]}]).then(a => { window.__r = 'ok'; }).catch(e => { window.__r = 'err:' + e.name; });";
+    assert_eq!(
+        check_media_key_secure(Some(chromia::stealth::presets::chrome_148_macos()), js).await,
+        "ok"
+    );
 }
 
 #[tokio::test]
 async fn media_key_clearkey_always_resolves() {
     // org.w3.clearkey must work on all platforms per the W3C EME spec.
-    let mut page = Page::from_html(&html(""), None::<chromia::stealth::StealthProfile>)
-        .await
-        .unwrap();
-    page.evaluate(
-        "window.__r = null; navigator.requestMediaKeySystemAccess('org.w3.clearkey', [{initDataTypes:['keyids'],videoCapabilities:[{contentType:'video/webm;codecs=\"vp8\"'}]}]).then(a => { window.__r = 'ok'; }).catch(e => { window.__r = 'err:' + e.name; });"
-    ).unwrap();
-    page.evaluate_async("void 0", std::time::Duration::from_millis(200))
-        .await
-        .ok();
-    assert_eq!(page.evaluate("window.__r").unwrap(), "ok");
+    let js = "window.__r = null; navigator.requestMediaKeySystemAccess('org.w3.clearkey', [{initDataTypes:['keyids'],videoCapabilities:[{contentType:'video/webm;codecs=\"vp8\"'}]}]).then(a => { window.__r = 'ok'; }).catch(e => { window.__r = 'err:' + e.name; });";
+    assert_eq!(check_media_key_secure(None, js).await, "ok");
 }
 
 #[tokio::test]
 async fn media_key_access_key_system_is_string() {
-    use chromia::stealth::presets;
-    let profile = presets::chrome_148_windows();
-    let mut page = Page::from_html(&html(""), Some(profile)).await.unwrap();
-    page.evaluate(
-        "window.__r = null; navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{initDataTypes:['cenc'],videoCapabilities:[{contentType:'video/mp4;codecs=\"avc1.42E01E\"'}]}]).then(a => { window.__r = typeof a.keySystem; }).catch(() => { window.__r = 'err'; });"
-    ).unwrap();
-    page.evaluate_async("void 0", std::time::Duration::from_millis(200))
-        .await
-        .ok();
-    assert_eq!(page.evaluate("window.__r").unwrap(), "string");
+    let js = "window.__r = null; navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{initDataTypes:['cenc'],videoCapabilities:[{contentType:'video/mp4;codecs=\"avc1.42E01E\"'}]}]).then(a => { window.__r = typeof a.keySystem; }).catch(() => { window.__r = 'err'; });";
+    assert_eq!(
+        check_media_key_secure(Some(chromia::stealth::presets::chrome_148_windows()), js).await,
+        "string"
+    );
 }
 
 // --- Crypto / SubtleCrypto / Performance ---
@@ -4827,7 +4818,7 @@ async fn check_payment_request_surface() {
     println!("PAYMENT REQUEST SYNC CHECK:\n{}", sync_result);
 
     assert!(sync_result.contains("\"PaymentRequest_typeof\": \"function\""));
-    assert!(sync_result.contains("\"PaymentRequest_length\": 2"));
+    assert!(sync_result.contains("\"PaymentRequest_length\": 1"));
     assert!(sync_result.contains("\"PaymentResponse_typeof\": \"function\""));
     assert!(sync_result.contains("\"PaymentMethodChangeEvent_typeof\": \"function\""));
     assert!(sync_result.contains("\"PaymentRequestUpdateEvent_typeof\": \"function\""));

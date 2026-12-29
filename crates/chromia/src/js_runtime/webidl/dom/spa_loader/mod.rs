@@ -1,18 +1,18 @@
-//! Native V8 SPA dynamic resource loader, `_chromia` DOM bridge,
-//! `__resetDomRegistries`, and Worker / SharedWorker helpers.
+//! Native V8 SPA dynamic resource loader, `_chromia` DOM bridge, and
+//! `__resetDomRegistries`.
 //!
 //! Replaces `spa_compat_bootstrap.js` and `dom_bootstrap.js`'s `_onNodeInserted`,
 //! `_chromia` bridge, and `__resetDomRegistries` natively in Rust with:
 //! - Zero `unsafe`, zero `#[allow(`, zero instance-held `v8::Global` cycles.
-//! - Captured pristine `Deno.core` ops via [`WebIdlStore::capture_deno_op`] /
-//!   [`WebIdlStore::capture_deno_core_fn`] so every loader and Worker helper
-//!   works seamlessly after `cleanup_bootstrap.js` strips `globalThis.Deno`.
-//! - Pure-POD per-isolate [`SpaLoaderState`] (`sync_fetch_in_flight`,
-//!   `sync_eval_depth <= 4`, `on_node_inserted_depth <= 64`,
-//!   `loaded_stylesheet_links` dedup set) reset cleanly on warm page reuse.
+//! - Captured pristine `Deno.core` ops via [`WebIdlStore::capture_deno_op`]
+//!   so dynamic loaders work seamlessly after `cleanup_bootstrap.js` strips
+//!   `globalThis.Deno`.
+//! - Pure-POD per-isolate [`SpaLoaderState`] (`generation`,
+//!   `sync_fetch_in_flight`, `sync_eval_depth <= 4`,
+//!   `on_node_inserted_depth <= 64`, `loaded_stylesheet_links` dedup set) reset
+//!   cleanly on warm page reuse.
 
 mod async_loaders;
-mod worker_bridge;
 
 use super::arena_ops::{child_node_ids, get_attr, has_attr, with_dom, with_dom_state};
 use super::wrapper::{try_node_id, wrap_node};
@@ -21,7 +21,7 @@ use crate::js_runtime::webidl::builder::{
     define_on_global, delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::WebIdlStore;
-use crate::js_runtime::webidl::{navigation, observers};
+use crate::js_runtime::webidl::{navigation, observers, window_env};
 use deno_core::v8;
 use std::collections::HashSet;
 
@@ -29,13 +29,6 @@ const PRIV_CURRENT_SCRIPT: &str = "__bo_current_script__";
 pub(super) const PRIV_DYNAMIC_IMPORT_FN: &str = "__bo_dynamic_import_fn__";
 
 const OP_NET_FETCH_SYNC: &str = "__bo_op_net_fetch_sync__";
-pub(super) const OP_BLOB_FETCH_TEXT: &str = "__bo_op_blob_fetch_text__";
-pub(super) const OP_WORKER_SYNC_FETCH: &str = "__bo_op_worker_sync_fetch__";
-pub(super) const OP_WORKER_SPAWN: &str = "__bo_op_worker_spawn__";
-pub(super) const OP_WORKER_AWAIT_MSG: &str = "__bo_op_worker_await_msg__";
-pub(super) const OP_WORKER_POST: &str = "__bo_op_worker_post__";
-pub(super) const OP_WORKER_TERMINATE: &str = "__bo_op_worker_terminate__";
-pub(super) const CORE_UNREF_OP_PROMISE: &str = "__bo_core_unref_op_promise__";
 
 const MAX_SYNC_EVAL_DEPTH: u32 = 4;
 const MAX_NODE_INSERT_DEPTH: u32 = 64;
@@ -69,22 +62,7 @@ pub(super) fn is_current_generation(scope: &v8::PinScope, captured_gen: f64) -> 
 pub(super) fn get_or_create_chromia<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_prop(scope, global, "_chromia") {
-        if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
-            return Some(obj);
-        }
-    }
-    let null_proto = v8::null(scope);
-    let obj = v8::Object::with_prototype_and_properties(scope, null_proto.into(), &[], &[]);
-    let key = v8_str(scope, "_chromia")?;
-    let _ = global.define_own_property(
-        scope,
-        key.into(),
-        obj.into(),
-        v8::PropertyAttribute::DONT_ENUM,
-    );
-    Some(obj)
+    window_env::get_or_create_chromia(scope)
 }
 
 pub(super) fn adjust_pending_scripts(scope: &mut v8::PinScope, delta: i32) {
@@ -439,7 +417,7 @@ fn set_fn_on_obj(
     }
 }
 
-/// Wire all native SPA loader, DOM bridge, and Worker helpers onto the active
+/// Wire all native SPA loader & DOM bridge helpers onto the active
 /// `globalThis._chromia` object and install `globalThis.__resetDomRegistries`.
 pub(crate) fn install_post_bootstrap(scope: &mut v8::PinScope) {
     if let Some(bo) = get_or_create_chromia(scope) {
@@ -451,34 +429,6 @@ pub(crate) fn install_post_bootstrap(scope: &mut v8::PinScope) {
             "_setCurrentScript",
             1,
             chromia_set_current_script_cb,
-        );
-        set_fn_on_obj(
-            scope,
-            bo,
-            "__resolveWorkerUrl",
-            1,
-            worker_bridge::resolve_worker_url_cb,
-        );
-        set_fn_on_obj(
-            scope,
-            bo,
-            "__resolveWorkerScript",
-            1,
-            worker_bridge::resolve_worker_script_cb,
-        );
-        set_fn_on_obj(
-            scope,
-            bo,
-            "__awaitWorkerMessages",
-            2,
-            worker_bridge::await_worker_messages_cb,
-        );
-        set_fn_on_obj(
-            scope,
-            bo,
-            "__initSharedWorker",
-            3,
-            worker_bridge::init_shared_worker_cb,
         );
 
         if get_prop(scope, bo, "__pendingScripts").is_none_or(|v| v.is_undefined()) {
@@ -515,13 +465,6 @@ pub(crate) fn install_post_bootstrap(scope: &mut v8::PinScope) {
 pub(crate) fn install(scope: &mut v8::PinScope) {
     let _ = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default);
     WebIdlStore::capture_deno_op(scope, OP_NET_FETCH_SYNC, "op_net_fetch_sync");
-    WebIdlStore::capture_deno_op(scope, OP_BLOB_FETCH_TEXT, "op_blob_fetch_text");
-    WebIdlStore::capture_deno_op(scope, OP_WORKER_SYNC_FETCH, "op_worker_sync_fetch");
-    WebIdlStore::capture_deno_op(scope, OP_WORKER_SPAWN, "op_worker_spawn");
-    WebIdlStore::capture_deno_op(scope, OP_WORKER_AWAIT_MSG, "op_worker_await_message");
-    WebIdlStore::capture_deno_op(scope, OP_WORKER_POST, "op_worker_post_to_worker");
-    WebIdlStore::capture_deno_op(scope, OP_WORKER_TERMINATE, "op_worker_terminate");
-    WebIdlStore::capture_deno_core_fn(scope, CORE_UNREF_OP_PROMISE, "unrefOpPromise");
 }
 
 /// Reset transient SPA loader state on warm page reuse (`Page::reset_for_reuse`).

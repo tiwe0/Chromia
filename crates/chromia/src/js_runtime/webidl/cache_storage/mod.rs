@@ -20,8 +20,7 @@ mod storage_manager;
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
-    define_on_global, get_private, install_template_on_global, install_transient_hook, set_private,
-    v8_str,
+    define_on_global, get_private, install_template_on_global, set_private, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::{v8, JsRuntime};
@@ -30,8 +29,6 @@ pub(crate) use cache_store::{estimated_cache_bytes, CacheStoreState};
 
 const PRIV_WIN_CACHES: &str = "__bo_win_caches__";
 const PRIV_WIN_COOKIE_STORE: &str = "__bo_win_cookie_store__";
-const HOOK_GET_STORAGE_MANAGER: &str = "__bo_get_storage_manager";
-const BINDER_GET_STORAGE_MANAGER: &str = "__bo_bind_storage_manager";
 const HOOK_STORAGE_SET_SECURE: &str = "__bo_storage_set_secure";
 
 pub(super) fn read_is_secure_context(scope: &v8::PinScope) -> bool {
@@ -144,18 +141,15 @@ fn global_get_cookie_store<'s>(
     }
 }
 
-fn hook_get_storage_manager<'s>(
+/// Return (or lazily create) the realm's `[SameObject]` native `StorageManager`
+/// singleton for `navigator.storage` (returns `None` on insecure contexts).
+pub fn get_or_create_storage_manager<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
+) -> Option<v8::Local<'s, v8::Object>> {
     if !read_is_secure_context(scope) {
-        rv.set(v8::undefined(scope).into());
-        return;
+        return None;
     }
-    if let Some(sm) = storage_manager::get_or_create_storage_manager(scope) {
-        rv.set(sm.into());
-    }
+    storage_manager::get_or_create_storage_manager(scope)
 }
 
 fn hook_storage_set_secure<'s>(
@@ -227,19 +221,6 @@ pub fn install(scope: &mut v8::PinScope<'_, '_>, is_worker: bool) {
 
     WebIdlStore::register_context_hook(scope, cache_storage_context_hook);
     cache_storage_context_hook(scope);
-
-    if let Some(sm_hook) = v8::Function::builder(hook_get_storage_manager)
-        .length(0)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    {
-        install_transient_hook(
-            scope,
-            HOOK_GET_STORAGE_MANAGER,
-            BINDER_GET_STORAGE_MANAGER,
-            sm_hook,
-        );
-    }
 
     if !is_worker {
         if let Some(sec_hook) = v8::Function::builder(hook_storage_set_secure)

@@ -1,10 +1,10 @@
 //! WebIDL inheritance hierarchy, Window-only exposure, and `[NoInterfaceObject]`
-//! metadata for [`InterfaceId`] across Waves 1–8.
+//! metadata for [`InterfaceId`] across Waves 1–9.
 
 use super::InterfaceId;
 
 impl InterfaceId {
-    /// Direct parent WebIDL interface, if any, within the Waves 1–8 hierarchy.
+    /// Direct parent WebIDL interface, if any, within the Waves 1–9 hierarchy.
     pub const fn parent(self) -> Option<Self> {
         match self {
             Self::CustomEvent
@@ -41,7 +41,9 @@ impl InterfaceId {
             | Self::RtcDataChannelEvent
             | Self::RtcTrackEvent
             | Self::RtcErrorEvent
-            | Self::GpuUncapturedErrorEvent => Some(Self::Event),
+            | Self::GpuUncapturedErrorEvent
+            | Self::PaymentRequestUpdateEvent => Some(Self::Event),
+            Self::PaymentMethodChangeEvent => Some(Self::PaymentRequestUpdateEvent),
             Self::MouseEvent
             | Self::KeyboardEvent
             | Self::InputEvent
@@ -81,7 +83,44 @@ impl InterfaceId {
             | Self::RtcSctpTransport
             | Self::RtcDtlsTransport
             | Self::RtcIceTransport
-            | Self::GpuDevice => Some(Self::EventTarget),
+            | Self::GpuDevice
+            | Self::Window
+            | Self::Screen
+            | Self::ScreenOrientation
+            | Self::VisualViewport
+            | Self::DocumentPictureInPicture
+            | Self::Notification
+            | Self::IdleDetector
+            | Self::PaymentRequest
+            | Self::PaymentResponse
+            | Self::PermissionStatus
+            | Self::Clipboard
+            | Self::BatteryManager
+            | Self::NetworkInformation
+            | Self::WakeLockSentinel
+            | Self::VirtualKeyboard
+            | Self::DevicePosture
+            | Self::WindowControlsOverlay
+            | Self::NavigatorManagedData
+            | Self::Bluetooth
+            | Self::Usb
+            | Self::Hid
+            | Self::Serial
+            | Self::XrSystem
+            | Self::MediaKeySession
+            | Self::Worker
+            | Self::SharedWorker
+            | Self::WorkerGlobalScope
+            | Self::ServiceWorker
+            | Self::ServiceWorkerContainer
+            | Self::ServiceWorkerRegistration => Some(Self::EventTarget),
+            Self::PublicKeyCredential | Self::IdentityCredential => Some(Self::Credential),
+            Self::AuthenticatorAttestationResponse | Self::AuthenticatorAssertionResponse => {
+                Some(Self::AuthenticatorResponse)
+            }
+            Self::DedicatedWorkerGlobalScope | Self::SharedWorkerGlobalScope => {
+                Some(Self::WorkerGlobalScope)
+            }
             Self::XmlHttpRequestUpload | Self::XmlHttpRequest => {
                 Some(Self::XmlHttpRequestEventTarget)
             }
@@ -291,7 +330,22 @@ impl InterfaceId {
     pub const fn is_window_only(self) -> bool {
         matches!(
             self as i32,
-            49..=101 | 125..=151 | 172..=174 | 202 | 208..=219 | 221..=236 | 272..=424
+            49..=101
+                | 125..=151
+                | 172..=174
+                | 202
+                | 208..=219
+                | 221..=236
+                | 272..=430
+                | 435..=436
+                | 442
+                | 445..=454
+                | 457..=460
+                | 463..=468
+                | 473..=492
+                | 496..=500
+                | 502
+                | 507..=508
         ) || matches!(
             self,
             Self::History

@@ -29,9 +29,11 @@ pub mod form_data;
 pub mod geometry;
 pub mod headers;
 pub mod indexeddb;
+pub mod intl_date;
 pub mod media_rtc;
 pub mod messaging;
 pub mod navigation;
+pub mod navigator;
 pub mod net_apis;
 pub mod observers;
 pub mod performance;
@@ -45,6 +47,8 @@ pub mod url;
 pub mod url_search_params;
 pub mod webgl;
 pub mod webgpu;
+pub mod window_env;
+pub mod workers;
 
 use builder::install_template_on_global;
 use deno_core::v8;
@@ -188,16 +192,33 @@ pub fn install_wave8(scope: &mut v8::PinScope, is_worker: bool) {
     dom::install_wave8(scope, is_worker);
 }
 
+/// Build and register all Wave 9 native WebIDL interfaces (`InterfaceId
+/// 425..=509`: `Window`/`WindowProperties`/`Screen`/`VisualViewport`/`BarProp`/
+/// `External`/`chrome`/Window APIs, full `Navigator` & `WorkerNavigator`
+/// ecosystem, native `Intl`/`Date` timezone/locale wrappers, and native
+/// `Worker`/`SharedWorker`/`WorkerGlobalScope`/`ServiceWorker*`) into the
+/// current Window or Worker realm.
+pub fn install_wave9(scope: &mut v8::PinScope, is_worker: bool) {
+    WebIdlStore::ensure(scope);
+    window_env::install(scope, is_worker);
+    navigator::install(scope, is_worker);
+    intl_date::install(scope, is_worker);
+    workers::install(scope, is_worker);
+}
+
 /// Apply Chrome-148-accurate `[SecureContext]` gating across all native WebIDL
 /// subsystems (`Crypto`/`SubtleCrypto`/`CryptoKey`, Wave 6
 /// `Cache`/`CacheStorage`/`caches`/`StorageManager`/`CookieStore`/
-/// `CookieChangeEvent`/`cookieStore`, and Wave 7 `MediaDevices`/
-/// `MediaDeviceInfo` + full WebGPU surface).
+/// `CookieChangeEvent`/`cookieStore`, Wave 7 `MediaDevices`/`MediaDeviceInfo`
+/// + full WebGPU surface, and Wave 9 Window/Navigator/Worker secure surfaces).
 pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     crypto::apply_secure_context(scope, is_secure);
     cache_storage::apply_secure_context(scope, is_secure);
     media_rtc::apply_secure_context(scope, is_secure);
     webgpu::apply_secure_context(scope, is_secure);
+    window_env::apply_secure_context(scope, is_secure);
+    navigator::apply_secure_context(scope, is_secure);
+    workers::apply_secure_context(scope, is_secure);
 }
 
 /// Install all already-registered Wave 1 native WebIDL constructors into the
@@ -325,7 +346,6 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
     media_rtc::install_post_bootstrap(scope);
     if WebIdlStore::get_template(scope, store::InterfaceId::Document).is_some() {
         dom::spa_loader::install_post_bootstrap(scope);
-        clone_encoding::install_post_bootstrap(scope);
     }
 
     // Apply `[SecureContext]` gating for Wave 6 & Wave 7 secure-only APIs after
@@ -341,6 +361,9 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
     cache_storage::apply_secure_context(scope, is_secure);
     media_rtc::apply_secure_context(scope, is_secure);
     webgpu::apply_secure_context(scope, is_secure);
+    window_env::apply_secure_context(scope, is_secure);
+    navigator::apply_secure_context(scope, is_secure);
+    workers::apply_secure_context(scope, is_secure);
 }
 
 fn chained_cancel_all_listeners_cb<'s>(
@@ -380,4 +403,8 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     webgl::reset_for_reuse(scope);
     media_rtc::reset_for_reuse(scope);
     webgpu::reset_for_reuse(scope);
+    window_env::reset_for_reuse(scope);
+    navigator::reset_for_reuse(scope);
+    intl_date::reset_for_reuse(scope);
+    workers::reset_for_reuse(scope);
 }

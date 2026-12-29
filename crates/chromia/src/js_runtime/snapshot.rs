@@ -140,10 +140,6 @@ pub fn get_snapshot() -> &'static [u8] {
             include_str!("js/stealth_bootstrap.js"),
             "\n",
             include_str!("js/interfaces_bootstrap.js"),
-            "\n",
-            include_str!("js/instances_bootstrap.js"),
-            "\n",
-            include_str!("js/window_bootstrap.js"),
         );
 
         // Script name "<anonymous>" matches V8's eval-default so

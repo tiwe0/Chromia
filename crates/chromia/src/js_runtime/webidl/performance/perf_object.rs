@@ -465,32 +465,37 @@ fn perf_event_counts_get<'s>(
         }
     }
     let global = scope.get_current_context().global(scope);
-    let ec_val: v8::Local<v8::Value> = get_prop(scope, global, "EventCounts")
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        .and_then(|ctor| ctor.new_instance(scope, &[]))
-        .map(|inst| {
-            if let Some(inner_val) = get_prop(scope, inst, "_inner") {
-                if let Ok(inner_map) = v8::Local::<v8::Map>::try_from(inner_val) {
-                    let zero = v8::Integer::new(scope, 0);
-                    for &k in EVENT_COUNTS_KEYS {
-                        if let Some(ks) = v8_str(scope, k) {
-                            let _ = inner_map.set(scope, ks.into(), zero.into());
+    let ec_val: v8::Local<v8::Value> =
+        crate::js_runtime::webidl::window_env::new_event_counts(scope, EVENT_COUNTS_KEYS)
+            .map(Into::into)
+            .or_else(|| {
+                get_prop(scope, global, "EventCounts")
+                    .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+                    .and_then(|ctor| ctor.new_instance(scope, &[]))
+                    .map(|inst| {
+                        if let Some(inner_val) = get_prop(scope, inst, "_inner") {
+                            if let Ok(inner_map) = v8::Local::<v8::Map>::try_from(inner_val) {
+                                let zero = v8::Integer::new(scope, 0);
+                                for &k in EVENT_COUNTS_KEYS {
+                                    if let Some(ks) = v8_str(scope, k) {
+                                        let _ = inner_map.set(scope, ks.into(), zero.into());
+                                    }
+                                }
+                            }
                         }
+                        inst.into()
+                    })
+            })
+            .unwrap_or_else(|| {
+                let map = v8::Map::new(scope);
+                let zero = v8::Integer::new(scope, 0);
+                for &k in EVENT_COUNTS_KEYS {
+                    if let Some(ks) = v8_str(scope, k) {
+                        let _ = map.set(scope, ks.into(), zero.into());
                     }
                 }
-            }
-            inst.into()
-        })
-        .unwrap_or_else(|| {
-            let map = v8::Map::new(scope);
-            let zero = v8::Integer::new(scope, 0);
-            for &k in EVENT_COUNTS_KEYS {
-                if let Some(ks) = v8_str(scope, k) {
-                    let _ = map.set(scope, ks.into(), zero.into());
-                }
-            }
-            map.into()
-        });
+                map.into()
+            });
     set_private(scope, this, PRIV_EVENT_COUNTS, ec_val);
     rv.set(ec_val);
 }

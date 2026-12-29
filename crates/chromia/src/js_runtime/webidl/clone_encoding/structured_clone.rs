@@ -504,19 +504,14 @@ pub(super) fn structured_clone_cb<'s>(
     }
 }
 
-/// Native V8 callback backing cross-thread Worker wire serialization
-/// (`serializeForWire`): returns a JSON-safe `{ __bo_v8s: "<base64>" }`
-/// envelope so `JSON.stringify({ data: wire })` preserves full V8 structured
-/// clone fidelity across isolates.
-pub(super) fn wire_serialize_cb<'s>(
+/// Encode a V8 value into a JSON-safe `{ __bo_v8s: "<base64>" }` wire envelope
+/// for cross-thread Worker messaging (propagates `DataCloneError` on non-cloneable
+/// values).
+pub fn serialize_wire_envelope<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let val = args.get(0);
-    let Some(bytes) = serialize_to_bytes(scope, val) else {
-        return;
-    };
+    val: v8::Local<'s, v8::Value>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let bytes = serialize_to_bytes(scope, val)?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
     let env = v8::Object::new(scope);
     if let (Some(k), Some(v)) = (
@@ -525,19 +520,15 @@ pub(super) fn wire_serialize_cb<'s>(
     ) {
         let _ = env.set(scope, k.into(), v.into());
     }
-    rv.set(env.into());
+    Some(env)
 }
 
-/// Native V8 callback backing cross-thread Worker wire deserialization
-/// (`deserializeFromWire`): unwraps `{ __bo_v8s: "<base64>" }` back into the
-/// exact V8 value in the receiving isolate, falling back to pass-through for
-/// plain JSON values.
-pub(super) fn wire_deserialize_cb<'s>(
+/// Decode a `{ __bo_v8s: "<base64>" }` wire envelope back into a V8 value in
+/// the receiving isolate, passing plain JSON values through unchanged.
+pub fn deserialize_wire_envelope<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let val = args.get(0);
+    val: v8::Local<'s, v8::Value>,
+) -> v8::Local<'s, v8::Value> {
     if let Ok(obj) = v8::Local::<v8::Object>::try_from(val) {
         v8::tc_scope!(let tc, scope);
         let b64_opt = get_prop(tc, obj, WIRE_ENVELOPE_KEY)
@@ -548,12 +539,11 @@ pub(super) fn wire_deserialize_cb<'s>(
             if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) {
                 if let Some(restored) = deserialize_from_bytes(tc, &bytes) {
                     if !tc.has_caught() {
-                        rv.set(restored);
-                        return;
+                        return restored;
                     }
                 }
             }
         }
     }
-    rv.set(val);
+    val
 }

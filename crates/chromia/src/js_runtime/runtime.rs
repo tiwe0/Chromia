@@ -347,27 +347,22 @@ pub fn create_runtime_with_signals(
             crate::js_runtime::webidl::install_wave6(scope, false);
             crate::js_runtime::webidl::install_wave7(scope, false);
             crate::js_runtime::webidl::install_wave8(scope, false);
+            crate::js_runtime::webidl::install_wave9(scope, false);
         }
 
         const BOOTSTRAP_JS: &str = concat!(
             include_str!("js/stealth_bootstrap.js"),
             "\n",
             include_str!("js/interfaces_bootstrap.js"),
-            "\n",
-            include_str!("js/instances_bootstrap.js"),
-            "\n",
-            include_str!("js/window_bootstrap.js"),
         );
 
         runtime
             .execute_script("<anonymous>", BOOTSTRAP_JS)
             .expect("bootstrap failed");
     } else {
-        // Restoring from V8 snapshot: install native Wave 1 + Wave 2 + Wave 3A
-        // templates BEFORE `cleanup_bootstrap.js` so one-shot `__bo_bind_*`
-        // binders from snapshot-baked bootstraps are still present to bind and
-        // be deleted, and so `__markGlobalsBaseline()` sees the final native
-        // global surface identically to the non-snapshot path.
+        // Restoring from V8 snapshot: install native WebIDL templates (Waves 1..9)
+        // BEFORE `cleanup_bootstrap.js` so `__markGlobalsBaseline()` sees the final
+        // native global surface identically to the non-snapshot path.
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
         crate::js_runtime::webidl::install_wave1(scope);
@@ -379,6 +374,7 @@ pub fn create_runtime_with_signals(
         crate::js_runtime::webidl::install_wave6(scope, false);
         crate::js_runtime::webidl::install_wave7(scope, false);
         crate::js_runtime::webidl::install_wave8(scope, false);
+        crate::js_runtime::webidl::install_wave9(scope, false);
     }
 
     // All bootstrap scripts run with name "<anonymous>" so V8 stack
@@ -543,10 +539,16 @@ pub fn create_worker_runtime(
             false,
             is_secure_context,
         ));
+    // Allow nested `new Worker(...)` from inside a Worker isolate to track and
+    // reap child worker threads on exit.
+    runtime
+        .op_state()
+        .borrow_mut()
+        .put(crate::js_runtime::extensions::worker_ext::WorkerOwnership::default());
 
-    // Install native Wave 1 + Wave 2 + Wave 3A (worker-exposed subset) WebIDL interfaces
-    // before worker bootstraps so workers get genuine native APIs without
-    // leaking Window-only interfaces into DedicatedWorkerGlobalScope.
+    // Install native WebIDL interfaces (Waves 1..9, worker-exposed subset)
+    // before remaining JS bootstraps so workers get genuine native APIs
+    // without leaking Window-only interfaces into DedicatedWorkerGlobalScope.
     {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
@@ -559,6 +561,7 @@ pub fn create_worker_runtime(
         crate::js_runtime::webidl::install_wave6(scope, true);
         crate::js_runtime::webidl::install_wave7(scope, true);
         crate::js_runtime::webidl::install_wave8(scope, true);
+        crate::js_runtime::webidl::install_wave9(scope, true);
     }
 
     // Every worker bootstrap script runs with name "<anonymous>"
@@ -566,8 +569,8 @@ pub fn create_worker_runtime(
     // tags — matching real Chrome, whose stacks don't reference them.
     //
     // stealth_bootstrap must run first: installs Function.prototype.toString
-    // patch and the _nativeTag/_maskFunction/_maskAsNative helpers that
-    // worker_bootstrap uses.
+    // patch and the _nativeTag/_maskFunction/_maskAsNative helpers used by
+    // remaining Wave 10 interface stubs.
     runtime
         .execute_script("<anonymous>", include_str!("js/stealth_bootstrap.js"))
         .expect("worker: stealth bootstrap failed");
@@ -575,10 +578,6 @@ pub fn create_worker_runtime(
     runtime
         .execute_script("<anonymous>", include_str!("js/interfaces_bootstrap.js"))
         .expect("worker: interfaces bootstrap failed");
-
-    runtime
-        .execute_script("<anonymous>", include_str!("js/worker_bootstrap.js"))
-        .expect("worker: worker bootstrap failed");
 
     // Final cleanup in worker
     runtime

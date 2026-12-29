@@ -1,11 +1,11 @@
 //! Stable numeric brand registry (`InterfaceId`) for all native V8 WebIDL
-//! interfaces across Waves 1–8 (`1..=424`).
+//! interfaces across Waves 1–9 (`1..=509`).
 
 mod from_i32;
 mod hierarchy;
 mod names;
 
-/// Stable numeric brand identifying every native WebIDL interface in Waves 1–8.
+/// Stable numeric brand identifying every native WebIDL interface in Waves 1–9.
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InterfaceId {
@@ -482,4 +482,95 @@ pub enum InterfaceId {
     SvgFESpotLightElement = 422,
     SvgFETileElement = 423,
     SvgFETurbulenceElement = 424,
+
+    // === Wave 9: Window, Screen, Viewport, BarProp, External & Window APIs (425..=453) ===
+    Window = 425,
+    Screen = 426,
+    ScreenOrientation = 427,
+    VisualViewport = 428,
+    BarProp = 429,
+    External = 430,
+    Scheduler = 431,
+    ReportingObserver = 432,
+    PressureObserver = 433,
+    PressureRecord = 434,
+    DocumentPictureInPicture = 435,
+    InputDeviceCapabilities = 436,
+    TrustedHtml = 437,
+    TrustedScript = 438,
+    TrustedScriptUrl = 439,
+    TrustedTypePolicy = 440,
+    TrustedTypePolicyFactory = 441,
+    EventCounts = 442,
+    Notification = 443,
+    IdleDetector = 444,
+    EyeDropper = 445,
+    ViewTransition = 446,
+    PaymentRequest = 447,
+    PaymentResponse = 448,
+    PaymentRequestUpdateEvent = 449,
+    PaymentMethodChangeEvent = 450,
+    LaunchQueue = 451,
+    Viewport = 452,
+    CrashReportContext = 453,
+
+    // === Wave 9: Navigator Ecosystem (454..=500) ===
+    Navigator = 454,
+    WorkerNavigator = 455,
+    NavigatorUaData = 456,
+    PluginArray = 457,
+    Plugin = 458,
+    MimeTypeArray = 459,
+    MimeType = 460,
+    Permissions = 461,
+    PermissionStatus = 462,
+    Geolocation = 463,
+    GeolocationPosition = 464,
+    GeolocationCoordinates = 465,
+    GeolocationPositionError = 466,
+    Clipboard = 467,
+    BatteryManager = 468,
+    NetworkInformation = 469,
+    UserActivation = 470,
+    LockManager = 471,
+    Lock = 472,
+    WakeLock = 473,
+    WakeLockSentinel = 474,
+    Credential = 475,
+    CredentialsContainer = 476,
+    PublicKeyCredential = 477,
+    AuthenticatorResponse = 478,
+    AuthenticatorAttestationResponse = 479,
+    AuthenticatorAssertionResponse = 480,
+    IdentityCredential = 481,
+    IdentityProvider = 482,
+    Keyboard = 483,
+    KeyboardLayoutMap = 484,
+    VirtualKeyboard = 485,
+    DevicePosture = 486,
+    WindowControlsOverlay = 487,
+    Scheduling = 488,
+    NavigatorManagedData = 489,
+    Ink = 490,
+    NavigatorLogin = 491,
+    Bluetooth = 492,
+    Usb = 493,
+    Hid = 494,
+    Serial = 495,
+    XrSystem = 496,
+    Gamepad = 497,
+    MediaKeySystemAccess = 498,
+    MediaKeys = 499,
+    MediaKeySession = 500,
+
+    // === Wave 9: Workers & ServiceWorker (501..=509) ===
+    Worker = 501,
+    SharedWorker = 502,
+    WorkerGlobalScope = 503,
+    DedicatedWorkerGlobalScope = 504,
+    SharedWorkerGlobalScope = 505,
+    WorkerLocation = 506,
+    ServiceWorker = 507,
+    ServiceWorkerContainer = 508,
+    ServiceWorkerRegistration = 509,
 }

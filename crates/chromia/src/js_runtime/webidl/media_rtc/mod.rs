@@ -41,6 +41,33 @@ use crate::js_runtime::webidl::builder::{define_on_global, delete_private, get_p
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use shared::{define_getter_prop, is_gecko_ua, is_worker_realm, read_is_secure_context};
 
+/// Return (or lazily create) the realm's `[SameObject]` native `MediaDevices`
+/// singleton for `navigator.mediaDevices` (returns `None` on insecure contexts).
+pub fn get_or_create_media_devices<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if !read_is_secure_context(scope) {
+        return None;
+    }
+    media_devices::get_or_create_media_devices(scope)
+}
+
+/// Return (or lazily create) the realm's `[SameObject]` native `MediaSession`
+/// singleton for `navigator.mediaSession`.
+pub fn get_or_create_media_session<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    media_session::get_or_create_media_session(scope)
+}
+
+/// Return (or lazily create) the realm's `[SameObject]` native `MediaCapabilities`
+/// singleton for `navigator.mediaCapabilities`.
+pub fn get_or_create_media_capabilities<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    media_capabilities::get_or_create_media_capabilities(scope)
+}
+
 fn nav_get_media_devices<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     _args: v8::FunctionCallbackArguments<'s>,
@@ -137,100 +164,6 @@ fn attach_navigator_accessors(scope: &mut v8::PinScope, is_worker: bool) {
     }
 }
 
-fn bind_hook_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(target) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        return;
-    };
-    let tag = args.data().uint32_value(scope).unwrap_or(0);
-    match tag {
-        0 => {
-            if read_is_secure_context(scope) {
-                define_getter_prop(
-                    scope,
-                    target,
-                    "mediaDevices",
-                    "get mediaDevices",
-                    nav_get_media_devices,
-                );
-            }
-        }
-        1 => define_getter_prop(
-            scope,
-            target,
-            "mediaSession",
-            "get mediaSession",
-            nav_get_media_session,
-        ),
-        2 => {
-            if !is_gecko_ua(scope) {
-                define_getter_prop(
-                    scope,
-                    target,
-                    "mediaCapabilities",
-                    "get mediaCapabilities",
-                    nav_get_media_capabilities,
-                );
-            }
-        }
-        _ => {}
-    }
-}
-
-fn install_one_hook(
-    scope: &mut v8::PinScope,
-    get_name: &str,
-    bind_name: &str,
-    tag: u32,
-    get_cb: impl v8::MapFnTo<v8::FunctionCallback>,
-) {
-    if let Some(f) = v8::Function::builder(get_cb)
-        .length(0)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    {
-        define_on_global(scope, get_name, f.into());
-    }
-    let tag_val = v8::Integer::new_from_unsigned(scope, tag);
-    if let Some(bf) = v8::Function::builder(bind_hook_cb)
-        .length(1)
-        .data(tag_val.into())
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    {
-        define_on_global(scope, bind_name, bf.into());
-    }
-}
-
-fn install_transient_hooks(scope: &mut v8::PinScope, is_worker: bool) {
-    if !is_worker {
-        install_one_hook(
-            scope,
-            "__bo_get_media_devices",
-            "__bo_bind_media_devices",
-            0,
-            nav_get_media_devices,
-        );
-        install_one_hook(
-            scope,
-            "__bo_get_media_session",
-            "__bo_bind_media_session",
-            1,
-            nav_get_media_session,
-        );
-    }
-    install_one_hook(
-        scope,
-        "__bo_get_media_capabilities",
-        "__bo_bind_media_capabilities",
-        2,
-        nav_get_media_capabilities,
-    );
-}
-
 fn media_rtc_context_hook(scope: &mut v8::PinScope) {
     let is_worker = is_worker_realm(scope);
     font_face_set::context_hook(scope, is_worker);
@@ -265,7 +198,6 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
     }
 
     font_face_set::install_fonts_accessors(scope, is_worker);
-    install_transient_hooks(scope, is_worker);
     WebIdlStore::register_context_hook(scope, media_rtc_context_hook);
 }
 
@@ -276,20 +208,6 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
     let is_worker = is_worker_realm(scope);
     font_face_set::install_fonts_accessors(scope, is_worker);
     attach_navigator_accessors(scope, is_worker);
-    // Clean up transient bootstrap hook names from `globalThis`.
-    let global = scope.get_current_context().global(scope);
-    for name in [
-        "__bo_get_media_devices",
-        "__bo_bind_media_devices",
-        "__bo_get_media_session",
-        "__bo_bind_media_session",
-        "__bo_get_media_capabilities",
-        "__bo_bind_media_capabilities",
-    ] {
-        if let Some(k) = v8_str(scope, name) {
-            let _ = global.delete(scope, k.into());
-        }
-    }
 }
 
 /// Apply Chrome-148-accurate `[SecureContext]` gating for Window-only

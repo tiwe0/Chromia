@@ -17,14 +17,6 @@
         });
     }
 
-    // Singleton-only interfaces: not constructable in Chrome ("Illegal constructor").
-    // Must use _stub so `new Navigator()` etc. throw the correct error.
-    // _stub is a function declaration and is hoisted to the IIFE top.
-    _define("Navigator", _stub("Navigator"));
-    _define("Screen", _stub("Screen"));
-    _define("Permissions", _stub("Permissions"));
-    _define("ScreenOrientation", _stub("ScreenOrientation"));
-
     // Constructable interfaces — keep as real classes.
     _define("EventTarget", class EventTarget {});
     _define("Event", class Event {});
@@ -33,8 +25,6 @@
     _define("Headers", class Headers {});
     _define("Request", class Request {});
     _define("Response", class Response {});
-
-    _define("ViewTransition", _stub("ViewTransition"));
 
     function _stub(name, base = Object) {
         const C = function() {
@@ -63,7 +53,7 @@
         "Blob", "File", "FileReader", "FormData",
         // Abort signal pair
         "AbortController", "AbortSignal",
-        // Worker family (real impls in window_bootstrap.js + worker_ext)
+        // Worker family (native V8 impls in webidl::workers + worker_ext)
         "Worker", "SharedWorker", "WorkerGlobalScope", "DedicatedWorkerGlobalScope",
         "ServiceWorker",
         // Messaging primitives
@@ -235,6 +225,35 @@
         "SVGFEMorphologyElement", "SVGFEOffsetElement", "SVGFEPointLightElement",
         "SVGFESpecularLightingElement", "SVGFESpotLightElement", "SVGFETileElement",
         "SVGFETurbulenceElement",
+        // Wave 9 native WebIDL interfaces (85 interfaces `425..=509` + `CSS`
+        // namespace: Window/Screen/VisualViewport/BarProp/External/Window APIs,
+        // full Navigator & WorkerNavigator ecosystem, Workers & ServiceWorker)
+        // — skipped here so snapshot builds and Workers never stub them.
+        "Window", "Screen", "ScreenOrientation", "VisualViewport", "BarProp",
+        "External", "Scheduler", "ReportingObserver", "PressureObserver",
+        "PressureRecord", "DocumentPictureInPicture", "InputDeviceCapabilities",
+        "TrustedHTML", "TrustedScript", "TrustedScriptURL", "TrustedTypePolicy",
+        "TrustedTypePolicyFactory", "EventCounts", "Notification", "IdleDetector",
+        "EyeDropper", "ViewTransition", "PaymentRequest", "PaymentResponse",
+        "PaymentRequestUpdateEvent", "PaymentMethodChangeEvent", "LaunchQueue",
+        "Viewport", "CrashReportContext", "CSS",
+        "Navigator", "WorkerNavigator", "NavigatorUAData",
+        "PluginArray", "Plugin", "MimeTypeArray", "MimeType",
+        "Permissions", "PermissionStatus",
+        "Geolocation", "GeolocationPosition", "GeolocationCoordinates",
+        "GeolocationPositionError", "Clipboard", "BatteryManager",
+        "NetworkInformation", "UserActivation", "LockManager", "Lock",
+        "WakeLock", "WakeLockSentinel", "Credential", "CredentialsContainer",
+        "PublicKeyCredential", "AuthenticatorResponse",
+        "AuthenticatorAttestationResponse", "AuthenticatorAssertionResponse",
+        "IdentityCredential", "IdentityProvider", "Keyboard", "KeyboardLayoutMap",
+        "VirtualKeyboard", "DevicePosture", "WindowControlsOverlay", "Scheduling",
+        "NavigatorManagedData", "Ink", "NavigatorLogin",
+        "Bluetooth", "USB", "HID", "Serial", "XRSystem", "Gamepad",
+        "MediaKeySystemAccess", "MediaKeys", "MediaKeySession",
+        "Worker", "SharedWorker", "WorkerGlobalScope", "DedicatedWorkerGlobalScope",
+        "SharedWorkerGlobalScope", "WorkerLocation",
+        "ServiceWorker", "ServiceWorkerContainer", "ServiceWorkerRegistration",
     ]);
     for (const name of _rest) {
         if (!(name in globalThis)) {
@@ -258,8 +277,10 @@
         }
     }
 
-    // ---- Event handlers (120) ----
-    (() => {
+    // ---- Event handlers (120, Window-only — Workers expose their own on* slots natively) ----
+    const _isWorker = typeof globalThis.WorkerGlobalScope === "function"
+        && globalThis instanceof globalThis.WorkerGlobalScope;
+    if (!_isWorker) {
         for (const _h of [
             "onabort", "onafterprint", "onanimationcancel", "onanimationend",
             "onanimationiteration", "onanimationstart", "onappinstalled", "onauxclick",
@@ -297,48 +318,6 @@
                     value: null, writable: true, configurable: true, enumerable: true
                 });
             }
-        }
-    })();
-
-    // ---- Other window props (43) ----
-    const _External = function External() {};
-    _External.prototype.AddSearchProvider = function AddSearchProvider() {};
-    _External.prototype.IsSearchProviderInstalled = function IsSearchProviderInstalled() { return 0; };
-    Object.defineProperty(_External.prototype, Symbol.toStringTag, { value: "External", configurable: true });
-    if (typeof _maskAsNative === 'function') {
-        _maskAsNative(_External.prototype, 'AddSearchProvider', 'IsSearchProviderInstalled');
-    }
-
-    const _otherProps = {
-        "clientInformation": globalThis.navigator,
-        "closed": false,
-        "crashReport": {},
-        "credentialless": false,
-        "external": new _External(),
-        "fence": null,
-        "frameElement": null,
-        "launchQueue": { setConsumer: function() {} },
-        "locationbar": { visible: true },
-        "menubar": { visible: true },
-        "offscreenBuffering": false,
-        "originAgentCluster": false,
-        "personalbar": { visible: true },
-        "scrollbars": { visible: true },
-        "status": "",
-        "statusbar": { visible: true },
-        "styleMedia": { type: 'screen', matchMedium: function(m) { return globalThis.matchMedia ? globalThis.matchMedia(m).matches : false; } },
-        "toolbar": { visible: true },
-        "viewport": {},
-        "webkitURL": globalThis.URL,
-    };
-    for (const _k of Object.keys(_otherProps)) {
-        if (!(Object.getOwnPropertyDescriptor(globalThis, _k))) {
-            try {
-                Object.defineProperty(globalThis, _k, {
-                    value: _otherProps[_k], configurable: true,
-                    writable: true, enumerable: true,
-                });
-            } catch (_e) {}
         }
     }
 

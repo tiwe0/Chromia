@@ -21,7 +21,7 @@ mod resources;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
     define_on_global, delete_private, get_private, get_prop, install_template_on_global,
-    install_transient_hook, set_private, throw_type_error, v8_str,
+    set_private, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::stealth::DeviceClass;
@@ -30,8 +30,6 @@ use deno_core::{v8, JsRuntime};
 use namespaces::{install_namespaces, WEBGPU_GLOBAL_NAMES};
 
 const PRIV_WIN_GPU: &str = "__bo_win_gpu__";
-const HOOK_GET_GPU: &str = "__bo_get_gpu";
-const BINDER_GET_GPU: &str = "__bo_bind_gpu";
 const HOOK_GPU_SET_SECURE: &str = "__bo_gpu_set_secure";
 
 const WEBGPU_INTERFACE_IDS: &[InterfaceId] = &[
@@ -210,7 +208,15 @@ fn make_rejected_dom_error<'s>(
     make_rejected_with(scope, err)
 }
 
-fn get_or_create_gpu<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
+/// Return (or lazily create) the realm's `[SameObject]` native `GPU` singleton
+/// for `navigator.gpu` (returns `None` on insecure contexts or MobileIOS).
+pub fn get_or_create_gpu<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let (is_secure, is_ios) = read_secure_and_ios(scope);
+    if !is_secure || is_ios {
+        return None;
+    }
     let global = scope.get_current_context().global(scope);
     if let Some(existing) = get_private(scope, global, PRIV_WIN_GPU) {
         if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
@@ -222,21 +228,6 @@ fn get_or_create_gpu<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'
     let gpu = new_gpu_singleton(scope)?;
     set_private(scope, global, PRIV_WIN_GPU, gpu.into());
     Some(gpu)
-}
-
-fn hook_get_gpu<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let (is_secure, is_ios) = read_secure_and_ios(scope);
-    if !is_secure || is_ios {
-        rv.set(v8::undefined(scope).into());
-        return;
-    }
-    if let Some(gpu) = get_or_create_gpu(scope) {
-        rv.set(gpu.into());
-    }
 }
 
 fn hook_gpu_set_secure<'s>(
@@ -369,14 +360,6 @@ pub fn install(scope: &mut v8::PinScope<'_, '_>, is_worker: bool) {
 
     WebIdlStore::register_context_hook(scope, webgpu_context_hook);
     webgpu_context_hook(scope);
-
-    if let Some(gpu_hook) = v8::Function::builder(hook_get_gpu)
-        .length(0)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    {
-        install_transient_hook(scope, HOOK_GET_GPU, BINDER_GET_GPU, gpu_hook);
-    }
 
     if !is_worker {
         if let Some(sec_hook) = v8::Function::builder(hook_gpu_set_secure)

@@ -12,8 +12,7 @@
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::state::DomState;
-use deno_core::op2;
-use deno_core::OpState;
+use deno_core::{op2, v8, OpState};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -229,59 +228,6 @@ thread_local! {
 // Ops — parent side.
 // ============================================================================
 
-/// Promote a worker realm from `DedicatedWorkerGlobalScope` to
-/// `SharedWorkerGlobalScope` and install a `MessagePort` bridge for the
-/// initial `connect` event (dispatched after the user script executes).
-const SHARED_WORKER_PROMOTE_JS: &str = r#"((globalThis, workerName) => {
-    const _nt = Symbol.for('__chromia_native__');
-    const _tag = (fn, name) => {
-        try { Object.defineProperty(fn, 'name', { value: name, configurable: true }); } catch (_) {}
-        try { Object.defineProperty(fn, _nt, { value: name, configurable: true }); } catch (_) {}
-    };
-    const _WGS = globalThis.WorkerGlobalScope || globalThis.EventTarget || Object;
-    class SharedWorkerGlobalScope extends _WGS {
-        constructor() { throw new TypeError("Illegal constructor"); }
-    }
-    Object.defineProperty(SharedWorkerGlobalScope.prototype, Symbol.toStringTag, {
-        value: "SharedWorkerGlobalScope", configurable: true,
-    });
-    const _nameGetter = { name() {
-        if (!(this instanceof SharedWorkerGlobalScope)) throw new TypeError("Illegal invocation");
-        return workerName;
-    } }.name;
-    _tag(_nameGetter, "get name");
-    Object.defineProperty(SharedWorkerGlobalScope.prototype, "name", {
-        get: _nameGetter, enumerable: true, configurable: true,
-    });
-    _tag(SharedWorkerGlobalScope, "SharedWorkerGlobalScope");
-    try { delete globalThis.DedicatedWorkerGlobalScope; } catch (_) {}
-    globalThis.SharedWorkerGlobalScope = SharedWorkerGlobalScope;
-    try { Object.setPrototypeOf(globalThis, SharedWorkerGlobalScope.prototype); } catch (_) {}
-    globalThis.onconnect = null;
-
-    const _rawPost = globalThis.postMessage;
-    try { delete globalThis.postMessage; } catch (_) {}
-
-    const _ch = new MessageChannel();
-    const _port = _ch.port1;
-    const _bridge = _ch.port2;
-    _bridge.onmessage = (e) => {
-        if (typeof _rawPost === "function") _rawPost.call(globalThis, e && e.data);
-    };
-    globalThis.addEventListener("message", (e) => {
-        _bridge.postMessage(e && e.data);
-    });
-
-    const _sym = Symbol.for("__bo_sw_dispatch_connect__");
-    Object.defineProperty(globalThis, _sym, {
-        value() {
-            const ev = new MessageEvent("connect", { ports: [_port], source: _port });
-            globalThis.dispatchEvent(ev);
-        },
-        configurable: true, enumerable: false, writable: true,
-    });
-})"#;
-
 #[op2(fast)]
 #[smi]
 pub fn op_worker_spawn(
@@ -397,17 +343,17 @@ pub fn op_worker_spawn(
                 let mut runtime =
                     crate::js_runtime::runtime::create_worker_runtime(profile, is_secure_context);
 
-                let name_json = serde_json::to_string(&worker_name).unwrap_or_else(|_| "\"\"".into());
-                if is_shared {
-                    let promote = format!("{SHARED_WORKER_PROMOTE_JS}(globalThis, {name_json});");
-                    if let Err(e) = runtime.execute_script("<anonymous>", promote) {
-                        tracing::warn!(worker_id = worker_id, error = %e, "shared worker promote error");
-                    }
-                } else if !worker_name.is_empty() {
-                    let set_name = format!(
-                        "(() => {{ try {{ const p = DedicatedWorkerGlobalScope.prototype; const g = {{ name() {{ if (!(this instanceof DedicatedWorkerGlobalScope)) throw new TypeError('Illegal invocation'); return {name_json}; }} }}.name; Object.defineProperty(g, 'name', {{ value: 'get name', configurable: true }}); Object.defineProperty(g, Symbol.for('__chromia_native__'), {{ value: 'get name', configurable: true }}); Object.defineProperty(p, 'name', {{ get: g, enumerable: true, configurable: true }}); }} catch (_) {{}} }})();"
+                // Configure Worker global scope (`DedicatedWorkerGlobalScope` or
+                // `SharedWorkerGlobalScope`), `self.name`, message pump, and
+                // SharedWorker `MessagePort` bridge natively in Rust — zero inline JS.
+                {
+                    let __ctx = runtime.main_context();
+                    v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
+                    crate::js_runtime::webidl::workers::install_worker_realm(
+                        scope,
+                        &worker_name,
+                        is_shared,
                     );
-                    let _ = runtime.execute_script("<anonymous>", set_name);
                 }
 
                 // Execute the worker script inside the worker's isolate.
@@ -446,15 +392,9 @@ pub fn op_worker_spawn(
                 }
 
                 if is_shared {
-                    let dispatch_connect = r#"(() => {
-                        const s = Symbol.for("__bo_sw_dispatch_connect__");
-                        const fn = globalThis[s];
-                        try { delete globalThis[s]; } catch (_) {}
-                        if (typeof fn === "function") fn();
-                    })();"#;
-                    if let Err(e) = runtime.execute_script("<anonymous>", dispatch_connect) {
-                        tracing::warn!(worker_id = worker_id, error = %e, "shared worker connect error");
-                    }
+                    let __ctx = runtime.main_context();
+                    v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
+                    crate::js_runtime::webidl::workers::dispatch_shared_worker_connect(scope);
                 }
 
                 // Drive the event loop until terminated. A small polling
@@ -483,7 +423,9 @@ pub fn op_worker_spawn(
                     }
                 }
 
-                // Clear thread-local worker state.
+                // Reap any nested workers spawned by this worker before clearing
+                // thread-local worker state.
+                drain_owned_workers(&mut runtime.op_state().borrow_mut());
                 WORKER_SELF.with(|w| *w.borrow_mut() = None);
             });
         });
@@ -655,7 +597,7 @@ pub fn op_worker_self_recv() -> String {
 }
 
 /// Return the URL the current worker was constructed
-/// with (`new Worker(url)`). Used by `worker_bootstrap.js` to install
+/// with (`new Worker(url)`). Used by `webidl::workers::worker_scope` to install
 /// `self.location` — real Chrome's `WorkerLocation` reports the
 /// worker script's URL, and some workers read
 /// `self.location.origin` to verify they were loaded from an expected

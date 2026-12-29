@@ -4,10 +4,10 @@
 //! - **Zero per-iframe `v8::Global<v8::Context>` or `v8::Global<v8::Object>`**:
 //!   returns `(child_global, child_doc, anchor)` as V8 `Local`s to be stored
 //!   exclusively in `v8::Private` slots on the `HTMLIFrameElement` wrapper.
-//! - **Zero per-iframe `v8::FunctionTemplate` leaks**: caches exactly 3
-//!   isolate-level templates (`Window`, `Navigator`, `Screen`) in
-//!   [`IframeRealmTemplates`]; all per-realm delegators live in `mirror_msg.rs`
-//!   and use GC-collectable `v8::Function::builder`.
+//! - **Zero per-iframe `v8::FunctionTemplate` leaks**: `Window`, `Screen`,
+//!   `Navigator`, `Intl`/`Date`, and all Wave 1..9 WebIDL interfaces are
+//!   installed natively via `webidl::install_in_current_context(cs)` from the
+//!   isolate's shared `WebIdlStore` templates.
 
 use super::super::arena_ops::{get_attr, with_dom};
 use super::super::document::iframe_doc::{
@@ -16,132 +16,24 @@ use super::super::document::iframe_doc::{
 };
 use super::super::spa_loader;
 use super::super::wrapper::{try_node_id, PRIV_WIN_DOCUMENT};
-use super::mirror_msg::{
-    eval_html_scripts_in_child, install_bidirectional_post_message, install_dpr_accessor,
-    install_mirrored_singleton,
-};
+use super::mirror_msg::{eval_html_scripts_in_child, install_bidirectional_post_message};
 use super::register_nested_iframe;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::native_fns::{install_native_fp_tostring, IframeRealmStore};
-use crate::js_runtime::webidl::builder::{
-    define_on_global, get_prop, set_private, throw_type_error, to_rust_string, v8_str,
-};
-use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use crate::js_runtime::webidl::{self, navigation};
+use crate::js_runtime::webidl::builder::{get_prop, set_private, to_rust_string, v8_str};
+use crate::js_runtime::webidl::{self, navigation, window_env};
 use deno_core::{v8, JsRuntime};
 
-/// Per-isolate cached `FunctionTemplate`s for child-realm `Window`,
-/// `Navigator`, and `Screen` (allocated ONCE per isolate — zero per-iframe
-/// template growth).
-struct IframeRealmTemplates {
-    window_tmpl: v8::Global<v8::FunctionTemplate>,
-    navigator_tmpl: v8::Global<v8::FunctionTemplate>,
-    screen_tmpl: v8::Global<v8::FunctionTemplate>,
-}
-
-fn illegal_ctor_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(scope, "Illegal constructor");
-}
-
-fn build_singleton_template<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    name: &str,
-    inherit_event_target: bool,
-) -> v8::Local<'s, v8::FunctionTemplate> {
-    let tmpl = v8::FunctionTemplate::builder(illegal_ctor_cb)
-        .length(0)
-        .build(scope);
-    if let Some(n) = v8_str(scope, name) {
-        tmpl.set_class_name(n);
-        let tag_sym = v8::Symbol::get_to_string_tag(scope);
-        tmpl.prototype_template(scope).set_with_attr(
-            tag_sym.into(),
-            n.into(),
-            v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
-        );
-    }
-    tmpl.read_only_prototype();
-    if inherit_event_target {
-        if let Some(et) = WebIdlStore::get_template(scope, InterfaceId::EventTarget) {
-            tmpl.inherit(et);
-        }
-    }
-    tmpl
-}
-
-impl IframeRealmTemplates {
-    fn ensure(scope: &mut v8::PinScope) {
-        if scope.get_slot::<Self>().is_some() {
-            return;
-        }
-        let win = build_singleton_template(scope, "Window", true);
-        let nav = build_singleton_template(scope, "Navigator", false);
-        let scr = build_singleton_template(scope, "Screen", false);
-        let entry = Self {
-            window_tmpl: v8::Global::new(scope, win),
-            navigator_tmpl: v8::Global::new(scope, nav),
-            screen_tmpl: v8::Global::new(scope, scr),
-        };
-        scope.set_slot(entry);
-    }
-
-    fn get_all<'s>(
-        scope: &mut v8::PinScope<'s, '_>,
-    ) -> Option<(
-        v8::Local<'s, v8::FunctionTemplate>,
-        v8::Local<'s, v8::FunctionTemplate>,
-        v8::Local<'s, v8::FunctionTemplate>,
-    )> {
-        Self::ensure(scope);
-        let slot = scope.get_slot::<Self>()?;
-        Some((
-            v8::Local::new(scope, &slot.window_tmpl),
-            v8::Local::new(scope, &slot.navigator_tmpl),
-            v8::Local::new(scope, &slot.screen_tmpl),
-        ))
-    }
-}
-
-/// Snapshot of parent-window metrics and objects collected before entering
-/// `child_ctx` so child initialization stays fast and deterministic.
+/// Snapshot of parent-window relationships & security metadata captured before
+/// entering `child_ctx`.
 struct ParentSnapshot<'s> {
     parent_win: v8::Local<'s, v8::Object>,
     top_win: v8::Local<'s, v8::Object>,
     parent_href: String,
     parent_origin: String,
-    inner_width: f64,
-    inner_height: f64,
-    outer_width: f64,
-    outer_height: f64,
-    screen_x: f64,
-    screen_y: f64,
-    dpr: f64,
-    nav_obj: Option<v8::Local<'s, v8::Object>>,
-    nav_proto: Option<v8::Local<'s, v8::Object>>,
-    screen_obj: Option<v8::Local<'s, v8::Object>>,
-    screen_proto: Option<v8::Local<'s, v8::Object>>,
-    visual_viewport: Option<v8::Local<'s, v8::Value>>,
     is_secure: bool,
-    cross_origin_isolated: bool,
     orig_fp_tostring: Option<v8::Global<v8::Function>>,
     native_tag_sym: Option<v8::Global<v8::Symbol>>,
-}
-
-fn read_num_prop(
-    scope: &mut v8::PinScope,
-    obj: v8::Local<v8::Object>,
-    key: &str,
-    dflt: f64,
-) -> f64 {
-    v8::tc_scope!(let tc, scope);
-    get_prop(tc, obj, key)
-        .and_then(|v| v.number_value(tc))
-        .filter(|v| v.is_finite())
-        .unwrap_or(dflt)
 }
 
 fn resolve_top_window<'s>(
@@ -179,33 +71,23 @@ fn capture_parent_snapshot<'s>(
         let origin = loc
             .and_then(|l| get_prop(tc, l, "origin"))
             .and_then(|v| to_rust_string(tc, v))
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty() && s != "null")
+            .or_else(|| {
+                get_prop(tc, parent_win, "origin")
+                    .and_then(|v| to_rust_string(tc, v))
+                    .filter(|s| !s.is_empty())
+            })
             .unwrap_or_else(|| "null".to_string());
         (href, origin)
     };
 
-    let nav_obj = get_prop(scope, parent_win, "navigator")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
-    let nav_proto = get_prop(scope, parent_win, "Navigator")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|c| get_prop(scope, c, "prototype"))
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
-    let screen_obj = get_prop(scope, parent_win, "screen")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
-    let screen_proto = get_prop(scope, parent_win, "Screen")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|c| get_prop(scope, c, "prototype"))
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
-    let visual_viewport =
-        get_prop(scope, parent_win, "visualViewport").filter(|v| !v.is_undefined());
-
-    let (is_secure, cross_origin_isolated, orig_fp_tostring, native_tag_sym) = {
+    let (is_secure, orig_fp_tostring, native_tag_sym) = {
         let op_state_rc = JsRuntime::op_state_from(scope);
         let op_state = op_state_rc.borrow();
-        let (sec, coi) = op_state
+        let sec = op_state
             .try_borrow::<StealthState>()
-            .map(|s| (s.is_secure_context, s.cross_origin_isolated))
-            .unwrap_or((true, false));
+            .map(|s| s.is_secure_context)
+            .unwrap_or(true);
         let (orig, sym) = op_state
             .try_borrow::<IframeRealmStore>()
             .map(|st| {
@@ -220,7 +102,7 @@ fn capture_parent_snapshot<'s>(
                 (o, s)
             })
             .unwrap_or((None, None));
-        (sec, coi, orig, sym)
+        (sec, orig, sym)
     };
 
     ParentSnapshot {
@@ -228,20 +110,7 @@ fn capture_parent_snapshot<'s>(
         top_win,
         parent_href,
         parent_origin,
-        inner_width: read_num_prop(scope, parent_win, "innerWidth", 1920.0),
-        inner_height: read_num_prop(scope, parent_win, "innerHeight", 1080.0),
-        outer_width: read_num_prop(scope, parent_win, "outerWidth", 1920.0),
-        outer_height: read_num_prop(scope, parent_win, "outerHeight", 1080.0),
-        screen_x: read_num_prop(scope, parent_win, "screenX", 0.0),
-        screen_y: read_num_prop(scope, parent_win, "screenY", 0.0),
-        dpr: read_num_prop(scope, parent_win, "devicePixelRatio", 1.0),
-        nav_obj,
-        nav_proto,
-        screen_obj,
-        screen_proto,
-        visual_viewport,
         is_secure,
-        cross_origin_isolated,
         orig_fp_tostring,
         native_tag_sym,
     }
@@ -396,7 +265,6 @@ pub(super) fn create_same_origin_realm<'s>(
     v8::Local<'s, v8::Object>,
     v8::Local<'s, v8::Object>,
 )> {
-    let (win_tmpl, nav_tmpl, scr_tmpl) = IframeRealmTemplates::get_all(scope)?;
     let snap = capture_parent_snapshot(scope, parent_win);
     let iframe_name = try_node_id(scope, iframe_el.into())
         .and_then(|id| with_dom(scope, |dom| get_attr(dom, id, "name")).flatten())
@@ -411,123 +279,66 @@ pub(super) fn create_same_origin_realm<'s>(
         let anchor = v8::Object::new(cs);
         let child_global = child_ctx.global(cs);
 
-        // 1. Install all registered native WebIDL interfaces & context hooks.
+        // 1. Install all registered native WebIDL interfaces & context hooks
+        //    (Window -> WindowProperties -> EventTarget, Screen, Navigator,
+        //    Intl/Date TZ wrappers, DOM, CSSOM, Canvas, WebGL, WebGPU, etc.).
         webidl::install_in_current_context(cs);
         webidl::apply_secure_context(cs, snap.is_secure);
-
-        if !snap.cross_origin_isolated {
-            if let Some(sab_k) = v8_str(cs, "SharedArrayBuffer") {
-                if child_global.delete(cs, sab_k.into()) != Some(true) {
-                    let _ = child_global.define_own_property(
-                        cs,
-                        sab_k.into(),
-                        v8::undefined(cs).into(),
-                        v8::PropertyAttribute::DONT_ENUM,
-                    );
-                }
-            }
-        }
 
         // 2. Genuine-native Function.prototype.toString in child realm.
         if let Some(ref orig) = snap.orig_fp_tostring {
             install_native_fp_tostring(cs, orig, snap.native_tag_sym.as_ref());
         }
 
-        // 3. Realm-distinct `Window` constructor + `child_global.[[Prototype]]`.
-        if let Some(win_fn) = win_tmpl.get_function(cs) {
-            if let Some(n) = v8_str(cs, "Window") {
-                win_fn.set_name(n);
-            }
-            if let Some(et_ctor) = WebIdlStore::get_constructor(cs, InterfaceId::EventTarget) {
-                win_fn.set_prototype(cs, et_ctor.into());
-            }
-            define_on_global(cs, "Window", win_fn.into());
-            if let Some(proto_val) = get_prop(cs, win_fn.into(), "prototype") {
-                child_global.set_prototype(cs, proto_val);
-            }
-        }
-
-        // 4. Realm-distinct `Navigator` / `Screen` constructors & singletons.
-        install_mirrored_singleton(
+        // 3. Wire iframe-specific frame-tree slots (`parent`, `top`, `frameElement`,
+        //    `name`, `origin`) without redefining non-configurable `window`/`top`.
+        set_private(
             cs,
             child_global,
-            nav_tmpl,
-            "Navigator",
-            "navigator",
-            snap.nav_proto,
-            snap.nav_obj,
+            window_env::PRIV_WIN_PARENT,
+            snap.parent_win.into(),
         );
-        install_mirrored_singleton(
+        set_private(
             cs,
             child_global,
-            scr_tmpl,
-            "Screen",
-            "screen",
-            snap.screen_proto,
-            snap.screen_obj,
+            window_env::PRIV_WIN_TOP,
+            snap.top_win.into(),
         );
+        set_private(
+            cs,
+            child_global,
+            window_env::PRIV_WIN_FRAME_ELEMENT,
+            iframe_el.into(),
+        );
+        if let (Some(k), Some(v)) = (v8_str(cs, "name"), v8_str(cs, &iframe_name)) {
+            let _ = child_global.set(cs, k.into(), v.into());
+        }
 
-        // 5. Frame tree, viewport, and Window metadata properties.
-        for key in ["window", "self", "globalThis", "frames"] {
-            set_enum_prop(cs, child_global, key, child_global.into());
+        // Inherit parent origin for `about:blank` / `srcdoc` iframes so
+        // `cw.origin` matches Chrome 148 & `postMessage` targetOrigin checks.
+        if same_origin_src.is_none() && snap.parent_origin != "null" {
+            if let Some(os) = v8_str(cs, &snap.parent_origin) {
+                set_enum_prop(cs, child_global, "origin", os.into());
+            }
         }
-        set_enum_prop(cs, child_global, "parent", snap.parent_win.into());
-        set_enum_prop(cs, child_global, "top", snap.top_win.into());
-        set_enum_prop(cs, child_global, "frameElement", iframe_el.into());
-        let null_val: v8::Local<v8::Value> = v8::null(cs).into();
-        let zero_val: v8::Local<v8::Value> = v8::Integer::new(cs, 0).into();
-        let false_val: v8::Local<v8::Value> = v8::Boolean::new(cs, false).into();
-        let secure_val: v8::Local<v8::Value> = v8::Boolean::new(cs, snap.is_secure).into();
-        let coi_val: v8::Local<v8::Value> = v8::Boolean::new(cs, snap.cross_origin_isolated).into();
-        set_enum_prop(cs, child_global, "opener", null_val);
-        set_enum_prop(cs, child_global, "length", zero_val);
-        set_enum_prop(cs, child_global, "closed", false_val);
-        set_enum_prop(cs, child_global, "isSecureContext", secure_val);
-        set_enum_prop(cs, child_global, "crossOriginIsolated", coi_val);
-        if let Some(s) = v8_str(cs, &iframe_name) {
-            set_enum_prop(cs, child_global, "name", s.into());
-        }
-        if let Some(empty) = v8_str(cs, "") {
-            set_enum_prop(cs, child_global, "status", empty.into());
-            set_enum_prop(cs, child_global, "defaultStatus", empty.into());
-        }
-        let origin_str = same_origin_src
-            .and_then(|u| url::Url::parse(u).ok())
-            .map(|u| u.origin().ascii_serialization())
-            .unwrap_or_else(|| snap.parent_origin.clone());
-        if let Some(os) = v8_str(cs, &origin_str) {
-            set_enum_prop(cs, child_global, "origin", os.into());
-        }
-        for (k, v) in [
-            ("innerWidth", snap.inner_width),
-            ("innerHeight", snap.inner_height),
-            ("outerWidth", snap.outer_width),
-            ("outerHeight", snap.outer_height),
-            ("screenX", snap.screen_x),
-            ("screenY", snap.screen_y),
-            ("screenLeft", snap.screen_x),
-            ("screenTop", snap.screen_y),
-        ] {
-            let num_val: v8::Local<v8::Value> = v8::Number::new(cs, v).into();
-            set_enum_prop(cs, child_global, k, num_val);
-        }
-        let zero = v8::Integer::new(cs, 0);
-        for key in ["scrollX", "scrollY", "pageXOffset", "pageYOffset"] {
-            set_enum_prop(cs, child_global, key, zero.into());
-        }
-        if let Some(vv) = snap.visual_viewport {
-            set_enum_prop(cs, child_global, "visualViewport", vv);
-        }
-        install_dpr_accessor(cs, child_global, snap.dpr);
 
-        // 6. Standard `on*` event handler slots (null) & bidirectional postMessage.
+        // 4. Standard `on*` event handler slots (null) & bidirectional postMessage.
         let null_v: v8::Local<v8::Value> = v8::null(cs).into();
         for &handler in WINDOW_ON_HANDLERS {
-            set_enum_prop(cs, child_global, handler, null_v);
+            if let Some(k) = v8_str(cs, handler) {
+                if child_global.has_own_property(cs, k.into()) != Some(true) {
+                    let _ = child_global.define_own_property(
+                        cs,
+                        k.into(),
+                        null_v,
+                        v8::PropertyAttribute::NONE,
+                    );
+                }
+            }
         }
         install_bidirectional_post_message(cs, child_global, snap.parent_win);
 
-        // 7. Native child-realm `Location` & `HTMLDocument`.
+        // 5. Native child-realm `Location` & `HTMLDocument`.
         let initial_url = same_origin_src.unwrap_or("about:blank");
         navigation::set_context_location_url(cs, initial_url);
 
@@ -542,7 +353,7 @@ pub(super) fn create_same_origin_realm<'s>(
             eval_html_scripts_in_child(cs, initial_srcdoc, None);
         }
 
-        // 8. Same-origin `src` fetch, DOM population, and script execution.
+        // 6. Same-origin `src` fetch, DOM population, and script execution.
         if let Some(src_url) = same_origin_src {
             let doc_html = spa_loader::sync_fetch_text(cs, src_url, &snap.parent_href);
             if !doc_html.is_empty() && doc_html.len() < 5_000_000 {

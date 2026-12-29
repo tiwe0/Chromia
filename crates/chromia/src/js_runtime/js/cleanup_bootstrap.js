@@ -76,100 +76,27 @@
         }
     } catch (_e) { /* secure-context cleanup is best-effort */ }
 
-    // -- Profile-conditional installs --------------------------------
-    // These run AFTER the V8 startup snapshot is restored, so the
-    // stealth profile is loaded and op-based reads return real values.
-    // (Snapshot-time bootstraps see profile=None and would mis-gate.)
+    // -- Profile-conditional cleanup for remaining Wave 10 JS stubs --
+    // Native Wave 9 Window/Screen/Navigator/ApplePay/Permissions/Plugins/
+    // Chrome/Orientation gating runs in Rust (`webidl::apply_secure_context`).
     try {
         const _hasProfile = ops && ops.op_has_stealth_profile && ops.op_has_stealth_profile();
-        const _osName = (_hasProfile && ops.op_get_profile_value)
-            ? (ops.op_get_profile_value("os_name") || "Linux")
-            : "Linux";
-
-        // ApplePaySession — present only on macOS Chrome AND only on
-        // secure contexts (Apple Pay requires https). A missing constructor
-        // on a macOS UA is a strong inconsistency versus a real browser.
-        // Constructor + statics shaped to match
-        // Chrome 147's ApplePaySession surface.
-        const _ops2 = Deno && Deno.core && Deno.core.ops;
-        const _isSecureForAP = _ops2 && _ops2.op_is_secure_context && _ops2.op_is_secure_context();
-        if (_osName === "macOS" && _isSecureForAP && typeof globalThis.ApplePaySession === "undefined") {
-            const _APP = function ApplePaySession(_version, _paymentRequest) {
-                this.onvalidatemerchant = null;
-                this.onpaymentauthorized = null;
-                this.onpaymentmethodselected = null;
-                this.onshippingcontactselected = null;
-                this.onshippingmethodselected = null;
-                this.oncouponcodechanged = null;
-                this.oncancel = null;
-            };
-            _APP.prototype = {
-                begin() {},
-                abort() {},
-                completeMerchantValidation() {},
-                completePayment() {},
-                completePaymentMethodSelection() {},
-                completeShippingContactSelection() {},
-                completeShippingMethodSelection() {},
-                completeCouponCodeChange() {},
-                addEventListener() {},
-                removeEventListener() {},
-            };
-            _APP.STATUS_SUCCESS = 0;
-            _APP.STATUS_FAILURE = 1;
-            _APP.STATUS_INVALID_BILLING_POSTAL_ADDRESS = 2;
-            _APP.STATUS_INVALID_SHIPPING_POSTAL_ADDRESS = 3;
-            _APP.STATUS_INVALID_SHIPPING_CONTACT = 4;
-            _APP.STATUS_PIN_REQUIRED = 5;
-            _APP.STATUS_PIN_INCORRECT = 6;
-            _APP.STATUS_PIN_LOCKOUT = 7;
-            _APP.canMakePayments = function canMakePayments() { return true; };
-            _APP.canMakePaymentsWithActiveCard = function canMakePaymentsWithActiveCard(_id) { return Promise.resolve(false); };
-            _APP.openPaymentSetup = function openPaymentSetup(_id) { return Promise.resolve(false); };
-            _APP.supportsVersion = function supportsVersion(version) { return version >= 1 && version <= 14; };
-            Object.defineProperty(globalThis, 'ApplePaySession', {
-                value: _APP,
-                configurable: true,
-                writable: true,
-            });
-        }
-
-        // -- iOS Safari profile: strip 16 declined APIs + add iOS globals --
-        // Per Apple's "16 web APIs declined for privacy" policy. The
-        // single highest-ROI mobile patch — many leaks vanish at once.
         const _deviceClass = (_hasProfile && ops.op_get_profile_value)
             ? ops.op_get_profile_value("device_class")
             : "Desktop";
         if (_deviceClass === "MobileIOS") {
-            // 1. Delete 16 declined APIs from globalThis
+            // 1. Delete remaining Wave 10 JS-stubbed APIs declined on iOS Safari.
             const _iosDeleted = [
-                "Bluetooth", "USB", "USBAlternateInterface", "USBConfiguration",
-                "USBConnectionEvent", "USBDevice", "USBEndpoint",
-                "USBInTransferResult", "USBInterface",
+                "USBAlternateInterface", "USBConfiguration", "USBConnectionEvent",
+                "USBDevice", "USBEndpoint", "USBInTransferResult", "USBInterface",
                 "USBIsochronousInTransferPacket", "USBIsochronousInTransferResult",
                 "USBIsochronousOutPacket", "USBIsochronousOutTransferResult",
                 "USBOutTransferResult",
-                "HID", "HIDConnectionEvent", "HIDDevice", "HIDInputReportEvent",
-                "Serial", "SerialPort",
-                "NetworkInformation", "BatteryManager",
-                "IdleDetector", "EyeDropper",
-                // Chrome-only interfaces real Safari does NOT expose.
-                // A `'X' in window` check against an iOS UA would flag these.
-                "UserActivation", "Scheduling",
+                "HIDConnectionEvent", "HIDDevice", "HIDInputReportEvent",
+                "SerialPort",
                 "Sensor", "Accelerometer", "AbsoluteOrientationSensor",
                 "GravitySensor", "Gyroscope", "LinearAccelerationSensor",
                 "Magnetometer", "OrientationSensor", "RelativeOrientationSensor",
-                // WebGPU is feature-flagged on iOS 18+ but defaults off
-                "GPU", "GPUAdapter", "GPUDevice", "GPUQueue", "GPUBuffer",
-                "GPUTexture", "GPUSampler", "GPUBindGroup", "GPUBindGroupLayout",
-                "GPUPipelineLayout", "GPUShaderModule", "GPURenderPipeline",
-                "GPUComputePipeline", "GPUCommandEncoder", "GPUCommandBuffer",
-                "GPURenderPassEncoder", "GPUComputePassEncoder",
-                "GPURenderBundleEncoder", "GPURenderBundle", "GPUCanvasContext",
-                "GPUColorWrite", "GPUMapMode", "GPUTextureUsage",
-                "GPUBufferUsage", "GPUShaderStage",
-                // Speech recognition has limited iOS support, but webkit-prefixed
-                // is the only form Safari ships
                 "SpeechRecognition", "SpeechRecognitionEvent",
                 "SpeechRecognitionErrorEvent",
             ];
@@ -177,55 +104,8 @@
                 try { delete globalThis[k]; } catch (_e) {}
             }
 
-            // 2. Strip Navigator.prototype methods/getters that iOS doesn't have.
-            // Defense in depth: window_bootstrap.js W1.5 gate avoids
-            // installing these on iOS profiles, but we also delete here in
-            // case any prior pass re-installed them. Use `delete` (not
-            // redefine-with-undefined-getter) so `'X' in navigator` returns
-            // false — the descriptor must not be present.
-            const _NavProto = globalThis.Navigator && globalThis.Navigator.prototype;
-            if (_NavProto) {
-                for (const k of [
-                    "bluetooth", "usb", "serial", "hid", "requestMIDIAccess",
-                    "getBattery", "connection", "getInstalledRelatedApps",
-                    "scheduling", "userActivation",
-                    // userAgentData absent on Safari (no UA-CH at all)
-                    "userAgentData",
-                    // deviceMemory and WebGPU absent on iOS Safari
-                    "deviceMemory",
-                    "gpu",
-                ]) {
-                    try { delete _NavProto[k]; } catch (_e) {}
-                }
-            }
-
-            // 3. PaymentRequest.prototype.hasEnrolledInstrument is Chrome/Edge-only
-            //    Safari MUST NOT have it.
-            if (globalThis.PaymentRequest && globalThis.PaymentRequest.prototype) {
-                try { delete globalThis.PaymentRequest.prototype.hasEnrolledInstrument; } catch (_e) {}
-            }
-
-            // 4. window.orientation — legacy iOS-only property. Desktop browsers
-            //    do NOT have this. Setting to 0 = portrait.
-            try {
-                Object.defineProperty(globalThis, "orientation", {
-                    get: function() { return 0; },
-                    configurable: true, enumerable: true,
-                });
-            } catch (_e) {}
-
-            // 5. ontouchstart on window — every detection script's cheapest
-            //    mobile-vs-desktop check
-            try {
-                Object.defineProperty(globalThis, "ontouchstart", {
-                    value: null, configurable: true, writable: true, enumerable: true,
-                });
-            } catch (_e) {}
-
-            // 6. DeviceMotionEvent.requestPermission + DeviceOrientationEvent.requestPermission
-            //    iOS 13+ requires user-gesture-gated permission for these. The presence
-            //    of these static methods is itself a strong iOS signal — Android does NOT
-            //    expose these statics.
+            // 2. DeviceMotionEvent.requestPermission + DeviceOrientationEvent.requestPermission
+            //    iOS 13+ exposes these user-gesture statics (Android does not).
             if (globalThis.DeviceMotionEvent
                 && typeof globalThis.DeviceMotionEvent.requestPermission !== "function") {
                 try {
@@ -240,196 +120,18 @@
                         function requestPermission() { return Promise.resolve("denied"); };
                 } catch (_e) {}
             }
-
-            // 7. Sec-CH-UA-* JS surface absent on Safari — already handled
-            //    above via userAgentData getter returning undefined.
-
-            // 8. window.chrome must be absent on iOS Safari. Some scripts
-            //    explicitly probe `typeof window.chrome` — Chrome
-            //    returns "object", Safari "undefined". A positive hit under
-            //    an iOS UA is a strong inconsistency.
-            try { delete globalThis.chrome; } catch (_e) {}
-
-            // 8b. navigator.permissions.query() — Safari 18 supports a much
-            //     narrower permission name set than Chrome. Per WebKit:
-            //     allowed = notifications, push, camera, microphone,
-            //               geolocation, persistent-storage.
-            //     Chrome-only names (midi, accelerometer, gyroscope,
-            //     magnetometer, ambient-light-sensor, background-fetch,
-            //     background-sync, clipboard-read, clipboard-write,
-            //     display-capture, screen-wake-lock, system-wake-lock,
-            //     window-management) must reject with TypeError on Safari
-            //     to match real WebKit behavior. PLAN W1.5 (Plan §0 #6).
-            try {
-                if (globalThis.navigator && globalThis.navigator.permissions) {
-                    const _safariAllowed = new Set([
-                        'notifications', 'push', 'camera', 'microphone',
-                        'geolocation', 'persistent-storage',
-                    ]);
-                    const _PProto = globalThis.navigator.permissions
-                        && Object.getPrototypeOf(globalThis.navigator.permissions);
-                    if (_PProto && typeof _PProto.query === 'function') {
-                        const _origQuery = _PProto.query;
-                        const safariQuery = function query(desc) {
-                            const name = desc && typeof desc === 'object' ? desc.name : undefined;
-                            if (typeof name !== 'string' || !_safariAllowed.has(name)) {
-                                return Promise.reject(new TypeError(
-                                    "Failed to execute 'query' on 'Permissions': "
-                                    + (typeof name === 'string'
-                                        ? "The provided value '" + name + "' is not a valid enum value of type PermissionName."
-                                        : "parameter 1 is not of type 'PermissionDescriptor'.")
-                                ));
-                            }
-                            return _origQuery.call(this, desc);
-                        };
-                        Object.defineProperty(_PProto, 'query', {
-                            value: safariQuery, writable: true, enumerable: false, configurable: true,
-                        });
-                        // Preserve native-shape Function.prototype.toString output
-                        // via the _nativeTag symbol installed by stealth_bootstrap.js.
-                        const _tag = globalThis._nativeTag;
-                        if (_tag) {
-                            try { Object.defineProperty(safariQuery, _tag, { value: 'query', configurable: true }); } catch (_e) {}
-                            try { Object.defineProperty(safariQuery, 'name', { value: 'query', configurable: true }); } catch (_e) {}
-                        }
-                    }
-                }
-            } catch (_e) {}
-
-            // 9. navigator.plugins / navigator.mimeTypes empty on iOS
-            //    (PluginArray length 0 is the canonical mobile-Safari shape).
-            try {
-                if (globalThis.navigator) {
-                    const _emptyPlugins = Object.create(globalThis.PluginArray ? globalThis.PluginArray.prototype : null);
-                    Object.defineProperty(_emptyPlugins, 'length', { get: () => 0, enumerable: true });
-                    Object.defineProperty(_emptyPlugins, 'item', {
-                        value: function item() { return null; },
-                        writable: true, enumerable: false, configurable: true,
-                    });
-                    Object.defineProperty(_emptyPlugins, 'namedItem', {
-                        value: function namedItem() { return null; },
-                        writable: true, enumerable: false, configurable: true,
-                    });
-                    Object.defineProperty(_emptyPlugins, 'refresh', {
-                        value: function refresh() {},
-                        writable: true, enumerable: false, configurable: true,
-                    });
-                    Object.defineProperty(_emptyPlugins, Symbol.iterator, {
-                        value: function* () {},
-                        writable: true, enumerable: false, configurable: true,
-                    });
-                    Object.defineProperty(_NavProto, 'plugins', {
-                        get: function() { return _emptyPlugins; },
-                        configurable: true, enumerable: false,
-                    });
-                    const _emptyMimeTypes = Object.create(globalThis.MimeTypeArray ? globalThis.MimeTypeArray.prototype : null);
-                    Object.defineProperty(_emptyMimeTypes, 'length', { get: () => 0, enumerable: true });
-                    Object.defineProperty(_emptyMimeTypes, 'item', {
-                        value: function item() { return null; },
-                        writable: true, enumerable: false, configurable: true,
-                    });
-                    Object.defineProperty(_emptyMimeTypes, 'namedItem', {
-                        value: function namedItem() { return null; },
-                        writable: true, enumerable: false, configurable: true,
-                    });
-                    Object.defineProperty(_NavProto, 'mimeTypes', {
-                        get: function() { return _emptyMimeTypes; },
-                        configurable: true, enumerable: false,
-                    });
-                    // pdfViewerEnabled is false on mobile (no integrated PDF viewer)
-                    Object.defineProperty(_NavProto, 'pdfViewerEnabled', {
-                        get: function() { return false; },
-                        configurable: true, enumerable: false,
-                    });
-                }
-            } catch (_e) {}
         }
-    } catch (_e) { /* profile-conditional installs are best-effort */ }
+    } catch (_e) { /* profile-conditional cleanup is best-effort */ }
 
-    // -- native-source masking of Web Platform constructors --------
-    // Some scripts dump `String(globalThis.<ctor>)` for a
-    // rotating list of Web Platform constructors/functions and feed
-    // the result into a browser-fingerprint score. Without masking,
-    // many probed names leak our polyfill source —
-    // raw `class Worker {…}` / `function(input, init){…}` bodies, or
-    // the wrong native name (constructors that extend our internal
-    // EventTarget reported `function EventTarget() { [native code] }`,
-    // `clearTimeout` reported `clearInterval`). Real Chrome returns
-    // `function <Name>() { [native code] }` for every one of these.
-    //
-    // This MUST run here, not in stealth_bootstrap.js: the constructors
-    // are defined by interfaces/shared_apis/streams/window/worker
-    // bootstraps that are concatenated AFTER stealth_bootstrap.js (and
-    // shared_apis/worker run at runtime, after the snapshot). This is
-    // the universal last pass — it runs always for the page (even from
-    // snapshot) and last for workers — and `_maskFunction` is still on
-    // globalThis here (the `internals` purge below removes it after).
+    // -- native-source masking of remaining Wave 10 JS-stubbed constructors --
     try {
         const _mask = globalThis._maskFunction;
         if (typeof _mask === 'function') {
-            // De-alias Chrome-distinct pairs our impl points at one
-            // object. The fresh /tl `sfc` probe caught these: real
-            // Chrome has clearTimeout!==clearInterval,
-            // scroll!==scrollTo, DOMMatrix!==DOMMatrixReadOnly — each
-            // is its own named native, so a single shared object can't
-            // satisfy `String(globalThis[name])` for both names. We
-            // split the secondary into a distinct delegator/subclass
-            // (more Chrome-faithful; zero behavior change).
-            try {
-                if (typeof globalThis.scrollTo === 'function'
-                    && globalThis.scroll === globalThis.scrollTo) {
-                    const _st = globalThis.scrollTo;
-                    globalThis.scroll = { scroll() { return _st.apply(this, arguments); } }.scroll;
-                }
-            } catch (_e) {}
-
-            // Native NON-constructor functions must have NO own
-            // `prototype` and must be non-constructable (`new fetch()`
-            // throws in Chrome). Timers, queueMicrotask, and structuredClone
-            // are now genuine native V8 functions (Wave 5); keep `_natMethod`
-            // for `chrome.app.*`.
-            const _natMethod = (holder, key, nm) => {
-                try {
-                    const o = holder && holder[key];
-                    if (typeof o !== 'function') return;
-                    if (!Object.prototype.hasOwnProperty.call(o, 'prototype')) {
-                        _mask(o, nm || key);
-                        return;
-                    }
-                    const w = { [key]() { return o.apply(this, arguments); } }[key];
-                    _mask(w, nm || key);
-                    try { holder[key] = w; } catch (_e2) {}
-                } catch (_e2) {}
-            };
-            try {
-                const _ca = globalThis.chrome && globalThis.chrome.app;
-                if (_ca) {
-                    for (const _m of ['getDetails', 'getIsInstalled',
-                        'installState', 'runningState']) {
-                        _natMethod(_ca, _m);
-                    }
-                }
-            } catch (_e) {}
-
-            // JS-defined globals that must serialize as `[native code]`
-            // (Wave 1..7 native V8 WebIDL constructors & globals are already native).
-            const _sfcNames = [
-                'Bluetooth', 'scrollTo', 'scroll', 'scrollBy',
-                'Worker', 'SharedWorker', 'ServiceWorker', 'WorkerGlobalScope',
-                'DedicatedWorkerGlobalScope', 'SharedWorkerGlobalScope',
-                'WorkerNavigator', 'WorkerLocation',
-                'ReportingObserver',
-                'FileList', 'PressureObserver',
-                'InputDeviceCapabilities',
-                'EyeDropper', 'Notification',
-                'reportError',
-            ];
+            const _sfcNames = ['FileList'];
             for (const _e of _sfcNames) {
                 try {
-                    const _key = Array.isArray(_e) ? _e[0] : _e;
-                    const _nm = Array.isArray(_e) ? _e[1] : _e;
-                    const _fn = globalThis[_key];
-                    if (typeof _fn === 'function') _mask(_fn, _nm);
+                    const _fn = globalThis[_e];
+                    if (typeof _fn === 'function') _mask(_fn, _e);
                 } catch (_e2) {}
             }
         }
@@ -502,35 +204,13 @@
         '__bo_notify_mo',
         '__bo_bind_mo_notify',
         '__bo_crypto_set_secure',
-        '__bo_get_storage_manager',
-        '__bo_bind_storage_manager',
         '__bo_storage_set_secure',
-        '__bo_get_gpu',
-        '__bo_bind_gpu',
         '__bo_gpu_set_secure',
-        '__bo_get_media_devices',
-        '__bo_bind_media_devices',
-        '__bo_get_media_session',
-        '__bo_bind_media_session',
-        '__bo_get_media_capabilities',
-        '__bo_bind_media_capabilities',
-        '__bo_wire_serialize',
-        '__bo_wire_deserialize',
-        '__bo_bind_wire_serialize',
-        '__bo_bind_wire_deserialize',
     ];
-
-    // Ensure snapshot-baked SharedWorker inherits post-snapshot native EventTarget.
-    if (!_isWorker && typeof SharedWorker === 'function' && typeof EventTarget === 'function' &&
-        Object.getPrototypeOf(SharedWorker.prototype) !== EventTarget.prototype) {
-        try { Object.setPrototypeOf(SharedWorker, EventTarget); Object.setPrototypeOf(SharedWorker.prototype, EventTarget.prototype); } catch (_) {}
-    }
 
     // -- Worker Scope Isolation (Phase 8) ---------------------------
     // Real Chrome Web Workers (DedicatedWorkerGlobalScope / SharedWorkerGlobalScope)
     // have a clean namespace. They do NOT expose DOM, CSSOM, or Window-only APIs.
-    // If we're in a worker, purge the illegal globals (preserving `close` and
-    // `MediaRecorder` which worker_bootstrap.js explicitly installs).
     if (_isWorker) {
         const _workerPurge = [
             'window', 'document', 'history', 'locationbar', 'menubar', 
@@ -563,10 +243,10 @@
             'SpeechSynthesis', 'SpeechSynthesisUtterance', 'SpeechSynthesisVoice',
             'SpeechSynthesisEvent', 'speechSynthesis',
             'CookieStore', 'CookieChangeEvent', 'cookieStore',
-            'PermissionStatus', 'Screen', 'ScreenOrientation', 'VisualViewport',
+            'Screen', 'ScreenOrientation', 'VisualViewport',
             'ViewTransition', 'Highlight', 'HighlightRegistry',
-            // Hardware/Media (not allowed in workers; RTCDataChannel & MediaSource* ARE worker-exposed!)
-            'Bluetooth', 'USB', 'HID', 'Serial', 'Gamepad', 'GamepadButton',
+            // Hardware/Media (not allowed in workers; USB/HID/Serial/PermissionStatus/RTCDataChannel/MediaSource* ARE worker-exposed in Chrome 148!)
+            'Bluetooth', 'Gamepad', 'GamepadButton',
             'GamepadEvent', 'GamepadHapticActuator',
             'CanvasRenderingContext2D', 'FontFaceSetLoadEvent',
             'MediaStream', 'MediaStreamTrack', 'MediaStreamEvent', 'MediaRecorder',
