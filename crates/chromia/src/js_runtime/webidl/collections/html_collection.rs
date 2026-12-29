@@ -6,10 +6,10 @@
 //! (`collection.myId`, `collection.myName`, non-enumerable read-only matching
 //! Chrome's `Object.keys` vs `Object.getOwnPropertyNames`).
 
-use super::{copy_items_to_array, is_v8_array_index};
+use super::form_collections::live_collection_items;
+use super::is_v8_array_index;
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, install_transient_hook, set_private, throw_type_error, to_rust_string,
-    v8_str, InterfaceBuilder,
+    get_private, get_prop, set_private, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -26,6 +26,9 @@ fn items_of<'s>(
     if !WebIdlStore::is_instance(scope, obj.into(), InterfaceId::HtmlCollection) {
         return None;
     }
+    if let Some(live) = live_collection_items(scope, obj) {
+        return Some(live);
+    }
     let val = get_private(scope, obj, PRIV_HC_ITEMS)?;
     v8::Local::<v8::Array>::try_from(val).ok()
 }
@@ -34,7 +37,7 @@ fn items_of<'s>(
 /// across JS execution. Prefers `elem.getAttribute(attr)` (real DOM elements),
 /// falling back to own/prototype string property `elem[attr]` for lightweight
 /// mock objects.
-fn read_elem_attr(
+pub(super) fn read_elem_attr(
     scope: &mut v8::PinScope,
     elem: v8::Local<v8::Object>,
     attr: &str,
@@ -185,7 +188,7 @@ fn hc_named_item<'s>(
 // V8 Indexed-property interceptor (`hc[0]`, `'0' in hc`, `Object.keys(hc)`)
 // ---------------------------------------------------------------------------
 
-fn indexed_getter<'s>(
+pub(super) fn indexed_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     index: u32,
     args: v8::PropertyCallbackArguments<'s>,
@@ -203,7 +206,7 @@ fn indexed_getter<'s>(
     v8::Intercepted::kNo
 }
 
-fn indexed_query<'s>(
+pub(super) fn indexed_query<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     index: u32,
     args: v8::PropertyCallbackArguments<'s>,
@@ -220,7 +223,7 @@ fn indexed_query<'s>(
     v8::Intercepted::kNo
 }
 
-fn indexed_enumerator<'s>(
+pub(super) fn indexed_enumerator<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<v8::Array>,
@@ -242,7 +245,7 @@ fn indexed_enumerator<'s>(
 // `Object.getOwnPropertyNames(hc)`) — NON_MASKING | ONLY_INTERCEPT_STRINGS
 // ---------------------------------------------------------------------------
 
-fn named_getter<'s>(
+pub(super) fn named_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     property: v8::Local<'s, v8::Name>,
     args: v8::PropertyCallbackArguments<'s>,
@@ -265,7 +268,7 @@ fn named_getter<'s>(
     v8::Intercepted::kNo
 }
 
-fn named_query<'s>(
+pub(super) fn named_query<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     property: v8::Local<'s, v8::Name>,
     args: v8::PropertyCallbackArguments<'s>,
@@ -291,7 +294,7 @@ fn named_query<'s>(
     v8::Intercepted::kNo
 }
 
-fn named_enumerator<'s>(
+pub(super) fn named_enumerator<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<v8::Array>,
@@ -325,30 +328,7 @@ fn named_enumerator<'s>(
     rv.set(out);
 }
 
-// ---------------------------------------------------------------------------
-// Transient bootstrap factory (`__bo_make_html_collection`)
-// ---------------------------------------------------------------------------
-
-fn make_html_collection_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let src = if args.length() >= 1 {
-        args.get(0)
-    } else {
-        v8::undefined(scope).into()
-    };
-    let Some(arr) = copy_items_to_array(scope, src) else {
-        return;
-    };
-    if let Some(obj) = new_html_collection_from_internal_array(scope, arr) {
-        rv.set(obj.into());
-    }
-}
-
-/// Register the native `HTMLCollection` template and install its transient
-/// main-window bootstrap factory.
+/// Register the native `HTMLCollection` template.
 pub(super) fn install(scope: &mut v8::PinScope) {
     let indexed_cfg = v8::IndexedPropertyHandlerConfiguration::new()
         .getter(indexed_getter)
@@ -371,17 +351,4 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .indexed_property_handler(indexed_cfg)
         .named_property_handler(named_cfg)
         .finish();
-
-    if let Some(f) = v8::Function::builder(make_html_collection_cb)
-        .length(1)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    {
-        install_transient_hook(
-            scope,
-            "__bo_make_html_collection",
-            "__bo_bind_make_html_collection",
-            f,
-        );
-    }
 }

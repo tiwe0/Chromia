@@ -158,8 +158,8 @@ async fn svg_element_get_bbox_and_text_content_metrics() {
                 lenOk: fullLen > 0 && subLen > 0 && subLen < fullLen,
                 numChars: txt.getNumberOfChars(),
                 charExtOk: charExt.width > 0 && charExt.height > 0,
-                bboxNative: SVGElement.prototype.getBBox.toString().includes('[native code]'),
-                lenNative: SVGElement.prototype.getComputedTextLength.toString().includes('[native code]'),
+                bboxNative: SVGGraphicsElement.prototype.getBBox.toString().includes('[native code]'),
+                lenNative: SVGTextContentElement.prototype.getComputedTextLength.toString().includes('[native code]'),
             });
         })()"#,
         json!({

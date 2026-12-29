@@ -50,14 +50,11 @@ pub(crate) fn get_or_create_document_stylesheets_for_doc<'s>(
 }
 
 use crate::js_runtime::webidl::builder::{
-    define_on_global, delete_private, get_private, get_prop, set_private, throw_type_error,
-    to_rust_string, v8_str,
+    delete_private, get_private, get_prop, set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
-const HOOK_CSSOM_FACTORIES: &str = "__bo_cssom_factories";
-const HOOK_BIND_CSSOM_FACTORIES: &str = "__bo_bind_cssom_factories";
 const PRIV_COMP_STYLE_CACHE: &str = "__bo_comp_style_cache__";
 
 /// Query `globalThis._chromia._getNodeId(obj)` (falling back to
@@ -236,69 +233,6 @@ fn install_window_cssom_methods(scope: &mut v8::PinScope) {
     define_window_method(scope, "matchMedia", 1, media_query::match_media_cb);
 }
 
-// ---------------------------------------------------------------------------
-// Transient zero-leak factory handoff for `dom_bootstrap.js`
-// ---------------------------------------------------------------------------
-
-fn factory_create_inline_style<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let node_id = args.get(0).int32_value(scope).unwrap_or(-1);
-    if let Some(style_obj) = style_decl::new_inline_style(scope, node_id) {
-        rv.set(style_obj.into());
-    }
-}
-
-fn factory_create_stylesheet_list<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    if let Some(list) = stylesheet_list::get_or_create_document_stylesheets(scope) {
-        rv.set(list.into());
-    }
-}
-
-/// Bind `{ createInlineStyle(nodeId), createStyleSheetList() }` into
-/// `dom_bootstrap.js` supporting BOTH snapshot-restore and non-snapshot modes
-/// with zero global leaks (main window only, never registered in child realms).
-fn bind_cssom_factories(scope: &mut v8::PinScope) {
-    let factories = v8::Object::new(scope);
-    if let (Some(k), Some(f)) = (
-        v8_str(scope, "createInlineStyle"),
-        v8::Function::builder(factory_create_inline_style)
-            .length(1)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-    ) {
-        let _ = factories.set(scope, k.into(), f.into());
-    }
-    if let (Some(k), Some(f)) = (
-        v8_str(scope, "createStyleSheetList"),
-        v8::Function::builder(factory_create_stylesheet_list)
-            .length(0)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-    ) {
-        let _ = factories.set(scope, k.into(), f.into());
-    }
-
-    let global = scope.get_current_context().global(scope);
-    if let Some(binder_val) = get_prop(scope, global, HOOK_BIND_CSSOM_FACTORIES) {
-        if let Ok(binder_fn) = v8::Local::<v8::Function>::try_from(binder_val) {
-            v8::tc_scope!(let tc, scope);
-            let _ = binder_fn.call(tc, global.into(), &[factories.into()]);
-            if let Some(bk) = v8_str(tc, HOOK_BIND_CSSOM_FACTORIES) {
-                let _ = global.delete(tc, bk.into());
-            }
-            return;
-        }
-    }
-    define_on_global(scope, HOOK_CSSOM_FACTORIES, factories.into());
-}
-
 /// Install all 9 Wave 3A CSSOM interfaces and `getComputedStyle`/`matchMedia`
 /// on the isolate and current context.
 ///
@@ -315,7 +249,6 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
 
     install_window_cssom_methods(scope);
     WebIdlStore::register_context_hook(scope, install_window_cssom_methods);
-    bind_cssom_factories(scope);
 }
 
 /// Clear per-context computed-style cache and cached `document.styleSheets`,

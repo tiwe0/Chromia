@@ -11,10 +11,14 @@
 //! `Array.prototype[Symbol.iterator]`.
 
 mod dom_token_list;
+mod form_collections;
 mod html_collection;
 mod node_list;
 
 pub use dom_token_list::new_dom_token_list;
+pub use form_collections::{
+    new_form_controls_collection, new_options_collection, new_radio_node_list,
+};
 pub use html_collection::new_html_collection;
 pub use node_list::new_node_list;
 
@@ -28,38 +32,6 @@ pub(super) fn is_v8_array_index(key: &str) -> bool {
         return false;
     };
     idx != u32::MAX && idx.to_string() == key
-}
-
-/// Snapshot elements from a JS `Array` or array-like value into a fresh
-/// internal `v8::Array` (isolating the collection from caller mutations).
-/// Returns `None` if reading an element or `length` throws a JS exception.
-pub(super) fn copy_items_to_array<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    src: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Array>> {
-    if let Ok(arr) = v8::Local::<v8::Array>::try_from(src) {
-        let len = arr.length();
-        let out = v8::Array::new(scope, len as i32);
-        for i in 0..len {
-            let el = arr.get_index(scope, i)?;
-            out.set_index(scope, i, el);
-        }
-        return Some(out);
-    }
-    if let Ok(obj) = v8::Local::<v8::Object>::try_from(src) {
-        let len_val = get_prop(scope, obj, "length")?;
-        if !len_val.is_undefined() {
-            let len = len_val.uint32_value(scope)?;
-            let capped = len.min(1_000_000);
-            let out = v8::Array::new(scope, capped as i32);
-            for i in 0..capped {
-                let el = obj.get_index(scope, i)?;
-                out.set_index(scope, i, el);
-            }
-            return Some(out);
-        }
-    }
-    Some(v8::Array::new(scope, 0))
 }
 
 /// Bind the current realm's `Array.prototype` value-iterator methods and
@@ -105,10 +77,14 @@ fn install_collections_context_hook(scope: &mut v8::PinScope) {
     bind_array_iterators(scope, InterfaceId::DomTokenList, true);
     bind_array_iterators(scope, InterfaceId::NodeList, true);
     bind_array_iterators(scope, InterfaceId::HtmlCollection, false);
+    bind_array_iterators(scope, InterfaceId::HtmlFormControlsCollection, false);
+    bind_array_iterators(scope, InterfaceId::HtmlOptionsCollection, false);
+    bind_array_iterators(scope, InterfaceId::RadioNodeList, false);
 }
 
-/// Install `DOMTokenList`, `NodeList`, and `HTMLCollection` into the current
-/// context (Window realms only; no-op in Worker realms).
+/// Install `DOMTokenList`, `NodeList`, `HTMLCollection`,
+/// `HTMLFormControlsCollection`, `HTMLOptionsCollection`, and `RadioNodeList`
+/// into the current context (Window realms only; no-op in Worker realms).
 pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
     if is_worker {
         return;
@@ -116,6 +92,7 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
     dom_token_list::install(scope);
     node_list::install(scope);
     html_collection::install(scope);
+    form_collections::install(scope);
 
     install_collections_context_hook(scope);
     WebIdlStore::register_context_hook(scope, install_collections_context_hook);

@@ -10,14 +10,13 @@ use super::arena_ops::{
     mark_layout_dirty, parse_html_fragment_nodes, query_selector_in_root,
     replace_children_with_html, subtree_contains_tag, with_dom, with_dom_mut, HTML_NS, SVG_NS,
 };
+use super::custom_elements;
 use super::document::iframe_doc::{
-    notify_iframe_tree_inserted, root_document_id, set_subtree_owner_doc,
+    notify_iframe_tree_inserted, on_detached_from_doc, root_document_id,
 };
+use super::iframe_realm;
 use super::node_mutations::{insert_node_before, notify_subtree_disconnected};
-use super::wrapper::{
-    call_hook_ce_connected, call_hook_register_appended_iframes, emit_child_list_mo, try_node_id,
-    wrap_node,
-};
+use super::wrapper::{emit_child_list_mo, try_node_id, wrap_node};
 use crate::css_selectors::{matches_any, parse_selector_list};
 use crate::dom::element::{DomElement, ScopeMode};
 use crate::dom::node::NodeData;
@@ -67,12 +66,12 @@ fn notify_html_inserted(scope: &mut v8::PinScope, inserted_ids: &[u32]) {
         };
         for ce_id in ces {
             if let Some(el) = wrap_node(scope, ce_id) {
-                call_hook_ce_connected(scope, el.into());
+                custom_elements::lifecycle::notify_connected(scope, el);
             }
         }
         if has_iframe {
             if let Some(obj) = wrap_node(scope, id) {
-                call_hook_register_appended_iframes(scope, obj.into());
+                iframe_realm::register_appended_iframes(scope, obj);
             }
         }
     }
@@ -113,12 +112,8 @@ pub(super) fn el_set_inner_html<'s>(
     .unwrap_or((false, None));
     let (old_kids, new_kids) =
         with_dom_mut(scope, |dom| replace_children_with_html(dom, nid, &html)).unwrap_or_default();
-    if let Some(pd) = prev_doc {
-        if pd != NodeId::DOCUMENT.to_raw() {
-            for &old in &old_kids {
-                set_subtree_owner_doc(scope, old, pd);
-            }
-        }
+    for &old in &old_kids {
+        on_detached_from_doc(scope, old, prev_doc);
     }
     mark_layout_dirty(scope);
     for &old in &old_kids {
@@ -165,10 +160,11 @@ pub(super) fn el_set_outer_html<'s>(
             node.prev_sibling.map(NodeId::to_raw),
             node.next_sibling.map(NodeId::to_raw),
             is_in_active_document(dom, nid),
+            root_document_id(dom, nid),
         ))
     })
     .flatten();
-    let Some((parent_id, parent_is_doc, prev_sib, next_sib, was_connected)) = info else {
+    let Some((parent_id, parent_is_doc, prev_sib, next_sib, was_connected, prev_doc)) = info else {
         return;
     };
     if parent_is_doc {
@@ -190,6 +186,7 @@ pub(super) fn el_set_outer_html<'s>(
         parsed
     })
     .unwrap_or_default();
+    on_detached_from_doc(scope, nid, prev_doc);
     mark_layout_dirty(scope);
     notify_subtree_disconnected(scope, nid, was_connected);
     emit_child_list_mo(scope, parent_id, &new_kids, &[nid], prev_sib, next_sib);

@@ -4,19 +4,18 @@
 //! wrapper itself (zero `v8::Global` strong roots), allowing V8 GC to trace
 //! and reclaim arbitrary JS cycles cleanly.
 
-use super::copy_items_to_array;
 use crate::js_runtime::webidl::builder::{
-    get_private, install_transient_hook, set_private, throw_type_error, InterfaceBuilder,
+    get_private, set_private, throw_type_error, InterfaceBuilder,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
-const PRIV_NL_ITEMS: &str = "__bo_nl_items__";
+pub(super) const PRIV_NL_ITEMS: &str = "__bo_nl_items__";
 
 /// Unit slab marker so `WebIdlStore` tracks brand identity and GC finalization.
 struct NodeListMarker;
 
-fn items_of<'s>(
+pub(super) fn items_of<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     obj: v8::Local<v8::Object>,
 ) -> Option<v8::Local<'s, v8::Array>> {
@@ -92,7 +91,7 @@ fn nl_item<'s>(
 // `Object.keys(nodeList)`)
 // ---------------------------------------------------------------------------
 
-fn indexed_getter<'s>(
+pub(super) fn indexed_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     index: u32,
     args: v8::PropertyCallbackArguments<'s>,
@@ -110,7 +109,7 @@ fn indexed_getter<'s>(
     v8::Intercepted::kNo
 }
 
-fn indexed_query<'s>(
+pub(super) fn indexed_query<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     index: u32,
     args: v8::PropertyCallbackArguments<'s>,
@@ -127,7 +126,7 @@ fn indexed_query<'s>(
     v8::Intercepted::kNo
 }
 
-fn indexed_enumerator<'s>(
+pub(super) fn indexed_enumerator<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<v8::Array>,
@@ -144,30 +143,7 @@ fn indexed_enumerator<'s>(
     rv.set(out);
 }
 
-// ---------------------------------------------------------------------------
-// Transient bootstrap factory (`__bo_make_node_list`)
-// ---------------------------------------------------------------------------
-
-fn make_node_list_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let src = if args.length() >= 1 {
-        args.get(0)
-    } else {
-        v8::undefined(scope).into()
-    };
-    let Some(arr) = copy_items_to_array(scope, src) else {
-        return;
-    };
-    if let Some(obj) = new_node_list_from_internal_array(scope, arr) {
-        rv.set(obj.into());
-    }
-}
-
-/// Register the native `NodeList` template and install its transient
-/// main-window bootstrap factory.
+/// Register the native `NodeList` template.
 pub(super) fn install(scope: &mut v8::PinScope) {
     let indexed_cfg = v8::IndexedPropertyHandlerConfiguration::new()
         .getter(indexed_getter)
@@ -179,12 +155,4 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .method("item", nl_item, 1)
         .indexed_property_handler(indexed_cfg)
         .finish();
-
-    if let Some(f) = v8::Function::builder(make_node_list_cb)
-        .length(1)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    {
-        install_transient_hook(scope, "__bo_make_node_list", "__bo_bind_make_node_list", f);
-    }
 }

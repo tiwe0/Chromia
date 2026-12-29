@@ -14,12 +14,12 @@ mod traversal;
 use super::arena_ops::{
     clone_node_in_dom, is_svg_tag, mark_layout_dirty, with_dom, with_dom_mut, HTML_NS, SVG_NS,
 };
+use super::custom_elements;
 use super::node_mutations::{
     parent_node_append, parent_node_prepend, parent_node_replace_children,
 };
 use super::wrapper::{
-    cache_wrapper, call_hook_ce_upgrade, get_or_create_document, set_owner_doc, try_node_id,
-    wrap_node, DomNodeState,
+    cache_wrapper, get_or_create_document, set_owner_doc, try_node_id, wrap_node, DomNodeState,
 };
 use crate::dom::node::{NodeData, QualName};
 use crate::dom::{Dom, NodeId};
@@ -135,7 +135,7 @@ fn doc_create_element<'s>(
     set_owner_doc(scope, el_id, doc_id);
     if let Some(obj) = wrap_node(scope, el_id) {
         if tag_lower.contains('-') {
-            call_hook_ce_upgrade(scope, obj.into());
+            custom_elements::lifecycle::upgrade_element(scope, obj);
         }
         rv.set(obj.into());
     }
@@ -205,7 +205,7 @@ fn doc_create_element_ns<'s>(
     if let Some(obj) = wrap_node(scope, el_id) {
         if !is_svg && stored_local.contains('-') && !is_svg_tag(&stored_local.to_ascii_lowercase())
         {
-            call_hook_ce_upgrade(scope, obj.into());
+            custom_elements::lifecycle::upgrade_element(scope, obj);
         }
         rv.set(obj.into());
     }

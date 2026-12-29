@@ -19,7 +19,7 @@ mod structured_clone;
 
 use deno_core::v8;
 
-use crate::js_runtime::webidl::builder::install_transient_hook;
+use crate::js_runtime::webidl::builder::{get_prop, install_transient_hook, v8_str};
 use crate::js_runtime::webidl::store::WebIdlStore;
 
 pub(crate) use image_bitmap::{
@@ -89,6 +89,39 @@ fn install_wire_hooks(scope: &mut v8::PinScope) {
             "__bo_bind_wire_deserialize",
             de_fn,
         );
+    }
+}
+
+/// Attach native `serializeForWire` and `deserializeFromWire` directly onto
+/// `globalThis._chromia` for main-window `Worker` / `SharedWorker` messaging
+/// (replacing `spa_compat_bootstrap.js`'s `__bo_wire_*` JS handshake).
+pub(crate) fn install_post_bootstrap(scope: &mut v8::PinScope) {
+    let global = scope.get_current_context().global(scope);
+    let bo = match get_prop(scope, global, "_chromia")
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    {
+        Some(obj) => obj,
+        None => return,
+    };
+    if let (Some(k), Some(f)) = (
+        v8_str(scope, "serializeForWire"),
+        v8::Function::builder(structured_clone::wire_serialize_cb)
+            .length(1)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(scope),
+    ) {
+        f.set_name(k);
+        let _ = bo.set(scope, k.into(), f.into());
+    }
+    if let (Some(k), Some(f)) = (
+        v8_str(scope, "deserializeFromWire"),
+        v8::Function::builder(structured_clone::wire_deserialize_cb)
+            .length(1)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(scope),
+    ) {
+        f.set_name(k);
+        let _ = bo.set(scope, k.into(), f.into());
     }
 }
 

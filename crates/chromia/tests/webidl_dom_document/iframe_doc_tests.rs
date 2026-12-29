@@ -27,14 +27,14 @@ async fn native_iframe_content_document_css_media_rects_svg_and_owner_doc() {
         const cw = iframe.contentWindow;
         const doc = iframe.contentDocument;
 
-        // 1. Native HTMLDocument identity & Document properties
-        const isHtmlDoc = doc instanceof HTMLDocument && doc instanceof Document;
+        // 1. Native child-realm HTMLDocument identity & Document properties
+        const isHtmlDoc = doc instanceof cw.HTMLDocument && doc instanceof cw.Document;
         const distinctFromMain = doc !== document;
         const defaultViewOk = doc.defaultView === cw && cw.document === doc;
         const locationOk = doc.location === cw.location && doc.URL === 'about:blank';
         const readyStateOk = doc.readyState === 'complete';
         const docOwnerNull = doc.ownerDocument === null;
-        const screenProtoOk = cw.screen instanceof Screen
+        const screenProtoOk = cw.screen instanceof cw.Screen
             && cw.screen.colorDepth === window.screen.colorDepth
             && cw.screen.pixelDepth === window.screen.pixelDepth
             && cw.screen.colorDepth > 0;
@@ -136,7 +136,7 @@ async fn native_iframe_content_document_css_media_rects_svg_and_owner_doc() {
             readyStateOk,
             docOwnerNull,
             screenProtoOk,
-            byClassIterable: byClass instanceof HTMLCollection && spreadCount === 1 && byClass[0] === probeEl,
+            byClassIterable: byClass instanceof cw.HTMLCollection && spreadCount === 1 && byClass[0] === probeEl,
             iframeMediaColorOk: iframeColor === 'rgb(1, 2, 3)',
             mainIsolatedColorOk: mainColor === 'rgb(11, 22, 33)',
             sheetsScopedOk: iframeSheetsLen === 1 && mainSheetsLen === 1 && sheetsDistinct,

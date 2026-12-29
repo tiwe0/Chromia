@@ -6,9 +6,9 @@ use super::super::arena_ops::{
     with_dom_state,
 };
 use super::super::html_element::set_reflected_attr;
-use super::super::wrapper::{
-    call_hook_get_current_script, try_node_id, wrap_node, DomWrapperCache,
-};
+use super::super::mathml_xml::PRIV_DOC_CONTENT_TYPE;
+use super::super::spa_loader;
+use super::super::wrapper::{try_node_id, wrap_node, DomWrapperCache};
 use super::iframe_doc::PRIV_DOC_DEFAULT_VIEW;
 use super::{find_first_tag_id, queries, require_doc_id};
 use crate::dom::node::{NodeData, QualName};
@@ -269,10 +269,23 @@ pub(super) fn doc_get_domain<'s>(
     };
     if doc_id != NodeId::DOCUMENT.to_raw() {
         let host = iframe_default_view(scope, args.this())
-            .and_then(|cw| get_prop(scope, cw, "location"))
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            .and_then(|loc| get_prop(scope, loc, "hostname"))
-            .and_then(|v| to_rust_string(scope, v))
+            .and_then(|cw| {
+                let loc = get_prop(scope, cw, "location")
+                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())?;
+                let h = get_prop(scope, loc, "hostname")
+                    .and_then(|v| to_rust_string(scope, v))
+                    .unwrap_or_default();
+                if !h.is_empty() {
+                    return Some(h);
+                }
+                // `about:blank` inherits its creator document's domain.
+                get_prop(scope, cw, "parent")
+                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+                    .and_then(|p| get_prop(scope, p, "location"))
+                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+                    .and_then(|l| get_prop(scope, l, "hostname"))
+                    .and_then(|v| to_rust_string(scope, v))
+            })
             .unwrap_or_default();
         if let Some(s) = v8_str(scope, &host) {
             rv.set(s.into());
@@ -485,11 +498,22 @@ pub(super) fn doc_get_visible<'s>(
 }
 
 pub(super) fn doc_get_content_type<'s>(
-    s: &mut v8::PinScope<'s, '_>,
-    a: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue,
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
 ) {
-    doc_get_const_str(s, a, rv, "text/html");
+    if require_doc_id(scope, args.this()).is_none() {
+        return;
+    }
+    if let Some(ct) = get_private(scope, args.this(), PRIV_DOC_CONTENT_TYPE) {
+        if ct.is_string() {
+            rv.set(ct);
+            return;
+        }
+    }
+    if let Some(s) = v8_str(scope, "text/html") {
+        rv.set(s.into());
+    }
 }
 
 pub(super) fn doc_get_compat_mode<'s>(
@@ -599,7 +623,12 @@ pub(super) fn doc_get_default_view<'s>(
         return;
     };
     if doc_id == NodeId::DOCUMENT.to_raw() {
-        rv.set(scope.get_current_context().global(scope).into());
+        let win = args
+            .this()
+            .get_creation_context(scope)
+            .map(|c| c.global(scope))
+            .unwrap_or_else(|| scope.get_current_context().global(scope));
+        rv.set(win.into());
     } else if let Some(cw) = iframe_default_view(scope, args.this()) {
         rv.set(cw.into());
     } else {
@@ -646,7 +675,7 @@ pub(super) fn doc_get_current_script<'s>(
         rv.set_null();
         return;
     }
-    match call_hook_get_current_script(scope) {
+    match spa_loader::get_current_script(scope) {
         Some(v) if !v.is_undefined() => rv.set(v),
         _ => rv.set_null(),
     }

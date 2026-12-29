@@ -10,15 +10,15 @@ use super::super::arena_ops::{
     child_element_ids, mark_layout_dirty, subtree_contains_tag, with_dom, with_dom_mut,
     with_dom_state_mut,
 };
+use super::super::iframe_realm;
 use super::super::wrapper::{
-    cache_wrapper, call_hook_register_nested_iframe, get_or_create_document, get_owner_doc,
-    is_iframe_doc, register_iframe_doc, set_owner_doc, try_node_id, wrap_node, DomNodeState,
-    DomWrapperCache,
+    cache_wrapper, get_or_create_document, get_owner_doc, is_iframe_doc, register_iframe_doc,
+    set_owner_doc, try_node_id, wrap_node, DomNodeState, DomWrapperCache,
 };
 use super::find_first_tag_id;
 use crate::dom::node::{NodeData, QualName};
 use crate::dom::{Dom, NodeId};
-use crate::js_runtime::webidl::builder::{set_private, to_rust_string, v8_str};
+use crate::js_runtime::webidl::builder::{set_private, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
@@ -62,9 +62,8 @@ fn win_get_document<'s>(
 }
 
 /// Install canonical `[LegacyUnforgeable]` `window.document` getter on the
-/// main Window context (not in `context_hook`, so child iframe realms can mount
-/// their own iframe document cleanly).
-pub(super) fn install_window_document_accessor(scope: &mut v8::PinScope) {
+/// current Window context (main window or child iframe realm).
+pub(crate) fn install_window_document_accessor(scope: &mut v8::PinScope) {
     let Some(getter) = v8::Function::builder(win_get_document)
         .length(0)
         .constructor_behavior(v8::ConstructorBehavior::Throw)
@@ -234,10 +233,25 @@ pub(crate) fn has_active_loadable_tag(dom: &Dom, id: u32) -> bool {
     subtree_contains_tag(dom, id, "script") || subtree_contains_tag(dom, id, "link")
 }
 
-/// Fire `dom_hooks.registerNestedIframe(iframeDoc, node)` whenever an
-/// `<iframe>` subtree is attached inside an iframe's native `HTMLDocument`,
-/// keeping nested `outer.contentWindow[0]` / `.length` in sync without
-/// leaking nested frames into the main window's `window[N]`.
+/// Preserve `ownerDocument` for a subtree detached from a non-main document and
+/// unregister any nested `<iframe>` elements from that iframe document's
+/// `contentWindow` frame registry.
+pub(crate) fn on_detached_from_doc(
+    scope: &mut v8::PinScope,
+    removed_id: u32,
+    prev_doc: Option<u32>,
+) {
+    if let Some(pd) = prev_doc {
+        if pd != NodeId::DOCUMENT.to_raw() {
+            set_subtree_owner_doc(scope, removed_id, pd);
+            iframe_realm::unregister_nested_iframes(scope, pd, removed_id);
+        }
+    }
+}
+
+/// Register nested `<iframe>` subtrees attached inside an iframe's native
+/// `HTMLDocument`, keeping nested `outer.contentWindow[0]` / `.length` in sync
+/// without leaking nested frames into the main window's `window[N]`.
 pub(crate) fn notify_iframe_tree_inserted(scope: &mut v8::PinScope, inserted_ids: &[u32]) {
     for &id in inserted_ids {
         let info = with_dom(scope, |dom| {
@@ -256,7 +270,7 @@ pub(crate) fn notify_iframe_tree_inserted(scope: &mut v8::PinScope, inserted_ids
             continue;
         }
         if let (Some(doc_obj), Some(node_obj)) = (wrap_node(scope, doc_id), wrap_node(scope, id)) {
-            call_hook_register_nested_iframe(scope, doc_obj.into(), node_obj.into());
+            iframe_realm::register_nested_iframe(scope, doc_obj, node_obj);
         }
     }
 }
@@ -295,31 +309,19 @@ fn populate_document_from_html(dom: &mut Dom, doc_id: u32, html: &str) {
     }
 }
 
-/// `_nativeDom.createIframeDocument(contentWindow?, html?) -> HTMLDocument`
-pub(crate) fn native_create_iframe_document_cb<'s>(
+/// Create a native `HTMLDocument` in the CURRENT `v8::Context` backed by its
+/// own arena document node, optionally pinning `defaultView` in
+/// `PRIV_DOC_DEFAULT_VIEW` (zero `v8::Global` roots).
+pub(crate) fn create_iframe_document_in_current_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let cw_val = if args.length() >= 1 && args.get(0).is_object() {
-        Some(args.get(0))
-    } else {
-        None
-    };
-    let html = if args.length() >= 2 && !args.get(1).is_null_or_undefined() {
-        to_rust_string(scope, args.get(1)).unwrap_or_default()
-    } else {
-        String::new()
-    };
-
-    let Some(doc_id) = with_dom_mut(scope, |dom| {
+    cw: Option<v8::Local<'s, v8::Object>>,
+    html: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let doc_id = with_dom_mut(scope, |dom| {
         let id = alloc_detached_document_node(dom).to_raw();
-        populate_document_from_html(dom, id, &html);
+        populate_document_from_html(dom, id, html);
         id
-    }) else {
-        rv.set_null();
-        return;
-    };
+    })?;
 
     register_iframe_doc(scope, doc_id);
     let iface = if WebIdlStore::get_template(scope, InterfaceId::HtmlDocument).is_some() {
@@ -327,87 +329,44 @@ pub(crate) fn native_create_iframe_document_cb<'s>(
     } else {
         InterfaceId::Document
     };
-    let Some(doc_obj) = WebIdlStore::new_instance(scope, iface, DomNodeState { node_id: doc_id })
-    else {
-        rv.set_null();
-        return;
-    };
+    let doc_obj = WebIdlStore::new_instance(scope, iface, DomNodeState { node_id: doc_id })?;
     cache_wrapper(scope, doc_id, doc_obj);
-    if let Some(cw) = cw_val {
-        set_private(scope, doc_obj, PRIV_DOC_DEFAULT_VIEW, cw);
+    if let Some(win) = cw {
+        set_private(scope, doc_obj, PRIV_DOC_DEFAULT_VIEW, win.into());
     }
     mark_layout_dirty(scope);
-    rv.set(doc_obj.into());
+    Some(doc_obj)
 }
 
-/// `_nativeDom.setIframeDefaultView(doc, contentWindow)`
-pub(crate) fn native_set_iframe_default_view_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
+/// Replace an iframe `HTMLDocument`'s parsed HTML content and register any
+/// nested `<iframe>` descendants on its owning `contentWindow`.
+pub(crate) fn set_iframe_document_html(
+    scope: &mut v8::PinScope,
+    doc_obj: v8::Local<v8::Object>,
+    html: &str,
 ) {
-    if args.length() < 2 {
-        return;
-    }
-    let Some(doc_id) = try_node_id(scope, args.get(0)) else {
+    let Some(doc_id) = try_node_id(scope, doc_obj.into()) else {
         return;
     };
     if doc_id == NodeId::DOCUMENT.to_raw() || !is_iframe_doc(scope, doc_id) {
         return;
     }
-    if let Ok(doc_obj) = v8::Local::<v8::Object>::try_from(args.get(0)) {
-        if args.get(1).is_object() {
-            set_private(scope, doc_obj, PRIV_DOC_DEFAULT_VIEW, args.get(1));
-        }
-    }
-}
-
-/// `_nativeDom.setIframeDocumentHtml(doc, html)`
-pub(crate) fn native_set_iframe_document_html_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    if args.length() < 2 {
-        return;
-    }
-    let Some(doc_id) = try_node_id(scope, args.get(0)) else {
-        return;
-    };
-    if doc_id == NodeId::DOCUMENT.to_raw() || !is_iframe_doc(scope, doc_id) {
-        return;
-    }
-    let Some(html) = to_rust_string(scope, args.get(1)) else {
-        return;
-    };
     let has_nested_iframe = with_dom_mut(scope, |dom| {
-        populate_document_from_html(dom, doc_id, &html);
+        populate_document_from_html(dom, doc_id, html);
         subtree_contains_tag(dom, doc_id, "iframe")
     })
     .unwrap_or(false);
     mark_layout_dirty(scope);
     if has_nested_iframe {
-        if let Some(doc_obj) = wrap_node(scope, doc_id) {
-            call_hook_register_nested_iframe(scope, doc_obj.into(), doc_obj.into());
-        }
+        iframe_realm::register_nested_iframe(scope, doc_obj, doc_obj);
     }
 }
 
-/// `_nativeDom.addDynamicStylesheet(css)` — appends a dynamically loaded
-/// `<link rel="stylesheet">` CSS text to `DomState` and refreshes CSS/layout.
-pub(crate) fn native_add_dynamic_stylesheet_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    if args.length() < 1 || args.get(0).is_null_or_undefined() {
-        return;
-    }
-    let Some(css) = to_rust_string(scope, args.get(0)) else {
-        return;
-    };
+/// Append a dynamically loaded CSS stylesheet text to `DomState` and refresh
+/// cached CSS/layout state.
+pub(crate) fn add_dynamic_stylesheet(scope: &mut v8::PinScope, css: &str) {
     if css.is_empty() {
         return;
     }
-    let _ = with_dom_state_mut(scope, |ds| ds.add_stylesheet(css));
+    let _ = with_dom_state_mut(scope, |ds| ds.add_stylesheet(css.to_string()));
 }

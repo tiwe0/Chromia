@@ -304,7 +304,7 @@ async fn wave3b_prototype_chains_and_brand_checks() {
         checkBrand('ShadowRoot.mode', () => Object.getOwnPropertyDescriptor(ShadowRoot.prototype, 'mode').get.call({}));
         checkBrand('Element.tagName', () => Object.getOwnPropertyDescriptor(Element.prototype, 'tagName').get.call({}));
         checkBrand('HTMLElement.innerText', () => Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText').get.call({}));
-        checkBrand('SVGElement.getBBox', () => SVGElement.prototype.getBBox.call({}));
+        checkBrand('SVGGraphicsElement.getBBox', () => SVGGraphicsElement.prototype.getBBox.call({}));
         checkBrand('Document.createElement', () => Document.prototype.createElement.call({}, 'div'));
         checkBrand('HTMLTemplateElement.content', () => Object.getOwnPropertyDescriptor(HTMLTemplateElement.prototype, 'content').get.call({}));
         checkBrand('HTMLIFrameElement.contentWindow', () => Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow').get.call({}));

@@ -662,44 +662,50 @@ fn html_click<'s>(
     }
 }
 
-/// Install native `HTMLElement` (`Element` subclass).
+/// Install native `HTMLElement` (`Element` subclass) with the ES6 custom
+/// element construction stack (`new MyEl()` / `super()`).
 pub(crate) fn install(scope: &mut v8::PinScope) {
-    InterfaceBuilder::illegal_constructor(scope, InterfaceId::HtmlElement)
-        .inherit(InterfaceId::Element)
-        .getter_setter("title", html_get_title, html_set_title)
-        .getter_setter("lang", html_get_lang, html_set_lang)
-        .getter_setter("dir", html_get_dir, html_set_dir)
-        .getter_setter("hidden", html_get_hidden, html_set_hidden)
-        .getter_setter("tabIndex", html_get_tab_index, html_set_tab_index)
-        .getter_setter("accessKey", html_get_access_key, html_set_access_key)
-        .getter_setter(
-            "contentEditable",
-            html_get_content_editable,
-            html_set_content_editable,
-        )
-        .getter("isContentEditable", html_get_is_content_editable)
-        .getter_setter("draggable", html_get_draggable, html_set_draggable)
-        .getter_setter("spellcheck", html_get_spellcheck, html_set_spellcheck)
-        .getter_setter("nonce", html_get_nonce, html_set_nonce)
-        .getter("dataset", html_get_dataset)
-        .getter_setter("style", html_get_style, html_set_style)
-        .getter_setter("innerText", html_get_inner_text, html_set_inner_text)
-        .getter_setter("outerText", html_get_inner_text, html_set_outer_text)
-        .getter("offsetWidth", html_get_offset_width)
-        .getter("offsetHeight", html_get_offset_height)
-        .getter("offsetTop", html_get_offset_top)
-        .getter("offsetLeft", html_get_offset_left)
-        .getter("offsetParent", html_get_offset_parent)
-        .getter_setter(
-            "popover",
-            popover::html_get_popover,
-            popover::html_set_popover,
-        )
-        .method("showPopover", popover::html_show_popover, 0)
-        .method("hidePopover", popover::html_hide_popover, 0)
-        .method("togglePopover", popover::html_toggle_popover, 0)
-        .method("focus", html_focus, 0)
-        .method("blur", html_blur, 0)
-        .method("click", html_click, 0)
-        .finish();
+    InterfaceBuilder::new(
+        scope,
+        InterfaceId::HtmlElement,
+        super::custom_elements::construct_html_element,
+        0,
+    )
+    .inherit(InterfaceId::Element)
+    .getter_setter("title", html_get_title, html_set_title)
+    .getter_setter("lang", html_get_lang, html_set_lang)
+    .getter_setter("dir", html_get_dir, html_set_dir)
+    .getter_setter("hidden", html_get_hidden, html_set_hidden)
+    .getter_setter("tabIndex", html_get_tab_index, html_set_tab_index)
+    .getter_setter("accessKey", html_get_access_key, html_set_access_key)
+    .getter_setter(
+        "contentEditable",
+        html_get_content_editable,
+        html_set_content_editable,
+    )
+    .getter("isContentEditable", html_get_is_content_editable)
+    .getter_setter("draggable", html_get_draggable, html_set_draggable)
+    .getter_setter("spellcheck", html_get_spellcheck, html_set_spellcheck)
+    .getter_setter("nonce", html_get_nonce, html_set_nonce)
+    .getter("dataset", html_get_dataset)
+    .getter_setter("style", html_get_style, html_set_style)
+    .getter_setter("innerText", html_get_inner_text, html_set_inner_text)
+    .getter_setter("outerText", html_get_inner_text, html_set_outer_text)
+    .getter("offsetWidth", html_get_offset_width)
+    .getter("offsetHeight", html_get_offset_height)
+    .getter("offsetTop", html_get_offset_top)
+    .getter("offsetLeft", html_get_offset_left)
+    .getter("offsetParent", html_get_offset_parent)
+    .getter_setter(
+        "popover",
+        popover::html_get_popover,
+        popover::html_set_popover,
+    )
+    .method("showPopover", popover::html_show_popover, 0)
+    .method("hidePopover", popover::html_hide_popover, 0)
+    .method("togglePopover", popover::html_toggle_popover, 0)
+    .method("focus", html_focus, 0)
+    .method("blur", html_blur, 0)
+    .method("click", html_click, 0)
+    .finish();
 }

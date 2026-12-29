@@ -5,9 +5,9 @@ use super::super::arena_ops::{
     child_element_ids, mark_layout_dirty, parse_html_fragment_nodes, subtree_contains_tag,
     with_dom, with_dom_mut, with_dom_state,
 };
-use super::super::wrapper::{
-    call_hook_on_node_inserted, call_hook_register_appended_iframes, wrap_node,
-};
+use super::super::iframe_realm;
+use super::super::spa_loader;
+use super::super::wrapper::wrap_node;
 use super::props::current_location_href;
 use super::{find_first_tag_id, require_doc_id};
 use crate::dom::node::QualName;
@@ -210,10 +210,10 @@ fn doc_write_impl(
             && with_dom(scope, |dom| subtree_contains_tag(dom, cid, "iframe")).unwrap_or(false);
         if let Some(obj) = wrap_node(scope, cid) {
             if has_iframe {
-                call_hook_register_appended_iframes(scope, obj.into());
+                iframe_realm::register_appended_iframes(scope, obj);
             }
             if has_script {
-                call_hook_on_node_inserted(scope, obj.into(), true);
+                spa_loader::on_node_inserted(scope, obj.into(), true);
             }
             added_vals.push(obj.into());
         }

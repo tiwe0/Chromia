@@ -2258,67 +2258,8 @@
     // URLSearchParams, URL, and FormData are installed natively by
     // `webidl::{url_search_params, url, form_data}` ahead of bootstrap.
 
-    // --- customElements registry with lifecycle ---
-    const _customElementsRegistry = new Map();
-    const _whenDefinedPromises = new Map(); // name -> { promise, resolve }
-
-    function _tryCallLifecycle(el, name, ...args) {
-        try { if (typeof el[name] === "function") el[name](...args); } catch (e) { console.error(e); }
-    }
-
-    function _upgradeElement(el, entry) {
-        if (el._ceUpgraded) return;
-        el._ceUpgraded = true;
-        // Set prototype to the custom element class
-        Object.setPrototypeOf(el, entry.constructor.prototype);
-        try { entry.constructor.call(el); } catch (e) { console.error(e); }
-    }
-
-    // CustomElementRegistry — prototype-backed, matches real Chrome class name.
-    class CustomElementRegistry {}
-    globalThis.CustomElementRegistry = CustomElementRegistry;
-    const _CERProto = CustomElementRegistry.prototype;
-    _defProtoMethod(_CERProto, 'define', function define(name, constructor, options) {
-        const lowerName = name.toLowerCase();
-        _customElementsRegistry.set(lowerName, { constructor, options });
-        const pending = _whenDefinedPromises.get(lowerName);
-        if (pending) { pending.resolve(constructor); _whenDefinedPromises.delete(lowerName); }
-        try {
-            const existing = document.querySelectorAll(lowerName);
-            for (let i = 0; i < existing.length; i++) {
-                const el = existing[i];
-                _upgradeElement(el, { constructor });
-                _tryCallLifecycle(el, "connectedCallback");
-            }
-        } catch (e) {}
-    });
-    _defProtoMethod(_CERProto, 'get', function get(name) {
-        const entry = _customElementsRegistry.get(name.toLowerCase());
-        return entry ? entry.constructor : undefined;
-    });
-    _defProtoMethod(_CERProto, 'whenDefined', function whenDefined(name) {
-        const lowerName = name.toLowerCase();
-        if (_customElementsRegistry.has(lowerName)) return Promise.resolve(_customElementsRegistry.get(lowerName).constructor);
-        if (!_whenDefinedPromises.has(lowerName)) {
-            let resolve;
-            const promise = new Promise(r => { resolve = r; });
-            _whenDefinedPromises.set(lowerName, { promise, resolve });
-        }
-        return _whenDefinedPromises.get(lowerName).promise;
-    });
-    _defProtoMethod(_CERProto, 'upgrade', function upgrade(root) {
-        for (const [name, entry] of _customElementsRegistry) {
-            try {
-                const els = root.querySelectorAll(name);
-                for (let i = 0; i < els.length; i++) _upgradeElement(els[i], entry);
-            } catch (e) {}
-        }
-    });
-    Object.defineProperty(_CERProto, Symbol.toStringTag, { value: "CustomElementRegistry", configurable: true });
-    globalThis.customElements = Object.create(_CERProto);
-
-    // Store reference for DOM hooks
-    globalThis._customElementsRegistry = _customElementsRegistry;
+    // CustomElementRegistry & window.customElements are installed natively by
+    // `webidl::dom::custom_elements` (Wave 8).
 
     // Blob and File are installed natively by `webidl::blob` ahead of bootstrap.
     // Canvas2D / OffscreenCanvas / WebGL / Fonts (`FontFace`, `document.fonts`) /
@@ -2351,61 +2292,8 @@
     // Speech synthesis — OS-specific native voices live in `webidl::speech`
     // ================================================================
 
-    // ================================================================
-    // Media codecs — Chrome-correct isTypeSupported / canPlayType
-    // ================================================================
-    {
-        const _supportedTypes = new Set([
-            "video/mp4", 'video/mp4; codecs="avc1.42E01E"', 'video/mp4; codecs="avc1.42E01E, mp4a.40.2"',
-            'video/mp4; codecs="avc1.4D401E"', 'video/mp4; codecs="avc1.64001E"',
-            "video/webm", 'video/webm; codecs="vp8"', 'video/webm; codecs="vp8, vorbis"',
-            'video/webm; codecs="vp9"', 'video/webm; codecs="vp09.00.10.08"',
-            "audio/mp4", 'audio/mp4; codecs="mp4a.40.2"',
-            "audio/webm", 'audio/webm; codecs="opus"', 'audio/webm; codecs="vorbis"',
-            "audio/mpeg", "audio/ogg", 'audio/ogg; codecs="vorbis"', 'audio/ogg; codecs="opus"',
-            "audio/wav", 'audio/wav; codecs="1"', "audio/flac",
-            // Chrome accepts these codec MIME aliases too. Some scripts test
-            // audio/x-m4a and audio/aac (and the common misspelling "acc")
-            // and read the verdict from MediaSource.isTypeSupported. Without
-            // these entries we return false where Chrome returns true.
-            "audio/x-m4a", "audio/aac", "audio/acc",
-            "audio/mp3", "audio/x-wav",
-        ]);
-
-        // Removed redundant MediaSource definition here; it is defined further down.
-
-        // Install HTMLMediaElement.prototype.canPlayType (inherited by
-        // HTMLVideoElement and HTMLAudioElement) rather than shadowing
-        // `document.createElement` with an own property.
-        // The shim must be _maskFunction'd or its raw source leaks via
-        // `el.canPlayType + ""`, `el.canPlayType.toString()`, AND
-        // cross-realm `iframe.contentWindow.Function.prototype.toString.call(el.canPlayType)`.
-        if (globalThis.HTMLMediaElement && globalThis.HTMLMediaElement.prototype) {
-            const _canPlayTypeShim = function canPlayType(type) {
-                if (_supportedTypes.has(type)) return "probably";
-                const base = String(type).split(';')[0].trim();
-                if (_supportedTypes.has(base)) return "maybe";
-                return "";
-            };
-            if (typeof _maskFunction === "function") {
-                _maskFunction(_canPlayTypeShim, "canPlayType");
-            }
-            Object.defineProperty(globalThis.HTMLMediaElement.prototype, 'canPlayType', {
-                value: _canPlayTypeShim,
-                writable: true,
-                enumerable: true,
-                configurable: true,
-            });
-        }
-
-        // MediaRecorder — Chrome ships this as a real constructor with
-        // a static isTypeSupported(mimeType) for codec capability checks.
-        // Without it, a script reading isTypeSupported throws
-        // "Cannot read properties of undefined (reading 'isTypeSupported')".
-        // Stub class — produces no recordings but answers capability
-        // probes correctly using the same _supportedTypes set.
-        // Removed redundant MediaRecorder definition here; it is defined further down.
-    }
+    // HTMLMediaElement.prototype.canPlayType is installed natively by
+    // `webidl::dom::html_elements` (Wave 8).
 
     // ================================================================
     // Stubs for Web APIs that scripts commonly probe. All defined
@@ -2646,63 +2534,8 @@
     // MediaSession, MediaMetadata, and MediaCapabilities are implemented
     // natively in `webidl::media_rtc` (Wave 7, wired via `install_post_bootstrap`).
 
-    // ================================================================
-    // HTMLVideoElement.prototype.requestVideoFrameCallback — Chrome/Safari.
-    // Firefox added it in 132 but with subtly different metadata shape.
-    // Adding our Chrome-shaped impl to a Firefox profile creates a tell
-    // that fingerprint scripts can detect. Gate to
-    // non-Gecko profiles. Spec: https://wicg.github.io/video-rvfc/
-    // ================================================================
-    const _isGeckoUA = /Firefox\/|Gecko\/20100101/.test(
-        _p("user_agent", "")
-    );
-    if (!_isGeckoUA && typeof globalThis.HTMLVideoElement !== "undefined" &&
-        typeof globalThis.HTMLVideoElement.prototype.requestVideoFrameCallback !== "function") {
-        let _rvfcSeq = 1;
-        const _pendingRvfc = new Map();
-        const _requestVideoFrameCallback = function requestVideoFrameCallback(cb) {
-            if (typeof cb !== "function") {
-                throw new TypeError(
-                    "Failed to execute 'requestVideoFrameCallback' on 'HTMLVideoElement': " +
-                    "The callback provided as parameter 1 is not a function.");
-            }
-            const id = _rvfcSeq++;
-            // Schedule a single callback ~1 frame ahead. Real Chrome
-            // fires when a new frame is presented; without playback we
-            // approximate the rAF cadence.
-            const handle = setTimeout(() => {
-                _pendingRvfc.delete(id);
-                try {
-                    cb(performance.now(), {
-                        presentationTime: performance.now(),
-                        expectedDisplayTime: performance.now() + 16.67,
-                        width: 0, height: 0,
-                        mediaTime: 0, presentedFrames: 0,
-                        processingDuration: 0,
-                    });
-                } catch (_) {}
-            }, 16);
-            _pendingRvfc.set(id, handle);
-            return id;
-        };
-        const _cancelVideoFrameCallback = function cancelVideoFrameCallback(id) {
-            const handle = _pendingRvfc.get(id);
-            if (handle != null) {
-                clearTimeout(handle);
-                _pendingRvfc.delete(id);
-            }
-        };
-        Object.defineProperty(globalThis.HTMLVideoElement.prototype, "requestVideoFrameCallback", {
-            value: _requestVideoFrameCallback, configurable: true, writable: true,
-        });
-        Object.defineProperty(globalThis.HTMLVideoElement.prototype, "cancelVideoFrameCallback", {
-            value: _cancelVideoFrameCallback, configurable: true, writable: true,
-        });
-        try {
-            _maskAsNative(globalThis.HTMLVideoElement.prototype,
-                "requestVideoFrameCallback", "cancelVideoFrameCallback");
-        } catch (_) {}
-    }
+    // HTMLVideoElement.prototype.{request,cancel}VideoFrameCallback are
+    // installed natively by `webidl::dom::html_elements` (Wave 8).
 
     // ================================================================
     // Emerging APIs that scripts commonly probe for existence
@@ -3354,38 +3187,7 @@
     globalThis.name = "";
     globalThis.status = "";
     
-    // (Phase J) Iframe indexing parity: define window[0], window[1] etc.
-    // Real Chrome has numeric own-properties for each child frame.
-    const _defineIframeGetter = (index) => {
-        Object.defineProperty(globalThis, index, {
-            get: () => {
-                // If we have iframes, return the contentWindow of the i-th one.
-                // Our Page layer manages the children.
-                const iframes = document.querySelectorAll('iframe');
-                return iframes[index] ? iframes[index].contentWindow : undefined;
-            },
-            configurable: true, enumerable: true
-        });
-    };
-    // Pre-define for common counts.
-    for (let i = 0; i < 5; i++) _defineIframeGetter(i);
-
+    // Frame indexing (`window[0..N]`, `window.length`) and custom-element
+    // warm-reuse cleanup are handled natively in `webidl::dom::{iframe_realm, custom_elements}`.
     Object.defineProperty(globalThis, Symbol.toStringTag, { value: "Window", configurable: true });
-
-    // Warm-reuse custom-element reaper. Both registries hold page-supplied
-    // constructors (and, for `whenDefined`, unresolved promise resolvers)
-    // for the life of the `JsRuntime`, so on a pooled `Page` they retain
-    // every class every previously-loaded document ever defined. Clearing
-    // also fixes a correctness bug: re-`define()`ing a name the *previous*
-    // page had already registered is a no-op today, so the new page's
-    // element class never upgrades. Called by `Page::reset_for_reuse`.
-    Object.defineProperty(globalThis, '__resetCustomElements', {
-        value: function __resetCustomElements() {
-            _customElementsRegistry.clear();
-            _whenDefinedPromises.clear();
-        },
-        writable: true,
-        configurable: true,
-        enumerable: false,
-    });
 })(globalThis);

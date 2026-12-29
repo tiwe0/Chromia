@@ -122,7 +122,7 @@ async fn dom_document_webidl_authenticity_descriptors_child_realm_and_worker_gat
             ['html.innerText', () => Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText').get.call({})],
             ['html.focus', () => HTMLElement.prototype.focus.call({})],
             ['svg.ownerSVGElement', () => Object.getOwnPropertyDescriptor(SVGElement.prototype, 'ownerSVGElement').get.call({})],
-            ['svg.getBBox', () => SVGElement.prototype.getBBox.call({})],
+            ['svg.getBBox', () => SVGGraphicsElement.prototype.getBBox.call({})],
             ['tpl.content', () => Object.getOwnPropertyDescriptor(HTMLTemplateElement.prototype, 'content').get.call({})],
             ['iframe.sandbox', () => Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'sandbox').get.call({})],
             ['doc.createElement', () => Document.prototype.createElement.call({}, 'div')],

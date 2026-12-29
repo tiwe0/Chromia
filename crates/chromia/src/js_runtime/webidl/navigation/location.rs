@@ -276,6 +276,17 @@ pub(super) fn silent_update_from_history(
     Ok(st.href.clone())
 }
 
+/// Update the current context's `Location` URL directly without raising
+/// `NavSignal` (used when initializing or navigating a child iframe realm).
+pub(crate) fn set_context_location_url(scope: &mut v8::PinScope, raw: &str) {
+    let Some(inst) = get_or_create_location(scope) else {
+        return;
+    };
+    if let Some(rc) = loc_state(scope, inst.into()) {
+        rc.borrow_mut().parse_url(raw);
+    }
+}
+
 /// Reset the current context's `Location` URL to `about:blank` without raising
 /// `NavSignal` (called during `Page::reset_for_reuse`).
 pub(super) fn reset_location_for_reuse(scope: &mut v8::PinScope) {

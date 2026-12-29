@@ -14,11 +14,12 @@ use super::arena_ops::{
     get_attr, get_attr_ns, has_attr, has_attr_ns, list_attrs, mark_layout_dirty, remove_attr,
     remove_attr_ns, set_attr, with_dom, with_dom_mut,
 };
+use super::custom_elements;
 use super::named_node_map::{
     evict_cached_attr, get_or_create_attr_for_element, get_or_create_named_node_map,
     remove_attr_node_from_element, set_attr_node_on_element,
 };
-use super::wrapper::{call_hook_ce_attr_changed, try_node_id};
+use super::wrapper::try_node_id;
 use crate::js_runtime::webidl::builder::{
     get_private, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
@@ -113,7 +114,13 @@ pub(crate) fn set_attribute_internal(
             },
         );
     }
-    call_hook_ce_attr_changed(scope, el.into(), &norm, old_val.as_deref(), Some(&value));
+    custom_elements::lifecycle::notify_attr_changed(
+        scope,
+        el,
+        &norm,
+        old_val.as_deref(),
+        Some(&value),
+    );
 }
 
 /// Core namespaced attribute setter (`setAttributeNS`, namespaced `Attr.value`).
@@ -156,9 +163,9 @@ pub(crate) fn set_attribute_ns_internal(
             },
         );
     }
-    call_hook_ce_attr_changed(
+    custom_elements::lifecycle::notify_attr_changed(
         scope,
-        el.into(),
+        el,
         local_name,
         old_val.as_deref(),
         Some(&value),
@@ -208,7 +215,7 @@ pub(crate) fn remove_attribute_internal(
             },
         );
     }
-    call_hook_ce_attr_changed(scope, el.into(), &norm, Some(&old_val), None);
+    custom_elements::lifecycle::notify_attr_changed(scope, el, &norm, Some(&old_val), None);
     Some(old_val)
 }
 
@@ -246,7 +253,7 @@ pub(crate) fn remove_attribute_ns_internal(
             },
         );
     }
-    call_hook_ce_attr_changed(scope, el.into(), local_name, Some(&old_val), None);
+    custom_elements::lifecycle::notify_attr_changed(scope, el, local_name, Some(&old_val), None);
     Some(old_val)
 }
 

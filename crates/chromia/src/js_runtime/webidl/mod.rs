@@ -175,6 +175,19 @@ pub fn install_wave7(scope: &mut v8::PinScope, is_worker: bool) {
     webgpu::install(scope, is_worker);
 }
 
+/// Build and register all Wave 8 native WebIDL DOM interfaces (all 153
+/// `[Exposed=Window]`-only interfaces: HTML elements, Forms & ValidityState,
+/// CustomElementRegistry, SVG hierarchy, MathML/XML/DOMParser/XMLSerializer,
+/// and native SPA loader op capture). Completely skipped when
+/// `is_worker == true`.
+pub fn install_wave8(scope: &mut v8::PinScope, is_worker: bool) {
+    if is_worker {
+        return;
+    }
+    WebIdlStore::ensure(scope);
+    dom::install_wave8(scope, is_worker);
+}
+
 /// Apply Chrome-148-accurate `[SecureContext]` gating across all native WebIDL
 /// subsystems (`Crypto`/`SubtleCrypto`/`CryptoKey`, Wave 6
 /// `Cache`/`CacheStorage`/`caches`/`StorageManager`/`CookieStore`/
@@ -304,26 +317,16 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
         builder::define_on_global(scope, "__cancelAllListeners", wrapped.into());
     }
 
-    // Wrap `__resetDomRegistries` so direct callers (e.g. DOM-extras tests)
-    // also reset native `History` (`scrollRestoration` + stack) and `Observers`.
-    if let Some(prev_dom_reset) = builder::get_prop(scope, global, "__resetDomRegistries")
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-    {
-        if let Some(wrapped) = v8::FunctionTemplate::builder(chained_reset_dom_registries_cb)
-            .length(0)
-            .data(prev_dom_reset.into())
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope)
-            .get_function(scope)
-        {
-            builder::define_on_global(scope, "__resetDomRegistries", wrapped.into());
-        }
-    }
-
-    // Wave 7 post-bootstrap hooks (native `HTMLCanvasElement.prototype`
-    // methods and `Document.prototype.fonts`).
+    // Wave 7 & Wave 8 post-bootstrap hooks (native `HTMLCanvasElement.prototype`
+    // methods, `Document.prototype.fonts`, `_chromia` DOM/SPA/Worker/wire bridge,
+    // and native `__resetDomRegistries`). Window-only hooks are gated on
+    // `Document` template registration so Workers stay strictly clean.
     canvas::install_post_bootstrap(scope);
     media_rtc::install_post_bootstrap(scope);
+    if WebIdlStore::get_template(scope, store::InterfaceId::Document).is_some() {
+        dom::spa_loader::install_post_bootstrap(scope);
+        clone_encoding::install_post_bootstrap(scope);
+    }
 
     // Apply `[SecureContext]` gating for Wave 6 & Wave 7 secure-only APIs after
     // `cleanup_bootstrap.js` finishes (matching `StealthState.is_secure_context`).
@@ -352,19 +355,6 @@ fn chained_cancel_all_listeners_cb<'s>(
     }
 }
 
-fn chained_reset_dom_registries_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    navigation::reset_for_reuse(scope);
-    observers::reset_for_reuse(scope);
-    if let Ok(prev_fn) = v8::Local::<v8::Function>::try_from(args.data()) {
-        let global = scope.get_current_context().global(scope);
-        let _ = prev_fn.call(scope, global.into(), &[]);
-    }
-}
-
 /// Clear transient per-document native WebIDL state (event listeners,
 /// `History` stack/`scrollRestoration`, Observer registries, `Performance`
 /// user marks/measures/observers, `Selection`, CSSOM computed-style cache, and
@@ -380,6 +370,7 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     cssom::reset_for_reuse(scope);
     speech::reset_for_reuse(scope);
     dom::reset_for_reuse(scope);
+    dom::reset_wave8_for_reuse(scope);
     crypto::reset_for_reuse(scope);
     fetch_fn::reset_for_reuse(scope);
     net_apis::reset_for_reuse(scope);

@@ -71,9 +71,15 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
     );
 }
 
+/// Register native `InterfaceId::HtmlCanvasElement` (`HTMLElement` subclass)
+/// during Wave 8 DOM element installation (Window-only).
+pub(crate) fn install_html_canvas_element(scope: &mut v8::PinScope) {
+    html_canvas::install_html_canvas_element(scope);
+}
+
 /// Install native `HTMLCanvasElement.prototype.{width, height, getContext,
 /// toDataURL, toBlob, transferControlToOffscreen}` once DOM bootstrap has
-/// finalized (no-op in Workers).
+/// finalized (no-op in Workers or once Wave 8 registers `HtmlCanvasElement`).
 pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
     html_canvas::install_html_canvas_methods(scope);
 }

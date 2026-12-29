@@ -33,9 +33,13 @@ use crate::js_runtime::webidl::{webgl, webgpu};
 
 const PRIV_HTML_CTX_MODE: &str = "__bo_html_canvas_mode__";
 
-/// Return `true` iff `obj` is a genuine `HTMLCanvasElement` (native `<canvas>`
-/// DOM element or prototype-chain descendant of `HTMLCanvasElement.prototype`).
+/// Return `true` iff `obj` is a genuine `HTMLCanvasElement` (native
+/// `InterfaceId::HtmlCanvasElement`, native `<canvas>` DOM element, or
+/// prototype-chain descendant of `HTMLCanvasElement.prototype`).
 pub(super) fn is_html_canvas_element(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> bool {
+    if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::HtmlCanvasElement) {
+        return true;
+    }
     if WebIdlStore::is_instance(scope, obj.into(), InterfaceId::Element) {
         if let Some(node_id) = dom::try_node_id(scope, obj.into()) {
             let is_canvas = dom::arena_ops::with_dom(scope, |arena| {
@@ -197,9 +201,36 @@ fn define_proto_accessor(
     let _ = proto.define_property(scope, key.into(), &desc);
 }
 
+/// Register native `InterfaceId::HtmlCanvasElement` (`HTMLElement` subclass)
+/// directly on [`WebIdlStore`] so both main and child iframe realms receive a
+/// genuine native `HTMLCanvasElement` constructor & prototype with V8 signature
+/// checks and zero JS bootstrap patching.
+pub(crate) fn install_html_canvas_element(scope: &mut v8::PinScope) {
+    crate::js_runtime::webidl::builder::InterfaceBuilder::illegal_constructor(
+        scope,
+        InterfaceId::HtmlCanvasElement,
+    )
+    .inherit(InterfaceId::HtmlElement)
+    .getter_setter("width", hc_get_width, hc_set_width)
+    .getter_setter("height", hc_get_height, hc_set_height)
+    .method("getContext", hc_get_context, 1)
+    .method("toDataURL", hc_to_data_url, 0)
+    .method("toBlob", hc_to_blob, 1)
+    .method(
+        "transferControlToOffscreen",
+        hc_transfer_control_to_offscreen,
+        0,
+    )
+    .finish();
+}
+
 /// Install native `HTMLCanvasElement.prototype` accessors and methods in the
-/// current realm (no-op in Workers where `HTMLCanvasElement` is absent).
+/// current realm (no-op in Workers or once native `HtmlCanvasElement` is
+/// registered by Wave 8).
 pub(super) fn install_html_canvas_methods(scope: &mut v8::PinScope) {
+    if WebIdlStore::get_template(scope, InterfaceId::HtmlCanvasElement).is_some() {
+        return;
+    }
     let global = scope.get_current_context().global(scope);
     let Some(ctor_val) = get_prop(scope, global, "HTMLCanvasElement") else {
         return;

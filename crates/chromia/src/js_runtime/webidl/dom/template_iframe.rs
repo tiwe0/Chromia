@@ -10,10 +10,9 @@
 
 use super::arena_ops::{get_attr, has_attr, replace_children_with_html, with_dom, with_dom_mut};
 use super::html_element::{remove_reflected_attr, set_reflected_attr};
+use super::iframe_realm;
 use super::wrapper::{
-    call_hook_iframe_content_document, call_hook_iframe_content_window,
-    call_hook_iframe_get_srcdoc, call_hook_iframe_set_srcdoc, get_or_create_template_content_id,
-    try_node_id, wrap_node, PRIV_TEMPLATE_CONTENT,
+    get_or_create_template_content_id, try_node_id, wrap_node, PRIV_TEMPLATE_CONTENT,
 };
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{
@@ -554,7 +553,7 @@ fn iframe_get_content_window<'s>(
     if require_iframe_id(scope, this).is_none() {
         return;
     }
-    match call_hook_iframe_content_window(scope, this.into()) {
+    match iframe_realm::get_iframe_content_window(scope, this) {
         Some(v) => rv.set(v),
         None => rv.set_null(),
     }
@@ -569,7 +568,7 @@ fn iframe_get_content_document<'s>(
     if require_iframe_id(scope, this).is_none() {
         return;
     }
-    match call_hook_iframe_content_document(scope, this.into()) {
+    match iframe_realm::get_iframe_content_document(scope, this) {
         Some(v) => rv.set(v),
         None => rv.set_null(),
     }
@@ -581,12 +580,10 @@ fn iframe_get_srcdoc<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    let Some(id) = require_iframe_id(scope, this) else {
+    if require_iframe_id(scope, this).is_none() {
         return;
-    };
-    let val = call_hook_iframe_get_srcdoc(scope, this.into())
-        .or_else(|| with_dom(scope, |dom| get_attr(dom, id, "srcdoc")).flatten())
-        .unwrap_or_default();
+    }
+    let val = iframe_realm::get_iframe_srcdoc(scope, this);
     if let Some(s) = v8_str(scope, &val) {
         rv.set(s.into());
     }
@@ -605,9 +602,7 @@ fn iframe_set_srcdoc<'s>(
         return;
     };
     set_reflected_attr(scope, this, id, "srcdoc", val.clone());
-    if let Some(s) = v8_str(scope, &val) {
-        call_hook_iframe_set_srcdoc(scope, this.into(), s.into());
-    }
+    iframe_realm::on_iframe_srcdoc_set(scope, this, &val);
 }
 
 /// Install native `HTMLTemplateElement` and `HTMLIFrameElement`

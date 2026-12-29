@@ -8,6 +8,8 @@
 mod location;
 mod location_members;
 
+pub(crate) use location::set_context_location_url;
+
 use crate::js_runtime::webidl::builder::{
     clear_global_private_map, get_or_create_global_private_map, get_private, get_prop, set_private,
     throw_dom_exception, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,

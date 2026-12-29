@@ -12,25 +12,33 @@
 pub(crate) mod arena_ops;
 pub(crate) mod attr;
 pub(crate) mod character_data;
+pub(crate) mod custom_elements;
 pub(crate) mod dataset;
 pub(crate) mod document;
 pub(crate) mod element;
 pub(crate) mod element_attrs;
 pub(crate) mod element_layout;
 pub(crate) mod element_manip;
+pub(crate) mod forms;
 pub(crate) mod fragment_shadow;
 pub(crate) mod html_element;
+pub(crate) mod html_elements;
+pub(crate) mod iframe_realm;
+pub(crate) mod mathml_xml;
 pub(crate) mod named_node_map;
 pub(crate) mod node;
 pub(crate) mod node_mutations;
 pub(crate) mod node_queries;
+pub(crate) mod spa_loader;
 pub(crate) mod svg_element;
+pub(crate) mod svg_elements;
+pub mod tag_dispatch;
 pub(crate) mod template_iframe;
 pub(crate) mod wrapper;
 
 pub use wrapper::{
     get_or_create_document, reset_for_reuse, try_node_id, try_node_id_i32, wrap_node, DomNodeState,
-    DomWrapperCache, PRIV_DOM_HOOKS, PRIV_SHADOW_HOST, PRIV_TEMPLATE_CONTENT, PRIV_WIN_DOCUMENT,
+    DomWrapperCache, PRIV_SHADOW_HOST, PRIV_TEMPLATE_CONTENT, PRIV_WIN_DOCUMENT,
 };
 
 use deno_core::v8;
@@ -63,7 +71,28 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
 
     // 5. Document -> HTMLDocument (+ canonical window.document)
     document::install(scope);
+}
 
-    // 6. Main-window one-shot JS ecosystem hook binder (never in child realms)
-    wrapper::install_dom_hooks_binder(scope);
+/// Install all Wave 8 native DOM interfaces (`272..=424`, all `[Exposed=Window]`
+/// only) in strict inheritance order: HTML elements, Forms + ValidityState,
+/// CustomElements, SVG hierarchy, MathML/XML/Parsers, and SPA loader.
+pub fn install_wave8(scope: &mut v8::PinScope, is_worker: bool) {
+    if is_worker {
+        return;
+    }
+    html_elements::install(scope);
+    forms::install(scope);
+    custom_elements::install(scope);
+    svg_elements::install(scope);
+    mathml_xml::install(scope);
+    spa_loader::install(scope);
+}
+
+/// Clear transient Wave 8 per-document state on warm reuse (`Page::reset_for_reuse`).
+pub fn reset_wave8_for_reuse(scope: &mut v8::PinScope) {
+    html_elements::reset_for_reuse(scope);
+    forms::reset_for_reuse(scope);
+    custom_elements::reset_for_reuse(scope);
+    iframe_realm::reset_for_reuse(scope);
+    spa_loader::reset_for_reuse(scope);
 }

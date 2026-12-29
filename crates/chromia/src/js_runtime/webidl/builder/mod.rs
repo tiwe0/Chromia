@@ -17,11 +17,15 @@
 //!   * `Symbol.toStringTag`: `{ writable: false, enumerable: false, configurable: true }`
 
 mod helpers;
+pub mod reflect;
 
 pub use helpers::*;
 pub(crate) use helpers::{
     try_get_opt_bool, try_get_opt_f64, try_get_opt_i32, try_get_opt_string, try_get_opt_u32,
     try_get_prop,
+};
+pub use reflect::{
+    parse_html_f64, parse_html_i32, parse_html_u32, resolve_reflected_url, ReflectAttr, ReflectKind,
 };
 
 use super::store::{InterfaceId, WebIdlStore, INTERNAL_FIELD_COUNT};

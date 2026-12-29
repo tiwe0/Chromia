@@ -9,8 +9,7 @@ use crate::dom::node::{Attribute, QualName};
 use crate::dom::NodeId;
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
-    install_transient_hook, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
-    InterfaceBuilder,
+    throw_dom_exception, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::{v8, JsRuntime};
@@ -487,42 +486,7 @@ fn indexed_enumerator<'s>(
     rv.set(arr);
 }
 
-// ---------------------------------------------------------------------------
-// Transient bootstrap factory (`__bo_make_dom_token_list`)
-// ---------------------------------------------------------------------------
-
-fn make_dom_token_list_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let node_id = if args.length() >= 1 && !args.get(0).is_undefined() {
-        let Some(raw) = args.get(0).int32_value(scope) else {
-            return;
-        };
-        if raw >= 0 {
-            raw as u32
-        } else {
-            u32::MAX
-        }
-    } else {
-        u32::MAX
-    };
-    let attr_name = if args.length() >= 2 && !args.get(1).is_undefined() {
-        let Some(s) = to_rust_string(scope, args.get(1)) else {
-            return;
-        };
-        s
-    } else {
-        "class".to_string()
-    };
-    if let Some(obj) = new_dom_token_list(scope, node_id, &attr_name) {
-        rv.set(obj.into());
-    }
-}
-
-/// Register the native `DOMTokenList` template and install its transient main-window
-/// bootstrap factory.
+/// Register the native `DOMTokenList` template.
 pub(super) fn install(scope: &mut v8::PinScope) {
     let indexed_cfg = v8::IndexedPropertyHandlerConfiguration::new()
         .getter(indexed_getter)
@@ -542,17 +506,4 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .method("toString", dtl_get_value, 0)
         .indexed_property_handler(indexed_cfg)
         .finish();
-
-    if let Some(f) = v8::Function::builder(make_dom_token_list_cb)
-        .length(2)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    {
-        install_transient_hook(
-            scope,
-            "__bo_make_dom_token_list",
-            "__bo_bind_make_dom_token_list",
-            f,
-        );
-    }
 }

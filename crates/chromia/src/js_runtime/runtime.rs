@@ -346,6 +346,7 @@ pub fn create_runtime_with_signals(
             crate::js_runtime::webidl::install_wave5(scope, false);
             crate::js_runtime::webidl::install_wave6(scope, false);
             crate::js_runtime::webidl::install_wave7(scope, false);
+            crate::js_runtime::webidl::install_wave8(scope, false);
         }
 
         const BOOTSTRAP_JS: &str = concat!(
@@ -355,11 +356,7 @@ pub fn create_runtime_with_signals(
             "\n",
             include_str!("js/instances_bootstrap.js"),
             "\n",
-            include_str!("js/dom_bootstrap.js"),
-            "\n",
             include_str!("js/window_bootstrap.js"),
-            "\n",
-            include_str!("js/spa_compat_bootstrap.js"),
         );
 
         runtime
@@ -381,6 +378,7 @@ pub fn create_runtime_with_signals(
         crate::js_runtime::webidl::install_wave5(scope, false);
         crate::js_runtime::webidl::install_wave6(scope, false);
         crate::js_runtime::webidl::install_wave7(scope, false);
+        crate::js_runtime::webidl::install_wave8(scope, false);
     }
 
     // All bootstrap scripts run with name "<anonymous>" so V8 stack
@@ -560,6 +558,7 @@ pub fn create_worker_runtime(
         crate::js_runtime::webidl::install_wave5(scope, true);
         crate::js_runtime::webidl::install_wave6(scope, true);
         crate::js_runtime::webidl::install_wave7(scope, true);
+        crate::js_runtime::webidl::install_wave8(scope, true);
     }
 
     // Every worker bootstrap script runs with name "<anonymous>"
