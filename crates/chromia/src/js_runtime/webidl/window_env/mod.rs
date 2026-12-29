@@ -19,6 +19,7 @@ mod screen_viewport;
 mod trusted_types;
 mod window_apis;
 mod window_props;
+mod window_proxy;
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
@@ -348,6 +349,7 @@ fn window_env_context_hook(scope: &mut v8::PinScope) {
         window_apis::install_doc_pip_singleton(scope);
         globals::install_window_context(scope);
         window_props::install_window_context(scope);
+        window_proxy::install_window_proxy_context(scope);
     }
     let flags = read_stealth_flags(scope);
     apply_secure_context(scope, flags.is_secure);
@@ -364,6 +366,10 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
         screen_viewport::install_templates(scope);
         window_apis::install_templates(scope);
         payments::install_templates(scope);
+        crate::js_runtime::webidl::register_cross_tab_window_msg_handler(
+            scope,
+            window_proxy::deliver_cross_tab_window_message,
+        );
     }
 
     window_env_context_hook(scope);
@@ -437,6 +443,7 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     window_apis::reset_for_reuse(scope);
     trusted_types::reset_for_reuse(scope);
     screen_viewport::reset_for_reuse(scope);
+    window_proxy::reset_for_reuse(scope);
     globals::reset_chromia_buffers(scope);
 
     let flags = read_stealth_flags(scope);

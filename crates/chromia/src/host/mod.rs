@@ -29,7 +29,8 @@ pub use crate::page_diagnostics::DiagnosticsSnapshot;
 pub use crate::page_spa::SpaWaitOptions;
 pub use crate::stealth::{self, StealthProfile};
 pub use manager::{
-    CreateInstanceRequest, InstanceHandle, InstanceInfo, InstanceManager, V8_THREAD_STACK_SIZE,
+    CreateInstanceRequest, CreateTabRequest, InstanceHandle, InstanceInfo, InstanceManager,
+    TabHandle, TabInfo, V8_THREAD_STACK_SIZE,
 };
 
 /// A `Send` snapshot of a rendered page (the `Page` itself stays on the engine
@@ -80,6 +81,10 @@ pub enum HostError {
     Timeout(String),
     #[error("operation cancelled")]
     Cancelled,
+    #[error("tab not found: {0}")]
+    TabNotFound(String),
+    #[error("max concurrent tabs reached ({0})")]
+    TooManyTabs(usize),
 }
 
 enum Cmd {

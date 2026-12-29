@@ -1,13 +1,17 @@
-//! Request and status types for [`super::InstanceManager`].
+//! Request and status types for [`super::InstanceManager`] and multi-tab
+//! [`super::InstanceHandle`] / [`super::TabHandle`].
+
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::net::geo_probe::{GeoInfo, GeoProbeConfig};
+use crate::page_spa::SpaWaitOptions;
 use crate::profile_store::PersistedState;
 use crate::stealth::generator::GeneratorConstraints;
 use crate::stealth::StealthProfile;
 
-/// Stack size (64 MiB) for every dedicated V8 instance thread, matching
+/// Stack size (64 MiB) for every dedicated V8 tab thread, matching
 /// `.cargo/config.toml` (`RUST_MIN_STACK`) and Chrome's renderer budget so
 /// V8's stack guard triggers cleanly before C-stack exhaustion.
 pub const V8_THREAD_STACK_SIZE: usize = 64 * 1024 * 1024;
@@ -48,6 +52,67 @@ pub struct CreateInstanceRequest {
     /// override the stored state on launch).
     #[serde(default)]
     pub initial_state: Option<PersistedState>,
+    /// Optional maximum concurrent open tabs for this instance's
+    /// [`crate::tab_context::SharedBrowserContext`] (clamped to `1..=64`;
+    /// defaults to [`crate::tab_context::DEFAULT_MAX_TABS`] = 32).
+    #[serde(default)]
+    pub max_tabs: Option<usize>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Request payload for opening a new tab inside a running browser instance via
+/// [`super::InstanceHandle::create_tab`] or [`super::InstanceManager::create_tab`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateTabRequest {
+    /// Optional initial URL to navigate to immediately after creating the tab.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Optional window target name (`window.name`) for named `window.open()` reuse.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Whether the newly created tab becomes the instance's active tab
+    /// (defaults to `true`).
+    #[serde(default = "default_true")]
+    pub activate: bool,
+    /// Optional navigation max iterations when `url` is provided (defaults to 3).
+    #[serde(default)]
+    pub max_iterations: Option<u8>,
+    /// Optional wall-clock navigation timeout when `url` is provided.
+    #[serde(default)]
+    pub timeout: Option<Duration>,
+    /// Optional post-navigation [`SpaWaitOptions`] when `url` is provided.
+    #[serde(default)]
+    pub wait: Option<SpaWaitOptions>,
+}
+
+impl Default for CreateTabRequest {
+    fn default() -> Self {
+        Self {
+            url: None,
+            name: None,
+            activate: true,
+            max_iterations: None,
+            timeout: None,
+            wait: None,
+        }
+    }
+}
+
+/// Read-only status snapshot of a single tab inside a browser instance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabInfo {
+    pub tab_id: String,
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub verdict: Option<String>,
+    pub name: Option<String>,
+    pub opener_tab_id: Option<String>,
+    pub active: bool,
+    pub closed: bool,
+    pub created_at: String,
 }
 
 /// Read-only status snapshot of a running browser instance.
@@ -68,10 +133,16 @@ pub struct InstanceInfo {
     pub languages: Vec<String>,
     /// Effective User-Agent string.
     pub user_agent: String,
-    /// URL of the most recently navigated page, if any.
+    /// URL of the active tab's most recently navigated page, if any.
     pub current_url: Option<String>,
-    /// Verdict of the most recently navigated page, if any.
+    /// Verdict of the active tab's most recently navigated page, if any.
     pub verdict: Option<String>,
+    /// Currently active tab ID within this instance, if any tab is open.
+    #[serde(default)]
+    pub active_tab_id: Option<String>,
+    /// Number of currently open tabs in this instance.
+    #[serde(default)]
+    pub tab_count: usize,
     /// RFC 3339 UTC timestamp when this instance was launched.
     pub created_at: String,
 }

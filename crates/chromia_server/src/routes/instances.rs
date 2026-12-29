@@ -72,6 +72,7 @@ pub async fn create_instance_impl(
         auto_calibrate_geo: req.auto_calibrate_geo,
         geo_probe,
         initial_state: req.initial_state,
+        max_tabs: req.max_tabs,
     };
 
     let info = state.instances.create_instance(engine_req).await?;
@@ -133,7 +134,7 @@ pub async fn navigate_instance_impl(
     Ok(NavigateResponse::from(snap))
 }
 
-fn build_spa_wait_options(
+pub(crate) fn build_spa_wait_options(
     wait_for_selector: Option<String>,
     wait_for_function: Option<String>,
     wait_for_network_idle_ms: Option<u64>,
@@ -194,7 +195,7 @@ fn build_spa_wait_options(
     }
 }
 
-fn resolve_nav_timeout(
+pub(crate) fn resolve_nav_timeout(
     request_timeout_ms: Option<u64>,
     default_timeout_ms: Option<u64>,
 ) -> Result<Option<Duration>, ApiError> {
@@ -434,7 +435,7 @@ fn build_geo_probe_override(
     Ok(None)
 }
 
-fn validate_http_url(raw: &str, code: &'static str) -> Result<(), ApiError> {
+pub(crate) fn validate_http_url(raw: &str, code: &'static str) -> Result<(), ApiError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(ApiError::bad_request(code, "URL cannot be empty"));

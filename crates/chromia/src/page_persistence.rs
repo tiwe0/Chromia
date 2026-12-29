@@ -9,6 +9,7 @@ use crate::net::HttpClient;
 use crate::page::Page;
 use crate::profile_store::{origin_key, PersistedState};
 use crate::stealth::StealthProfile;
+use crate::tab_context::TabContextBinding;
 use std::collections::HashMap;
 
 /// Type alias for the two-bucket (`"local"`, `"session"`) storage map carried
@@ -21,6 +22,7 @@ pub(crate) type StorageAreas = HashMap<String, HashMap<String, String>>;
 pub(crate) struct NavInitConfig {
     pub(crate) init_scripts: Vec<String>,
     pub(crate) enable_humanize: bool,
+    pub(crate) tab_binding: Option<TabContextBinding>,
 }
 
 impl NavInitConfig {
@@ -28,6 +30,7 @@ impl NavInitConfig {
         Self {
             init_scripts: Vec::new(),
             enable_humanize: true,
+            tab_binding: None,
         }
     }
 
@@ -35,7 +38,13 @@ impl NavInitConfig {
         Self {
             init_scripts,
             enable_humanize: false,
+            tab_binding: None,
         }
+    }
+
+    pub(crate) fn with_tab_binding(mut self, binding: TabContextBinding) -> Self {
+        self.tab_binding = Some(binding);
+        self
     }
 }
 

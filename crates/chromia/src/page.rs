@@ -391,7 +391,7 @@ async fn scrub_cookie_collision(url: &str, client: &crate::net::HttpClient) {
 /// ```
 pub struct Page {
     // Children hold V8 isolates created after parent — must drop first
-    children: Vec<iframe::ChildIframe>,
+    pub(crate) children: Vec<iframe::ChildIframe>,
     pub(crate) event_loop: BrowserEventLoop,
     pub(crate) url: String,
     /// Registered [`crate::ChallengeSolver`]s. `Page::navigate` registers
@@ -401,7 +401,7 @@ pub struct Page {
     /// construction also leave this empty (those paths don't run the
     /// challenge loop). The list is only consulted inside the navigate
     /// iteration.
-    solvers: std::sync::Arc<[std::sync::Arc<dyn crate::ChallengeSolver>]>,
+    pub(crate) solvers: std::sync::Arc<[std::sync::Arc<dyn crate::ChallengeSolver>]>,
     /// Preserved multi-origin `localStorage` and `IndexedDB` state carried from
     /// initial or imported [`crate::profile_store::PersistedState`] so
     /// [`Page::export_persisted_state`] merges the live origin without dropping
@@ -925,6 +925,7 @@ impl Page {
     /// Evaluate arbitrary JavaScript and return the result as a string.
     pub fn evaluate(&mut self, js: &str) -> Result<String, deno_core::error::AnyError> {
         crate::js_runtime::module_loader::set_document_url(&self.url);
+        self.event_loop.runtime_mut().drain_cross_tab_events();
         self.event_loop.execute_script(js)
     }
 
@@ -3602,17 +3603,16 @@ impl Page {
 
         let runtime = BrowserJsRuntime::with_options(
             dom,
-            BrowserRuntimeOptions {
-                stealth_profile: Some(profile.clone()),
+            crate::tab_context::PageRuntimeBuild {
+                url,
+                profile,
                 stylesheets,
-                init_scripts: init_cfg.init_scripts.clone(),
                 storage,
                 indexed_db,
-                http_client: Some(client.clone()),
-                is_secure_context: is_secure_url(url),
-                enable_humanize: init_cfg.enable_humanize,
-                ..Default::default()
-            },
+                client,
+                init_cfg,
+            }
+            .into_options(),
         );
         let mut event_loop = BrowserEventLoop::new(runtime);
         mark!("BrowserJsRuntime::with_options (V8 isolate + bootstrap)");

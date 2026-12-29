@@ -15,6 +15,7 @@ use axum::response::{IntoResponse, Response};
 const INDEX_HTML: &str = include_str!("assets/index.html");
 const STYLES_CSS: &str = include_str!("assets/styles.css");
 const APP_JS: &str = include_str!("assets/app.js");
+const TABS_JS: &str = include_str!("assets/tabs.js");
 const INSPECTOR_JS: &str = include_str!("assets/inspector.js");
 const PREVIEW_JS: &str = include_str!("assets/preview.js");
 const LOGO_PNG: &[u8] = include_bytes!("assets/logo.png");
@@ -46,6 +47,7 @@ pub async fn serve_asset(Path(file): Path<String>) -> Result<Response, ApiError>
     let (content_type, body): (&'static str, &'static [u8]) = match file.as_str() {
         "styles.css" => ("text/css; charset=utf-8", STYLES_CSS.as_bytes()),
         "app.js" => ("application/javascript; charset=utf-8", APP_JS.as_bytes()),
+        "tabs.js" => ("application/javascript; charset=utf-8", TABS_JS.as_bytes()),
         "inspector.js" => (
             "application/javascript; charset=utf-8",
             INSPECTOR_JS.as_bytes(),

@@ -5,7 +5,8 @@
 //! - `WebSocket` (backed by `op_ws_connect`/`op_ws_send`/`op_ws_recv`/`op_ws_close`)
 //! - `EventSource` (backed by `op_sse_connect`/`op_sse_recv`/`op_sse_close`)
 //! - `BroadcastChannel` (same-origin structured-clone async delivery via
-//!   `webidl::clone_encoding`)
+//!   `webidl::clone_encoding`, with live cross-tab fan-out when bound to a
+//!   [`crate::tab_context::SharedBrowserContext`])
 //!
 //! Safety & GC invariants:
 //! - Zero `unsafe`, zero `#[allow(`, zero instance-held `v8::Global` cycles.

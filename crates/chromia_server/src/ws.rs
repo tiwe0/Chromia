@@ -7,12 +7,15 @@
 
 use crate::error::{ApiError, ErrorDetail};
 use crate::routes::{
-    create_instance_impl, destroy_instance_impl, evaluate_instance_impl,
-    export_instance_state_impl, get_instance_impl, import_instance_state_impl, list_instances_impl,
-    navigate_instance_impl, query_instance_impl, save_instance_state_impl,
+    activate_tab_impl, close_tab_impl, create_instance_impl, create_tab_impl,
+    destroy_instance_impl, evaluate_instance_impl, evaluate_tab_impl, export_instance_state_impl,
+    get_instance_impl, get_tab_impl, import_instance_state_impl, list_instances_impl,
+    list_tabs_impl, navigate_instance_impl, navigate_tab_impl, query_instance_impl, query_tab_impl,
+    save_instance_state_impl,
 };
 use crate::types::{
-    CreateInstanceApiRequest, EvaluateRequest, NavigateRequest, QueryRequest, WsRequest, WsResponse,
+    CreateInstanceApiRequest, CreateTabApiRequest, EvaluateRequest, NavigateRequest, QueryRequest,
+    WsRequest, WsResponse,
 };
 use crate::{AppState, SERVER_VERSION};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -269,12 +272,143 @@ async fn execute_method(
             to_json_value(resp)
         }
 
+        "tab.list" => {
+            let p: InstanceIdParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let resp = list_tabs_impl(state, &inst_id).await?;
+            to_json_value(resp)
+        }
+
+        "tab.create" => {
+            let p: WsCreateTabParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let view = create_tab_impl(
+                state,
+                &inst_id,
+                CreateTabApiRequest {
+                    url: p.url,
+                    name: p.name,
+                    activate: p.activate,
+                    max_iterations: p.max_iterations,
+                    timeout_ms: p.timeout_ms,
+                    wait_for_selector: p.wait_for_selector,
+                    wait_for_function: p.wait_for_function,
+                    wait_for_network_idle_ms: p.wait_for_network_idle_ms,
+                },
+            )
+            .await?;
+            to_json_value(view)
+        }
+
+        "tab.info" => {
+            let p: WsTabIdParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let tab_id = require_tab_id(p.tab_id.as_deref())?;
+            let view = get_tab_impl(state, &inst_id, &tab_id).await?;
+            to_json_value(view)
+        }
+
+        "tab.activate" => {
+            let p: WsTabIdParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let tab_id = require_tab_id(p.tab_id.as_deref())?;
+            let view = activate_tab_impl(state, &inst_id, &tab_id).await?;
+            to_json_value(view)
+        }
+
+        "tab.close" => {
+            let p: WsTabIdParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let tab_id = require_tab_id(p.tab_id.as_deref())?;
+            let resp = close_tab_impl(state, &inst_id, &tab_id).await?;
+            to_json_value(resp)
+        }
+
+        "tab.navigate" => {
+            let p: WsTabNavigateParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let tab_id = require_tab_id(p.tab_id.as_deref())?;
+            let resp = navigate_tab_impl(
+                state,
+                &inst_id,
+                &tab_id,
+                NavigateRequest {
+                    url: p.url,
+                    max_iterations: p.max_iterations,
+                    timeout_ms: p.timeout_ms,
+                    wait_for_selector: p.wait_for_selector,
+                    wait_for_function: p.wait_for_function,
+                    wait_for_network_idle_ms: p.wait_for_network_idle_ms,
+                },
+            )
+            .await?;
+            to_json_value(resp)
+        }
+
+        "tab.evaluate" => {
+            let p: WsTabEvaluateParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let tab_id = require_tab_id(p.tab_id.as_deref())?;
+            let resp = evaluate_tab_impl(
+                state,
+                &inst_id,
+                &tab_id,
+                EvaluateRequest { script: p.script },
+            )
+            .await?;
+            to_json_value(resp)
+        }
+
+        "tab.query" => {
+            let p: WsTabQueryParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let tab_id = require_tab_id(p.tab_id.as_deref())?;
+            let resp = query_tab_impl(
+                state,
+                &inst_id,
+                &tab_id,
+                QueryRequest {
+                    selector: p.selector,
+                },
+            )
+            .await?;
+            to_json_value(resp)
+        }
+
         #[cfg(feature = "debug")]
         "debug.diagnostics" => {
             let p: WsDiagnosticsParams = parse_params(params)?;
             let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
-            let snap =
-                crate::routes::debug::get_diagnostics_impl(state, &inst_id, p.max_boxes).await?;
+            let tab_id = p.tab_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let snap = match tab_id {
+                Some(tid) => {
+                    crate::routes::debug::get_tab_diagnostics_impl(
+                        state,
+                        &inst_id,
+                        tid,
+                        p.max_boxes,
+                    )
+                    .await?
+                }
+                None => {
+                    crate::routes::debug::get_diagnostics_impl(state, &inst_id, p.max_boxes).await?
+                }
+            };
+            to_json_value(snap)
+        }
+
+        #[cfg(feature = "debug")]
+        "tab.diagnostics" => {
+            let p: WsDiagnosticsParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let tab_id = require_tab_id(p.tab_id.as_deref())?;
+            let snap = crate::routes::debug::get_tab_diagnostics_impl(
+                state,
+                &inst_id,
+                &tab_id,
+                p.max_boxes,
+            )
+            .await?;
             to_json_value(snap)
         }
 
@@ -318,10 +452,91 @@ fn resolve_instance_id(
     }
 }
 
+fn require_tab_id(tab_id: Option<&str>) -> Result<String, ApiError> {
+    tab_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            ApiError::bad_request("missing_tab_id", "missing required 'tab_id' parameter")
+        })
+}
+
+fn default_tab_activate() -> bool {
+    true
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct InstanceIdParams {
     #[serde(default, alias = "id")]
     instance_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct WsTabIdParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(default)]
+    tab_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsCreateTabParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default = "default_tab_activate")]
+    activate: bool,
+    #[serde(default)]
+    max_iterations: Option<u8>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    wait_for_selector: Option<String>,
+    #[serde(default)]
+    wait_for_function: Option<String>,
+    #[serde(default)]
+    wait_for_network_idle_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsTabNavigateParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(default)]
+    tab_id: Option<String>,
+    url: String,
+    #[serde(default)]
+    max_iterations: Option<u8>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    wait_for_selector: Option<String>,
+    #[serde(default)]
+    wait_for_function: Option<String>,
+    #[serde(default)]
+    wait_for_network_idle_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsTabEvaluateParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(default)]
+    tab_id: Option<String>,
+    script: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsTabQueryParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(default)]
+    tab_id: Option<String>,
+    selector: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -369,6 +584,8 @@ struct WsDiagnosticsParams {
     #[serde(default, alias = "id")]
     instance_id: Option<String>,
     #[serde(default)]
+    tab_id: Option<String>,
+    #[serde(default)]
     max_boxes: Option<usize>,
 }
 
@@ -402,5 +619,13 @@ mod tests {
         assert_eq!(resolve_instance_id(None, Some("x")).unwrap(), "x");
         assert!(resolve_instance_id(None, None).is_err());
         assert!(resolve_instance_id(None, Some("   ")).is_err());
+    }
+
+    #[test]
+    fn require_tab_id_trims_and_rejects_empty() {
+        assert_eq!(require_tab_id(Some(" tab-2 ")).unwrap(), "tab-2");
+        assert!(require_tab_id(None).is_err());
+        assert!(require_tab_id(Some("")).is_err());
+        assert!(require_tab_id(Some("   ")).is_err());
     }
 }

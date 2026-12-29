@@ -131,6 +131,17 @@
           </dl>
         </section>
 
+        <!-- Multi-tab bar for the selected instance -->
+        <section id="tab-bar-section" class="card tab-bar-shell" aria-label="Browser tabs">
+          <div class="tab-bar-header inline-row">
+            <span class="tab-bar-label">
+              Tabs <span id="tabs-count" class="count-pill">0</span>
+            </span>
+            <div id="browser-tab-list" class="browser-tab-list" role="tablist" aria-label="Open browser tabs"></div>
+            <button type="button" id="btn-new-tab" class="btn btn-sm" title="Open a new tab in this browser context">+ New Tab</button>
+          </div>
+        </section>
+
         <!-- URL navigation bar -->
         <form id="nav-form" class="card nav-bar inline-row gap-sm">
           <div class="nav-url-field">

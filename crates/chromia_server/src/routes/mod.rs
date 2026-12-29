@@ -6,9 +6,11 @@ pub mod instances;
 pub mod profiles;
 #[cfg(feature = "debug")]
 pub mod sanitize;
+pub mod tabs;
 
 pub use instances::*;
 pub use profiles::*;
+pub use tabs::*;
 
 use crate::error::{redact_proxy_urls_in_text, ApiError, ApiJson};
 use crate::types::HealthResponse;

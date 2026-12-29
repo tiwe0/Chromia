@@ -1,7 +1,7 @@
 //! Versioned JSON request and response DTOs for REST and WebSocket endpoints.
 
-use crate::error::{redact_optional_proxy, ErrorDetail};
-use chromia::host::{InstanceInfo, PageSnapshot};
+use crate::error::{redact_optional_proxy, redact_proxy_urls_in_text, ErrorDetail};
+use chromia::host::{InstanceInfo, PageSnapshot, TabInfo};
 use chromia::net::geo_probe::GeoInfo;
 use chromia::profile_store::{PersistedState, ProfileConfig};
 use chromia::stealth::generator::GeneratorConstraints;
@@ -155,6 +155,8 @@ pub struct CreateInstanceApiRequest {
     pub geo_probe_endpoints: Option<Vec<String>>,
     #[serde(default)]
     pub initial_state: Option<PersistedState>,
+    #[serde(default)]
+    pub max_tabs: Option<usize>,
 }
 
 /// API representation of a running browser instance (proxy credentials always redacted).
@@ -170,6 +172,10 @@ pub struct InstanceView {
     pub user_agent: String,
     pub current_url: Option<String>,
     pub verdict: Option<String>,
+    #[serde(default)]
+    pub active_tab_id: Option<String>,
+    #[serde(default)]
+    pub tab_count: usize,
     pub created_at: String,
 }
 
@@ -187,9 +193,98 @@ impl From<InstanceInfo> for InstanceView {
             user_agent: info.user_agent,
             current_url: info.current_url,
             verdict: info.verdict,
+            active_tab_id: info.active_tab_id,
+            tab_count: info.tab_count,
             created_at: info.created_at,
         }
     }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Request body for `POST /api/v1/instances/{id}/tabs` and WebSocket `tab.create`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateTabApiRequest {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default = "default_true")]
+    pub activate: bool,
+    #[serde(default)]
+    pub max_iterations: Option<u8>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub wait_for_selector: Option<String>,
+    #[serde(default)]
+    pub wait_for_function: Option<String>,
+    #[serde(default)]
+    pub wait_for_network_idle_ms: Option<u64>,
+}
+
+impl Default for CreateTabApiRequest {
+    fn default() -> Self {
+        Self {
+            url: None,
+            name: None,
+            activate: true,
+            max_iterations: None,
+            timeout_ms: None,
+            wait_for_selector: None,
+            wait_for_function: None,
+            wait_for_network_idle_ms: None,
+        }
+    }
+}
+
+/// API representation of a single browser tab inside an instance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabView {
+    pub tab_id: String,
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub verdict: Option<String>,
+    pub name: Option<String>,
+    pub opener_tab_id: Option<String>,
+    pub active: bool,
+    pub closed: bool,
+    pub created_at: String,
+}
+
+impl From<TabInfo> for TabView {
+    fn from(info: TabInfo) -> Self {
+        Self {
+            tab_id: info.tab_id,
+            url: info.url.map(|u| redact_proxy_urls_in_text(&u)),
+            title: info.title,
+            verdict: info.verdict,
+            name: info.name,
+            opener_tab_id: info.opener_tab_id,
+            active: info.active,
+            closed: info.closed,
+            created_at: info.created_at,
+        }
+    }
+}
+
+/// Response body for `GET /api/v1/instances/{id}/tabs` and WebSocket `tab.list`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TabListResponse {
+    pub instance_id: String,
+    pub active_tab_id: Option<String>,
+    pub tabs: Vec<TabView>,
+    pub total: usize,
+}
+
+/// Response body for `DELETE /api/v1/instances/{id}/tabs/{tab_id}` and WebSocket `tab.close`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloseTabResponse {
+    pub closed: bool,
+    pub instance_id: String,
+    pub tab_id: String,
 }
 
 /// Response body for `GET /api/v1/instances` and WebSocket `instance.list`.

@@ -27,7 +27,9 @@ use crate::js_runtime::webidl::builder::{
     throw_dom_exception, throw_type_error, to_rust_string, v8_str, InterfaceBuilder,
 };
 use crate::js_runtime::webidl::clone_encoding::{deserialize_from_bytes, serialize_to_bytes};
+use crate::js_runtime::webidl::events;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::tab_context::TabContextBinding;
 
 const PRIV_BC_ONMESSAGE: &str = "__bo_bc_onmessage__";
 const PRIV_BC_ONMESSAGEERROR: &str = "__bo_bc_onmessageerror__";
@@ -212,6 +214,106 @@ fn deliver_bc_message_cb<'s>(
     fire_message_event(scope, peer_obj, "message", data, &origin, "");
 }
 
+fn dispatch_trusted_bc_message(
+    scope: &mut v8::PinScope,
+    target: v8::Local<v8::Object>,
+    event_type: &str,
+    data: v8::Local<v8::Value>,
+    origin: &str,
+) {
+    let Some(ctor) = WebIdlStore::get_constructor(scope, InterfaceId::MessageEvent) else {
+        return;
+    };
+    let Some(et) = v8_str(scope, event_type) else {
+        return;
+    };
+    let init = v8::Object::new(scope);
+    if let Some(k) = v8_str(scope, "data") {
+        let _ = init.set(scope, k.into(), data);
+    }
+    if let (Some(k), Some(v)) = (v8_str(scope, "origin"), v8_str(scope, origin)) {
+        let _ = init.set(scope, k.into(), v.into());
+    }
+    v8::tc_scope!(let tc, scope);
+    if let Some(ev_obj) = ctor.new_instance(tc, &[et.into(), init.into()]) {
+        let _ = events::mark_event_trusted(tc, ev_obj.into());
+        let _ = events::dispatch_event_on(tc, target, ev_obj);
+    }
+}
+
+/// Deliver an incoming cross-tab `BroadcastChannel` message (`CrossTabEvent::BroadcastMessage`)
+/// to every open same-origin channel in this isolate matching `channel_name`.
+pub(crate) fn deliver_cross_tab_broadcast(
+    scope: &mut v8::PinScope,
+    origin: &str,
+    channel_name: &str,
+    payload: &[u8],
+) {
+    if origin.is_empty() || origin == "null" {
+        return;
+    }
+    // Guard against in-flight messages arriving after a cross-origin navigation.
+    if current_origin(scope) != origin {
+        return;
+    }
+    let cur_gen = current_generation(scope);
+    let mut live_peers: Vec<v8::Local<v8::Object>> = Vec::new();
+    if let Some(reg_rc) = WebIdlStore::try_clone_module_rc::<NetApisRegistry>(scope) {
+        let mut dead_ids: Vec<u64> = Vec::new();
+        {
+            let reg = reg_rc.borrow();
+            for (&pid, entry) in &reg.bc_peers {
+                match entry.weak.to_local(scope) {
+                    Some(obj) => {
+                        if entry.name == channel_name && entry.origin == origin {
+                            live_peers.push(obj);
+                        }
+                    }
+                    None => dead_ids.push(pid),
+                }
+            }
+        }
+        if !dead_ids.is_empty() {
+            let mut reg = reg_rc.borrow_mut();
+            for pid in dead_ids {
+                reg.bc_peers.remove(&pid);
+            }
+        }
+    }
+
+    for peer in live_peers {
+        let active = WebIdlStore::clone_rc::<BroadcastChannelState>(
+            scope,
+            peer.into(),
+            InterfaceId::BroadcastChannel,
+        )
+        .is_some_and(|p_rc| {
+            let st = p_rc.borrow();
+            !st.closed && st.generation == cur_gen
+        });
+        if !active {
+            continue;
+        }
+        let delivered = {
+            v8::tc_scope!(let tc, scope);
+            if let Some(cloned) = deserialize_from_bytes(tc, payload) {
+                if !tc.has_caught() {
+                    dispatch_trusted_bc_message(tc, peer, "message", cloned, origin);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if !delivered {
+            let null_v: v8::Local<v8::Value> = v8::null(scope).into();
+            dispatch_trusted_bc_message(scope, peer, "messageerror", null_v, origin);
+        }
+    }
+}
+
 fn bc_post_message<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -300,6 +402,24 @@ fn bc_post_message<'s>(
             schedule_macrotask(scope, cb, 0);
         }
     }
+
+    // Cross-tab fan-out via SharedBrowserContext (opaque "null"/empty origins
+    // never broadcast across tabs per HTML §9.6).
+    if !origin.is_empty() && origin != "null" {
+        let binding = {
+            let op_state_rc = deno_core::JsRuntime::op_state_from(scope);
+            let op_state = op_state_rc.borrow();
+            op_state.try_borrow::<TabContextBinding>().cloned()
+        };
+        if let Some(binding) = binding {
+            binding.context.broadcast_channel_message(
+                &binding.tab_id,
+                &origin,
+                &name,
+                serialized_bytes,
+            );
+        }
+    }
 }
 
 fn bc_close<'s>(
@@ -349,4 +469,8 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .method("postMessage", bc_post_message, 1)
         .method("close", bc_close, 0)
         .finish();
+    crate::js_runtime::webidl::register_cross_tab_broadcast_handler(
+        scope,
+        deliver_cross_tab_broadcast,
+    );
 }

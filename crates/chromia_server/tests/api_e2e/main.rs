@@ -21,6 +21,8 @@
 //!    cancelling an in-flight stalled navigation.
 //! 5. SPA hydration wait primitives (`wait_for_selector`, `wait_for_function`,
 //!    `wait_for_network_idle_ms`) over REST and WebSocket, validation, and timeout recovery.
+//! 6. Multi-tab `BrowserContext` REST (`/tabs`), WebSocket (`tab.*`), shared storage/cookie
+//!    isolation, capacity guards (`429 too_many_tabs`), and debug tab-scoped inspection.
 
 mod auth_tests;
 #[cfg(feature = "debug")]
@@ -28,5 +30,6 @@ mod debug_tests;
 mod fixtures;
 mod rest_tests;
 mod spa_tests;
+mod tab_tests;
 mod timeout_tests;
 mod ws_tests;

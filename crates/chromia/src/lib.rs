@@ -18,6 +18,7 @@ pub mod net;
 pub mod profile_store;
 pub mod protocol;
 pub mod stealth;
+pub mod tab_context;
 pub mod workers;
 
 pub mod challenge;
@@ -48,4 +49,8 @@ pub use pool::PagePool;
 pub use profile_store::{
     FsProfileStore, PersistedCookie, PersistedState, ProfileBundle, ProfileConfig,
     ProfileStorageBackend, ProfileStoreError,
+};
+pub use tab_context::{
+    CrossTabEvent, SharedBrowserContext, TabContextBinding, TabHostCallbacks, TabId, TabInbox,
+    WindowOpenRequest, DEFAULT_MAX_TABS,
 };

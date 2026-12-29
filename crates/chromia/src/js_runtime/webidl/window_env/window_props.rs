@@ -4,6 +4,7 @@
 //! macOS `ApplePaySession`).
 
 use super::payments::install_apple_pay_session;
+use super::window_proxy;
 use super::{
     define_global_accessor, define_global_fn, define_global_getter, get_scroll_xy,
     read_profile_f64, read_profile_i32, read_stealth_flags, set_method, set_scroll_xy,
@@ -175,19 +176,41 @@ fn win_str_slot_set(scope: &mut v8::PinScope, slot: &str, val: v8::Local<v8::Val
 }
 
 fn win_name_get<'s>(
-    s: &mut v8::PinScope<'s, '_>,
+    scope: &mut v8::PinScope<'s, '_>,
     _a: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue,
+    mut rv: v8::ReturnValue,
 ) {
-    win_str_slot_get(s, PRIV_WIN_NAME, rv);
+    let global = scope.get_current_context().global(scope);
+    if let Some(v) = get_private(scope, global, PRIV_WIN_NAME).filter(|v| v.is_string()) {
+        rv.set(v);
+        return;
+    }
+    let name = window_proxy::current_tab_binding(scope)
+        .and_then(|b| b.context.get_inbox(&b.tab_id))
+        .map(|i| i.name())
+        .unwrap_or_default();
+    if let Some(s) = v8_str(scope, &name) {
+        rv.set(s.into());
+    }
 }
+
 fn win_name_set<'s>(
-    s: &mut v8::PinScope<'s, '_>,
+    scope: &mut v8::PinScope<'s, '_>,
     a: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    win_str_slot_set(s, PRIV_WIN_NAME, a.get(0));
+    let Some(val) = to_rust_string(scope, a.get(0)) else {
+        return;
+    };
+    if let Some(s) = v8_str(scope, &val) {
+        let global = scope.get_current_context().global(scope);
+        set_private(scope, global, PRIV_WIN_NAME, s.into());
+    }
+    if let Some(binding) = window_proxy::current_tab_binding(scope) {
+        binding.context.set_tab_name(&binding.tab_id, &val);
+    }
 }
+
 fn win_status_get<'s>(
     s: &mut v8::PinScope<'s, '_>,
     _a: v8::FunctionCallbackArguments<'s>,
@@ -379,8 +402,12 @@ fn post_message_dispatch_cb<'s>(
 fn win_post_message_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
+    rv: v8::ReturnValue,
 ) {
+    if window_proxy::is_window_proxy(scope, args.this()) {
+        window_proxy::wp_post_message(scope, args, rv);
+        return;
+    }
     let msg = args.get(0);
     let (target_origin, transfer_val) = if args.length() >= 2 && args.get(1).is_object() {
         let Ok(obj) = v8::Local::<v8::Object>::try_from(args.get(1)) else {
@@ -619,9 +646,15 @@ pub(super) fn install_window_context(scope: &mut v8::PinScope) {
     define_global_accessor(scope, "self", win_self_get, win_noop, true);
     define_global_accessor(scope, "frames", win_self_get, win_noop, true);
     define_global_accessor(scope, "parent", win_parent_get, win_noop, true);
-    define_global_accessor(scope, "opener", win_null, win_noop, true);
+    define_global_accessor(
+        scope,
+        "opener",
+        window_proxy::win_opener_get,
+        window_proxy::win_opener_set,
+        true,
+    );
     define_global_getter(scope, "frameElement", win_frame_element_get, true);
-    define_global_getter(scope, "closed", win_false, true);
+    define_global_getter(scope, "closed", window_proxy::win_closed_get, true);
     define_global_getter(scope, "credentialless", win_false, true);
     define_global_getter(scope, "originAgentCluster", win_false, true);
     define_global_getter(scope, "fence", win_null, true);
@@ -658,9 +691,9 @@ pub(super) fn install_window_context(scope: &mut v8::PinScope) {
     define_global_fn(scope, "scrollTo", 0, win_scroll_to_cb);
     define_global_fn(scope, "scroll", 0, win_scroll_cb);
     define_global_fn(scope, "scrollBy", 0, win_scroll_by_cb);
-    define_global_fn(scope, "open", 0, win_null);
-    define_global_fn(scope, "close", 0, win_noop);
-    define_global_fn(scope, "focus", 0, win_noop);
+    define_global_fn(scope, "open", 0, window_proxy::win_open_cb);
+    define_global_fn(scope, "close", 0, window_proxy::win_close_cb);
+    define_global_fn(scope, "focus", 0, window_proxy::win_focus_cb);
     define_global_fn(scope, "blur", 0, win_noop);
     define_global_fn(scope, "alert", 0, win_noop);
     define_global_fn(scope, "confirm", 0, win_true);

@@ -17,6 +17,7 @@ import {
   wireThemeSwitcher,
 } from './inspector.js';
 import { createPreviewController } from './preview.js';
+import { createTabsController } from './tabs.js';
 
 const TOKEN_KEY = 'chromia_bearer_token';
 const THEME_KEY = 'chromia_theme';
@@ -140,7 +141,7 @@ async function apiFetch(path, options = {}) {
 }
 
 /** Invokes the WebSocket `debug.diagnostics` RPC over `/ws` (auth via `?token=`). */
-function fetchDiagnosticsViaWs(instanceId, maxBoxes) {
+function fetchDiagnosticsViaWs(instanceId, tabId, maxBoxes) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(buildWsUrl('/ws'));
     const reqId = `diag-${Date.now()}`;
@@ -155,7 +156,9 @@ function fetchDiagnosticsViaWs(instanceId, maxBoxes) {
     const timer = setTimeout(() => finish(reject, new Error('WebSocket diagnostics timed out')), 10000);
 
     ws.addEventListener('open', () => {
-      ws.send(JSON.stringify({ id: reqId, method: 'debug.diagnostics', params: { instance_id: instanceId, max_boxes: maxBoxes } }));
+      const params = { instance_id: instanceId, max_boxes: maxBoxes };
+      if (tabId) params.tab_id = tabId;
+      ws.send(JSON.stringify({ id: reqId, method: 'debug.diagnostics', params }));
     });
     ws.addEventListener('message', (event) => {
       try {
@@ -187,6 +190,16 @@ const preview = createPreviewController({
   onReloadPreview: () => loadSelectedPreview(),
   onMaxBoxesChange: () => loadSelectedDiagnostics(false),
 });
+const tabsCtrl = createTabsController({
+  apiFetch,
+  notify,
+  runAction,
+  onTabChanged: async (tab) => {
+    syncNavUrl(tab?.url || '', true);
+    await loadInstances();
+    if (state.selectedId) await loadSelectedTelemetry();
+  },
+});
 
 /* ============================================================================
    Health, Sidebar Rendering & Telemetry Synchronization
@@ -194,10 +207,18 @@ const preview = createPreviewController({
 
 const instIdOf = (inst) => inst?.id ?? inst?.instance_id;
 const instUrl = (id, suffix = '') => `/api/v1/instances/${encodeURIComponent(id)}${suffix}`;
+const activeTabUrl = (id, suffix = '') => tabsCtrl.tabUrl(id, suffix);
 const getSelected = () => state.instances.find((inst) => instIdOf(inst) === state.selectedId) || null;
+
+function syncNavUrl(url, force = false) {
+  const input = $('nav-url');
+  if (!input) return;
+  if (force || document.activeElement !== input) input.value = url || '';
+}
 
 function clearSelected() {
   state.selectedId = null;
+  tabsCtrl.clear();
   inspector.clear(null);
   preview.clear();
 }
@@ -267,7 +288,7 @@ function renderInstances() {
       titleNode: selectBtn,
       badgeNode: buildVerdictPill(inst.verdict),
       metaLines: [
-        [`profile: ${inst.profile_id || 'ephemeral'}`, true],
+        [`profile: ${inst.profile_id || 'ephemeral'}${inst.tab_count ? ` · ${inst.tab_count} tab${inst.tab_count === 1 ? '' : 's'}` : ''}`, true],
         [inst.proxy ? `proxy: ${inst.proxy}` : '', true],
         [[inst.timezone, inst.language].filter(Boolean).join(' · '), true],
         [inst.geo ? `geo: ${formatGeo(inst.geo)}` : '', true],
@@ -297,7 +318,8 @@ function renderSelectedBanner() {
   $('ws-inst-locale').textContent = [inst.timezone, inst.language].filter(Boolean).join(' · ') || '—';
   $('ws-inst-ua').textContent = inst.user_agent || '—';
   $('ws-inst-ua').title = inst.user_agent || '';
-  if (inst.current_url && document.activeElement !== $('nav-url')) $('nav-url').value = inst.current_url;
+  const activeUrl = tabsCtrl.getActiveTab()?.url || inst.current_url || '';
+  if (activeUrl) syncNavUrl(activeUrl, false);
 }
 
 const loadProfiles = () => runAction('Failed to load profiles', async () => {
@@ -321,16 +343,17 @@ async function loadSelectedDiagnostics(viaWs = false) {
   const inst = getSelected();
   if (!inst) return;
   const id = instIdOf(inst);
+  const tabId = tabsCtrl.getActiveTabId();
   const seq = ++state.reqSeq.diag;
   const maxBoxes = preview.getMaxBoxes();
   await runAction('Diagnostics error', async () => {
     const diag = viaWs
-      ? await fetchDiagnosticsViaWs(id, maxBoxes)
-      : await apiFetch(instUrl(id, `/diagnostics?max_boxes=${maxBoxes}`));
+      ? await fetchDiagnosticsViaWs(id, tabId, maxBoxes)
+      : await apiFetch(activeTabUrl(id, `/diagnostics?max_boxes=${maxBoxes}`));
     if (!isCurrentReq(id, 'diag', seq)) return;
     inspector.setDiagnostics(diag);
     preview.setLayoutData(diag.layout_boxes, diag.viewport);
-    if (viaWs) notify('Diagnostics refreshed over WebSocket (/ws).', 'ok');
+    if (viaWs) notify(`Diagnostics refreshed over WebSocket (/ws)${tabId ? ` for ${tabId}` : ''}.`, 'ok');
   }, {
     onNoPage: () => {
       if (!isCurrentReq(id, 'diag', seq)) return;
@@ -358,7 +381,7 @@ async function loadSelectedPreview() {
   const id = instIdOf(inst);
   const seq = ++state.reqSeq.preview;
   await runAction('Failed to load preview', async () => {
-    const data = await apiFetch(instUrl(id, '/preview'));
+    const data = await apiFetch(activeTabUrl(id, '/preview'));
     if (!isCurrentReq(id, 'preview', seq)) return;
     preview.setPreview(data);
   }, {
@@ -375,13 +398,21 @@ async function selectInstance(id) {
   state.selectedId = id;
   renderInstances();
   renderSelectedBanner();
-  $('nav-url').value = getSelected()?.current_url || '';
+  const activeTab = await tabsCtrl.loadTabs(id);
+  if (state.selectedId !== id) return;
+  syncNavUrl(activeTab?.url || getSelected()?.current_url || '', true);
   await loadSelectedTelemetry();
 }
 
 const refreshAll = () => runAction('Refresh failed', async () => {
   await Promise.all([loadHealth(), loadProfiles(), loadInstances()]);
-  if (state.selectedId) await loadSelectedTelemetry();
+  if (state.selectedId) {
+    const activeTab = await tabsCtrl.loadTabs(state.selectedId);
+    if (state.selectedId) {
+      syncNavUrl(activeTab?.url || getSelected()?.current_url || '', false);
+      await loadSelectedTelemetry();
+    }
+  }
 });
 
 /* ============================================================================
@@ -405,8 +436,10 @@ const deleteProfile = (profileId) => runAction('Delete profile failed', async ()
 const destroyInstance = (instanceId) => runAction('Destroy failed', async () => {
   const res = await apiFetch(instUrl(instanceId, '?save_state=true'), { method: 'DELETE' });
   notify(`Destroyed instance ${instanceId}${res.state_saved ? ' (state saved to profile)' : ''}.`, 'ok');
-  if (state.selectedId === instanceId) clearSelected();
+  const prevSelected = state.selectedId;
+  if (prevSelected === instanceId) clearSelected();
   await Promise.all([loadHealth(), loadInstances()]);
+  if (state.selectedId && state.selectedId !== prevSelected) await selectInstance(state.selectedId);
 });
 
 /** Validates and constructs the `POST /api/v1/profiles` JSON request body. */
@@ -508,10 +541,13 @@ async function handleNavigate(event) {
 
   $('btn-navigate').disabled = true;
   await runAction('Navigation failed', async () => {
-    const snap = await apiFetch(instUrl(id, '/navigate'), { method: 'POST', body: JSON.stringify(body) });
+    const snap = await apiFetch(activeTabUrl(id, '/navigate'), { method: 'POST', body: JSON.stringify(body) });
     notify(`Navigated to ${snap.url} (${snap.verdict}).`, 'ok');
-    await loadInstances();
-    if (state.selectedId === id) await loadSelectedTelemetry();
+    await Promise.all([loadInstances(), tabsCtrl.loadTabs(id)]);
+    if (state.selectedId === id) {
+      syncNavUrl(tabsCtrl.getActiveTab()?.url || snap.url, false);
+      await loadSelectedTelemetry();
+    }
   });
   $('btn-navigate').disabled = false;
 }
@@ -546,10 +582,11 @@ async function runReplExpression() {
   input.value = '';
 
   await runAction('Evaluate failed', async () => {
-    const res = await apiFetch(instUrl(id, '/evaluate'), { method: 'POST', body: JSON.stringify({ script }) });
+    const res = await apiFetch(activeTabUrl(id, '/evaluate'), { method: 'POST', body: JSON.stringify({ script }) });
     if (state.selectedId !== id) return;
     appendReplEntry(script, String(res.result ?? ''), false);
-    await loadSelectedDiagnostics(false);
+    await tabsCtrl.loadTabs(id);
+    if (state.selectedId === id) await loadSelectedDiagnostics(false);
   }, { onError: (err) => { if (state.selectedId === id) appendReplEntry(script, err.message, true); } });
 }
 
@@ -606,7 +643,10 @@ function init() {
   on('btn-empty-quick-launch', 'click', () => launchInstance({}, '(ephemeral)'));
   on('btn-destroy-selected', 'click', () => { if (state.selectedId) destroyInstance(state.selectedId); });
   on('btn-ws-diag', 'click', () => loadSelectedDiagnostics(true));
-  on('btn-refresh-diag', 'click', () => loadSelectedTelemetry());
+  on('btn-refresh-diag', 'click', async () => {
+    if (state.selectedId) await tabsCtrl.loadTabs(state.selectedId);
+    await loadSelectedTelemetry();
+  });
 
   on('nav-form', 'submit', handleNavigate);
   on('repl-form', 'submit', (e) => { e.preventDefault(); runReplExpression(); });

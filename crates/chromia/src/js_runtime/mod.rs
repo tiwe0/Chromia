@@ -352,6 +352,29 @@ impl BrowserJsRuntime {
         webidl::stealth_cleanup::mark_globals_baseline(scope);
     }
 
+    /// Lock-free check indicating whether this runtime's bound multi-tab
+    /// [`crate::tab_context::TabInbox`] has queued cross-tab events.
+    pub fn has_pending_cross_tab_events(&mut self) -> bool {
+        let state = self.inner.op_state();
+        let borrowed = state.borrow();
+        let Some(binding) = borrowed.try_borrow::<crate::tab_context::TabContextBinding>() else {
+            return false;
+        };
+        binding.context.has_pending_events(&binding.tab_id)
+    }
+
+    /// Drain and natively dispatch all queued cross-tab events (`StorageEvent`,
+    /// `BroadcastChannel`, `WindowProxy.postMessage`) into this isolate.
+    pub fn drain_cross_tab_events(&mut self) -> usize {
+        if !self.has_pending_cross_tab_events() {
+            return 0;
+        }
+        let __ctx = self.inner.main_context();
+        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        webidl::drain_cross_tab_events(scope)
+    }
+
     /// Get console output captured so far.
     pub fn console_output(&mut self) -> Vec<ConsoleMessage> {
         let state = self.inner.op_state();
@@ -412,6 +435,25 @@ impl BrowserJsRuntime {
     pub fn get_local_storage(&mut self) -> std::collections::HashMap<String, String> {
         let state = self.inner.op_state();
         let state = state.borrow();
+        if let Some(binding) = state.try_borrow::<crate::tab_context::TabContextBinding>() {
+            let origin = state
+                .try_borrow::<DomState>()
+                .and_then(|d| {
+                    d.base_url
+                        .as_ref()
+                        .map(|u| crate::tab_context::normalize_origin(u.as_str()))
+                })
+                .or_else(|| {
+                    binding
+                        .context
+                        .get_inbox(&binding.tab_id)
+                        .map(|i| i.origin())
+                })
+                .unwrap_or_else(|| "null".to_string());
+            if !origin.is_empty() && origin != "null" {
+                return binding.context.local_storage().snapshot_origin(&origin);
+            }
+        }
         state.borrow::<DomState>().local_storage()
     }
 
@@ -419,6 +461,32 @@ impl BrowserJsRuntime {
     pub fn set_local_storage(&mut self, entries: std::collections::HashMap<String, String>) {
         let state = self.inner.op_state();
         let mut state = state.borrow_mut();
+        if let Some(binding) = state
+            .try_borrow::<crate::tab_context::TabContextBinding>()
+            .cloned()
+        {
+            let origin = state
+                .try_borrow::<DomState>()
+                .and_then(|d| {
+                    d.base_url
+                        .as_ref()
+                        .map(|u| crate::tab_context::normalize_origin(u.as_str()))
+                })
+                .or_else(|| {
+                    binding
+                        .context
+                        .get_inbox(&binding.tab_id)
+                        .map(|i| i.origin())
+                })
+                .unwrap_or_else(|| "null".to_string());
+            if !origin.is_empty() && origin != "null" {
+                binding
+                    .context
+                    .local_storage()
+                    .replace_origin(&origin, entries);
+                return;
+            }
+        }
         state.borrow_mut::<DomState>().set_local_storage(entries);
     }
 

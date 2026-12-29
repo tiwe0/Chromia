@@ -7,11 +7,14 @@
 //! - Every `OpState` borrow is strictly scoped and dropped before returning to JS.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use deno_core::{v8, JsRuntime, OpState};
 
 use super::key::{IdbKey, KeyPath};
+use crate::js_runtime::state::DomState;
+use crate::tab_context::{normalize_origin, TabContextBinding};
 
 /// Maximum databases per isolate.
 pub(crate) const MAX_DATABASES: usize = 256;
@@ -279,18 +282,50 @@ impl IdbState {
     }
 }
 
-/// Borrow `IdbState` immutably from `OpState` inside a tight scope (returns
-/// `None` only if `IdbState` has not been initialized yet).
+fn shared_idb_handle_from_op_state(op_state: &OpState) -> Option<Arc<Mutex<IdbState>>> {
+    let binding = op_state.try_borrow::<TabContextBinding>()?;
+    let origin = op_state
+        .try_borrow::<DomState>()
+        .and_then(|d| d.base_url.as_ref().map(|u| normalize_origin(u.as_str())))
+        .or_else(|| {
+            binding
+                .context
+                .get_inbox(&binding.tab_id)
+                .map(|i| i.origin())
+        })
+        .unwrap_or_else(|| "null".to_string());
+    if origin.is_empty() || origin == "null" {
+        return None;
+    }
+    Some(binding.context.indexed_db_for_origin(&origin))
+}
+
+fn shared_idb_handle(scope: &v8::PinScope) -> Option<Arc<Mutex<IdbState>>> {
+    let op_state = JsRuntime::op_state_from(scope);
+    let borrowed = op_state.borrow();
+    shared_idb_handle_from_op_state(&borrowed)
+}
+
+/// Borrow `IdbState` immutably from either the shared multi-tab `BrowserContext`
+/// (dropping `OpState` and `L3` before locking `L4`) or local `OpState`.
 pub(crate) fn with_idb<R>(scope: &v8::PinScope, f: impl FnOnce(&IdbState) -> R) -> Option<R> {
+    if let Some(shared) = shared_idb_handle(scope) {
+        let guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+        return Some(f(&guard));
+    }
     let op_state = JsRuntime::op_state_from(scope);
     let borrowed = op_state.borrow();
     let idb = borrowed.try_borrow::<IdbState>()?;
     Some(f(idb))
 }
 
-/// Borrow `IdbState` mutably from `OpState`, lazily inserting default `IdbState`
-/// if not yet registered.
+/// Borrow `IdbState` mutably from either the shared multi-tab `BrowserContext`
+/// (dropping `OpState` and `L3` before locking `L4`) or local `OpState`.
 pub(crate) fn with_idb_mut<R>(scope: &v8::PinScope, f: impl FnOnce(&mut IdbState) -> R) -> R {
+    if let Some(shared) = shared_idb_handle(scope) {
+        let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+        return f(&mut guard);
+    }
     let op_state = JsRuntime::op_state_from(scope);
     let mut borrowed = op_state.borrow_mut();
     if !borrowed.has::<IdbState>() {
@@ -298,6 +333,14 @@ pub(crate) fn with_idb_mut<R>(scope: &v8::PinScope, f: impl FnOnce(&mut IdbState
     }
     let idb = borrowed.borrow_mut::<IdbState>();
     f(idb)
+}
+
+pub(crate) fn clear_local_idb_only(scope: &v8::PinScope) {
+    let op_state = JsRuntime::op_state_from(scope);
+    let mut borrowed = op_state.borrow_mut();
+    if let Some(idb) = borrowed.try_borrow_mut::<IdbState>() {
+        idb.clear();
+    }
 }
 
 // ============================================================================
@@ -504,12 +547,8 @@ fn extract_index_keys_from_json(
     }
 }
 
-/// Export all in-memory IndexedDB databases, stores, indexes, and records from
-/// `OpState` as a JSON snapshot (`{"version": 1, "databases": [...]}`).
-pub fn export_state(op_state: &OpState) -> serde_json::Value {
-    let Some(idb) = op_state.try_borrow::<IdbState>() else {
-        return serde_json::json!({ "version": 1, "databases": [] });
-    };
+/// Export an [`IdbState`] directly to JSON (`{"version": 1, "databases": [...]}`).
+pub fn export_idb_state(idb: &IdbState) -> serde_json::Value {
     let mut databases = Vec::with_capacity(idb.databases.len());
     for db in idb.databases.values() {
         let mut stores = Vec::with_capacity(db.stores.len());
@@ -562,10 +601,21 @@ pub fn export_state(op_state: &OpState) -> serde_json::Value {
     })
 }
 
-/// Import a serialized IndexedDB JSON snapshot into `OpState`, replacing any
-/// existing in-memory databases. Duplicate store names inside malformed
-/// snapshots are skipped cleanly without aborting import.
-pub fn import_state(op_state: &mut OpState, snapshot: &serde_json::Value) -> Result<(), String> {
+/// Export all in-memory IndexedDB databases, stores, indexes, and records from
+/// `OpState` (or the bound multi-tab `SharedBrowserContext` origin) as JSON.
+pub fn export_state(op_state: &OpState) -> serde_json::Value {
+    if let Some(shared) = shared_idb_handle_from_op_state(op_state) {
+        let guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+        return export_idb_state(&guard);
+    }
+    let Some(idb) = op_state.try_borrow::<IdbState>() else {
+        return serde_json::json!({ "version": 1, "databases": [] });
+    };
+    export_idb_state(idb)
+}
+
+/// Import a serialized IndexedDB JSON snapshot directly into an [`IdbState`].
+pub fn import_idb_state(state: &mut IdbState, snapshot: &serde_json::Value) -> Result<(), String> {
     let Some(obj) = snapshot.as_object() else {
         return Err("IndexedDB snapshot must be a JSON object".to_string());
     };
@@ -701,16 +751,30 @@ pub fn import_state(op_state: &mut OpState, snapshot: &serde_json::Value) -> Res
         }
     }
 
-    if !op_state.has::<IdbState>() {
-        op_state.put(IdbState::default());
-    }
-    let state = op_state.borrow_mut::<IdbState>();
     state.databases = new_dbs;
     Ok(())
 }
 
+/// Import a serialized IndexedDB JSON snapshot into `OpState` (or the bound
+/// multi-tab `SharedBrowserContext` origin), replacing existing databases.
+pub fn import_state(op_state: &mut OpState, snapshot: &serde_json::Value) -> Result<(), String> {
+    if let Some(shared) = shared_idb_handle_from_op_state(op_state) {
+        let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+        return import_idb_state(&mut guard, snapshot);
+    }
+    if !op_state.has::<IdbState>() {
+        op_state.put(IdbState::default());
+    }
+    let state = op_state.borrow_mut::<IdbState>();
+    import_idb_state(state, snapshot)
+}
+
 /// Return estimated in-memory IndexedDB usage in bytes for `StorageManager.estimate()`.
 pub fn estimated_usage_bytes(op_state: &OpState) -> u64 {
+    if let Some(shared) = shared_idb_handle_from_op_state(op_state) {
+        let guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+        return guard.total_bytes() as u64;
+    }
     op_state
         .try_borrow::<IdbState>()
         .map_or(0, |s| s.total_bytes() as u64)

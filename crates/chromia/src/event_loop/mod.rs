@@ -329,6 +329,13 @@ impl BrowserEventLoop {
                 break Ok(IdleReason::AllWorkDone);
             }
 
+            // Deliver any queued cross-tab events (StorageEvent, BroadcastChannel,
+            // WindowProxy.postMessage) using a lock-free atomic check — zero
+            // ref'ed idle timers or polling overhead.
+            if self.runtime.has_pending_cross_tab_events() {
+                self.runtime.drain_cross_tab_events();
+            }
+
             // Run one event loop tick with a short timeout
             let remaining = deadline.saturating_duration_since(Instant::now());
             let tick_timeout = remaining.min(Duration::from_millis(100));
@@ -361,6 +368,11 @@ impl BrowserEventLoop {
 
             match result {
                 Ok(Ok(())) => {
+                    if self.runtime.has_pending_cross_tab_events()
+                        && self.runtime.drain_cross_tab_events() > 0
+                    {
+                        continue;
+                    }
                     // Event loop completed all work
                     break Ok(IdleReason::AllWorkDone);
                 }

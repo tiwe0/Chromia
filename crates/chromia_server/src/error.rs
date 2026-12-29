@@ -158,6 +158,13 @@ impl From<HostError> for ApiError {
                 "capacity_exceeded",
                 format!("maximum concurrent instances limit ({limit}) reached"),
             ),
+            HostError::TabNotFound(id) => {
+                Self::not_found("not_found", format!("tab '{id}' not found"))
+            }
+            HostError::TooManyTabs(limit) => Self::too_many_requests(
+                "too_many_tabs",
+                format!("maximum open tabs limit ({limit}) reached"),
+            ),
             HostError::InvalidConfig(msg) => {
                 Self::bad_request("invalid_config", redact_proxy_urls_in_text(&msg))
             }

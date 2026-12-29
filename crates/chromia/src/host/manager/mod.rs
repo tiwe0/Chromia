@@ -12,17 +12,18 @@
 //!   `localStorage`, and `IndexedDB` load automatically on launch and persist
 //!   back on save or destroy.
 
+mod coordinator;
 mod handle;
+mod tab_handle;
+mod tab_worker;
 mod types;
-mod worker;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use chrono::Utc;
 use rand::RngExt;
-use tokio::sync::mpsc;
 
 use crate::host::{HostError, PageSnapshot};
 use crate::net::geo_probe::{self, GeoProbeConfig};
@@ -35,9 +36,13 @@ use crate::profile_store::{
     FsProfileStore, PersistedState, ProfileStorageBackend, ProfileStoreError,
 };
 use crate::stealth::generator::FingerprintGenerator;
+use crate::tab_context::{SharedBrowserContext, DEFAULT_MAX_TABS};
 
 pub use handle::InstanceHandle;
-pub use types::{CreateInstanceRequest, InstanceInfo, V8_THREAD_STACK_SIZE};
+pub use tab_handle::TabHandle;
+pub use types::{
+    CreateInstanceRequest, CreateTabRequest, InstanceInfo, TabInfo, V8_THREAD_STACK_SIZE,
+};
 
 struct ManagerState {
     instances: HashMap<String, Arc<InstanceHandle>>,
@@ -215,6 +220,11 @@ impl InstanceManager {
             }
             None => generate_instance_id(),
         };
+        if req.max_tabs == Some(0) {
+            return Err(HostError::InvalidConfig(
+                "max_tabs must be at least 1".into(),
+            ));
+        }
 
         // Atomically check capacity, instance_id uniqueness, and profile_id
         // exclusivity, then reserve both pending slots under the same write lock.
@@ -342,58 +352,34 @@ impl InstanceManager {
             PersistedState::default()
         };
 
-        // Seed the isolated client's cookie jar immediately so pre-navigation
-        // export_state() and first-navigation requests carry restored cookies.
-        if !initial_state.cookies.is_empty() {
-            let cookies_arc = instance_client.cookies();
-            let mut jar = cookies_arc.lock().await;
-            jar.import_cookies(&initial_state.cookies);
-        }
+        // Seed the shared BrowserContext (cookies + all-origin localStorage +
+        // all-origin IndexedDB) immediately so pre-navigation export_state()
+        // and all tabs see restored state right away.
+        let context = SharedBrowserContext::with_max_tabs(req.max_tabs.unwrap_or(DEFAULT_MAX_TABS));
+        context
+            .import_persisted_state(&instance_client, &initial_state)
+            .await
+            .map_err(HostError::Engine)?;
 
-        // Step 5: Build InstanceInfo and spawn dedicated 64 MB V8 OS thread.
-        let initial_info = InstanceInfo {
-            instance_id: instance_id.clone(),
-            profile_id: bound_profile_id.clone(),
+        // Step 5: Build multi-tab InstanceHandle with initial "tab-1" V8 thread.
+        let base_info = handle::InstanceBaseInfo {
             proxy: redacted_proxy,
             geo: geo_info,
             timezone: profile.timezone.clone(),
             language: profile.language.clone(),
             languages: profile.languages.clone(),
             user_agent: profile.user_agent.clone(),
-            current_url: None,
-            verdict: None,
             created_at: Utc::now().to_rfc3339(),
         };
-        let info_lock = Arc::new(RwLock::new(initial_info));
-        let (tx, rx) = mpsc::unbounded_channel();
-        let shutdown = handle::ShutdownChannel::new();
-
-        let thread_name = format!("bo-inst-{}", &instance_id[..instance_id.len().min(16)]);
-        let thread_info = info_lock.clone();
-        let thread_shutdown = shutdown.clone();
-        let thread = std::thread::Builder::new()
-            .name(thread_name)
-            .stack_size(V8_THREAD_STACK_SIZE)
-            .spawn(move || {
-                worker::instance_thread_loop(
-                    profile,
-                    instance_client,
-                    initial_state,
-                    thread_info,
-                    thread_shutdown,
-                    rx,
-                );
-            })
-            .map_err(|e| HostError::Engine(format!("failed to spawn instance thread: {e}")))?;
-
-        let handle = Arc::new(InstanceHandle {
+        let handle = InstanceHandle::spawn_with_initial_tab(
             instance_id,
-            profile_id: bound_profile_id,
-            info: info_lock,
-            tx,
-            shutdown,
-            thread: Mutex::new(Some(thread)),
-        });
+            bound_profile_id,
+            base_info,
+            profile,
+            instance_client,
+            context,
+            tokio::runtime::Handle::current(),
+        )?;
 
         Ok(slot.commit(handle))
     }
@@ -510,6 +496,131 @@ impl InstanceManager {
     ) -> Result<Option<String>, HostError> {
         self.require_instance(instance_id)?
             .query_text(selector)
+            .await
+    }
+
+    /// Capture a [`PageSnapshot`] of `instance_id`'s active tab.
+    pub async fn snapshot(&self, instance_id: &str) -> Result<PageSnapshot, HostError> {
+        self.require_instance(instance_id)?.snapshot().await
+    }
+
+    // -----------------------------------------------------------------------
+    // Multi-tab delegation methods
+    // -----------------------------------------------------------------------
+
+    /// Open a new tab inside `instance_id`.
+    pub async fn create_tab(
+        &self,
+        instance_id: &str,
+        req: CreateTabRequest,
+    ) -> Result<TabInfo, HostError> {
+        self.require_instance(instance_id)?.create_tab(req).await
+    }
+
+    /// List all open tabs inside `instance_id`.
+    pub async fn list_tabs(&self, instance_id: &str) -> Result<Vec<TabInfo>, HostError> {
+        Ok(self.require_instance(instance_id)?.list_tabs())
+    }
+
+    /// Return current [`TabInfo`] for `tab_id` inside `instance_id`.
+    pub async fn tab_info(&self, instance_id: &str, tab_id: &str) -> Result<TabInfo, HostError> {
+        self.require_instance(instance_id)?.tab_info(tab_id)
+    }
+
+    /// Switch `instance_id`'s active tab to `tab_id`.
+    pub async fn activate_tab(
+        &self,
+        instance_id: &str,
+        tab_id: &str,
+    ) -> Result<TabInfo, HostError> {
+        self.require_instance(instance_id)?.activate_tab(tab_id)
+    }
+
+    /// Close `tab_id` inside `instance_id`.
+    pub async fn close_tab(&self, instance_id: &str, tab_id: &str) -> Result<(), HostError> {
+        self.require_instance(instance_id)?.close_tab(tab_id).await
+    }
+
+    /// Navigate `tab_id` inside `instance_id` to `url`.
+    pub async fn tab_navigate(
+        &self,
+        instance_id: &str,
+        tab_id: &str,
+        url: &str,
+        max_iter: u8,
+    ) -> Result<PageSnapshot, HostError> {
+        self.require_instance(instance_id)?
+            .tab_navigate(tab_id, url, max_iter)
+            .await
+    }
+
+    /// Navigate `tab_id` inside `instance_id` with optional `timeout` and [`SpaWaitOptions`].
+    pub async fn tab_navigate_with_options(
+        &self,
+        instance_id: &str,
+        tab_id: &str,
+        url: &str,
+        max_iter: u8,
+        timeout: Option<Duration>,
+        wait: Option<SpaWaitOptions>,
+    ) -> Result<PageSnapshot, HostError> {
+        self.require_instance(instance_id)?
+            .tab_navigate_with_options(tab_id, url, max_iter, timeout, wait)
+            .await
+    }
+
+    /// Evaluate JavaScript in `tab_id` inside `instance_id`.
+    pub async fn tab_evaluate(
+        &self,
+        instance_id: &str,
+        tab_id: &str,
+        js: &str,
+    ) -> Result<String, HostError> {
+        self.require_instance(instance_id)?
+            .tab_evaluate(tab_id, js)
+            .await
+    }
+
+    /// Get serialized HTML content of `tab_id` inside `instance_id`.
+    pub async fn tab_content(&self, instance_id: &str, tab_id: &str) -> Result<String, HostError> {
+        self.require_instance(instance_id)?
+            .tab_content(tab_id)
+            .await
+    }
+
+    /// Query `selector` text content on `tab_id` inside `instance_id`.
+    pub async fn tab_query_text(
+        &self,
+        instance_id: &str,
+        tab_id: &str,
+        selector: &str,
+    ) -> Result<Option<String>, HostError> {
+        self.require_instance(instance_id)?
+            .tab_query_text(tab_id, selector)
+            .await
+    }
+
+    /// Capture a [`PageSnapshot`] of `tab_id` inside `instance_id`.
+    pub async fn tab_snapshot(
+        &self,
+        instance_id: &str,
+        tab_id: &str,
+    ) -> Result<PageSnapshot, HostError> {
+        self.require_instance(instance_id)?
+            .tab_snapshot(tab_id)
+            .await
+    }
+
+    /// Capture a live debug [`DiagnosticsSnapshot`] from `tab_id` inside `instance_id`.
+    #[cfg(feature = "debug")]
+    pub async fn tab_diagnostics(
+        &self,
+        instance_id: &str,
+        tab_id: &str,
+        max_layout_boxes: usize,
+    ) -> Result<DiagnosticsSnapshot, HostError> {
+        self.require_instance(instance_id)?
+            .tab_diagnostics(tab_id, max_layout_boxes)
             .await
     }
 

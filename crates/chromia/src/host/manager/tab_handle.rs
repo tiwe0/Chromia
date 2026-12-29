@@ -1,0 +1,364 @@
+//! `Send + Sync` command handle (`TabHandle`) for one tab running on its
+//! dedicated 64 MiB V8 OS thread inside a shared multi-tab browser instance.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use tokio::sync::{mpsc, oneshot, Notify};
+
+use crate::host::manager::types::TabInfo;
+use crate::host::{HostError, PageSnapshot};
+#[cfg(feature = "debug")]
+use crate::page_diagnostics::DiagnosticsSnapshot;
+use crate::page_spa::SpaWaitOptions;
+use crate::tab_context::TabInbox;
+
+/// Shared shutdown & cancellation coordination state between a [`TabHandle`]
+/// and its dedicated V8 worker thread.
+pub(super) struct ShutdownChannel {
+    flag: AtomicBool,
+    notify: Notify,
+}
+
+impl ShutdownChannel {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            flag: AtomicBool::new(false),
+            notify: Notify::new(),
+        })
+    }
+
+    /// Signal the tab's V8 thread to abort any in-flight navigation and exit.
+    pub(super) fn signal(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub(super) fn is_signaled(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    /// Race-free async wait until [`Self::signal`] has been called.
+    pub(super) async fn wait(&self) {
+        loop {
+            let notified = self.notify.notified();
+            // Register waiter BEFORE checking the atomic flag so a concurrent
+            // `signal()` can never be missed.
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_signaled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+/// Live metadata snapshot updated by [`super::tab_worker`] as this tab loads.
+#[derive(Debug, Clone, Default)]
+pub(super) struct TabMetaSnapshot {
+    pub(super) url: Option<String>,
+    pub(super) title: Option<String>,
+    pub(super) verdict: Option<String>,
+    pub(super) name: Option<String>,
+}
+
+pub(super) enum TabCmd {
+    Navigate {
+        url: String,
+        max_iter: u8,
+        timeout: Option<Duration>,
+        wait: Option<SpaWaitOptions>,
+        reply: Option<oneshot::Sender<Result<PageSnapshot, HostError>>>,
+    },
+    LoadBlank {
+        url: String,
+        reply: Option<oneshot::Sender<Result<PageSnapshot, HostError>>>,
+    },
+    Evaluate {
+        js: String,
+        reply: oneshot::Sender<Result<String, HostError>>,
+    },
+    Content {
+        reply: oneshot::Sender<Result<String, HostError>>,
+    },
+    QueryText {
+        selector: String,
+        reply: oneshot::Sender<Result<Option<String>, HostError>>,
+    },
+    Snapshot {
+        reply: oneshot::Sender<Result<PageSnapshot, HostError>>,
+    },
+    SyncJsCookies {
+        reply: oneshot::Sender<()>,
+    },
+    #[cfg(feature = "debug")]
+    Diagnostics {
+        max_layout_boxes: usize,
+        reply: oneshot::Sender<Result<DiagnosticsSnapshot, HostError>>,
+    },
+    Shutdown,
+}
+
+/// `Send + Sync` handle to a single tab backed by its own dedicated V8 OS thread
+/// sharing the parent instance's [`crate::net::HttpClient`] and
+/// [`crate::tab_context::SharedBrowserContext`].
+pub struct TabHandle {
+    pub(super) tab_id: String,
+    pub(super) opener_tab_id: Option<String>,
+    pub(super) created_at: String,
+    pub(super) meta: Arc<RwLock<TabMetaSnapshot>>,
+    pub(super) inbox: Arc<TabInbox>,
+    pub(super) tx: mpsc::UnboundedSender<TabCmd>,
+    pub(super) shutdown: Arc<ShutdownChannel>,
+    pub(super) thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for TabHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TabHandle")
+            .field("tab_id", &self.tab_id)
+            .field("opener_tab_id", &self.opener_tab_id)
+            .field("closed", &self.inbox.is_closed())
+            .finish()
+    }
+}
+
+impl TabHandle {
+    /// Return this tab's stable identifier within its parent instance.
+    pub fn id(&self) -> &str {
+        &self.tab_id
+    }
+
+    /// Return the opener tab ID if opened via `window.open()` without `noopener`.
+    pub fn opener_tab_id(&self) -> Option<&str> {
+        self.opener_tab_id.as_deref()
+    }
+
+    /// Return the RFC 3339 UTC timestamp when this tab was opened.
+    pub fn created_at(&self) -> &str {
+        &self.created_at
+    }
+
+    /// Return a current [`TabInfo`] snapshot for this tab.
+    pub fn info(&self, active: bool) -> TabInfo {
+        let meta = self.meta.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let inbox_name = self.inbox.name();
+        let name = if !inbox_name.is_empty() {
+            Some(inbox_name)
+        } else {
+            meta.name
+        };
+        let url = meta.url.or_else(|| {
+            let u = self.inbox.url();
+            if u.is_empty() {
+                None
+            } else {
+                Some(u)
+            }
+        });
+        TabInfo {
+            tab_id: self.tab_id.clone(),
+            url,
+            title: meta.title,
+            verdict: meta.verdict,
+            name,
+            opener_tab_id: self.opener_tab_id.clone(),
+            active,
+            closed: self.inbox.is_closed() || self.shutdown.is_signaled(),
+            created_at: self.created_at.clone(),
+        }
+    }
+
+    /// Navigate this tab to `url` with optional wall-clock `timeout` and
+    /// optional post-navigation [`SpaWaitOptions`].
+    pub async fn navigate_with_options(
+        &self,
+        url: &str,
+        max_iter: u8,
+        timeout: Option<Duration>,
+        wait: Option<SpaWaitOptions>,
+    ) -> Result<PageSnapshot, HostError> {
+        if timeout == Some(Duration::ZERO) {
+            return Err(HostError::InvalidConfig(
+                "navigation timeout must be greater than zero".into(),
+            ));
+        }
+        if let Some(ref opts) = wait {
+            validate_spa_wait_options(opts)?;
+        }
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::Navigate {
+                url: url.to_string(),
+                max_iter,
+                timeout,
+                wait,
+                reply: Some(reply),
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Load a live blank document (`about:blank`) inside this tab so JS
+    /// evaluation and buffered `postMessage`s can run immediately.
+    pub async fn load_blank(&self, url: &str) -> Result<PageSnapshot, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::LoadBlank {
+                url: url.to_string(),
+                reply: Some(reply),
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Fire-and-forget navigation enqueue used by non-blocking `window.open()`.
+    pub(super) fn enqueue_background_navigate(&self, url: String, max_iter: u8) {
+        let _ = self.tx.send(TabCmd::Navigate {
+            url,
+            max_iter,
+            timeout: Some(Duration::from_secs(30)),
+            wait: None,
+            reply: None,
+        });
+    }
+
+    /// Fire-and-forget blank-document load used by non-blocking `window.open("")`.
+    pub(super) fn enqueue_background_blank(&self, url: String) {
+        let _ = self.tx.send(TabCmd::LoadBlank { url, reply: None });
+    }
+
+    /// Evaluate JavaScript against this tab's live page.
+    pub async fn evaluate(&self, js: &str) -> Result<String, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::Evaluate {
+                js: js.to_string(),
+                reply,
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Return the serialized HTML content of this tab's live page.
+    pub async fn content(&self) -> Result<String, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::Content { reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Query `document.querySelector(selector)?.textContent` on this tab's live page.
+    pub async fn query_text(&self, selector: &str) -> Result<Option<String>, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::QueryText {
+                selector: selector.to_string(),
+                reply,
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Capture a [`PageSnapshot`] of this tab's currently loaded page without
+    /// re-navigating.
+    pub async fn snapshot(&self) -> Result<PageSnapshot, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::Snapshot { reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Synchronize JS-visible (`!http_only`) cookies from the shared HTTP
+    /// client into this tab's live `document.cookie` mirror (no-op if no page
+    /// is loaded yet).
+    pub(super) async fn sync_js_cookies(&self) {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(TabCmd::SyncJsCookies { reply }).is_ok() {
+            let _ = rx.await;
+        }
+    }
+
+    /// Capture a live debug [`DiagnosticsSnapshot`] from this tab's active page.
+    #[cfg(feature = "debug")]
+    pub async fn diagnostics(
+        &self,
+        max_layout_boxes: usize,
+    ) -> Result<DiagnosticsSnapshot, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::Diagnostics {
+                max_layout_boxes,
+                reply,
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Non-blocking shutdown signal (used during parallel multi-tab teardown
+    /// and JS-triggered `window.close()`).
+    pub(super) fn signal_shutdown(&self) {
+        self.shutdown.signal();
+        let _ = self.inbox.mark_closed();
+        let _ = self.tx.send(TabCmd::Shutdown);
+    }
+
+    /// Signal this tab's V8 thread to abort any in-flight work and join its OS
+    /// thread asynchronously without blocking a Tokio worker thread.
+    pub(super) async fn shutdown_and_join(&self) {
+        self.signal_shutdown();
+        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = handle {
+            if handle.thread().id() != std::thread::current().id() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = handle.join();
+                })
+                .await;
+            }
+        }
+    }
+}
+
+impl Drop for TabHandle {
+    fn drop(&mut self) {
+        self.signal_shutdown();
+        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = handle {
+            if handle.thread().id() != std::thread::current().id() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+pub(super) fn validate_spa_wait_options(opts: &SpaWaitOptions) -> Result<(), HostError> {
+    if opts
+        .wait_for_selector
+        .as_deref()
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        return Err(HostError::InvalidConfig(
+            "wait_for_selector must not be empty".into(),
+        ));
+    }
+    if opts
+        .wait_for_function
+        .as_deref()
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        return Err(HostError::InvalidConfig(
+            "wait_for_function must not be empty".into(),
+        ));
+    }
+    if opts.wait_for_network_idle_ms == Some(0) {
+        return Err(HostError::InvalidConfig(
+            "wait_for_network_idle_ms must be greater than zero".into(),
+        ));
+    }
+    Ok(())
+}

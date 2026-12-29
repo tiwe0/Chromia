@@ -412,3 +412,117 @@ pub fn dispose_isolate_weak_slots(isolate: &mut v8::Isolate) {
     let _ = isolate.remove_slot::<dom::wrapper::DomWrapperCache>();
     let _ = isolate.remove_slot::<store::WebIdlStore>();
 }
+
+type BroadcastDeliverFn = fn(&mut v8::PinScope, &str, &str, &[u8]);
+type WindowMsgDeliverFn = fn(&mut v8::PinScope, &str, &str, &str, &[u8]);
+
+#[derive(Default)]
+struct CrossTabDispatchers {
+    on_broadcast: Option<BroadcastDeliverFn>,
+    on_window_msg: Option<WindowMsgDeliverFn>,
+}
+
+/// Register the per-isolate cross-tab `BroadcastChannel` delivery callback
+/// (invoked from `net_apis::broadcast_channel::install`).
+pub fn register_cross_tab_broadcast_handler(scope: &mut v8::PinScope, handler: BroadcastDeliverFn) {
+    if scope.get_slot::<CrossTabDispatchers>().is_none() {
+        scope.set_slot(CrossTabDispatchers::default());
+    }
+    if let Some(d) = scope.get_slot_mut::<CrossTabDispatchers>() {
+        d.on_broadcast = Some(handler);
+    }
+}
+
+/// Register the per-isolate cross-tab `WindowProxy.postMessage` delivery
+/// callback (invoked from `window_env::install`).
+pub fn register_cross_tab_window_msg_handler(
+    scope: &mut v8::PinScope,
+    handler: WindowMsgDeliverFn,
+) {
+    if scope.get_slot::<CrossTabDispatchers>().is_none() {
+        scope.set_slot(CrossTabDispatchers::default());
+    }
+    if let Some(d) = scope.get_slot_mut::<CrossTabDispatchers>() {
+        d.on_window_msg = Some(handler);
+    }
+}
+
+/// Drain all queued [`crate::tab_context::CrossTabEvent`]s for this tab's
+/// [`crate::tab_context::TabContextBinding`] and dispatch them natively into V8.
+///
+/// Lock-free no-op when unbound or when the inbox is empty.
+pub fn drain_cross_tab_events(scope: &mut v8::PinScope) -> usize {
+    let binding = {
+        let op_state_rc = deno_core::JsRuntime::op_state_from(scope);
+        let op_state = op_state_rc.borrow();
+        op_state
+            .try_borrow::<crate::tab_context::TabContextBinding>()
+            .cloned()
+    };
+    let Some(binding) = binding else {
+        return 0;
+    };
+    let events_batch = binding.context.drain_tab_events(&binding.tab_id);
+    if events_batch.is_empty() {
+        return 0;
+    }
+    let (on_broadcast, on_window_msg) = scope
+        .get_slot::<CrossTabDispatchers>()
+        .map(|d| (d.on_broadcast, d.on_window_msg))
+        .unwrap_or((None, None));
+
+    let mut dispatched = 0usize;
+    for ev in events_batch {
+        if binding.context.is_tab_closed(&binding.tab_id) {
+            break;
+        }
+        match ev {
+            crate::tab_context::CrossTabEvent::Storage {
+                origin,
+                url,
+                key,
+                old_value,
+                new_value,
+            } => {
+                storage::deliver_cross_tab_storage(
+                    scope,
+                    &origin,
+                    &url,
+                    key.as_deref(),
+                    old_value.as_deref(),
+                    new_value.as_deref(),
+                );
+                dispatched += 1;
+            }
+            crate::tab_context::CrossTabEvent::BroadcastMessage {
+                origin,
+                channel_name,
+                payload,
+            } => {
+                if let Some(cb) = on_broadcast {
+                    cb(scope, &origin, &channel_name, &payload);
+                    dispatched += 1;
+                }
+            }
+            crate::tab_context::CrossTabEvent::WindowMessage {
+                source_tab_id,
+                source_origin,
+                target_origin,
+                payload,
+            } => {
+                if let Some(cb) = on_window_msg {
+                    cb(
+                        scope,
+                        &source_tab_id,
+                        &source_origin,
+                        &target_origin,
+                        &payload,
+                    );
+                    dispatched += 1;
+                }
+            }
+            crate::tab_context::CrossTabEvent::TabClosed { .. } => {}
+        }
+    }
+    dispatched
+}

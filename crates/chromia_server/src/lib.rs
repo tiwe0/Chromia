@@ -154,6 +154,31 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/instances/{id}/state/import",
             post(routes::import_instance_state),
+        )
+        // Multi-tab lifecycle & tab-scoped page control
+        .route(
+            "/api/v1/instances/{id}/tabs",
+            get(routes::list_tabs).post(routes::create_tab),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}",
+            get(routes::get_tab).delete(routes::close_tab),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/activate",
+            post(routes::activate_tab),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/navigate",
+            post(routes::navigate_tab),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/evaluate",
+            post(routes::evaluate_tab),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/query",
+            post(routes::query_tab),
         );
 
     #[cfg(feature = "debug")]
@@ -165,6 +190,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/instances/{id}/preview",
             get(routes::debug::get_instance_preview),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/diagnostics",
+            get(routes::debug::get_tab_diagnostics),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/preview",
+            get(routes::debug::get_tab_preview),
         );
 
     let protected_routes = protected_routes

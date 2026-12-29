@@ -10,7 +10,7 @@ use crate::js_runtime::webidl::builder::{
     v8_str, InterfaceBuilder,
 };
 use crate::js_runtime::webidl::events::{
-    current_timestamp, parse_event_init, EventExtra, EventState,
+    current_timestamp, dispatch_event_on, parse_event_init, EventExtra, EventState,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -292,6 +292,64 @@ fn se_init_storage_event<'s>(
         set_private(scope, this, PRIV_SE_URL, url_v);
         set_private(scope, this, PRIV_SE_STORAGE_AREA, area_v);
     }
+}
+
+fn opt_str_to_v8<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    opt: Option<&str>,
+) -> v8::Local<'s, v8::Value> {
+    match opt {
+        Some(s) => v8_str(scope, s)
+            .map(Into::into)
+            .unwrap_or_else(|| v8::null(scope).into()),
+        None => v8::null(scope).into(),
+    }
+}
+
+/// Construct and dispatch a trusted native `StorageEvent("storage", ...)`
+/// on `window` for cross-tab `localStorage` notifications (WHATWG HTML §11.2.3).
+pub(crate) fn dispatch_storage_event(
+    scope: &mut v8::PinScope,
+    key: Option<&str>,
+    old_value: Option<&str>,
+    new_value: Option<&str>,
+    url: &str,
+    storage_area: Option<v8::Local<v8::Object>>,
+) {
+    let ts = current_timestamp(scope);
+    let mut ev_state = EventState::new(
+        "storage".to_string(),
+        false,
+        false,
+        false,
+        ts,
+        EventExtra::Base,
+    );
+    ev_state.is_trusted = true;
+    let state = Rc::new(RefCell::new(ev_state));
+    let Some(ev_obj) = WebIdlStore::new_instance(scope, InterfaceId::StorageEvent, state) else {
+        return;
+    };
+
+    let key_v = opt_str_to_v8(scope, key);
+    let old_v = opt_str_to_v8(scope, old_value);
+    let new_v = opt_str_to_v8(scope, new_value);
+    let url_v: v8::Local<v8::Value> = v8_str(scope, url)
+        .map(Into::into)
+        .unwrap_or_else(|| v8::null(scope).into());
+    let area_v: v8::Local<v8::Value> = storage_area
+        .map(Into::into)
+        .unwrap_or_else(|| v8::null(scope).into());
+
+    set_private(scope, ev_obj, PRIV_SE_KEY, key_v);
+    set_private(scope, ev_obj, PRIV_SE_OLD_VALUE, old_v);
+    set_private(scope, ev_obj, PRIV_SE_NEW_VALUE, new_v);
+    set_private(scope, ev_obj, PRIV_SE_URL, url_v);
+    set_private(scope, ev_obj, PRIV_SE_STORAGE_AREA, area_v);
+
+    let global = scope.get_current_context().global(scope);
+    v8::tc_scope!(let tc, scope);
+    let _ = dispatch_event_on(tc, global, ev_obj);
 }
 
 pub(super) fn install(scope: &mut v8::PinScope) {

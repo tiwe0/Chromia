@@ -60,6 +60,10 @@ pub struct BrowserRuntimeOptions {
     /// (`crate::stealth::humanize::install`) after WebIDL/cleanup setup and
     /// before caller `init_scripts` and document `<script>` tags execute.
     pub enable_humanize: bool,
+    /// Optional multi-tab [`crate::tab_context::TabContextBinding`] connecting
+    /// this runtime to a shared `BrowserContext` (`localStorage`, `IndexedDB`,
+    /// `BroadcastChannel`, `window.open`/`opener`/`WindowProxy`).
+    pub tab_binding: Option<crate::tab_context::TabContextBinding>,
 }
 
 /// Create a deno_core JsRuntime configured with browser extensions.
@@ -188,8 +192,8 @@ pub fn create_runtime_with_signals(
     if let Some(storage) = options.storage {
         state.set_storage(storage);
     }
-    if let Some(url) = options.base_url {
-        state = state.with_base_url(url);
+    if let Some(ref url) = options.base_url {
+        state = state.with_base_url(url.clone());
     }
     state.update_cached_rules();
 
@@ -303,6 +307,14 @@ pub fn create_runtime_with_signals(
         .op_state()
         .borrow_mut()
         .put(crate::js_runtime::extensions::worker_ext::WorkerOwnership::default());
+    if let Some(binding) = options.tab_binding {
+        if let Some(ref url) = options.base_url {
+            binding
+                .context
+                .update_tab_location(&binding.tab_id, url.as_str());
+        }
+        runtime.op_state().borrow_mut().put(binding);
+    }
 
     // Capture the GENUINE `Function.prototype.toString` and JS-global-registry
     // `Symbol.for('__chromia_native__')` (pure V8 API, zero JS eval) before

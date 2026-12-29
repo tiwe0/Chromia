@@ -33,7 +33,22 @@ use deno_core::v8;
 
 use crate::js_runtime::webidl::store::WebIdlStore;
 
-pub use state::{estimated_usage_bytes, export_state, import_state, IdbState};
+pub use state::{
+    estimated_usage_bytes, export_idb_state, export_state, import_idb_state, import_state, IdbState,
+};
+
+/// Return `true` if a serialized IndexedDB JSON snapshot contains zero databases.
+pub fn is_empty_idb_snapshot(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::Null => true,
+        serde_json::Value::Object(map) => match map.get("databases") {
+            Some(serde_json::Value::Array(arr)) => arr.is_empty(),
+            None => map.is_empty(),
+            _ => false,
+        },
+        _ => false,
+    }
+}
 
 /// Install all 11 native IndexedDB WebIDL interfaces, `globalThis.indexedDB`
 /// accessor, and non-enumerable `__exportIndexedDB` / `__importIndexedDB` hooks
@@ -59,6 +74,7 @@ pub fn install(scope: &mut v8::PinScope, _is_worker: bool) {
 }
 
 /// Reset per-document IndexedDB state on warm page reuse (`Page::reset_for_reuse`).
+/// Leaves shared multi-tab `SharedBrowserContext` databases intact.
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
-    state::with_idb_mut(scope, IdbState::clear);
+    state::clear_local_idb_only(scope);
 }

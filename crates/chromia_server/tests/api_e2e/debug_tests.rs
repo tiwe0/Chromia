@@ -117,11 +117,14 @@ async fn test_debug_inspector_ui_diagnostics_preview_ws_and_auth() {
         assert!(html.contains("/ui/assets/styles.css"));
         assert!(html.contains("/ui/assets/favicon.png"));
         assert!(html.contains("/ui/assets/logo.png"));
+        assert!(html.contains("browser-tab-list"));
+        assert!(html.contains("btn-new-tab"));
     }
 
     for (asset, expected_ct) in [
         ("styles.css", "text/css"),
         ("app.js", "application/javascript"),
+        ("tabs.js", "application/javascript"),
         ("inspector.js", "application/javascript"),
         ("preview.js", "application/javascript"),
         ("logo.png", "image/png"),
