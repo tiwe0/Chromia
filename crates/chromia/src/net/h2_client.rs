@@ -355,7 +355,7 @@ mod tests {
         let (mut sender, conn) = handshake(tls, &profile).await.unwrap();
         tokio::spawn(async move {
             if let Err(e) = conn.await {
-                eprintln!("H2 connection error: {e}");
+                tracing::debug!(error = %e, "H2 connection error");
             }
         });
 

@@ -63,8 +63,13 @@ async fn spawn_wave3_target_server() -> (SocketAddr, tokio::task::JoinHandle<()>
                     "/api/async-data" => ("application/json", r#"{"answer":42}"#.to_string()),
                     "/page-one" => (
                         "text/html; charset=utf-8",
-                        r#"<!doctype html><html><head><title>Page One</title></head><body>
-                        <div id="marker">first-page-marker</div>
+                        r#"<!doctype html><html><head><title>Page One</title>
+                        <style>svg{display:block;color:red}</style></head><body>
+                        <h1>Example Domain</h1>
+                        <p id="marker">first-page-marker</p>
+                        <p>This domain is for use in documentation examples.</p>
+                        <noscript>noscript-fallback-hidden</noscript>
+                        <template><p>template-secret</p></template>
                         <script>window.__tag = 'page-one';</script>
                         </body></html>"#
                             .to_string(),
@@ -302,7 +307,13 @@ async fn test_rest_and_ws_evaluate_await_promise_and_timeout_preservation() {
         StatusCode::GATEWAY_TIMEOUT,
         "eval timeout: {timed_out}"
     );
-    assert_eq!(timed_out["error"]["code"], "navigation_timeout");
+    assert_eq!(timed_out["error"]["code"], "evaluate_timeout");
+    let eval_msg = timed_out["error"]["message"].as_str().unwrap_or("");
+    assert_eq!(
+        eval_msg.matches("timed out").count(),
+        1,
+        "eval timeout message must not double-nest: {eval_msg}"
+    );
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "250ms eval timeout took {:?}",
@@ -394,7 +405,7 @@ async fn test_rest_and_ws_evaluate_await_promise_and_timeout_preservation() {
         ws_tab_timeout["ok"], false,
         "ws eval timeout: {ws_tab_timeout}"
     );
-    assert_eq!(ws_tab_timeout["error"]["code"], "navigation_timeout");
+    assert_eq!(ws_tab_timeout["error"]["code"], "evaluate_timeout");
 
     let ws_tab_after = ws_rpc(
         &mut ws,
@@ -439,6 +450,23 @@ async fn test_navigation_timeout_preserves_pre_commit_and_post_commit_tab_state(
     .await;
     assert_eq!(status, StatusCode::OK, "nav1: {nav1}");
     assert_eq!(nav1["title"], "Page One");
+    assert_eq!(
+        nav1["verdict"], "pass",
+        "minimal static page verdict: {nav1}"
+    );
+    let nav1_text = nav1["text"].as_str().unwrap_or("");
+    assert!(nav1_text.contains("Example Domain") && nav1_text.contains("first-page-marker"));
+    for leaked in [
+        "svg{display:block",
+        "window.__tag",
+        "noscript-fallback-hidden",
+        "template-secret",
+    ] {
+        assert!(
+            !nav1_text.contains(leaked),
+            "REST navigate text must strip non-visible tag '{leaked}': {nav1_text}"
+        );
+    }
 
     // 2. Pre-commit navigation timeout against tarpit -> 504, PRIOR page preserved!
     let (status, pre_err) = http_json(
@@ -457,6 +485,12 @@ async fn test_navigation_timeout_preserves_pre_commit_and_post_commit_tab_state(
         "pre-commit timeout: {pre_err}"
     );
     assert_eq!(pre_err["error"]["code"], "navigation_timeout");
+    let pre_msg = pre_err["error"]["message"].as_str().unwrap_or("");
+    assert_eq!(
+        pre_msg.matches("timed out").count(),
+        1,
+        "pre-commit timeout message must not double-nest: {pre_msg}"
+    );
 
     let (status, tabs_pre) = http_json(
         Method::GET,
@@ -540,6 +574,12 @@ async fn test_navigation_timeout_preserves_pre_commit_and_post_commit_tab_state(
         "post-commit timeout: {post_err}"
     );
     assert_eq!(post_err["error"]["code"], "navigation_timeout");
+    let post_msg = post_err["error"]["message"].as_str().unwrap_or("");
+    assert_eq!(
+        post_msg.matches("timed out").count(),
+        1,
+        "post-commit timeout message must not double-nest: {post_msg}"
+    );
 
     let (status, tabs_post) = http_json(
         Method::GET,

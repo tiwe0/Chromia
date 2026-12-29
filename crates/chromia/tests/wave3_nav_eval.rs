@@ -458,7 +458,7 @@ async fn host_evaluate_with_options_awaits_promises_timeouts_and_cancellations()
         "expected HostError::Engine with rejection message, got: {rej:?}"
     );
 
-    // 5. Pending Promise timeout maps to HostError::Timeout and preserves Page.
+    // 5. Pending Promise timeout maps to HostError::EvaluateTimeout and preserves Page.
     let timed = mgr
         .evaluate_with_options(
             "eval-promises",
@@ -469,8 +469,8 @@ async fn host_evaluate_with_options_awaits_promises_timeouts_and_cancellations()
         .await
         .expect_err("never-settling Promise must time out");
     assert!(
-        matches!(timed, HostError::Timeout(_)),
-        "expected HostError::Timeout, got: {timed:?}"
+        matches!(timed, HostError::EvaluateTimeout(_)),
+        "expected HostError::EvaluateTimeout, got: {timed:?}"
     );
     assert_eq!(
         mgr.evaluate("eval-promises", "1 + 41")

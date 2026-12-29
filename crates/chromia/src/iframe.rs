@@ -92,10 +92,7 @@ impl ChildIframe {
                 false,
             )
         {
-            eprintln!(
-                "[csp] Refused to frame '{}' because it violates the following Content Security Policy directive: \"{}\".",
-                url, violated
-            );
+            tracing::debug!(url = %url, directive = %violated, "[csp] refused iframe");
             return Err(deno_core::error::AnyError::msg(format!(
                 "iframe blocked by CSP: {}",
                 url

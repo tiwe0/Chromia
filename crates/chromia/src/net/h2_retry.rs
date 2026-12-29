@@ -70,7 +70,7 @@ where
         let (sender, conn_gen) = match get_sender().await {
             Ok(pair) => pair,
             Err(e) => {
-                eprintln!("[net] H2 connection failed for {host}: {e}");
+                tracing::debug!(host = %host, error = %e, "[net] H2 connection failed");
                 return Ok(None);
             }
         };
@@ -85,7 +85,7 @@ where
                     continue;
                 }
                 if fallback_on_send_err {
-                    eprintln!("[net] H2 POST failed for {uri}: {e}");
+                    tracing::debug!(uri = %uri, error = %e, "[net] H2 POST failed");
                     return Ok(None);
                 }
                 return Err(e);

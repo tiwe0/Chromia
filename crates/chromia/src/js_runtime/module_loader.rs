@@ -155,10 +155,7 @@ impl ModuleLoader for BrowserModuleLoader {
                     )))
                 }
                 crate::script_runner::DataScriptResolution::BlockedByCsp(violated) => {
-                    eprintln!(
-                        "[csp] Refused to load module '{}' because it violates Content Security Policy directive: \"{}\".",
-                        url, violated
-                    );
+                    tracing::debug!(url = %url, directive = %violated, "[csp] refused data module");
                     ModuleLoadResponse::Sync(Err(ModuleLoaderError::generic(format!(
                         "Refused to load module '{url}' because it violates CSP directive \"{violated}\""
                     ))))
@@ -197,10 +194,7 @@ impl ModuleLoader for BrowserModuleLoader {
             None,
             false,
         ) {
-            eprintln!(
-                "[csp] Refused to load module '{}' because it violates Content Security Policy directive: \"{}\".",
-                clean_url, violated
-            );
+            tracing::debug!(url = %clean_url, directive = %violated, "[csp] refused module");
             return ModuleLoadResponse::Sync(Err(ModuleLoaderError::generic(format!(
                 "Refused to load module '{clean_url}' because it violates CSP directive \"{violated}\""
             ))));

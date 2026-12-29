@@ -1398,7 +1398,7 @@ pub fn op_eval_in_child_realm<'s>(
             .map(|s| s.to_rust_string_lossy(tc))
             .unwrap_or_else(|| "<no exception object>".to_string());
         let snippet: String = code.chars().take(160).collect();
-        eprintln!("[child-realm:{rid}] eval error: {msg} | code[..160]={snippet:?}");
+        tracing::debug!(rid, error = %msg, snippet = ?snippet, "[child-realm] eval error");
     }
     None
 }

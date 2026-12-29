@@ -24,6 +24,7 @@ pub mod workers;
 pub mod challenge;
 pub mod classify;
 pub mod csp_collector;
+mod dom_text;
 pub mod iframe;
 mod page;
 #[cfg(feature = "debug")]
@@ -31,6 +32,7 @@ pub mod page_diagnostics;
 pub mod page_eval;
 mod page_persistence;
 pub mod page_spa;
+mod page_verdict;
 pub mod parallel;
 pub mod pool;
 mod script_runner;

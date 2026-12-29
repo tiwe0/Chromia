@@ -44,12 +44,12 @@ impl V8DeadlineWatcher {
             }
             if !cancel_clone.load(std::sync::atomic::Ordering::Acquire) {
                 fired_clone.store(true, std::sync::atomic::Ordering::Release);
-                eprintln!(
-                    "[V8DeadlineWatcher] deadline {}ms expired — firing terminate_execution",
-                    deadline.as_millis()
+                tracing::debug!(
+                    deadline_ms = deadline.as_millis(),
+                    "[V8DeadlineWatcher] deadline expired — firing terminate_execution"
                 );
                 let ok = isolate.terminate_execution();
-                eprintln!("[V8DeadlineWatcher] terminate_execution returned {}", ok);
+                tracing::debug!(ok, "[V8DeadlineWatcher] terminate_execution returned");
             }
         });
         Self {

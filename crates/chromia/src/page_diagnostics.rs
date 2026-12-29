@@ -314,7 +314,7 @@ impl Page {
         let title = self.title();
         let html = self.content();
         let text = self.text_content();
-        let verdict_enum = crate::classify::engine_classify(&html).verdict;
+        let verdict_enum = self.challenge_verdict();
 
         // Collect viewport & layout boxes via a side-effect-free anonymous IIFE.
         let collector_js = build_collector_script(cap);

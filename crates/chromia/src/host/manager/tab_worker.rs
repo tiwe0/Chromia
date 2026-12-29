@@ -333,7 +333,7 @@ pub(super) fn tab_thread_loop(
                                     res = &mut eval_fut => EvalSelect::Done(res.map_err(|e| {
                                         let msg = e.to_string();
                                         if crate::is_eval_timeout_error(&msg) {
-                                            HostError::Timeout(msg)
+                                            HostError::EvaluateTimeout(msg)
                                         } else {
                                             HostError::Engine(msg)
                                         }
@@ -586,19 +586,74 @@ fn classify_nav_error(
 ) -> Result<PageSnapshot, HostError> {
     if let Some(limit) = timeout {
         if elapsed >= limit || is_budget_timeout_error(&err_msg) {
-            Err(HostError::Timeout(format!(
-                "navigation to {safe_url} timed out after {}ms ({err_msg})",
-                limit.as_millis()
-            )))
-        } else {
-            Err(HostError::Engine(err_msg))
+            return Err(HostError::Timeout(format_nav_timeout_message(
+                safe_url,
+                Some(limit),
+                &err_msg,
+            )));
         }
-    } else if is_budget_timeout_error(&err_msg) {
-        Err(HostError::Timeout(format!(
-            "navigation to {safe_url} timed out ({err_msg})"
+        return Err(HostError::Engine(err_msg));
+    }
+    if is_budget_timeout_error(&err_msg) {
+        Err(HostError::Timeout(format_nav_timeout_message(
+            safe_url, None, &err_msg,
         )))
     } else {
         Err(HostError::Engine(err_msg))
+    }
+}
+
+/// Format a single-layer, non-nested navigation timeout message so `"timed out"`
+/// never repeats (e.g. `navigation to <url> timed out after 15000ms: <reason>`).
+fn format_nav_timeout_message(safe_url: &str, limit: Option<Duration>, err_msg: &str) -> String {
+    let prefix = match limit {
+        Some(d) => format!(
+            "navigation to {safe_url} timed out after {}ms",
+            d.as_millis()
+        ),
+        None => format!("navigation to {safe_url} timed out"),
+    };
+    match extract_timeout_detail(err_msg) {
+        Some(detail) => format!("{prefix}: {detail}"),
+        None => prefix,
+    }
+}
+
+/// Strip redundant inner `"navigation timed out after <N>ms"` /
+/// `"navigation budget exhausted (<N>ms)"` wrappers from an engine error message,
+/// returning only the concise underlying reason when present.
+fn extract_timeout_detail(err_msg: &str) -> Option<&str> {
+    let trimmed = err_msg.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if lower.starts_with("navigation timed out after ") {
+        let after = &trimmed["navigation timed out after ".len()..];
+        after.find("ms").map(|idx| &after[idx + 2..]).unwrap_or("")
+    } else if lower.starts_with("navigation budget exhausted") {
+        let after = &trimmed["navigation budget exhausted".len()..];
+        if let Some(s) = after.trim_start().strip_prefix('(') {
+            s.find(')').map(|idx| &s[idx + 1..]).unwrap_or("")
+        } else {
+            after
+        }
+    } else if lower.contains("timed out") {
+        return None;
+    } else {
+        return Some(trimmed);
+    };
+
+    let detail = rest.trim().trim_start_matches(':').trim();
+    let detail = detail
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .unwrap_or(detail)
+        .trim();
+    if detail.is_empty() || detail.to_ascii_lowercase().contains("timed out") {
+        None
+    } else {
+        Some(detail)
     }
 }
 
@@ -626,7 +681,8 @@ fn is_budget_timeout_error(err_msg: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_budget_timeout_error;
+    use super::{format_nav_timeout_message, is_budget_timeout_error};
+    use std::time::Duration;
 
     #[test]
     fn budget_timeout_error_matcher_distinguishes_budget_and_transport_errors() {
@@ -643,5 +699,51 @@ mod tests {
         assert!(!is_budget_timeout_error(
             "DNS lookup failed for example.invalid"
         ));
+    }
+
+    #[test]
+    fn nav_timeout_message_never_double_nests_timed_out() {
+        let msg = format_nav_timeout_message(
+            "https://example.com",
+            Some(Duration::from_secs(15)),
+            "navigation timed out after 14650ms (SPA wait condition not met: selector '#missing')",
+        );
+        assert_eq!(
+            msg,
+            "navigation to https://example.com timed out after 15000ms: SPA wait condition not met: selector '#missing'"
+        );
+        assert_eq!(msg.matches("timed out").count(), 1);
+
+        let build_msg = format_nav_timeout_message(
+            "http://127.0.0.1/spin",
+            Some(Duration::from_millis(700)),
+            "navigation timed out after 700ms (during page build)",
+        );
+        assert_eq!(
+            build_msg,
+            "navigation to http://127.0.0.1/spin timed out after 700ms: during page build"
+        );
+        assert_eq!(build_msg.matches("timed out").count(), 1);
+
+        let fetch_msg = format_nav_timeout_message(
+            "http://127.0.0.1/hang",
+            Some(Duration::from_millis(250)),
+            "navigation timed out after 250ms during initial fetch",
+        );
+        assert_eq!(
+            fetch_msg,
+            "navigation to http://127.0.0.1/hang timed out after 250ms: during initial fetch"
+        );
+        assert_eq!(fetch_msg.matches("timed out").count(), 1);
+
+        let exhausted_msg = format_nav_timeout_message(
+            "http://127.0.0.1/zero",
+            Some(Duration::ZERO),
+            "navigation budget exhausted (0ms)",
+        );
+        assert_eq!(
+            exhausted_msg,
+            "navigation to http://127.0.0.1/zero timed out after 0ms"
+        );
     }
 }

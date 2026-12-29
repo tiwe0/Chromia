@@ -149,10 +149,7 @@ impl Dom {
             return;
         }
         if self.is_ancestor_or_self(child, parent) {
-            eprintln!(
-                "[dom] cycle prevented in append_child: child {:?} is parent {:?} or one of its ancestors — skipping",
-                child, parent
-            );
+            tracing::warn!(?child, ?parent, "[dom] cycle prevented in append_child");
             return;
         }
         self.detach(child);
@@ -199,10 +196,7 @@ impl Dom {
             return;
         }
         if self.is_ancestor_or_self(child, parent) {
-            eprintln!(
-                "[dom] cycle prevented in insert_before: child {:?} is parent {:?} or one of its ancestors — skipping",
-                child, parent
-            );
+            tracing::warn!(?child, ?parent, "[dom] cycle prevented in insert_before");
             return;
         }
         self.detach(child);

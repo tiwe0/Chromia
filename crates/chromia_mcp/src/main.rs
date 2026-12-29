@@ -316,4 +316,75 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn fetch_page_strips_non_visible_tags_and_passes_minimal_static_page() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local test server");
+        let addr = listener.local_addr().expect("local addr");
+        let html = concat!(
+            "<!doctype html><html><head><title>Example Domain</title>",
+            "<style>body{margin:0}svg{display:block}</style></head><body>",
+            "<h1>Example Domain</h1>",
+            "<p>This domain is for use in documentation examples.</p>",
+            "<noscript>noscript-fallback-hidden</noscript>",
+            "<template><p>hidden-template</p></template>",
+            "<script>window.__mcpTest = 1;</script>",
+            "</body></html>",
+        );
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            html.len(),
+            html
+        );
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 2048];
+                let _ = stream.read(&mut req);
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let engine = EngineHandle::spawn();
+        let reply = handle_tool_call(
+            &engine,
+            json!(1),
+            &json!({
+                "name": "fetch_page",
+                "arguments": {
+                    "url": format!("http://{addr}/"),
+                    "format": "text"
+                }
+            }),
+        );
+        let _ = srv.join();
+
+        assert_eq!(reply["result"]["isError"], Value::Null, "reply={reply}");
+        let text = reply["result"]["content"][0]["text"]
+            .as_str()
+            .expect("mcp text");
+        assert!(
+            text.contains("verdict: pass"),
+            "expected pass verdict: {text}"
+        );
+        assert!(text.contains("Example Domain"), "missing heading: {text}");
+        assert!(
+            text.contains("documentation examples"),
+            "missing prose: {text}"
+        );
+        for leaked in [
+            "svg{display:block}",
+            "body{margin:0}",
+            "window.__mcpTest",
+            "noscript-fallback-hidden",
+            "hidden-template",
+        ] {
+            assert!(
+                !text.contains(leaked),
+                "MCP fetch_page leaked non-visible content '{leaked}': {text}"
+            );
+        }
+    }
 }

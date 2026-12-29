@@ -152,7 +152,7 @@ fn worker_main(rx: mpsc::Receiver<Job>) {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("[pager-worker] failed to build tokio runtime: {e}");
+            tracing::error!(error = %e, "[pager-worker] failed to build tokio runtime");
             return;
         }
     };

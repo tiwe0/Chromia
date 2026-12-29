@@ -148,11 +148,11 @@ pub fn op_net_xhr_sync(
                     .to_string()
                 }
                 Ok(Err(e)) => {
-                    eprintln!("[op_net_xhr_sync] error {}: {e}", url_clone);
+                    tracing::debug!(url = %url_clone, error = %e, "[op_net_xhr_sync] error");
                     serde_json::json!({"status": 0, "url": url_clone, "headers": [], "body": "", "error": e.to_string()}).to_string()
                 }
                 Err(_) => {
-                    eprintln!("[op_net_xhr_sync] timeout {}", url_clone);
+                    tracing::debug!(url = %url_clone, "[op_net_xhr_sync] timeout");
                     serde_json::json!({"status": 0, "url": url_clone, "headers": [], "body": "", "error": "timeout"}).to_string()
                 }
             }

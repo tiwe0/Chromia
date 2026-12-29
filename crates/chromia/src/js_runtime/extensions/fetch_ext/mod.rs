@@ -284,10 +284,7 @@ pub async fn op_fetch(
         && let Err(violated) =
             check_csp(crate::net::csp::Directive::ConnectSrc, parsed, None, false)
     {
-        eprintln!(
-            "[csp] Refused to connect to '{}' because it violates the following Content Security Policy directive: \"{}\".",
-            url, violated
-        );
+        tracing::debug!(url = %url, directive = %violated, "[csp] refused connect");
         return Ok(FetchResponse {
             status: 0,
             status_text: "".to_string(),
@@ -542,10 +539,7 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
         return match crate::script_runner::resolve_data_script_with_csp(&url, None, false) {
             crate::script_runner::DataScriptResolution::Decoded(code) => code,
             crate::script_runner::DataScriptResolution::BlockedByCsp(violated) => {
-                eprintln!(
-                    "[csp] Refused to load the script '{}' (sync-fetch) — violates: \"{}\".",
-                    url, violated
-                );
+                tracing::debug!(url = %url, directive = %violated, "[csp] refused data script (sync-fetch)");
                 String::new()
             }
             crate::script_runner::DataScriptResolution::Rejected
@@ -578,10 +572,7 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
             false,
         )
     {
-        eprintln!(
-            "[csp] Refused to load the script '{}' (sync-fetch) — violates: \"{}\".",
-            url, violated
-        );
+        tracing::debug!(url = %url, directive = %violated, "[csp] refused script (sync-fetch)");
         return String::new();
     }
 
@@ -604,10 +595,7 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
         v
     });
     if n >= MAX_SYNC_FETCH_PER_PAGE {
-        eprintln!(
-            "[op_net_fetch_sync] CHAIN LIMIT ({}) exceeded — returning empty for {}",
-            MAX_SYNC_FETCH_PER_PAGE, url
-        );
+        tracing::debug!(limit = MAX_SYNC_FETCH_PER_PAGE, url = %url, "[op_net_fetch_sync] chain limit exceeded");
         return String::new();
     }
 
@@ -660,7 +648,7 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
         {
             Ok(rt) => rt,
             Err(e) => {
-                eprintln!("[op_net_fetch_sync] runtime build error: {e}");
+                tracing::debug!(error = %e, "[op_net_fetch_sync] runtime build error");
                 return String::new();
             }
         };
@@ -674,19 +662,16 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
                 Ok(Ok(resp)) => {
                     let body = resp.text();
                     if body.is_empty() {
-                        eprintln!(
-                            "[op_net_fetch_sync] empty body for {} (status={})",
-                            url_clone, resp.status
-                        );
+                        tracing::debug!(url = %url_clone, status = resp.status, "[op_net_fetch_sync] empty body");
                     }
                     body
                 }
                 Ok(Err(e)) => {
-                    eprintln!("[op_net_fetch_sync] FAILED fetch {}: {}", url_clone, e);
+                    tracing::debug!(url = %url_clone, error = %e, "[op_net_fetch_sync] failed fetch");
                     String::new()
                 }
                 Err(_) => {
-                    eprintln!("[op_net_fetch_sync] TIMEOUT fetching {}", url_clone);
+                    tracing::debug!(url = %url_clone, "[op_net_fetch_sync] timeout fetching");
                     String::new()
                 }
             }
@@ -695,11 +680,7 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
     .join()
     .unwrap_or_default();
 
-    eprintln!(
-        "[op_net_fetch_sync] fetched {} bytes from {}",
-        result.len(),
-        url
-    );
+    tracing::debug!(bytes = result.len(), url = %url, "[op_net_fetch_sync] fetched");
     result
 }
 

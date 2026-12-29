@@ -142,12 +142,12 @@ impl ProxyConfig {
         match Self::resolve_with_bypass(profile_proxy) {
             Ok(p) => {
                 if let Some(ref rp) = p {
-                    eprintln!("[proxy] active: scheme={}", rp.config.scheme());
+                    tracing::debug!(scheme = %rp.config.scheme(), "[proxy] active");
                 }
                 p
             }
             Err(e) => {
-                eprintln!("[proxy] WARN: failed to parse proxy URL: {e} (running direct)");
+                tracing::warn!(error = %e, "[proxy] failed to parse proxy URL (running direct)");
                 None
             }
         }
@@ -468,11 +468,9 @@ pub async fn connect(
                     // TLS-in-TLS: most residential providers don't require
                     // it. Emit a one-shot warning rather than silently failing
                     // the handshake.
-                    eprintln!(
-                        "[proxy] WARN: https:// proxy hop requested for {} but \
-                         TLS-in-TLS isn't implemented; trying plain CONNECT \
-                         (works for most providers)",
-                        proxy.host()
+                    tracing::warn!(
+                        host = %proxy.host(),
+                        "[proxy] https:// proxy hop requested but TLS-in-TLS isn't implemented; trying plain CONNECT"
                     );
                 }
                 handshake::http_connect(&mut stream, target_host, target_port, auth).await

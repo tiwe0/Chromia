@@ -192,6 +192,9 @@ impl From<HostError> for ApiError {
             HostError::Timeout(msg) => {
                 Self::gateway_timeout("navigation_timeout", redact_proxy_urls_in_text(&msg))
             }
+            HostError::EvaluateTimeout(msg) => {
+                Self::gateway_timeout("evaluate_timeout", redact_proxy_urls_in_text(&msg))
+            }
             HostError::Cancelled => Self::conflict(
                 "navigation_cancelled",
                 "navigation cancelled because the instance was destroyed or the request was aborted",
@@ -394,5 +397,20 @@ mod tests {
         assert!(!scrubbed.contains("SuperSecret"));
         assert!(!scrubbed.contains("alice"));
         assert!(!scrubbed.contains("bob"));
+    }
+
+    #[test]
+    fn host_timeout_variants_map_to_distinct_504_codes() {
+        let nav_err = ApiError::from(HostError::Timeout(
+            "navigation to http://127.0.0.1/ timed out after 500ms".to_string(),
+        ));
+        assert_eq!(nav_err.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(nav_err.code(), "navigation_timeout");
+
+        let eval_err = ApiError::from(HostError::EvaluateTimeout(
+            "evaluate timed out after 250ms".to_string(),
+        ));
+        assert_eq!(eval_err.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(eval_err.code(), "evaluate_timeout");
     }
 }

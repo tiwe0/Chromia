@@ -396,10 +396,7 @@ pub(crate) fn handle_data_script_prefetch(
         }
         DataScriptResolution::BlockedByCsp(violated) => {
             if log_csp {
-                eprintln!(
-                    "[csp] Refused to load the script '{}' because it violates the following Content Security Policy directive: \"{}\".",
-                    src, violated
-                );
+                tracing::debug!(src = %src, directive = %violated, "[csp] refused data script");
             }
             true
         }
@@ -426,10 +423,7 @@ pub(crate) async fn load_script_src_for_html(
     match resolve_data_script(src, script.nonce.as_deref()) {
         DataScriptResolution::Decoded(code) => return Some(code),
         DataScriptResolution::BlockedByCsp(violated) => {
-            eprintln!(
-                "[csp] Refused to load the script '{}' because it violates the following Content Security Policy directive: \"{}\".",
-                src, violated
-            );
+            tracing::debug!(src = %src, directive = %violated, "[csp] refused data script");
             return None;
         }
         DataScriptResolution::Rejected => return None,
@@ -444,10 +438,7 @@ pub(crate) async fn load_script_src_for_html(
             true,
         )
     {
-        eprintln!(
-            "[csp] Refused to load the script '{}' because it violates the following Content Security Policy directive: \"{}\".",
-            full_url, violated
-        );
+        tracing::debug!(url = %full_url, directive = %violated, "[csp] refused script");
         return None;
     }
     match client.get_follow(&full_url, 10).await {

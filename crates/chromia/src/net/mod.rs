@@ -151,17 +151,11 @@ pub fn shared_session() -> SharedSession {
             let initial_jar = if let Ok(path) = std::env::var("CHROMIA_COOKIE_JAR") {
                 match CookieJar::load_from_file(&std::path::PathBuf::from(&path)) {
                     Ok(j) => {
-                        eprintln!(
-                            "[cookies] shared session loaded persisted jar from {}",
-                            path
-                        );
+                        tracing::debug!(path = %path, "[cookies] shared session loaded persisted jar");
                         j
                     }
                     Err(e) => {
-                        eprintln!(
-                            "[cookies] shared session: failed to load {}: {} (starting fresh)",
-                            path, e
-                        );
+                        tracing::warn!(path = %path, error = %e, "[cookies] shared session failed to load (starting fresh)");
                         CookieJar::new()
                     }
                 }
@@ -327,11 +321,11 @@ impl HttpClient {
             let p = std::path::PathBuf::from(&path);
             match CookieJar::load_from_file(&p) {
                 Ok(jar) => {
-                    eprintln!("[cookies] loaded persisted jar from {}", path);
+                    tracing::debug!(path = %path, "[cookies] loaded persisted jar");
                     jar
                 }
                 Err(e) => {
-                    eprintln!("[cookies] failed to load {}: {} (starting fresh)", path, e);
+                    tracing::warn!(path = %path, error = %e, "[cookies] failed to load (starting fresh)");
                     CookieJar::new()
                 }
             }
@@ -694,7 +688,7 @@ impl HttpClient {
         // wait for the published generation and evict only that exact generation.
         tokio::spawn(async move {
             if let Err(e) = conn.await {
-                eprintln!("HTTP/2 connection error: {e}");
+                tracing::debug!(error = %e, "HTTP/2 connection error");
             }
             if let Ok(conn_gen) = gen_rx.await {
                 pool_for_driver
@@ -829,13 +823,7 @@ impl HttpClient {
                 |mut sender| {
                     let hdrs_ref = &hdrs;
                     async move {
-                        if uri.contains("/mfc")
-                            || uri.contains("/akam/13")
-                            || uri.contains("/tl")
-                            || uri.contains("/r")
-                        {
-                            eprintln!("[net] sending request to {uri} with headers: {hdrs_ref:?}");
-                        }
+                        tracing::debug!(uri = %uri, header_count = hdrs_ref.len(), "[net] sending H2 GET");
                         h2_client::send_get(&mut sender, uri, host, hdrs_ref).await
                     }
                 },
@@ -852,16 +840,7 @@ impl HttpClient {
                     let mut tls_stream =
                         tls::connect_tls(&self.tls_connector, &self.profile, host, tcp_stream)
                             .await?;
-                    if url.contains("/mfc")
-                        || url.contains("/akam/13")
-                        || url.contains("/tl")
-                        || url.contains("/r")
-                    {
-                        eprintln!(
-                            "[net] sending H1 request to {} with headers: {:?}",
-                            url, hdrs
-                        );
-                    }
+                    tracing::debug!(url = %url, header_count = hdrs.len(), "[net] sending H1 GET");
                     let raw = h1_client::send_get(&mut tls_stream, &host_hdr, &path, &hdrs).await?;
                     self.build_response_from_raw(raw, url).await?
                 }
@@ -951,13 +930,7 @@ impl HttpClient {
                 |mut sender| {
                     let hdrs_ref = &hdrs;
                     async move {
-                        if uri.contains("/mfc")
-                            || uri.contains("/akam/13")
-                            || uri.contains("/tl")
-                            || uri.contains("/r")
-                        {
-                            eprintln!("[net] sending request to {uri} with headers: {hdrs_ref:?}");
-                        }
+                        tracing::debug!(uri = %uri, header_count = hdrs_ref.len(), "[net] sending H2 GET");
                         h2_client::send_get(&mut sender, uri, host, hdrs_ref).await
                     }
                 },
@@ -976,16 +949,7 @@ impl HttpClient {
                     let mut tls_stream =
                         tls::connect_tls(&self.tls_connector, &self.profile, host, tcp_stream)
                             .await?;
-                    if url.contains("/mfc")
-                        || url.contains("/akam/13")
-                        || url.contains("/tl")
-                        || url.contains("/r")
-                    {
-                        eprintln!(
-                            "[net] sending H1 request to {} with headers: {:?}",
-                            url, hdrs
-                        );
-                    }
+                    tracing::debug!(url = %url, header_count = hdrs.len(), "[net] sending H1 GET");
                     let raw = h1_client::send_get(&mut tls_stream, &host_hdr, &path, &hdrs).await?;
                     self.build_response_from_raw(raw, url).await?
                 }
@@ -1033,7 +997,7 @@ impl HttpClient {
         if let Ok(path) = std::env::var("CHROMIA_COOKIE_JAR") {
             let p = std::path::PathBuf::from(&path);
             if let Err(e) = jar.save_to_file(&p) {
-                eprintln!("[cookies] save_to_file({}) failed: {}", path, e);
+                tracing::warn!(path = %path, error = %e, "[cookies] save_to_file failed");
             }
         }
     }
@@ -1300,15 +1264,7 @@ impl HttpClient {
                 |mut sender| {
                     let hdrs_ref = &hdrs;
                     async move {
-                        if uri.contains("/mfc")
-                            || uri.contains("/akam/13")
-                            || uri.contains("/tl")
-                            || uri.contains("/r")
-                        {
-                            eprintln!(
-                                "[net] sending H2 request to {uri} with headers: {hdrs_ref:?}"
-                            );
-                        }
+                        tracing::debug!(uri = %uri, header_count = hdrs_ref.len(), "[net] sending H2 POST");
                         h2_client::send_post(&mut sender, uri, host, hdrs_ref, body).await
                     }
                 },
@@ -1326,16 +1282,7 @@ impl HttpClient {
                     let connector = tls::chrome_connector(&self.profile)?;
                     let mut tls_stream =
                         tls::connect_tls(&connector, &self.profile, host, tcp_stream).await?;
-                    if url.contains("/mfc")
-                        || url.contains("/akam/13")
-                        || url.contains("/tl")
-                        || url.contains("/r")
-                    {
-                        eprintln!(
-                            "[net] sending H1 request to {} with headers: {:?}",
-                            url, hdrs
-                        );
-                    }
+                    tracing::debug!(url = %url, header_count = hdrs.len(), "[net] sending H1 POST");
                     let raw = h1_client::send_post(&mut tls_stream, &host_hdr, &path, &hdrs, body)
                         .await?;
                     self.build_response_from_raw(raw, url).await?

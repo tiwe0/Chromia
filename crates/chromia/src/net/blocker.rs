@@ -111,10 +111,7 @@ mod engine {
                     rules.push_str(&extra);
                 }
                 Err(e) => {
-                    eprintln!(
-                        "[blocker] WARN: CHROMIA_BLOCKER_RULES={} failed to read: {}",
-                        path, e
-                    );
+                    tracing::warn!(path = %path, error = %e, "[blocker] CHROMIA_BLOCKER_RULES failed to read");
                 }
             }
         }

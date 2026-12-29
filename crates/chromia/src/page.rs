@@ -490,12 +490,11 @@ impl Page {
     /// what the `audit_failing_sites` re-baseline consumes to separate
     /// genuine challenges from render-incomplete false positives.
     pub fn challenge_verdict(&mut self) -> ChallengeVerdict {
-        // FP-B1: derived from the single canonical classifier so the
-        // audit harness verdict and the holistic-sweep tag are computed
-        // from the identical marker/gate pass (no more pass↔block
-        // disagreement between call sites). The edge-vs-sensor split and
-        // the thin band live in `crate::classify` as named constants.
-        crate::classify::engine_classify(&self.content()).verdict
+        // FP-B1: derived from the single canonical classifier (`crate::classify`)
+        // and refined via live DOM + runtime signals (`crate::page_verdict`) so
+        // minimal valid static pages pass while unhydrated shells & challenges
+        // keep their exact verdicts.
+        crate::page_verdict::classify_page_verdict(self)
     }
 
     // Vendor-specific challenge resolution (challenge-orchestrator
@@ -949,10 +948,10 @@ impl Page {
             .unwrap_or_default()
     }
 
-    /// Get text content of the body.
+    /// Get human-visible text content of the body (excluding `<script>`,
+    /// `<style>`, `<noscript>`, `<template>`, and hidden subtrees).
     pub fn text_content(&mut self) -> String {
-        self.evaluate("document.body ? document.body.textContent : ''")
-            .unwrap_or_default()
+        crate::dom_text::extract_page_visible_text(self)
     }
 
     /// Get text content of an element matching a selector.
@@ -1319,7 +1318,7 @@ impl Page {
         )
         .await?;
 
-        if resp.status == 498 || resp.status == 403 || resp.status == 429 {
+        if debug_nav && (resp.status == 498 || resp.status == 403 || resp.status == 429) {
             eprintln!(
                 "[navigate] Initial challenge response headers ({}):",
                 resp.status
@@ -1336,29 +1335,26 @@ impl Page {
         // the body is small + readyState complete, so we don't burn the
         // full 75 s on a 2 KB challenge stub.
         if let Some(waf) = resp.headers.get("x-amzn-waf-action") {
-            eprintln!("[challenge-detect] aws-waf {} on {}", waf, resp.url);
+            tracing::debug!(waf = %waf, url = %resp.url, "[challenge-detect] aws-waf");
         }
         if resp.headers.contains_key("x-datadome") {
-            eprintln!("[challenge-detect] interstitial-vendor on {}", resp.url);
+            tracing::debug!(url = %resp.url, "[challenge-detect] interstitial-vendor");
         }
         if resp.headers.contains_key("x-wbaas-token") {
-            eprintln!("[challenge-detect] token-vendor on {}", resp.url);
+            tracing::debug!(url = %resp.url, "[challenge-detect] token-vendor");
         }
         // Extended challenge-detect markers. Pure observability —
         // post-run analysis splits CHL outcomes by protocol.
         if let Some(v) = resp.headers.get("cf-mitigated") {
-            eprintln!("[challenge-detect] managed-mitigated {} on {}", v, resp.url);
+            tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] managed-mitigated");
         }
         if let Some(v) = resp.headers.get("cf-ray")
             && matches!(resp.status, 403 | 429 | 498 | 503)
         {
-            eprintln!(
-                "[challenge-detect] managed cf-ray={} status={} on {}",
-                v, resp.status, resp.url
-            );
+            tracing::debug!(cf_ray = %v, status = resp.status, url = %resp.url, "[challenge-detect] managed");
         }
         if let Some(v) = resp.headers.get("x-iinfo") {
-            eprintln!("[challenge-detect] edge-vendor-a {} on {}", v, resp.url);
+            tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] edge-vendor-a");
         }
         if resp
             .headers
@@ -1366,29 +1362,26 @@ impl Page {
             .map(|v| v.to_ascii_lowercase().contains("imperva"))
             .unwrap_or(false)
         {
-            eprintln!("[challenge-detect] edge-vendor-a-cdn on {}", resp.url);
+            tracing::debug!(url = %resp.url, "[challenge-detect] edge-vendor-a-cdn");
         }
         if let Some(v) = resp.headers.get("x-perimeterx-id") {
-            eprintln!("[challenge-detect] behavior-vendor {} on {}", v, resp.url);
+            tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] behavior-vendor");
         }
         if let Some(v) = resp.headers.get("x-sucuri-id") {
-            eprintln!("[challenge-detect] edge-vendor-b {} on {}", v, resp.url);
+            tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] edge-vendor-b");
         }
         if let Some(v) = resp.headers.get("x-akamai-transformed") {
-            eprintln!("[challenge-detect] sensor-edge {} on {}", v, resp.url);
+            tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] sensor-edge");
         }
         if resp
             .headers
             .iter()
             .any(|(k, _)| k.to_ascii_lowercase().starts_with("x-kpsdk"))
         {
-            eprintln!(
-                "[challenge-detect] script-vendor (x-kpsdk-*) on {}",
-                resp.url
-            );
+            tracing::debug!(url = %resp.url, "[challenge-detect] script-vendor (x-kpsdk-*)");
         }
         if let Some(v) = resp.headers.get("x-armor-shield-zone") {
-            eprintln!("[challenge-detect] edge-vendor-c {} on {}", v, resp.url);
+            tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] edge-vendor-c");
         }
         if resp
             .headers
@@ -1401,7 +1394,7 @@ impl Page {
             // Server: cloudflare with no cf-mitigated/ray = passive
             // CDN edge, not active bot management. Logged only when
             // we don't already have a more specific signal.
-            eprintln!("[challenge-detect] managed-edge on {}", resp.url);
+            tracing::debug!(url = %resp.url, "[challenge-detect] managed-edge");
         }
         if resp
             .headers
@@ -1409,7 +1402,7 @@ impl Page {
             .map(|v| v.to_ascii_lowercase().contains("varnish"))
             .unwrap_or(false)
         {
-            eprintln!("[challenge-detect] cdn-edge (via: varnish) on {}", resp.url);
+            tracing::debug!(url = %resp.url, "[challenge-detect] cdn-edge (via: varnish)");
         }
         // Collect response-header CSP value(s) before consuming `resp`.
         // CSP3 §3.2 allows the header to repeat (multiple Policy values
@@ -2183,11 +2176,11 @@ impl Page {
             // and drain if we have no time to react to the result.
             budget.check_explicit_timeout("before navigation iteration")?;
             if budget.is_exhausted() {
-                eprintln!(
-                    "[navigate] budget exhausted ({}ms used / {}ms budget) before iter={} — bailing",
-                    budget.elapsed().as_millis(),
-                    budget.total().as_millis(),
-                    iter
+                tracing::debug!(
+                    used_ms = budget.elapsed().as_millis(),
+                    budget_ms = budget.total().as_millis(),
+                    iter,
+                    "[navigate] budget exhausted before iter — bailing"
                 );
                 break;
             }
@@ -2257,10 +2250,10 @@ impl Page {
             // executionContext non-zero and triggers React error #327).
             if !page.event_loop().runtime_mut().is_js_terminated() {
                 let remaining = budget.iteration_watcher_deadline();
-                eprintln!(
-                    "[navigate] iter={} installing V8DeadlineWatcher with {}ms remaining",
+                tracing::debug!(
                     iter,
-                    remaining.as_millis()
+                    remaining_ms = remaining.as_millis(),
+                    "[navigate] installing V8DeadlineWatcher"
                 );
                 let _watcher = V8DeadlineWatcher::new(
                     page.event_loop().runtime_mut().isolate_handle(),
@@ -2363,9 +2356,10 @@ impl Page {
                         .parse()
                         .unwrap_or(0);
                     if restored >= 15_000 {
-                        eprintln!(
-                            "[navigate] SSR-preservation: hydration collapsed body to {}B; restored server DOM ({}B)",
-                            body_len, restored
+                        tracing::debug!(
+                            body_len,
+                            restored,
+                            "[navigate] SSR-preservation restored server DOM"
                         );
                         return Ok(NavigateTabOutcome::ok(page));
                     }
@@ -2378,20 +2372,20 @@ impl Page {
                         .unwrap_or_default();
                     let ready_state = ready_state.trim().trim_matches('"');
                     if ready_state == "complete" {
-                        eprintln!(
-                            "[navigate] fast-exit on iter={} (body={}KB, no CHL, readyState=complete)",
+                        tracing::debug!(
                             iter,
-                            body_len / 1024
+                            body_kb = body_len / 1024,
+                            "[navigate] fast-exit (no CHL, readyState=complete)"
                         );
                         return Ok(NavigateTabOutcome::ok(page));
                     }
                     if !budget_extended && budget.extend(nav_budget_extend) {
                         budget_extended = true;
-                        eprintln!(
-                            "[navigate] budget extended +{}ms (body={}KB, no CHL marker, readyState={})",
-                            nav_budget_extend.as_millis(),
-                            body_len / 1024,
-                            ready_state
+                        tracing::debug!(
+                            extend_ms = nav_budget_extend.as_millis(),
+                            body_kb = body_len / 1024,
+                            ready_state,
+                            "[navigate] budget extended"
                         );
                     }
                 }
@@ -2434,11 +2428,11 @@ impl Page {
                         .parse()
                         .unwrap_or(0);
                     if mount_populated > 0 {
-                        eprintln!(
-                            "[navigate] SPA-fast-exit on iter={} (body={}KB, mount has {} children)",
+                        tracing::debug!(
                             iter,
-                            body_len / 1024,
-                            mount_populated
+                            body_kb = body_len / 1024,
+                            mount_populated,
+                            "[navigate] SPA-fast-exit"
                         );
                         return Ok(NavigateTabOutcome::ok(page));
                     }
@@ -2748,11 +2742,11 @@ impl Page {
                         );
                         const MIN_RETRY_BUDGET: Duration = Duration::from_secs(15);
                         if !budget.can_retry_cookie_delta(MIN_RETRY_BUDGET) {
-                            eprintln!(
-                                "[navigate] iter={} skip cookie-delta retry: only {}ms left of {}ms budget",
+                            tracing::debug!(
                                 iter,
-                                budget.remaining().as_millis(),
-                                budget.total().as_millis()
+                                remaining_ms = budget.remaining().as_millis(),
+                                budget_ms = budget.total().as_millis(),
+                                "[navigate] skip cookie-delta retry"
                             );
                             return Ok(NavigateTabOutcome::ok(page));
                         }
@@ -3207,7 +3201,8 @@ impl Page {
                         )
                         .await?;
 
-                    if resp.status == 498 || resp.status == 403 || resp.status == 429 {
+                    if debug_nav && (resp.status == 498 || resp.status == 403 || resp.status == 429)
+                    {
                         eprintln!("[navigate] reload response headers ({}):", resp.status);
                         for (k, v) in &resp.headers {
                             eprintln!("  {}: {}", k, v);
@@ -3369,10 +3364,7 @@ impl Page {
                         script.nonce.as_deref(),
                         true, // parser_inserted: came from HTML parse
                     ) {
-                        eprintln!(
-                            "[csp] Refused to load the script '{}' because it violates the following Content Security Policy directive: \"{}\".",
-                            full_url, violated
-                        );
+                        tracing::debug!(url = %full_url, directive = %violated, "[csp] refused script");
                         return None;
                     }
                 let client = client.clone();
