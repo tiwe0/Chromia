@@ -1,17 +1,17 @@
-"""Offline smoke tests for the browser_oxide Python bindings.
+"""Offline smoke tests for the chromia Python bindings.
 
 Network-free: verifies the binding loads and the API surface is wired correctly.
 Run with: pytest python/tests/  (after `maturin develop`).
 """
 
-import browser_oxide
-from browser_oxide import Browser, Page, Profile, Verdict
+import chromia
+from chromia import Browser, Page, Profile, Verdict
 
 
 def test_module_surface():
-    assert browser_oxide.__version__
+    assert chromia.__version__
     assert {Browser, Page, Profile, Verdict} <= set(
-        getattr(browser_oxide, n) for n in browser_oxide.__all__
+        getattr(chromia, n) for n in chromia.__all__
     )
 
 

@@ -1,6 +1,6 @@
 # Scope and intended use
 
-BrowserOxide is a research-grade browser engine written from scratch
+Chromia is a research-grade browser engine written from scratch
 in Rust. This document spells out what it's *for*, what it *isn't for*,
 and the values that drive triage decisions on this project.
 
@@ -78,12 +78,12 @@ asked them?* If yes, you're fine. If no, this is the wrong tool.
   exceptions in `deny.toml`. Drop-in for proprietary downstream is
   intentional.
 - **Reproducible measurement.** Every claim in `README.md` traces to
-  a test in `crates/browser_oxide/tests/` or a benchmark in `crates/browser_oxide/benches/`. If
+  a test in `crates/chromia/tests/` or a benchmark in `crates/chromia/benches/`. If
   it doesn't, it doesn't go in the README.
 
 ## Reporting misuse
 
-If you observe a deployment of BrowserOxide that's clearly outside
+If you observe a deployment of Chromia that's clearly outside
 this scope (e.g., a service marketed as a turn-key "bypass Cloudflare"
 product, or a public scraper aggressively abusing a site), please tell
 the maintainer privately. We can't police every downstream, but we

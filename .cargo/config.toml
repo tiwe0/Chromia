@@ -14,7 +14,7 @@
 # headroom for unknown future probes.
 #
 # This setting also covers the V8Thread proxy at
-# crates/browser_oxide/src/v8_thread.rs which uses an explicit
+# crates/chromia/src/v8_thread.rs which uses an explicit
 # .stack_size(64 * 1024 * 1024) — the env var ensures the OS thread
 # the proxy runs ON is at least that big in case the explicit setter
 # fails.

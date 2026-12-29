@@ -1,0 +1,288 @@
+//! Standardized HTTP REST + WebSocket control plane server for Chromia.
+//!
+//! Exposes a clean, versioned `/api/v1` REST API and `/ws` / `/ws/instances/{id}`
+//! WebSocket JSON RPC protocol backed by [`FsProfileStore`], [`FingerprintGenerator`],
+//! and [`InstanceManager`].
+
+pub mod auth;
+pub mod config;
+#[cfg(feature = "debug")]
+pub mod debug_ui;
+pub mod error;
+pub mod presets;
+pub mod routes;
+pub mod types;
+pub mod ws;
+
+use crate::auth::{require_bearer_auth, AuthConfig};
+pub use crate::config::{CliAction, ConfigError, ServerConfig};
+use axum::middleware;
+use axum::routing::{get, post};
+use axum::Router;
+use chromia::host::InstanceManager;
+use chromia::net::geo_probe::GeoProbeConfig;
+use chromia::profile_store::{FsProfileStore, ProfileStoreError};
+use chromia::stealth::generator::FingerprintGenerator;
+use std::future::Future;
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tower_http::cors::{Any, CorsLayer};
+use tower_http::trace::TraceLayer;
+
+/// Crate package version exposed by `GET /health` and WebSocket `ping`.
+pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Startup and runtime errors returned by [`AppState::from_config`] and [`serve`].
+#[derive(Debug, thiserror::Error)]
+pub enum ServerError {
+    #[error("failed to initialize profile store: {0}")]
+    ProfileStore(#[from] ProfileStoreError),
+    #[error("server I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Shared control-plane state cloned across axum request and WebSocket handlers.
+#[derive(Clone)]
+pub struct AppState {
+    pub store: Arc<FsProfileStore>,
+    pub instances: InstanceManager,
+    pub generator: Arc<FingerprintGenerator>,
+    pub auth: AuthConfig,
+    pub config: Arc<ServerConfig>,
+    shutdown_tx: Arc<watch::Sender<bool>>,
+}
+
+impl AppState {
+    /// Initializes [`AppState`] from a [`ServerConfig`], opening the on-disk
+    /// [`FsProfileStore`], configuring [`InstanceManager`], and preparing the
+    /// default Bayesian [`FingerprintGenerator`].
+    pub fn from_config(config: ServerConfig) -> Result<Self, ServerError> {
+        let store = FsProfileStore::open(&config.data_dir)?;
+        let mut instances = InstanceManager::with_fs_store(config.max_instances, store.clone());
+        if !config.geo_probe_endpoints.is_empty() {
+            let timeout = GeoProbeConfig::default().timeout;
+            instances = instances.with_default_geo_probe(GeoProbeConfig::with_endpoints(
+                config.geo_probe_endpoints.clone(),
+                timeout,
+            ));
+        }
+
+        let auth = AuthConfig::new(config.api_token.clone());
+        let (shutdown_tx, _shutdown_rx) = watch::channel(false);
+
+        Ok(Self {
+            store: Arc::new(store),
+            instances,
+            generator: Arc::new(FingerprintGenerator::default_bayesian()),
+            auth,
+            config: Arc::new(config),
+            shutdown_tx: Arc::new(shutdown_tx),
+        })
+    }
+
+    /// Subscribes to server shutdown notifications (used by WebSocket tasks to close cleanly).
+    pub fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
+    }
+
+    /// Signals all connected WebSocket sessions to close and destroys/persists active instances.
+    pub async fn shutdown(&self) -> usize {
+        let _ = self.shutdown_tx.send(true);
+        self.instances.destroy_all(true).await
+    }
+}
+
+/// Builds the full [`axum::Router`] with REST routes, WebSocket routes, optional Bearer
+/// authentication middleware, CORS headers, request tracing, and uniform JSON 404 fallback.
+pub fn build_router(state: AppState) -> Router {
+    let public_routes = Router::new().route("/health", get(routes::health));
+
+    #[cfg(feature = "debug")]
+    let public_routes = public_routes
+        .route("/ui", get(debug_ui::serve_index))
+        .route("/ui/", get(debug_ui::serve_index))
+        .route("/ui/assets/{file}", get(debug_ui::serve_asset));
+
+    let protected_routes = Router::new()
+        // Fingerprints helper
+        .route(
+            "/api/v1/fingerprints/generate",
+            post(routes::generate_fingerprint),
+        )
+        // Profiles CRUD & state
+        .route(
+            "/api/v1/profiles",
+            post(routes::create_profile).get(routes::list_profiles),
+        )
+        .route(
+            "/api/v1/profiles/{id}",
+            get(routes::get_profile)
+                .put(routes::update_profile)
+                .delete(routes::delete_profile),
+        )
+        .route(
+            "/api/v1/profiles/{id}/state",
+            get(routes::get_profile_state).put(routes::put_profile_state),
+        )
+        // Instances lifecycle & page control
+        .route(
+            "/api/v1/instances",
+            post(routes::create_instance).get(routes::list_instances),
+        )
+        .route(
+            "/api/v1/instances/{id}",
+            get(routes::get_instance).delete(routes::destroy_instance),
+        )
+        .route(
+            "/api/v1/instances/{id}/navigate",
+            post(routes::navigate_instance),
+        )
+        .route(
+            "/api/v1/instances/{id}/evaluate",
+            post(routes::evaluate_instance),
+        )
+        .route("/api/v1/instances/{id}/query", post(routes::query_instance))
+        .route(
+            "/api/v1/instances/{id}/state",
+            get(routes::export_instance_state),
+        )
+        .route(
+            "/api/v1/instances/{id}/state/save",
+            post(routes::save_instance_state),
+        )
+        .route(
+            "/api/v1/instances/{id}/state/import",
+            post(routes::import_instance_state),
+        );
+
+    #[cfg(feature = "debug")]
+    let protected_routes = protected_routes
+        .route(
+            "/api/v1/instances/{id}/diagnostics",
+            get(routes::debug::get_instance_diagnostics),
+        )
+        .route(
+            "/api/v1/instances/{id}/preview",
+            get(routes::debug::get_instance_preview),
+        );
+
+    let protected_routes = protected_routes
+        // WebSocket control protocol
+        .route("/ws", get(ws::ws_multiplex_handler))
+        .route("/ws/instances/{id}", get(ws::ws_instance_handler))
+        .route_layer(middleware::from_fn_with_state(
+            state.auth.clone(),
+            require_bearer_auth,
+        ));
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    let trace_layer = TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<_>| {
+        // Log only method + path (never query string) so WS `?token=<secret>`
+        // credentials cannot leak into server logs.
+        tracing::info_span!(
+            "http_request",
+            method = %req.method(),
+            path = %req.uri().path(),
+            version = ?req.version(),
+        )
+    });
+
+    Router::new()
+        .merge(public_routes)
+        .merge(protected_routes)
+        .fallback(routes::not_found_fallback)
+        .layer(trace_layer)
+        .layer(cors)
+        .with_state(state)
+}
+
+/// Binds `config.bind_addr` and runs the server until Ctrl-C / SIGTERM, auto-persisting
+/// and destroying all active browser instances on shutdown.
+pub async fn serve(config: ServerConfig) -> Result<(), ServerError> {
+    let bind_addr = config.bind_addr;
+    let state = AppState::from_config(config)?;
+    let listener = TcpListener::bind(bind_addr).await?;
+    let local_addr = listener.local_addr()?;
+    tracing::info!(
+        "chromia-server v{} listening on http://{} (data_dir={}, max_instances={}, nav_timeout_ms={:?}, auth={})",
+        SERVER_VERSION,
+        local_addr,
+        state.config.data_dir.display(),
+        state.config.max_instances,
+        state.config.default_nav_timeout_ms,
+        if state.auth.is_enabled() {
+            "bearer"
+        } else {
+            "disabled"
+        }
+    );
+    serve_on_listener(listener, state, shutdown_signal()).await
+}
+
+/// Serves the control plane on a pre-bound [`TcpListener`] with a caller-supplied shutdown future.
+///
+/// Automatically signals open WebSocket sessions to close and persists/destroys all active
+/// browser instances once the shutdown future resolves.
+pub async fn serve_on_listener<F>(
+    listener: TcpListener,
+    state: AppState,
+    shutdown: F,
+) -> Result<(), ServerError>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let router = build_router(state.clone());
+    let shutdown_tx = state.shutdown_tx.clone();
+    let graceful = async move {
+        shutdown.await;
+        tracing::info!("shutdown signal received; closing WebSocket sessions");
+        let _ = shutdown_tx.send(true);
+    };
+
+    let serve_result = axum::serve(listener, router)
+        .with_graceful_shutdown(graceful)
+        .await;
+
+    let destroyed = state.shutdown().await;
+    tracing::info!(
+        "graceful shutdown complete; persisted and destroyed {} active instance(s)",
+        destroyed
+    );
+
+    serve_result?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::error!("failed to install Ctrl-C handler: {err}");
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                sigterm.recv().await;
+            }
+            Err(err) => {
+                tracing::error!("failed to install SIGTERM handler: {err}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+}

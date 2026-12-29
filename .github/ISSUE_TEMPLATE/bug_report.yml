@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report a bug. browser_oxide is a
+        Thanks for taking the time to report a bug. chromia is a
         from-scratch engine — bugs are often cross-cutting (parser /
         runtime / stealth interaction). The more reproducible signal you
         give us, the faster we can root-cause.
@@ -43,7 +43,7 @@ body:
     attributes:
       label: Version / commit
       description: Git SHA or `cargo pkgid` output
-      placeholder: "e.g. 01365fb or browser_oxide 0.1.0"
+      placeholder: "e.g. 01365fb or chromia 0.1.0"
     validations:
       required: true
 

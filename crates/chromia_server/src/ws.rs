@@ -1,0 +1,406 @@
+//! Standardized WebSocket control protocol (`/ws` and `/ws/instances/{id}`).
+//!
+//! Envelope format:
+//! - Request:  `{ "id": "req-1", "method": "...", "params": { ... } }`
+//! - Response: `{ "id": "req-1", "ok": true, "result": { ... } }`
+//!          or `{ "id": "req-1", "ok": false, "error": { "code": "...", "message": "..." } }`
+
+use crate::error::{ApiError, ErrorDetail};
+use crate::routes::{
+    create_instance_impl, destroy_instance_impl, evaluate_instance_impl,
+    export_instance_state_impl, get_instance_impl, import_instance_state_impl, list_instances_impl,
+    navigate_instance_impl, query_instance_impl, save_instance_state_impl,
+};
+use crate::types::{
+    CreateInstanceApiRequest, EvaluateRequest, NavigateRequest, QueryRequest, WsRequest, WsResponse,
+};
+use crate::{AppState, SERVER_VERSION};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::response::IntoResponse;
+use chromia::profile_store::PersistedState;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+/// Maximum allowed WebSocket message size (4 MiB).
+pub const MAX_WS_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
+
+/// Maximum allowed WebSocket frame size (1 MiB).
+pub const MAX_WS_FRAME_SIZE: usize = 1024 * 1024;
+
+/// `GET /ws` — multiplexed control channel across all instances.
+pub async fn ws_multiplex_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    ws.max_message_size(MAX_WS_MESSAGE_SIZE)
+        .max_frame_size(MAX_WS_FRAME_SIZE)
+        .on_upgrade(move |socket| handle_ws_connection(socket, state, None))
+}
+
+/// `GET /ws/instances/{id}` — instance-scoped control channel where `instance_id` defaults to `{id}`.
+pub async fn ws_instance_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    // Reject unknown instance IDs with HTTP 404 before upgrading.
+    state.instances.instance_info(&id).await?;
+    Ok(ws
+        .max_message_size(MAX_WS_MESSAGE_SIZE)
+        .max_frame_size(MAX_WS_FRAME_SIZE)
+        .on_upgrade(move |socket| handle_ws_connection(socket, state, Some(id))))
+}
+
+async fn handle_ws_connection(
+    mut socket: WebSocket,
+    state: AppState,
+    bound_instance_id: Option<String>,
+) {
+    let mut shutdown_rx = state.subscribe_shutdown();
+    // If shutdown was already signaled while this WebSocket was upgrading,
+    // close immediately rather than blocking on `changed()`.
+    if *shutdown_rx.borrow_and_update() {
+        let _ = socket.send(Message::Close(None)).await;
+        return;
+    }
+
+    loop {
+        let next_msg = tokio::select! {
+            _ = shutdown_rx.changed() => {
+                let _ = socket.send(Message::Close(None)).await;
+                break;
+            }
+            msg = socket.recv() => msg,
+        };
+
+        let Some(msg_result) = next_msg else {
+            break;
+        };
+
+        let msg = match msg_result {
+            Ok(m) => m,
+            Err(err) => {
+                tracing::debug!("websocket receive error: {err}");
+                break;
+            }
+        };
+
+        match msg {
+            Message::Text(text) => {
+                let response = handle_text_frame(&state, bound_instance_id.as_deref(), &text).await;
+                match serde_json::to_string(&response) {
+                    Ok(payload) => {
+                        if socket.send(Message::Text(payload.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::error!("failed to serialize ws response: {err}");
+                        break;
+                    }
+                }
+            }
+            Message::Ping(payload) => {
+                if socket.send(Message::Pong(payload)).await.is_err() {
+                    break;
+                }
+            }
+            Message::Pong(_) => {}
+            Message::Binary(_) => {
+                let resp = WsResponse::err(
+                    None,
+                    ErrorDetail {
+                        code: "invalid_frame".to_string(),
+                        message: "expected UTF-8 JSON text frame".to_string(),
+                    },
+                );
+                if let Ok(payload) = serde_json::to_string(&resp) {
+                    if socket.send(Message::Text(payload.into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            Message::Close(_) => {
+                let _ = socket.send(Message::Close(None)).await;
+                break;
+            }
+        }
+    }
+}
+
+async fn handle_text_frame(
+    state: &AppState,
+    bound_instance_id: Option<&str>,
+    text: &str,
+) -> WsResponse {
+    let req: WsRequest = match serde_json::from_str(text) {
+        Ok(r) => r,
+        Err(err) => {
+            return WsResponse::err(
+                None,
+                ErrorDetail {
+                    code: "invalid_json".to_string(),
+                    message: format!("failed to parse WebSocket request JSON: {err}"),
+                },
+            );
+        }
+    };
+
+    dispatch_ws_request(state, bound_instance_id, req).await
+}
+
+/// Dispatches a parsed WebSocket RPC request and produces a [`WsResponse`].
+pub async fn dispatch_ws_request(
+    state: &AppState,
+    bound_instance_id: Option<&str>,
+    req: WsRequest,
+) -> WsResponse {
+    let id = req.id.clone();
+    match execute_method(state, bound_instance_id, &req.method, req.params).await {
+        Ok(result) => WsResponse {
+            id,
+            ok: true,
+            result: Some(result),
+            error: None,
+        },
+        Err(err) => WsResponse::err(id, err.detail()),
+    }
+}
+
+async fn execute_method(
+    state: &AppState,
+    bound_instance_id: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Result<Value, ApiError> {
+    match method {
+        "ping" => Ok(json!({
+            "pong": true,
+            "version": SERVER_VERSION,
+        })),
+
+        "instance.create" => {
+            let api_req: CreateInstanceApiRequest = parse_params(params)?;
+            let view = create_instance_impl(state, api_req).await?;
+            to_json_value(view)
+        }
+
+        "instance.list" => {
+            let list = list_instances_impl(state).await;
+            to_json_value(list)
+        }
+
+        "instance.info" => {
+            let p: InstanceIdParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let view = get_instance_impl(state, &inst_id).await?;
+            to_json_value(view)
+        }
+
+        "page.navigate" => {
+            let p: WsNavigateParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let resp = navigate_instance_impl(
+                state,
+                &inst_id,
+                NavigateRequest {
+                    url: p.url,
+                    max_iterations: p.max_iterations,
+                    timeout_ms: p.timeout_ms,
+                    wait_for_selector: p.wait_for_selector,
+                    wait_for_function: p.wait_for_function,
+                    wait_for_network_idle_ms: p.wait_for_network_idle_ms,
+                },
+            )
+            .await?;
+            to_json_value(resp)
+        }
+
+        "page.evaluate" => {
+            let p: WsEvaluateParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let resp =
+                evaluate_instance_impl(state, &inst_id, EvaluateRequest { script: p.script })
+                    .await?;
+            to_json_value(resp)
+        }
+
+        "page.query" => {
+            let p: WsQueryParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let resp = query_instance_impl(
+                state,
+                &inst_id,
+                QueryRequest {
+                    selector: p.selector,
+                },
+            )
+            .await?;
+            to_json_value(resp)
+        }
+
+        "state.export" => {
+            let p: InstanceIdParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let exported = export_instance_state_impl(state, &inst_id).await?;
+            to_json_value(exported)
+        }
+
+        "state.save" => {
+            let p: InstanceIdParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let saved = save_instance_state_impl(state, &inst_id).await?;
+            to_json_value(saved)
+        }
+
+        "state.import" => {
+            let p: WsImportStateParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let persisted = p.into_persisted_state();
+            let resp = import_instance_state_impl(state, &inst_id, persisted).await?;
+            to_json_value(resp)
+        }
+
+        "instance.destroy" => {
+            let p: WsDestroyParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let resp = destroy_instance_impl(state, &inst_id, p.save_state).await?;
+            to_json_value(resp)
+        }
+
+        #[cfg(feature = "debug")]
+        "debug.diagnostics" => {
+            let p: WsDiagnosticsParams = parse_params(params)?;
+            let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+            let snap =
+                crate::routes::debug::get_diagnostics_impl(state, &inst_id, p.max_boxes).await?;
+            to_json_value(snap)
+        }
+
+        other => Err(ApiError::bad_request(
+            "unknown_method",
+            format!("unknown WebSocket method '{other}'"),
+        )),
+    }
+}
+
+fn parse_params<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, ApiError> {
+    let normalized = if params.is_null() {
+        Value::Object(serde_json::Map::new())
+    } else {
+        params
+    };
+    serde_json::from_value(normalized)
+        .map_err(|e| ApiError::bad_request("invalid_params", format!("invalid params: {e}")))
+}
+
+fn to_json_value<T: serde::Serialize>(val: T) -> Result<Value, ApiError> {
+    serde_json::to_value(val).map_err(|e| ApiError::internal(format!("serialization error: {e}")))
+}
+
+fn resolve_instance_id(
+    bound_instance_id: Option<&str>,
+    param_instance_id: Option<&str>,
+) -> Result<String, ApiError> {
+    let param = param_instance_id.map(str::trim).filter(|s| !s.is_empty());
+    match (bound_instance_id, param) {
+        (Some(bound), Some(given)) if bound != given => Err(ApiError::bad_request(
+            "instance_id_mismatch",
+            format!("WebSocket is bound to instance '{bound}', cannot target '{given}'"),
+        )),
+        (Some(bound), _) => Ok(bound.to_string()),
+        (None, Some(given)) => Ok(given.to_string()),
+        (None, None) => Err(ApiError::bad_request(
+            "missing_instance_id",
+            "missing required 'instance_id' parameter",
+        )),
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct InstanceIdParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsNavigateParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    url: String,
+    #[serde(default)]
+    max_iterations: Option<u8>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    wait_for_selector: Option<String>,
+    #[serde(default)]
+    wait_for_function: Option<String>,
+    #[serde(default)]
+    wait_for_network_idle_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsEvaluateParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    script: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsQueryParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    selector: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsDestroyParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(default)]
+    save_state: Option<bool>,
+}
+
+#[cfg(feature = "debug")]
+#[derive(Debug, Default, Deserialize)]
+struct WsDiagnosticsParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(default)]
+    max_boxes: Option<usize>,
+}
+
+/// Supports both `{ instance_id, state: { cookies, local_storage, indexed_db } }`
+/// and flat `{ instance_id, cookies, local_storage, indexed_db }`.
+#[derive(Debug, Deserialize)]
+struct WsImportStateParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(default)]
+    state: Option<PersistedState>,
+    #[serde(flatten)]
+    flat: PersistedState,
+}
+
+impl WsImportStateParams {
+    fn into_persisted_state(self) -> PersistedState {
+        self.state.unwrap_or(self.flat)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_instance_id_enforces_bound_and_required() {
+        assert_eq!(resolve_instance_id(Some("a"), None).unwrap(), "a");
+        assert_eq!(resolve_instance_id(Some("a"), Some("a")).unwrap(), "a");
+        assert!(resolve_instance_id(Some("a"), Some("b")).is_err());
+        assert_eq!(resolve_instance_id(None, Some("x")).unwrap(), "x");
+        assert!(resolve_instance_id(None, None).is_err());
+        assert!(resolve_instance_id(None, Some("   ")).is_err());
+    }
+}

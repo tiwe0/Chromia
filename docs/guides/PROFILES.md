@@ -38,7 +38,7 @@ let profile = stealth::StealthProfile::load_from_file("my_profile.yaml")?; // .y
 profile.validate()?;   // catches incoherent field combinations
 ```
 
-See `crates/browser_oxide/profiles/chrome_160_macos.yaml` for the full schema, and
+See `crates/chromia/profiles/chrome_160_macos.yaml` for the full schema, and
 [../STEALTH.md](../STEALTH.md) for the per-field reference and consistency rules.
 
 ## Routing across profiles

@@ -1,9 +1,9 @@
 # Benchmark — anti-bot corpus rendering
 
-BrowserOxide is measured against a **126-site corpus** of commercially-protected
+Chromia is measured against a **126-site corpus** of commercially-protected
 pages (Cloudflare, Akamai, DataDome, PerimeterX, Kasada, Shape/F5, AWS WAF, …),
 release build, same machine, same IP, same hour, classified by the engine's own
-`browser_oxide::engine_classify`. **These numbers are from the vendor-stripped
+`chromia::engine_classify`. **These numbers are from the vendor-stripped
 open-source engine — no per-vendor bypass code in the tree** (see
 [SCOPE.md](../SCOPE.md) and the "Challenge solving" section of the README).
 
@@ -64,7 +64,7 @@ Three sites that look like fails but aren't hard blocks:
   bad risk-roll. **Profile-split + flaky**, not a hard fail.
 - **`homedepot.com` passes** via routing — it's an Akamai **sec-cpt** site whose
   in-page proof-of-work lands ~131 s on our V8; with the env-configurable sec-cpt
-  budget (`BROWSER_OXIDE_SECCPT_BUDGET_MS`, default 140 s) it renders ~1.1 MB on a
+  budget (`CHROMIA_SECCPT_BUDGET_MS`, default 140 s) it renders ~1.1 MB on a
   workable roll (it did here on multiple profiles). Like `adidas` it's
   **±risk-roll**: on a `9l 773` stub roll Akamai rejects the sensor regardless of
   budget. Give the sweep enough per-site wall-clock (≥200 s) so the full ~185 s flow is not
@@ -109,7 +109,7 @@ proxy changes.
 
 ```bash
 # one profile over a corpus JSON (records classifier tag + body len per site):
-cargo run --release -p browser_oxide --example sweep_metrics -- chrome_160_macos corpus.json out.json
+cargo run --release -p chromia --example sweep_metrics -- chrome_160_macos corpus.json out.json
 # score honestly — count results with len >= 15000, not the L3-RENDERED tag alone.
 ```
 

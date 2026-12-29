@@ -1,4 +1,4 @@
-# BrowserOxide (Python) — `browser-oxide` on PyPI
+# Chromia (Python) — `chromia` on PyPI
 
 **A stealth headless browser engine, in Rust, with Python bindings.** A real
 HTML/CSS/DOM/JavaScript browser built from scratch — own BoringSSL TLS stack,
@@ -7,11 +7,11 @@ Selenium** underneath. Built for scraping, archival, and AI-agent web access
 against modern anti-bot stacks (Cloudflare, Akamai, AWS WAF, DataDome).
 
 ```bash
-pip install browser-oxide
+pip install chromia
 ```
 
 ```python
-from browser_oxide import Browser, Profile, Verdict
+from chromia import Browser, Profile, Verdict
 
 with Browser(profile=Profile.chrome()) as b:
     page = b.navigate("https://example.com")

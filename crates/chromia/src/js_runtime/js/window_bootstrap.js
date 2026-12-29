@@ -1,0 +1,3391 @@
+((globalThis) => {
+    const ops = Deno.core.ops;
+    const _chromia = {
+        __documentReadyState: "loading",
+        __pendingNavigation: null,
+        __perfResourceEntries: [],
+        __fetchLog: [],
+        __cspViolations: [],
+        __drainCspViolations: () => {
+            const v = [..._chromia.__cspViolations];
+            _chromia.__cspViolations = [];
+            return v;
+        },
+        __exportIndexedDB: () => (
+            typeof globalThis.__exportIndexedDB === "function"
+                ? globalThis.__exportIndexedDB()
+                : '{"version":1,"databases":[]}'
+        ),
+        __importIndexedDB: (input) => (
+            typeof globalThis.__importIndexedDB === "function"
+                ? globalThis.__importIndexedDB(input)
+                : false
+        ),
+    };
+    Object.defineProperty(globalThis, '_chromia', { value: _chromia, configurable: true, enumerable: false, writable: true });
+
+    if (globalThis.WebAssembly) {
+        // Streaming stubs
+        WebAssembly.instantiateStreaming = async function(source, importObject) {
+            const resp = await source;
+            const bytes = await resp.arrayBuffer();
+            return WebAssembly.instantiate(bytes, importObject);
+        };
+        WebAssembly.compileStreaming = async function(source) {
+            const resp = await source;
+            const bytes = await resp.arrayBuffer();
+            return WebAssembly.compile(bytes);
+        };
+    }
+
+    // Masking helpers are provided by stealth_bootstrap.js
+    const _maskFunction = globalThis._maskFunction;
+    const _maskAsNative = globalThis._maskAsNative;
+
+    // ── Faithful global `Window` interface.
+    // Real Chrome 147: typeof Window==="function",
+    // window.constructor.name==="Window", window instanceof Window,
+    // window instanceof EventTarget, chain
+    //   window → Window.prototype → EventTarget.prototype → Object.prototype.
+    // Our engine had NO global Window → fails the most universal
+    // real-browser invariant (commonly checked) and starved
+    // _buildRemoteRealm so iframe contentWindow.constructor was "Object".
+    (function () {
+        if (typeof globalThis.Window === "function") return;
+        const _ET = globalThis.EventTarget;
+        function Window() {
+            throw new TypeError("Illegal constructor");
+        }
+        try {
+            if (typeof _ET === "function") {
+                Object.setPrototypeOf(Window, _ET);
+                Window.prototype = Object.create(_ET.prototype);
+            } else {
+                Window.prototype = Object.create(Object.prototype);
+            }
+            Object.defineProperty(Window.prototype, "constructor", {
+                value: Window, writable: true, enumerable: false, configurable: true,
+            });
+            Object.defineProperty(Window, "name", { value: "Window", configurable: true });
+            Object.defineProperty(Window, "prototype", {
+                value: Window.prototype, writable: false, enumerable: false, configurable: false,
+            });
+            Object.defineProperty(Window.prototype, Symbol.toStringTag, {
+                value: "Window", configurable: true,
+            });
+            if (typeof _maskFunction === "function") _maskFunction(Window, "Window");
+            globalThis.Window = Window;
+            // Symbol.hasInstance: any global proxy where .window===self is a Window
+            // (covers both main realm and child realms for iframe instanceof Window)
+            Object.defineProperty(Window, Symbol.hasInstance, {
+                value: function(instance) {
+                    if (instance == null) return false;
+                    try { return instance.window === instance; } catch(_) { return false; }
+                },
+                configurable: true, writable: true
+            });
+            // NOTE: do NOT Object.setPrototypeOf(globalThis, Window.prototype)
+            // here — deno_core's V8 global object is special; swapping its
+            // [[Prototype]] breaks `ops`/secure-context resolution
+            // (regressed Notification.permission default→denied,
+            // chrome147_parity). Defining the global `Window` is enough for
+            // `typeof Window==="function"` AND for _buildRemoteRealm to
+            // mirror it so iframe contentWindow.constructor.name==="Window".
+            // Main-window `window instanceof Window` parity needs a
+            // deno_core-level global-prototype fix (Rust side) — tracked
+            // separately, NOT a JS proto swap.
+        } catch (_) {}
+    })();
+
+    // --- Global self-references (window, self, top, parent, frames) ---
+    // Chrome alignment — handled by Deno defaults for now to avoid snapshot conflicts.
+
+    // Helper: read from stealth profile or use default
+    const _p = (key, fallback) => {
+        if (ops.op_has_stealth_profile()) {
+            const v = ops.op_get_profile_value(key);
+            return v !== "" ? v : fallback;
+        }
+        return fallback;
+    };
+
+    // Helper: is the document a secure context? Drives the IDL
+    // `[SecureContext]` extended attribute — gates the ~18 modern
+    // Web Platform APIs (mediaDevices, serviceWorker, clipboard,
+    // credentials, usb, etc.) so they're undefined on
+    // about:blank/data:/http: but defined on https:/wss:/file:/
+    // http://localhost. Phase 7 fix.
+    const _secure = () => ops.op_is_secure_context();
+    const _pInt = (key, fallback) => {
+        const v = _p(key, "");
+        return v !== "" ? parseInt(v, 10) : fallback;
+    };
+    const _pFloat = (key, fallback) => {
+        const v = _p(key, "");
+        return v !== "" ? parseFloat(v) : fallback;
+    };
+    const _pJson = (key, fallback) => {
+        const v = _p(key, "");
+        if (v !== "") try { return JSON.parse(v); } catch {}
+        return fallback;
+    };
+
+    // iOS surface gating. Real iOS Safari has no UA-Client-Hints,
+    // no `chrome` global, and no NetworkInformation / UserActivation /
+    // deviceMemory / scheduling / IdleDetector / getInstalledRelatedApps.
+    // A script checking `('chrome' in window) || ('userActivation' in
+    // navigator) || ('deviceMemory' in navigator) || ('connection' in
+    // navigator)` against an iOS UA would flag any positive hit as
+    // inconsistent. These are Chrome-family APIs that must not appear on
+    // the iPhone 15 Pro Safari profile.
+    const _isMobileIOS = () => _p("device_class", "Desktop") === "MobileIOS";
+
+    // Firefox/Gecko coherence. Under a firefox_135_* preset the JS surface
+    // must NOT expose Chrome-family APIs (window.chrome, navigator.userAgentData,
+    // navigator.deviceMemory) — their mere presence under a `Firefox/` UA is a
+    // 100% impersonation tell that bot-detection sensors score. It must instead
+    // expose the Gecko-only surface (navigator.oscpu, buildID, mozInnerScreen*).
+    const _isFirefox = () => /Firefox\//.test(_p("user_agent", ""));
+    // navigator.oscpu (Gecko-only): the platform token from the UA parenthetical
+    // with the `; rv:NNN` suffix and a leading `Macintosh; ` stripped — e.g.
+    // "Intel Mac OS X 14.5", "Windows NT 10.0; Win64; x64", "Linux x86_64".
+    const _firefoxOscpu = () => {
+        const ua = _p("user_agent", "");
+        const m = ua.match(/\(([^)]*)\)/);
+        if (!m) return "";
+        return m[1].replace(/;?\s*rv:[0-9.]+\s*/, "").replace(/^Macintosh;\s*/, "").trim();
+    };
+
+    // ================================================================
+    // Prototype-install helpers — kNoScriptId-safe layout
+    // ================================================================
+    const _defProtoGetter = (proto, name, getter, setter) => {
+        Object.defineProperty(proto, name, {
+            get: getter,
+            set: setter,
+            enumerable: false,
+            configurable: true,
+        });
+        _maskFunction(getter, `get ${name}`);
+        if (setter) _maskFunction(setter, `set ${name}`);
+    };
+    const _defProtoMethod = (proto, name, fn) => {
+        // WebIDL methods are NOT constructors. Using object literal
+        // method shorthand ensures the function lacks a [[Construct]]
+        // internal slot. Preserve fn.length so Function.prototype.length
+        // reflection matches real Chrome's WebIDL method arity (e.g.
+        // addEventListener=1, getUserMedia=1, enumerateDevices=0).
+        const wrapped = ({ [name](...args) { return fn.apply(this, args); } })[name];
+        try {
+            Object.defineProperty(wrapped, 'length', { value: fn.length, configurable: true });
+        } catch (_) {}
+        Object.defineProperty(proto, name, {
+            value: wrapped, writable: true, enumerable: false, configurable: true,
+        });
+        _maskFunction(wrapped, name);
+    };
+
+    // ================================================================
+    // Navigator class + prototype — kNoScriptId-safe layout
+    // ================================================================
+    const _NavProto = globalThis.Navigator.prototype;
+    const _defNav = (name, getter) => _defProtoGetter(_NavProto, name, getter);
+    const _defNavMethod = (name, fn) => _defProtoMethod(_NavProto, name, fn);
+
+    // Stable-object references — object getters return the same reference
+    // on every call, matching the behavior of real DOM-wrapped properties.
+    let NetworkInformation = globalThis.NetworkInformation || class NetworkInformation extends EventTarget {
+        constructor() { super(); }
+    };
+    const _navConnection = Object.create(NetworkInformation.prototype);
+    Object.defineProperty(_navConnection, 'effectiveType', { get: () => _p("connection_effective_type", "4g"), enumerable: true });
+    Object.defineProperty(_navConnection, 'rtt', { get: () => Math.round(_pInt("connection_rtt", 50) / 25) * 25, enumerable: true });
+    Object.defineProperty(_navConnection, 'downlink', { get: () => Math.round(_pFloat("connection_downlink", 10) * 40) / 40, enumerable: true });
+    Object.defineProperty(_navConnection, 'saveData', { get: () => false, enumerable: true });
+    Object.defineProperty(_navConnection, 'downlinkMax', { get: () => Infinity, enumerable: true });
+    _navConnection.onchange = null;
+
+    let PluginArray = globalThis.PluginArray || class PluginArray {};
+    let MimeTypeArray = globalThis.MimeTypeArray || class MimeTypeArray {};
+    let Plugin = globalThis.Plugin || class Plugin {};
+    let MimeType = globalThis.MimeType || class MimeType {};
+
+    // 1. Setup Plugin.prototype
+    const _PluginProto = Plugin.prototype;
+    Object.defineProperty(_PluginProto, Symbol.toStringTag, { value: "Plugin", enumerable: false, configurable: true });
+    _defProtoGetter(_PluginProto, 'name', function() { return this._name || ""; });
+    _defProtoGetter(_PluginProto, 'description', function() { return this._desc || ""; });
+    _defProtoGetter(_PluginProto, 'filename', function() { return this._file || ""; });
+    _defProtoGetter(_PluginProto, 'length', function() { return 0; });
+    _defProtoMethod(_PluginProto, 'item', function item() { return null; });
+    _defProtoMethod(_PluginProto, 'namedItem', function namedItem() { return null; });
+
+    // Setup MimeType.prototype
+    const _MimeTypeProto = MimeType.prototype;
+    Object.defineProperty(_MimeTypeProto, Symbol.toStringTag, { value: "MimeType", enumerable: false, configurable: true });
+    _defProtoGetter(_MimeTypeProto, 'type', function() { return this._type || ""; });
+    _defProtoGetter(_MimeTypeProto, 'description', function() { return this._desc || ""; });
+    _defProtoGetter(_MimeTypeProto, 'suffixes', function() { return this._suffixes || ""; });
+    _defProtoGetter(_MimeTypeProto, 'enabledPlugin', function() { return this._plugin || null; });
+
+    const _makePlugin = (name, desc, file) => {
+        const p = Object.create(_PluginProto);
+        Object.defineProperty(p, '_name', { value: name });
+        Object.defineProperty(p, '_desc', { value: desc });
+        Object.defineProperty(p, '_file', { value: file });
+        Object.defineProperty(p, '_mimeTypes', { value: [], writable: true });
+        return p;
+    };
+    const _makeMime = (type, suffixes, desc, plugin) => {
+        const m = Object.create(_MimeTypeProto);
+        Object.defineProperty(m, '_type', { value: type });
+        Object.defineProperty(m, '_suffixes', { value: suffixes });
+        Object.defineProperty(m, '_desc', { value: desc });
+        Object.defineProperty(m, '_plugin', { value: plugin });
+        return m;
+    };
+
+    // Canonical Chrome 133 plugin set. All real Chrome 133 browsers ship
+    // exactly these 5 plugins + 2 mime types; the profile fields
+    // plugins_count / mime_types_count let a profile CLAIM a subset.
+    //
+    // IMPORTANT: the bootstrap runs at V8-snapshot-build time with NO
+    // stealth profile installed, so any eager `_pInt` read here captures
+    // the default (5/2) into the snapshot. Count resolution MUST happen
+    // lazily via getters so each runtime navigator.plugins.length call
+    // reads the live profile.
+    const _PDF_DESC = "Portable Document Format";
+    const _PDF_FILE = "internal-pdf-viewer";
+    const _allPlugins = [
+        _makePlugin("PDF Viewer", _PDF_DESC, _PDF_FILE),
+        _makePlugin("Chrome PDF Viewer", _PDF_DESC, _PDF_FILE),
+        _makePlugin("Chromium PDF Viewer", _PDF_DESC, _PDF_FILE),
+        _makePlugin("Microsoft Edge PDF Viewer", _PDF_DESC, _PDF_FILE),
+        _makePlugin("WebKit built-in PDF", _PDF_DESC, _PDF_FILE),
+    ];
+    const _allMimes = [
+        _makeMime("application/pdf", "pdf", _PDF_DESC, _allPlugins[0]),
+        _makeMime("text/pdf", "pdf", _PDF_DESC, _allPlugins[0]),
+    ];
+    // Cross-link: each plugin reports the same mime type list per Chrome.
+    _allPlugins.forEach(p => { p._mimeTypes = _allMimes; });
+
+    // Runtime count resolvers — clamped to physical array size so a probe
+    // that walks plugins[i] for i<length never hits undefined.
+    //
+    // Memoized on first call so repeated probes (some fingerprint scripts
+    // spread `[...navigator.plugins]` for every WebIDL
+    // member they audit) hit a cached number instead of re-reading the
+    // profile and re-computing the clamp on each numeric-index getter.
+    // The first call still happens at runtime — by which time the profile
+    // IS installed (we cannot eager-cache here because window_bootstrap.js
+    // is evaluated at snapshot build-time without a profile).
+    let _pluginsLenCache = -1;
+    const _pluginsLen = () => {
+        if (_pluginsLenCache < 0) {
+            _pluginsLenCache = Math.max(0, Math.min(_allPlugins.length, _pInt("plugins_count", _allPlugins.length)));
+        }
+        return _pluginsLenCache;
+    };
+    let _mimesLenCache = -1;
+    const _mimesLen = () => {
+        if (_mimesLenCache < 0) {
+            _mimesLenCache = Math.max(0, Math.min(_allMimes.length, _pInt("mime_types_count", _allMimes.length)));
+        }
+        return _mimesLenCache;
+    };
+
+    // 2. Setup PluginArray.prototype — length + item() dispatch via live count.
+    const _PluginArrayProto = PluginArray.prototype;
+    Object.defineProperty(_PluginArrayProto, Symbol.toStringTag, { value: "PluginArray", enumerable: false, configurable: true });
+    Object.defineProperty(_PluginArrayProto, 'length', { get: () => _pluginsLen(), enumerable: false, configurable: true });
+    _defProtoMethod(_PluginArrayProto, 'item', function item(i) {
+        const n = _pluginsLen();
+        return (i >= 0 && i < n) ? _allPlugins[i] : null;
+    });
+    _defProtoMethod(_PluginArrayProto, 'namedItem', function namedItem(n) {
+        const len = _pluginsLen();
+        for (let i = 0; i < len; i++) if (_allPlugins[i].name === n) return _allPlugins[i];
+        return null;
+    });
+    
+    // (Phase J) Add numeric accessors for navigator.plugins[0] etc.
+    for (let i = 0; i < 5; i++) {
+        Object.defineProperty(_PluginArrayProto, i, {
+            get: function() { return this.item(i); },
+            enumerable: true, configurable: true
+        });
+    }
+
+    _defProtoMethod(_PluginArrayProto, 'refresh', () => {});
+    // Symbol.iterator iterates the live sliced range.
+    Object.defineProperty(_PluginArrayProto, Symbol.iterator, {
+        value: function iter() {
+            const n = _pluginsLen();
+            let i = 0;
+            const self = this;
+            return {
+                next() {
+                    if (i < n) return { value: self[i++], done: false };
+                    return { value: undefined, done: true };
+                },
+                [Symbol.iterator]() { return this; }
+            };
+        },
+        configurable: true,
+    });
+
+    // Setup MimeTypeArray.prototype — same pattern.
+    const _MimeTypeArrayProto = MimeTypeArray.prototype;
+    Object.defineProperty(_MimeTypeArrayProto, Symbol.toStringTag, { value: "MimeTypeArray", enumerable: false, configurable: true });
+    Object.defineProperty(_MimeTypeArrayProto, 'length', { get: () => _mimesLen(), enumerable: false, configurable: true });
+    _defProtoMethod(_MimeTypeArrayProto, 'item', function item(i) {
+        const n = _mimesLen();
+        return (i >= 0 && i < n) ? _allMimes[i] : null;
+    });
+    _defProtoMethod(_MimeTypeArrayProto, 'namedItem', function namedItem(n) {
+        const len = _mimesLen();
+        for (let i = 0; i < len; i++) if (_allMimes[i].type === n) return _allMimes[i];
+        return null;
+    });
+    // Numeric accessors for mimeTypes
+    for (let i = 0; i < 2; i++) {
+        Object.defineProperty(_MimeTypeArrayProto, i, {
+            get: function() { return this.item(i); },
+            enumerable: true, configurable: true
+        });
+    }
+    Object.defineProperty(_MimeTypeArrayProto, Symbol.iterator, {
+        value: function iter() {
+            const n = _mimesLen();
+            let i = 0;
+            const self = this;
+            return {
+                next() {
+                    if (i < n) return { value: self[i++], done: false };
+                    return { value: undefined, done: true };
+                },
+                [Symbol.iterator]() { return this; }
+            };
+        },
+        configurable: true,
+    });
+
+    // Instance: install index accessors that gate on live count.
+    const _navPlugins = Object.create(_PluginArrayProto);
+    _allPlugins.forEach((p, i) => {
+        Object.defineProperty(_navPlugins, i, {
+            get: () => (i < _pluginsLen() ? p : undefined),
+            enumerable: true,
+            configurable: true,
+        });
+        // Named getter for plugin name
+        Object.defineProperty(_navPlugins, p.name, {
+            get: () => (i < _pluginsLen() ? p : undefined),
+            enumerable: false,
+            configurable: true,
+        });
+    });
+
+    // Plugin instance behaves like a MimeTypeArray over its mime types.
+    _allPlugins.forEach(p => {
+        Object.defineProperty(p, 'length', { get: () => _mimesLen(), enumerable: false, configurable: true });
+        p._mimeTypes.forEach((m, i) => {
+             Object.defineProperty(p, i, {
+                get: () => (i < _mimesLen() ? m : undefined),
+                enumerable: true,
+                configurable: true,
+            });
+            Object.defineProperty(p, m.type, {
+                get: () => (i < _mimesLen() ? m : undefined),
+                enumerable: false,
+                configurable: true,
+            });
+        });
+        Object.defineProperty(p, 'item', {
+            value: function item(i) {
+                const n = _mimesLen();
+                return (i >= 0 && i < n) ? p._mimeTypes[i] : null;
+            },
+            enumerable: false, configurable: true,
+        });
+        Object.defineProperty(p, 'namedItem', {
+            value: function namedItem(n) {
+                const len = _mimesLen();
+                for (let i = 0; i < len; i++) if (p._mimeTypes[i].type === n) return p._mimeTypes[i];
+                return null;
+            },
+            enumerable: false, configurable: true,
+        });
+        // Mask the per-instance item/namedItem so toString returns
+        // `function NAME() { [native code] }` instead of leaking source,
+        // which a script inspecting these methods would otherwise see.
+        try { _maskAsNative(p, 'item', 'namedItem'); } catch (_) {}
+    });
+
+    const _navMimeTypes = Object.create(_MimeTypeArrayProto);
+    _allMimes.forEach((m, i) => {
+        Object.defineProperty(_navMimeTypes, i, {
+            get: () => (i < _mimesLen() ? m : undefined),
+            enumerable: true,
+            configurable: true,
+        });
+        // Named getter for mime type
+        Object.defineProperty(_navMimeTypes, m.type, {
+            get: () => (i < _mimesLen() ? m : undefined),
+            enumerable: false,
+            configurable: true,
+        });
+    });
+
+    // MediaDevices (`navigator.mediaDevices`, [SecureContext]) is installed
+    // natively by `webidl::media_rtc` (Wave 7) in `install_post_bootstrap`.
+
+    // Permission name → state map matching headed Chrome defaults.
+    // W3C PermissionState enum: 'granted' | 'denied' | 'prompt'. Headless
+    // Chrome's well-known 'denied' return for notifications differs from a
+    // real browser; this function matches the real-browser behavior.
+    const _PERMISSION_STATE_MAP = {
+        "notifications": "prompt",
+        "geolocation": "prompt",
+        "camera": "prompt",
+        "microphone": "prompt",
+        "midi": "prompt",
+        "push": "prompt",
+        "persistent-storage": "granted",
+        "background-sync": "granted",
+        "background-fetch": "granted",
+        "clipboard-read": "prompt",
+        "clipboard-write": "granted",
+        "payment-handler": "granted",
+        "accelerometer": "granted",
+        "gyroscope": "granted",
+        "magnetometer": "granted",
+        "ambient-light-sensor": "granted",
+        "screen-wake-lock": "granted",
+        "nfc": "prompt",
+        "display-capture": "prompt",
+        "window-management": "prompt",
+    };
+
+    // Permissions that require secure context — on data:/http:/about:blank
+    // these report "denied" instead of "prompt" per Permissions Policy
+    // (geolocation, camera, mic, midi, etc. are all [SecureContext] APIs
+    // and the corresponding permissions are unobtainable). Phase 7.
+    const _SC_GATED_PERMISSIONS = new Set([
+        "geolocation", "camera", "microphone", "midi", "push",
+        "notifications", "clipboard-read",
+        "nfc", "display-capture", "window-management",
+    ]);
+
+    class PermissionStatus extends EventTarget {
+        constructor(name) { super(); this._name = name; }
+        get name() { return this._name; }
+        get state() {
+            if (!_secure() && _SC_GATED_PERMISSIONS.has(this._name)) {
+                return "denied";
+            }
+            return _PERMISSION_STATE_MAP[this._name] || "prompt";
+        }
+        get onchange() { return null; }
+        set onchange(_v) {}
+    }
+    Object.defineProperty(PermissionStatus.prototype, Symbol.toStringTag, {
+        value: "PermissionStatus", configurable: true,
+    });
+    globalThis.PermissionStatus = PermissionStatus;
+
+    class Permissions {}
+    Object.defineProperty(Permissions.prototype, Symbol.toStringTag, {
+        value: "Permissions", configurable: true,
+    });
+    _defProtoMethod(Permissions.prototype, 'query', function query(desc) {
+        if (desc == null || typeof desc !== 'object') {
+            return Promise.reject(new TypeError(
+                "Failed to execute 'query' on 'Permissions': parameter 1 is not of type 'PermissionDescriptor'."
+            ));
+        }
+        const name = desc.name;
+        if (typeof name !== 'string' || !(name in _PERMISSION_STATE_MAP)) {
+            return Promise.reject(new TypeError(
+                "Failed to execute 'query' on 'Permissions': The provided value '" +
+                String(name) + "' is not a valid enum value of type PermissionName."
+            ));
+        }
+        return Promise.resolve(new PermissionStatus(name));
+    });
+    globalThis.Permissions = Permissions;
+    const _navPermissions = Object.create(Permissions.prototype);
+
+    // ================================================================
+    // WebAuthn + FedCM (detection-shape only)
+    // ----------------------------------------------------------------
+    // Some scripts probe:
+    //   typeof window.PublicKeyCredential
+    //   PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
+    //   PublicKeyCredential.isConditionalMediationAvailable()
+    //   PublicKeyCredential.getClientCapabilities()  (Chrome 133+)
+    //   navigator.credentials.create({publicKey:...}) — must reject as
+    //     NotAllowedError after a realistic delay (not synchronous TypeError)
+    //   navigator.credentials.get({identity:...}) — FedCM branch
+    //   typeof IdentityCredential, typeof IdentityProvider
+    // No real authenticator is implemented — this is a shape stub. Profile
+    // fields has_platform_authenticator and conditional_mediation drive the
+    // resolved values.
+    // ================================================================
+
+    class AuthenticatorResponse {}
+    Object.defineProperty(AuthenticatorResponse.prototype, Symbol.toStringTag,
+        { value: "AuthenticatorResponse", configurable: true });
+    class AuthenticatorAttestationResponse extends AuthenticatorResponse {}
+    Object.defineProperty(AuthenticatorAttestationResponse.prototype, Symbol.toStringTag,
+        { value: "AuthenticatorAttestationResponse", configurable: true });
+    class AuthenticatorAssertionResponse extends AuthenticatorResponse {}
+    Object.defineProperty(AuthenticatorAssertionResponse.prototype, Symbol.toStringTag,
+        { value: "AuthenticatorAssertionResponse", configurable: true });
+    globalThis.AuthenticatorResponse = AuthenticatorResponse;
+    globalThis.AuthenticatorAttestationResponse = AuthenticatorAttestationResponse;
+    globalThis.AuthenticatorAssertionResponse = AuthenticatorAssertionResponse;
+
+    class PublicKeyCredential {
+        constructor() { throw new TypeError("Illegal constructor"); }
+    }
+    Object.defineProperty(PublicKeyCredential.prototype, Symbol.toStringTag,
+        { value: "PublicKeyCredential", configurable: true });
+    PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = ({
+        isUserVerifyingPlatformAuthenticatorAvailable() {
+            return Promise.resolve(_p("has_platform_authenticator", "false") === "true");
+        }
+    }).isUserVerifyingPlatformAuthenticatorAvailable;
+    _maskFunction(PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable, 'isUserVerifyingPlatformAuthenticatorAvailable');
+
+    PublicKeyCredential.isConditionalMediationAvailable = ({
+        isConditionalMediationAvailable() {
+            return Promise.resolve(_p("conditional_mediation", "true") === "true");
+        }
+    }).isConditionalMediationAvailable;
+    _maskFunction(PublicKeyCredential.isConditionalMediationAvailable, 'isConditionalMediationAvailable');
+
+    // Chrome 133+ surface — see web.dev/articles/webauthn-client-capabilities.
+    PublicKeyCredential.getClientCapabilities = ({
+        getClientCapabilities() {
+            const uvpa = _p("has_platform_authenticator", "false") === "true";
+            return Promise.resolve({
+                conditionalCreate: false,
+                conditionalGet: true,
+                hybridTransport: true,
+                passkeyPlatformAuthenticator: uvpa,
+                userVerifyingPlatformAuthenticator: uvpa,
+                relatedOrigins: true,
+                signalAllAcceptedCredentials: true,
+                signalCurrentUserDetails: true,
+                signalUnknownCredential: true,
+            });
+        }
+    }).getClientCapabilities;
+    _maskFunction(PublicKeyCredential.getClientCapabilities, 'getClientCapabilities');
+    globalThis.PublicKeyCredential = PublicKeyCredential;
+
+    class IdentityCredential {
+        constructor() { throw new TypeError("Illegal constructor"); }
+    }
+    Object.defineProperty(IdentityCredential.prototype, Symbol.toStringTag,
+        { value: "IdentityCredential", configurable: true });
+    globalThis.IdentityCredential = IdentityCredential;
+
+    class IdentityProvider {}
+    IdentityProvider.getUserInfo = ({
+        getUserInfo() {
+            return Promise.reject(new DOMException("Not allowed", "NotAllowedError"));
+        }
+    }).getUserInfo;
+    _maskFunction(IdentityProvider.getUserInfo, 'getUserInfo');
+    globalThis.IdentityProvider = IdentityProvider;
+
+    function _fedcmGet(_identity) {
+        // No real IdP wiring. Reject the way Chrome does after the user dismisses
+        // (NotAllowedError) — scripts probing this only assert reject-shape + delay.
+        return new Promise((_, rej) => setTimeout(() =>
+            rej(new DOMException("User declined or no eligible accounts.",
+                "NotAllowedError")), 200));
+    }
+
+    class CredentialsContainer {}
+    Object.defineProperty(CredentialsContainer.prototype, Symbol.toStringTag,
+        { value: "CredentialsContainer", configurable: true });
+    CredentialsContainer.prototype.create = ({
+        create(opts) {
+            if (!opts || typeof opts !== "object") {
+                return Promise.reject(new TypeError(
+                    "Failed to execute 'create' on 'CredentialsContainer': 1 argument required."));
+            }
+            if (opts.publicKey) {
+                // Realistic ~120 ms delay then NotAllowedError — matches Chrome with no UV.
+                return new Promise((_, rej) => setTimeout(() =>
+                    rej(new DOMException(
+                        "The operation either timed out or was not allowed; see https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.",
+                        "NotAllowedError")), 120));
+            }
+            return Promise.resolve(null);
+        }
+    }).create;
+    _maskFunction(CredentialsContainer.prototype.create, 'create');
+
+    CredentialsContainer.prototype.get = ({
+        get(opts) {
+            if (opts && opts.identity) return _fedcmGet(opts.identity);
+            if (opts && opts.publicKey) {
+                return new Promise((_, rej) => setTimeout(() =>
+                    rej(new DOMException(
+                        "The operation either timed out or was not allowed; see https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.",
+                        "NotAllowedError")), 120));
+            }
+            return Promise.resolve(null);
+        }
+    }).get;
+    _maskFunction(CredentialsContainer.prototype.get, 'get');
+
+    CredentialsContainer.prototype.store = ({ store() { return Promise.resolve(undefined); } }).store;
+    _maskFunction(CredentialsContainer.prototype.store, 'store');
+
+    CredentialsContainer.prototype.preventSilentAccess = ({ preventSilentAccess() { return Promise.resolve(undefined); } }).preventSilentAccess;
+    _maskFunction(CredentialsContainer.prototype.preventSilentAccess, 'preventSilentAccess');
+
+    globalThis.CredentialsContainer = CredentialsContainer;
+    const _navCredentials = Object.create(CredentialsContainer.prototype);
+
+    class Bluetooth extends EventTarget {
+        constructor() { super(); }
+    }
+    Object.defineProperty(Bluetooth.prototype, Symbol.toStringTag, {
+        value: "Bluetooth", configurable: true,
+    });
+    Bluetooth.prototype.getAvailability = ({ getAvailability() { return Promise.resolve(false); } }).getAvailability;
+    _maskFunction(Bluetooth.prototype.getAvailability, 'getAvailability');
+
+    Bluetooth.prototype.requestDevice = ({ requestDevice() { return Promise.reject(new DOMException("User denied", "NotFoundError")); } }).requestDevice;
+    _maskFunction(Bluetooth.prototype.requestDevice, 'requestDevice');
+
+    globalThis.Bluetooth = Bluetooth;
+    const _navBluetooth = Object.create(Bluetooth.prototype);
+
+    // Phase 7 — instances need Symbol.toStringTag so
+    // `Object.prototype.toString.call(navigator.usb)` returns
+    // `[object USB]` (not `[object Object]`). Real Chrome's IDL gives
+    // each one a class identity even when they're effectively stubs.
+    const _navUsb = (() => {
+        const _UProto = globalThis.USB && globalThis.USB.prototype;
+        const u = _UProto ? Object.create(_UProto) : {};
+        u.getDevices = ({ getDevices() { return Promise.resolve([]); } }).getDevices;
+        _maskFunction(u.getDevices, 'getDevices');
+        u.requestDevice = ({ requestDevice() { return Promise.reject(new DOMException("User denied", "NotFoundError")); } }).requestDevice;
+        _maskFunction(u.requestDevice, 'requestDevice');
+        u.onconnect = null;
+        u.ondisconnect = null;
+        return u;
+    })();
+    const _navSerial = (() => {
+        const _SProto = globalThis.Serial && globalThis.Serial.prototype;
+        const s = _SProto ? Object.create(_SProto) : {};
+        s.getPorts = ({ getPorts() { return Promise.resolve([]); } }).getPorts;
+        _maskFunction(s.getPorts, 'getPorts');
+        s.requestPort = ({ requestPort() { return Promise.reject(new DOMException("User denied", "NotFoundError")); } }).requestPort;
+        _maskFunction(s.requestPort, 'requestPort');
+        s.onconnect = null;
+        s.ondisconnect = null;
+        return s;
+    })();
+    const _navHid = (() => {
+        const _HProto = globalThis.HID && globalThis.HID.prototype;
+        const h = _HProto ? Object.create(_HProto) : {};
+        h.getDevices = ({ getDevices() { return Promise.resolve([]); } }).getDevices;
+        _maskFunction(h.getDevices, 'getDevices');
+        h.requestDevice = ({ requestDevice() { return Promise.reject(new DOMException("User denied", "NotFoundError")); } }).requestDevice;
+        _maskFunction(h.requestDevice, 'requestDevice');
+        h.onconnect = null;
+        h.ondisconnect = null;
+        return h;
+    })();
+    const _navLocks = (() => {
+        const _LProto = globalThis.LockManager && globalThis.LockManager.prototype;
+        const l = _LProto ? Object.create(_LProto) : {};
+        l.query = ({ query() { return Promise.resolve({ held: [], pending: [] }); } }).query;
+        _maskFunction(l.query, 'query');
+        l.request = ({ request() { return new Promise(() => {}); } }).request;
+        _maskFunction(l.request, 'request');
+        return l;
+    })();
+
+    Object.defineProperty(_navUsb, Symbol.toStringTag, { value: "USB", configurable: true });
+    Object.defineProperty(_navSerial, Symbol.toStringTag, { value: "Serial", configurable: true });
+    Object.defineProperty(_navHid, Symbol.toStringTag, { value: "HID", configurable: true });
+    Object.defineProperty(_navLocks, Symbol.toStringTag, { value: "LockManager", configurable: true });
+
+    // navigator.keyboard — Keyboard API (commonly probed by fingerprint scripts).
+    // Real Chrome exposes a Keyboard instance with getLayoutMap() returning a
+    // KeyboardLayoutMap: a Map<string, string> of physical key code → character.
+    // An empty {} or missing getLayoutMap is an immediate lie signal.
+    const _qwertyLayout = new Map([
+        ['Backquote', '`'], ['Digit1', '1'], ['Digit2', '2'], ['Digit3', '3'],
+        ['Digit4', '4'], ['Digit5', '5'], ['Digit6', '6'], ['Digit7', '7'],
+        ['Digit8', '8'], ['Digit9', '9'], ['Digit0', '0'], ['Minus', '-'],
+        ['Equal', '='],
+        ['KeyQ', 'q'], ['KeyW', 'w'], ['KeyE', 'e'], ['KeyR', 'r'], ['KeyT', 't'],
+        ['KeyY', 'y'], ['KeyU', 'u'], ['KeyI', 'i'], ['KeyO', 'o'], ['KeyP', 'p'],
+        ['BracketLeft', '['], ['BracketRight', ']'], ['Backslash', '\\'],
+        ['KeyA', 'a'], ['KeyS', 's'], ['KeyD', 'd'], ['KeyF', 'f'], ['KeyG', 'g'],
+        ['KeyH', 'h'], ['KeyJ', 'j'], ['KeyK', 'k'], ['KeyL', 'l'],
+        ['Semicolon', ';'], ['Quote', "'"],
+        ['KeyZ', 'z'], ['KeyX', 'x'], ['KeyC', 'c'], ['KeyV', 'v'], ['KeyB', 'b'],
+        ['KeyN', 'n'], ['KeyM', 'm'],
+        ['Comma', ','], ['Period', '.'], ['Slash', '/'],
+        ['Space', ' '],
+        ['F1', 'F1'], ['F2', 'F2'], ['F3', 'F3'], ['F4', 'F4'],
+        ['F5', 'F5'], ['F6', 'F6'], ['F7', 'F7'], ['F8', 'F8'],
+        ['F9', 'F9'], ['F10', 'F10'], ['F11', 'F11'], ['F12', 'F12'],
+        ['Numpad0', '0'], ['Numpad1', '1'], ['Numpad2', '2'], ['Numpad3', '3'],
+        ['Numpad4', '4'], ['Numpad5', '5'], ['Numpad6', '6'], ['Numpad7', '7'],
+        ['Numpad8', '8'], ['Numpad9', '9'],
+        ['NumpadAdd', '+'], ['NumpadSubtract', '-'], ['NumpadMultiply', '*'],
+        ['NumpadDivide', '/'], ['NumpadDecimal', '.'],
+    ]);
+
+    class KeyboardLayoutMap {
+        constructor(map) { this._m = map; }
+        get size() { return this._m.size; }
+        get(key) { return this._m.get(key); }
+        has(key) { return this._m.has(key); }
+        entries() { return this._m.entries(); }
+        keys() { return this._m.keys(); }
+        values() { return this._m.values(); }
+        forEach(cb, thisArg) { return this._m.forEach(cb, thisArg); }
+        [Symbol.iterator]() {
+            const it = this._m[Symbol.iterator]();
+            return {
+                next() { return it.next(); },
+                [Symbol.iterator]() { return this; }
+            };
+        }
+    }
+    Object.defineProperty(KeyboardLayoutMap.prototype, Symbol.toStringTag, {
+        value: 'KeyboardLayoutMap', configurable: true,
+    });
+    globalThis.KeyboardLayoutMap = KeyboardLayoutMap;
+
+    class Keyboard extends EventTarget {
+        getLayoutMap() {
+            return Promise.resolve(new KeyboardLayoutMap(_qwertyLayout));
+        }
+        lock(keyCodes) { return Promise.resolve(); }
+        unlock() {}
+    }
+    Object.defineProperty(Keyboard.prototype, Symbol.toStringTag, {
+        value: 'Keyboard', configurable: true,
+    });
+    globalThis.Keyboard = Keyboard;
+    const _navKeyboard = new Keyboard();
+
+    // Native `StorageManager` (`navigator.storage`) is installed by
+    // `webidl::cache_storage` (Wave 6). Capture the getter hook (non-snapshot)
+    // or expose a one-shot binder (snapshot build, invoked + deleted post-restore).
+    let _getStorageManager = typeof globalThis.__bo_get_storage_manager === "function"
+        ? globalThis.__bo_get_storage_manager
+        : null;
+    if (_getStorageManager) {
+        try { delete globalThis.__bo_get_storage_manager; } catch (_) {}
+    } else {
+        Object.defineProperty(globalThis, "__bo_bind_storage_manager", {
+            value: (fn) => { _getStorageManager = fn; },
+            configurable: true, enumerable: false, writable: true,
+        });
+    }
+
+    class ServiceWorkerContainer extends EventTarget {
+        constructor() {
+            super();
+            this.controller = null;
+            this.oncontrollerchange = null;
+            this.onmessage = null;
+            this.ready = Promise.resolve({
+                active: null, installing: null, waiting: null, scope: "/",
+                unregister() { return Promise.resolve(true); },
+            });
+        }
+    }
+    Object.defineProperty(ServiceWorkerContainer.prototype, Symbol.toStringTag, {
+        value: "ServiceWorkerContainer", configurable: true,
+    });
+    ServiceWorkerContainer.prototype.register = ({
+        register(scriptURL, options) {
+            return Promise.resolve({
+                scope: (options && options.scope) || "/",
+                active: { scriptURL, state: "activated" },
+                installing: null,
+                waiting: null,
+                updateViaCache: "imports",
+                update() { return Promise.resolve(this); },
+                unregister() { return Promise.resolve(true); },
+                addEventListener() {},
+                removeEventListener() {},
+            });
+        }
+    }).register;
+    _maskFunction(ServiceWorkerContainer.prototype.register, 'register');
+
+    ServiceWorkerContainer.prototype.getRegistrations = ({ getRegistrations() { return Promise.resolve([]); } }).getRegistrations;
+    _maskFunction(ServiceWorkerContainer.prototype.getRegistrations, 'getRegistrations');
+
+    ServiceWorkerContainer.prototype.getRegistration = ({ getRegistration() { return Promise.resolve(undefined); } }).getRegistration;
+    _maskFunction(ServiceWorkerContainer.prototype.getRegistration, 'getRegistration');
+
+    ServiceWorkerContainer.prototype.startMessages = ({ startMessages() {} }).startMessages;
+    _maskFunction(ServiceWorkerContainer.prototype.startMessages, 'startMessages');
+
+    ServiceWorkerContainer.prototype.addEventListener = ({ addEventListener() {} }).addEventListener;
+    _maskFunction(ServiceWorkerContainer.prototype.addEventListener, 'addEventListener');
+
+    ServiceWorkerContainer.prototype.removeEventListener = ({ removeEventListener() {} }).removeEventListener;
+    _maskFunction(ServiceWorkerContainer.prototype.removeEventListener, 'removeEventListener');
+
+    globalThis.ServiceWorkerContainer = ServiceWorkerContainer;
+    const _navServiceWorker = new ServiceWorkerContainer();
+    const _navClipboard = (() => {
+        const _CProto = globalThis.Clipboard && globalThis.Clipboard.prototype;
+        const c = _CProto ? Object.create(_CProto) : {};
+        c.readText = ({ readText() { return Promise.resolve(""); } }).readText;
+        _maskFunction(c.readText, 'readText');
+
+        c.writeText = ({ writeText() { return Promise.resolve(); } }).writeText;
+        _maskFunction(c.writeText, 'writeText');
+
+        return c;
+    })();
+    Object.defineProperty(_navClipboard, Symbol.toStringTag, { value: "Clipboard", configurable: true });
+    const _navGeolocation = (() => {
+        const _GProto = globalThis.Geolocation && globalThis.Geolocation.prototype;
+        const g = _GProto ? Object.create(_GProto) : {};
+        g.getCurrentPosition = ({
+            getCurrentPosition(ok, err, options) {
+                if (typeof err === "function") setTimeout(() => err({ code: 1, message: "User denied Geolocation" }), 0);
+            }
+        }).getCurrentPosition;
+        _maskFunction(g.getCurrentPosition, 'getCurrentPosition');
+
+        g.watchPosition = ({
+            watchPosition(ok, err, options) {
+                if (typeof err === "function") setTimeout(() => err({ code: 1, message: "User denied Geolocation" }), 0);
+                return 0;
+            }
+        }).watchPosition;
+        _maskFunction(g.watchPosition, 'watchPosition');
+
+        g.clearWatch = ({ clearWatch() {} }).clearWatch;
+        _maskFunction(g.clearWatch, 'clearWatch');
+
+        return g;
+    })();
+    Object.defineProperty(_navGeolocation, Symbol.toStringTag, { value: "Geolocation", configurable: true });
+    const _navWakeLock = {};
+    Object.defineProperty(_navWakeLock, Symbol.toStringTag, { value: "WakeLock", configurable: true });
+    const _navScheduling = (() => {
+        const _SProto = globalThis.Scheduling && globalThis.Scheduling.prototype;
+        const s = _SProto ? Object.create(_SProto) : {};
+        s.isInputPending = function isInputPending() { return false; };
+        return s;
+    })();
+
+    Object.defineProperty(_navScheduling, Symbol.toStringTag, { value: "Scheduling", configurable: true });
+    const _navUserActivation = (() => {
+        const _UAProto = globalThis.UserActivation && globalThis.UserActivation.prototype;
+        const u = _UAProto ? Object.create(_UAProto) : {};
+        Object.defineProperties(u, {
+            isActive: { get: () => false, enumerable: true },
+            hasBeenActive: { get: () => false, enumerable: true },
+        });
+        return u;
+    })();
+    Object.defineProperty(_navUserActivation, Symbol.toStringTag, { value: "UserActivation", configurable: true });
+    // navigator.languages is CACHED per runtime — Chrome returns the same
+    // frozen array reference on every access, so we memoize after the first
+    // lazy read (bootstrap time has no profile; the cache must be deferred).
+    // Assertions tested elsewhere: Object.isFrozen === true, identity stable.
+    let _navLanguagesCache = null;
+    const _getNavLanguages = () => {
+        if (_navLanguagesCache === null) {
+            _navLanguagesCache = Object.freeze(_pJson("languages", ["en-US", "en"]));
+        }
+        return _navLanguagesCache;
+    };
+
+    // Scalar getters — read from stealth profile each call (idempotent).
+    _defNav('userAgent', () => _p("user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"));
+    _defNav('platform', () => _p("platform", "Win32"));
+    // Read vendor/vendorSub from the profile
+    // (default "Google Inc."/"") instead of hard-coding. The worker realm
+    // already reads `_p("vendor")` (worker_bootstrap.js:152), so hard-coding
+    // here leaked vendor="Google Inc." under a firefox_135_* preset (a
+    // 100% impersonation breaker) AND mismatched the worker. No-op for
+    // chrome presets (profile vendor == "Google Inc.").
+    // Firefox reports vendor="" (empty); `_p` treats an empty profile value as
+    // missing and would fall back to "Google Inc.", so special-case it.
+    _defNav('vendor', () => _isFirefox() ? "" : _p("vendor", "Google Inc."));
+    _defNav('vendorSub', () => _p("vendor_sub", ""));
+    // productSub is "20100101" on Gecko, "20030107" on Blink/WebKit.
+    _defNav('productSub', () => _isFirefox() ? "20100101" : "20030107");
+    // navigator.oscpu + navigator.buildID are Gecko-only. buildID is frozen to
+    // "20181001000000" on all modern Firefox (anti-fingerprinting). Their
+    // ABSENCE under a Firefox UA is itself a tell, so define them for FF only.
+    if (_isFirefox()) {
+        _defNav('oscpu', () => _firefoxOscpu());
+        _defNav('buildID', () => "20181001000000");
+    }
+    _defNav('appVersion', () => _p("user_agent", "").replace("Mozilla/", ""));
+    _defNav('appCodeName', () => "Mozilla");
+    _defNav('appName', () => "Netscape");
+    _defNav('product', () => "Gecko");
+    _defNav('language', () => _p("language", "ru-RU"));
+    _defNav('languages', _getNavLanguages);
+    _defNav('onLine', () => true);
+    _defNav('cookieEnabled', () => true);
+    _defNav('hardwareConcurrency', () => _pInt("hardware_concurrency", 8));
+    // navigator.deviceMemory is [SecureContext] — undefined on
+    // data:/http:/about:blank. Phase 7. Skip entirely on iOS (real
+    // Safari has no NavigatorDeviceMemory interface) and on Firefox
+    // (Gecko has no NavigatorDeviceMemory interface — Chrome-only).
+    if (!_isMobileIOS() && !_isFirefox()) {
+        // Real Chrome clamps navigator.deviceMemory
+        // to a max of 8 (spec: one of 0.25/0.5/1/2/4/8). Some presets carry
+        // device_memory=16 (for the Sec-CH-Device-Memory header + physical
+        // coherence), which leaked a JS value Chrome never reports — a
+        // deterministic tell. Clamp the JS getter to <=8 while leaving the
+        // header/physical value intact.
+        _defNav('deviceMemory', () => _secure() ? Math.min(_pInt("device_memory", 8), 8) : undefined);
+    }
+    _defNav('maxTouchPoints', () => _pInt("max_touch_points", 0));
+    _defNav('pdfViewerEnabled', () => true);
+    // webdriver: present on Navigator.prototype per W3C WebDriver spec.
+    // Modern Chrome (>=89, incl. the Chrome-148 we impersonate) ALWAYS
+    // defines navigator.webdriver: it returns `false` for normal
+    // browsing (`undefined` differs from a real modern browser). This is
+    // consistent with worker_bootstrap.js (already `false`). The prior
+    // "returns undefined" was a wrong assumption. Some scripts also check
+    // the getter source, so it is masked native via _maskFunction.
+    Object.defineProperty(Navigator.prototype, 'webdriver', {
+        get: _maskFunction(function() { return false; }, 'get webdriver'),
+        enumerable: true,
+        configurable: true
+    });
+    _defNav('doNotTrack', () => null);
+    _defNav('msDoNotTrack', () => undefined);
+    _defNav('loadPurpose', () => undefined);
+    _defNav('sayswho', () => undefined);
+
+    // Object getters — stable references.
+    // navigator.connection (NetworkInformation API) — Chrome-only. Real
+    // Safari and Firefox have no `connection` on Navigator (Gecko gates it
+    // behind a pref, off by default). Skip on iOS + Firefox.
+    if (!_isMobileIOS() && !_isFirefox()) {
+        Object.defineProperty(_NavProto, 'connection', { get: () => _navConnection, enumerable: false, configurable: true });
+    }
+    Object.defineProperty(_NavProto, 'plugins', { get: () => _navPlugins, enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'mimeTypes', { get: () => _navMimeTypes, enumerable: false, configurable: true });
+    // Navigator getters. Properties marked /* SC */ are
+    // [SecureContext]-only per their IDL — return undefined on
+    // insecure contexts so the surface matches real Chrome on
+    // data:/http:/about:blank URLs. Phase 7 fix.
+    // (`mediaDevices`, `mediaSession`, `mediaCapabilities` are installed natively
+    // by `webidl::media_rtc::install_post_bootstrap` in Wave 7.)
+    Object.defineProperty(_NavProto, 'permissions', { get: () => _navPermissions, enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'credentials', { get: () => _secure() ? _navCredentials : undefined, enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'bluetooth', { get: () => _secure() ? _navBluetooth : undefined, enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'usb', { get: () => _secure() ? _navUsb : undefined, enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'serial', { get: () => _secure() ? _navSerial : undefined, enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'hid', { get: () => _secure() ? _navHid : undefined, enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'keyboard', { get: () => _secure() ? _navKeyboard : undefined, enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'locks', { get: () => _secure() ? _navLocks : undefined, enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'storage', { get: () => (_secure() && _getStorageManager ? _getStorageManager() : undefined), enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'serviceWorker', { get: () => _secure() ? _navServiceWorker : undefined, enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'clipboard', { get: () => _secure() ? _navClipboard : undefined, enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'geolocation', { get: () => _navGeolocation, enumerable: false, configurable: true });
+    Object.defineProperty(_NavProto, 'wakeLock', { get: () => _secure() ? _navWakeLock : undefined, enumerable: false, configurable: true });
+
+    // Apply native masking to all getters
+    _maskAsNative(_NavProto, 'userAgent', 'platform', 'vendor', 'vendorSub', 'productSub', 
+        'appVersion', 'appCodeName', 'appName', 'product', 'language', 'languages', 
+        'onLine', 'cookieEnabled', 'hardwareConcurrency', 'deviceMemory', 'maxTouchPoints', 
+        'pdfViewerEnabled', 'webdriver', 'connection', 'plugins', 'mimeTypes', 
+        'permissions', 'credentials', 'bluetooth', 'usb', 'serial', 
+        'hid', 'keyboard', 'locks', 'storage', 'serviceWorker', 'clipboard', 
+        'geolocation', 'wakeLock');
+    // navigator.scheduling.isInputPending — Chrome-only. Real Safari has
+    // no Scheduling interface. navigator.userActivation — Chrome 88+ only.
+    if (!_isMobileIOS()) {
+        _defNav('scheduling', () => _navScheduling);
+        _defNav('userActivation', () => _navUserActivation);
+    }
+
+    // Prototype methods.
+    _defNavMethod('javaEnabled', function javaEnabled() { return false; });
+    // Real sendBeacon: fires a fetch with keepalive=true so the server
+    // actually receives the payload. A no-op stub silently drops data that
+    // challenge scripts send on completion, blocking
+    // the session from being upgraded.
+    _defNavMethod('sendBeacon', function sendBeacon(url, data) {
+        try {
+            let absUrl = String(url);
+            if (!/^https?:/i.test(absUrl)) {
+                const _base = globalThis.location && globalThis.location.href || 'about:blank';
+                // Empty url resolves to the document URL (real Chrome:
+                // sendBeacon('', data) POSTs to location.href). Handle it
+                // explicitly — our URL polyfill throws on `new URL('', base)`,
+                // which the outer catch swallowed, so a challenge
+                // beacon (sendBeacon('', sensorData)) silently failed with
+                // "relative URL without a base".
+                absUrl = (absUrl === '') ? _base : new URL(absUrl, _base).href;
+            }
+            let init = { method: 'POST', keepalive: true, credentials: 'include' };
+            if (data != null) {
+                if (typeof data === 'string') {
+                    init.body = data;
+                    init.headers = { 'content-type': 'text/plain;charset=UTF-8' };
+                } else if (data instanceof Blob) {
+                    init.body = data;
+                    if (data.type) init.headers = { 'content-type': data.type };
+                } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+                    init.body = data;
+                    init.headers = { 'content-type': 'application/octet-stream' };
+                } else if (typeof FormData !== 'undefined' && data instanceof FormData) {
+                    init.body = data;
+                } else if (typeof URLSearchParams !== 'undefined' && data instanceof URLSearchParams) {
+                    init.body = String(data);
+                    init.headers = { 'content-type': 'application/x-www-form-urlencoded;charset=UTF-8' };
+                } else {
+                    init.body = String(data);
+                    init.headers = { 'content-type': 'text/plain;charset=UTF-8' };
+                }
+            }
+            // Fire and forget — sendBeacon is non-blocking by spec.
+            Promise.resolve().then(() => fetch(absUrl, init).catch(() => {}));
+            return true;
+        } catch (_) {
+            return false;
+        }
+    });
+    // BatteryManager — must be a real class extending EventTarget so
+    // `Object.getPrototypeOf(b).constructor.name === "BatteryManager"`
+    // and `b instanceof EventTarget` both hold.
+    class BatteryManager extends EventTarget {
+        constructor() {
+            super();
+        }
+    }
+    Object.defineProperty(BatteryManager.prototype, Symbol.toStringTag, {
+        value: "BatteryManager", configurable: true,
+    });
+
+    // Some scripts use a for..in traversal that requires these to be
+    // enumerable. Standard WebIDL members are non-enumerable, but such a
+    // traversal expects to see these values. Moving them to
+    // the prototype as enumerable getters satisfies both:
+    // 1. Instance has 0 own properties (parity).
+    // 2. for..in on instance still finds them (parity).
+    const _defBatGetter = (name, val) => {
+        const getter = function() { return val; };
+        Object.defineProperty(BatteryManager.prototype, name, {
+            get: getter,
+            enumerable: true,
+            configurable: true,
+        });
+        _maskFunction(getter, `get ${name}`);
+    };
+    const _defBatProp = (name) => {
+        let _val = null;
+        const getter = function() { return _val; };
+        const setter = function(v) { _val = v; };
+        Object.defineProperty(BatteryManager.prototype, name, {
+            get: getter,
+            set: setter,
+            enumerable: true,
+            configurable: true,
+        });
+        _maskFunction(getter, `get ${name}`);
+        _maskFunction(setter, `set ${name}`);
+    };
+
+    // Per-session randomized values. The canonical headless battery tell is
+    // `{level:1, charging:true, chargingTime:0, dischargingTime:Infinity}`
+    // — every headless browser ships that exact combination because the
+    // default constants are intuitive. Real Chrome on a laptop varies:
+    // charging is false ~70% of typical sessions (battery-powered), level
+    // is uniform-ish in [0.20, 0.95], and chargingTime/dischargingTime are
+    // finite when on battery. We seed once at module init so reads are
+    // stable within the page (real BatteryManager doesn't tick by the
+    // second either — events fire on state change).
+    const _batCharging = Math.random() < 0.3; // ~30% plugged in
+    const _batLevel = (() => {
+        const v = 0.20 + Math.random() * 0.75;
+        // Round to 2 decimal places — real Chrome rounds level to 0.01 since
+        // a 2021 privacy reduction (https://crbug.com/661792).
+        return Math.round(v * 100) / 100;
+    })();
+    const _batChargingTime = _batCharging
+        ? Math.round(1800 + Math.random() * 7200) // 30 min – 2.5 h to full
+        : Infinity;
+    const _batDischargingTime = _batCharging
+        ? Infinity
+        : Math.round(3600 + Math.random() * 21600); // 1 – 7 h remaining
+
+    _defBatGetter('charging', _batCharging);
+    _defBatGetter('chargingTime', _batChargingTime);
+    _defBatGetter('dischargingTime', _batDischargingTime);
+    _defBatGetter('level', _batLevel);
+    _defBatProp('onchargingchange');
+    _defBatProp('onchargingtimechange');
+    _defBatProp('ondischargingtimechange');
+    _defBatProp('onlevelchange');
+
+    globalThis.BatteryManager = BatteryManager;
+    const _batteryInstance = new BatteryManager();
+    // getBattery is [SecureContext] — exists only on https/wss/file/
+    // localhost. On data:/http:, real Chrome reports
+    // `TypeError: navigator.getBattery is not a function`. Phase 7.
+    if (_secure()) {
+        _defNavMethod('getBattery', function getBattery() {
+            return Promise.resolve(_batteryInstance);
+        });
+    }
+    _defNavMethod('getUserMedia', function getUserMedia(constraints, success, error) {
+        if (error) error(new Error("Permission denied"));
+        return undefined;
+    });
+    _defNavMethod('webkitGetUserMedia', function webkitGetUserMedia(c, s, e) { if (e) e(new Error("Permission denied")); });
+    _defNavMethod('mozGetUserMedia', function mozGetUserMedia(c, s, e) { if (e) e(new Error("Permission denied")); });
+    // Additional Navigator.prototype methods that some scripts walk via
+    // computed names. Missing any of these causes
+    // `obj[computed_name](...) is not a function` errors in such scripts.
+    _defNavMethod('vibrate', function vibrate(pattern) { return false; });
+    _defNavMethod('getGamepads', function getGamepads() { return [null, null, null, null]; });
+    _defNavMethod('registerProtocolHandler', function registerProtocolHandler(scheme, url) {});
+    _defNavMethod('unregisterProtocolHandler', function unregisterProtocolHandler(scheme, url) {});
+    _defNavMethod('requestMediaKeySystemAccess', function requestMediaKeySystemAccess(keySystem, configs) {
+        // org.w3.clearkey is required by the W3C EME spec on all platforms.
+        // com.widevine.alpha is available on Windows and macOS (not Linux desktop).
+        // com.microsoft.playready is Windows-only.
+        // Returning NotSupportedError unconditionally differs from a real
+        // browser and is commonly probed.
+        const _ks = String(keySystem);
+        const _os = _p("os_name", "Windows");
+        const _isWin = _os === "Windows";
+        const _isMac = _os === "macOS";
+
+        const _supported = (
+            _ks === 'org.w3.clearkey' ||
+            (_ks === 'com.widevine.alpha' && (_isWin || _isMac)) ||
+            (_ks === 'com.microsoft.playready' && _isWin)
+        );
+
+        if (!_supported) {
+            return Promise.reject(new DOMException(
+                "Failed to execute 'requestMediaKeySystemAccess' on 'Navigator': " +
+                "Requested configuration is not supported.",
+                "NotSupportedError"
+            ));
+        }
+
+        // Build a minimal MediaKeySystemAccess object.
+        // Real Chrome exposes: keySystem (string), getConfiguration() (object),
+        // createMediaKeys() (Promise<MediaKeys>).
+        const _access = {
+            keySystem: _ks,
+            getConfiguration: function getConfiguration() {
+                return configs && configs.length ? Object.assign({}, configs[0]) : {};
+            },
+            createMediaKeys: function createMediaKeys() {
+                // Return a minimal MediaKeys stub; sufficient for capability probes.
+                const _mk = {
+                    createSession: function createSession() {
+                        return {
+                            sessionId: '', expiration: NaN, closed: Promise.resolve(),
+                            keyStatuses: new Map(),
+                            addEventListener: function() {}, removeEventListener: function() {},
+                            generateRequest: function() { return Promise.resolve(); },
+                            load: function() { return Promise.resolve(false); },
+                            update: function() { return Promise.resolve(); },
+                            close: function() { return Promise.resolve(); },
+                            remove: function() { return Promise.resolve(); },
+                        };
+                    },
+                    setServerCertificate: function() { return Promise.resolve(false); },
+                };
+                return Promise.resolve(_mk);
+            },
+        };
+        return Promise.resolve(_access);
+    });
+    _defNavMethod('canShare', function canShare(data) { return false; });
+    _defNavMethod('share', function share(data) {
+        return Promise.reject(new DOMException("Permission denied", "NotAllowedError"));
+    });
+    _defNavMethod('clearAppBadge', function clearAppBadge() { return Promise.resolve(); });
+    _defNavMethod('setAppBadge', function setAppBadge(count) { return Promise.resolve(); });
+
+    // Symbol.toStringTag — some scripts check Object.prototype.toString.call(navigator)
+    // and expect "[object Navigator]". Without this, it returns "[object Object]".
+    Object.defineProperty(_NavProto, Symbol.toStringTag, {
+        value: "Navigator", configurable: true,
+    });
+
+    // Instantiate — zero own properties.
+    const _navigator = globalThis.navigator || Object.create(_NavProto);
+    Object.setPrototypeOf(_navigator, _NavProto);
+    globalThis.navigator = _navigator;
+
+    // Location + globalThis.location + globalThis.__pendingNavigation are
+    // implemented natively in `webidl::navigation` (Wave 2).
+
+    // Frame-tree globals: top/parent/frames/self all point to this window
+    // window / self / frames / top / parent — self-references.
+    for (const key of ['window', 'self', 'frames', 'top', 'parent']) {
+        Object.defineProperty(globalThis, key, {
+            value: globalThis,
+            writable: false,
+            configurable: false,
+            enumerable: true
+        });
+    }
+    globalThis.opener = null;
+    // window.length = number of child frames. Starts at 0; dom_bootstrap.js
+    // updates it when iframes are appended to the document.
+    try { Object.defineProperty(globalThis, 'length', { value: 0, configurable: true, writable: true }); } catch (_) {}
+
+    // screen — prototype-backed so own-descriptor probe returns undefined.
+    const _ScreenProto = Screen.prototype;
+    // Derive orientation from the profile's screen
+    // geometry instead of hard-coding landscape-primary. A portrait mobile
+    // preset (iPhone: height > width) previously reported landscape-primary —
+    // a screen/orientation contradiction that fingerprint scripts
+    // flag. Desktop presets (width >= height) keep landscape-primary.
+    const _scrW0 = _pInt("screen_width", 1920);
+    const _scrH0 = _pInt("screen_height", 1080);
+    const _screenOrientation = {
+        type: _scrH0 > _scrW0 ? "portrait-primary" : "landscape-primary",
+        angle: 0,
+        onchange: null,
+    };
+    // ScreenOrientation is its own interface in Chrome, so expose it too.
+    const _ScreenOrientationProto = ScreenOrientation.prototype;
+
+    _defProtoGetter(_ScreenProto, 'width', () => _pInt("screen_width", 1920));
+    _defProtoGetter(_ScreenProto, 'height', () => _pInt("screen_height", 1080));
+    _defProtoGetter(_ScreenProto, 'availWidth', () => _pInt("screen_avail_width", 1920));
+    _defProtoGetter(_ScreenProto, 'availHeight', () => _pInt("screen_avail_height", 1040));
+    _defProtoGetter(_ScreenProto, 'availLeft', () => 0);
+    _defProtoGetter(_ScreenProto, 'availTop', () => _pInt("screen_avail_top", 0));
+    _defProtoGetter(_ScreenProto, 'colorDepth', () => _pInt("screen_color_depth", 24));
+    _defProtoGetter(_ScreenProto, 'pixelDepth', () => _pInt("screen_color_depth", 24));
+    _defProtoGetter(_ScreenProto, 'orientation', () => _screenOrientation);
+    _defProtoGetter(_ScreenProto, 'isExtended', () => false);
+    Object.defineProperty(_ScreenProto, Symbol.toStringTag, { value: "Screen", configurable: true });
+    Object.defineProperty(ScreenOrientation.prototype, Symbol.toStringTag, { value: "ScreenOrientation", configurable: true });
+    const _screenInstance = Object.create(_ScreenProto);
+    Object.defineProperty(globalThis, 'screen', {
+        get: function() { return _screenInstance; },
+        enumerable: true,
+        configurable: true
+    });
+
+    // Misc globals scripts commonly check for
+    // isSecureContext: per-URL, computed from scheme on the Rust side
+    // (https/wss/file or http://localhost). Drives the ~18
+    // secure-context-only Web Platform APIs at IDL `[SecureContext]`.
+    Object.defineProperty(globalThis, 'isSecureContext', {
+        get: () => ops.op_is_secure_context(),
+        configurable: true,
+        enumerable: true,
+    });
+    // crossOriginIsolated must reflect actual COOP+COEP state from the
+    // response headers — see crates/chromia/src/net/headers.rs.
+    // Backed by an op so it's true iff the runtime was constructed with
+    // BrowserRuntimeOptions { cross_origin_isolated: true, .. }.
+    Object.defineProperty(globalThis, 'crossOriginIsolated', {
+        get: () => ops.op_cross_origin_isolated(),
+        configurable: true,
+        enumerable: true,
+    });
+    Object.defineProperty(globalThis, 'origin', {
+        get() { return globalThis.location ? globalThis.location.origin : "null"; },
+        configurable: true, enumerable: true,
+    });
+    // Window metrics must resolve LAZILY — bootstrap runs at V8-snapshot
+    // build time with no profile installed; eager values get baked as
+    // defaults and never update when the profile loads.
+    Object.defineProperty(globalThis, 'innerWidth',  { get: () => _pInt("inner_width", 1920),   configurable: true, enumerable: true });
+    Object.defineProperty(globalThis, 'innerHeight', { get: () => _pInt("inner_height", 1080),  configurable: true, enumerable: true });
+    Object.defineProperty(globalThis, 'outerWidth',  { get: () => _pInt("outer_width", 1920),   configurable: true, enumerable: true });
+    Object.defineProperty(globalThis, 'outerHeight', { get: () => _pInt("outer_height", 1080),  configurable: true, enumerable: true });
+    Object.defineProperty(globalThis, 'devicePixelRatio', { get: _maskFunction(function() { return _pFloat("device_pixel_ratio", 2.0); }, 'get devicePixelRatio'), configurable: true, enumerable: true });
+
+    // Scroll + screen position — OWN accessor properties on the window
+    // instance (globalThis), per real Chrome (verified against a real
+    // browser):
+    //
+    //   Object.getOwnPropertyDescriptor(window, 'scrollX')
+    //     → { get: f, set: f, enumerable: true, configurable: true }
+    //   Object.getOwnPropertyDescriptor(Window.prototype, 'scrollX')
+    //     → undefined (NOT on the prototype)
+    //
+    // The Phase 6 D2 attempt put them on Window.prototype based on a
+    // wrong reading of the spec; Phase 7 reverts that.
+    //
+    // Backing storage is module-scope state, mutated by scrollTo()/
+    // scrollBy(). screenX/Y are always 0 on a windowless engine.
+    let _scrollX = 0;
+    let _scrollY = 0;
+
+    Object.defineProperty(globalThis, 'scrollX', {
+        get: function() { return _scrollX; },
+        set: function(_v) { /* read-only per spec; setter exists in descriptor */ },
+        enumerable: true, configurable: true,
+    });
+    Object.defineProperty(globalThis, 'scrollY', {
+        get: function() { return _scrollY; },
+        set: function(_v) {},
+        enumerable: true, configurable: true,
+    });
+    Object.defineProperty(globalThis, 'pageXOffset', {
+        get: function() { return _scrollX; },
+        set: function(_v) {},
+        enumerable: true, configurable: true,
+    });
+    Object.defineProperty(globalThis, 'pageYOffset', {
+        get: function() { return _scrollY; },
+        set: function(_v) {},
+        enumerable: true, configurable: true,
+    });
+    Object.defineProperty(globalThis, 'screenX', {
+        get: function() { return 0; },
+        set: function(_v) {},
+        enumerable: true, configurable: true,
+    });
+    Object.defineProperty(globalThis, 'screenY', {
+        get: function() { return 0; },
+        set: function(_v) {},
+        enumerable: true, configurable: true,
+    });
+    Object.defineProperty(globalThis, 'screenLeft', {
+        get: function() { return 0; },
+        set: function(_v) {},
+        enumerable: true, configurable: true,
+    });
+    Object.defineProperty(globalThis, 'screenTop', {
+        get: function() { return 0; },
+        set: function(_v) {},
+        enumerable: true, configurable: true,
+    });
+    // window.mozInnerScreenX / mozInnerScreenY are Gecko-only (CSS-px
+    // coordinates of the content viewport's top-left). Their absence under a
+    // Firefox UA is a tell, so expose them on the Firefox profile. X is 0 on a
+    // windowless engine; Y reflects the browser chrome height (~74 CSS px).
+    if (_isFirefox()) {
+        Object.defineProperty(globalThis, 'mozInnerScreenX', {
+            get: function() { return 0; }, enumerable: true, configurable: true,
+        });
+        Object.defineProperty(globalThis, 'mozInnerScreenY', {
+            get: function() { return 74; }, enumerable: true, configurable: true,
+        });
+    }
+
+    globalThis.scrollTo = ({
+        scrollTo(xOrOptions, y) {
+            if (typeof xOrOptions === "object" && xOrOptions !== null) {
+                _scrollX = xOrOptions.left || 0;
+                _scrollY = xOrOptions.top || 0;
+            } else {
+                _scrollX = xOrOptions || 0;
+                _scrollY = y || 0;
+            }
+        }
+    }).scrollTo;
+    _maskFunction(globalThis.scrollTo, 'scrollTo');
+
+    globalThis.scroll = globalThis.scrollTo;
+
+    globalThis.scrollBy = ({
+        scrollBy(xOrOptions, y) {
+            if (typeof xOrOptions === "object" && xOrOptions !== null) {
+                globalThis.scrollTo(_scrollX + (xOrOptions.left || 0), _scrollY + (xOrOptions.top || 0));
+            } else {
+                globalThis.scrollTo(_scrollX + (xOrOptions || 0), _scrollY + (y || 0));
+            }
+        }
+    }).scrollBy;
+    _maskFunction(globalThis.scrollBy, 'scrollBy');
+
+    // window.chrome (CRITICAL — commonly checked object).
+    //
+    // Real Chrome: `window.chrome` is a special non-configurable plain
+    // object; it is NOT wrapped in a named class like Navigator/Screen.
+    // Its sub-namespaces (chrome.app, chrome.runtime, chrome.csi,
+    // chrome.loadTimes) are also plain objects, but `chrome.loadTimes`
+    // and `chrome.csi` are actual native functions whose .toString()
+    // returns the native-code shape.
+    //
+    // Probes to defend:
+    // 1. typeof chrome === 'object'
+    // 2. chrome.loadTimes.toString() contains '[native code]'
+    // 3. chrome.csi.toString() contains '[native code]'
+    // 4. chrome.runtime.onMessage / onConnect presence for extension contexts
+    // 5. Object.getOwnPropertyNames(chrome).length > 0 in real Chrome,
+    //    so leaving chrome as a plain object here is CORRECT — we don't
+    //    want zero own properties like navigator.
+    const _chromeCsi = ({
+        csi() {
+            return { startE: Date.now(), onloadT: Date.now(), pageT: Date.now(), tran: 15 };
+        }
+    }).csi;
+    _maskFunction(_chromeCsi, 'csi');
+
+    const _chromeLoadTimes = ({
+        loadTimes() {
+            // For HTTP/2 pages these are true/"h2"; for about:blank/non-HTTP they are false/"".
+            const _isHttp = globalThis.location && /^https?:/.test(globalThis.location.protocol);
+            return {
+                commitLoadTime: Date.now()/1000,
+                connectionInfo: _isHttp ? "h2" : "",
+                finishDocumentLoadTime: Date.now()/1000,
+                finishLoadTime: Date.now()/1000,
+                firstPaintAfterLoadTime: 0,
+                firstPaintTime: Date.now()/1000,
+                navigationType: "Other",
+                npnNegotiatedProtocol: _isHttp ? "h2" : "",
+                requestTime: Date.now()/1000,
+                startLoadTime: Date.now()/1000,
+                wasAlternateProtocolAvailable: _isHttp,
+                wasFetchedViaSpdy: _isHttp,
+                wasNpnNegotiated: _isHttp,
+            };
+        }
+    }).loadTimes;
+    _maskFunction(_chromeLoadTimes, 'loadTimes');
+
+    // Real Chrome 147 on a regular page (no extensions): {app, csi, loadTimes}
+    // chrome.runtime is ONLY present in extension contexts — absent on regular pages.
+    // chrome.webstore was removed in Chrome 126.
+    // Adding either is a classic bot-detection signal.
+    // iOS Safari and Firefox MUST NOT have `window.chrome` — a
+    // `('chrome' in window)` check against an iOS or Firefox UA would flag
+    // it instantly.
+    if (!_isMobileIOS() && !_isFirefox()) {
+        globalThis.chrome = {
+            app: {
+                isInstalled: false,
+                InstallState: {DISABLED:"disabled",INSTALLED:"installed",NOT_INSTALLED:"not_installed"},
+                RunningState: {CANNOT_RUN:"cannot_run",READY_TO_RUN:"ready_to_run",RUNNING:"running"},
+                // Chrome 147 exposes these functions on chrome.app (commonly checked):
+                getDetails: function getDetails() { return null; },
+                getIsInstalled: function getIsInstalled() { return false; },
+                installState: function installState(cb) { if (typeof cb === 'function') setTimeout(() => cb('not_installed'), 0); },
+                runningState: function runningState() { return 'cannot_run'; },
+            },
+            csi: _chromeCsi,
+            loadTimes: _chromeLoadTimes,
+        };
+    }
+
+    if (globalThis.navigator) {
+        // Match Chrome 148's exact descriptor for webdriver:
+        //   { get: ƒ, set: undefined, enumerable: true, configurable: true }
+        // Some scripts verify the enumerable bit
+        // specifically — the older `enumerable: false`
+        // here was a divergence. Real Chrome's webdriver getter is
+        // owned-on-prototype and IS enumerable (visible to for..in on
+        // Navigator.prototype).
+        // webdriver: defined identically to the Navigator.prototype block
+        // above — `false` (Chrome-148-faithful).
+        Object.defineProperty(_NavProto, 'webdriver', {
+            get: _maskFunction(function() { return false; }, 'get webdriver'),
+            enumerable: true,
+            configurable: true
+        });
+
+        // navigator.plugins / mimeTypes are defined at the top of this file
+        // (search for _allPlugins). Count is driven by profile.plugins_count
+        // and profile.mime_types_count. Do not override here.
+    }
+
+    // NOTE: real Chrome has NO `navigator.devicePixelRatio` — verified
+    // CDP-free (`'devicePixelRatio' in navigator` === false,
+    // getOwnPropertyDescriptor(navigator,'devicePixelRatio') === undefined).
+    // devicePixelRatio is a Window-only property. The previous
+    // `_defNav('devicePixelRatio', …)` added a property no real browser
+    // exposes — observable via
+    // `getOwnPropertyDescriptor(navigator,'devicePixelRatio')`.
+    // Removed for parity.
+
+    if (globalThis.Screen) {
+        const _ScreenProto = Screen.prototype;
+        _defProtoGetter(_ScreenProto, 'availLeft', () => 0);
+        _defProtoGetter(_ScreenProto, 'availTop', () => _pInt("screen_avail_top", 0));
+        _defProtoGetter(_ScreenProto, 'colorDepth', () => _pInt("screen_color_depth", 24));
+        _defProtoGetter(_ScreenProto, 'pixelDepth', () => _pInt("screen_color_depth", 24));
+    }
+
+    const _hunt = (obj, name) => {
+        return obj;
+    };
+    globalThis.navigator = _hunt(globalThis.navigator, 'navigator');
+    if (globalThis.document) globalThis.document = _hunt(globalThis.document, 'document');
+    // Only re-bind chrome where it was actually installed — assigning
+    // `undefined` would still create a `chrome` own property and trip
+    // a `('chrome' in window)` check on iOS or Firefox.
+    if (!_isMobileIOS() && !_isFirefox()) {
+        globalThis.chrome = _hunt(globalThis.chrome, 'chrome');
+    }
+    globalThis.performance = _hunt(globalThis.performance, 'performance');
+
+    // navigator.userAgentData (Client Hints API)
+    //
+    // Every hint reads from the StealthProfile at call-time so HTTP
+    // Sec-CH-UA-* headers and the JS surface never diverge (a classic
+    // fingerprint scoring axis). Eager
+    // reads at bootstrap time would capture defaults because the V8
+    // snapshot is built with no profile installed.
+    //
+    // Chrome exposes low-entropy fields synchronously (brands, mobile,
+    // platform). High-entropy values go through getHighEntropyValues()
+    // which returns a Promise and rejects on invalid descriptor shape.
+    (function setupUaData() {
+        // Chrome userAgentData.platform enum: "Windows" | "macOS" | "Linux"
+        // | "Android" | "Chrome OS" | "Chromium OS" | "Fuchsia" | "iOS" | "".
+        // Our os_name already uses these exact strings (with macOS not Mac OS X).
+        const _uaPlatform = () => _p("os_name", "Windows");
+        const _uaBrowserFull = () => _p("ua_full_version", "160.0.8195.45");
+        const _uaArch = () => _p("cpu_architecture", "x86");
+        const _uaBitness = () => _p("cpu_bitness", "64");
+        const _uaMobile = () => _p("ua_mobile", "false") === "true";
+        const _uaFormFactors = () => {
+            const raw = _p("ua_form_factors", "");
+            if (raw) { try { return JSON.parse(raw); } catch (_) {} }
+            return [_uaMobile() ? "Mobile" : "Desktop"];
+        };
+        const _uaPlatformVersion = () => {
+            // Chrome on Linux reports empty; profile already honors this.
+            const v = _p("platform_version", "");
+            if (v) return v;
+            if (_uaPlatform() === "Linux") return "";
+            // Fallback: zero-pad os_version to a triple when platform_version
+            // not set (keeps legacy profiles working).
+            const ver = _p("os_version", "");
+            const parts = ver.split(".");
+            if (parts.length >= 3) return ver;
+            if (parts.length === 2) return parts[0] + "." + parts[1] + ".0";
+            if (parts.length === 1 && parts[0]) return parts[0] + ".0.0";
+            return "";
+        };
+        const _uaModel = () => _p("ua_model", "");
+        const _uaWow64 = () => _p("ua_wow64", "false") === "true";
+
+        // Deterministic Chromium GenerateBrandVersionList(seed) computed in
+        // Rust (`stealth::ua_ch`) so window.navigator.userAgentData, Worker
+        // navigator.userAgentData, and HTTP Sec-CH-UA* headers match identically.
+        const _freezeBrands = (list) => Object.freeze(
+            list.map(b => Object.freeze({ brand: String(b.brand), version: String(b.version) }))
+        );
+        const _loadBrands = (key, fallback) => {
+            const raw = _p(key, "");
+            if (raw) { try { return _freezeBrands(JSON.parse(raw)); } catch (_) {} }
+            return _freezeBrands(fallback);
+        };
+        const _defaultLowBrands = [
+            { brand: "Chromium", version: "160" },
+            { brand: "Google Chrome", version: "160" },
+            { brand: "Not)A;Brand", version: "99" },
+        ];
+        const _defaultFullBrands = [
+            { brand: "Chromium", version: "160.0.8195.45" },
+            { brand: "Google Chrome", version: "160.0.8195.45" },
+            { brand: "Not)A;Brand", version: "99.0.0.0" },
+        ];
+        let _lowBrands = null, _fullBrands = null;
+        const _lowCached = () => (_lowBrands ||= _loadBrands("ua_brands", _defaultLowBrands));
+        const _fullCached = () => (_fullBrands ||= _loadBrands("ua_full_version_list", _defaultFullBrands));
+
+        const _navUaData = (() => {
+            const _UAProto = globalThis.NavigatorUAData && globalThis.NavigatorUAData.prototype;
+            const u = _UAProto ? Object.create(_UAProto) : {};
+            Object.defineProperties(u, {
+                brands: { get: () => _lowCached(), enumerable: true },
+                mobile: { get: () => _uaMobile(), enumerable: true },
+                platform: { get: () => _uaPlatform(), enumerable: true },
+            });
+            u.getHighEntropyValues = ({
+                getHighEntropyValues(hints) {
+                    // Chrome rejects with TypeError on non-array (or missing).
+                    if (!Array.isArray(hints)) {
+                        return Promise.reject(new TypeError(
+                            "Failed to execute 'getHighEntropyValues' on 'NavigatorUAData': " +
+                            "The provided value cannot be converted to a sequence."
+                        ));
+                    }
+                    const result = {
+                        brands: _lowCached(),
+                        mobile: _uaMobile(),
+                        platform: _uaPlatform(),
+                    };
+                    for (const key of hints) {
+                        if (typeof key !== "string") continue;
+                        switch (key) {
+                            case "architecture":      result.architecture = _uaArch(); break;
+                            case "bitness":           result.bitness = _uaBitness(); break;
+                            case "brands":            result.brands = _lowCached(); break;
+                            case "formFactors":       result.formFactors = _uaFormFactors(); break;
+                            case "fullVersionList":   result.fullVersionList = _fullCached(); break;
+                            case "mobile":            result.mobile = _uaMobile(); break;
+                            case "model":             result.model = _uaModel(); break;
+                            case "platform":          result.platform = _uaPlatform(); break;
+                            case "platformVersion":   result.platformVersion = _uaPlatformVersion(); break;
+                            case "uaFullVersion":     result.uaFullVersion = _uaBrowserFull(); break;
+                            case "wow64":             result.wow64 = _uaWow64(); break;
+                        }
+                    }
+                    return Promise.resolve(result);
+                }
+            }).getHighEntropyValues;
+            _maskFunction(u.getHighEntropyValues, 'getHighEntropyValues');
+
+            u.toJSON = ({
+                toJSON() {
+                    return {
+                        brands: _lowCached().map(b => ({ brand: b.brand, version: b.version })),
+                        mobile: _uaMobile(),
+                        platform: _uaPlatform(),
+                    };
+                }
+            }).toJSON;
+            _maskFunction(u.toJSON, 'toJSON');
+            return u;
+        })();
+        // userAgentData is [SecureContext] — return undefined on
+        // insecure contexts so probes get a TypeError when reading
+        // navigator.userAgentData.brands. Phase 7.
+        // userAgentData is a Chrome-only (Client Hints) API — Gecko/WebKit
+        // never expose it. Returning it under a Firefox UA is a 100% tell.
+        _defNav('userAgentData', () => (_isFirefox() ? undefined : (_secure() ? _navUaData : undefined)));
+    })();
+
+    // Notification
+    // globalThis.Notification = class Notification { static permission = "default"; };
+
+    // Worker / SharedWorker / ServiceWorker classes. Our runtime has a
+    // crates/workers module but doesn't auto-expose the constructor to JS.
+    // Several fingerprint probes check `typeof Worker === 'function'` as a
+    // presence test, and some spawn a Worker to cross-check navigator.
+    // This is a minimal stub that lets fingerprint probes pass their
+    // Real Worker — spawns an OS thread with its own V8 isolate, drives
+    // a poll loop that delivers parent←worker messages to onmessage.
+    if (!globalThis.Worker) {
+        const _wops = Deno.core.ops;
+
+        globalThis.Worker = class Worker {
+            constructor(scriptURL, options) {
+                const _bo = globalThis._chromia;
+                this._url = (_bo && typeof _bo.__resolveWorkerUrl === 'function')
+                    ? _bo.__resolveWorkerUrl(scriptURL)
+                    : String(scriptURL);
+                this._options = options || {};
+                this._name = (options && options.name != null) ? String(options.name) : '';
+                // `type: 'module'` enables ES module semantics for the
+                // worker body (import.meta.url, async module eval,
+                // top-level await). Default is 'classic'.
+                this._type = (options && options.type) || 'classic';
+                const isModule = this._type === 'module';
+                this.onmessage = null;
+                this.onerror = null;
+                this.onmessageerror = null;
+                this._listeners = { message: [], messageerror: [], error: [] };
+
+                const script = (_bo && typeof _bo.__resolveWorkerScript === 'function')
+                    ? _bo.__resolveWorkerScript(this._url)
+                    : '';
+                if (!script) {
+                    // Script resolution failed; defer to next tick and fire error.
+                    this._id = 0;
+                    const self = this;
+                    Promise.resolve().then(() => {
+                        self._fireEvent('error', {
+                            type: 'error',
+                            message: 'Worker script could not be resolved: ' + self._url,
+                            filename: self._url,
+                            lineno: 0,
+                            colno: 0,
+                        });
+                    });
+                    return;
+                }
+
+                // Pass the resolved script URL so the
+                // worker realm can install `self.location` consistent
+                // with real Chrome's WorkerLocation. Some workers
+                // read `self.location.origin` to
+                // gate execution; empty location silently bails.
+                this._id = _wops.op_worker_spawn(script, this._name, isModule, this._url, false);
+                if (this._id <= 0) {
+                    this._id = 0;
+                    return;
+                }
+
+                // W5b-deep fix (commit pending): replace the prior
+                // setInterval(5) polling with an async-await chain
+                // backed by op_worker_await_message. The old impl
+                // pinned the V8 event loop's `is_pending=true` for the
+                // lifetime of every Worker, blocking SPA hydration
+                // completion detection (twitter, x.com, etc.). The new
+                // pump suspends on a tokio::sync::Notify so the loop
+                // is only marked pending while there's an actual
+                // pending message — same correctness, no perpetual
+                // pinning.
+                const self = this;
+                if (_bo && typeof _bo.__awaitWorkerMessages === 'function') {
+                    _bo.__awaitWorkerMessages(() => self._id, (data) => {
+                        self._fireEvent('message', {
+                            type: 'message', data, origin: '', lastEventId: '',
+                            source: null, ports: [], timeStamp: Date.now(),
+                        });
+                    });
+                }
+            }
+
+            _fireEvent(type, event) {
+                const arr = this._listeners[type];
+                if (arr) {
+                    for (const fn of arr.slice()) {
+                        try { fn.call(this, event); } catch (e) {}
+                    }
+                }
+                const on = this['on' + type];
+                if (typeof on === 'function') {
+                    try { on.call(this, event); } catch (e) {}
+                }
+            }
+
+            postMessage(message, transfer) {
+                if (!this._id) return;
+                // Transferables: accepted as an array. Each entry (an
+                // ArrayBuffer or view) is reachable from the message
+                // and will be serialized with it. Real browsers
+                // detach the source after transfer — V8 detachment
+                // isn't exposed here, so the source stays readable.
+                // For fingerprint-shape probes this is acceptable.
+                const transferList = Array.isArray(transfer) ? transfer : [];
+                for (const t of transferList) {
+                    if (
+                        t !== null &&
+                        !(t instanceof ArrayBuffer) &&
+                        !(ArrayBuffer.isView && ArrayBuffer.isView(t))
+                    ) {
+                        throw new TypeError(
+                            "postMessage: transferable must be an ArrayBuffer or view"
+                        );
+                    }
+                }
+                // Wire-serialize so ArrayBuffer/TypedArray/Map/Set/
+                // Date/RegExp survive the JSON hop to the worker.
+                let wire;
+                try {
+                    wire = _chromia && _chromia.serializeForWire
+                        ? _chromia.serializeForWire(message)
+                        : message;
+                } catch (e) {
+                    // DataCloneError (e.g. function inside message).
+                    // Propagate to the caller so they see the same
+                    // error Chrome would throw.
+                    throw e;
+                }
+                let payload;
+                try {
+                    payload = JSON.stringify({ data: wire });
+                } catch (_e) {
+                    payload = JSON.stringify({ data: null });
+                }
+                _wops.op_worker_post_to_worker(this._id, payload);
+            }
+
+            terminate() {
+                if (this._id) {
+                    try { _wops.op_worker_terminate(this._id); } catch (e) {}
+                    this._id = 0;
+                }
+                if (this._pollTimer) {
+                    clearInterval(this._pollTimer);
+                    this._pollTimer = null;
+                }
+            }
+
+            addEventListener(type, listener) {
+                if (!this._listeners[type]) this._listeners[type] = [];
+                this._listeners[type].push(listener);
+            }
+            removeEventListener(type, listener) {
+                const arr = this._listeners[type];
+                if (!arr) return;
+                const i = arr.indexOf(listener);
+                if (i >= 0) arr.splice(i, 1);
+            }
+            dispatchEvent(event) {
+                this._fireEvent(event && event.type, event);
+                return true;
+            }
+        };
+        Object.defineProperty(globalThis.Worker.prototype, Symbol.toStringTag, {
+            value: 'Worker',
+            configurable: true,
+        });
+    }
+    if (!globalThis.SharedWorker) {
+        globalThis.SharedWorker = class SharedWorker extends EventTarget {
+            constructor(scriptURL, options) {
+                super();
+                const fn = globalThis._chromia && globalThis._chromia.__initSharedWorker;
+                if (typeof fn === 'function') fn(this, scriptURL, options);
+            }
+        };
+        Object.defineProperty(globalThis.SharedWorker.prototype, Symbol.toStringTag, {
+            value: 'SharedWorker',
+            configurable: true,
+        });
+    }
+    if (!globalThis.ServiceWorker) {
+        globalThis.ServiceWorker = class ServiceWorker extends EventTarget {
+            constructor() {
+                super();
+                this.scriptURL = "";
+                this.state = "activated";
+                this.onstatechange = null;
+            }
+            postMessage() {}
+        };
+    }
+    if (!globalThis.WorkerGlobalScope) {
+        // WorkerGlobalScope is the class that Worker's `self` is an instance
+        // of. fpCollect checks `typeof WorkerGlobalScope === 'function'`.
+        globalThis.WorkerGlobalScope = class WorkerGlobalScope {};
+    }
+    if (!globalThis.DedicatedWorkerGlobalScope) {
+        globalThis.DedicatedWorkerGlobalScope = class DedicatedWorkerGlobalScope extends globalThis.WorkerGlobalScope {};
+    }
+
+    // ================================================================
+    // Batch 2: additional Web API stubs for fingerprint coverage
+    // Chrome 131 exposes these as globals; fingerprint probes do
+    // `typeof X === 'function'` checks against them.
+    // ================================================================
+
+    // FileReader (Wave 1), DOMPoint*/DOMRect*/DOMMatrix*/DOMQuad/WebKitCSSMatrix
+    // & Performance* (Wave 2), ReadableStream/WritableStream/TransformStream/
+    // CompressionStream/DecompressionStream (Wave 4), Path2D & ImageBitmap/
+    // createImageBitmap (Wave 5) are implemented natively in `webidl`.
+    if (!globalThis.ReportingObserver) {
+        globalThis.ReportingObserver = class ReportingObserver {
+            constructor() {}
+            observe() {}
+            disconnect() {}
+            takeRecords() { return []; }
+        };
+    }
+
+    // BroadcastChannel and EventSource (Wave 6), MessagePort and MessageChannel
+    // (Wave 2), and CompressionStream/DecompressionStream (Wave 4) are
+    // implemented natively in `webidl` ([Exposed=(Window,Worker)]).
+    // end batch 2
+
+    // SpeechSynthesis + SpeechSynthesisUtterance + SpeechSynthesisVoice +
+    // SpeechSynthesisEvent + window.speechSynthesis singleton are implemented
+    // natively in `webidl::speech` (Wave 3A, [Exposed=Window] only).
+
+    // =========================================================
+    // Intl timezone consistency.
+    // Some scorers cross-check the IANA timezone
+    // reported by `Intl.DateTimeFormat().resolvedOptions().timeZone` against
+    // the IP geolocation and the `timezone` header hint. V8 uses the process
+    // TZ env var (whatever the machine says), so a Moscow profile run from a
+    // US datacenter would report `America/New_York`, which is an instant tell.
+    //
+    // Monkey-patch: override the default timeZone option on Intl.DateTimeFormat
+    // so resolvedOptions() returns the profile timezone. Also patch
+    // Date.prototype.getTimezoneOffset to return the profile's UTC offset.
+    // =========================================================
+    // IMPORTANT: the original gate `if (op_has_stealth_profile())` fired at
+    // V8-snapshot-build time — returning false and skipping the patch. The
+    // snapshot then froze stock V8 Intl, so no timezone override ever took
+    // effect when a profile loaded. Install patches unconditionally; each
+    // call reads the live profile via _p/_pInt, falling back to stock V8
+    // (system timezone) when no profile is installed.
+    if (globalThis.Intl) {
+        const _profileTz = () => _p("timezone", "");
+        const _profileLocale = () => _p("language", "");
+        const _OrigDTF = globalThis.Intl.DateTimeFormat;
+
+        const _patchIntl = (klass) => {
+            if (!globalThis.Intl[klass]) return;
+            const _Orig = globalThis.Intl[klass];
+            const Patched = function(...args) {
+                let locales = args[0];
+                let options = args[1] || {};
+                const pLoc = _profileLocale();
+                const pTz = _profileTz();
+                if (!locales && pLoc) locales = pLoc;
+                if (klass === 'DateTimeFormat' && !options.timeZone && pTz) {
+                    options = Object.assign({}, options, { timeZone: pTz });
+                }
+                return new _Orig(locales, options);
+            };
+            Patched.prototype = _Orig.prototype;
+            if (_Orig.supportedLocalesOf) Patched.supportedLocalesOf = _Orig.supportedLocalesOf.bind(_Orig);
+            Object.defineProperty(globalThis.Intl, klass, { value: Patched, writable: true, configurable: true });
+        };
+
+        for (const k of ['DateTimeFormat', 'NumberFormat', 'Collator', 'PluralRules', 'RelativeTimeFormat']) {
+            _patchIntl(k);
+        }
+
+        // Deep prototype override: resolvedOptions() must return the
+        // profile's claim regardless of how the instance was constructed.
+        for (const klass of ['DateTimeFormat', 'NumberFormat', 'Collator', 'PluralRules', 'RelativeTimeFormat']) {
+            if (!globalThis.Intl[klass]) continue;
+            const proto = globalThis.Intl[klass].prototype;
+            const origResolved = proto.resolvedOptions;
+            proto.resolvedOptions = function() {
+                const res = origResolved.call(this);
+                const pTz = _profileTz();
+                const pLoc = _profileLocale();
+                if (pTz) res.timeZone = pTz;
+                if (pLoc) res.locale = pLoc;
+                return res;
+            };
+        }
+
+        // Date.prototype.getTimezoneOffset — compute the offset from the
+        // profile timezone at each call so DST transitions stay accurate.
+        const _origGetTimezoneOffset = Date.prototype.getTimezoneOffset;
+        Date.prototype.getTimezoneOffset = function () {
+            const profileTz = _profileTz();
+            if (!profileTz) return _origGetTimezoneOffset.call(this);
+            try {
+                const fmt = new _OrigDTF("en-US", {
+                    timeZone: profileTz,
+                    year: "numeric", month: "2-digit", day: "2-digit",
+                    hour: "2-digit", minute: "2-digit", second: "2-digit",
+                    hour12: false,
+                });
+                const parts = fmt.formatToParts(this);
+                const get = (t) => parts.find((p) => p.type === t)?.value;
+                const tzDate = new Date(Date.UTC(
+                    parseInt(get("year"), 10),
+                    parseInt(get("month"), 10) - 1,
+                    parseInt(get("day"), 10),
+                    parseInt(get("hour"), 10),
+                    parseInt(get("minute"), 10),
+                    parseInt(get("second"), 10),
+                ));
+                return Math.round((this.getTime() - tzDate.getTime()) / 60000);
+            } catch (_e) {
+                return _origGetTimezoneOffset.call(this);
+            }
+        };
+        Object.defineProperty(Date.prototype.getTimezoneOffset, "toString", {
+            value: () => "function getTimezoneOffset() { [native code] }",
+            configurable: true,
+        });
+        Object.defineProperty(Date.prototype.getTimezoneOffset, _nativeTag, { value: 'getTimezoneOffset', configurable: true });
+
+        // =========================================================
+        // Date.prototype toString patches — print the profile's
+        // timezone, not UTC. Some scripts probe
+        // `new Date().toString()` because it's the cheapest TZ probe
+        // available; UTC output on a macOS profile is a hard tell.
+        //
+        // Real Chrome on macOS / America/Los_Angeles produces:
+        //   "Tue Apr 29 2026 13:02:46 GMT-0700 (Pacific Daylight Time)"
+        //
+        // We patch four methods consistently:
+        //   - toString()        full date+time+tz
+        //   - toDateString()    date portion only
+        //   - toTimeString()    time + tz portion only
+        //   - toLocaleString()  default-locale form (when called w/o args)
+        // =========================================================
+
+        // Map IANA name → English long-form ("Pacific Daylight Time", etc.)
+        // Chrome derives this from the longGeneric+timeZoneName fields that
+        // Intl.DateTimeFormat exposes. Compute via the cached _OrigDTF.
+        const _tzLongName = (date, tz) => {
+            try {
+                const fmt = new _OrigDTF("en-US", {
+                    timeZone: tz, timeZoneName: "long",
+                });
+                const parts = fmt.formatToParts(date);
+                const tzPart = parts.find(p => p.type === "timeZoneName");
+                return tzPart ? tzPart.value : "";
+            } catch (_e) { return ""; }
+        };
+
+        // Compute "GMT-0700" style offset string from the profile timezone
+        // for a specific moment (DST-aware via our patched getTimezoneOffset).
+        const _gmtOffsetString = (date) => {
+            const offMin = date.getTimezoneOffset();
+            const sign = offMin <= 0 ? "+" : "-";
+            const abs = Math.abs(offMin);
+            const hh = String(Math.floor(abs / 60)).padStart(2, "0");
+            const mm = String(abs % 60).padStart(2, "0");
+            return `GMT${sign}${hh}${mm}`;
+        };
+
+        // Pull profile-localized date+time parts so we can format the
+        // "Tue Apr 29 2026 13:02:46" portion the way real Chrome does.
+        // Returns { weekday, month, day, year, hh, mm, ss } strings.
+        const _tzParts = (date, tz) => {
+            try {
+                const fmt = new _OrigDTF("en-US", {
+                    timeZone: tz, weekday: "short", month: "short",
+                    day: "2-digit", year: "numeric",
+                    hour: "2-digit", minute: "2-digit", second: "2-digit",
+                    hour12: false,
+                });
+                const parts = fmt.formatToParts(date);
+                const get = (t) => parts.find(p => p.type === t)?.value || "";
+                const hour = get("hour");
+                // Chrome uses 24-hour; Intl may produce "24" for midnight in
+                // some locales — normalize to "00".
+                return {
+                    weekday: get("weekday"),
+                    month: get("month"),
+                    day: get("day"),
+                    year: get("year"),
+                    hour: hour === "24" ? "00" : hour,
+                    minute: get("minute"),
+                    second: get("second"),
+                };
+            } catch (_e) { return null; }
+        };
+
+        const _origDateToString = Date.prototype.toString;
+        Date.prototype.toString = function toString() {
+            // `Date.prototype.toString.call(non-Date)` must throw TypeError —
+            // mirror real Chrome by delegating to the original.
+            if (!(this instanceof Date) || Number.isNaN(this.getTime?.())) {
+                return _origDateToString.call(this);
+            }
+            const tz = _profileTz();
+            if (!tz) return _origDateToString.call(this);
+            const p = _tzParts(this, tz);
+            if (!p) return _origDateToString.call(this);
+            const longName = _tzLongName(this, tz);
+            const offStr = _gmtOffsetString(this);
+            // Format: "Tue Apr 29 2026 13:02:46 GMT-0700 (Pacific Daylight Time)"
+            const longPart = longName ? ` (${longName})` : "";
+            return `${p.weekday} ${p.month} ${p.day} ${p.year} ${p.hour}:${p.minute}:${p.second} ${offStr}${longPart}`;
+        };
+        Object.defineProperty(Date.prototype.toString, "toString", {
+            value: () => "function toString() { [native code] }",
+            configurable: true,
+        });
+        Object.defineProperty(Date.prototype.toString, _nativeTag, { value: 'toString', configurable: true });
+
+        const _origDateToDateString = Date.prototype.toDateString;
+        Date.prototype.toDateString = function toDateString() {
+            if (!(this instanceof Date) || Number.isNaN(this.getTime?.())) {
+                return _origDateToDateString.call(this);
+            }
+            const tz = _profileTz();
+            if (!tz) return _origDateToDateString.call(this);
+            const p = _tzParts(this, tz);
+            if (!p) return _origDateToDateString.call(this);
+            return `${p.weekday} ${p.month} ${p.day} ${p.year}`;
+        };
+        Object.defineProperty(Date.prototype.toDateString, "toString", {
+            value: () => "function toDateString() { [native code] }",
+            configurable: true,
+        });
+        Object.defineProperty(Date.prototype.toDateString, _nativeTag, { value: 'toDateString', configurable: true });
+
+        const _origDateToTimeString = Date.prototype.toTimeString;
+        Date.prototype.toTimeString = function toTimeString() {
+            if (!(this instanceof Date) || Number.isNaN(this.getTime?.())) {
+                return _origDateToTimeString.call(this);
+            }
+            const tz = _profileTz();
+            if (!tz) return _origDateToTimeString.call(this);
+            const p = _tzParts(this, tz);
+            if (!p) return _origDateToTimeString.call(this);
+            const longName = _tzLongName(this, tz);
+            const offStr = _gmtOffsetString(this);
+            const longPart = longName ? ` (${longName})` : "";
+            return `${p.hour}:${p.minute}:${p.second} ${offStr}${longPart}`;
+        };
+        Object.defineProperty(Date.prototype.toTimeString, "toString", {
+            value: () => "function toTimeString() { [native code] }",
+            configurable: true,
+        });
+        Object.defineProperty(Date.prototype.toTimeString, _nativeTag, { value: 'toTimeString', configurable: true });
+
+        // toLocaleString is already covered by the patched Intl.DateTimeFormat
+        // (which Date.prototype.toLocaleString delegates to internally), but
+        // V8's implementation calls the *original* Intl constructor directly
+        // bypassing our patch. Force-route through our patched constructor.
+        const _origDateToLocaleString = Date.prototype.toLocaleString;
+        Date.prototype.toLocaleString = function toLocaleString(...args) {
+            if (!(this instanceof Date) || Number.isNaN(this.getTime?.())) {
+                return _origDateToLocaleString.apply(this, args);
+            }
+            const tz = _profileTz();
+            const loc = _profileLocale() || "en-US";
+            if (!tz) return _origDateToLocaleString.apply(this, args);
+            try {
+                const locales = args[0] !== undefined ? args[0] : loc;
+                const options = Object.assign(
+                    { timeZone: tz },
+                    args[1] || {
+                        year: "numeric", month: "numeric", day: "numeric",
+                        hour: "numeric", minute: "numeric", second: "numeric",
+                    },
+                );
+                return new _OrigDTF(locales, options).format(this);
+            } catch (_e) {
+                return _origDateToLocaleString.apply(this, args);
+            }
+        };
+        Object.defineProperty(Date.prototype.toLocaleString, "toString", {
+            value: () => "function toLocaleString() { [native code] }",
+            configurable: true,
+        });
+        Object.defineProperty(Date.prototype.toLocaleString, _nativeTag, { value: 'toLocaleString', configurable: true });
+    }
+
+    // =========================================================
+    // PerformanceNavigationTiming + PerformanceResourceTiming
+    // Some scripts read performance.getEntriesByType
+    // ('navigation') and ('resource') to verify timing consistency against
+    // expected Chrome distributions. Returning empty arrays differs from
+    // =========================================================
+    // Performance, PerformanceEntry/Mark/Measure/ResourceTiming/
+    // NavigationTiming, PerformanceObserver, and PerformanceObserverEntryList
+    // are implemented natively in `webidl::performance` (Wave 2).
+    // =========================================================
+
+    // ================================================================
+    // Crypto / SubtleCrypto / CryptoKey + window.crypto are implemented
+    // natively in `webidl::crypto` (Wave 4, [Exposed=(Window,Worker)]).
+    // ================================================================
+
+    // ================================================================
+    // TextEncoder / TextDecoder — Chrome-shaped, kNoScriptId-safe.
+    // ================================================================
+    // deno_core at our version ships without deno_web, so we have no
+    // native TextEncoder. Our JS stub must match Chrome's exact shape
+    // because some scripts probe it:
+    //
+    //   1. new TextEncoder().encoding === "utf-8"   (a GETTER on proto)
+    //   2. TextEncoder.prototype.encodeInto exists
+    //   3. TextEncoder.toString().includes("[native code]")
+    //   4. TextEncoder.prototype.encode.toString().includes("[native code]")
+    //   5. Object.getOwnPropertyDescriptor(TextEncoder.prototype, 'encoding')
+    //      returns an accessor descriptor ({ get: ƒ, set: undefined, ... })
+    //
+    // Prior bug: we exposed a plain `class TextEncoder { encode(){...} }`,
+    // which failed every one of these probes. A common failing probe
+    // (the one that throws "Cannot read properties of undefined") is
+    // `new TextEncoder().encoding.charCodeAt(0)` — `encoding`
+    // was undefined, so `.charCodeAt` threw.
+    // TextEncoder/TextDecoder (Wave 1), atob/btoa (Wave 5), Storage &
+    // MutationObserver/IntersectionObserver/ResizeObserver (Wave 2),
+    // requestIdleCallback/cancelIdleCallback (Wave 5), and getComputedStyle
+    // (Wave 3A) are installed natively in `webidl`.
+
+    // XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest, and
+    // WebSocket (Wave 6), CloseEvent (Wave 5), History (Wave 2), and
+    // MediaQueryList* (Wave 3A) are implemented natively in `webidl`.
+
+        // --- window.open/close/postMessage ---
+        globalThis.open = ({ open(url, target, features) { return null; } }).open;
+        _maskFunction(globalThis.open, "open");
+
+        globalThis.close = ({ close() {} }).close;
+        _maskFunction(globalThis.close, "close");
+
+        globalThis.postMessage = ({
+        postMessage(message, targetOrigin, transfer) {
+            // Use structuredClone if available to match browser behavior.
+            // If not available (e.g. during very early bootstrap), fall back to reference.
+            let cloned = message;
+            try {
+                if (typeof globalThis.structuredClone === 'function') {
+                    cloned = globalThis.structuredClone(message, { transfer });
+                }
+            } catch (e) {
+                // DataCloneError — propagate as-is (matches Chrome)
+                throw e;
+            }
+            // Fire message event asynchronously
+            Promise.resolve().then(() => {
+                const event = new MessageEvent("message", {
+                    data: cloned,
+                    origin: targetOrigin || globalThis.location?.origin || "",
+                });
+                globalThis.dispatchEvent(event);
+            });
+        }
+        }).postMessage;
+        _maskFunction(globalThis.postMessage, "postMessage");
+
+        globalThis.stop = ({ stop() {} }).stop;
+        _maskFunction(globalThis.stop, "stop");
+
+        globalThis.print = ({ print() {} }).print;
+        _maskFunction(globalThis.print, "print");
+
+        globalThis.confirm = ({ confirm(msg) { return true; } }).confirm;
+        _maskFunction(globalThis.confirm, "confirm");
+
+        globalThis.alert = ({ alert(msg) {} }).alert;
+        _maskFunction(globalThis.alert, "alert");
+
+        globalThis.prompt = ({ prompt(msg, def) { return def || null; } }).prompt;
+        _maskFunction(globalThis.prompt, "prompt");
+
+
+    // AbortController, AbortSignal, and DOMException are installed natively by
+    // `webidl::abort` and `webidl::dom_exception` ahead of bootstrap.
+
+    // URLSearchParams, URL, and FormData are installed natively by
+    // `webidl::{url_search_params, url, form_data}` ahead of bootstrap.
+
+    // --- customElements registry with lifecycle ---
+    const _customElementsRegistry = new Map();
+    const _whenDefinedPromises = new Map(); // name -> { promise, resolve }
+
+    function _tryCallLifecycle(el, name, ...args) {
+        try { if (typeof el[name] === "function") el[name](...args); } catch (e) { console.error(e); }
+    }
+
+    function _upgradeElement(el, entry) {
+        if (el._ceUpgraded) return;
+        el._ceUpgraded = true;
+        // Set prototype to the custom element class
+        Object.setPrototypeOf(el, entry.constructor.prototype);
+        try { entry.constructor.call(el); } catch (e) { console.error(e); }
+    }
+
+    // CustomElementRegistry — prototype-backed, matches real Chrome class name.
+    class CustomElementRegistry {}
+    globalThis.CustomElementRegistry = CustomElementRegistry;
+    const _CERProto = CustomElementRegistry.prototype;
+    _defProtoMethod(_CERProto, 'define', function define(name, constructor, options) {
+        const lowerName = name.toLowerCase();
+        _customElementsRegistry.set(lowerName, { constructor, options });
+        const pending = _whenDefinedPromises.get(lowerName);
+        if (pending) { pending.resolve(constructor); _whenDefinedPromises.delete(lowerName); }
+        try {
+            const existing = document.querySelectorAll(lowerName);
+            for (let i = 0; i < existing.length; i++) {
+                const el = existing[i];
+                _upgradeElement(el, { constructor });
+                _tryCallLifecycle(el, "connectedCallback");
+            }
+        } catch (e) {}
+    });
+    _defProtoMethod(_CERProto, 'get', function get(name) {
+        const entry = _customElementsRegistry.get(name.toLowerCase());
+        return entry ? entry.constructor : undefined;
+    });
+    _defProtoMethod(_CERProto, 'whenDefined', function whenDefined(name) {
+        const lowerName = name.toLowerCase();
+        if (_customElementsRegistry.has(lowerName)) return Promise.resolve(_customElementsRegistry.get(lowerName).constructor);
+        if (!_whenDefinedPromises.has(lowerName)) {
+            let resolve;
+            const promise = new Promise(r => { resolve = r; });
+            _whenDefinedPromises.set(lowerName, { promise, resolve });
+        }
+        return _whenDefinedPromises.get(lowerName).promise;
+    });
+    _defProtoMethod(_CERProto, 'upgrade', function upgrade(root) {
+        for (const [name, entry] of _customElementsRegistry) {
+            try {
+                const els = root.querySelectorAll(name);
+                for (let i = 0; i < els.length; i++) _upgradeElement(els[i], entry);
+            } catch (e) {}
+        }
+    });
+    Object.defineProperty(_CERProto, Symbol.toStringTag, { value: "CustomElementRegistry", configurable: true });
+    globalThis.customElements = Object.create(_CERProto);
+
+    // Store reference for DOM hooks
+    globalThis._customElementsRegistry = _customElementsRegistry;
+
+    // Blob and File are installed natively by `webidl::blob` ahead of bootstrap.
+    // Canvas2D / OffscreenCanvas / WebGL / Fonts (`FontFace`, `document.fonts`) /
+    // Media (`MediaSource*`, `MediaRecorder`, `MediaStream*`, `MediaSession`,
+    // `MediaCapabilities`, `MediaDevices`) / WebRTC (`RTCPeerConnection`,
+    // `RTCDataChannel`, `RTCSessionDescription`, `RTCIceCandidate`, ...) / WebGPU
+    // are implemented natively in `webidl` (Wave 7).
+    // IndexedDB (including __exportIndexedDB / __importIndexedDB) is installed
+    // natively by `webidl::indexeddb` (Wave 6) and forwarded via `_chromia`.
+
+    // Permissions API is defined at the top of this file (search for
+    // _PERMISSION_STATE_MAP). That implementation is the single source of
+    // truth — do not override navigator.permissions.query here.
+
+    // ================================================================
+    // Apple Pay — macOS-only window.ApplePaySession
+    // ================================================================
+    // ApplePaySession is installed POST-snapshot in cleanup_bootstrap.js
+    // because the V8 startup snapshot is built without a stealth profile,
+    // so a snapshot-time `_p("os_name")` would always read "Linux" and
+    // skip the install for every page. cleanup runs once per JsRuntime
+    // creation with the profile loaded, which is the correct gating point.
+
+    // ================================================================
+    // Battery API — realistic values (already exists but enhance)
+    // ================================================================
+    // Already defined above in navigator — the existing implementation is sufficient.
+
+    // ================================================================
+    // Speech synthesis — OS-specific native voices live in `webidl::speech`
+    // ================================================================
+
+    // ================================================================
+    // Media codecs — Chrome-correct isTypeSupported / canPlayType
+    // ================================================================
+    {
+        const _supportedTypes = new Set([
+            "video/mp4", 'video/mp4; codecs="avc1.42E01E"', 'video/mp4; codecs="avc1.42E01E, mp4a.40.2"',
+            'video/mp4; codecs="avc1.4D401E"', 'video/mp4; codecs="avc1.64001E"',
+            "video/webm", 'video/webm; codecs="vp8"', 'video/webm; codecs="vp8, vorbis"',
+            'video/webm; codecs="vp9"', 'video/webm; codecs="vp09.00.10.08"',
+            "audio/mp4", 'audio/mp4; codecs="mp4a.40.2"',
+            "audio/webm", 'audio/webm; codecs="opus"', 'audio/webm; codecs="vorbis"',
+            "audio/mpeg", "audio/ogg", 'audio/ogg; codecs="vorbis"', 'audio/ogg; codecs="opus"',
+            "audio/wav", 'audio/wav; codecs="1"', "audio/flac",
+            // Chrome accepts these codec MIME aliases too. Some scripts test
+            // audio/x-m4a and audio/aac (and the common misspelling "acc")
+            // and read the verdict from MediaSource.isTypeSupported. Without
+            // these entries we return false where Chrome returns true.
+            "audio/x-m4a", "audio/aac", "audio/acc",
+            "audio/mp3", "audio/x-wav",
+        ]);
+
+        // Removed redundant MediaSource definition here; it is defined further down.
+
+        // Install HTMLMediaElement.prototype.canPlayType (inherited by
+        // HTMLVideoElement and HTMLAudioElement) rather than shadowing
+        // `document.createElement` with an own property.
+        // The shim must be _maskFunction'd or its raw source leaks via
+        // `el.canPlayType + ""`, `el.canPlayType.toString()`, AND
+        // cross-realm `iframe.contentWindow.Function.prototype.toString.call(el.canPlayType)`.
+        if (globalThis.HTMLMediaElement && globalThis.HTMLMediaElement.prototype) {
+            const _canPlayTypeShim = function canPlayType(type) {
+                if (_supportedTypes.has(type)) return "probably";
+                const base = String(type).split(';')[0].trim();
+                if (_supportedTypes.has(base)) return "maybe";
+                return "";
+            };
+            if (typeof _maskFunction === "function") {
+                _maskFunction(_canPlayTypeShim, "canPlayType");
+            }
+            Object.defineProperty(globalThis.HTMLMediaElement.prototype, 'canPlayType', {
+                value: _canPlayTypeShim,
+                writable: true,
+                enumerable: true,
+                configurable: true,
+            });
+        }
+
+        // MediaRecorder — Chrome ships this as a real constructor with
+        // a static isTypeSupported(mimeType) for codec capability checks.
+        // Without it, a script reading isTypeSupported throws
+        // "Cannot read properties of undefined (reading 'isTypeSupported')".
+        // Stub class — produces no recordings but answers capability
+        // probes correctly using the same _supportedTypes set.
+        // Removed redundant MediaRecorder definition here; it is defined further down.
+    }
+
+    // ================================================================
+    // Stubs for Web APIs that scripts commonly probe. All defined
+    // as globalThis classes + (where applicable) navigator/window
+    // accessors. These return defined-but-functionally-stub objects
+    // so scripts that read `.SOME_PROPERTY` get a non-undefined
+    // receiver.
+    // ================================================================
+
+    // PressureObserver / PressureRecord — Compute Pressure API
+    // (https://w3c.github.io/compute-pressure/). Chrome 125+. Commonly probed.
+    if (!globalThis.PressureObserver) {
+        class PressureRecord {
+            constructor(source = 'cpu', state = 'nominal') {
+                this.source = source;
+                this.state = state;
+                this.time = performance.now();
+            }
+            toJSON() { return { source: this.source, state: this.state, time: this.time }; }
+        }
+        Object.defineProperty(PressureRecord.prototype, Symbol.toStringTag, {
+            value: 'PressureRecord', configurable: true,
+        });
+        globalThis.PressureRecord = PressureRecord;
+
+        class PressureObserver {
+            constructor(callback, options = {}) {
+                this._callback = callback;
+                this._options = options;
+                this._observing = new Set();
+            }
+            observe(source, _options) {
+                this._observing.add(source);
+                return Promise.resolve();
+            }
+            unobserve(source) { this._observing.delete(source); }
+            disconnect() { this._observing.clear(); }
+            takeRecords() { return []; }
+            static knownSources = ['cpu'];
+        }
+        Object.defineProperty(PressureObserver.prototype, Symbol.toStringTag, {
+            value: 'PressureObserver', configurable: true,
+        });
+        globalThis.PressureObserver = PressureObserver;
+    }
+
+    // DocumentPictureInPicture — Document Picture-in-Picture API
+    // (https://wicg.github.io/document-picture-in-picture/). Chrome 116+.
+    // Commonly probed. Singleton on window.
+    if (!globalThis.DocumentPictureInPicture) {
+        class DocumentPictureInPicture extends EventTarget {
+            constructor() { super(); this._window = null; }
+            get window() { return this._window; }
+            requestWindow(_options) {
+                // We don't actually open a PiP window in headless. Reject
+                // to match Chrome's headless behavior.
+                return Promise.reject(new DOMException(
+                    'Document PiP requires a user gesture',
+                    'NotAllowedError'
+                ));
+            }
+        }
+        Object.defineProperty(DocumentPictureInPicture.prototype, Symbol.toStringTag, {
+            value: 'DocumentPictureInPicture', configurable: true,
+        });
+        globalThis.DocumentPictureInPicture = DocumentPictureInPicture;
+        const _docPip = new DocumentPictureInPicture();
+        Object.defineProperty(globalThis, 'documentPictureInPicture', {
+            get: () => _docPip, configurable: true, enumerable: true,
+        });
+    }
+
+    // navigator.userActivation — UserActivation interface
+    // (https://html.spec.whatwg.org/multipage/interaction.html#useractivation).
+    // Reports whether the user has interacted with the page (gestures).
+    // Probed by various scripts.
+    // Chrome 88+ only — real Safari (any platform) has no UserActivation
+    // interface. Skip the class install AND the navigator binding on iOS.
+    if (!_isMobileIOS() && typeof globalThis.UserActivation === 'undefined') {
+        class UserActivation {
+            constructor() {
+                this._hasBeenActive = false;
+                this._isActive = false;
+            }
+            get hasBeenActive() { return this._hasBeenActive; }
+            get isActive() { return this._isActive; }
+        }
+        Object.defineProperty(UserActivation.prototype, Symbol.toStringTag, {
+            value: 'UserActivation', configurable: true,
+        });
+        globalThis.UserActivation = UserActivation;
+        const _userAct = new UserActivation();
+        // Wire onto navigator (and Navigator.prototype when accessor-defined).
+        try {
+            Object.defineProperty(navigator, 'userActivation', {
+                get: () => _userAct, configurable: true, enumerable: true,
+            });
+        } catch (_e) {}
+    }
+
+    // --- Native code masking ---
+    // Some scripts check Function.prototype.toString() for polyfilled APIs.
+    // Real Chrome returns "function X() { [native code] }" for built-in functions.
+    // Wrap our polyfills so toString() returns the native format.
+
+    // Mask navigator methods
+    _maskAsNative(navigator, 'javaEnabled', 'sendBeacon', 'getBattery');
+    if (navigator.keyboard) _maskAsNative(navigator.keyboard, 'getLayoutMap', 'lock', 'unlock');
+    _maskAsNative(PluginArray.prototype, 'item', 'namedItem', 'refresh');
+    _maskAsNative(MimeTypeArray.prototype, 'item', 'namedItem');
+    _maskAsNative(Plugin.prototype, 'item', 'namedItem');
+    // Mask document.write
+    if (globalThis.document) {
+        _maskAsNative(Object.getPrototypeOf(globalThis.document), 'write', 'writeln');
+    }
+    if (navigator.permissions) _maskAsNative(navigator.permissions, 'query');
+    if (navigator.clipboard) _maskAsNative(navigator.clipboard, 'readText', 'writeText');
+    if (navigator.serviceWorker) _maskAsNative(navigator.serviceWorker, 'register', 'getRegistrations', 'getRegistration', 'startMessages');
+
+    // Mask window methods
+    _maskAsNative(globalThis, 'alert', 'confirm', 'prompt', 'open', 'close',
+        'scrollTo', 'scroll', 'scrollBy',
+        'postMessage', 'requestIdleCallback', 'atob', 'btoa');
+
+    // Mask document methods
+    if (globalThis.document) {
+        _maskAsNative(globalThis.document, 'createElement', 'createTextNode',
+            'createDocumentFragment', 'createEvent', 'createRange',
+            'getElementById', 'querySelector', 'querySelectorAll',
+            'getElementsByTagName', 'getElementsByClassName',
+            'write', 'writeln', 'execCommand', 'hasFocus',
+            'elementFromPoint', 'elementsFromPoint', 'getSelection',
+            'importNode', 'adoptNode');
+    }
+
+    // ================================================================
+    // Error stack trace filtering.
+    // Remove deno_core internal frames AND all chromia bootstrap
+    // script names from Error.stack. An earlier trace
+    // showed `at h (<init_script_0>:51:34)`, exposing a
+    // chromia-internal script name. Real Chrome's stack frames
+    // never show such tags; they show either real URLs or <anonymous>.
+    //
+    // Filter strategy: drop any frame whose filename starts with `<`
+    // EXCEPT `<anonymous>` (which V8 legitimately emits for eval).
+    // This catches `<bootstrap>`, `<cleanup>`, `<init_script_N>`,
+    // `<structured_clone>`, `<canvas_bootstrap>`, `<timer_bootstrap>`,
+    // `<fetch_bootstrap>`, `<streams_bootstrap>`, `<worker_bootstrap>`,
+    // and any future bootstrap names without needing per-name additions.
+    // ================================================================
+    Error.prepareStackTrace = function(err, frames) {
+        const filtered = frames.filter(f => {
+            const file = f.getFileName() || '';
+            if (file.startsWith('ext:') || file.startsWith('deno:')) return false;
+            if (file.includes('core/')) return false;
+            // Internal bootstrap script names — all match `<...>` shape.
+            // Preserve V8's legitimate <anonymous> tag for eval/Function-
+            // constructor frames; drop everything else angle-bracketed.
+            if (file.startsWith('<') && file.endsWith('>') && file !== '<anonymous>') {
+                return false;
+            }
+            return true;
+        });
+        if (filtered.length === 0) {
+            return err.toString() + '\n    at <anonymous>:1:1';
+        }
+        return err.toString() + '\n' + filtered.map(f => {
+            const fn = f.getFunctionName() || f.getMethodName() || '<anonymous>';
+            const file = f.getFileName() || '<anonymous>';
+            const line = f.getLineNumber() || 0;
+            const col = f.getColumnNumber() || 0;
+            // Format: "    at functionName (filename:line:col)"
+            // or if no filename: "    at functionName (line:col)"
+            // or if no function name: "    at filename:line:col"
+            if (fn === '<anonymous>') {
+                return `    at ${file}:${line}:${col}`;
+            }
+            return `    at ${fn} (${file}:${line}:${col})`;
+        }).join('\n');
+    };
+
+    // performance.now() is humanized natively inside `webidl::performance`
+    // via `PerfState::now_ms()` in `OpState`.
+
+    // ================================================================
+    // VisualViewport — Chrome surface that fingerprint scripts probe to
+    // detect mobile vs desktop AND to detect headless absence.
+    // `window.visualViewport`. Properties are layout-derived but for
+    // a stationary viewport without pinch-zoom they equal the layout
+    // viewport scaled by 1.0. Spec:
+    // https://www.w3.org/TR/visual-viewport/
+    // ================================================================
+    {
+        class VisualViewport extends EventTarget {
+            get offsetLeft() { return 0; }
+            get offsetTop() { return 0; }
+            get pageLeft() { return 0; }
+            get pageTop() { return 0; }
+            get width() { return _pInt("inner_width", 1920); }
+            get height() { return _pInt("inner_height", 1080); }
+            get scale() { return 1; }
+            get onresize() { return null; }
+            set onresize(_v) {}
+            get onscroll() { return null; }
+            set onscroll(_v) {}
+            get onscrollend() { return null; }
+            set onscrollend(_v) {}
+        }
+        Object.defineProperty(VisualViewport.prototype, Symbol.toStringTag, {
+            value: "VisualViewport", configurable: true,
+        });
+        globalThis.VisualViewport = VisualViewport;
+        const _vv = new VisualViewport();
+        Object.defineProperty(globalThis, 'visualViewport', {
+            get() { return _vv; }, configurable: true, enumerable: true,
+        });
+    }
+
+    // ================================================================
+    // InputDeviceCapabilities — present on UIEvent.sourceCapabilities
+    // in real Chrome. Sites probe `event.sourceCapabilities` on the
+    // first user-input event to confirm a real input device fired it.
+    // We define the constructor; integration with synthesized events
+    // is deferred to the input_ext humanization layer.
+    // ================================================================
+    {
+        class InputDeviceCapabilities {
+            constructor(init) {
+                this.firesTouchEvents = !!(init && init.firesTouchEvents);
+            }
+        }
+        Object.defineProperty(InputDeviceCapabilities.prototype, Symbol.toStringTag, {
+            value: "InputDeviceCapabilities", configurable: true,
+        });
+        globalThis.InputDeviceCapabilities = InputDeviceCapabilities;
+    }
+
+    // MediaSession, MediaMetadata, and MediaCapabilities are implemented
+    // natively in `webidl::media_rtc` (Wave 7, wired via `install_post_bootstrap`).
+
+    // ================================================================
+    // HTMLVideoElement.prototype.requestVideoFrameCallback — Chrome/Safari.
+    // Firefox added it in 132 but with subtly different metadata shape.
+    // Adding our Chrome-shaped impl to a Firefox profile creates a tell
+    // that fingerprint scripts can detect. Gate to
+    // non-Gecko profiles. Spec: https://wicg.github.io/video-rvfc/
+    // ================================================================
+    const _isGeckoUA = /Firefox\/|Gecko\/20100101/.test(
+        _p("user_agent", "")
+    );
+    if (!_isGeckoUA && typeof globalThis.HTMLVideoElement !== "undefined" &&
+        typeof globalThis.HTMLVideoElement.prototype.requestVideoFrameCallback !== "function") {
+        let _rvfcSeq = 1;
+        const _pendingRvfc = new Map();
+        const _requestVideoFrameCallback = function requestVideoFrameCallback(cb) {
+            if (typeof cb !== "function") {
+                throw new TypeError(
+                    "Failed to execute 'requestVideoFrameCallback' on 'HTMLVideoElement': " +
+                    "The callback provided as parameter 1 is not a function.");
+            }
+            const id = _rvfcSeq++;
+            // Schedule a single callback ~1 frame ahead. Real Chrome
+            // fires when a new frame is presented; without playback we
+            // approximate the rAF cadence.
+            const handle = setTimeout(() => {
+                _pendingRvfc.delete(id);
+                try {
+                    cb(performance.now(), {
+                        presentationTime: performance.now(),
+                        expectedDisplayTime: performance.now() + 16.67,
+                        width: 0, height: 0,
+                        mediaTime: 0, presentedFrames: 0,
+                        processingDuration: 0,
+                    });
+                } catch (_) {}
+            }, 16);
+            _pendingRvfc.set(id, handle);
+            return id;
+        };
+        const _cancelVideoFrameCallback = function cancelVideoFrameCallback(id) {
+            const handle = _pendingRvfc.get(id);
+            if (handle != null) {
+                clearTimeout(handle);
+                _pendingRvfc.delete(id);
+            }
+        };
+        Object.defineProperty(globalThis.HTMLVideoElement.prototype, "requestVideoFrameCallback", {
+            value: _requestVideoFrameCallback, configurable: true, writable: true,
+        });
+        Object.defineProperty(globalThis.HTMLVideoElement.prototype, "cancelVideoFrameCallback", {
+            value: _cancelVideoFrameCallback, configurable: true, writable: true,
+        });
+        try {
+            _maskAsNative(globalThis.HTMLVideoElement.prototype,
+                "requestVideoFrameCallback", "cancelVideoFrameCallback");
+        } catch (_) {}
+    }
+
+    // ================================================================
+    // Emerging APIs that scripts commonly probe for existence
+    // ================================================================
+
+    // navigator.gpu (WebGPU) — native `webidl::webgpu` (Wave 7), prototype
+    // getter so own-descriptor probe returns undefined on the instance.
+    if (!_NavProto.hasOwnProperty('gpu')) {
+        let _getGpu = typeof globalThis.__bo_get_gpu === "function"
+            ? globalThis.__bo_get_gpu
+            : null;
+        if (_getGpu) {
+            try { delete globalThis.__bo_get_gpu; } catch (_) {}
+        } else {
+            Object.defineProperty(globalThis, "__bo_bind_gpu", {
+                value: (fn) => { _getGpu = fn; },
+                configurable: true, enumerable: false, writable: true,
+            });
+        }
+        if (_secure() && !_isMobileIOS()) {
+            _defNav('gpu', () => (_secure() && _getGpu ? _getGpu() : undefined));
+        }
+    }
+
+    // Storage Access API
+    if (globalThis.document) {
+        if (!globalThis.document.hasStorageAccess) {
+            globalThis.document.hasStorageAccess = function() { return Promise.resolve(false); };
+        }
+        if (!globalThis.document.requestStorageAccess) {
+            globalThis.document.requestStorageAccess = function() { return Promise.reject(new DOMException("Not allowed", "NotAllowedError")); };
+        }
+    }
+
+    // CSS.supports()
+    if (!globalThis.CSS) globalThis.CSS = {};
+    if (!globalThis.CSS.supports) {
+        const _cssSupported = new Set([
+            "display:grid", "display:flex", "display:block", "display:inline",
+            "position:sticky", "position:fixed", "position:absolute",
+            "gap:1px", "aspect-ratio:1", "container-type:inline-size",
+            "color:oklch(0 0 0)", "color:color-mix(in srgb,red,blue)",
+            "backdrop-filter:blur(1px)", "overflow:clip",
+            "translate:none", "rotate:none", "scale:none",
+            "accent-color:auto", "overscroll-behavior:contain",
+        ]);
+        globalThis.CSS.supports = function(prop, val) {
+            if (val === undefined) {
+                // Single argument: CSS.supports("display: grid")
+                return _cssSupported.has(prop.replace(/\s+/g, '').toLowerCase()) || true;
+            }
+            return _cssSupported.has(`${prop.toLowerCase()}:${val.toLowerCase()}`) || true;
+        };
+    }
+
+    // navigator.scheduling is already defined on Navigator.prototype above
+    // with isInputPending() — no need to re-install on the instance.
+
+    // crossOriginIsolated is now installed as an op-backed getter near the
+    // top of window_bootstrap.js (search for op_cross_origin_isolated).
+    // No fallback needed — defineProperty above runs before any user JS.
+
+    // ================================================================
+    // Trusted Types API (Chrome 83+)
+    // Some scripts and CSP policies check window.trustedTypes presence.
+    // ================================================================
+    if (!globalThis.trustedTypes) {
+        const _ttPolicies = new Map();
+        const _TrustedHTML = function TrustedHTML(v) { this._v = v; };
+        _TrustedHTML.prototype.toString = function() { return this._v; };
+        const _TrustedScript = function TrustedScript(v) { this._v = v; };
+        _TrustedScript.prototype.toString = function() { return this._v; };
+        const _TrustedScriptURL = function TrustedScriptURL(v) { this._v = v; };
+        _TrustedScriptURL.prototype.toString = function() { return this._v; };
+        globalThis.trustedTypes = {
+            createPolicy(name, rules) {
+                const p = {
+                    name,
+                    createHTML: (s) => typeof rules.createHTML === 'function' ? new _TrustedHTML(rules.createHTML(s)) : new _TrustedHTML(s),
+                    createScript: (s) => typeof rules.createScript === 'function' ? new _TrustedScript(rules.createScript(s)) : new _TrustedScript(s),
+                    createScriptURL: (s) => typeof rules.createScriptURL === 'function' ? new _TrustedScriptURL(rules.createScriptURL(s)) : new _TrustedScriptURL(s),
+                };
+                _ttPolicies.set(name, p);
+                if (name === 'default') globalThis.trustedTypes.defaultPolicy = p;
+                return p;
+            },
+            isHTML(v) { return v instanceof _TrustedHTML; },
+            isScript(v) { return v instanceof _TrustedScript; },
+            isScriptURL(v) { return v instanceof _TrustedScriptURL; },
+            getAttributeType() { return null; },
+            getPropertyType() { return null; },
+            defaultPolicy: null,
+            emptyHTML: new _TrustedHTML(''),
+            emptyScript: new _TrustedScript(''),
+        };
+        globalThis.TrustedHTML = _TrustedHTML;
+        globalThis.TrustedScript = _TrustedScript;
+        globalThis.TrustedScriptURL = _TrustedScriptURL;
+        _maskAsNative(globalThis.trustedTypes, 'createPolicy', 'isHTML', 'isScript', 'isScriptURL', 'getAttributeType', 'getPropertyType');
+    }
+
+    // ================================================================
+    // Scheduler API (Chrome 104+)
+    // window.scheduler.postTask / scheduler.yield are commonly checked.
+    // ================================================================
+    if (!globalThis.scheduler) {
+        const _SProto = globalThis.Scheduler && globalThis.Scheduler.prototype;
+        if (_SProto) {
+            globalThis.scheduler = Object.create(_SProto);
+            Object.assign(globalThis.scheduler, {
+                postTask(callback, options) {
+                    const delay = (options && options.delay) || 0;
+                    return new Promise((resolve, reject) => {
+                        setTimeout(() => {
+                            try { resolve(callback()); } catch (e) { reject(e); }
+                        }, delay);
+                    });
+                },
+                yield() {
+                    return new Promise(resolve => setTimeout(resolve, 0));
+                },
+            });
+            _maskAsNative(globalThis.scheduler, 'postTask', 'yield');
+        }
+    }
+
+    // ================================================================
+    // reportError (Chrome 95+) — dispatches an ErrorEvent on window.
+    // ================================================================
+    if (!globalThis.reportError) {
+        globalThis.reportError = ({
+            reportError(err) {
+                const evt = new ErrorEvent('error', { error: err, message: err && err.message || String(err), bubbles: true, cancelable: true });
+                globalThis.dispatchEvent(evt);
+            }
+        }).reportError;
+        _maskAsNative(globalThis, 'reportError');
+    }
+
+    // Touch, TouchList, and TouchEvent are installed natively by `webidl::events_ui` (Wave 5).
+
+    // ================================================================
+    // SharedArrayBuffer — only available with cross-origin isolation.
+    // Chrome hides it (returns undefined) without COOP+COEP headers.
+    // Most sites don't set these headers, so SAB is undefined on most pages.
+    // V8 doesn't let us delete built-in globals, so we shadow with a getter
+    // that returns undefined, matching Chrome's non-isolated behavior.
+    // ================================================================
+    if (!ops.op_cross_origin_isolated()) {
+        try {
+            Object.defineProperty(globalThis, 'SharedArrayBuffer', {
+                get: () => undefined,
+                configurable: true,
+                enumerable: false,
+            });
+        } catch(_) {}
+    }
+
+    // ================================================================
+    // Phase 6 D4 — Missing-constructor batch (10 surfaces)
+    //
+    // Real Chrome 147 macOS exposes these surfaces. Most are
+    // "present-but-doesn't-work" — Chrome ships the constructor /
+    // instance with the right shape, but invoking the network/IO path
+    // either rejects (network APIs) or no-ops (UI APIs). We mirror the
+    // shape so detection probes don't see absence.
+    //
+    // ================================================================
+
+    // (1)-(2) Cache, CacheStorage (`globalThis.caches`), StorageManager
+    // (`navigator.storage`), CookieStore (`globalThis.cookieStore`), and
+    // CookieChangeEvent are implemented natively in `webidl::cache_storage`
+    // (Wave 6, with `[SecureContext]` gating).
+
+    // (3) EventCounts class backing native `Performance.prototype.eventCounts`
+    // (populated lazily in Rust with Chrome's 36 pre-populated EventTypeNames).
+    {
+        class EventCounts {
+            constructor() { this._inner = new Map(); }
+            get size() { return this._inner.size; }
+            get(name) { return this._inner.get(String(name)); }
+            has(name) { return this._inner.has(String(name)); }
+            entries() { return this._inner.entries(); }
+            keys() { return this._inner.keys(); }
+            values() { return this._inner.values(); }
+            forEach(cb, thisArg) { this._inner.forEach(cb, thisArg); }
+            [Symbol.iterator]() { return this._inner[Symbol.iterator](); }
+        }
+        Object.defineProperty(EventCounts.prototype, Symbol.toStringTag, {
+            value: "EventCounts", configurable: true,
+        });
+        Object.defineProperty(globalThis, "EventCounts", {
+            value: EventCounts, configurable: true, writable: true, enumerable: false,
+        });
+    }
+
+    // (4) Notification.requestPermission — upgrade the existing minimal
+    // Notification class to a full constructor + Promise-returning
+    // requestPermission. Real Chrome's requestPermission returns a
+    // Promise that resolves to "default" / "granted" / "denied".
+    // Both Promise and legacy callback forms are supported per spec.
+    {
+        class Notification extends EventTarget {
+            constructor(title, options) {
+                super();
+                if (arguments.length === 0) {
+                    throw new TypeError("Failed to construct 'Notification': 1 argument required, but only 0 present.");
+                }
+                this.title = String(title);
+                this.dir = (options && options.dir) || "auto";
+                this.lang = (options && options.lang) || "";
+                this.body = (options && options.body) || "";
+                this.tag = (options && options.tag) || "";
+                this.icon = (options && options.icon) || "";
+                this.image = (options && options.image) || "";
+                this.badge = (options && options.badge) || "";
+                this.data = (options && options.data) ?? null;
+                this.silent = (options && options.silent) ?? null;
+                this.requireInteraction = !!(options && options.requireInteraction);
+                this.actions = (options && options.actions) || [];
+                this.timestamp = Date.now();
+                this.onclick = null;
+                this.onerror = null;
+                this.onclose = null;
+                this.onshow = null;
+            }
+            close() {}
+        }
+        Object.defineProperty(Notification.prototype, Symbol.toStringTag, {
+            value: "Notification", configurable: true,
+        });
+        // Phase 7 — Chrome's "default" on secure contexts; "denied"
+        // on insecure (data:/http:/about:blank) per Notification API
+        // spec which gates the prompt UI on secure context.
+        Object.defineProperty(Notification, "permission", {
+            get: () => _secure() ? "default" : "denied", configurable: true,
+        });
+        Object.defineProperty(Notification, "maxActions", {
+            value: 2, configurable: true,
+        });
+        Notification.requestPermission = ({
+            requestPermission(deprecatedCallback) {
+                // Always resolves to "default" — we never actually grant; matches
+                // headless Chrome behaviour and avoids a tell when the user
+                // never clicks the (non-existent) browser permission UI.
+                const result = "default";
+                const promise = Promise.resolve(result);
+                // Legacy callback form support (Notification spec § Permission).
+                if (typeof deprecatedCallback === "function") {
+                    Promise.resolve().then(() => {
+                        try { deprecatedCallback(result); } catch (_e) {}
+                    });
+                }
+                return promise;
+            }
+        }).requestPermission;
+        _maskFunction(Notification.requestPermission, "requestPermission");
+        _maskFunction(Notification, "Notification");
+        globalThis.Notification = Notification;
+    }
+
+    // (5) ApplePaySession — macOS/iOS only surface.
+    (() => {
+        const ApplePaySession = ({
+            ApplePaySession() { throw new TypeError("Illegal constructor"); }
+        }).ApplePaySession;
+        ApplePaySession.canMakePayments = ({ canMakePayments() { return true; } }).canMakePayments;
+        ApplePaySession.canMakePaymentsWithActiveCard = ({ canMakePaymentsWithActiveCard() { return Promise.resolve(true); } }).canMakePaymentsWithActiveCard;
+        ApplePaySession.supportsVersion = ({ supportsVersion() { return true; } }).supportsVersion;
+        _maskFunction(ApplePaySession, 'ApplePaySession');
+        _maskFunction(ApplePaySession.canMakePayments, 'canMakePayments');
+        _maskFunction(ApplePaySession.canMakePaymentsWithActiveCard, 'canMakePaymentsWithActiveCard');
+        _maskFunction(ApplePaySession.supportsVersion, 'supportsVersion');
+        Object.defineProperty(globalThis, 'ApplePaySession', {
+            get: () => _p("os_name", "") === "macOS" ? ApplePaySession : undefined,
+            configurable: true, enumerable: false
+        });
+    })();
+
+
+    // (6) IdleDetector — User Idle Detection API (Chrome 94+)
+    // Spec: https://wicg.github.io/idle-detection/
+    // [SecureContext] — undefined on insecure contexts. Phase 7.
+    // Chrome-only — real Safari has no IdleDetector. Skip on iOS.
+    if (!_isMobileIOS() && _secure() && typeof globalThis.IdleDetector === "undefined") {
+        class IdleDetector extends EventTarget {
+            constructor() {
+                super();
+                this.userState = null;
+                this.screenState = null;
+                this.onchange = null;
+            }
+            start(_options) { return Promise.reject(new DOMException("Not allowed", "NotAllowedError")); }
+            abort() {}
+        }
+        Object.defineProperty(IdleDetector.prototype, Symbol.toStringTag, {
+            value: "IdleDetector", configurable: true,
+        });
+        IdleDetector.requestPermission = function requestPermission() {
+            return Promise.resolve("default");
+        };
+        if (typeof _maskFunction === "function") {
+            _maskFunction(IdleDetector.requestPermission, "requestPermission");
+        }
+        globalThis.IdleDetector = IdleDetector;
+    }
+
+    // (6) EyeDropper — Color picker constructor (Chrome 95+)
+    // Spec: https://wicg.github.io/eyedropper-api/
+    // [SecureContext] — undefined on insecure contexts. Phase 7.
+    if (_secure() && typeof globalThis.EyeDropper === "undefined") {
+        class EyeDropper {
+            constructor() {}
+            open(_options) {
+                return Promise.reject(new DOMException("The user canceled the selection", "AbortError"));
+            }
+        }
+        Object.defineProperty(EyeDropper.prototype, Symbol.toStringTag, {
+            value: "EyeDropper", configurable: true,
+        });
+        globalThis.EyeDropper = EyeDropper;
+    }
+
+    // (7) navigator.virtualKeyboard — Virtual Keyboard API (Chrome 94+)
+    // Spec: https://w3c.github.io/virtual-keyboard/
+    {
+        class VirtualKeyboard extends EventTarget {
+            constructor() {
+                super();
+                this._overlaysContent = false;
+                this._boundingRect = { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0 };
+                this.ongeometrychange = null;
+            }
+            get overlaysContent() { return this._overlaysContent; }
+            set overlaysContent(v) { this._overlaysContent = !!v; }
+            get boundingRect() { return this._boundingRect; }
+            show() {}
+            hide() {}
+        }
+        Object.defineProperty(VirtualKeyboard.prototype, Symbol.toStringTag, {
+            value: "VirtualKeyboard", configurable: true,
+        });
+        globalThis.VirtualKeyboard = VirtualKeyboard;
+        try {
+            const _vk = new VirtualKeyboard();
+            // VirtualKeyboard is [SecureContext]. Phase 7.
+            Object.defineProperty(_NavProto, "virtualKeyboard", {
+                get: () => _secure() ? _vk : undefined, configurable: true, enumerable: true,
+            });
+        } catch (_e) {}
+    }
+
+    // (8) navigator.devicePosture — Device Posture API (Chrome 132+)
+    // Spec: https://w3c.github.io/device-posture/
+    {
+        class DevicePosture extends EventTarget {
+            constructor() {
+                super();
+                this._type = "continuous"; // Desktop default
+                this.onchange = null;
+            }
+            get type() { return this._type; }
+        }
+        Object.defineProperty(DevicePosture.prototype, Symbol.toStringTag, {
+            value: "DevicePosture", configurable: true,
+        });
+        globalThis.DevicePosture = DevicePosture;
+        try {
+            const _dp = new DevicePosture();
+            // DevicePosture is [SecureContext]. Phase 7.
+            Object.defineProperty(_NavProto, "devicePosture", {
+                get: () => _secure() ? _dp : undefined, configurable: true, enumerable: true,
+            });
+        } catch (_e) {}
+    }
+
+    // (9) navigator.windowControlsOverlay — PWA Window Controls Overlay
+    // Spec: https://wicg.github.io/window-controls-overlay/
+    // Outside an installed PWA context this object exists with
+    // visible:false and an empty rect — match that.
+    {
+        class WindowControlsOverlay extends EventTarget {
+            constructor() {
+                super();
+                this._visible = false;
+                this.ongeometrychange = null;
+            }
+            get visible() { return this._visible; }
+            getTitlebarAreaRect() {
+                return { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0,
+                         toJSON() { return {x:0,y:0,width:0,height:0,top:0,right:0,bottom:0,left:0}; } };
+            }
+        }
+        Object.defineProperty(WindowControlsOverlay.prototype, Symbol.toStringTag, {
+            value: "WindowControlsOverlay", configurable: true,
+        });
+        globalThis.WindowControlsOverlay = WindowControlsOverlay;
+        try {
+            const _wco = new WindowControlsOverlay();
+            Object.defineProperty(_NavProto, "windowControlsOverlay", {
+                get: () => _wco, configurable: true, enumerable: true,
+            });
+        } catch (_e) {}
+    }
+
+    // (10) Document.prototype.startViewTransition — View Transitions API
+    // Spec: https://drafts.csswg.org/css-view-transitions-1/
+    // Real Chrome 111+ exposes this method on Document.prototype.
+    if (globalThis.Document && typeof globalThis.Document.prototype.startViewTransition === "undefined") {
+        class ViewTransition {
+            constructor(updateCallback) {
+                // The view-transition lifecycle: ready Promise resolves
+                // when the snapshot is ready; finished resolves after
+                // the transition completes. updateCallbackDone resolves
+                // after the user's callback finishes.
+                let cbResult = Promise.resolve();
+                if (typeof updateCallback === "function") {
+                    try { cbResult = Promise.resolve(updateCallback()); }
+                    catch (e) { cbResult = Promise.reject(e); }
+                }
+                this.updateCallbackDone = cbResult;
+                // No real animation in headless — resolve immediately.
+                this.ready = cbResult.then(() => {});
+                this.finished = cbResult.then(() => {});
+                this.types = new Set();
+            }
+            skipTransition() {}
+        }
+        Object.defineProperty(ViewTransition.prototype, Symbol.toStringTag, {
+            value: "ViewTransition", configurable: true,
+        });
+        globalThis.ViewTransition = ViewTransition;
+        const _startViewTransition = function startViewTransition(updateCallback) {
+            return new ViewTransition(updateCallback);
+        };
+        if (typeof _maskFunction === "function") {
+            _maskFunction(_startViewTransition, "startViewTransition");
+        }
+        Object.defineProperty(globalThis.Document.prototype, "startViewTransition", {
+            value: _startViewTransition, configurable: true, writable: true,
+        });
+    }
+
+    // (11) Document.prototype.hasStorageAccess / requestStorageAccess (Storage Access API)
+    // Chrome 130+. Cross-site trackers probe these heavily.
+    if (globalThis.Document && typeof globalThis.Document.prototype.hasStorageAccess === "undefined") {
+        const _hasStorageAccess = function hasStorageAccess() { return Promise.resolve(false); };
+        const _requestStorageAccess = function requestStorageAccess() { 
+            return Promise.reject(new DOMException("The request was denied.", "NotAllowedError")); 
+        };
+        if (typeof _maskFunction === "function") {
+            _maskFunction(_hasStorageAccess, "hasStorageAccess");
+            _maskFunction(_requestStorageAccess, "requestStorageAccess");
+        }
+        Object.defineProperty(globalThis.Document.prototype, "hasStorageAccess", {
+            value: _hasStorageAccess, configurable: true, writable: true,
+        });
+        Object.defineProperty(globalThis.Document.prototype, "requestStorageAccess", {
+            value: _requestStorageAccess, configurable: true, writable: true,
+        });
+    }
+
+    // (12) Document.prototype.hasPrivateToken / hasRedemptionRecord (Trust Tokens API)
+    // Chrome 130+ ad-fraud prevention APIs. Absence differs from real Chrome.
+    if (globalThis.Document && typeof globalThis.Document.prototype.hasPrivateToken === "undefined") {
+        const _hasPrivateToken = function hasPrivateToken() { 
+            return Promise.reject(new DOMException("The Trust Token API is not supported.", "NotSupportedError"));
+        };
+        const _hasRedemptionRecord = function hasRedemptionRecord() {
+            return Promise.reject(new DOMException("The Trust Token API is not supported.", "NotSupportedError"));
+        };
+        if (typeof _maskFunction === "function") {
+            _maskFunction(_hasPrivateToken, "hasPrivateToken");
+            _maskFunction(_hasRedemptionRecord, "hasRedemptionRecord");
+        }
+        Object.defineProperty(globalThis.Document.prototype, "hasPrivateToken", {
+            value: _hasPrivateToken, configurable: true, writable: true,
+        });
+        Object.defineProperty(globalThis.Document.prototype, "hasRedemptionRecord", {
+            value: _hasRedemptionRecord, configurable: true, writable: true,
+        });
+    }
+
+    // (13) PaymentRequest — Payment Request API (W3C Recommendation, Sept 2022).
+    // Spec: https://www.w3.org/TR/payment-request/
+    // [SecureContext] — undefined on insecure contexts. cleanup_bootstrap.js
+    // already deletes "PaymentRequest" from globalThis on insecure pages.
+    //
+    // canMakePayment() resolves true for "https://google.com/pay" and
+    // "basic-card" methods — matches real Chrome with no enrolled card
+    // (handler is registered, instrument is not). hasEnrolledInstrument()
+    // resolves false: Chrome/Edge-only method that mirrors a fresh profile.
+    // PaymentRequest is rarely stubbed by competing engines; some scripts
+    // feature-detect it as a real-browser
+    // signal even when they don't drive the show() flow.
+    //
+    // interfaces_bootstrap.js installs an illegal-constructor stub first,
+    // so we check for the .canMakePayment method (only present on a real
+    // implementation) rather than typeof === undefined.
+    const _PRStub = globalThis.PaymentRequest;
+    if (_secure() && (typeof _PRStub !== "function"
+        || typeof (_PRStub.prototype && _PRStub.prototype.canMakePayment) !== "function")) {
+        class PaymentRequest extends EventTarget {
+            #methods;
+            constructor(methodData, details, options = {}) {
+                super();
+                if (!Array.isArray(methodData) || methodData.length === 0) {
+                    throw new TypeError("Failed to construct 'PaymentRequest': At least one payment method is required");
+                }
+                if (!details || !details.total) {
+                    throw new TypeError("Failed to construct 'PaymentRequest': required member total is undefined.");
+                }
+                this.#methods = methodData;
+                const _id = (details && details.id)
+                    || (globalThis.crypto && typeof globalThis.crypto.randomUUID === "function"
+                        ? globalThis.crypto.randomUUID()
+                        : Date.now().toString(36) + Math.random().toString(36).slice(2));
+                Object.defineProperty(this, "id", { value: _id, enumerable: true, configurable: true });
+                Object.defineProperty(this, "shippingAddress", { value: null, enumerable: true, configurable: true });
+                Object.defineProperty(this, "shippingOption", { value: null, enumerable: true, configurable: true });
+                Object.defineProperty(this, "shippingType", { value: null, enumerable: true, configurable: true });
+                this.onshippingaddresschange = null;
+                this.onshippingoptionchange = null;
+                this.onpaymentmethodchange = null;
+            }
+            show(_detailsPromise) {
+                // Real Chrome requires a user gesture and a registered
+                // merchant. Without them, show() rejects with AbortError.
+                // DOMException is unreliable at snapshot time (snapshot
+                // builds don't always have it available); use Error with
+                // .name set, which detectors check via e.name === "AbortError".
+                const err = new Error("User closed the Payment Request UI.");
+                err.name = "AbortError";
+                return Promise.reject(err);
+            }
+            abort() {
+                return Promise.resolve(undefined);
+            }
+            canMakePayment() {
+                const ok = this.#methods.some(m =>
+                    m && (m.supportedMethods === "https://google.com/pay"
+                        || m.supportedMethods === "basic-card")
+                );
+                return Promise.resolve(ok);
+            }
+            hasEnrolledInstrument() {
+                return Promise.resolve(false);
+            }
+        }
+        Object.defineProperty(PaymentRequest.prototype, Symbol.toStringTag, {
+            value: "PaymentRequest", configurable: true,
+        });
+        PaymentRequest.securePaymentConfirmationAvailability = function securePaymentConfirmationAvailability() {
+            return Promise.resolve("unavailable-no-user-verifying-platform-authenticator");
+        };
+        if (typeof _maskFunction === "function") {
+            _maskFunction(PaymentRequest, "PaymentRequest");
+            _maskFunction(PaymentRequest.prototype.show, "show");
+            _maskFunction(PaymentRequest.prototype.abort, "abort");
+            _maskFunction(PaymentRequest.prototype.canMakePayment, "canMakePayment");
+            _maskFunction(PaymentRequest.prototype.hasEnrolledInstrument, "hasEnrolledInstrument");
+            _maskFunction(PaymentRequest.securePaymentConfirmationAvailability, "securePaymentConfirmationAvailability");
+        }
+        globalThis.PaymentRequest = PaymentRequest;
+
+        class PaymentResponse extends EventTarget {
+            constructor() {
+                super();
+                throw new TypeError("Illegal constructor");
+            }
+        }
+        Object.defineProperty(PaymentResponse.prototype, Symbol.toStringTag, {
+            value: "PaymentResponse", configurable: true,
+        });
+        if (typeof _maskFunction === "function") {
+            _maskFunction(PaymentResponse, "PaymentResponse");
+        }
+        globalThis.PaymentResponse = PaymentResponse;
+
+        class PaymentMethodChangeEvent extends Event {
+            constructor(type, init) {
+                super(type, init || {});
+                const _init = init || {};
+                Object.defineProperty(this, "methodName", { value: _init.methodName || "", enumerable: true, configurable: true });
+                Object.defineProperty(this, "methodDetails", { value: _init.methodDetails || null, enumerable: true, configurable: true });
+            }
+        }
+        Object.defineProperty(PaymentMethodChangeEvent.prototype, Symbol.toStringTag, {
+            value: "PaymentMethodChangeEvent", configurable: true,
+        });
+        if (typeof _maskFunction === "function") {
+            _maskFunction(PaymentMethodChangeEvent, "PaymentMethodChangeEvent");
+        }
+        globalThis.PaymentMethodChangeEvent = PaymentMethodChangeEvent;
+
+        class PaymentRequestUpdateEvent extends Event {
+            constructor(type, init) {
+                super(type, init || {});
+            }
+            updateWith(_detailsPromise) {
+                // Outside an active show() flow this silently no-ops,
+                // matching Chrome behavior on stale events.
+            }
+        }
+        Object.defineProperty(PaymentRequestUpdateEvent.prototype, Symbol.toStringTag, {
+            value: "PaymentRequestUpdateEvent", configurable: true,
+        });
+        if (typeof _maskFunction === "function") {
+            _maskFunction(PaymentRequestUpdateEvent, "PaymentRequestUpdateEvent");
+            _maskFunction(PaymentRequestUpdateEvent.prototype.updateWith, "updateWith");
+        }
+        globalThis.PaymentRequestUpdateEvent = PaymentRequestUpdateEvent;
+    }
+
+    // (14) navigator.getInstalledRelatedApps — Get Installed Related Apps API.
+    // Spec: https://wicg.github.io/get-installed-related-apps/
+    // Chrome/Edge-only. Returns Promise<[]> on a fresh profile (no PWAs
+    // installed). Absence under a Chrome UA is itself a signal — some
+    // scripts can probe `'getInstalledRelatedApps' in navigator` against
+    // the UA family. Skip on iOS (Safari has no such method).
+    if (!_isMobileIOS() && typeof navigator !== "undefined" && typeof navigator.getInstalledRelatedApps !== "function") {
+        _defNavMethod("getInstalledRelatedApps", function getInstalledRelatedApps() {
+            return Promise.resolve([]);
+        });
+    }
+
+    // fetch() (Wave 6) and Headers/Request/Response (Wave 1) are implemented
+    // natively in `webidl` (wired to real net::HttpClient via op_fetch).
+
+    // NOTE: secure-context API gating is split:
+    // - Navigator getters (mediaDevices, clipboard, ...) lazily check
+    //   _secure() at access time — they work directly off the snapshot.
+    // - Globals + getBattery are always registered into the snapshot
+    //   (snapshot bootstraps with is_secure_context=true) and then
+    //   stripped per-page in cleanup_bootstrap.js when the actual page
+    //   URL is insecure.
+    // VirtualKeyboard, DevicePosture, and WindowControlsOverlay are installed
+    // above with [SecureContext] gating.
+    Object.defineProperty(globalThis, 'external', {
+        value: {
+            AddSearchProvider() {},
+            IsSearchProviderInstalled() {},
+        },
+        configurable: true, enumerable: true, writable: true,
+    });
+    globalThis.clientInformation = globalThis.navigator;
+    globalThis.offscreenBuffering = true;
+    globalThis.defaultStatus = "";
+    globalThis.name = "";
+    globalThis.status = "";
+    
+    // (Phase J) Iframe indexing parity: define window[0], window[1] etc.
+    // Real Chrome has numeric own-properties for each child frame.
+    const _defineIframeGetter = (index) => {
+        Object.defineProperty(globalThis, index, {
+            get: () => {
+                // If we have iframes, return the contentWindow of the i-th one.
+                // Our Page layer manages the children.
+                const iframes = document.querySelectorAll('iframe');
+                return iframes[index] ? iframes[index].contentWindow : undefined;
+            },
+            configurable: true, enumerable: true
+        });
+    };
+    // Pre-define for common counts.
+    for (let i = 0; i < 5; i++) _defineIframeGetter(i);
+
+    Object.defineProperty(globalThis, Symbol.toStringTag, { value: "Window", configurable: true });
+
+    // Warm-reuse custom-element reaper. Both registries hold page-supplied
+    // constructors (and, for `whenDefined`, unresolved promise resolvers)
+    // for the life of the `JsRuntime`, so on a pooled `Page` they retain
+    // every class every previously-loaded document ever defined. Clearing
+    // also fixes a correctness bug: re-`define()`ing a name the *previous*
+    // page had already registered is a no-op today, so the new page's
+    // element class never upgrades. Called by `Page::reset_for_reuse`.
+    Object.defineProperty(globalThis, '__resetCustomElements', {
+        value: function __resetCustomElements() {
+            _customElementsRegistry.clear();
+            _whenDefinedPromises.clear();
+        },
+        writable: true,
+        configurable: true,
+        enumerable: false,
+    });
+})(globalThis);

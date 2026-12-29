@@ -3,9 +3,9 @@ requires = ["maturin>=1.5,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "browser-oxide"
+name = "chromia"
 version = "0.1.3"
-description = "BrowserOxide â€” stealth headless browser engine in Rust (Python bindings) â€” real HTML/CSS/DOM/JS, own BoringSSL TLS, native fingerprint, no Chromium"
+description = "Chromia — stealth headless browser engine in Rust (Python bindings) — real HTML/CSS/DOM/JS, own BoringSSL TLS, native fingerprint, no Chromium"
 readme = "python/README.md"
 requires-python = ">=3.8"
 license = { text = "MIT OR Apache-2.0" }
@@ -39,6 +39,6 @@ classifiers = [
 Repository = "https://github.com/yfedoseev/browser_oxide"
 
 [tool.maturin]
-manifest-path = "crates/browser_oxide_py/Cargo.toml"
-module-name = "browser_oxide._native"
+manifest-path = "crates/chromia_py/Cargo.toml"
+module-name = "chromia._native"
 python-source = "python"

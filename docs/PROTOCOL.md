@@ -1,11 +1,11 @@
 # protocol — CDP Server (Puppeteer/Playwright Compatibility)
 
-BrowserOxide exposes a Chrome DevTools Protocol (CDP) server so it can be driven by existing tools: Puppeteer, Playwright, scraper_oxide's browser layer.
+Chromia exposes a Chrome DevTools Protocol (CDP) server so it can be driven by existing tools: Puppeteer, Playwright, scraper_oxide's browser layer.
 
 ## Why Implement CDP
 
 - **Drop-in replacement**: Existing automation code that uses Puppeteer/Playwright works without changes
-- **scraper_oxide integration**: scraper_oxide already speaks CDP — BrowserOxide just needs to respond to it
+- **scraper_oxide integration**: scraper_oxide already speaks CDP — Chromia just needs to respond to it
 - **Ecosystem compatibility**: Testing tools, debugging tools, and CI/CD pipelines speak CDP
 - **Lightpanda validates this approach**: They implemented CDP and achieved Puppeteer/Playwright compatibility
 
@@ -77,13 +77,13 @@ protocol/
 CDP uses JSON-RPC over WebSocket:
 
 ```json
-// Request (client → BrowserOxide)
+// Request (client → Chromia)
 {"id": 1, "method": "Page.navigate", "params": {"url": "https://example.com"}}
 
-// Response (BrowserOxide → client)
+// Response (Chromia → client)
 {"id": 1, "result": {"frameId": "main", "loaderId": "loader1"}}
 
-// Event (BrowserOxide → client, no id)
+// Event (Chromia → client, no id)
 {"method": "Page.loadEventFired", "params": {"timestamp": 1234567890.123}}
 ```
 
@@ -96,4 +96,4 @@ We use V8 (same as Chrome), but our `Runtime.enable` implementation avoids the d
 3. **Console interception at the Rust layer** — We intercept `console.*` calls via V8 ops before they reach the CDP event stream. No V8 preview serialization is triggered.
 4. **No unconditional serialization** — Only serialize console arguments when a CDP client explicitly requests it AND the arguments are from the page context (not from automation).
 
-This means `Runtime.enable` is safe by default in BrowserOxide, even though we use V8.
+This means `Runtime.enable` is safe by default in Chromia, even though we use V8.

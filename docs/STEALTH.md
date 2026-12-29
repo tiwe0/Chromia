@@ -1,15 +1,15 @@
 # Stealth profiles
 
-A `StealthProfile` is the browser identity BrowserOxide presents to a
+A `StealthProfile` is the browser identity Chromia presents to a
 site: User-Agent, screen geometry, GPU, locale, Client Hints, TLS
 ClientHello label, fingerprint seeds, and more. It is a plain serde
 struct, so you can use a built-in preset, clone-and-tweak one, or load
 a fully custom profile from YAML/JSON at runtime — no recompile.
 
-- **Struct (source of truth):** `crates/browser_oxide/src/stealth/profile.rs`
-- **Loader:** `crates/browser_oxide/src/stealth/config.rs`
-- **Worked example file:** `crates/browser_oxide/profiles/chrome_160_macos.yaml`
-- **Coherent references:** `crates/browser_oxide/src/stealth/presets.rs`
+- **Struct (source of truth):** `crates/chromia/src/stealth/profile.rs`
+- **Loader:** `crates/chromia/src/stealth/config.rs`
+- **Worked example file:** `crates/chromia/profiles/chrome_160_macos.yaml`
+- **Coherent references:** `crates/chromia/src/stealth/presets.rs`
 
 > A profile must be **internally consistent** — every loader validates
 > the profile and rejects incoherent combinations (e.g. a macOS UA with
@@ -99,7 +99,7 @@ std::fs::write("profiles/base.yaml", yaml)?;
 let profile = StealthProfile::load_from_file("profiles/base.yaml")?;
 ```
 
-`crates/browser_oxide/profiles/chrome_160_macos.yaml` is the canonical worked
+`crates/chromia/profiles/chrome_160_macos.yaml` is the canonical worked
 example — copy it as your starting point.
 
 ## Field reference
@@ -147,7 +147,7 @@ default and may be omitted from YAML/JSON; everything else is required.
 |---|---|---|
 | `webgl_vendor` | String | `UNMASKED_VENDOR_WEBGL`. |
 | `webgl_renderer` | String | `UNMASKED_RENDERER_WEBGL` — must match vendor (see rules). |
-| `gpu_profile` | `GpuProfile` | **(optional)** Full GPU catalog entry (extensions, getParameter values, shader precision). Defaults to an NVIDIA RTX 3060 profile. See `crates/browser_oxide/src/stealth/gpu.rs` for catalog entries. |
+| `gpu_profile` | `GpuProfile` | **(optional)** Full GPU catalog entry (extensions, getParameter values, shader precision). Defaults to an NVIDIA RTX 3060 profile. See `crates/chromia/src/stealth/gpu.rs` for catalog entries. |
 
 ### Locale
 
@@ -176,7 +176,7 @@ default and may be omitted from YAML/JSON; everything else is required.
 | `connection_effective_type` | String | `"4g"` etc. |
 | `connection_rtt`, `connection_downlink` | u32 / f64 | `navigator.connection`. |
 | `allow_http3` | bool | **(opt, default false)** Leave false unless you have a Chrome-matched QUIC stack — vanilla `quinn-proto` emits a worse fingerprint than no h3. |
-| `proxy` | Option<String> | **(opt)** Proxy URL; `BROWSER_OXIDE_PROXY` env overrides. |
+| `proxy` | Option<String> | **(opt)** Proxy URL; `CHROMIA_PROXY` env overrides. |
 
 ### Plugins / media / fingerprint
 
@@ -197,7 +197,7 @@ default and may be omitted from YAML/JSON; everything else is required.
 
 | Field | Type | Notes |
 |---|---|---|
-| `enforce_csp` | bool | **(opt, default true)** Refuse sub-resource fetches that violate the page CSP (matches real Chrome). `BROWSER_OXIDE_CSP_BYPASS=1` overrides at runtime. |
+| `enforce_csp` | bool | **(opt, default true)** Refuse sub-resource fetches that violate the page CSP (matches real Chrome). `CHROMIA_CSP_BYPASS=1` overrides at runtime. |
 
 ## Consistency rules (`validate()`)
 
@@ -232,7 +232,7 @@ change one field at a time, re-running `validate()` — the presets in
 ## Minimal custom YAML
 
 A trimmed profile (omitted optional fields fall back to serde defaults).
-See `crates/browser_oxide/profiles/chrome_160_macos.yaml` for the full example.
+See `crates/chromia/profiles/chrome_160_macos.yaml` for the full example.
 
 ```yaml
 # Chrome 160 on Windows 11, 1080p, en-GB
@@ -292,7 +292,7 @@ outer_height: 1032
 
 ## Error handling
 
-`ConfigError` variants (`crates/browser_oxide/src/stealth/config.rs`):
+`ConfigError` variants (`crates/chromia/src/stealth/config.rs`):
 
 - `Io` — file read failed.
 - `UnknownFormat` — extension wasn't `.yaml`/`.yml`/`.json`.

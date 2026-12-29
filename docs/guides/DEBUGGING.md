@@ -1,7 +1,7 @@
 # Guide: debugging renders
 
 When a page comes back thin, empty, or blocked, these are the tools to find out
-why. All are real examples in `crates/browser_oxide/examples/`.
+why. All are real examples in `crates/chromia/examples/`.
 
 ## Is it a thin/shell render? — `thin_probe`
 
@@ -11,11 +11,11 @@ SPA mounted a shell and stopped: captured script errors / unhandled rejections
 pending-resource hints, and a tail sample of `document.body`.
 
 ```bash
-cargo run --release -p browser_oxide --example thin_probe -- https://example.com chrome_160_macos
+cargo run --release -p chromia --example thin_probe -- https://example.com chrome_160_macos
 # run a probe expression after nav and dump the body:
 PROBE_JS='(async()=>document.querySelectorAll("*").length)()' \
 DUMP_BODY=/tmp/body.html \
-  cargo run --release -p browser_oxide --example thin_probe -- <url>
+  cargo run --release -p chromia --example thin_probe -- <url>
 ```
 
 Most "blank SPA" bugs are a single JS exception thrown during hydration that
@@ -28,7 +28,7 @@ after redirects, key headers, body length. Use it to separate a transport/TLS
 problem from a render problem.
 
 ```bash
-cargo run --release -p browser_oxide --example fetch_probe -- https://example.com
+cargo run --release -p chromia --example fetch_probe -- https://example.com
 ```
 
 ## In-code introspection

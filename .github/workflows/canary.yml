@@ -31,7 +31,7 @@ jobs:
       - name: Install skia system deps (freetype + fontconfig)
         run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
       - name: Build sweep_metrics
-        run: cargo build --release -p browser_oxide --example sweep_metrics
+        run: cargo build --release -p chromia --example sweep_metrics
       - name: Render stable sites + assert real content
         run: |
           cat > /tmp/canary.json <<'JSON'

@@ -145,29 +145,29 @@ cat >> release-notes.md << 'FOOTER'
 
 **Rust (crates.io)**
 ```bash
-cargo add browser_oxide
+cargo add chromia
 ```
 
 **Python (PyPI)**
 ```bash
-pip install browser-oxide
+pip install chromia
 ```
 
 **MCP Server (for AI assistants)**
 ```bash
-cargo install browser_oxide_mcp
+cargo install chromia_mcp
 ```
 
-Or download a pre-built `browser-oxide-mcp` binary for Linux, macOS, or Windows
+Or download a pre-built `chromia-mcp` binary for Linux, macOS, or Windows
 from the assets below.
 
 ### Platform Support (MCP binary)
 | Platform | Architecture | Archive |
 |----------|-------------|---------|
-| Linux | x86_64 (glibc) | `browser-oxide-mcp-x86_64-unknown-linux-gnu.tar.gz` |
-| macOS | ARM64 (Apple Silicon) | `browser-oxide-mcp-aarch64-apple-darwin.tar.gz` |
-| macOS | x86_64 (Intel) | `browser-oxide-mcp-x86_64-apple-darwin.tar.gz` |
-| Windows | x86_64 | `browser-oxide-mcp-x86_64-pc-windows-msvc.tar.gz` |
+| Linux | x86_64 (glibc) | `chromia-mcp-x86_64-unknown-linux-gnu.tar.gz` |
+| macOS | ARM64 (Apple Silicon) | `chromia-mcp-aarch64-apple-darwin.tar.gz` |
+| macOS | x86_64 (Intel) | `chromia-mcp-x86_64-apple-darwin.tar.gz` |
+| Windows | x86_64 | `chromia-mcp-x86_64-pc-windows-msvc.tar.gz` |
 
 ### Changelog
 See [CHANGELOG.md](https://github.com/yfedoseev/browser_oxide/blob/main/CHANGELOG.md) for full details.

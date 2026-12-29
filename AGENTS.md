@@ -1,4 +1,4 @@
-# BrowserOxide — conventions for AI coding assistants
+# Chromia — conventions for AI coding assistants
 
 This file documents conventions for AI coding assistants (Claude Code,
 Cursor, etc.) working in this repo. For human contributors, see
@@ -41,8 +41,8 @@ reasoned allow only when the lint is a genuine false positive.
   sacrificing clarity. Always satisfy the limit through real structural
   decomposition while preserving full documentation and idiomatic formatting.
 - **Legacy monoliths (>800 lines already in upstream).** Existing oversized
-  files (such as `crates/browser_oxide/src/page.rs` or
-  `crates/browser_oxide/src/js_runtime/js/window_bootstrap.js`) are grandfathered
+  files (such as `crates/chromia/src/page.rs` or
+  `crates/chromia/src/js_runtime/js/window_bootstrap.js`) are grandfathered
   temporarily, **not** exempt from modularity: do **not** keep growing them.
   Place new functionality in dedicated submodules/files and delegate thinly
   from the legacy entry point, or carve out cohesive submodules as you touch
@@ -51,15 +51,15 @@ reasoned allow only when the lint is a genuine false positive.
 ## Architecture
 
 - **One engine crate, modular inside.** The whole engine lives in the
-  single `browser_oxide` crate (`crates/browser_oxide`), organized into
+  single `chromia` crate (`crates/chromia`), organized into
   modules — `dom`, `html_parser`, `js_runtime`, `event_loop`, `net`,
   `stealth`, `canvas`, `workers`, `css_parser`/`css_selectors`/
   `css_values`/`css_cascade`, `layout`, `protocol`, `host` — each with a
   single responsibility (see `docs/ARCHITECTURE.md`). The workspace
-  publishes exactly two crates: `browser_oxide` and the `browser_oxide_mcp`
-  server. `browser_oxide_py` is a standalone (PyPI) workspace.
+  publishes exactly two crates: `chromia` and the `chromia_mcp`
+  server. `chromia_py` is a standalone (PyPI) workspace.
 - **Per-vendor challenge solving is out of scope here.** The engine
-  exposes a `browser_oxide::ChallengeSolver` trait + `Page::navigate_with_solvers`
+  exposes a `chromia::ChallengeSolver` trait + `Page::navigate_with_solvers`
   hook; concrete per-vendor solver implementations are out of scope for
   this repository (see `SCOPE.md`). `Page::navigate` registers an empty
   solver set. Do NOT add vendor-specific bypass code to the public crate.
@@ -71,7 +71,7 @@ reasoned allow only when the lint is a genuine false positive.
 - **V8** via `deno_core 0.415` / `v8 158` (prebuilt binaries, ~130 MB on first
   fetch).
 - **HTTP/TLS:** own stack in the `net` module
-  (`crates/browser_oxide/src/net/`) using `boring2` (Cloudflare BoringSSL
+  (`crates/chromia/src/net/`) using `boring2` (Cloudflare BoringSSL
   fork) for Chrome-identical TLS ClientHello + HTTP/2 fingerprint.
 
 ## Key conventions
@@ -88,13 +88,13 @@ reasoned allow only when the lint is a genuine false positive.
 - **JS ops** use the `deno_core` `#[op2]` macro. State-bearing ops take
   `#[state] state: &T` for `OpState` access.
 - **No new `unsafe` without a `// SAFETY:` comment.** The existing
-  `unsafe` blocks (under `crates/browser_oxide/src/` in the `html_parser`,
+  `unsafe` blocks (under `crates/chromia/src/` in the `html_parser`,
   `net/tls.rs`, `page.rs`, `js_runtime`, and `canvas/webgl_render.rs`
   modules) all have one — match the pattern.
 - **Stealth profiles** are loaded from YAML/JSON via
   `StealthProfile::load_from_file(path)` or built from
   `stealth::presets::chrome_148_*` / `firefox_135_*` / mobile presets.
-  See `crates/browser_oxide/profiles/chrome_148_macos.yaml` for the schema.
+  See `crates/chromia/profiles/chrome_148_macos.yaml` for the schema.
 - **Scope:** `SCOPE.md` defines what's in/out of scope for this
   project. Changes whose primary purpose is out of scope (e.g.
   site-specific exploit code) will be declined.

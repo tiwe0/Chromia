@@ -1,4 +1,4 @@
-# cargo-deny configuration for browser_oxide.
+# cargo-deny configuration for chromia.
 #
 # Run locally:    cargo deny check
 # Run all rules:  cargo deny check all

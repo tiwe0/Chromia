@@ -1,7 +1,7 @@
 name: Release (crates.io)
 
-# Publishes the two public crates to crates.io: `browser_oxide` (the engine)
-# then `browser_oxide_mcp` (which depends on it). PyPI wheels are handled by
+# Publishes the two public crates to crates.io: `chromia` (the engine)
+# then `chromia_mcp` (which depends on it). PyPI wheels are handled by
 # python.yml and the MCP binaries by release-mcp.yml — both also tag-triggered.
 on:
   push:
@@ -65,10 +65,10 @@ jobs:
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          py_cargo=$(grep -m1 '^version = ' crates/browser_oxide_py/Cargo.toml | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+          py_cargo=$(grep -m1 '^version = ' crates/chromia_py/Cargo.toml | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
           pyproject=$(grep -m1 -E '^version *= *"' pyproject.toml | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
           bad=0
-          for pair in "browser_oxide_py/Cargo.toml:$py_cargo" "pyproject.toml:$pyproject"; do
+          for pair in "chromia_py/Cargo.toml:$py_cargo" "pyproject.toml:$pyproject"; do
             name="${pair%%:*}"; v="${pair##*:}"
             if [ "$v" != "$VERSION" ]; then echo "::error::$name version $v != workspace $VERSION"; bad=1; fi
           done
@@ -86,8 +86,8 @@ jobs:
         run: cargo build --workspace
       - name: Test (single-threaded — V8 is per-thread)
         run: cargo test --workspace --no-fail-fast -- --test-threads=1
-      - name: Package + verify (browser_oxide)
-        run: cargo publish -p browser_oxide --dry-run
+      - name: Package + verify (chromia)
+        run: cargo publish -p chromia --dry-run
 
   # Mutating publish. Hard-gated: a pull_request can NEVER publish; only a real
   # tag push, or a manual run with publish=true. Crates are published in
@@ -101,7 +101,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: crates-io
-      url: https://crates.io/crates/browser_oxide
+      url: https://crates.io/crates/chromia
     steps:
       - uses: actions/checkout@v6
       - name: Install skia system deps (freetype + fontconfig)
@@ -110,19 +110,19 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
-      - name: Publish browser_oxide then browser_oxide_mcp
+      - name: Publish chromia then chromia_mcp
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           V: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
-          for crate in browser_oxide browser_oxide_mcp; do
-            if curl -sf "https://crates.io/api/v1/crates/$crate/$V" -H "User-Agent: browser_oxide-release-ci" >/dev/null; then
+          for crate in chromia chromia_mcp; do
+            if curl -sf "https://crates.io/api/v1/crates/$crate/$V" -H "User-Agent: chromia-release-ci" >/dev/null; then
               echo "$crate $V already on crates.io — skipping"
             else
               echo "publishing $crate $V"
               cargo publish -p "$crate"
               # let the index settle so the dependent crate resolves the just-published version
-              [ "$crate" = browser_oxide ] && sleep 30 || true
+              [ "$crate" = chromia ] && sleep 30 || true
             fi
           done

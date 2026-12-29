@@ -1,4 +1,4 @@
-"""Minimal browser_oxide Python example.
+"""Minimal chromia Python example.
 
     maturin develop --release        # build + install into your venv
     python python/examples/hello.py [url]
@@ -6,7 +6,7 @@
 
 import sys
 
-from browser_oxide import Browser, Profile, Verdict
+from chromia import Browser, Profile, Verdict
 
 url = sys.argv[1] if len(sys.argv) > 1 else "https://example.com"
 

@@ -1,7 +1,7 @@
 # Guide: challenge verdicts & solvers
 
 Anti-bot endpoints answer with HTTP 200 and a *challenge* body, so status codes
-don't tell you whether you got real content. BrowserOxide classifies the
+don't tell you whether you got real content. Chromia classifies the
 result for you, and exposes a pluggable hook for custom challenge handling.
 
 ## The verdict
@@ -26,7 +26,7 @@ the three challenge classes.
 The same logic is available without a `Page` via the classifier:
 
 ```rust
-let res = browser_oxide::engine_classify(&html);   // -> { verdict, tag, len }
+let res = chromia::engine_classify(&html);   // -> { verdict, tag, len }
 ```
 
 ## What the open-source engine does (and doesn't) clear

@@ -1,4 +1,4 @@
-# BrowserOxide — Headless Stealth Browser with Rust Core
+# Chromia — Headless Stealth Browser with Rust Core
 
 *A from-scratch stealth browser engine in Rust — own BoringSSL TLS/JA4 fingerprint, real JS, no Chromium, no CDP. Python + MCP bindings.*
 
@@ -9,7 +9,7 @@
 [![Memory: ~15x lighter than Chrome](https://img.shields.io/badge/memory-~15%C3%97%20lighter%20than%20Chrome-brightgreen.svg)]()
 [![Bindings: Rust · Python · MCP](https://img.shields.io/badge/bindings-Rust%20%C2%B7%20Python%20%C2%B7%20MCP-informational.svg)]()
 
-**BrowserOxide is a stealth headless browser engine written from scratch in
+**Chromia is a stealth headless browser engine written from scratch in
 Rust** for web scraping, archival, and AI agents. It implements a real
 HTML/CSS/DOM/JS browser — including its own BoringSSL TLS stack and a *native*
 (not injected) browser fingerprint — with **no Chromium and no Chrome DevTools
@@ -20,7 +20,7 @@ injected.
 > **TL;DR.** Every other native-fingerprint stealth browser is either Python-only
 > (camoufox, a Firefox fork) or drives Chrome over CDP (nodriver, Obscura), where
 > the automation is itself detectable. **As of 2026 there is no Rust equivalent to
-> camoufox** — BrowserOxide is built to be exactly that. In a same-machine,
+> camoufox** — Chromia is built to be exactly that. In a same-machine,
 > same-IP cleanroom run it routed **118 of 126** commercially-protected sites
 > (Cloudflare, Akamai, DataDome, PerimeterX, Kasada) to a real render with **zero
 > per-vendor bypass code**. Kasada is the one honest open gap. And because it's a
@@ -28,7 +28,7 @@ injected.
 > MB — roughly 15× lighter than a headless-Chrome process tree** (see
 > [Memory](#memory-15-lighter-than-headless-chrome)).
 
-**Get started:** [Rust](docs/getting-started-rust.md) · [Python](docs/getting-started-python.md) (`pip install browser-oxide`) · [MCP for AI agents](#mcp-server-for-ai-agents) · [Benchmark](docs/BENCHMARK.md) · [How it compares](#how-it-compares)
+**Get started:** [Rust](docs/getting-started-rust.md) · [Python](docs/getting-started-python.md) (`pip install chromia`) · [MCP for AI agents](#mcp-server-for-ai-agents) · [Benchmark](docs/BENCHMARK.md) · [How it compares](#how-it-compares)
 
 > **Status: research-grade, pre-1.0.** API surfaces are not stable. License is MIT OR Apache-2.0.
 
@@ -40,7 +40,7 @@ lose to `Function.prototype.toString` checks. Patched-Chromium forks still
 inherit Chromium's CDP detection vectors. Patched-Firefox forks ride a
 browser engine with low market share, which is itself a fingerprint signal.
 
-BrowserOxide is a different bet: build the engine from the parser up so
+Chromia is a different bet: build the engine from the parser up so
 the fingerprint properties are *native*, not *injected*. There is no
 Chrome process, no CDP client, no WebDriver, no patched-fork inheritance.
 Whether that's the *right* bet is empirical — see the numbers section.
@@ -69,16 +69,16 @@ A complete browser engine for scraping, archival, and AI agent workloads:
 
 ## How it compares
 
-The native-fingerprint stealth-browser field, and where BrowserOxide sits:
+The native-fingerprint stealth-browser field, and where Chromia sits:
 
-> **BrowserOxide is the only one built from scratch** — a Rust/Python engine
+> **Chromia is the only one built from scratch** — a Rust/Python engine
 > with **no Chromium, no Chrome/CDP, and no browser fork** underneath. Every
 > other tool is either a fork (camoufox = Firefox), a Chrome driver (nodriver,
 > Obscura, undetected-chromedriver), or not a browser at all (curl_cffi).
 
 | Tool | Language | Engine | No CDP/WebDriver | Native fingerprint | Runs JS | TLS impersonation |
 |---|---|---|:--:|:--:|:--:|:--:|
-| **BrowserOxide** | **Rust/Python** | **from-scratch** | ✅ | ✅ | ✅ (V8) | ✅ (JA3/JA4) |
+| **Chromia** | **Rust/Python** | **from-scratch** | ✅ | ✅ | ✅ (V8) | ✅ (JA3/JA4) |
 | camoufox | Python | Firefox fork | ✅ | ✅ (patched into Firefox) | ✅ (Gecko) | partial (Firefox NSS) |
 | nodriver / Obscura | Python | real Chrome (CDP) | ❌ (uses CDP) | ❌ (injected) | ✅ (Chrome) | ❌ (real Chrome TLS) |
 | undetected-chromedriver | Python | real Chrome (WebDriver) | ❌ (WebDriver) | ❌ (injected) | ✅ (Chrome) | ❌ |
@@ -88,7 +88,7 @@ The native-fingerprint stealth-browser field, and where BrowserOxide sits:
 Python-only Firefox fork. CDP-driven tools (nodriver, Obscura) inherit Chrome's
 automation-detection surface. curl_cffi nails the TLS handshake but runs no
 JavaScript, so it loses to any JS challenge. **As of 2026 there is no Rust
-equivalent to camoufox** — BrowserOxide fills that gap: native fingerprint, no
+equivalent to camoufox** — Chromia fills that gap: native fingerprint, no
 CDP, real JS, and a Rust core with Python + MCP bindings.
 
 ## What it can do (measured, not estimated)
@@ -98,9 +98,9 @@ protected pages (Cloudflare, Akamai, DataDome, PerimeterX, Kasada,
 Shape/F5, etc.), release build. These numbers are from the
 vendor-stripped open-source engine — no per-vendor bypass code in the
 tree. Same machine, same IP, same hour, same classifier
-(`browser_oxide::engine_classify`).
+(`chromia::engine_classify`).
 
-| BrowserOxide profile        | **Pass** (real render, ≥15 KB) | loose `L3` tag |
+| Chromia profile        | **Pass** (real render, ≥15 KB) | loose `L3` tag |
 |------------------------------|--:|--:|
 | `chrome_148_macos`           | **114** | 118 |
 | `firefox_135_macos`          | **111** | 115 |
@@ -152,14 +152,14 @@ Akamai, so the exact residual shifts ±1–2 sites run to run.
 
 ### Memory: ~15× lighter than headless Chrome
 
-BrowserOxide is a **single Rust process** — no Chromium, no CDP, no renderer
+Chromia is a **single Rust process** — no Chromium, no CDP, no renderer
 subprocesses — so it renders a page in **tens of MB** while a headless Chrome
 instance spins up a multi-process tree that runs into the **gigabytes**. Peak
 resident set size (RSS), **5-run median**, same box, same pages — BO
 single-process `VmHWM` vs Chrome's *full* process tree (browser + renderers +
 GPU + utility, summed):
 
-| Page | BrowserOxide | headless Chrome 147 | |
+| Page | Chromia | headless Chrome 147 | |
 |---|--:|--:|--:|
 | example.com (528 B) | **49 MB** | 1,028 MB | **~21× lighter** |
 | wikipedia (~230 KB) | **63 MB** | 1,111 MB | **~18× lighter** |
@@ -168,7 +168,7 @@ GPU + utility, summed):
 
 Across the full 126-site corpus, BO's median per-page RSS is ~79 MB. This is
 the practical edge for fleets: where one Chrome wants ~1–2 GB/page, you can run
-**10–20+ BrowserOxide pages in the same footprint**.
+**10–20+ Chromia pages in the same footprint**.
 
 ### Per-page performance
 
@@ -187,26 +187,26 @@ Full per-profile + per-site breakdown: [`docs/BENCHMARK.md`](docs/BENCHMARK.md).
 ## FAQ
 
 ### Is there a Rust equivalent to camoufox?
-BrowserOxide is built to be exactly that. camoufox is a native-fingerprint
+Chromia is built to be exactly that. camoufox is a native-fingerprint
 stealth browser, but it's a Python-only Firefox fork. As of 2026 there is no other
-from-scratch stealth browser engine in Rust — BrowserOxide provides a native
+from-scratch stealth browser engine in Rust — Chromia provides a native
 fingerprint, no CDP, real JavaScript execution, and a Rust core with Python and
 MCP bindings.
 
-### Is BrowserOxide a Chromium or Firefox fork?
+### Is Chromia a Chromium or Firefox fork?
 No. The HTML parser, CSS engine, DOM, layout, and TLS stack are written from
 scratch in Rust; JavaScript runs on V8 via `deno_core`. There is no Chrome
 process and no CDP driver, so it doesn't inherit Chromium's automation-detection
 vectors (`navigator.webdriver`, `cdc_*` variables, CDP WebSocket fingerprints).
 
 ### How is it different from nodriver, Obscura, or undetected-chromedriver?
-Those drive a real Chrome over CDP or WebDriver. BrowserOxide is its own engine
+Those drive a real Chrome over CDP or WebDriver. Chromia is its own engine
 — no automation protocol underneath — so the fingerprint is native rather than
 patched onto an automated Chrome that vendors can detect.
 
 ### How is it different from curl_cffi?
 curl_cffi impersonates a browser's TLS handshake but doesn't run JavaScript, so it
-fails any site needing JS or a real DOM. BrowserOxide ships a full V8 runtime,
+fails any site needing JS or a real DOM. Chromia ships a full V8 runtime,
 real DOM/CSS/layout/canvas **and** a Chrome-matched TLS fingerprint.
 
 ### Does it pass Cloudflare, Akamai, and DataDome?
@@ -217,11 +217,11 @@ pages — with no per-vendor bypass code. DataDome's interactive Device-Check
 
 ### Does it pass Kasada?
 No. Kasada (e.g. canadagoose.com, hyatt.com, realtor.com) is the standing open
-gap; no open-source tool publicly passes Kasada from scratch, and BrowserOxide
+gap; no open-source tool publicly passes Kasada from scratch, and Chromia
 ships no Kasada solver.
 
 ### Can I use it from Python?
-Yes — `pip install browser-oxide`, then `Browser` / `Page` / `Profile` / `Verdict`
+Yes — `pip install chromia`, then `Browser` / `Page` / `Profile` / `Verdict`
 (the GIL is released during navigation). There's also an MCP server so AI agents
 can drive the engine. See [docs/getting-started-python.md](docs/getting-started-python.md).
 
@@ -310,7 +310,7 @@ fn main() {
 }
 ```
 
-Runnable: `cargo run --release -p browser_oxide --example getting_started -- https://example.com`.
+Runnable: `cargo run --release -p chromia --example getting_started -- https://example.com`.
 Full walkthrough: [docs/getting-started-rust.md](docs/getting-started-rust.md).
 
 ### Configurable browser identity
@@ -327,14 +327,14 @@ let mut page = Page::navigate("https://example.com", profile, 5).await?;
 ```
 
 YAML and JSON are both supported; format is picked by extension. See
-`crates/browser_oxide/profiles/chrome_160_macos.yaml` for the full field
-schema. The struct definition (`StealthProfile` in `crates/browser_oxide/src/stealth/
+`crates/chromia/profiles/chrome_160_macos.yaml` for the full field
+schema. The struct definition (`StealthProfile` in `crates/chromia/src/stealth/
 profile.rs`) is the source of truth — every field is documented there.
 
 ### Python
 
 ```python
-from browser_oxide import Browser, Profile, Verdict
+from chromia import Browser, Profile, Verdict
 
 with Browser(profile=Profile.chrome()) as b:
     page = b.navigate("https://example.com")
@@ -343,17 +343,17 @@ with Browser(profile=Profile.chrome()) as b:
         print(page.evaluate("navigator.userAgent"))
 ```
 
-`pip install browser-oxide` (or `maturin develop` from source). Full guide:
+`pip install chromia` (or `maturin develop` from source). Full guide:
 [docs/getting-started-python.md](docs/getting-started-python.md).
 
 ### MCP server (for AI agents)
 
-A Model Context Protocol server (`browser-oxide-mcp`) lets an AI agent drive the
+A Model Context Protocol server (`chromia-mcp`) lets an AI agent drive the
 stealth engine — tools: `fetch_page`, `evaluate`, and `check_protection` (*"is
 this URL behind Akamai/DataDome/Kasada, and did a real render get through?"*).
 
 ```json
-{ "mcpServers": { "browser-oxide": { "command": "browser-oxide-mcp" } } }
+{ "mcpServers": { "chromia": { "command": "chromia-mcp" } } }
 ```
 
 ### CDP server (Puppeteer/Playwright drop-in)
@@ -373,18 +373,18 @@ cargo clippy --workspace -- -D warnings
 cargo fmt --all -- --check
 
 # Live anti-bot sweep (needs internet, --release for fair timing)
-cargo test --release -p browser_oxide --test holistic_sweep -- --ignored --test-threads=1 --nocapture
+cargo test --release -p chromia --test holistic_sweep -- --ignored --test-threads=1 --nocapture
 
 # Sweep your own URL list with rich per-site metrics (timing, tag, body len):
-cargo run --release -p browser_oxide --example sweep_metrics -- <profile> <corpus.json> <out.json>
+cargo run --release -p chromia --example sweep_metrics -- <profile> <corpus.json> <out.json>
 ```
 
 `<corpus.json>` is a JSON array of `{ "cat", "name", "url" }` entries.
-Runtime tuning (navigation budgets, the `BROWSER_OXIDE_SECCPT_BUDGET_MS`
+Runtime tuning (navigation budgets, the `CHROMIA_SECCPT_BUDGET_MS`
 sec-cpt budget, stealth, snapshot, debug) is documented in
 [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-The browser-comparison harness (`crates/browser_oxide/tests/browser_comparison
+The browser-comparison harness (`crates/chromia/tests/browser_comparison
 .rs`) compares against locally-installed Chrome / Lightpanda when those
 binaries are present; it is `#[ignore]` by default.
 
@@ -395,7 +395,7 @@ binaries are present; it is `#[ignore]` by default.
 | Guide | Description |
 |---|---|
 | [Getting started (Rust)](docs/getting-started-rust.md) | Install, navigate, read the page, verdicts, pooling |
-| [Getting started (Python)](docs/getting-started-python.md) | `pip install browser-oxide`; the `Browser`/`Page`/`Profile` API |
+| [Getting started (Python)](docs/getting-started-python.md) | `pip install chromia`; the `Browser`/`Page`/`Profile` API |
 | [Profiles](docs/guides/PROFILES.md) | Choosing & customizing browser identities; routing |
 | [Challenges](docs/guides/CHALLENGES.md) | Verdict semantics + the `ChallengeSolver` extension point |
 | [Stealth FAQ](docs/guides/STEALTH_FAQ.md) | What's native vs. not — the honest boundary |
@@ -448,8 +448,8 @@ without any additional terms or conditions.
 ## Citation
 
 ```bibtex
-@software{browseroxide,
-  title  = {BrowserOxide: A From-Scratch Stealth Headless Browser Engine in Rust},
+@software{chromia,
+  title  = {Chromia: A From-Scratch Stealth Headless Browser Engine in Rust},
   author = {Yury Fedoseev},
   year   = {2026},
   url    = {https://github.com/yfedoseev/browser_oxide}

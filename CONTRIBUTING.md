@@ -1,4 +1,4 @@
-# Contributing to BrowserOxide
+# Contributing to Chromia
 
 Thanks for your interest. This document is the quick orientation for
 contributors. The longer architectural references live in `docs/`.
@@ -70,13 +70,13 @@ The CI lane enforces this.
 
 ## Project structure
 
-The whole engine is the single `browser_oxide` crate
-(`crates/browser_oxide`), organized into single-responsibility modules
+The whole engine is the single `chromia` crate
+(`crates/chromia`), organized into single-responsibility modules
 under `src/`. The workspace publishes exactly two crates —
-`browser_oxide` and the `browser_oxide_mcp` server; `browser_oxide_py`
+`chromia` and the `chromia_mcp` server; `chromia_py`
 is a standalone (PyPI) workspace.
 
-| Module (`browser_oxide::…`) | Purpose |
+| Module (`chromia::…`) | Purpose |
 |---|---|
 | `css_parser` / `css_selectors` / `css_values` / `css_cascade` | The CSS engine. Our own, not Servo's MPL crates. |
 | `dom` / `html_parser` | Arena DOM + `html5ever` integration. |
@@ -96,7 +96,7 @@ issue.
 ## Tests
 
 - **Unit tests** live next to the code in `#[cfg(test)] mod tests`.
-- **Integration tests** live in `crates/browser_oxide/tests/`.
+- **Integration tests** live in `crates/chromia/tests/`.
 - **Live (network) tests** are gated with `#[ignore]` and not run in
   CI by default.
 - **Snapshot data** (HTML, captured headers) belongs under
@@ -113,7 +113,7 @@ issue.
 ## Releasing (maintainers)
 
 Releases are driven from `main`. Tag with `vX.Y.Z`; `cargo publish`
-`browser_oxide` first, then `browser_oxide_mcp`. Don't release with a
+`chromia` first, then `chromia_mcp`. Don't release with a
 red CI.
 
 ## License

@@ -1,6 +1,6 @@
 # Getting started (Rust)
 
-BrowserOxide is a **stealth headless browser engine** — a real HTML/CSS/DOM/JS
+Chromia is a **stealth headless browser engine** — a real HTML/CSS/DOM/JS
 browser built from the parser up in Rust, with its own BoringSSL TLS stack and a
 native fingerprint. No Chromium, no CDP driver. You drive it as a library: give it
 a URL and a browser identity, get back a rendered page you can read and script.
@@ -53,10 +53,10 @@ fn main() {
 ```
 
 A complete, compiling version lives at
-[`crates/browser_oxide/examples/getting_started.rs`](../crates/browser_oxide/examples/getting_started.rs):
+[`crates/chromia/examples/getting_started.rs`](../crates/chromia/examples/getting_started.rs):
 
 ```bash
-cargo run --release -p browser_oxide --example getting_started -- https://example.com
+cargo run --release -p chromia --example getting_started -- https://example.com
 ```
 
 ## 3. Navigating

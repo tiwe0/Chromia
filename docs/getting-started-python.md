@@ -1,13 +1,13 @@
 # Getting started (Python)
 
-Python bindings for the BrowserOxide stealth headless browser engine — a real
+Python bindings for the Chromia stealth headless browser engine — a real
 HTML/CSS/DOM/JS browser with its own BoringSSL TLS stack and a native
 fingerprint. No Chromium, no CDP driver, no Selenium.
 
 ## Install
 
 ```bash
-pip install browser-oxide          # once published to PyPI
+pip install chromia          # once published to PyPI
 ```
 
 From source (this repo) with [maturin](https://www.maturin.rs/):
@@ -23,7 +23,7 @@ maturin develop --release          # builds the Rust engine + installs the wheel
 ## Hello, stealth browser
 
 ```python
-from browser_oxide import Browser, Profile, Verdict
+from chromia import Browser, Profile, Verdict
 
 with Browser(profile=Profile.chrome()) as b:
     page = b.navigate("https://example.com")
@@ -91,7 +91,7 @@ Challenge pages return HTTP 200, so check the **verdict**, not a status code.
 ## A small scraper
 
 ```python
-from browser_oxide import Browser, Profile, Verdict
+from chromia import Browser, Profile, Verdict
 
 URLS = ["https://example.com", "https://news.ycombinator.com"]
 

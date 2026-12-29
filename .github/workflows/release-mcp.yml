@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    name: browser-oxide-mcp (${{ matrix.target }})
+    name: chromia-mcp (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -34,18 +34,18 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
       - name: Build
-        run: cargo build --release -p browser_oxide_mcp --target ${{ matrix.target }}
+        run: cargo build --release -p chromia_mcp --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: |
-          bin=browser-oxide-mcp
+          bin=chromia-mcp
           [ "${{ runner.os }}" = "Windows" ] && bin="$bin.exe"
-          tar -czf "browser-oxide-mcp-${{ matrix.target }}.tar.gz" \
+          tar -czf "chromia-mcp-${{ matrix.target }}.tar.gz" \
             -C "target/${{ matrix.target }}/release" "$bin"
       - uses: actions/upload-artifact@v7
         with:
           name: mcp-${{ matrix.target }}
-          path: browser-oxide-mcp-${{ matrix.target }}.tar.gz
+          path: chromia-mcp-${{ matrix.target }}.tar.gz
 
   # Single release job — gathers all binaries and creates the GitHub Release
   # once. Release-notes generation runs only here (Linux), so the bash/awk/sed in
