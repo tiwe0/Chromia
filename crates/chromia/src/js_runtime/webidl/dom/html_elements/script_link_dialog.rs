@@ -19,7 +19,7 @@ use crate::js_runtime::webidl::dom::{try_node_id, wrap_node};
 use crate::js_runtime::webidl::events::{dispatch_event_on, new_event};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const PRIV_EL_SHEET: &str = "__bo_el_stylesheet__";
 const PRIV_SLOT_MANUAL: &str = "__bo_slot_manual_nodes__";
@@ -28,14 +28,42 @@ const PRIV_SLOT_MANUAL: &str = "__bo_slot_manual_nodes__";
 struct DialogModuleState {
     return_values: HashMap<u32, String>,
     modal_open: HashMap<u32, bool>,
+    /// WHATWG HTML §4.12.1.1 `"force async"` flag for dynamically created
+    /// `<script>` elements (set by `createElement`/`createElementNS`, cleared
+    /// by assigning `script.async = ...` or adding an `async` content attr).
+    force_async_scripts: HashSet<u32>,
 }
 
-/// Clear transient per-document dialog state on warm page reuse.
+/// Mark a newly created HTML `<script>` node as having the HTML §4.12.1.1
+/// `"force async"` flag set (`script.async === true` without an `async` attr).
+pub(crate) fn mark_script_force_async(scope: &mut v8::PinScope, node_id: u32) {
+    if let Some(rc) = WebIdlStore::clone_module_rc(scope, DialogModuleState::default) {
+        rc.borrow_mut().force_async_scripts.insert(node_id);
+    }
+}
+
+/// Clear the HTML §4.12.1.1 `"force async"` flag on a `<script>` node.
+pub(crate) fn clear_script_force_async(scope: &mut v8::PinScope, node_id: u32) {
+    if let Some(rc) = WebIdlStore::try_clone_module_rc::<DialogModuleState>(scope) {
+        rc.borrow_mut().force_async_scripts.remove(&node_id);
+    }
+}
+
+/// Effective WHATWG HTML §4.12.1.1 `HTMLScriptElement.prototype.async` value:
+/// `true` iff `"force async"` is set OR the element has an `async` attribute.
+pub(crate) fn is_script_async(scope: &v8::PinScope, node_id: u32) -> bool {
+    let forced = WebIdlStore::try_clone_module_rc::<DialogModuleState>(scope)
+        .is_some_and(|rc| rc.borrow().force_async_scripts.contains(&node_id));
+    forced || with_dom(scope, |dom| has_attr(dom, node_id, "async")).unwrap_or(false)
+}
+
+/// Clear transient per-document dialog and script force-async state on warm page reuse.
 pub(super) fn reset_for_reuse(scope: &mut v8::PinScope) {
     if let Some(rc) = WebIdlStore::try_clone_module_rc::<DialogModuleState>(scope) {
         let mut st = rc.borrow_mut();
         st.return_values.clear();
         st.modal_open.clear();
+        st.force_async_scripts.clear();
     }
 }
 
@@ -78,6 +106,34 @@ fn script_set_text<'s>(
             dom.append_child(nid, t);
         }
     });
+}
+
+fn script_get_async<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let Some(id) = try_node_id(scope, args.this().into()) else {
+        return;
+    };
+    rv.set_bool(is_script_async(scope, id));
+}
+
+fn script_set_async<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    let this = args.this();
+    let Some(id) = try_node_id(scope, this.into()) else {
+        return;
+    };
+    clear_script_force_async(scope, id);
+    if args.get(0).boolean_value(scope) {
+        set_attribute_internal(scope, this, id, "async", String::new());
+    } else {
+        let _ = remove_attribute_internal(scope, this, id, "async");
+    }
 }
 
 fn script_supports<'s>(
@@ -605,7 +661,6 @@ pub(super) fn install(scope: &mut v8::PinScope) {
             ReflectAttr::url("src"),
             ReflectAttr::str("type"),
             ReflectAttr::bool_attr("noModule", "nomodule"),
-            ReflectAttr::bool("async"),
             ReflectAttr::bool("defer"),
             ReflectAttr::nullable_str("crossOrigin", "crossorigin"),
             ReflectAttr::str("integrity"),
@@ -616,6 +671,7 @@ pub(super) fn install(scope: &mut v8::PinScope) {
             ReflectAttr::str("event"),
             ReflectAttr::str_attr("htmlFor", "for"),
         ])
+        .getter_setter("async", script_get_async, script_set_async)
         .getter_setter("text", script_get_text, script_set_text)
         .static_method("supports", script_supports, 1)
         .finish();

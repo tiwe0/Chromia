@@ -691,37 +691,32 @@ impl HttpClient {
             }
         });
 
-        // Store in pool for reuse
-        self.pool.put(host, port, sender.clone()).await;
-
         Ok(sender)
     }
 
     /// Pre-establish a TCP+TLS+HTTP/2 connection to a host.
     /// The connection is stored in the pool for future requests.
     pub async fn preconnect(&self, host: &str, port: u16) -> Result<(), NetError> {
-        if self.pool.get(host, port).await.is_some() {
-            return Ok(());
-        }
-        self.connect_h2(host, port).await?;
+        self.get_sender(host, port).await?;
         Ok(())
     }
 
-    /// Get or create an HTTP/2 sender for the given host.
+    /// Get or create an HTTP/2 sender for the given host using single-flight
+    /// connect coalescing so concurrent subresource bursts share one handshake.
     async fn get_sender(&self, host: &str, port: u16) -> Result<SendRequest<Bytes>, NetError> {
-        // Check pool first
-        if let Some(sender) = self.pool.get(host, port).await {
-            self.pool.touch(host, port).await;
-            return Ok(sender);
-        }
-        // Known h1-only host: skip the doomed h2 connect (which would do a full
-        // TLS handshake only to fail the ALPN check). Fail fast so the caller
-        // goes straight to its h1 fallback path.
-        if self.h1_only_hosts.lock().await.contains(host) {
-            return Err(NetError::Http("host is http/1.1 only (cached)".into()));
-        }
-        // Create new connection
-        self.connect_h2(host, port).await
+        self.pool
+            .get_or_connect(
+                host,
+                port,
+                || async {
+                    if self.h1_only_hosts.lock().await.contains(host) {
+                        return Err(NetError::Http("host is http/1.1 only (cached)".into()));
+                    }
+                    self.connect_h2(host, port).await
+                },
+                NetError::Http,
+            )
+            .await
     }
 
     /// Perform a GET request. Tries HTTP/3 if available, falls back to HTTP/2.

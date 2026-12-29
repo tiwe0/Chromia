@@ -1,5 +1,10 @@
+mod resource_async;
 mod sync_xhr;
 
+pub use resource_async::{
+    op_fetch_resource_async, reset_async_resource_count, ResourceFetchResult,
+    MAX_ASYNC_RESOURCES_PER_PAGE,
+};
 pub use sync_xhr::op_net_xhr_sync;
 
 use crate::js_runtime::state::DomState;
@@ -59,10 +64,11 @@ thread_local! {
     static SYNC_FETCH_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Reset the per-page sync-fetch counter. Called by Page::navigate_with_init
-/// at the start of each navigation iteration.
+/// Reset the per-page sync-fetch and async-resource counters. Called by
+/// `Page::navigate_with_init` at the start of each navigation iteration.
 pub fn reset_sync_fetch_count() {
     SYNC_FETCH_COUNT.with(|c| c.set(0));
+    resource_async::reset_async_resource_count();
 }
 
 pub fn record_resource_timing(state: &mut OpState, timings: crate::net::TimingStats) {
@@ -223,13 +229,18 @@ fn push_csp_violation(v: CspViolation) {
     });
 }
 
+/// Drain all queued CSP violation records for the current V8 isolate thread.
+pub fn drain_csp_violations() -> Vec<CspViolation> {
+    CSP_VIOLATIONS.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
 /// JS-callable drain. Returns the queue contents and clears it.
 /// Caller iterates and dispatches one `securitypolicyviolation` event
 /// per item on `document` and `window`.
 #[op2]
 #[serde]
 pub fn op_drain_csp_violations() -> Vec<CspViolation> {
-    CSP_VIOLATIONS.with(|q| std::mem::take(&mut *q.borrow_mut()))
+    drain_csp_violations()
 }
 
 /// Initialize the shared fetch client from a profile.
@@ -727,6 +738,7 @@ deno_core::extension!(
     fetch_extension,
     ops = [
         op_fetch,
+        op_fetch_resource_async,
         op_cookie_get,
         op_cookie_set,
         op_cookie_set_sync,

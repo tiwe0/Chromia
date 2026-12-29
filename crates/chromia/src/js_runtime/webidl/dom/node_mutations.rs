@@ -284,7 +284,7 @@ pub(crate) fn insert_node_before<'s>(
 
         emit_child_list_mo(scope, child_id, &[], &frag_kids, None, None);
         emit_child_list_mo(scope, parent_id, &frag_kids, &[], prev_sib, next_sib);
-        notify_subtree_inserted(scope, &frag_kids, true);
+        notify_subtree_inserted(scope, &frag_kids, false);
         return Some(new_child_val);
     }
 
@@ -359,7 +359,7 @@ pub(crate) fn insert_node_before<'s>(
     if was_connected && !now_connected {
         notify_subtree_disconnected(scope, child_id, true);
     } else if !was_connected && now_connected {
-        notify_subtree_inserted(scope, &[child_id], true);
+        notify_subtree_inserted(scope, &[child_id], false);
     }
     if !now_connected {
         notify_iframe_tree_inserted(scope, &[child_id]);
@@ -533,7 +533,7 @@ pub(crate) fn replace_child_node<'s>(
     if !is_frag && new_was_connected && !parent_connected {
         notify_subtree_disconnected(scope, new_id, true);
     } else if parent_connected && (is_frag || !new_was_connected) {
-        notify_subtree_inserted(scope, &added_ids, true);
+        notify_subtree_inserted(scope, &added_ids, false);
     }
     if !parent_connected {
         notify_iframe_tree_inserted(scope, &added_ids);
@@ -568,6 +568,7 @@ pub(crate) fn clone_node_for<'s>(
     if let Some(owner_id) = src_owner {
         set_subtree_owner_doc(scope, new_id, owner_id);
     }
+    super::html_elements::mark_cloned_scripts_force_async(scope, new_id);
     let obj = wrap_node(scope, new_id)?;
     let ces = with_dom(scope, |dom| collect_custom_elements(dom, new_id)).unwrap_or_default();
     for ce_id in ces {

@@ -96,17 +96,25 @@ pub struct JsBlobResponse {
     pub found: bool,
 }
 
+/// Look up raw bytes and MIME content-type for a registered `blob:` URL from
+/// native Rust code (used by `op_blob_fetch_bytes` and `op_fetch_resource_async`).
+pub fn get_blob_bytes(url: &str) -> Option<(Vec<u8>, String)> {
+    let reg = blob_registry().lock().unwrap_or_else(|e| e.into_inner());
+    reg.blobs
+        .get(url)
+        .map(|entry| (entry.data.clone(), entry.content_type.clone()))
+}
+
 /// Binary blob fetch — returns both the bytes and the `Blob.type`
 /// string that was passed at registration time. Returns `found=false`
 /// for unknown / revoked URLs so the JS side can synthesise a 404.
 #[op2]
 #[serde]
 pub fn op_blob_fetch_bytes(#[string] url: String) -> JsBlobResponse {
-    let reg = blob_registry().lock().unwrap_or_else(|e| e.into_inner());
-    match reg.blobs.get(&url) {
-        Some(entry) => JsBlobResponse {
-            bytes: entry.data.clone(),
-            content_type: entry.content_type.clone(),
+    match get_blob_bytes(&url) {
+        Some((bytes, content_type)) => JsBlobResponse {
+            bytes,
+            content_type,
             found: true,
         },
         None => JsBlobResponse {

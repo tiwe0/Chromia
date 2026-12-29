@@ -94,6 +94,9 @@ pub(crate) fn set_attribute_internal(
     let Some(old_val) = old else {
         return;
     };
+    if norm == "async" {
+        super::html_elements::clear_script_force_async(scope, node_id);
+    }
     if is_layout_attr(&norm) {
         mark_layout_dirty(scope);
     }

@@ -133,6 +133,9 @@ fn doc_create_element<'s>(
         return;
     };
     set_owner_doc(scope, el_id, doc_id);
+    if tag_lower == "script" {
+        super::html_elements::mark_script_force_async(scope, el_id);
+    }
     if let Some(obj) = wrap_node(scope, el_id) {
         if tag_lower.contains('-') {
             custom_elements::lifecycle::upgrade_element(scope, obj);
@@ -202,6 +205,9 @@ fn doc_create_element_ns<'s>(
         return;
     };
     set_owner_doc(scope, el_id, doc_id);
+    if ns.as_deref() == Some(HTML_NS) && stored_local == "script" {
+        super::html_elements::mark_script_force_async(scope, el_id);
+    }
     if let Some(obj) = wrap_node(scope, el_id) {
         if !is_svg && stored_local.contains('-') && !is_svg_tag(&stored_local.to_ascii_lowercase())
         {

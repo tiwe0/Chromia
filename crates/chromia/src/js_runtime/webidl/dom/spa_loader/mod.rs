@@ -13,8 +13,10 @@
 //!   cleanly on warm page reuse.
 
 mod async_loaders;
+mod ordered_queue;
 
 use super::arena_ops::{child_node_ids, get_attr, has_attr, with_dom, with_dom_state};
+use super::html_elements;
 use super::wrapper::{try_node_id, wrap_node};
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{
@@ -23,12 +25,14 @@ use crate::js_runtime::webidl::builder::{
 use crate::js_runtime::webidl::store::WebIdlStore;
 use crate::js_runtime::webidl::{navigation, observers, window_env};
 use deno_core::v8;
-use std::collections::HashSet;
+use ordered_queue::OrderedScriptEntry;
+use std::collections::{HashSet, VecDeque};
 
 const PRIV_CURRENT_SCRIPT: &str = "__bo_current_script__";
 pub(super) const PRIV_DYNAMIC_IMPORT_FN: &str = "__bo_dynamic_import_fn__";
 
 const OP_NET_FETCH_SYNC: &str = "__bo_op_net_fetch_sync__";
+pub(super) const OP_FETCH_RESOURCE_ASYNC: &str = "__bo_op_fetch_resource_async__";
 
 const MAX_SYNC_EVAL_DEPTH: u32 = 4;
 const MAX_NODE_INSERT_DEPTH: u32 = 64;
@@ -47,6 +51,8 @@ pub(super) struct SpaLoaderState {
     pub(super) sync_eval_depth: u32,
     pub(super) on_node_inserted_depth: u32,
     pub(super) loaded_stylesheet_links: HashSet<u32>,
+    ordered_scripts: VecDeque<OrderedScriptEntry>,
+    next_ordered_slot: u64,
 }
 
 pub(super) fn current_generation(scope: &v8::PinScope) -> u64 {
@@ -232,16 +238,21 @@ fn on_node_inserted_inner(scope: &mut v8::PinScope, child_obj: v8::Local<v8::Obj
         } else {
             String::new()
         };
+        let nonce = if tag == "script" {
+            get_attr(dom, node_id, "nonce").unwrap_or_default()
+        } else {
+            String::new()
+        };
         let text = if tag == "script" && src.is_empty() {
             dom.text_content(NodeId::from_raw(node_id))
         } else {
             String::new()
         };
         let children = child_node_ids(dom, node_id);
-        Some((tag, script_type, nomodule, src, text, children))
+        Some((tag, script_type, nomodule, src, nonce, text, children))
     })
     .flatten();
-    let Some((tag, script_type, nomodule, src, text, children)) = info else {
+    let Some((tag, script_type, nomodule, src, nonce, text, children)) = info else {
         return;
     };
 
@@ -301,7 +312,9 @@ fn on_node_inserted_inner(scope: &mut v8::PinScope, child_obj: v8::Local<v8::Obj
                     return;
                 }
                 if over_depth {
-                    async_loaders::run_async_classic_script(scope, child_obj, &full_url);
+                    async_loaders::run_async_classic_script(
+                        scope, child_obj, &full_url, true, &nonce,
+                    );
                     return;
                 }
                 {
@@ -323,7 +336,10 @@ fn on_node_inserted_inner(scope: &mut v8::PinScope, child_obj: v8::Local<v8::Obj
                     st.sync_eval_depth = st.sync_eval_depth.saturating_sub(1);
                 }
             } else {
-                async_loaders::run_async_classic_script(scope, child_obj, &full_url);
+                let is_async = html_elements::is_script_async(scope, node_id);
+                async_loaders::run_async_classic_script(
+                    scope, child_obj, &full_url, is_async, &nonce,
+                );
             }
         }
     }
@@ -460,11 +476,12 @@ pub(crate) fn install_post_bootstrap(scope: &mut v8::PinScope) {
     }
 }
 
-/// Capture pristine `Deno.core` ops ahead of `cleanup_bootstrap.js` and
-/// initialize per-isolate SPA loader state (Window realms only).
+/// Capture pristine `Deno.core` ops ahead of native cleanup and initialize
+/// per-isolate SPA loader state (Window realms only).
 pub(crate) fn install(scope: &mut v8::PinScope) {
     let _ = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default);
     WebIdlStore::capture_deno_op(scope, OP_NET_FETCH_SYNC, "op_net_fetch_sync");
+    WebIdlStore::capture_deno_op(scope, OP_FETCH_RESOURCE_ASYNC, "op_fetch_resource_async");
 }
 
 /// Reset transient SPA loader state on warm page reuse (`Page::reset_for_reuse`).
@@ -477,6 +494,8 @@ pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
         st.on_node_inserted_depth = 0;
         st.loaded_stylesheet_links.clear();
     }
+    ordered_queue::reset_ordered_queue(scope);
+    crate::js_runtime::extensions::fetch_ext::reset_sync_fetch_count();
     let global = scope.get_current_context().global(scope);
     delete_private(scope, global, PRIV_CURRENT_SCRIPT);
     if let Some(bo) =
