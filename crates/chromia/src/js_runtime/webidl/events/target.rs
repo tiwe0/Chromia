@@ -9,11 +9,10 @@
 //! (`et.addEventListener("x", () => et)`) are collected normally by V8 GC.
 
 use super::dispatch::et_dispatch_event;
-use super::mark_trusted_cb;
 use crate::js_runtime::webidl::abort;
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, define_on_global, get_opt_bool, get_private, get_prop,
-    require_construct_call, set_private, throw_type_error, to_rust_string, v8_str,
+    InterfaceBuilder, get_opt_bool, get_private, get_prop, require_construct_call, set_private,
+    throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -136,30 +135,9 @@ fn cb_map_delete(scope: &mut v8::PinScope, target: v8::Local<v8::Object>, listen
     }
 }
 
-/// Query `globalThis._chromia._getNodeId(obj)` (falling back to
-/// `__chromia._getNodeId` before `spa_compat_bootstrap.js` mirrors it) to
-/// check whether `obj` is a DOM node with a stable arena `NodeId` (`>= 0`).
+/// Return a DOM node's stable arena `NodeId` directly from native WebIDL.
 pub(super) fn try_dom_node_id(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> Option<u32> {
-    if let Some(id) = crate::js_runtime::webidl::dom::try_node_id(scope, obj.into()) {
-        return Some(id);
-    }
-    let global = scope.get_current_context().global(scope);
-    let mut found: Option<(v8::Local<v8::Object>, v8::Local<v8::Function>)> = None;
-    for key in ["_chromia", "__chromia"] {
-        if let Some(bo_val) = get_prop(scope, global, key)
-            && let Ok(bo) = v8::Local::<v8::Object>::try_from(bo_val)
-            && let Some(fn_val) = get_prop(scope, bo, "_getNodeId")
-            && let Ok(f) = v8::Local::<v8::Function>::try_from(fn_val)
-        {
-            found = Some((bo, f));
-            break;
-        }
-    }
-    let (bo, get_id_fn) = found?;
-    v8::tc_scope!(let tc, scope);
-    let res = get_id_fn.call(tc, bo.into(), &[obj.into()])?;
-    let n = res.int32_value(tc)?;
-    if n >= 0 { Some(n as u32) } else { None }
+    crate::js_runtime::webidl::dom::try_node_id(scope, obj.into())
 }
 
 /// Resolve a valid `EventTarget` receiver to its [`TargetKey`], or `None`
@@ -529,14 +507,6 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     }
 }
 
-fn cancel_all_listeners_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    reset_for_reuse(scope);
-}
-
 fn bind_global_event_target_methods(scope: &mut v8::PinScope) {
     let Some(proto) = WebIdlStore::get_prototype(scope, InterfaceId::EventTarget) else {
         return;
@@ -546,34 +516,6 @@ fn bind_global_event_target_methods(scope: &mut v8::PinScope) {
         if let (Some(k), Some(fn_val)) = (v8_str(scope, method), get_prop(scope, proto, method)) {
             let _ =
                 global.define_own_property(scope, k.into(), fn_val, v8::PropertyAttribute::NONE);
-        }
-    }
-}
-
-fn install_internal_hooks(scope: &mut v8::PinScope) {
-    if let Some(f) = v8::FunctionTemplate::builder(cancel_all_listeners_cb)
-        .length(0)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-        .get_function(scope)
-    {
-        define_on_global(scope, "__cancelAllListeners", f.into());
-    }
-
-    if let Some(f) = v8::FunctionTemplate::builder(mark_trusted_cb)
-        .length(1)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-        .get_function(scope)
-    {
-        let global = scope.get_current_context().global(scope);
-        if let Some(k) = v8_str(scope, "__bo_mark_trusted") {
-            let _ = global.define_own_property(
-                scope,
-                k.into(),
-                f.into(),
-                v8::PropertyAttribute::DONT_ENUM | v8::PropertyAttribute::READ_ONLY,
-            );
         }
     }
 }
@@ -588,6 +530,5 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .finish();
 
     bind_global_event_target_methods(scope);
-    install_internal_hooks(scope);
     WebIdlStore::register_context_hook(scope, bind_global_event_target_methods);
 }

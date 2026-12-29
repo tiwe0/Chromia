@@ -50,21 +50,14 @@ impl SpaWaitOptions {
     }
 }
 
-/// Set or clear `document.currentScript` on `event_loop` using the
-/// cleanup-surviving `globalThis._chromia` handle (falling back to
-/// `globalThis.__chromia` before cleanup).
+/// Set or clear `document.currentScript` natively on `event_loop` via
+/// `BrowserJsRuntime::set_current_script_node` (zero JS globals on `globalThis`).
 ///
 /// Per HTML §4.12.1.1, classic `<script>` execution sets `currentScript` to
 /// the running element wrapper and clears it back to `null` immediately
 /// afterwards; `<script type="module">` keeps `currentScript === null`.
 pub(crate) fn set_current_script(event_loop: &mut BrowserEventLoop, node_id: Option<u32>) {
-    let js = match node_id {
-        Some(id) => format!(
-            "(function(id){{const b=globalThis._chromia||globalThis.__chromia;if(b&&typeof b._setCurrentScript==='function'&&typeof b._wrapNode==='function')b._setCurrentScript(b._wrapNode(id));}})({id});"
-        ),
-        None => "(function(){const b=globalThis._chromia||globalThis.__chromia;if(b&&typeof b._setCurrentScript==='function')b._setCurrentScript(null);})();".to_string(),
-    };
-    let _ = event_loop.execute_script(&js);
+    event_loop.runtime_mut().set_current_script_node(node_id);
 }
 
 /// Evaluate a `<script type="module">` (external or inline) using side-module
@@ -138,18 +131,24 @@ fn check_function_ready(event_loop: &mut BrowserEventLoop, expr: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Read the JS-side pending dynamic `<script>` / module counter tracked by
-/// `dom_bootstrap.js` on `globalThis._chromia.__pendingScripts`.
+/// Read the pending dynamic `<script>` / module counter directly from Rust
+/// `InternalPageState.pending_scripts` (zero JS globals).
 fn js_pending_script_count(event_loop: &mut BrowserEventLoop) -> usize {
-    let js = "(function(){const b=globalThis._chromia;const n=b&&Number(b.__pendingScripts);return Number.isFinite(n)&&n>0?String(Math.trunc(n)):'0';})();";
-    event_loop
-        .execute_script(js)
-        .ok()
-        .and_then(|s| s.trim().parse::<usize>().ok())
-        .unwrap_or(0)
+    event_loop.runtime_mut().pending_scripts()
 }
 
 impl Page {
+    /// Drain any queued CSP violations, dispatch `securitypolicyviolation`
+    /// events on `document` and `window`, and return the captured entries
+    /// purely in Rust (zero JS-visible `__drainCspViolations` global).
+    pub fn drain_csp_violations(
+        &mut self,
+    ) -> Vec<crate::js_runtime::internal_state::CspViolationEntry> {
+        self.event_loop
+            .runtime_mut()
+            .drain_and_dispatch_csp_violations()
+    }
+
     /// Pump the page's event loop until all conditions configured in `opts`
     /// are satisfied or `budget` expires.
     ///
@@ -212,7 +211,11 @@ impl Page {
             }
 
             let rem = budget.saturating_sub(t0.elapsed());
-            if rem.is_zero() {
+            let watcher_fired = watcher.as_ref().is_some_and(V8DeadlineWatcher::was_fired);
+            if watcher_fired {
+                self.event_loop.runtime_mut().set_js_terminated(true);
+            }
+            if rem.is_zero() || watcher_fired || self.event_loop.runtime_mut().is_js_terminated() {
                 if opts.has_explicit_predicate() && (!selector_ok || !fn_ok) {
                     let mut missing = Vec::new();
                     if !selector_ok && let Some(sel) = &opts.wait_for_selector {
@@ -254,9 +257,11 @@ impl Page {
             }
         };
 
-        // Always drop the V8 deadline watcher BEFORE cancelling termination so
-        // the isolate is left clean for subsequent `evaluate()` / `diagnostics()`.
-        drop(watcher);
+        // Always stop & join the V8 deadline watcher BEFORE checking `fired`
+        // and cancelling termination so the isolate is left clean.
+        if watcher.is_some_and(V8DeadlineWatcher::stop_and_was_fired) {
+            self.event_loop.runtime_mut().set_js_terminated(true);
+        }
         self.event_loop.runtime_mut().cancel_terminate_execution();
         outcome
     }

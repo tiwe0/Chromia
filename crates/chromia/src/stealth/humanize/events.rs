@@ -3,12 +3,12 @@
 //! helpers for [`super`].
 
 use super::HumanizeState;
-use crate::js_runtime::webidl::builder::{get_prop, v8_str};
+use crate::js_runtime::webidl::builder::{get_private, get_prop, set_private, v8_str};
 use crate::js_runtime::webidl::events::{dispatch_event_on, mark_event_trusted, new_event};
 use crate::js_runtime::webidl::store::WebIdlStore;
 use deno_core::v8;
 
-pub(super) const TAP_GLOBAL_KEY: &str = "__bo_input_events";
+pub(super) const PRIV_INPUT_EVENTS_TAP: &str = "__chromia_input_events_tap__";
 
 pub(super) fn current_now_ms(scope: &mut v8::PinScope) -> f64 {
     let global = scope.get_current_context().global(scope);
@@ -119,7 +119,7 @@ pub(super) fn get_or_create_tap<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_prop(scope, global, TAP_GLOBAL_KEY)
+    if let Some(existing) = get_private(scope, global, PRIV_INPUT_EVENTS_TAP)
         && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
     {
         return Some(obj);
@@ -134,14 +134,7 @@ pub(super) fn get_or_create_tap<'s>(
         set_i32(scope, counters, ck, 0);
     }
     set_val(scope, tap, "counters", counters.into());
-    if let Some(k) = v8_str(scope, TAP_GLOBAL_KEY) {
-        let _ = global.define_own_property(
-            scope,
-            k.into(),
-            tap.into(),
-            v8::PropertyAttribute::DONT_ENUM,
-        );
-    }
+    set_private(scope, global, PRIV_INPUT_EVENTS_TAP, tap.into());
     Some(tap)
 }
 
@@ -374,19 +367,8 @@ pub(super) fn schedule_bg_timeout(
     cb: v8::Local<v8::Function>,
     delay_ms: f64,
 ) {
-    let global = scope.get_current_context().global(scope);
-    let sched = get_prop(scope, global, "__bgSetTimeout")
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        .or_else(|| {
-            get_prop(scope, global, "setTimeout")
-                .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        });
-    let Some(sched_fn) = sched else {
-        return;
-    };
-    let delay_v = v8::Number::new(scope, delay_ms.max(0.0));
-    v8::tc_scope!(let tc, scope);
-    let _ = sched_fn.call(tc, global.into(), &[cb.into(), delay_v.into()]);
+    let delay = delay_ms.max(0.0).min(i32::MAX as f64) as i32;
+    let _ = crate::js_runtime::webidl::timers::schedule_bg_timeout(scope, cb, delay);
 }
 
 pub(super) fn char_to_code(c: char) -> String {

@@ -46,29 +46,7 @@ pub(super) fn record_script_error(
     };
     let src_label = if source.is_empty() { "inline" } else { source };
     let formatted = format!("{base_msg} @{src_label}:0{stack_part}");
-
-    let global = scope.get_current_context().global(scope);
-    let arr: v8::Local<v8::Array> = match get_prop(scope, global, "__scriptErrors")
-        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-    {
-        Some(a) => a,
-        None => {
-            let fresh = v8::Array::new(scope, 0);
-            if let Some(k) = v8_str(scope, "__scriptErrors") {
-                let _ = global.define_own_property(
-                    scope,
-                    k.into(),
-                    fresh.into(),
-                    v8::PropertyAttribute::DONT_ENUM,
-                );
-            }
-            fresh
-        }
-    };
-    if let Some(msg_v) = v8_str(scope, &formatted) {
-        let len = arr.length();
-        let _ = arr.set_index(scope, len, msg_v.into());
-    }
+    crate::js_runtime::internal_state::push_script_error(scope, formatted);
 }
 
 pub(super) fn fire_script_event(
@@ -81,6 +59,59 @@ pub(super) fn fire_script_event(
     };
     v8::tc_scope!(let tc, scope);
     let _ = events::dispatch_event_on(tc, target, ev);
+}
+
+fn deferred_script_event_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
+        return;
+    };
+    if payload_is_stale(scope, arr, 2) {
+        return;
+    }
+    let Some(target) = arr
+        .get_index(scope, 0)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    else {
+        return;
+    };
+    let ev_type = arr
+        .get_index(scope, 1)
+        .map(|v| v.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+    if !ev_type.is_empty() {
+        fire_script_event(scope, target, &ev_type);
+    }
+}
+
+/// Defer a `<script>` / `<link>` `load` or `error` event onto a ref'd macrotask
+/// (falling back to a microtask in bare isolates without timers) so events
+/// never fire synchronously inside `appendChild` (prevents React Error #327).
+pub(super) fn schedule_script_event(
+    scope: &mut v8::PinScope,
+    target: v8::Local<v8::Object>,
+    ev_type: &str,
+) {
+    let Some(ev_v) = v8_str(scope, ev_type) else {
+        return;
+    };
+    let gen_v: v8::Local<v8::Value> =
+        v8::Number::new(scope, current_generation(scope) as f64).into();
+    let data = v8::Array::new_with_elements(scope, &[target.into(), ev_v.into(), gen_v]);
+    let Some(cb) = v8::Function::builder(deferred_script_event_cb)
+        .length(0)
+        .data(data.into())
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)
+    else {
+        return;
+    };
+    if !crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb) {
+        scope.enqueue_microtask(cb);
+    }
 }
 
 fn set_str_prop(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>, key: &str, val: &str) {
@@ -511,14 +542,14 @@ pub(super) fn run_async_classic_script(
             return;
         }
         adjust_pending_scripts(scope, -1);
-        fire_script_event(scope, script_el, "error");
+        schedule_script_event(scope, script_el, "error");
         return;
     }
 
     // Ordered dynamic script (`script.async === false`): fetch immediately in
     // parallel over HTTP/2, execute strictly in DOM insertion order.
     let Some((slot_id, generation)) = enqueue_ordered_script(scope, script_el, full_url) else {
-        fire_script_event(scope, script_el, "error");
+        schedule_script_event(scope, script_el, "error");
         return;
     };
     let slot_v: v8::Local<v8::Value> = v8::Number::new(scope, slot_id as f64).into();
@@ -544,7 +575,9 @@ pub(super) fn run_async_classic_script(
         let _ = promise.then2(tc, on_res, on_fail);
         return;
     }
-    complete_ordered_script(scope, slot_id, generation, Err(()));
+    if !crate::js_runtime::webidl::timers::schedule_macrotask(scope, on_fail) {
+        scope.enqueue_microtask(on_fail);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -715,5 +748,5 @@ pub(super) fn load_dynamic_stylesheet(
         return;
     }
     adjust_pending_scripts(scope, -1);
-    fire_script_event(scope, link_el, "error");
+    schedule_script_event(scope, link_el, "error");
 }

@@ -81,6 +81,28 @@ pub(super) fn schedule_microtask(
     }
 }
 
+/// Schedule a ref'd native macrotask callback with `data` for
+/// `ResizeObserver` / `IntersectionObserver` initial observation delivery
+/// (matches browser rendering-opportunity cadence so `.observe()` inside a
+/// React `useLayoutEffect` / commit phase never re-enters synchronously in
+/// the same microtask checkpoint and triggers React Error #327).
+/// Falls back to a microtask only in bare V8 isolates without timers.
+pub(super) fn schedule_observer_macrotask(
+    scope: &mut v8::PinScope,
+    cb: impl v8::MapFnTo<v8::FunctionCallback>,
+    data: v8::Local<v8::Value>,
+) {
+    if let Some(func) = v8::Function::builder(cb)
+        .length(0)
+        .data(data)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)
+        && !crate::js_runtime::webidl::timers::schedule_macrotask(scope, func)
+    {
+        scope.enqueue_microtask(func);
+    }
+}
+
 /// Construct a genuine native `DOMRectReadOnly(x, y, width, height)` in the
 /// current realm (falling back to `globalThis.DOMRectReadOnly` if the Wave 2
 /// Geometry template has not been registered yet).
@@ -163,30 +185,10 @@ pub(super) fn read_perf_now(scope: &mut v8::PinScope) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Query `globalThis._chromia._getNodeId(obj)` (falling back to
-/// `__chromia._getNodeId` pre-cleanup) to obtain a DOM node's stable
-/// arena `NodeId` (`>= 0`).
+/// Obtain a DOM node's stable arena `NodeId` (`>= 0`) directly from the
+/// native DOM wrapper private slot.
 pub(super) fn try_dom_node_id(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> Option<i32> {
-    if let Some(id) = crate::js_runtime::webidl::dom::try_node_id(scope, obj.into()) {
-        return Some(id as i32);
-    }
-    let global = scope.get_current_context().global(scope);
-    let mut found: Option<(v8::Local<v8::Object>, v8::Local<v8::Function>)> = None;
-    for key in ["_chromia", "__chromia"] {
-        if let Some(bo_val) = get_prop(scope, global, key)
-            && let Ok(bo) = v8::Local::<v8::Object>::try_from(bo_val)
-            && let Some(fn_val) = get_prop(scope, bo, "_getNodeId")
-            && let Ok(f) = v8::Local::<v8::Function>::try_from(fn_val)
-        {
-            found = Some((bo, f));
-            break;
-        }
-    }
-    let (bo, f) = found?;
-    v8::tc_scope!(let tc, scope);
-    let res = f.call(tc, bo.into(), &[obj.into()])?;
-    let id = res.int32_value(tc)?;
-    if id >= 0 { Some(id) } else { None }
+    crate::js_runtime::webidl::dom::try_node_id(scope, obj.into()).map(|id| id as i32)
 }
 
 /// Walk the Rust `DomState` arena directly via `JsRuntime::op_state_from` to

@@ -368,11 +368,6 @@ async fn wave9_100_cyclic_realms_and_sw_graphs_reclaim_on_gc() {
     let remaining = rt.execute_script(alloc_js, None).expect("alloc 100 realms");
     assert_eq!(remaining, "0", "all 100 detached iframes must unregister");
 
-    rt.execute_script(
-        "if (typeof __resetDomRegistries === 'function') __resetDomRegistries();",
-        None,
-    )
-    .expect("reset dom registries");
     rt.reset_webidl_for_reuse();
     for _ in 0..6 {
         rt.collect_garbage();

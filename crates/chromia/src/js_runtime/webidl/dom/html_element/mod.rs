@@ -606,21 +606,40 @@ fn html_get_offset_parent<'s>(
 
 pub(crate) fn focus_element_common(scope: &mut v8::PinScope, el: v8::Local<v8::Object>, id: u32) {
     DomWrapperCache::ensure(scope);
+    let prev_id = scope
+        .get_slot::<DomWrapperCache>()
+        .and_then(|c| c.active_element);
+    if prev_id == Some(id) {
+        return;
+    }
     if let Some(cache) = scope.get_slot_mut::<DomWrapperCache>() {
         cache.active_element = Some(id);
     }
-    if let Some(ev) = new_event(scope, "focus", false, false) {
+    if let Some(old_id) = prev_id
+        && let Some(old_el) = wrap_node(scope, old_id)
+        && let Some(blur_ev) = new_event(scope, "blur", false, false)
+    {
+        let _ = dispatch_event_on(scope, old_el, blur_ev);
+    }
+    let still_target = scope
+        .get_slot::<DomWrapperCache>()
+        .and_then(|c| c.active_element)
+        == Some(id);
+    if still_target && let Some(ev) = new_event(scope, "focus", false, false) {
         let _ = dispatch_event_on(scope, el, ev);
     }
 }
 
 pub(crate) fn blur_element_common(scope: &mut v8::PinScope, el: v8::Local<v8::Object>, id: u32) {
-    if let Some(cache) = scope.get_slot_mut::<DomWrapperCache>()
+    let was_active = if let Some(cache) = scope.get_slot_mut::<DomWrapperCache>()
         && cache.active_element == Some(id)
     {
         cache.active_element = None;
-    }
-    if let Some(ev) = new_event(scope, "blur", false, false) {
+        true
+    } else {
+        false
+    };
+    if was_active && let Some(ev) = new_event(scope, "blur", false, false) {
         let _ = dispatch_event_on(scope, el, ev);
     }
 }

@@ -14,8 +14,11 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn history_scroll_restoration_getter_setter_and_reset() {
-    assert_eval_json(
-        "<!DOCTYPE html><html><body></body></html>",
+    let mut page = Page::from_html("<!DOCTYPE html><html><body></body></html>", None)
+        .await
+        .unwrap();
+    let before = page_json(
+        &mut page,
         r#"(() => {
             const initial = history.scrollRestoration;
             history.scrollRestoration = 'manual';
@@ -25,26 +28,30 @@ async fn history_scroll_restoration_getter_setter_and_reset() {
             history.scrollRestoration = 'auto';
             const afterAuto = history.scrollRestoration;
             history.scrollRestoration = 'manual';
-            if (globalThis.__resetDomRegistries) globalThis.__resetDomRegistries();
-            const afterReset = history.scrollRestoration;
             const d = Object.getOwnPropertyDescriptor(History.prototype, 'scrollRestoration');
             return JSON.stringify({
-                initial, afterManual, afterInvalid, afterAuto, afterReset,
+                initial, afterManual, afterInvalid, afterAuto,
+                resetHookHidden: !('__resetDomRegistries' in globalThis),
                 getterNative: Boolean(d && d.get.toString().includes('[native code]')),
                 setterNative: Boolean(d && d.set.toString().includes('[native code]')),
             });
         })()"#,
+    );
+    page.event_loop().runtime_mut().reset_webidl_for_reuse();
+    let after_reset = page.evaluate("history.scrollRestoration").unwrap();
+    assert_eq!(
+        before,
         json!({
             "initial": "auto",
             "afterManual": "manual",
             "afterInvalid": "manual",
             "afterAuto": "auto",
-            "afterReset": "auto",
+            "resetHookHidden": true,
             "getterNative": true,
             "setterNative": true,
-        }),
-    )
-    .await;
+        })
+    );
+    assert_eq!(after_reset, "auto");
 }
 
 #[tokio::test]

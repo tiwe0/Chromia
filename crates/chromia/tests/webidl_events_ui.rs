@@ -519,15 +519,15 @@ async fn worker_exposure_child_realms_and_page_trusted_dispatch() {
             const ev1 = new UIEvent('resize', { view: cw });
             const ev2 = new cw.UIEvent('resize', { view: globalThis });
             if (ev1.view !== cw || ev2.view !== globalThis) return 'cross_view';
-            // Trusted event minting via __bo_mark_trusted on native MouseEvent
+            // __bo_mark_trusted must NOT leak onto globalThis; script-created events stay untrusted
+            if ('__bo_mark_trusted' in globalThis) return 'leaked_mark_trusted';
             const et = new EventTarget();
-            let trustedSeen = false;
-            et.addEventListener('click', (e) => { trustedSeen = e.isTrusted && e.clientX === 33; });
+            let untrustedSeen = false;
+            et.addEventListener('click', (e) => { untrustedSeen = e.isTrusted === false && e.clientX === 33; });
             const m = new MouseEvent('click', { clientX: 33 });
             if (m.isTrusted !== false) return 'untrusted_before';
-            __bo_mark_trusted(m);
             et.dispatchEvent(m);
-            if (!trustedSeen) return 'trusted_dispatch';
+            if (!untrustedSeen) return 'untrusted_dispatch';
             return 'ok';
         })()"#,
     );

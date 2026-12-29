@@ -162,16 +162,12 @@ async fn native_humanize_tap_trusted_events_focusin_and_reset_buffer() {
         .unwrap();
     install_native_humanize(&mut page);
 
-    // 1. Synchronous seeding + focus/visibilitychange + non-enumerable tap + no leaked minter
+    // 1. Synchronous seeding + focus/visibilitychange + zero JS internal leaks
     let sync_ok = page
         .evaluate(
             r#"(() => {
                 if ('__bo_mark_trusted' in globalThis) return 'minter_leaked';
-                const desc = Object.getOwnPropertyDescriptor(globalThis, '__bo_input_events');
-                if (!desc || desc.enumerable) return 'tap_enumerable';
-                const tap = globalThis.__bo_input_events;
-                if (!tap || tap.mouse.length < 5 || tap.counters.mouse < 5) return 'tap_empty:' + (tap && tap.mouse.length);
-                if (!Array.isArray(tap._lastPos) || tap._lastPos.length !== 2) return 'no_lastpos';
+                if ('__bo_input_events' in globalThis) return 'tap_leaked';
                 const mm = globalThis.__events.filter(e => e.kind === 'mousemove');
                 const pm = globalThis.__events.filter(e => e.kind === 'pointermove');
                 const fc = globalThis.__events.filter(e => e.kind === 'focus');
@@ -206,15 +202,13 @@ async fn native_humanize_tap_trusted_events_focusin_and_reset_buffer() {
                 if (kd.length < 2 || ku.length < 2) return 'keys:' + kd.length + '/' + ku.length;
                 if (!kd.every(e => e.isTrusted === true) || !ku.every(e => e.isTrusted === true))
                     return 'keys_untrusted';
-                const tap = globalThis.__bo_input_events;
-                if (tap.key.length < 4 || tap.counters.key < 4) return 'tap_keys:' + tap.key.length;
                 return 'ok';
             })()"#,
         )
         .unwrap();
     assert_eq!(key_ok, "ok");
 
-    // 3. `reset_buffer` clears all tap arrays/counters and invalidates pending timers!
+    // 3. `reset_buffer` clears private tap and invalidates pending timers!
     reset_native_humanize(&mut page);
     page.evaluate("globalThis.__events.length = 0;").unwrap();
     for _ in 0..10 {
@@ -227,12 +221,7 @@ async fn native_humanize_tap_trusted_events_focusin_and_reset_buffer() {
     let reset_ok = page
         .evaluate(
             r#"(() => {
-                const tap = globalThis.__bo_input_events;
-                if (tap.mouse.length !== 0 || tap.key.length !== 0 || tap.scroll.length !== 0)
-                    return 'tap_not_empty:' + tap.mouse.length;
-                if (tap.counters.mouse !== 0 || tap.counters.key !== 0 || tap.counters.scroll !== 0)
-                    return 'counters_not_zero';
-                if ('_lastPos' in tap) return 'lastpos_still_set';
+                if ('__bo_input_events' in globalThis) return 'tap_leaked';
                 if (globalThis.__events.length !== 0) return 'stale_timers_fired:' + globalThis.__events.length;
                 return 'ok';
             })()"#,
@@ -275,9 +264,6 @@ async fn native_humanize_tap_trusted_events_focusin_and_reset_buffer() {
                     return 'warm_keys:' + downs.length + '/' + ups.length;
                 if (!globalThis.__warmKeys.every(e => e.trusted === true))
                     return 'warm_untrusted';
-                const tap = globalThis.__bo_input_events;
-                if (!tap || tap.key.length < 4 || tap.counters.key < 4)
-                    return 'warm_tap_keys:' + (tap && tap.key.length);
                 return 'ok';
             })()"#,
         )

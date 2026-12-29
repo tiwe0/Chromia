@@ -10,11 +10,12 @@
 //! - **Zero `RefCell` borrows held across JS**: POD flags (`started`, `closed`)
 //!   are read/mutated inside tight blocks before calling `structuredClone`,
 //!   `setTimeout`, `MessageEvent`, or `dispatchEvent`.
-//! - **Macrotask delivery**: delivers messages via `globalThis.__bgSetTimeout`
-//!   (falling back to `globalThis.setTimeout(..., 0)`), matching Chrome and
-//!   allowing React 18's concurrent scheduler to yield between task slices
-//!   while automatically dropping pending deliveries on warm reuse via
-//!   `__cancelAllTimers`.
+//! - **Macrotask delivery**: delivers messages via ref'd native
+//!   `timers::schedule_macrotask` (pure Rust/`v8::Private`, zero non-standard
+//!   globals), matching Chrome so React 18/19's concurrent scheduler yields
+//!   cleanly between task slices without `run_until_idle` exiting early, while
+//!   automatically dropping pending deliveries on warm reuse via
+//!   `timers::reset_for_reuse`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -118,8 +119,9 @@ fn deliver_port_message_cb<'s>(
     deliver_now(scope, port, data);
 }
 
-/// Schedule macrotask delivery of `data` on `port` via `__bgSetTimeout` /
-/// `setTimeout(..., 0)` so React 18's scheduler yields cleanly between turns.
+/// Schedule ref'd macrotask delivery of `data` on `port` via native
+/// `timers::schedule_macrotask` so React 18/19's concurrent scheduler yields
+/// cleanly between task slices without `run_until_idle` exiting prematurely.
 fn schedule_port_delivery(
     scope: &mut v8::PinScope,
     port: v8::Local<v8::Object>,
@@ -135,19 +137,8 @@ fn schedule_port_delivery(
         return;
     };
 
-    let global = scope.get_current_context().global(scope);
-    let sched = get_prop(scope, global, "__bgSetTimeout")
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        .or_else(|| {
-            get_prop(scope, global, "setTimeout")
-                .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        });
-
-    if let Some(sched_fn) = sched {
-        let zero = v8::Integer::new(scope, 0);
-        let _ = sched_fn.call(scope, global.into(), &[cb.into(), zero.into()]);
-    } else {
-        // Fallback only for bare V8 isolate unit tests without timer_bootstrap.js.
+    if !crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb) {
+        // Fallback only for bare V8 isolate unit tests without native timers.
         deliver_now(scope, port, data);
     }
 }

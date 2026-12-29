@@ -413,19 +413,15 @@ pub(super) fn doc_get_ready_state<'s>(
         }
         return;
     }
-    let global = scope.get_current_context().global(scope);
-    let from_bo = get_prop(scope, global, "_chromia")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|bo| get_prop(scope, bo, "__documentReadyState"))
-        .filter(|v| v.is_string())
-        .and_then(|v| to_rust_string(scope, v));
-    let state = from_bo
-        .or_else(|| {
-            scope
-                .get_slot::<DomWrapperCache>()
-                .and_then(|c| c.ready_state.clone())
-        })
-        .unwrap_or_else(|| "complete".to_string());
+    let state = crate::js_runtime::internal_state::with_internal_state(scope, |s| {
+        s.document_ready_state.clone()
+    })
+    .or_else(|| {
+        scope
+            .get_slot::<DomWrapperCache>()
+            .and_then(|c| c.ready_state.clone())
+    })
+    .unwrap_or_else(|| "complete".to_string());
     if let Some(s) = v8_str(scope, &state) {
         rv.set(s.into());
     }

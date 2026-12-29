@@ -190,7 +190,7 @@ async fn slice_a_window_chain_screen_viewport_barprop_chrome_and_metrics() {
             && chrome.app.getIsInstalled() === false
             && chrome.app.runningState() === 'cannot_run';
 
-        // 5. CSS.supports, SAB COI gate, Error.prepareStackTrace, dialogs, _chromia
+        // 5. CSS.supports, SAB COI gate, Error.prepareStackTrace, dialogs, zero _chromia leak
         const cssOk = CSS[Symbol.toStringTag] === 'CSS'
             && CSS.supports('display', 'grid') === true
             && CSS.supports('display: flex') === true;
@@ -198,9 +198,8 @@ async fn slice_a_window_chain_screen_viewport_barprop_chrome_and_metrics() {
         const stack = new Error('boom').stack;
         const stackOk = stack.includes('Error: boom') && !stack.includes('<bootstrap>') && !stack.includes('deno:');
         const dialogOk = open() === null && confirm('x') === true && prompt('x', 'def') === 'def' && prompt('x') === null && find() === false;
-        const chromiaOk = !Object.keys(window).includes('_chromia')
-            && typeof _chromia === 'object'
-            && Array.isArray(_chromia.__drainCspViolations());
+        const chromiaOk = !('_chromia' in window)
+            && !Object.getOwnPropertyNames(window).includes('_chromia');
 
         return { chainOk, scrOk, vvOk, barsOk, extOk, scrollOk, chromeOk, cssOk, sabHidden, stackOk, dialogOk, chromiaOk };
         "#,
@@ -253,7 +252,7 @@ async fn slice_a_apis_trusted_types_event_counts_notifications_payment_and_async
         let gotErr = null;
         window.addEventListener('error', (e) => { gotErr = e.message; });
         reportError(new Error('reported-err'));
-        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 0));
         let vtRan = false;
         const vt = document.startViewTransition(() => { vtRan = true; });
         await vt.finished;

@@ -13,6 +13,7 @@
 use chromia::dom::Dom;
 use chromia::js_runtime::extensions::console_ext::console_extension;
 use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
+use chromia::js_runtime::internal_state::InternalPageState;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::state::{ConsoleLevel, DomState};
 use chromia::js_runtime::webidl;
@@ -30,6 +31,7 @@ fn make_native_runtime(is_worker: bool) -> JsRuntime {
         let mut borrowed = op_state.borrow_mut();
         borrowed.put(DomState::new(Dom::new()));
         borrowed.put(TimerState::new());
+        borrowed.put(InternalPageState::default());
     }
     let ctx = rt.main_context();
     {
@@ -250,51 +252,50 @@ async fn timers_native_shape_execution_unref_and_warm_reuse() {
                     && Function.prototype.toString.call(d.value) === `function ${k}() { [native code] }`
                     && errName(() => new d.value(() => {})) === 'TypeError';
             });
-            const bgDesc = Object.getOwnPropertyDescriptor(globalThis, '__bgSetTimeout');
-            const cancelDesc = Object.getOwnPropertyDescriptor(globalThis, '__cancelAllTimers');
-
-            // Sample RAF Gaussian cadence jitter (1000 samples)
-            const sampler = globalThis[Symbol.for('__chromia_raf_jitter_ms__')];
-            const samples = [];
-            for (let i = 0; i < 1000; i++) samples.push(sampler());
-            const mean = samples.reduce((a, b) => a + b, 0) / samples.length;
-            const stddev = Math.sqrt(samples.reduce((a, b) => a + (b - mean) ** 2, 0) / samples.length);
-            const min = Math.min(...samples);
-            const max = Math.max(...samples);
-
             return {
                 allMatch,
                 distinctClear: clearTimeout !== clearInterval,
-                bgNonEnum: bgDesc && !bgDesc.enumerable && typeof bgDesc.value === 'function',
-                cancelNonEnum: cancelDesc && !cancelDesc.enumerable && typeof cancelDesc.value === 'function',
+                internalHidden: !('__bgSetTimeout' in globalThis)
+                    && !('__cancelAllTimers' in globalThis)
+                    && !(Symbol.for('__chromia_raf_jitter_ms__') in globalThis),
                 idleCtorNative: Function.prototype.toString.call(IdleDeadline) === 'function IdleDeadline() { [native code] }',
                 idleIllegal: errName(() => new IdleDeadline()),
                 idleBrand: errName(() => IdleDeadline.prototype.timeRemaining.call({})),
                 stNoArg: errName(() => setTimeout()),
                 qmBadArg: errName(() => queueMicrotask(123)),
                 rafBadArg: errName(() => requestAnimationFrame(123)),
-                mean, stddev, min, max,
             };
         })())"#,
     );
     assert_eq!(shape["allMatch"], true);
     assert_eq!(shape["distinctClear"], true);
-    assert_eq!(shape["bgNonEnum"], true);
-    assert_eq!(shape["cancelNonEnum"], true);
+    assert_eq!(shape["internalHidden"], true);
     assert_eq!(shape["idleCtorNative"], true);
     assert_eq!(shape["idleIllegal"], "TypeError");
     assert_eq!(shape["idleBrand"], "TypeError");
     assert_eq!(shape["stNoArg"], "TypeError");
     assert_eq!(shape["qmBadArg"], "TypeError");
     assert_eq!(shape["rafBadArg"], "TypeError");
-    let mean = shape["mean"].as_f64().unwrap();
-    let stddev = shape["stddev"].as_f64().unwrap();
+
+    // Sample RAF Gaussian cadence jitter (1000 samples) natively in Rust
+    let samples: Vec<f64> = {
+        let ctx = rt.main_context();
+        v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
+        (0..1000)
+            .map(|_| webidl::timers::sample_raf_jitter_ms(scope))
+            .collect()
+    };
+    let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+    let stddev =
+        (samples.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / samples.len() as f64).sqrt();
+    let min = samples.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = samples.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     assert!((mean - 16.67).abs() < 0.25, "mean={mean}");
     assert!(stddev > 0.2, "stddev={stddev}");
-    assert!(shape["min"].as_f64().unwrap() >= 1.0);
-    assert!(shape["max"].as_f64().unwrap() < 33.0);
+    assert!(min >= 1.0);
+    assert!(max < 33.0);
 
-    // 2. Delete Deno (simulating post-cleanup_bootstrap.js!) and verify all timers still run
+    // 2. Delete Deno (simulating post-cleanup) and verify all timers still run
     rt.execute_script(
         "<test>",
         r#"
@@ -317,9 +318,9 @@ async fn timers_native_shape_execution_unref_and_warm_reuse() {
         globalThis.__infCount = 0;
         setInterval(() => { globalThis.__infCount++; }, 10);
 
-        // Long timer (>= 2000ms) and __bgSetTimeout must be unref'ed and NOT pin loop
+        // Long timer (>= 2000ms) and native schedule_bg_timeout must be unref'ed and NOT pin loop
         setTimeout(() => __log.push('BAD-60s'), 60000);
-        __bgSetTimeout(() => __log.push('BAD-bg'), 60000);
+        globalThis.__bgCb = () => __log.push('BAD-bg');
 
         // rAF & cancelled rAF
         const badRaf = requestAnimationFrame(() => __log.push('BAD-raf'));
@@ -335,6 +336,17 @@ async fn timers_native_shape_execution_unref_and_warm_reuse() {
         "#,
     )
     .unwrap();
+    {
+        let ctx = rt.main_context();
+        v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
+        let g = scope.get_current_context().global(scope);
+        let k = v8::String::new(scope, "__bgCb").unwrap();
+        let cb = g
+            .get(scope, k.into())
+            .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+            .unwrap();
+        webidl::timers::schedule_bg_timeout(scope, cb, 60_000);
+    }
 
     let start = Instant::now();
     rt.run_event_loop(PollEventLoopOptions::default())
@@ -377,10 +389,14 @@ async fn timers_native_shape_execution_unref_and_warm_reuse() {
         setInterval(() => __postReset.push('iv'), 10);
         requestAnimationFrame(() => __postReset.push('raf'));
         requestIdleCallback(() => __postReset.push('ric'));
-        __cancelAllTimers();
         "#,
     )
     .unwrap();
+    {
+        let ctx = rt.main_context();
+        v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
+        webidl::timers::cancel_all_timers_native(scope);
+    }
     rt.run_event_loop(PollEventLoopOptions::default())
         .await
         .unwrap();
@@ -499,12 +515,15 @@ async fn worker_exposure_child_realm_and_gc_reclamation() {
 #[tokio::test]
 async fn set_interval_throwing_callback_continues_and_cleans_up_on_clear() {
     let mut rt = make_native_runtime(false);
+    // Keep subsequent interval ticks ref'ed so run_event_loop awaits tick 2.
+    rt.op_state()
+        .borrow_mut()
+        .borrow_mut::<InternalPageState>()
+        .keep_long_timers_refed = true;
     rt.execute_script(
         "<test>",
         r#"
         delete globalThis.Deno;
-        // Keep subsequent interval ticks ref'ed so run_event_loop awaits tick 2.
-        globalThis.__keepLongTimersRefed = true;
         globalThis.__throwTicks = 0;
         const iv1 = setInterval(() => {
             globalThis.__throwTicks++;

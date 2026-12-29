@@ -459,10 +459,7 @@ impl BrowserEventLoop {
     /// fresh V8 isolate before realising nothing actually requested a nav.
     pub fn reset_nav_pending(&mut self) {
         self.runtime.reset_nav_pending();
-        let _ = self.runtime.execute_script(
-            "globalThis._chromia && (globalThis._chromia.__pendingNavigation = null);",
-            None,
-        );
+        self.runtime.clear_pending_navigation();
     }
 
     /// Get a mutable reference to the underlying runtime.

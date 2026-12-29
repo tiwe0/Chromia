@@ -380,8 +380,7 @@ async fn wave8_iframe_xo_traps_detach_compaction_and_postmessage_safety() {
         // Mismatched targetOrigin must drop delivery; '*' must deliver with sender's origin
         pmCw.postMessage('spoofed', 'https://spoofed.invalid');
         pmCw.postMessage('allowed', '*');
-        await Promise.resolve();
-        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 0));
         const pmOriginFilterOk = pmCw.__got.length === 1
             && pmCw.__got[0].data === 'allowed'
             && pmCw.__got[0].origin === location.origin;
@@ -521,8 +520,8 @@ async fn wave8_spa_loader_generation_guard_drops_stale_in_flight_script() {
     assert_eq!(msgs[1]["data"], "exact");
     assert_eq!(msgs[1]["origin"], expected_origin);
 
-    // 2. Start a slow async <link rel="stylesheet"> fetch, then immediately invoke
-    // `__resetDomRegistries()` (bumping SpaLoaderState.generation) to simulate warm reuse!
+    // 2. Start a slow async <link rel="stylesheet"> fetch, then immediately reset
+    // WebIDL state (bumping SpaLoaderState.generation) to simulate warm reuse!
     page.evaluate(
         r#"
         window.__staleLoaded = false;
@@ -531,10 +530,10 @@ async fn wave8_spa_loader_generation_guard_drops_stale_in_flight_script() {
         l.href = '/slow.css';
         l.addEventListener('load', () => { window.__staleLoaded = true; });
         document.head.appendChild(l);
-        __resetDomRegistries();
         "#,
     )
-    .expect("start slow css + reset");
+    .expect("start slow css");
+    page.event_loop().runtime_mut().reset_webidl_for_reuse();
 
     // Wait longer than the 120ms server delay so the stale promise settles.
     for _ in 0..8 {
@@ -543,12 +542,14 @@ async fn wave8_spa_loader_generation_guard_drops_stale_in_flight_script() {
             .await;
     }
 
+    let pending = page.event_loop().runtime_mut().pending_scripts();
     let check = page
         .evaluate(
-            "JSON.stringify({ staleLoaded: window.__staleLoaded, color: getComputedStyle(document.getElementById('a')).color, pending: _chromia.__pendingScripts, noIfLeak: !('__ifAppendCount' in window) })",
+            "JSON.stringify({ staleLoaded: window.__staleLoaded, color: getComputedStyle(document.getElementById('a')).color, noIfLeak: !('__ifAppendCount' in window) })",
         )
         .expect("check stale guard");
     let v: Value = serde_json::from_str(&check).expect("json");
+    assert_eq!(pending, 0, "pending scripts must stay 0 after reset");
     assert_eq!(
         v["staleLoaded"], false,
         "stale link load event must not fire after reset: {v:#}"
@@ -557,12 +558,5 @@ async fn wave8_spa_loader_generation_guard_drops_stale_in_flight_script() {
         v["color"], "rgb(1, 2, 3)",
         "stale stylesheet must not be injected after reset: {v:#}"
     );
-    assert_eq!(
-        v["pending"], 0,
-        "pendingScripts must remain 0 after reset: {v:#}"
-    );
-    assert_eq!(
-        v["noIfLeak"], true,
-        "__ifAppendCount must not exist after reset: {v:#}"
-    );
+    assert_eq!(v["noIfLeak"], true, "no __ifAppendCount leak: {v:#}");
 }

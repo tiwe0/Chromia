@@ -22,31 +22,32 @@ async fn idb_hooks_do_not_leak_enumerable_window_properties() {
     .await
     .unwrap();
 
-    // Non-enumerable: must NOT appear in Object.keys(window) or for..in.
+    // Zero-footprint: internal hooks must NOT exist on window at all.
     let leaked_keys = page
         .evaluate(
             r#"(() => {
-                const enumKeys = Object.keys(window);
+                const ownNames = Object.getOwnPropertyNames(window);
                 const forInKeys = [];
                 for (const k in window) forInKeys.push(k);
                 const bad = ['__exportIndexedDB', '__importIndexedDB', '_chromia', '__chromia'];
                 return JSON.stringify({
-                    inObjectKeys: bad.filter((k) => enumKeys.includes(k)),
+                    inOwnNames: bad.filter((k) => ownNames.includes(k)),
                     inForIn: bad.filter((k) => forInKeys.includes(k)),
-                    hasExport: typeof globalThis.__exportIndexedDB === 'function',
-                    hasImport: typeof globalThis.__importIndexedDB === 'function',
-                    descEnum: Object.getOwnPropertyDescriptor(globalThis, '__exportIndexedDB')?.enumerable,
+                    hasExport: '__exportIndexedDB' in globalThis,
+                    hasImport: '__importIndexedDB' in globalThis,
+                    desc: Object.getOwnPropertyDescriptor(globalThis, '__exportIndexedDB') ?? null,
                 });
             })()"#,
         )
         .unwrap();
 
     let v: serde_json::Value = serde_json::from_str(&leaked_keys).unwrap();
-    assert_eq!(v["inObjectKeys"], serde_json::json!([]));
+    assert_eq!(v["inOwnNames"], serde_json::json!([]));
     assert_eq!(v["inForIn"], serde_json::json!([]));
-    assert_eq!(v["hasExport"], true);
-    assert_eq!(v["hasImport"], true);
-    assert_eq!(v["descEnum"], false);
+    assert_eq!(v["hasExport"], false);
+    assert_eq!(v["hasImport"], false);
+    assert!(v["desc"].is_null());
+    assert!(page.event_loop().runtime_mut().export_indexed_db().is_ok());
 }
 
 #[tokio::test]
@@ -70,14 +71,14 @@ async fn set_cookie_proto_name_does_not_pollute_object_prototype() {
     let res = page
         .evaluate(
             r#"JSON.stringify({
-                nullProto: Object.getPrototypeOf(globalThis.__jsCookies) === null,
+                jsCookiesHidden: !('__jsCookies' in globalThis),
                 cookieStr: document.cookie,
                 protoClean: ({}).polluted === undefined,
             })"#,
         )
         .unwrap();
     let v: serde_json::Value = serde_json::from_str(&res).unwrap();
-    assert_eq!(v["nullProto"], true);
+    assert_eq!(v["jsCookiesHidden"], true);
     assert_eq!(v["protoClean"], true);
     assert!(
         v["cookieStr"]
@@ -151,7 +152,7 @@ async fn fetch_response_httponly_cookie_does_not_leak_to_document_cookie() {
                     await fetch('/api/auth');
                     document.getElementById('out').textContent = JSON.stringify({
                         cookie: document.cookie,
-                        nullProto: Object.getPrototypeOf(globalThis.__jsCookies) === null,
+                        jsCookiesHidden: !('__jsCookies' in globalThis),
                     });
                 })();
             </script></body></html>"#,
@@ -186,7 +187,7 @@ async fn fetch_response_httponly_cookie_does_not_leak_to_document_cookie() {
         !js_cookie.contains("http_secret"),
         "HttpOnly cookie from fetch() MUST NOT leak into document.cookie: '{js_cookie}'"
     );
-    assert_eq!(out["nullProto"], true);
+    assert_eq!(out["jsCookiesHidden"], true);
 
     // Outgoing HTTP cookie jar MUST still retain both cookies (including HttpOnly).
     let api_url = Url::parse(&format!("{base_url}/api/auth")).unwrap();

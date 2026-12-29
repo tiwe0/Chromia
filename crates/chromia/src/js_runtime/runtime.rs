@@ -292,7 +292,14 @@ pub fn create_runtime_with_signals(
     let nav_signal = NavSignal::new();
 
     // Insert states into OpState
+    let initial_base_url = options.base_url.as_ref().map(|u| u.as_str().to_string());
     runtime.op_state().borrow_mut().put(state);
+    runtime
+        .op_state()
+        .borrow_mut()
+        .put(crate::js_runtime::internal_state::InternalPageState::new(
+            initial_base_url,
+        ));
     runtime.op_state().borrow_mut().put(TimerState::new());
     runtime.op_state().borrow_mut().put(PerfState::new());
     runtime
@@ -322,26 +329,19 @@ pub fn create_runtime_with_signals(
         runtime.op_state().borrow_mut().put(binding);
     }
 
-    // Capture the GENUINE `Function.prototype.toString` and JS-global-registry
-    // `Symbol.for('__chromia_native__')` (pure V8 API, zero JS eval) before
-    // native WebIDL installation replaces `Function.prototype.toString`.
-    let (orig_fp_tostring, native_tag_sym): (
-        Option<deno_core::v8::Global<deno_core::v8::Function>>,
-        Option<deno_core::v8::Global<deno_core::v8::Symbol>>,
-    ) = {
+    // Capture the GENUINE `Function.prototype.toString` (pure V8 API, zero JS
+    // eval, zero `Symbol.for(...)` leaks) before native WebIDL installation.
+    let orig_fp_tostring: Option<deno_core::v8::Global<deno_core::v8::Function>> = {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
-        let orig = crate::js_runtime::native_fns::capture_original_fp_tostring(scope);
-        let sym = crate::js_runtime::native_fns::get_js_global_symbol(scope, "__chromia_native__")
-            .map(|s| v8::Global::new(scope, s));
-        (orig, sym)
+        crate::js_runtime::native_fns::capture_original_fp_tostring(scope)
     };
 
     // IframeRealmStore: holds child-realm metadata for legacy op callers.
     {
         let mut realm_store = crate::js_runtime::native_fns::IframeRealmStore::new();
         realm_store.orig_fp_tostring = orig_fp_tostring;
-        realm_store.native_tag_sym = native_tag_sym;
+        realm_store.native_tag_sym = None;
         runtime.op_state().borrow_mut().put(realm_store);
     }
 
@@ -439,6 +439,10 @@ pub fn create_worker_runtime(
     });
 
     // Populate minimum states required by the enabled extensions.
+    runtime
+        .op_state()
+        .borrow_mut()
+        .put(crate::js_runtime::internal_state::InternalPageState::default());
     runtime.op_state().borrow_mut().put(TimerState::new());
     runtime.op_state().borrow_mut().put(FetchState::new(None));
     runtime.op_state().borrow_mut().put(CanvasState::new());

@@ -11,7 +11,7 @@
 
 use super::{
     ObserverRegistry, dict_opt_string, get_or_create_private_set, get_private_set, is_dom_element,
-    new_dom_rect_readonly, read_rect_from_target, schedule_microtask, set_objects,
+    new_dom_rect_readonly, read_rect_from_target, schedule_observer_macrotask, set_objects,
 };
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_opt_f64, get_private, require_construct_call, set_private,
@@ -356,7 +356,7 @@ fn ro_observe<'s>(
     }
 
     if should_schedule {
-        schedule_microtask(scope, ro_deliver_microtask_cb, this.into());
+        schedule_observer_macrotask(scope, ro_deliver_microtask_cb, this.into());
     }
 }
 

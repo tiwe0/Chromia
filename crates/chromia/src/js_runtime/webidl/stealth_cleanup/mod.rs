@@ -13,12 +13,9 @@
 //! - Zero per-child-realm `v8::FunctionTemplate` allocations.
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
-use crate::js_runtime::native_fns::{
-    get_js_global_symbol, install_native_fp_tostring_in_current_context,
-};
+use crate::js_runtime::native_fns::install_native_fp_tostring_in_current_context;
 use crate::js_runtime::webidl::builder::{
-    define_on_global, get_private, get_prop, make_resolved_promise, set_private, to_rust_string,
-    v8_str,
+    get_private, get_prop, make_resolved_promise, set_private, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::stealth::{BehaviorProfile, DeviceClass};
@@ -26,23 +23,15 @@ use deno_core::{JsRuntime, v8};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
-const SYM_BEHAVIOR_RAND: &str = "__chromia_behavior_rand__";
-const SYM_KEYSTROKE_SCHEDULE: &str = "__chromia_keystroke_schedule__";
+const PRIV_BEHAVIOR_RAND: &str = "__chromia_behavior_rand__";
+const PRIV_KEYSTROKE_SCHEDULE: &str = "__chromia_keystroke_schedule__";
 
 const PRIV_OP_BEHAVIOR_RANDOM: &str = "__bo_op_behavior_random__";
 const PRIV_BASELINE_KEYS: &str = "__bo_globals_baseline_keys__";
 const PRIV_BASELINE_WIN_ON: &str = "__bo_globals_baseline_win_on__";
 const PRIV_BASELINE_DOC_ON: &str = "__bo_globals_baseline_doc_on__";
 
-const BASELINE_ALWAYS_KEEP: &[&str] = &[
-    "_chromia",
-    "__cookieWrites",
-    "__scriptErrors",
-    "__bo_input_events",
-    "__jsCookies",
-    "__markGlobalsBaseline",
-    "__resetPageGlobals",
-];
+const BASELINE_ALWAYS_KEEP: &[&str] = &[];
 
 const INTERNAL_GLOBALS_TO_PURGE: &[&str] = &[
     "Deno",
@@ -50,8 +39,24 @@ const INTERNAL_GLOBALS_TO_PURGE: &[&str] = &[
     "_maskFunction",
     "_maskAsNative",
     "_nativeTag",
+    "_chromia",
     "__chromia",
     "__bootstrap",
+    "__cookieWrites",
+    "__scriptErrors",
+    "__bo_input_events",
+    "__jsCookies",
+    "__markGlobalsBaseline",
+    "__resetPageGlobals",
+    "__cancelAllListeners",
+    "__resetDomRegistries",
+    "__bgSetTimeout",
+    "__cancelAllTimers",
+    "__exportIndexedDB",
+    "__importIndexedDB",
+    "__drainCspViolations",
+    "__pendingNavigation",
+    "__keepLongTimersRefed",
     "__syncCookiesFromNet",
     "__documentReadyState",
     "__errors",
@@ -72,8 +77,6 @@ struct StealthCleanupState {
     behavior_rand_tmpl: Option<v8::Global<v8::FunctionTemplate>>,
     keystroke_schedule_tmpl: Option<v8::Global<v8::FunctionTemplate>>,
     ios_request_perm_tmpl: Option<v8::Global<v8::FunctionTemplate>>,
-    mark_baseline_tmpl: Option<v8::Global<v8::FunctionTemplate>>,
-    reset_globals_tmpl: Option<v8::Global<v8::FunctionTemplate>>,
     fallback_rng: StdRng,
 }
 
@@ -87,8 +90,6 @@ impl Default for StealthCleanupState {
             behavior_rand_tmpl: None,
             keystroke_schedule_tmpl: None,
             ios_request_perm_tmpl: None,
-            mark_baseline_tmpl: None,
-            reset_globals_tmpl: None,
             fallback_rng: StdRng::seed_from_u64(seed),
         }
     }
@@ -143,11 +144,8 @@ fn get_or_build_tmpl<'s>(
 // Stealth Symbol Slots (`__chromia_behavior_rand__` & `__chromia_keystroke_schedule__`)
 // ---------------------------------------------------------------------------
 
-fn behavior_rand_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
+/// Sample one uniform `[0.0, 1.0)` behavioral RNG draw natively in Rust.
+pub fn sample_behavior_random(scope: &mut v8::PinScope) -> f64 {
     let global = scope.get_current_context().global(scope);
     if let Some(op_fn) = WebIdlStore::get_captured_fn(scope, PRIV_OP_BEHAVIOR_RANDOM) {
         v8::tc_scope!(let tc, scope);
@@ -156,15 +154,20 @@ fn behavior_rand_cb<'s>(
             && n.is_finite()
             && (0.0..1.0).contains(&n)
         {
-            rv.set_double(n);
-            return;
+            return n;
         }
     }
-    let val =
-        WebIdlStore::clone_module_rc::<StealthCleanupState>(scope, StealthCleanupState::default)
-            .map(|rc| rc.borrow_mut().fallback_rng.random::<f64>())
-            .unwrap_or_else(rand::random::<f64>);
-    rv.set_double(val);
+    WebIdlStore::clone_module_rc::<StealthCleanupState>(scope, StealthCleanupState::default)
+        .map(|rc| rc.borrow_mut().fallback_rng.random::<f64>())
+        .unwrap_or_else(rand::random::<f64>)
+}
+
+fn behavior_rand_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    rv.set_double(sample_behavior_random(scope));
 }
 
 fn char_to_code(c: char) -> String {
@@ -244,9 +247,10 @@ fn install_stealth_slots_in_context(scope: &mut v8::PinScope) {
     let _ = install_native_fp_tostring_in_current_context(scope);
     WebIdlStore::capture_deno_op(scope, PRIV_OP_BEHAVIOR_RANDOM, "op_behavior_random");
 
+    // Store stealth behavioral helpers strictly in `v8::Private` slots (zero
+    // `Symbol.for(...)` global registry entries or `globalThis` own symbols).
     let global = scope.get_current_context().global(scope);
-    if let Some(sym) = get_js_global_symbol(scope, SYM_BEHAVIOR_RAND)
-        && global.has_own_property(scope, sym.into()) != Some(true)
+    if get_private(scope, global, PRIV_BEHAVIOR_RAND).is_none()
         && let Some(tmpl) = get_or_build_tmpl(
             scope,
             |s| s.behavior_rand_tmpl.clone(),
@@ -257,16 +261,10 @@ fn install_stealth_slots_in_context(scope: &mut v8::PinScope) {
         )
         && let Some(func) = tmpl.get_function(scope)
     {
-        let _ = global.define_own_property(
-            scope,
-            sym.into(),
-            func.into(),
-            v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
-        );
+        set_private(scope, global, PRIV_BEHAVIOR_RAND, func.into());
     }
 
-    if let Some(sym) = get_js_global_symbol(scope, SYM_KEYSTROKE_SCHEDULE)
-        && global.has_own_property(scope, sym.into()) != Some(true)
+    if get_private(scope, global, PRIV_KEYSTROKE_SCHEDULE).is_none()
         && let Some(tmpl) = get_or_build_tmpl(
             scope,
             |s| s.keystroke_schedule_tmpl.clone(),
@@ -277,12 +275,7 @@ fn install_stealth_slots_in_context(scope: &mut v8::PinScope) {
         )
         && let Some(func) = tmpl.get_function(scope)
     {
-        let _ = global.define_own_property(
-            scope,
-            sym.into(),
-            func.into(),
-            v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
-        );
+        set_private(scope, global, PRIV_KEYSTROKE_SCHEDULE, func.into());
     }
 }
 
@@ -530,55 +523,10 @@ pub fn reset_page_globals(scope: &mut v8::PinScope) -> u32 {
     removed
 }
 
-fn mark_baseline_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    mark_globals_baseline(scope);
-}
-
-fn reset_globals_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    rv.set_uint32(reset_page_globals(scope));
-}
-
-fn ensure_baseline_fns(scope: &mut v8::PinScope) {
+fn ensure_baseline_seeded(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
     let already_seeded = get_private(scope, global, PRIV_BASELINE_KEYS)
         .is_some_and(|v| v8::Local::<v8::Map>::try_from(v).is_ok());
-
-    if let Some(tmpl) = get_or_build_tmpl(
-        scope,
-        |s| s.mark_baseline_tmpl.clone(),
-        |s, g| s.mark_baseline_tmpl = Some(g),
-        mark_baseline_cb,
-        0,
-        "__markGlobalsBaseline",
-    ) && let Some(f) = tmpl.get_function(scope)
-    {
-        if let Some(n) = v8_str(scope, "__markGlobalsBaseline") {
-            f.set_name(n);
-        }
-        define_on_global(scope, "__markGlobalsBaseline", f.into());
-    }
-    if let Some(tmpl) = get_or_build_tmpl(
-        scope,
-        |s| s.reset_globals_tmpl.clone(),
-        |s, g| s.reset_globals_tmpl = Some(g),
-        reset_globals_cb,
-        0,
-        "__resetPageGlobals",
-    ) && let Some(f) = tmpl.get_function(scope)
-    {
-        if let Some(n) = v8_str(scope, "__resetPageGlobals") {
-            f.set_name(n);
-        }
-        define_on_global(scope, "__resetPageGlobals", f.into());
-    }
     if !already_seeded {
         mark_globals_baseline(scope);
     }
@@ -625,7 +573,7 @@ pub fn run_cleanup(scope: &mut v8::PinScope, is_worker: bool) {
         apply_ios_device_event_permissions(scope);
     }
     purge_internal_globals(scope);
-    ensure_baseline_fns(scope);
+    ensure_baseline_seeded(scope);
 }
 
 /// Re-apply profile-conditional device-event permissions and defensive internal

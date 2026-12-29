@@ -9,13 +9,14 @@ use deno_core::v8;
 
 use super::{PRIV_RAF_CBS, PRIV_RIC_CBS, TimerRegistry, define_global_fn, sleep_and_attach};
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, get_or_create_global_private_map, get_prop, throw_type_error,
-    try_get_opt_u32, v8_str,
+    InterfaceBuilder, get_or_create_global_private_map, get_prop, set_private, throw_type_error,
+    try_get_opt_u32,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 const RAF_MEAN_MS: f64 = 16.67;
 const RAF_SIGMA_MS: f64 = 0.5;
+const PRIV_RAF_JITTER_SAMPLER: &str = "__chromia_raf_jitter_ms__";
 
 /// Backing state for native `IdleDeadline` (`didTimeout`, `timeRemaining()`).
 struct IdleDeadlineState {
@@ -68,7 +69,7 @@ fn idle_time_remaining_cb<'s>(
     rv.set_double(remaining_ms);
 }
 
-fn sample_raf_delay_ms(scope: &mut v8::PinScope) -> f64 {
+pub(super) fn sample_raf_delay_ms(scope: &mut v8::PinScope) -> f64 {
     if let Some(rc) = WebIdlStore::clone_module_rc(scope, || TimerRegistry::new(false)) {
         let g = rc.borrow_mut().next_gaussian();
         (RAF_MEAN_MS + g * RAF_SIGMA_MS).max(1.0)
@@ -137,30 +138,15 @@ pub(super) fn install_window_animation_and_idle(scope: &mut v8::PinScope) {
         true,
     );
 
-    // Expose RAF cadence jitter sampler on JS `Symbol.for(...)` so
-    // `chrome_compat.rs::raf_cadence_jitter` can sample 1000 delays cleanly.
-    // Note: use JS `Symbol.for` (not `v8::Symbol::for_global` which is Symbol::ForApi!).
+    // Store the RAF cadence jitter sampler strictly in `v8::Private` (never on
+    // `Symbol.for(...)` or `globalThis`, so zero non-standard symbols leak).
     if let Some(sampler_fn) = v8::Function::builder(raf_jitter_sampler_cb)
         .length(0)
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
     {
         let global = scope.get_current_context().global(scope);
-        if let Some(sym_ctor_val) = get_prop(scope, global, "Symbol")
-            && let Ok(sym_ctor) = v8::Local::<v8::Object>::try_from(sym_ctor_val)
-            && let Some(for_val) = get_prop(scope, sym_ctor, "for")
-            && let Ok(for_fn) = v8::Local::<v8::Function>::try_from(for_val)
-            && let Some(key_str) = v8_str(scope, "__chromia_raf_jitter_ms__")
-            && let Some(sym_val) = for_fn.call(scope, sym_ctor.into(), &[key_str.into()])
-            && let Ok(sym) = v8::Local::<v8::Name>::try_from(sym_val)
-        {
-            let _ = global.define_own_property(
-                scope,
-                sym,
-                sampler_fn.into(),
-                v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
-            );
-        }
+        set_private(scope, global, PRIV_RAF_JITTER_SAMPLER, sampler_fn.into());
     }
 }
 

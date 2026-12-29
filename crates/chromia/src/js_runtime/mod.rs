@@ -3,6 +3,7 @@
 //! MIT/Apache-2.0 licensed. Part of the chromia project.
 
 pub mod extensions;
+pub mod internal_state;
 pub mod module_loader;
 pub mod native_fns;
 pub mod runtime;
@@ -344,12 +345,89 @@ impl BrowserJsRuntime {
     }
 
     /// Snapshot engine-owned globals and `on*` handlers as the warm-reuse
-    /// reset baseline (native equivalent of `globalThis.__markGlobalsBaseline()`).
+    /// reset baseline purely in Rust/`v8::Private`.
     pub fn mark_globals_baseline(&mut self) {
         let __ctx = self.inner.main_context();
         let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         webidl::stealth_cleanup::mark_globals_baseline(scope);
+    }
+
+    /// Delete all page-added globals and restore baseline `on*` handlers purely
+    /// in Rust/`v8::Private`.
+    pub fn reset_page_globals(&mut self) -> u32 {
+        let __ctx = self.inner.main_context();
+        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        webidl::stealth_cleanup::reset_page_globals(scope)
+    }
+
+    /// Set or clear `document.currentScript` natively in Rust without any JS
+    /// bridge on `globalThis`.
+    pub fn set_current_script_node(&mut self, node_id: Option<u32>) {
+        let __ctx = self.inner.main_context();
+        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        let val: v8::Local<v8::Value> =
+            match node_id.and_then(|id| webidl::dom::wrapper::wrap_node(scope, id)) {
+                Some(obj) => obj.into(),
+                None => v8::null(scope).into(),
+            };
+        webidl::dom::spa_loader::set_current_script(scope, val);
+    }
+
+    /// Synchronously transition `document.readyState` through `'interactive'`
+    /// (`readystatechange` + `DOMContentLoaded`) and `'complete'`
+    /// (`readystatechange` + `load`) purely in Rust.
+    pub fn fire_document_lifecycle_events(&mut self) {
+        let __ctx = self.inner.main_context();
+        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        fire_document_lifecycle_in_scope(scope);
+    }
+
+    /// Schedule the document lifecycle transitions (`interactive` ->
+    /// `DOMContentLoaded` -> `complete` -> `load`) on a ref'd 0ms macrotask
+    /// purely in Rust/V8 (zero `_chromia` JS global).
+    pub fn schedule_document_lifecycle_events(&mut self) {
+        let __ctx = self.inner.main_context();
+        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        if let Some(cb) = v8::Function::builder(doc_lifecycle_macrotask_cb)
+            .length(0)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(scope)
+        {
+            let _ = webidl::timers::schedule_macrotask(scope, cb);
+        }
+    }
+
+    /// Sample one Gaussian RAF cadence delay (ms) natively in Rust.
+    pub fn sample_raf_jitter_ms(&mut self) -> f64 {
+        let __ctx = self.inner.main_context();
+        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        webidl::timers::sample_raf_jitter_ms(scope)
+    }
+
+    /// Drain queued Rust CSP violations, dispatch `securitypolicyviolation`
+    /// events into the isolate, and return the captured entries purely in Rust.
+    pub fn drain_and_dispatch_csp_violations(&mut self) -> Vec<internal_state::CspViolationEntry> {
+        {
+            let __ctx = self.inner.main_context();
+            let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+            v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+            webidl::fetch_fn::drain_csp_violations_native(scope);
+        }
+        self.drain_csp_violations()
+    }
+
+    /// Sample one behavioral RNG draw `[0.0, 1.0)` natively in Rust.
+    pub fn sample_behavior_random(&mut self) -> f64 {
+        let __ctx = self.inner.main_context();
+        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        webidl::stealth_cleanup::sample_behavior_random(scope)
     }
 
     /// Lock-free check indicating whether this runtime's bound multi-tab
@@ -525,4 +603,164 @@ impl BrowserJsRuntime {
         let mut state = op_state.borrow_mut();
         extensions::fetch_ext::record_resource_timing(&mut state, timings);
     }
+
+    // -----------------------------------------------------------------------
+    // Pure-Rust InternalPageState accessors (zero JS global exposure)
+    // -----------------------------------------------------------------------
+
+    /// Reset all per-document internal page state buffers/flags for warm reuse.
+    pub fn reset_internal_page_state(&mut self) {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state_mut(
+            &op_state,
+            internal_state::InternalPageState::reset_for_reuse,
+        );
+    }
+
+    pub fn document_ready_state(&mut self) -> String {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state(&op_state, |s| s.document_ready_state.clone())
+            .unwrap_or_else(|| "loading".to_string())
+    }
+
+    pub fn set_document_ready_state(&mut self, state: &str) {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state_mut(&op_state, |s| {
+            s.document_ready_state = state.to_string();
+        });
+    }
+
+    pub fn take_pending_navigation(&mut self) -> Option<internal_state::PendingNavigation> {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state_mut(&op_state, |s| s.pending_navigation.take())
+    }
+
+    pub fn clear_pending_navigation(&mut self) {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state_mut(&op_state, |s| s.pending_navigation = None);
+    }
+
+    pub fn set_pending_navigation(&mut self, nav: internal_state::PendingNavigation) {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state_mut(&op_state, |s| s.pending_navigation = Some(nav));
+    }
+
+    pub fn pending_scripts(&mut self) -> usize {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state(&op_state, |s| s.pending_scripts).unwrap_or(0)
+    }
+
+    pub fn set_pending_scripts(&mut self, count: usize) {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state_mut(&op_state, |s| s.pending_scripts = count);
+    }
+
+    pub fn set_keep_long_timers_refed(&mut self, keep: bool) {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state_mut(&op_state, |s| s.keep_long_timers_refed = keep);
+    }
+
+    pub fn is_js_terminated(&mut self) -> bool {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state(&op_state, |s| s.js_terminated).unwrap_or(false)
+    }
+
+    pub fn set_js_terminated(&mut self, terminated: bool) {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state_mut(&op_state, |s| s.js_terminated = terminated);
+    }
+
+    pub fn set_internal_base_url(&mut self, url: Option<String>) {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state_mut(&op_state, |s| s.base_url = url);
+    }
+
+    pub fn replace_js_cookies(&mut self, cookies: std::collections::HashMap<String, String>) {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state_mut(&op_state, |s| s.replace_js_cookies(cookies));
+    }
+
+    pub fn js_cookies_snapshot(&mut self) -> std::collections::BTreeMap<String, String> {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state(&op_state, |s| s.js_cookies.clone()).unwrap_or_default()
+    }
+
+    pub fn push_script_error(&mut self, err: String) {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state_mut(&op_state, |s| s.push_script_error(err));
+    }
+
+    pub fn script_errors_snapshot(&mut self) -> Vec<String> {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state(&op_state, |s| s.script_errors.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn fetch_log_snapshot(&mut self) -> Vec<internal_state::InternalFetchLogEntry> {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state(&op_state, |s| s.fetch_log.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn cookie_writes_snapshot(&mut self) -> Vec<internal_state::CookieWriteEntry> {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state(&op_state, |s| s.cookie_writes.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn drain_csp_violations(&mut self) -> Vec<internal_state::CspViolationEntry> {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state_mut(
+            &op_state,
+            internal_state::InternalPageState::drain_csp_violations,
+        )
+    }
+
+    pub fn harvest_kpsdk_headers(&mut self) -> std::collections::HashMap<String, String> {
+        let op_state = self.inner.op_state();
+        internal_state::with_op_state(
+            &op_state,
+            internal_state::InternalPageState::harvest_kpsdk_headers,
+        )
+        .unwrap_or_default()
+    }
+}
+
+fn dispatch_trusted_lifecycle_event(
+    scope: &mut v8::PinScope,
+    target: v8::Local<v8::Object>,
+    ev_type: &str,
+    bubbles: bool,
+) {
+    if let Some(ev) = webidl::events::new_event(scope, ev_type, bubbles, false) {
+        let _ = webidl::events::mark_event_trusted(scope, ev.into());
+        let _ = webidl::events::dispatch_event_on(scope, target, ev);
+    }
+}
+
+fn fire_document_lifecycle_in_scope(scope: &mut v8::PinScope) {
+    let global = scope.get_current_context().global(scope);
+    let doc_opt = webidl::builder::get_prop(scope, global, "document")
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
+
+    internal_state::set_document_ready_state(scope, "interactive");
+    if let Some(doc) = doc_opt {
+        dispatch_trusted_lifecycle_event(scope, doc, "readystatechange", false);
+        dispatch_trusted_lifecycle_event(scope, doc, "DOMContentLoaded", true);
+    }
+    dispatch_trusted_lifecycle_event(scope, global, "DOMContentLoaded", true);
+
+    internal_state::set_document_ready_state(scope, "complete");
+    if let Some(doc) = doc_opt {
+        dispatch_trusted_lifecycle_event(scope, doc, "readystatechange", false);
+    }
+    dispatch_trusted_lifecycle_event(scope, global, "load", false);
+}
+
+fn doc_lifecycle_macrotask_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    fire_document_lifecycle_in_scope(scope);
 }

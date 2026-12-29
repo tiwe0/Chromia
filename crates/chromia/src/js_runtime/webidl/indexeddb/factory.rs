@@ -1,7 +1,7 @@
 //! Native V8 `IDBFactory` (`InterfaceId::IdbFactory`), `globalThis.indexedDB`
 //! accessor, and non-enumerable `__exportIndexedDB` / `__importIndexedDB` hooks.
 
-use deno_core::{JsRuntime, v8};
+use deno_core::v8;
 
 use super::database::{clear_versionchange_link, new_database};
 use super::key::v8_to_idb_key;
@@ -9,15 +9,13 @@ use super::request::{
     IdbRequestState, PRIV_REQ_RESULT, PRIV_REQ_TX, PendingOp, ReadyState, deliver_error_now,
     new_request, new_version_change_event,
 };
-use super::state::{
-    DatabaseData, MAX_DATABASES, export_state, import_state, with_idb, with_idb_mut,
-};
+use super::state::{DatabaseData, MAX_DATABASES, with_idb, with_idb_mut};
 use super::transaction::{
     complete_transaction_now, is_tx_aborted, new_versionchange_tx, tx_has_pending,
 };
 use super::value_codec::{dispatch_trusted_event, schedule_microtask};
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, delete_private, get_private, get_prop, make_resolved_promise, set_private,
+    InterfaceBuilder, delete_private, get_private, make_resolved_promise, set_private,
     throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::events::dispatch_event_on;
@@ -376,59 +374,9 @@ fn global_get_indexeddb<'s>(
     }
 }
 
-fn export_idb_hook_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let snap = {
-        let op_state_rc = JsRuntime::op_state_from(scope);
-        let op_state = op_state_rc.borrow();
-        export_state(&op_state)
-    };
-    let json = serde_json::to_string(&snap)
-        .unwrap_or_else(|_| "{\"version\":1,\"databases\":[]}".to_string());
-    if let Some(s) = v8_str(scope, &json) {
-        rv.set(s.into());
-    }
-}
-
-fn import_idb_hook_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let arg = args.get(0);
-    let parsed: Option<serde_json::Value> = if arg.is_string() {
-        let raw = arg.to_rust_string_lossy(scope);
-        if raw.trim().is_empty() {
-            Some(serde_json::json!({ "version": 1, "databases": [] }))
-        } else {
-            serde_json::from_str(&raw).ok()
-        }
-    } else if arg.is_object() {
-        v8::tc_scope!(let tc, scope);
-        v8::json::stringify(tc, arg)
-            .filter(|_| !tc.has_caught())
-            .and_then(|s| serde_json::from_str(&s.to_rust_string_lossy(tc)).ok())
-    } else {
-        None
-    };
-
-    let Some(val) = parsed else {
-        rv.set_bool(false);
-        return;
-    };
-    let ok = {
-        let op_state_rc = JsRuntime::op_state_from(scope);
-        let mut op_state = op_state_rc.borrow_mut();
-        import_state(&mut op_state, &val).is_ok()
-    };
-    rv.set_bool(ok);
-}
-
-/// Install `globalThis.indexedDB` accessor and non-enumerable
-/// `__exportIndexedDB` / `__importIndexedDB` hooks into the current realm.
+/// Install `globalThis.indexedDB` accessor into the current realm.
+/// IndexedDB export/import runs purely in Rust via `indexeddb::{export_state, import_state}`
+/// with zero JS-visible `__exportIndexedDB` / `__importIndexedDB` globals.
 pub(super) fn install_realm_globals(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
     if let (Some(key), Some(getter)) = (
@@ -446,46 +394,6 @@ pub(super) fn install_realm_globals(scope: &mut v8::PinScope) {
         desc.set_enumerable(true);
         desc.set_configurable(true);
         let _ = global.define_property(scope, key.into(), &desc);
-    }
-
-    let bo_obj =
-        get_prop(scope, global, "_chromia").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
-
-    if let (Some(ek), Some(efn)) = (
-        v8_str(scope, "__exportIndexedDB"),
-        v8::Function::builder(export_idb_hook_cb)
-            .length(0)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-    ) {
-        efn.set_name(ek);
-        let _ = global.define_own_property(
-            scope,
-            ek.into(),
-            efn.into(),
-            v8::PropertyAttribute::DONT_ENUM,
-        );
-        if let Some(bo) = bo_obj {
-            let _ = bo.set(scope, ek.into(), efn.into());
-        }
-    }
-    if let (Some(ik), Some(ifn)) = (
-        v8_str(scope, "__importIndexedDB"),
-        v8::Function::builder(import_idb_hook_cb)
-            .length(1)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-    ) {
-        ifn.set_name(ik);
-        let _ = global.define_own_property(
-            scope,
-            ik.into(),
-            ifn.into(),
-            v8::PropertyAttribute::DONT_ENUM,
-        );
-        if let Some(bo) = bo_obj {
-            let _ = bo.set(scope, ik.into(), ifn.into());
-        }
     }
 }
 

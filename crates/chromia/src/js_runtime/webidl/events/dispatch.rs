@@ -12,7 +12,7 @@ use super::target::{
 };
 use super::{EventState, PRIV_EV_CURRENT_TARGET, PRIV_EV_PATH, PRIV_EV_TARGET};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_prop, set_private, throw_dom_exception, throw_type_error, v8_str,
+    delete_private, get_prop, set_private, throw_dom_exception, throw_type_error,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -24,15 +24,7 @@ fn report_listener_exception(scope: &mut v8::PinScope, exc: v8::Local<v8::Value>
         .to_string(scope)
         .map(|s| s.to_rust_string_lossy(scope))
         .unwrap_or_else(|| "Uncaught event listener error".to_string());
-    let global = scope.get_current_context().global(scope);
-    if let Some(errs_val) = get_prop(scope, global, "__scriptErrors")
-        && let Ok(arr) = v8::Local::<v8::Array>::try_from(errs_val)
-    {
-        let idx = arr.length();
-        if let Some(s) = v8_str(scope, &msg) {
-            arr.set_index(scope, idx, s.into());
-        }
-    }
+    crate::js_runtime::internal_state::push_script_error(scope, msg);
 }
 
 fn fire_listeners_on(
@@ -199,6 +191,29 @@ pub fn dispatch_event_on(
         st.dispatching = false;
         !st.default_prevented
     };
+    if not_canceled {
+        let global = scope.get_current_context().global(scope);
+        if target == global && event_type == "unhandledrejection" {
+            let reason = get_prop(scope, event_obj, "reason")
+                .and_then(|v| v.to_string(scope))
+                .map(|s| s.to_rust_string_lossy(scope))
+                .unwrap_or_default();
+            let trimmed: String = reason.chars().take(200).collect();
+            crate::js_runtime::internal_state::push_script_error(
+                scope,
+                format!("REJECT:{trimmed}"),
+            );
+        } else if target == global && event_type == "error" {
+            let msg = get_prop(scope, event_obj, "message")
+                .and_then(|v| v.to_string(scope))
+                .map(|s| s.to_rust_string_lossy(scope))
+                .unwrap_or_default();
+            if !msg.is_empty() {
+                let trimmed: String = msg.chars().take(400).collect();
+                crate::js_runtime::internal_state::push_script_error(scope, trimmed);
+            }
+        }
+    }
     Some(not_canceled)
 }
 

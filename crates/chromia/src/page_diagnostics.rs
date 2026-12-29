@@ -2,17 +2,17 @@
 //!
 //! Collects non-destructive developer telemetry from a live [`Page`]:
 //! - retained console logs (page-load scripts + `evaluate()` calls, bounded)
-//! - JavaScript exceptions & unhandled promise rejections (filtering internal
-//!   `[INSTRUMENT]` cookie-getter probes)
-//! - deduplicated `fetch()` / `XMLHttpRequest` log with duration enrichment
-//! - `document.cookie` write trace
+//! - JavaScript exceptions & unhandled promise rejections (pure-Rust `OpState` +
+//!   `InternalPageState`, zero JS globals!)
+//! - `fetch()` / `XMLHttpRequest` log directly from Rust `InternalPageState`
+//! - `document.cookie` write trace directly from Rust `InternalPageState`
 //! - DOM arena statistics (`element_count`, `script_count`, `iframe_count`,
 //!   `html_bytes`, `text_bytes`)
 //! - CSSOM / screen viewport metrics
 //! - bounded non-zero element layout bounding boxes for wireframe overlays
 //!
 //! Gated behind `#[cfg(feature = "debug")]` so default production builds incur
-//! zero overhead. Never defines enumerable properties on `window`/`globalThis`.
+//! zero overhead. Never defines any properties on `window`/`globalThis`.
 
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
@@ -102,17 +102,9 @@ pub struct DiagnosticsSnapshot {
     pub layout_boxes: Vec<LayoutBoxEntry>,
 }
 
-/// Deserialization envelope returned by the anonymous JS collector IIFE.
+/// Deserialization envelope returned by the anonymous viewport/layout IIFE.
 #[derive(Debug, Default, Deserialize)]
-struct JsDiagnosticsPayload {
-    #[serde(default)]
-    ready_state: String,
-    #[serde(default)]
-    script_errors: Vec<String>,
-    #[serde(default)]
-    cookie_writes: Vec<String>,
-    #[serde(default)]
-    fetch_log: Vec<FetchLogEntry>,
+struct JsViewportLayoutPayload {
     #[serde(default)]
     viewport: ViewportDiagnostics,
     #[serde(default)]
@@ -168,119 +160,14 @@ fn count_dom_elements(dom: &Dom) -> (usize, usize, usize) {
     (elements, scripts, iframes)
 }
 
-/// Build the anonymous IIFE that reads runtime telemetry without defining any
-/// properties on `window` or `globalThis`.
+/// Build the anonymous IIFE that collects live viewport geometry and bounded
+/// element layout boxes without touching or defining any non-standard globals.
 fn build_collector_script(max_boxes: usize) -> String {
     format!(
         r#"(function(maxBoxes) {{
     const g = globalThis;
     const w = (g.window && g.window !== g) ? g.window : g;
     const d = g.document;
-    const readyState = (d && typeof d.readyState === 'string') ? d.readyState : 'loading';
-
-    // Filter out internal `[INSTRUMENT]` probes (e.g. GET document.cookie)
-    // so `script_errors` holds real JS exceptions and promise rejections.
-    const rawErrors = Array.isArray(w.__scriptErrors) ? w.__scriptErrors : [];
-    const scriptErrors = [];
-    for (let i = 0; i < rawErrors.length; i++) {{
-        const s = String(rawErrors[i]);
-        if (s.startsWith('[INSTRUMENT]')) continue;
-        scriptErrors.push(s);
-    }}
-    const cappedErrors = scriptErrors.length > 200 ? scriptErrors.slice(-200) : scriptErrors;
-
-    const rawCookieWrites = Array.isArray(w.__cookieWrites) ? w.__cookieWrites : [];
-    const cookieWrites = rawCookieWrites.slice(-100).map((v) => String(v));
-
-    // Deduplicate paired outer (page.rs wrapper) + inner (fetch_bootstrap.js)
-    // records for the same fetch() call and enrich duration_ms from perf entries.
-    const bo = g._chromia;
-    const rawFetch = (bo && Array.isArray(bo.__fetchLog)) ? bo.__fetchLog : [];
-    const perfEntries = (bo && Array.isArray(bo.__perfResourceEntries)) ? bo.__perfResourceEntries : [];
-    const perfByUrl = new Map();
-    for (let i = 0; i < perfEntries.length; i++) {{
-        const p = perfEntries[i];
-        if (!p || typeof p.url !== 'string') continue;
-        if (typeof p.duration !== 'number' || !Number.isFinite(p.duration)) continue;
-        let q = perfByUrl.get(p.url);
-        if (!q) {{ q = []; perfByUrl.set(p.url, q); }}
-        q.push(p.duration);
-    }}
-
-    const fetchLog = [];
-    for (let i = 0; i < rawFetch.length; i++) {{
-        const e = rawFetch[i];
-        if (!e || typeof e !== 'object') continue;
-        const hasWrapperField = Object.prototype.hasOwnProperty.call(e, 'hasBody');
-        const method = String(e.method || 'GET').toUpperCase();
-        const url = String(e.url || '');
-        const statusNum = (typeof e.status === 'number' && Number.isFinite(e.status) && e.status > 0)
-            ? Math.trunc(e.status)
-            : null;
-        const errorStr = (e.error != null && String(e.error).length > 0) ? String(e.error) : null;
-
-        if (!hasWrapperField && fetchLog.length > 0) {{
-            let matched = false;
-            for (let j = fetchLog.length - 1; j >= Math.max(0, fetchLog.length - 8); j--) {{
-                const prev = fetchLog[j];
-                const sameUrl = prev.url === url
-                    || (prev.url.length === 200 && url.startsWith(prev.url));
-                if (prev._fromWrapper && prev.source === 'fetch' && !prev._deduped
-                    && prev.method === method && sameUrl && prev.status === statusNum) {{
-                    prev._deduped = true;
-                    if (url.length > prev.url.length) prev.url = url;
-                    if (!prev.error && errorStr) prev.error = errorStr;
-                    if (prev.duration_ms === null) {{
-                        const q = perfByUrl.get(url);
-                        if (q && q.length > 0) {{
-                            prev.duration_ms = Math.round(q.shift() * 100) / 100;
-                        }}
-                    }}
-                    matched = true;
-                    break;
-                }}
-            }}
-            if (matched) continue;
-        }}
-
-        const source = Object.prototype.hasOwnProperty.call(e, 'sync') ? 'xhr' : 'fetch';
-        let durationMs = (typeof e.duration_ms === 'number' && Number.isFinite(e.duration_ms))
-            ? e.duration_ms
-            : null;
-        if (durationMs === null && source === 'fetch') {{
-            const q = perfByUrl.get(url);
-            if (q && q.length > 0) {{
-                durationMs = Math.round(q.shift() * 100) / 100;
-            }}
-        }}
-        const ok = statusNum !== null
-            ? (statusNum >= 200 && statusNum < 300)
-            : (errorStr !== null ? false : null);
-
-        fetchLog.push({{
-            method,
-            url,
-            status: statusNum,
-            ok,
-            has_body: Boolean(e.hasBody),
-            duration_ms: durationMs,
-            error: errorStr,
-            source,
-            _fromWrapper: hasWrapperField,
-            _deduped: false,
-        }});
-    }}
-    const cappedFetch = (fetchLog.length > 500 ? fetchLog.slice(-500) : fetchLog).map((f) => ({{
-        method: f.method,
-        url: f.url,
-        status: f.status,
-        ok: f.ok,
-        has_body: f.has_body,
-        duration_ms: f.duration_ms,
-        error: f.error,
-        source: f.source,
-    }}));
-
     const de = d && d.documentElement;
     const scr = w.screen || {{}};
     const viewport = {{
@@ -342,10 +229,6 @@ fn build_collector_script(max_boxes: usize) -> String {
     }}
 
     return JSON.stringify({{
-        ready_state: readyState,
-        script_errors: cappedErrors,
-        cookie_writes: cookieWrites,
-        fetch_log: cappedFetch,
         viewport,
         layout_boxes: layoutBoxes,
     }});
@@ -358,8 +241,9 @@ impl Page {
     /// page (console logs, JS errors, fetch/XHR requests, cookie writes, DOM
     /// stats, viewport metrics, and bounded layout boxes).
     ///
-    /// Available only when built with `--features debug`. Does not leak any
-    /// enumerable properties onto `window` or `globalThis`.
+    /// Available only when built with `--features debug`. Reads telemetry
+    /// purely from Rust `OpState` / `InternalPageState` and never defines any
+    /// non-standard properties on `window` or `globalThis`.
     pub fn diagnostics(&mut self, max_layout_boxes: usize) -> DiagnosticsSnapshot {
         let cap = max_layout_boxes.min(MAX_LAYOUT_BOXES);
 
@@ -385,26 +269,68 @@ impl Page {
             (console_logs, rust_errors, elements, scripts, iframes)
         };
 
+        // Snapshot pure-Rust internal telemetry (readyState, script errors,
+        // fetch/XHR log, cookie writes) without touching JS globals.
+        let rt = self.event_loop.runtime_mut();
+        let ready_state = {
+            let rs = rt.document_ready_state();
+            if rs.is_empty() {
+                "loading".to_string()
+            } else {
+                rs
+            }
+        };
+        let internal_errors = rt.script_errors_snapshot();
+        let cookie_writes: Vec<String> = rt
+            .cookie_writes_snapshot()
+            .into_iter()
+            .rev()
+            .take(100)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|c| c.value)
+            .collect();
+        let fetch_log: Vec<FetchLogEntry> = rt
+            .fetch_log_snapshot()
+            .into_iter()
+            .rev()
+            .take(500)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|e| FetchLogEntry {
+                method: e.method,
+                url: e.url,
+                status: e.status,
+                ok: e.ok,
+                has_body: e.has_body,
+                duration_ms: e.duration_ms,
+                error: e.error,
+                source: Some(e.source),
+            })
+            .collect();
+
         let title = self.title();
         let html = self.content();
         let text = self.text_content();
         let verdict_enum = crate::classify::engine_classify(&html).verdict;
 
-        // Collect runtime JS telemetry via an anonymous IIFE (zero global mutations).
+        // Collect viewport & layout boxes via a side-effect-free anonymous IIFE.
         let collector_js = build_collector_script(cap);
-        let js_payload: JsDiagnosticsPayload = self
+        let js_payload: JsViewportLayoutPayload = self
             .event_loop
             .execute_script(&collector_js)
             .ok()
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default();
 
-        // Merge Rust-captured top-level script errors with JS-captured errors,
-        // preserving order and capping total count at MAX_SCRIPT_ERROR_HISTORY.
+        // Merge Rust-captured top-level script errors with runtime listener/CSP
+        // errors, preserving order and capping total count.
         let mut script_errors = Vec::with_capacity(
-            (rust_errors.len() + js_payload.script_errors.len()).min(MAX_SCRIPT_ERROR_HISTORY),
+            (rust_errors.len() + internal_errors.len()).min(MAX_SCRIPT_ERROR_HISTORY),
         );
-        for err in rust_errors.into_iter().chain(js_payload.script_errors) {
+        for err in rust_errors.into_iter().chain(internal_errors) {
             if !script_errors.contains(&err) {
                 script_errors.push(err);
             }
@@ -414,12 +340,6 @@ impl Page {
             script_errors.drain(..drain_count);
         }
 
-        let ready_state = if js_payload.ready_state.is_empty() {
-            "loading".to_string()
-        } else {
-            js_payload.ready_state
-        };
-
         DiagnosticsSnapshot {
             url: self.url.clone(),
             title,
@@ -428,8 +348,8 @@ impl Page {
             is_challenge: verdict_enum.is_challenge(),
             console_logs,
             script_errors,
-            fetch_log: js_payload.fetch_log,
-            cookie_writes: js_payload.cookie_writes,
+            fetch_log,
+            cookie_writes,
             dom_stats: DomStats {
                 element_count,
                 script_count,

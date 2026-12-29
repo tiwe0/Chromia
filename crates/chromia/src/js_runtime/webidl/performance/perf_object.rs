@@ -303,20 +303,7 @@ pub(crate) fn delete_detail(
 }
 
 pub(crate) fn clear_js_perf_resource_entries(scope: &mut v8::PinScope) {
-    let global = scope.get_current_context().global(scope);
-    let Some(bo_val) = get_prop(scope, global, "_chromia") else {
-        return;
-    };
-    let Ok(bo_obj) = v8::Local::<v8::Object>::try_from(bo_val) else {
-        return;
-    };
-    if let Some(arr_val) = get_prop(scope, bo_obj, "__perfResourceEntries")
-        && let Ok(arr) = v8::Local::<v8::Array>::try_from(arr_val)
-        && let Some(k) = v8_str(scope, "length")
-    {
-        let z = v8::Integer::new(scope, 0);
-        arr.set(scope, k.into(), z.into());
-    }
+    crate::js_runtime::internal_state::clear_perf_resource_entries(scope);
 }
 
 pub(crate) fn now_for_perf(scope: &mut v8::PinScope, perf_obj: v8::Local<v8::Object>) -> f64 {

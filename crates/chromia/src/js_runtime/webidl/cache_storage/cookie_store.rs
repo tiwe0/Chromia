@@ -5,13 +5,13 @@
 //! getters, or invalid cookie options (never throwing synchronously).
 
 use super::cookie_event::{
-    CookieItem, cookie_item_to_v8, current_page_url, dispatch_cookie_change,
-    get_or_create_js_cookies, persist_cookie_to_net, read_all_cookies,
+    CookieItem, cookie_item_to_v8, current_page_url, dispatch_cookie_change, persist_cookie_to_net,
+    read_all_cookies,
 };
 use super::{make_rejected_type_error, make_rejected_with};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, delete_private, get_private, make_resolved_promise, set_private,
-    throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str,
+    throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -524,14 +524,10 @@ fn cs_set<'s>(
         partitioned: parsed.partitioned,
     };
 
-    if let Some(map) = get_or_create_js_cookies(scope)
-        && let Some(k) = v8_str(scope, &parsed.name)
-    {
-        if expired {
-            let _ = map.delete(scope, k.into());
-        } else if let Some(v) = v8_str(scope, &parsed.value) {
-            let _ = map.set(scope, k.into(), v.into());
-        }
+    if expired {
+        crate::js_runtime::internal_state::delete_js_cookie(scope, &parsed.name);
+    } else {
+        crate::js_runtime::internal_state::set_js_cookie(scope, &parsed.name, &parsed.value);
     }
     let mut raw = if expired {
         format!("{}=; Path={}; Max-Age=0", parsed.name, parsed.path)
@@ -610,11 +606,7 @@ fn cs_delete<'s>(
         return;
     }
     let prev = read_all_cookies(scope).into_iter().find(|c| c.name == name);
-    if let Some(map) = get_or_create_js_cookies(scope)
-        && let Some(k) = v8_str(scope, &name)
-    {
-        let _ = map.delete(scope, k.into());
-    }
+    crate::js_runtime::internal_state::delete_js_cookie(scope, &name);
     let mut raw = format!("{name}=; Path={path}; Max-Age=0");
     if let Some(ref d) = validated_domain {
         raw.push_str(&format!("; Domain={d}"));

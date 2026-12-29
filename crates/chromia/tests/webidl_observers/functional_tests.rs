@@ -197,15 +197,14 @@ async fn resize_observer_native_entries_frozen_box_sizes_and_lifecycle() {
         // Unobserving `b` before microtask must cancel `b` while keeping `a`.
         ro.unobserve(b);
 
-        await Promise.resolve();
-        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 0));
 
-        // disconnect() cancels pending microtask delivery.
+        // disconnect() cancels pending macrotask delivery.
         let afterDisconnect = 0;
         const ro2 = new ResizeObserver(() => { afterDisconnect++; });
         ro2.observe(a);
         ro2.disconnect();
-        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 0));
 
         return { errs, delivered, afterDisconnect };
         "#,
@@ -284,14 +283,13 @@ async fn intersection_observer_margins_thresholds_entries_and_lifecycle() {
         io.unobserve(other);
         const syncTake = io.takeRecords().length;
 
-        await Promise.resolve();
-        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 0));
 
         let afterDisconnect = 0;
         const io2 = new IntersectionObserver(() => { afterDisconnect++; });
         io2.observe(target);
         io2.disconnect();
-        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 0));
 
         return {
             errs,

@@ -22,30 +22,8 @@ use crate::js_runtime::webidl::range::get_window_selection;
 use deno_core::v8;
 
 // ---------------------------------------------------------------------------
-// `document.cookie` (synced with `globalThis.__jsCookies` + `op_cookie_set_sync`)
+// `document.cookie` (backed by pure-Rust `InternalPageState` + `net::cookies`)
 // ---------------------------------------------------------------------------
-
-fn get_or_create_js_cookies<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_prop(scope, global, "__jsCookies")
-        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
-    {
-        return Some(obj);
-    }
-    let null_proto = v8::null(scope);
-    let fresh = v8::Object::with_prototype_and_properties(scope, null_proto.into(), &[], &[]);
-    if let Some(k) = v8_str(scope, "__jsCookies") {
-        let _ = global.define_own_property(
-            scope,
-            k.into(),
-            fresh.into(),
-            v8::PropertyAttribute::DONT_ENUM,
-        );
-    }
-    Some(fresh)
-}
 
 pub(super) fn doc_get_cookie<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -55,28 +33,8 @@ pub(super) fn doc_get_cookie<'s>(
     if require_doc_id(scope, args.this()).is_none() {
         return;
     }
-    let Some(map) = get_or_create_js_cookies(scope) else {
-        if let Some(s) = v8_str(scope, "") {
-            rv.set(s.into());
-        }
-        return;
-    };
-    let mut pairs = Vec::new();
-    if let Some(names) = map.get_own_property_names(scope, v8::GetPropertyNamesArgs::default()) {
-        for i in 0..names.length() {
-            if let Some(k) = names.get_index(scope, i) {
-                let Some(ks) = to_rust_string(scope, k) else {
-                    continue;
-                };
-                let vs = map
-                    .get(scope, k)
-                    .and_then(|v| to_rust_string(scope, v))
-                    .unwrap_or_default();
-                pairs.push(format!("{ks}={vs}"));
-            }
-        }
-    }
-    if let Some(s) = v8_str(scope, &pairs.join("; ")) {
+    let formatted = crate::js_runtime::internal_state::format_js_cookies(scope);
+    if let Some(s) = v8_str(scope, &formatted) {
         rv.set(s.into());
     }
 }
@@ -92,25 +50,6 @@ pub(super) fn doc_set_cookie<'s>(
     let Some(raw) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let first_part = raw.split(';').next().unwrap_or("");
-    let (name_raw, val_raw) = first_part.split_once('=').unwrap_or((first_part, ""));
-    let key = name_raw.trim();
-    if key.is_empty() {
-        return;
-    }
-    let value = val_raw.trim();
-    if let Some(map) = get_or_create_js_cookies(scope) {
-        let lower = raw.to_ascii_lowercase();
-        if let Some(k) = v8_str(scope, key) {
-            if lower.contains("max-age=0") || lower.contains("max-age=-") {
-                let _ = map.delete(scope, k.into());
-            } else if let Some(v) = v8_str(scope, value) {
-                let _ = map.set(scope, k.into(), v.into());
-            }
-        }
-    }
-    // Synchronously persist into Rust `net::cookies` (directly in Rust so it
-    // continues working after `cleanup_bootstrap.js` removes `globalThis.Deno`).
     let mut url = current_location_href(scope);
     if (url == "about:blank" || url == "javascript:;" || url.is_empty())
         && let Some(base) =
@@ -118,6 +57,24 @@ pub(super) fn doc_set_cookie<'s>(
     {
         url = base;
     }
+    let truncated: String = raw.chars().take(300).collect();
+    crate::js_runtime::internal_state::push_cookie_write(scope, truncated, url.clone());
+
+    let first_part = raw.split(';').next().unwrap_or("");
+    let (name_raw, val_raw) = first_part.split_once('=').unwrap_or((first_part, ""));
+    let key = name_raw.trim();
+    if key.is_empty() {
+        return;
+    }
+    let value = val_raw.trim();
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("max-age=0") || lower.contains("max-age=-") {
+        crate::js_runtime::internal_state::delete_js_cookie(scope, key);
+    } else {
+        crate::js_runtime::internal_state::set_js_cookie(scope, key, value);
+    }
+    // Synchronously persist into Rust `net::cookies` (directly in Rust so it
+    // continues working after `Deno` is purged).
     if !url.is_empty()
         && url != "about:blank"
         && let (Some(client), Ok(parsed)) = (

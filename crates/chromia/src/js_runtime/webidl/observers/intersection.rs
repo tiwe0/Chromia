@@ -12,7 +12,7 @@ use super::intersection_entry::{
 use super::{
     ObserverRegistry, dict_get, dict_opt_bool, dict_opt_f64, dict_opt_string,
     get_or_create_private_set, get_private_set, is_dom_element, is_io_root, new_dom_rect_readonly,
-    read_perf_now, read_rect_from_target, schedule_microtask, set_objects,
+    read_perf_now, read_rect_from_target, schedule_observer_macrotask, set_objects,
 };
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_opt_f64, get_private, require_construct_call, set_private,
@@ -355,7 +355,7 @@ fn io_observe<'s>(
     }
 
     if should_schedule {
-        schedule_microtask(scope, io_deliver_microtask_cb, this.into());
+        schedule_observer_macrotask(scope, io_deliver_microtask_cb, this.into());
     }
 }
 

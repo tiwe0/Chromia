@@ -25,9 +25,10 @@ use chromia::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
 use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
 use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
 use chromia::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
-use chromia::js_runtime::native_fns::create_child_realm;
+use chromia::js_runtime::native_fns::{create_child_realm, tag_native_function};
 use chromia::js_runtime::state::DomState;
 use chromia::js_runtime::webidl;
+use chromia::stealth::behavior::{BehaviorProfile, keystroke_timings};
 use chromia::stealth::{DeviceClass, StealthProfile, presets};
 use deno_core::{JsRuntime, RuntimeOptions, v8};
 use serde_json::Value;
@@ -131,12 +132,50 @@ async fn stealth_slots_fp_tostring_and_internal_purge_window_worker_and_iframe()
         cctx
     };
 
+    // Define customWrapped in JS, then tag it natively via v8::Private (zero own symbols!)
+    win.execute_script(
+        "<tag>",
+        "globalThis.__customWrapped = function customWrapped() { return 42; };",
+    )
+    .unwrap();
+    {
+        let ctx = win.main_context();
+        v8::scope_with_context!(scope, win.v8_isolate(), &ctx);
+        let g = scope.get_current_context().global(scope);
+        let k = v8::String::new(scope, "__customWrapped").unwrap();
+        let f_obj = g
+            .get(scope, k.into())
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            .unwrap();
+        tag_native_function(scope, f_obj, "customWrapped");
+    }
+
+    let (r1, r2, r3) = {
+        let ctx = win.main_context();
+        v8::scope_with_context!(scope, win.v8_isolate(), &ctx);
+        (
+            webidl::stealth_cleanup::sample_behavior_random(scope),
+            webidl::stealth_cleanup::sample_behavior_random(scope),
+            webidl::stealth_cleanup::sample_behavior_random(scope),
+        )
+    };
+    assert!((0.0..1.0).contains(&r1) && (0.0..1.0).contains(&r2) && (0.0..1.0).contains(&r3));
+    assert!(!(r1 == r2 && r2 == r3));
+
+    let sch = keystroke_timings(
+        "ab1 ",
+        &BehaviorProfile {
+            typing_wpm_mean: 60.0,
+            ..BehaviorProfile::default()
+        },
+    );
+    assert_eq!(sch.len(), 4);
+    assert!(sch.iter().all(|s| s.dwell_ms > 0.0 && s.flight_ms >= 0.0));
+
     let v = eval_json(
         &mut win,
         r#"
-        const symTag = Symbol.for('__chromia_native__');
-        function customWrapped() { return 42; }
-        Object.defineProperty(customWrapped, symTag, { value: 'customWrapped', configurable: true });
+        const customWrapped = globalThis.__customWrapped;
         const taggedStr = Function.prototype.toString.call(customWrapped);
         const childTaggedStr = globalThis.__cw.Function.prototype.toString.call(customWrapped);
         const toStrSelf = Function.prototype.toString.call(Function.prototype.toString);
@@ -152,17 +191,15 @@ async fn stealth_slots_fp_tostring_and_internal_purge_window_worker_and_iframe()
         });
         const pxyStr = Function.prototype.toString.call(pxy);
 
-        // Behavior RNG & keystroke schedule slots survive Deno purge
-        const randFn = globalThis[Symbol.for('__chromia_behavior_rand__')];
-        const r1 = randFn(), r2 = randFn(), r3 = randFn();
-        const ksFn = globalThis[Symbol.for('__chromia_keystroke_schedule__')];
-        const sch = ksFn('ab1 ', 60);
-        const ksMonotonic = sch.length === 4 && sch.every((s, i) =>
-            s.up_ms > s.down_ms && (i === 0 || s.down_ms >= sch[i - 1].up_ms - 1e-4)
-        );
+        // Zero global Symbol.for('__chromia_*') or internal string global leaks
+        const zeroSymLeaks = Object.getOwnPropertySymbols(customWrapped).length === 0
+            && !(Symbol.for('__chromia_behavior_rand__') in globalThis)
+            && !(Symbol.for('__chromia_keystroke_schedule__') in globalThis);
 
         const purged = [
             'Deno', 'ops', '_maskFunction', '_maskAsNative', '_nativeTag',
+            '_chromia', '__chromia', '__scriptErrors', '__cookieWrites',
+            '__markGlobalsBaseline', '__resetPageGlobals', '__bgSetTimeout',
             '__bo_crypto_set_secure', '__bo_storage_set_secure',
             '__bo_gpu_set_secure', '__bo_bind_mo_notify', '__bo_mark_trusted'
         ].every(k => !(k in globalThis));
@@ -172,9 +209,7 @@ async fn stealth_slots_fp_tostring_and_internal_purge_window_worker_and_iframe()
 
         return {
             taggedStr, childTaggedStr, toStrSelf, nonCtor, pxyStr,
-            randOk: r1 >= 0 && r1 < 1 && r2 >= 0 && r2 < 1 && !(r1 === r2 && r2 === r3),
-            ksMonotonic,
-            ksCodes: sch.map(s => s.code),
+            zeroSymLeaks,
             purged,
             noIosStatic,
         };
@@ -188,38 +223,46 @@ async fn stealth_slots_fp_tostring_and_internal_purge_window_worker_and_iframe()
     assert_eq!(v["toStrSelf"], "function toString() { [native code] }");
     assert_eq!(v["nonCtor"], true);
     assert!(v["pxyStr"].as_str().unwrap().contains("[native code]"));
-    assert_eq!(v["randOk"], true);
-    assert_eq!(v["ksMonotonic"], true);
-    assert_eq!(
-        v["ksCodes"],
-        serde_json::json!(["KeyA", "KeyB", "Digit1", "Space"])
-    );
+    assert_eq!(v["zeroSymLeaks"], true);
     assert_eq!(v["purged"], true);
     assert_eq!(v["noIosStatic"], true);
     drop(win);
 
-    // Worker realm also gets native Function.prototype.toString + stealth slots + Deno purge
+    // Worker realm also gets native Function.prototype.toString + zero Symbol/Deno leaks
     let mut wrk = make_runtime(Some(presets::chrome_160_windows()), true, true);
+    wrk.execute_script("<wtag>", "globalThis.__wf = function wf() {};")
+        .unwrap();
+    let wrk_rand = {
+        let ctx = wrk.main_context();
+        v8::scope_with_context!(scope, wrk.v8_isolate(), &ctx);
+        let g = scope.get_current_context().global(scope);
+        let k = v8::String::new(scope, "__wf").unwrap();
+        let f_obj = g
+            .get(scope, k.into())
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            .unwrap();
+        tag_native_function(scope, f_obj, "wf");
+        webidl::stealth_cleanup::sample_behavior_random(scope)
+    };
+    assert!((0.0..1.0).contains(&wrk_rand));
     let w = eval_json(
         &mut wrk,
         r#"
-        const symTag = Symbol.for('__chromia_native__');
-        function wf() {}
-        Object.defineProperty(wf, symTag, { value: 'wf', configurable: true });
         return {
-            wfStr: Function.prototype.toString.call(wf),
+            wfStr: Function.prototype.toString.call(globalThis.__wf),
+            wfZeroSyms: Object.getOwnPropertySymbols(globalThis.__wf).length === 0,
             noDeno: !('Deno' in globalThis),
             noLegacyHooks: !('__bo_crypto_set_secure' in globalThis)
                 && !('__bo_storage_set_secure' in globalThis)
-                && !('__bo_gpu_set_secure' in globalThis),
-            hasRand: typeof globalThis[Symbol.for('__chromia_behavior_rand__')] === 'function',
+                && !('__bo_gpu_set_secure' in globalThis)
+                && !(Symbol.for('__chromia_behavior_rand__') in globalThis),
         };
         "#,
     );
     assert_eq!(w["wfStr"], "function wf() { [native code] }");
+    assert_eq!(w["wfZeroSyms"], true);
     assert_eq!(w["noDeno"], true);
     assert_eq!(w["noLegacyHooks"], true);
-    assert_eq!(w["hasRand"], true);
 }
 
 #[tokio::test]
@@ -245,34 +288,49 @@ async fn ios_device_permissions_and_globals_baseline_reaper_warm_reuse() {
         "function requestPermission() { [native code] }"
     );
 
-    // Engine installs window.onerror then re-marks baseline; page adds globals & handlers
+    // Engine installs window.onerror then marks baseline natively in Rust; page adds globals & handlers
+    let _ = eval_json(
+        &mut rt,
+        r#"
+        globalThis.__engineOnError = () => 'engine';
+        globalThis.onerror = globalThis.__engineOnError;
+        return true;
+        "#,
+    );
+    {
+        let ctx = rt.main_context();
+        v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
+        webidl::stealth_cleanup::mark_globals_baseline(scope);
+    }
+    let _ = eval_json(
+        &mut rt,
+        r#"
+        globalThis.__PAGE_LEAK_1 = { big: new Uint8Array(64) };
+        globalThis.__pageSym = Symbol('page_sym');
+        globalThis[globalThis.__pageSym] = 'sym_leak';
+        globalThis.onscroll = () => 'page_scroll';
+        document.onclick = () => 'doc_click';
+        return true;
+        "#,
+    );
+    let removed = {
+        let ctx = rt.main_context();
+        v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
+        webidl::stealth_cleanup::reset_page_globals(scope)
+    };
     let res = eval_json(
         &mut rt,
         r#"
-        const engineOnError = () => 'engine';
-        globalThis.onerror = engineOnError;
-        globalThis.__markGlobalsBaseline();
-
-        // Simulate page activity
-        globalThis.__PAGE_LEAK_1 = { big: new Uint8Array(64) };
-        const pageSym = Symbol('page_sym');
-        globalThis[pageSym] = 'sym_leak';
-        globalThis.onscroll = () => 'page_scroll';
-        document.onclick = () => 'doc_click';
-
-        // Re-running cleanup must NOT wipe the already-marked baseline!
-        const removed = globalThis.__resetPageGlobals();
         return {
-            removed,
             leakGone: !('__PAGE_LEAK_1' in globalThis),
-            symGone: !(pageSym in globalThis),
-            engineOnErrorKept: globalThis.onerror === engineOnError,
+            symGone: Object.getOwnPropertySymbols(globalThis).length === 0,
+            engineOnErrorKept: globalThis.onerror === globalThis.__engineOnError,
             scrollNulled: globalThis.onscroll === null,
             docClickNulled: document.onclick === null,
         };
         "#,
     );
-    assert!(res["removed"].as_u64().unwrap() >= 2);
+    assert!(removed >= 2);
     assert_eq!(res["leakGone"], true);
     assert_eq!(res["symGone"], true);
     assert_eq!(res["engineOnErrorKept"], true);
@@ -281,19 +339,17 @@ async fn ios_device_permissions_and_globals_baseline_reaper_warm_reuse() {
 
     // Calling run_cleanup a second time must NOT clobber the existing baseline!
     let _ = eval_json(&mut rt, "globalThis.__PAGE_LEAK_2 = 99; return true;");
-    {
+    let removed2 = {
         let ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
         webidl::stealth_cleanup::run_cleanup(scope, false);
-    }
+        webidl::stealth_cleanup::reset_page_globals(scope)
+    };
     let after_second = eval_json(
         &mut rt,
-        r#"
-        const removed = globalThis.__resetPageGlobals();
-        return { removed, leak2Gone: !('__PAGE_LEAK_2' in globalThis) };
-        "#,
+        "return { leak2Gone: !('__PAGE_LEAK_2' in globalThis) };",
     );
-    assert!(after_second["removed"].as_u64().unwrap() >= 1);
+    assert!(removed2 >= 1);
     assert_eq!(after_second["leak2Gone"], true);
 
     // Switching away from MobileIOS + reset_for_reuse strips iOS-only statics
@@ -318,20 +374,24 @@ async fn ios_device_permissions_and_globals_baseline_reaper_warm_reuse() {
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
         webidl::store::WebIdlStore::live_count(scope)
     };
-    let cycles_ok = eval_json(
+    let mut total_removed = 0u32;
+    for i in 0..100 {
+        let _ = eval_json(
+            &mut rt,
+            &format!(
+                "globalThis['__leak_{i}'] = new EventTarget(); globalThis.onscroll = () => {i}; document.onclick = () => {i}; return true;"
+            ),
+        );
+        let ctx = rt.main_context();
+        v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
+        total_removed += webidl::stealth_cleanup::reset_page_globals(scope);
+    }
+    let handlers_cleared = eval_json(
         &mut rt,
-        r#"
-        let totalRemoved = 0;
-        for (let i = 0; i < 100; i++) {
-            globalThis['__leak_' + i] = new EventTarget();
-            globalThis.onscroll = () => i;
-            document.onclick = () => i;
-            totalRemoved += globalThis.__resetPageGlobals();
-        }
-        return totalRemoved >= 100 && globalThis.onscroll === null && document.onclick === null;
-        "#,
+        "return globalThis.onscroll === null && document.onclick === null;",
     );
-    assert_eq!(cycles_ok, true);
+    assert!(total_removed >= 100);
+    assert_eq!(handlers_cleared, true);
     for _ in 0..4 {
         rt.v8_isolate().low_memory_notification();
     }

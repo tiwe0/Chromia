@@ -604,7 +604,7 @@ async fn indexeddb_opstate_export_import_usage_and_warm_reuse() {
                     id: hit?.id,
                     ts: hit?.ts instanceof Date ? hit.ts.getTime() : null,
                     raw: hit?.raw instanceof Uint8Array ? Array.from(hit.raw) : null,
-                    hookNonEnum: Object.getOwnPropertyDescriptor(globalThis, '__exportIndexedDB')?.enumerable === false,
+                    hookHidden: !('__exportIndexedDB' in globalThis) && !('__importIndexedDB' in globalThis),
                 });
             })()"#,
             Duration::from_secs(5),
@@ -618,7 +618,7 @@ async fn indexeddb_opstate_export_import_usage_and_warm_reuse() {
     assert_eq!(p2["id"], 1, "{p2}");
     assert_eq!(p2["ts"], 1_700_000_000_000_i64, "{p2}");
     assert_eq!(p2["raw"], serde_json::json!([9, 8, 7]), "{p2}");
-    assert_eq!(p2["hookNonEnum"], true, "{p2}");
+    assert_eq!(p2["hookHidden"], true, "{p2}");
 
     // 3. Plain JSON snapshot with duplicate store names preserves JSON values verbatim
     let malformed = serde_json::json!({

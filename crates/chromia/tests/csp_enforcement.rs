@@ -168,11 +168,11 @@ async fn securitypolicyviolation_event_fires_on_block() {
         false,
     );
 
-    // Force an explicit drain — deterministic; doesn't depend on the
-    // background setTimeout timeline.
+    // Force an explicit drain natively in Rust — zero JS global required.
     let _ = page
-        .evaluate("globalThis.__drainCspViolations && globalThis.__drainCspViolations()")
-        .unwrap();
+        .event_loop()
+        .runtime_mut()
+        .drain_and_dispatch_csp_violations();
 
     let n = page
         .evaluate("String(globalThis.__spv_events.length)")

@@ -32,7 +32,6 @@ use crate::stealth::{DeviceClass, StealthProfile};
 use deno_core::{JsRuntime, v8};
 
 pub use apis::new_pressure_record;
-pub use globals::get_or_create_chromia;
 pub use window_apis::new_event_counts;
 
 pub(crate) const PRIV_WIN_TOP: &str = "__chromia_win_top__";
@@ -361,7 +360,6 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
     trusted_types::install_templates(scope);
     notifications::install_templates(scope, is_worker);
     if !is_worker {
-        let _ = get_or_create_chromia(scope);
         install_window_interface(scope);
         screen_viewport::install_templates(scope);
         window_apis::install_templates(scope);
@@ -443,7 +441,6 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     trusted_types::reset_for_reuse(scope);
     screen_viewport::reset_for_reuse(scope);
     window_proxy::reset_for_reuse(scope);
-    globals::reset_chromia_buffers(scope);
 
     let flags = read_stealth_flags(scope);
     apply_secure_context(scope, flags.is_secure);

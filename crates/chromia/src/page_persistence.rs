@@ -277,45 +277,30 @@ pub(crate) async fn restore_initial_cookies(
 }
 
 /// Synchronize JS-visible (`!http_only`) cookies from `client`'s cookie jar
-/// into `globalThis.__jsCookies` so `document.cookie` immediately reflects
-/// response `Set-Cookie` headers and persisted/imported cookies.
-///
-/// Uses a null-prototype object (`Object.create(null)`) so an untrusted
-/// `Set-Cookie: __proto__=...` cannot interact with `Object.prototype`.
+/// directly into pure-Rust `InternalPageState.js_cookies` so `document.cookie`
+/// immediately reflects response `Set-Cookie` headers and persisted/imported
+/// cookies with zero JS-visible globals.
 pub(crate) async fn sync_js_cookies_from_client(
     event_loop: &mut BrowserEventLoop,
     client: &HttpClient,
     url: &str,
 ) {
-    let cookie_pairs: Vec<(String, String)> = if let Ok(parsed) = url::Url::parse(url) {
+    let mut cookie_map: HashMap<String, String> = HashMap::new();
+    if let Ok(parsed) = url::Url::parse(url) {
         let cookies_arc = client.cookies();
         let jar = cookies_arc.lock().await;
-        jar.js_cookies_for(&parsed)
-            .map(|s| {
-                s.split(';')
-                    .filter_map(|pair| {
-                        let (k, v) = pair.split_once('=')?;
-                        let k = k.trim();
-                        if k.is_empty() {
-                            None
-                        } else {
-                            Some((k.to_string(), v.trim().to_string()))
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let json = serde_json::to_string(&cookie_pairs).unwrap_or_else(|_| "[]".to_string());
-    let escaped = json
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029");
-    let js = format!(
-        "(function(){{ const m = Object.create(null); for (const [k, v] of {escaped}) m[k] = v; globalThis.__jsCookies = m; }})();"
-    );
-    let _ = event_loop.execute_script(&js);
+        if let Some(raw) = jar.js_cookies_for(&parsed) {
+            for pair in raw.split(';') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    let k = k.trim();
+                    if !k.is_empty() {
+                        cookie_map.insert(k.to_string(), v.trim().to_string());
+                    }
+                }
+            }
+        }
+    }
+    event_loop.runtime_mut().replace_js_cookies(cookie_map);
 }
 
 /// Returns `true` when an IndexedDB snapshot JSON contains at least one database.
@@ -695,6 +680,7 @@ where
 /// budgets respond promptly.
 pub(crate) struct V8DeadlineWatcher {
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    fired: std::sync::Arc<std::sync::atomic::AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -704,11 +690,13 @@ impl V8DeadlineWatcher {
         deadline: std::time::Duration,
     ) -> Self {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancel_clone = cancel.clone();
+        let fired_clone = fired.clone();
         let handle = std::thread::spawn(move || {
             let start = std::time::Instant::now();
             while start.elapsed() < deadline {
-                if cancel_clone.load(std::sync::atomic::Ordering::Relaxed) {
+                if cancel_clone.load(std::sync::atomic::Ordering::Acquire) {
                     return;
                 }
                 let step = deadline
@@ -716,7 +704,8 @@ impl V8DeadlineWatcher {
                     .min(std::time::Duration::from_millis(20));
                 std::thread::sleep(step);
             }
-            if !cancel_clone.load(std::sync::atomic::Ordering::Relaxed) {
+            if !cancel_clone.load(std::sync::atomic::Ordering::Acquire) {
+                fired_clone.store(true, std::sync::atomic::Ordering::Release);
                 eprintln!(
                     "[V8DeadlineWatcher] deadline {}ms expired — firing terminate_execution",
                     deadline.as_millis()
@@ -727,15 +716,33 @@ impl V8DeadlineWatcher {
         });
         Self {
             cancel,
+            fired,
             handle: Some(handle),
         }
+    }
+
+    /// Returns `true` iff this watcher has already fired `terminate_execution()`
+    /// (for non-blocking mid-loop checks while the watcher is still running).
+    pub(crate) fn was_fired(&self) -> bool {
+        self.fired.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Stop and join the watcher thread BEFORE checking whether it fired
+    /// `terminate_execution()`, eliminating any check-before-drop race window.
+    pub(crate) fn stop_and_was_fired(mut self) -> bool {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+        self.fired.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
 impl Drop for V8DeadlineWatcher {
     fn drop(&mut self) {
         self.cancel
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+            .store(true, std::sync::atomic::Ordering::Release);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }

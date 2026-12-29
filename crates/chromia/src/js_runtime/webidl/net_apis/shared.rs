@@ -155,26 +155,15 @@ fn delayed_unref_cb<'s>(
     }
 }
 
-/// Schedule an unref'd background timeout via `globalThis.__bgSetTimeout`
-/// (falling back to `setTimeout` if unavailable). Never keeps the event loop
-/// alive on its own — ideal for grace-unref timers and XHR timeout watchdogs.
+/// Schedule an unref'd background timeout natively via `timers::schedule_bg_timeout`.
+/// Never keeps the event loop alive on its own — ideal for grace-unref timers
+/// and XHR timeout watchdogs.
 pub(super) fn schedule_bg_timeout(
     scope: &mut v8::PinScope,
     cb: v8::Local<v8::Function>,
     delay_ms: i32,
 ) {
-    let global = scope.get_current_context().global(scope);
-    let sched = get_prop(scope, global, "__bgSetTimeout")
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        .or_else(|| {
-            get_prop(scope, global, "setTimeout")
-                .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        });
-    if let Some(sched_fn) = sched {
-        let ms = v8::Integer::new(scope, delay_ms);
-        v8::tc_scope!(let tc, scope);
-        let _ = sched_fn.call(tc, global.into(), &[cb.into(), ms.into()]);
-    }
+    let _ = crate::js_runtime::webidl::timers::schedule_bg_timeout(scope, cb, delay_ms);
 }
 
 /// Schedule a background grace timer (`IDLE_UNREF_GRACE_MS`) that unrefs `raw_p`
@@ -203,28 +192,27 @@ pub(super) fn mark_grace_settled(scope: &mut v8::PinScope, state_arr: v8::Local<
     state_arr.set_index(scope, 1, true_v.into());
 }
 
-/// Schedule a ref'd user-visible macrotask via `globalThis.setTimeout`
-/// (falling back to `__bgSetTimeout` or `enqueue_microtask` in bare runtimes).
-/// Using `setTimeout` ensures pending deliveries (`ws.close()` -> `onclose`,
-/// `BroadcastChannel.postMessage()` -> `onmessage`, `blob:` XHR) keep the
-/// event loop alive until dispatched.
+/// Schedule a ref'd user-visible macrotask natively via `timers::schedule_macrotask`
+/// (falling back to `enqueue_microtask` in bare runtimes).
 pub(super) fn schedule_macrotask(
     scope: &mut v8::PinScope,
     cb: v8::Local<v8::Function>,
     delay_ms: i32,
 ) {
+    if delay_ms <= 0 {
+        if !crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb) {
+            scope.enqueue_microtask(cb);
+        }
+        return;
+    }
     let global = scope.get_current_context().global(scope);
-    let sched = get_prop(scope, global, "setTimeout")
+    if let Some(sched_fn) = get_prop(scope, global, "setTimeout")
         .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        .or_else(|| {
-            get_prop(scope, global, "__bgSetTimeout")
-                .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        });
-    if let Some(sched_fn) = sched {
+    {
         let ms = v8::Integer::new(scope, delay_ms);
         v8::tc_scope!(let tc, scope);
         let _ = sched_fn.call(tc, global.into(), &[cb.into(), ms.into()]);
-    } else {
+    } else if !crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb) {
         scope.enqueue_microtask(cb);
     }
 }
@@ -635,75 +623,75 @@ pub(super) fn perf_now(scope: &mut v8::PinScope) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Record an XHR audit entry onto `globalThis._chromia.__fetchLog`
-/// if present (maintaining parity with `page.rs` network instrumentation).
-pub(super) fn record_fetch_log(scope: &mut v8::PinScope, method: &str, url: &str, status: u16) {
-    let global = scope.get_current_context().global(scope);
-    v8::tc_scope!(let tc, scope);
-    let Some(bo_val) = get_prop(tc, global, "_chromia") else {
-        return;
-    };
-    let Ok(bo) = v8::Local::<v8::Object>::try_from(bo_val) else {
-        return;
-    };
-    let Some(log_val) = get_prop(tc, bo, "__fetchLog") else {
-        return;
-    };
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(log_val) else {
-        return;
-    };
-    let entry = v8::Object::new(tc);
-    if let (Some(k), Some(v)) = (v8_str(tc, "method"), v8_str(tc, method)) {
-        let _ = entry.set(tc, k.into(), v.into());
+/// Record an XHR audit entry into pure-Rust `InternalPageState.fetch_log`.
+pub(super) fn record_fetch_log(
+    scope: &mut v8::PinScope,
+    method: &str,
+    url: &str,
+    status: u16,
+    has_body: bool,
+    start_time: f64,
+    resp_headers: &[(String, String)],
+) {
+    let duration = ((perf_now(scope) - start_time).max(0.0) * 100.0).round() / 100.0;
+    let status_opt = (status > 0).then_some(status);
+    let ok = status_opt.map(|s| (200..300).contains(&s));
+    let mut header_map = std::collections::HashMap::new();
+    for (k, v) in resp_headers {
+        let val: String = v.chars().take(300).collect();
+        header_map.insert(k.to_ascii_lowercase(), val);
     }
-    if let (Some(k), Some(v)) = (v8_str(tc, "url"), v8_str(tc, url)) {
-        let _ = entry.set(tc, k.into(), v.into());
-    }
-    if let Some(k) = v8_str(tc, "status") {
-        let n = v8::Integer::new_from_unsigned(tc, u32::from(status));
-        let _ = entry.set(tc, k.into(), n.into());
-    }
-    let idx = arr.length();
-    arr.set_index(tc, idx, entry.into());
+    crate::js_runtime::internal_state::push_fetch_log(
+        scope,
+        crate::js_runtime::internal_state::InternalFetchLogEntry {
+            method: method.to_ascii_uppercase(),
+            url: url.to_string(),
+            status: status_opt,
+            ok,
+            has_body,
+            duration_ms: Some(duration),
+            error: None,
+            source: "xhr".to_string(),
+            response_headers: header_map,
+        },
+    );
 }
 
-/// Record an XHR timing entry onto `globalThis._chromia.__perfResourceEntries`
-/// if present (consumed by PerformanceResourceTiming tests and telemetry).
+/// Record a failed XHR request into pure-Rust `InternalPageState.fetch_log`.
+pub(super) fn record_fetch_error(
+    scope: &mut v8::PinScope,
+    method: &str,
+    url: &str,
+    has_body: bool,
+    error: &str,
+) {
+    crate::js_runtime::internal_state::push_fetch_log(
+        scope,
+        crate::js_runtime::internal_state::InternalFetchLogEntry {
+            method: method.to_ascii_uppercase(),
+            url: url.to_string(),
+            status: None,
+            ok: Some(false),
+            has_body,
+            duration_ms: None,
+            error: Some(error.chars().take(200).collect()),
+            source: "xhr".to_string(),
+            response_headers: std::collections::HashMap::new(),
+        },
+    );
+}
+
+/// Record an XHR timing entry into pure-Rust `InternalPageState.perf_resource_entries`.
 pub(super) fn record_perf_entry(scope: &mut v8::PinScope, url: &str, start_time: f64, size: usize) {
     let duration = (perf_now(scope) - start_time).max(0.0);
-    let global = scope.get_current_context().global(scope);
-    v8::tc_scope!(let tc, scope);
-    let Some(bo_val) = get_prop(tc, global, "_chromia") else {
-        return;
-    };
-    let Ok(bo) = v8::Local::<v8::Object>::try_from(bo_val) else {
-        return;
-    };
-    let Some(entries_val) = get_prop(tc, bo, "__perfResourceEntries") else {
-        return;
-    };
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(entries_val) else {
-        return;
-    };
-    let entry = v8::Object::new(tc);
-    if let (Some(k), Some(v)) = (v8_str(tc, "url"), v8_str(tc, url)) {
-        let _ = entry.set(tc, k.into(), v.into());
-    }
-    if let (Some(k), Some(v)) = (v8_str(tc, "type"), v8_str(tc, "xmlhttprequest")) {
-        let _ = entry.set(tc, k.into(), v.into());
-    }
-    if let Some(k) = v8_str(tc, "startTime") {
-        let n = v8::Number::new(tc, start_time);
-        let _ = entry.set(tc, k.into(), n.into());
-    }
-    if let Some(k) = v8_str(tc, "duration") {
-        let n = v8::Number::new(tc, duration);
-        let _ = entry.set(tc, k.into(), n.into());
-    }
-    if let Some(k) = v8_str(tc, "size") {
-        let n = v8::Number::new(tc, size as f64);
-        let _ = entry.set(tc, k.into(), n.into());
-    }
-    let idx = arr.length();
-    arr.set_index(tc, idx, entry.into());
+    crate::js_runtime::internal_state::push_perf_resource_entry(
+        scope,
+        crate::js_runtime::internal_state::PerfResourceEntry {
+            url: url.to_string(),
+            entry_type: "xmlhttprequest".to_string(),
+            start_time,
+            duration,
+            size: size as f64,
+        },
+    );
 }

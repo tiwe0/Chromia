@@ -77,7 +77,7 @@ fn install_fetch_in_context(scope: &mut v8::PinScope) {
     }
 
     // `globalThis.fetch`: [Exposed=(Window,Worker)], length 1, non-constructable,
-    // writable + enumerable + configurable (Chrome 148 + page.rs `__fetchLog`).
+    // writable + enumerable + configurable (Chrome 148).
     if let (Some(k), Some(fetch_fn)) = (
         v8_str(scope, "fetch"),
         v8::Function::builder(fetch_cb)
@@ -91,24 +91,6 @@ fn install_fetch_in_context(scope: &mut v8::PinScope) {
             k.into(),
             fetch_fn.into(),
             v8::PropertyAttribute::NONE,
-        );
-    }
-
-    // Non-enumerable `globalThis.__drainCspViolations` (preserves
-    // `tests/csp_enforcement.rs` without leaking into `Object.keys(window)`).
-    if let (Some(k), Some(drain_fn)) = (
-        v8_str(scope, "__drainCspViolations"),
-        v8::Function::builder(drain_csp_violations_cb)
-            .length(0)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-    ) {
-        drain_fn.set_name(k);
-        let _ = global.define_own_property(
-            scope,
-            k.into(),
-            drain_fn.into(),
-            v8::PropertyAttribute::DONT_ENUM,
         );
     }
 }
@@ -231,11 +213,11 @@ fn fetch_cb<'s>(
     }
 }
 
-fn drain_csp_violations_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
+/// Drain queued Rust CSP violations, record them in pure-Rust
+/// `InternalPageState.csp_violations`, dispatch `securitypolicyviolation`
+/// events on `document` & `window`, and emit Chrome-matching console errors.
+/// Zero JS globals exposed on `globalThis`.
+pub fn drain_csp_violations_native(scope: &mut v8::PinScope) {
     let Some(drain_op) = WebIdlStore::get_captured_fn(scope, PRIV_OP_DRAIN_CSP) else {
         return;
     };
@@ -276,6 +258,17 @@ fn drain_csp_violations_cb<'s>(
         let disposition = get_prop(scope, item, "disposition")
             .and_then(|v| to_rust_string(scope, v))
             .unwrap_or_else(|| "enforce".to_string());
+
+        crate::js_runtime::internal_state::push_csp_violation(
+            scope,
+            crate::js_runtime::internal_state::CspViolationEntry {
+                blocked_uri: blocked_uri.clone(),
+                violated_directive: violated_dir.clone(),
+                effective_directive: effective_dir.clone(),
+                disposition: disposition.clone(),
+                ..Default::default()
+            },
+        );
 
         let ev_obj = build_spv_event(
             scope,

@@ -308,27 +308,6 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
         }
     }
 
-    // Wrap `__cancelAllListeners` so warm reuse clears BOTH native listener
-    // tables and any legacy JS listener map (e.g. from `event_bootstrap.js`).
-    let prev_cancel = builder::get_prop(scope, global, "__cancelAllListeners")
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok());
-    let data_val: v8::Local<v8::Value> = prev_cancel
-        .map(Into::into)
-        .unwrap_or_else(|| v8::undefined(scope).into());
-    if let Some(wrapped) = v8::FunctionTemplate::builder(chained_cancel_all_listeners_cb)
-        .length(0)
-        .data(data_val)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-        .get_function(scope)
-    {
-        builder::define_on_global(scope, "__cancelAllListeners", wrapped.into());
-    }
-
-    // Wave 7 & Wave 8 post-bootstrap hooks (native `HTMLCanvasElement.prototype`
-    // methods, `Document.prototype.fonts`, `_chromia` DOM/SPA/Worker/wire bridge,
-    // and native `__resetDomRegistries`). Window-only hooks are gated on
-    // `Document` template registration so Workers stay strictly clean.
     canvas::install_post_bootstrap(scope);
     media_rtc::install_post_bootstrap(scope);
     if WebIdlStore::get_template(scope, store::InterfaceId::Document).is_some() {
@@ -346,18 +325,6 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
             .unwrap_or(true)
     };
     apply_secure_context(scope, is_secure);
-}
-
-fn chained_cancel_all_listeners_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    reset_for_reuse(scope);
-    if let Ok(prev_fn) = v8::Local::<v8::Function>::try_from(args.data()) {
-        let global = scope.get_current_context().global(scope);
-        let _ = prev_fn.call(scope, global.into(), &[]);
-    }
 }
 
 /// Clear transient per-document native WebIDL state (event listeners,

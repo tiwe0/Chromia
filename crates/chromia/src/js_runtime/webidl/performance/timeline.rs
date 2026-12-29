@@ -330,33 +330,38 @@ fn collect_resource_entries<'s>(
         collect_dom_resource_entries(scope, base, &mut offset, &mut entries);
     }
 
-    // Live JS fetch/XHR entries recorded into `_chromia.__perfResourceEntries`.
-    let global = scope.get_current_context().global(scope);
-    if let Some(bo_val) = get_prop(scope, global, "_chromia")
-        && let Ok(bo_obj) = v8::Local::<v8::Object>::try_from(bo_val)
-        && let Some(arr_val) = get_prop(scope, bo_obj, "__perfResourceEntries")
-        && let Ok(arr) = v8::Local::<v8::Array>::try_from(arr_val)
-    {
-        for i in 0..arr.length() {
-            if let Some(item_v) = arr.get_index(scope, i)
-                && let Ok(item) = v8::Local::<v8::Object>::try_from(item_v)
-            {
-                let url = get_prop(scope, item, "url")
-                    .and_then(|v| to_rust_string(scope, v))
-                    .unwrap_or_default();
-                let st = get_opt_f64(scope, item, "startTime").unwrap_or(base + offset);
-                let dur = get_opt_f64(scope, item, "duration").unwrap_or(100.0);
-                let itype = get_prop(scope, item, "type")
-                    .and_then(|v| to_rust_string(scope, v))
-                    .unwrap_or_else(|| "xmlhttprequest".to_string());
-                let size = get_opt_f64(scope, item, "size").unwrap_or(1024.0) as u64;
-                if let Some(obj) =
-                    new_resource_entry(scope, url, st, dur, mk_resource_data(st, dur, &itype, size))
-                {
-                    entries.push(obj);
-                    offset += (dur * 0.1).max(10.0);
-                }
-            }
+    // Live JS fetch/XHR entries recorded into pure-Rust `InternalPageState`.
+    let js_perf_entries = crate::js_runtime::internal_state::snapshot_perf_resource_entries(scope);
+    for item in js_perf_entries {
+        let st = if item.start_time.is_finite() {
+            item.start_time
+        } else {
+            base + offset
+        };
+        let dur = if item.duration.is_finite() {
+            item.duration
+        } else {
+            100.0
+        };
+        let itype = if item.entry_type.is_empty() {
+            "xmlhttprequest"
+        } else {
+            item.entry_type.as_str()
+        };
+        let size = if item.size.is_finite() && item.size >= 0.0 {
+            item.size as u64
+        } else {
+            1024
+        };
+        if let Some(obj) = new_resource_entry(
+            scope,
+            item.url,
+            st,
+            dur,
+            mk_resource_data(st, dur, itype, size),
+        ) {
+            entries.push(obj);
+            offset += (dur * 0.1).max(10.0);
         }
     }
 

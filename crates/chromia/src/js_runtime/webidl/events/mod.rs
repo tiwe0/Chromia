@@ -473,18 +473,6 @@ pub(crate) fn mark_event_trusted(scope: &v8::PinScope, ev: v8::Local<v8::Value>)
     }
 }
 
-/// Privileged callback exposed transiently as `globalThis.__bo_mark_trusted`
-/// for `humanize.js` to mint `isTrusted = true` before page scripts run.
-pub(super) fn mark_trusted_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let ev = args.get(0);
-    let _ = mark_event_trusted(scope, ev);
-    rv.set(ev);
-}
-
 /// Install native `Event`, `CustomEvent`, `ErrorEvent`, `MessageEvent`,
 /// `PromiseRejectionEvent`, and `EventTarget`.
 pub fn install(scope: &mut v8::PinScope) {

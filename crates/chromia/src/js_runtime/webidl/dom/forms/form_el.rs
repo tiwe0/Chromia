@@ -295,36 +295,12 @@ fn submit_form_impl(scope: &mut v8::PinScope, form_id: u32) {
         (action, Some(encoded))
     };
 
-    let nav = v8::Object::new(scope);
-    if let (Some(uk), Some(uv), Some(mk), Some(mv), Some(bk), Some(kk), Some(kv)) = (
-        v8_str(scope, "url"),
-        v8_str(scope, &final_url),
-        v8_str(scope, "method"),
-        v8_str(scope, &method),
-        v8_str(scope, "body"),
-        v8_str(scope, "kind"),
-        v8_str(scope, "assign"),
-    ) {
-        nav.set(scope, uk.into(), uv.into());
-        nav.set(scope, mk.into(), mv.into());
-        let bv: v8::Local<v8::Value> = match final_body.as_deref().and_then(|s| v8_str(scope, s)) {
-            Some(s) => s.into(),
-            None => v8::null(scope).into(),
-        };
-        nav.set(scope, bk.into(), bv);
-        nav.set(scope, kk.into(), kv.into());
-    }
-
-    let global = scope.get_current_context().global(scope);
-    if let Some(pk) = v8_str(scope, "__pendingNavigation") {
-        if let Some(ch) = get_prop(scope, global, "_chromia")
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        {
-            ch.set(scope, pk.into(), nav.into());
-        } else {
-            global.set(scope, pk.into(), nav.into());
-        }
-    }
+    crate::js_runtime::internal_state::set_pending_navigation(
+        scope,
+        crate::js_runtime::internal_state::PendingNavigation::form_submit(
+            final_url, method, final_body, None,
+        ),
+    );
 
     let op_state = JsRuntime::op_state_from(scope);
     let borrowed = op_state.borrow();

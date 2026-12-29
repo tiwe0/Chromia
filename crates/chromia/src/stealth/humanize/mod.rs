@@ -27,7 +27,7 @@ use crate::js_runtime::webidl::store::WebIdlStore;
 use crate::stealth::behavior::{BehaviorProfile, keystroke_timings, mouse_trajectory};
 use deno_core::v8;
 use events::{
-    TAP_GLOBAL_KEY, char_to_code, construct_event, current_now_ms, dispatch_trusted,
+    PRIV_INPUT_EVENTS_TAP, char_to_code, construct_event, current_now_ms, dispatch_trusted,
     fire_move_pair, fire_scroll_step, get_doc_and_body, get_or_create_tap, record_key_entry,
     record_mouse_entry, schedule_bg_timeout, set_bool, set_str, sync_last_pos, viewport_size,
 };
@@ -507,7 +507,7 @@ pub fn reset_buffer(scope: &mut v8::PinScope) {
     {
         delete_private(scope, doc, PRIV_FOCUSIN_BOUND);
     }
-    let Some(tap) = get_prop(scope, global, TAP_GLOBAL_KEY)
+    let Some(tap) = get_private(scope, global, PRIV_INPUT_EVENTS_TAP)
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
     else {
         return;

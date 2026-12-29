@@ -9,26 +9,17 @@
 use chromia::Page;
 use std::time::Duration;
 
-/// Parse the JS-serialised `{url, kind}` pair produced by the test helper.
-fn parse_pair(s: &str) -> (String, String) {
-    // "url|kind"
-    let mut it = s.splitn(2, '|');
-    let url = it.next().unwrap_or("").to_string();
-    let kind = it.next().unwrap_or("").to_string();
-    (url, kind)
-}
-
 fn read_pending_navigation(page: &mut Page) -> (String, String) {
-    let s = page
-        .evaluate(
-            "(function(){\
-                const p = globalThis.__pendingNavigation;\
-                if (!p) return '';\
-                return String(p.url || '') + '|' + String(p.kind || '');\
-             })()",
-        )
-        .unwrap_or_default();
-    parse_pair(&s)
+    assert_eq!(
+        page.evaluate("String('__pendingNavigation' in globalThis)")
+            .unwrap_or_default(),
+        "false",
+        "__pendingNavigation must live in Rust OpState, never on globalThis"
+    );
+    match page.event_loop().runtime_mut().take_pending_navigation() {
+        Some(nav) => (nav.url, nav.kind),
+        None => (String::new(), String::new()),
+    }
 }
 
 #[tokio::test]
@@ -129,7 +120,7 @@ async fn meta_refresh_sets_pending_navigation() {
                     const delay = parseInt(match[1], 10) || 0;
                     const target = ((match[2] || '').trim()).replace(/^['"]|['"]$/g, '') || location.href;
                     setTimeout(() => {
-                        globalThis.__pendingNavigation = { url: target, kind: 'assign' };
+                        location.assign(target);
                     }, delay * 1000);
                     break;
                 }

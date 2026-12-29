@@ -18,6 +18,7 @@ use chromia::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
 use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
 use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
 use chromia::js_runtime::extensions::worker_ext::worker_extension;
+use chromia::js_runtime::internal_state::InternalPageState;
 use chromia::js_runtime::state::DomState;
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::store::WebIdlStore;
@@ -62,6 +63,7 @@ fn build_wave6_runtime_with_url(is_worker: bool, base_url: Option<Url>) -> JsRun
         s.put(PerfState::new());
         s.put(StealthState::new_with_flags(None, false, true));
         s.put(FetchState::new(Some(client)));
+        s.put(InternalPageState::default());
     }
     {
         let ctx = rt.main_context();
@@ -79,6 +81,17 @@ fn build_wave6_runtime_with_url(is_worker: bool, base_url: Option<Url>) -> JsRun
     rt.execute_script("<test>", "delete globalThis.Deno;")
         .unwrap();
     rt
+}
+
+fn internal_fetch_stats(rt: &JsRuntime) -> (Option<String>, usize, usize) {
+    let op_state = rt.op_state();
+    let st = op_state.borrow();
+    let internal = st.borrow::<InternalPageState>();
+    (
+        internal.js_cookies.get("sid").cloned(),
+        internal.fetch_log.len(),
+        internal.perf_resource_entries.len(),
+    )
 }
 
 async fn eval_async_json(rt: &mut JsRuntime, body_js: &str) -> serde_json::Value {
@@ -228,7 +241,6 @@ async fn fetch_descriptor_and_brand_parity() {
             &mut rt,
             r#"
             const desc = Object.getOwnPropertyDescriptor(globalThis, 'fetch');
-            const drainDesc = Object.getOwnPropertyDescriptor(globalThis, '__drainCspViolations');
             let ctorThrew = false;
             try { new fetch('data:text/plain,a'); } catch (e) { ctorThrew = e instanceof TypeError; }
             return {
@@ -240,9 +252,8 @@ async fn fetch_descriptor_and_brand_parity() {
                 enumerable: desc.enumerable,
                 configurable: desc.configurable,
                 ctorThrew,
-                drainType: typeof globalThis.__drainCspViolations,
-                drainEnum: drainDesc.enumerable,
-                drainInKeys: Object.keys(globalThis).includes('__drainCspViolations'),
+                drainHidden: !('__drainCspViolations' in globalThis)
+                    && !Object.getOwnPropertyNames(globalThis).includes('__drainCspViolations'),
                 denoGone: typeof globalThis.Deno === 'undefined',
             };
             "#,
@@ -258,9 +269,7 @@ async fn fetch_descriptor_and_brand_parity() {
         assert_eq!(v["enumerable"], true);
         assert_eq!(v["configurable"], true);
         assert_eq!(v["ctorThrew"], true);
-        assert_eq!(v["drainType"], "function");
-        assert_eq!(v["drainEnum"], false);
-        assert_eq!(v["drainInKeys"], false);
+        assert_eq!(v["drainHidden"], true);
         assert_eq!(v["denoGone"], true);
     }
 }
@@ -400,7 +409,6 @@ async fn fetch_http_all_body_types_cookies_and_telemetry() {
     let script = format!(
         r#"
         const BASE = {base:?};
-        globalThis._chromia = {{ __fetchLog: [], __perfResourceEntries: [] }};
 
         // 1. GET + custom header + URL object
         const rGet = await fetch(new URL('/hello?a=1', BASE), {{
@@ -458,10 +466,10 @@ async fn fetch_http_all_body_types_cookies_and_telemetry() {
         let reuseRejected = false;
         try {{ await fetch(req); }} catch (e) {{ reuseRejected = e instanceof TypeError; }}
 
-        // 9. Cookie sync into globalThis.__jsCookies (same-origin)
+        // 9. Cookie sync into Rust InternalPageState.js_cookies (same-origin)
         const rCk = await fetch(BASE + '/set-cookie');
         const ckText = await rCk.text();
-        const syncedSid = globalThis.__jsCookies && globalThis.__jsCookies.sid;
+        const jsCookiesHidden = !('__jsCookies' in globalThis);
 
         // 10. 204 No Content -> null body
         const r204 = await fetch(BASE + '/204');
@@ -483,7 +491,7 @@ async fn fetch_http_all_body_types_cookies_and_telemetry() {
             reqBodyUsed: req.bodyUsed,
             reuseRejected,
             ckText,
-            syncedSid,
+            jsCookiesHidden,
             rGetReplyHdr: rGet.headers.get('x-echo-reply'),
             r204Status: r204.status,
             r204BodyNull: r204.body === null,
@@ -492,8 +500,6 @@ async fn fetch_http_all_body_types_cookies_and_telemetry() {
             relSubPath: rRelSub.path,
             overridePath: rOverride.path,
             overrideHdr: rOverride.customHeader,
-            logCount: globalThis._chromia.__fetchLog.length,
-            perfCount: globalThis._chromia.__perfResourceEntries.length,
         }};
         "#
     );
@@ -541,7 +547,7 @@ async fn fetch_http_all_body_types_cookies_and_telemetry() {
     assert_eq!(v["reqBodyUsed"], true);
     assert_eq!(v["reuseRejected"], true);
     assert_eq!(v["ckText"], "cookie-ok");
-    assert_eq!(v["syncedSid"], "native42");
+    assert_eq!(v["jsCookiesHidden"], true);
     assert_eq!(v["r204Status"], 204);
     assert_eq!(v["r204BodyNull"], true);
     assert_eq!(v["relEmptyPath"], "/dir/page.html");
@@ -549,8 +555,10 @@ async fn fetch_http_all_body_types_cookies_and_telemetry() {
     assert_eq!(v["relSubPath"], "/dir/sub/item");
     assert_eq!(v["overridePath"], "/override");
     assert_eq!(v["overrideHdr"], "seq-hdr");
-    assert_eq!(v["logCount"], 14);
-    assert_eq!(v["perfCount"], 14);
+    assert_eq!(
+        internal_fetch_stats(&rt),
+        (Some("native42".to_string()), 14, 14)
+    );
 }
 
 #[tokio::test]
@@ -566,19 +574,17 @@ async fn fetch_cross_origin_cookie_does_not_leak_into_document_cookies() {
     let script = format!(
         r#"
         const r = await fetch({base:?} + '/set-cookie');
-        return {{
-            text: await r.text(),
-            leaked: Boolean(globalThis.__jsCookies && globalThis.__jsCookies.sid),
-        }};
+        return {{ text: await r.text(), jsCookiesHidden: !('__jsCookies' in globalThis) }};
         "#
     );
     let res = eval_async_json(&mut rt, &script).await;
     server.abort();
     assert_eq!(res["ok"], true, "res={res}");
     assert_eq!(res["value"]["text"], "cookie-ok");
-    assert_eq!(
-        res["value"]["leaked"], false,
-        "cross-origin Set-Cookie must never leak into globalThis.__jsCookies"
+    assert_eq!(res["value"]["jsCookiesHidden"], true);
+    assert!(
+        internal_fetch_stats(&rt).0.is_none(),
+        "cross-origin Set-Cookie must never leak into Rust InternalPageState.js_cookies"
     );
 }
 
@@ -673,9 +679,9 @@ async fn drain_csp_violations_and_data_csp_block() {
     let res = eval_async_json(
         &mut rt,
         r#"
-        const events = [];
+        globalThis.__spvEvents = [];
         globalThis.addEventListener('securitypolicyviolation', (e) => {
-            events.push({
+            globalThis.__spvEvents.push({
                 isSpv: e instanceof SecurityPolicyViolationEvent,
                 blockedURI: e.blockedURI,
                 effectiveDirective: e.effectiveDirective,
@@ -684,16 +690,20 @@ async fn drain_csp_violations_and_data_csp_block() {
             });
         });
         const dataResp = await fetch('data:text/plain,blocked');
-        globalThis.__drainCspViolations();
         return {
             dataStatus: dataResp.status,
             dataType: dataResp.type,
             dataOk: dataResp.ok,
-            events,
         };
         "#,
     )
     .await;
+    {
+        let ctx = rt.main_context();
+        v8::scope_with_context!(scope, rt.v8_isolate(), ctx);
+        webidl::fetch_fn::drain_csp_violations_native(scope);
+    }
+    let events_res = eval_async_json(&mut rt, "return globalThis.__spvEvents;").await;
     clear_csp_policy();
 
     assert_eq!(res["ok"], true, "res={res}");
@@ -701,7 +711,7 @@ async fn drain_csp_violations_and_data_csp_block() {
     assert_eq!(v["dataStatus"], 0);
     assert_eq!(v["dataType"], "opaque");
     assert_eq!(v["dataOk"], false);
-    let events = v["events"].as_array().unwrap();
+    let events = events_res["value"].as_array().unwrap();
     assert!(events.len() >= 2, "expected >=2 SPV events, got {events:?}");
     assert_eq!(events[0]["isSpv"], true);
     assert_eq!(events[0]["blockedURI"], "https://blocked.example/api");

@@ -344,11 +344,6 @@ async fn wave8_100_cyclic_iframe_realms_reclaim_on_gc() {
     )
     .expect("100 iframe cyclic script");
 
-    rt.execute_script(
-        "if (typeof __resetDomRegistries === 'function') __resetDomRegistries();",
-        Some("<wave8-reset>"),
-    )
-    .expect("reset dom registries");
     rt.reset_webidl_for_reuse();
     for _ in 0..6 {
         rt.collect_garbage();

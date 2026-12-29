@@ -315,9 +315,8 @@ async fn form_controls_live_collections_radio_node_list_and_validity() {
         pr.value = 25;
         misc.prPosSet = pr.position;
 
-        // Form submit -> _chromia.__pendingNavigation
+        // Form submit -> Rust OpState InternalPageState.pending_navigation
         f.submit();
-        const nav = globalThis._chromia && globalThis._chromia.__pendingNavigation;
 
         // Form reset restores defaultValue
         f.reset();
@@ -328,9 +327,6 @@ async fn form_controls_live_collections_radio_node_list_and_validity() {
             emailBad, invalidFired, checkBad, emailGood, customBad,
             afterStepUp, afterStepDown, opt3Inst, selAfterAdd, lenAfterRemove,
             taRes, misc,
-            navMethod: nav && nav.method,
-            navBodyHasUser: !!(nav && nav.body && nav.body.includes('user=alice%40example.com')),
-            navBodyHasChoice: !!(nav && nav.body && nav.body.includes('choice=b')),
             resetOk,
         };
         "#,
@@ -377,9 +373,13 @@ async fn form_controls_live_collections_radio_node_list_and_validity() {
     assert_eq!(res["misc"]["prPosInit"], -1.0);
     assert_eq!(res["misc"]["prPosSet"], 0.25);
     assert_eq!(res["misc"]["outFor"], true);
-    assert_eq!(res["navMethod"], "POST");
-    assert_eq!(res["navBodyHasUser"], true);
-    assert_eq!(res["navBodyHasChoice"], true);
+    let submit_nav = rt
+        .take_pending_navigation()
+        .expect("form.submit() must populate Rust pending_navigation");
+    assert_eq!(submit_nav.method, "POST");
+    let body = submit_nav.body.as_deref().unwrap_or("");
+    assert!(body.contains("user=alice%40example.com"), "body={body}");
+    assert!(body.contains("choice=b"), "body={body}");
     assert_eq!(res["resetOk"], true);
 }
 
@@ -691,7 +691,6 @@ async fn round1_review_regressions() {
         const outReset = { v: ro.value, d: ro.defaultValue, tc: ro.textContent };
 
         rf.submit();
-        const navBody = (globalThis._chromia && globalThis._chromia.__pendingNavigation && globalThis._chromia.__pendingNavigation.body) || '';
 
         // 4. P1: setRangeText Symbol/invalid enum, step="any" InvalidStateError, select before coercion & cap
         const ri = document.getElementById('ri');
@@ -714,15 +713,20 @@ async fn round1_review_regressions() {
             setLog, nonIterErr, throwIterErr, symItemErr, failedNotRegistered,
             throwProtoRestored, nextNewStillThrowsUserErr, diffProtoRestored,
             outMut, outReset,
-            submitHasKeep: navBody.includes('keep=ok'),
-            submitHasLegend: navBody.includes('in_legend=yes'),
-            submitOmitsBlocked: !navBody.includes('blocked=secret'),
             rangeSymErr, rangeBadEnumErr, riUnchanged,
             stepAnyUpErr, stepAnyDownErr,
             firstValAfterObjBefore, beforeThrowErr, cappedLen,
         };
         "#,
     );
+
+    let nav_body = rt
+        .take_pending_navigation()
+        .and_then(|n| n.body)
+        .unwrap_or_default();
+    assert!(nav_body.contains("keep=ok"), "nav_body={nav_body}");
+    assert!(nav_body.contains("in_legend=yes"), "nav_body={nav_body}");
+    assert!(!nav_body.contains("blocked=secret"), "nav_body={nav_body}");
 
     assert_eq!(
         res["setLog"],
@@ -743,9 +747,6 @@ async fn round1_review_regressions() {
         res["outReset"],
         serde_json::json!({ "v": "orig-out", "d": "orig-out", "tc": "orig-out" })
     );
-    assert_eq!(res["submitHasKeep"], true);
-    assert_eq!(res["submitHasLegend"], true);
-    assert_eq!(res["submitOmitsBlocked"], true);
     assert_eq!(res["rangeSymErr"], "TypeError");
     assert_eq!(res["rangeBadEnumErr"], "TypeError");
     assert_eq!(res["riUnchanged"], true);

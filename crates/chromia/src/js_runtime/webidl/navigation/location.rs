@@ -20,7 +20,7 @@ use super::location_members::{
 use crate::js_runtime::extensions::nav_ext::NavSignal;
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, get_private, get_prop, set_private, to_rust_string, v8_str,
+    InterfaceBuilder, get_private, set_private, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::{JsRuntime, v8};
@@ -150,45 +150,13 @@ fn raise_nav_signal(scope: &v8::PinScope) {
     }
 }
 
-/// Look up `globalThis._chromia`, creating a non-enumerable object if it
-/// has not yet been created by `window_bootstrap.js`.
-fn get_or_create_chromia<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_prop(scope, global, "_chromia")
-        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
-    {
-        return Some(obj);
-    }
-    let obj = v8::Object::new(scope);
-    let key = v8_str(scope, "_chromia")?;
-    let _ = global.define_own_property(
-        scope,
-        key.into(),
-        obj.into(),
-        v8::PropertyAttribute::DONT_ENUM,
-    );
-    Some(obj)
-}
-
-/// Record `{ url, kind }` in `globalThis._chromia.__pendingNavigation`
+/// Record `{ url, kind }` in pure-Rust `InternalPageState.pending_navigation`
 /// and raise `NavSignal` in `OpState`.
 pub(super) fn signal_navigation(scope: &mut v8::PinScope, url: &str, kind: &str) {
-    if let Some(bo) = get_or_create_chromia(scope) {
-        let nav = v8::Object::new(scope);
-        if let (Some(uk), Some(uv), Some(kk), Some(kv), Some(pk)) = (
-            v8_str(scope, "url"),
-            v8_str(scope, url),
-            v8_str(scope, "kind"),
-            v8_str(scope, kind),
-            v8_str(scope, "__pendingNavigation"),
-        ) {
-            nav.set(scope, uk.into(), uv.into());
-            nav.set(scope, kk.into(), kv.into());
-            bo.set(scope, pk.into(), nav.into());
-        }
-    }
+    crate::js_runtime::internal_state::set_pending_navigation(
+        scope,
+        crate::js_runtime::internal_state::PendingNavigation::assign(url, kind),
+    );
     raise_nav_signal(scope);
 }
 
@@ -338,38 +306,6 @@ fn win_set_location<'s>(
     signal_navigation(scope, &new_href, "assign");
 }
 
-fn get_pending_nav_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let global = scope.get_current_context().global(scope);
-    if let Some(bo) =
-        get_prop(scope, global, "_chromia").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        && let Some(v) = get_prop(scope, bo, "__pendingNavigation")
-    {
-        rv.set(v);
-        return;
-    }
-    rv.set_null();
-}
-
-fn set_pending_nav_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let val = args.get(0);
-    if let Some(bo) = get_or_create_chromia(scope)
-        && let Some(pk) = v8_str(scope, "__pendingNavigation")
-    {
-        bo.set(scope, pk.into(), val);
-    }
-    if !val.is_null_or_undefined() {
-        raise_nav_signal(scope);
-    }
-}
-
 fn install_location_in_context(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
 
@@ -403,29 +339,6 @@ fn install_location_in_context(scope: &mut v8::PinScope) {
     let _ = get_or_create_location(scope);
 }
 
-/// Install the main-window-only `globalThis.__pendingNavigation` mirror
-/// forwarding to `_chromia.__pendingNavigation`. Not registered in the
-/// child-realm context hook so `iframe.contentWindow` stays completely clean.
-fn install_pending_navigation_accessor(scope: &mut v8::PinScope) {
-    let global = scope.get_current_context().global(scope);
-    if let Some(pn_key) = v8_str(scope, "__pendingNavigation") {
-        let gfn = v8::Function::builder(get_pending_nav_cb)
-            .length(0)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope);
-        let sfn = v8::Function::builder(set_pending_nav_cb)
-            .length(1)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope);
-        if let (Some(gfn), Some(sfn)) = (gfn, sfn) {
-            let mut desc = v8::PropertyDescriptor::new_from_get_set(gfn.into(), sfn.into());
-            desc.set_enumerable(false);
-            desc.set_configurable(true);
-            let _ = global.define_property(scope, pn_key.into(), &desc);
-        }
-    }
-}
-
 pub(super) fn install(scope: &mut v8::PinScope) {
     let acc_attr = || v8::PropertyAttribute::DONT_DELETE;
     let meth_attr = || v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE;
@@ -457,6 +370,5 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .finish();
 
     install_location_in_context(scope);
-    install_pending_navigation_accessor(scope);
     WebIdlStore::register_context_hook(scope, install_location_in_context);
 }

@@ -1,11 +1,10 @@
-//! Native V8 SPA dynamic resource loader, `_chromia` DOM bridge, and
-//! `__resetDomRegistries`.
+//! Native V8 SPA dynamic resource loader (`<script>` and `<link rel="stylesheet">`).
 //!
-//! Replaces `spa_compat_bootstrap.js` and `dom_bootstrap.js`'s `_onNodeInserted`,
-//! `_chromia` bridge, and `__resetDomRegistries` natively in Rust with:
-//! - Zero `unsafe`, zero `#[allow(`, zero instance-held `v8::Global` cycles.
+//! Replaces legacy JS dynamic-insertion hooks natively in Rust with:
+//! - Zero `unsafe`, zero `#[allow(`, zero instance-held `v8::Global` cycles,
+//!   and zero `globalThis` internal properties (`_chromia` / `__resetDomRegistries`).
 //! - Captured pristine `Deno.core` ops via [`WebIdlStore::capture_deno_op`]
-//!   so dynamic loaders work seamlessly after `cleanup_bootstrap.js` strips
+//!   so dynamic loaders work seamlessly after native cleanup strips
 //!   `globalThis.Deno`.
 //! - Pure-POD per-isolate [`SpaLoaderState`] (`generation`,
 //!   `sync_fetch_in_flight`, `sync_eval_depth <= 4`,
@@ -19,11 +18,11 @@ use super::arena_ops::{child_node_ids, get_attr, has_attr, with_dom, with_dom_st
 use super::html_elements;
 use super::wrapper::{try_node_id, wrap_node};
 use crate::dom::NodeId;
+use crate::js_runtime::internal_state;
 use crate::js_runtime::webidl::builder::{
-    define_on_global, delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
+    delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::WebIdlStore;
-use crate::js_runtime::webidl::{navigation, observers, window_env};
 use deno_core::v8;
 use ordered_queue::OrderedScriptEntry;
 use std::collections::{HashSet, VecDeque};
@@ -65,24 +64,8 @@ pub(super) fn is_current_generation(scope: &v8::PinScope, captured_gen: f64) -> 
     (current_generation(scope) as f64) == captured_gen
 }
 
-pub(super) fn get_or_create_chromia<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    window_env::get_or_create_chromia(scope)
-}
-
 pub(super) fn adjust_pending_scripts(scope: &mut v8::PinScope, delta: i32) {
-    let Some(bo) = get_or_create_chromia(scope) else {
-        return;
-    };
-    let cur = get_prop(scope, bo, "__pendingScripts")
-        .and_then(|v| v.int32_value(scope))
-        .unwrap_or(0);
-    let next = (cur + delta).max(0);
-    if let Some(k) = v8_str(scope, "__pendingScripts") {
-        let v = v8::Integer::new(scope, next);
-        let _ = bo.set(scope, k.into(), v.into());
-    }
+    internal_state::adjust_pending_scripts(scope, delta);
 }
 
 /// Read the active classic `<script>` element wrapper for `document.currentScript`.
@@ -292,7 +275,7 @@ fn on_node_inserted_inner(scope: &mut v8::PinScope, child_obj: v8::Local<v8::Obj
                 return;
             }
             if RECURSIVE_TRACKERS.iter().any(|p| full_url.contains(p)) {
-                async_loaders::fire_script_event(scope, child_obj, "load");
+                async_loaders::schedule_script_event(scope, child_obj, "load");
                 return;
             }
             if sync {
@@ -309,7 +292,7 @@ fn on_node_inserted_inner(scope: &mut v8::PinScope, child_obj: v8::Local<v8::Obj
                     )
                 };
                 if in_flight {
-                    async_loaders::fire_script_event(scope, child_obj, "load");
+                    async_loaders::schedule_script_event(scope, child_obj, "load");
                     return;
                 }
                 if over_depth {
@@ -352,126 +335,15 @@ fn on_node_inserted_inner(scope: &mut v8::PinScope, child_obj: v8::Local<v8::Obj
     }
 }
 
-// ---------------------------------------------------------------------------
-// `_chromia` DOM bridge callbacks & `__resetDomRegistries`
-// ---------------------------------------------------------------------------
-
-fn chromia_get_node_id_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let val = args.get(0);
-    if val.is_null_or_undefined() {
-        rv.set_int32(-1);
-        return;
-    }
-    let global = scope.get_current_context().global(scope);
-    if val.strict_equals(global.into()) {
-        rv.set_int32(-999);
-        return;
-    }
-    rv.set_int32(try_node_id(scope, val).map(|id| id as i32).unwrap_or(-1));
-}
-
-fn chromia_wrap_node_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let val = args.get(0);
-    if val.is_null_or_undefined() {
-        rv.set_null();
-        return;
-    }
-    let Some(raw) = val.int32_value(scope) else {
-        return;
-    };
-    if raw < 0 {
-        rv.set_null();
-        return;
-    }
-    match wrap_node(scope, raw as u32) {
-        Some(obj) => rv.set(obj.into()),
-        None => rv.set_null(),
-    }
-}
-
-fn chromia_set_current_script_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    set_current_script(scope, args.get(0));
-}
-
-fn reset_dom_registries_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    navigation::reset_for_reuse(scope);
-    observers::reset_for_reuse(scope);
-    super::reset_wave8_for_reuse(scope);
-}
-
-fn set_fn_on_obj(
-    scope: &mut v8::PinScope,
-    obj: v8::Local<v8::Object>,
-    name: &str,
-    len: i32,
-    cb: impl v8::MapFnTo<v8::FunctionCallback>,
-) {
-    if let (Some(k), Some(f)) = (
-        v8_str(scope, name),
-        v8::Function::builder(cb)
-            .length(len)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-    ) {
-        f.set_name(k);
-        let _ = obj.set(scope, k.into(), f.into());
-    }
-}
-
-/// Wire all native SPA loader & DOM bridge helpers onto the active
-/// `globalThis._chromia` object and install `globalThis.__resetDomRegistries`.
+/// Synchronize per-page internal SPA loader state (`base_url`, pending script
+/// counter) in Rust `OpState` without exposing any JS-visible globals.
 pub(crate) fn install_post_bootstrap(scope: &mut v8::PinScope) {
-    if let Some(bo) = get_or_create_chromia(scope) {
-        set_fn_on_obj(scope, bo, "_getNodeId", 1, chromia_get_node_id_cb);
-        set_fn_on_obj(scope, bo, "_wrapNode", 1, chromia_wrap_node_cb);
-        set_fn_on_obj(
-            scope,
-            bo,
-            "_setCurrentScript",
-            1,
-            chromia_set_current_script_cb,
-        );
-
-        if get_prop(scope, bo, "__pendingScripts").is_none_or(|v| v.is_undefined())
-            && let Some(k) = v8_str(scope, "__pendingScripts")
-        {
-            let zero = v8::Integer::new(scope, 0);
-            let _ = bo.set(scope, k.into(), zero.into());
-        }
-        if get_prop(scope, bo, "_baseUrl").is_none_or(|v| v.is_undefined())
-            && let Some(base) =
-                with_dom_state(scope, |ds| ds.base_url.as_ref().map(ToString::to_string)).flatten()
-            && let (Some(k), Some(v)) = (v8_str(scope, "_baseUrl"), v8_str(scope, &base))
-        {
-            let _ = bo.set(scope, k.into(), v.into());
-        }
-    }
-
-    if let Some(f) = v8::Function::builder(reset_dom_registries_cb)
-        .length(0)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
+    internal_state::set_pending_scripts(scope, 0);
+    if internal_state::base_url(scope).is_none()
+        && let Some(base) =
+            with_dom_state(scope, |ds| ds.base_url.as_ref().map(ToString::to_string)).flatten()
     {
-        if let Some(n) = v8_str(scope, "__resetDomRegistries") {
-            f.set_name(n);
-        }
-        define_on_global(scope, "__resetDomRegistries", f.into());
+        internal_state::set_base_url(scope, Some(base));
     }
 }
 
@@ -497,11 +369,5 @@ pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
     crate::js_runtime::extensions::fetch_ext::reset_sync_fetch_count();
     let global = scope.get_current_context().global(scope);
     delete_private(scope, global, PRIV_CURRENT_SCRIPT);
-    if let Some(bo) =
-        get_prop(scope, global, "_chromia").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        && let Some(k) = v8_str(scope, "__pendingScripts")
-    {
-        let zero = v8::Integer::new(scope, 0);
-        let _ = bo.set(scope, k.into(), zero.into());
-    }
+    internal_state::set_pending_scripts(scope, 0);
 }

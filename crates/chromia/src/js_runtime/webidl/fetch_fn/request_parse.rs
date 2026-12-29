@@ -83,9 +83,21 @@ fn resolve_fetch_url(scope: &mut v8::PinScope, raw: &str) -> Result<(String, Fet
         url::Url::parse(raw).map_err(|e| format!("Failed to parse URL from {raw}: {e}"))?
     } else {
         let global = scope.get_current_context().global(scope);
-        let base_href = get_prop(scope, global, "location")
+        let mut base_href = get_prop(scope, global, "location")
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
             .and_then(|loc| get_opt_string(scope, loc, "href"));
+        if base_href
+            .as_deref()
+            .is_none_or(|s| s.is_empty() || s == "about:blank" || s == "javascript:;")
+        {
+            base_href = get_prop(scope, global, "parent")
+                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+                .and_then(|parent| get_prop(scope, parent, "location"))
+                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+                .and_then(|loc| get_opt_string(scope, loc, "href"))
+                .filter(|s| !s.is_empty() && s != "about:blank" && s != "javascript:;")
+                .or_else(|| crate::js_runtime::internal_state::base_url(scope));
+        }
         if let Some(base_str) = base_href.filter(|s| !s.is_empty() && s != "about:blank") {
             if let Ok(base) = url::Url::parse(&base_str) {
                 if raw.is_empty() {

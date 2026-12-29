@@ -5981,43 +5981,20 @@ async fn webgl_param_golden_snapshot_chrome_148_linux() {
 
 #[tokio::test]
 async fn keystroke_schedule_slot_installed_and_monotonic() {
-    let result = check(
-        r#"
-        (() => {
-            const fn = globalThis[Symbol.for('__chromia_keystroke_schedule__')];
-            if (typeof fn !== 'function') return JSON.stringify({err: 'slot missing'});
-            const sch = fn('abc', 50);
-            if (!Array.isArray(sch) || sch.length === 0) return JSON.stringify({err: 'empty schedule', sch});
-            let monotonic = true;
-            let prevUp = 0;
-            for (const s of sch) {
-                if (!(s.down_ms >= prevUp - 0.0001 && s.up_ms > s.down_ms)) monotonic = false;
-                prevUp = s.up_ms;
-            }
-            return JSON.stringify({
-                length: sch.length,
-                first: sch[0],
-                last: sch[sch.length - 1],
-                monotonic,
-                codes: sch.map(s => s.code),
-            });
-        })()
-        "#,
-    )
-    .await;
-    let v: serde_json::Value =
-        serde_json::from_str(&result).unwrap_or_else(|e| panic!("json: {e}; raw={result}"));
+    let leaked = check("String(Symbol.for('__chromia_keystroke_schedule__') in globalThis)").await;
     assert_eq!(
-        v["length"].as_u64().unwrap(),
-        3,
-        "expected 3 entries: {result}"
+        leaked, "false",
+        "keystroke schedule symbol must stay private"
     );
-    assert_eq!(v["monotonic"], true, "schedule not monotonic: {result}");
-    assert_eq!(v["codes"][0], "KeyA");
-    assert_eq!(v["codes"][1], "KeyB");
-    assert_eq!(v["codes"][2], "KeyC");
-    let first_down = v["first"]["down_ms"].as_f64().unwrap();
-    assert!(first_down >= 0.0, "first down_ms must be ≥ 0: {first_down}");
+    let profile = chromia::stealth::behavior::BehaviorProfile {
+        typing_wpm_mean: 50.0,
+        ..chromia::stealth::behavior::BehaviorProfile::default()
+    };
+    let sch = chromia::stealth::behavior::keystroke_timings("abc", &profile);
+    assert_eq!(sch.len(), 3, "expected 3 entries");
+    assert!(sch.iter().all(|s| s.dwell_ms > 0.0 && s.flight_ms >= 0.0));
+    let chars: Vec<char> = sch.iter().map(|s| s.ch).collect();
+    assert_eq!(chars, vec!['a', 'b', 'c']);
 }
 
 // ================================================================
@@ -6032,30 +6009,23 @@ async fn keystroke_schedule_slot_installed_and_monotonic() {
 
 #[tokio::test]
 async fn behavior_rand_slot_installed_and_in_unit_range() {
-    let result = check(
-        r#"
-        (() => {
-            const sym = Symbol.for('__chromia_behavior_rand__');
-            const fn = globalThis[sym];
-            if (typeof fn !== 'function') return JSON.stringify({err: 'slot missing'});
-            const a = fn();
-            const b = fn();
-            const c = fn();
-            return JSON.stringify({
-                type: typeof fn,
-                inRange: (a >= 0 && a < 1) && (b >= 0 && b < 1) && (c >= 0 && c < 1),
-                advanced: !(a === b && b === c),
-                a, b, c,
-            });
-        })()
-        "#,
-    )
-    .await;
-    let v: serde_json::Value =
-        serde_json::from_str(&result).unwrap_or_else(|e| panic!("json: {e}; raw={result}"));
-    assert_eq!(v["type"], "function", "slot must be a function: {result}");
-    assert_eq!(v["inRange"], true, "values out of [0,1): {result}");
-    assert_eq!(v["advanced"], true, "sequence not advancing: {result}");
+    let mut page = Page::from_html(&html(""), None::<chromia::stealth::StealthProfile>)
+        .await
+        .unwrap();
+    assert_eq!(
+        page.evaluate("String(Symbol.for('__chromia_behavior_rand__') in globalThis)")
+            .unwrap(),
+        "false",
+        "behavior RNG symbol must stay private"
+    );
+    let rt = page.event_loop().runtime_mut();
+    let (a, b, c) = (
+        rt.sample_behavior_random(),
+        rt.sample_behavior_random(),
+        rt.sample_behavior_random(),
+    );
+    assert!((0.0..1.0).contains(&a) && (0.0..1.0).contains(&b) && (0.0..1.0).contains(&c));
+    assert!(!(a == b && b == c), "sequence not advancing: {a}, {b}, {c}");
 }
 
 // ================================================================
@@ -6182,37 +6152,29 @@ async fn message_channel_close_detaches() {
 
 #[tokio::test]
 async fn raf_cadence_jitter() {
-    let result = check(
-        r#"
-        (() => {
-            const fn = globalThis[Symbol.for('__chromia_raf_jitter_ms__')];
-            if (typeof fn !== 'function') return JSON.stringify({err: 'sampler missing'});
-            const n = 1000;
-            const xs = new Array(n);
-            for (let i = 0; i < n; i++) xs[i] = fn();
-            const mean = xs.reduce((a,b) => a + b, 0) / n;
-            const variance = xs.reduce((a,b) => a + (b - mean) ** 2, 0) / n;
-            const stddev = Math.sqrt(variance);
-            let mn = Infinity, mx = -Infinity;
-            for (const v of xs) { if (v < mn) mn = v; if (v > mx) mx = v; }
-            return JSON.stringify({mean, stddev, min: mn, max: mx, n});
-        })()
-        "#,
-    )
-    .await;
-    let v: serde_json::Value =
-        serde_json::from_str(&result).unwrap_or_else(|e| panic!("json: {e}; raw={result}"));
-    let mean = v["mean"].as_f64().unwrap();
-    let stddev = v["stddev"].as_f64().unwrap();
-    let max = v["max"].as_f64().unwrap();
-    let min = v["min"].as_f64().unwrap();
+    let mut page = Page::from_html(&html(""), None::<chromia::stealth::StealthProfile>)
+        .await
+        .unwrap();
+    assert_eq!(
+        page.evaluate("String(Symbol.for('__chromia_raf_jitter_ms__') in globalThis)")
+            .unwrap(),
+        "false",
+        "RAF jitter symbol must stay private"
+    );
+    let rt = page.event_loop().runtime_mut();
+    let xs: Vec<f64> = (0..1000).map(|_| rt.sample_raf_jitter_ms()).collect();
+    let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+    let variance = xs.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / xs.len() as f64;
+    let stddev = variance.sqrt();
+    let min = xs.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     assert!(
         (mean - 16.67).abs() < 0.2,
-        "mean must track 16.67 ± 0.2 ms (got {mean}). raw={v}"
+        "mean must track 16.67 ± 0.2 ms (got {mean})"
     );
-    assert!(stddev > 0.2, "stddev too low: {stddev} ms. raw={v}");
-    assert!(max < 33.0, "max ≥ 33 ms (frame skip): {max} ms. raw={v}");
-    assert!(min >= 1.0, "min < 1 ms (clamp broke): {min} ms. raw={v}");
+    assert!(stddev > 0.2, "stddev too low: {stddev} ms");
+    assert!(max < 33.0, "max ≥ 33 ms (frame skip): {max} ms");
+    assert!(min >= 1.0, "min < 1 ms (clamp broke): {min} ms");
 }
 
 // ================================================================

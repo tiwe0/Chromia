@@ -9,7 +9,9 @@
 
 use super::local_schemes::{dispatch_blob_fetch, dispatch_data_fetch};
 use super::request_parse::{FetchBody, FetchScheme, ParsedFetchRequest};
-use super::telemetry::{perf_now, record_fetch_telemetry, sync_cookies_then_resolve};
+use super::telemetry::{
+    FetchTelemetryRecord, perf_now, record_fetch_telemetry, sync_cookies_then_resolve,
+};
 use super::{
     MAX_FETCH_BODY_BYTES, PRIV_OP_FETCH, PRIV_UNREF_OP, abort_reason_or_default, make_deferred,
     reject_deferred,
@@ -445,10 +447,11 @@ fn start_op_fetch(scope: &mut v8::PinScope, params: OpFetchStart<'_>) {
     let sig_val: v8::Local<v8::Value> = signal_opt
         .map(Into::into)
         .unwrap_or_else(|| v8::undefined(scope).into());
+    let has_body_val = v8::Boolean::new(scope, !body_v8.to_rust_string_lossy(scope).is_empty());
 
     // Callback tuple: [0]=deferred, [1]=settled_box, [2]=url, [3]=method,
     //                 [4]=start_ms, [5]=signal, [6]=on_abort_fn,
-    //                 [7]=op_promise_slot
+    //                 [7]=op_promise_slot, [8]=has_body
     let cb_data = v8::Array::new_with_elements(
         scope,
         &[
@@ -460,6 +463,7 @@ fn start_op_fetch(scope: &mut v8::PinScope, params: OpFetchStart<'_>) {
             sig_val,
             abort_fn_val,
             op_promise_slot.into(),
+            has_body_val.into(),
         ],
     );
 
@@ -642,14 +646,21 @@ fn on_op_fetch_ok_cb<'s>(
         }
     }
 
+    let has_body = cb_data
+        .get_index(scope, 8)
+        .is_some_and(|v| v.boolean_value(scope));
     record_fetch_telemetry(
         scope,
-        &method,
-        &req_url,
-        status,
-        None,
-        start_ms,
-        body_str.len(),
+        FetchTelemetryRecord {
+            method: &method,
+            url: &req_url,
+            status,
+            has_body,
+            error: None,
+            start_ms,
+            body_len: body_str.len(),
+            resp_headers: &headers_vec,
+        },
     );
 
     let redirected = !res_url.is_empty() && !req_url.is_empty() && res_url != req_url;
@@ -729,7 +740,22 @@ fn on_op_fetch_err_cb<'s>(
         .and_then(|o| get_opt_string(scope, o, "message"))
         .unwrap_or_else(|| err_val.to_rust_string_lossy(scope));
 
-    record_fetch_telemetry(scope, &method, &req_url, 0, Some(&err_msg), 0.0, 0);
+    let has_body = cb_data
+        .get_index(scope, 8)
+        .is_some_and(|v| v.boolean_value(scope));
+    record_fetch_telemetry(
+        scope,
+        FetchTelemetryRecord {
+            method: &method,
+            url: &req_url,
+            status: 0,
+            has_body,
+            error: Some(&err_msg),
+            start_ms: 0.0,
+            body_len: 0,
+            resp_headers: &[],
+        },
+    );
 
     if let Some(m) = v8_str(scope, &format!("Failed to fetch: {err_msg}")) {
         let err = v8::Exception::type_error(scope, m);

@@ -740,35 +740,10 @@ impl Page {
             }
         }
 
-        // Set document.readyState = loading
-        // Non-enumerable own property so it doesn't leak into
-        // Object.keys(window) — defined here so subsequent
-        // `globalThis.__chromia.__documentReadyState = ...` assignments preserve
-        // enumerable=false (writable=true, descriptor inherited).
-        event_loop
-            .execute_script("globalThis._chromia.__documentReadyState = 'loading';")
-            .ok();
-
-        // Fire DOMContentLoaded and load events — many scripts wait for these
-        event_loop
-            .execute_script(
-                "document.dispatchEvent(new Event('DOMContentLoaded', {bubbles: true}));",
-            )
-            .ok();
-
-        // After DOMContentLoaded, readyState = interactive
-        event_loop
-            .execute_script("globalThis._chromia.__documentReadyState = 'interactive';")
-            .ok();
-
-        event_loop
-            .execute_script("window.dispatchEvent(new Event('load'));")
-            .ok();
-
-        // After load, readyState = complete
-        event_loop
-            .execute_script("globalThis._chromia.__documentReadyState = 'complete';")
-            .ok();
+        // Transition document.readyState through loading -> interactive
+        // (DOMContentLoaded) -> complete (load) purely in Rust (zero JS globals).
+        event_loop.runtime_mut().set_document_ready_state("loading");
+        event_loop.runtime_mut().fire_document_lifecycle_events();
 
         // Run event loop until idle, capped at 8s. Real Chrome treats a page
         // as ready well before all background timers settle — analytics RUM
@@ -1567,32 +1542,9 @@ impl Page {
     ///   on `globalThis.fetch` / `document.cookie` / `XMLHttpRequest`.
     ///   These are the expensive bits we're reusing.
     pub fn reset_for_reuse(&mut self) {
-        let _ = self.event_loop.execute_script(
-            r#"(function() {
-                const g = globalThis;
-                try { g.__cancelAllTimers && g.__cancelAllTimers(); } catch (_) {}
-                try { g.__cancelAllListeners && g.__cancelAllListeners(); } catch (_) {}
-                try { g.__resetDomRegistries && g.__resetDomRegistries(); } catch (_) {}
-                try { g.__resetCustomElements && g.__resetCustomElements(); } catch (_) {}
-                try { delete g.__keepLongTimersRefed; } catch (_) {}
-                if (g._chromia) {
-                    g._chromia.__pendingNavigation = null;
-                    g._chromia.__pendingScripts = 0;
-                    if (Array.isArray(g._chromia.__fetchLog)) {
-                        g._chromia.__fetchLog.length = 0;
-                    }
-                }
-                const w = (g.window && g.window !== g) ? g.window : g;
-                try { if (Array.isArray(w.__cookieWrites)) w.__cookieWrites.length = 0; } catch (_) {}
-                try { if (Array.isArray(w.__scriptErrors)) w.__scriptErrors.length = 0; } catch (_) {}
-                if (g.__jsCookies) g.__jsCookies = Object.create(null);
-                // Last: drop everything the previous page's scripts hung
-                // off `window`. Runs after the buffer resets above so those
-                // engine-owned names are already back to a clean value (they
-                // are baseline-allowlisted, so this does not remove them).
-                try { g.__resetPageGlobals && g.__resetPageGlobals(); } catch (_) {}
-            })();"#,
-        );
+        self.event_loop.runtime_mut().reset_webidl_for_reuse();
+        self.event_loop.runtime_mut().reset_internal_page_state();
+        let _ = self.event_loop.runtime_mut().reset_page_globals();
         // Reap Workers the OUTGOING page spawned but never terminated. The
         // warm path reuses this isolate across navs, so — unlike the cold
         // `Page::drop` path, which already calls this — orphan Workers would
@@ -1960,21 +1912,14 @@ impl Page {
         // Re-install native behavioral humanizer on the fresh DOM.
         self.install_humanize();
 
-        // DOMContentLoaded + load events — same setTimeout(0) trick the
-        // cold build uses so dispatched handlers run inside the event
-        // loop (not synchronously during setup).
-        let _ = self.event_loop.execute_script(
-            r#"setTimeout(() => {
-                document.dispatchEvent(new Event('DOMContentLoaded', {bubbles: true}));
-                window.dispatchEvent(new Event('DOMContentLoaded', {bubbles: true}));
-                window.dispatchEvent(new Event('load'));
-            }, 0);"#,
-        );
+        // DOMContentLoaded + load events scheduled on a ref'd 0ms macrotask
+        // purely in Rust/V8 (zero `_chromia` JS global).
+        self.event_loop
+            .runtime_mut()
+            .schedule_document_lifecycle_events();
 
-        // Meta-refresh scanner — sets `__pendingNavigation` if the page
-        // has one. The caller doesn't loop on it (warm path skips the
-        // iter retry loop) but downstream `Page::content()` / classifier
-        // calls won't see a half-applied refresh either way.
+        // Meta-refresh scanner — triggers native `location.assign(target)`
+        // (recorded in pure-Rust `InternalPageState.pending_navigation`).
         let _ = self.event_loop.execute_script(
             r#"(function() {
                 const metas = document.getElementsByTagName('meta');
@@ -1987,10 +1932,7 @@ impl Page {
                     if (!match) continue;
                     const delay = parseInt(match[1], 10) || 0;
                     const target = ((match[2] || '').trim()).replace(/^['"]|['"]$/g, '') || location.href;
-                    setTimeout(() => {
-                        globalThis.__pendingNavigation = { url: target, kind: 'assign' };
-                        try { Deno.core.ops.op_set_pending_nav(); } catch (_) {}
-                    }, delay * 1000);
+                    setTimeout(() => { location.assign(target); }, delay * 1000);
                     break;
                 }
             })();"#,
@@ -2002,8 +1944,12 @@ impl Page {
             .event_loop
             .run_until_idle(Duration::from_millis(500))
             .await;
+        // Always stop & join the V8 deadline watcher BEFORE checking `fired`
+        // and cancelling termination so no race window remains.
+        if _build_watcher.stop_and_was_fired() {
+            self.event_loop.runtime_mut().set_js_terminated(true);
+        }
         self.event_loop.runtime_mut().cancel_terminate_execution();
-        drop(_build_watcher);
         wmark!("drain done [READY]");
 
         Ok(())
@@ -2100,12 +2046,7 @@ impl Page {
             }
         }
 
-        const PENDING_NAV_JS: &str = "(function(){\
-                const chromia = globalThis._chromia;\
-                const p = chromia && chromia.__pendingNavigation;\
-                if (p) chromia.__pendingNavigation = null;\
-                return p ? JSON.stringify({url: p.url, method: p.method || 'GET', body: p.body, kind: p.kind}) : '';\
-            })()";
+        // Pending navigations are now tracked natively in Rust `InternalPageState`.
 
         // Did this nav start as a challenge document that a registered
         // solver wants to keep the resolution path active for? (The
@@ -2311,33 +2252,38 @@ impl Page {
 
             budget.check_explicit_timeout("during page build")?;
 
-            // Install the V8 deadline watcher for the remainder of the
-            // wall-clock budget (adaptive mode keeps the 5s safety floor;
-            // explicit caller budget strictly uses remaining wall time).
-            let remaining = budget.iteration_watcher_deadline();
-            eprintln!(
-                "[navigate] iter={} installing V8DeadlineWatcher with {}ms remaining",
-                iter,
-                remaining.as_millis()
-            );
-            let _watcher =
-                V8DeadlineWatcher::new(page.event_loop().runtime_mut().isolate_handle(), remaining);
+            // Drain the event loop unless the build watcher already terminated
+            // V8 execution (resuming a terminated isolate leaves React's
+            // executionContext non-zero and triggers React error #327).
+            if !page.event_loop().runtime_mut().is_js_terminated() {
+                let remaining = budget.iteration_watcher_deadline();
+                eprintln!(
+                    "[navigate] iter={} installing V8DeadlineWatcher with {}ms remaining",
+                    iter,
+                    remaining.as_millis()
+                );
+                let _watcher = V8DeadlineWatcher::new(
+                    page.event_loop().runtime_mut().isolate_handle(),
+                    remaining,
+                );
 
-            // Drain the event loop (adaptive mode keeps the 8s floor; explicit
-            // caller budget strictly uses remaining wall time).
-            let drain_timeout = budget.iteration_drain_timeout();
-            if !drain_timeout.is_zero()
-                && let Err(e) = page.event_loop().run_until_idle(drain_timeout).await
-            {
-                tracing::warn!(error = %e, "navigate event loop error");
+                // Drain the event loop (adaptive mode keeps the 8s floor; explicit
+                // caller budget strictly uses remaining wall time).
+                let drain_timeout = budget.iteration_drain_timeout();
+                if !drain_timeout.is_zero()
+                    && let Err(e) = page.event_loop().run_until_idle(drain_timeout).await
+                {
+                    tracing::warn!(error = %e, "navigate event loop error");
+                }
+
+                // Always stop & join the V8 deadline watcher BEFORE checking
+                // `fired` and cancelling termination so the watcher thread
+                // cannot fire `terminate_execution()` after check or cancel.
+                if _watcher.stop_and_was_fired() {
+                    page.event_loop().runtime_mut().set_js_terminated(true);
+                }
+                page.event_loop().runtime_mut().cancel_terminate_execution();
             }
-
-            // Always drop the V8 deadline watcher BEFORE cancelling termination
-            // so the watcher thread cannot fire `terminate_execution()` after
-            // cancel or right before `return Ok(page)`, which would leave the
-            // returned isolate poisoned.
-            drop(_watcher);
-            page.event_loop().runtime_mut().cancel_terminate_execution();
             budget.check_explicit_timeout("during event loop drain")?;
 
             // NOTE: an earlier revision force-fired DOMContentLoaded/load +
@@ -2492,20 +2438,18 @@ impl Page {
             }
 
             // Did a script request a re-navigation?
-            let mut pending_info = page
-                .event_loop()
-                .execute_script(PENDING_NAV_JS)
-                .unwrap_or_default();
+            let mut pending_nav = page.event_loop().runtime_mut().take_pending_navigation();
 
-            if !pending_info.is_empty() {
-                tracing::info!(pending = %pending_info, "initial pending navigation found");
+            if let Some(ref p) = pending_nav {
+                tracing::info!(url = %p.url, kind = %p.kind, "initial pending navigation found");
             }
 
             // Bounded poll for deferred navigation signals (auto-submitted forms,
             // PoW completions, challenge-driven assigns). Replaces the previous
             // fixed 2s wait. Checks every 200ms for up to 10s total; exits early
             // on first hit.
-            if pending_info.is_empty()
+            if pending_nav.is_none()
+                && !page.event_loop().runtime_mut().is_js_terminated()
                 && (page.is_anti_bot_challenge()
                     || started_as_interstitial_challenge
                     || started_as_seccpt_challenge
@@ -2521,30 +2465,20 @@ impl Page {
                 });
                 let deadline = std::time::Instant::now() + poll_limit;
                 while std::time::Instant::now() < deadline {
+                    if _poll_watcher
+                        .as_ref()
+                        .is_some_and(V8DeadlineWatcher::was_fired)
+                    {
+                        break;
+                    }
                     let step = Duration::from_millis(200)
                         .min(deadline.saturating_duration_since(std::time::Instant::now()));
                     let _ = page.event_loop().run_until_idle(step).await;
-                    // A challenge script may have appendChild'd a
-                    // cross-origin challenge iframe (e.g. a
-                    // geo.captcha-delivery.com or a
-                    // challenges.…/ widget) during the tick above.
-                    // `find_iframes` ran only at build time, so such a
-                    // script-injected iframe otherwise gets ONLY a
-                    // synthetic contentWindow shim and its challenge
-                    // document is never fetched/executed (a structural
-                    // blocker for modern challenge iframes). Materialize
-                    // it for real here. Idempotent + cheap (DOM walk only)
-                    // when nothing new appeared; gated by this poll's
-                    // challenge condition ⇒ never runs for a benign nav
-                    // (zero regression).
                     let _ = page
                         .rematerialize_iframes(&current_url, &client, &profile)
                         .await;
-                    pending_info = page
-                        .event_loop()
-                        .execute_script(PENDING_NAV_JS)
-                        .unwrap_or_default();
-                    if !pending_info.is_empty() {
+                    pending_nav = page.event_loop().runtime_mut().take_pending_navigation();
+                    if pending_nav.is_some() {
                         break;
                     }
                     // For this vendor's nav, i.js's round-trip
@@ -2638,7 +2572,9 @@ impl Page {
                         }
                     }
                 }
-                drop(_poll_watcher);
+                if _poll_watcher.is_some_and(V8DeadlineWatcher::stop_and_was_fired) {
+                    page.event_loop().runtime_mut().set_js_terminated(true);
+                }
                 page.event_loop().runtime_mut().cancel_terminate_execution();
                 budget.check_explicit_timeout("during challenge poll")?;
             }
@@ -2714,18 +2650,20 @@ impl Page {
             // clicking "United States". The skip-link sets the locale cookie and
             // serves the real site. Tightly gated in `geo_country_splash_target`
             // ⇒ never fires on a normal page or an off-host cross-region link.
-            if pending_info.is_empty() && !geo_splash_followed && iter + 1 < iterations {
+            if pending_nav.is_none() && !geo_splash_followed && iter + 1 < iterations {
                 let body_now = page.content();
                 if let Some(target) = geo_country_splash_target(&body_now, &current_url) {
                     geo_splash_followed = true;
-                    if let Ok(u) = deno_core::serde_json::to_string(&target) {
-                        pending_info = format!("{{\"url\":{u},\"kind\":\"assign\"}}");
-                        tracing::info!(target = %target, "geo country-splash: following region link");
-                    }
+                    tracing::info!(target = %target, "geo country-splash: following region link");
+                    pending_nav = Some(
+                        crate::js_runtime::internal_state::PendingNavigation::assign(
+                            target, "assign",
+                        ),
+                    );
                 }
             }
 
-            if pending_info.is_empty() {
+            if pending_nav.is_none() {
                 // Post-settle cookie-delta retry: if the cookie jar gained new
                 // values during this iteration AND the page still looks like a
                 // challenge AND we have iterations left, retry the same URL
@@ -2760,12 +2698,10 @@ impl Page {
                     // bundle actually run and fire its PoW-answer verify
                     // POST? debug_nav-gated ⇒ zero impact.
                     if debug_nav && started_as_seccpt_challenge {
-                        let fl = page
-                            .event_loop()
-                            .execute_script(
-                                "JSON.stringify((globalThis._chromia&&globalThis._chromia.__fetchLog)||[])",
-                            )
-                            .unwrap_or_default();
+                        let fl = deno_core::serde_json::to_string(
+                            &page.event_loop().runtime_mut().fetch_log_snapshot(),
+                        )
+                        .unwrap_or_default();
                         let secck = page
                             .event_loop()
                             .execute_script(
@@ -2912,39 +2848,9 @@ impl Page {
                             && !v8_html.contains("sucuri_cloudproxy_js")
                             && !v8_html.contains("Incapsula incident ID");
 
-                        // Extract any challenge-engine session headers that
-                        // scripts collected during solves. For one vendor: the
-                        // last successful POST /tl response carried a fresh
-                        // x-kpsdk-ct that the retry GET must forward AS A
-                        // REQUEST HEADER. Cookies alone are not enough.
-                        let kpsdk_headers_js = r#"
-                            JSON.stringify((() => {
-                                const log = globalThis.__fetchLog || [];
-                                const out = {};
-                                for (const entry of log) {
-                                    const resp = entry.respHeaders || {};
-                                    for (const k of Object.keys(resp)) {
-                                        if (k.toLowerCase().startsWith('x-kpsdk')) {
-                                            out[k.toLowerCase()] = resp[k];
-                                        }
-                                    }
-                                    const req = entry.reqHeaders || {};
-                                    for (const k of Object.keys(req)) {
-                                        const lk = k.toLowerCase();
-                                        if (lk.startsWith('x-kpsdk') && !out[lk]) {
-                                            out[lk] = req[k];
-                                        }
-                                    }
-                                }
-                                return out;
-                            })())
-                        "#;
-                        let kpsdk_json = page
-                            .event_loop()
-                            .execute_script(kpsdk_headers_js)
-                            .unwrap_or_default();
-                        let kpsdk: std::collections::HashMap<String, String> =
-                            deno_core::serde_json::from_str(&kpsdk_json).unwrap_or_default();
+                        // Extract any challenge-engine session headers captured
+                        // natively in Rust `InternalPageState.fetch_log`.
+                        let kpsdk = page.event_loop().runtime_mut().harvest_kpsdk_headers();
                         if debug_nav && !kpsdk.is_empty() {
                             let keys: Vec<&str> = kpsdk.keys().map(|s| s.as_str()).collect();
                             eprintln!(
@@ -2997,12 +2903,13 @@ impl Page {
                 return Ok(page);
             }
 
-            let p: deno_core::serde_json::Value =
-                deno_core::serde_json::from_str(&pending_info).unwrap_or_default();
-            let pending_url = p["url"].as_str().unwrap_or_default();
-            let pending_method = p["method"].as_str().unwrap_or("GET").to_string();
-            let pending_body = p["body"].as_str().map(|s| s.to_string());
-            let kind = p["kind"].as_str().unwrap_or("unknown");
+            let Some(p) = pending_nav else {
+                return Ok(page);
+            };
+            let pending_url = p.url.as_str();
+            let pending_method = p.method;
+            let pending_body = p.body;
+            let kind = p.kind.as_str();
 
             if pending_url.is_empty() {
                 return Ok(page);
@@ -3041,36 +2948,8 @@ impl Page {
                 budget.extend(Duration::from_secs(45));
             }
 
-            // Harvest x-kpsdk-* headers from __fetchLog before dropping the
-            // page. The last successful POST /tl response carries a fresh
-            // x-kpsdk-ct that the retry GET must forward AS A REQUEST HEADER.
-            // Cookies alone are not enough.
-            let harvested_kpsdk: std::collections::HashMap<String, String> = {
-                let js = r#"
-                    JSON.stringify((() => {
-                        const log = globalThis.__fetchLog || [];
-                        const out = {};
-                        for (const entry of log) {
-                            const resp = entry.respHeaders || {};
-                            for (const k of Object.keys(resp)) {
-                                if (k.toLowerCase().startsWith('x-kpsdk')) {
-                                    out[k.toLowerCase()] = resp[k];
-                                }
-                            }
-                            const req = entry.reqHeaders || {};
-                            for (const k of Object.keys(req)) {
-                                const lk = k.toLowerCase();
-                                if (lk.startsWith('x-kpsdk') && !out[lk]) {
-                                    out[lk] = req[k];
-                                }
-                            }
-                        }
-                        return out;
-                    })())
-                "#;
-                let j = page.event_loop().execute_script(js).unwrap_or_default();
-                deno_core::serde_json::from_str(&j).unwrap_or_default()
-            };
+            // Harvest x-kpsdk-* headers natively from Rust `InternalPageState`.
+            let harvested_kpsdk = page.event_loop().runtime_mut().harvest_kpsdk_headers();
             if debug_nav && !harvested_kpsdk.is_empty() {
                 let keys: Vec<&str> = harvested_kpsdk.keys().map(|s| s.as_str()).collect();
                 eprintln!(
@@ -3161,7 +3040,9 @@ impl Page {
                             }
                         }
                     }
-                    drop(_dd_watcher);
+                    if _dd_watcher.is_some_and(V8DeadlineWatcher::stop_and_was_fired) {
+                        page.event_loop().runtime_mut().set_js_terminated(true);
+                    }
                     page.event_loop().runtime_mut().cancel_terminate_execution();
                     budget.check_explicit_timeout("during interstitial poll")?;
                 }
@@ -3655,245 +3536,26 @@ impl Page {
         mark!("location.href setup + reset_nav_pending");
 
         // Synchronize JS-visible cookies from the client's jar directly into
-        // `globalThis.__jsCookies` before any page scripts execute.
+        // pure-Rust `InternalPageState.js_cookies` before any page scripts run.
         crate::page_persistence::sync_js_cookies_from_client(&mut event_loop, client, url).await;
         mark!("sync_js_cookies_from_client");
 
-        // Install cookie-write instrumentation. Generic DevTools-style
-        // debugging — lets us see what values scripts assign to
-        // `document.cookie` during the page run.
-        event_loop
-            .execute_script(r#"Object.defineProperty(window, '__cookieWrites', { value: [], enumerable: false, configurable: true });
-            (function() {
-                const proto = Document.prototype || (document && Object.getPrototypeOf(document));
-                if (!proto) return;
-                const desc = Object.getOwnPropertyDescriptor(proto, 'cookie');
-                if (!desc || !desc.set) return;
-                const origSet = desc.set;
-                const origGet = desc.get;
-                Object.defineProperty(proto, 'cookie', {
-                    configurable: true,
-                    enumerable: desc.enumerable,
-                    get: function() { 
-                        if (globalThis.__scriptErrors) {
-                            globalThis.__scriptErrors.push('[INSTRUMENT] GET document.cookie');
-                        }
-                        return origGet ? origGet.call(this) : ''; 
-                    },
-                    set: function(v) {
-                        try {
-                            if (window.__cookieWrites.length < 100) {
-                                window.__cookieWrites.push(String(v).substring(0, 300));
-                            }
-                        } catch (e) {}
-                        return origSet.call(this, v);
-                    },
-                });
-            })();"#)
-            .ok();
-        mark!("install cookie-write instrumentation");
-
-        // Install error tracking + fetch/XHR logging BEFORE scripts run.
-        // Generic request log, equivalent to DevTools' Network tab.
-        event_loop
-            .execute_script(r#"(function() {
-            const _nativeTag = Symbol.for('__chromia_native__');
-            const _tagNative = (fn, name) => { try { Object.defineProperty(fn, 'name', { value: name, configurable: true }); Object.defineProperty(fn, _nativeTag, { value: name, configurable: true }); } catch (_) {} return fn; };
-            Object.defineProperty(window, '__scriptErrors', { value: [], enumerable: false, configurable: true });
-            // Keep Error.prepareStackTrace installed by window_bootstrap.js so
-            // internal deno:/ext:/<bootstrap> frames remain filtered out of
-            // stack traces while page call sites still appear in __scriptErrors.
-            window.onerror = function(msg, src, line, col, err) {
-                window.__scriptErrors.push(msg + ' @' + (src||'?') + ':' + line + '\n' + (err && err.stack || '').substring(0, 800));
-            };
-            window.addEventListener('unhandledrejection', function(e) {
-                window.__scriptErrors.push('REJECT:' + String(e.reason).substring(0,200));
-            });
-            const _origFetch = globalThis.fetch;
-            globalThis.fetch = _tagNative(async function fetch(input, init = undefined) {
-                const log = globalThis._chromia && globalThis._chromia.__fetchLog;
-                const entry = { method: 'GET', url: '', hasBody: false };
-                let args = Array.from(arguments);
-
-                // Pre-check: reject non-fetch URL schemes BEFORE the logging
-                // try/catch below (which silently swallows). Real Chrome
-                // throws TypeError for fetch("ftp:"), fetch("file:"), etc.
-                // ips.js uses fetch("ftp:") as a browser-authenticity canary.
-                (() => {
-                    let pre = '';
-                    if (typeof args[0] === 'string') pre = args[0];
-                    else if (args[0] && typeof args[0].url === 'string') pre = args[0].url;
-                    else if (args[0] instanceof URL) pre = args[0].href;
-                    const m = pre && pre.match(/^([a-z][a-z0-9+.-]*):/i);
-                    if (m) {
-                        const sch = m[1].toLowerCase();
-                        if (!['http','https','data','blob','file','about'].includes(sch)) {
-                            throw new TypeError("Failed to fetch: URL scheme \"" + sch + "\" is not supported.");
-                        }
-                    }
-                })();
-
-                try {
-                    let urlStr = '';
-                    let isRequest = false;
-                    if (typeof args[0] === 'string') {
-                        urlStr = args[0];
-                    } else if (args[0] && typeof args[0].url === 'string') {
-                        urlStr = args[0].url;
-                        isRequest = true;
-                    } else if (args[0] instanceof URL) {
-                        urlStr = args[0].href;
-                    }
-                    
-                    // Skip URL resolution if urlStr is already absolute
-                    // (has a scheme). This prevents our URL polyfill from
-                    // treating "ftp:" as a relative path.
-                    const _schemeMatch = urlStr ? urlStr.match(/^([a-z][a-z0-9+.-]*):/i) : null;
-                    const _scheme = _schemeMatch ? _schemeMatch[1].toLowerCase() : '';
-                    // Resolve against the document base when there's no scheme —
-                    // INCLUDING the empty-string url. Real Chrome resolves
-                    // fetch('') / fetch('relative') against location.href; some
-                    // scripts POST to fetch('') (= the document URL), and
-                    // leaving it unresolved sent an empty url to the network op
-                    // ("relative URL without a base"), so the request failed
-                    // deterministically. Gate on a url arg actually being
-                    // provided so a no-arg fetch() still throws.
-                    const _urlProvided = (typeof args[0] === 'string')
-                        || (args[0] instanceof URL)
-                        || (args[0] && typeof args[0].url === 'string');
-                    if (_urlProvided && !_scheme) {
-                        try {
-                            let base = globalThis.location ? globalThis.location.href : 'about:blank';
-                            if (base === 'about:blank' || base === 'javascript:;' || base === '') {
-                                try { base = globalThis.parent.location.href; } catch(e) {}
-                            }
-                            // Empty url resolves to the document URL itself (real
-                            // Chrome: fetch('') hits location.href). Handle it
-                            // explicitly — our URL polyfill throws on `new
-                            // URL('', base)`, which the catch below was silently
-                            // swallowing, leaving the empty url to fail at the
-                            // network op.
-                            urlStr = (urlStr === '') ? base : new URL(urlStr, base).href;
-                            if (isRequest) {
-                                // Recreate Request with absolute URL. Preserve all properties from the original.
-                                args[0] = new Request(urlStr, args[0]);
-                            } else {
-                                args[0] = urlStr;
-                            }
-                        } catch(e) {
-                            if (globalThis.__scriptErrors) {
-                                globalThis.__scriptErrors.push('fetch url resolve error: ' + e.message);
-                            }
-                        }
-                    }
-                    entry.url = String(urlStr || '').substring(0, 200);
-                    entry.method = (init && init.method) || (isRequest && args[0].method) || 'GET';
-                    entry.hasBody = !!((init && init.body) || (isRequest && args[0].body));
-                    // Capture request body for error reporter diagnosis.
-                    if (init && init.body != null) {
-                        try {
-                            const b = init.body;
-                            if (typeof b === 'string') {
-                                entry.body = b.substring(0, 1000);
-                            } else if (b instanceof ArrayBuffer || ArrayBuffer.isView(b)) {
-                                const u8 = b instanceof Uint8Array ? b : new Uint8Array(b.buffer || b, b.byteOffset || 0, b.byteLength);
-                                let s = '';
-                                const max = Math.min(u8.length, 400);
-                                for (let i = 0; i < max; i++) s += String.fromCharCode(u8[i]);
-                                entry.body = '[bytes:' + u8.length + '] ' + s;
-                            } else {
-                                entry.body = String(b).substring(0, 400);
-                            }
-                        } catch {}
-                    }
-                    const hdrs = {};
-                    const h = (init && init.headers) || {};
-                    if (h && typeof h.forEach === 'function') {
-                        h.forEach((v, k) => { hdrs[k] = String(v); });
-                    } else if (h) {
-                        for (const k in h) hdrs[k] = String(h[k]);
-                    }
-                    entry.reqHeaders = hdrs;
-                } catch {}
-                if (log) log.push(entry);
-                try {
-                    const resp = await _origFetch.apply(this, args);
-                    entry.status = resp.status;
-                    try {
-                        const respHdrs = {};
-                        if (resp.headers && typeof resp.headers.forEach === 'function') {
-                            resp.headers.forEach((v, k) => { respHdrs[String(k).toLowerCase()] = String(v).substring(0, 300); });
-                        } else if (resp.headers) {
-                            for (const k in resp.headers) {
-                                respHdrs[String(k).toLowerCase()] = String(resp.headers[k]).substring(0, 300);
-                            }
-                        }
-                        entry.respHeaders = respHdrs;
-                    } catch {}
-                    return resp;
-                } catch (e) {
-                    entry.error = String(e && e.message || e).substring(0, 200);
-                    throw e;
-                }
-            }, 'fetch');
-            // Also wrap XMLHttpRequest.send so XHR requests appear in __fetchLog.
-            // This is critical for SDKs that use sync XHR for token fetches.
-            (function() {
-                const _XHR = globalThis.XMLHttpRequest;
-                if (!_XHR) return;
-                const _origOpen = _XHR.prototype.open;
-                const _origSend = _XHR.prototype.send;
-                const _xhrEntries = new WeakMap();
-                _XHR.prototype.open = _tagNative({ open(method, url, async = true) {
-                    _xhrEntries.set(this, { method: String(method||'GET').toUpperCase(), url: String(url||''), sync: async === false });
-                    return _origOpen.apply(this, arguments);
-                } }.open, 'open');
-                _XHR.prototype.send = _tagNative({ send(body = null) {
-                    const entry = _xhrEntries.get(this) || { method: this._method||'GET', url: this._url||'', sync: !this._async };
-                    entry.hasBody = body != null && body !== '';
-                    const log = globalThis._chromia && globalThis._chromia.__fetchLog;
-                    if (log) log.push(entry);
-                    const self = this;
-                    const _finish = function() {
-                        if (self.readyState === 4) entry.status = self.status;
-                    };
-                    if (typeof this.addEventListener === 'function') {
-                        this.addEventListener('readystatechange', _finish);
-                    }
-                    return _origSend.apply(this, arguments);
-                } }.send, 'send');
-            })();
-            })();"#)
-            .ok();
-        mark!("install error + fetch/XHR instrumentation");
-
-        // Re-mark the global-namespace baseline now that every engine-owned
-        // global exists — bootstrap's own (marked at the end of
-        // cleanup_bootstrap.js) plus the instrumentation installed just
-        // above, which is install-once and is NOT re-applied on the warm
-        // path. Anything present after this line belongs to the engine;
-        // anything a page adds later is what `Page::reset_for_reuse`
-        // (`__resetPageGlobals`) sweeps. Must run BEFORE the page's own
-        // scripts, which start below.
+        // Snapshot engine-owned globals and `on*` handlers as the warm-reuse
+        // reset baseline purely in Rust/`v8::Private` (zero JS instrumentation
+        // wrappers on `document.cookie`, `window.onerror`, `fetch`, or `XHR`).
         event_loop.runtime_mut().mark_globals_baseline();
-        mark!("__markGlobalsBaseline");
+        mark!("mark_globals_baseline");
 
-        // If the initial document is an anti-bot
-        // challenge (AWS-WAF / sec-cpt / one of the other vendors), keep all
-        // long timers refed for this page so the self-solve's
-        // `chlg_duration` wait + deferred PoW-worker continuation pin the
-        // event loop instead of being unref'd at UNREF_THRESHOLD_MS=2000
-        // (timer_bootstrap.js). Must be set BEFORE the page scripts run so
-        // challenge.js's setTimeout calls see the flag at schedule time.
-        // Narrow predicate set ⇒ false for every benign nav ⇒ no x.com /
-        // twitter SPA-unref regression.
+        // If the initial document is an anti-bot challenge, keep long timers
+        // ref'd via pure-Rust `InternalPageState.keep_long_timers_refed` (zero
+        // `globalThis.__keepLongTimersRefed` exposure).
         let doc_is_challenge = is_awswaf_challenge(html)
             || is_interstitial_challenge(html)
             || html.contains("sec-if-cpt-container")
             || html.contains("sec-cpt-if")
             || crate::classify::is_managed_challenge_doc(html);
         if doc_is_challenge {
-            let _ = event_loop.execute_script("globalThis.__keepLongTimersRefed = true;");
+            event_loop.runtime_mut().set_keep_long_timers_refed(true);
         }
 
         // Execute scripts in document order using pre-fetched code.
@@ -4008,40 +3670,19 @@ impl Page {
         event_loop.runtime_mut().run_stealth_cleanup();
         mark!("stealth_cleanup");
 
-        // Fire DOMContentLoaded and load events via setTimeout so they execute
-        // within the event loop (not synchronously during script setup).
-        // This ensures async handlers can create Promises that the event loop tracks.
+        // Schedule DOMContentLoaded and load events on a ref'd 0ms macrotask
+        // purely in Rust/V8 (zero `_chromia` JS global).
         event_loop
-            .execute_script(
-                r#"
-            setTimeout(() => {
-                // Advance the document lifecycle: loading -> interactive
-                // (DOMContentLoaded) -> complete (load). The navigate build
-                // path previously left __documentReadyState at the bootstrap
-                // default 'loading', so document.readyState NEVER reached
-                // 'complete' for any navigated page — frameworks that gate
-                // mounting on readyState==='complete' (or poll it) would
-                // spin/never mount. Fire readystatechange on each transition.
-                try { globalThis._chromia.__documentReadyState = 'interactive'; } catch (_e) {}
-                document.dispatchEvent(new Event('readystatechange'));
-                document.dispatchEvent(new Event('DOMContentLoaded', {bubbles: true}));
-                window.dispatchEvent(new Event('DOMContentLoaded', {bubbles: true}));
-                try { globalThis._chromia.__documentReadyState = 'complete'; } catch (_e) {}
-                document.dispatchEvent(new Event('readystatechange'));
-                window.dispatchEvent(new Event('load'));
-            }, 0);
-        "#,
-            )
-            .ok();
+            .runtime_mut()
+            .schedule_document_lifecycle_events();
 
-        mark!("DOMContentLoaded/load setTimeout install");
+        mark!("DOMContentLoaded/load macrotask install");
 
         // Scan for <meta http-equiv="refresh" content="N;url=..."> and
-        // schedule a pending navigation. Generic navigation primitive —
-        // the Rust driver loop sees __pendingNavigation and re-fetches.
+        // schedule a pending navigation via native `location.assign(target)`.
         event_loop
-            .execute_script(r#"
-            (function() {
+            .execute_script(
+                r#"(function() {
                 const metas = document.getElementsByTagName('meta');
                 for (let i = 0; i < metas.length; i++) {
                     const m = metas[i];
@@ -4052,43 +3693,22 @@ impl Page {
                     if (!match) continue;
                     const delay = parseInt(match[1], 10) || 0;
                     const target = ((match[2] || '').trim()).replace(/^['"]|['"]$/g, '') || location.href;
-                    setTimeout(() => {
-                        globalThis.__pendingNavigation = {
-                            url: target,
-                            kind: 'assign',
-                        };
-                        // Wake the Rust event loop — see nav_ext.rs.
-                        try { Deno.core.ops.op_set_pending_nav(); } catch (_) {}
-                    }, delay * 1000);
+                    setTimeout(() => { location.assign(target); }, delay * 1000);
                     break;
                 }
-            })();
-        "#)
+            })();"#,
+            )
             .ok();
 
         mark!("meta-refresh scanner install");
 
-        // Run event loop until idle. Script errors should NOT abort
-        // navigation — log and continue, matching real browser behavior.
-        //
-        // 8 s cap. This drain flushes microtasks, zero-delay setTimeouts
-        // (DOMContentLoaded / load handlers, meta-refresh scanner), and
-        // any short async chains kicked off by inline scripts.
-        //
-        // Important: `humanize.js` now schedules its synthetic mouse /
-        // scroll timers via `globalThis.__bgSetTimeout` (timer_bootstrap.js)
-        // which is `.unref()`'d — so the humanize setTimeouts no longer
-        // pin this drain to its full ceiling. Benign pages exit idle in
-        // milliseconds; anti-bot challenge pages (AWS WAF / reddit verify /
-        // recaptcha invisible / a vendor interstitial) get the full 8 s they need for
-        // their async POST+reload chain to complete, which sets
-        // `__pendingNavigation` and triggers iter 1 with the proper token
-        // cookie. Cutting this below ~5 s causes those chains to never
-        // complete and the outer loop returns the challenge stub as the
-        // "rendered" page.
+        // Run event loop until idle (unless build watcher already terminated V8).
         let build_drain =
             crate::page_persistence::clamp_optional_budget(explicit_budget, Duration::from_secs(8));
         if !build_drain.is_zero()
+            && !_build_watcher
+                .as_ref()
+                .is_some_and(V8DeadlineWatcher::was_fired)
             && let Err(e) = event_loop.run_until_idle(build_drain).await
         {
             tracing::warn!(error = %e, "Event loop error during run");
@@ -4097,60 +3717,31 @@ impl Page {
         }
         mark!("build-phase run_until_idle");
 
-        // Log errors captured during script execution
-        if let Ok(errors) = event_loop.execute_script("JSON.stringify(window.__scriptErrors || [])")
-            && errors != "[]"
-        {
-            let trimmed: String = errors.chars().take(500).collect();
-            tracing::warn!(errors = %trimmed, "Script errors during page run");
+        // Log telemetry captured purely in Rust `InternalPageState`.
+        let errors = event_loop.runtime_mut().script_errors_snapshot();
+        if !errors.is_empty() {
+            let summary: String = errors.join(" | ").chars().take(500).collect();
+            tracing::warn!(errors = %summary, "Script errors during page run");
         }
-
-        // Dump any cookie-set assignments that scripts made during the run.
-        if let Ok(cookie_writes) =
-            event_loop.execute_script("JSON.stringify(window.__cookieWrites || [])")
-            && cookie_writes != "[]"
-            && !cookie_writes.is_empty()
-        {
-            use deno_core::serde_json;
-            if let Ok(arr) = serde_json::from_str::<serde_json::Value>(&cookie_writes)
-                && let Some(arr) = arr.as_array()
-            {
-                tracing::debug!(count = arr.len(), "Cookie writes");
-                for (i, w) in arr.iter().take(20).enumerate() {
-                    if let Some(s) = w.as_str() {
-                        let trim: String = s.chars().take(140).collect();
-                        tracing::debug!(index = i, value = %trim, "Cookie write");
-                    }
-                }
+        let cookie_writes = event_loop.runtime_mut().cookie_writes_snapshot();
+        if !cookie_writes.is_empty() {
+            tracing::debug!(count = cookie_writes.len(), "Cookie writes");
+            for (i, w) in cookie_writes.iter().take(20).enumerate() {
+                let trim: String = w.value.chars().take(140).collect();
+                tracing::debug!(index = i, value = %trim, "Cookie write");
             }
         }
-        // Dump a one-line summary of every fetch the page made during
-        // the run — equivalent to DevTools' Network tab.
-        if let Ok(fetches_json) = event_loop.execute_script(
-            r#"JSON.stringify((window.__fetchLog || []).map(f => ({
-                m: f.method,
-                u: f.url,
-                s: f.status,
-                e: f.error,
-            })))"#,
-        ) && fetches_json != "[]"
-        {
-            use deno_core::serde_json;
-            if let Ok(arr) = serde_json::from_str::<serde_json::Value>(&fetches_json)
-                && let Some(arr) = arr.as_array()
-            {
-                tracing::debug!(count = arr.len(), "Page fetches");
-                for f in arr {
-                    let m = f.get("m").and_then(|v| v.as_str()).unwrap_or("");
-                    let u = f.get("u").and_then(|v| v.as_str()).unwrap_or("");
-                    let s = f.get("s").and_then(|v| v.as_u64()).unwrap_or(0);
-                    let e = f.get("e").and_then(|v| v.as_str()).unwrap_or("");
-                    let u_trim: String = u.chars().take(100).collect();
-                    if s == 0 {
-                        tracing::warn!(method = m, status = s, url = %u_trim, error = e, "Page fetch failed");
-                    } else {
-                        tracing::debug!(method = m, status = s, url = %u_trim, "Page fetch");
-                    }
+        let fetches = event_loop.runtime_mut().fetch_log_snapshot();
+        if !fetches.is_empty() {
+            tracing::debug!(count = fetches.len(), "Page fetches");
+            for f in &fetches {
+                let s = f.status.unwrap_or(0);
+                let e = f.error.as_deref().unwrap_or("");
+                let u_trim: String = f.url.chars().take(100).collect();
+                if s == 0 {
+                    tracing::warn!(method = %f.method, status = s, url = %u_trim, error = e, "Page fetch failed");
+                } else {
+                    tracing::debug!(method = %f.method, status = s, url = %u_trim, "Page fetch");
                 }
             }
         }
@@ -4210,11 +3801,11 @@ impl Page {
             }
         }
 
-        // Cancel the build-phase watcher's terminate so the runtime is
-        // usable for the drain phase (and downstream execute_script calls).
-        // Drop the watcher first to stop the thread; then cancel any
-        // pending termination on the isolate.
-        drop(_build_watcher);
+        // Stop & join the build-phase watcher BEFORE checking `fired` and
+        // cancelling termination so no race window remains.
+        if _build_watcher.is_some_and(V8DeadlineWatcher::stop_and_was_fired) {
+            event_loop.runtime_mut().set_js_terminated(true);
+        }
         event_loop.runtime_mut().cancel_terminate_execution();
         mark!("post-drain summary + iframes + watcher cleanup [DONE]");
 

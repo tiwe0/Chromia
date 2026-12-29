@@ -17,6 +17,7 @@ use chromia::js_runtime::extensions::sse_ext::{SseState, sse_extension};
 use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
 use chromia::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_extension};
 use chromia::js_runtime::extensions::worker_ext::worker_extension;
+use chromia::js_runtime::internal_state::InternalPageState;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::webidl;
 use chromia::js_runtime::webidl::store::WebIdlStore;
@@ -56,6 +57,7 @@ fn fresh_net_runtime(is_worker: bool) -> JsRuntime {
         st.put(FetchState::new(Some(client)));
         st.put(WebSocketState::new());
         st.put(SseState::new());
+        st.put(InternalPageState::default());
     }
     {
         deno_core::scope!(scope, &mut rt);
@@ -431,12 +433,11 @@ async fn xhr_async_sync_response_types_headers_abort_and_timeout() {
             globalThis.__r.retryRsAfterAbort = xre.readyState;
             globalThis.__r.retryLoadEndSync = retryLoadEndFromAbort;
 
-            // Cross-origin Set-Cookie must NOT leak into current page's __jsCookies
+            // Cross-origin Set-Cookie must NOT leak into current page's InternalPageState.js_cookies
             globalThis.location = {{ href: 'http://app.example/page', origin: 'http://app.example' }};
-            globalThis.__jsCookies = {{}};
             const xck = new XMLHttpRequest();
             xck.open('GET', '{base}/set-cookie', true);
-            xck.onload = () => {{ globalThis.__r.crossCk = globalThis.__jsCookies.cross === undefined; }};
+            xck.onload = () => {{ globalThis.__r.crossCk = !('__jsCookies' in globalThis); }};
             xck.send();
 
             // Async blob: URL fast path via op_blob_fetch_bytes
@@ -490,10 +491,15 @@ async fn xhr_async_sync_response_types_headers_abort_and_timeout() {
     assert_eq!(v["retry"]["status"], 200, "summary={summary}");
     assert_eq!(v["retry"]["n"], 42);
     assert_eq!(v["crossCk"], true, "summary={summary}");
-    assert_eq!(
-        eval_str(&mut rt, "String(globalThis.__jsCookies.cross)"),
-        "undefined",
-        "cross-origin XHR Set-Cookie must not leak into __jsCookies after async cookie sync"
+    let leaked_cross = rt
+        .op_state()
+        .borrow()
+        .borrow::<InternalPageState>()
+        .js_cookies
+        .contains_key("cross");
+    assert!(
+        !leaked_cross,
+        "cross-origin XHR Set-Cookie must not leak into InternalPageState.js_cookies after async cookie sync"
     );
     assert_eq!(v["blobUrl"]["status"], 200, "summary={summary}");
     assert_eq!(v["blobUrl"]["text"], "blob-xhr-ok");

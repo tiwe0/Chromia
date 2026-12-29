@@ -8,7 +8,7 @@ use chromia::js_runtime::BrowserJsRuntime;
 use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::js_runtime::webidl::store::WebIdlStore;
 use chromia::stealth::StealthProfile;
-use deno_core::v8;
+use deno_core::{PollEventLoopOptions, v8};
 use std::time::Duration;
 
 #[tokio::test]
@@ -65,8 +65,7 @@ async fn observers_reentrancy_warm_reuse_and_cyclic_gc_reclamation() {
         io.observe(el);
         io.observe(el2);
 
-        await Promise.resolve();
-        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 0));
         return { moCalls, moCbTakeLen, roCalls, ioCalls };
         "#,
     )
@@ -150,6 +149,12 @@ async fn observers_reentrancy_warm_reuse_and_cyclic_gc_reclamation() {
         None,
     )
     .expect("allocate 60 cyclic observer graphs");
+
+    // Let initial macrotask observer deliveries drain before triggering full GC.
+    rt.inner()
+        .run_event_loop(PollEventLoopOptions::default())
+        .await
+        .expect("drain observer macrotasks");
 
     let after_gc = {
         let main_ctx = rt.inner().main_context();

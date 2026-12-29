@@ -57,30 +57,9 @@ use deno_core::v8;
 
 const PRIV_COMP_STYLE_CACHE: &str = "__bo_comp_style_cache__";
 
-/// Query `globalThis._chromia._getNodeId(obj)` (falling back to
-/// `__chromia._getNodeId` pre-cleanup) to obtain a DOM element's arena
-/// `NodeId` (`>= 0`).
+/// Obtain a DOM element's arena `NodeId` (`>= 0`) directly from native WebIDL.
 fn try_dom_node_id(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> Option<i32> {
-    if let Some(id) = crate::js_runtime::webidl::dom::try_node_id_i32(scope, obj.into()) {
-        return Some(id);
-    }
-    let global = scope.get_current_context().global(scope);
-    let mut found: Option<(v8::Local<v8::Object>, v8::Local<v8::Function>)> = None;
-    for key in ["_chromia", "__chromia"] {
-        if let Some(bo_val) = get_prop(scope, global, key)
-            && let Ok(bo) = v8::Local::<v8::Object>::try_from(bo_val)
-            && let Some(fn_val) = get_prop(scope, bo, "_getNodeId")
-            && let Ok(f) = v8::Local::<v8::Function>::try_from(fn_val)
-        {
-            found = Some((bo, f));
-            break;
-        }
-    }
-    let (bo, f) = found?;
-    v8::tc_scope!(let tc, scope);
-    let res = f.call(tc, bo.into(), &[obj.into()])?;
-    let id = res.int32_value(tc)?;
-    if id >= 0 { Some(id) } else { None }
+    crate::js_runtime::webidl::dom::try_node_id_i32(scope, obj.into())
 }
 
 fn is_dom_element(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> bool {

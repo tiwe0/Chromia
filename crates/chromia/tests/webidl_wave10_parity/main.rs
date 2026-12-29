@@ -182,11 +182,12 @@ async fn wave10_zero_internal_leaks_and_warm_reuse_baseline_sweep() {
         "https://clean.example/app",
         r#"
         const forbidden = [
-            'Deno', '__chromia', '__bo_bind_mo_notify',
+            'Deno', '_chromia', '__chromia', '__bo_bind_mo_notify',
             '__bo_crypto_set_secure', '__bo_caches_set_secure', '__bo_webgpu_set_secure',
             '__bo_get_storage_manager', '__bo_get_gpu', '__bo_wire_serialize',
+            '__scriptErrors', '__cookieWrites', '__bo_input_events', '__bgSetTimeout',
         ];
-        const checkLeaks = (root) => forbidden.filter((k) => typeof root[k] !== 'undefined');
+        const checkLeaks = (root) => forbidden.filter((k) => k in root);
         const enumKeys = [];
         for (const k in window) enumKeys.push(k);
         const enumInternalLeak = enumKeys.some((k) => k === '_chromia' || k === '__chromia' || k.startsWith('__bo_'));
@@ -197,14 +198,12 @@ async fn wave10_zero_internal_leaks_and_warm_reuse_baseline_sweep() {
 
         const wSrc = `
             const forbidden = ${JSON.stringify(forbidden)};
-            const leaks = forbidden.filter((k) => typeof self[k] !== 'undefined');
-            const sym = Symbol.for('__chromia_native__');
-            const tagged = function dummy() { return 42; };
-            tagged[sym] = 'dummy';
+            const leaks = forbidden.filter((k) => k in self);
             self.postMessage({
                 leaks,
                 fpNative: Function.prototype.toString.call(Function.prototype.toString) === 'function toString() { [native code] }',
-                tagMaskWorks: Function.prototype.toString.call(tagged) === 'function dummy() { [native code] }',
+                fetchNative: Function.prototype.toString.call(self.fetch) === 'function fetch() { [native code] }',
+                fetchZeroSyms: Object.getOwnPropertySymbols(self.fetch).length === 0,
                 hasAnimation: typeof self.Animation !== 'undefined',
                 hasUsb: typeof self.USB === 'function',
             });
@@ -216,18 +215,16 @@ async fn wave10_zero_internal_leaks_and_warm_reuse_baseline_sweep() {
             w.onerror = (e) => { w.terminate(); reject(new Error(e.message || 'worker err')); };
         });
 
-        const randFn = globalThis[Symbol.for('__chromia_behavior_rand__')];
-        const keyFn = globalThis[Symbol.for('__chromia_keystroke_schedule__')];
-        const randVal = typeof randFn === 'function' ? randFn() : -1;
-        const keySched = typeof keyFn === 'function' ? keyFn('abcd') : null;
+        const symHidden = !(Symbol.for('__chromia_behavior_rand__') in globalThis)
+            && !(Symbol.for('__chromia_keystroke_schedule__') in globalThis)
+            && !(Symbol.for('__chromia_raf_jitter_ms__') in globalThis);
 
         return {
             winLeaks: checkLeaks(window),
             iframeLeaks: checkLeaks(cw),
             enumInternalLeak,
             workerRes,
-            randOk: typeof randVal === 'number' && randVal >= 0 && randVal < 1,
-            keySchedOk: Array.isArray(keySched) && keySched.length === 4,
+            symHidden,
             fpNativeWin: Function.prototype.toString.call(Function.prototype.toString) === 'function toString() { [native code] }',
             fpNativeIframe: cw.Function.prototype.toString.call(cw.Function.prototype.toString) === 'function toString() { [native code] }',
         };
@@ -244,15 +241,15 @@ async fn wave10_zero_internal_leaks_and_warm_reuse_baseline_sweep() {
         "{res:#}"
     );
     assert_eq!(res["workerRes"]["fpNative"], true, "{res:#}");
-    assert_eq!(res["workerRes"]["tagMaskWorks"], true, "{res:#}");
+    assert_eq!(res["workerRes"]["fetchNative"], true, "{res:#}");
+    assert_eq!(res["workerRes"]["fetchZeroSyms"], true, "{res:#}");
     assert_eq!(res["workerRes"]["hasAnimation"], false, "{res:#}");
     assert_eq!(res["workerRes"]["hasUsb"], true, "{res:#}");
-    assert_eq!(res["randOk"], true, "{res:#}");
-    assert_eq!(res["keySchedOk"], true, "{res:#}");
+    assert_eq!(res["symHidden"], true, "{res:#}");
     assert_eq!(res["fpNativeWin"], true, "{res:#}");
     assert_eq!(res["fpNativeIframe"], true, "{res:#}");
 
-    // 2. Warm reuse: baseline sweep + [SecureContext] true -> false -> true round-trip
+    // 2. Warm reuse: native baseline sweep + [SecureContext] true -> false -> true round-trip
     let dom = parse_html("<!doctype html><html><head></head><body></body></html>");
     let mut rt = BrowserJsRuntime::with_options(
         dom,
@@ -263,20 +260,23 @@ async fn wave10_zero_internal_leaks_and_warm_reuse_baseline_sweep() {
             ..Default::default()
         },
     );
+    let rand_val = rt.sample_behavior_random();
+    assert!((0.0..1.0).contains(&rand_val), "rand_val={rand_val}");
+    rt.mark_globals_baseline();
+    rt.execute_script(
+        "globalThis.__pageAuthoredLeak = { x: 1 }; window.onanimationend = () => {};",
+        None,
+    )
+    .expect("inject page leak");
+    rt.reset_page_globals();
     let sweep_raw = rt
         .execute_script(
-            r#"JSON.stringify((() => {
-                globalThis.__markGlobalsBaseline();
-                globalThis.__pageAuthoredLeak = { x: 1 };
-                window.onanimationend = () => {};
-                globalThis.__resetPageGlobals();
-                return {
-                    leakGone: !('__pageAuthoredLeak' in globalThis),
-                    engineKept: typeof Animation === 'function' && typeof NodeFilter === 'function',
-                    onReset: ('onanimationend' in window) && window.onanimationend === null,
-                    scInitiallyPresent: typeof USB === 'function' && typeof Worklet === 'function' && typeof CSSPseudoElement === 'function',
-                };
-            })())"#,
+            r#"JSON.stringify({
+                leakGone: !('__pageAuthoredLeak' in globalThis),
+                engineKept: typeof Animation === 'function' && typeof NodeFilter === 'function',
+                onReset: ('onanimationend' in window) && window.onanimationend === null,
+                scInitiallyPresent: typeof USB === 'function' && typeof Worklet === 'function' && typeof CSSPseudoElement === 'function',
+            })"#,
             None,
         )
         .expect("baseline sweep");
@@ -337,11 +337,9 @@ async fn wave10_native_humanize_emits_trusted_events() {
     let raw = page
         .evaluate(
             r#"JSON.stringify((() => {
-                const ev = globalThis.__bo_input_events;
                 const mm = globalThis.__w10Mouse || [];
                 return {
-                    present: Boolean(ev),
-                    tapMouse: ev ? ev.mouse.length : 0,
+                    tapHidden: !('__bo_input_events' in globalThis),
                     mmCount: mm.length,
                     trustedOk: mm.length > 0 && mm.every((e) => e.trusted === true),
                 };
@@ -349,11 +347,7 @@ async fn wave10_native_humanize_emits_trusted_events() {
         )
         .expect("read humanize events");
     let v: Value = serde_json::from_str(&raw).expect("parse humanize json");
-    assert_eq!(v["present"], true, "{v:#}");
-    assert!(
-        v["tapMouse"].as_u64().unwrap_or(0) >= 5,
-        "native humanize tap must record >=5 mouse entries: {v:#}"
-    );
+    assert_eq!(v["tapHidden"], true, "{v:#}");
     assert!(
         v["mmCount"].as_u64().unwrap_or(0) >= 5,
         "native humanize must emit >=5 mousemove events: {v:#}"
@@ -394,11 +388,6 @@ async fn wave10_100_cyclic_realms_and_surface_stubs_reclaim_on_gc() {
     let remaining = rt.execute_script(alloc_js, None).expect("alloc 100 realms");
     assert_eq!(remaining, "0", "all 100 detached iframes must unregister");
 
-    rt.execute_script(
-        "if (typeof __resetDomRegistries === 'function') __resetDomRegistries();",
-        None,
-    )
-    .expect("reset dom registries");
     rt.reset_webidl_for_reuse();
     for _ in 0..6 {
         rt.collect_garbage();

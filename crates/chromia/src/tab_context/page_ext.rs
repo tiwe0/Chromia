@@ -202,14 +202,7 @@ impl Page {
             }
         }
 
-        event_loop
-            .execute_script(
-                "globalThis._chromia.__documentReadyState = 'interactive'; \
-                 document.dispatchEvent(new Event('DOMContentLoaded', {bubbles: true})); \
-                 window.dispatchEvent(new Event('load')); \
-                 globalThis._chromia.__documentReadyState = 'complete';",
-            )
-            .ok();
+        event_loop.runtime_mut().fire_document_lifecycle_events();
 
         // Drain any cross-tab events buffered before this tab finished setup,
         // then run microtasks/timers until idle.

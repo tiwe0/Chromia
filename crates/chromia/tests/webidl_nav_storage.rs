@@ -51,6 +51,18 @@ fn eval_json(page: &mut Page, expr: &str) -> Value {
     serde_json::from_str(&raw).unwrap_or_else(|e| panic!("invalid JSON '{raw}': {e}"))
 }
 
+fn assert_pending_nav(page: &mut Page, expected_url: &str, expected_kind: &str) {
+    let nav = page
+        .event_loop()
+        .runtime_mut()
+        .take_pending_navigation()
+        .expect("expected pending navigation in Rust OpState");
+    assert_eq!(
+        (nav.url.as_str(), nav.kind.as_str()),
+        (expected_url, expected_kind)
+    );
+}
+
 #[tokio::test]
 async fn storage_native_descriptors_interceptors_and_quota() {
     let mut page = page_at("https://shop.example/cart").await;
@@ -320,7 +332,6 @@ async fn history_native_stack_cloning_url_sync_and_warm_reset() {
                 statePage: history.state.page,
                 pathname: location.pathname,
                 search: location.search,
-                pendingNav: globalThis.__pendingNavigation,
             };
 
             // Popping back to initial entry 0 must restore the original '/home' URL.
@@ -356,14 +367,6 @@ async fn history_native_stack_cloning_url_sync_and_warm_reset() {
             history.scrollRestoration = 'bogus';
             const srAfterBogus = history.scrollRestoration;
 
-            // Warm-reuse reset via __resetDomRegistries
-            globalThis.__resetDomRegistries();
-            const afterReset = {
-                len: history.length,
-                state: history.state,
-                sr: history.scrollRestoration,
-            };
-
             return JSON.stringify({
                 isInstance: history instanceof History,
                 tag: Object.prototype.toString.call(history),
@@ -383,7 +386,6 @@ async fn history_native_stack_cloning_url_sync_and_warm_reset() {
                 srInit,
                 srManual,
                 srAfterBogus,
-                afterReset,
             });
         })()"#,
     );
@@ -399,7 +401,12 @@ async fn history_native_stack_cloning_url_sync_and_warm_reset() {
     assert_eq!(v["afterPush1"]["statePage"], 1);
     assert_eq!(v["afterPush1"]["pathname"], "/step-1");
     assert_eq!(v["afterPush1"]["search"], "?q=1");
-    assert_eq!(v["afterPush1"]["pendingNav"], Value::Null);
+    assert!(
+        page.event_loop()
+            .runtime_mut()
+            .take_pending_navigation()
+            .is_none()
+    );
     assert_eq!(v["backToInitial"]["state"], Value::Null);
     assert_eq!(v["backToInitial"]["pathname"], "/home");
     assert_eq!(v["backToInitial"]["href"], "https://spa.example/home");
@@ -416,9 +423,16 @@ async fn history_native_stack_cloning_url_sync_and_warm_reset() {
     assert_eq!(v["srInit"], "auto");
     assert_eq!(v["srManual"], "manual");
     assert_eq!(v["srAfterBogus"], "manual");
-    assert_eq!(v["afterReset"]["len"], 1);
-    assert_eq!(v["afterReset"]["state"], Value::Null);
-    assert_eq!(v["afterReset"]["sr"], "auto");
+
+    // Warm-reuse reset clears History stack & scrollRestoration natively
+    page.event_loop().runtime_mut().reset_webidl_for_reuse();
+    let after_reset = eval_json(
+        &mut page,
+        "JSON.stringify({ len: history.length, state: history.state, sr: history.scrollRestoration })",
+    );
+    assert_eq!(after_reset["len"], 1);
+    assert_eq!(after_reset["state"], Value::Null);
+    assert_eq!(after_reset["sr"], "auto");
 }
 
 #[tokio::test]
@@ -459,32 +473,12 @@ async fn location_unforgeable_chrome_layout_parsing_and_nav_signal() {
             };
 
             // Hash mutation must NOT trigger pending navigation
-            globalThis.__pendingNavigation = null;
             location.hash = 'section-2';
             const afterHash = {
                 hash: location.hash,
                 href: location.href,
-                pendingNav: globalThis.__pendingNavigation,
+                noGlobalLeak: !('__pendingNavigation' in globalThis) && !('_chromia' in globalThis),
             };
-
-            // Special scheme must NOT join against https base
-            location.href = 'about:blank';
-            const afterAboutBlank = {
-                href: location.href,
-                protocol: location.protocol,
-                origin: location.origin,
-                host: location.host,
-                pending: globalThis.__pendingNavigation,
-                boPending: globalThis._chromia.__pendingNavigation,
-            };
-
-            // assign / replace / reload
-            location.assign('https://next.example/p1');
-            const afterAssign = globalThis.__pendingNavigation;
-            location.replace('https://next.example/p2');
-            const afterReplace = globalThis.__pendingNavigation;
-            location.reload();
-            const afterReload = globalThis.__pendingNavigation;
 
             return JSON.stringify({
                 isInstance: location instanceof Location,
@@ -498,10 +492,6 @@ async fn location_unforgeable_chrome_layout_parsing_and_nav_signal() {
                 winLocUnforgeable: Boolean(winLocDesc && winLocDesc.enumerable && !winLocDesc.configurable && winLocDesc.get && winLocDesc.set),
                 parts,
                 afterHash,
-                afterAboutBlank,
-                afterAssign,
-                afterReplace,
-                afterReload,
             });
         })()"#,
     );
@@ -545,20 +535,34 @@ async fn location_unforgeable_chrome_layout_parsing_and_nav_signal() {
         v["afterHash"]["href"],
         "https://shop.example:8443/dir/page?a=1#section-2"
     );
-    assert_eq!(v["afterHash"]["pendingNav"], Value::Null);
-    assert_eq!(v["afterAboutBlank"]["href"], "about:blank");
-    assert_eq!(v["afterAboutBlank"]["protocol"], "about:");
-    assert_eq!(v["afterAboutBlank"]["origin"], "null");
-    assert_eq!(v["afterAboutBlank"]["host"], "");
-    assert_eq!(v["afterAboutBlank"]["pending"]["url"], "about:blank");
-    assert_eq!(v["afterAboutBlank"]["pending"]["kind"], "assign");
-    assert_eq!(v["afterAboutBlank"]["boPending"]["url"], "about:blank");
-    assert_eq!(v["afterAssign"]["url"], "https://next.example/p1");
-    assert_eq!(v["afterAssign"]["kind"], "assign");
-    assert_eq!(v["afterReplace"]["url"], "https://next.example/p2");
-    assert_eq!(v["afterReplace"]["kind"], "replace");
-    assert_eq!(v["afterReload"]["url"], "https://next.example/p2");
-    assert_eq!(v["afterReload"]["kind"], "reload");
+    assert_eq!(v["afterHash"]["noGlobalLeak"], true);
+    assert!(
+        page.event_loop()
+            .runtime_mut()
+            .take_pending_navigation()
+            .is_none()
+    );
+
+    // Special scheme must NOT join against https base
+    let ab = eval_json(
+        &mut page,
+        "location.href = 'about:blank'; JSON.stringify({ href: location.href, protocol: location.protocol, origin: location.origin, host: location.host })",
+    );
+    assert_eq!(ab["href"], "about:blank");
+    assert_eq!(ab["protocol"], "about:");
+    assert_eq!(ab["origin"], "null");
+    assert_eq!(ab["host"], "");
+    assert_pending_nav(&mut page, "about:blank", "assign");
+
+    // assign / replace / reload raise Rust OpState pending_navigation
+    page.evaluate("location.assign('https://next.example/p1')")
+        .unwrap();
+    assert_pending_nav(&mut page, "https://next.example/p1", "assign");
+    page.evaluate("location.replace('https://next.example/p2')")
+        .unwrap();
+    assert_pending_nav(&mut page, "https://next.example/p2", "replace");
+    page.evaluate("location.reload()").unwrap();
+    assert_pending_nav(&mut page, "https://next.example/p2", "reload");
 
     // Verify NavSignal was raised directly in OpState
     assert!(page.event_loop().runtime_mut().nav_pending());
@@ -671,16 +675,12 @@ async fn location_component_setters_page_reset_and_zero_stealth_leaks() {
             location.protocol = 'https:';
             const afterProto = location.href;
             window.location = 'https://gamma.example/final';
-            const afterWinLoc = {
-                href: location.href,
-                pending: globalThis.__pendingNavigation,
-            };
+            const afterWinLoc = { href: location.href };
 
-            // Zero __bo_ private/internal own property leaks on window
+            // Zero __bo_ / __pendingNavigation internal own property leaks on window
             const leakedOwn = Object.getOwnPropertyNames(window).filter(
-                (k) => k.startsWith('__bo_location') || k.startsWith('__bo_history') || k.startsWith('__bo_local_storage') || k.startsWith('__bo_session_storage') || k.startsWith('__bo_se_')
+                (k) => k.startsWith('__bo_location') || k.startsWith('__bo_history') || k.startsWith('__bo_local_storage') || k.startsWith('__bo_session_storage') || k.startsWith('__bo_se_') || k === '__pendingNavigation'
             );
-            const leakedEnum = Object.keys(window).filter((k) => k === '__pendingNavigation');
 
             return JSON.stringify({
                 afterPath,
@@ -690,7 +690,6 @@ async fn location_component_setters_page_reset_and_zero_stealth_leaks() {
                 afterProto,
                 afterWinLoc,
                 leakedOwn,
-                leakedEnum,
             });
         })()"#,
     );
@@ -710,19 +709,20 @@ async fn location_component_setters_page_reset_and_zero_stealth_leaks() {
         "https://beta.example:9090/two/three?x=42#h1"
     );
     assert_eq!(v["afterWinLoc"]["href"], "https://gamma.example/final");
-    assert_eq!(
-        v["afterWinLoc"]["pending"]["url"],
-        "https://gamma.example/final"
-    );
-    assert_eq!(v["afterWinLoc"]["pending"]["kind"], "assign");
+    assert_pending_nav(&mut page, "https://gamma.example/final", "assign");
     assert_eq!(v["leakedOwn"], serde_json::json!([]));
-    assert_eq!(v["leakedEnum"], serde_json::json!([]));
 
     // Verify full Page::reset_for_reuse resets native History + Location cleanly
     // AND subsequent pushState + back() restores the reused page's initial URL.
     page.evaluate("history.pushState({ n: 7 }, '', '/sub'); history.scrollRestoration = 'manual';")
         .unwrap();
     page.reset_for_reuse();
+    assert!(
+        page.event_loop()
+            .runtime_mut()
+            .take_pending_navigation()
+            .is_none()
+    );
     let after_page_reset = eval_json(
         &mut page,
         r#"(() => {
@@ -731,7 +731,6 @@ async fn location_component_setters_page_reset_and_zero_stealth_leaks() {
                 histState: history.state,
                 scrollRest: history.scrollRestoration,
                 locHref: location.href,
-                pendingNav: globalThis.__pendingNavigation,
             };
             location.href = 'https://reused.example/start';
             history.pushState({ step: 1 }, '', '/pushed');
@@ -746,7 +745,6 @@ async fn location_component_setters_page_reset_and_zero_stealth_leaks() {
     assert_eq!(after_page_reset["histState"], Value::Null);
     assert_eq!(after_page_reset["scrollRest"], "auto");
     assert_eq!(after_page_reset["locHref"], "about:blank");
-    assert_eq!(after_page_reset["pendingNav"], Value::Null);
     assert_eq!(after_page_reset["reusedBackPath"], "/start");
 
     // Verify `create_child_realm` gets realm-distinct native History/Location/

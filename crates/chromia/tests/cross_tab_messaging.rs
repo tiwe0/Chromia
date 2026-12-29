@@ -736,9 +736,9 @@ async fn window_proxy_warm_reuse_gc_reclamation_and_standalone_compat() {
     .unwrap();
     assert_eq!(ctx.open_tab_count(), 1);
 
-    // Drop JS references, run warm-reuse reset (`__cancelAllListeners`), and pump GC
-    page.evaluate("delete globalThis.__held; __cancelAllListeners();")
-        .unwrap();
+    // Drop JS references, run native warm-reuse reset, and pump GC
+    page.evaluate("delete globalThis.__held;").unwrap();
+    page.event_loop().runtime_mut().reset_webidl_for_reuse();
     for _ in 0..4 {
         page.event_loop().runtime_mut().collect_garbage();
     }
@@ -758,8 +758,8 @@ async fn window_proxy_warm_reuse_gc_reclamation_and_standalone_compat() {
         })()"#,
     )
     .unwrap();
-    page.evaluate("delete globalThis.__held; __cancelAllListeners();")
-        .unwrap();
+    page.evaluate("delete globalThis.__held;").unwrap();
+    page.event_loop().runtime_mut().reset_webidl_for_reuse();
     for _ in 0..4 {
         page.event_loop().runtime_mut().collect_garbage();
     }

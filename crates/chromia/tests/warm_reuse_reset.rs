@@ -176,13 +176,10 @@ async fn reset_preserves_engine_installed_on_handlers() {
         .await
         .unwrap();
 
-    // Stand in for the engine's own install, then re-mark the baseline the
-    // same way the cold build does after installing its instrumentation.
-    page.evaluate(
-        "window.onerror = function engineHandler() { return true; }; \
-         globalThis.__markGlobalsBaseline(); 'ok'",
-    )
-    .unwrap();
+    // Stand in for an engine-installed handler, then mark baseline purely in Rust.
+    page.evaluate("window.onerror = function engineHandler() { return true; }; 'ok'")
+        .unwrap();
+    page.event_loop().runtime_mut().mark_globals_baseline();
 
     // A page then clobbers it with its own handler.
     page.evaluate("window.onerror = function pageHandler() {}; 'ok'")

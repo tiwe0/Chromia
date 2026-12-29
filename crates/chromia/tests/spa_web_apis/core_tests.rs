@@ -57,23 +57,23 @@ async fn dynamic_module_script_and_nomodule_skip() {
         }),
     )
     .await;
-    let mut got = page_json(
+    let pending = page.event_loop().runtime_mut().pending_scripts();
+    let errs = page.event_loop().runtime_mut().script_errors_snapshot();
+    let got = page_json(
         &mut page,
-        "JSON.stringify({ log: window.__log, mod: window.__mod, inl: window.__inlineMod, pending: (window._chromia && window._chromia.__pendingScripts) || 0, errs: window.__scriptErrors || [] })",
+        "JSON.stringify({ log: window.__log, mod: window.__mod, inl: window.__inlineMod })",
     );
-    let errs = got.as_object_mut().unwrap().remove("errs").unwrap();
-    let has_mod_err = errs.as_array().unwrap().iter().any(|e| {
-        e.as_str()
-            .is_some_and(|s| s.contains("/missing.mjs") && !s.contains("[object Object]"))
-    });
+    let has_mod_err = errs
+        .iter()
+        .any(|s| s.contains("/missing.mjs") && !s.contains("[object Object]"));
     assert!(has_mod_err, "expected readable error string: {errs:?}");
+    assert_eq!(pending, 0);
     assert_eq!(
         got,
         json!({
             "log": { "onload": 1, "addLoad": 1, "onerr": 1, "addErr": 1, "errOnload": 0, "nomod": 0 },
             "mod": { "val": "esm:entry", "metaUrl": format!("{base}/entry.mjs"), "csIsNull": true },
             "inl": "esm:inline",
-            "pending": 0,
         })
     );
 }
@@ -428,9 +428,8 @@ async fn chrome_spa_core_parity() {
     };
     let mut page = nav_spa(&url, Some(&wait)).await;
     assert_eq!(
-        page.evaluate("JSON.stringify(window.__scriptErrors || [])")
-            .unwrap(),
-        "[]"
+        page.event_loop().runtime_mut().script_errors_snapshot(),
+        Vec::<String>::new()
     );
     let oxide_json = page_json(
         &mut page,

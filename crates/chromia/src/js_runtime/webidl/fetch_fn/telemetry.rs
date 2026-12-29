@@ -1,9 +1,16 @@
-//! `_chromia` fetch/resource telemetry logging and `op_cookie_get` ->
-//! `globalThis.__jsCookies` synchronization after HTTP `fetch()` responses.
+//! Pure-Rust `fetch()` telemetry logging and `op_cookie_get` ->
+//! `InternalPageState.js_cookies` synchronization after HTTP `fetch()` responses.
 //!
-//! Zero `unsafe`, zero `#[allow(`, zero `v8::Global` cycles.
+//! Zero JS-visible globals (`_chromia`, `__jsCookies`), zero `unsafe`,
+//! zero `#[allow(`, zero `v8::Global` cycles.
+
+use std::collections::HashMap;
 
 use super::{PRIV_OP_COOKIE_GET, resolve_deferred};
+use crate::js_runtime::internal_state::{
+    InternalFetchLogEntry, PerfResourceEntry, merge_js_cookies_str, push_fetch_log,
+    push_perf_resource_entry,
+};
 use crate::js_runtime::webidl::builder::{get_opt_string, get_prop, v8_str};
 use crate::js_runtime::webidl::store::WebIdlStore;
 use deno_core::v8;
@@ -22,74 +29,64 @@ pub(super) fn perf_now(scope: &mut v8::PinScope) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Record a completed or failed `fetch()` into `_chromia.__fetchLog` and
-/// `_chromia.__perfResourceEntries` if those host arrays are present.
-pub(super) fn record_fetch_telemetry(
-    scope: &mut v8::PinScope,
-    method: &str,
-    url: &str,
-    status: u16,
-    error: Option<&str>,
-    start_ms: f64,
-    body_len: usize,
-) {
-    let global = scope.get_current_context().global(scope);
-    v8::tc_scope!(let tc, scope);
-    let Some(bo_obj) =
-        get_prop(tc, global, "_chromia").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        return;
-    };
+/// Structured payload passed to [`record_fetch_telemetry`].
+pub(super) struct FetchTelemetryRecord<'a> {
+    pub(super) method: &'a str,
+    pub(super) url: &'a str,
+    pub(super) status: u16,
+    pub(super) has_body: bool,
+    pub(super) error: Option<&'a str>,
+    pub(super) start_ms: f64,
+    pub(super) body_len: usize,
+    pub(super) resp_headers: &'a [(String, String)],
+}
 
-    if let Some(log_arr) =
-        get_prop(tc, bo_obj, "__fetchLog").and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-    {
-        let entry = v8::Object::new(tc);
-        if let (Some(k), Some(v)) = (v8_str(tc, "method"), v8_str(tc, method)) {
-            let _ = entry.set(tc, k.into(), v.into());
-        }
-        if let (Some(k), Some(v)) = (v8_str(tc, "url"), v8_str(tc, url)) {
-            let _ = entry.set(tc, k.into(), v.into());
-        }
-        if let Some(k) = v8_str(tc, "status") {
-            let _ = entry.set(
-                tc,
-                k.into(),
-                v8::Integer::new_from_unsigned(tc, u32::from(status)).into(),
-            );
-        }
-        if let Some(err_str) = error
-            && let (Some(k), Some(v)) = (v8_str(tc, "error"), v8_str(tc, err_str))
-        {
-            let _ = entry.set(tc, k.into(), v.into());
-        }
-        let idx = log_arr.length();
-        let _ = log_arr.set_index(tc, idx, entry.into());
+/// Record a completed or failed `fetch()` into Rust `InternalPageState`
+/// (`fetch_log` and `perf_resource_entries`).
+pub(super) fn record_fetch_telemetry(scope: &mut v8::PinScope, rec: FetchTelemetryRecord<'_>) {
+    let duration = if rec.error.is_none() {
+        Some(((perf_now(scope) - rec.start_ms).max(0.0) * 100.0).round() / 100.0)
+    } else {
+        None
+    };
+    let status_opt = (rec.status > 0).then_some(rec.status);
+    let ok = match status_opt {
+        Some(s) => Some((200..300).contains(&s)),
+        None => rec.error.map(|_| false),
+    };
+    let mut header_map = HashMap::new();
+    for (k, v) in rec.resp_headers {
+        let lk = k.to_ascii_lowercase();
+        let val: String = v.chars().take(300).collect();
+        header_map.insert(lk, val);
     }
 
-    if error.is_none()
-        && let Some(perf_arr) = get_prop(tc, bo_obj, "__perfResourceEntries")
-            .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-    {
-        let duration = (perf_now(tc) - start_ms).max(0.0);
-        let entry = v8::Object::new(tc);
-        if let (Some(k), Some(v)) = (v8_str(tc, "url"), v8_str(tc, url)) {
-            let _ = entry.set(tc, k.into(), v.into());
-        }
-        if let (Some(k), Some(v)) = (v8_str(tc, "type"), v8_str(tc, "fetch")) {
-            let _ = entry.set(tc, k.into(), v.into());
-        }
-        if let Some(k) = v8_str(tc, "startTime") {
-            let _ = entry.set(tc, k.into(), v8::Number::new(tc, start_ms).into());
-        }
-        if let Some(k) = v8_str(tc, "duration") {
-            let _ = entry.set(tc, k.into(), v8::Number::new(tc, duration).into());
-        }
-        if let Some(k) = v8_str(tc, "size") {
-            let _ = entry.set(tc, k.into(), v8::Number::new(tc, body_len as f64).into());
-        }
-        let idx = perf_arr.length();
-        let _ = perf_arr.set_index(tc, idx, entry.into());
+    push_fetch_log(
+        scope,
+        InternalFetchLogEntry {
+            method: rec.method.to_ascii_uppercase(),
+            url: rec.url.to_string(),
+            status: status_opt,
+            ok,
+            has_body: rec.has_body,
+            duration_ms: duration,
+            error: rec.error.map(|e| e.chars().take(200).collect()),
+            source: "fetch".to_string(),
+            response_headers: header_map,
+        },
+    );
+
+    if let Some(dur) = duration {
+        push_perf_resource_entry(
+            scope,
+            PerfResourceEntry {
+                url: rec.url.to_string(),
+                entry_type: "fetch".to_string(),
+                start_time: rec.start_ms,
+                duration: dur,
+                size: rec.body_len as f64,
+            },
+        );
     }
 }
 
@@ -107,8 +104,8 @@ fn current_http_document_url(scope: &mut v8::PinScope) -> Option<String> {
 }
 
 /// Sync JS-visible cookies for the current HTTP(S) document URL from the
-/// active Rust HTTP client's jar into `globalThis.__jsCookies`, then resolve
-/// `deferred` with `response`.
+/// active Rust HTTP client's jar into `InternalPageState.js_cookies`, then
+/// resolve `deferred` with `response`.
 ///
 /// Always queries the document's `location.href` (never the fetched target
 /// URL) so cross-origin `fetch()` `Set-Cookie` headers stay isolated from
@@ -181,7 +178,7 @@ fn on_cookie_sync_ok_cb<'s>(
     if args.get(0).is_string() {
         let cookie_str = args.get(0).to_rust_string_lossy(scope);
         if !cookie_str.is_empty() {
-            merge_cookies_into_js_jar(scope, &cookie_str);
+            merge_js_cookies_str(scope, &cookie_str);
         }
     }
     resolve_deferred(scope, deferred, response);
@@ -201,41 +198,5 @@ fn on_cookie_sync_err_cb<'s>(
         data.get_index(scope, 1),
     ) {
         resolve_deferred(scope, deferred, response);
-    }
-}
-
-fn merge_cookies_into_js_jar(scope: &mut v8::PinScope, cookie_str: &str) {
-    let global = scope.get_current_context().global(scope);
-    v8::tc_scope!(let tc, scope);
-    let jar = match get_prop(tc, global, "__jsCookies")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    {
-        Some(obj) => obj,
-        None => {
-            let fresh =
-                v8::Object::with_prototype_and_properties(tc, v8::null(tc).into(), &[], &[]);
-            if let Some(k) = v8_str(tc, "__jsCookies") {
-                let _ = global.define_own_property(
-                    tc,
-                    k.into(),
-                    fresh.into(),
-                    v8::PropertyAttribute::DONT_ENUM,
-                );
-            }
-            fresh
-        }
-    };
-    for pair in cookie_str.split(';') {
-        let Some((raw_k, raw_v)) = pair.split_once('=') else {
-            continue;
-        };
-        let k = raw_k.trim();
-        let v = raw_v.trim();
-        if k.is_empty() {
-            continue;
-        }
-        if let (Some(ks), Some(vs)) = (v8_str(tc, k), v8_str(tc, v)) {
-            let _ = jar.set(tc, ks.into(), vs.into());
-        }
     }
 }

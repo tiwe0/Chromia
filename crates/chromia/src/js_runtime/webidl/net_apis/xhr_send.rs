@@ -9,9 +9,9 @@ use deno_core::v8;
 use super::shared::{
     MAX_BODY_BYTES, PRIV_OP_BLOB_FETCH, PRIV_OP_COOKIE_GET, PRIV_OP_FETCH, PRIV_OP_XHR_SYNC,
     copy_buffer_source_bytes, current_generation, current_location_href, current_origin,
-    fire_progress_event, fire_simple_event, get_net_op, perf_now, record_fetch_log,
-    record_perf_entry, schedule_bg_timeout, schedule_macrotask, serialize_xhr_body,
-    unref_op_promise,
+    fire_progress_event, fire_simple_event, get_net_op, perf_now, record_fetch_error,
+    record_fetch_log, record_perf_entry, schedule_bg_timeout, schedule_macrotask,
+    serialize_xhr_body, unref_op_promise,
 };
 use super::xhr::{
     PRIV_XHR_CACHED_RESPONSE, PRIV_XHR_CACHED_XML, PRIV_XHR_PENDING_PROMISE, XHR_DONE,
@@ -34,27 +34,8 @@ fn sync_cookies_cb<'s>(
     else {
         return;
     };
-    if cookie_str.is_empty() {
-        return;
-    }
-    let global = scope.get_current_context().global(scope);
-    v8::tc_scope!(let tc, scope);
-    let Some(js_cookies_val) = get_prop(tc, global, "__jsCookies") else {
-        return;
-    };
-    let Ok(js_cookies) = v8::Local::<v8::Object>::try_from(js_cookies_val) else {
-        return;
-    };
-    for pair in cookie_str.split(';') {
-        if let Some(eq) = pair.find('=') {
-            let k = pair[..eq].trim();
-            let v = pair[eq + 1..].trim();
-            if !k.is_empty()
-                && let (Some(ks), Some(vs)) = (v8_str(tc, k), v8_str(tc, v))
-            {
-                let _ = js_cookies.set(tc, ks.into(), vs.into());
-            }
-        }
+    if !cookie_str.is_empty() {
+        crate::js_runtime::internal_state::merge_js_cookies_str(scope, &cookie_str);
     }
 }
 
@@ -280,7 +261,18 @@ fn xhr_fetch_ok_cb<'s>(
         }
     }
 
-    record_fetch_log(scope, &req_method, &req_url, status);
+    let has_body = cb_data
+        .get_index(scope, 5)
+        .is_some_and(|v| v.boolean_value(scope));
+    record_fetch_log(
+        scope,
+        &req_method,
+        &req_url,
+        status,
+        has_body,
+        start_time,
+        &resp_headers,
+    );
     record_perf_entry(scope, &req_url, start_time, body_str.len());
     trigger_cookie_sync(scope);
 
@@ -323,6 +315,42 @@ fn xhr_fetch_err_cb<'s>(
         .get_index(scope, 1)
         .and_then(|v| v.number_value(scope))
         .unwrap_or(0.0) as u64;
+    let still_active =
+        WebIdlStore::clone_rc::<XhrState>(scope, xhr_obj.into(), InterfaceId::XmlHttpRequest)
+            .is_some_and(|rc| {
+                let st = rc.borrow();
+                !st.aborted
+                    && st.send_seq == expected_seq
+                    && st.generation == current_generation(scope)
+            });
+    if still_active {
+        let req_url = cb_data
+            .get_index(scope, 3)
+            .and_then(|v| v.to_string(scope))
+            .map(|s| s.to_rust_string_lossy(scope))
+            .unwrap_or_default();
+        let req_method = cb_data
+            .get_index(scope, 4)
+            .and_then(|v| v.to_string(scope))
+            .map(|s| s.to_rust_string_lossy(scope))
+            .unwrap_or_else(|| "GET".to_string());
+        let has_body = cb_data
+            .get_index(scope, 5)
+            .is_some_and(|v| v.boolean_value(scope));
+        let err_val = args.get(0);
+        let err_msg = v8::Local::<v8::Object>::try_from(err_val)
+            .ok()
+            .and_then(|o| get_prop(scope, o, "message"))
+            .and_then(|v| v.to_string(scope))
+            .map(|s| s.to_rust_string_lossy(scope))
+            .unwrap_or_else(|| err_val.to_rust_string_lossy(scope));
+        let msg = if err_msg.is_empty() {
+            "XHR network error".to_string()
+        } else {
+            err_msg
+        };
+        record_fetch_error(scope, &req_method, &req_url, has_body, &msg);
+    }
     finish_xhr_error(scope, xhr_obj, expected_seq, "error");
 }
 
@@ -521,9 +549,24 @@ fn execute_sync_xhr(
             }
         }
     }
-    record_fetch_log(scope, method, url, status);
+    if let Some(err_str) = parsed.get("error").and_then(|v| v.as_str())
+        && status == 0
+    {
+        record_fetch_error(scope, method, url, !body_encoded.is_empty(), err_str);
+        finish_xhr_error(scope, xhr_obj, expected_seq, "error");
+        return;
+    }
+    record_fetch_log(
+        scope,
+        method,
+        url,
+        status,
+        !body_encoded.is_empty(),
+        start_time,
+        &resp_headers,
+    );
     record_perf_entry(scope, url, start_time, body_text.len());
-    if (status == 0 && parsed.get("error").is_some()) || body_text.len() > MAX_BODY_BYTES {
+    if body_text.len() > MAX_BODY_BYTES {
         finish_xhr_error(scope, xhr_obj, expected_seq, "error");
         return;
     }
@@ -705,6 +748,7 @@ pub(super) fn xhr_send<'s>(
 
     let seq_v = v8::Number::new(scope, expected_seq as f64);
     let st_v = v8::Number::new(scope, start_time);
+    let has_body_v = v8::Boolean::new(scope, !body_encoded.is_empty());
     let cb_data = v8::Array::new_with_elements(
         scope,
         &[
@@ -713,6 +757,7 @@ pub(super) fn xhr_send<'s>(
             st_v.into(),
             u_v.into(),
             m_v.into(),
+            has_body_v.into(),
         ],
     );
     if let (Some(on_ok), Some(on_err)) = (

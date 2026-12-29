@@ -242,11 +242,6 @@ async fn native_iframe_srcdoc_nested_frames_cross_origin_and_gc_reclamation() {
         Some("<iframe-doc-gc>"),
     )
     .expect("iframe gc script");
-    rt.execute_script(
-        "if (typeof __resetDomRegistries === 'function') __resetDomRegistries();",
-        Some("<iframe-doc-reset>"),
-    )
-    .expect("reset dom registries");
     rt.reset_webidl_for_reuse();
     for _ in 0..5 {
         rt.collect_garbage();

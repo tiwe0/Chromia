@@ -45,6 +45,7 @@ pub(super) const PRIV_RIC_CBS: &str = "__bo_ric_cbs__";
 pub(super) struct TimerRegistry {
     pub(super) generation: u64,
     pub(super) next_timer_id: i32,
+    pub(super) next_internal_id: i32,
     pub(super) next_raf_id: u32,
     pub(super) next_ric_id: u32,
     pub(super) cancelled_timers: HashSet<i32>,
@@ -64,6 +65,7 @@ impl TimerRegistry {
         Self {
             generation: 0,
             next_timer_id: 1,
+            next_internal_id: -1,
             next_raf_id: 1,
             next_ric_id: 1,
             cancelled_timers: HashSet::new(),
@@ -78,6 +80,20 @@ impl TimerRegistry {
     pub(super) fn alloc_timer_id(&mut self) -> i32 {
         let id = self.next_timer_id.max(1);
         self.next_timer_id = id.checked_add(1).unwrap_or(1);
+        id
+    }
+
+    /// Allocate a negative internal ID (`-1, -2, ...`) disjoint from user
+    /// `setTimeout`/`setInterval` IDs (`1, 2, ...`). Because `clearTimeout`
+    /// ignores `id <= 0`, page JS cannot cancel internal browser macrotasks
+    /// or observe internal timer activity via user timer ID gaps.
+    pub(super) fn alloc_internal_id(&mut self) -> i32 {
+        let id = if self.next_internal_id >= 0 {
+            -1
+        } else {
+            self.next_internal_id
+        };
+        self.next_internal_id = if id == i32::MIN { -1 } else { id - 1 };
         id
     }
 
@@ -224,11 +240,6 @@ fn install_timers_in_context(scope: &mut v8::PinScope) {
     define_global_fn(scope, "queueMicrotask", queue_microtask_cb, 1, true);
     animation_idle::install_animation_frame_fns(scope);
 
-    // Internal non-enumerable helpers for `humanize.js`, `MessagePort`,
-    // `spa_compat_bootstrap.js`, and `Page::reset_for_reuse`.
-    define_global_fn(scope, "__bgSetTimeout", bg_set_timeout_cb, 1, false);
-    define_global_fn(scope, "__cancelAllTimers", cancel_all_timers_cb, 0, false);
-
     let is_worker = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope)
         .map(|rc| rc.borrow().is_worker)
         .unwrap_or(false);
@@ -237,11 +248,75 @@ fn install_timers_in_context(scope: &mut v8::PinScope) {
     }
 }
 
+/// Sample one Gaussian RAF cadence delay (ms) natively in Rust.
+pub fn sample_raf_jitter_ms(scope: &mut v8::PinScope) -> f64 {
+    animation_idle::sample_raf_delay_ms(scope)
+}
+
+/// Cancel all pending timers, rAF, and rIC callbacks natively in Rust
+/// (replaces legacy `globalThis.__cancelAllTimers`).
+pub fn cancel_all_timers_native(scope: &mut v8::PinScope) {
+    reset_for_reuse(scope);
+}
+
+/// Schedule a ref'd 0ms macrotask purely via Rust/`v8::Private` (never exposes
+/// `globalThis.__bgSetTimeout`, keeps `run_until_idle` alive until fired, and
+/// cancels automatically on `timers::reset_for_reuse`).
+pub fn schedule_macrotask(
+    scope: &mut v8::PinScope<'_, '_>,
+    cb: v8::Local<'_, v8::Function>,
+) -> bool {
+    schedule_native_timeout(scope, cb, 0, false).is_some()
+}
+
+/// Schedule an unref'd background timeout purely via Rust/`v8::Private`
+/// (replaces legacy `globalThis.__bgSetTimeout` for background humanize and
+/// worker pump loops).
+pub fn schedule_bg_timeout(
+    scope: &mut v8::PinScope<'_, '_>,
+    cb: v8::Local<'_, v8::Function>,
+    delay_ms: i32,
+) -> Option<i32> {
+    schedule_native_timeout(scope, cb, delay_ms, true)
+}
+
+fn schedule_native_timeout(
+    scope: &mut v8::PinScope<'_, '_>,
+    cb: v8::Local<'_, v8::Function>,
+    delay_ms: i32,
+    force_unref: bool,
+) -> Option<i32> {
+    let clamped_delay = delay_ms.max(0);
+    let extra_arr = v8::Array::new(scope, 0);
+    let entry = v8::Array::new(scope, 2);
+    entry.set_index(scope, 0, cb.into());
+    entry.set_index(scope, 1, extra_arr.into());
+
+    let (id, generation) = {
+        let rc = WebIdlStore::clone_module_rc(scope, || TimerRegistry::new(false))?;
+        let mut reg = rc.borrow_mut();
+        let id = reg.alloc_internal_id();
+        (id, reg.generation)
+    };
+
+    if let Some(map) = get_or_create_global_private_map(scope, PRIV_TIMER_CBS) {
+        let id_key = v8::Integer::new(scope, id);
+        let _ = map.set(scope, id_key.into(), entry.into());
+    }
+
+    if !schedule_timer_tick(scope, id, generation, false, clamped_delay, force_unref) {
+        if let Some(map) = get_or_create_global_private_map(scope, PRIV_TIMER_CBS) {
+            let id_key = v8::Integer::new(scope, id);
+            let _ = map.delete(scope, id_key.into());
+        }
+        return None;
+    }
+
+    Some(id)
+}
+
 fn is_keep_long_timers_refed(scope: &mut v8::PinScope) -> bool {
-    let global = scope.get_current_context().global(scope);
-    get_prop(scope, global, "__keepLongTimersRefed")
-        .map(|v| v.boolean_value(scope))
-        .unwrap_or(false)
+    crate::js_runtime::internal_state::keep_long_timers_refed(scope)
 }
 
 pub(super) fn sleep_and_attach(
@@ -318,7 +393,7 @@ fn schedule_timer_tick(
     is_interval: bool,
     delay_ms: i32,
     force_unref: bool,
-) {
+) -> bool {
     let payload = v8::Array::new(scope, 4);
     let id_v = v8::Integer::new(scope, id);
     let gen_v = v8::Number::new(scope, generation as f64);
@@ -335,8 +410,9 @@ fn schedule_timer_tick(
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
     {
-        let _ = sleep_and_attach(scope, delay_ms, force_unref, on_fire);
+        return sleep_and_attach(scope, delay_ms, force_unref, on_fire);
     }
+    false
 }
 
 fn schedule_timer_common<'s>(
@@ -476,10 +552,12 @@ fn timer_fire_cb<'s>(
 
     if !is_interval {
         let _ = map.delete(scope, id_key.into());
-        let op_state = JsRuntime::op_state_from(scope);
-        let mut borrowed = op_state.borrow_mut();
-        if let Some(ts) = borrowed.try_borrow_mut::<TimerState>() {
-            ts.pending.remove(&id);
+        if id > 0 {
+            let op_state = JsRuntime::op_state_from(scope);
+            let mut borrowed = op_state.borrow_mut();
+            if let Some(ts) = borrowed.try_borrow_mut::<TimerState>() {
+                ts.pending.remove(&id);
+            }
         }
     }
 
@@ -530,16 +608,6 @@ fn set_timeout_cb<'s>(
     mut rv: v8::ReturnValue,
 ) {
     if let Some(id) = schedule_timer_common(scope, &args, "setTimeout", false, false) {
-        rv.set_int32(id);
-    }
-}
-
-fn bg_set_timeout_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    if let Some(id) = schedule_timer_common(scope, &args, "__bgSetTimeout", false, true) {
         rv.set_int32(id);
     }
 }
@@ -596,14 +664,6 @@ fn clear_interval_cb<'s>(
     _rv: v8::ReturnValue,
 ) {
     clear_timer_impl(scope, &args);
-}
-
-fn cancel_all_timers_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    reset_for_reuse(scope);
 }
 
 fn queue_microtask_cb<'s>(

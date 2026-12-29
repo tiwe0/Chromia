@@ -13,7 +13,7 @@ use deno_core::v8;
 // Bidirectional `postMessage`
 // ---------------------------------------------------------------------------
 
-/// Microtask callback delivering a native `MessageEvent` onto `target_win` in
+/// Macrotask callback delivering a native `MessageEvent` onto `target_win` in
 /// `target_win`'s own creation context (`[target_win, data, origin, source]`).
 fn deliver_message_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -164,6 +164,7 @@ fn post_message_route_cb<'s>(
         .data(payload.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
+        && !crate::js_runtime::webidl::timers::schedule_macrotask(scope, task)
     {
         scope.enqueue_microtask(task);
     }

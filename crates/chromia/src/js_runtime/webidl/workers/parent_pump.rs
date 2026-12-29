@@ -208,10 +208,7 @@ fn worker_unref_timer_cb<'s>(
         .and_then(|o| get_prop(scope, o, "done"))
         .map(|v| v.boolean_value(scope))
         .unwrap_or(true);
-    let global = scope.get_current_context().global(scope);
-    let keep_refed = get_prop(scope, global, "__keepLongTimersRefed")
-        .map(|v| v.boolean_value(scope))
-        .unwrap_or(false);
+    let keep_refed = crate::js_runtime::internal_state::keep_long_timers_refed(scope);
     if settled || keep_refed {
         return;
     }
@@ -335,26 +332,17 @@ pub(super) fn start_parent_pump(
         let _ = flag.set(scope, k.into(), f.into());
     }
 
-    let global = scope.get_current_context().global(scope);
-    let keep_refed = get_prop(scope, global, "__keepLongTimersRefed")
-        .map(|v| v.boolean_value(scope))
-        .unwrap_or(false);
+    let keep_refed = crate::js_runtime::internal_state::keep_long_timers_refed(scope);
     if !keep_refed && WebIdlStore::get_captured_fn(scope, CORE_UNREF_OP_PROMISE).is_some() {
-        if let Some(bg) = get_prop(scope, global, "__bgSetTimeout")
-            .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+        let timer_data = v8::Array::new_with_elements(scope, &[flag.into(), promise.into()]);
+        if let Some(cb) = v8::Function::builder(worker_unref_timer_cb)
+            .length(0)
+            .data(timer_data.into())
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(scope)
+            && crate::js_runtime::webidl::timers::schedule_bg_timeout(scope, cb, 250).is_none()
+            && let Some(unref_fn) = WebIdlStore::get_captured_fn(scope, CORE_UNREF_OP_PROMISE)
         {
-            let timer_data = v8::Array::new_with_elements(scope, &[flag.into(), promise.into()]);
-            if let Some(cb) = v8::Function::builder(worker_unref_timer_cb)
-                .length(0)
-                .data(timer_data.into())
-                .constructor_behavior(v8::ConstructorBehavior::Throw)
-                .build(scope)
-            {
-                let delay = v8::Integer::new(scope, 250);
-                v8::tc_scope!(let tc, scope);
-                let _ = bg.call(tc, global.into(), &[cb.into(), delay.into()]);
-            }
-        } else if let Some(unref_fn) = WebIdlStore::get_captured_fn(scope, CORE_UNREF_OP_PROMISE) {
             v8::tc_scope!(let tc, scope);
             let _ = unref_fn.call(tc, recv, &[promise.into()]);
         }
