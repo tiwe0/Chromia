@@ -145,8 +145,6 @@ pub fn get_snapshot() -> &'static [u8] {
             "\n",
             include_str!("js/dom_bootstrap.js"),
             "\n",
-            include_str!("js/canvas_bootstrap.js"),
-            "\n",
             include_str!("js/window_bootstrap.js"),
             "\n",
             include_str!("js/spa_compat_bootstrap.js"),

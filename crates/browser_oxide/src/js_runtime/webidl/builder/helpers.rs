@@ -340,7 +340,9 @@ pub fn install_template_on_global<'s>(
             func.set_prototype(scope, parent_ctor.into());
         }
     }
-    define_on_global(scope, id.name(), func.into());
+    if !id.is_no_interface_object() {
+        define_on_global(scope, id.name(), func.into());
+    }
     Some(func)
 }
 

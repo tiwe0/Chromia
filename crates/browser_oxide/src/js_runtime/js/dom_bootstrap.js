@@ -487,35 +487,9 @@
     class HTMLSelectElement extends HTMLElement {}
     class HTMLTextAreaElement extends HTMLElement {}
     class HTMLCanvasElement extends HTMLElement {}
-    Object.defineProperty(HTMLCanvasElement.prototype, "width", {
-        get() {
-            const attr = this.getAttribute("width");
-            return attr ? parseInt(attr, 10) : 300;
-        },
-        set(v) { this.setAttribute("width", String(v)); this._canvasId = 0; },
-        enumerable: true, configurable: true
-    });
-    Object.defineProperty(HTMLCanvasElement.prototype, "height", {
-        get() {
-            const attr = this.getAttribute("height");
-            return attr ? parseInt(attr, 10) : 150;
-        },
-        set(v) { this.setAttribute("height", String(v)); this._canvasId = 0; },
-        enumerable: true, configurable: true
-    });
-    HTMLCanvasElement.prototype.toDataURL = function(type, quality) {
-        if (!this._canvasId) {
-            let osName = "Linux", canvasSeed = 0n;
-            try {
-                if (ops.op_has_stealth_profile && ops.op_has_stealth_profile()) {
-                    osName = ops.op_get_profile_value("os_name") || "Linux";
-                    canvasSeed = BigInt(ops.op_get_profile_value("canvas_seed") || "0");
-                }
-            } catch (_e) { /* fall back to defaults */ }
-            this._canvasId = ops.op_canvas_create(this.width, this.height, osName, canvasSeed);
-        }
-        return ops.op_canvas_to_data_url(this._canvasId);
-    };
+    // `HTMLCanvasElement.prototype.{width, height, getContext, toDataURL,
+    // toBlob, transferControlToOffscreen}` are installed natively by
+    // `webidl::canvas::install_post_bootstrap` (Wave 7).
     class HTMLScriptElement extends HTMLElement {}
     class HTMLStyleElement extends HTMLElement {}
     class HTMLLinkElement extends HTMLElement {}
@@ -1570,32 +1544,6 @@
                 } catch (_) {}
             }
 
-            // Some scripts read MediaSource.isTypeSupported from inside the
-            // child realm. Wrap in IIFE to prevent __kms leaking into child realm globals
-            // (some scripts detect unexpected global variables).
-            // globalThis.X = Y inside an IIFE IS visible to subsequent op_eval_in_child_realm
-            // calls because they all run in the same child v8::Context.
-            try {
-                ops.op_eval_in_child_realm(_realmId,
-                    '(function(){\n' +
-                    'var __kms=new Set(["video/mp4","video/webm","audio/mp4","audio/webm",' +
-                    '"audio/mpeg","audio/aac","audio/x-m4a","audio/mp3","audio/x-wav",' +
-                    '"audio/ogg","audio/acc","audio/mp4;codecs=\\"mp4a.40.2\\"",' +
-                    '"video/mp4;codecs=\\"avc1.42E01E,mp4a.40.2\\"",' +
-                    '"video/webm;codecs=\\"vp9\\""]);\n' +
-                    'var _its=function isTypeSupported(t){if(typeof t!=="string")return false;var b=t.split(";")[0].trim();return __kms.has(t)||__kms.has(b);};\n' +
-                    'if(typeof MediaSource==="undefined"||MediaSource===undefined){\n' +
-                    'globalThis.MediaSource=function MediaSource(){throw new TypeError("Failed to construct \'MediaSource\': Illegal constructor");};\n' +
-                    '}\n' +
-                    'if(typeof MediaSource.isTypeSupported!=="function") MediaSource.isTypeSupported=_its;\n' +
-                    'if(typeof MediaRecorder==="undefined"||MediaRecorder===undefined){\n' +
-                    'globalThis.MediaRecorder=function MediaRecorder(){throw new TypeError("Failed to construct \'MediaRecorder\': Illegal constructor");};\n' +
-                    '}\n' +
-                    'if(typeof MediaRecorder.isTypeSupported!=="function") MediaRecorder.isTypeSupported=_its;\n' +
-                    '})();\n'
-                );
-            } catch (_) {}
-
             // Align child realm globals with main window so the realms don't diverge.
             // Chrome without COOP/COEP: SharedArrayBuffer is disabled in all frames.
             // Our V8 child context natively has SAB; delete it to match.
@@ -1886,12 +1834,11 @@
         const _toMask = [
             // Window-bootstrap-defined classes
             'Bluetooth', 'SharedWorker',
-            'WorkerGlobalScope', 'NetworkInformation', 'MediaDevices',
+            'WorkerGlobalScope', 'NetworkInformation',
             'ServiceWorkerContainer', 'Permissions', 'PermissionStatus',
             'Notification', 'Clipboard', 'CredentialsContainer',
-            'PresentationConnection', 'XRSystem', 'GPUAdapter',
+            'PresentationConnection', 'XRSystem',
             'AudioWorkletNode', 'Worker',
-            'MediaRecorder', 'MediaSource', 'MediaSession',
             // JS HTML*Element tag subclasses
             'HTMLDivElement', 'HTMLSpanElement', 'HTMLParagraphElement',
             'HTMLAnchorElement', 'HTMLImageElement', 'HTMLCanvasElement',

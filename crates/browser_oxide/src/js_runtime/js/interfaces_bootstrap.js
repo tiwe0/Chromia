@@ -146,6 +146,44 @@
         "IDBCursorWithValue", "IDBKeyRange", "IDBVersionChangeEvent",
         "Cache", "CacheStorage", "StorageManager",
         "CookieStore", "CookieChangeEvent",
+        // Wave 7 native WebIDL interfaces (Graphics & Media: Canvas2D,
+        // OffscreenCanvas, WebGL 1/2, Fonts, Media, WebRTC, WebGPU + 5 WebGPU
+        // namespace objects — skipped here so snapshot builds and Workers never
+        // stub Window-only interfaces or overwrite native constructors/namespaces).
+        "CanvasRenderingContext2D", "CanvasGradient", "CanvasPattern",
+        "TextMetrics", "ImageData", "OffscreenCanvasRenderingContext2D",
+        "ImageBitmapRenderingContext",
+        "WebGLObject", "WebGLRenderingContext", "WebGL2RenderingContext",
+        "WebGLActiveInfo", "WebGLShaderPrecisionFormat", "WebGLUniformLocation",
+        "WebGLContextEvent", "WebGLBuffer", "WebGLFramebuffer", "WebGLProgram",
+        "WebGLQuery", "WebGLRenderbuffer", "WebGLSampler", "WebGLShader",
+        "WebGLSync", "WebGLTexture", "WebGLTransformFeedback",
+        "WebGLVertexArrayObject",
+        "FontFace", "FontFaceSet", "FontFaceSetLoadEvent",
+        "MediaSource", "MediaSourceHandle", "SourceBuffer", "SourceBufferList",
+        "MediaCapabilities", "MediaStream", "MediaStreamTrack",
+        "MediaStreamEvent", "MediaRecorder", "BlobEvent", "MediaSession",
+        "MediaMetadata", "MediaDevices", "MediaDeviceInfo", "InputDeviceInfo",
+        "TimeRanges", "MediaError",
+        "RTCDataChannel", "RTCPeerConnection", "RTCSessionDescription",
+        "RTCIceCandidate", "RTCPeerConnectionIceEvent", "RTCDataChannelEvent",
+        "RTCTrackEvent", "RTCRtpSender", "RTCRtpReceiver", "RTCRtpTransceiver",
+        "RTCStatsReport", "RTCError", "RTCErrorEvent", "RTCSctpTransport",
+        "RTCDtlsTransport", "RTCIceTransport", "RTCCertificate",
+        "GPU", "GPUAdapter", "GPUAdapterInfo", "GPUDevice", "GPUQueue",
+        "GPUSupportedLimits", "GPUSupportedFeatures", "WGSLLanguageFeatures",
+        "GPUCanvasContext", "GPUDeviceLostInfo", "GPUError",
+        "GPUValidationError", "GPUOutOfMemoryError", "GPUInternalError",
+        "GPUUncapturedErrorEvent", "GPUPipelineError",
+        "GPUCompilationInfo", "GPUCompilationMessage",
+        "GPUBuffer", "GPUTexture", "GPUTextureView", "GPUSampler",
+        "GPUBindGroupLayout", "GPUPipelineLayout", "GPUBindGroup",
+        "GPUShaderModule", "GPUComputePipeline", "GPURenderPipeline",
+        "GPUCommandBuffer", "GPUCommandEncoder", "GPURenderPassEncoder",
+        "GPUComputePassEncoder", "GPURenderBundle", "GPURenderBundleEncoder",
+        "GPUQuerySet",
+        "GPUBufferUsage", "GPUMapMode", "GPUTextureUsage", "GPUShaderStage",
+        "GPUColorWrite",
     ]);
     for (const name of _rest) {
         if (!(name in globalThis)) {
@@ -240,7 +278,6 @@
         "styleMedia": { type: 'screen', matchMedium: function(m) { return globalThis.matchMedia ? globalThis.matchMedia(m).matches : false; } },
         "toolbar": { visible: true },
         "viewport": {},
-        "webkitMediaStream": _stub('MediaStream'),
         "webkitURL": globalThis.URL,
     };
     for (const _k of Object.keys(_otherProps)) {

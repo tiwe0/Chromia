@@ -345,6 +345,7 @@ pub fn create_runtime_with_signals(
             crate::js_runtime::webidl::install_wave4(scope, false);
             crate::js_runtime::webidl::install_wave5(scope, false);
             crate::js_runtime::webidl::install_wave6(scope, false);
+            crate::js_runtime::webidl::install_wave7(scope, false);
         }
 
         const BOOTSTRAP_JS: &str = concat!(
@@ -355,8 +356,6 @@ pub fn create_runtime_with_signals(
             include_str!("js/instances_bootstrap.js"),
             "\n",
             include_str!("js/dom_bootstrap.js"),
-            "\n",
-            include_str!("js/canvas_bootstrap.js"),
             "\n",
             include_str!("js/window_bootstrap.js"),
             "\n",
@@ -381,6 +380,7 @@ pub fn create_runtime_with_signals(
         crate::js_runtime::webidl::install_wave4(scope, false);
         crate::js_runtime::webidl::install_wave5(scope, false);
         crate::js_runtime::webidl::install_wave6(scope, false);
+        crate::js_runtime::webidl::install_wave7(scope, false);
     }
 
     // All bootstrap scripts run with name "<anonymous>" so V8 stack
@@ -559,6 +559,7 @@ pub fn create_worker_runtime(
         crate::js_runtime::webidl::install_wave4(scope, true);
         crate::js_runtime::webidl::install_wave5(scope, true);
         crate::js_runtime::webidl::install_wave6(scope, true);
+        crate::js_runtime::webidl::install_wave7(scope, true);
     }
 
     // Every worker bootstrap script runs with name "<anonymous>"
@@ -579,14 +580,6 @@ pub fn create_worker_runtime(
     runtime
         .execute_script("<anonymous>", include_str!("js/worker_bootstrap.js"))
         .expect("worker: worker bootstrap failed");
-
-    // canvas_bootstrap installs CanvasRenderingContext2D and the real
-    // OffscreenCanvas backed by canvas_ext ops. Safe in workers
-    // because its DOM-patch blocks all gate on `globalThis.document?`
-    // / `globalThis.Element?` which are undefined in the worker scope.
-    runtime
-        .execute_script("<anonymous>", include_str!("js/canvas_bootstrap.js"))
-        .expect("worker: canvas bootstrap failed");
 
     // Final cleanup in worker
     runtime

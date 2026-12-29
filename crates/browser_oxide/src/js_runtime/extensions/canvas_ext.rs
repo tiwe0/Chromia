@@ -31,6 +31,46 @@ impl CanvasState {
             next_id: 1,
         }
     }
+
+    /// Allocate a new Skia-backed [`Canvas2D`] directly from native Rust WebIDL
+    /// bindings without going through a JS op round-trip. Returns `-1` on failure.
+    pub(crate) fn create_canvas(
+        &mut self,
+        width: u32,
+        height: u32,
+        os_name: String,
+        seed: u64,
+    ) -> i32 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        if let Some(canvas) = Canvas2D::new(width.max(1), height.max(1), os_name, seed) {
+            self.canvases.insert(id, canvas);
+            id
+        } else {
+            -1
+        }
+    }
+
+    /// Borrow an immutable [`Canvas2D`] backing store by handle ID.
+    pub(crate) fn get_canvas(&self, id: i32) -> Option<&Canvas2D> {
+        self.canvases.get(&id)
+    }
+
+    /// Borrow a mutable [`Canvas2D`] backing store by handle ID.
+    pub(crate) fn get_canvas_mut(&mut self, id: i32) -> Option<&mut Canvas2D> {
+        self.canvases.get_mut(&id)
+    }
+
+    /// Free a [`Canvas2D`] backing store when its canvas is resized or GC'd.
+    pub(crate) fn remove_canvas(&mut self, id: i32) {
+        self.canvases.remove(&id);
+    }
+
+    /// Drop all transient per-page canvases and decoded images on warm reuse.
+    pub(crate) fn clear_all(&mut self) {
+        self.canvases.clear();
+        self.images.clear();
+    }
 }
 
 #[op2(fast)]

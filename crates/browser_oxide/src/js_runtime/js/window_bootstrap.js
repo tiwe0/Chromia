@@ -438,58 +438,8 @@
         });
     });
 
-    let MediaDevices = globalThis.MediaDevices || class MediaDevices {};
-    const _navMediaDevices = Object.create(MediaDevices.prototype);
-    // enumerateDevices: apply the two spec behaviors real Chrome does and we
-    // previously missed:
-    //   (1) WebIDL camelCase on output (deviceId / groupId — NOT snake_case).
-    //       The profile ships snake_case; we transform here.
-    //   (2) label === "" until the corresponding permission is GRANTED
-    //       (audioinput/audiooutput → microphone; videoinput → camera).
-    //       Leaking populated labels pre-permission is a classic automation
-    //       tell. _PERMISSION_STATE_MAP is defined below; reference resolves
-    //       lazily when this function is called. §6.6 item 9 / item 7.
-    _navMediaDevices.enumerateDevices = ({
-        enumerateDevices() {
-            const raw = _pJson("media_devices", []);
-            const permFor = (kind) => {
-                if (kind === "videoinput") return _PERMISSION_STATE_MAP["camera"] || "prompt";
-                if (kind === "audioinput" || kind === "audiooutput") return _PERMISSION_STATE_MAP["microphone"] || "prompt";
-                return "granted"; // unknown kinds — don't blank
-            };
-            const out = raw.map((d) => {
-                const granted = permFor(d.kind) === "granted";
-                const deviceId = granted ? (d.deviceId != null ? d.deviceId : (d.device_id || "")) : "";
-                const groupId = granted ? (d.groupId != null ? d.groupId : (d.group_id || "")) : "";
-                const label = granted ? (d.label || "") : "";
-                return { deviceId, kind: d.kind || "", label, groupId };
-            });
-            return Promise.resolve(out);
-        }
-    }).enumerateDevices;
-    _maskFunction(_navMediaDevices.enumerateDevices, 'enumerateDevices');
-
-    _navMediaDevices.getUserMedia = ({ getUserMedia() { return Promise.reject(new Error("Permission denied")); } }).getUserMedia;
-    _maskFunction(_navMediaDevices.getUserMedia, 'getUserMedia');
-
-    _navMediaDevices.getDisplayMedia = ({ getDisplayMedia() { return Promise.reject(new Error("Permission denied")); } }).getDisplayMedia;
-    _maskFunction(_navMediaDevices.getDisplayMedia, 'getDisplayMedia');
-
-    _navMediaDevices.getSupportedConstraints = ({
-        getSupportedConstraints() {
-            return { aspectRatio: true, autoGainControl: true, brightness: true, channelCount: true, colorTemperature: true, contrast: true, deviceId: true, displaySurface: true, echoCancellation: true, exposureCompensation: true, exposureMode: true, exposureTime: true, facingMode: true, focusDistance: true, focusMode: true, frameRate: true, groupId: true, height: true, iso: true, latency: true, noiseSuppression: true, pan: true, pointsOfInterest: true, resizeMode: true, sampleRate: true, sampleSize: true, saturation: true, sharpness: true, suppressLocalAudioPlayback: true, tilt: true, torch: true, whiteBalanceMode: true, width: true, zoom: true };
-        }
-    }).getSupportedConstraints;
-    _maskFunction(_navMediaDevices.getSupportedConstraints, 'getSupportedConstraints');
-
-    _navMediaDevices.addEventListener = ({ addEventListener() {} }).addEventListener;
-    _maskFunction(_navMediaDevices.addEventListener, 'addEventListener');
-
-    _navMediaDevices.removeEventListener = ({ removeEventListener() {} }).removeEventListener;
-    _maskFunction(_navMediaDevices.removeEventListener, 'removeEventListener');
-
-    _navMediaDevices.dispatchEvent = ({ dispatchEvent() { return true; } }).dispatchEvent;
-    _maskFunction(_navMediaDevices.dispatchEvent, 'dispatchEvent');
+    // MediaDevices (`navigator.mediaDevices`, [SecureContext]) is installed
+    // natively by `webidl::media_rtc` (Wave 7) in `install_post_bootstrap`.
 
     // Permission name → state map matching headed Chrome defaults.
     // W3C PermissionState enum: 'granted' | 'denied' | 'prompt'. Headless
@@ -937,7 +887,6 @@
     Object.defineProperty(_navGeolocation, Symbol.toStringTag, { value: "Geolocation", configurable: true });
     const _navWakeLock = {};
     Object.defineProperty(_navWakeLock, Symbol.toStringTag, { value: "WakeLock", configurable: true });
-    const _navMediaSession = {};
     const _navScheduling = (() => {
         const _SProto = globalThis.Scheduling && globalThis.Scheduling.prototype;
         const s = _SProto ? Object.create(_SProto) : {};
@@ -1044,7 +993,8 @@
     // [SecureContext]-only per their IDL — return undefined on
     // insecure contexts so the surface matches real Chrome on
     // data:/http:/about:blank URLs. Phase 7 fix.
-    Object.defineProperty(_NavProto, 'mediaDevices', { get: () => _secure() ? _navMediaDevices : undefined, enumerable: false, configurable: true });
+    // (`mediaDevices`, `mediaSession`, `mediaCapabilities` are installed natively
+    // by `webidl::media_rtc::install_post_bootstrap` in Wave 7.)
     Object.defineProperty(_NavProto, 'permissions', { get: () => _navPermissions, enumerable: false, configurable: true });
     Object.defineProperty(_NavProto, 'credentials', { get: () => _secure() ? _navCredentials : undefined, enumerable: false, configurable: true });
     Object.defineProperty(_NavProto, 'bluetooth', { get: () => _secure() ? _navBluetooth : undefined, enumerable: false, configurable: true });
@@ -1064,10 +1014,9 @@
         'appVersion', 'appCodeName', 'appName', 'product', 'language', 'languages', 
         'onLine', 'cookieEnabled', 'hardwareConcurrency', 'deviceMemory', 'maxTouchPoints', 
         'pdfViewerEnabled', 'webdriver', 'connection', 'plugins', 'mimeTypes', 
-        'mediaDevices', 'permissions', 'credentials', 'bluetooth', 'usb', 'serial', 
+        'permissions', 'credentials', 'bluetooth', 'usb', 'serial', 
         'hid', 'keyboard', 'locks', 'storage', 'serviceWorker', 'clipboard', 
         'geolocation', 'wakeLock');
-    _defNav('mediaSession', () => _navMediaSession);
     // navigator.scheduling.isInputPending — Chrome-only. Real Safari has
     // no Scheduling interface. navigator.userActivation — Chrome 88+ only.
     if (!_isMobileIOS()) {
@@ -2372,185 +2321,13 @@
     globalThis._customElementsRegistry = _customElementsRegistry;
 
     // Blob and File are installed natively by `webidl::blob` ahead of bootstrap.
-    // OffscreenCanvas is installed canonically by `canvas_bootstrap.js`.
+    // Canvas2D / OffscreenCanvas / WebGL / Fonts (`FontFace`, `document.fonts`) /
+    // Media (`MediaSource*`, `MediaRecorder`, `MediaStream*`, `MediaSession`,
+    // `MediaCapabilities`, `MediaDevices`) / WebRTC (`RTCPeerConnection`,
+    // `RTCDataChannel`, `RTCSessionDescription`, `RTCIceCandidate`, ...) / WebGPU
+    // are implemented natively in `webidl` (Wave 7).
     // IndexedDB (including __exportIndexedDB / __importIndexedDB) is installed
     // natively by `webidl::indexeddb` (Wave 6) and forwarded via `_browser_oxide`.
-
-    // ================================================================
-    // WebRTC leak prevention — block real IP exposure via ICE candidates
-    // ================================================================
-    globalThis.RTCDataChannel = class RTCDataChannel extends EventTarget {
-        constructor() { super(); this.label = ""; this.readyState = "connecting"; this.onopen = null; this.onmessage = null; this.onerror = null; this.onclose = null; }
-        send() {}
-        close() {}
-    };
-    globalThis.RTCPeerConnection = class RTCPeerConnection extends EventTarget {
-        constructor(config) {
-            super();
-            this.localDescription = null;
-            this.remoteDescription = null;
-            this.signalingState = "stable";
-            this.iceConnectionState = "new";
-            this.iceGatheringState = "new";
-            this.connectionState = "new";
-            this.onicecandidate = null;
-            this.oniceconnectionstatechange = null;
-            this.onsignalingstatechange = null;
-            this.ondatachannel = null;
-            this.ontrack = null;
-            this._channels = [];
-        }
-        createDataChannel(label, options) {
-            const ch = new RTCDataChannel();
-            ch.label = label;
-            this._channels.push(ch);
-            return ch;
-        }
-        createOffer() {
-            return Promise.resolve({ type: "offer", sdp: "v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n" });
-        }
-        createAnswer() {
-            return Promise.resolve({ type: "answer", sdp: "v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n" });
-        }
-        setLocalDescription(desc) {
-            this.localDescription = desc;
-            // Real Chrome (since 2019, mDNS-anonymized) emits an mDNS host
-            // candidate followed by `null` to signal gathering complete.
-            // Returning ONLY `{candidate: null}` is itself a tell — every
-            // legitimate Chrome session yields at least one mDNS host.
-            // The `<uuid>.local` form is privacy-preserving (no real IP).
-            // Some fingerprint scripts probe candidate
-            // length; one mDNS host closes the parity gap without leaking.
-            const _hex = (n) => Math.floor(Math.random() * 16).toString(16);
-            const _uuid4 = () => {
-                let s = '';
-                for (let i = 0; i < 36; i++) {
-                    if (i === 8 || i === 13 || i === 18 || i === 23) s += '-';
-                    else if (i === 14) s += '4';
-                    else if (i === 19) s += (8 + Math.floor(Math.random() * 4)).toString(16);
-                    else s += _hex();
-                }
-                return s;
-            };
-            const mdnsHost = _uuid4() + '.local';
-            const foundation = String(Math.floor(Math.random() * 4_000_000_000));
-            const candidate = `candidate:${foundation} 1 udp 2113937151 ${mdnsHost} ${1024 + Math.floor(Math.random() * 60000)} typ host generation 0 network-cost 999`;
-            const iceCandidate = new globalThis.RTCIceCandidate({
-                candidate, sdpMid: '0', sdpMLineIndex: 0,
-            });
-            setTimeout(() => {
-                if (this.onicecandidate) this.onicecandidate({ candidate: iceCandidate });
-                setTimeout(() => {
-                    if (this.onicecandidate) this.onicecandidate({ candidate: null });
-                    this.iceGatheringState = "complete";
-                }, 12);
-            }, 8);
-            return Promise.resolve();
-        }
-        setRemoteDescription(desc) { this.remoteDescription = desc; return Promise.resolve(); }
-        addIceCandidate(c) { return Promise.resolve(); }
-        addTrack() { return { track: null }; }
-        addStream() {}
-        removeTrack() {}
-        getStats() { return Promise.resolve(new Map()); }
-        getSenders() { return []; }
-        getReceivers() { return []; }
-        getTransceivers() { return []; }
-        close() {
-            this.signalingState = "closed";
-            this.iceConnectionState = "closed";
-            this.connectionState = "closed";
-        }
-        addEventListener() {}
-        removeEventListener() {}
-    };
-    globalThis.RTCPeerConnection.generateCertificate = () => Promise.resolve({});
-    globalThis.webkitRTCPeerConnection = globalThis.RTCPeerConnection;
-    globalThis.RTCSessionDescription = class RTCSessionDescription { constructor(d) { this.type = d?.type; this.sdp = d?.sdp; } };
-    globalThis.RTCIceCandidate = class RTCIceCandidate { constructor(c) { this.candidate = c?.candidate || ""; this.sdpMid = c?.sdpMid; this.sdpMLineIndex = c?.sdpMLineIndex; } };
-
-    // ================================================================
-    // Font enumeration spoofing — return OS-appropriate fonts
-    // ================================================================
-    {
-        const _osName = _p("os_name", "Linux");
-        // Chrome default fonts by OS
-        const _fontsByOS = {
-            "Windows": ["Arial","Arial Black","Calibri","Cambria","Comic Sans MS","Consolas","Courier New","Georgia","Impact","Lucida Console","Segoe UI","Tahoma","Times New Roman","Trebuchet MS","Verdana"],
-            "macOS": ["Arial","Arial Black","Courier New","Georgia","Helvetica","Helvetica Neue","Lucida Grande","Menlo","Monaco","SF Pro","Times New Roman","Trebuchet MS","Verdana"],
-            "Linux": ["Arial","Courier New","DejaVu Sans","DejaVu Sans Mono","DejaVu Serif","Liberation Mono","Liberation Sans","Liberation Serif","Noto Sans","Times New Roman","Ubuntu","Verdana"],
-        };
-        const _fonts = _fontsByOS[_osName] || _fontsByOS["Linux"];
-        const _fontSet = new Set(_fonts.map(f => f.toLowerCase()));
-
-        globalThis.FontFace = class FontFace {
-            constructor(family, source) { this.family = family; this.status = "loaded"; }
-            load() { return Promise.resolve(this); }
-        };
-
-        // document.fonts (FontFaceSet) — iterator yields actual FontFace
-        // entries (real Chrome's `for (const f of document.fonts)` yields
-        // FontFace instances for every loaded face). Previously our iterators
-        // returned empty, the canonical headless "no faces ever
-        // loaded" signal that differs from a real browser.
-        if (globalThis.document) {
-            // Materialize FontFace instances once for the system font list.
-            const _fontFaces = _fonts.map(family => {
-                const f = new globalThis.FontFace(family, 'local("' + family + '")');
-                f.status = 'loaded';
-                f.weight = 'normal';
-                f.style = 'normal';
-                f.stretch = 'normal';
-                f.unicodeRange = 'U+0-10FFFF';
-                f.variant = 'normal';
-                f.featureSettings = 'normal';
-                f.display = 'auto';
-                return f;
-            });
-            Object.defineProperty(globalThis.document, 'fonts', {
-                value: {
-                    check(font, text) {
-                        // Parse font family from CSS font shorthand (e.g. "12px Arial", "bold 14px 'Times New Roman'")
-                        // Strip size/weight prefix: everything before the last number+unit
-                        const stripped = font.replace(/^[^"']*?\d+(\.\d+)?(px|pt|em|rem|%|vh|vw)\s*/, '');
-                        const parts = stripped.split(',');
-                        return parts.some(p => {
-                            const name = p.replace(/["']/g, '').trim().toLowerCase();
-                            return name.length > 0 && _fontSet.has(name);
-                        });
-                    },
-                    ready: Promise.resolve(),
-                    status: "loaded",
-                    forEach(cb, thisArg) {
-                        for (const f of _fontFaces) cb.call(thisArg, f, f, this);
-                    },
-                    entries() {
-                        // FontFaceSet.entries yields [face, face] pairs per spec.
-                        const arr = _fontFaces.map(f => [f, f]);
-                        return arr[Symbol.iterator]();
-                    },
-                    keys() { return _fontFaces[Symbol.iterator](); },
-                    values() { return _fontFaces[Symbol.iterator](); },
-                    [Symbol.iterator]() { return _fontFaces[Symbol.iterator](); },
-                    size: _fontFaces.length,
-                    add(face) {
-                        if (face && !_fontFaces.includes(face)) _fontFaces.push(face);
-                        return this;
-                    },
-                    delete(face) {
-                        const i = _fontFaces.indexOf(face);
-                        if (i >= 0) { _fontFaces.splice(i, 1); return true; }
-                        return false;
-                    },
-                    has(face) { return _fontFaces.includes(face); },
-                    clear() { _fontFaces.length = 0; },
-                    addEventListener() {},
-                    removeEventListener() {},
-                },
-                configurable: true,
-            });
-        }
-    }
 
     // Permissions API is defined at the top of this file (search for
     // _PERMISSION_STATE_MAP). That implementation is the single source of
@@ -2675,17 +2452,6 @@
         globalThis.PressureObserver = PressureObserver;
     }
 
-    // MediaSourceHandle — wraps MediaSource for transfer to Worker.
-    // (https://w3c.github.io/media-source/#mediasourcehandle-interface).
-    // Commonly probed. Stub class with toString tag.
-    if (!globalThis.MediaSourceHandle) {
-        class MediaSourceHandle {}
-        Object.defineProperty(MediaSourceHandle.prototype, Symbol.toStringTag, {
-            value: 'MediaSourceHandle', configurable: true,
-        });
-        globalThis.MediaSourceHandle = MediaSourceHandle;
-    }
-
     // DocumentPictureInPicture — Document Picture-in-Picture API
     // (https://wicg.github.io/document-picture-in-picture/). Chrome 116+.
     // Commonly probed. Singleton on window.
@@ -2751,21 +2517,11 @@
     _maskAsNative(PluginArray.prototype, 'item', 'namedItem', 'refresh');
     _maskAsNative(MimeTypeArray.prototype, 'item', 'namedItem');
     _maskAsNative(Plugin.prototype, 'item', 'namedItem');
-    // Mask WebRTC
-    _maskAsNative(globalThis.RTCPeerConnection.prototype, 'createOffer', 'createAnswer',
-        'setLocalDescription', 'setRemoteDescription', 'addIceCandidate', 'close',
-        'createDataChannel', 'getStats', 'getSenders', 'getReceivers', 'getTransceivers',
-        'addTrack', 'removeTrack');
-    _maskAsNative(globalThis.RTCPeerConnection, 'generateCertificate');
-    
     // Mask document.write
     if (globalThis.document) {
         _maskAsNative(Object.getPrototypeOf(globalThis.document), 'write', 'writeln');
     }
-    // Mask MediaSource
-    if (globalThis.MediaSource) _maskAsNative(globalThis.MediaSource, 'isTypeSupported');
     if (navigator.permissions) _maskAsNative(navigator.permissions, 'query');
-    if (navigator.mediaDevices) _maskAsNative(navigator.mediaDevices, 'enumerateDevices');
     if (navigator.clipboard) _maskAsNative(navigator.clipboard, 'readText', 'writeText');
     if (navigator.serviceWorker) _maskAsNative(navigator.serviceWorker, 'register', 'getRegistrations', 'getRegistration', 'startMessages');
 
@@ -2836,129 +2592,7 @@
 
     // ================================================================
     // VisualViewport — Chrome surface that fingerprint scripts probe to
-    // detect mobile vs desktop AND to detect headless absence. Real
-    // Chrome exposes a singleton instance accessible as
-    // MediaSource + MediaRecorder.isTypeSupported in window realm.
-    // Some scripts read .isTypeSupported.
-    (() => {
-        // Some scripts test audio/x-m4a + audio/aac + audio/acc and read
-        // the boolean verdict. Real Chrome returns true; without these
-        // entries we return false, a real engine gap. Brought in line with
-        // the first _supportedTypes Set above (the canPlayType one).
-        const _supportedTypes = new Set([
-            "video/mp4", 'video/mp4;codecs="avc1.42E01E,mp4a.40.2"',
-            'video/mp4;codecs="avc1.640028"', "video/webm",
-            'video/webm;codecs="vp8,vorbis"', 'video/webm;codecs="vp9"',
-            'video/webm;codecs="vp9,opus"', "audio/mp4",
-            'audio/mp4;codecs="mp4a.40.2"', "audio/webm",
-            'audio/webm;codecs=opus', 'audio/webm;codecs=vorbis',
-            // Codec MIME aliases some scripts test:
-            "audio/x-m4a", "audio/aac", "audio/acc",
-            "audio/mpeg", "audio/ogg", "audio/wav", "audio/flac",
-            "audio/mp3", "audio/x-wav",
-        ]);
-        
-        const _isTypeSupported = ({
-            isTypeSupported(type) {
-                if (typeof type !== 'string') return false;
-                if (_supportedTypes.has(type)) return true;
-                const base = type.split(';')[0].trim();
-                return _supportedTypes.has(base);
-            }
-        }).isTypeSupported;
-        _maskFunction(_isTypeSupported, "isTypeSupported");
-
-        class SourceBufferList extends EventTarget {
-            constructor() { super(); this.length = 0; }
-            [Symbol.iterator]() {
-                let i = 0;
-                const self = this;
-                return {
-                    next() {
-                        if (i < self.length) return { value: self[i++], done: false };
-                        return { value: undefined, done: true };
-                    },
-                    [Symbol.iterator]() { return this; }
-                };
-            }
-        }
-        _maskFunction(SourceBufferList, "SourceBufferList");
-
-        // Replace stubs with real (non-throwing) constructors so a script
-        // can call `new MediaSource()` during init without aborting.
-        (() => {
-            class MediaSource extends EventTarget {
-                constructor() {
-                    super();
-                    this.readyState = 'closed';
-                    this.duration = NaN;
-                    this.sourceBuffers = new SourceBufferList();
-                    this.activeSourceBuffers = new SourceBufferList();
-                }
-                addSourceBuffer() { throw new DOMException('InvalidStateError'); }
-                removeSourceBuffer() { throw new DOMException('InvalidStateError'); }
-                endOfStream() {}
-                setLiveSeekableRange() {}
-                clearLiveSeekableRange() {}
-                static isTypeSupported(type) { return _isTypeSupported(type); }
-                static canConstructInDedicatedWorker = false;
-            }
-            _maskFunction(MediaSource, "MediaSource");
-            globalThis.MediaSource = MediaSource;
-        })();
-        (() => {
-            class MediaRecorder extends EventTarget {
-                constructor(stream, options) {
-                    super();
-                    this.stream = stream || null;
-                    this.mimeType = (options && options.mimeType) || '';
-                    this.state = 'inactive';
-                    this.audioBitsPerSecond = 0;
-                    this.videoBitsPerSecond = 0;
-                }
-                start() {}
-                stop() {}
-                pause() {}
-                resume() {}
-                requestData() {}
-                static isTypeSupported(type) { return _isTypeSupported(type); }
-            }
-            _maskFunction(MediaRecorder, "MediaRecorder");
-            globalThis.MediaRecorder = MediaRecorder;
-        })();
-
-        const _getCapabilities = ({
-            getCapabilities(kind) {
-                return {
-                    codecs: kind === 'audio' ? [
-                        { channels: 2, clockRate: 48000, mimeType: "audio/opus" },
-                        { channels: 1, clockRate: 8000, mimeType: "audio/PCMU" },
-                        { channels: 1, clockRate: 8000, mimeType: "audio/PCMA" }
-                    ] : [
-                        { clockRate: 90000, mimeType: "video/VP8" },
-                        { clockRate: 90000, mimeType: "video/VP9", sdpFmtpLine: "profile-id=0" },
-                        { clockRate: 90000, mimeType: "video/H264", sdpFmtpLine: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f" }
-                    ],
-                    headerExtensions: []
-                };
-            }
-        }).getCapabilities;
-        _maskFunction(_getCapabilities, "getCapabilities");
-
-        if (globalThis.RTCRtpReceiver) {
-            Object.defineProperty(globalThis.RTCRtpReceiver, 'getCapabilities', {
-                value: _getCapabilities, configurable: true, writable: true, enumerable: false
-            });
-            _maskFunction(globalThis.RTCRtpReceiver, "RTCRtpReceiver");
-        }
-        if (globalThis.RTCRtpSender) {
-            Object.defineProperty(globalThis.RTCRtpSender, 'getCapabilities', {
-                value: _getCapabilities, configurable: true, writable: true, enumerable: false
-            });
-            _maskFunction(globalThis.RTCRtpSender, "RTCRtpSender");
-        }
-    })();
-
+    // detect mobile vs desktop AND to detect headless absence.
     // `window.visualViewport`. Properties are layout-derived but for
     // a stationary viewport without pinch-zoom they equal the layout
     // viewport scaled by 1.0. Spec:
@@ -3009,172 +2643,8 @@
         globalThis.InputDeviceCapabilities = InputDeviceCapabilities;
     }
 
-    // ================================================================
-    // MediaSession — `navigator.mediaSession` is a real `MediaSession`
-    // instance in Chrome, not a plain `{}`. Sites use its presence to
-    // gate playback-state UI and to drive system media controls.
-    // Spec: https://w3c.github.io/mediasession/
-    // ================================================================
-    {
-        const _validStates = new Set(["none", "playing", "paused"]);
-        class MediaMetadata {
-            constructor(init) {
-                init = init || {};
-                this.title = String(init.title || "");
-                this.artist = String(init.artist || "");
-                this.album = String(init.album || "");
-                this.artwork = Array.isArray(init.artwork) ? init.artwork.slice() : [];
-            }
-        }
-        Object.defineProperty(MediaMetadata.prototype, Symbol.toStringTag, {
-            value: "MediaMetadata", configurable: true,
-        });
-        globalThis.MediaMetadata = MediaMetadata;
-
-        class MediaSession {
-            constructor() {
-                this._playbackState = "none";
-                this._metadata = null;
-                this._handlers = new Map();
-            }
-            get playbackState() { return this._playbackState; }
-            set playbackState(v) {
-                const s = String(v);
-                if (_validStates.has(s)) this._playbackState = s;
-            }
-            get metadata() { return this._metadata; }
-            set metadata(v) {
-                this._metadata = v instanceof MediaMetadata ? v : null;
-            }
-            setActionHandler(action, handler) {
-                if (handler == null) {
-                    this._handlers.delete(String(action));
-                } else if (typeof handler === "function") {
-                    this._handlers.set(String(action), handler);
-                }
-            }
-            setPositionState(_state) { /* spec accepts {duration, position, playbackRate} */ }
-            setCameraActive(_active) { /* video conferencing extension */ }
-            setMicrophoneActive(_active) { /* video conferencing extension */ }
-        }
-        Object.defineProperty(MediaSession.prototype, Symbol.toStringTag, {
-            value: "MediaSession", configurable: true,
-        });
-        globalThis.MediaSession = MediaSession;
-        const _ms = new MediaSession();
-        // Override the placeholder navigator.mediaSession (was {}).
-        try {
-            Object.defineProperty(_NavProto, 'mediaSession', {
-                get() { return _ms; }, configurable: true, enumerable: true,
-            });
-        } catch (_) {
-            navigator.mediaSession = _ms;
-        }
-    }
-
-    // ================================================================
-    // MediaCapabilities — `navigator.mediaCapabilities` is a real
-    // `MediaCapabilities` instance in every modern Chrome / Safari /
-    // Firefox. Many scripts probe it; when the property is `undefined`
-    // the probe throws `Cannot read properties of undefined (reading '…')`
-    // and the resulting error differs from a real browser.
-    // Spec: https://w3c.github.io/media-capabilities/
-    // Gated to non-Gecko UAs: Firefox's MediaCapabilities returns
-    // {supported: true} for fewer codec families and exact shape match
-    // is hard to fake. Pre-v3 firefox passes without this surface.
-    // ================================================================
-    if (!/Firefox\/|Gecko\/20100101/.test(_p("user_agent", ""))) {
-        const _supportedDecodingTypes = new Set([
-            "file", "media-source", "webrtc"
-        ]);
-        const _supportedEncodingTypes = new Set([
-            "record", "webrtc"
-        ]);
-        const _normaliseMime = (s) => String(s || "").trim().toLowerCase();
-        // Codec families that real Chrome reports as supported on
-        // desktop. Conservative: only the common families commonly probed
-        // (mp4/h264/h265, vp8/vp9, av1, opus, mp4a).
-        const _supportedFamilies = [
-            "video/mp4", "video/webm", "video/h264", "video/h265", "video/hevc",
-            "video/avc", "video/vp8", "video/vp9", "video/av1", "video/avs3",
-            "audio/mp4", "audio/webm", "audio/aac", "audio/mpeg", "audio/opus",
-            "audio/vorbis", "audio/flac", "audio/wav", "audio/ogg",
-            "application/x-mpegurl"
-        ];
-        function _supportsContentType(ct) {
-            const t = _normaliseMime(ct);
-            if (!t) return false;
-            for (let i = 0; i < _supportedFamilies.length; i++) {
-                if (t.indexOf(_supportedFamilies[i]) === 0) return true;
-            }
-            return false;
-        }
-        function _buildInfo(config, supportedDecodingType) {
-            const cfg = config && typeof config === "object" ? config : {};
-            const type = cfg.type;
-            const audio = cfg.audio && typeof cfg.audio === "object" ? cfg.audio : null;
-            const video = cfg.video && typeof cfg.video === "object" ? cfg.video : null;
-            let supported = supportedDecodingType
-                ? _supportedDecodingTypes.has(type)
-                : _supportedEncodingTypes.has(type);
-            if (supported && audio) supported = _supportsContentType(audio.contentType);
-            if (supported && video) supported = _supportsContentType(video.contentType);
-            return {
-                supported,
-                smooth: supported,
-                powerEfficient: supported,
-                configuration: cfg,
-                // keyStatuses appears in EME-bound decodingInfo; absent
-                // for plain configs — return undefined accessor to match
-                // Chrome.
-            };
-        }
-        class MediaCapabilities {
-            constructor() { /* spec: no constructor args */ }
-            decodingInfo(configuration) {
-                if (configuration == null || typeof configuration !== "object") {
-                    return Promise.reject(new TypeError(
-                        "Failed to execute 'decodingInfo' on 'MediaCapabilities': " +
-                        "1 argument required, but only 0 present."));
-                }
-                if (!_supportedDecodingTypes.has(configuration.type)) {
-                    return Promise.reject(new TypeError(
-                        "Failed to execute 'decodingInfo' on 'MediaCapabilities': " +
-                        "The provided value '" + configuration.type +
-                        "' is not a valid enum value of type MediaDecodingType."));
-                }
-                return Promise.resolve(_buildInfo(configuration, true));
-            }
-            encodingInfo(configuration) {
-                if (configuration == null || typeof configuration !== "object") {
-                    return Promise.reject(new TypeError(
-                        "Failed to execute 'encodingInfo' on 'MediaCapabilities': " +
-                        "1 argument required, but only 0 present."));
-                }
-                if (!_supportedEncodingTypes.has(configuration.type)) {
-                    return Promise.reject(new TypeError(
-                        "Failed to execute 'encodingInfo' on 'MediaCapabilities': " +
-                        "The provided value '" + configuration.type +
-                        "' is not a valid enum value of type MediaEncodingType."));
-                }
-                return Promise.resolve(_buildInfo(configuration, false));
-            }
-        }
-        Object.defineProperty(MediaCapabilities.prototype, Symbol.toStringTag, {
-            value: "MediaCapabilities", configurable: true,
-        });
-        globalThis.MediaCapabilities = MediaCapabilities;
-        const _mc = new MediaCapabilities();
-        try {
-            Object.defineProperty(_NavProto, 'mediaCapabilities', {
-                get() { return _mc; }, configurable: true, enumerable: true,
-            });
-        } catch (_) {
-            navigator.mediaCapabilities = _mc;
-        }
-        // Mask methods as native so toString catalogue stays Chrome-shaped.
-        try { _maskAsNative(MediaCapabilities.prototype, 'decodingInfo', 'encodingInfo'); } catch (_) {}
-    }
+    // MediaSession, MediaMetadata, and MediaCapabilities are implemented
+    // natively in `webidl::media_rtc` (Wave 7, wired via `install_post_bootstrap`).
 
     // ================================================================
     // HTMLVideoElement.prototype.requestVideoFrameCallback — Chrome/Safari.
@@ -3238,89 +2708,23 @@
     // Emerging APIs that scripts commonly probe for existence
     // ================================================================
 
-    // navigator.gpu (WebGPU) — prototype getter so own-descriptor probe
-    // returns undefined on the instance (kNoScriptId-safe).
+    // navigator.gpu (WebGPU) — native `webidl::webgpu` (Wave 7), prototype
+    // getter so own-descriptor probe returns undefined on the instance.
     if (!_NavProto.hasOwnProperty('gpu')) {
-        // FP parity: a real GPUAdapter ALWAYS exposes numeric limits, a feature
-        // set, and adapter info. The previous stub had `limits: {}` (so
-        // `adapter.limits.maxTextureDimension2D === undefined`), an empty
-        // feature set, no `.info`, a bogus `.name` (real GPUAdapter has none),
-        // and a rejecting requestDevice — a strong headless signal that
-        // fingerprint scripts collect as `gpuSupportedLimits` / `gpuAdapterInfo`.
-        // Chrome BUCKETS WebGPU limits for anti-fingerprinting, so these values
-        // are standardized across GPUs; info matches the macOS/Metal profile
-        // (Apple Silicon, consistent with the ANGLE Metal WebGL renderer).
-        const _gpuLimitVals = {
-            maxTextureDimension1D: 16384, maxTextureDimension2D: 16384,
-            maxTextureDimension3D: 2048, maxTextureArrayLayers: 2048,
-            maxBindGroups: 4, maxBindGroupsPlusVertexBuffers: 24,
-            maxBindingsPerBindGroup: 1000,
-            maxDynamicUniformBuffersPerPipelineLayout: 8,
-            maxDynamicStorageBuffersPerPipelineLayout: 8,
-            maxSampledTexturesPerShaderStage: 16, maxSamplersPerShaderStage: 16,
-            maxStorageBuffersPerShaderStage: 10, maxStorageTexturesPerShaderStage: 8,
-            maxUniformBuffersPerShaderStage: 12, maxUniformBufferBindingSize: 65536,
-            maxStorageBufferBindingSize: 134217728,
-            minUniformBufferOffsetAlignment: 256, minStorageBufferOffsetAlignment: 256,
-            maxVertexBuffers: 8, maxBufferSize: 268435456, maxVertexAttributes: 30,
-            maxVertexBufferArrayStride: 2048, maxInterStageShaderComponents: 64,
-            maxInterStageShaderVariables: 16, maxColorAttachments: 8,
-            maxColorAttachmentBytesPerSample: 32, maxComputeWorkgroupStorageSize: 32768,
-            maxComputeInvocationsPerWorkgroup: 1024, maxComputeWorkgroupSizeX: 1024,
-            maxComputeWorkgroupSizeY: 1024, maxComputeWorkgroupSizeZ: 64,
-            maxComputeWorkgroupsPerDimension: 65535,
-        };
-        // Limits live as prototype getters (own-keys stays [] like real Chrome).
-        const _mkLimits = () => {
-            const proto = {};
-            for (const k of Object.keys(_gpuLimitVals)) {
-                const v = _gpuLimitVals[k];
-                Object.defineProperty(proto, k, { get() { return v; }, enumerable: false, configurable: true });
-            }
-            Object.defineProperty(proto, Symbol.toStringTag, { value: "GPUSupportedLimits", configurable: true });
-            return Object.create(proto);
-        };
-        const _mkFeatures = () => {
-            const s = new Set([
-                "depth-clip-control", "depth32float-stencil8", "texture-compression-bc",
-                "texture-compression-etc2", "texture-compression-astc", "timestamp-query",
-                "indirect-first-instance", "shader-f16", "rg11b10ufloat-renderable",
-                "bgra8unorm-storage", "float32-filterable",
-            ]);
-            try { Object.defineProperty(s, Symbol.toStringTag, { value: "GPUSupportedFeatures", configurable: true }); } catch (_) {}
-            return s;
-        };
-        const _mkInfo = () => {
-            const i = { vendor: "apple", architecture: "metal-3", device: "", description: "" };
-            try { Object.defineProperty(i, Symbol.toStringTag, { value: "GPUAdapterInfo", configurable: true }); } catch (_) {}
-            return i;
-        };
-        const _mkDevice = () => ({
-            limits: _mkLimits(), features: _mkFeatures(),
-            queue: { submit() {}, writeBuffer() {}, writeTexture() {}, onSubmittedWorkDone() { return Promise.resolve(); }, label: "" },
-            label: "", lost: new Promise(() => {}),
-            destroy() {}, createBuffer() { return {}; }, createTexture() { return {}; },
-            createShaderModule() { return {}; }, createCommandEncoder() { return {}; },
-            createBindGroup() { return {}; }, createBindGroupLayout() { return {}; },
-            createPipelineLayout() { return {}; }, createRenderPipeline() { return {}; },
-            createComputePipeline() { return {}; }, createSampler() { return {}; },
-            pushErrorScope() {}, popErrorScope() { return Promise.resolve(null); },
-            addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; },
-        });
-        const _mkAdapter = () => ({
-            features: _mkFeatures(), limits: _mkLimits(), info: _mkInfo(),
-            isFallbackAdapter: false,
-            requestAdapterInfo() { return Promise.resolve(_mkInfo()); },
-            requestDevice() { return Promise.resolve(_mkDevice()); },
-        });
-        const _navGpu = {
-            requestAdapter() { return Promise.resolve(_mkAdapter()); },
-            getPreferredCanvasFormat() { return "bgra8unorm"; },
-            wgslLanguageFeatures: new Set(["readonly_and_readwrite_storage_textures", "packed_4x8_integer_dot_product", "pointer_composite_access"]),
-        };
-        Object.defineProperty(_navGpu, Symbol.toStringTag, { value: "GPU", configurable: true });
-        // WebGPU is [SecureContext] — undefined on data:/http:/about:blank.
-        _defNav('gpu', () => _secure() ? _navGpu : undefined);
+        let _getGpu = typeof globalThis.__bo_get_gpu === "function"
+            ? globalThis.__bo_get_gpu
+            : null;
+        if (_getGpu) {
+            try { delete globalThis.__bo_get_gpu; } catch (_) {}
+        } else {
+            Object.defineProperty(globalThis, "__bo_bind_gpu", {
+                value: (fn) => { _getGpu = fn; },
+                configurable: true, enumerable: false, writable: true,
+            });
+        }
+        if (_secure() && !_isMobileIOS()) {
+            _defNav('gpu', () => (_secure() && _getGpu ? _getGpu() : undefined));
+        }
     }
 
     // Storage Access API

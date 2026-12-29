@@ -76,6 +76,16 @@ pub(crate) fn clone_image_bitmap_state(
     }))
 }
 
+/// Clone an `ImageBitmap`'s `(width, height, pixels)` for Canvas2D `drawImage` /
+/// `createPattern`, returning `Ok(None)` if not an `ImageBitmap` and `Err(())`
+/// if detached.
+pub(crate) fn clone_image_bitmap_pixels(
+    scope: &v8::PinScope,
+    val: v8::Local<v8::Value>,
+) -> Result<Option<(u32, u32, Vec<u8>)>, ()> {
+    Ok(clone_image_bitmap_state(scope, val)?.map(|st| (st.width, st.height, st.pixels)))
+}
+
 /// Check whether an `ImageBitmap` is already closed/detached.
 pub(crate) fn is_image_bitmap_detached(scope: &v8::PinScope, val: v8::Local<v8::Value>) -> bool {
     WebIdlStore::clone_rc::<ImageBitmapState>(scope, val, InterfaceId::ImageBitmap)
@@ -408,16 +418,17 @@ fn classify_js_source(
             }
         };
     }
-    let iface = WebIdlStore::interface_of(scope, source);
-    if matches!(iface, None | Some(InterfaceId::EventTarget))
-        && has_global_prototype(scope, obj, "OffscreenCanvas")
-    {
-        return Some(JsSourceKind::OffscreenCanvas);
+    match WebIdlStore::interface_of(scope, source) {
+        Some(InterfaceId::OffscreenCanvas) => Some(JsSourceKind::OffscreenCanvas),
+        Some(InterfaceId::ImageData) => Some(JsSourceKind::ImageData),
+        None | Some(InterfaceId::EventTarget)
+            if has_global_prototype(scope, obj, "OffscreenCanvas") =>
+        {
+            Some(JsSourceKind::OffscreenCanvas)
+        }
+        None if has_global_prototype(scope, obj, "ImageData") => Some(JsSourceKind::ImageData),
+        _ => None,
     }
-    if iface.is_none() && has_global_prototype(scope, obj, "ImageData") {
-        return Some(JsSourceKind::ImageData);
-    }
-    None
 }
 
 fn extract_source(

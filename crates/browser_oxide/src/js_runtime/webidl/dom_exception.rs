@@ -251,6 +251,27 @@ pub fn new_dom_exception<'s>(
     Some(obj)
 }
 
+/// Wrap a `DOMException` subclass (`RTCError`, `GPUPipelineError`) inside its
+/// constructor with inherited `DomExceptionState` (`name`, `message`, `code`)
+/// and native `.stack` capture; subclass-specific fields live in `v8::Private`.
+pub(crate) fn wrap_dom_exception_subclass(
+    scope: &mut v8::PinScope,
+    this: v8::Local<v8::Object>,
+    id: InterfaceId,
+    message: String,
+    name: String,
+) {
+    let code = legacy_code_for_name(&name);
+    let state = DomExceptionState {
+        name,
+        message,
+        code,
+    };
+    WebIdlStore::wrap(scope, this, id, state);
+    let ctor_opt = WebIdlStore::get_constructor(scope, id).map(Into::into);
+    capture_stack(scope, this, ctor_opt);
+}
+
 /// Install the native `DOMException` interface into the current context and
 /// register its per-context `Error.prototype` linkage for child realms.
 pub fn install(scope: &mut v8::PinScope) {

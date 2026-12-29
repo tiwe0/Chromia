@@ -38,7 +38,7 @@
                 "FileSystemFileHandle", "FileSystemHandle",
                 "FileSystemWritableFileStream", "IdentityCredential",
                 "IdentityProvider", "Keyboard", "KeyboardLayoutMap",
-                "MediaDevices", "PasswordCredential", "PaymentRequest",
+                "MediaDevices", "MediaDeviceInfo", "PasswordCredential", "PaymentRequest",
                 "Presentation", "PresentationConnection",
                 "PublicKeyCredential", "ServiceWorker",
                 "ServiceWorkerContainer", "StorageManager", "SubtleCrypto",
@@ -67,6 +67,11 @@
             // CookieChangeEvent, cookieStore cleanly in Rust.
             if (typeof globalThis.__bo_storage_set_secure === 'function') {
                 globalThis.__bo_storage_set_secure(false);
+            }
+            // Native WebGPU `[SecureContext]` gating (Wave 7): strips all 35
+            // WebGPU interfaces and 5 namespace objects cleanly in Rust.
+            if (typeof globalThis.__bo_gpu_set_secure === 'function') {
+                globalThis.__bo_gpu_set_secure(false);
             }
         }
     } catch (_e) { /* secure-context cleanup is best-effort */ }
@@ -186,8 +191,9 @@
                     "scheduling", "userActivation",
                     // userAgentData absent on Safari (no UA-CH at all)
                     "userAgentData",
-                    // deviceMemory absent on Safari
+                    // deviceMemory and WebGPU absent on iOS Safari
                     "deviceMemory",
+                    "gpu",
                 ]) {
                     try { delete _NavProto[k]; } catch (_e) {}
                 }
@@ -406,24 +412,17 @@
             } catch (_e) {}
 
             // JS-defined globals that must serialize as `[native code]`
-            // (Wave 1/2/3A/3B/4/5/6 native V8 WebIDL constructors & globals are already native).
+            // (Wave 1..7 native V8 WebIDL constructors & globals are already native).
             const _sfcNames = [
-                ['webkitMediaStream', 'MediaStream'],
-                ['webkitRTCPeerConnection', 'RTCPeerConnection'],
-                'OffscreenCanvas',
                 'Bluetooth', 'scrollTo', 'scroll', 'scrollBy',
                 'Worker', 'SharedWorker', 'ServiceWorker', 'WorkerGlobalScope',
                 'DedicatedWorkerGlobalScope', 'SharedWorkerGlobalScope',
                 'WorkerNavigator', 'WorkerLocation',
                 'ReportingObserver',
-                'FileList', 'RTCPeerConnection', 'PressureObserver',
-                'InputDeviceCapabilities', 'MediaSession',
+                'FileList', 'PressureObserver',
+                'InputDeviceCapabilities',
                 'EyeDropper', 'Notification', 'Image', 'Audio',
-                'reportError', 'MediaStream',
-                'MediaStreamTrack', 'MediaRecorder',
-                // WebGL / Canvas context constructors
-                'WebGLRenderingContext', 'WebGL2RenderingContext',
-                'CanvasRenderingContext2D', 'WebGLContextEvent',
+                'reportError',
             ];
             for (const _e of _sfcNames) {
                 try {
@@ -519,6 +518,15 @@
         '__bo_get_storage_manager',
         '__bo_bind_storage_manager',
         '__bo_storage_set_secure',
+        '__bo_get_gpu',
+        '__bo_bind_gpu',
+        '__bo_gpu_set_secure',
+        '__bo_get_media_devices',
+        '__bo_bind_media_devices',
+        '__bo_get_media_session',
+        '__bo_bind_media_session',
+        '__bo_get_media_capabilities',
+        '__bo_bind_media_capabilities',
         '__bo_wire_serialize',
         '__bo_wire_deserialize',
         '__bo_bind_wire_serialize',
@@ -570,11 +578,19 @@
             'CookieStore', 'CookieChangeEvent', 'cookieStore',
             'PermissionStatus', 'Screen', 'ScreenOrientation', 'VisualViewport',
             'ViewTransition', 'Highlight', 'HighlightRegistry',
-            // Hardware/Media (not allowed in workers)
-            'Bluetooth', 'USB', 'HID', 'Serial', 'Gamepad', 'GamepadButton', 
-            'GamepadEvent', 'GamepadHapticActuator', 'MediaStream', 'MediaStreamTrack', 
-            'RTCPeerConnection', 'RTCDataChannel', 'RTCSessionDescription', 
-            'RTCIceCandidate', 'RTCCertificate', 'Presentation', 'PresentationRequest',
+            // Hardware/Media (not allowed in workers; RTCDataChannel & MediaSource* ARE worker-exposed!)
+            'Bluetooth', 'USB', 'HID', 'Serial', 'Gamepad', 'GamepadButton',
+            'GamepadEvent', 'GamepadHapticActuator',
+            'CanvasRenderingContext2D', 'FontFaceSetLoadEvent',
+            'MediaStream', 'MediaStreamTrack', 'MediaStreamEvent', 'MediaRecorder',
+            'BlobEvent', 'MediaSession', 'MediaMetadata', 'MediaDevices',
+            'MediaDeviceInfo', 'InputDeviceInfo', 'TimeRanges', 'MediaError',
+            'webkitMediaStream', 'webkitRTCPeerConnection',
+            'RTCPeerConnection', 'RTCSessionDescription', 'RTCIceCandidate',
+            'RTCPeerConnectionIceEvent', 'RTCDataChannelEvent', 'RTCTrackEvent',
+            'RTCRtpSender', 'RTCRtpReceiver', 'RTCRtpTransceiver', 'RTCStatsReport',
+            'RTCError', 'RTCErrorEvent', 'RTCSctpTransport', 'RTCDtlsTransport',
+            'RTCIceTransport', 'RTCCertificate', 'Presentation', 'PresentationRequest',
             // CSS classes (100+)
             'CSS', 'CSSStyleSheet', 'CSSRule', 'CSSStyleRule', 'CSSMediaRule', 
             'CSSImportRule', 'CSSFontFaceRule', 'CSSPageRule', 'CSSKeyframesRule', 

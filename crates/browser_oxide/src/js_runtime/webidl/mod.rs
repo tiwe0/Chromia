@@ -29,6 +29,7 @@ pub mod form_data;
 pub mod geometry;
 pub mod headers;
 pub mod indexeddb;
+pub mod media_rtc;
 pub mod messaging;
 pub mod navigation;
 pub mod net_apis;
@@ -42,6 +43,8 @@ pub mod streams;
 pub mod timers;
 pub mod url;
 pub mod url_search_params;
+pub mod webgl;
+pub mod webgpu;
 
 use builder::install_template_on_global;
 use deno_core::v8;
@@ -155,13 +158,33 @@ pub fn install_wave6(scope: &mut v8::PinScope, is_worker: bool) {
     cache_storage::install(scope, is_worker);
 }
 
+/// Build and register all Wave 7 native WebIDL interfaces and globals
+/// (Canvas2D & OffscreenCanvas, WebGL 1 & 2, Fonts / Media / WebRTC, and
+/// WebGPU) into the current context.
+///
+/// `[Exposed=Window]`-only interfaces (`CanvasRenderingContext2D`,
+/// `FontFaceSetLoadEvent`, `MediaStream*`, `MediaRecorder`, `BlobEvent`,
+/// `MediaSession`, `MediaMetadata`, `MediaDevices`, `MediaDeviceInfo`,
+/// `InputDeviceInfo`, `TimeRanges`, `MediaError`, and Window-only `RTC*`) are
+/// skipped when `is_worker == true`.
+pub fn install_wave7(scope: &mut v8::PinScope, is_worker: bool) {
+    WebIdlStore::ensure(scope);
+    canvas::install(scope, is_worker);
+    webgl::install(scope, is_worker);
+    media_rtc::install(scope, is_worker);
+    webgpu::install(scope, is_worker);
+}
+
 /// Apply Chrome-148-accurate `[SecureContext]` gating across all native WebIDL
-/// subsystems (`Crypto`/`SubtleCrypto`/`CryptoKey` and Wave 6
+/// subsystems (`Crypto`/`SubtleCrypto`/`CryptoKey`, Wave 6
 /// `Cache`/`CacheStorage`/`caches`/`StorageManager`/`CookieStore`/
-/// `CookieChangeEvent`/`cookieStore`).
+/// `CookieChangeEvent`/`cookieStore`, and Wave 7 `MediaDevices`/
+/// `MediaDeviceInfo` + full WebGPU surface).
 pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     crypto::apply_secure_context(scope, is_secure);
     cache_storage::apply_secure_context(scope, is_secure);
+    media_rtc::apply_secure_context(scope, is_secure);
+    webgpu::apply_secure_context(scope, is_secure);
 }
 
 /// Install all already-registered Wave 1 native WebIDL constructors into the
@@ -241,7 +264,6 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
         ("navigator", "connection"),
         ("navigator", "bluetooth"),
         ("navigator", "serviceWorker"),
-        ("navigator", "mediaDevices"),
         ("navigator", "permissions"),
         ("navigator", "clipboard"),
         ("navigator", "usb"),
@@ -298,7 +320,12 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
         }
     }
 
-    // Apply `[SecureContext]` gating for Wave 6 secure-only APIs after
+    // Wave 7 post-bootstrap hooks (native `HTMLCanvasElement.prototype`
+    // methods and `Document.prototype.fonts`).
+    canvas::install_post_bootstrap(scope);
+    media_rtc::install_post_bootstrap(scope);
+
+    // Apply `[SecureContext]` gating for Wave 6 & Wave 7 secure-only APIs after
     // `cleanup_bootstrap.js` finishes (matching `StealthState.is_secure_context`).
     let is_secure = {
         let op_state_rc = deno_core::JsRuntime::op_state_from(scope);
@@ -309,6 +336,8 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
             .unwrap_or(true)
     };
     cache_storage::apply_secure_context(scope, is_secure);
+    media_rtc::apply_secure_context(scope, is_secure);
+    webgpu::apply_secure_context(scope, is_secure);
 }
 
 fn chained_cancel_all_listeners_cb<'s>(
@@ -356,4 +385,8 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     net_apis::reset_for_reuse(scope);
     indexeddb::reset_for_reuse(scope);
     cache_storage::reset_for_reuse(scope);
+    canvas::reset_for_reuse(scope);
+    webgl::reset_for_reuse(scope);
+    media_rtc::reset_for_reuse(scope);
+    webgpu::reset_for_reuse(scope);
 }

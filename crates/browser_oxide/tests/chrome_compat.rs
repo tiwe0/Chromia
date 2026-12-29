@@ -3231,7 +3231,7 @@ async fn webgl_max_viewport_dims_returns_array_of_two() {
         webgl_check(
             "(() => { \
               const v = gl.getParameter(0x0D3A); \
-              return Array.isArray(v) && v.length === 2 && v[0] > 0 && v[1] > 0; \
+              return v instanceof Int32Array && v.length === 2 && v[0] > 0 && v[1] > 0; \
              })()"
         )
         .await,

@@ -15,11 +15,16 @@
     const _getStorageManager = typeof globalThis.__bo_get_storage_manager === "function"
         ? globalThis.__bo_get_storage_manager
         : null;
+    const _getGpu = typeof globalThis.__bo_get_gpu === "function"
+        ? globalThis.__bo_get_gpu
+        : null;
     try {
         delete globalThis.__bo_wire_serialize;
         delete globalThis.__bo_wire_deserialize;
         delete globalThis.__bo_get_storage_manager;
         delete globalThis.__bo_bind_storage_manager;
+        delete globalThis.__bo_get_gpu;
+        delete globalThis.__bo_bind_gpu;
     } catch (_) {}
 
     // Helper: read from stealth profile or use default
@@ -312,8 +317,8 @@
                 get: getter, enumerable: true, configurable: true,
             });
         }
-        // Native `StorageManager` (`navigator.storage`, [SecureContext]) in
-        // DedicatedWorkerGlobalScope via `webidl::cache_storage` (Wave 6).
+        // Native `StorageManager` (`navigator.storage`) & `GPU` (`navigator.gpu`)
+        // ([SecureContext]) in DedicatedWorkerGlobalScope via `webidl` (Wave 6/7).
         const _isSecureWorker = !(ops && typeof ops.op_is_secure_context === "function" && !ops.op_is_secure_context());
         if (_isSecureWorker && _getStorageManager) {
             const storageGetter = { storage() {
@@ -325,6 +330,18 @@
             _mask(storageGetter, "get storage");
             Object.defineProperty(WorkerNavigator.prototype, "storage", {
                 get: storageGetter, enumerable: true, configurable: true,
+            });
+        }
+        if (_isSecureWorker && _getGpu) {
+            const gpuGetter = { gpu() {
+                if (!(this instanceof WorkerNavigator)) {
+                    throw new TypeError("Illegal invocation");
+                }
+                return _getGpu();
+            } }.gpu;
+            _mask(gpuGetter, "get gpu");
+            Object.defineProperty(WorkerNavigator.prototype, "gpu", {
+                get: gpuGetter, enumerable: true, configurable: true,
             });
         }
         self.navigator = Object.create(WorkerNavigator.prototype);
@@ -446,36 +463,6 @@
         }
     };
 
-    // MediaSource + MediaRecorder.isTypeSupported in Worker realm.
-    // Some scripts read .isTypeSupported in a Worker context; without
-    // this it would be an undefined receiver — real Chrome has
-    // MediaSource available in DedicatedWorker since Chrome 108.
-    const _mediaTypes = new Set([
-        "video/mp4", 'video/mp4;codecs="avc1.42E01E,mp4a.40.2"',
-        'video/mp4;codecs="avc1.640028"', "video/webm",
-        'video/webm;codecs="vp8,vorbis"', 'video/webm;codecs="vp9"',
-        'video/webm;codecs="vp9,opus"', "audio/mp4",
-        'audio/mp4;codecs="mp4a.40.2"', "audio/webm",
-        'audio/webm;codecs=opus', 'audio/webm;codecs=vorbis',
-    ]);
-    if (!globalThis.MediaSource) {
-        globalThis.MediaSource = class MediaSource {
-            static isTypeSupported(type) {
-                if (typeof type !== 'string') return false;
-                if (_mediaTypes.has(type)) return true;
-                const base = type.split(';')[0].trim();
-                return _mediaTypes.has(base);
-            }
-        };
-    }
-    if (!globalThis.MediaRecorder) {
-        globalThis.MediaRecorder = class MediaRecorder {
-            static isTypeSupported(type) {
-                if (typeof type !== 'string') return false;
-                if (_mediaTypes.has(type)) return true;
-                const base = type.split(';')[0].trim();
-                return _mediaTypes.has(base);
-            }
-        };
-    }
+    // MediaSource (`[Exposed=(Window,Worker)]`) is installed natively by
+    // `webidl::media_rtc` (Wave 7); MediaRecorder is `[Exposed=Window]` only.
 })(globalThis);

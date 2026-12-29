@@ -12,6 +12,7 @@ use super::image_bitmap::{
 };
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::get_private;
+use crate::js_runtime::webidl::canvas;
 use crate::js_runtime::webidl::crypto;
 use crate::js_runtime::webidl::dom_exception;
 use crate::js_runtime::webidl::geometry::{
@@ -36,6 +37,7 @@ const TAG_FILE: u32 = 10;
 const TAG_IMAGE_BITMAP: u32 = 11;
 const TAG_IMAGE_BITMAP_TRANSFER: u32 = 12;
 const TAG_CRYPTO_KEY: u32 = 13;
+const TAG_IMAGE_DATA: u32 = 14;
 
 /// Throw a `DataCloneError` `DOMException` without calling JS
 /// (`Error.captureStackTrace`), safe inside V8's `DisallowJavascriptExecutionScope`.
@@ -307,6 +309,24 @@ pub(super) fn write_custom_host_object<'s>(
             write_len_bytes(ser, &bytes)?;
             Some(true)
         }
+        InterfaceId::ImageData => match canvas::extract_image_data_for_clone(scope, object) {
+            Ok(parts) => {
+                ser.write_uint32(HOST_FORMAT_VERSION);
+                ser.write_uint32(TAG_IMAGE_DATA);
+                ser.write_uint32(parts.width);
+                ser.write_uint32(parts.height);
+                write_str(ser, &parts.color_space)?;
+                write_len_bytes(ser, &parts.bytes)?;
+                Some(true)
+            }
+            Err(msg) => {
+                throw_data_clone_no_stack(
+                    scope,
+                    &format!("Failed to execute 'structuredClone' on 'Window': {msg}"),
+                );
+                None
+            }
+        },
         other => {
             throw_data_clone_no_stack(
                 scope,
@@ -456,6 +476,18 @@ pub(super) fn read_custom_host_object<'s>(
         TAG_CRYPTO_KEY => {
             let bytes = read_len_bytes(de, 128 * 1024)?;
             crypto::deserialize_crypto_key(scope, &bytes)
+        }
+        TAG_IMAGE_DATA => {
+            let (mut width, mut height) = (0u32, 0u32);
+            if !de.read_uint32(&mut width) || !de.read_uint32(&mut height) {
+                return None;
+            }
+            if width == 0 || height == 0 || width > MAX_BITMAP_DIM || height > MAX_BITMAP_DIM {
+                return None;
+            }
+            let color_space = read_str(de, 64)?;
+            let bytes = read_len_bytes(de, MAX_BITMAP_BYTES)?;
+            canvas::new_image_data(scope, width, height, &bytes, &color_space)
         }
         _ => None,
     }

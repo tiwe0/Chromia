@@ -22,6 +22,9 @@ use deno_core::v8;
 use crate::js_runtime::webidl::builder::install_transient_hook;
 use crate::js_runtime::webidl::store::WebIdlStore;
 
+pub(crate) use image_bitmap::{
+    clone_image_bitmap_pixels, new_image_bitmap, take_image_bitmap_for_transfer, ImageBitmapState,
+};
 pub use structured_clone::{deserialize_from_bytes, serialize_to_bytes, structured_clone_value};
 
 fn define_global_fn(
