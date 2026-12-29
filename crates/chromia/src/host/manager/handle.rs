@@ -567,6 +567,20 @@ impl InstanceHandle {
         self.require_tab(tab_id)?.evaluate(js).await
     }
 
+    /// Evaluate JavaScript in `tab_id` with optional Promise awaiting and
+    /// optional wall-clock `timeout`.
+    pub async fn tab_evaluate_with_options(
+        &self,
+        tab_id: &str,
+        js: &str,
+        await_promise: bool,
+        timeout: Option<Duration>,
+    ) -> Result<String, HostError> {
+        self.require_tab(tab_id)?
+            .evaluate_with_options(js, await_promise, timeout)
+            .await
+    }
+
     /// Return the serialized HTML content of `tab_id`.
     pub async fn tab_content(&self, tab_id: &str) -> Result<String, HostError> {
         self.require_tab(tab_id)?.content().await
@@ -645,6 +659,23 @@ impl InstanceHandle {
     pub async fn evaluate(&self, js: &str) -> Result<String, HostError> {
         let tab = self.active_tab().ok_or(HostError::NoPage)?;
         tab.evaluate(js).await
+    }
+
+    /// Evaluate JavaScript against the instance's active tab with optional
+    /// Promise awaiting and optional wall-clock `timeout`.
+    pub async fn evaluate_with_options(
+        &self,
+        js: &str,
+        await_promise: bool,
+        timeout: Option<Duration>,
+    ) -> Result<String, HostError> {
+        if timeout == Some(Duration::ZERO) {
+            return Err(HostError::InvalidConfig(
+                "evaluate timeout must be greater than zero".into(),
+            ));
+        }
+        let tab = self.active_tab().ok_or(HostError::NoPage)?;
+        tab.evaluate_with_options(js, await_promise, timeout).await
     }
 
     /// Return the serialized HTML content of the instance's active tab.

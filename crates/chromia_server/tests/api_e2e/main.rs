@@ -33,4 +33,5 @@ mod rest_tests;
 mod spa_tests;
 mod tab_tests;
 mod timeout_tests;
+mod wave3_tests;
 mod ws_tests;

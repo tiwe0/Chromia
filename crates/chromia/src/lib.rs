@@ -28,6 +28,7 @@ pub mod iframe;
 mod page;
 #[cfg(feature = "debug")]
 pub mod page_diagnostics;
+pub mod page_eval;
 mod page_persistence;
 pub mod page_spa;
 pub mod parallel;
@@ -43,6 +44,7 @@ pub use page_diagnostics::{
     ConsoleLogEntry, DiagnosticsSnapshot, DomStats, FetchLogEntry, LayoutBoxEntry,
     ViewportDiagnostics,
 };
+pub use page_eval::{DEFAULT_EVAL_TIMEOUT, is_eval_timeout_error};
 pub use page_spa::SpaWaitOptions;
 pub use parallel::{NavigateResult, ParallelPager};
 pub use pool::PagePool;
@@ -51,6 +53,6 @@ pub use profile_store::{
     ProfileStorageBackend, ProfileStoreError,
 };
 pub use tab_context::{
-    CrossTabEvent, DEFAULT_MAX_TABS, SharedBrowserContext, TabContextBinding, TabHostCallbacks,
-    TabId, TabInbox, WindowOpenRequest,
+    CrossTabEvent, DEFAULT_MAX_TABS, NavigateTabOutcome, SharedBrowserContext, TabContextBinding,
+    TabHostCallbacks, TabId, TabInbox, WindowOpenRequest,
 };

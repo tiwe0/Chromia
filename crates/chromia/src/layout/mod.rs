@@ -3,6 +3,7 @@
 //! Uses taffy for CSS Block, Flexbox, and Grid layout computation.
 //! Provides getBoundingClientRect(), offsetWidth, getComputedStyle, etc.
 
+mod budget_tree;
 pub mod engine;
 pub mod layout_unit;
 pub mod query;

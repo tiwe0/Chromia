@@ -9,13 +9,49 @@ use crate::js_runtime::BrowserJsRuntime;
 use crate::js_runtime::runtime::BrowserRuntimeOptions;
 use crate::net::HttpClient;
 use crate::page::{Page, is_secure_url};
-use crate::page_persistence::{NavInitConfig, StorageAreas};
-use crate::page_spa::{DEFAULT_SPA_WAIT_BUDGET, SpaWaitOptions};
+use crate::page_persistence::{BeforeCommitHook, NavInitConfig, StorageAreas};
+use crate::page_spa::SpaWaitOptions;
 use crate::profile_store::PersistedState;
 use crate::script_runner;
 use crate::stealth::StealthProfile;
 use crate::stylesheet_collector;
 use crate::tab_context::TabContextBinding;
+
+/// Outcome of [`Page::navigate_with_tab_context_outcome`], preserving the
+/// loaded [`Page`] even when a post-navigation [`SpaWaitOptions`] predicate
+/// timed out so callers (such as `BrowserHost` / `TabWorker`) can keep the
+/// partially-hydrated document installed for subsequent `evaluate` /
+/// `screenshot` / inspection calls while still surfacing the wait error.
+pub struct NavigateTabOutcome {
+    /// The loaded page (populated even when `wait_error` is `Some`).
+    pub page: Page,
+    /// `Some(err)` if post-commit page build/drain/poll or [`Page::wait_for_spa`]
+    /// timed out after the document committed.
+    pub wait_error: Option<deno_core::error::AnyError>,
+}
+
+impl NavigateTabOutcome {
+    pub(crate) fn ok(page: Page) -> Self {
+        Self {
+            page,
+            wait_error: None,
+        }
+    }
+
+    pub(crate) fn timed_out(page: Page, err: deno_core::error::AnyError) -> Self {
+        Self {
+            page,
+            wait_error: Some(err),
+        }
+    }
+
+    pub(crate) fn into_page(self) -> Result<Page, deno_core::error::AnyError> {
+        match self.wait_error {
+            Some(err) => Err(err),
+            None => Ok(self.page),
+        }
+    }
+}
 
 /// Bundle of per-navigation inputs passed from `page.rs` to build
 /// [`BrowserRuntimeOptions`] without growing `page.rs`.
@@ -31,6 +67,16 @@ pub(crate) struct PageRuntimeBuild<'a> {
 
 impl<'a> PageRuntimeBuild<'a> {
     pub(crate) fn into_options(self) -> BrowserRuntimeOptions {
+        if let Some(ref hook) = self.init_cfg.before_commit
+            && let Some(cb) = hook.borrow_mut().take()
+        {
+            cb();
+        }
+        if let Some(ref binding) = self.init_cfg.tab_binding {
+            binding
+                .context
+                .update_tab_location(&binding.tab_id, self.url);
+        }
         BrowserRuntimeOptions {
             base_url: url::Url::parse(self.url).ok(),
             stealth_profile: Some(self.profile.clone()),
@@ -47,14 +93,24 @@ impl<'a> PageRuntimeBuild<'a> {
     }
 }
 
+/// Options bundle for [`Page::navigate_with_tab_context_with_options`].
+pub(crate) struct TabNavOptions<'a> {
+    pub(crate) max_iterations: u8,
+    pub(crate) nav_budget: Option<Duration>,
+    pub(crate) wait_opts: Option<&'a SpaWaitOptions>,
+    pub(crate) before_commit: Option<BeforeCommitHook>,
+}
+
 impl Page {
     /// Navigate using an isolated [`HttpClient`] bound to a shared multi-tab
-    /// [`TabContextBinding`].
+    /// [`TabContextBinding`], returning [`NavigateTabOutcome`] so the loaded
+    /// [`Page`] is preserved even if a post-navigation [`SpaWaitOptions`]
+    /// predicate times out.
     ///
     /// Live `localStorage` and `IndexedDB` are served directly from
     /// `binding.context` (never overwritten with a stale `PersistedState`
     /// snapshot), while `sessionStorage` remains strictly per-tab.
-    pub async fn navigate_with_tab_context(
+    pub async fn navigate_with_tab_context_outcome(
         url: &str,
         profile: StealthProfile,
         client: HttpClient,
@@ -62,17 +118,60 @@ impl Page {
         max_iterations: u8,
         nav_budget: Option<Duration>,
         wait_opts: Option<&SpaWaitOptions>,
-    ) -> Result<Self, deno_core::error::AnyError> {
-        let started_at = std::time::Instant::now();
-        binding.context.update_tab_location(&binding.tab_id, url);
+    ) -> Result<NavigateTabOutcome, deno_core::error::AnyError> {
+        Box::pin(Self::navigate_with_tab_context_with_options(
+            url,
+            profile,
+            client,
+            binding,
+            TabNavOptions {
+                max_iterations,
+                nav_budget,
+                wait_opts,
+                before_commit: None,
+            },
+        ))
+        .await
+    }
 
-        let mut page = Box::pin(Self::navigate_with_client_internal(
+    /// Internal variant of [`Page::navigate_with_tab_context_outcome`] that
+    /// accepts an optional one-shot `before_commit` hook invoked strictly after
+    /// pre-commit HTTP/subresource fetches succeed and strictly before creating
+    /// the new `v8::OwnedIsolate`. When `before_commit` is `Some`, `TabInbox`
+    /// location updates are deferred until commit so pre-commit failures never
+    /// overwrite the previously committed tab URL.
+    pub(crate) async fn navigate_with_tab_context_with_options(
+        url: &str,
+        profile: StealthProfile,
+        client: HttpClient,
+        binding: TabContextBinding,
+        opts: TabNavOptions<'_>,
+    ) -> Result<NavigateTabOutcome, deno_core::error::AnyError> {
+        let TabNavOptions {
+            max_iterations,
+            nav_budget,
+            wait_opts,
+            before_commit,
+        } = opts;
+        let started_at = std::time::Instant::now();
+        if before_commit.is_none() {
+            binding.context.update_tab_location(&binding.tab_id, url);
+        }
+
+        let mut init_cfg = NavInitConfig::humanized()
+            .with_tab_binding(binding.clone())
+            .with_spa_wait(wait_opts.is_some_and(|o| !o.is_empty()));
+        if let Some(hook) = before_commit {
+            init_cfg = init_cfg.with_before_commit(hook);
+        }
+
+        let mut outcome = Box::pin(Self::navigate_with_client_internal(
             url,
             profile,
             client,
             None,
             max_iterations,
-            NavInitConfig::humanized().with_tab_binding(binding.clone()),
+            init_cfg,
             Self::default_solvers(),
             nav_budget,
         ))
@@ -82,26 +181,51 @@ impl Page {
         // events queued while this tab was loading.
         binding
             .context
-            .update_tab_location(&binding.tab_id, page.url());
-        page.drain_cross_tab_events();
+            .update_tab_location(&binding.tab_id, outcome.page.url());
+        outcome.page.drain_cross_tab_events();
 
-        if let Some(opts) = wait_opts.filter(|o| !o.is_empty()) {
-            let wait_budget = match nav_budget {
-                Some(total) => {
-                    let rem = total.saturating_sub(started_at.elapsed());
-                    if opts.has_explicit_predicate() {
-                        rem
-                    } else {
-                        rem.saturating_sub(Duration::from_millis(150))
-                    }
-                }
-                None => DEFAULT_SPA_WAIT_BUDGET,
-            };
-            Box::pin(page.wait_for_spa(opts, wait_budget)).await?;
-            page.drain_cross_tab_events();
+        // If build/drain/poll already timed out after commit, skip `wait_for_spa`
+        // and preserve the partially rendered `Page` alongside the timeout error
+        // so callers (`tab_worker`) keep it inspectable.
+        if outcome.wait_error.is_none()
+            && let Some(opts) = wait_opts.filter(|o| !o.is_empty())
+        {
+            let wait_budget =
+                crate::page_spa::compute_spa_wait_budget(nav_budget, started_at.elapsed());
+            outcome.wait_error = Box::pin(outcome.page.wait_for_spa(opts, wait_budget))
+                .await
+                .err();
+            outcome.page.drain_cross_tab_events();
         }
 
-        Ok(page)
+        Ok(outcome)
+    }
+
+    /// Navigate using an isolated [`HttpClient`] bound to a shared multi-tab
+    /// [`TabContextBinding`].
+    ///
+    /// Delegates to [`Page::navigate_with_tab_context_outcome`] and converts
+    /// any post-navigation wait timeout into `Err`.
+    pub async fn navigate_with_tab_context(
+        url: &str,
+        profile: StealthProfile,
+        client: HttpClient,
+        binding: TabContextBinding,
+        max_iterations: u8,
+        nav_budget: Option<Duration>,
+        wait_opts: Option<&SpaWaitOptions>,
+    ) -> Result<Self, deno_core::error::AnyError> {
+        let outcome = Box::pin(Self::navigate_with_tab_context_outcome(
+            url,
+            profile,
+            client,
+            binding,
+            max_iterations,
+            nav_budget,
+            wait_opts,
+        ))
+        .await?;
+        outcome.into_page()
     }
 
     /// Construct a live [`Page`] directly from HTML bound to a shared multi-tab

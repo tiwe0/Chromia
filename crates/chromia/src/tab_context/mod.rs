@@ -29,7 +29,8 @@ pub use inbox::{
     CrossTabEvent, DEFAULT_MAX_TABS, MAX_CROSS_TAB_PAYLOAD_BYTES, MAX_TAB_INBOX_EVENTS,
     MAX_TABS_CEILING, TabHostCallbacks, TabId, TabInbox, WindowOpenRequest, normalize_origin,
 };
-pub(crate) use page_ext::PageRuntimeBuild;
+pub use page_ext::NavigateTabOutcome;
+pub(crate) use page_ext::{PageRuntimeBuild, TabNavOptions};
 pub use storage::{SharedIdbStore, SharedLocalStorageStore, StorageSetOutcome};
 
 /// Per-tab runtime binding stored in `BrowserRuntimeOptions.tab_binding` and

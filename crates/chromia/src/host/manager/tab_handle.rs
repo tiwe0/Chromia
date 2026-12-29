@@ -79,6 +79,8 @@ pub(super) enum TabCmd {
     },
     Evaluate {
         js: String,
+        await_promise: bool,
+        timeout: Option<Duration>,
         reply: oneshot::Sender<Result<String, HostError>>,
     },
     Content {
@@ -229,10 +231,32 @@ impl TabHandle {
 
     /// Evaluate JavaScript against this tab's live page.
     pub async fn evaluate(&self, js: &str) -> Result<String, HostError> {
+        self.evaluate_with_options(js, false, None).await
+    }
+
+    /// Evaluate JavaScript against this tab's live page with optional Promise
+    /// awaiting and optional wall-clock `timeout`.
+    ///
+    /// When `await_promise` is `true` and `timeout` is `None`, defaults to
+    /// [`crate::DEFAULT_EVAL_TIMEOUT`] (30 s). Rejects `Some(Duration::ZERO)`
+    /// with [`HostError::InvalidConfig`].
+    pub async fn evaluate_with_options(
+        &self,
+        js: &str,
+        await_promise: bool,
+        timeout: Option<Duration>,
+    ) -> Result<String, HostError> {
+        if timeout == Some(Duration::ZERO) {
+            return Err(HostError::InvalidConfig(
+                "evaluate timeout must be greater than zero".into(),
+            ));
+        }
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(TabCmd::Evaluate {
                 js: js.to_string(),
+                await_promise,
+                timeout,
                 reply,
             })
             .map_err(|_| HostError::Disconnected)?;

@@ -581,8 +581,13 @@ async function runReplExpression() {
   state.replCursor = state.replHistory.length;
   input.value = '';
 
+  const awaitPromise = Boolean($('repl-await-promise')?.checked);
+
   await runAction('Evaluate failed', async () => {
-    const res = await apiFetch(activeTabUrl(id, '/evaluate'), { method: 'POST', body: JSON.stringify({ script }) });
+    const res = await apiFetch(activeTabUrl(id, '/evaluate'), {
+      method: 'POST',
+      body: JSON.stringify({ script, await_promise: awaitPromise }),
+    });
     if (state.selectedId !== id) return;
     appendReplEntry(script, String(res.result ?? ''), false);
     await tabsCtrl.loadTabs(id);

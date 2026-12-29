@@ -214,6 +214,7 @@ async fn execute_method(
                     wait_for_selector: p.wait_for_selector,
                     wait_for_function: p.wait_for_function,
                     wait_for_network_idle_ms: p.wait_for_network_idle_ms,
+                    network_idle_max_inflight: p.network_idle_max_inflight,
                 },
             )
             .await?;
@@ -223,9 +224,16 @@ async fn execute_method(
         "page.evaluate" => {
             let p: WsEvaluateParams = parse_params(params)?;
             let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
-            let resp =
-                evaluate_instance_impl(state, &inst_id, EvaluateRequest { script: p.script })
-                    .await?;
+            let resp = evaluate_instance_impl(
+                state,
+                &inst_id,
+                EvaluateRequest {
+                    script: p.script,
+                    await_promise: p.await_promise,
+                    timeout_ms: p.timeout_ms,
+                },
+            )
+            .await?;
             to_json_value(resp)
         }
 
@@ -294,6 +302,7 @@ async fn execute_method(
                     wait_for_selector: p.wait_for_selector,
                     wait_for_function: p.wait_for_function,
                     wait_for_network_idle_ms: p.wait_for_network_idle_ms,
+                    network_idle_max_inflight: p.network_idle_max_inflight,
                 },
             )
             .await?;
@@ -339,6 +348,7 @@ async fn execute_method(
                     wait_for_selector: p.wait_for_selector,
                     wait_for_function: p.wait_for_function,
                     wait_for_network_idle_ms: p.wait_for_network_idle_ms,
+                    network_idle_max_inflight: p.network_idle_max_inflight,
                 },
             )
             .await?;
@@ -353,7 +363,11 @@ async fn execute_method(
                 state,
                 &inst_id,
                 &tab_id,
-                EvaluateRequest { script: p.script },
+                EvaluateRequest {
+                    script: p.script,
+                    await_promise: p.await_promise,
+                    timeout_ms: p.timeout_ms,
+                },
             )
             .await?;
             to_json_value(resp)
@@ -500,6 +514,8 @@ struct WsCreateTabParams {
     wait_for_function: Option<String>,
     #[serde(default)]
     wait_for_network_idle_ms: Option<u64>,
+    #[serde(default)]
+    network_idle_max_inflight: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -519,6 +535,8 @@ struct WsTabNavigateParams {
     wait_for_function: Option<String>,
     #[serde(default)]
     wait_for_network_idle_ms: Option<u64>,
+    #[serde(default)]
+    network_idle_max_inflight: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -528,6 +546,10 @@ struct WsTabEvaluateParams {
     #[serde(default)]
     tab_id: Option<String>,
     script: String,
+    #[serde(default, alias = "awaitPromise")]
+    await_promise: bool,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -554,6 +576,8 @@ struct WsNavigateParams {
     wait_for_function: Option<String>,
     #[serde(default)]
     wait_for_network_idle_ms: Option<u64>,
+    #[serde(default)]
+    network_idle_max_inflight: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -561,6 +585,10 @@ struct WsEvaluateParams {
     #[serde(default, alias = "id")]
     instance_id: Option<String>,
     script: String,
+    #[serde(default, alias = "awaitPromise")]
+    await_promise: bool,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]

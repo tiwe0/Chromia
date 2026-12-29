@@ -9,7 +9,7 @@
 //! `script-src-elem` / `style-src-elem` CSP enforcement (with nonce support),
 //! ad/tracker filtering, `data:` / `blob:` fast paths, and bounded concurrency.
 
-use super::{check_csp, fetch_client, track_active_fetch};
+use super::{check_csp, fetch_client, track_active_resource};
 use crate::net::csp::Directive;
 use deno_core::op2;
 use serde::Serialize;
@@ -311,8 +311,8 @@ pub async fn op_fetch_resource_async(
     }
 
     // Hold ActiveFetchGuard across semaphore wait + HTTP fetch + redirects so
-    // `active_fetch_count()` tracks every in-flight dynamic subresource.
-    let _active_fetch_guard = track_active_fetch();
+    // `active_resource_count()` tracks every in-flight dynamic subresource.
+    let _active_fetch_guard = track_active_resource();
     let nonce_owned = nonce_opt.map(str::to_owned);
     let url_for_timeout = resolved_url.clone();
 

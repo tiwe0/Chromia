@@ -3,6 +3,7 @@ use crate::css_values::property::{CssValue, PropertyId};
 use crate::css_values::types::display::{Display, Position};
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
+use crate::layout::budget_tree::BudgetedLayoutTree;
 use crate::layout::query::DOMRect;
 use crate::layout::resolve::ResolveContext;
 use crate::layout::rules::{LayoutRule, LayoutRuleIndex, is_non_rendered_tag};
@@ -20,7 +21,7 @@ const LAYOUT_BUILD_LIMIT: usize = 100_000;
 
 /// The layout engine. Converts a DOM + styles into positioned elements.
 pub struct LayoutEngine {
-    tree: TaffyTree,
+    tree: BudgetedLayoutTree,
     dom_to_taffy: HashMap<u32, taffy::NodeId>,
     viewport: Viewport,
     dirty: bool,
@@ -33,7 +34,7 @@ pub struct LayoutEngine {
 impl LayoutEngine {
     pub fn new(viewport: Viewport) -> Self {
         Self {
-            tree: TaffyTree::new(),
+            tree: BudgetedLayoutTree::new(),
             dom_to_taffy: HashMap::new(),
             viewport,
             dirty: true,
@@ -108,7 +109,7 @@ impl LayoutEngine {
         rules: &[LayoutRule<'_>],
     ) {
         // Clear previous tree
-        self.tree = TaffyTree::new();
+        self.tree = BudgetedLayoutTree::new();
         self.dom_to_taffy.clear();
 
         let ctx = ResolveContext {
@@ -137,7 +138,7 @@ impl LayoutEngine {
                 width: AvailableSpace::Definite(self.viewport.width),
                 height: AvailableSpace::Definite(self.viewport.height),
             };
-            self.tree.compute_layout(root_id, avail).ok();
+            self.tree.compute_layout(root_id, avail);
         }
 
         self.dirty = false;
@@ -166,8 +167,8 @@ impl LayoutEngine {
         };
 
         let layout = match self.tree.layout(taffy_id) {
-            Ok(l) => *l,
-            Err(_) => return DOMRect::default(),
+            Some(l) => *l,
+            None => return DOMRect::default(),
         };
 
         // Get absolute position by summing ancestor positions
@@ -513,16 +514,10 @@ impl LayoutEngine {
                     is_leaf,
                 } => {
                     let taffy_id = if is_leaf {
-                        match self.tree.new_leaf(*style) {
-                            Ok(id) => id,
-                            Err(_) => continue,
-                        }
+                        self.tree.new_leaf(*style)
                     } else {
                         let children = taffy_children.remove(&node_id).unwrap_or_default();
-                        match self.tree.new_with_children(*style, &children) {
-                            Ok(id) => id,
-                            Err(_) => continue,
-                        }
+                        self.tree.new_with_children(*style, &children)
                     };
                     self.dom_to_taffy.insert(node_id.to_raw(), taffy_id);
                     if let Some(parent_id) = attach_parent {
@@ -539,7 +534,7 @@ impl LayoutEngine {
         let mut y = 0.0f32;
         let mut current = taffy_id;
         loop {
-            if let Ok(layout) = self.tree.layout(current) {
+            if let Some(layout) = self.tree.layout(current) {
                 x += layout.location.x;
                 y += layout.location.y;
             }
@@ -554,13 +549,13 @@ impl LayoutEngine {
     fn taffy_size(&self, node_id: NodeId) -> (f64, f64) {
         match self.dom_to_taffy.get(&node_id.to_raw()) {
             Some(taffy_id) => match self.tree.layout(*taffy_id) {
-                Ok(layout) => (
+                Some(layout) => (
                     crate::layout::layout_unit::LayoutUnit::from_taffy_f32(layout.size.width)
                         .to_f64_px(),
                     crate::layout::layout_unit::LayoutUnit::from_taffy_f32(layout.size.height)
                         .to_f64_px(),
                 ),
-                Err(_) => (0.0, 0.0),
+                None => (0.0, 0.0),
             },
             None => (0.0, 0.0),
         }
@@ -569,7 +564,7 @@ impl LayoutEngine {
     fn taffy_client_size(&self, node_id: NodeId) -> (f64, f64) {
         match self.dom_to_taffy.get(&node_id.to_raw()) {
             Some(taffy_id) => match self.tree.layout(*taffy_id) {
-                Ok(layout) => {
+                Some(layout) => {
                     let w = (layout.size.width - layout.border.left - layout.border.right).max(0.0);
                     let h =
                         (layout.size.height - layout.border.top - layout.border.bottom).max(0.0);
@@ -578,7 +573,7 @@ impl LayoutEngine {
                         crate::layout::layout_unit::LayoutUnit::from_taffy_f32(h).to_f64_px(),
                     )
                 }
-                Err(_) => (0.0, 0.0),
+                None => (0.0, 0.0),
             },
             None => (0.0, 0.0),
         }
@@ -587,13 +582,13 @@ impl LayoutEngine {
     fn taffy_position(&self, node_id: NodeId) -> (f64, f64) {
         match self.dom_to_taffy.get(&node_id.to_raw()) {
             Some(taffy_id) => match self.tree.layout(*taffy_id) {
-                Ok(layout) => (
+                Some(layout) => (
                     crate::layout::layout_unit::LayoutUnit::from_taffy_f32(layout.location.x)
                         .to_f64_px(),
                     crate::layout::layout_unit::LayoutUnit::from_taffy_f32(layout.location.y)
                         .to_f64_px(),
                 ),
-                Err(_) => (0.0, 0.0),
+                None => (0.0, 0.0),
             },
             None => (0.0, 0.0),
         }

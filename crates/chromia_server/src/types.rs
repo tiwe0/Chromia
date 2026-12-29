@@ -229,6 +229,10 @@ pub struct CreateTabApiRequest {
     pub wait_for_function: Option<String>,
     #[serde(default)]
     pub wait_for_network_idle_ms: Option<u64>,
+    /// Optional maximum tolerated short-lived non-SSE `fetch()` requests during
+    /// `wait_for_network_idle_ms` (default `0`; e.g. `2` for `networkidle2`).
+    #[serde(default)]
+    pub network_idle_max_inflight: Option<usize>,
 }
 
 impl Default for CreateTabApiRequest {
@@ -242,6 +246,7 @@ impl Default for CreateTabApiRequest {
             wait_for_selector: None,
             wait_for_function: None,
             wait_for_network_idle_ms: None,
+            network_idle_max_inflight: None,
         }
     }
 }
@@ -319,6 +324,10 @@ pub struct NavigateRequest {
     /// Optional network/script idle quiet window in milliseconds (`1..=30000`).
     #[serde(default)]
     pub wait_for_network_idle_ms: Option<u64>,
+    /// Optional maximum tolerated short-lived non-SSE `fetch()` requests during
+    /// `wait_for_network_idle_ms` (default `0`; e.g. `2` for `networkidle2`).
+    #[serde(default)]
+    pub network_idle_max_inflight: Option<usize>,
 }
 
 /// Response body for `POST /api/v1/instances/{id}/navigate` and WebSocket `page.navigate`.
@@ -349,6 +358,14 @@ impl From<PageSnapshot> for NavigateResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EvaluateRequest {
     pub script: String,
+    /// When `true`, if the evaluated script returns a `Promise`, pump the event
+    /// loop until it settles and return its resolved string value.
+    #[serde(default, alias = "awaitPromise")]
+    pub await_promise: bool,
+    /// Optional evaluation timeout in milliseconds (`1..=120000`, default `30000`
+    /// when `await_promise` is `true`).
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
 }
 
 /// Response body for `POST /api/v1/instances/{id}/evaluate` and WebSocket `page.evaluate`.
@@ -471,5 +488,34 @@ mod tests {
         let set: UpdateProfileRequest =
             serde_json::from_str(r#"{"proxy": "socks5://127.0.0.1:1080"}"#).unwrap();
         assert_eq!(set.proxy, Some(Some("socks5://127.0.0.1:1080".to_string())));
+    }
+
+    #[test]
+    fn evaluate_request_deserializes_await_promise_alias_and_timeout() {
+        let default_req: EvaluateRequest = serde_json::from_str(r#"{"script":"1+1"}"#).unwrap();
+        assert!(!default_req.await_promise);
+        assert_eq!(default_req.timeout_ms, None);
+
+        let snake: EvaluateRequest = serde_json::from_str(
+            r#"{"script":"Promise.resolve(1)","await_promise":true,"timeout_ms":5000}"#,
+        )
+        .unwrap();
+        assert!(snake.await_promise);
+        assert_eq!(snake.timeout_ms, Some(5000));
+
+        let camel: EvaluateRequest =
+            serde_json::from_str(r#"{"script":"Promise.resolve(2)","awaitPromise":true}"#).unwrap();
+        assert!(camel.await_promise);
+        assert_eq!(camel.timeout_ms, None);
+    }
+
+    #[test]
+    fn navigate_request_deserializes_network_idle_max_inflight() {
+        let nav: NavigateRequest = serde_json::from_str(
+            r#"{"url":"http://127.0.0.1/","wait_for_network_idle_ms":300,"network_idle_max_inflight":2}"#,
+        )
+        .unwrap();
+        assert_eq!(nav.wait_for_network_idle_ms, Some(300));
+        assert_eq!(nav.network_idle_max_inflight, Some(2));
     }
 }

@@ -16,6 +16,12 @@ use std::collections::HashMap;
 /// inside `DomState` across same-origin navigation iterations.
 pub(crate) type StorageAreas = HashMap<String, HashMap<String, String>>;
 
+/// One-shot pre-commit hook invoked strictly after pre-commit HTTP/subresource
+/// fetches succeed and strictly BEFORE constructing the new `v8::OwnedIsolate`.
+/// Allows `tab_worker` to keep a prior `Page` alive across pre-commit errors
+/// while honoring V8's LIFO `OwnedIsolate` drop order upon commit.
+pub(crate) type BeforeCommitHook = std::rc::Rc<std::cell::RefCell<Option<Box<dyn FnOnce()>>>>;
+
 /// Per-navigation runtime initialization configuration threading caller
 /// `init_scripts` alongside the native behavioral humanizer toggle.
 #[derive(Clone, Default)]
@@ -23,27 +29,37 @@ pub(crate) struct NavInitConfig {
     pub(crate) init_scripts: Vec<String>,
     pub(crate) enable_humanize: bool,
     pub(crate) tab_binding: Option<TabContextBinding>,
+    pub(crate) before_commit: Option<BeforeCommitHook>,
+    pub(crate) has_spa_wait: bool,
 }
 
 impl NavInitConfig {
     pub(crate) fn humanized() -> Self {
         Self {
-            init_scripts: Vec::new(),
             enable_humanize: true,
-            tab_binding: None,
+            ..Self::default()
         }
     }
 
     pub(crate) fn scripts_only(init_scripts: Vec<String>) -> Self {
         Self {
             init_scripts,
-            enable_humanize: false,
-            tab_binding: None,
+            ..Self::default()
         }
     }
 
     pub(crate) fn with_tab_binding(mut self, binding: TabContextBinding) -> Self {
         self.tab_binding = Some(binding);
+        self
+    }
+
+    pub(crate) fn with_before_commit(mut self, hook: BeforeCommitHook) -> Self {
+        self.before_commit = Some(hook);
+        self
+    }
+
+    pub(crate) fn with_spa_wait(mut self, has_spa_wait: bool) -> Self {
+        self.has_spa_wait = has_spa_wait;
         self
     }
 }
@@ -161,27 +177,16 @@ impl Page {
             client,
             initial_state.cloned(),
             max_iterations,
-            NavInitConfig::humanized(),
+            NavInitConfig::humanized().with_spa_wait(wait_opts.is_some_and(|o| !o.is_empty())),
             Self::default_solvers(),
             nav_budget,
         ))
-        .await?;
+        .await?
+        .into_page()?;
 
         if let Some(opts) = wait_opts.filter(|o| !o.is_empty()) {
-            let wait_budget = match nav_budget {
-                Some(total) => {
-                    let rem = total.saturating_sub(started_at.elapsed());
-                    if opts.has_explicit_predicate() {
-                        rem
-                    } else {
-                        // Leave brief headroom before the outer timeout so an
-                        // idle-only best-effort settle returns the rendered
-                        // page instead of racing into an outer 504 timeout.
-                        rem.saturating_sub(std::time::Duration::from_millis(150))
-                    }
-                }
-                None => crate::page_spa::DEFAULT_SPA_WAIT_BUDGET,
-            };
+            let wait_budget =
+                crate::page_spa::compute_spa_wait_budget(nav_budget, started_at.elapsed());
             Box::pin(page.wait_for_spa(opts, wait_budget)).await?;
         }
 
@@ -484,7 +489,18 @@ impl NavBudget {
         &self,
         stage: &str,
     ) -> Result<(), deno_core::error::AnyError> {
-        if self.is_explicit && self.is_exhausted() {
+        self.check_explicit_build_timeout(stage, false)
+    }
+
+    /// Return a timeout error when an explicit caller budget has been exhausted
+    /// OR when the build-phase V8 deadline watcher forcefully terminated JS
+    /// execution (ensuring teardown headroom never masks an infinite JS loop).
+    pub(crate) fn check_explicit_build_timeout(
+        &self,
+        stage: &str,
+        js_terminated: bool,
+    ) -> Result<(), deno_core::error::AnyError> {
+        if self.is_explicit && (self.is_exhausted() || js_terminated) {
             Err(deno_core::error::AnyError::msg(format!(
                 "navigation timed out after {}ms ({stage})",
                 self.budget.as_millis()
@@ -671,83 +687,7 @@ where
     })
 }
 
-/// RAII guard that fires `terminate_execution` on a V8 isolate after a
-/// deadline expires, unless dropped first.
-///
-/// Used by `Page` navigation builds and drain iterations to bound how long
-/// CPU-bound JS can run without yielding to Tokio. Polls cancellation at
-/// ≤20 ms granularity so both drop cleanup and tight explicit navigation
-/// budgets respond promptly.
-pub(crate) struct V8DeadlineWatcher {
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    fired: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl V8DeadlineWatcher {
-    pub(crate) fn new(
-        isolate: deno_core::v8::IsolateHandle,
-        deadline: std::time::Duration,
-    ) -> Self {
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let cancel_clone = cancel.clone();
-        let fired_clone = fired.clone();
-        let handle = std::thread::spawn(move || {
-            let start = std::time::Instant::now();
-            while start.elapsed() < deadline {
-                if cancel_clone.load(std::sync::atomic::Ordering::Acquire) {
-                    return;
-                }
-                let step = deadline
-                    .saturating_sub(start.elapsed())
-                    .min(std::time::Duration::from_millis(20));
-                std::thread::sleep(step);
-            }
-            if !cancel_clone.load(std::sync::atomic::Ordering::Acquire) {
-                fired_clone.store(true, std::sync::atomic::Ordering::Release);
-                eprintln!(
-                    "[V8DeadlineWatcher] deadline {}ms expired — firing terminate_execution",
-                    deadline.as_millis()
-                );
-                let ok = isolate.terminate_execution();
-                eprintln!("[V8DeadlineWatcher] terminate_execution returned {}", ok);
-            }
-        });
-        Self {
-            cancel,
-            fired,
-            handle: Some(handle),
-        }
-    }
-
-    /// Returns `true` iff this watcher has already fired `terminate_execution()`
-    /// (for non-blocking mid-loop checks while the watcher is still running).
-    pub(crate) fn was_fired(&self) -> bool {
-        self.fired.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    /// Stop and join the watcher thread BEFORE checking whether it fired
-    /// `terminate_execution()`, eliminating any check-before-drop race window.
-    pub(crate) fn stop_and_was_fired(mut self) -> bool {
-        self.cancel
-            .store(true, std::sync::atomic::Ordering::Release);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-        self.fired.load(std::sync::atomic::Ordering::Acquire)
-    }
-}
-
-impl Drop for V8DeadlineWatcher {
-    fn drop(&mut self) {
-        self.cancel
-            .store(true, std::sync::atomic::Ordering::Release);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
-}
+pub(crate) use crate::page_spa::V8DeadlineWatcher;
 
 #[cfg(test)]
 mod tests {

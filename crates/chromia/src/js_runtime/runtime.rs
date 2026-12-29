@@ -132,7 +132,7 @@ pub fn resolve_heap_limits_with_lookup(lookup: impl Fn(&str) -> Option<String>) 
     (initial_mb * MIB, max_mb * MIB)
 }
 
-fn heap_limits() -> (usize, usize) {
+pub(crate) fn heap_limits() -> (usize, usize) {
     resolve_heap_limits_with_lookup(|k| std::env::var(k).ok())
 }
 

@@ -433,6 +433,7 @@ async fn dynamic_link_stylesheet_loading_events_cascade_and_href_resolution() {
         wait_for_selector: None,
         wait_for_function: None,
         wait_for_network_idle_ms: Some(300),
+        ..Default::default()
     };
 
     let mut page = Page::navigate_with_client_state_budget_and_wait(

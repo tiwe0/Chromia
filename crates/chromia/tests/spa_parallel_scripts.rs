@@ -154,6 +154,7 @@ async fn navigate_fixture(url: &str, wait_fn: Option<&str>) -> Page {
         wait_for_selector: None,
         wait_for_function: wait_fn.map(ToString::to_string),
         wait_for_network_idle_ms: Some(250),
+        ..Default::default()
     };
     Page::navigate_with_client_state_budget_and_wait(
         url,
@@ -536,6 +537,7 @@ async fn csp_script_src_elem_nonce_stylesheet_and_window_fetch_tamper_immunity()
         wait_for_selector: None,
         wait_for_function: Some("window.__res && window.__res.done === true".to_string()),
         wait_for_network_idle_ms: Some(250),
+        ..Default::default()
     };
     let mut page = Page::navigate_with_client_state_budget_and_wait(
         &format!("{}/csp.html", srv.base_url),

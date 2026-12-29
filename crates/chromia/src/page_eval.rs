@@ -1,0 +1,460 @@
+//! Async Promise-awaiting JavaScript evaluation ([`Page::evaluate_with_options`]).
+//!
+//! Keeps `page.rs` untouched (Δ ≤ 0) and uses zero `v8::Global`s and zero
+//! JS-visible globals: any pending `v8::Promise` is stashed in a single
+//! constant API-private `v8::Private` slot on `globalThis` (invisible to
+//! `Reflect.ownKeys`, `Object.getOwnPropertyNames`, `Object.getOwnPropertySymbols`,
+//! `for..in`, and `Proxy`) and deleted on every exit path.
+
+use crate::js_runtime::webidl::builder::{delete_private, get_private, set_private};
+use crate::page::Page;
+use crate::page_persistence::V8DeadlineWatcher;
+use deno_core::v8;
+use std::time::{Duration, Instant};
+
+/// Default wall-clock timeout for Promise-awaiting JavaScript evaluation
+/// (used by CDP `Runtime.evaluate` with `awaitPromise: true` and host callers).
+pub const DEFAULT_EVAL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Brief grace margin added to the async Promise poll loop's
+/// `V8DeadlineWatcher` beyond the caller's `timeout` so benign idle pending
+/// Promises exit cleanly via `rem.is_zero()` without needlessly firing
+/// `terminate_execution()`, while CPU-bound async callbacks are still preempted.
+const ASYNC_POLL_WATCHER_GRACE: Duration = Duration::from_millis(100);
+
+/// Single constant API-private slot name on `globalThis` holding the pending
+/// `v8::Promise` while `Page::evaluate_with_options` pumps the event loop.
+/// Using a fixed key avoids interning unbounded `v8::Private::for_api` names
+/// across long-lived sessions; `&mut Page` statically prevents concurrent calls.
+const PENDING_EVAL_PROMISE_KEY: &str = "chromia::eval_pending_promise";
+
+/// Returns `true` when an error message from [`Page::evaluate_with_options`]
+/// represents a wall-clock timeout while executing JS or awaiting a Promise.
+pub fn is_eval_timeout_error(err: &str) -> bool {
+    err.contains("evaluate timed out")
+}
+
+enum InitialEvalOutcome {
+    Settled(Result<String, String>),
+    Pending,
+    Terminated,
+}
+
+enum PollPromiseOutcome {
+    Pending,
+    Fulfilled(String),
+    Rejected(String),
+}
+
+fn stringify_v8_value(scope: &mut v8::PinScope<'_, '_>, val: v8::Local<'_, v8::Value>) -> String {
+    v8::tc_scope!(let tc, scope);
+    if let Some(s) = val.to_string(tc) {
+        return s.to_rust_string_lossy(tc);
+    }
+    tc.reset();
+    if let Some(s) = val.to_detail_string(tc) {
+        return s.to_rust_string_lossy(tc);
+    }
+    String::new()
+}
+
+fn clear_pending_promise(scope: &mut v8::PinScope<'_, '_>) {
+    let global = scope.get_current_context().global(scope);
+    delete_private(scope, global, PENDING_EVAL_PROMISE_KEY);
+}
+
+fn run_initial_eval(
+    scope: &mut v8::PinScope<'_, '_>,
+    js: &str,
+    await_promise: bool,
+) -> InitialEvalOutcome {
+    // Scrub any stale pending slot left by an externally cancelled future.
+    clear_pending_promise(scope);
+
+    let Some(source) = v8::String::new(scope, js) else {
+        return InitialEvalOutcome::Settled(Err("failed to create V8 string".to_string()));
+    };
+
+    v8::tc_scope!(let tc, scope);
+    let Some(script) = v8::Script::compile(tc, source, None) else {
+        if tc.has_terminated() {
+            return InitialEvalOutcome::Terminated;
+        }
+        let msg = tc
+            .exception()
+            .map(|exc| stringify_v8_value(tc, exc))
+            .unwrap_or_else(|| "script compilation failed".to_string());
+        return InitialEvalOutcome::Settled(Err(msg));
+    };
+
+    let Some(val) = script.run(tc) else {
+        if tc.has_terminated() {
+            return InitialEvalOutcome::Terminated;
+        }
+        let msg = tc
+            .exception()
+            .map(|exc| stringify_v8_value(tc, exc))
+            .unwrap_or_else(|| "script execution failed".to_string());
+        return InitialEvalOutcome::Settled(Err(msg));
+    };
+
+    if !await_promise {
+        return InitialEvalOutcome::Settled(Ok(stringify_v8_value(tc, val)));
+    }
+
+    let Ok(promise) = v8::Local::<v8::Promise>::try_from(val) else {
+        return InitialEvalOutcome::Settled(Ok(stringify_v8_value(tc, val)));
+    };
+
+    match promise.state() {
+        v8::PromiseState::Fulfilled => {
+            let res = promise.result(tc);
+            InitialEvalOutcome::Settled(Ok(stringify_v8_value(tc, res)))
+        }
+        v8::PromiseState::Rejected => {
+            promise.mark_as_handled();
+            let reason = promise.result(tc);
+            InitialEvalOutcome::Settled(Err(stringify_v8_value(tc, reason)))
+        }
+        v8::PromiseState::Pending => {
+            // Mark as handled because Rust is actively awaiting its settlement:
+            // prevents deno_core's event loop from aborting with an unhandled
+            // rejection before our poll loop observes `PromiseState::Rejected`.
+            promise.mark_as_handled();
+            let global = tc.get_current_context().global(tc);
+            set_private(tc, global, PENDING_EVAL_PROMISE_KEY, promise.into());
+            InitialEvalOutcome::Pending
+        }
+    }
+}
+
+fn poll_stashed_promise(scope: &mut v8::PinScope<'_, '_>) -> PollPromiseOutcome {
+    let global = scope.get_current_context().global(scope);
+    let Some(val) = get_private(scope, global, PENDING_EVAL_PROMISE_KEY) else {
+        return PollPromiseOutcome::Rejected("pending evaluation promise missing".to_string());
+    };
+    let Ok(promise) = v8::Local::<v8::Promise>::try_from(val) else {
+        return PollPromiseOutcome::Rejected("pending evaluation slot invalid".to_string());
+    };
+    match promise.state() {
+        v8::PromiseState::Pending => PollPromiseOutcome::Pending,
+        v8::PromiseState::Fulfilled => {
+            let res = promise.result(scope);
+            PollPromiseOutcome::Fulfilled(stringify_v8_value(scope, res))
+        }
+        v8::PromiseState::Rejected => {
+            promise.mark_as_handled();
+            let reason = promise.result(scope);
+            PollPromiseOutcome::Rejected(stringify_v8_value(scope, reason))
+        }
+    }
+}
+
+impl Page {
+    /// Delete any stashed pending-Promise `v8::Private` slot on `globalThis`.
+    ///
+    /// Called by host workers when an external cancellation (e.g. caller drop)
+    /// drops an in-flight [`Page::evaluate_with_options`] future mid-`.await`
+    /// so abandoned Promises do not stay rooted until the next evaluation.
+    pub(crate) fn clear_pending_eval_promise(&mut self) {
+        self.event_loop
+            .runtime_mut()
+            .with_scope(clear_pending_promise);
+    }
+
+    /// Evaluate JavaScript with optional Promise awaiting and a wall-clock
+    /// timeout.
+    ///
+    /// - When `await_promise` is `false`, evaluates `js` synchronously (guarded
+    ///   by a `V8DeadlineWatcher` bounded by `timeout` when non-zero) and
+    ///   returns the stringified completion value immediately.
+    /// - When `await_promise` is `true` and the completion value is a
+    ///   `Promise`:
+    ///   - Already `Fulfilled` → returns the stringified fulfillment value.
+    ///   - Already `Rejected` → returns `Err` with the rejection reason.
+    ///   - `Pending` → stashes the `v8::Promise` in a private `v8::Private`
+    ///     slot on `globalThis`, pumps `event_loop.run_until_idle` and
+    ///     `drain_cross_tab_events` until the Promise settles or `timeout`
+    ///     expires, and always stops/joins the deadline watcher, cancels
+    ///     execution termination, and deletes the private slot before returning.
+    /// - Never mutates `InternalPageState.js_terminated` on standalone eval
+    ///   timeouts, so subsequent `evaluate` and `wait_for_spa` calls on the
+    ///   same `Page` continue operating cleanly.
+    pub async fn evaluate_with_options(
+        &mut self,
+        js: &str,
+        await_promise: bool,
+        timeout: Duration,
+    ) -> Result<String, deno_core::error::AnyError> {
+        crate::js_runtime::module_loader::set_document_url(&self.url);
+        self.event_loop.runtime_mut().drain_cross_tab_events();
+
+        let t0 = Instant::now();
+        let sync_watcher = (!timeout.is_zero()).then(|| {
+            V8DeadlineWatcher::new(self.event_loop.runtime_mut().isolate_handle(), timeout)
+        });
+
+        let initial = self
+            .event_loop
+            .runtime_mut()
+            .with_scope(|scope| run_initial_eval(scope, js, await_promise));
+
+        // Always stop & join the sync-phase watcher and cancel any termination
+        // immediately so the isolate is recovered before returning or entering
+        // the async Promise poll loop. Do NOT set `js_terminated = true` here:
+        // that flag is strictly for mid-build/mid-nav React hydration aborts.
+        let sync_fired = sync_watcher.is_some_and(V8DeadlineWatcher::stop_and_was_fired);
+        self.event_loop.runtime_mut().cancel_terminate_execution();
+
+        match initial {
+            InitialEvalOutcome::Settled(res) => {
+                return res.map_err(deno_core::error::AnyError::msg);
+            }
+            InitialEvalOutcome::Terminated => {
+                let _ = sync_fired;
+                return Err(deno_core::error::AnyError::msg(format!(
+                    "evaluate timed out after {}ms",
+                    timeout.as_millis()
+                )));
+            }
+            InitialEvalOutcome::Pending => {}
+        }
+
+        // Arm the async poll watcher with a brief grace margin beyond `timeout`
+        // so benign idle pending Promises exit cleanly via `rem.is_zero()`
+        // without firing `terminate_execution()`, while CPU-bound async timers
+        // or microtasks are still preempted.
+        let rem0 = timeout.saturating_sub(t0.elapsed());
+        let mut async_watcher = (!rem0.is_zero()).then(|| {
+            V8DeadlineWatcher::new(
+                self.event_loop.runtime_mut().isolate_handle(),
+                rem0.saturating_add(ASYNC_POLL_WATCHER_GRACE),
+            )
+        });
+
+        let mut settled: Option<Result<String, String>> = None;
+
+        loop {
+            let rem = timeout.saturating_sub(t0.elapsed());
+            let watcher_fired = async_watcher
+                .as_ref()
+                .is_some_and(V8DeadlineWatcher::was_fired);
+            if rem.is_zero() || watcher_fired {
+                break;
+            }
+
+            let tick_t0 = Instant::now();
+            let step = Duration::from_millis(50).min(rem);
+            crate::js_runtime::module_loader::set_document_url(&self.url);
+            if let Err(e) = self.event_loop.run_until_idle(step).await {
+                tracing::debug!(error = %e, "evaluate_with_options event loop error");
+            }
+            self.event_loop.runtime_mut().drain_cross_tab_events();
+
+            match self
+                .event_loop
+                .runtime_mut()
+                .with_scope(poll_stashed_promise)
+            {
+                PollPromiseOutcome::Fulfilled(val) => {
+                    settled = Some(Ok(val));
+                    break;
+                }
+                PollPromiseOutcome::Rejected(reason) => {
+                    settled = Some(Err(reason));
+                    break;
+                }
+                PollPromiseOutcome::Pending => {}
+            }
+
+            let tick_elapsed = tick_t0.elapsed();
+            let rem_after = timeout.saturating_sub(t0.elapsed());
+            if tick_elapsed < Duration::from_millis(15) && !rem_after.is_zero() {
+                let pause = Duration::from_millis(15)
+                    .saturating_sub(tick_elapsed)
+                    .min(rem_after);
+                tokio::time::sleep(pause).await;
+            } else {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        // Always stop & join the watcher and cancel execution termination
+        // BEFORE checking the final promise state and deleting the private slot.
+        // Do NOT set `js_terminated = true` on standalone eval timeouts so
+        // subsequent `wait_for_spa()` calls on this `Page` stay fully functional.
+        let _async_fired = async_watcher
+            .take()
+            .is_some_and(V8DeadlineWatcher::stop_and_was_fired);
+        self.event_loop.runtime_mut().cancel_terminate_execution();
+
+        let final_outcome = self.event_loop.runtime_mut().with_scope(|scope| {
+            let outcome = if let Some(res) = settled {
+                Some(res)
+            } else {
+                match poll_stashed_promise(scope) {
+                    PollPromiseOutcome::Fulfilled(val) => Some(Ok(val)),
+                    PollPromiseOutcome::Rejected(reason) => Some(Err(reason)),
+                    PollPromiseOutcome::Pending => None,
+                }
+            };
+            clear_pending_promise(scope);
+            outcome
+        });
+
+        match final_outcome {
+            Some(Ok(val)) => Ok(val),
+            Some(Err(reason)) => Err(deno_core::error::AnyError::msg(reason)),
+            None => Err(deno_core::error::AnyError::msg(format!(
+                "evaluate timed out awaiting Promise after {}ms",
+                timeout.as_millis()
+            ))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn evaluate_with_options_sync_and_promise_cases() {
+        let mut page = Page::from_html("<html><body><div id='x'>hi</div></body></html>", None)
+            .await
+            .unwrap();
+
+        // Non-Promise value with await_promise=false and true.
+        assert_eq!(
+            page.evaluate_with_options("21 * 2", false, Duration::from_secs(2))
+                .await
+                .unwrap(),
+            "42"
+        );
+        assert_eq!(
+            page.evaluate_with_options(
+                "document.getElementById('x').textContent",
+                true,
+                Duration::from_secs(2)
+            )
+            .await
+            .unwrap(),
+            "hi"
+        );
+
+        // Already-fulfilled Promise.
+        assert_eq!(
+            page.evaluate_with_options("Promise.resolve('instant')", true, Duration::from_secs(2))
+                .await
+                .unwrap(),
+            "instant"
+        );
+
+        // Already-rejected Promise.
+        let rej = page
+            .evaluate_with_options(
+                "Promise.reject(new Error('immediate-fail'))",
+                true,
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            rej.to_string().contains("immediate-fail"),
+            "unexpected rejection: {rej}"
+        );
+
+        // Async timer-backed Promise resolution.
+        assert_eq!(
+            page.evaluate_with_options(
+                "new Promise(r => setTimeout(() => r('delayed-ok'), 35))",
+                true,
+                Duration::from_secs(3),
+            )
+            .await
+            .unwrap(),
+            "delayed-ok"
+        );
+
+        // Async IIFE returning JSON string.
+        assert_eq!(
+            page.evaluate_with_options(
+                "(async () => { await new Promise(r => setTimeout(r, 20)); return JSON.stringify({ok: true}); })()",
+                true,
+                Duration::from_secs(3),
+            )
+            .await
+            .unwrap(),
+            r#"{"ok":true}"#
+        );
+
+        // Async timer-backed Promise rejection.
+        let async_rej = page
+            .evaluate_with_options(
+                "new Promise((_, rej) => setTimeout(() => rej(new Error('async-boom')), 25))",
+                true,
+                Duration::from_secs(3),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            async_rej.to_string().contains("async-boom"),
+            "unexpected async rejection: {async_rej}"
+        );
+
+        // Pending Promise timeout + clean isolate recovery (must NOT poison js_terminated).
+        let timed = page
+            .evaluate_with_options("new Promise(() => {})", true, Duration::from_millis(120))
+            .await
+            .unwrap_err();
+        assert!(
+            is_eval_timeout_error(&timed.to_string()),
+            "expected timeout error, got: {timed}"
+        );
+        assert!(
+            !page.event_loop().runtime_mut().is_js_terminated(),
+            "standalone Promise eval timeout must not set js_terminated"
+        );
+
+        // Sync infinite loop timeout + clean isolate recovery (must NOT poison js_terminated).
+        let spin_timed = page
+            .evaluate_with_options("while (true) {}", false, Duration::from_millis(120))
+            .await
+            .unwrap_err();
+        assert!(
+            is_eval_timeout_error(&spin_timed.to_string()),
+            "expected spin timeout error, got: {spin_timed}"
+        );
+        assert!(
+            !page.event_loop().runtime_mut().is_js_terminated(),
+            "standalone sync eval timeout must not set js_terminated"
+        );
+
+        // Subsequent wait_for_spa() on the same Page must pump normally after eval timeouts.
+        page.evaluate(
+            "setTimeout(() => { const d = document.createElement('div'); d.id = 'post-eval-ok'; document.body.appendChild(d); }, 40);",
+        )
+        .unwrap();
+        let wait_opts = crate::SpaWaitOptions {
+            wait_for_selector: Some("#post-eval-ok".to_string()),
+            ..Default::default()
+        };
+        page.wait_for_spa(&wait_opts, Duration::from_secs(2))
+            .await
+            .expect("wait_for_spa must succeed on Page after standalone eval timeouts");
+
+        // Explicit pending-slot cleanup helper is safe and leaves zero leaked globals.
+        page.clear_pending_eval_promise();
+        assert_eq!(
+            page.evaluate_with_options("100 + 23", true, Duration::from_secs(2))
+                .await
+                .unwrap(),
+            "123"
+        );
+        let leaked = page
+            .evaluate(
+                "Reflect.ownKeys(globalThis).filter(k => String(k).toLowerCase().includes('chromia') || String(k).includes('eval_pending')).length",
+            )
+            .unwrap();
+        assert_eq!(leaked, "0");
+    }
+}

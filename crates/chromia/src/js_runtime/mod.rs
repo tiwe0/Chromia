@@ -75,32 +75,27 @@ impl Drop for IsolateEnterGuard {
 impl BrowserJsRuntime {
     /// Create a new runtime with the given DOM (no stealth profile).
     pub fn new(dom: Dom) -> Self {
-        let (inner, nav_signal) =
-            create_runtime_with_signals(dom, BrowserRuntimeOptions::default());
-        Self { inner, nav_signal }
+        Self::with_options(dom, BrowserRuntimeOptions::default())
     }
 
     /// Create with a stealth profile.
     pub fn with_profile(dom: Dom, profile: StealthProfile) -> Self {
-        let (inner, nav_signal) = create_runtime_with_signals(
+        Self::with_options(
             dom,
             BrowserRuntimeOptions {
                 stealth_profile: Some(profile),
                 ..Default::default()
             },
-        );
-        Self { inner, nav_signal }
+        )
     }
 
     /// Create with full options.
+    ///
+    /// Uses the cached V8 startup snapshot by default unless disabled via
+    /// `CHROMIA_NO_SNAPSHOT=1` or `CHROMIA_USE_SNAPSHOT=0` (see
+    /// [`snapshot::should_use_snapshot`]).
     pub fn with_options(dom: Dom, mut options: BrowserRuntimeOptions) -> Self {
-        // TODO(deno-0.403): V8-149 snapshot RESTORE segfaults (deno_core 0.403
-        // snapshot deserialize — op external-reference handling). The engine is
-        // otherwise fully correct on V8 149; snapshot is DISABLED by default so
-        // we run bootstrap fresh (~1.5 s slower cold start, correctness intact).
-        // Re-enable with CHROMIA_USE_SNAPSHOT=1 to test a fix.
-        if std::env::var_os("CHROMIA_USE_SNAPSHOT").is_some() && options.startup_snapshot.is_none()
-        {
+        if options.startup_snapshot.is_none() && snapshot::should_use_snapshot() {
             options.startup_snapshot = Some(snapshot::get_snapshot());
         }
         let (inner, nav_signal) = create_runtime_with_signals(dom, options);
@@ -591,6 +586,16 @@ impl BrowserJsRuntime {
     /// Get the inner deno_core JsRuntime.
     pub fn inner(&mut self) -> &mut JsRuntime {
         &mut self.inner
+    }
+
+    /// Enter this runtime's isolate and invoke `f` with a `v8::PinScope` bound
+    /// to its main context. Keeps isolate-entry safety encapsulated here so
+    /// crate-internal callers (e.g. `page_eval`) need zero `unsafe`.
+    pub(crate) fn with_scope<R>(&mut self, f: impl FnOnce(&mut v8::PinScope<'_, '_>) -> R) -> R {
+        let __ctx = self.inner.main_context();
+        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        f(scope)
     }
 
     /// Get the OpState (shared state).

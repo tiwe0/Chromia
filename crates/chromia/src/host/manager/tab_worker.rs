@@ -6,6 +6,8 @@
 //! race-free [`TabInbox::wait_for_event`] wake when another tab dispatches a
 //! `StorageEvent`, `BroadcastChannel` message, or `WindowProxy.postMessage`.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -15,14 +17,22 @@ use crate::host::manager::tab_handle::{ShutdownChannel, TabCmd, TabMetaSnapshot}
 use crate::host::{HostError, PageSnapshot};
 use crate::net::HttpClient;
 use crate::net::proxy::redact_raw_proxy_url;
+use crate::page_persistence::BeforeCommitHook;
 use crate::page_spa::SpaWaitOptions;
 use crate::stealth::StealthProfile;
-use crate::tab_context::{TabContextBinding, TabInbox};
+use crate::tab_context::{NavigateTabOutcome, TabContextBinding, TabInbox, TabNavOptions};
 
 /// Short bounded pump duration after draining cross-tab events on an idle tab
 /// so async microtasks or `event.source.postMessage(...)` replies flush
 /// promptly without pinning idle tabs.
 const CROSS_TAB_PUMP_BUDGET: Duration = Duration::from_millis(50);
+
+/// Bounded wind-down grace granted ONLY after a navigation has already
+/// committed (`BeforeCommitHook` fired) and the outer timeout elapsed, allowing
+/// `build_page` / `wait_for_spa`'s internal `V8DeadlineWatcher` teardown to
+/// finish and hand over its partial [`NavigateTabOutcome`] instead of being
+/// aborted mid-teardown. Pre-commit hangs abort immediately with zero grace.
+const POST_COMMIT_TIMEOUT_GRACE: Duration = Duration::from_millis(350);
 
 /// Main event loop for a single tab's dedicated V8 OS thread.
 pub(super) fn tab_thread_loop(
@@ -88,44 +98,94 @@ pub(super) fn tab_thread_loop(
                             continue;
                         }
 
-                        if let Some(prev) = current.take() {
-                            drop(prev);
-                            clear_tab_meta(&meta, &binding);
-                        }
+                        // Move any previously loaded `Page` into a local
+                        // pre-commit holder instead of dropping it eagerly:
+                        // pre-commit errors/timeouts restore it intact, while
+                        // `before_commit` drops it strictly right before V8
+                        // creates the new isolate (honoring V8 LIFO drop order).
+                        let pending_prev: Rc<RefCell<Option<crate::Page>>> =
+                            Rc::new(RefCell::new(current.take()));
+                        let committed = Rc::new(Cell::new(false));
+                        let prev_for_commit = Rc::clone(&pending_prev);
+                        let committed_for_hook = Rc::clone(&committed);
+                        let meta_for_commit = Arc::clone(&meta);
+                        let binding_for_commit = binding.clone();
+                        let before_commit: BeforeCommitHook =
+                            Rc::new(RefCell::new(Some(Box::new(move || {
+                                committed_for_hook.set(true);
+                                if let Some(prev) = prev_for_commit.borrow_mut().take() {
+                                    drop(prev);
+                                }
+                                clear_tab_meta(&meta_for_commit, &binding_for_commit);
+                            }))));
 
                         let started_at = Instant::now();
                         let safe_url = redact_raw_proxy_url(&url);
-                        let mut nav_task = spawn_nav_task(
+                        let mut nav_task = spawn_nav_task(SpawnNavArgs {
                             url,
-                            profile.clone(),
-                            client.clone(),
-                            binding.clone(),
+                            profile: profile.clone(),
+                            client: client.clone(),
+                            binding: binding.clone(),
                             max_iter,
                             timeout,
                             wait,
-                        );
+                            before_commit,
+                        });
 
                         let mut should_exit = false;
-                        tokio::select! {
+                        type NavJoinRes =
+                            Result<Result<NavigateTabOutcome, String>, tokio::task::JoinError>;
+                        enum NavSelect {
+                            Shutdown,
+                            CallerClosed,
+                            TimedOut,
+                            Joined(Box<NavJoinRes>),
+                        }
+                        let nav_event = tokio::select! {
                             biased;
-                            _ = shutdown.wait() => {
+                            _ = shutdown.wait() => NavSelect::Shutdown,
+                            _ = reply_closed(&mut reply) => NavSelect::CallerClosed,
+                            join_res = &mut nav_task => NavSelect::Joined(Box::new(join_res)),
+                            _ = sleep_until_timeout(timeout) => {
+                                if committed.get() {
+                                    // Navigation already committed: let internal
+                                    // V8DeadlineWatcher teardown return the partial
+                                    // Page within a brief bounded grace window.
+                                    tokio::select! {
+                                        biased;
+                                        _ = shutdown.wait() => NavSelect::Shutdown,
+                                        _ = reply_closed(&mut reply) => NavSelect::CallerClosed,
+                                        join_res = &mut nav_task => NavSelect::Joined(Box::new(join_res)),
+                                        _ = tokio::time::sleep(POST_COMMIT_TIMEOUT_GRACE) => NavSelect::TimedOut,
+                                    }
+                                } else {
+                                    NavSelect::TimedOut
+                                }
+                            }
+                        };
+
+                        match nav_event {
+                            NavSelect::Shutdown => {
                                 nav_task.abort();
                                 let _ = nav_task.await;
+                                drop(pending_prev.borrow_mut().take());
                                 clear_tab_meta(&meta, &binding);
                                 if let Some(tx) = reply.take() {
                                     let _ = tx.send(Err(HostError::Cancelled));
                                 }
                                 should_exit = true;
                             }
-                            _ = reply_closed(&mut reply) => {
+                            NavSelect::CallerClosed => {
                                 nav_task.abort();
                                 let _ = nav_task.await;
-                                clear_tab_meta(&meta, &binding);
+                                current = pending_prev.borrow_mut().take();
+                                reconcile_preserved_state(current.as_ref(), &meta, &binding);
                             }
-                            _ = sleep_until_timeout(timeout) => {
+                            NavSelect::TimedOut => {
                                 nav_task.abort();
                                 let _ = nav_task.await;
-                                clear_tab_meta(&meta, &binding);
+                                current = pending_prev.borrow_mut().take();
+                                reconcile_preserved_state(current.as_ref(), &meta, &binding);
                                 if let Some(tx) = reply.take() {
                                     let ms = timeout.map(|d| d.as_millis()).unwrap_or(0);
                                     let _ = tx.send(Err(HostError::Timeout(format!(
@@ -133,46 +193,47 @@ pub(super) fn tab_thread_loop(
                                     ))));
                                 }
                             }
-                            join_res = &mut nav_task => {
-                                let res = match join_res {
-                                    Ok(Ok(mut page)) => {
-                                        if let Some(limit) = timeout.filter(|&l| started_at.elapsed() >= l) {
-                                            drop(page);
-                                            clear_tab_meta(&meta, &binding);
+                            NavSelect::Joined(join_res) => {
+                                let res = match *join_res {
+                                    Ok(Ok(mut outcome)) => {
+                                        // Always install a committed Page and update
+                                        // TabMeta even on post-commit `wait_for_spa`,
+                                        // build/drain, or boundary timeouts so
+                                        // `/evaluate`, `/diagnostics`, `/content`,
+                                        // and `/tabs` stay inspectable on the partial render.
+                                        pump_cross_tab_events(&mut outcome.page, &meta, &binding).await;
+                                        let snap = snapshot_and_record(&mut outcome.page, &meta, &binding);
+                                        current = Some(outcome.page);
+
+                                        if let Some(wait_err) = outcome.wait_error {
+                                            classify_nav_error(
+                                                &safe_url,
+                                                timeout,
+                                                started_at.elapsed(),
+                                                wait_err.to_string(),
+                                            )
+                                        } else if let Some(limit) = timeout.filter(|&l| started_at.elapsed() >= l) {
                                             Err(HostError::Timeout(format!(
                                                 "navigation to {safe_url} timed out after {}ms",
                                                 limit.as_millis()
                                             )))
                                         } else {
-                                            pump_cross_tab_events(&mut page, &meta, &binding).await;
-                                            let snap = snapshot_and_record(&mut page, &meta, &binding);
-                                            current = Some(page);
                                             Ok(snap)
                                         }
                                     }
                                     Ok(Err(err_msg)) => {
-                                        clear_tab_meta(&meta, &binding);
-                                        if let Some(limit) = timeout {
-                                            if started_at.elapsed() >= limit
-                                                || is_budget_timeout_error(&err_msg)
-                                            {
-                                                Err(HostError::Timeout(format!(
-                                                    "navigation to {safe_url} timed out after {}ms ({err_msg})",
-                                                    limit.as_millis()
-                                                )))
-                                            } else {
-                                                Err(HostError::Engine(err_msg))
-                                            }
-                                        } else if is_budget_timeout_error(&err_msg) {
-                                            Err(HostError::Timeout(format!(
-                                                "navigation to {safe_url} timed out ({err_msg})"
-                                            )))
-                                        } else {
-                                            Err(HostError::Engine(err_msg))
-                                        }
+                                        current = pending_prev.borrow_mut().take();
+                                        reconcile_preserved_state(current.as_ref(), &meta, &binding);
+                                        classify_nav_error(
+                                            &safe_url,
+                                            timeout,
+                                            started_at.elapsed(),
+                                            err_msg,
+                                        )
                                     }
                                     Err(join_err) => {
-                                        clear_tab_meta(&meta, &binding);
+                                        current = pending_prev.borrow_mut().take();
+                                        reconcile_preserved_state(current.as_ref(), &meta, &binding);
                                         Err(HostError::Engine(format!(
                                             "navigation task failed: {join_err}"
                                         )))
@@ -226,27 +287,89 @@ pub(super) fn tab_thread_loop(
                             let _ = tx.send(res);
                         }
                     }
-                    TabCmd::Evaluate { js, reply } => {
-                        let res = match current.as_mut() {
-                            Some(page) => {
-                                sync_http_cookies(page, &client).await;
+                    TabCmd::Evaluate {
+                        js,
+                        await_promise,
+                        timeout,
+                        mut reply,
+                    } => {
+                        if reply.is_closed() {
+                            continue;
+                        }
+                        let Some(page) = current.as_mut() else {
+                            let _ = reply.send(Err(HostError::NoPage));
+                            continue;
+                        };
+                        sync_http_cookies(page, &client).await;
+                        pump_cross_tab_events(page, &meta, &binding).await;
+                        if !await_promise && timeout.is_none() {
+                            let out = page
+                                .evaluate(&js)
+                                .map_err(|e| HostError::Engine(e.to_string()));
+                            if out.is_ok() && !shutdown.is_signaled() && !inbox.is_closed() {
+                                let _ = page
+                                    .event_loop()
+                                    .run_until_idle(CROSS_TAB_PUMP_BUDGET)
+                                    .await;
                                 pump_cross_tab_events(page, &meta, &binding).await;
-                                let out = page
-                                    .evaluate(&js)
-                                    .map_err(|e| HostError::Engine(e.to_string()));
-                                if out.is_ok() && !shutdown.is_signaled() && !inbox.is_closed() {
-                                    let _ = page
-                                        .event_loop()
-                                        .run_until_idle(CROSS_TAB_PUMP_BUDGET)
-                                        .await;
-                                    pump_cross_tab_events(page, &meta, &binding).await;
+                                refresh_live_meta(page, &meta, &binding);
+                            }
+                            let _ = reply.send(out);
+                        } else {
+                            let eval_timeout = timeout.unwrap_or(crate::DEFAULT_EVAL_TIMEOUT);
+                            enum EvalSelect {
+                                Shutdown,
+                                CallerClosed,
+                                Done(Result<String, HostError>),
+                            }
+                            let outcome = {
+                                let eval_fut =
+                                    page.evaluate_with_options(&js, await_promise, eval_timeout);
+                                tokio::pin!(eval_fut);
+                                tokio::select! {
+                                    biased;
+                                    _ = shutdown.wait() => EvalSelect::Shutdown,
+                                    _ = reply.closed() => EvalSelect::CallerClosed,
+                                    res = &mut eval_fut => EvalSelect::Done(res.map_err(|e| {
+                                        let msg = e.to_string();
+                                        if crate::is_eval_timeout_error(&msg) {
+                                            HostError::Timeout(msg)
+                                        } else {
+                                            HostError::Engine(msg)
+                                        }
+                                    })),
+                                }
+                            };
+                            match outcome {
+                                EvalSelect::Shutdown => {
+                                    page.event_loop()
+                                        .runtime_mut()
+                                        .cancel_terminate_execution();
+                                    page.clear_pending_eval_promise();
+                                    let _ = reply.send(Err(HostError::Cancelled));
+                                    break 'outer;
+                                }
+                                EvalSelect::CallerClosed => {
+                                    page.event_loop()
+                                        .runtime_mut()
+                                        .cancel_terminate_execution();
+                                    page.clear_pending_eval_promise();
                                     refresh_live_meta(page, &meta, &binding);
                                 }
-                                out
+                                EvalSelect::Done(res) => {
+                                    if res.is_ok() && !shutdown.is_signaled() && !inbox.is_closed()
+                                    {
+                                        let _ = page
+                                            .event_loop()
+                                            .run_until_idle(CROSS_TAB_PUMP_BUDGET)
+                                            .await;
+                                        pump_cross_tab_events(page, &meta, &binding).await;
+                                    }
+                                    refresh_live_meta(page, &meta, &binding);
+                                    let _ = reply.send(res);
+                                }
                             }
-                            None => Err(HostError::NoPage),
-                        };
-                        let _ = reply.send(res);
+                        }
                     }
                     TabCmd::Content { reply } => {
                         let res = match current.as_mut() {
@@ -307,8 +430,7 @@ pub(super) fn tab_thread_loop(
     );
 }
 
-#[inline(never)]
-fn spawn_nav_task(
+struct SpawnNavArgs {
     url: String,
     profile: StealthProfile,
     client: HttpClient,
@@ -316,16 +438,35 @@ fn spawn_nav_task(
     max_iter: u8,
     timeout: Option<Duration>,
     wait: Option<SpaWaitOptions>,
-) -> tokio::task::JoinHandle<Result<crate::Page, String>> {
+    before_commit: BeforeCommitHook,
+}
+
+#[inline(never)]
+fn spawn_nav_task(
+    args: SpawnNavArgs,
+) -> tokio::task::JoinHandle<Result<NavigateTabOutcome, String>> {
     tokio::task::spawn_local(async move {
-        crate::Page::navigate_with_tab_context(
-            &url,
+        let SpawnNavArgs {
+            url,
             profile,
             client,
             binding,
             max_iter,
             timeout,
-            wait.as_ref(),
+            wait,
+            before_commit,
+        } = args;
+        crate::Page::navigate_with_tab_context_with_options(
+            &url,
+            profile,
+            client,
+            binding,
+            TabNavOptions {
+                max_iterations: max_iter,
+                nav_budget: timeout,
+                wait_opts: wait.as_ref(),
+                before_commit: Some(before_commit),
+            },
         )
         .await
         .map_err(|e| e.to_string())
@@ -418,6 +559,47 @@ fn clear_tab_meta(meta: &RwLock<TabMetaSnapshot>, binding: &TabContextBinding) {
     guard.url = None;
     guard.title = None;
     guard.verdict = None;
+}
+
+/// Preserve tab metadata and thread-local document URL if a previously
+/// committed `Page` survived a pre-commit navigation failure/timeout; clear
+/// metadata only when no `Page` is installed.
+fn reconcile_preserved_state(
+    current: Option<&crate::Page>,
+    meta: &RwLock<TabMetaSnapshot>,
+    binding: &TabContextBinding,
+) {
+    if let Some(prev) = current {
+        let url = prev.url().to_string();
+        crate::js_runtime::module_loader::set_document_url(&url);
+        binding.context.update_tab_location(&binding.tab_id, &url);
+    } else {
+        clear_tab_meta(meta, binding);
+    }
+}
+
+fn classify_nav_error(
+    safe_url: &str,
+    timeout: Option<Duration>,
+    elapsed: Duration,
+    err_msg: String,
+) -> Result<PageSnapshot, HostError> {
+    if let Some(limit) = timeout {
+        if elapsed >= limit || is_budget_timeout_error(&err_msg) {
+            Err(HostError::Timeout(format!(
+                "navigation to {safe_url} timed out after {}ms ({err_msg})",
+                limit.as_millis()
+            )))
+        } else {
+            Err(HostError::Engine(err_msg))
+        }
+    } else if is_budget_timeout_error(&err_msg) {
+        Err(HostError::Timeout(format!(
+            "navigation to {safe_url} timed out ({err_msg})"
+        )))
+    } else {
+        Err(HostError::Engine(err_msg))
+    }
 }
 
 async fn reply_closed<T>(reply: &mut Option<tokio::sync::oneshot::Sender<T>>) {

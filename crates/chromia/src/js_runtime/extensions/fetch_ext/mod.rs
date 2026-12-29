@@ -1,6 +1,12 @@
+mod active_tracker;
 mod resource_async;
 mod sync_xhr;
 
+pub use active_tracker::{
+    ActiveFetchGuard, LONG_POLL_EXEMPT_AGE, active_fetch_count, active_resource_count,
+    active_short_lived_fetch_count, is_sse_request_headers, track_active_fetch,
+    track_active_js_fetch, track_active_resource,
+};
 pub use resource_async::{
     MAX_ASYNC_RESOURCES_PER_PAGE, ResourceFetchResult, op_fetch_resource_async,
     reset_async_resource_count,
@@ -13,44 +19,7 @@ use deno_core::op2;
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use url::Url;
-
-thread_local! {
-    /// Per-V8-thread counter of in-flight network requests (`op_fetch`,
-    /// `op_net_fetch_sync`, `op_net_xhr_sync`, and `BrowserModuleLoader::load`).
-    /// Backed by an `Arc<AtomicUsize>` so [`ActiveFetchGuard`] is `Send + 'static`
-    /// across async `.await` points and cancels cleanly on drop, while keeping
-    /// concurrent browser instances on separate OS threads completely isolated.
-    static ACTIVE_FETCH_COUNTER: RefCell<Arc<AtomicUsize>> = RefCell::new(Arc::new(AtomicUsize::new(0)));
-}
-
-/// RAII guard that increments the current thread's active-fetch counter on
-/// creation and decrements it on drop (covering normal completion, errors,
-/// timeouts, panics, and future cancellations).
-pub struct ActiveFetchGuard {
-    counter: Arc<AtomicUsize>,
-}
-
-impl Drop for ActiveFetchGuard {
-    fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// Begin tracking an in-flight network fetch on the current V8 thread.
-pub fn track_active_fetch() -> ActiveFetchGuard {
-    let counter = ACTIVE_FETCH_COUNTER.with(|c| c.borrow().clone());
-    counter.fetch_add(1, Ordering::AcqRel);
-    ActiveFetchGuard { counter }
-}
-
-/// Return the number of in-flight network requests (JS `fetch`, sync script
-/// fetches, sync XHR, and ES module loads) currently active on this V8 thread.
-pub fn active_fetch_count() -> usize {
-    ACTIVE_FETCH_COUNTER.with(|c| c.borrow().load(Ordering::Acquire))
-}
 
 /// Per-page sync-fetch chain ceiling. Without this, sites like
 /// delta.com and taobao.com cascade nested document.write(<script src>)
@@ -424,8 +393,9 @@ pub async fn op_fetch(
 
     // Apply a 30-second hard timeout so hanging connections (e.g. a server
     // that black-holes requests it dislikes) don't hold the V8 event loop
-    // open indefinitely.
-    let _active_fetch_guard = track_active_fetch();
+    // open indefinitely. SSE (`Accept: text/event-stream`) and long-poll
+    // fetches open ≥ LONG_POLL_EXEMPT_AGE do not deadlock `networkidle`.
+    let _active_fetch_guard = track_active_js_fetch(is_sse_request_headers(&extra_headers));
     let fetch_timeout = std::time::Duration::from_secs(30);
     let resp_result = tokio::time::timeout(fetch_timeout, async {
         match method_upper.as_str() {
@@ -681,7 +651,7 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
         extra_headers.push(("origin".to_string(), origin));
     }
 
-    let _active_fetch_guard = track_active_fetch();
+    let _active_fetch_guard = track_active_resource();
     let url_clone = url.clone();
     let result = std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_current_thread()

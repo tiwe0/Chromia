@@ -793,7 +793,7 @@ impl Page {
         };
         for info in &iframes {
             if let Some(srcdoc) = &info.srcdoc {
-                match iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, &p).await {
+                match iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, &p, &client).await {
                     Ok(child) => children.push(child),
                     Err(e) => tracing::warn!(error = %e, "iframe srcdoc error"),
                 }
@@ -867,7 +867,8 @@ impl Page {
                 continue; // already a real child context — not script-new
             }
             if let Some(srcdoc) = &info.srcdoc {
-                match iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, profile).await {
+                match iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, profile, client).await
+                {
                     Ok(child) => {
                         self.children.push(child);
                         materialized += 1;
@@ -1202,7 +1203,8 @@ impl Page {
             solvers,
             None,
         )
-        .await
+        .await?
+        .into_page()
     }
 
     /// Pure navigation — no humanization, no synthetic events. Use for
@@ -1269,7 +1271,8 @@ impl Page {
             solvers,
             None,
         )
-        .await
+        .await?
+        .into_page()
     }
 
     #[allow(
@@ -1285,7 +1288,7 @@ impl Page {
         init_cfg: crate::page_persistence::NavInitConfig,
         solvers: std::sync::Arc<[std::sync::Arc<dyn crate::ChallengeSolver>]>,
         nav_budget: Option<Duration>,
-    ) -> Result<Self, deno_core::error::AnyError> {
+    ) -> Result<crate::tab_context::NavigateTabOutcome, deno_core::error::AnyError> {
         let nav_started_at = std::time::Instant::now();
         if nav_budget == Some(Duration::ZERO) {
             return Err(deno_core::error::AnyError::msg(
@@ -1427,7 +1430,7 @@ impl Page {
         let html = resp.text();
         let resp_url = resp.url.clone();
         let timings = resp.timings.clone();
-        let mut page = Box::pin(Self::navigate_loop_internal(
+        let mut outcome = Box::pin(Self::navigate_loop_internal(
             html,
             resp_url,
             profile,
@@ -1446,10 +1449,12 @@ impl Page {
         ))
         .await?;
 
-        page.event_loop()
+        outcome
+            .page
+            .event_loop()
             .runtime_mut()
             .record_resource_timing(timings);
-        Ok(page)
+        Ok(outcome)
     }
 
     /// For tests: start a navigation loop with a provided HTML instead of
@@ -1486,7 +1491,8 @@ impl Page {
             None,
             std::time::Instant::now(),
         )
-        .await
+        .await?
+        .into_page()
     }
 
     /// Reset all cross-navigation JS state on this Page so its V8 isolate
@@ -1542,6 +1548,7 @@ impl Page {
     ///   on `globalThis.fetch` / `document.cookie` / `XMLHttpRequest`.
     ///   These are the expensive bits we're reusing.
     pub fn reset_for_reuse(&mut self) {
+        self.clear_pending_eval_promise();
         self.event_loop.runtime_mut().reset_webidl_for_reuse();
         self.event_loop.runtime_mut().reset_internal_page_state();
         let _ = self.event_loop.runtime_mut().reset_page_globals();
@@ -1833,13 +1840,10 @@ impl Page {
 
         // Build-phase deadline watcher — preempts CPU-bound inline-script
         // spins on the warm isolate the same way the cold build does.
-        let build_budget_ms: u64 = std::env::var("CHROMIA_BUILD_BUDGET_MS")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(25_000);
+        let build_deadline = crate::page_spa::resolve_build_watcher_deadline(None);
         let _build_watcher = V8DeadlineWatcher::new(
             self.event_loop.runtime_mut().isolate_handle(),
-            Duration::from_millis(build_budget_ms),
+            build_deadline,
         );
 
         // Seed `location` for this navigation. The `reset_nav_pending` now
@@ -1920,23 +1924,7 @@ impl Page {
 
         // Meta-refresh scanner — triggers native `location.assign(target)`
         // (recorded in pure-Rust `InternalPageState.pending_navigation`).
-        let _ = self.event_loop.execute_script(
-            r#"(function() {
-                const metas = document.getElementsByTagName('meta');
-                for (let i = 0; i < metas.length; i++) {
-                    const m = metas[i];
-                    const equiv = String(m.getAttribute('http-equiv') || '').toLowerCase();
-                    if (equiv !== 'refresh') continue;
-                    const content = String(m.getAttribute('content') || '');
-                    const match = content.match(/^\s*(\d+)(?:\s*[;,]\s*url\s*=\s*(.+))?$/i);
-                    if (!match) continue;
-                    const delay = parseInt(match[1], 10) || 0;
-                    const target = ((match[2] || '').trim()).replace(/^['"]|['"]$/g, '') || location.href;
-                    setTimeout(() => { location.assign(target); }, delay * 1000);
-                    break;
-                }
-            })();"#,
-        );
+        crate::page_spa::scan_meta_refresh(&mut self.event_loop);
 
         // Final drain to let async work settle. Same cap as the cold
         // build phase — humanize timers are unref'd so they don't pin.
@@ -1975,7 +1963,15 @@ impl Page {
         initial_state: Option<crate::profile_store::PersistedState>,
         explicit_nav_budget: Option<Duration>,
         nav_started_at: std::time::Instant,
-    ) -> Result<Self, deno_core::error::AnyError> {
+    ) -> Result<crate::tab_context::NavigateTabOutcome, deno_core::error::AnyError> {
+        use crate::tab_context::NavigateTabOutcome;
+        macro_rules! bail_with_page {
+            ($check:expr, $page:expr) => {
+                if let Err(e) = $check {
+                    return Ok(NavigateTabOutcome::timed_out($page, e));
+                }
+            };
+        }
         // The challenge-solver dispatch below iterates over `solvers`.
         // This engine passes an empty list (per-vendor solver
         // implementations are out of scope — see `SCOPE.md`); embedders
@@ -2250,7 +2246,11 @@ impl Page {
             ))
             .await?;
 
-            budget.check_explicit_timeout("during page build")?;
+            let build_terminated = page.event_loop().runtime_mut().is_js_terminated();
+            bail_with_page!(
+                budget.check_explicit_build_timeout("during page build", build_terminated),
+                page
+            );
 
             // Drain the event loop unless the build watcher already terminated
             // V8 execution (resuming a terminated isolate leaves React's
@@ -2268,8 +2268,13 @@ impl Page {
                 );
 
                 // Drain the event loop (adaptive mode keeps the 8s floor; explicit
-                // caller budget strictly uses remaining wall time).
-                let drain_timeout = budget.iteration_drain_timeout();
+                // caller budget stays inside the watcher margin and hands off
+                // promptly to `wait_for_spa` when SpaWaitOptions are active).
+                let drain_timeout = crate::page_spa::resolve_iter_drain_timeout(
+                    &budget,
+                    _watcher.remaining(),
+                    init_cfg.has_spa_wait && !page.is_anti_bot_challenge(),
+                );
                 if !drain_timeout.is_zero()
                     && let Err(e) = page.event_loop().run_until_idle(drain_timeout).await
                 {
@@ -2284,7 +2289,10 @@ impl Page {
                 }
                 page.event_loop().runtime_mut().cancel_terminate_execution();
             }
-            budget.check_explicit_timeout("during event loop drain")?;
+            bail_with_page!(
+                budget.check_explicit_timeout("during event loop drain"),
+                page
+            );
 
             // NOTE: an earlier revision force-fired DOMContentLoaded/load +
             // readyState='complete' here for builds poisoned by a build-budget
@@ -2359,7 +2367,7 @@ impl Page {
                             "[navigate] SSR-preservation: hydration collapsed body to {}B; restored server DOM ({}B)",
                             body_len, restored
                         );
-                        return Ok(page);
+                        return Ok(NavigateTabOutcome::ok(page));
                     }
                 }
 
@@ -2375,7 +2383,7 @@ impl Page {
                             iter,
                             body_len / 1024
                         );
-                        return Ok(page);
+                        return Ok(NavigateTabOutcome::ok(page));
                     }
                     if !budget_extended && budget.extend(nav_budget_extend) {
                         budget_extended = true;
@@ -2432,7 +2440,7 @@ impl Page {
                             body_len / 1024,
                             mount_populated
                         );
-                        return Ok(page);
+                        return Ok(NavigateTabOutcome::ok(page));
                     }
                 }
             }
@@ -2576,7 +2584,7 @@ impl Page {
                     page.event_loop().runtime_mut().set_js_terminated(true);
                 }
                 page.event_loop().runtime_mut().cancel_terminate_execution();
-                budget.check_explicit_timeout("during challenge poll")?;
+                bail_with_page!(budget.check_explicit_timeout("during challenge poll"), page);
             }
 
             // 3. Selective CSP bypass for known anti-bot challenge domains.
@@ -2734,7 +2742,10 @@ impl Page {
                         // (a regression we hit on one site — a vendor bm_sz
                         // cookie triggers the retry path even on real
                         // homepages).
-                        budget.check_explicit_timeout("before cookie-delta retry")?;
+                        bail_with_page!(
+                            budget.check_explicit_timeout("before cookie-delta retry"),
+                            page
+                        );
                         const MIN_RETRY_BUDGET: Duration = Duration::from_secs(15);
                         if !budget.can_retry_cookie_delta(MIN_RETRY_BUDGET) {
                             eprintln!(
@@ -2743,7 +2754,7 @@ impl Page {
                                 budget.remaining().as_millis(),
                                 budget.total().as_millis()
                             );
-                            return Ok(page);
+                            return Ok(NavigateTabOutcome::ok(page));
                         }
                         if debug_nav {
                             eprintln!(
@@ -2900,11 +2911,11 @@ impl Page {
                         continue;
                     }
                 }
-                return Ok(page);
+                return Ok(NavigateTabOutcome::ok(page));
             }
 
             let Some(p) = pending_nav else {
-                return Ok(page);
+                return Ok(NavigateTabOutcome::ok(page));
             };
             let pending_url = p.url.as_str();
             let pending_method = p.method;
@@ -2912,7 +2923,7 @@ impl Page {
             let kind = p.kind.as_str();
 
             if pending_url.is_empty() {
-                return Ok(page);
+                return Ok(NavigateTabOutcome::ok(page));
             }
 
             // Resolve relative pending URLs. resolve_url returns None for
@@ -2924,7 +2935,7 @@ impl Page {
             // harvester as a hard error.
             let next_url = match Self::resolve_url(&current_url, pending_url) {
                 Some(u) => u,
-                None => return Ok(page),
+                None => return Ok(NavigateTabOutcome::ok(page)),
             };
             tracing::debug!(kind = kind, url = %next_url, method = %pending_method, "navigate pending navigation");
 
@@ -2933,7 +2944,7 @@ impl Page {
                     max_iterations = iterations,
                     "navigate hit max iterations, returning current page"
                 );
-                return Ok(page);
+                return Ok(NavigateTabOutcome::ok(page));
             }
 
             // Same MIN_RETRY_BUDGET guard as the cookie-delta path.
@@ -2943,7 +2954,10 @@ impl Page {
             // we hit on one site (a challenge-marked homepage triggers pending
             // nav, then iter=1 bails before producing anything usable).
             const MIN_PENDING_NAV_BUDGET: Duration = Duration::from_secs(15);
-            budget.check_explicit_timeout("before pending navigation")?;
+            bail_with_page!(
+                budget.check_explicit_timeout("before pending navigation"),
+                page
+            );
             if !budget.is_explicit() && budget.remaining() < MIN_PENDING_NAV_BUDGET {
                 budget.extend(Duration::from_secs(45));
             }
@@ -3044,7 +3058,10 @@ impl Page {
                         page.event_loop().runtime_mut().set_js_terminated(true);
                     }
                     page.event_loop().runtime_mut().cancel_terminate_execution();
-                    budget.check_explicit_timeout("during interstitial poll")?;
+                    bail_with_page!(
+                        budget.check_explicit_timeout("during interstitial poll"),
+                        page
+                    );
                 }
                 let refetch_js = format!(
                     r#"
@@ -3503,14 +3520,8 @@ impl Page {
         // 25s is generous: any honest first-paint completes well under it.
         // Without this, build_page_with_scripts_and_init can run forever
         // because tokio::time::timeout cannot preempt V8 microtask spins.
-        let build_budget_ms: u64 = std::env::var("CHROMIA_BUILD_BUDGET_MS")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(25_000);
-        let build_watcher_deadline = crate::page_persistence::clamp_optional_budget(
-            explicit_budget,
-            Duration::from_millis(build_budget_ms),
-        );
+        let build_watcher_deadline =
+            crate::page_spa::resolve_build_watcher_deadline(explicit_budget);
         let _build_watcher = if explicit_budget.is_some_and(|b| b.is_exhausted()) {
             None
         } else {
@@ -3680,31 +3691,16 @@ impl Page {
 
         // Scan for <meta http-equiv="refresh" content="N;url=..."> and
         // schedule a pending navigation via native `location.assign(target)`.
-        event_loop
-            .execute_script(
-                r#"(function() {
-                const metas = document.getElementsByTagName('meta');
-                for (let i = 0; i < metas.length; i++) {
-                    const m = metas[i];
-                    const equiv = String(m.getAttribute('http-equiv') || '').toLowerCase();
-                    if (equiv !== 'refresh') continue;
-                    const content = String(m.getAttribute('content') || '');
-                    const match = content.match(/^\s*(\d+)(?:\s*[;,]\s*url\s*=\s*(.+))?$/i);
-                    if (!match) continue;
-                    const delay = parseInt(match[1], 10) || 0;
-                    const target = ((match[2] || '').trim()).replace(/^['"]|['"]$/g, '') || location.href;
-                    setTimeout(() => { location.assign(target); }, delay * 1000);
-                    break;
-                }
-            })();"#,
-            )
-            .ok();
+        crate::page_spa::scan_meta_refresh(&mut event_loop);
 
         mark!("meta-refresh scanner install");
 
         // Run event loop until idle (unless build watcher already terminated V8).
-        let build_drain =
-            crate::page_persistence::clamp_optional_budget(explicit_budget, Duration::from_secs(8));
+        let build_drain = crate::page_spa::resolve_build_drain_timeout(
+            explicit_budget,
+            _build_watcher.as_ref().map(V8DeadlineWatcher::remaining),
+            init_cfg.has_spa_wait,
+        );
         if !build_drain.is_zero()
             && !_build_watcher
                 .as_ref()
@@ -3760,19 +3756,20 @@ impl Page {
                 break;
             }
             if let Some(srcdoc) = &info.srcdoc {
-                match iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, profile).await {
+                match iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, profile, client).await
+                {
                     Ok(child) => children.push(child),
                     Err(e) => tracing::warn!(error = %e, "iframe srcdoc error"),
                 }
             } else if let Some(src) = &info.src {
                 if !src.is_empty() && !src.starts_with("javascript:") {
                     if let Some(full_src) = Self::resolve_url(url, src) {
-                        let iframe_fut = iframe::ChildIframe::from_url(
+                        let iframe_fut = Box::pin(iframe::ChildIframe::from_url(
                             info.node_id,
                             &full_src,
                             client,
                             Some(profile),
-                        );
+                        ));
                         let iframe_res = if let Some(b) = explicit_budget {
                             b.run_http("iframe fetch", iframe_fut).await
                         } else {
@@ -3791,6 +3788,7 @@ impl Page {
                         info.node_id,
                         "<!DOCTYPE html><html><body></body></html>",
                         profile,
+                        client,
                     )
                     .await
                     {

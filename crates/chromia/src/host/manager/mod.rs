@@ -23,7 +23,6 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use chrono::Utc;
-use rand::RngExt;
 
 use crate::host::{HostError, PageSnapshot};
 use crate::net::HttpClient;
@@ -32,9 +31,7 @@ use crate::net::proxy::{ProxyConfig, ResolvedProxy};
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
 use crate::page_spa::SpaWaitOptions;
-use crate::profile_store::{
-    FsProfileStore, PersistedState, ProfileStorageBackend, ProfileStoreError,
-};
+use crate::profile_store::{FsProfileStore, PersistedState, ProfileStorageBackend};
 use crate::stealth::generator::FingerprintGenerator;
 use crate::tab_context::{DEFAULT_MAX_TABS, SharedBrowserContext};
 
@@ -43,6 +40,7 @@ pub use tab_handle::TabHandle;
 pub use types::{
     CreateInstanceRequest, CreateTabRequest, InstanceInfo, TabInfo, V8_THREAD_STACK_SIZE,
 };
+use types::{generate_instance_id, map_store_err, validate_instance_id};
 
 struct ManagerState {
     instances: HashMap<String, Arc<InstanceHandle>>,
@@ -485,6 +483,20 @@ impl InstanceManager {
         self.require_instance(instance_id)?.evaluate(js).await
     }
 
+    /// Evaluate JavaScript in `instance_id`'s active tab with optional Promise
+    /// awaiting and optional wall-clock `timeout`.
+    pub async fn evaluate_with_options(
+        &self,
+        instance_id: &str,
+        js: &str,
+        await_promise: bool,
+        timeout: Option<Duration>,
+    ) -> Result<String, HostError> {
+        self.require_instance(instance_id)?
+            .evaluate_with_options(js, await_promise, timeout)
+            .await
+    }
+
     /// Get serialized HTML content of `instance_id`'s current page.
     pub async fn content(&self, instance_id: &str) -> Result<String, HostError> {
         self.require_instance(instance_id)?.content().await
@@ -580,6 +592,21 @@ impl InstanceManager {
     ) -> Result<String, HostError> {
         self.require_instance(instance_id)?
             .tab_evaluate(tab_id, js)
+            .await
+    }
+
+    /// Evaluate JavaScript in `tab_id` inside `instance_id` with optional
+    /// Promise awaiting and optional wall-clock `timeout`.
+    pub async fn tab_evaluate_with_options(
+        &self,
+        instance_id: &str,
+        tab_id: &str,
+        js: &str,
+        await_promise: bool,
+        timeout: Option<Duration>,
+    ) -> Result<String, HostError> {
+        self.require_instance(instance_id)?
+            .tab_evaluate_with_options(tab_id, js, await_promise, timeout)
             .await
     }
 
@@ -746,39 +773,5 @@ impl InstanceManager {
             }
         }
         destroyed
-    }
-}
-
-fn validate_instance_id(id: &str) -> Result<(), HostError> {
-    if id.is_empty() || id.len() > 128 {
-        return Err(HostError::InvalidConfig(
-            "instance_id must be 1..=128 characters".into(),
-        ));
-    }
-    if !id
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(HostError::InvalidConfig(format!(
-            "instance_id {id:?} may only contain ASCII letters, digits, '-', and '_'"
-        )));
-    }
-    Ok(())
-}
-
-fn generate_instance_id() -> String {
-    let mut rng = rand::rng();
-    let hi: u64 = rng.random();
-    format!("inst-{hi:016x}")
-}
-
-fn map_store_err(err: ProfileStoreError) -> HostError {
-    match err {
-        ProfileStoreError::NotFound(id) => HostError::ProfileNotFound(id),
-        ProfileStoreError::InvalidProfileId(msg) | ProfileStoreError::InvalidConfig(msg) => {
-            HostError::InvalidConfig(msg)
-        }
-        ProfileStoreError::InvalidFingerprint(errs) => HostError::InvalidConfig(errs.join("; ")),
-        other => HostError::ProfileStore(other.to_string()),
     }
 }

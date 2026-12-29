@@ -1,17 +1,228 @@
 //! SPA hydration helpers: explicit post-navigation wait primitives
-//! ([`SpaWaitOptions`] / [`Page::wait_for_spa`]), multi-module ES script
-//! evaluation, and `document.currentScript` lifecycle wiring.
+//! ([`SpaWaitOptions`] / [`Page::wait_for_spa`]), build/wait budget resolution,
+//! multi-module ES script evaluation, and `document.currentScript` lifecycle
+//! wiring.
 
 use crate::event_loop::BrowserEventLoop;
 use crate::page::Page;
-use crate::page_persistence::V8DeadlineWatcher;
+use crate::page_persistence::NavBudget;
 use crate::script_runner::{self, ScriptInfo};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
+/// RAII guard that fires `terminate_execution` on a V8 isolate after a
+/// deadline expires, unless dropped first.
+///
+/// Used by `Page` navigation builds, drain iterations, `wait_for_spa`, and
+/// `evaluate_with_options` to bound how long CPU-bound JS can run without
+/// yielding to Tokio. Polls cancellation at ≤20 ms granularity so both drop
+/// cleanup and tight explicit budgets respond promptly.
+pub(crate) struct V8DeadlineWatcher {
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    fired: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    started_at: Instant,
+    deadline: Duration,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl V8DeadlineWatcher {
+    pub(crate) fn new(isolate: deno_core::v8::IsolateHandle, deadline: Duration) -> Self {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let started_at = Instant::now();
+        let cancel_clone = cancel.clone();
+        let fired_clone = fired.clone();
+        let handle = std::thread::spawn(move || {
+            while started_at.elapsed() < deadline {
+                if cancel_clone.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
+                let step = deadline
+                    .saturating_sub(started_at.elapsed())
+                    .min(Duration::from_millis(20));
+                std::thread::sleep(step);
+            }
+            if !cancel_clone.load(std::sync::atomic::Ordering::Acquire) {
+                fired_clone.store(true, std::sync::atomic::Ordering::Release);
+                eprintln!(
+                    "[V8DeadlineWatcher] deadline {}ms expired — firing terminate_execution",
+                    deadline.as_millis()
+                );
+                let ok = isolate.terminate_execution();
+                eprintln!("[V8DeadlineWatcher] terminate_execution returned {}", ok);
+            }
+        });
+        Self {
+            cancel,
+            fired,
+            started_at,
+            deadline,
+            handle: Some(handle),
+        }
+    }
+
+    /// Remaining wall time before this watcher fires `terminate_execution()`.
+    pub(crate) fn remaining(&self) -> Duration {
+        self.deadline.saturating_sub(self.started_at.elapsed())
+    }
+
+    /// Returns `true` iff this watcher has already fired `terminate_execution()`
+    /// (for non-blocking mid-loop checks while the watcher is still running).
+    pub(crate) fn was_fired(&self) -> bool {
+        self.fired.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Stop and join the watcher thread BEFORE checking whether it fired
+    /// `terminate_execution()`, eliminating any check-before-drop race window.
+    pub(crate) fn stop_and_was_fired(mut self) -> bool {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+        self.fired.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl Drop for V8DeadlineWatcher {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 /// Default wall-clock budget for [`Page::wait_for_spa`] when the caller did not
 /// supply an explicit navigation budget.
 pub const DEFAULT_SPA_WAIT_BUDGET: Duration = Duration::from_secs(15);
+
+/// Headroom reserved below an explicit outer `nav_budget` so
+/// [`Page::wait_for_spa`] completes its final DOM re-check and returns cleanly
+/// (preserving partial pages) before an outer `tokio::time::timeout` cancels
+/// the navigation future.
+pub const SPA_WAIT_BUDGET_HEADROOM: Duration = Duration::from_millis(350);
+
+/// Default build-phase V8 deadline when neither `CHROMIA_BUILD_BUDGET_MS` nor
+/// an explicit caller navigation budget is provided.
+pub(crate) const DEFAULT_BUILD_BUDGET: Duration = Duration::from_millis(25_000);
+
+/// Compute the wall-clock budget for [`Page::wait_for_spa`] from an optional
+/// outer `nav_budget` and elapsed time since navigation began.
+///
+/// Always reserves up to [`SPA_WAIT_BUDGET_HEADROOM`] (350 ms) — or 50% of
+/// remaining time for tight sub-700 ms budgets — for **both** idle-only and
+/// explicit-predicate waits so `wait_for_spa` finishes before an outer timeout
+/// drops the `Page`.
+pub(crate) fn compute_spa_wait_budget(nav_budget: Option<Duration>, elapsed: Duration) -> Duration {
+    match nav_budget {
+        Some(total) => {
+            let rem = total.saturating_sub(elapsed);
+            rem.saturating_sub(SPA_WAIT_BUDGET_HEADROOM).max(rem / 2)
+        }
+        None => DEFAULT_SPA_WAIT_BUDGET,
+    }
+}
+
+/// Resolve the build-phase [`V8DeadlineWatcher`] deadline using an injected
+/// environment lookup closure (pure and race-free for tests).
+///
+/// Precedence:
+/// 1. Explicit `CHROMIA_BUILD_BUDGET_MS` env override (valid `u64 > 0`):
+///    honored directly, clamped to `explicit_budget.remaining()` if an explicit
+///    caller navigation budget is active.
+/// 2. Explicit caller navigation budget (`Some(b)` without env override):
+///    uses `rem.saturating_sub(500ms)` when `rem >= 2s` (and `rem` directly
+///    for shorter budgets) so a 45s/60s explicit caller timeout is never
+///    silently truncated down to 25s, while reserving 500 ms for clean
+///    teardown before an outer timeout drops the future.
+/// 3. Neither set: falls back to [`DEFAULT_BUILD_BUDGET`] (25 s).
+pub(crate) fn resolve_build_watcher_deadline_with_lookup(
+    explicit_budget: Option<&NavBudget>,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Duration {
+    let env_override = lookup("CHROMIA_BUILD_BUDGET_MS")
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&ms| ms > 0)
+        .map(Duration::from_millis);
+
+    match (env_override, explicit_budget) {
+        (Some(env_cap), Some(b)) => b.clamp_timeout(env_cap),
+        (Some(env_cap), None) => env_cap,
+        (None, Some(b)) => {
+            let rem = b.remaining();
+            if rem >= Duration::from_secs(2) {
+                rem.saturating_sub(Duration::from_millis(500))
+            } else {
+                rem
+            }
+        }
+        (None, None) => DEFAULT_BUILD_BUDGET,
+    }
+}
+
+/// Resolve the build-phase [`V8DeadlineWatcher`] deadline from the process
+/// environment and optional explicit caller navigation budget.
+pub(crate) fn resolve_build_watcher_deadline(explicit_budget: Option<&NavBudget>) -> Duration {
+    resolve_build_watcher_deadline_with_lookup(explicit_budget, |k| std::env::var(k).ok())
+}
+
+/// Margin kept between an async Tokio `run_until_idle` drain timeout and the
+/// surrounding `V8DeadlineWatcher` deadline so idle Tokio waits (e.g. an open
+/// long-poll `fetch()`) finish cleanly before the watcher fires
+/// `terminate_execution()`. Only CPU-bound JS that refuses to yield to Tokio
+/// will cross the margin and trip the watcher.
+const DRAIN_WATCHER_MARGIN: Duration = Duration::from_millis(250);
+
+/// Compute the `run_until_idle` drain cap at the end of page build.
+///
+/// - Never exceeds `watcher_remaining - 250ms` so an open long-poll `fetch()`
+///   cannot trip `_build_watcher` while V8 is idle in Tokio.
+/// - When the caller supplied explicit [`SpaWaitOptions`] (`has_spa_wait`),
+///   caps the pre-wait build drain to `200ms` (enough for `DOMContentLoaded`,
+///   `load`, microtasks, and fast initial API calls) so background long-poll
+///   fetches hand off promptly to [`Page::wait_for_spa`].
+pub(crate) fn resolve_build_drain_timeout(
+    explicit_budget: Option<&NavBudget>,
+    watcher_remaining: Option<Duration>,
+    has_spa_wait: bool,
+) -> Duration {
+    let base_cap = if has_spa_wait {
+        Duration::from_millis(200)
+    } else {
+        Duration::from_secs(8)
+    };
+    let capped = crate::page_persistence::clamp_optional_budget(explicit_budget, base_cap);
+    match watcher_remaining {
+        Some(rem) => capped.min(rem.saturating_sub(DRAIN_WATCHER_MARGIN)),
+        None => capped,
+    }
+}
+
+/// Compute the per-iteration `run_until_idle` drain timeout inside the
+/// navigation loop.
+///
+/// When explicit [`SpaWaitOptions`] are active on a non-challenge page, caps
+/// the pre-wait iteration drain to `150ms` so [`Page::wait_for_spa`] drives
+/// readiness (including `network_idle_max_inflight` and `wait_for_selector`)
+/// instead of letting a background heartbeat fetch burn the navigation budget.
+/// Under an explicit budget, also guarantees at least `250ms` margin below the
+/// iteration watcher deadline.
+pub(crate) fn resolve_iter_drain_timeout(
+    budget: &NavBudget,
+    watcher_remaining: Duration,
+    fast_handoff_to_spa_wait: bool,
+) -> Duration {
+    let mut drain = budget.iteration_drain_timeout();
+    if fast_handoff_to_spa_wait {
+        drain = drain.min(Duration::from_millis(150));
+    }
+    if budget.is_explicit() {
+        drain = drain.min(watcher_remaining.saturating_sub(DRAIN_WATCHER_MARGIN));
+    }
+    drain
+}
 
 /// Explicit post-navigation wait conditions for client-rendered SPAs.
 ///
@@ -27,11 +238,22 @@ pub struct SpaWaitOptions {
     /// a truthy value.
     #[serde(default)]
     pub wait_for_function: Option<String>,
-    /// Wait until in-flight Rust network requests (`fetch`, sync scripts, XHR,
-    /// ES module loads) AND JS pending dynamic scripts/modules remain zero
-    /// continuously for at least this many milliseconds.
+    /// Wait until in-flight critical network requests (subresources, ES module
+    /// loads, sync scripts, sync XHR) AND JS pending dynamic scripts/modules
+    /// remain zero AND short-lived non-SSE JS `fetch()` requests stay at or
+    /// below `network_idle_max_inflight` (default `0`) continuously for at
+    /// least this many milliseconds.
     #[serde(default)]
     pub wait_for_network_idle_ms: Option<u64>,
+    /// Maximum number of short-lived, non-SSE JS `fetch()` requests tolerated
+    /// during `wait_for_network_idle_ms` (default `None` → `0`, i.e. strict
+    /// `networkidle0`; pass `Some(2)` for Puppeteer-style `networkidle2`).
+    ///
+    /// Critical subresources and pending dynamic `<script>` elements always
+    /// require `0`, while SSE (`Accept: text/event-stream`) and long-poll
+    /// fetches open ≥ 5 s are always exempt.
+    #[serde(default)]
+    pub network_idle_max_inflight: Option<usize>,
 }
 
 impl SpaWaitOptions {
@@ -58,6 +280,30 @@ impl SpaWaitOptions {
 /// afterwards; `<script type="module">` keeps `currentScript === null`.
 pub(crate) fn set_current_script(event_loop: &mut BrowserEventLoop, node_id: Option<u32>) {
     event_loop.runtime_mut().set_current_script_node(node_id);
+}
+
+/// Scan `<meta http-equiv="refresh" content="N;url=...">` tags and schedule
+/// a pending navigation via native `location.assign(target)` (recorded in
+/// pure-Rust `InternalPageState.pending_navigation`). Shared by cold and warm
+/// navigation build paths.
+pub(crate) fn scan_meta_refresh(event_loop: &mut BrowserEventLoop) {
+    let _ = event_loop.execute_script(
+        r#"(function() {
+            const metas = document.getElementsByTagName('meta');
+            for (let i = 0; i < metas.length; i++) {
+                const m = metas[i];
+                const equiv = String(m.getAttribute('http-equiv') || '').toLowerCase();
+                if (equiv !== 'refresh') continue;
+                const content = String(m.getAttribute('content') || '');
+                const match = content.match(/^\s*(\d+)(?:\s*[;,]\s*url\s*=\s*(.+))?$/i);
+                if (!match) continue;
+                const delay = parseInt(match[1], 10) || 0;
+                const target = ((match[2] || '').trim()).replace(/^['"]|['"]$/g, '') || location.href;
+                setTimeout(() => { location.assign(target); }, delay * 1000);
+                break;
+            }
+        })();"#,
+    );
 }
 
 /// Evaluate a `<script type="module">` (external or inline) using side-module
@@ -154,11 +400,12 @@ impl Page {
     ///
     /// - Returns `Ok(())` immediately if `opts.is_empty()`.
     /// - Installs a scoped `V8DeadlineWatcher` clamped to `budget` (always
-    ///   dropped before `cancel_terminate_execution()` so the isolate is never
-    ///   left poisoned).
+    ///   stopped & joined via `stop_and_was_fired()` BEFORE cancelling
+    ///   termination and performing a final selector/function re-check so
+    ///   late-arriving DOM mutations are never masked by a terminated isolate).
     /// - If `wait_for_selector` or `wait_for_function` is configured and still
-    ///   unsatisfied when `budget` expires, returns an explicit timeout error
-    ///   (`"navigation timed out after ...ms (SPA wait condition not met: ...)"`).
+    ///   unsatisfied after the final re-check, returns an explicit timeout
+    ///   error (`"navigation timed out after ...ms (SPA wait condition not met: ...)"`).
     /// - If only `wait_for_network_idle_ms` is configured and `budget` expires
     ///   before a quiet window occurs (e.g. a page with continuous telemetry
     ///   beacons), finishes cleanly with `Ok(())` so already-rendered content
@@ -177,16 +424,22 @@ impl Page {
         }
 
         let t0 = Instant::now();
-        let watcher = (!budget.is_zero()).then(|| {
+        let max_inflight = opts.network_idle_max_inflight.unwrap_or(0);
+        let mut watcher = (!budget.is_zero()).then(|| {
             V8DeadlineWatcher::new(self.event_loop.runtime_mut().isolate_handle(), budget)
         });
         let mut idle_since: Option<Instant> = None;
 
         let outcome = loop {
             crate::js_runtime::module_loader::set_document_url(&self.url);
-            let active_rust = crate::js_runtime::extensions::fetch_ext::active_fetch_count();
+            let active_resources =
+                crate::js_runtime::extensions::fetch_ext::active_resource_count();
+            let active_short_fetches =
+                crate::js_runtime::extensions::fetch_ext::active_short_lived_fetch_count(
+                    crate::js_runtime::extensions::fetch_ext::LONG_POLL_EXEMPT_AGE,
+                );
             let active_js = js_pending_script_count(&mut self.event_loop);
-            if active_rust == 0 && active_js == 0 {
+            if active_resources == 0 && active_js == 0 && active_short_fetches <= max_inflight {
                 idle_since.get_or_insert_with(Instant::now);
             } else {
                 idle_since = None;
@@ -216,12 +469,32 @@ impl Page {
                 self.event_loop.runtime_mut().set_js_terminated(true);
             }
             if rem.is_zero() || watcher_fired || self.event_loop.runtime_mut().is_js_terminated() {
-                if opts.has_explicit_predicate() && (!selector_ok || !fn_ok) {
+                // Stop & join the deadline watcher and cancel execution
+                // termination BEFORE performing one final synchronous DOM/JS
+                // predicate re-check so a boundary termination never masks an
+                // already-rendered selector or predicate.
+                if watcher
+                    .take()
+                    .is_some_and(V8DeadlineWatcher::stop_and_was_fired)
+                {
+                    self.event_loop.runtime_mut().set_js_terminated(true);
+                }
+                self.event_loop.runtime_mut().cancel_terminate_execution();
+
+                let final_selector_ok = match opts.wait_for_selector.as_deref() {
+                    Some(sel) => check_selector_ready(&mut self.event_loop, sel),
+                    None => true,
+                };
+                let final_fn_ok = match opts.wait_for_function.as_deref() {
+                    Some(expr) => check_function_ready(&mut self.event_loop, expr),
+                    None => true,
+                };
+                if opts.has_explicit_predicate() && (!final_selector_ok || !final_fn_ok) {
                     let mut missing = Vec::new();
-                    if !selector_ok && let Some(sel) = &opts.wait_for_selector {
+                    if !final_selector_ok && let Some(sel) = &opts.wait_for_selector {
                         missing.push(format!("selector '{sel}'"));
                     }
-                    if !fn_ok {
+                    if !final_fn_ok {
                         missing.push("wait_for_function".to_string());
                     }
                     break Err(deno_core::error::AnyError::msg(format!(
@@ -257,12 +530,152 @@ impl Page {
             }
         };
 
-        // Always stop & join the V8 deadline watcher BEFORE checking `fired`
-        // and cancelling termination so the isolate is left clean.
-        if watcher.is_some_and(V8DeadlineWatcher::stop_and_was_fired) {
+        // Always stop & join any remaining V8 deadline watcher BEFORE checking
+        // `fired` and cancelling termination so the isolate is left clean.
+        if watcher
+            .take()
+            .is_some_and(V8DeadlineWatcher::stop_and_was_fired)
+        {
             self.event_loop.runtime_mut().set_js_terminated(true);
         }
         self.event_loop.runtime_mut().cancel_terminate_execution();
         outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_watcher_deadline_unclamps_large_explicit_budget() {
+        // Explicit 60s caller budget with no env override must NOT be truncated to 25s.
+        let large = NavBudget::new(
+            Instant::now(),
+            Some(Duration::from_secs(60)),
+            Duration::from_secs(30),
+        );
+        let d = resolve_build_watcher_deadline_with_lookup(Some(&large), |_| None);
+        assert!(
+            d > Duration::from_secs(55) && d <= Duration::from_millis(59_500),
+            "expected ~59.5s build deadline for 60s explicit budget, got {d:?}"
+        );
+
+        // Explicit 45s caller budget with explicit env override clamps to env value.
+        let d_env = resolve_build_watcher_deadline_with_lookup(Some(&large), |k| {
+            (k == "CHROMIA_BUILD_BUDGET_MS").then(|| "12000".to_string())
+        });
+        assert_eq!(d_env, Duration::from_secs(12));
+
+        // Explicit env override larger than explicit caller budget still clamps to caller budget.
+        let small = NavBudget::new(
+            Instant::now(),
+            Some(Duration::from_secs(5)),
+            Duration::from_secs(30),
+        );
+        let d_clamped = resolve_build_watcher_deadline_with_lookup(Some(&small), |k| {
+            (k == "CHROMIA_BUILD_BUDGET_MS").then(|| "40000".to_string())
+        });
+        assert!(
+            d_clamped <= Duration::from_secs(5) && d_clamped >= Duration::from_secs(4),
+            "expected clamp to 5s explicit budget, got {d_clamped:?}"
+        );
+
+        // No explicit budget + no env override preserves legacy 25s default.
+        assert_eq!(
+            resolve_build_watcher_deadline_with_lookup(None, |_| None),
+            DEFAULT_BUILD_BUDGET
+        );
+
+        // No explicit budget + env override uses env value; zero/invalid falls back to default.
+        assert_eq!(
+            resolve_build_watcher_deadline_with_lookup(None, |k| {
+                (k == "CHROMIA_BUILD_BUDGET_MS").then(|| "18000".to_string())
+            }),
+            Duration::from_secs(18)
+        );
+        assert_eq!(
+            resolve_build_watcher_deadline_with_lookup(None, |k| {
+                (k == "CHROMIA_BUILD_BUDGET_MS").then(|| "0".to_string())
+            }),
+            DEFAULT_BUILD_BUDGET
+        );
+    }
+
+    #[test]
+    fn compute_spa_wait_budget_reserves_350ms_headroom() {
+        assert_eq!(
+            compute_spa_wait_budget(None, Duration::from_secs(2)),
+            DEFAULT_SPA_WAIT_BUDGET
+        );
+        assert_eq!(
+            compute_spa_wait_budget(Some(Duration::from_secs(10)), Duration::from_secs(2)),
+            Duration::from_millis(7_650)
+        );
+        // Tight sub-700ms remainder keeps 50% headroom so wait_for_spa still runs and beats outer timeout.
+        assert_eq!(
+            compute_spa_wait_budget(Some(Duration::from_millis(400)), Duration::ZERO),
+            Duration::from_millis(200)
+        );
+        assert_eq!(
+            compute_spa_wait_budget(Some(Duration::from_secs(2)), Duration::from_secs(5)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn spa_wait_options_serde_defaults_network_idle_max_inflight() {
+        let legacy_json = r##"{"wait_for_selector":"#app","wait_for_network_idle_ms":500}"##;
+        let opts: SpaWaitOptions = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(opts.wait_for_selector.as_deref(), Some("#app"));
+        assert_eq!(opts.wait_for_network_idle_ms, Some(500));
+        assert_eq!(opts.network_idle_max_inflight, None);
+
+        let with_cap_json = r#"{"wait_for_network_idle_ms":400,"network_idle_max_inflight":2}"#;
+        let opts2: SpaWaitOptions = serde_json::from_str(with_cap_json).unwrap();
+        assert_eq!(opts2.network_idle_max_inflight, Some(2));
+        assert!(!opts2.is_empty());
+    }
+
+    #[tokio::test]
+    async fn wait_for_spa_ignores_sse_and_respects_max_inflight() {
+        let mut page = Page::from_html("<html><body><div id='ok'>ready</div></body></html>", None)
+            .await
+            .unwrap();
+
+        // An open SSE stream must NOT block wait_for_network_idle_ms.
+        let _sse = crate::js_runtime::extensions::fetch_ext::track_active_js_fetch(true);
+        let t0 = Instant::now();
+        let opts = SpaWaitOptions {
+            wait_for_network_idle_ms: Some(40),
+            ..Default::default()
+        };
+        page.wait_for_spa(&opts, Duration::from_secs(2))
+            .await
+            .expect("SSE stream must not stall networkidle");
+        assert!(
+            t0.elapsed() < Duration::from_millis(800),
+            "SSE networkidle took unexpectedly long: {:?}",
+            t0.elapsed()
+        );
+        drop(_sse);
+
+        // One active short-lived JS fetch is tolerated when network_idle_max_inflight = Some(1).
+        let _bg = crate::js_runtime::extensions::fetch_ext::track_active_js_fetch(false);
+        let t1 = Instant::now();
+        let opts_tolerate = SpaWaitOptions {
+            wait_for_network_idle_ms: Some(40),
+            network_idle_max_inflight: Some(1),
+            ..Default::default()
+        };
+        page.wait_for_spa(&opts_tolerate, Duration::from_secs(2))
+            .await
+            .expect("network_idle_max_inflight=1 must tolerate 1 JS fetch");
+        assert!(
+            t1.elapsed() < Duration::from_millis(800),
+            "network_idle_max_inflight=1 took unexpectedly long: {:?}",
+            t1.elapsed()
+        );
+        drop(_bg);
     }
 }

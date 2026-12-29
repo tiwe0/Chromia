@@ -25,11 +25,14 @@ pub struct ChildIframe {
 }
 
 impl ChildIframe {
-    /// Create a child iframe from srcdoc HTML.
+    /// Create a child iframe from srcdoc HTML, reusing the parent's `client`
+    /// so its isolated CookieJar and proxy configuration are preserved on the
+    /// thread-local `FETCH_CLIENT`.
     pub async fn from_srcdoc(
         node_id: NodeId,
         html: &str,
         profile: &crate::stealth::StealthProfile,
+        client: &crate::net::HttpClient,
     ) -> Result<Self, deno_core::error::AnyError> {
         let dom = crate::html_parser::parse_html(html);
         let scripts = crate::script_runner::find_scripts(&dom);
@@ -41,6 +44,7 @@ impl ChildIframe {
             BrowserRuntimeOptions {
                 stealth_profile: Some(profile.clone()),
                 stylesheets,
+                http_client: Some(client.clone()),
                 ..Default::default()
             },
         );
@@ -113,11 +117,13 @@ impl ChildIframe {
         let html = resp.text();
         // Skip if response looks like non-HTML (binary, error page)
         if html.trim().is_empty() {
-            return Self::from_srcdoc(
+            let effective_profile = stealth_profile.unwrap_or_else(|| client.profile());
+            return Box::pin(Self::from_srcdoc(
                 node_id,
                 "<html><body></body></html>",
-                stealth_profile.unwrap(),
-            )
+                effective_profile,
+                client,
+            ))
             .await;
         }
 
@@ -162,7 +168,9 @@ impl ChildIframe {
         }
 
         let mut options = BrowserRuntimeOptions {
+            base_url: url::Url::parse(url).ok(),
             stylesheets,
+            http_client: Some(client.clone()),
             is_secure_context: crate::page::is_secure_url(url),
             ..Default::default()
         };

@@ -396,6 +396,7 @@ async fn worker_relative_http_url_no_deadlock_and_location() {
         wait_for_selector: None,
         wait_for_function: Some("Boolean(window.__relRes)".to_string()),
         wait_for_network_idle_ms: None,
+        ..Default::default()
     };
     let mut page = Page::navigate_with_client_state_budget_and_wait(
         &format!("{base}/app/page.html"),
@@ -472,6 +473,7 @@ async fn shared_worker_onconnect_and_port_roundtrip() {
         wait_for_selector: None,
         wait_for_function: Some("Boolean(window.__swRes)".to_string()),
         wait_for_network_idle_ms: None,
+        ..Default::default()
     };
     let mut page = Page::navigate_with_client_state_budget_and_wait(
         &format!("{base}/index.html"),

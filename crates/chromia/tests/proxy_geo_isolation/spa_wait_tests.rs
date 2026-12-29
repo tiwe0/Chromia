@@ -176,6 +176,7 @@ async fn navigate_with_options_waits_for_delayed_hydration_and_validates_inputs(
                 wait_for_selector: Some("#hydrated-ok".into()),
                 wait_for_function: Some("window.__spaReady === true".into()),
                 wait_for_network_idle_ms: Some(150),
+                ..Default::default()
             }),
         )
         .await

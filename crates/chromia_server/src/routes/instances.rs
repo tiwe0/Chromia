@@ -22,6 +22,13 @@ use std::time::Duration;
 /// Maximum accepted `wait_for_network_idle_ms` quiet window (30 seconds).
 pub const MAX_WAIT_NETWORK_IDLE_MS: u64 = 30_000;
 
+/// Default evaluation timeout in milliseconds when `await_promise` is `true`
+/// and `timeout_ms` is omitted (30 seconds).
+pub const DEFAULT_EVAL_TIMEOUT_MS: u64 = 30_000;
+
+/// Maximum accepted per-evaluation `timeout_ms` (120 seconds).
+pub const MAX_EVAL_TIMEOUT_MS: u64 = 120_000;
+
 // ============================================================================
 // Shared Instance Operations (REST + WebSocket)
 // ============================================================================
@@ -163,6 +170,7 @@ pub async fn navigate_instance_impl(
         req.wait_for_selector,
         req.wait_for_function,
         req.wait_for_network_idle_ms,
+        req.network_idle_max_inflight,
     )?;
 
     let snap = state
@@ -176,6 +184,7 @@ pub(crate) fn build_spa_wait_options(
     wait_for_selector: Option<String>,
     wait_for_function: Option<String>,
     wait_for_network_idle_ms: Option<u64>,
+    network_idle_max_inflight: Option<usize>,
 ) -> Result<Option<SpaWaitOptions>, ApiError> {
     let selector = match wait_for_selector {
         Some(raw) => {
@@ -229,7 +238,27 @@ pub(crate) fn build_spa_wait_options(
             wait_for_selector: selector,
             wait_for_function: function,
             wait_for_network_idle_ms: network_idle_ms,
+            network_idle_max_inflight,
         }))
+    }
+}
+
+pub(crate) fn resolve_eval_timeout(
+    request_timeout_ms: Option<u64>,
+    await_promise: bool,
+) -> Result<Option<Duration>, ApiError> {
+    match request_timeout_ms {
+        Some(0) => Err(ApiError::bad_request(
+            "invalid_timeout_ms",
+            "timeout_ms must be greater than 0",
+        )),
+        Some(ms) if ms > MAX_EVAL_TIMEOUT_MS => Err(ApiError::bad_request(
+            "invalid_timeout_ms",
+            format!("timeout_ms must not exceed {MAX_EVAL_TIMEOUT_MS}"),
+        )),
+        Some(ms) => Ok(Some(Duration::from_millis(ms))),
+        None if await_promise => Ok(Some(Duration::from_millis(DEFAULT_EVAL_TIMEOUT_MS))),
+        None => Ok(None),
     }
 }
 
@@ -259,7 +288,11 @@ pub async fn evaluate_instance_impl(
     id: &str,
     req: EvaluateRequest,
 ) -> Result<EvaluateResponse, ApiError> {
-    let result = state.instances.evaluate(id, &req.script).await?;
+    let timeout = resolve_eval_timeout(req.timeout_ms, req.await_promise)?;
+    let result = state
+        .instances
+        .evaluate_with_options(id, &req.script, req.await_promise, timeout)
+        .await?;
     Ok(EvaluateResponse { result })
 }
 
@@ -543,41 +576,77 @@ mod tests {
 
     #[test]
     fn build_spa_wait_options_validates_inputs() {
-        assert_eq!(build_spa_wait_options(None, None, None).unwrap(), None);
+        assert_eq!(
+            build_spa_wait_options(None, None, None, None).unwrap(),
+            None
+        );
+        assert_eq!(
+            build_spa_wait_options(None, None, None, Some(2)).unwrap(),
+            None
+        );
         let opts = build_spa_wait_options(
             Some("  #app  ".into()),
             Some(" window.__ready ".into()),
             Some(500),
+            Some(2),
         )
         .unwrap()
         .unwrap();
         assert_eq!(opts.wait_for_selector.as_deref(), Some("#app"));
         assert_eq!(opts.wait_for_function.as_deref(), Some("window.__ready"));
         assert_eq!(opts.wait_for_network_idle_ms, Some(500));
+        assert_eq!(opts.network_idle_max_inflight, Some(2));
 
         assert_eq!(
-            build_spa_wait_options(Some("   ".into()), None, None)
+            build_spa_wait_options(Some("   ".into()), None, None, None)
                 .unwrap_err()
                 .code(),
             "invalid_wait_for_selector"
         );
         assert_eq!(
-            build_spa_wait_options(None, Some("".into()), None)
+            build_spa_wait_options(None, Some("".into()), None, None)
                 .unwrap_err()
                 .code(),
             "invalid_wait_for_function"
         );
         assert_eq!(
-            build_spa_wait_options(None, None, Some(0))
+            build_spa_wait_options(None, None, Some(0), None)
                 .unwrap_err()
                 .code(),
             "invalid_wait_for_network_idle_ms"
         );
         assert_eq!(
-            build_spa_wait_options(None, None, Some(MAX_WAIT_NETWORK_IDLE_MS + 1))
+            build_spa_wait_options(None, None, Some(MAX_WAIT_NETWORK_IDLE_MS + 1), None)
                 .unwrap_err()
                 .code(),
             "invalid_wait_for_network_idle_ms"
+        );
+    }
+
+    #[test]
+    fn resolve_eval_timeout_validates_bounds_and_defaults() {
+        assert_eq!(resolve_eval_timeout(None, false).unwrap(), None);
+        assert_eq!(
+            resolve_eval_timeout(None, true).unwrap(),
+            Some(Duration::from_millis(DEFAULT_EVAL_TIMEOUT_MS))
+        );
+        assert_eq!(
+            resolve_eval_timeout(Some(500), false).unwrap(),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(
+            resolve_eval_timeout(Some(MAX_EVAL_TIMEOUT_MS), true).unwrap(),
+            Some(Duration::from_millis(MAX_EVAL_TIMEOUT_MS))
+        );
+        assert_eq!(
+            resolve_eval_timeout(Some(0), true).unwrap_err().code(),
+            "invalid_timeout_ms"
+        );
+        assert_eq!(
+            resolve_eval_timeout(Some(MAX_EVAL_TIMEOUT_MS + 1), true)
+                .unwrap_err()
+                .code(),
+            "invalid_timeout_ms"
         );
     }
 }

@@ -319,6 +319,7 @@ async fn classic_current_script_and_dynamic_relative_import_hydrate_sveltekit_pa
         wait_for_selector: Some("#crate-heading".to_string()),
         wait_for_function: Some("() => globalThis.__svelteStarted === true".to_string()),
         wait_for_network_idle_ms: None,
+        ..Default::default()
     };
     let mut page = nav_spa(
         &format!("{base}/crates/tokio"),
@@ -501,6 +502,7 @@ async fn spa_wait_primitives_wait_for_delayed_fetch_and_dom_mount() {
         wait_for_selector: None,
         wait_for_function: Some("globalThis.__SPA_READY === true".to_string()),
         wait_for_network_idle_ms: Some(150),
+        ..Default::default()
     };
     let t0 = Instant::now();
     let mut page2 = nav_spa(

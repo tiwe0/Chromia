@@ -3,11 +3,13 @@
 
 use std::time::Duration;
 
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
+use crate::host::HostError;
 use crate::net::geo_probe::{GeoInfo, GeoProbeConfig};
 use crate::page_spa::SpaWaitOptions;
-use crate::profile_store::PersistedState;
+use crate::profile_store::{PersistedState, ProfileStoreError};
 use crate::stealth::StealthProfile;
 use crate::stealth::generator::GeneratorConstraints;
 
@@ -150,4 +152,38 @@ pub struct InstanceInfo {
     pub tab_count: usize,
     /// RFC 3339 UTC timestamp when this instance was launched.
     pub created_at: String,
+}
+
+pub(super) fn validate_instance_id(id: &str) -> Result<(), HostError> {
+    if id.is_empty() || id.len() > 128 {
+        return Err(HostError::InvalidConfig(
+            "instance_id must be 1..=128 characters".into(),
+        ));
+    }
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(HostError::InvalidConfig(format!(
+            "instance_id {id:?} may only contain ASCII letters, digits, '-', and '_'"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn generate_instance_id() -> String {
+    let mut rng = rand::rng();
+    let hi: u64 = rng.random();
+    format!("inst-{hi:016x}")
+}
+
+pub(super) fn map_store_err(err: ProfileStoreError) -> HostError {
+    match err {
+        ProfileStoreError::NotFound(id) => HostError::ProfileNotFound(id),
+        ProfileStoreError::InvalidProfileId(msg) | ProfileStoreError::InvalidConfig(msg) => {
+            HostError::InvalidConfig(msg)
+        }
+        ProfileStoreError::InvalidFingerprint(errs) => HostError::InvalidConfig(errs.join("; ")),
+        other => HostError::ProfileStore(other.to_string()),
+    }
 }

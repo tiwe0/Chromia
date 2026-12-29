@@ -206,9 +206,9 @@ impl ModuleLoader for BrowserModuleLoader {
             ))));
         }
 
-        // Acquire the RAII active-fetch guard immediately so `wait_for_network_idle_ms`
+        // Acquire the RAII active-resource guard immediately so `wait_for_network_idle_ms`
         // sees the in-flight ES module load until it completes or is cancelled.
-        let active_guard = crate::js_runtime::extensions::fetch_ext::track_active_fetch();
+        let active_guard = crate::js_runtime::extensions::fetch_ext::track_active_resource();
 
         let fut = async move {
             let _active_guard = active_guard;

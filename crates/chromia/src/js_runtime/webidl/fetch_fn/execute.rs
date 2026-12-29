@@ -295,6 +295,12 @@ struct OpFetchStart<'s> {
     abort_fn_val: v8::Local<'s, v8::Value>,
 }
 
+fn is_sse_headers_obj(scope: &mut v8::PinScope, headers_obj: v8::Local<v8::Object>) -> bool {
+    get_opt_string(scope, headers_obj, "accept")
+        .or_else(|| get_opt_string(scope, headers_obj, "Accept"))
+        .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"))
+}
+
 fn unref_op_promise_val(scope: &mut v8::PinScope, promise_val: v8::Local<v8::Value>) {
     if promise_val.is_undefined() || promise_val.is_null() {
         return;
@@ -442,6 +448,12 @@ fn start_op_fetch(scope: &mut v8::PinScope, params: OpFetchStart<'_>) {
         return;
     }
     let _ = op_promise_slot.set_index(scope, 0, op_promise.into());
+    // SSE streams (`Accept: text/event-stream`) are intentionally long-lived;
+    // unref their deno_core op promise so they run asynchronously without
+    // pinning `BrowserEventLoop::run_until_idle` during navigation/hydration.
+    if is_sse_headers_obj(scope, headers_obj) {
+        unref_op_promise_val(scope, op_promise.into());
+    }
 
     let start_num = v8::Number::new(scope, start_ms);
     let sig_val: v8::Local<v8::Value> = signal_opt

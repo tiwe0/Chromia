@@ -77,8 +77,27 @@ impl CdpSession {
                 .get("expression")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
+            let await_promise = req
+                .params
+                .get("awaitPromise")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let explicit_timeout = req
+                .params
+                .get("timeout")
+                .and_then(|v| v.as_f64())
+                .filter(|&ms| ms.is_finite() && ms > 0.0)
+                .map(|ms| std::time::Duration::from_millis(ms.min(600_000.0) as u64));
+            let eval_res = if await_promise || explicit_timeout.is_some() {
+                let eval_timeout =
+                    explicit_timeout.unwrap_or(crate::page_eval::DEFAULT_EVAL_TIMEOUT);
+                page.evaluate_with_options(expression, await_promise, eval_timeout)
+                    .await
+            } else {
+                page.evaluate(expression)
+            };
 
-            return match page.evaluate(expression) {
+            return match eval_res {
                 Ok(result_str) => {
                     let ty = js_type(&result_str);
                     let return_by_value = req
@@ -716,156 +735,5 @@ fn js_type(value: &str) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn handle_page_enable() {
-        let mut session = CdpSession::new();
-        let mut page = Page::from_html("<html><head></head><body></body></html>", None)
-            .await
-            .unwrap();
-        let req = CdpRequest {
-            id: 1,
-            method: "Page.enable".to_string(),
-            params: serde_json::Value::Null,
-        };
-        let (resp, _events) = session.handle_request(&mut page, &req, None).await;
-        assert!(resp.contains("\"id\":1"));
-        assert!(session.is_domain_enabled("Page"));
-    }
-
-    #[tokio::test]
-    async fn handle_runtime_evaluate() {
-        let mut session = CdpSession::new();
-        let mut page = Page::from_html("<html><head></head><body></body></html>", None)
-            .await
-            .unwrap();
-        let req = CdpRequest {
-            id: 2,
-            method: "Runtime.evaluate".to_string(),
-            params: serde_json::json!({"expression": "1 + 2"}),
-        };
-        let (resp, _) = session.handle_request(&mut page, &req, None).await;
-        assert!(resp.contains("3"), "response: {}", resp);
-    }
-
-    #[tokio::test]
-    async fn handle_runtime_enable_emits_context() {
-        let mut session = CdpSession::new();
-        let mut page = Page::from_html("<html><head></head><body></body></html>", None)
-            .await
-            .unwrap();
-        let req = CdpRequest {
-            id: 3,
-            method: "Runtime.enable".to_string(),
-            params: serde_json::Value::Null,
-        };
-        let (_, events) = session.handle_request(&mut page, &req, None).await;
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].method, "Runtime.executionContextCreated");
-    }
-
-    #[tokio::test]
-    async fn handle_page_navigate() {
-        let mut session = CdpSession::new();
-        session.enable_domain("Page");
-        let mut page = Page::from_html("<html><head></head><body></body></html>", None)
-            .await
-            .unwrap();
-        let req = CdpRequest {
-            id: 4,
-            method: "Page.navigate".to_string(),
-            params: serde_json::json!({"url": "about:blank"}),
-        };
-        let (resp, events) = session.handle_request(&mut page, &req, None).await;
-        assert!(resp.contains("frameId"));
-        assert!(resp.contains("loaderId"));
-        // Should emit frameNavigated + domContentEventFired + loadEventFired
-        assert_eq!(events.len(), 3);
-        assert_eq!(events[0].method, "Page.frameNavigated");
-        assert_eq!(events[1].method, "Page.domContentEventFired");
-        assert_eq!(events[2].method, "Page.loadEventFired");
-    }
-
-    #[tokio::test]
-    async fn handle_dom_get_document() {
-        let mut session = CdpSession::new();
-        let mut page = Page::from_html("<html><head></head><body></body></html>", None)
-            .await
-            .unwrap();
-        let req = CdpRequest {
-            id: 5,
-            method: "DOM.getDocument".to_string(),
-            params: serde_json::json!({}),
-        };
-        let (resp, _) = session.handle_request(&mut page, &req, None).await;
-        assert!(resp.contains("\"nodeType\":9"));
-        assert!(resp.contains("#document"));
-    }
-
-    #[tokio::test]
-    async fn handle_dom_query_selector() {
-        let mut session = CdpSession::new();
-        let mut page = Page::from_html(
-            "<html><head></head><body><div id='test'></div></body></html>",
-            None,
-        )
-        .await
-        .unwrap();
-        let req = CdpRequest {
-            id: 6,
-            method: "DOM.querySelector".to_string(),
-            params: serde_json::json!({"nodeId": 1, "selector": "#test"}),
-        };
-        let (resp, _) = session.handle_request(&mut page, &req, None).await;
-        assert!(resp.contains("\"nodeId\":2"), "response: {}", resp); // found
-    }
-
-    #[tokio::test]
-    async fn handle_unknown_method() {
-        let mut session = CdpSession::new();
-        let mut page = Page::from_html("<html><head></head><body></body></html>", None)
-            .await
-            .unwrap();
-        let req = CdpRequest {
-            id: 99,
-            method: "Unknown.method".to_string(),
-            params: serde_json::Value::Null,
-        };
-        let (resp, _) = session.handle_request(&mut page, &req, None).await;
-        assert!(resp.contains("-32601"), "response: {}", resp);
-        assert!(resp.contains("Unknown.method"));
-    }
-
-    #[tokio::test]
-    async fn handle_browser_get_version() {
-        let mut session = CdpSession::new();
-        let mut page = Page::from_html("<html><head></head><body></body></html>", None)
-            .await
-            .unwrap();
-        let req = CdpRequest {
-            id: 7,
-            method: "Browser.getVersion".to_string(),
-            params: serde_json::Value::Null,
-        };
-        let (resp, _) = session.handle_request(&mut page, &req, None).await;
-        assert!(resp.contains("chromia"));
-    }
-
-    #[tokio::test]
-    async fn handle_add_script_on_new_document() {
-        let mut session = CdpSession::new();
-        let mut page = Page::from_html("<html><head></head><body></body></html>", None)
-            .await
-            .unwrap();
-        let req = CdpRequest {
-            id: 8,
-            method: "Page.addScriptToEvaluateOnNewDocument".to_string(),
-            params: serde_json::json!({"source": "window.__test = true;"}),
-        };
-        let (resp, _) = session.handle_request(&mut page, &req, None).await;
-        assert!(resp.contains("identifier"));
-        assert_eq!(session.scripts_on_new_document.len(), 1);
-    }
-}
+#[path = "session_tests.rs"]
+mod tests;

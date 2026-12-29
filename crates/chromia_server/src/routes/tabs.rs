@@ -5,7 +5,9 @@
 use crate::AppState;
 use crate::error::{ApiError, ApiJson};
 use crate::routes::DEFAULT_MAX_ITERATIONS;
-use crate::routes::instances::{build_spa_wait_options, resolve_nav_timeout, validate_http_url};
+use crate::routes::instances::{
+    build_spa_wait_options, resolve_eval_timeout, resolve_nav_timeout, validate_http_url,
+};
 use crate::types::{
     CloseTabResponse, CreateTabApiRequest, EvaluateRequest, EvaluateResponse, NavigateRequest,
     NavigateResponse, QueryRequest, QueryResponse, TabListResponse, TabView,
@@ -72,6 +74,7 @@ pub async fn create_tab_impl(
         req.wait_for_selector,
         req.wait_for_function,
         req.wait_for_network_idle_ms,
+        req.network_idle_max_inflight,
     )?;
 
     let name = req
@@ -151,6 +154,7 @@ pub async fn navigate_tab_impl(
         req.wait_for_selector,
         req.wait_for_function,
         req.wait_for_network_idle_ms,
+        req.network_idle_max_inflight,
     )?;
 
     let snap = state
@@ -167,9 +171,10 @@ pub async fn evaluate_tab_impl(
     tab_id: &str,
     req: EvaluateRequest,
 ) -> Result<EvaluateResponse, ApiError> {
+    let timeout = resolve_eval_timeout(req.timeout_ms, req.await_promise)?;
     let result = state
         .instances
-        .tab_evaluate(instance_id, tab_id, &req.script)
+        .tab_evaluate_with_options(instance_id, tab_id, &req.script, req.await_promise, timeout)
         .await?;
     Ok(EvaluateResponse { result })
 }
