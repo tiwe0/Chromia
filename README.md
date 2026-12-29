@@ -40,11 +40,14 @@
 - **Parallel Async HTTP/2 Dynamic Script Loading & Single-Flight H2 Pool Resilience**:
   - Dynamically inserted `<script>` and `<link rel="stylesheet">` elements fetch concurrently over the shared HTTP/2 connection pool (**32** concurrent fetches, **512** resources/page cap), implementing WHATWG HTML §4.12.1.1 `"force async"` semantics and an insertion-order execution queue for non-async dynamic scripts under strict CSP + `nonce` enforcement.
   - Per-`(host, port)` **single-flight HTTP/2 connect coalescing** (`net/pool.rs`) collapses concurrent cold-host subresource bursts into a single TCP+TLS+H2 handshake with cancel-safe RAII leader wakeup, plus **generation-guarded connection eviction** on `connection reset`/`GOAWAY`/`unexpected EOF` and driver-exit auto-eviction so dead sockets never poison the pool.
-- **Resilient SPA Wait, Timeout State Preservation & Promise-Awaiting Eval**:
+- **High-Level Native Σ-Λ Interaction API (`click`, `type`, `scroll`, `wait_for`)**:
+  - Pure-Rust V8 action drivers (`Page::{click, type_text, scroll, wait_for}`, `InstanceManager`/`InstanceHandle`/`TabHandle`, REST, WebSocket, and MCP) emitting `isTrusted === true` events with Sigma-Lognormal mouse trajectories, CMU+Buffalo bigram keystroke pacing (`MAX_TYPE_TEXT_LEN = 65_536`), React controlled-input native value setter, inertia-curved wheel/scroll steps, cyclic-label/disabled-control/runaway-listener guards, and zero JS-visible leaks.
+- **Resilient SPA Wait, Clean Text/Verdict, Timeout State Preservation & Promise-Awaiting Eval**:
   - Explicit caller navigation timeouts unclamp build-phase deadlines above the 25 s default (while still honoring explicit `CHROMIA_BUILD_BUDGET_MS`).
   - **Pre-commit** navigation errors/timeouts preserve any previously loaded `Page` and tab metadata; **post-commit** timeouts preserve the partially rendered `Page` so `/evaluate`, `/query`, `/diagnostics`, `/preview`, and `GET /tabs` remain immediately inspectable.
   - **SSE/heartbeat-tolerant `wait_for_network_idle_ms`** exempts `Accept: text/event-stream` and ≥5 s long-polls from deadlocking `networkidle`, with optional `network_idle_max_inflight` (`None` → `0`, e.g. `2` for `networkidle2`) on navigate/create-tab calls.
-  - **Full-stack `await_promise` (`awaitPromise` alias) + `timeout_ms`** (`1..=120_000`, default `30_000`) across `Page::evaluate_with_options`, `InstanceManager`, REST `/evaluate` & `/tabs/{tab_id}/evaluate`, WebSocket `page.evaluate` & `tab.evaluate`, CDP `Runtime.evaluate`, and the Debug UI `/ui` REPL `Await Promise` toggle.
+  - **Clean visible text, live-DOM verdicts & typed errors**: pure-Rust `dom_text` strips `<script>`/`<style>`/`<noscript>`/`<template>`/`hidden`/inline `display: none` from `Page::text_content()`, REST `text`, and MCP `fetch_page`; live-DOM verdict refinement cleanly passes valid static pages (e.g. `example.com`) while keeping unhydrated SPA shells flagged; distinct HTTP/WS error codes (`404 element_not_found`, `504 navigation_timeout`, `504 evaluate_timeout`, `504 wait_timeout`) with single-layer timeout messages and zero ungated production `stderr` output.
+  - **Full-stack `await_promise` (`awaitPromise` alias) + `timeout_ms`** (`1..=120_000`, default `30_000`) across `Page::evaluate_with_options`, `InstanceManager`, REST `/evaluate` & `/tabs/{tab_id}/evaluate`, WebSocket `page.evaluate` & `tab.evaluate`, CDP `Runtime.evaluate`, MCP `evaluate`, and the Debug UI `/ui` REPL `Await Promise` toggle.
 - **Full Multi-Tab `BrowserContext` (`SharedBrowserContext`)**:
   - Concurrent per-tab V8 threads inside each isolated browser instance (`max_tabs` default **32**, ceiling **64**; auto-created `tab-1` for 100% backward compatibility; zero-CPU-idle `TabInbox` event wake).
   - Shared `HttpClient`/CookieJar/proxy/TLS fingerprint, origin-keyed shared `localStorage` with live cross-tab `StorageEvent` fan-out, strictly per-tab `sessionStorage`, origin-keyed shared native `IndexedDB`, and unified multi-origin state export/import.
@@ -63,7 +66,7 @@ Chromia is organized into **4 crates** (3 in the primary Cargo workspace + 1 sta
 |---|---|---|
 | [`crates/chromia`](crates/chromia) | `chromia` (lib) | Core headless engine: HTML5 parser (`html5ever`), arena DOM + Shadow DOM + native iframe realms, CSS Syntax L3 / Selectors L4 / Cascade, `BudgetedLayoutTree` (`taffy`) layout, Canvas 2D (`skia-safe` 0.99), V8 158.1.0 (default startup snapshots) + zero-JS 100%-native WebIDL (509 full interfaces + 401 surface constructors) with zero-footprint Rust `OpState` diagnostics, BoringSSL stealth HTTP/2 with single-flight coalescing & generation-guarded pool eviction + parallel async dynamic script loading, multi-tab `SharedBrowserContext` (`localStorage`/`StorageEvent`, `IndexedDB`, `BroadcastChannel`, `window.open`/`WindowProxy`), `FsProfileStore`, Bayesian `FingerprintGenerator`, `EngineHandle`/`InstanceManager`/`TabHandle` (timeout state preservation & `evaluate_with_options`), `PagePool`, and `CdpServer`. |
 | [`crates/chromia_server`](crates/chromia_server) | `chromia-server` | `axum` HTTP REST (`/api/v1/*`, incl. `/instances/{id}/tabs*`) + WebSocket (`/ws`, `/ws/instances/{id}` with `tab.*`) multi-instance & multi-tab control plane, plus opt-in `--features debug` embedded Web Inspector (`/ui`) with multi-tab bar. See [`crates/chromia_server/README.md`](crates/chromia_server/README.md). |
-| [`crates/chromia_mcp`](crates/chromia_mcp) | `chromia-mcp` | Model Context Protocol server exposing `fetch_page`, `evaluate`, and `check_protection` tools for AI agents. |
+| [`crates/chromia_mcp`](crates/chromia_mcp) | `chromia-mcp` | Model Context Protocol server exposing 7 stateful tools (`fetch_page`, `evaluate`, `check_protection`, `click`, `type`, `scroll`, `wait_for`) on a persistent `EngineHandle` for AI agents. |
 | [`crates/chromia_py`](crates/chromia_py) + [`python/chromia`](python/chromia) | `chromia` (Python) | Standalone PyO3 workspace (`maturin develop`) providing `Browser`, `Page`, `Profile`, and `Verdict` with GIL release during navigation. |
 
 ## Quick Start
@@ -137,12 +140,12 @@ cargo run --release -p chromia_server --features debug --bin chromia-server -- \
 **Multi-Tab Control Plane API (`chromia-server`):**
 
 - **Instance creation, proxy & metadata**: `POST /api/v1/instances` accepts optional `max_tabs` (default `32`, max `64`) and `"direct": true` to bypass the server's default/system proxy; `GET /health` exposes redacted `default_proxy`; instance views expose `active_tab_id` and `tab_count`. Every instance auto-creates `tab-1`, keeping all legacy `/api/v1/instances/{id}/{navigate,evaluate,query,diagnostics,preview}` routes 100% backward compatible.
-- **REST `/tabs` & async eval endpoints**:
+- **REST `/tabs`, interaction & async eval endpoints**:
   - `GET /api/v1/instances/{id}/tabs` & `POST /api/v1/instances/{id}/tabs` (`url`, `name`, `activate`, `timeout_ms`, SPA wait options incl. `network_idle_max_inflight`; returns `429 too_many_tabs` on cap)
   - `GET /api/v1/instances/{id}/tabs/{tab_id}` & `DELETE /api/v1/instances/{id}/tabs/{tab_id}`
-  - `POST /api/v1/instances/{id}/tabs/{tab_id}/{activate,navigate,evaluate,query}` (`evaluate` accepts `await_promise` / `awaitPromise` + `timeout_ms` in `1..=120_000`, default `30_000`; navigation timeouts preserve prior or partially rendered tab state)
+  - `POST /api/v1/instances/{id}/{click,type,scroll,wait_for}` & `POST /api/v1/instances/{id}/tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for}` (`evaluate` accepts `await_promise` / `awaitPromise` + `timeout_ms` in `1..=120_000`, default `30_000`; `click_count` `1..=3`, `type` max `65_536` bytes; typed errors `404 element_not_found`, `504 navigation_timeout`, `504 evaluate_timeout`, `504 wait_timeout`; navigation timeouts preserve prior or partially rendered tab state)
   - `GET /api/v1/instances/{id}/tabs/{tab_id}/{diagnostics,preview}` (`--features debug`)
-- **WebSocket JSON-RPC (`/ws` & `/ws/instances/{id}`)**: `page.navigate`, `page.evaluate` (with `await_promise`/`awaitPromise` + `timeout_ms`), `page.query`, `tab.list`, `tab.create`, `tab.info`, `tab.activate`, `tab.close`, `tab.navigate`, `tab.evaluate`, `tab.query`, plus `--features debug` `tab.diagnostics` (and optional `tab_id` on `debug.diagnostics`).
+- **WebSocket JSON-RPC (`/ws` & `/ws/instances/{id}`)**: `page.navigate`, `page.evaluate` (with `await_promise`/`awaitPromise` + `timeout_ms`), `page.query`, `page.{click,type,scroll,wait_for}`, `tab.list`, `tab.create`, `tab.info`, `tab.activate`, `tab.close`, `tab.navigate`, `tab.evaluate`, `tab.query`, `tab.{click,type,scroll,wait_for}`, plus `--features debug` `tab.diagnostics` (and optional `tab_id` on `debug.diagnostics`).
 - **Debug Web Inspector `/ui` Tab Bar (`--features debug`)**: Top tab strip (`+ New Tab`, switch, close, `popup ← opener_tab_id` badge) with tab-scoped Navigate, JS REPL (`Await Promise` toggle), Console & Errors, Network, and DOM Preview & Wireframe panels alongside unified `BrowserContext` Storage & State.
 
 See [`crates/chromia_server/README.md`](crates/chromia_server/README.md) for the complete REST, WebSocket, and Debug Inspector reference.
@@ -165,6 +168,8 @@ with Browser(profile=Profile.chrome()) as browser:
 ```
 
 ### 4. MCP Server for AI Agents (`chromia-mcp`)
+
+Exposes 7 stateful stdio JSON-RPC tools (`fetch_page`, `evaluate` [with optional `url`, `await_promise`, `timeout_ms`], `check_protection`, `click`, `type`, `scroll`, `wait_for`) backed by a persistent `EngineHandle` so agents can chain `fetch_page` → `type` → `click` → `scroll` → `wait_for` → `evaluate` with zero `stderr` chatter:
 
 ```bash
 cargo build --release -p chromia_mcp --bin chromia-mcp

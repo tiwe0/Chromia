@@ -40,11 +40,14 @@
 - **并行异步 HTTP/2 动态脚本加载与单飞（Single-Flight）H2 连接池自愈**：
   - 动态插入的 `<script>` 与 `<link rel="stylesheet">` 通过共享 HTTP/2 连接池并行拉取（单页 **32** 并发、上限 **512** 个资源），遵循 WHATWG HTML §4.12.1.1 `"force async"` 语义与非异步脚本插入顺序执行队列，并强制执行 CSP 与 `nonce` 校验。
   - 按 `(host, port)` 维度的**单飞 HTTP/2 建连合并**（`net/pool.rs`）将冷主机并发子资源突发折叠为 1 次 TCP+TLS+H2 握手并配备取消安全的 RAII 唤醒机制，同时内置基于代际校验的故障连接淘汰（遇到 `connection reset`/`GOAWAY`/`unexpected EOF` 或驱动退出自动驱逐），杜绝坏连接污染连接池。
-- **韧性 SPA 等待、超时状态保留与 `await_promise` 异步求值**：
+- **高阶原生 Σ-Λ 交互动作 API（`click`、`type`、`scroll`、`wait_for`）**：
+  - 纯 Rust/V8 原生动作驱动（覆盖 `Page::{click, type_text, scroll, wait_for}`、`InstanceManager`/`InstanceHandle`/`TabHandle`、REST、WebSocket 与 MCP），全程派发 `isTrusted === true` 真实事件：Sigma-Lognormal 鼠标轨迹、CMU+Buffalo 双字键入节奏（`MAX_TYPE_TEXT_LEN = 65_536`）、兼容 React 受控组件的原生值 Setter、惯性曲线滚轮/滚动步进、循环 `<label>` / 禁用控件 / 死循环监听器防护，且零 JS 全局变量泄漏。
+- **韧性 SPA 等待、纯净文本/裁决、超时状态保留与 `await_promise` 异步求值**：
   - 当调用方显式指定导航超时，构建期预算自动放宽超过默认 25 s 上限（仍尊重显式设置的 `CHROMIA_BUILD_BUDGET_MS`）。
   - **提交前（pre-commit）**导航失败或超时完整保留原 `Page` 与标签元数据；**提交后（post-commit）**超时保留已部分渲染的 `Page`，确保 `/evaluate`、`/query`、`/diagnostics`、`/preview` 与 `GET /tabs` 立即可检查。
   - **容忍 SSE/心跳的 `wait_for_network_idle_ms`**：自动豁免 `Accept: text/event-stream` 与持续 ≥5 s 的长轮询，防止 `networkidle` 死锁；导航与建标签接口支持可选 `network_idle_max_inflight`（默认 `0`，如设为 `2` 即 `networkidle2`）。
-  - **全栈 `await_promise`（兼容别名 `awaitPromise`）与 `timeout_ms`**（`1..=120_000`，默认 `30_000`）：覆盖 `Page::evaluate_with_options`、`InstanceManager`、REST `/evaluate` 与 `/tabs/{tab_id}/evaluate`、WebSocket `page.evaluate` 与 `tab.evaluate`、CDP `Runtime.evaluate`，以及 Debug UI `/ui` REPL 中的 `Await Promise` 开关。
+  - **纯净可见文本、实时 DOM 裁决与细粒度错误码**：纯 Rust `dom_text` 从 `Page::text_content()`、REST `text` 与 MCP `fetch_page` 中剔除 `<script>`/`<style>`/`<noscript>`/`<template>`/`hidden` 与内联 `display: none`；实时 DOM 裁决准确将有效静态页（如 `example.com`）判定为 `pass` 同时保留未水合 SPA 空壳告警；提供独立错误码（`404 element_not_found`、`504 navigation_timeout`、`504 evaluate_timeout`、`504 wait_timeout`）、单层清晰超时文案及零无门控生产 `stderr` 输出。
+  - **全栈 `await_promise`（兼容别名 `awaitPromise`）与 `timeout_ms`**（`1..=120_000`，默认 `30_000`）：覆盖 `Page::evaluate_with_options`、`InstanceManager`、REST `/evaluate` 与 `/tabs/{tab_id}/evaluate`、WebSocket `page.evaluate` 与 `tab.evaluate`、CDP `Runtime.evaluate`、MCP `evaluate`，以及 Debug UI `/ui` REPL 中的 `Await Promise` 开关。
 - **完整多标签 `BrowserContext`（`SharedBrowserContext`）**：
   - 单实例内支持多标签并发运行（独立 V8 线程，`max_tabs` 默认 **32**、上限 **64**；自动创建 `tab-1` 保证 100% 向后兼容；基于 `TabInbox` 的零 CPU 空闲事件唤醒）。
   - 同实例内共享 `HttpClient`/CookieJar/代理/TLS 指纹、按 Origin 共享 `localStorage` 并实时跨标签派发 `StorageEvent`、严格按标签隔离 `sessionStorage`、按 Origin 共享原生 `IndexedDB`，以及统一多 Origin 状态导出/导入。
@@ -63,7 +66,7 @@ Chromia 由 **4 个 Crate** 构成（3 个位于主 Cargo Workspace，1 个独�
 |---|---|---|
 | [`crates/chromia`](crates/chromia) | `chromia`（lib） | 核心无头浏览器引擎：HTML5 解析器（`html5ever`）、Arena DOM / Shadow DOM / 原生 iframe 域、CSS Syntax L3 / Selectors L4 / Cascade、`BudgetedLayoutTree`（`taffy`）布局、Canvas 2D（`skia-safe` 0.99）、V8 158.1.0（默认启动快照）+ 零 JS 100% 原生 WebIDL（509 个全功能接口 + 401 个表面构造器）与零痕迹 Rust `OpState` 诊断、支持单飞合并与代际淘汰的 BoringSSL 隐身 HTTP/2 与并行异步动态脚本加载、多标签 `SharedBrowserContext`（`localStorage`/`StorageEvent`、`IndexedDB`、`BroadcastChannel`、`window.open`/`WindowProxy`）、`FsProfileStore`、贝叶斯 `FingerprintGenerator`、`EngineHandle`/`InstanceManager`/`TabHandle`（超时状态保留与 `evaluate_with_options`）、`PagePool` 与 `CdpServer`。 |
 | [`crates/chromia_server`](crates/chromia_server) | `chromia-server` | 基于 `axum` 的 HTTP REST（`/api/v1/*`，含 `/instances/{id}/tabs*`）与 WebSocket（`/ws`、`/ws/instances/{id}`，含 `tab.*`）多实例多标签控制平面，以及可选 `--features debug` 嵌入式调试台（`/ui`，含顶部多标签栏）。详见 [`crates/chromia_server/README.md`](crates/chromia_server/README.md)。 |
-| [`crates/chromia_mcp`](crates/chromia_mcp) | `chromia-mcp` | 面向 AI Agent 的 Model Context Protocol 服务，提供 `fetch_page`、`evaluate` 与 `check_protection` 工具。 |
+| [`crates/chromia_mcp`](crates/chromia_mcp) | `chromia-mcp` | 面向 AI Agent 的 Model Context Protocol 服务，基于持久化 `EngineHandle` 暴露 7 个有状态工具（`fetch_page`、`evaluate`、`check_protection`、`click`、`type`、`scroll`、`wait_for`）。 |
 | [`crates/chromia_py`](crates/chromia_py) + [`python/chromia`](python/chromia) | `chromia`（Python） | 独立 PyO3 工作区（通过 `maturin develop` 构建），暴露 `Browser`、`Page`、`Profile` 与 `Verdict`，导航期间自动释放 GIL。 |
 
 ## 快速开始
@@ -137,12 +140,12 @@ cargo run --release -p chromia_server --features debug --bin chromia-server -- \
 **多标签控制平面 API（`chromia-server`）：**
 
 - **实例创建、代理与元数据**：`POST /api/v1/instances` 支持可选 `max_tabs`（默认 `32`，上限 `64`）与 `"direct": true`（绕过服务端默认/系统代理）；`GET /health` 返回脱敏 `default_proxy`；实例信息返回 `active_tab_id` 与 `tab_count`。新建实例自动创建 `tab-1`，所有既有 `/api/v1/instances/{id}/{navigate,evaluate,query,diagnostics,preview}` 接口保持 100% 向后兼容。
-- **REST `/tabs` 与异步求值接口**：
+- **REST `/tabs`、高阶交互与异步求值接口**：
   - `GET /api/v1/instances/{id}/tabs` 与 `POST /api/v1/instances/{id}/tabs`（支持 `url`、`name`、`activate`、`timeout_ms` 与含 `network_idle_max_inflight` 的 SPA 等待选项；超限返回 `429 too_many_tabs`）
   - `GET /api/v1/instances/{id}/tabs/{tab_id}` 与 `DELETE /api/v1/instances/{id}/tabs/{tab_id}`
-  - `POST /api/v1/instances/{id}/tabs/{tab_id}/{activate,navigate,evaluate,query}`（`evaluate` 支持 `await_promise` / `awaitPromise` 与 `timeout_ms` `1..=120_000`、默认 `30_000`；导航超时保留既有或部分渲染的标签页状态）
+  - `POST /api/v1/instances/{id}/{click,type,scroll,wait_for}` 与 `POST /api/v1/instances/{id}/tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for}`（`evaluate` 支持 `await_promise` / `awaitPromise` 与 `timeout_ms` `1..=120_000`、默认 `30_000`；`click_count` `1..=3`，`type` 上限 `65_536` 字节；细粒度错误码 `404 element_not_found`、`504 navigation_timeout`、`504 evaluate_timeout`、`504 wait_timeout`；导航超时保留既有或部分渲染的标签页状态）
   - `GET /api/v1/instances/{id}/tabs/{tab_id}/{diagnostics,preview}`（`--features debug`）
-- **WebSocket JSON-RPC（`/ws` 与 `/ws/instances/{id}`）**：`page.navigate`、`page.evaluate`（支持 `await_promise`/`awaitPromise` 与 `timeout_ms`）、`page.query`、`tab.list`、`tab.create`、`tab.info`、`tab.activate`、`tab.close`、`tab.navigate`、`tab.evaluate`、`tab.query`，以及 `--features debug` 下的 `tab.diagnostics`（`debug.diagnostics` 亦支持可选 `tab_id`）。
+- **WebSocket JSON-RPC（`/ws` 与 `/ws/instances/{id}`）**：`page.navigate`、`page.evaluate`（支持 `await_promise`/`awaitPromise` 与 `timeout_ms`）、`page.query`、`page.{click,type,scroll,wait_for}`、`tab.list`、`tab.create`、`tab.info`、`tab.activate`、`tab.close`、`tab.navigate`、`tab.evaluate`、`tab.query`、`tab.{click,type,scroll,wait_for}`，以及 `--features debug` 下的 `tab.diagnostics`（`debug.diagnostics` 亦支持可选 `tab_id`）。
 - **Debug Web Inspector `/ui` 多标签栏（`--features debug`）**：顶部多标签条（`+ New Tab`、切换、关闭、`popup ← opener_tab_id` 标识），导航、JS REPL（含 `Await Promise` 开关）、控制台与异常、网络瀑布、DOM 预览与线框均按当前标签隔离呈现，存储面板统一展示共享 `BrowserContext` 状态。
 
 完整 REST、WebSocket 与 Debug Inspector 接口文档请参阅 [`crates/chromia_server/README.md`](crates/chromia_server/README.md)。
@@ -165,6 +168,8 @@ with Browser(profile=Profile.chrome()) as browser:
 ```
 
 ### 4. MCP 服务（AI Agent 接入，`chromia-mcp`）
+
+基于持久化 `EngineHandle` 提供 7 个有状态 stdio JSON-RPC 工具（`fetch_page`、`evaluate` [支持可选 `url`、`await_promise`、`timeout_ms`]、`check_protection`、`click`、`type`、`scroll`、`wait_for`），支持 Agent 连续编排 `fetch_page` → `type` → `click` → `scroll` → `wait_for` → `evaluate` 且保持零 `stderr` 杂讯：
 
 ```bash
 cargo build --release -p chromia_mcp --bin chromia-mcp
