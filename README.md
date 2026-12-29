@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License: MIT OR Apache-2.0" /></a>
-  <img src="https://img.shields.io/badge/built%20with-Rust%201.91+-orange.svg" alt="Rust" />
+  <img src="https://img.shields.io/badge/built%20with-Rust%202024%20(1.91+)-orange.svg" alt="Rust 2024 (1.91+)" />
   <img src="https://img.shields.io/badge/V8-158%20(deno__core%200.415)-blue.svg" alt="V8 158" />
   <img src="https://img.shields.io/badge/identity-Chrome%20160-4285F4.svg" alt="Chrome 160" />
   <img src="https://img.shields.io/badge/JS%20bootstrap-0%20files%20(100%25%20Rust%2FV8)-brightgreen.svg" alt="Zero JS Bootstrap" />
@@ -30,21 +30,30 @@
 
 ## Core Capabilities
 
-- **V8 158.1.0 (`deno_core` 0.415)**: Full ES2025/2026 JavaScript (including native `Temporal`), WebAssembly, JIT, and V8 startup snapshots.
-- **Zero-JS 100% Native Rust/V8 WebIDL Engine (`0` `.js` files in `crates/chromia/src/`)**: All 19 legacy JS bootstrap/humanizer files (12,979 lines) have been retired into genuine `v8::FunctionTemplate` + `v8::Signature` Rust implementations (`[native code]`, strict brand checks, cycle-free `v8::Private` slots, zero JS closures, zero `BOOTSTRAP_JS` snapshots) covering **509 full native interfaces + 401 table-driven native surface constructors + 7 legacy aliases + `NodeFilter`**: DOM/HTML/Forms/SVG/MathML/XML/CustomElements, Canvas 2D (`skia-safe` 0.99), WebGL 1/2, WebGPU, Fonts/Media/WebRTC, WebCrypto, Streams, Fetch/XHR/WebSocket/SSE/BroadcastChannel, native Rust `OpState` `IndexedDB`, `CacheStorage`, `Window`/`WindowProxy`/`Screen`/`VisualViewport`/TrustedTypes/PaymentRequest, full `Navigator`/`WorkerNavigator` ecosystem, native per-realm `Intl`/`Date` timezone/locale/setter wrappers, `Worker`/`SharedWorker`/`ServiceWorker*`, native Σ-Λ behavioral humanizer, and cycle-free native V8 `v8::Context` iframe realms.
+- **Rust 2024 Edition & V8 158.1.0 (`deno_core` 0.415)**: Workspace built on `edition = "2024"` / `resolver = "3"` (MSRV **1.91+**); full ES2025/2026 JavaScript (including native `Temporal`), WebAssembly, JIT, and **V8 158 startup snapshots enabled by default** with unified heap limits and disk caching (`CHROMIA_NO_SNAPSHOT=1` or `CHROMIA_USE_SNAPSHOT=0` to disable).
+- **Zero-JS 100% Native Rust/V8 WebIDL Engine (`0` `.js` files in `crates/chromia/src/`)**: All 19 legacy JS bootstrap/humanizer files (12,979 lines) have been retired into genuine `v8::FunctionTemplate` + `v8::Signature` Rust implementations (`[native code]`, strict brand checks, cycle-free `v8::Private` slots, zero JS closures, zero `BOOTSTRAP_JS` snapshots) covering **509 full native interfaces + 401 table-driven native surface constructors + 7 legacy aliases + `NodeFilter`**: DOM/HTML/Forms/SVG/MathML/XML/CustomElements, Canvas 2D (`skia-safe` 0.99), WebGL 1/2, WebGPU, Fonts/Media/WebRTC, WebCrypto, Streams, Fetch/XHR/WebSocket/SSE/BroadcastChannel, native Rust `OpState` `IndexedDB`, `CacheStorage`, `Window`/`WindowProxy`/`Screen`/`VisualViewport`/TrustedTypes/PaymentRequest, full `Navigator`/`WorkerNavigator` ecosystem, native per-realm `Intl`/`Date` timezone/locale/setter wrappers, `Worker`/`SharedWorker`/`ServiceWorker*`, native Σ-Λ behavioral humanizer, and cycle-free native V8 `v8::Context` iframe realms (preserving parent `HttpClient` CookieJar & proxy).
   - Measured against live `/usr/bin/google-chrome` 148: **100.0% Secure Window parity (960/960)**, **100.0% Secure Worker parity (298/298)**, and **100.0% Insecure Window parity (735/735)** with **0 `[SecureContext]` leaks and 0 shape/prototype diffs**.
-- **Parallel Async HTTP/2 Dynamic Script Loading & Single-Flight H2 Coalescing**:
+- **Zero-Footprint Stealth, Event-Loop Parity & Bounded Flex Layout**:
+  - **Zero JS-visible footprint** in both default and `--features debug` builds: zero internal globals or `Symbol.for` leaks on `window`/`globalThis`; all diagnostics and telemetry live strictly in Rust `OpState` (`InternalPageState`) and `v8::Private`, leaving `Document.prototype.cookie`, `fetch`, `XMLHttpRequest`, and `window.onerror` completely unpatched (`[native code]`).
+  - **Chrome-aligned macrotask scheduling**: `ResizeObserver`, `IntersectionObserver`, `window.postMessage`, `MessageChannel`, and deferred `<script>` events dispatch on macrotask boundaries with negative internal timer IDs immune to page `clearTimeout()` plus `focus`/`blur` deduplication, eliminating React hydration error `#327`.
+  - **`BudgetedLayoutTree` (`taffy`)**: 64-entry associative per-node measurement cache with hard step/time/depth guards eliminates exponential nested-flexbox layout stalls on deep SPA DOM trees.
+- **Parallel Async HTTP/2 Dynamic Script Loading & Single-Flight H2 Pool Resilience**:
   - Dynamically inserted `<script>` and `<link rel="stylesheet">` elements fetch concurrently over the shared HTTP/2 connection pool (**32** concurrent fetches, **512** resources/page cap), implementing WHATWG HTML §4.12.1.1 `"force async"` semantics and an insertion-order execution queue for non-async dynamic scripts under strict CSP + `nonce` enforcement.
-  - Per-`(host, port)` **single-flight HTTP/2 connect coalescing** (`net/pool.rs`) collapses concurrent cold-host subresource bursts into a single TCP+TLS+H2 handshake with cancel-safe RAII leader wakeup, letting heavy SPAs (140+ webpack chunks) hydrate cleanly (~3× faster cold load).
+  - Per-`(host, port)` **single-flight HTTP/2 connect coalescing** (`net/pool.rs`) collapses concurrent cold-host subresource bursts into a single TCP+TLS+H2 handshake with cancel-safe RAII leader wakeup, plus **generation-guarded connection eviction** on `connection reset`/`GOAWAY`/`unexpected EOF` and driver-exit auto-eviction so dead sockets never poison the pool.
+- **Resilient SPA Wait, Timeout State Preservation & Promise-Awaiting Eval**:
+  - Explicit caller navigation timeouts unclamp build-phase deadlines above the 25 s default (while still honoring explicit `CHROMIA_BUILD_BUDGET_MS`).
+  - **Pre-commit** navigation errors/timeouts preserve any previously loaded `Page` and tab metadata; **post-commit** timeouts preserve the partially rendered `Page` so `/evaluate`, `/query`, `/diagnostics`, `/preview`, and `GET /tabs` remain immediately inspectable.
+  - **SSE/heartbeat-tolerant `wait_for_network_idle_ms`** exempts `Accept: text/event-stream` and ≥5 s long-polls from deadlocking `networkidle`, with optional `network_idle_max_inflight` (`None` → `0`, e.g. `2` for `networkidle2`) on navigate/create-tab calls.
+  - **Full-stack `await_promise` (`awaitPromise` alias) + `timeout_ms`** (`1..=120_000`, default `30_000`) across `Page::evaluate_with_options`, `InstanceManager`, REST `/evaluate` & `/tabs/{tab_id}/evaluate`, WebSocket `page.evaluate` & `tab.evaluate`, CDP `Runtime.evaluate`, and the Debug UI `/ui` REPL `Await Promise` toggle.
 - **Full Multi-Tab `BrowserContext` (`SharedBrowserContext`)**:
   - Concurrent per-tab V8 threads inside each isolated browser instance (`max_tabs` default **32**, ceiling **64**; auto-created `tab-1` for 100% backward compatibility; zero-CPU-idle `TabInbox` event wake).
   - Shared `HttpClient`/CookieJar/proxy/TLS fingerprint, origin-keyed shared `localStorage` with live cross-tab `StorageEvent` fan-out, strictly per-tab `sessionStorage`, origin-keyed shared native `IndexedDB`, and unified multi-origin state export/import.
   - Same-origin cross-tab `BroadcastChannel` and native `window.open()` / `window.opener` / `WindowProxy` (`closed`, `close()`, `focus()`, `blur()`, bidirectional `postMessage()` with `event.source` identity, `targetOrigin`, `ArrayBuffer` transfer, `noopener`/`noreferrer` isolation, and named-target reuse).
 - **Chrome 160 Full-Stack Alignment**: Custom BoringSSL (`boring2`) TLS/JA4 ClientHello, HTTP/1.1 + HTTP/2 (HTTP/3 wired but disabled by default while upstream `quinn-proto` randomizes transport parameters), deterministic Chromium GREASE Client Hints (`Sec-CH-UA*`) with byte-for-byte **3-layer HTTP ↔ Window ↔ Worker parity**, plus built-in `chrome_160_{macos,windows,linux}`, `firefox_135_{macos,windows,linux}`, `pixel_9_pro_chrome_160`, and `iphone_15_pro_safari_18` presets (YAML/JSON loadable).
 - **Persistent Fingerprint Profiles & Bayesian Generator**: `ProfileConfig` and `FsProfileStore` persist cookies, `localStorage`, and native Rust `OpState` `IndexedDB` across sessions; `FingerprintGenerator` synthesizes coherent cross-layer OS, browser, GPU/WebGL, screen geometry, locale, and deterministic canvas/audio seeds.
-- **Multi-Instance Isolation, Proxy & GeoIP Auto-Alignment**: `chromia::host::InstanceManager` and `EngineHandle` provide a `Send + Sync` bridge over dedicated per-tab `!Send` V8 isolates, per-instance SOCKS5/HTTP proxy routing with credential redaction, and pre-launch GeoIP timezone/locale auto-calibration.
-- **`chromia-server` Control Plane & Opt-In Debug Web Inspector**: Versioned `/api/v1` REST API (including full `/tabs` lifecycle & per-tab page control) and `/ws` / `/ws/instances/{id}` JSON-RPC WebSocket protocol (`tab.*` + `page.*`) built on `axum` with optional Bearer authentication (`CHROMIA_API_TOKEN`), plus an opt-in `--features debug` embedded zero-CDN Web Inspector (`/ui`) featuring a multi-tab bar (`+ New Tab`, switch, close, `popup ← opener` badge) and tab-scoped console logs, JS errors, fetch waterfalls, storage, layout boxes, and sanitized DOM previews.
-- **CDP Compatibility & MCP Server**: Drop-in CDP WebSocket server (`chromia::protocol::CdpServer`) for Puppeteer/Playwright clients and a Model Context Protocol server (`chromia-mcp`) for AI agents.
+- **Multi-Instance Isolation, System/Default Proxy & GeoIP Auto-Alignment**: `chromia::host::InstanceManager` and `EngineHandle` provide a `Send + Sync` bridge over dedicated per-tab `!Send` V8 isolates (strictly isolated by default with zero implicit proxy inheritance), per-instance SOCKS5/HTTP proxy routing with credential redaction, ambient `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` + OS system proxy detection (macOS `scutil --proxy` `ExceptionsList`, Windows `ProxyOverride`), and pre-launch GeoIP timezone/locale auto-calibration.
+- **`chromia-server` Control Plane & Opt-In Debug Web Inspector**: Versioned `/api/v1` REST API (including full `/tabs` lifecycle, per-tab page control, `await_promise`/`awaitPromise`, `network_idle_max_inflight`, and per-instance `"direct": true` proxy opt-out) and `/ws` / `/ws/instances/{id}` JSON-RPC WebSocket protocol (`tab.*` + `page.*`) built on `axum` with optional Bearer authentication (`CHROMIA_API_TOKEN`), server-wide `--default-proxy` (`CHROMIA_DEFAULT_PROXY`) / `--no-system-proxy` (`CHROMIA_NO_SYSTEM_PROXY=1`), redacted `default_proxy` in `GET /health`, and an opt-in `--features debug` embedded zero-CDN Web Inspector (`/ui`) featuring a multi-tab bar, JS REPL with `Await Promise` toggle, console logs, JS errors, fetch waterfalls, storage, layout boxes, and sanitized DOM previews.
+- **CDP Compatibility & MCP Server**: Drop-in CDP WebSocket server (`chromia::protocol::CdpServer`, with `Runtime.evaluate` `awaitPromise` + `timeout` support) for Puppeteer/Playwright clients and a Model Context Protocol server (`chromia-mcp`) for AI agents.
 
 ## Workspace Architecture
 
@@ -52,7 +61,7 @@ Chromia is organized into **4 crates** (3 in the primary Cargo workspace + 1 sta
 
 | Crate / Path | Binary / Package | Purpose |
 |---|---|---|
-| [`crates/chromia`](crates/chromia) | `chromia` (lib) | Core headless engine: HTML5 parser (`html5ever`), arena DOM + Shadow DOM + native iframe realms, CSS Syntax L3 / Selectors L4 / Cascade, `taffy` layout, Canvas 2D (`skia-safe` 0.99), V8 158.1.0 + zero-JS 100%-native WebIDL (509 full interfaces + 401 surface constructors), BoringSSL stealth HTTP/2 with single-flight coalescing & parallel async dynamic script loading, multi-tab `SharedBrowserContext` (`localStorage`/`StorageEvent`, `IndexedDB`, `BroadcastChannel`, `window.open`/`WindowProxy`), `FsProfileStore`, Bayesian `FingerprintGenerator`, `EngineHandle`/`InstanceManager`/`TabHandle`, `PagePool`, and `CdpServer`. |
+| [`crates/chromia`](crates/chromia) | `chromia` (lib) | Core headless engine: HTML5 parser (`html5ever`), arena DOM + Shadow DOM + native iframe realms, CSS Syntax L3 / Selectors L4 / Cascade, `BudgetedLayoutTree` (`taffy`) layout, Canvas 2D (`skia-safe` 0.99), V8 158.1.0 (default startup snapshots) + zero-JS 100%-native WebIDL (509 full interfaces + 401 surface constructors) with zero-footprint Rust `OpState` diagnostics, BoringSSL stealth HTTP/2 with single-flight coalescing & generation-guarded pool eviction + parallel async dynamic script loading, multi-tab `SharedBrowserContext` (`localStorage`/`StorageEvent`, `IndexedDB`, `BroadcastChannel`, `window.open`/`WindowProxy`), `FsProfileStore`, Bayesian `FingerprintGenerator`, `EngineHandle`/`InstanceManager`/`TabHandle` (timeout state preservation & `evaluate_with_options`), `PagePool`, and `CdpServer`. |
 | [`crates/chromia_server`](crates/chromia_server) | `chromia-server` | `axum` HTTP REST (`/api/v1/*`, incl. `/instances/{id}/tabs*`) + WebSocket (`/ws`, `/ws/instances/{id}` with `tab.*`) multi-instance & multi-tab control plane, plus opt-in `--features debug` embedded Web Inspector (`/ui`) with multi-tab bar. See [`crates/chromia_server/README.md`](crates/chromia_server/README.md). |
 | [`crates/chromia_mcp`](crates/chromia_mcp) | `chromia-mcp` | Model Context Protocol server exposing `fetch_page`, `evaluate`, and `check_protection` tools for AI agents. |
 | [`crates/chromia_py`](crates/chromia_py) + [`python/chromia`](python/chromia) | `chromia` (Python) | Standalone PyO3 workspace (`maturin develop`) providing `Browser`, `Page`, `Profile`, and `Verdict` with GIL release during navigation. |
@@ -116,9 +125,10 @@ store.create(&cfg)?;
 # Production build (debug endpoints & UI compiled out; /health reports debug_enabled: false)
 cargo run --release -p chromia_server --bin chromia-server -- \
   --bind 127.0.0.1:8787 \
-  --data-dir ./.chromia_data
+  --data-dir ./.chromia_data \
+  --default-proxy http://127.0.0.1:7890   # optional (or --no-system-proxy / CHROMIA_NO_SYSTEM_PROXY=1)
 
-# Developer build with embedded Debug Web Inspector (incl. Multi-Tab Bar) at http://127.0.0.1:8787/ui
+# Developer build with embedded Debug Web Inspector (incl. Multi-Tab Bar & Await Promise REPL) at http://127.0.0.1:8787/ui
 cargo run --release -p chromia_server --features debug --bin chromia-server -- \
   --bind 127.0.0.1:8787 \
   --data-dir ./.chromia_data
@@ -126,14 +136,14 @@ cargo run --release -p chromia_server --features debug --bin chromia-server -- \
 
 **Multi-Tab Control Plane API (`chromia-server`):**
 
-- **Instance creation & metadata**: `POST /api/v1/instances` accepts optional `max_tabs` (default `32`, max `64`); instance views expose `active_tab_id` and `tab_count`. Every instance auto-creates `tab-1`, keeping all legacy `/api/v1/instances/{id}/{navigate,evaluate,query,diagnostics,preview}` routes 100% backward compatible.
-- **REST `/tabs` endpoints**:
-  - `GET /api/v1/instances/{id}/tabs` & `POST /api/v1/instances/{id}/tabs` (`url`, `name`, `activate`, `timeout_ms`, SPA wait options; returns `429 too_many_tabs` on cap)
+- **Instance creation, proxy & metadata**: `POST /api/v1/instances` accepts optional `max_tabs` (default `32`, max `64`) and `"direct": true` to bypass the server's default/system proxy; `GET /health` exposes redacted `default_proxy`; instance views expose `active_tab_id` and `tab_count`. Every instance auto-creates `tab-1`, keeping all legacy `/api/v1/instances/{id}/{navigate,evaluate,query,diagnostics,preview}` routes 100% backward compatible.
+- **REST `/tabs` & async eval endpoints**:
+  - `GET /api/v1/instances/{id}/tabs` & `POST /api/v1/instances/{id}/tabs` (`url`, `name`, `activate`, `timeout_ms`, SPA wait options incl. `network_idle_max_inflight`; returns `429 too_many_tabs` on cap)
   - `GET /api/v1/instances/{id}/tabs/{tab_id}` & `DELETE /api/v1/instances/{id}/tabs/{tab_id}`
-  - `POST /api/v1/instances/{id}/tabs/{tab_id}/{activate,navigate,evaluate,query}`
+  - `POST /api/v1/instances/{id}/tabs/{tab_id}/{activate,navigate,evaluate,query}` (`evaluate` accepts `await_promise` / `awaitPromise` + `timeout_ms` in `1..=120_000`, default `30_000`; navigation timeouts preserve prior or partially rendered tab state)
   - `GET /api/v1/instances/{id}/tabs/{tab_id}/{diagnostics,preview}` (`--features debug`)
-- **WebSocket JSON-RPC (`/ws` & `/ws/instances/{id}`)**: `tab.list`, `tab.create`, `tab.info`, `tab.activate`, `tab.close`, `tab.navigate`, `tab.evaluate`, `tab.query`, plus `--features debug` `tab.diagnostics` (and optional `tab_id` on `debug.diagnostics`).
-- **Debug Web Inspector `/ui` Tab Bar (`--features debug`)**: Top tab strip (`+ New Tab`, switch, close, `popup ← opener_tab_id` badge) with tab-scoped Navigate, JS REPL, Console & Errors, Network, and DOM Preview & Wireframe panels alongside unified `BrowserContext` Storage & State.
+- **WebSocket JSON-RPC (`/ws` & `/ws/instances/{id}`)**: `page.navigate`, `page.evaluate` (with `await_promise`/`awaitPromise` + `timeout_ms`), `page.query`, `tab.list`, `tab.create`, `tab.info`, `tab.activate`, `tab.close`, `tab.navigate`, `tab.evaluate`, `tab.query`, plus `--features debug` `tab.diagnostics` (and optional `tab_id` on `debug.diagnostics`).
+- **Debug Web Inspector `/ui` Tab Bar (`--features debug`)**: Top tab strip (`+ New Tab`, switch, close, `popup ← opener_tab_id` badge) with tab-scoped Navigate, JS REPL (`Await Promise` toggle), Console & Errors, Network, and DOM Preview & Wireframe panels alongside unified `BrowserContext` Storage & State.
 
 See [`crates/chromia_server/README.md`](crates/chromia_server/README.md) for the complete REST, WebSocket, and Debug Inspector reference.
 
@@ -181,14 +191,15 @@ let server = CdpServer::start_navigable(9222)?;
 
 ## Live Verification & Benchmarks
 
-### Verified Live Sites (Final Zero-JS `--release --features debug` Sweep — 7/7 Pass)
+### Verified Live Sites (Zero-JS `--release --features debug` Verification — 8/8 Pass)
 
-Verified contiguously on live endpoints with `chrome_160_windows` on the final zero-JS release binary (`0` `.js` files in `crates/chromia/src/`):
+Verified on live endpoints with `chrome_160_windows` on zero-JS release binaries (`0` `.js` files in `crates/chromia/src/`; `x.com/home`, `crates.io/crates/tokio`, and `x.com/rustlang` re-verified after Waves 1–3):
 
 | Target | Live Verification Result |
 |---|---|
-| `crates.io/crates/tokio` | **PASS** (200, 9.9s, 947 elems, 0 errors): full Ember SPA hydration (`<h1>tokio v1.55.1</h1>`), Chart.js `<canvas>` `960×404`, `21/21` fetches `200` |
-| `x.com/rustlang` | **PASS 3/3** (200, ~11.4s, 876 elems, 0 `script_errors`): full SPA bootstrap & timeline hydration (`5` `<article>` tweets, `UserByScreenName` GraphQL `200`) |
+| `x.com/home` (authenticated) | **PASS** (200, `7.49s` w/ `wait_for_selector="article"` / `15.18s` default, up to `3,334` elems & `12` live `<article>` tweets): `HomeTimeline 200`, `0` React `#327` errors, `0` `[INSTRUMENT]` logs, `0` leaked globals/symbols, `await_promise` `0.27–0.51s`, `0` H2 pool resets |
+| `crates.io/crates/tokio` | **PASS** (200, `9.34s`, `947` elems, `0` errors): full Ember SPA hydration (`<h1>tokio v1.55.1</h1>`), Chart.js `<canvas>` `960×404`, `21/21` fetches `200`; post-commit timeout preserves live tab for `/evaluate` & `/diagnostics` |
+| `x.com/rustlang` | **PASS** (200, `8.74s`, `875` elems, `0` `script_errors`): full SPA bootstrap & timeline hydration (`5` `<article>` tweets, `UserByScreenName` GraphQL `200`) |
 | **CreepJS** | **PASS** (200, 7.4s, **22/22** timed modules, `FP ID` settled): isolated per-realm `America/New_York (300)` timezone parity across Window & `SharedWorkerGlobalScope` (year-1113 LMT `-27028667038000`, zero host offset leak) |
 | **Pixelscan** | **PASS** (200, 1,456 elems, 0 errors): full landing & checkers hydrated, consistent Chrome 160 browser/TLS/timezone/hardware profile |
 | **Sannysoft** | **PASS** (**10/10** passed / 0 failed / 0 warned): Chrome 160, WebDriver & WebDriver Advanced, `window.chrome`, Permissions, 5 `PluginArray` entries, NVIDIA RTX 3060 |
@@ -201,7 +212,7 @@ The repository also retains upstream's historical 126-site anti-bot corpus and m
 
 ## Build & Test
 
-Dual-feature verification (default + `--features debug`) passes across the full offline workspace test suite (`1,318/1,318` passing, `0` clippy/rustdoc warnings, `0` `.js` files under `crates/chromia/src/`):
+Dual-feature verification (default + `--features debug`, Rust 2024 Edition, V8 158 startup snapshots enabled by default) passes across the offline workspace test matrix (`1,341+` passing checks, `0` clippy/rustdoc warnings, `0` `.js` files under `crates/chromia/src/`):
 
 ```bash
 # V8 isolates are per-thread — always run Cargo tests with --test-threads=1
