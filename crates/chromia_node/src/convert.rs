@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use chromia::host::{
     ApiHeaderMode, KeyModifier, MAX_PRESS_REPEAT, MouseButton, NetworkRulesConfig, ResourceType,
-    SelectOptionOptions, SpaWaitOptions, StealthProfile, UrlPattern, stealth::presets,
+    SelectOptionOptions, SpaWaitOptions, StealthProfile, UrlPattern, WsDirectionFilter,
+    stealth::presets,
 };
 use napi::Result;
 use napi_derive::napi;
@@ -38,7 +39,7 @@ pub struct BrowserLaunchOptions {
     pub max_tabs: Option<u32>,
     /// Resource types blocked from launch (e.g. `["image", "media", "font"]`).
     pub block_resource_types: Option<Vec<String>>,
-    /// Initial Wave A `NetworkRulesConfig` object (`capture_rules`, `policy`).
+    /// Initial `NetworkRulesConfig` object (`capture_rules`, `ws_capture_rules`, `policy`).
     pub network_rules: Option<Value>,
     /// Disable the per-instance cross-tab `SubresourceCache` (default `false`).
     pub disable_subresource_cache: Option<bool>,
@@ -202,6 +203,66 @@ pub struct WaitForResponseOpts {
     pub status: Option<u32>,
     pub tab_id: Option<String>,
     pub since_seq: Option<f64>,
+    pub timeout_ms: Option<u32>,
+}
+
+/// Filter options for `browser.capturedWsFrames`.
+#[napi(object)]
+#[derive(Debug, Default, Clone)]
+pub struct WsCapturedQueryOptions {
+    pub rule_id: Option<String>,
+    pub since_seq: Option<f64>,
+    pub tab_id: Option<String>,
+    pub ws_id: Option<f64>,
+    pub direction: Option<String>,
+    pub drain: Option<bool>,
+    pub limit: Option<u32>,
+}
+
+/// Filter options for `browser.waitForWsFrame`.
+#[napi(object)]
+#[derive(Debug, Default, Clone)]
+pub struct WaitForWsFrameOpts {
+    pub rule_id: Option<String>,
+    /// Either a plain substring string or a tagged object (`{ substring }`, `{ glob }`, `{ regex }`).
+    pub url_pattern: Option<Value>,
+    pub direction: Option<String>,
+    /// Either a plain substring string or a tagged object (`{ substring }`, `{ glob }`, `{ regex }`).
+    pub payload_pattern: Option<Value>,
+    pub tab_id: Option<String>,
+    pub since_seq: Option<f64>,
+    pub timeout_ms: Option<u32>,
+}
+
+/// Options passed to `setInputFiles`.
+#[napi(object)]
+#[derive(Debug, Default, Clone)]
+pub struct SetInputFilesOpts {
+    pub timeout_ms: Option<u32>,
+}
+
+/// Filter options for `browser.downloads`.
+#[napi(object)]
+#[derive(Debug, Default, Clone)]
+pub struct DownloadQueryOpts {
+    pub tab_id: Option<String>,
+    pub since_seq: Option<f64>,
+    /// Either a plain substring string or a tagged object (`{ substring }`, `{ glob }`, `{ regex }`).
+    pub filename_pattern: Option<Value>,
+    pub drain: Option<bool>,
+    pub limit: Option<u32>,
+}
+
+/// Filter options for `browser.waitForDownload`.
+#[napi(object)]
+#[derive(Debug, Default, Clone)]
+pub struct WaitForDownloadOpts {
+    pub tab_id: Option<String>,
+    pub since_seq: Option<f64>,
+    /// Either a plain substring string or a tagged object (`{ substring }`, `{ glob }`, `{ regex }`).
+    pub filename_pattern: Option<Value>,
+    /// Either a plain substring string or a tagged object (`{ substring }`, `{ glob }`, `{ regex }`).
+    pub url_pattern: Option<Value>,
     pub timeout_ms: Option<u32>,
 }
 
@@ -408,6 +469,18 @@ pub(crate) fn parse_url_pattern(val: Value) -> Result<UrlPattern> {
         return Ok(UrlPattern::Substring(s));
     }
     serde_json::from_value(val).map_err(|e| invalid_arg(format!("invalid urlPattern: {e}")))
+}
+
+/// Parse a [`WsDirectionFilter`] name (`"both"`, `"inbound"`, `"outbound"`).
+pub(crate) fn parse_ws_direction_filter(raw: &str) -> Result<WsDirectionFilter> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "both" => Ok(WsDirectionFilter::Both),
+        "inbound" => Ok(WsDirectionFilter::Inbound),
+        "outbound" => Ok(WsDirectionFilter::Outbound),
+        _ => Err(invalid_arg(format!(
+            "invalid WebSocket direction {raw:?}: expected 'both', 'inbound', or 'outbound'"
+        ))),
+    }
 }
 
 /// Parse optional key modifier names (`control`/`ctrl`, `shift`, `alt`/`option`, `meta`/`cmd`/`command`).

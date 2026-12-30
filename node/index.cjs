@@ -8,6 +8,9 @@ const {
   evalJson,
   normalizeUrlPattern,
   withCapture,
+  withWsCapture,
+  normalizeInputFiles,
+  normalizeFrameTarget,
 } = require('./sugar.cjs');
 
 const VERSION = '0.1.3';
@@ -101,6 +104,60 @@ function normalizeLaunchOptions(options) {
   return out;
 }
 
+class Frame {
+  constructor(nativeFrame) {
+    this._native = nativeFrame;
+  }
+
+  evaluate(js, options) {
+    return wrapAsync(() => this._native.evaluate(js, options));
+  }
+
+  evalJson(js, options) {
+    return wrapAsync(() => evalJson(this, js, options));
+  }
+
+  queryText(selector) {
+    return wrapAsync(() => this._native.queryText(selector));
+  }
+
+  queryHtml(selector) {
+    return wrapAsync(() => this._native.queryHtml(selector));
+  }
+
+  click(selector, options) {
+    return wrapAsync(() => this._native.click(selector, options));
+  }
+
+  typeText(selector, text, options) {
+    return wrapAsync(() => this._native.typeText(selector, text, options));
+  }
+
+  scroll(options) {
+    return wrapAsync(() => this._native.scroll(options));
+  }
+
+  waitFor(options) {
+    return wrapAsync(() => this._native.waitFor(options));
+  }
+
+  hover(selector, options) {
+    return wrapAsync(() => this._native.hover(selector, options));
+  }
+
+  press(key, options) {
+    return wrapAsync(() => this._native.press(key, options));
+  }
+
+  selectOption(selector, options) {
+    return wrapAsync(() => this._native.selectOption(selector, options));
+  }
+
+  setInputFiles(selector, files, options) {
+    return wrapAsync(() => this._native.setInputFiles(selector, normalizeInputFiles(files), options));
+  }
+}
+
 class Page {
   constructor(nativePage) {
     this._native = nativePage;
@@ -181,6 +238,18 @@ class Page {
   selectOption(selector, options) {
     return wrapAsync(() => this._native.selectOption(selector, options));
   }
+
+  setInputFiles(selector, files, options) {
+    return wrapAsync(() => this._native.setInputFiles(selector, normalizeInputFiles(files), options));
+  }
+
+  frames() {
+    return wrapAsync(() => this._native.frames());
+  }
+
+  frame(target) {
+    return new Frame(wrapSync(() => this._native.frame(normalizeFrameTarget(target))));
+  }
 }
 
 class Tab {
@@ -257,6 +326,18 @@ class Tab {
 
   selectOption(selector, options) {
     return wrapAsync(() => this._native.selectOption(selector, options));
+  }
+
+  setInputFiles(selector, files, options) {
+    return wrapAsync(() => this._native.setInputFiles(selector, normalizeInputFiles(files), options));
+  }
+
+  frames() {
+    return wrapAsync(() => this._native.frames());
+  }
+
+  frame(target) {
+    return new Frame(wrapSync(() => this._native.frame(normalizeFrameTarget(target))));
   }
 
   activate() {
@@ -355,6 +436,18 @@ class Browser {
     return wrapAsync(() => this._native.selectOption(selector, options));
   }
 
+  setInputFiles(selector, files, options) {
+    return wrapAsync(() => this._native.setInputFiles(selector, normalizeInputFiles(files), options));
+  }
+
+  frames() {
+    return wrapAsync(() => this._native.frames());
+  }
+
+  frame(target) {
+    return new Frame(wrapSync(() => this._native.frame(normalizeFrameTarget(target))));
+  }
+
   async newTab(options) {
     const t = await wrapAsync(() => this._native.newTab(options));
     return new Tab(t);
@@ -432,6 +525,34 @@ class Browser {
     return withCapture(this, pattern, fn, options);
   }
 
+  capturedWsFrames(options) {
+    return wrapSync(() => this._native.capturedWsFrames(options));
+  }
+
+  clearCapturedWsFrames() {
+    return wrapSync(() => this._native.clearCapturedWsFrames());
+  }
+
+  waitForWsFrame(options) {
+    return wrapAsync(() => this._native.waitForWsFrame(options));
+  }
+
+  withWsCapture(pattern, fn, options) {
+    return withWsCapture(this, pattern, fn, options);
+  }
+
+  downloads(options) {
+    return wrapSync(() => this._native.downloads(options));
+  }
+
+  clearDownloads() {
+    return wrapSync(() => this._native.clearDownloads());
+  }
+
+  waitForDownload(options) {
+    return wrapAsync(() => this._native.waitForDownload(options));
+  }
+
   request(url, options) {
     return wrapAsync(() => this._native.request(url, options));
   }
@@ -470,6 +591,7 @@ module.exports = {
   Browser,
   Tab,
   Page,
+  Frame,
   Profile,
   Verdict,
   ChromiaError,
@@ -477,8 +599,11 @@ module.exports = {
   VERSION,
   evalJson,
   withCapture,
+  withWsCapture,
   buildEvalJsonScript,
   normalizeUrlPattern,
+  normalizeInputFiles,
+  normalizeFrameTarget,
   toChromiaError,
   loadNativeBinding,
   resolvePlatformTarget,

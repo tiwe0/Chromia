@@ -9,6 +9,7 @@ pub(crate) const CODE_NAVIGATION_TIMEOUT: &str = "ERR_CHROMIA_NAVIGATION_TIMEOUT
 pub(crate) const CODE_EVALUATE_TIMEOUT: &str = "ERR_CHROMIA_EVALUATE_TIMEOUT";
 pub(crate) const CODE_WAIT_TIMEOUT: &str = "ERR_CHROMIA_WAIT_TIMEOUT";
 pub(crate) const CODE_ELEMENT_NOT_FOUND: &str = "ERR_CHROMIA_ELEMENT_NOT_FOUND";
+pub(crate) const CODE_FRAME_NOT_FOUND: &str = "ERR_CHROMIA_FRAME_NOT_FOUND";
 pub(crate) const CODE_TAB_NOT_FOUND: &str = "ERR_CHROMIA_TAB_NOT_FOUND";
 pub(crate) const CODE_INVALID_CONFIG: &str = "ERR_CHROMIA_INVALID_CONFIG";
 pub(crate) const CODE_CLOSED: &str = "ERR_CHROMIA_CLOSED";
@@ -43,6 +44,9 @@ pub(crate) fn host_err_to_napi(err: HostError) -> Error {
         HostError::WaitTimeout(msg) => coded_err(Status::GenericFailure, CODE_WAIT_TIMEOUT, &msg),
         HostError::ElementNotFound(msg) => {
             coded_err(Status::GenericFailure, CODE_ELEMENT_NOT_FOUND, &msg)
+        }
+        HostError::FrameNotFound(msg) => {
+            coded_err(Status::GenericFailure, CODE_FRAME_NOT_FOUND, &msg)
         }
         HostError::TabNotFound(id) => coded_err(
             Status::GenericFailure,
@@ -161,5 +165,17 @@ mod tests {
         assert!(!clean.contains("alice"));
         assert!(!clean.contains("s3cr3t"));
         assert!(clean.contains("socks5://***@proxy.example:1080/path"));
+    }
+
+    #[test]
+    fn maps_frame_not_found_to_typed_code() {
+        let err = host_err_to_napi(HostError::FrameNotFound(
+            "iframe matching selector '#missing' not found".to_string(),
+        ));
+        assert!(
+            err.reason.starts_with("[ERR_CHROMIA_FRAME_NOT_FOUND]"),
+            "unexpected reason: {}",
+            err.reason
+        );
     }
 }

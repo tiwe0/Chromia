@@ -16,15 +16,19 @@ use serde_json::Value;
 
 use crate::convert::{
     ApiRequestOpts, BrowserLaunchOptions, CapturedQueryOptions, ClickOpts, CookieInput,
-    DeleteCookiesFilter, EvaluateOptions, HoverOpts, NavigateOptions, NewTabOptions, PressOpts,
-    ScrollOpts, SelectOptionOpts, TypeOpts, WaitForOpts, WaitForResponseOpts, build_query_html_js,
-    build_select_option_options, build_spa_wait, parse_key_modifiers, parse_max_iterations,
-    parse_mouse_button, parse_network_rules, parse_press_repeat, parse_resource_types,
-    parse_timeout_ms, resolve_launch_profile, to_json_value, validate_press_key,
+    DeleteCookiesFilter, DownloadQueryOpts, EvaluateOptions, HoverOpts, NavigateOptions,
+    NewTabOptions, PressOpts, ScrollOpts, SelectOptionOpts, SetInputFilesOpts, TypeOpts,
+    WaitForDownloadOpts, WaitForOpts, WaitForResponseOpts, WaitForWsFrameOpts,
+    WsCapturedQueryOptions, build_query_html_js, build_select_option_options, build_spa_wait,
+    parse_key_modifiers, parse_max_iterations, parse_mouse_button, parse_network_rules,
+    parse_press_repeat, parse_resource_types, parse_timeout_ms, resolve_launch_profile,
+    to_json_value, validate_press_key,
 };
 use crate::errors::{
     CODE_TAB_NOT_FOUND, coded_err, display_to_napi, host_err_to_napi, invalid_arg,
 };
+use crate::files;
+use crate::frame::{NativeFrame, exec_list_frames, parse_frame_target};
 use crate::network;
 use crate::page::NativePage;
 use crate::runtime::{BrowserSession, LaunchConfig};
@@ -391,6 +395,38 @@ impl NativeBrowser {
         to_json_value(&res)
     }
 
+    /// Inject native WebIDL `File` / `FileList` objects into an
+    /// `<input type="file">` matching `selector` on the active tab.
+    #[napi]
+    pub async fn set_input_files(
+        &self,
+        selector: String,
+        files: Value,
+        options: Option<SetInputFilesOpts>,
+    ) -> Result<Value> {
+        files::exec_active_set_input_files(Arc::clone(&self.session), selector, files, options)
+            .await
+    }
+
+    /// Enumerate all active same-origin, nested, `srcdoc`, and cross-origin
+    /// `<iframe>` elements on the active tab.
+    #[napi]
+    pub async fn frames(&self) -> Result<Value> {
+        exec_list_frames(Arc::clone(&self.session), None).await
+    }
+
+    /// Construct a `NativeFrame` locator targeting a specific `<iframe>` on the active tab.
+    #[napi]
+    pub fn frame(&self, target: Value) -> Result<NativeFrame> {
+        self.session.ensure_open()?;
+        let parsed = parse_frame_target(target)?;
+        Ok(NativeFrame {
+            session: Arc::clone(&self.session),
+            tab_id: None,
+            target: parsed,
+        })
+    }
+
     // -----------------------------------------------------------------------
     // Multi-tab lifecycle
     // -----------------------------------------------------------------------
@@ -589,6 +625,42 @@ impl NativeBrowser {
     #[napi]
     pub async fn wait_for_response(&self, options: Option<WaitForResponseOpts>) -> Result<Value> {
         network::wait_for_response(Arc::clone(&self.session), options).await
+    }
+
+    /// Query (and optionally drain) captured WebSocket frames from the bounded ring.
+    #[napi]
+    pub fn captured_ws_frames(&self, options: Option<WsCapturedQueryOptions>) -> Result<Value> {
+        network::captured_ws_frames(&self.session, options)
+    }
+
+    /// Clear all retained captured WebSocket frames from the capture ring.
+    #[napi]
+    pub fn clear_captured_ws_frames(&self) -> Result<()> {
+        network::clear_captured_ws_frames(&self.session)
+    }
+
+    /// Await the next captured WebSocket frame matching `options`.
+    #[napi]
+    pub async fn wait_for_ws_frame(&self, options: Option<WaitForWsFrameOpts>) -> Result<Value> {
+        network::wait_for_ws_frame(Arc::clone(&self.session), options).await
+    }
+
+    /// Query (and optionally drain) captured downloads from the bounded FIFO ring.
+    #[napi]
+    pub fn downloads(&self, options: Option<DownloadQueryOpts>) -> Result<Value> {
+        files::exec_downloads(&self.session, options)
+    }
+
+    /// Clear all retained downloads and return the number of cleared entries.
+    #[napi]
+    pub fn clear_downloads(&self) -> Result<u32> {
+        files::exec_clear_downloads(&self.session)
+    }
+
+    /// Await the next captured download matching `options`.
+    #[napi]
+    pub async fn wait_for_download(&self, options: Option<WaitForDownloadOpts>) -> Result<Value> {
+        files::exec_wait_for_download(Arc::clone(&self.session), options).await
     }
 
     /// Execute a direct V8-free HTTP(S) request reusing this browser's TLS/H2

@@ -4,7 +4,10 @@
 
 use std::sync::Arc;
 
-use chromia::host::{ApiRequestOptions, CaptureQuery, NetworkRulesConfig, WaitForResponseOptions};
+use chromia::host::{
+    ApiRequestOptions, CaptureQuery, NetworkRulesConfig, WaitForResponseOptions,
+    WaitForWsFrameOptions, WsCaptureQuery,
+};
 use chromia::net::cookies::PersistedCookie;
 use chromia::profile_store::PersistedState;
 use napi::Result;
@@ -13,8 +16,8 @@ use url::Url;
 
 use crate::convert::{
     ApiRequestOpts, CapturedQueryOptions, CookieInput, DeleteCookiesFilter, WaitForResponseOpts,
-    parse_header_mode, parse_network_rules, parse_safe_u64, parse_timeout_ms, parse_url_pattern,
-    to_json_value,
+    WaitForWsFrameOpts, WsCapturedQueryOptions, parse_header_mode, parse_network_rules,
+    parse_safe_u64, parse_timeout_ms, parse_url_pattern, parse_ws_direction_filter, to_json_value,
 };
 use crate::errors::{host_err_to_napi, invalid_arg};
 use crate::runtime::BrowserSession;
@@ -102,6 +105,77 @@ pub(crate) async fn wait_for_response(
         .await
         .map_err(host_err_to_napi)?;
     to_json_value(&exchange)
+}
+
+/// Query (and optionally drain) captured WebSocket frames from the bounded ring.
+pub(crate) fn captured_ws_frames(
+    session: &BrowserSession,
+    options: Option<WsCapturedQueryOptions>,
+) -> Result<Value> {
+    session.ensure_open()?;
+    let opts = options.unwrap_or_default();
+    let direction = match opts.direction.as_deref() {
+        Some(d) => Some(parse_ws_direction_filter(d)?),
+        None => None,
+    };
+    let query = WsCaptureQuery {
+        rule_id: opts.rule_id,
+        since_seq: parse_safe_u64(opts.since_seq, "sinceSeq")?,
+        tab_id: opts.tab_id,
+        ws_id: parse_safe_u64(opts.ws_id, "wsId")?,
+        direction,
+        drain: opts.drain.unwrap_or(false),
+        limit: opts.limit.map(|v| v as usize),
+    };
+    let frames = session.handle.get_captured_ws_frames(&query);
+    to_json_value(&frames)
+}
+
+/// Clear all retained captured WebSocket frames (preserving monotonic sequence IDs).
+pub(crate) fn clear_captured_ws_frames(session: &BrowserSession) -> Result<()> {
+    session.ensure_open()?;
+    session
+        .handle
+        .network_interceptor()
+        .clear_captured_ws_frames();
+    Ok(())
+}
+
+/// Race-freely await the next captured WebSocket frame matching `options`.
+pub(crate) async fn wait_for_ws_frame(
+    session: Arc<BrowserSession>,
+    options: Option<WaitForWsFrameOpts>,
+) -> Result<Value> {
+    session.ensure_open()?;
+    let opts = options.unwrap_or_default();
+    let _ = parse_timeout_ms(opts.timeout_ms, "waitForWsFrame")?;
+    let url_pattern = match opts.url_pattern {
+        Some(v) => Some(parse_url_pattern(v)?),
+        None => None,
+    };
+    let direction = match opts.direction.as_deref() {
+        Some(d) => Some(parse_ws_direction_filter(d)?),
+        None => None,
+    };
+    let payload_pattern = match opts.payload_pattern {
+        Some(v) => Some(parse_url_pattern(v)?),
+        None => None,
+    };
+    let host_opts = WaitForWsFrameOptions {
+        rule_id: opts.rule_id,
+        url_pattern,
+        direction,
+        payload_pattern,
+        tab_id: opts.tab_id,
+        since_seq: parse_safe_u64(opts.since_seq, "sinceSeq")?,
+        timeout_ms: opts.timeout_ms.map(u64::from),
+    };
+    let frame = session
+        .handle
+        .wait_for_ws_frame(host_opts)
+        .await
+        .map_err(host_err_to_napi)?;
+    to_json_value(&frame)
 }
 
 /// Execute a direct V8-free HTTP(S) request sharing this browser's TLS/H2 stack,

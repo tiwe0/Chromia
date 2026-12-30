@@ -8,9 +8,11 @@ use serde_json::Value;
 
 use crate::convert::{
     ClickOpts, EvaluateOptions, HoverOpts, NavigateOptions, PressOpts, ScrollOpts,
-    SelectOptionOpts, TypeOpts, WaitForOpts, to_json_value,
+    SelectOptionOpts, SetInputFilesOpts, TypeOpts, WaitForOpts, to_json_value,
 };
 use crate::errors::host_err_to_napi;
+use crate::files::exec_tab_set_input_files;
+use crate::frame::{NativeFrame, exec_list_frames, parse_frame_target};
 use crate::page::NativePage;
 use crate::runtime::{
     BrowserSession, exec_tab_click, exec_tab_content, exec_tab_evaluate, exec_tab_hover,
@@ -183,6 +185,44 @@ impl NativeTab {
             options,
         )
         .await
+    }
+
+    /// Inject native WebIDL `File` / `FileList` objects into an
+    /// `<input type="file">` matching `selector` in this tab.
+    #[napi]
+    pub async fn set_input_files(
+        &self,
+        selector: String,
+        files: Value,
+        options: Option<SetInputFilesOpts>,
+    ) -> Result<Value> {
+        exec_tab_set_input_files(
+            Arc::clone(&self.session),
+            self.tab_id.clone(),
+            selector,
+            files,
+            options,
+        )
+        .await
+    }
+
+    /// Enumerate all active same-origin, nested, `srcdoc`, and cross-origin
+    /// `<iframe>` elements in this tab.
+    #[napi]
+    pub async fn frames(&self) -> Result<Value> {
+        exec_list_frames(Arc::clone(&self.session), Some(self.tab_id.clone())).await
+    }
+
+    /// Construct a `NativeFrame` locator targeting a specific `<iframe>` in this tab.
+    #[napi]
+    pub fn frame(&self, target: Value) -> Result<NativeFrame> {
+        self.session.ensure_open()?;
+        let parsed = parse_frame_target(target)?;
+        Ok(NativeFrame {
+            session: Arc::clone(&self.session),
+            tab_id: Some(self.tab_id.clone()),
+            target: parsed,
+        })
     }
 
     /// Make this tab the active tab of its parent browser instance.

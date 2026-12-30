@@ -3,6 +3,7 @@ export type ChromiaErrorCode =
   | 'ERR_CHROMIA_EVALUATE_TIMEOUT'
   | 'ERR_CHROMIA_WAIT_TIMEOUT'
   | 'ERR_CHROMIA_ELEMENT_NOT_FOUND'
+  | 'ERR_CHROMIA_FRAME_NOT_FOUND'
   | 'ERR_CHROMIA_TAB_NOT_FOUND'
   | 'ERR_CHROMIA_INVALID_CONFIG'
   | 'ERR_CHROMIA_CLOSED'
@@ -48,6 +49,9 @@ export type ResourceType =
 export type MouseButton = 'left' | 'middle' | 'right';
 export type KeyModifier = 'control' | 'ctrl' | 'shift' | 'alt' | 'option' | 'meta' | 'cmd' | 'command';
 export type ApiHeaderMode = 'fetch' | 'navigate' | 'raw';
+export type WsDirection = 'inbound' | 'outbound';
+export type WsDirectionFilter = 'both' | 'inbound' | 'outbound';
+export type WsOpcode = 'text' | 'binary' | 'close';
 
 export type UrlPattern =
   | { substring: string }
@@ -82,9 +86,34 @@ export interface NetworkPolicy {
   mock_responses?: MockResponseRule[];
 }
 
+export interface WsCaptureRule {
+  id: string;
+  url_pattern: UrlPattern;
+  direction?: WsDirectionFilter;
+  payload_pattern?: UrlPattern;
+  max_payload_bytes?: number;
+  include_binary?: boolean;
+}
+
 export interface NetworkRulesConfig {
   capture_rules?: CaptureRule[];
+  ws_capture_rules?: WsCaptureRule[];
   policy?: NetworkPolicy;
+}
+
+export interface CapturedWsFrame {
+  seq: number;
+  rule_id: string;
+  tab_id: string;
+  ws_id: number;
+  url: string;
+  direction: WsDirection;
+  opcode: WsOpcode;
+  payload_text?: string;
+  payload_base64?: string;
+  is_binary: boolean;
+  payload_truncated: boolean;
+  captured_at_ms: number;
 }
 
 export interface CapturedExchange {
@@ -414,6 +443,114 @@ export interface WithCaptureResult<T> {
   responses: CapturedExchange[];
 }
 
+export interface WsCapturedQueryOptions {
+  ruleId?: string;
+  sinceSeq?: number;
+  tabId?: string;
+  wsId?: number;
+  direction?: WsDirectionFilter;
+  drain?: boolean;
+  limit?: number;
+}
+
+export interface WaitForWsFrameOptions {
+  ruleId?: string;
+  urlPattern?: string | UrlPattern;
+  direction?: WsDirectionFilter;
+  payloadPattern?: string | UrlPattern;
+  tabId?: string;
+  sinceSeq?: number;
+  timeoutMs?: number;
+}
+
+export interface WithWsCaptureOptions {
+  ruleId?: string;
+  direction?: WsDirectionFilter;
+  payloadPattern?: string | UrlPattern;
+  maxPayloadBytes?: number;
+  includeBinary?: boolean;
+}
+
+export interface WithWsCaptureResult<T> {
+  result: T;
+  frames: CapturedWsFrame[];
+}
+
+export type InputFileObject =
+  | { name: string; mimeType?: string; content: Buffer | Uint8Array | string; contentBase64?: never }
+  | { name: string; mimeType?: string; contentBase64: string; content?: never };
+
+export type InputFile = string | InputFileObject;
+
+export interface SetInputFilesOptions {
+  timeoutMs?: number;
+}
+
+export interface SetInputFilesResult {
+  selector: string;
+  file_count: number;
+  file_names: string[];
+  total_bytes: number;
+}
+
+export interface CapturedDownload {
+  seq: number;
+  tab_id: string;
+  url: string;
+  suggested_filename: string;
+  content_type?: string;
+  status: number;
+  size_bytes: number;
+  body_base64: string;
+  truncated: boolean;
+  captured_at_ms: number;
+}
+
+export interface DownloadQueryOptions {
+  tabId?: string;
+  sinceSeq?: number;
+  filenamePattern?: string | UrlPattern;
+  drain?: boolean;
+  limit?: number;
+}
+
+export interface WaitForDownloadOptions {
+  tabId?: string;
+  sinceSeq?: number;
+  filenamePattern?: string | UrlPattern;
+  urlPattern?: string | UrlPattern;
+  timeoutMs?: number;
+}
+
+export interface FrameRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface FrameInfo {
+  frame_id: string;
+  index: number;
+  name: string | null;
+  id_attr: string | null;
+  url: string;
+  src: string | null;
+  same_origin: boolean;
+  parent_frame_id: string | null;
+  element_count: number;
+  rect: FrameRect;
+}
+
+export interface FrameTarget {
+  frameId?: string;
+  name?: string;
+  selector?: string;
+  selectorChain?: string[];
+  urlSubstring?: string;
+  index?: number;
+}
+
 export interface ApiRequestOptions {
   method?: string;
   headers?: Record<string, string>;
@@ -434,6 +571,25 @@ export interface PlatformTarget {
 
 export interface EvaluateTarget {
   evaluate(js: string, options?: EvaluateOptions): Promise<string>;
+}
+
+export class Frame implements EvaluateTarget {
+  evaluate(js: string, options?: EvaluateOptions): Promise<string>;
+  evalJson<T = unknown>(js: string, options?: EvaluateOptions): Promise<T>;
+  queryText(selector: string): Promise<string | null>;
+  queryHtml(selector: string): Promise<string | null>;
+  click(selector: string, options?: ClickOptions): Promise<ClickResult>;
+  typeText(selector: string, text: string, options?: TypeOptions): Promise<TypeResult>;
+  scroll(options?: ScrollOptions): Promise<ScrollResult>;
+  waitFor(options?: WaitForOptions): Promise<WaitForResult>;
+  hover(selector: string, options?: HoverOptions): Promise<HoverResult>;
+  press(key: string, options?: PressOptions): Promise<PressResult>;
+  selectOption(selector: string, options: SelectOptionOptions): Promise<SelectOptionResult>;
+  setInputFiles(
+    selector: string,
+    files: InputFile | InputFile[],
+    options?: SetInputFilesOptions,
+  ): Promise<SetInputFilesResult>;
 }
 
 export class Page implements EvaluateTarget {
@@ -457,6 +613,13 @@ export class Page implements EvaluateTarget {
   hover(selector: string, options?: HoverOptions): Promise<HoverResult>;
   press(key: string, options?: PressOptions): Promise<PressResult>;
   selectOption(selector: string, options: SelectOptionOptions): Promise<SelectOptionResult>;
+  setInputFiles(
+    selector: string,
+    files: InputFile | InputFile[],
+    options?: SetInputFilesOptions,
+  ): Promise<SetInputFilesResult>;
+  frames(): Promise<FrameInfo[]>;
+  frame(target: string | FrameTarget): Frame;
 }
 
 export class Tab implements EvaluateTarget, AsyncDisposable {
@@ -478,6 +641,13 @@ export class Tab implements EvaluateTarget, AsyncDisposable {
   hover(selector: string, options?: HoverOptions): Promise<HoverResult>;
   press(key: string, options?: PressOptions): Promise<PressResult>;
   selectOption(selector: string, options: SelectOptionOptions): Promise<SelectOptionResult>;
+  setInputFiles(
+    selector: string,
+    files: InputFile | InputFile[],
+    options?: SetInputFilesOptions,
+  ): Promise<SetInputFilesResult>;
+  frames(): Promise<FrameInfo[]>;
+  frame(target: string | FrameTarget): Frame;
   activate(): TabInfo;
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
@@ -505,6 +675,13 @@ export class Browser implements EvaluateTarget, AsyncDisposable {
   hover(selector: string, options?: HoverOptions): Promise<HoverResult>;
   press(key: string, options?: PressOptions): Promise<PressResult>;
   selectOption(selector: string, options: SelectOptionOptions): Promise<SelectOptionResult>;
+  setInputFiles(
+    selector: string,
+    files: InputFile | InputFile[],
+    options?: SetInputFilesOptions,
+  ): Promise<SetInputFilesResult>;
+  frames(): Promise<FrameInfo[]>;
+  frame(target: string | FrameTarget): Frame;
 
   newTab(options?: NewTabOptions): Promise<Tab>;
   tabs(): TabInfo[];
@@ -531,6 +708,17 @@ export class Browser implements EvaluateTarget, AsyncDisposable {
     fn: () => Promise<T> | T,
     options?: WithCaptureOptions,
   ): Promise<WithCaptureResult<T>>;
+  capturedWsFrames(options?: WsCapturedQueryOptions): CapturedWsFrame[];
+  clearCapturedWsFrames(): void;
+  waitForWsFrame(options?: WaitForWsFrameOptions): Promise<CapturedWsFrame>;
+  withWsCapture<T>(
+    pattern: string | UrlPattern,
+    fn: () => Promise<T> | T,
+    options?: WithWsCaptureOptions,
+  ): Promise<WithWsCaptureResult<T>>;
+  downloads(options?: DownloadQueryOptions): CapturedDownload[];
+  clearDownloads(): number;
+  waitForDownload(options?: WaitForDownloadOptions): Promise<CapturedDownload>;
   request(url: string, options?: ApiRequestOptions): Promise<ApiResponse>;
   bandwidthStats(): BandwidthSnapshot;
   resetBandwidthStats(): void;
@@ -557,8 +745,19 @@ export function withCapture<T>(
   options?: WithCaptureOptions,
 ): Promise<WithCaptureResult<T>>;
 
+export function withWsCapture<T>(
+  browser: Browser,
+  pattern: string | UrlPattern,
+  fn: () => Promise<T> | T,
+  options?: WithWsCaptureOptions,
+): Promise<WithWsCaptureResult<T>>;
+
 export function buildEvalJsonScript(js: string, options?: EvaluateOptions): string;
 export function normalizeUrlPattern(pattern: string | UrlPattern): UrlPattern;
+export function normalizeInputFiles(
+  files: InputFile | InputFile[],
+): Array<string | { name: string; mimeType?: string; contentBase64: string }>;
+export function normalizeFrameTarget(target: string | FrameTarget): FrameTarget;
 export function toChromiaError(err: unknown): ChromiaError;
 export function resolvePlatformTarget(platform?: string, arch?: string): PlatformTarget | null;
 export function loadNativeBinding(options?: {

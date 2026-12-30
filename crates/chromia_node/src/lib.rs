@@ -2,12 +2,15 @@
 //! browser engine written in Rust with BoringSSL TLS and native fingerprints
 //! (zero Chromium, zero CDP).
 //!
-//! Exposes `NativeBrowser`, `NativeTab`, `NativePage`, `presetNames`,
-//! `resolvePresetInfo`, and `version` for the `chromia-browser` npm package.
+//! Exposes `NativeBrowser`, `NativeTab`, `NativePage`, `NativeFrame`,
+//! `presetNames`, `resolvePresetInfo`, and `version` for the `chromia-browser`
+//! npm package.
 
 mod browser;
 mod convert;
 mod errors;
+mod files;
+mod frame;
 mod network;
 mod page;
 mod runtime;
@@ -20,9 +23,12 @@ use serde_json::Value;
 pub use browser::NativeBrowser;
 pub use convert::{
     ApiRequestOpts, BrowserLaunchOptions, CapturedQueryOptions, ClickOpts, CookieInput,
-    DeleteCookiesFilter, EvaluateOptions, HoverOpts, NavigateOptions, NewTabOptions, PressOpts,
-    ScrollOpts, SelectOptionOpts, TypeOpts, WaitForOpts, WaitForResponseOpts,
+    DeleteCookiesFilter, DownloadQueryOpts, EvaluateOptions, HoverOpts, NavigateOptions,
+    NewTabOptions, PressOpts, ScrollOpts, SelectOptionOpts, SetInputFilesOpts, TypeOpts,
+    WaitForDownloadOpts, WaitForOpts, WaitForResponseOpts, WaitForWsFrameOpts,
+    WsCapturedQueryOptions,
 };
+pub use frame::NativeFrame;
 pub use page::NativePage;
 pub use tab::NativeTab;
 

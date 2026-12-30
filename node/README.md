@@ -69,6 +69,35 @@ console.log('Bandwidth:', browser.bandwidthStats());
 console.log('Subresource cache:', browser.cacheStats());
 ```
 
+## WebSocket Capture (`withWsCapture`), File Uploads & Downloads, and `iframe` Targeting
+
+```js
+// Wave II — Exception-safe WebSocket bypass capture (zero JS monkey-patching)
+const { frames } = await browser.withWsCapture(
+  { glob: '*/realtime*' },
+  async () => {
+    await browser.click('#connect-ws');
+    await browser.waitForWsFrame({ direction: 'inbound', payloadPattern: 'ready', timeoutMs: 5_000 });
+  },
+  { direction: 'both' },
+);
+
+// Wave III — File uploads (local path or in-memory Buffer/Uint8Array/string/base64) & downloads
+await browser.setInputFiles('#avatar', [
+  '/tmp/photo.png',
+  { name: 'notes.txt', mimeType: 'text/plain', content: Buffer.from('hello') },
+]);
+await browser.click('#export-csv');
+const download = await browser.waitForDownload({ filenamePattern: { glob: '*.csv' }, timeoutMs: 10_000 });
+const csvBytes = Buffer.from(download.body_base64, 'base64');
+
+// Wave IV — Unified same-origin, nested, srcdoc & cross-origin <iframe> targeting
+const list = await browser.frames();
+const checkout = browser.frame({ selectorChain: ['iframe#outer', 'iframe#checkout'] });
+const total = await checkout.evalJson('document.querySelector(".total")?.textContent');
+await checkout.click('button.pay');
+```
+
 ## License & Third-Party Notices
 
 Licensed under the **MIT Non-Commercial License 1.1 (MITNC-1.1)** — see [`LICENSE`](./LICENSE).
