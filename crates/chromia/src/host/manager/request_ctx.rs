@@ -14,8 +14,9 @@ use crate::host::manager::tab_handle::TabHandle;
 use crate::host::manager::{InstanceHandle, InstanceManager};
 use crate::net::{
     ApiRequestOptions, ApiResponse, BandwidthMeter, BandwidthSnapshot, CaptureQuery,
-    CapturedExchange, HttpClient, NetworkInterceptor, NetworkRulesConfig, ResourceType,
-    SubresourceCache, SubresourceCacheStats, WaitForResponseOptions,
+    CapturedExchange, CapturedWsFrame, HttpClient, NetworkInterceptor, NetworkRulesConfig,
+    ResourceType, SubresourceCache, SubresourceCacheStats, WaitForResponseOptions,
+    WaitForWsFrameOptions, WsCaptureQuery,
 };
 
 /// Validated per-instance network instrumentation attached strictly AFTER
@@ -123,6 +124,15 @@ impl InstanceHandle {
         self.inner.context.network_interceptor().query(query)
     }
 
+    /// Query (and optionally drain) captured WebSocket frames from this
+    /// instance's bounded WebSocket capture ring.
+    pub fn get_captured_ws_frames(&self, query: &WsCaptureQuery) -> Vec<CapturedWsFrame> {
+        self.inner
+            .context
+            .network_interceptor()
+            .query_ws_frames(query)
+    }
+
     /// Await the next captured HTTP response matching `opts` on this instance,
     /// cancelling promptly with [`HostError::Cancelled`] if the instance is
     /// destroyed while waiting.
@@ -145,6 +155,31 @@ impl InstanceHandle {
             biased;
             _ = &mut shutdown_notified => Err(HostError::Cancelled),
             res = interceptor.wait_for_response(&opts) => res.map_err(HostError::from),
+        }
+    }
+
+    /// Await the next captured WebSocket frame matching `opts` on this
+    /// instance, cancelling promptly with [`HostError::Cancelled`] if the
+    /// instance is destroyed while waiting.
+    pub async fn wait_for_ws_frame(
+        &self,
+        opts: WaitForWsFrameOptions,
+    ) -> Result<CapturedWsFrame, HostError> {
+        if self.inner.shutting_down.load(Ordering::SeqCst) {
+            return Err(HostError::Cancelled);
+        }
+        let interceptor = Arc::clone(self.inner.context.network_interceptor());
+        let shutdown_notified = self.inner.shutdown_notify.notified();
+        tokio::pin!(shutdown_notified);
+        shutdown_notified.as_mut().enable();
+        if self.inner.shutting_down.load(Ordering::SeqCst) {
+            return Err(HostError::Cancelled);
+        }
+
+        tokio::select! {
+            biased;
+            _ = &mut shutdown_notified => Err(HostError::Cancelled),
+            res = interceptor.wait_for_ws_frame(&opts) => res.map_err(HostError::from),
         }
     }
 
@@ -224,6 +259,17 @@ impl InstanceManager {
             .get_captured_responses(query))
     }
 
+    /// Query (and optionally drain) captured WebSocket frames for `instance_id`.
+    pub async fn get_captured_ws_frames(
+        &self,
+        instance_id: &str,
+        query: &WsCaptureQuery,
+    ) -> Result<Vec<CapturedWsFrame>, HostError> {
+        Ok(self
+            .require_instance(instance_id)?
+            .get_captured_ws_frames(query))
+    }
+
     /// Await the next captured HTTP response matching `opts` on `instance_id`.
     pub async fn wait_for_response(
         &self,
@@ -232,6 +278,17 @@ impl InstanceManager {
     ) -> Result<CapturedExchange, HostError> {
         self.require_instance(instance_id)?
             .wait_for_response(opts)
+            .await
+    }
+
+    /// Await the next captured WebSocket frame matching `opts` on `instance_id`.
+    pub async fn wait_for_ws_frame(
+        &self,
+        instance_id: &str,
+        opts: WaitForWsFrameOptions,
+    ) -> Result<CapturedWsFrame, HostError> {
+        self.require_instance(instance_id)?
+            .wait_for_ws_frame(opts)
             .await
     }
 

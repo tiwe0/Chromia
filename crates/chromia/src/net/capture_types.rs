@@ -2,6 +2,7 @@
 //! [`super::capture`].
 
 use super::policy::{NetworkPolicy, PolicyError, UrlPattern};
+use super::ws_capture::WsCaptureRule;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -61,6 +62,8 @@ pub struct CaptureRule {
 pub struct NetworkRulesConfig {
     #[serde(default)]
     pub capture_rules: Vec<CaptureRule>,
+    #[serde(default)]
+    pub ws_capture_rules: Vec<WsCaptureRule>,
     #[serde(default)]
     pub policy: NetworkPolicy,
 }

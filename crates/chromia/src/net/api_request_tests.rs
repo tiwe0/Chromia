@@ -64,6 +64,7 @@ async fn api_request_shares_cookies_follows_redirects_and_meters_capture() {
                 capture_request_headers: false,
                 capture_request_body: false,
             }],
+            ws_capture_rules: vec![],
             policy: NetworkPolicy {
                 block_url_patterns: vec![UrlPattern::Substring("/blocked".into())],
                 mock_responses: vec![MockResponseRule {
@@ -211,6 +212,7 @@ async fn page_fetch_honors_block_mock_capture_and_zero_js_footprint() {
                 capture_request_headers: false,
                 capture_request_body: false,
             }],
+            ws_capture_rules: vec![],
             policy: NetworkPolicy {
                 block_url_patterns: vec![UrlPattern::Substring("/api/block".into())],
                 mock_responses: vec![MockResponseRule {
@@ -463,6 +465,7 @@ async fn async_xhr_and_fetch_block_resist_header_spoofing_and_direct_post_honors
     let interceptor = Arc::new(
         NetworkInterceptor::from_config(NetworkRulesConfig {
             capture_rules: vec![],
+            ws_capture_rules: vec![],
             policy: NetworkPolicy {
                 block_resource_types: vec![
                     ResourceType::Xhr,

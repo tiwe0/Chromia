@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use chromia::host::{ApiHeaderMode, MouseButton, ResourceType, SpaWaitOptions, UrlPattern};
+use chromia::host::{
+    ApiHeaderMode, MouseButton, ResourceType, SpaWaitOptions, UrlPattern, WsDirectionFilter,
+};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
@@ -228,4 +230,16 @@ pub(crate) fn parse_url_pattern(obj: &Bound<'_, PyAny>) -> PyResult<UrlPattern> 
         return Ok(UrlPattern::Substring(obj.extract::<String>()?));
     }
     deserialize_from_py(obj)
+}
+
+/// Parse a [`WsDirectionFilter`] name (`"both"`, `"inbound"`, `"outbound"`).
+pub(crate) fn parse_ws_direction_filter(raw: &str) -> PyResult<WsDirectionFilter> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "both" => Ok(WsDirectionFilter::Both),
+        "inbound" => Ok(WsDirectionFilter::Inbound),
+        "outbound" => Ok(WsDirectionFilter::Outbound),
+        _ => Err(PyValueError::new_err(format!(
+            "invalid WebSocket direction {raw:?}: expected 'both', 'inbound', or 'outbound'"
+        ))),
+    }
 }

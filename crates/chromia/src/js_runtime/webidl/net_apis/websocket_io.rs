@@ -1,6 +1,7 @@
 //! Async I/O pump (`op_ws_connect`, `op_ws_recv`, `op_ws_close`) and warm-reuse
 //! teardown for native `WebSocket`.
 
+use base64::Engine as _;
 use deno_core::v8;
 
 use super::shared::{
@@ -9,21 +10,38 @@ use super::shared::{
     get_net_op, mark_grace_settled,
 };
 use super::websocket::{WS_CLOSED, WS_CLOSING, WS_OPEN, WebSocketState};
+use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{get_prop, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 pub(super) fn close_ws_id(scope: &mut v8::PinScope, ws_id: i32) {
+    close_ws_id_with_reason(scope, ws_id, 1000, "");
+}
+
+pub(super) fn close_ws_id_with_reason(
+    scope: &mut v8::PinScope,
+    ws_id: i32,
+    code: u16,
+    reason: &str,
+) {
     if ws_id < 0 {
         return;
     }
     if let Some(reg_rc) = WebIdlStore::try_clone_module_rc::<NetApisRegistry>(scope) {
         reg_rc.borrow_mut().active_ws_ids.remove(&ws_id);
     }
-    if let Some(close_fn) = get_net_op(scope, PRIV_OP_WS_CLOSE) {
+    if let Some(close_fn) = get_net_op(scope, PRIV_OP_WS_CLOSE)
+        && let Some(reason_v) = v8_str(scope, reason)
+    {
         let global = scope.get_current_context().global(scope);
         let id_v = v8::Integer::new(scope, ws_id);
+        let code_v = v8::Integer::new_from_unsigned(scope, u32::from(code));
         v8::tc_scope!(let tc, scope);
-        let _ = close_fn.call(tc, global.into(), &[id_v.into()]);
+        let _ = close_fn.call(
+            tc,
+            global.into(),
+            &[id_v.into(), code_v.into(), reason_v.into()],
+        );
     }
 }
 
@@ -233,11 +251,12 @@ fn ws_recv_ok_cb<'s>(
     else {
         return;
     };
-    let (ws_id, origin, active) = {
+    let (ws_id, origin, binary_type, active) = {
         let st = rc.borrow();
         (
             st.ws_id,
             st.origin.clone(),
+            st.binary_type.clone(),
             st.generation == current_generation(scope) && st.ready_state == WS_OPEN,
         )
     };
@@ -245,24 +264,57 @@ fn ws_recv_ok_cb<'s>(
         return;
     }
 
-    let msg = args
-        .get(0)
-        .to_string(scope)
-        .map(|s| s.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    if msg.is_empty() {
+    let Ok(res_obj) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
+        return;
+    };
+    let closed = get_prop(scope, res_obj, "closed").is_some_and(|v| v.boolean_value(scope));
+    if closed {
+        let was_clean =
+            get_prop(scope, res_obj, "was_clean").is_some_and(|v| v.boolean_value(scope));
+        let code = get_prop(scope, res_obj, "code")
+            .and_then(|v| v.uint32_value(scope))
+            .unwrap_or(1000) as u16;
+        let reason = get_prop(scope, res_obj, "reason")
+            .and_then(|v| v.to_string(scope))
+            .map(|s| s.to_rust_string_lossy(scope))
+            .unwrap_or_default();
         {
             let mut st = rc.borrow_mut();
             st.ready_state = WS_CLOSED;
             st.ws_id = -1;
         }
-        close_ws_id(scope, ws_id);
-        fire_close_event(scope, ws_obj, true, 1000, "");
+        close_ws_id_with_reason(scope, ws_id, code, &reason);
+        fire_close_event(scope, ws_obj, was_clean, code, &reason);
         return;
     }
 
-    if msg.len() <= MAX_FRAME_BYTES
-        && let Some(dv) = v8_str(scope, &msg)
+    let is_binary = get_prop(scope, res_obj, "is_binary").is_some_and(|v| v.boolean_value(scope));
+    let data = get_prop(scope, res_obj, "data")
+        .and_then(|v| v.to_string(scope))
+        .map(|s| s.to_rust_string_lossy(scope))
+        .unwrap_or_default();
+
+    if is_binary {
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data.as_bytes())
+            && bytes.len() <= MAX_FRAME_BYTES
+        {
+            let payload_val: Option<v8::Local<v8::Value>> = if binary_type == "arraybuffer" {
+                let ab = if bytes.is_empty() {
+                    v8::ArrayBuffer::new(scope, 0)
+                } else {
+                    let backing = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+                    v8::ArrayBuffer::with_backing_store(scope, &backing)
+                };
+                Some(ab.into())
+            } else {
+                blob::new_blob(scope, bytes, String::new()).map(Into::into)
+            };
+            if let Some(dv) = payload_val {
+                fire_message_event(scope, ws_obj, "message", dv, &origin, "");
+            }
+        }
+    } else if data.len() <= MAX_FRAME_BYTES
+        && let Some(dv) = v8_str(scope, &data)
     {
         fire_message_event(scope, ws_obj, "message", dv.into(), &origin, "");
     }

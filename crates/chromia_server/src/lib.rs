@@ -180,6 +180,14 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::wait_for_response),
         )
         .route(
+            "/api/v1/instances/{id}/network/ws/captured",
+            get(routes::get_captured_ws_frames),
+        )
+        .route(
+            "/api/v1/instances/{id}/wait_for_ws_frame",
+            post(routes::wait_for_ws_frame),
+        )
+        .route(
             "/api/v1/instances/{id}/network/stats",
             get(routes::get_network_stats),
         )

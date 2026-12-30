@@ -2,8 +2,8 @@
 
 use crate::error::{ErrorDetail, redact_optional_proxy, redact_proxy_urls_in_text};
 use chromia::host::{
-    BandwidthSnapshot, CapturedExchange, InstanceInfo, NetworkRulesConfig, PageSnapshot,
-    ResourceType, SubresourceCacheStats, TabInfo,
+    BandwidthSnapshot, CapturedExchange, CapturedWsFrame, InstanceInfo, NetworkRulesConfig,
+    PageSnapshot, ResourceType, SubresourceCacheStats, TabInfo,
 };
 use chromia::net::geo_probe::GeoInfo;
 use chromia::profile_store::{PersistedState, ProfileConfig};
@@ -449,6 +449,15 @@ pub struct NetworkRulesResponse {
 pub struct CapturedResponsesList {
     pub instance_id: String,
     pub exchanges: Vec<CapturedExchange>,
+    pub total: usize,
+}
+
+/// Response body for `GET /api/v1/instances/{id}/network/ws/captured` and
+/// WebSocket `network.ws_captured`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapturedWsFramesList {
+    pub instance_id: String,
+    pub frames: Vec<CapturedWsFrame>,
     pub total: usize,
 }
 

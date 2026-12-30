@@ -299,6 +299,7 @@ async fn capture_rules_wait_for_response_and_zero_footprint_stealth() {
             capture_request_headers: true,
             capture_request_body: false,
         }],
+        ws_capture_rules: vec![],
         policy: NetworkPolicy::default(),
     });
     req.block_resource_types = vec![ResourceType::Image, ResourceType::Font];
@@ -469,6 +470,7 @@ async fn policy_blocking_allow_override_mock_responses_and_bandwidth_meter() {
             capture_request_headers: false,
             capture_request_body: false,
         }],
+        ws_capture_rules: vec![],
         policy: NetworkPolicy {
             block_resource_types: vec![ResourceType::Stylesheet],
             block_url_patterns: vec![UrlPattern::Substring("tracker".to_string())],
@@ -492,6 +494,7 @@ async fn policy_blocking_allow_override_mock_responses_and_bandwidth_meter() {
     // Invalid regex must be rejected with InvalidConfig while preserving prior rules.
     let bad_rules = NetworkRulesConfig {
         capture_rules: vec![],
+        ws_capture_rules: vec![],
         policy: NetworkPolicy {
             block_url_patterns: vec![UrlPattern::Regex("[unclosed".to_string())],
             ..Default::default()

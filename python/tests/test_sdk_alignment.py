@@ -20,7 +20,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
+import socket
+import struct
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -528,6 +531,12 @@ def test_persistent_profile_and_input_validation(local_server: _LocalFixtureServ
         with pytest.raises(ValueError):
             b1.wait_for_response(url_pattern="/api/items", timeout_ms=0)
         with pytest.raises(ValueError):
+            b1.wait_for_ws_frame(url_pattern="/ws/chat", timeout_ms=0)
+        with pytest.raises(ValueError):
+            b1.wait_for_ws_frame(url_pattern="/ws/chat", direction="sideways")
+        with pytest.raises(ValueError):
+            b1.captured_ws_frames(direction="sideways")
+        with pytest.raises(ValueError):
             b1.request(f"{base}/api/whoami", timeout_ms=0)
         with pytest.raises(ValueError):
             b1.hover("#drop", timeout_ms=0)
@@ -547,3 +556,191 @@ def test_persistent_profile_and_input_validation(local_server: _LocalFixtureServ
     with Browser(profile_id="py-sdk-profile", data_dir=data_dir) as b2:
         p2 = b2.navigate(f"{base}/app")
         assert p2.evaluate("localStorage.getItem('persisted')") == "yes-123"
+
+
+class _LocalWsEchoServer:
+    """Minimal stdlib RFC 6455 echo server (text + binary, zero third-party deps)."""
+
+    _GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+    def __init__(self) -> None:
+        self._stop = threading.Event()
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(8)
+        self._sock.settimeout(0.2)
+        self.port = self._sock.getsockname()[1]
+        self.ws_base = f"ws://127.0.0.1:{self.port}"
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    @staticmethod
+    def _recv_exact(conn: socket.socket, n: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = conn.recv(n - len(buf))
+            if not chunk:
+                raise EOFError
+            buf.extend(chunk)
+        return bytes(buf)
+
+    @staticmethod
+    def _send_frame(conn: socket.socket, opcode: int, payload: bytes) -> None:
+        header = bytearray([0x80 | opcode])
+        length = len(payload)
+        if length < 126:
+            header.append(length)
+        elif length < 65536:
+            header.append(126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(127)
+            header.extend(struct.pack("!Q", length))
+        conn.sendall(bytes(header) + payload)
+
+    def _handle(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(5.0)
+            req = b""
+            while b"\r\n\r\n" not in req and len(req) < 8192:
+                chunk = conn.recv(1024)
+                if not chunk:
+                    return
+                req += chunk
+            key = ""
+            for line in req.decode("latin1").split("\r\n"):
+                if line.lower().startswith("sec-websocket-key:"):
+                    key = line.split(":", 1)[1].strip()
+            accept = base64.b64encode(
+                hashlib.sha1((key + self._GUID).encode("ascii")).digest()
+            ).decode("ascii")
+            conn.sendall(
+                (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                ).encode("ascii")
+            )
+            while True:
+                b1, b2 = self._recv_exact(conn, 2)
+                opcode = b1 & 0x0F
+                masked = (b2 & 0x80) != 0
+                length = b2 & 0x7F
+                if length == 126:
+                    length = struct.unpack("!H", self._recv_exact(conn, 2))[0]
+                elif length == 127:
+                    length = struct.unpack("!Q", self._recv_exact(conn, 8))[0]
+                mask = self._recv_exact(conn, 4) if masked else b""
+                raw = self._recv_exact(conn, length)
+                payload = (
+                    bytes(b ^ mask[i % 4] for i, b in enumerate(raw)) if masked else raw
+                )
+                if opcode == 0x8:
+                    self._send_frame(conn, 0x8, payload)
+                    break
+                if opcode == 0x1:
+                    self._send_frame(conn, 0x1, b"echo:" + payload)
+                elif opcode == 0x2:
+                    self._send_frame(conn, 0x2, payload)
+        except (EOFError, OSError):
+            return
+        finally:
+            conn.close()
+
+    def close(self) -> None:
+        self._stop.set()
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+
+def test_ws_capture_and_wait_for_ws_frame_sync_and_async(
+    local_server: _LocalFixtureServer,
+):
+    ws_srv = _LocalWsEchoServer()
+    base = local_server.base_url
+    chat_url = f"{ws_srv.ws_base}/ws/chat"
+    try:
+        with Browser(
+            profile=Profile.chrome_160_windows(),
+            network_rules={
+                "ws_capture_rules": [
+                    {
+                        "id": "py-ws",
+                        "url_pattern": {"substring": "/ws/chat"},
+                        "direction": "both",
+                        "include_binary": True,
+                    }
+                ]
+            },
+        ) as browser:
+            browser.navigate(f"{base}/app")
+            browser.evaluate(
+                f"""new Promise((resolve) => {{
+                    const w = new WebSocket({chat_url!r});
+                    w.onopen = () => {{
+                        w.send('hello-py-ws');
+                        w.send(new Uint8Array([0, 255, 16, 171]));
+                    }};
+                    let got = 0;
+                    w.onmessage = () => {{ if (++got === 2) w.close(1000, 'ok'); }};
+                    w.onclose = () => resolve('done');
+                }})""",
+                await_promise=True,
+                timeout_ms=5000,
+            )
+            frames = browser.captured_ws_frames(rule_id="py-ws", direction="inbound", drain=True)
+            assert any(f.get("payload_text") == "echo:hello-py-ws" for f in frames)
+            assert any(
+                f.get("is_binary") is True
+                and base64.b64decode(f["payload_base64"]) == bytes([0, 255, 16, 171])
+                for f in frames
+            )
+            assert browser.captured_ws_frames(rule_id="py-ws", direction="inbound") == []
+            with pytest.raises(WaitTimeoutError):
+                browser.wait_for_ws_frame(url_pattern="/ws/never", timeout_ms=80)
+
+        async def _run_async_ws() -> None:
+            async with AsyncBrowser(profile=Profile.chrome()) as ab:
+                await ab.navigate(f"{base}/app")
+
+                async def _send_later() -> str:
+                    await asyncio.sleep(0.05)
+                    return await ab.evaluate(
+                        f"""new Promise((resolve) => {{
+                            const w = new WebSocket({chat_url!r});
+                            w.onopen = () => w.send('async-ws-ping');
+                            w.onmessage = (e) => {{ w.close(1000, 'ok'); resolve(e.data); }};
+                        }})""",
+                        await_promise=True,
+                        timeout_ms=5000,
+                    )
+
+                frame, _ = await asyncio.gather(
+                    ab.wait_for_ws_frame(
+                        url_pattern="/ws/chat",
+                        direction="inbound",
+                        payload_pattern="async-ws-ping",
+                        timeout_ms=5000,
+                    ),
+                    _send_later(),
+                )
+                assert frame["payload_text"] == "echo:async-ws-ping"
+                assert isinstance(await ab.captured_ws_frames(limit=5), list)
+
+        asyncio.run(_run_async_ws())
+    finally:
+        ws_srv.close()

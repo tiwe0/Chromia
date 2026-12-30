@@ -33,19 +33,14 @@ pub mod subresource_cache;
 pub mod tcp;
 pub mod tls;
 mod url_regex;
+pub mod ws_capture;
 
 pub use api_request::{
     ApiHeaderMode, ApiRequestError, ApiRequestOptions, ApiResponse, DEFAULT_API_REQUEST_TIMEOUT_MS,
     MAX_API_REDIRECTS, MAX_API_REQUEST_BODY_BYTES, MAX_API_REQUEST_TIMEOUT_MS,
     MAX_API_RESPONSE_BODY_BYTES,
 };
-pub use capture::{
-    CaptureError, CaptureQuery, CaptureRule, CapturedExchange, DEFAULT_CAPTURE_MAX_BODY_BYTES,
-    DEFAULT_WAIT_FOR_RESPONSE_TIMEOUT_MS, ExchangeInput, HARD_MAX_CAPTURE_BODY_BYTES,
-    MAX_CAPTURE_ENTRIES, MAX_CAPTURE_RULES, MAX_CAPTURE_TOTAL_BYTES,
-    MAX_WAIT_FOR_RESPONSE_TIMEOUT_MS, NetworkInterceptor, NetworkRulesConfig,
-    WaitForResponseOptions,
-};
+pub use capture::*;
 pub use meter::{BandwidthMeter, BandwidthSnapshot};
 pub use policy::{
     CompiledPolicy, CompiledUrlPattern, MAX_MOCK_BODY_BYTES, MAX_MOCK_RULES, MAX_POLICY_PATTERNS,
@@ -57,6 +52,7 @@ pub use subresource_cache::{
     MAX_CACHE_TTL_SECS, MAX_SUBRESOURCE_CACHE_ENTRIES, MAX_SUBRESOURCE_CACHE_ENTRY_BYTES,
     SubresourceCache, SubresourceCacheStats,
 };
+pub use ws_capture::*;
 
 use crate::stealth::StealthProfile;
 use alt_svc::AltSvcCache;

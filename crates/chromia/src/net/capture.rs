@@ -9,6 +9,10 @@
 use super::policy::{
     CompiledPolicy, CompiledUrlPattern, PolicyDecision, PolicyError, ResourceType,
 };
+use super::ws_capture::{
+    CompiledWsCaptureRule, WsCaptureStore, WsDirection, WsOpcode, compile_ws_capture_rules,
+    match_ws_rule,
+};
 use base64::Engine as _;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, RwLock};
@@ -65,6 +69,7 @@ impl CompiledCaptureRule {
 struct CompiledRules {
     raw: NetworkRulesConfig,
     capture: Vec<CompiledCaptureRule>,
+    ws_capture: Vec<CompiledWsCaptureRule>,
     policy: CompiledPolicy,
 }
 
@@ -105,12 +110,14 @@ impl CaptureRing {
     }
 }
 
-/// Thread-safe per-instance network policy evaluator, bounded response capture
-/// ring, and race-free `wait_for_response` notifier.
+/// Thread-safe per-instance network policy evaluator, bounded HTTP & WebSocket
+/// capture rings, and race-free `wait_for_response` / `wait_for_ws_frame`
+/// notifiers.
 pub struct NetworkInterceptor {
     rules: RwLock<CompiledRules>,
     ring: Mutex<CaptureRing>,
     notify: Notify,
+    pub(crate) ws_store: WsCaptureStore,
 }
 
 impl Default for NetworkInterceptor {
@@ -126,6 +133,7 @@ impl NetworkInterceptor {
             rules: RwLock::new(CompiledRules::default()),
             ring: Mutex::new(CaptureRing::default()),
             notify: Notify::new(),
+            ws_store: WsCaptureStore::new(),
         }
     }
 
@@ -136,6 +144,7 @@ impl NetworkInterceptor {
             rules: RwLock::new(compiled),
             ring: Mutex::new(CaptureRing::default()),
             notify: Notify::new(),
+            ws_store: WsCaptureStore::new(),
         })
     }
 
@@ -175,6 +184,23 @@ impl NetworkInterceptor {
         self.ring
             .lock()
             .is_ok_and(|g| !g.ephemeral_waiters.is_empty())
+    }
+
+    pub(crate) fn has_persistent_ws_rules(&self) -> bool {
+        self.rules.read().is_ok_and(|g| !g.ws_capture.is_empty())
+    }
+
+    pub(crate) fn find_matching_ws_rule(
+        &self,
+        url: &str,
+        direction: WsDirection,
+        opcode: WsOpcode,
+        payload: &[u8],
+    ) -> Option<CompiledWsCaptureRule> {
+        self.rules
+            .read()
+            .ok()
+            .and_then(|g| match_ws_rule(&g.ws_capture, url, direction, opcode, payload).cloned())
     }
 
     /// Record a completed HTTP exchange if it matches a persistent [`CaptureRule`]
@@ -517,10 +543,12 @@ fn compile_rules(cfg: &NetworkRulesConfig) -> Result<CompiledRules, PolicyError>
             capture_request_body: rule.capture_request_body,
         });
     }
+    let ws_capture = compile_ws_capture_rules(&cfg.ws_capture_rules)?;
     let policy = cfg.policy.compile()?;
     Ok(CompiledRules {
         raw: cfg.clone(),
         capture,
+        ws_capture,
         policy,
     })
 }
@@ -551,6 +579,7 @@ mod tests {
                 capture_request_body: false,
             }],
             policy: NetworkPolicy::default(),
+            ..Default::default()
         })
         .unwrap();
 

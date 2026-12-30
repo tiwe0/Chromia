@@ -7,11 +7,13 @@ use crate::AppState;
 use crate::error::ApiError;
 use crate::routes::{
     api_request_impl, clear_network_cache_impl, get_captured_responses_impl,
-    get_network_rules_impl, network_stats_impl, set_network_rules_impl, wait_for_response_impl,
+    get_captured_ws_frames_impl, get_network_rules_impl, network_stats_impl,
+    set_network_rules_impl, wait_for_response_impl, wait_for_ws_frame_impl,
 };
 use crate::ws::{parse_params, resolve_instance_id, to_json_value};
 use chromia::host::{
     ApiRequestOptions, CaptureQuery, NetworkPolicy, NetworkRulesConfig, WaitForResponseOptions,
+    WaitForWsFrameOptions, WsCaptureQuery,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -36,12 +38,13 @@ struct WsSetNetworkRulesParams {
 
 impl WsSetNetworkRulesParams {
     fn into_config(self) -> Result<NetworkRulesConfig, ApiError> {
-        let flat_present =
-            !self.flat.capture_rules.is_empty() || self.flat.policy != NetworkPolicy::default();
+        let flat_present = !self.flat.capture_rules.is_empty()
+            || !self.flat.ws_capture_rules.is_empty()
+            || self.flat.policy != NetworkPolicy::default();
         match (self.rules, flat_present) {
             (Some(_), true) => Err(ApiError::bad_request(
                 "conflicting_rules",
-                "provide either nested 'rules' or top-level 'capture_rules'/'policy', not both",
+                "provide either nested 'rules' or top-level 'capture_rules'/'ws_capture_rules'/'policy', not both",
             )),
             (Some(nested), false) => Ok(nested),
             (None, _) => Ok(self.flat),
@@ -63,6 +66,22 @@ struct WsWaitForResponseParams {
     instance_id: Option<String>,
     #[serde(flatten)]
     opts: WaitForResponseOptions,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsCapturedFramesParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(flatten)]
+    query: WsCaptureQuery,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsWaitForWsFrameParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(flatten)]
+    opts: WaitForWsFrameOptions,
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,6 +142,26 @@ pub(crate) async fn dispatch_network_method(
             .await,
         ),
 
+        "network.ws_captured" => Some(
+            async {
+                let p: WsCapturedFramesParams = parse_params(params)?;
+                let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+                let resp = get_captured_ws_frames_impl(state, &inst_id, p.query).await?;
+                to_json_value(resp)
+            }
+            .await,
+        ),
+
+        "network.wait_for_ws_frame" => Some(
+            async {
+                let p: WsWaitForWsFrameParams = parse_params(params)?;
+                let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+                let resp = wait_for_ws_frame_impl(state, &inst_id, p.opts).await?;
+                to_json_value(resp)
+            }
+            .await,
+        ),
+
         "network.stats" => Some(
             async {
                 let p: WsNetworkInstanceParams = parse_params(params)?;
@@ -160,7 +199,7 @@ pub(crate) async fn dispatch_network_method(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chromia::host::{ApiHeaderMode, ResourceType, UrlPattern};
+    use chromia::host::{ApiHeaderMode, ResourceType, UrlPattern, WsDirectionFilter};
     use serde_json::json;
 
     #[test]
@@ -241,5 +280,35 @@ mod tests {
         assert_eq!(req.opts.method, "GET");
         assert_eq!(req.opts.header_mode, ApiHeaderMode::Fetch);
         assert!(req.opts.follow_redirects);
+
+        let ws_cap: WsCapturedFramesParams = parse_params(json!({
+            "instance_id": "inst-1",
+            "rule_id": "chat",
+            "ws_id": 7,
+            "direction": "inbound",
+            "drain": true,
+            "limit": 12
+        }))
+        .unwrap();
+        assert_eq!(ws_cap.query.rule_id.as_deref(), Some("chat"));
+        assert_eq!(ws_cap.query.ws_id, Some(7));
+        assert_eq!(ws_cap.query.direction, Some(WsDirectionFilter::Inbound));
+        assert!(ws_cap.query.drain);
+        assert_eq!(ws_cap.query.limit, Some(12));
+
+        let ws_wait: WsWaitForWsFrameParams = parse_params(json!({
+            "instance_id": "inst-1",
+            "url_pattern": { "substring": "/ws/feed" },
+            "direction": "outbound",
+            "payload_pattern": { "substring": "subscribe" },
+            "timeout_ms": 4000
+        }))
+        .unwrap();
+        assert_eq!(ws_wait.opts.direction, Some(WsDirectionFilter::Outbound));
+        assert_eq!(
+            ws_wait.opts.payload_pattern,
+            Some(UrlPattern::Substring("subscribe".to_string()))
+        );
+        assert_eq!(ws_wait.opts.timeout_ms, Some(4000));
     }
 }

@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use base64::Engine as _;
 use deno_core::v8;
 
 use super::shared::{
@@ -14,7 +15,7 @@ use super::shared::{
     fire_close_event, get_event_handler, get_net_op, resolve_url_against_location,
     schedule_macrotask, set_event_handler, url_origin_string,
 };
-use super::websocket_io::{close_ws_id, start_ws_connect};
+use super::websocket_io::{close_ws_id_with_reason, start_ws_connect};
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_prop, require_construct_call, throw_dom_exception, throw_type_error,
@@ -294,8 +295,12 @@ fn ws_send<'s>(
     }
 
     let data_val = args.get(0);
-    let payload_str = match copy_buffer_source_bytes(scope, data_val, MAX_FRAME_BYTES) {
-        Ok(Some(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+    let (payload_str, is_binary) = match copy_buffer_source_bytes(scope, data_val, MAX_FRAME_BYTES)
+    {
+        Ok(Some(bytes)) => (
+            base64::engine::general_purpose::STANDARD.encode(&bytes),
+            true,
+        ),
         Err(()) => return,
         Ok(None) => {
             if let Some((bytes, _)) = blob::blob_bytes_and_type(scope, data_val) {
@@ -307,7 +312,10 @@ fn ws_send<'s>(
                     );
                     return;
                 }
-                String::from_utf8_lossy(&bytes).into_owned()
+                (
+                    base64::engine::general_purpose::STANDARD.encode(&bytes),
+                    true,
+                )
             } else {
                 let Some(s) = to_rust_string(scope, data_val) else {
                     return;
@@ -320,7 +328,7 @@ fn ws_send<'s>(
                     );
                     return;
                 }
-                s
+                (s, false)
             }
         }
     };
@@ -330,8 +338,9 @@ fn ws_send<'s>(
     {
         let global = scope.get_current_context().global(scope);
         let id_v = v8::Integer::new(scope, ws_id);
+        let bin_v = v8::Boolean::new(scope, is_binary);
         v8::tc_scope!(let tc, scope);
-        let _ = send_fn.call(tc, global.into(), &[id_v.into(), sv.into()]);
+        let _ = send_fn.call(tc, global.into(), &[id_v.into(), sv.into(), bin_v.into()]);
     }
 }
 
@@ -432,7 +441,7 @@ fn ws_close<'s>(
         st.ws_id = -1;
         id
     };
-    close_ws_id(scope, ws_id);
+    close_ws_id_with_reason(scope, ws_id, code, &reason);
 
     let code_v = v8::Integer::new_from_unsigned(scope, u32::from(code));
     let reason_v: v8::Local<v8::Value> = v8_str(scope, &reason)

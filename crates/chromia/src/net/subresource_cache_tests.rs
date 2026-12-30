@@ -512,6 +512,7 @@ async fn http_client_cache_precedence_set_cookie_split_vary_and_capture() {
                 capture_request_headers: false,
                 capture_request_body: false,
             }],
+            ws_capture_rules: vec![],
             policy: NetworkPolicy::default(),
         })
         .unwrap(),
@@ -563,6 +564,7 @@ async fn http_client_cache_precedence_set_cookie_split_vary_and_capture() {
     interceptor
         .set_rules(NetworkRulesConfig {
             capture_rules: vec![],
+            ws_capture_rules: vec![],
             policy: NetworkPolicy {
                 mock_responses: vec![MockResponseRule {
                     id: "override".into(),
@@ -587,6 +589,7 @@ async fn http_client_cache_precedence_set_cookie_split_vary_and_capture() {
     interceptor
         .set_rules(NetworkRulesConfig {
             capture_rules: vec![],
+            ws_capture_rules: vec![],
             policy: NetworkPolicy {
                 block_url_patterns: vec![UrlPattern::Substring("/bundle.js".into())],
                 ..Default::default()

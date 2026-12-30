@@ -8,13 +8,15 @@
 use crate::AppState;
 use crate::error::{ApiError, ApiJson, ApiQuery};
 use crate::types::{
-    CapturedResponsesList, ClearNetworkCacheResponse, NetworkRulesResponse, NetworkStatsResponse,
+    CapturedResponsesList, CapturedWsFramesList, ClearNetworkCacheResponse, NetworkRulesResponse,
+    NetworkStatsResponse,
 };
 use axum::Json;
 use axum::extract::{Path, State};
 use chromia::host::{
-    CaptureQuery, CapturedExchange, MAX_WAIT_FOR_RESPONSE_TIMEOUT_MS, NetworkRulesConfig,
-    WaitForResponseOptions,
+    CaptureQuery, CapturedExchange, CapturedWsFrame, MAX_WAIT_FOR_RESPONSE_TIMEOUT_MS,
+    MAX_WAIT_FOR_WS_FRAME_TIMEOUT_MS, NetworkRulesConfig, WaitForResponseOptions,
+    WaitForWsFrameOptions, WsCaptureQuery,
 };
 
 fn normalize_optional_id(val: Option<String>) -> Option<String> {
@@ -41,6 +43,24 @@ pub(crate) fn validate_wait_for_response_options(
         Some(ms) if ms > MAX_WAIT_FOR_RESPONSE_TIMEOUT_MS => Err(ApiError::bad_request(
             "invalid_timeout_ms",
             format!("timeout_ms must not exceed {MAX_WAIT_FOR_RESPONSE_TIMEOUT_MS}"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn validate_wait_for_ws_frame_options(
+    opts: &mut WaitForWsFrameOptions,
+) -> Result<(), ApiError> {
+    opts.rule_id = normalize_optional_id(opts.rule_id.take());
+    opts.tab_id = normalize_optional_id(opts.tab_id.take());
+    match opts.timeout_ms {
+        Some(0) => Err(ApiError::bad_request(
+            "invalid_timeout_ms",
+            "timeout_ms must be greater than 0",
+        )),
+        Some(ms) if ms > MAX_WAIT_FOR_WS_FRAME_TIMEOUT_MS => Err(ApiError::bad_request(
+            "invalid_timeout_ms",
+            format!("timeout_ms must not exceed {MAX_WAIT_FOR_WS_FRAME_TIMEOUT_MS}"),
         )),
         _ => Ok(()),
     }
@@ -105,6 +125,36 @@ pub async fn wait_for_response_impl(
     validate_wait_for_response_options(&mut opts)?;
     let exchange = state.instances.wait_for_response(id, opts).await?;
     Ok(exchange)
+}
+
+/// Shared implementation for querying (and optionally draining) captured
+/// WebSocket frames from an instance's bounded WebSocket capture ring.
+pub async fn get_captured_ws_frames_impl(
+    state: &AppState,
+    id: &str,
+    mut query: WsCaptureQuery,
+) -> Result<CapturedWsFramesList, ApiError> {
+    query.rule_id = normalize_optional_id(query.rule_id.take());
+    query.tab_id = normalize_optional_id(query.tab_id.take());
+    let frames = state.instances.get_captured_ws_frames(id, &query).await?;
+    let total = frames.len();
+    Ok(CapturedWsFramesList {
+        instance_id: id.to_string(),
+        frames,
+        total,
+    })
+}
+
+/// Shared implementation for awaiting the next matching WebSocket frame on an
+/// instance (race-free against concurrent traffic, cancels on instance destroy).
+pub async fn wait_for_ws_frame_impl(
+    state: &AppState,
+    id: &str,
+    mut opts: WaitForWsFrameOptions,
+) -> Result<CapturedWsFrame, ApiError> {
+    validate_wait_for_ws_frame_options(&mut opts)?;
+    let frame = state.instances.wait_for_ws_frame(id, opts).await?;
+    Ok(frame)
 }
 
 /// Shared implementation for snapshotting an instance's cumulative bandwidth
@@ -178,6 +228,26 @@ pub async fn wait_for_response(
     Ok(Json(resp))
 }
 
+/// `GET /api/v1/instances/{id}/network/ws/captured`
+pub async fn get_captured_ws_frames(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ApiQuery(query): ApiQuery<WsCaptureQuery>,
+) -> Result<Json<CapturedWsFramesList>, ApiError> {
+    let resp = get_captured_ws_frames_impl(&state, &id, query).await?;
+    Ok(Json(resp))
+}
+
+/// `POST /api/v1/instances/{id}/wait_for_ws_frame`
+pub async fn wait_for_ws_frame(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ApiJson(opts): ApiJson<WaitForWsFrameOptions>,
+) -> Result<Json<CapturedWsFrame>, ApiError> {
+    let resp = wait_for_ws_frame_impl(&state, &id, opts).await?;
+    Ok(Json(resp))
+}
+
 /// `GET /api/v1/instances/{id}/network/stats`
 pub async fn get_network_stats(
     State(state): State<AppState>,
@@ -229,6 +299,41 @@ mod tests {
         };
         assert_eq!(
             validate_wait_for_response_options(&mut huge_timeout)
+                .unwrap_err()
+                .code(),
+            "invalid_timeout_ms"
+        );
+    }
+
+    #[test]
+    fn wait_for_ws_frame_validation_normalizes_ids_and_bounds_timeout() {
+        let mut ok_opts = WaitForWsFrameOptions {
+            rule_id: Some("  ws-chat ".to_string()),
+            tab_id: Some("   ".to_string()),
+            timeout_ms: Some(MAX_WAIT_FOR_WS_FRAME_TIMEOUT_MS),
+            ..WaitForWsFrameOptions::default()
+        };
+        validate_wait_for_ws_frame_options(&mut ok_opts).unwrap();
+        assert_eq!(ok_opts.rule_id.as_deref(), Some("ws-chat"));
+        assert_eq!(ok_opts.tab_id, None);
+
+        let mut zero_timeout = WaitForWsFrameOptions {
+            timeout_ms: Some(0),
+            ..WaitForWsFrameOptions::default()
+        };
+        assert_eq!(
+            validate_wait_for_ws_frame_options(&mut zero_timeout)
+                .unwrap_err()
+                .code(),
+            "invalid_timeout_ms"
+        );
+
+        let mut huge_timeout = WaitForWsFrameOptions {
+            timeout_ms: Some(MAX_WAIT_FOR_WS_FRAME_TIMEOUT_MS + 1),
+            ..WaitForWsFrameOptions::default()
+        };
+        assert_eq!(
+            validate_wait_for_ws_frame_options(&mut huge_timeout)
                 .unwrap_err()
                 .code(),
             "invalid_timeout_ms"

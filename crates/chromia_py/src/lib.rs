@@ -7,6 +7,7 @@
 //! via `py.detach(...)`.
 
 mod browser;
+mod browser_network;
 mod convert;
 mod errors;
 mod page;

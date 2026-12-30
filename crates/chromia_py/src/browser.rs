@@ -6,17 +6,17 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chromia::host::{
-    ApiRequestOptions, CaptureQuery, ClickOptions, CreateTabRequest, HoverOptions,
-    NetworkRulesConfig, PressOptions, ScrollOptions, TypeOptions, WaitForOptions,
-    WaitForResponseOptions, stealth::presets,
+    ClickOptions, CreateTabRequest, HoverOptions, NetworkRulesConfig, PressOptions, ScrollOptions,
+    TypeOptions, WaitForOptions, stealth::presets,
 };
 use chromia::profile_store::PersistedState;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+use crate::browser_network;
 use crate::convert::{
-    build_spa_wait, deserialize_from_py, parse_header_mode, parse_mouse_button,
-    parse_resource_types, parse_timeout_ms, parse_url_pattern, serialize_to_py,
+    build_spa_wait, deserialize_from_py, parse_mouse_button, parse_resource_types,
+    parse_timeout_ms, serialize_to_py,
 };
 use crate::errors::{TabNotFoundError, display_to_chromia_err, host_err_to_py};
 use crate::page::Page;
@@ -514,23 +514,17 @@ impl Browser {
     }
 
     // -----------------------------------------------------------------------
-    // Wave A network interception, direct APIRequestContext & C1 cache
+    // Wave A / Wave II network interception, direct APIRequestContext & C1 cache
     // -----------------------------------------------------------------------
 
     /// Atomically validate and replace this browser's network capture and policy rules.
     fn set_network_rules(&self, py: Python<'_>, rules: &Bound<'_, PyAny>) -> PyResult<()> {
-        self.session.ensure_open()?;
-        let cfg: NetworkRulesConfig = deserialize_from_py(rules)?;
-        let handle = Arc::clone(&self.session.handle);
-        py.detach(move || handle.set_network_rules(cfg))
-            .map_err(host_err_to_py)
+        browser_network::set_network_rules(&self.session, py, rules)
     }
 
     /// Return the currently active network capture and policy rules as a dict.
     fn network_rules(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.session.ensure_open()?;
-        let cfg = self.session.handle.network_rules();
-        serialize_to_py(py, &cfg)
+        browser_network::network_rules(&self.session, py)
     }
 
     /// Query (and optionally drain) captured HTTP responses from the bounded capture ring.
@@ -544,17 +538,15 @@ impl Browser {
         drain: bool,
         limit: Option<usize>,
     ) -> PyResult<Py<PyAny>> {
-        self.session.ensure_open()?;
-        let query = CaptureQuery {
+        browser_network::captured_responses(
+            &self.session,
+            py,
             rule_id,
             since_seq,
             tab_id,
             drain,
             limit,
-        };
-        let handle = Arc::clone(&self.session.handle);
-        let items = py.detach(move || handle.get_captured_responses(&query));
-        serialize_to_py(py, &items)
+        )
     }
 
     /// Await the next captured HTTP response matching the given filter options.
@@ -570,27 +562,69 @@ impl Browser {
         since_seq: Option<u64>,
         timeout_ms: Option<u64>,
     ) -> PyResult<Py<PyAny>> {
-        self.session.ensure_open()?;
-        let _ = parse_timeout_ms(timeout_ms, "wait_for_response")?;
-        let parsed_pattern = match url_pattern {
-            Some(obj) => Some(parse_url_pattern(obj)?),
-            None => None,
-        };
-        let opts = WaitForResponseOptions {
+        browser_network::wait_for_response(
+            &self.session,
+            py,
             rule_id,
-            url_pattern: parsed_pattern,
-            methods: methods.unwrap_or_default(),
+            url_pattern,
+            methods,
             status,
             tab_id,
             since_seq,
             timeout_ms,
-        };
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let exchange = py
-            .detach(move || rt.block_on(handle.wait_for_response(opts)))
-            .map_err(host_err_to_py)?;
-        serialize_to_py(py, &exchange)
+        )
+    }
+
+    /// Query (and optionally drain) captured WebSocket frames from the bounded capture ring.
+    #[pyo3(signature = (*, rule_id=None, since_seq=None, tab_id=None, ws_id=None, direction=None, drain=false, limit=None))]
+    fn captured_ws_frames(
+        &self,
+        py: Python<'_>,
+        rule_id: Option<String>,
+        since_seq: Option<u64>,
+        tab_id: Option<String>,
+        ws_id: Option<u64>,
+        direction: Option<String>,
+        drain: bool,
+        limit: Option<usize>,
+    ) -> PyResult<Py<PyAny>> {
+        browser_network::captured_ws_frames(
+            &self.session,
+            py,
+            rule_id,
+            since_seq,
+            tab_id,
+            ws_id,
+            direction,
+            drain,
+            limit,
+        )
+    }
+
+    /// Await the next captured WebSocket frame matching the given filter options.
+    #[pyo3(signature = (*, rule_id=None, url_pattern=None, direction=None, payload_pattern=None, tab_id=None, since_seq=None, timeout_ms=None))]
+    fn wait_for_ws_frame(
+        &self,
+        py: Python<'_>,
+        rule_id: Option<String>,
+        url_pattern: Option<&Bound<'_, PyAny>>,
+        direction: Option<String>,
+        payload_pattern: Option<&Bound<'_, PyAny>>,
+        tab_id: Option<String>,
+        since_seq: Option<u64>,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        browser_network::wait_for_ws_frame(
+            &self.session,
+            py,
+            rule_id,
+            url_pattern,
+            direction,
+            payload_pattern,
+            tab_id,
+            since_seq,
+            timeout_ms,
+        )
     }
 
     /// Execute a direct V8-free HTTP(S) request reusing this browser's TLS/H2
@@ -609,49 +643,34 @@ impl Browser {
         follow_redirects: bool,
         timeout_ms: Option<u64>,
     ) -> PyResult<Py<PyAny>> {
-        self.session.ensure_open()?;
-        let _ = parse_timeout_ms(timeout_ms, "request")?;
-        let mode = parse_header_mode(header_mode)?;
-        let opts = ApiRequestOptions {
-            method: method.to_string(),
-            url: url.to_string(),
-            headers: headers.unwrap_or_default(),
+        browser_network::request(
+            &self.session,
+            py,
+            url,
+            method,
+            headers,
             body,
             body_base64,
-            header_mode: mode,
+            header_mode,
             referer,
             follow_redirects,
             timeout_ms,
-        };
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let resp = py
-            .detach(move || rt.block_on(handle.api_request(opts)))
-            .map_err(host_err_to_py)?;
-        serialize_to_py(py, &resp)
+        )
     }
 
     /// Snapshot cumulative network bandwidth and request counters as a dict.
     fn bandwidth_stats(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.session.ensure_open()?;
-        let snap = self.session.handle.bandwidth_stats();
-        serialize_to_py(py, &snap)
+        browser_network::bandwidth_stats(&self.session, py)
     }
 
     /// Snapshot per-instance static subresource cache metrics, or `None` if disabled.
     fn subresource_cache_stats(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.session.ensure_open()?;
-        match self.session.handle.subresource_cache_stats() {
-            Some(stats) => serialize_to_py(py, &stats),
-            None => Ok(py.None()),
-        }
+        browser_network::subresource_cache_stats(&self.session, py)
     }
 
     /// Purge all cached static subresources for this browser instance.
     fn clear_subresource_cache(&self) -> PyResult<()> {
-        self.session.ensure_open()?;
-        self.session.handle.clear_subresource_cache();
-        Ok(())
+        browser_network::clear_subresource_cache(&self.session)
     }
 
     // -----------------------------------------------------------------------

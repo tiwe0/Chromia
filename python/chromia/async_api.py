@@ -383,6 +383,42 @@ class AsyncBrowser(_AsyncDomMixin):
             since_seq=since_seq, timeout_ms=timeout_ms,
         )
 
+    async def captured_ws_frames(
+        self,
+        *,
+        rule_id: Optional[str] = None,
+        since_seq: Optional[int] = None,
+        tab_id: Optional[str] = None,
+        ws_id: Optional[int] = None,
+        direction: Optional[str] = None,
+        drain: bool = False,
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        b = await self._ensure_open()
+        return await _run(
+            b.captured_ws_frames, rule_id=rule_id, since_seq=since_seq,
+            tab_id=tab_id, ws_id=ws_id, direction=direction,
+            drain=drain, limit=limit,
+        )
+
+    async def wait_for_ws_frame(
+        self,
+        *,
+        rule_id: Optional[str] = None,
+        url_pattern: Optional[Union[str, Dict[str, str]]] = None,
+        direction: Optional[str] = None,
+        payload_pattern: Optional[Union[str, Dict[str, str]]] = None,
+        tab_id: Optional[str] = None,
+        since_seq: Optional[int] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        b = await self._ensure_open()
+        return await _run(
+            b.wait_for_ws_frame, rule_id=rule_id, url_pattern=url_pattern,
+            direction=direction, payload_pattern=payload_pattern,
+            tab_id=tab_id, since_seq=since_seq, timeout_ms=timeout_ms,
+        )
+
     async def request(
         self,
         url: str,

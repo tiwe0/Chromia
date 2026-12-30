@@ -38,4 +38,6 @@ mod timeout_tests;
 mod wave3_tests;
 mod wave_a_fixture;
 mod wave_a_tests;
+mod ws_capture_fixture;
+mod ws_capture_tests;
 mod ws_tests;

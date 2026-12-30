@@ -442,6 +442,28 @@ class Browser:
         since_seq: Optional[int] = None,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]: ...
+    def captured_ws_frames(
+        self,
+        *,
+        rule_id: Optional[str] = None,
+        since_seq: Optional[int] = None,
+        tab_id: Optional[str] = None,
+        ws_id: Optional[int] = None,
+        direction: Optional[str] = None,
+        drain: bool = False,
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]: ...
+    def wait_for_ws_frame(
+        self,
+        *,
+        rule_id: Optional[str] = None,
+        url_pattern: Optional[Union[str, Dict[str, str]]] = None,
+        direction: Optional[str] = None,
+        payload_pattern: Optional[Union[str, Dict[str, str]]] = None,
+        tab_id: Optional[str] = None,
+        since_seq: Optional[int] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
     def request(
         self,
         url: str,

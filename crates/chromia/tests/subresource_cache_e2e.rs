@@ -332,6 +332,7 @@ async fn cross_tab_static_and_dynamic_cache_hits_isolation_and_stealth() {
             capture_request_headers: false,
             capture_request_body: false,
         }],
+        ws_capture_rules: vec![],
         policy: NetworkPolicy::default(),
     });
     mgr.create_instance(req_a).await.expect("create inst A");
@@ -528,6 +529,7 @@ async fn hot_block_policy_overrides_cache_and_clear_cache_forces_refetch() {
         id,
         NetworkRulesConfig {
             capture_rules: vec![],
+            ws_capture_rules: vec![],
             policy: NetworkPolicy {
                 block_url_patterns: vec![
                     UrlPattern::Substring("/static-bundle.js".to_string()),
