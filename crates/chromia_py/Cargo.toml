@@ -14,7 +14,9 @@ name = "chromia_py"
 version = "0.1.3"
 edition = "2024"
 rust-version = "1.91"
-license-file = "../../LICENSE"
+# `publish = false`: PEP 639 wheel license metadata (`license = "LicenseRef-MITNC-1.1"`,
+# `license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]`) lives in root `pyproject.toml`;
+# maturin rejects `../` `license-file` paths resolving outside this standalone workspace root.
 authors = ["Yury Fedoseev"]
 repository = "https://github.com/tiwe0/Chromia"
 description = "Python bindings (PyO3) for Chromia — a stealth headless browser in Rust for web scraping & AI agents: native fingerprint + BoringSSL TLS, no Chromium/CDP; a camoufox alternative"
