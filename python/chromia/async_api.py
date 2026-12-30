@@ -1,0 +1,430 @@
+"""Asyncio wrappers (`AsyncBrowser`, `AsyncTab`, `AsyncPage`) for Chromia.
+
+Uses `asyncio.get_running_loop().run_in_executor` with `functools.partial` for
+full Python 3.8+ compatibility. Because the compiled Rust extension releases
+the GIL around every blocking engine call, concurrent coroutines (for example,
+`wait_for_response` alongside `navigate`, or multi-tab crawls) execute in true
+parallel without blocking the event loop.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+from types import TracebackType
+from typing import Any, Callable, Dict, List, Optional, Sequence, Type, TypeVar, Union
+
+from ._native import Browser, ChromiaError, Page, Profile, Tab, TabInfo
+
+_T = TypeVar("_T")
+
+
+async def _run(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, functools.partial(fn, *args, **kwargs))
+
+
+class _AsyncDomMixin:
+    """Shared async DOM interaction methods for `AsyncPage`, `AsyncTab`, and `AsyncBrowser`."""
+
+    async def _dom_target(self) -> Any:
+        raise NotImplementedError
+
+    async def evaluate(
+        self, js: str, *, await_promise: bool = False, timeout_ms: Optional[int] = None
+    ) -> str:
+        target = await self._dom_target()
+        return await _run(target.evaluate, js, await_promise=await_promise, timeout_ms=timeout_ms)
+
+    async def query_text(self, selector: str) -> Optional[str]:
+        return await _run((await self._dom_target()).query_text, selector)
+
+    async def click(
+        self,
+        selector: str,
+        *,
+        button: str = "left",
+        click_count: int = 1,
+        humanize: bool = True,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        target = await self._dom_target()
+        return await _run(
+            target.click, selector, button=button, click_count=click_count,
+            humanize=humanize, timeout_ms=timeout_ms,
+        )
+
+    async def type_text(
+        self,
+        selector: str,
+        text: str,
+        *,
+        clear: bool = False,
+        press_enter: bool = False,
+        humanize: bool = True,
+        wpm: Optional[float] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        target = await self._dom_target()
+        return await _run(
+            target.type_text, selector, text, clear=clear, press_enter=press_enter,
+            humanize=humanize, wpm=wpm, timeout_ms=timeout_ms,
+        )
+
+    async def type(
+        self,
+        selector: str,
+        text: str,
+        *,
+        clear: bool = False,
+        press_enter: bool = False,
+        humanize: bool = True,
+        wpm: Optional[float] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        return await self.type_text(
+            selector, text, clear=clear, press_enter=press_enter,
+            humanize=humanize, wpm=wpm, timeout_ms=timeout_ms,
+        )
+
+    async def scroll(
+        self,
+        *,
+        selector: Optional[str] = None,
+        delta_x: float = 0.0,
+        delta_y: float = 0.0,
+        to_top: bool = False,
+        to_bottom: bool = False,
+        humanize: bool = True,
+    ) -> Dict[str, Any]:
+        target = await self._dom_target()
+        return await _run(
+            target.scroll, selector=selector, delta_x=delta_x, delta_y=delta_y,
+            to_top=to_top, to_bottom=to_bottom, humanize=humanize,
+        )
+
+    async def wait_for(
+        self,
+        *,
+        selector: Optional[str] = None,
+        function: Optional[str] = None,
+        network_idle_ms: Optional[int] = None,
+        network_idle_max_inflight: Optional[int] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        target = await self._dom_target()
+        return await _run(
+            target.wait_for, selector=selector, function=function,
+            network_idle_ms=network_idle_ms,
+            network_idle_max_inflight=network_idle_max_inflight, timeout_ms=timeout_ms,
+        )
+
+
+class AsyncPage(_AsyncDomMixin):
+    """Async wrapper over a rendered `Page` bound to a live tab."""
+
+    def __init__(self, native: Page) -> None:
+        self._native = native
+
+    async def _dom_target(self) -> Page:
+        return self._native
+
+    @property
+    def url(self) -> str:
+        return self._native.url
+
+    @property
+    def title(self) -> str:
+        return self._native.title
+
+    @property
+    def html(self) -> str:
+        return self._native.html
+
+    @property
+    def text(self) -> str:
+        return self._native.text
+
+    @property
+    def verdict(self) -> str:
+        return self._native.verdict
+
+    @property
+    def is_challenge(self) -> bool:
+        return self._native.is_challenge
+
+    @property
+    def tab_id(self) -> str:
+        return self._native.tab_id
+
+    def __repr__(self) -> str:
+        return f"AsyncPage({self._native!r})"
+
+
+class AsyncTab(_AsyncDomMixin):
+    """Async wrapper over a single `Tab` inside an `AsyncBrowser`."""
+
+    def __init__(self, native: Tab) -> None:
+        self._native = native
+
+    async def _dom_target(self) -> Tab:
+        return self._native
+
+    @property
+    def tab_id(self) -> str:
+        return self._native.tab_id
+
+    async def info(self) -> TabInfo:
+        return await _run(self._native.info)
+
+    async def navigate(
+        self,
+        url: str,
+        max_iterations: int = 5,
+        *,
+        timeout_ms: Optional[int] = None,
+        wait_for_selector: Optional[str] = None,
+        wait_for_function: Optional[str] = None,
+        wait_for_network_idle_ms: Optional[int] = None,
+        network_idle_max_inflight: Optional[int] = None,
+    ) -> AsyncPage:
+        page = await _run(
+            self._native.navigate, url, max_iterations, timeout_ms=timeout_ms,
+            wait_for_selector=wait_for_selector, wait_for_function=wait_for_function,
+            wait_for_network_idle_ms=wait_for_network_idle_ms,
+            network_idle_max_inflight=network_idle_max_inflight,
+        )
+        return AsyncPage(page)
+
+    async def snapshot(self) -> AsyncPage:
+        return AsyncPage(await _run(self._native.snapshot))
+
+    async def activate(self) -> TabInfo:
+        return await _run(self._native.activate)
+
+    async def close(self) -> None:
+        await _run(self._native.close)
+
+    def __repr__(self) -> str:
+        return f"AsyncTab({self._native!r})"
+
+
+class AsyncBrowser(_AsyncDomMixin):
+    """Asyncio-native stealth browser supporting `async with AsyncBrowser(...) as b:`."""
+
+    def __init__(
+        self,
+        profile: Optional[Profile] = None,
+        *,
+        proxy: Optional[str] = None,
+        align_geo: bool = False,
+        profile_id: Optional[str] = None,
+        data_dir: Optional[str] = None,
+        max_tabs: int = 32,
+        block_resource_types: Optional[Sequence[str]] = None,
+        network_rules: Optional[Dict[str, Any]] = None,
+        disable_subresource_cache: bool = False,
+    ) -> None:
+        self._init_kwargs: Dict[str, Any] = {
+            "profile": profile, "proxy": proxy, "align_geo": align_geo,
+            "profile_id": profile_id, "data_dir": data_dir, "max_tabs": max_tabs,
+            "block_resource_types": block_resource_types, "network_rules": network_rules,
+            "disable_subresource_cache": disable_subresource_cache,
+        }
+        self._native: Optional[Browser] = None
+        self._closed: bool = False
+        self._lock: Optional[asyncio.Lock] = None
+
+    @classmethod
+    async def launch(cls, *args: Any, **kwargs: Any) -> AsyncBrowser:
+        """Create and eagerly start an `AsyncBrowser` off the event-loop thread."""
+        browser = cls(*args, **kwargs)
+        await browser._ensure_open()
+        return browser
+
+    async def _dom_target(self) -> Browser:
+        return await self._ensure_open()
+
+    async def _ensure_open(self) -> Browser:
+        if self._closed:
+            raise ChromiaError("browser is closed")
+        if self._native is not None:
+            return self._native
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        async with self._lock:
+            if self._closed:
+                raise ChromiaError("browser is closed")
+            if self._native is None:
+                self._native = await _run(Browser, **self._init_kwargs)
+            return self._native
+
+    async def __aenter__(self) -> AsyncBrowser:
+        await self._ensure_open()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc: Optional[BaseException],
+        tb: Optional[TracebackType],
+    ) -> None:
+        await self.close(save_state=False)
+
+    async def navigate(
+        self,
+        url: str,
+        max_iterations: int = 5,
+        *,
+        timeout_ms: Optional[int] = None,
+        wait_for_selector: Optional[str] = None,
+        wait_for_function: Optional[str] = None,
+        wait_for_network_idle_ms: Optional[int] = None,
+        network_idle_max_inflight: Optional[int] = None,
+    ) -> AsyncPage:
+        b = await self._ensure_open()
+        page = await _run(
+            b.navigate, url, max_iterations, timeout_ms=timeout_ms,
+            wait_for_selector=wait_for_selector, wait_for_function=wait_for_function,
+            wait_for_network_idle_ms=wait_for_network_idle_ms,
+            network_idle_max_inflight=network_idle_max_inflight,
+        )
+        return AsyncPage(page)
+
+    async def new_tab(
+        self,
+        url: Optional[str] = None,
+        *,
+        name: Optional[str] = None,
+        activate: bool = True,
+        max_iterations: int = 5,
+        timeout_ms: Optional[int] = None,
+        wait_for_selector: Optional[str] = None,
+        wait_for_function: Optional[str] = None,
+        wait_for_network_idle_ms: Optional[int] = None,
+        network_idle_max_inflight: Optional[int] = None,
+    ) -> AsyncTab:
+        b = await self._ensure_open()
+        tab = await _run(
+            b.new_tab, url, name=name, activate=activate, max_iterations=max_iterations,
+            timeout_ms=timeout_ms, wait_for_selector=wait_for_selector,
+            wait_for_function=wait_for_function,
+            wait_for_network_idle_ms=wait_for_network_idle_ms,
+            network_idle_max_inflight=network_idle_max_inflight,
+        )
+        return AsyncTab(tab)
+
+    async def tabs(self) -> List[TabInfo]:
+        return await _run((await self._ensure_open()).tabs)
+
+    async def tab(self, tab_id: str) -> AsyncTab:
+        return AsyncTab(await _run((await self._ensure_open()).tab, tab_id))
+
+    async def active_tab(self) -> AsyncTab:
+        return AsyncTab(await _run((await self._ensure_open()).active_tab))
+
+    async def activate_tab(self, tab_id: str) -> TabInfo:
+        return await _run((await self._ensure_open()).activate_tab, tab_id)
+
+    async def close_tab(self, tab_id: str) -> None:
+        await _run((await self._ensure_open()).close_tab, tab_id)
+
+    async def set_network_rules(self, rules: Dict[str, Any]) -> None:
+        await _run((await self._ensure_open()).set_network_rules, rules)
+
+    async def network_rules(self) -> Dict[str, Any]:
+        return await _run((await self._ensure_open()).network_rules)
+
+    async def captured_responses(
+        self,
+        *,
+        rule_id: Optional[str] = None,
+        since_seq: Optional[int] = None,
+        tab_id: Optional[str] = None,
+        drain: bool = False,
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        b = await self._ensure_open()
+        return await _run(
+            b.captured_responses, rule_id=rule_id, since_seq=since_seq,
+            tab_id=tab_id, drain=drain, limit=limit,
+        )
+
+    async def wait_for_response(
+        self,
+        *,
+        rule_id: Optional[str] = None,
+        url_pattern: Optional[Union[str, Dict[str, str]]] = None,
+        methods: Optional[Sequence[str]] = None,
+        status: Optional[int] = None,
+        tab_id: Optional[str] = None,
+        since_seq: Optional[int] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        b = await self._ensure_open()
+        return await _run(
+            b.wait_for_response, rule_id=rule_id, url_pattern=url_pattern,
+            methods=methods, status=status, tab_id=tab_id,
+            since_seq=since_seq, timeout_ms=timeout_ms,
+        )
+
+    async def request(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        headers: Optional[Dict[str, str]] = None,
+        body: Optional[str] = None,
+        body_base64: Optional[str] = None,
+        header_mode: str = "fetch",
+        referer: Optional[str] = None,
+        follow_redirects: bool = True,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        b = await self._ensure_open()
+        return await _run(
+            b.request, url, method=method, headers=headers, body=body,
+            body_base64=body_base64, header_mode=header_mode, referer=referer,
+            follow_redirects=follow_redirects, timeout_ms=timeout_ms,
+        )
+
+    async def bandwidth_stats(self) -> Dict[str, Any]:
+        return await _run((await self._ensure_open()).bandwidth_stats)
+
+    async def subresource_cache_stats(self) -> Optional[Dict[str, Any]]:
+        return await _run((await self._ensure_open()).subresource_cache_stats)
+
+    async def clear_subresource_cache(self) -> None:
+        await _run((await self._ensure_open()).clear_subresource_cache)
+
+    async def export_state(self) -> str:
+        return await _run((await self._ensure_open()).export_state)
+
+    async def import_state(self, state_json: str) -> None:
+        await _run((await self._ensure_open()).import_state, state_json)
+
+    async def save_state(self) -> None:
+        await _run((await self._ensure_open()).save_state)
+
+    async def info(self) -> Dict[str, Any]:
+        return await _run((await self._ensure_open()).info)
+
+    async def _close_locked(self, save_state: bool) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        native = self._native
+        self._native = None
+        if native is not None:
+            await _run(native.close, save_state)
+
+    async def close(self, save_state: bool = False) -> None:
+        if self._lock is not None:
+            async with self._lock:
+                await self._close_locked(save_state)
+        else:
+            await self._close_locked(save_state)
+
+    def __repr__(self) -> str:
+        state = "closed" if self._closed else ("open" if self._native is not None else "pending")
+        return f"AsyncBrowser(state={state!r})"

@@ -49,6 +49,7 @@ docs/benchmarks/runs/
 docs/handoffs/
 
 # Python bindings build artifacts
+/crates/chromia_py/target/
 /dist/
 __pycache__/
 *.py[cod]

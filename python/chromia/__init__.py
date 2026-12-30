@@ -12,12 +12,43 @@ stack and a native fingerprint — no Chromium, no CDP driver.
             print(page.evaluate("navigator.userAgent"))
 """
 
+from __future__ import annotations
+
 from enum import Enum
 
-from ._native import Browser, Page, Profile
+from ._native import (
+    Browser,
+    ChromiaError,
+    ElementNotFoundError,
+    EvaluateTimeoutError,
+    NavigationTimeoutError,
+    Page,
+    Profile,
+    Tab,
+    TabInfo,
+    TabNotFoundError,
+    WaitTimeoutError,
+)
+from .async_api import AsyncBrowser, AsyncPage, AsyncTab
 
-__all__ = ["Browser", "Page", "Profile", "Verdict"]
-__version__ = "0.1.0"
+__all__ = [
+    "AsyncBrowser",
+    "AsyncPage",
+    "AsyncTab",
+    "Browser",
+    "ChromiaError",
+    "ElementNotFoundError",
+    "EvaluateTimeoutError",
+    "NavigationTimeoutError",
+    "Page",
+    "Profile",
+    "Tab",
+    "TabInfo",
+    "TabNotFoundError",
+    "Verdict",
+    "WaitTimeoutError",
+]
+__version__ = "0.1.3"
 
 
 class Verdict(str, Enum):

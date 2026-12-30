@@ -41,7 +41,16 @@
   - Dynamically inserted `<script>` and `<link rel="stylesheet">` elements fetch concurrently over the shared HTTP/2 connection pool (**32** concurrent fetches, **512** resources/page cap), implementing WHATWG HTML §4.12.1.1 `"force async"` semantics and an insertion-order execution queue for non-async dynamic scripts under strict CSP + `nonce` enforcement.
   - Per-`(host, port)` **single-flight HTTP/2 connect coalescing** (`net/pool.rs`) collapses concurrent cold-host subresource bursts into a single TCP+TLS+H2 handshake with cancel-safe RAII leader wakeup, plus **generation-guarded connection eviction** on `connection reset`/`GOAWAY`/`unexpected EOF` and driver-exit auto-eviction so dead sockets never poison the pool.
 - **High-Level Native Σ-Λ Interaction API (`click`, `type`, `scroll`, `wait_for`)**:
-  - Pure-Rust V8 action drivers (`Page::{click, type_text, scroll, wait_for}`, `InstanceManager`/`InstanceHandle`/`TabHandle`, REST, WebSocket, and MCP) emitting `isTrusted === true` events with Sigma-Lognormal mouse trajectories, CMU+Buffalo bigram keystroke pacing (`MAX_TYPE_TEXT_LEN = 65_536`), React controlled-input native value setter, inertia-curved wheel/scroll steps, cyclic-label/disabled-control/runaway-listener guards, and zero JS-visible leaks.
+  - Pure-Rust V8 action drivers (`Page::{click, type_text, scroll, wait_for}`, `InstanceManager`/`InstanceHandle`/`TabHandle`, REST, WebSocket, Python SDK, and MCP) emitting `isTrusted === true` events with Sigma-Lognormal mouse trajectories, CMU+Buffalo bigram keystroke pacing (`MAX_TYPE_TEXT_LEN = 65_536`), React controlled-input native value setter, inertia-curved wheel/scroll steps, cyclic-label/disabled-control/runaway-listener guards, and zero JS-visible leaks.
+- **Wave A — Zero-Footprint Network Capture, `wait_for_response`, V8-Free `APIRequestContext`, Resource Blocking/Mock & `BandwidthMeter`**:
+  - Pure-Rust `NetworkInterceptor` + lock-free `BandwidthMeter` running strictly inside `HttpClient` / `SharedBrowserContext` / `fetch_ext` (**0 JS globals, 0 JS monkey-patches, 0 sensitive header/body logging**):
+    - **Response Capture & Race-Free `wait_for_response`**: bounded FIFO `CaptureRing` (`128` entries / `32 MiB`, `16 MiB` body ceiling), linear-time Thompson NFA `url_regex.rs` (`Substring`/`Glob`/`Regex`), RAII ephemeral waiters, and prompt cancellation on `destroy_instance`.
+    - **Resource Blocking & Synthetic Mocks (`NetworkPolicy`)**: `block_resource_types` (`document`/`script`/`stylesheet`/`image`/`media`/`font`/`fetch`/`xhr`/`other`), `block_url_patterns`, `allow_url_patterns` (always overrides blocks), and `mock_responses` (pre-decode base64 bounds).
+    - **V8-Free `APIRequestContext` (`POST /api/v1/instances/{id}/request`, WS `http.request`, Python `browser.request()`)**: reuses the instance's BoringSSL TLS/H2 pool, proxy + bypass rules, and shared `CookieJar` (syncing non-HttpOnly `Set-Cookie` to open tabs while isolating `HttpOnly`, sanitizing `Authorization`/`Proxy-Authorization`/`Cookie` cross-origin and `Referer`/`Origin` on HTTPS→HTTP downgrades).
+- **C1 — Per-Instance Cross-Tab Immutable `SubresourceCache`**:
+  - Pure-Rust O(1) intrusive LRU cache (`64 MiB` total / `4 MiB` entry / `4,096` entries, enabled by default per instance with `disable_subresource_cache: true` opt-out; strictly isolated per `SharedBrowserContext`, never shared across instances/profiles).
+  - Strict RFC 9111 cacheability (`GET` + `200` + `{Script, Stylesheet, Font, Image}` only; quote-aware `immutable`/`max-age` capped at 24h; rejects `no-store`/`no-cache`/`max-age=0`/`Set-Cookie`/`Vary: *|Cookie|Authorization`) and strict `NetworkPolicy → SubresourceCache → Network` precedence (`DELETE /api/v1/instances/{id}/network/cache`, WS `network.clear_cache`, `subresource_cache` in `GET /network/stats`).
+  - Measured on live 2-tab authenticated `x.com/home`: **`−80.7%` bandwidth** (`14.92 MiB → 2.89 MiB`), **`94.8%` subresource hit rate** (`164` hits), and **`−49.9%` latency** (`9.01s → 4.52s`, **2.0× faster**).
 - **Resilient SPA Wait, Clean Text/Verdict, Timeout State Preservation & Promise-Awaiting Eval**:
   - Explicit caller navigation timeouts unclamp build-phase deadlines above the 25 s default (while still honoring explicit `CHROMIA_BUILD_BUDGET_MS`).
   - **Pre-commit** navigation errors/timeouts preserve any previously loaded `Page` and tab metadata; **post-commit** timeouts preserve the partially rendered `Page` so `/evaluate`, `/query`, `/diagnostics`, `/preview`, and `GET /tabs` remain immediately inspectable.
@@ -67,7 +76,7 @@ Chromia is organized into **4 crates** (3 in the primary Cargo workspace + 1 sta
 | [`crates/chromia`](crates/chromia) | `chromia` (lib) | Core headless engine: HTML5 parser (`html5ever`), arena DOM + Shadow DOM + native iframe realms, CSS Syntax L3 / Selectors L4 / Cascade, `BudgetedLayoutTree` (`taffy`) layout, Canvas 2D (`skia-safe` 0.99), V8 158.1.0 (default startup snapshots) + zero-JS 100%-native WebIDL (509 full interfaces + 401 surface constructors) with zero-footprint Rust `OpState` diagnostics, BoringSSL stealth HTTP/2 with single-flight coalescing & generation-guarded pool eviction + parallel async dynamic script loading, multi-tab `SharedBrowserContext` (`localStorage`/`StorageEvent`, `IndexedDB`, `BroadcastChannel`, `window.open`/`WindowProxy`), `FsProfileStore`, Bayesian `FingerprintGenerator`, `EngineHandle`/`InstanceManager`/`TabHandle` (timeout state preservation & `evaluate_with_options`), `PagePool`, and `CdpServer`. |
 | [`crates/chromia_server`](crates/chromia_server) | `chromia-server` | `axum` HTTP REST (`/api/v1/*`, incl. `/instances/{id}/tabs*`) + WebSocket (`/ws`, `/ws/instances/{id}` with `tab.*`) multi-instance & multi-tab control plane, plus opt-in `--features debug` embedded Web Inspector (`/ui`) with multi-tab bar. See [`crates/chromia_server/README.md`](crates/chromia_server/README.md). |
 | [`crates/chromia_mcp`](crates/chromia_mcp) | `chromia-mcp` | Model Context Protocol server exposing 7 stateful tools (`fetch_page`, `evaluate`, `check_protection`, `click`, `type`, `scroll`, `wait_for`) on a persistent `EngineHandle` for AI agents. |
-| [`crates/chromia_py`](crates/chromia_py) + [`python/chromia`](python/chromia) | `chromia` (Python) | Standalone PyO3 workspace (`maturin develop`) providing `Browser`, `Page`, `Profile`, and `Verdict` with GIL release during navigation. |
+| [`crates/chromia_py`](crates/chromia_py) + [`python/chromia`](python/chromia) | `chromia` (Python) | Standalone PyO3 workspace (`abi3-py38`, `maturin develop`) providing sync `Browser`/`Tab`/`TabInfo`/`Page`/`Profile`/`Verdict`, Python 3.8+ `AsyncBrowser`/`AsyncTab`/`AsyncPage`, PEP 561 `_native.pyi` stubs, typed exceptions, Wave A network capture/blocking/mock/`request()`, C1 `SubresourceCache`, and Scrapy middleware example with GIL release (`py.detach`). |
 
 ## Quick Start
 
@@ -139,18 +148,21 @@ cargo run --release -p chromia_server --features debug --bin chromia-server -- \
 
 **Multi-Tab Control Plane API (`chromia-server`):**
 
-- **Instance creation, proxy & metadata**: `POST /api/v1/instances` accepts optional `max_tabs` (default `32`, max `64`) and `"direct": true` to bypass the server's default/system proxy; `GET /health` exposes redacted `default_proxy`; instance views expose `active_tab_id` and `tab_count`. Every instance auto-creates `tab-1`, keeping all legacy `/api/v1/instances/{id}/{navigate,evaluate,query,diagnostics,preview}` routes 100% backward compatible.
-- **REST `/tabs`, interaction & async eval endpoints**:
+- **Instance creation, proxy & metadata**: `POST /api/v1/instances` accepts optional `max_tabs` (default `32`, max `64`), `"direct": true`, `network_rules`, `block_resource_types`, and `disable_subresource_cache`; `GET /health` exposes redacted `default_proxy`; instance views expose `active_tab_id`, `tab_count`, and live `bandwidth`. Every instance auto-creates `tab-1`, keeping all legacy `/api/v1/instances/{id}/{navigate,evaluate,query,diagnostics,preview}` routes 100% backward compatible.
+- **REST `/tabs`, interaction, Wave A network, C1 cache & async eval endpoints**:
   - `GET /api/v1/instances/{id}/tabs` & `POST /api/v1/instances/{id}/tabs` (`url`, `name`, `activate`, `timeout_ms`, SPA wait options incl. `network_idle_max_inflight`; returns `429 too_many_tabs` on cap)
   - `GET /api/v1/instances/{id}/tabs/{tab_id}` & `DELETE /api/v1/instances/{id}/tabs/{tab_id}`
   - `POST /api/v1/instances/{id}/{click,type,scroll,wait_for}` & `POST /api/v1/instances/{id}/tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for}` (`evaluate` accepts `await_promise` / `awaitPromise` + `timeout_ms` in `1..=120_000`, default `30_000`; `click_count` `1..=3`, `type` max `65_536` bytes; typed errors `404 element_not_found`, `504 navigation_timeout`, `504 evaluate_timeout`, `504 wait_timeout`; navigation timeouts preserve prior or partially rendered tab state)
+  - `GET`/`PUT /api/v1/instances/{id}/network/rules`, `GET /api/v1/instances/{id}/network/captured`, `POST /api/v1/instances/{id}/wait_for_response`, `POST /api/v1/instances/{id}/request`, `GET /api/v1/instances/{id}/network/stats`, and `DELETE /api/v1/instances/{id}/network/cache`
   - `GET /api/v1/instances/{id}/tabs/{tab_id}/{diagnostics,preview}` (`--features debug`)
-- **WebSocket JSON-RPC (`/ws` & `/ws/instances/{id}`)**: `page.navigate`, `page.evaluate` (with `await_promise`/`awaitPromise` + `timeout_ms`), `page.query`, `page.{click,type,scroll,wait_for}`, `tab.list`, `tab.create`, `tab.info`, `tab.activate`, `tab.close`, `tab.navigate`, `tab.evaluate`, `tab.query`, `tab.{click,type,scroll,wait_for}`, plus `--features debug` `tab.diagnostics` (and optional `tab_id` on `debug.diagnostics`).
+- **WebSocket JSON-RPC (`/ws` & `/ws/instances/{id}`)**: `page.navigate`, `page.evaluate` (with `await_promise`/`awaitPromise` + `timeout_ms`), `page.query`, `page.{click,type,scroll,wait_for}`, `tab.list`, `tab.create`, `tab.info`, `tab.activate`, `tab.close`, `tab.navigate`, `tab.evaluate`, `tab.query`, `tab.{click,type,scroll,wait_for}`, `network.{set_rules,get_rules,captured,wait_for_response,stats,clear_cache}`, `http.request`, plus `--features debug` `tab.diagnostics` (and optional `tab_id` on `debug.diagnostics`).
 - **Debug Web Inspector `/ui` Tab Bar (`--features debug`)**: Top tab strip (`+ New Tab`, switch, close, `popup ← opener_tab_id` badge) with tab-scoped Navigate, JS REPL (`Await Promise` toggle), Console & Errors, Network, and DOM Preview & Wireframe panels alongside unified `BrowserContext` Storage & State.
 
 See [`crates/chromia_server/README.md`](crates/chromia_server/README.md) for the complete REST, WebSocket, and Debug Inspector reference.
 
-### 3. Python Bindings (Build from Source)
+### 3. Python Bindings (`chromia` — Sync, Asyncio & Scrapy, Build from Source)
+
+Full feature parity with the Rust engine (`Browser`, `Tab`, `TabInfo`, `Page`, `AsyncBrowser`, `AsyncTab`, `AsyncPage`, PEP 561 `_native.pyi` stubs, typed exceptions, multi-tab `BrowserContext`, native Σ-Λ actions, Wave A capture/blocking/mock/`request()`, and C1 `SubresourceCache`, Python 3.8+ `abi3-py38`):
 
 ```bash
 # Build & install into your active virtualenv via maturin
@@ -158,14 +170,24 @@ maturin develop --release -m crates/chromia_py/Cargo.toml
 ```
 
 ```python
-from chromia import Browser, Profile, Verdict
+import asyncio
+from chromia import AsyncBrowser, Profile, Verdict
 
-with Browser(profile=Profile.chrome()) as browser:
-    page = browser.navigate("https://example.com")
-    print(page.title, len(page.html), page.verdict)
-    if page.verdict == Verdict.PASS:
-        print(page.evaluate("navigator.userAgent"))
+async def main():
+    async with AsyncBrowser(
+        profile=Profile.chrome_160_windows(),
+        block_resource_types=["image", "media", "font"],
+    ) as browser:
+        page = await browser.navigate("https://example.com", timeout_ms=30_000)
+        if page.verdict == Verdict.PASS:
+            print(page.title, await page.evaluate("navigator.userAgent"))
+        api = await browser.request("https://crates.io/api/v1/crates/tokio")
+        print(api["status"], await browser.bandwidth_stats())
+
+asyncio.run(main())
 ```
+
+See [`python/README.md`](python/README.md), [`python/examples/async_crawler.py`](python/examples/async_crawler.py), and [`python/examples/scrapy_middleware.py`](python/examples/scrapy_middleware.py).
 
 ### 4. MCP Server for AI Agents (`chromia-mcp`)
 

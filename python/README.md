@@ -1,45 +1,103 @@
-# Chromia (Python) — `chromia` on PyPI
+# Chromia (Python) — `chromia`
 
-**A stealth headless browser engine, in Rust, with Python bindings.** A real
-HTML/CSS/DOM/JavaScript browser built from scratch — own BoringSSL TLS stack,
-native fingerprint, V8 JavaScript — with **no Chromium, no CDP driver, no
-Selenium** underneath. Built for scraping, archival, and AI-agent web access
-against modern anti-bot stacks (Cloudflare, Akamai, AWS WAF, DataDome).
+**A Rust-native stealth headless browser engine with Python bindings.** Real
+HTML5/CSS/DOM/Layout, BoringSSL TLS/JA4, V8 158 with 100% native Rust/V8 WebIDL,
+multi-tab `BrowserContext`, Wave A network capture & V8-free `request()`, C1
+per-instance cross-tab immutable `SubresourceCache`, and Python 3.8+ `asyncio`
+wrappers — with **no Chromium process and no CDP driver underneath**.
 
 ```bash
-pip install chromia
+# Build & install from source via maturin
+maturin develop --release -m crates/chromia_py/Cargo.toml
 ```
+
+## Sync Quickstart (`Browser`, `Tab`, `Page`)
 
 ```python
 from chromia import Browser, Profile, Verdict
 
-with Browser(profile=Profile.chrome()) as b:
-    page = b.navigate("https://example.com")
-    print(page.title, len(page.html), page.verdict)
-    if page.verdict == Verdict.PASS:           # challenge pages return HTTP 200 —
-        print(page.evaluate("navigator.userAgent"))   # trust the verdict, not status
-        print(page.query_text("h1"))
+with Browser(
+    profile=Profile.chrome_160_windows(),
+    block_resource_types=["image", "media", "font"],
+) as browser:
+    browser.set_network_rules(
+        {
+            "capture_rules": [
+                {
+                    "id": "items-api",
+                    "url_pattern": {"substring": "/api/items"},
+                    "content_types": ["application/json"],
+                }
+            ],
+            "policy": {"block_resource_types": ["image", "media", "font"]},
+        }
+    )
+
+    page = browser.navigate(
+        "https://example.com",
+        timeout_ms=30_000,
+        wait_for_selector="h1",
+    )
+    if page.verdict == Verdict.PASS:
+        print(page.title, page.query_text("h1"))
+        print(page.evaluate("Promise.resolve(navigator.userAgent)", await_promise=True))
+
+    # Native Σ-Λ actions (emit isTrusted === true events)
+    # page.type_text("input[name=q]", "rust", clear=True, press_enter=True)
+    # page.click("button[type=submit]")
+    # page.scroll(delta_y=600.0)
+    # page.wait_for(selector=".results", timeout_ms=5_000)
+
+    # V8-free direct HTTP request reusing the live BoringSSL TLS/H2 + proxy + CookieJar
+    api = browser.request("https://crates.io/api/v1/crates/tokio")
+    print(api["status"], browser.bandwidth_stats(), browser.subresource_cache_stats())
 ```
 
-## API
+## Asyncio API (`AsyncBrowser`, `AsyncTab`, `AsyncPage` — Python 3.8+)
 
-| | |
+Every native Rust call releases the Python GIL (`py.detach`), so `AsyncBrowser`
+runs concurrent navigations, `wait_for_response`, and multi-tab crawls cleanly
+via `loop.run_in_executor`:
+
+```python
+import asyncio
+from chromia import AsyncBrowser, Profile
+
+async def main() -> None:
+    async with AsyncBrowser(
+        profile=Profile.chrome(),
+        block_resource_types=["image", "media", "font"],
+    ) as browser:
+        page = await browser.navigate("https://example.com", timeout_ms=30_000)
+        tab2 = await browser.new_tab("https://example.com")  # reuses SubresourceCache
+        print(page.title, tab2.tab_id, await browser.subresource_cache_stats())
+
+asyncio.run(main())
+```
+
+See [`python/examples/async_crawler.py`](examples/async_crawler.py) and
+[`python/examples/scrapy_middleware.py`](examples/scrapy_middleware.py) for
+production crawler and Scrapy downloader-middleware integration examples.
+
+## API Surface
+
+| Symbol | Purpose |
 |---|---|
-| `Profile.chrome() / .firefox() / .iphone() / .pixel()` | built-in identities (TLS + headers + navigator + GPU, coherent) |
-| `Profile.from_file(path)` | custom profile (YAML/JSON) |
-| `Browser(profile=None)` | spawns the engine; context-manager friendly |
-| `b.navigate(url, max_iterations=5) -> Page` | cold navigation (GIL released) |
-| `page.url / .title / .html / .text / .verdict / .is_challenge` | properties |
-| `page.evaluate(js) -> str` · `page.query_text(sel) -> str \| None` | scripting |
-| `Verdict.PASS / THIN_SHELL / EDGE_BLOCK / SENSOR_FAIL / …` | honest render outcome |
+| `Profile.chrome() / .chrome_160_{macos,windows,linux}() / .firefox() / .iphone() / .pixel()` | Coherent identities (TLS + H2 + Client Hints + navigator + GPU) |
+| `Profile.from_preset(name)` · `Profile.from_file(path)` | Resolve preset by name or load custom YAML/JSON profile |
+| `Browser(profile=None, *, proxy=None, align_geo=False, profile_id=None, data_dir=None, max_tabs=32, block_resource_types=None, network_rules=None, disable_subresource_cache=False)` | Isolated browser instance backed by `SharedBrowserContext` |
+| `b.navigate(...) -> Page` · `b.evaluate(js, *, await_promise=False, timeout_ms=None)` · `b.query_text(sel)` | Navigation, SPA waits, async JS eval, selector text |
+| `b.click / .type_text / .type / .scroll / .wait_for` (also on `Tab` & `Page`) | Native Σ-Λ humanized interactions (`isTrusted === true`) |
+| `b.new_tab / .tabs / .tab / .active_tab / .activate_tab / .close_tab` | Multi-tab `BrowserContext` (shared CookieJar + `localStorage` + `SubresourceCache`) |
+| `b.set_network_rules / .network_rules / .captured_responses / .wait_for_response / .request / .bandwidth_stats` | Wave A pure-Rust JSON capture, blocking/mocking, V8-free HTTP, bandwidth meter |
+| `b.subresource_cache_stats() / .clear_subresource_cache()` | C1 per-instance cross-tab immutable asset cache (`64 MiB` / `4,096` entries) |
+| `b.export_state() / .import_state(json) / .save_state() / .info() / .close(save_state=False)` | Session persistence & lifecycle |
+| `AsyncBrowser`, `AsyncTab`, `AsyncPage` | Python 3.8+ `asyncio` wrappers (`async with AsyncBrowser(...) as b:`) |
+| `ChromiaError`, `NavigationTimeoutError`, `EvaluateTimeoutError`, `WaitTimeoutError`, `ElementNotFoundError`, `TabNotFoundError` | Typed exception hierarchy (subclasses of `RuntimeError`) |
+| `Verdict.PASS / THIN_SHELL / RENDER_INCOMPLETE / EDGE_BLOCK / SENSOR_FAIL / CHALLENGE_INCOMPLETE` | Honest render outcome enum |
 
-## What's real vs. not
+Complete PEP 561 type stubs ship inside `chromia/_native.pyi` (`py.typed`).
+For full engine architecture, REST/WebSocket control plane, and benchmarks, see
+the [repository docs](https://github.com/tiwe0/Chromia/tree/main/docs).
 
-Real: from-scratch TLS (JA3/JA4-accurate), full V8, real DOM/CSS, Canvas 2D
-raster, 100+ coherent fingerprint properties. **Not** implemented: real WebGL
-raster, HTTP/3 by default, built-in per-vendor bypass (Kasada is the open gap).
-Full detail + measured pass rates: see the
-[repo docs](https://github.com/yfedoseev/browser_oxide/tree/main/docs)
-(`getting-started-python.md`, `guides/STEALTH_FAQ.md`, `BENCHMARK.md`).
-
-MIT OR Apache-2.0.
+Dual-licensed under **MIT OR Apache-2.0**.

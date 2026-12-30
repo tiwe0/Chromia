@@ -1,0 +1,338 @@
+//! Python `TabInfo` and `Tab` classes for multi-tab control inside a `Browser`.
+
+use std::sync::Arc;
+
+use chromia::host::TabInfo as HostTabInfo;
+use pyo3::prelude::*;
+
+use crate::convert::{build_spa_wait, parse_timeout_ms, serialize_to_py};
+use crate::errors::host_err_to_py;
+use crate::page::Page;
+use crate::runtime::{
+    BrowserSession, exec_tab_click, exec_tab_evaluate, exec_tab_navigate, exec_tab_query_text,
+    exec_tab_scroll, exec_tab_type, exec_tab_wait_for, tokio_rt,
+};
+
+/// Read-only status snapshot of a single browser tab.
+#[pyclass(module = "chromia._native", from_py_object)]
+#[derive(Clone)]
+pub(crate) struct TabInfo {
+    pub(crate) inner: HostTabInfo,
+}
+
+impl TabInfo {
+    pub(crate) fn from_host(inner: HostTabInfo) -> Self {
+        Self { inner }
+    }
+}
+
+#[pymethods]
+impl TabInfo {
+    #[getter]
+    fn tab_id(&self) -> &str {
+        &self.inner.tab_id
+    }
+
+    #[getter]
+    fn url(&self) -> Option<&str> {
+        self.inner.url.as_deref()
+    }
+
+    #[getter]
+    fn title(&self) -> Option<&str> {
+        self.inner.title.as_deref()
+    }
+
+    #[getter]
+    fn verdict(&self) -> Option<&str> {
+        self.inner.verdict.as_deref()
+    }
+
+    #[getter]
+    fn name(&self) -> Option<&str> {
+        self.inner.name.as_deref()
+    }
+
+    #[getter]
+    fn opener_tab_id(&self) -> Option<&str> {
+        self.inner.opener_tab_id.as_deref()
+    }
+
+    #[getter]
+    fn active(&self) -> bool {
+        self.inner.active
+    }
+
+    #[getter]
+    fn closed(&self) -> bool {
+        self.inner.closed
+    }
+
+    #[getter]
+    fn created_at(&self) -> &str {
+        &self.inner.created_at
+    }
+
+    /// Return a plain Python dict representation of this tab snapshot.
+    fn to_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        serialize_to_py(py, &self.inner)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "TabInfo(tab_id={:?}, url={:?}, active={})",
+            self.inner.tab_id, self.inner.url, self.inner.active
+        )
+    }
+}
+
+/// Handle to a single tab sharing cookies, storage, and subresource cache with
+/// sibling tabs in the same [`crate::browser::Browser`].
+#[pyclass(module = "chromia._native")]
+pub(crate) struct Tab {
+    pub(crate) session: Arc<BrowserSession>,
+    pub(crate) tab_id: String,
+}
+
+#[pymethods]
+impl Tab {
+    #[getter]
+    fn tab_id(&self) -> &str {
+        &self.tab_id
+    }
+
+    /// Return the current [`TabInfo`] metadata for this tab.
+    fn info(&self) -> PyResult<TabInfo> {
+        self.session.ensure_open()?;
+        self.session
+            .handle
+            .tab_info(&self.tab_id)
+            .map(TabInfo::from_host)
+            .map_err(host_err_to_py)
+    }
+
+    /// Navigate this tab to `url` and return a [`Page`] bound to this tab.
+    #[pyo3(signature = (url, max_iterations=5, *, timeout_ms=None, wait_for_selector=None, wait_for_function=None, wait_for_network_idle_ms=None, network_idle_max_inflight=None))]
+    fn navigate(
+        &self,
+        py: Python<'_>,
+        url: &str,
+        max_iterations: u8,
+        timeout_ms: Option<u64>,
+        wait_for_selector: Option<String>,
+        wait_for_function: Option<String>,
+        wait_for_network_idle_ms: Option<u64>,
+        network_idle_max_inflight: Option<usize>,
+    ) -> PyResult<Page> {
+        let timeout = parse_timeout_ms(timeout_ms, "navigation")?;
+        let wait = build_spa_wait(
+            wait_for_selector,
+            wait_for_function,
+            wait_for_network_idle_ms,
+            network_idle_max_inflight,
+        );
+        let snap = exec_tab_navigate(
+            py,
+            &self.session,
+            &self.tab_id,
+            url,
+            max_iterations,
+            timeout,
+            wait,
+        )?;
+        Ok(Page {
+            session: Arc::clone(&self.session),
+            tab_id: self.tab_id.clone(),
+            snap,
+        })
+    }
+
+    /// Capture a fresh [`Page`] snapshot of this tab's currently loaded DOM.
+    fn snapshot(&self, py: Python<'_>) -> PyResult<Page> {
+        self.session.ensure_open()?;
+        let rt = tokio_rt()?;
+        let handle = Arc::clone(&self.session.handle);
+        let tid = self.tab_id.clone();
+        let snap = py
+            .detach(move || rt.block_on(handle.tab_snapshot(&tid)))
+            .map_err(host_err_to_py)?;
+        Ok(Page {
+            session: Arc::clone(&self.session),
+            tab_id: self.tab_id.clone(),
+            snap,
+        })
+    }
+
+    /// Evaluate JavaScript in this tab.
+    #[pyo3(signature = (js, *, await_promise=false, timeout_ms=None))]
+    fn evaluate(
+        &self,
+        py: Python<'_>,
+        js: &str,
+        await_promise: bool,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<String> {
+        exec_tab_evaluate(
+            py,
+            &self.session,
+            &self.tab_id,
+            js,
+            await_promise,
+            timeout_ms,
+        )
+    }
+
+    /// Return `document.querySelector(selector)?.textContent` in this tab.
+    fn query_text(&self, py: Python<'_>, selector: &str) -> PyResult<Option<String>> {
+        exec_tab_query_text(py, &self.session, &self.tab_id, selector)
+    }
+
+    /// Click an element matching `selector` in this tab.
+    #[pyo3(signature = (selector, *, button="left", click_count=1, humanize=true, timeout_ms=None))]
+    fn click(
+        &self,
+        py: Python<'_>,
+        selector: &str,
+        button: &str,
+        click_count: u8,
+        humanize: bool,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        exec_tab_click(
+            py,
+            &self.session,
+            &self.tab_id,
+            selector,
+            button,
+            click_count,
+            humanize,
+            timeout_ms,
+        )
+    }
+
+    /// Type text into an element matching `selector` in this tab.
+    #[pyo3(signature = (selector, text, *, clear=false, press_enter=false, humanize=true, wpm=None, timeout_ms=None))]
+    fn type_text(
+        &self,
+        py: Python<'_>,
+        selector: &str,
+        text: &str,
+        clear: bool,
+        press_enter: bool,
+        humanize: bool,
+        wpm: Option<f32>,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        exec_tab_type(
+            py,
+            &self.session,
+            &self.tab_id,
+            selector,
+            text,
+            clear,
+            press_enter,
+            humanize,
+            wpm,
+            timeout_ms,
+        )
+    }
+
+    /// Alias of [`Self::type_text`].
+    #[pyo3(name = "type", signature = (selector, text, *, clear=false, press_enter=false, humanize=true, wpm=None, timeout_ms=None))]
+    fn type_alias(
+        &self,
+        py: Python<'_>,
+        selector: &str,
+        text: &str,
+        clear: bool,
+        press_enter: bool,
+        humanize: bool,
+        wpm: Option<f32>,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        exec_tab_type(
+            py,
+            &self.session,
+            &self.tab_id,
+            selector,
+            text,
+            clear,
+            press_enter,
+            humanize,
+            wpm,
+            timeout_ms,
+        )
+    }
+
+    /// Scroll the window or a target element in this tab.
+    #[pyo3(signature = (*, selector=None, delta_x=0.0, delta_y=0.0, to_top=false, to_bottom=false, humanize=true))]
+    fn scroll(
+        &self,
+        py: Python<'_>,
+        selector: Option<String>,
+        delta_x: f64,
+        delta_y: f64,
+        to_top: bool,
+        to_bottom: bool,
+        humanize: bool,
+    ) -> PyResult<Py<PyAny>> {
+        exec_tab_scroll(
+            py,
+            &self.session,
+            &self.tab_id,
+            selector,
+            delta_x,
+            delta_y,
+            to_top,
+            to_bottom,
+            humanize,
+        )
+    }
+
+    /// Wait for a selector, JS predicate, and/or network idle window in this tab.
+    #[pyo3(signature = (*, selector=None, function=None, network_idle_ms=None, network_idle_max_inflight=None, timeout_ms=None))]
+    fn wait_for(
+        &self,
+        py: Python<'_>,
+        selector: Option<String>,
+        function: Option<String>,
+        network_idle_ms: Option<u64>,
+        network_idle_max_inflight: Option<usize>,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        exec_tab_wait_for(
+            py,
+            &self.session,
+            &self.tab_id,
+            selector,
+            function,
+            network_idle_ms,
+            network_idle_max_inflight,
+            timeout_ms,
+        )
+    }
+
+    /// Make this tab the active tab of its parent [`crate::browser::Browser`].
+    fn activate(&self) -> PyResult<TabInfo> {
+        self.session.ensure_open()?;
+        self.session
+            .handle
+            .activate_tab(&self.tab_id)
+            .map(TabInfo::from_host)
+            .map_err(host_err_to_py)
+    }
+
+    /// Close this tab and join its dedicated V8 thread.
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        self.session.ensure_open()?;
+        let rt = tokio_rt()?;
+        let handle = Arc::clone(&self.session.handle);
+        let tid = self.tab_id.clone();
+        py.detach(move || rt.block_on(handle.close_tab(&tid)))
+            .map_err(host_err_to_py)
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Tab(tab_id={:?})", self.tab_id)
+    }
+}
