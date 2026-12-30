@@ -6,6 +6,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-30
+
+> Patch release validating end-to-end OIDC Trusted Publishing (with provenance
+> attestations) for both npm (`chromia-browser` + 3 platform packages) and PyPI
+> (`chromia`).
+
+### Changed
+- Synchronized workspace, Python (`chromia`), Node.js (`chromia-browser` +
+  platform packages), and OpenAPI/WS schema versions to `0.2.1` for OIDC
+  Trusted Publishing validation on npm and PyPI.
+
 ## [0.2.0] - 2026-12-30
 
 > First Chromia release on Rust 2024, Chrome 160 / V8 158, Zero-JS native
@@ -280,6 +291,7 @@ resolved.
   sidecar (engine binary + thin Python client). The Rust crate and the MCP server
   are unaffected and support Linux, macOS, and Windows.
 
-[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/tiwe0/Chromia/releases/tag/v0.2.1
 [0.2.0]: https://github.com/tiwe0/Chromia/releases/tag/v0.2.0
 [0.1.0]: https://github.com/yfedoseev/browser_oxide/releases/tag/v0.1.0

@@ -9,7 +9,7 @@ members = ["crates/chromia", "crates/chromia_mcp", "crates/chromia_server"]
 exclude = ["crates/chromia_py", "crates/chromia_node"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license-file = "LICENSE"
 authors = ["Yury Fedoseev"]
@@ -39,7 +39,7 @@ doc_overindented_list_items = "allow"
 # The single engine crate — depended on by chromia_mcp and chromia_server. Explicit
 # version pinned to the workspace version so cargo-deny's `wildcards =
 # "deny"` rule doesn't trip on path-only `version = "*"` resolution.
-chromia = { version = "0.2.0", path = "crates/chromia" }
+chromia = { version = "0.2.1", path = "crates/chromia" }
 
 # Async runtime + common derive deps shared by multiple crates.
 tokio = { version = "1", features = ["full"] }
