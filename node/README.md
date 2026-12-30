@@ -1,0 +1,75 @@
+# chromia-browser
+
+Native Node.js bindings (`napi-rs`) for **Chromia** — a stealth headless browser engine written from scratch in Rust with its own BoringSSL TLS/HTTP2 stack, V8 JavaScript runtime, CSS/DOM engine, and native behavioral kinematics (no Chromium, no CDP).
+
+## Installation
+
+```bash
+npm install chromia-browser
+```
+
+Prebuilt native `.node` binaries are distributed automatically via `optionalDependencies` for:
+- **macOS Apple Silicon** (`chromia-browser-darwin-arm64`)
+- **macOS Intel** (`chromia-browser-darwin-x64`)
+- **Windows x64 MSVC** (`chromia-browser-win32-x64-msvc`)
+
+> **Linux note**: Linking V8 into a Linux ELF `.node` shared library requires building V8 from source (`V8_FROM_SOURCE=1`). On Linux you can build `crates/chromia_node` locally with `V8_FROM_SOURCE=1` and point `CHROMIA_NODE_NATIVE_PATH` at the resulting `.node` file, or talk to the `chromia-server` HTTP/WebSocket daemon.
+
+## Quickstart
+
+```js
+import { Browser, Profile, Verdict } from 'chromia-browser';
+
+await using browser = await Browser.launch({
+  profile: Profile.chrome160Macos,
+  blockResourceTypes: ['image', 'media', 'font'],
+});
+
+const page = await browser.navigate('https://example.com', {
+  waitForSelector: 'h1',
+  timeoutMs: 15_000,
+});
+
+if (page.verdict === Verdict.PASS) {
+  const data = await page.evalJson(`({
+    title: document.title,
+    heading: document.querySelector('h1')?.textContent,
+  })`);
+  console.log(data);
+}
+```
+
+## Multi-Tab & Native Σ-Λ Interactions
+
+```js
+const tab = await browser.newTab({ url: 'https://example.com/form' });
+await tab.hover('#menu-trigger');
+await tab.typeText('#email', 'alice@example.com');
+await tab.selectOption('#country', { value: 'jp' });
+await tab.press('Control+Enter');
+await tab.close();
+```
+
+## Network Capture (`withCapture`) & V8-Free `APIRequestContext`
+
+```js
+const { responses } = await browser.withCapture(
+  { glob: '*/api/feed*' },
+  async () => {
+    await browser.goto('https://example.com/app', { waitForSelector: '.item' });
+  },
+  { contentTypes: ['application/json'] },
+);
+
+// Direct V8-free HTTP request sharing BoringSSL TLS/H2, proxy, and CookieJar
+const apiResp = await browser.request('https://example.com/api/profile');
+console.log(apiResp.status, JSON.parse(apiResp.body_text));
+
+console.log('Bandwidth:', browser.bandwidthStats());
+console.log('Subresource cache:', browser.cacheStats());
+```
+
+## License & Third-Party Notices
+
+Licensed under the **MIT Non-Commercial License 1.1 (MITNC-1.1)** — see [`LICENSE`](./LICENSE).
+Third-party attribution and dependency licenses are documented in [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).

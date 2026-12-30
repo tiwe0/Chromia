@@ -1,0 +1,266 @@
+name: Publish to npm
+
+# Canonical npm release pipeline for `chromia-browser` and its platform binary
+# packages using GitHub Actions OIDC Trusted Publishing (zero NPM_TOKEN secret).
+# Platform packages are published BEFORE `chromia-browser` so optionalDependencies
+# resolve immediately upon install.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish packages to npm via OIDC (false = dry-run: build + test + pack only)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  check-version:
+    name: check version consistency
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - name: Verify Cargo.toml, chromia_node, node/package.json, npm/*, and tag match
+        id: check
+        shell: bash
+        run: |
+          node - <<'JS'
+          const fs = require('node:fs');
+
+          const rootCargo = fs.readFileSync('Cargo.toml', 'utf8');
+          const nodeCargo = fs.readFileSync('crates/chromia_node/Cargo.toml', 'utf8');
+          const rootVer = rootCargo.match(/^\s*version\s*=\s*"([^"]+)"/m)?.[1];
+          const nodeCargoVer = nodeCargo.match(/^\s*version\s*=\s*"([^"]+)"/m)?.[1];
+          const mainPkg = JSON.parse(fs.readFileSync('node/package.json', 'utf8'));
+          const indexSrc = fs.readFileSync('node/index.cjs', 'utf8');
+          const indexVer = indexSrc.match(/const VERSION\s*=\s*'([^']+)'/)?.[1];
+
+          if (mainPkg.name !== 'chromia-browser') {
+            console.error(`::error::Expected node/package.json name == 'chromia-browser', got ${mainPkg.name}`);
+            process.exit(1);
+          }
+
+          const versions = {
+            'Cargo.toml': rootVer,
+            'crates/chromia_node/Cargo.toml': nodeCargoVer,
+            'node/package.json': mainPkg.version,
+            'node/index.cjs': indexVer,
+          };
+
+          for (const triple of ['darwin-arm64', 'darwin-x64', 'win32-x64-msvc']) {
+            const p = `node/npm/${triple}/package.json`;
+            const pkg = JSON.parse(fs.readFileSync(p, 'utf8'));
+            const expectedName = `chromia-browser-${triple}`;
+            if (pkg.name !== expectedName) {
+              console.error(`::error::Expected ${p} name == ${expectedName}, got ${pkg.name}`);
+              process.exit(1);
+            }
+            versions[p] = pkg.version;
+            versions[`optionalDependencies.${expectedName}`] = mainPkg.optionalDependencies?.[expectedName];
+          }
+
+          console.log('Detected versions:', versions);
+          const vals = Object.values(versions);
+          if (vals.some((v) => !v) || new Set(vals).size !== 1) {
+            console.error('::error::Version mismatch across manifests:', versions);
+            process.exit(1);
+          }
+
+          const version = rootVer;
+          if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
+            console.error(`::error::Version ${version} is not valid semver`);
+            process.exit(1);
+          }
+
+          const ref = process.env.GITHUB_REF || '';
+          const refName = process.env.GITHUB_REF_NAME || '';
+          if (ref.startsWith('refs/tags/v')) {
+            const expectedTag = `v${version}`;
+            if (refName !== expectedTag) {
+              console.error(`::error::Tag ${refName} does not match package version ${version} (expected ${expectedTag})`);
+              process.exit(1);
+            }
+            console.log(`Tag ${refName} matches version ${version}`);
+          }
+
+          if (process.env.GITHUB_OUTPUT) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
+          }
+          console.log(`Version check passed: chromia-browser@${version}`);
+          JS
+
+  build:
+    name: build (${{ matrix.platform.triple }})
+    needs: check-version
+    runs-on: ${{ matrix.platform.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            triple: darwin-arm64
+            cdylib: libchromia_node.dylib
+            native: true
+          - runner: macos-latest
+            target: x86_64-apple-darwin
+            triple: darwin-x64
+            cdylib: libchromia_node.dylib
+            native: false
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            triple: win32-x64-msvc
+            cdylib: chromia_node.dll
+            native: true
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.platform.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates/chromia_node -> target
+          key: chromia-node-release-${{ matrix.platform.target }}
+      - name: Build release cdylib
+        env:
+          TARGET: ${{ matrix.platform.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path crates/chromia_node/Cargo.toml --target "$TARGET"
+      - name: Stage platform binary and notices
+        env:
+          TARGET: ${{ matrix.platform.target }}
+          TRIPLE: ${{ matrix.platform.triple }}
+          CDYLIB: ${{ matrix.platform.cdylib }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="crates/chromia_node/target/${TARGET}/release/${CDYLIB}"
+          test -f "$src"
+          node_name="chromia-browser.${TRIPLE}.node"
+          cp "$src" "node/npm/${TRIPLE}/${node_name}"
+          cp "$src" "node/${node_name}"
+          cp LICENSE THIRD_PARTY_NOTICES.md "node/npm/${TRIPLE}/"
+      - name: Run unit tests
+        shell: bash
+        run: node --test node/tests/sdk.test.mjs
+      - name: Run native addon smoke test
+        if: ${{ matrix.platform.native }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import http from "node:http";
+            import { Browser, Profile, Verdict } from "./node/index.mjs";
+
+            const server = http.createServer((_req, res) => {
+              res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+              res.end("<!doctype html><html><head><title>Release Smoke</title></head><body><main><h1>Chromia Node</h1><p>Release smoke test page.</p></main></body></html>");
+            });
+            await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+            const { port } = server.address();
+            const browser = await Browser.launch({ profile: Profile.chrome160Macos });
+            try {
+              const page = await browser.navigate(`http://127.0.0.1:${port}/`);
+              assert.equal(page.title, "Release Smoke");
+              assert.equal(page.verdict, Verdict.PASS);
+              const heading = await page.evalJson("document.querySelector(\"h1\").textContent");
+              assert.equal(heading, "Chromia Node");
+            } finally {
+              await browser.close();
+              server.close();
+            }
+          '
+      - name: Dry-run npm pack (platform package)
+        env:
+          TRIPLE: ${{ matrix.platform.triple }}
+        shell: bash
+        run: (cd "node/npm/${TRIPLE}" && npm pack --dry-run)
+      - name: Upload platform binary artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: node-binary-${{ matrix.platform.triple }}
+          path: node/npm/${{ matrix.platform.triple }}/chromia-browser.${{ matrix.platform.triple }}.node
+          if-no-files-found: error
+
+  publish:
+    name: publish to npm (OIDC)
+    needs: [check-version, build]
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish == true)
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - name: Download platform binary artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: node-binary-*
+          path: staged-binaries
+          merge-multiple: true
+      - name: Verify npm CLI (>= 11.5.1 for OIDC) and stage packages
+        env:
+          EXPECTED_VERSION: ${{ needs.check-version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --version
+          node -e '
+            const [maj, min, pat] = process.argv[1].split(".").map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            if (!ok) {
+              console.error(`::error::npm >= 11.5.1 required for OIDC Trusted Publishing, got ${process.argv[1]}`);
+              process.exit(1);
+            }
+          ' "$(npm --version)"
+
+          for triple in darwin-arm64 darwin-x64 win32-x64-msvc; do
+            bin="staged-binaries/chromia-browser.${triple}.node"
+            test -f "$bin"
+            cp "$bin" "node/npm/${triple}/chromia-browser.${triple}.node"
+            cp LICENSE THIRD_PARTY_NOTICES.md "node/npm/${triple}/"
+          done
+          cp LICENSE THIRD_PARTY_NOTICES.md node/
+          ls -lh node/npm/*/*.node
+          echo "All 3 platform binaries staged for chromia-browser@${EXPECTED_VERSION}"
+      - name: Publish platform binary packages first (OIDC Trusted Publishing)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for triple in darwin-arm64 darwin-x64 win32-x64-msvc; do
+            echo "Publishing chromia-browser-${triple}..."
+            (cd "node/npm/${triple}" && npm publish --provenance --access public)
+          done
+      - name: Publish main chromia-browser package (OIDC Trusted Publishing)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Publishing chromia-browser..."
+          (cd node && npm publish --provenance --access public)

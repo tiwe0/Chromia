@@ -1,11 +1,12 @@
 [workspace]
 resolver = "3"
 members = ["crates/chromia", "crates/chromia_mcp", "crates/chromia_server"]
-# chromia_py is a STANDALONE workspace (own [workspace] in its Cargo.toml),
-# excluded here so `cargo build --workspace` for the engine skips the V8-cdylib.
-# On Linux it requires a from-source V8 build (V8_FROM_SOURCE=1) for a shared-lib-
-# safe TLS model; it is built on its own track via maturin (python.yml).
-exclude = ["crates/chromia_py"]
+# chromia_py and chromia_node are STANDALONE workspaces (own [workspace] in
+# their Cargo.toml), excluded here so `cargo build --workspace` for the engine
+# skips the V8-cdylib targets. On Linux they require a from-source V8 build
+# (V8_FROM_SOURCE=1) for a shared-lib-safe TLS model; they are built on their
+# own CI tracks (python.yml / node.yml).
+exclude = ["crates/chromia_py", "crates/chromia_node"]
 
 [workspace.package]
 version = "0.1.3"

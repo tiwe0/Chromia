@@ -1,0 +1,158 @@
+name: Node.js N-API SDK
+
+# CI build, offline unit tests, live native smoke tests (macOS arm64 & Windows
+# x64), and npm pack dry-run for `chromia-browser`. Tagged releases and npm OIDC
+# Trusted Publishing are handled solely by `.github/workflows/npm.yml`.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  check-and-unit:
+    name: Rust lint + Node unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates/chromia_node -> target
+          key: chromia-node-check
+      - name: Format check (chromia_node)
+        run: cargo fmt --manifest-path crates/chromia_node/Cargo.toml -- --check
+      - name: Clippy (-D warnings)
+        run: cargo clippy --all-targets --manifest-path crates/chromia_node/Cargo.toml -- -D warnings
+      - name: Rustdoc (-D warnings)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --no-deps --manifest-path crates/chromia_node/Cargo.toml
+      - name: Run Node.js SDK unit tests
+        run: node --test node/tests/sdk.test.mjs
+      - name: Dry-run npm pack (main package)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp LICENSE THIRD_PARTY_NOTICES.md node/
+          (cd node && npm pack --dry-run)
+          rm -f node/LICENSE node/THIRD_PARTY_NOTICES.md
+
+  build:
+    name: native addon (${{ matrix.platform.triple }})
+    runs-on: ${{ matrix.platform.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            triple: darwin-arm64
+            cdylib: libchromia_node.dylib
+            native: true
+          - runner: macos-latest
+            target: x86_64-apple-darwin
+            triple: darwin-x64
+            cdylib: libchromia_node.dylib
+            native: false
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            triple: win32-x64-msvc
+            cdylib: chromia_node.dll
+            native: true
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.platform.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates/chromia_node -> target
+          key: chromia-node-${{ matrix.platform.target }}
+      - name: Build release cdylib
+        env:
+          TARGET: ${{ matrix.platform.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path crates/chromia_node/Cargo.toml --target "$TARGET"
+      - name: Stage .node addon and legal notices
+        env:
+          TARGET: ${{ matrix.platform.target }}
+          TRIPLE: ${{ matrix.platform.triple }}
+          CDYLIB: ${{ matrix.platform.cdylib }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="crates/chromia_node/target/${TARGET}/release/${CDYLIB}"
+          test -f "$src"
+          node_name="chromia-browser.${TRIPLE}.node"
+          cp "$src" "node/npm/${TRIPLE}/${node_name}"
+          cp "$src" "node/${node_name}"
+          cp LICENSE THIRD_PARTY_NOTICES.md "node/npm/${TRIPLE}/"
+          cp LICENSE THIRD_PARTY_NOTICES.md node/
+      - name: Run Node.js unit tests
+        shell: bash
+        run: node --test node/tests/sdk.test.mjs
+      - name: Native addon smoke test
+        if: ${{ matrix.platform.native }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import http from "node:http";
+            import { Browser, Profile, Verdict } from "./node/index.mjs";
+
+            const server = http.createServer((_req, res) => {
+              res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+              res.end("<!doctype html><html><head><title>Chromia Node Smoke</title></head><body><main><h1>Hello Node</h1><p>Native napi-rs smoke test page.</p></main></body></html>");
+            });
+            await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+            const { port } = server.address();
+            const browser = await Browser.launch({ profile: Profile.chrome160Macos });
+            try {
+              const page = await browser.navigate(`http://127.0.0.1:${port}/`);
+              assert.equal(page.title, "Chromia Node Smoke");
+              assert.equal(page.verdict, Verdict.PASS);
+              const heading = await page.evalJson("document.querySelector(\"h1\").textContent");
+              assert.equal(heading, "Hello Node");
+            } finally {
+              await browser.close();
+              server.close();
+            }
+          '
+      - name: Dry-run npm pack (platform + main)
+        env:
+          TRIPLE: ${{ matrix.platform.triple }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd "node/npm/${TRIPLE}" && npm pack --dry-run)
+          (cd node && npm pack --dry-run)
+      - name: Upload built .node artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: node-addon-${{ matrix.platform.triple }}
+          path: node/npm/${{ matrix.platform.triple }}/chromia-browser.${{ matrix.platform.triple }}.node
+          if-no-files-found: error

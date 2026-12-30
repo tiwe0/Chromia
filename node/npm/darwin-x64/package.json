@@ -1,0 +1,27 @@
+{
+  "name": "chromia-browser-darwin-x64",
+  "version": "0.1.3",
+  "description": "Prebuilt macOS x64 native binary for chromia-browser",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "Ivory <contact@ivory.cafe>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tiwe0/Chromia.git",
+    "directory": "node/npm/darwin-x64"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "main": "chromia-browser.darwin-x64.node",
+  "files": [
+    "*.node",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ]
+}
