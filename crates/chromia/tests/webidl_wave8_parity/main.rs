@@ -108,17 +108,20 @@ pub(crate) async fn eval_async_json_at_url(url: &str, async_body: &str) -> Value
         }})()"#
     );
     page.evaluate(&script).expect("kick async probe");
-    for _ in 0..50 {
-        page.evaluate_async("void 0", Duration::from_millis(40))
-            .await
-            .ok();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let _ = page
+            .evaluate_async("void 0", Duration::from_millis(100))
+            .await;
         if page
             .evaluate("typeof globalThis.__probeOut === 'string'")
             .unwrap_or_default()
             == "true"
+            || std::time::Instant::now() >= deadline
         {
             break;
         }
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let raw = page
         .evaluate("globalThis.__probeOut || 'null'")
