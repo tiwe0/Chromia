@@ -1,0 +1,212 @@
+name: Publish to PyPI
+
+# Canonical PyPI release pipeline for `chromia` using GitHub Actions OIDC
+# Trusted Publishing (no API token secret). Configured in PyPI as:
+#   Project: chromia | Repo: tiwe0/Chromia | Workflow: pypi.yml | Env: (any)
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Upload wheels to PyPI via OIDC (false = dry-run: build + pytest + twine check only)"
+        type: boolean
+        default: false
+      repository:
+        description: "Target package index when publish is true"
+        type: choice
+        default: pypi
+        options:
+          - pypi
+          - testpypi
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check-version:
+    name: check version consistency
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify pyproject.toml, Cargo.toml, __init__.py, and tag match
+        id: check
+        shell: bash
+        run: |
+          python - <<'PY'
+          import ast
+          import os
+          import re
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          with Path("pyproject.toml").open("rb") as f:
+              pyproject = tomllib.load(f)
+          pkg_name = pyproject["project"]["name"]
+          pyproject_ver = pyproject["project"]["version"]
+
+          with Path("crates/chromia_py/Cargo.toml").open("rb") as f:
+              cargo_ver = tomllib.load(f)["package"]["version"]
+
+          init_src = Path("python/chromia/__init__.py").read_text(encoding="utf-8")
+          init_ver = None
+          for node in ast.parse(init_src).body:
+              if isinstance(node, ast.Assign):
+                  for target in node.targets:
+                      if (
+                          isinstance(target, ast.Name)
+                          and target.id == "__version__"
+                          and isinstance(node.value, ast.Constant)
+                          and isinstance(node.value.value, str)
+                      ):
+                          init_ver = node.value.value
+              elif (
+                  isinstance(node, ast.AnnAssign)
+                  and isinstance(node.target, ast.Name)
+                  and node.target.id == "__version__"
+                  and isinstance(node.value, ast.Constant)
+                  and isinstance(node.value.value, str)
+              ):
+                  init_ver = node.value.value
+
+          if pkg_name != "chromia":
+              sys.exit(f"::error::Expected pyproject.toml [project].name == 'chromia', got {pkg_name!r}")
+
+          versions = {
+              "pyproject.toml": pyproject_ver,
+              "crates/chromia_py/Cargo.toml": cargo_ver,
+              "python/chromia/__init__.py": init_ver,
+          }
+          print("Detected versions:", versions)
+
+          if any(not v for v in versions.values()) or len(set(versions.values())) != 1:
+              sys.exit(f"::error::Version mismatch across manifests: {versions}")
+
+          version = pyproject_ver
+          if not re.fullmatch(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+|\.post\d+|\.dev\d+)?", version):
+              sys.exit(f"::error::Version {version!r} is not a valid PEP 440 release version")
+
+          ref = os.environ.get("GITHUB_REF", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          if ref.startswith("refs/tags/v"):
+              expected_tag = f"v{version}"
+              if ref_name != expected_tag:
+                  sys.exit(
+                      f"::error::Tag {ref_name!r} does not match package version {version!r} "
+                      f"(expected {expected_tag!r})"
+                  )
+              print(f"Tag {ref_name} matches version {version}")
+
+          github_output = os.environ.get("GITHUB_OUTPUT")
+          if github_output:
+              with Path(github_output).open("a", encoding="utf-8") as out:
+                  out.write(f"version={version}\n")
+          print(f"Version check passed: chromia=={version}")
+          PY
+
+  # Build cp38-abi3 wheels across macOS (arm64 + x86_64) and Windows (x86_64).
+  # Linux x86_64 wheel is intentionally omitted until the prebuilt V8 ELF TLS
+  # relocation (R_X86_64_TPOFF32) issue is resolved via sidecar or custom V8.
+  wheels:
+    name: wheel (${{ matrix.platform.target }})
+    needs: check-version
+    runs-on: ${{ matrix.platform.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { runner: macos-latest, target: aarch64-apple-darwin }
+          - { runner: macos-latest, target: x86_64-apple-darwin }
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.platform.target }}
+          args: --release --out dist
+      - name: Smoke test (offline)
+        # Skip cross-compiled x86_64 wheel on the Apple Silicon runner.
+        if: ${{ matrix.platform.target != 'x86_64-apple-darwin' }}
+        shell: bash
+        run: |
+          python -m pip install pytest
+          python -m pip install --no-index --find-links dist chromia
+          python -m pytest python/tests/ -q
+      - name: Validate wheel (twine check)
+        shell: bash
+        run: |
+          python -m pip install --upgrade twine
+          python -m twine check --strict dist/*.whl
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheels-${{ matrix.platform.target }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  # Upload verified wheels via PyPI OIDC Trusted Publishing (no API token).
+  # Runs only on v* tags or manual workflow_dispatch with publish=true.
+  publish:
+    name: publish to PyPI
+    needs: [check-version, wheels]
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish == true)
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download all wheel artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - name: Verify wheel list and run final twine check
+        env:
+          EXPECTED_VERSION: ${{ needs.check-version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          if [ "${#wheels[@]}" -eq 0 ]; then
+            echo "::error::No wheel files found in dist/"
+            exit 1
+          fi
+          echo "Found ${#wheels[@]} wheel(s) for chromia ${EXPECTED_VERSION}:"
+          ls -lh dist/*.whl
+          for whl in "${wheels[@]}"; do
+            base="$(basename "$whl")"
+            if [[ "$base" != "chromia-${EXPECTED_VERSION}-"* ]]; then
+              echo "::error::Wheel $base does not match expected version ${EXPECTED_VERSION}"
+              exit 1
+            fi
+          done
+          python -m pip install --upgrade twine
+          python -m twine check --strict dist/*.whl
+      - name: Publish to PyPI (OIDC Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
+          repository-url: >-
+            ${{ github.event_name == 'workflow_dispatch' && inputs.repository == 'testpypi' && 'https://test.pypi.org/legacy/' || 'https://upload.pypi.org/legacy/' }}
+          skip-existing: false

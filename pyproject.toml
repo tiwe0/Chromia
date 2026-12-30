@@ -36,7 +36,10 @@ classifiers = [
 ]
 
 [project.urls]
+Homepage = "https://github.com/tiwe0/Chromia"
 Repository = "https://github.com/tiwe0/Chromia"
+Changelog = "https://github.com/tiwe0/Chromia/blob/main/CHANGELOG.md"
+Issues = "https://github.com/tiwe0/Chromia/issues"
 
 [tool.maturin]
 manifest-path = "crates/chromia_py/Cargo.toml"
