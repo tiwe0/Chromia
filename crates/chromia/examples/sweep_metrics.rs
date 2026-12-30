@@ -155,17 +155,14 @@ async fn main() {
                 None
             };
 
-            let t_launch_ms;
-            let t_first_page_ready_ms;
-            if let Some(pool) = pool.as_ref() {
+            let (t_launch_ms, t_first_page_ready_ms) = if let Some(pool) = pool.as_ref() {
                 let t0 = Instant::now();
                 let seed = pool.acquire(Some(profile.clone())).await.expect("seed");
-                t_launch_ms = t0.elapsed().as_millis() as u64;
+                let ms = t0.elapsed().as_millis() as u64;
                 pool.release(seed);
-                t_first_page_ready_ms = t_launch_ms; // pool acquire = first-page-ready
+                (ms, ms) // pool acquire = first-page-ready
             } else {
-                t_launch_ms = 0;
-                t_first_page_ready_ms = 0;
+                (0, 0)
             };
 
             let mut results: Vec<SiteResult> = Vec::with_capacity(total);

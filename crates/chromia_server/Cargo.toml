@@ -14,7 +14,11 @@ keywords = [
   "websocket",
   "fingerprint-browser",
 ]
-categories = ["web-programming::http-server", "command-line-utilities", "api-bindings"]
+categories = [
+  "web-programming::http-server",
+  "command-line-utilities",
+  "api-bindings",
+]
 readme = "README.md"
 
 [lib]
@@ -41,11 +45,11 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-futures-util = "0.3"
-http = "1"
 url = "2"
 
 [dev-dependencies]
+futures-util = "0.3"
+http = "1"
 tokio-tungstenite = "0.30"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

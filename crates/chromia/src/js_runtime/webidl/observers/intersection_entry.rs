@@ -177,10 +177,8 @@ pub(super) fn build_intersection_entry<'s>(
 fn parse_margin_token(tok: &str) -> Option<String> {
     let (num_part, unit) = if let Some(n) = tok.strip_suffix("px") {
         (n, "px")
-    } else if let Some(n) = tok.strip_suffix('%') {
-        (n, "%")
     } else {
-        return None;
+        (tok.strip_suffix('%')?, "%")
     };
     if num_part.is_empty() {
         return None;

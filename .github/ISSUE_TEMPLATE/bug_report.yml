@@ -30,9 +30,9 @@ body:
         that reproduces. The smaller the repro, the better.
       render: rust
       placeholder: |
-        use browser::Page;
+        use chromia::Page;
 
-        let profile = stealth::presets::chrome_148_macos();
+        let profile = chromia::stealth::presets::chrome_160_macos();
         let page = Page::from_html("<html>…</html>", Some(profile)).await?;
         // …
     validations:

@@ -171,7 +171,12 @@ async fn wave1_blob_file_filereader_spec_behavior() {
     assert_eq!(res["badType"], "");
     assert_eq!(res["ctrlType"], "");
     assert_eq!(res["transparent"], "a\r\nb\rc");
-    assert_eq!(res["nativeEndings"], "a\nb\nc");
+    let expected_native = if cfg!(windows) {
+        "a\r\nb\r\nc"
+    } else {
+        "a\nb\nc"
+    };
+    assert_eq!(res["nativeEndings"], expected_native);
     assert_eq!(res["badEndingsThrew"], true);
     assert_eq!(res["nonSeqThrew"], true);
     assert_eq!(res["sl1"], "EF!");

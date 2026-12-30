@@ -349,6 +349,46 @@ impl CalcExpr {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LengthUnit {
+    Px,
+    Em,
+    Rem,
+    Vw,
+    Vh,
+    Vmin,
+    Vmax,
+    Cm,
+    Mm,
+    In,
+    Pt,
+    Pc,
+    Ch,
+    Ex,
+    Cqw,
+    Cqh,
+}
+
+/// An angle value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Angle {
+    Deg(f64),
+    Rad(f64),
+    Grad(f64),
+    Turn(f64),
+}
+
+impl Angle {
+    pub fn to_degrees(&self) -> f64 {
+        match self {
+            Angle::Deg(d) => *d,
+            Angle::Rad(r) => r * 180.0 / std::f64::consts::PI,
+            Angle::Grad(g) => g * 0.9,
+            Angle::Turn(t) => t * 360.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod calc_eval_tests {
     use super::*;
@@ -460,45 +500,5 @@ mod calc_eval_tests {
         );
         let v = e.evaluate(&ctx);
         assert!((v - 2.35914).abs() < 1e-5, "got {v}");
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LengthUnit {
-    Px,
-    Em,
-    Rem,
-    Vw,
-    Vh,
-    Vmin,
-    Vmax,
-    Cm,
-    Mm,
-    In,
-    Pt,
-    Pc,
-    Ch,
-    Ex,
-    Cqw,
-    Cqh,
-}
-
-/// An angle value.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Angle {
-    Deg(f64),
-    Rad(f64),
-    Grad(f64),
-    Turn(f64),
-}
-
-impl Angle {
-    pub fn to_degrees(&self) -> f64 {
-        match self {
-            Angle::Deg(d) => *d,
-            Angle::Rad(r) => r * 180.0 / std::f64::consts::PI,
-            Angle::Grad(g) => g * 0.9,
-            Angle::Turn(t) => t * 360.0,
-        }
     }
 }

@@ -293,11 +293,11 @@ fn decode_utf16(
 
     let pair_bytes = input.len() & !1;
     let mut units = Vec::with_capacity(pair_bytes / 2);
-    for chunk in input[..pair_bytes].chunks_exact(2) {
+    for &chunk in input[..pair_bytes].as_chunks::<2>().0 {
         let u = if big_endian {
-            u16::from_be_bytes([chunk[0], chunk[1]])
+            u16::from_be_bytes(chunk)
         } else {
-            u16::from_le_bytes([chunk[0], chunk[1]])
+            u16::from_le_bytes(chunk)
         };
         units.push(u);
     }

@@ -309,11 +309,7 @@ pub(super) fn gl_read_pixels<'s>(
     };
     if let Some(mut data) = data_opt {
         let row_bytes = (w as usize) * 4;
-        let rows = if row_bytes > 0 {
-            data.len() / row_bytes
-        } else {
-            0
-        };
+        let rows = data.len().checked_div(row_bytes).unwrap_or(0);
         for top in 0..(rows / 2) {
             let bot = rows - 1 - top;
             let (lo, hi) = data.split_at_mut(bot * row_bytes);

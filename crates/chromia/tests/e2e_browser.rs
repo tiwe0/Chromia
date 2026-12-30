@@ -261,23 +261,22 @@ async fn async_chain_mutates_dom() {
 #[tokio::test]
 async fn set_interval_fires_multiple_times() {
     let mut page = Page::from_html(
-        &html(
-            r#"
-        <script>
-            globalThis.ticks = 0;
-            const id = setInterval(() => {
-                ticks++;
-                if (ticks >= 3) clearInterval(id);
-            }, 20);
-        </script>
-    "#,
-        ),
+        &html("<script>globalThis.ticks=0;const id=setInterval(()=>{ticks++;if(ticks>=3)clearInterval(id);},20);</script>"),
         None::<chromia::stealth::StealthProfile>,
     )
     .await
     .unwrap();
-
-    let ticks: i32 = page.evaluate("ticks").unwrap().parse().unwrap();
+    let mut ticks: i32 = page.evaluate("ticks").unwrap().parse().unwrap();
+    for _ in 0..10 {
+        if ticks >= 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        let _ = page
+            .evaluate_async("void 0", std::time::Duration::from_millis(60))
+            .await;
+        ticks = page.evaluate("ticks").unwrap().parse().unwrap();
+    }
     assert!(ticks >= 3, "expected >= 3 ticks, got {}", ticks);
 }
 
@@ -1184,7 +1183,7 @@ async fn e2e_websocket_constructor_stores_url() {
     .await
     .unwrap();
 
-    assert_eq!(page.evaluate("wsUrl").unwrap(), "wss://echo.websocket.org");
+    assert_eq!(page.evaluate("wsUrl").unwrap(), "wss://echo.websocket.org/");
     // readyState should be 0 (CONNECTING) since async connect is pending
     assert_eq!(page.evaluate("wsState").unwrap(), "0");
 }

@@ -36,7 +36,7 @@ jobs:
         run: |
           cat > /tmp/canary.json <<'JSON'
           [
-            {"cat":"stable","name":"wikipedia","url":"https://en.wikipedia.org/wiki/Web_scraping"},
+            {"cat":"stable","name":"rustbook","url":"https://doc.rust-lang.org/book/"},
             {"cat":"stable","name":"hackernews","url":"https://news.ycombinator.com/"},
             {"cat":"stable","name":"rustlang","url":"https://www.rust-lang.org/"}
           ]
@@ -44,7 +44,7 @@ jobs:
           # NOTE: example.com is intentionally NOT a canary target — it's a ~0.5-1 KB
           # placeholder that classifies as THIN-BODY, which is not a meaningful
           # "real content renders" signal. We assert on substantial real pages.
-          target/release/examples/sweep_metrics chrome_148_macos /tmp/canary.json /tmp/canary_out.json || true
+          target/release/examples/sweep_metrics chrome_160_macos /tmp/canary.json /tmp/canary_out.json || true
           python3 - <<'PY'
           import json, sys
           res = json.load(open("/tmp/canary_out.json"))["results"]

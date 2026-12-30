@@ -340,16 +340,17 @@ fn split_and_clauses(input: &str) -> Vec<&str> {
         match bytes[i] {
             b'(' => depth = depth.saturating_add(1),
             b')' => depth = depth.saturating_sub(1),
-            _ if depth == 0 && i >= 1 && i + 4 <= len => {
-                if bytes[i - 1].is_ascii_whitespace()
-                    && bytes[i..i + 3].eq_ignore_ascii_case(b"and")
-                    && bytes[i + 3].is_ascii_whitespace()
-                {
-                    parts.push(&input[start..i - 1]);
-                    start = i + 4;
-                    i += 4;
-                    continue;
-                }
+            _ if depth == 0
+                && i >= 1
+                && i + 4 <= len
+                && bytes[i - 1].is_ascii_whitespace()
+                && bytes[i..i + 3].eq_ignore_ascii_case(b"and")
+                && bytes[i + 3].is_ascii_whitespace() =>
+            {
+                parts.push(&input[start..i - 1]);
+                start = i + 4;
+                i += 4;
+                continue;
             }
             _ => {}
         }

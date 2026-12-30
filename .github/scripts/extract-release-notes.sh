@@ -170,7 +170,7 @@ from the assets below.
 | Windows | x86_64 | `chromia-mcp-x86_64-pc-windows-msvc.tar.gz` |
 
 ### Changelog
-See [CHANGELOG.md](https://github.com/yfedoseev/browser_oxide/blob/main/CHANGELOG.md) for full details.
+See [CHANGELOG.md](https://github.com/tiwe0/Chromia/blob/main/CHANGELOG.md) for full details.
 FOOTER
 
 # Cleanup

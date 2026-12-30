@@ -46,6 +46,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
       - run: cargo clippy --all-targets --workspace -- -D warnings
+      - run: cargo clippy --all-targets -p chromia -p chromia_server --features chromia/debug,chromia_server/debug -- -D warnings
 
   test:
     name: Test (${{ matrix.os }}, ${{ matrix.rust }})
@@ -99,7 +100,7 @@ jobs:
         run: cargo build --workspace
 
       # V8 isolates are per-thread — the project enforces single-threaded
-      # tests (see CLAUDE.md). Network-bound and live anti-bot tests are
+      # tests (see AGENTS.md). Network-bound and live anti-bot tests are
       # `#[ignore]` and not run here.
       - name: Test (single-threaded — V8 constraint)
         # `--nocapture` matters for more than verbosity here. libtest captures
@@ -239,6 +240,7 @@ jobs:
   coverage:
     name: Code coverage (informational)
     runs-on: ubuntu-latest
+    continue-on-error: true
     steps:
       - name: Free disk space
         uses: jlumbroso/free-disk-space@main

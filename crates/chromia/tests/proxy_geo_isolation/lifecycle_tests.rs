@@ -243,8 +243,20 @@ async fn concurrent_duplicate_profile_id_launch_is_rejected_and_tracked_in_fligh
     let geo_port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         if let Ok((mut sock, _)) = listener.accept().await {
-            let mut buf = [0u8; 512];
-            let _ = sock.read(&mut buf).await;
+            let mut req_buf = Vec::with_capacity(1024);
+            let mut tmp = [0u8; 512];
+            while req_buf.len() < 4096 {
+                let Ok(n) = sock.read(&mut tmp).await else {
+                    break;
+                };
+                if n == 0 {
+                    break;
+                }
+                req_buf.extend_from_slice(&tmp[..n]);
+                if req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
             tokio::time::sleep(Duration::from_millis(150)).await;
             let body = r#"{"ip":"203.0.113.55","country_code":"US","timezone":"America/New_York"}"#;
             let resp = format!(
@@ -253,6 +265,7 @@ async fn concurrent_duplicate_profile_id_launch_is_rejected_and_tracked_in_fligh
                 body
             );
             let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
         }
     });
 

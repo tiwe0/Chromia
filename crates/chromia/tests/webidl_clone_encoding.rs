@@ -650,22 +650,29 @@ async fn worker_child_realm_cross_isolate_wire_and_gc_reclamation() {
             assert_eq!(exc_name, "DataCloneError");
         }
 
-        // Malformed wire envelope `{ __bo_v8s: "AAAA" }` must fall back cleanly with zero pending exception
+        // Malformed wire envelope `{ __bo_v8s: "AAAA" }` must fall back cleanly with zero pending exception,
+        // and no internal `__bo_wire_deserialize` bridge global may be exposed on `globalThis`.
         {
             let wd_key = v8::String::new(scope, "__bo_wire_deserialize").unwrap();
-            let wd_fn = v8::Local::<v8::Function>::try_from(
-                parent_global.get(scope, wd_key.into()).unwrap(),
-            )
-            .unwrap();
+            assert!(
+                parent_global
+                    .get(scope, wd_key.into())
+                    .unwrap()
+                    .is_undefined(),
+                "__bo_wire_deserialize must not be exposed on globalThis"
+            );
             let fake_env = v8::Object::new(scope);
             let env_k = v8::String::new(scope, "__bo_v8s").unwrap();
             let env_v = v8::String::new(scope, "AAAA").unwrap();
             let _ = fake_env.set(scope, env_k.into(), env_v.into());
             v8::tc_scope!(let tc2, scope);
-            let out = wd_fn.call(tc2, parent_global.into(), &[fake_env.into()]);
+            let out = chromia::js_runtime::webidl::clone_encoding::deserialize_wire_envelope(
+                tc2,
+                fake_env.into(),
+            );
             assert!(!tc2.has_caught(), "malformed wire envelope must not throw");
             assert!(
-                out.is_some_and(|v| v.strict_equals(fake_env.into())),
+                out.strict_equals(fake_env.into()),
                 "malformed wire envelope must pass through unchanged"
             );
         }

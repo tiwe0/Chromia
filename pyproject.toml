@@ -36,7 +36,7 @@ classifiers = [
 ]
 
 [project.urls]
-Repository = "https://github.com/yfedoseev/browser_oxide"
+Repository = "https://github.com/tiwe0/Chromia"
 
 [tool.maturin]
 manifest-path = "crates/chromia_py/Cargo.toml"

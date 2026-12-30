@@ -374,22 +374,19 @@ pub fn validate_cross_layer(profile: &StealthProfile) -> Result<(), Vec<String>>
                 errors.push("Linux desktop should have has_platform_authenticator=false".into());
             }
         }
-        "Android" => {
+        "Android"
             if !(r.contains("Adreno") || r.contains("Mali"))
                 || r.contains("Direct3D11")
                 || r.contains("Metal")
-                || r.contains("Apple")
-            {
-                errors.push(format!("Android profile paired with non-Android GPU '{r}'"));
-            }
+                || r.contains("Apple") =>
+        {
+            errors.push(format!("Android profile paired with non-Android GPU '{r}'"));
         }
-        "iOS" => {
-            if r != "Apple GPU" || profile.gpu_profile.unmasked_vendor != "Apple Inc." {
-                errors.push(format!(
-                    "iOS profile must pair with 'Apple Inc.' / 'Apple GPU' (got '{}', '{r}')",
-                    profile.gpu_profile.unmasked_vendor
-                ));
-            }
+        "iOS" if r != "Apple GPU" || profile.gpu_profile.unmasked_vendor != "Apple Inc." => {
+            errors.push(format!(
+                "iOS profile must pair with 'Apple Inc.' / 'Apple GPU' (got '{}', '{r}')",
+                profile.gpu_profile.unmasked_vendor
+            ));
         }
         _ => {}
     }

@@ -100,12 +100,10 @@ fn match_observer_registrations(
                     want_old = true;
                 }
             }
-            "characterData" => {
-                if reg.options.character_data {
-                    matched = true;
-                    if reg.options.character_data_old_value {
-                        want_old = true;
-                    }
+            "characterData" if reg.options.character_data => {
+                matched = true;
+                if reg.options.character_data_old_value {
+                    want_old = true;
                 }
             }
             _ => {}

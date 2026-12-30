@@ -1161,11 +1161,8 @@ fn anti_bot_sites_quick() -> Vec<SiteEntry> {
 fn print_scorecard(results: &[BenchResult], browser_name: &str) {
     let passed = results.iter().filter(|r| r.success).count();
     let total = results.len();
-    let avg_ms = if total > 0 {
-        results.iter().map(|r| r.duration.as_millis()).sum::<u128>() / total as u128
-    } else {
-        0
-    };
+    let total_ms: u128 = results.iter().map(|r| r.duration.as_millis()).sum();
+    let avg_ms = total_ms.checked_div(total as u128).unwrap_or(0);
     println!(
         "\n  {} — {}/{} passed ({}%) avg={:.0}ms",
         browser_name,

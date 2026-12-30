@@ -15,8 +15,15 @@ pub struct QuicClient {
 impl QuicClient {
     /// Create a new QUIC client with Chrome-like transport configuration.
     pub fn new() -> Result<Self, NetError> {
-        // TLS config: TLS 1.3 with h3 ALPN
-        let mut tls_config = rustls::ClientConfig::builder()
+        // TLS config: TLS 1.3 with h3 ALPN.
+        #[expect(
+            deprecated,
+            reason = "rustls 0.23.48+ deprecates ring::default_provider in favor of aws-lc-rs, while chromia uses ring for cross-platform builds"
+        )]
+        let provider = rustls::crypto::ring::default_provider();
+        let mut tls_config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| NetError::Quic(e.to_string()))?
             .with_root_certificates(Self::root_certs())
             .with_no_client_auth();
         tls_config.alpn_protocols = vec![b"h3".to_vec()];

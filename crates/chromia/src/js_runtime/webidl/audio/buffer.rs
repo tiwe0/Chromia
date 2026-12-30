@@ -335,8 +335,10 @@ pub(crate) fn read_f32_array(arr: v8::Local<v8::Float32Array>) -> Vec<f32> {
     let mut bytes = vec![0u8; byte_len];
     arr.copy_contents(&mut bytes);
     bytes
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| f32::from_le_bytes(c))
         .collect()
 }
 

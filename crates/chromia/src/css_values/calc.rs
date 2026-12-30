@@ -431,120 +431,6 @@ fn parse_angle_unit(unit: &str) -> Option<AngleUnit> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::css_values::types::length::CalcContext;
-
-    /// Parse a math expression source (e.g. `"calc(1px + 2px)"`) into a
-    /// `CalcExpr` for testing. Wraps it in a synthetic declaration list
-    /// so the css_parser entry point accepts it.
-    fn parse_calc(src: &str) -> CalcExpr {
-        let css = format!("width: {src};");
-        let (decls, _errs) = crate::css_parser::parse_declaration_list(&css);
-        let decl = decls.first().expect("at least one decl parsed");
-        for c in &decl.value {
-            if let ComponentValue::Function(f) = c {
-                let parsed = parse_math_function(f).expect("parse ok");
-                return parsed.expect("math fn recognised");
-            }
-        }
-        panic!("no function in {src}");
-    }
-
-    fn approx(a: f64, b: f64) {
-        assert!((a - b).abs() < 1e-9, "{a} ≉ {b}");
-    }
-
-    #[test]
-    fn calc_basic_arithmetic() {
-        let ctx = CalcContext::default();
-        approx(parse_calc("calc(1 + 2 * 3)").evaluate(&ctx), 7.0);
-        approx(parse_calc("calc((1 + 2) * 3)").evaluate(&ctx), 9.0);
-        approx(parse_calc("calc(10 - 4 - 1)").evaluate(&ctx), 5.0);
-        approx(parse_calc("calc(20 / 4 / 5)").evaluate(&ctx), 1.0);
-    }
-
-    #[test]
-    fn calc_with_lengths() {
-        let ctx = CalcContext::default();
-        approx(parse_calc("calc(10px + 5px)").evaluate(&ctx), 15.0);
-        approx(parse_calc("calc(2 * 8px)").evaluate(&ctx), 16.0);
-    }
-
-    #[test]
-    fn min_max_clamp() {
-        let ctx = CalcContext::default();
-        approx(parse_calc("min(10, 5, 7)").evaluate(&ctx), 5.0);
-        approx(parse_calc("max(10, 5, 7)").evaluate(&ctx), 10.0);
-        approx(parse_calc("clamp(0, 99, 10)").evaluate(&ctx), 10.0);
-        approx(parse_calc("clamp(0, 5, 10)").evaluate(&ctx), 5.0);
-    }
-
-    #[test]
-    fn trig_functions() {
-        let ctx = CalcContext::default();
-        approx(parse_calc("cos(0)").evaluate(&ctx), 1.0);
-        approx(parse_calc("sin(0)").evaluate(&ctx), 0.0);
-        approx(parse_calc("tan(0)").evaluate(&ctx), 0.0);
-        approx(parse_calc("sin(pi)").evaluate(&ctx), 0.0); // within tolerance
-        approx(parse_calc("cos(pi)").evaluate(&ctx), -1.0);
-        approx(
-            parse_calc("atan2(1, 1)").evaluate(&ctx),
-            std::f64::consts::FRAC_PI_4,
-        );
-    }
-
-    #[test]
-    fn power_log_exp() {
-        let ctx = CalcContext::default();
-        approx(parse_calc("pow(2, 10)").evaluate(&ctx), 1024.0);
-        approx(parse_calc("sqrt(81)").evaluate(&ctx), 9.0);
-        approx(parse_calc("hypot(3, 4)").evaluate(&ctx), 5.0);
-        approx(parse_calc("hypot(3, 4, 12)").evaluate(&ctx), 13.0);
-        approx(parse_calc("log(e)").evaluate(&ctx), 1.0);
-        approx(parse_calc("log(100, 10)").evaluate(&ctx), 2.0);
-        approx(parse_calc("exp(0)").evaluate(&ctx), 1.0);
-    }
-
-    #[test]
-    fn round_strategies_via_parser() {
-        let ctx = CalcContext::default();
-        approx(parse_calc("round(up, 1.1, 1)").evaluate(&ctx), 2.0);
-        approx(parse_calc("round(down, 1.9, 1)").evaluate(&ctx), 1.0);
-        approx(parse_calc("round(to-zero, -1.9, 1)").evaluate(&ctx), -1.0);
-        approx(parse_calc("round(2.5)").evaluate(&ctx), 2.0); // ties-to-even
-    }
-
-    #[test]
-    #[allow(
-        clippy::approx_constant,
-        reason = "2.71828 is test input, not std::f64::consts::E"
-    )]
-    fn nested_calc_with_trig_and_constants() {
-        // Nested calc(1px * (<float> * <float> + sin(...))) exercising
-        // multiplication, addition, and a trig call inside one expression.
-        let ctx = CalcContext::default();
-        let v = parse_calc("calc(1px * (2.71828 * 0.5 + sin(pi / 2)))").evaluate(&ctx);
-        approx(v, 1.0 * (2.71828 * 0.5 + 1.0));
-    }
-
-    #[test]
-    fn unary_negation() {
-        let ctx = CalcContext::default();
-        approx(parse_calc("calc(-5)").evaluate(&ctx), -5.0);
-        approx(parse_calc("calc(0 - -5)").evaluate(&ctx), 5.0);
-    }
-
-    #[test]
-    fn angle_units_in_trig() {
-        let ctx = CalcContext::default();
-        approx(parse_calc("sin(90deg)").evaluate(&ctx), 1.0);
-        approx(parse_calc("cos(180deg)").evaluate(&ctx), -1.0);
-        approx(parse_calc("sin(0.25turn)").evaluate(&ctx), 1.0);
-    }
-}
-
 // =====================================================================
 // Top-level entry point used by getComputedStyle resolution: take a
 // raw property-value string (as it appears in the cascade), detect
@@ -672,6 +558,120 @@ fn guess_output_unit(original: &str) -> &'static str {
         false
     }
     if has_dim(&decl.value) { "px" } else { "" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::css_values::types::length::CalcContext;
+
+    /// Parse a math expression source (e.g. `"calc(1px + 2px)"`) into a
+    /// `CalcExpr` for testing. Wraps it in a synthetic declaration list
+    /// so the css_parser entry point accepts it.
+    fn parse_calc(src: &str) -> CalcExpr {
+        let css = format!("width: {src};");
+        let (decls, _errs) = crate::css_parser::parse_declaration_list(&css);
+        let decl = decls.first().expect("at least one decl parsed");
+        for c in &decl.value {
+            if let ComponentValue::Function(f) = c {
+                let parsed = parse_math_function(f).expect("parse ok");
+                return parsed.expect("math fn recognised");
+            }
+        }
+        panic!("no function in {src}");
+    }
+
+    fn approx(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-9, "{a} ≉ {b}");
+    }
+
+    #[test]
+    fn calc_basic_arithmetic() {
+        let ctx = CalcContext::default();
+        approx(parse_calc("calc(1 + 2 * 3)").evaluate(&ctx), 7.0);
+        approx(parse_calc("calc((1 + 2) * 3)").evaluate(&ctx), 9.0);
+        approx(parse_calc("calc(10 - 4 - 1)").evaluate(&ctx), 5.0);
+        approx(parse_calc("calc(20 / 4 / 5)").evaluate(&ctx), 1.0);
+    }
+
+    #[test]
+    fn calc_with_lengths() {
+        let ctx = CalcContext::default();
+        approx(parse_calc("calc(10px + 5px)").evaluate(&ctx), 15.0);
+        approx(parse_calc("calc(2 * 8px)").evaluate(&ctx), 16.0);
+    }
+
+    #[test]
+    fn min_max_clamp() {
+        let ctx = CalcContext::default();
+        approx(parse_calc("min(10, 5, 7)").evaluate(&ctx), 5.0);
+        approx(parse_calc("max(10, 5, 7)").evaluate(&ctx), 10.0);
+        approx(parse_calc("clamp(0, 99, 10)").evaluate(&ctx), 10.0);
+        approx(parse_calc("clamp(0, 5, 10)").evaluate(&ctx), 5.0);
+    }
+
+    #[test]
+    fn trig_functions() {
+        let ctx = CalcContext::default();
+        approx(parse_calc("cos(0)").evaluate(&ctx), 1.0);
+        approx(parse_calc("sin(0)").evaluate(&ctx), 0.0);
+        approx(parse_calc("tan(0)").evaluate(&ctx), 0.0);
+        approx(parse_calc("sin(pi)").evaluate(&ctx), 0.0); // within tolerance
+        approx(parse_calc("cos(pi)").evaluate(&ctx), -1.0);
+        approx(
+            parse_calc("atan2(1, 1)").evaluate(&ctx),
+            std::f64::consts::FRAC_PI_4,
+        );
+    }
+
+    #[test]
+    fn power_log_exp() {
+        let ctx = CalcContext::default();
+        approx(parse_calc("pow(2, 10)").evaluate(&ctx), 1024.0);
+        approx(parse_calc("sqrt(81)").evaluate(&ctx), 9.0);
+        approx(parse_calc("hypot(3, 4)").evaluate(&ctx), 5.0);
+        approx(parse_calc("hypot(3, 4, 12)").evaluate(&ctx), 13.0);
+        approx(parse_calc("log(e)").evaluate(&ctx), 1.0);
+        approx(parse_calc("log(100, 10)").evaluate(&ctx), 2.0);
+        approx(parse_calc("exp(0)").evaluate(&ctx), 1.0);
+    }
+
+    #[test]
+    fn round_strategies_via_parser() {
+        let ctx = CalcContext::default();
+        approx(parse_calc("round(up, 1.1, 1)").evaluate(&ctx), 2.0);
+        approx(parse_calc("round(down, 1.9, 1)").evaluate(&ctx), 1.0);
+        approx(parse_calc("round(to-zero, -1.9, 1)").evaluate(&ctx), -1.0);
+        approx(parse_calc("round(2.5)").evaluate(&ctx), 2.0); // ties-to-even
+    }
+
+    #[test]
+    #[allow(
+        clippy::approx_constant,
+        reason = "2.71828 is test input, not std::f64::consts::E"
+    )]
+    fn nested_calc_with_trig_and_constants() {
+        // Nested calc(1px * (<float> * <float> + sin(...))) exercising
+        // multiplication, addition, and a trig call inside one expression.
+        let ctx = CalcContext::default();
+        let v = parse_calc("calc(1px * (2.71828 * 0.5 + sin(pi / 2)))").evaluate(&ctx);
+        approx(v, 1.0 * (2.71828 * 0.5 + 1.0));
+    }
+
+    #[test]
+    fn unary_negation() {
+        let ctx = CalcContext::default();
+        approx(parse_calc("calc(-5)").evaluate(&ctx), -5.0);
+        approx(parse_calc("calc(0 - -5)").evaluate(&ctx), 5.0);
+    }
+
+    #[test]
+    fn angle_units_in_trig() {
+        let ctx = CalcContext::default();
+        approx(parse_calc("sin(90deg)").evaluate(&ctx), 1.0);
+        approx(parse_calc("cos(180deg)").evaluate(&ctx), -1.0);
+        approx(parse_calc("sin(0.25turn)").evaluate(&ctx), 1.0);
+    }
 }
 
 #[cfg(test)]

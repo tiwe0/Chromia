@@ -269,19 +269,17 @@ pub(crate) fn compute_validity_flags(scope: &mut v8::PinScope, id: u32) -> Valid
                 check_len_limits(scope, id, &val, &mut flags);
             }
         }
-        "select" => {
-            if required {
-                let idx = select_selected_index(scope, id);
-                if idx < 0 {
-                    flags.value_missing = true;
-                } else {
-                    let opts = collect_select_option_ids(scope, id);
-                    if let Some(&oid) = opts.get(idx as usize) {
-                        let v = with_dom(scope, |dom| option_value_in_dom(dom, oid))
-                            .unwrap_or_default();
-                        if v.is_empty() {
-                            flags.value_missing = true;
-                        }
+        "select" if required => {
+            let idx = select_selected_index(scope, id);
+            if idx < 0 {
+                flags.value_missing = true;
+            } else {
+                let opts = collect_select_option_ids(scope, id);
+                if let Some(&oid) = opts.get(idx as usize) {
+                    let v =
+                        with_dom(scope, |dom| option_value_in_dom(dom, oid)).unwrap_or_default();
+                    if v.is_empty() {
+                        flags.value_missing = true;
                     }
                 }
             }

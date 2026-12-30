@@ -893,6 +893,73 @@ fn classify(html: &str) -> String {
     chromia::engine_classify(html).tag.to_string()
 }
 
+/// Run all 126 sites concurrently across N workers (default 4, override
+/// with `CHROMIA_PARALLEL_WORKERS` env var). Output format matches the
+/// per-site `holistic-end:` lines for downstream comparison.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore]
+async fn holistic_sweep_parallel() {
+    // Default 2 workers (was 4). 4-way contention reproducibly flakes
+    // small-page sites (iphey ~29 KB renders as THIN-BODY 901 B under
+    // load; passes 29 KB in isolation). 2 keeps most of the speedup
+    // (~2x vs single-threaded) without the flake. Override with
+    // CHROMIA_PARALLEL_WORKERS env when the box can take more.
+    let n_workers: usize = std::env::var("CHROMIA_PARALLEL_WORKERS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2);
+    let sites = sites_list();
+    let total = sites.len();
+    eprintln!("\n=== PARALLEL SWEEP — {total} sites × {n_workers} workers ===\n");
+
+    let pager = std::sync::Arc::new(ParallelPager::new(n_workers));
+    let started = Instant::now();
+
+    // Fire all jobs; collect via FuturesUnordered so completion order is
+    // observed-first.
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    let mut fut = FuturesUnordered::new();
+    for (cat, name, url) in sites {
+        let pager = std::sync::Arc::clone(&pager);
+        let cat = cat.to_string();
+        let name = name.to_string();
+        let url = url.to_string();
+        let profile = pick_profile();
+        fut.push(async move {
+            let r = pager.navigate(url.clone(), profile, 3).await;
+            let outcome = if let Some(err) = &r.error {
+                format!("ERROR: {err}")
+            } else {
+                classify(&r.html)
+            };
+            (
+                cat,
+                name,
+                outcome,
+                r.html.len(),
+                r.elapsed.as_millis() as u64,
+                url,
+            )
+        });
+    }
+    while let Some((cat, name, out, len, ms, url)) = fut.next().await {
+        eprintln!(
+            "holistic-end: {} {} {} {} len={} nav_ms={} drop_ms=0 url={}",
+            now_unix_ms(),
+            cat,
+            name,
+            out,
+            len,
+            ms,
+            url
+        );
+    }
+    eprintln!(
+        "\n=== PARALLEL SWEEP COMPLETE in {:.1} min ===\n",
+        started.elapsed().as_secs_f64() / 60.0
+    );
+}
+
 #[cfg(test)]
 mod classifier_tests {
     use super::classify;
@@ -1008,71 +1075,4 @@ mod classifier_tests {
         assert!(html.len() > 100 * 1024);
         assert_eq!(classify(&html), "L3-RENDERED");
     }
-}
-
-/// Run all 126 sites concurrently across N workers (default 4, override
-/// with `CHROMIA_PARALLEL_WORKERS` env var). Output format matches the
-/// per-site `holistic-end:` lines for downstream comparison.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore]
-async fn holistic_sweep_parallel() {
-    // Default 2 workers (was 4). 4-way contention reproducibly flakes
-    // small-page sites (iphey ~29 KB renders as THIN-BODY 901 B under
-    // load; passes 29 KB in isolation). 2 keeps most of the speedup
-    // (~2x vs single-threaded) without the flake. Override with
-    // CHROMIA_PARALLEL_WORKERS env when the box can take more.
-    let n_workers: usize = std::env::var("CHROMIA_PARALLEL_WORKERS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(2);
-    let sites = sites_list();
-    let total = sites.len();
-    eprintln!("\n=== PARALLEL SWEEP — {total} sites × {n_workers} workers ===\n");
-
-    let pager = std::sync::Arc::new(ParallelPager::new(n_workers));
-    let started = Instant::now();
-
-    // Fire all jobs; collect via FuturesUnordered so completion order is
-    // observed-first.
-    use futures_util::stream::{FuturesUnordered, StreamExt};
-    let mut fut = FuturesUnordered::new();
-    for (cat, name, url) in sites {
-        let pager = std::sync::Arc::clone(&pager);
-        let cat = cat.to_string();
-        let name = name.to_string();
-        let url = url.to_string();
-        let profile = pick_profile();
-        fut.push(async move {
-            let r = pager.navigate(url.clone(), profile, 3).await;
-            let outcome = if let Some(err) = &r.error {
-                format!("ERROR: {err}")
-            } else {
-                classify(&r.html)
-            };
-            (
-                cat,
-                name,
-                outcome,
-                r.html.len(),
-                r.elapsed.as_millis() as u64,
-                url,
-            )
-        });
-    }
-    while let Some((cat, name, out, len, ms, url)) = fut.next().await {
-        eprintln!(
-            "holistic-end: {} {} {} {} len={} nav_ms={} drop_ms=0 url={}",
-            now_unix_ms(),
-            cat,
-            name,
-            out,
-            len,
-            ms,
-            url
-        );
-    }
-    eprintln!(
-        "\n=== PARALLEL SWEEP COMPLETE in {:.1} min ===\n",
-        started.elapsed().as_secs_f64() / 60.0
-    );
 }

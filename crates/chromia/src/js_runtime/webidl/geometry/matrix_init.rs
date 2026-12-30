@@ -368,8 +368,10 @@ fn mat_from_f32_impl<'s>(
         raw.truncate(copied);
     }
     let nums: Vec<f64> = raw
-        .chunks_exact(4)
-        .map(|c| f64::from(f32::from_ne_bytes([c[0], c[1], c[2], c[3]])))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| f64::from(f32::from_ne_bytes(c)))
         .collect();
     let Some(mat) = matrix_from_number_slice(scope, &nums, caller) else {
         return;
@@ -413,8 +415,10 @@ fn mat_from_f64_impl<'s>(
         raw.truncate(copied);
     }
     let nums: Vec<f64> = raw
-        .chunks_exact(8)
-        .map(|c| f64::from_ne_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|&c| f64::from_ne_bytes(c))
         .collect();
     let Some(mat) = matrix_from_number_slice(scope, &nums, caller) else {
         return;

@@ -42,6 +42,9 @@ ignore = [
   # which would add a C++ build dependency to every consumer.
   { id = "RUSTSEC-2026-0206", reason = "rustybuzz 0.20.1: unmaintained (2026-07-11). Direct dep — the pure-Rust HarfBuzz port behind canvas text shaping. No maintained pure-Rust equivalent; replacing it means binding native HarfBuzz. Re-evaluate if a fork gains traction." },
   { id = "RUSTSEC-2026-0192", reason = "ttf-parser 0.25.1: unmaintained (2026-06-28). Pulled by rustybuzz (and used directly for font metrics). Tied to the rustybuzz decision above — resolves together with it." },
+  # Non-CVE unmaintained advisories (no security vulnerabilities).
+  { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.x: unmaintained notice (no CVE/vulnerability). Direct dep used in 3 small date/timestamp sites (net/cookies/parser.rs, profile_store/{config,state}.rs). Track migration to jiff/time." },
+  { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml 0.2.11: unmaintained notice (no CVE/vulnerability), transitive via serde_yaml_ng 0.10.0 (latest) for stealth profile YAML config. Re-evaluate when a maintained YAML crate replaces it." },
 ]
 
 # ============================================================================

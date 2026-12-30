@@ -133,7 +133,7 @@ fn cache_batch_commit<'s>(
         return;
     };
     let mut entries: Vec<CachedEntry> = Vec::with_capacity(batch.requests.len());
-    for (req, resp_opt) in batch.requests.into_iter().zip(batch.responses.into_iter()) {
+    for (req, resp_opt) in batch.requests.into_iter().zip(batch.responses) {
         let Some(resp) = resp_opt else {
             if let Some(p) = make_rejected_type_error(
                 scope,
