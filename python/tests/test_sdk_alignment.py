@@ -367,6 +367,8 @@ def test_sync_multitab_actions_eval_wave_a_and_exceptions(local_server: _LocalFi
         assert pr["repeat"] == 1
         sp = page.press(" ", humanize=False)
         assert sp["key"] == " " and sp["code"] == "Space"
+        assert page.evaluate("document.getElementById('name').value") == " "
+        page.type_text("#name", "chromia", clear=True)
         sel1 = page.select_option("#country", label="Japan")
         assert sel1["selected_values"] == ["jp"]
         sel2 = page.select_option("#tags", values=["r", "b"])
