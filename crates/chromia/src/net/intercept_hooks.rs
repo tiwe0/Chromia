@@ -7,13 +7,39 @@
 use super::capture::ExchangeInput;
 use super::error::NetError;
 use super::policy::{MockPayload, PolicyDecision, ResourceType, infer_resource_type};
+use super::subresource_cache::{
+    CachedSubresource, MAX_SUBRESOURCE_CACHE_ENTRY_BYTES, is_cacheable_resource_type,
+};
 use super::{
-    HttpClient, Response, TimingStats, effective_port, h1_client, h2_client, h2_retry, has_header,
-    host_header_value, insert_before_priority, is_plain_http, request_path, tls,
+    HttpClient, Method, Response, TimingStats, effective_port, h1_client, h2_client, h2_retry,
+    has_header, headers, host_header_value, insert_before_priority, is_plain_http, merge_headers,
+    request_path, tls,
 };
 use std::collections::HashMap;
 use std::time::Instant;
 use url::Url;
+
+/// Insert a response header into `resp_headers`, combining repeated `vary` and
+/// `cache-control` headers with `", "` per RFC 9110 §5.3 so cacheability checks
+/// never miss a `Vary: Cookie` or `Cache-Control: no-store` header.
+pub(crate) fn insert_response_header(
+    resp_headers: &mut HashMap<String, String>,
+    name: &str,
+    value: &str,
+) {
+    if name.eq_ignore_ascii_case("vary") || name.eq_ignore_ascii_case("cache-control") {
+        let key = name.to_ascii_lowercase();
+        resp_headers
+            .entry(key)
+            .and_modify(|existing| {
+                existing.push_str(", ");
+                existing.push_str(value);
+            })
+            .or_insert_with(|| value.to_string());
+    } else {
+        resp_headers.insert(name.to_string(), value.to_string());
+    }
+}
 
 /// Optional per-request metadata supplied by `fetch_ext` or `api_request` so
 /// interception never double-counts or loses `ResourceType` / `tab_id`.
@@ -123,6 +149,97 @@ pub(crate) fn response_from_mock(url: &str, mock: MockPayload) -> Response {
         accept_ch_upgrade: false,
         timings: TimingStats::default(),
     }
+}
+
+/// Convert a [`CachedSubresource`] hit into an engine [`Response`].
+pub(crate) fn response_from_cached(url: &str, cached: CachedSubresource) -> Response {
+    let status_text = http::StatusCode::from_u16(cached.status)
+        .ok()
+        .and_then(|c| c.canonical_reason())
+        .unwrap_or("OK")
+        .to_string();
+    Response {
+        status: cached.status,
+        status_text,
+        headers: cached.headers,
+        set_cookies: Vec::new(),
+        body: cached.body.to_vec(),
+        url: url.to_string(),
+        accept_ch_upgrade: false,
+        timings: TimingStats::default(),
+    }
+}
+
+/// Probe `client`'s per-instance [`super::SubresourceCache`] for a `GET` hit.
+/// On hit: increments `BandwidthMeter::record_cache_hit()` (0 wire bytes) and
+/// still records `CaptureRule` exchanges (`duration_ms: 0`).
+pub(crate) fn try_subresource_cache_hit(
+    client: &HttpClient,
+    meta: HookMeta<'_>,
+    method: &str,
+    url: &str,
+    hdrs: &[(String, String)],
+) -> Option<CachedSubresource> {
+    if !method.eq_ignore_ascii_case("GET") {
+        return None;
+    }
+    let cache = client.subresource_cache()?;
+    let res_type = meta
+        .resource_type
+        .unwrap_or_else(|| infer_type_from_headers(url, hdrs));
+    let cached = cache.get(url, res_type, hdrs)?;
+    client.meter().record_cache_hit();
+    if !meta.skip_capture
+        && let Some(ic) = client.interceptor()
+        && ic.has_capture_interest()
+    {
+        ic.record_exchange(ExchangeInput {
+            tab_id: meta.tab_id,
+            method,
+            url,
+            status: cached.status,
+            response_headers: &cached.headers,
+            response_body: &cached.body,
+            request_headers: Some(hdrs),
+            request_body: None,
+            duration_ms: 0,
+        });
+    }
+    Some(cached)
+}
+
+/// Populate `client`'s per-instance [`super::SubresourceCache`] from a live
+/// `200 OK` subresource response when all cacheability rules hold (never
+/// caching responses with `Set-Cookie` headers).
+pub(crate) fn maybe_cache_subresource_response(
+    client: &HttpClient,
+    res_type: ResourceType,
+    method: &str,
+    url: &str,
+    req_headers: &[(String, String)],
+    resp: &Response,
+) {
+    let Some(cache) = client.subresource_cache() else {
+        return;
+    };
+    if !resp.set_cookies.is_empty()
+        || !is_cacheable_resource_type(res_type)
+        || !method.eq_ignore_ascii_case("GET")
+        || resp.status != 200
+        || resp.body.is_empty()
+        || resp.body.len() > MAX_SUBRESOURCE_CACHE_ENTRY_BYTES
+    {
+        return;
+    }
+    let _ = cache.maybe_insert(
+        method,
+        url,
+        res_type,
+        req_headers,
+        resp.status,
+        &resp.headers,
+        bytes::Bytes::copy_from_slice(&resp.body),
+    );
 }
 
 /// Record a mocked response into `client`'s capture ring (if matching).
@@ -256,20 +373,41 @@ pub(crate) async fn send_method_over_transport(
     Ok(final_response)
 }
 
-/// Execute a request through policy evaluation, cookie jar injection,
-/// H2/H1 transport, `BandwidthMeter`, and `NetworkInterceptor` capture.
+/// Execute a request through policy evaluation, subresource cache lookup,
+/// cookie jar injection, H2/H1 transport, `BandwidthMeter`, `NetworkInterceptor`
+/// capture, and subresource cache population.
 pub(crate) async fn dispatch_with_hooks(
     client: &HttpClient,
     method: &str,
     url: &str,
-    mut hdrs: Vec<(String, String)>,
+    hdrs: Vec<(String, String)>,
     body: Option<&[u8]>,
     meta: HookMeta<'_>,
 ) -> Result<Response, NetError> {
     if let Some(early) = apply_policy_or_mock(client, meta, method, url, &hdrs, body) {
         return early;
     }
+    if let Some(cached) = try_subresource_cache_hit(client, meta, method, url, &hdrs) {
+        return Ok(response_from_cached(url, cached));
+    }
+    dispatch_network_with_hooks(client, method, url, hdrs, body, meta, false).await
+}
 
+/// Execute the live network portion of a request (after policy and cache-read
+/// checks have already run), recording bandwidth/capture and populating the
+/// subresource cache when eligible.
+pub(crate) async fn dispatch_network_with_hooks(
+    client: &HttpClient,
+    method: &str,
+    url: &str,
+    mut hdrs: Vec<(String, String)>,
+    body: Option<&[u8]>,
+    meta: HookMeta<'_>,
+    defer_critical_ch: bool,
+) -> Result<Response, NetError> {
+    let res_type = meta
+        .resource_type
+        .unwrap_or_else(|| infer_type_from_headers(url, &hdrs));
     let parsed = Url::parse(url)?;
     if !has_header(&hdrs, "cookie") {
         let jar = client.cookies.lock().await;
@@ -293,6 +431,73 @@ pub(crate) async fn dispatch_with_hooks(
         &response,
         started.elapsed().as_millis() as u64,
     );
+    if !(defer_critical_ch && HttpClient::needs_critical_ch_retry(&response.headers)) {
+        maybe_cache_subresource_response(client, res_type, method, url, &hdrs, &response);
+    }
+    Ok(response)
+}
+
+/// Execute `HttpClient::get_with_headers_meta` with strict precedence:
+/// 1. `NetworkPolicy` (block/mock always wins over cache)
+/// 2. `SubresourceCache::get` (0 wire I/O, records cache hit + capture rule)
+/// 3. Live H3/H2/H1 transport + `SubresourceCache::maybe_insert` on `200 OK`.
+pub(crate) async fn get_with_headers_meta(
+    client: &HttpClient,
+    url: &str,
+    extra_headers: &[(String, String)],
+    meta: HookMeta<'_>,
+) -> Result<Response, NetError> {
+    let parsed = Url::parse(url)?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| NetError::Http(format!("no host in URL: {url}")))?;
+    let accept_ch_upgraded = client.has_accept_ch(host).await;
+    let mut hdrs = headers::nav_headers_for_url(&client.profile, url, accept_ch_upgraded);
+    merge_headers(&mut hdrs, extra_headers);
+
+    if let Some(early) = apply_policy_or_mock(client, meta, "GET", url, &hdrs, None) {
+        return early;
+    }
+    if let Some(cached) = try_subresource_cache_hit(client, meta, "GET", url, &hdrs) {
+        return Ok(response_from_cached(url, cached));
+    }
+
+    let res_type = meta
+        .resource_type
+        .unwrap_or_else(|| infer_type_from_headers(url, &hdrs));
+    let h3_started = Instant::now();
+    if let Ok(resp) = client.try_h3_request(url, Method::Get, extra_headers).await {
+        record_network_completion(
+            client,
+            meta,
+            "GET",
+            url,
+            &hdrs,
+            None,
+            &resp,
+            h3_started.elapsed().as_millis() as u64,
+        );
+        maybe_cache_subresource_response(client, res_type, "GET", url, &hdrs, &resp);
+        return Ok(resp);
+    }
+
+    let response = dispatch_network_with_hooks(
+        client,
+        "GET",
+        url,
+        hdrs,
+        None,
+        HookMeta {
+            skip_policy: true,
+            ..meta
+        },
+        !accept_ch_upgraded,
+    )
+    .await?;
+
+    if !accept_ch_upgraded && HttpClient::needs_critical_ch_retry(&response.headers) {
+        return Box::pin(get_with_headers_meta(client, url, extra_headers, meta)).await;
+    }
     Ok(response)
 }
 

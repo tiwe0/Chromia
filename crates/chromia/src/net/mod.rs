@@ -29,6 +29,7 @@ pub mod policy;
 pub mod pool;
 pub mod proxy;
 pub mod quic;
+pub mod subresource_cache;
 pub mod tcp;
 pub mod tls;
 mod url_regex;
@@ -50,6 +51,11 @@ pub use policy::{
     CompiledPolicy, CompiledUrlPattern, MAX_MOCK_BODY_BYTES, MAX_MOCK_RULES, MAX_POLICY_PATTERNS,
     MAX_URL_PATTERN_LEN, MockPayload, MockResponseRule, NetworkPolicy, PolicyDecision, PolicyError,
     ResourceType, UrlPattern, infer_resource_type,
+};
+pub use subresource_cache::{
+    CachedSubresource, DEFAULT_IMMUTABLE_TTL_SECS, DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES,
+    MAX_CACHE_TTL_SECS, MAX_SUBRESOURCE_CACHE_ENTRIES, MAX_SUBRESOURCE_CACHE_ENTRY_BYTES,
+    SubresourceCache, SubresourceCacheStats,
 };
 
 use crate::stealth::StealthProfile;
@@ -261,6 +267,8 @@ pub struct HttpClient {
     meter: Arc<BandwidthMeter>,
     /// Optional per-instance policy + response capture interceptor.
     interceptor: Option<Arc<NetworkInterceptor>>,
+    /// Optional per-instance bounded LRU static subresource cache.
+    subresource_cache: Option<Arc<SubresourceCache>>,
 }
 
 impl HttpClient {
@@ -274,6 +282,11 @@ impl HttpClient {
         self.interceptor.as_ref()
     }
 
+    /// Borrow this client's installed per-instance [`SubresourceCache`], if any.
+    pub fn subresource_cache(&self) -> Option<&Arc<SubresourceCache>> {
+        self.subresource_cache.as_ref()
+    }
+
     /// Attach a shared [`BandwidthMeter`] to this client (builder-style).
     pub fn with_meter(mut self, meter: Arc<BandwidthMeter>) -> Self {
         self.meter = meter;
@@ -283,6 +296,12 @@ impl HttpClient {
     /// Attach a shared [`NetworkInterceptor`] to this client (builder-style).
     pub fn with_interceptor(mut self, interceptor: Arc<NetworkInterceptor>) -> Self {
         self.interceptor = Some(interceptor);
+        self
+    }
+
+    /// Attach a per-instance [`SubresourceCache`] to this client (builder-style).
+    pub fn with_subresource_cache(mut self, cache: Arc<SubresourceCache>) -> Self {
+        self.subresource_cache = Some(cache);
         self
     }
 
@@ -411,6 +430,7 @@ impl HttpClient {
             isolated: false,
             meter: Arc::new(BandwidthMeter::new()),
             interceptor: None,
+            subresource_cache: None,
         })
     }
 
@@ -471,6 +491,7 @@ impl HttpClient {
             isolated: true,
             meter: Arc::new(BandwidthMeter::new()),
             interceptor: None,
+            subresource_cache: None,
         })
     }
 
@@ -552,6 +573,7 @@ impl HttpClient {
             isolated: false,
             meter: Arc::new(BandwidthMeter::new()),
             interceptor: None,
+            subresource_cache: None,
         })
     }
 
@@ -587,6 +609,7 @@ impl HttpClient {
             isolated: self.isolated,
             meter: self.meter.clone(),
             interceptor: self.interceptor.clone(),
+            subresource_cache: self.subresource_cache.clone(),
         })
     }
 
@@ -883,7 +906,8 @@ impl HttpClient {
     }
 
     /// Execute a JS `fetch()` / XHR / dynamic subresource request with explicit
-    /// method, `ResourceType`, and `tab_id` metadata (used by `fetch_ext`).
+    /// method, `ResourceType`, and `tab_id` metadata (used by `fetch_ext`,
+    /// after policy & subresource-cache read checks have already run).
     pub(crate) async fn send_fetch_with_meta(
         &self,
         method: &str,
@@ -895,7 +919,10 @@ impl HttpClient {
     ) -> Result<Response, NetError> {
         let mut hdrs = headers::nav_headers_fetch(&self.profile, url, origin);
         merge_headers(&mut hdrs, extra_headers);
-        intercept_hooks::dispatch_with_hooks(self, method, url, hdrs, body, meta).await
+        Box::pin(intercept_hooks::dispatch_network_with_hooks(
+            self, method, url, hdrs, body, meta, false,
+        ))
+        .await
     }
 
     /// GET with the caller's exact header set — NO chrome_headers overlay.
@@ -965,52 +992,13 @@ impl HttpClient {
         extra_headers: &[(String, String)],
         meta: intercept_hooks::HookMeta<'_>,
     ) -> Result<Response, NetError> {
-        let parsed = Url::parse(url)?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| NetError::Http(format!("no host in URL: {url}")))?;
-        let accept_ch_upgraded = self.has_accept_ch(host).await;
-        let mut hdrs = headers::nav_headers_for_url(&self.profile, url, accept_ch_upgraded);
-        merge_headers(&mut hdrs, extra_headers);
-
-        if let Some(early) =
-            intercept_hooks::apply_policy_or_mock(self, meta, "GET", url, &hdrs, None)
-        {
-            return early;
-        }
-
-        let h3_started = std::time::Instant::now();
-        if let Ok(resp) = self.try_h3_request(url, Method::Get, extra_headers).await {
-            intercept_hooks::record_network_completion(
-                self,
-                meta,
-                "GET",
-                url,
-                &hdrs,
-                None,
-                &resp,
-                h3_started.elapsed().as_millis() as u64,
-            );
-            return Ok(resp);
-        }
-
-        let response = intercept_hooks::dispatch_with_hooks(
+        Box::pin(intercept_hooks::get_with_headers_meta(
             self,
-            "GET",
             url,
-            hdrs,
-            None,
-            intercept_hooks::HookMeta {
-                skip_policy: true,
-                ..meta
-            },
-        )
-        .await?;
-
-        if !accept_ch_upgraded && Self::needs_critical_ch_retry(&response.headers) {
-            return Box::pin(self.get_with_headers_meta(url, extra_headers, meta)).await;
-        }
-        Ok(response)
+            extra_headers,
+            meta,
+        ))
+        .await
     }
 
     /// Store all Set-Cookie headers from a response into the cookie jar.
@@ -1402,7 +1390,7 @@ impl HttpClient {
                 if key.as_str().eq_ignore_ascii_case("set-cookie") {
                     set_cookies.push(v.to_string());
                 } else {
-                    resp_headers.insert(key.to_string(), v.to_string());
+                    intercept_hooks::insert_response_header(&mut resp_headers, key.as_str(), v);
                 }
             }
         }
@@ -1438,7 +1426,7 @@ impl HttpClient {
             if name.eq_ignore_ascii_case("set-cookie") {
                 set_cookies.push(value.clone());
             } else {
-                resp_headers.insert(name.clone(), value.clone());
+                intercept_hooks::insert_response_header(&mut resp_headers, name, value);
             }
         }
 

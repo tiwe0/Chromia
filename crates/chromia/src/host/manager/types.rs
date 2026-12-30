@@ -73,6 +73,11 @@ pub struct CreateInstanceRequest {
     /// (merged into `network_rules.policy.block_resource_types`).
     #[serde(default)]
     pub block_resource_types: Vec<ResourceType>,
+    /// Disable the per-instance cross-tab [`crate::net::SubresourceCache`]
+    /// (defaults to `false`, meaning static immutable and `max-age`
+    /// subresources are cached in-memory strictly within this instance).
+    #[serde(default)]
+    pub disable_subresource_cache: bool,
 }
 
 fn default_true() -> bool {

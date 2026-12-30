@@ -756,6 +756,7 @@ impl InstanceHandle {
         for tab in tabs {
             tab.shutdown_and_join().await;
         }
+        self.clear_subresource_cache();
 
         if export_state {
             let state = self

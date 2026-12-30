@@ -45,13 +45,15 @@ pub use net::{
     ApiHeaderMode, ApiRequestError, ApiRequestOptions, ApiResponse, BandwidthMeter,
     BandwidthSnapshot, CaptureError, CaptureQuery, CaptureRule, CapturedExchange, CompiledPolicy,
     CompiledUrlPattern, DEFAULT_API_REQUEST_TIMEOUT_MS, DEFAULT_CAPTURE_MAX_BODY_BYTES,
-    DEFAULT_WAIT_FOR_RESPONSE_TIMEOUT_MS, ExchangeInput, HARD_MAX_CAPTURE_BODY_BYTES,
-    MAX_API_REDIRECTS, MAX_API_REQUEST_BODY_BYTES, MAX_API_REQUEST_TIMEOUT_MS,
-    MAX_API_RESPONSE_BODY_BYTES, MAX_CAPTURE_ENTRIES, MAX_CAPTURE_RULES, MAX_CAPTURE_TOTAL_BYTES,
-    MAX_MOCK_BODY_BYTES, MAX_MOCK_RULES, MAX_POLICY_PATTERNS, MAX_URL_PATTERN_LEN,
-    MAX_WAIT_FOR_RESPONSE_TIMEOUT_MS, MockPayload, MockResponseRule, NetworkInterceptor,
-    NetworkPolicy, NetworkRulesConfig, PolicyDecision, PolicyError, ResourceType, UrlPattern,
-    WaitForResponseOptions, infer_resource_type,
+    DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES, DEFAULT_WAIT_FOR_RESPONSE_TIMEOUT_MS, ExchangeInput,
+    HARD_MAX_CAPTURE_BODY_BYTES, MAX_API_REDIRECTS, MAX_API_REQUEST_BODY_BYTES,
+    MAX_API_REQUEST_TIMEOUT_MS, MAX_API_RESPONSE_BODY_BYTES, MAX_CAPTURE_ENTRIES,
+    MAX_CAPTURE_RULES, MAX_CAPTURE_TOTAL_BYTES, MAX_MOCK_BODY_BYTES, MAX_MOCK_RULES,
+    MAX_POLICY_PATTERNS, MAX_SUBRESOURCE_CACHE_ENTRIES, MAX_SUBRESOURCE_CACHE_ENTRY_BYTES,
+    MAX_URL_PATTERN_LEN, MAX_WAIT_FOR_RESPONSE_TIMEOUT_MS, MockPayload, MockResponseRule,
+    NetworkInterceptor, NetworkPolicy, NetworkRulesConfig, PolicyDecision, PolicyError,
+    ResourceType, SubresourceCache, SubresourceCacheStats, UrlPattern, WaitForResponseOptions,
+    infer_resource_type,
 };
 pub use page::{ChallengeVerdict, Page};
 #[cfg(feature = "debug")]

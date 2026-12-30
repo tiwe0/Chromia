@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::js_runtime::webidl::indexeddb::IdbState;
-use crate::net::{BandwidthMeter, HttpClient, NetworkInterceptor};
+use crate::net::{BandwidthMeter, HttpClient, NetworkInterceptor, SubresourceCache};
 use crate::profile_store::PersistedState;
 
 pub use inbox::{
@@ -66,6 +66,7 @@ pub struct SharedBrowserContext {
     host_callbacks: RwLock<Option<Arc<dyn TabHostCallbacks>>>,
     network_interceptor: Arc<NetworkInterceptor>,
     bandwidth_meter: Arc<BandwidthMeter>,
+    subresource_cache: Option<Arc<SubresourceCache>>,
     max_tabs: usize,
     next_tab_seq: AtomicU64,
 }
@@ -102,6 +103,18 @@ impl SharedBrowserContext {
         network_interceptor: Arc<NetworkInterceptor>,
         bandwidth_meter: Arc<BandwidthMeter>,
     ) -> Arc<Self> {
+        Self::with_max_tabs_network_and_cache(max_tabs, network_interceptor, bandwidth_meter, None)
+    }
+
+    /// Create a new [`SharedBrowserContext`] bound to a shared
+    /// [`NetworkInterceptor`], [`BandwidthMeter`], and optional per-instance
+    /// [`SubresourceCache`].
+    pub fn with_max_tabs_network_and_cache(
+        max_tabs: usize,
+        network_interceptor: Arc<NetworkInterceptor>,
+        bandwidth_meter: Arc<BandwidthMeter>,
+        subresource_cache: Option<Arc<SubresourceCache>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             tabs: RwLock::new(HashMap::new()),
             local_storage: SharedLocalStorageStore::new(),
@@ -109,6 +122,7 @@ impl SharedBrowserContext {
             host_callbacks: RwLock::new(None),
             network_interceptor,
             bandwidth_meter,
+            subresource_cache,
             max_tabs: max_tabs.clamp(1, MAX_TABS_CEILING),
             next_tab_seq: AtomicU64::new(1),
         })
@@ -122,6 +136,12 @@ impl SharedBrowserContext {
     /// Borrow the [`BandwidthMeter`] shared across all tabs in this context.
     pub fn bandwidth_meter(&self) -> &Arc<BandwidthMeter> {
         &self.bandwidth_meter
+    }
+
+    /// Borrow the optional per-instance [`SubresourceCache`] shared across all
+    /// tabs in this context, or `None` when caching was disabled.
+    pub fn subresource_cache(&self) -> Option<&Arc<SubresourceCache>> {
+        self.subresource_cache.as_ref()
     }
 
     /// Configured maximum number of concurrent open tabs in this context.

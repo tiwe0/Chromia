@@ -302,27 +302,6 @@ pub async fn op_fetch_resource_async(
             Err(_) => return ResourceFetchResult::failed(0, resolved_url),
         },
     };
-    let policy_type = res_kind.policy_resource_type();
-    match intercept_hooks::check_policy(&client, "GET", &resolved_url, policy_type) {
-        PolicyDecision::Block => return ResourceFetchResult::blocked(resolved_url),
-        PolicyDecision::Mock(payload) => {
-            let mock_resp = intercept_hooks::response_from_mock(&resolved_url, payload);
-            intercept_hooks::record_mock_capture(
-                &client,
-                tab_id.as_deref(),
-                "GET",
-                &resolved_url,
-                None,
-                None,
-                &mock_resp,
-            );
-            return ResourceFetchResult::ok(mock_resp.status, mock_resp.text(), mock_resp.url);
-        }
-        PolicyDecision::Allow => {}
-    }
-
-    let semaphore = ASYNC_RESOURCE_SEMAPHORE.with(|s| s.borrow().clone());
-    let start_gen = current_async_resource_gen();
     let sanitized_ref = sanitize_referer(&referer);
     let origin = sanitized_ref.as_ref().map(|(o, _)| o.clone());
     let clean_referer = sanitized_ref
@@ -340,6 +319,46 @@ pub async fn op_fetch_resource_async(
     if !clean_referer.is_empty() {
         extra_headers.push(("referer".to_string(), clean_referer.clone()));
     }
+
+    let policy_type = res_kind.policy_resource_type();
+    match intercept_hooks::check_policy(&client, "GET", &resolved_url, policy_type) {
+        PolicyDecision::Block => return ResourceFetchResult::blocked(resolved_url),
+        PolicyDecision::Mock(payload) => {
+            let mock_resp = intercept_hooks::response_from_mock(&resolved_url, payload);
+            intercept_hooks::record_mock_capture(
+                &client,
+                tab_id.as_deref(),
+                "GET",
+                &resolved_url,
+                Some(&extra_headers),
+                None,
+                &mock_resp,
+            );
+            return ResourceFetchResult::ok(mock_resp.status, mock_resp.text(), mock_resp.url);
+        }
+        PolicyDecision::Allow => {}
+    }
+    if let Some(cached) = intercept_hooks::try_subresource_cache_hit(
+        &client,
+        HookMeta {
+            resource_type: Some(policy_type),
+            tab_id: tab_id.as_deref(),
+            skip_policy: true,
+            skip_capture: false,
+        },
+        "GET",
+        &resolved_url,
+        &extra_headers,
+    ) {
+        return ResourceFetchResult::ok(
+            cached.status,
+            String::from_utf8_lossy(&cached.body).into_owned(),
+            resolved_url,
+        );
+    }
+
+    let semaphore = ASYNC_RESOURCE_SEMAPHORE.with(|s| s.borrow().clone());
+    let start_gen = current_async_resource_gen();
 
     // Hold ActiveFetchGuard across semaphore wait + HTTP fetch + redirects so
     // `active_resource_count()` tracks every in-flight dynamic subresource.
@@ -430,6 +449,24 @@ pub async fn op_fetch_resource_async(
                             );
                         }
                         PolicyDecision::Allow => {}
+                    }
+                    if let Some(cached) = intercept_hooks::try_subresource_cache_hit(
+                        &client,
+                        HookMeta {
+                            resource_type: Some(policy_type),
+                            tab_id: tab_id.as_deref(),
+                            skip_policy: true,
+                            skip_capture: false,
+                        },
+                        "GET",
+                        &next_url,
+                        &extra_headers,
+                    ) {
+                        return ResourceFetchResult::ok(
+                            cached.status,
+                            String::from_utf8_lossy(&cached.body).into_owned(),
+                            next_url,
+                        );
                     }
                     current_url = next_url;
                     continue;

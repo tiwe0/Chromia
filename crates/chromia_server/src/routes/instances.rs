@@ -120,6 +120,7 @@ pub async fn create_instance_impl(
         max_tabs: req.max_tabs,
         network_rules: req.network_rules,
         block_resource_types: req.block_resource_types,
+        disable_subresource_cache: req.disable_subresource_cache,
     };
 
     let info = state.instances.create_instance(engine_req).await?;

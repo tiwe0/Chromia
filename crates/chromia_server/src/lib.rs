@@ -20,7 +20,7 @@ use crate::auth::{AuthConfig, require_bearer_auth};
 pub use crate::config::{CliAction, ConfigError, ServerConfig};
 use axum::Router;
 use axum::middleware;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use chromia::host::InstanceManager;
 use chromia::net::geo_probe::GeoProbeConfig;
 use chromia::net::proxy::ProxyConfig;
@@ -176,6 +176,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/instances/{id}/network/stats",
             get(routes::get_network_stats),
+        )
+        .route(
+            "/api/v1/instances/{id}/network/cache",
+            delete(routes::clear_network_cache),
         )
         .route(
             "/api/v1/instances/{id}/request",

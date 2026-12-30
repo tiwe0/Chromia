@@ -3,7 +3,7 @@
 use crate::error::{ErrorDetail, redact_optional_proxy, redact_proxy_urls_in_text};
 use chromia::host::{
     BandwidthSnapshot, CapturedExchange, InstanceInfo, NetworkRulesConfig, PageSnapshot,
-    ResourceType, TabInfo,
+    ResourceType, SubresourceCacheStats, TabInfo,
 };
 use chromia::net::geo_probe::GeoInfo;
 use chromia::profile_store::{PersistedState, ProfileConfig};
@@ -172,6 +172,9 @@ pub struct CreateInstanceApiRequest {
     /// Shorthand resource types to block on launch (merged into `network_rules.policy.block_resource_types`).
     #[serde(default)]
     pub block_resource_types: Vec<ResourceType>,
+    /// Opt out of the per-instance cross-tab immutable subresource cache (enabled by default).
+    #[serde(default)]
+    pub disable_subresource_cache: bool,
 }
 
 /// API representation of a running browser instance (proxy credentials always redacted).
@@ -456,6 +459,18 @@ pub struct NetworkStatsResponse {
     pub instance_id: String,
     #[serde(flatten)]
     pub stats: BandwidthSnapshot,
+    /// Per-instance immutable subresource cache metrics (`None` when disabled via
+    /// `disable_subresource_cache: true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subresource_cache: Option<SubresourceCacheStats>,
+}
+
+/// Response body for `DELETE /api/v1/instances/{id}/network/cache` and WebSocket
+/// `network.clear_cache`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClearNetworkCacheResponse {
+    pub cleared: bool,
+    pub instance_id: String,
 }
 
 /// WebSocket JSON RPC request envelope.

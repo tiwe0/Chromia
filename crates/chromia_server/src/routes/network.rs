@@ -7,7 +7,9 @@
 
 use crate::AppState;
 use crate::error::{ApiError, ApiJson, ApiQuery};
-use crate::types::{CapturedResponsesList, NetworkRulesResponse, NetworkStatsResponse};
+use crate::types::{
+    CapturedResponsesList, ClearNetworkCacheResponse, NetworkRulesResponse, NetworkStatsResponse,
+};
 use axum::Json;
 use axum::extract::{Path, State};
 use chromia::host::{
@@ -106,15 +108,30 @@ pub async fn wait_for_response_impl(
 }
 
 /// Shared implementation for snapshotting an instance's cumulative bandwidth
-/// and request counters.
+/// counters and optional per-instance subresource cache metrics.
 pub async fn network_stats_impl(
     state: &AppState,
     id: &str,
 ) -> Result<NetworkStatsResponse, ApiError> {
     let stats = state.instances.bandwidth_stats(id).await?;
+    let subresource_cache = state.instances.subresource_cache_stats(id).await?;
     Ok(NetworkStatsResponse {
         instance_id: id.to_string(),
         stats,
+        subresource_cache,
+    })
+}
+
+/// Shared implementation for clearing an instance's per-instance immutable
+/// subresource cache (no-op when disabled).
+pub async fn clear_network_cache_impl(
+    state: &AppState,
+    id: &str,
+) -> Result<ClearNetworkCacheResponse, ApiError> {
+    state.instances.clear_subresource_cache(id).await?;
+    Ok(ClearNetworkCacheResponse {
+        cleared: true,
+        instance_id: id.to_string(),
     })
 }
 
@@ -167,6 +184,15 @@ pub async fn get_network_stats(
     Path(id): Path<String>,
 ) -> Result<Json<NetworkStatsResponse>, ApiError> {
     let resp = network_stats_impl(&state, &id).await?;
+    Ok(Json(resp))
+}
+
+/// `DELETE /api/v1/instances/{id}/network/cache`
+pub async fn clear_network_cache(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<ClearNetworkCacheResponse>, ApiError> {
+    let resp = clear_network_cache_impl(&state, &id).await?;
     Ok(Json(resp))
 }
 

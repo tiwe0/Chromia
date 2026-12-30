@@ -6,8 +6,8 @@
 use crate::AppState;
 use crate::error::ApiError;
 use crate::routes::{
-    api_request_impl, get_captured_responses_impl, get_network_rules_impl, network_stats_impl,
-    set_network_rules_impl, wait_for_response_impl,
+    api_request_impl, clear_network_cache_impl, get_captured_responses_impl,
+    get_network_rules_impl, network_stats_impl, set_network_rules_impl, wait_for_response_impl,
 };
 use crate::ws::{parse_params, resolve_instance_id, to_json_value};
 use chromia::host::{
@@ -128,6 +128,16 @@ pub(crate) async fn dispatch_network_method(
                 let p: WsNetworkInstanceParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
                 let resp = network_stats_impl(state, &inst_id).await?;
+                to_json_value(resp)
+            }
+            .await,
+        ),
+
+        "network.clear_cache" => Some(
+            async {
+                let p: WsNetworkInstanceParams = parse_params(params)?;
+                let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+                let resp = clear_network_cache_impl(state, &inst_id).await?;
                 to_json_value(resp)
             }
             .await,

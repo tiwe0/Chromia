@@ -103,10 +103,10 @@ pub async fn h3_request(
                 set_cookies.push(v.to_string());
                 continue;
             }
-            if k == "alt-svc" {
+            if k.eq_ignore_ascii_case("alt-svc") {
                 alt_svc_value = Some(v.to_string());
             }
-            headers.insert(k, v.to_string());
+            super::intercept_hooks::insert_response_header(&mut headers, &k, v);
         }
     }
 

@@ -14,15 +14,39 @@ use crate::host::manager::tab_handle::TabHandle;
 use crate::host::manager::{InstanceHandle, InstanceManager};
 use crate::net::{
     ApiRequestOptions, ApiResponse, BandwidthMeter, BandwidthSnapshot, CaptureQuery,
-    CapturedExchange, NetworkInterceptor, NetworkRulesConfig, ResourceType, WaitForResponseOptions,
+    CapturedExchange, HttpClient, NetworkInterceptor, NetworkRulesConfig, ResourceType,
+    SubresourceCache, SubresourceCacheStats, WaitForResponseOptions,
 };
 
+/// Validated per-instance network instrumentation attached strictly AFTER
+/// optional exit-IP geolocation probing.
+pub(super) struct InitialNetworkState {
+    pub(super) interceptor: Arc<NetworkInterceptor>,
+    pub(super) meter: Arc<BandwidthMeter>,
+    pub(super) subresource_cache: Option<Arc<SubresourceCache>>,
+}
+
+impl InitialNetworkState {
+    /// Attach this instance's meter, interceptor, and optional subresource
+    /// cache onto its isolated [`HttpClient`].
+    pub(super) fn attach_to_client(&self, client: HttpClient) -> HttpClient {
+        let client = client
+            .with_meter_and_interceptor(Arc::clone(&self.meter), Arc::clone(&self.interceptor));
+        match &self.subresource_cache {
+            Some(cache) => client.with_subresource_cache(Arc::clone(cache)),
+            None => client,
+        }
+    }
+}
+
 /// Merge optional `network_rules` and shorthand `block_resource_types` into a
-/// validated [`NetworkInterceptor`] paired with a fresh [`BandwidthMeter`].
+/// validated [`InitialNetworkState`] with an optional per-instance
+/// [`SubresourceCache`].
 pub(super) fn build_initial_network_state(
     network_rules: Option<NetworkRulesConfig>,
     block_resource_types: Vec<ResourceType>,
-) -> Result<(Arc<NetworkInterceptor>, Arc<BandwidthMeter>), HostError> {
+    disable_subresource_cache: bool,
+) -> Result<InitialNetworkState, HostError> {
     let mut cfg = network_rules.unwrap_or_default();
     for rt in block_resource_types {
         if !cfg.policy.block_resource_types.contains(&rt) {
@@ -30,7 +54,12 @@ pub(super) fn build_initial_network_state(
         }
     }
     let interceptor = NetworkInterceptor::from_config(cfg).map_err(HostError::from)?;
-    Ok((Arc::new(interceptor), Arc::new(BandwidthMeter::new())))
+    let subresource_cache = (!disable_subresource_cache).then(|| Arc::new(SubresourceCache::new()));
+    Ok(InitialNetworkState {
+        interceptor: Arc::new(interceptor),
+        meter: Arc::new(BandwidthMeter::new()),
+        subresource_cache,
+    })
 }
 
 impl InstanceHandle {
@@ -50,6 +79,26 @@ impl InstanceHandle {
     /// instance.
     pub fn bandwidth_stats(&self) -> BandwidthSnapshot {
         self.inner.context.bandwidth_meter().snapshot()
+    }
+
+    /// Borrow the optional per-instance [`SubresourceCache`] shared across this
+    /// instance's HTTP client and all open tabs (`None` if disabled).
+    pub fn subresource_cache(&self) -> Option<&Arc<SubresourceCache>> {
+        self.inner.context.subresource_cache()
+    }
+
+    /// Snapshot cumulative [`SubresourceCacheStats`] for this instance, or
+    /// `None` when subresource caching was disabled at launch.
+    pub fn subresource_cache_stats(&self) -> Option<SubresourceCacheStats> {
+        self.inner.context.subresource_cache().map(|c| c.stats())
+    }
+
+    /// Purge all cached static subresources for this instance (no-op if
+    /// caching was disabled).
+    pub fn clear_subresource_cache(&self) {
+        if let Some(cache) = self.inner.context.subresource_cache() {
+            cache.clear();
+        }
     }
 
     /// Return the currently active [`NetworkRulesConfig`] installed on this
@@ -200,5 +249,24 @@ impl InstanceManager {
     /// `instance_id`.
     pub async fn bandwidth_stats(&self, instance_id: &str) -> Result<BandwidthSnapshot, HostError> {
         Ok(self.require_instance(instance_id)?.bandwidth_stats())
+    }
+
+    /// Snapshot cumulative [`SubresourceCacheStats`] for `instance_id`, or
+    /// `None` when subresource caching was disabled at launch.
+    pub async fn subresource_cache_stats(
+        &self,
+        instance_id: &str,
+    ) -> Result<Option<SubresourceCacheStats>, HostError> {
+        Ok(self
+            .require_instance(instance_id)?
+            .subresource_cache_stats())
+    }
+
+    /// Purge all cached static subresources for `instance_id` (no-op if
+    /// caching was disabled).
+    pub async fn clear_subresource_cache(&self, instance_id: &str) -> Result<(), HostError> {
+        self.require_instance(instance_id)?
+            .clear_subresource_cache();
+        Ok(())
     }
 }
