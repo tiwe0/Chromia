@@ -281,7 +281,7 @@ def local_server():
 
 
 def test_aligned_module_surface_and_exception_hierarchy():
-    assert chromia.__version__ == "0.2.1"
+    assert chromia.__version__ == "0.2.2"
     expected = {
         AsyncBrowser,
         AsyncFrame,

@@ -6,6 +6,19 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-31
+
+> Full 5-platform distribution across Linux `x86_64`/`aarch64`, macOS `arm64`/`x64`, and Windows `x64` for PyPI (`chromia`), npm (`chromia-browser`), and GitHub Release binaries (`chromia-server` + `chromia-mcp`), plus a complete bilingual EN/zh-CN documentation overhaul.
+
+### Added
+- **Native Linux `x86_64` & `aarch64` Python Wheels (PyPI)**: Added `manylinux_2_35_x86_64` and `manylinux_2_38_aarch64` `cp38-abi3` wheels built directly against prebuilt V8 158 (`v8_monolithic_for_shared_library=true`) with `auditwheel` + `patchelf` repair, bringing PyPI coverage to all 5 platforms.
+- **Native Linux `x64` & `arm64` Node.js Packages (npm)**: Added `chromia-browser-linux-x64-gnu` (glibc 2.35+) and `chromia-browser-linux-arm64-gnu` (glibc 2.39+) optional dependencies with automatic glibc/musl detection, bringing npm OIDC Trusted Publishing to all 6 packages (5 platform binaries + main package).
+- **5-Platform Slim Production GitHub Release Binaries**: Upgraded `.github/workflows/release.yml` to build default-feature `chromia-server` and `chromia-mcp` binaries across Linux `x86_64`/`aarch64`, macOS `arm64`/`x64`, and Windows `x64`, packaged with `LICENSE`, `THIRD_PARTY_NOTICES.md`, and deterministic `SHA256SUMS.txt`.
+- **Bilingual EN / zh-CN Documentation Overhaul**: Reorganized `docs/` by topic, module, and architecture (`getting-started/`, `guides/`, `architecture/css/`, `reference/`, shared `api/`) with an exact 28 EN ↔ 28 `docs/zh-CN/` mirror and architecture-first terminology.
+
+### Changed
+- Gated `.github/workflows/release-crates.yml` to PR dry-runs and explicit manual `workflow_dispatch` so `v*` tag releases never fail when `CARGO_REGISTRY_TOKEN` is unset.
+
 ## [0.2.1] - 2026-12-30
 
 > Patch release validating end-to-end OIDC Trusted Publishing (with provenance
@@ -291,7 +304,8 @@ resolved.
   sidecar (engine binary + thin Python client). The Rust crate and the MCP server
   are unaffected and support Linux, macOS, and Windows.
 
-[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/tiwe0/Chromia/releases/tag/v0.2.2
 [0.2.1]: https://github.com/tiwe0/Chromia/releases/tag/v0.2.1
 [0.2.0]: https://github.com/tiwe0/Chromia/releases/tag/v0.2.0
 [0.1.0]: https://github.com/yfedoseev/browser_oxide/releases/tag/v0.1.0
