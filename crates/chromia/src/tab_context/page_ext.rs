@@ -165,6 +165,17 @@ impl Page {
             init_cfg = init_cfg.with_before_commit(hook);
         }
 
+        let client = {
+            let c = client.with_tab_id(binding.tab_id.clone());
+            if c.download_interceptor().is_some() {
+                c
+            } else {
+                c.with_download_interceptor(std::sync::Arc::clone(
+                    binding.context.download_interceptor(),
+                ))
+            }
+        };
+
         let mut outcome = Box::pin(Self::navigate_with_client_internal(
             url,
             profile,
@@ -245,13 +256,24 @@ impl Page {
         let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
-        let effective_client = match client {
-            Some(c) => c,
-            None => {
-                let p = profile
-                    .clone()
-                    .unwrap_or_else(crate::stealth::presets::chrome_160_ru);
-                HttpClient::new(&p).map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?
+        let effective_client = {
+            let c = match client {
+                Some(c) => c,
+                None => {
+                    let p = profile
+                        .clone()
+                        .unwrap_or_else(crate::stealth::presets::chrome_160_ru);
+                    HttpClient::new(&p)
+                        .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?
+                }
+            }
+            .with_tab_id(binding.tab_id.clone());
+            if c.download_interceptor().is_some() {
+                c
+            } else {
+                c.with_download_interceptor(std::sync::Arc::clone(
+                    binding.context.download_interceptor(),
+                ))
             }
         };
 

@@ -26,23 +26,32 @@ pub mod manager;
 
 pub use crate::net::{
     ApiHeaderMode, ApiRequestError, ApiRequestOptions, ApiResponse, BandwidthMeter,
-    BandwidthSnapshot, CaptureError, CaptureQuery, CaptureRule, CapturedExchange, CapturedWsFrame,
-    DEFAULT_API_REQUEST_TIMEOUT_MS, DEFAULT_CAPTURE_MAX_BODY_BYTES,
-    DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES, DEFAULT_WAIT_FOR_RESPONSE_TIMEOUT_MS,
-    DEFAULT_WAIT_FOR_WS_FRAME_TIMEOUT_MS, DEFAULT_WS_CAPTURE_MAX_PAYLOAD_BYTES,
+    BandwidthSnapshot, CaptureError, CaptureQuery, CaptureRule, CapturedDownload, CapturedExchange,
+    CapturedWsFrame, DEFAULT_API_REQUEST_TIMEOUT_MS, DEFAULT_CAPTURE_MAX_BODY_BYTES,
+    DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES, DEFAULT_WAIT_FOR_DOWNLOAD_TIMEOUT_MS,
+    DEFAULT_WAIT_FOR_RESPONSE_TIMEOUT_MS, DEFAULT_WAIT_FOR_WS_FRAME_TIMEOUT_MS,
+    DEFAULT_WS_CAPTURE_MAX_PAYLOAD_BYTES, DownloadInput, DownloadInterceptor, DownloadQuery,
     HARD_MAX_CAPTURE_BODY_BYTES, HARD_MAX_WS_CAPTURE_PAYLOAD_BYTES, MAX_API_REDIRECTS,
     MAX_API_REQUEST_BODY_BYTES, MAX_API_REQUEST_TIMEOUT_MS, MAX_API_RESPONSE_BODY_BYTES,
-    MAX_CAPTURE_ENTRIES, MAX_CAPTURE_RULES, MAX_CAPTURE_TOTAL_BYTES, MAX_MOCK_BODY_BYTES,
-    MAX_MOCK_RULES, MAX_POLICY_PATTERNS, MAX_SUBRESOURCE_CACHE_ENTRIES,
-    MAX_SUBRESOURCE_CACHE_ENTRY_BYTES, MAX_URL_PATTERN_LEN, MAX_WAIT_FOR_RESPONSE_TIMEOUT_MS,
+    MAX_CAPTURE_ENTRIES, MAX_CAPTURE_RULES, MAX_CAPTURE_TOTAL_BYTES, MAX_DOWNLOAD_FILE_BYTES,
+    MAX_DOWNLOAD_TOTAL_BYTES, MAX_DOWNLOADS, MAX_MOCK_BODY_BYTES, MAX_MOCK_RULES,
+    MAX_POLICY_PATTERNS, MAX_SUBRESOURCE_CACHE_ENTRIES, MAX_SUBRESOURCE_CACHE_ENTRY_BYTES,
+    MAX_URL_PATTERN_LEN, MAX_WAIT_FOR_DOWNLOAD_TIMEOUT_MS, MAX_WAIT_FOR_RESPONSE_TIMEOUT_MS,
     MAX_WAIT_FOR_WS_FRAME_TIMEOUT_MS, MAX_WS_CAPTURE_ENTRIES, MAX_WS_CAPTURE_RULES,
     MAX_WS_CAPTURE_TOTAL_BYTES, MockPayload, MockResponseRule, NetworkInterceptor, NetworkPolicy,
     NetworkRulesConfig, PolicyDecision, PolicyError, ResourceType, SubresourceCache,
-    SubresourceCacheStats, UrlPattern, WaitForResponseOptions, WaitForWsFrameOptions,
-    WsCaptureQuery, WsCaptureRule, WsDirection, WsDirectionFilter, WsOpcode, infer_resource_type,
+    SubresourceCacheStats, UrlPattern, WaitForDownloadOptions, WaitForResponseOptions,
+    WaitForWsFrameOptions, WsCaptureQuery, WsCaptureRule, WsDirection, WsDirectionFilter, WsOpcode,
+    infer_resource_type, is_download_response, parse_content_disposition_filename,
+    resolve_suggested_filename, sanitize_download_filename,
 };
 #[cfg(feature = "debug")]
 pub use crate::page_diagnostics::DiagnosticsSnapshot;
+pub use crate::page_files::{
+    DecodedInputFile, InputFilePayload, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_FILES,
+    MAX_UPLOAD_TOTAL_BYTES, SetInputFilesOptions, SetInputFilesResult, infer_mime_from_filename,
+    sanitize_upload_filename,
+};
 pub use crate::page_interact::{
     ClickOptions, ClickResult, DEFAULT_WAIT_FOR_TIMEOUT_MS, HoverOptions, HoverResult,
     InteractError, KeyModifier, MAX_INTERACT_TIMEOUT_MS, MAX_PRESS_REPEAT, MAX_TYPE_TEXT_LEN,
@@ -196,6 +205,10 @@ enum Cmd {
     SelectOption {
         opts: SelectOptionOptions,
         reply: Sender<Result<SelectOptionResult, HostError>>,
+    },
+    SetInputFiles {
+        opts: SetInputFilesOptions,
+        reply: Sender<Result<SetInputFilesResult, HostError>>,
     },
     Shutdown,
 }
@@ -374,6 +387,21 @@ impl EngineHandle {
             .map_err(|_| HostError::Disconnected)?;
         rx.recv().map_err(|_| HostError::Disconnected)?
     }
+
+    /// Inject native WebIDL `File` / `FileList` objects into an
+    /// `<input type="file">` matching `opts.selector` on the current page.
+    pub fn set_input_files(
+        &self,
+        opts: SetInputFilesOptions,
+    ) -> Result<SetInputFilesResult, HostError> {
+        let (reply, rx) = channel();
+        self.tx
+            .lock()
+            .map_err(|_| HostError::Disconnected)?
+            .send(Cmd::SetInputFiles { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.recv().map_err(|_| HostError::Disconnected)?
+    }
 }
 
 impl Drop for EngineHandle {
@@ -511,6 +539,13 @@ fn engine_loop(rx: Receiver<Cmd>) {
                     Cmd::SelectOption { opts, reply } => {
                         let res = match current.as_mut() {
                             Some(p) => p.select_option(&opts).await.map_err(HostError::from),
+                            None => Err(HostError::NoPage),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    Cmd::SetInputFiles { opts, reply } => {
+                        let res = match current.as_mut() {
+                            Some(p) => p.set_input_files(&opts).await.map_err(HostError::from),
                             None => Err(HostError::NoPage),
                         };
                         let _ = reply.send(res);

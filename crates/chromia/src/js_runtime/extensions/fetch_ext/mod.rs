@@ -455,6 +455,7 @@ pub async fn op_fetch(
                 tab_id: tab_id.as_deref(),
                 skip_policy: true,
                 skip_capture: false,
+                skip_download_capture: true,
             },
         ),
     )
@@ -737,6 +738,7 @@ pub fn op_net_fetch_sync(
                         tab_id: tab_id.as_deref(),
                         skip_policy: true,
                         skip_capture: false,
+                        skip_download_capture: true,
                     },
                 ),
             )

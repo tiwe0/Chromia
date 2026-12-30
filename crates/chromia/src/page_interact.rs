@@ -359,6 +359,7 @@ impl Page {
                 .event_loop
                 .run_until_idle(Duration::from_millis(60))
                 .await;
+            self.await_pending_downloads(dispatch_budget).await;
         }
         let timed_out = guard.finish();
         self.event_loop.runtime_mut().drain_cross_tab_events();
@@ -498,6 +499,7 @@ impl Page {
                 .event_loop
                 .run_until_idle(Duration::from_millis(60))
                 .await;
+            self.await_pending_downloads(dispatch_budget).await;
         }
         let timed_out = guard.finish();
         self.event_loop.runtime_mut().drain_cross_tab_events();

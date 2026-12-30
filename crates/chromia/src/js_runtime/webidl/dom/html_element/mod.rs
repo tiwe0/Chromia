@@ -674,11 +674,13 @@ fn html_click<'s>(
     _rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if require_html_id(scope, this).is_none() {
+    let Some(id) = require_html_id(scope, this) else {
         return;
-    }
-    if let Some(ev) = new_event(scope, "click", true, true) {
-        let _ = dispatch_event_on(scope, this, ev);
+    };
+    if let Some(ev) = new_event(scope, "click", true, true)
+        && dispatch_event_on(scope, this, ev).unwrap_or(true)
+    {
+        crate::page_files::maybe_trigger_anchor_download_on_node(scope, id);
     }
 }
 

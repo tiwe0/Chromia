@@ -22,7 +22,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::js_runtime::webidl::indexeddb::IdbState;
-use crate::net::{BandwidthMeter, HttpClient, NetworkInterceptor, SubresourceCache};
+use crate::net::{
+    BandwidthMeter, DownloadInterceptor, HttpClient, NetworkInterceptor, SubresourceCache,
+};
 use crate::profile_store::PersistedState;
 
 pub use inbox::{
@@ -67,6 +69,7 @@ pub struct SharedBrowserContext {
     network_interceptor: Arc<NetworkInterceptor>,
     bandwidth_meter: Arc<BandwidthMeter>,
     subresource_cache: Option<Arc<SubresourceCache>>,
+    download_interceptor: Arc<DownloadInterceptor>,
     max_tabs: usize,
     next_tab_seq: AtomicU64,
 }
@@ -123,6 +126,7 @@ impl SharedBrowserContext {
             network_interceptor,
             bandwidth_meter,
             subresource_cache,
+            download_interceptor: Arc::new(DownloadInterceptor::new()),
             max_tabs: max_tabs.clamp(1, MAX_TABS_CEILING),
             next_tab_seq: AtomicU64::new(1),
         })
@@ -142,6 +146,12 @@ impl SharedBrowserContext {
     /// tabs in this context, or `None` when caching was disabled.
     pub fn subresource_cache(&self) -> Option<&Arc<SubresourceCache>> {
         self.subresource_cache.as_ref()
+    }
+
+    /// Borrow the per-instance [`DownloadInterceptor`] shared across all tabs
+    /// in this context.
+    pub fn download_interceptor(&self) -> &Arc<DownloadInterceptor> {
+        &self.download_interceptor
     }
 
     /// Configured maximum number of concurrent open tabs in this context.

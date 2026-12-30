@@ -16,13 +16,14 @@ mod selection;
 mod state;
 pub(crate) mod validity;
 
+pub(crate) use input_el::set_input_files_native;
 pub(crate) use select_option::{
     select_add_option, select_remove_option, select_set_index_item, select_set_length,
     select_set_selected_index,
 };
 pub(crate) use state::{
-    FormControlStore, collect_form_listed_ids, collect_select_option_ids, is_input_checked,
-    select_selected_index, set_input_checked,
+    FormControlStore, collect_form_listed_ids, collect_select_option_ids, input_type_of,
+    is_input_checked, select_selected_index, set_input_checked,
 };
 
 use crate::js_runtime::webidl::builder::{get_prop, v8_str};

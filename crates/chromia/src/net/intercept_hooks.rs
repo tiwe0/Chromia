@@ -5,6 +5,7 @@
 //! and sensitive request headers/bodies are NEVER logged.
 
 use super::capture::ExchangeInput;
+use super::download::is_download_response;
 use super::error::NetError;
 use super::policy::{MockPayload, PolicyDecision, ResourceType, infer_resource_type};
 use super::subresource_cache::{
@@ -13,7 +14,7 @@ use super::subresource_cache::{
 use super::{
     HttpClient, Method, Response, TimingStats, effective_port, h1_client, h2_client, h2_retry,
     has_header, headers, host_header_value, insert_before_priority, is_plain_http, merge_headers,
-    request_path, tls,
+    request_path, resolve_redirect, tls,
 };
 use std::collections::HashMap;
 use std::time::Instant;
@@ -49,6 +50,7 @@ pub(crate) struct HookMeta<'a> {
     pub(crate) tab_id: Option<&'a str>,
     pub(crate) skip_policy: bool,
     pub(crate) skip_capture: bool,
+    pub(crate) skip_download_capture: bool,
 }
 
 /// Infer a [`ResourceType`] from explicit hints, `sec-fetch-dest`, `accept`,
@@ -107,6 +109,7 @@ pub(crate) fn apply_policy_or_mock(
             if !meta.skip_capture {
                 record_mock_capture(client, meta.tab_id, method, url, Some(hdrs), body, &resp);
             }
+            maybe_record_navigation_download(client, meta, res_type, &resp);
             Some(Ok(resp))
         }
         PolicyDecision::Allow => None,
@@ -311,6 +314,158 @@ pub(crate) fn record_network_completion(
             duration_ms,
         });
     }
+    let res_type = meta
+        .resource_type
+        .unwrap_or_else(|| infer_type_from_headers(url, req_headers));
+    maybe_record_navigation_download(client, meta, res_type, resp);
+}
+
+/// Record a top-level document navigation response into `client`'s attached
+/// [`super::DownloadInterceptor`] when its headers indicate a file download
+/// (`Content-Disposition: attachment` or binary downloadable MIME type).
+pub(crate) fn maybe_record_navigation_download(
+    client: &HttpClient,
+    meta: HookMeta<'_>,
+    res_type: ResourceType,
+    resp: &Response,
+) {
+    if meta.skip_download_capture || res_type != ResourceType::Document {
+        return;
+    }
+    let Some(downloads) = client.download_interceptor() else {
+        return;
+    };
+    if !is_download_response(resp.status, &resp.headers) {
+        return;
+    }
+    let tab_id = meta.tab_id.or_else(|| client.tab_id()).unwrap_or("tab-1");
+    downloads.record_http_response(
+        tab_id,
+        &resp.url,
+        resp.status,
+        &resp.headers,
+        &resp.body,
+        None,
+    );
+}
+
+/// Follow an HTTP(S) `<a download>` request using `client`'s cookie jar, proxy,
+/// meter, and policy rules while suppressing automatic navigation download
+/// capture so the caller records the final response once with the anchor's
+/// `download` attribute override.
+pub(crate) async fn get_follow_for_download(
+    client: &HttpClient,
+    url: &str,
+    referer: Option<&str>,
+    tab_id: Option<&str>,
+    max_redirects: u8,
+) -> Result<Response, NetError> {
+    let mut extra_headers = Vec::new();
+    if let Some(r) = referer.filter(|s| !s.is_empty()) {
+        extra_headers.push(("referer".to_string(), r.to_string()));
+    }
+    let meta = HookMeta {
+        resource_type: Some(ResourceType::Document),
+        tab_id,
+        skip_policy: false,
+        skip_capture: false,
+        skip_download_capture: true,
+    };
+    let initial = Url::parse(url)?;
+    if !matches!(initial.scheme(), "http" | "https") {
+        return Err(NetError::Http(format!(
+            "download URL has unsupported scheme '{}'",
+            initial.scheme()
+        )));
+    }
+    let mut current_url = url.to_string();
+    for _ in 0..max_redirects {
+        let resp = get_with_headers_meta(client, &current_url, &extra_headers, meta).await?;
+        if matches!(resp.status, 301 | 302 | 303 | 307 | 308)
+            && let Some(loc) = super::capture_types::header_value_ci(&resp.headers, "location")
+        {
+            let next_url = resolve_redirect(&current_url, loc)?;
+            let parsed = Url::parse(&next_url)?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(NetError::Http(format!(
+                    "download redirect to unsupported scheme '{}'",
+                    parsed.scheme()
+                )));
+            }
+            if parsed.scheme() == "http" {
+                extra_headers.retain(|(k, v)| {
+                    !(k.eq_ignore_ascii_case("referer") && v.starts_with("https://"))
+                });
+            }
+            current_url = next_url;
+            continue;
+        }
+        return Ok(resp);
+    }
+    get_with_headers_meta(client, &current_url, &extra_headers, meta).await
+}
+
+/// Direct HTTP/1.1 POST preserving caller-provided headers plus CookieJar.
+pub(crate) async fn post_bytes_with_exact_headers_direct(
+    client: &HttpClient,
+    url: &str,
+    body: &[u8],
+    headers: &[(String, String)],
+) -> Result<Response, NetError> {
+    let parsed = Url::parse(url)?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| NetError::Http(format!("no host in URL: {url}")))?;
+    let plain_http = is_plain_http(&parsed);
+    let port = effective_port(&parsed);
+    let host_hdr = host_header_value(&parsed, host);
+    let path = request_path(&parsed);
+
+    let mut hdrs: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(k, _)| {
+            let lower = k.to_ascii_lowercase();
+            !lower.starts_with(':') && lower != "host" && lower != "connection"
+        })
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+        .collect();
+
+    if let Some(early) =
+        apply_policy_or_mock(client, HookMeta::default(), "POST", url, &hdrs, Some(body))
+    {
+        return early;
+    }
+
+    let jar = client.cookies.lock().await;
+    if let Some(cookie_str) = jar.cookies_for(&parsed)
+        && !has_header(&hdrs, "cookie")
+    {
+        hdrs.push(("cookie".to_string(), cookie_str));
+    }
+    drop(jar);
+
+    let started = Instant::now();
+    let mut tcp_stream = client.connect_tcp(host, port).await?;
+    let raw = if plain_http {
+        h1_client::send_post(&mut tcp_stream, &host_hdr, &path, &hdrs, body).await?
+    } else {
+        let connector = tls::chrome_connector(&client.profile)?;
+        let mut tls_stream =
+            tls::connect_tls(&connector, &client.profile, host, tcp_stream).await?;
+        h1_client::send_post(&mut tls_stream, &host_hdr, &path, &hdrs, body).await?
+    };
+    let resp = client.build_response_from_raw(raw, url).await?;
+    record_network_completion(
+        client,
+        HookMeta::default(),
+        "POST",
+        url,
+        &hdrs,
+        Some(body),
+        &resp,
+        started.elapsed().as_millis() as u64,
+    );
+    Ok(resp)
 }
 
 /// Execute a single arbitrary-method HTTP/2 or HTTP/1.1 request over `client`'s
@@ -421,9 +576,13 @@ pub(crate) async fn dispatch_network_with_hooks(
 
     let started = Instant::now();
     let response = send_method_over_transport(client, method, &parsed, &hdrs, body).await?;
+    let will_retry_ch = defer_critical_ch && HttpClient::needs_critical_ch_retry(&response.headers);
     record_network_completion(
         client,
-        meta,
+        HookMeta {
+            skip_download_capture: meta.skip_download_capture || will_retry_ch,
+            ..meta
+        },
         method,
         url,
         &hdrs,
@@ -431,7 +590,7 @@ pub(crate) async fn dispatch_network_with_hooks(
         &response,
         started.elapsed().as_millis() as u64,
     );
-    if !(defer_critical_ch && HttpClient::needs_critical_ch_retry(&response.headers)) {
+    if !will_retry_ch {
         maybe_cache_subresource_response(client, res_type, method, url, &hdrs, &response);
     }
     Ok(response)
@@ -521,5 +680,86 @@ pub(crate) fn maybe_dump_post_debug(url: &str, body: &[u8], hdrs: &[(String, Str
         &serde_json::json!({"url": url, "body_len": body.len(), "headers": map}),
     ) {
         let _ = std::fs::write(format!("{stem}.meta.json"), m);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::{MockResponseRule, NetworkPolicy, NetworkRulesConfig, UrlPattern};
+    use crate::stealth::presets;
+
+    #[tokio::test]
+    async fn download_redirect_handles_mixed_case_location_and_rejects_non_http_schemes() {
+        let interceptor = std::sync::Arc::new(crate::net::NetworkInterceptor::new());
+        let mut ok_headers = HashMap::new();
+        ok_headers.insert(
+            "Location".to_string(),
+            "https://dl.test/final.bin".to_string(),
+        );
+        let mut bad_headers = HashMap::new();
+        bad_headers.insert("Location".to_string(), "file:///etc/passwd".to_string());
+        interceptor
+            .set_rules(NetworkRulesConfig {
+                capture_rules: Vec::new(),
+                ws_capture_rules: Vec::new(),
+                policy: NetworkPolicy {
+                    mock_responses: vec![
+                        MockResponseRule {
+                            id: "redir-ok".to_string(),
+                            url_pattern: UrlPattern::Substring("/redir-ok".to_string()),
+                            methods: vec!["GET".to_string()],
+                            status: 302,
+                            content_type: None,
+                            headers: ok_headers,
+                            body: None,
+                            body_base64: None,
+                        },
+                        MockResponseRule {
+                            id: "final-bin".to_string(),
+                            url_pattern: UrlPattern::Substring("/final.bin".to_string()),
+                            methods: vec!["GET".to_string()],
+                            status: 200,
+                            content_type: Some("application/octet-stream".to_string()),
+                            headers: HashMap::new(),
+                            body: Some("OK-BIN".to_string()),
+                            body_base64: None,
+                        },
+                        MockResponseRule {
+                            id: "redir-bad".to_string(),
+                            url_pattern: UrlPattern::Substring("/redir-bad".to_string()),
+                            methods: vec!["GET".to_string()],
+                            status: 302,
+                            content_type: None,
+                            headers: bad_headers,
+                            body: None,
+                            body_base64: None,
+                        },
+                    ],
+                    ..Default::default()
+                },
+            })
+            .expect("rules");
+        let client = HttpClient::new_isolated(&presets::chrome_160_windows(), None)
+            .expect("client")
+            .with_interceptor(interceptor);
+
+        let ok = get_follow_for_download(&client, "https://dl.test/redir-ok", None, None, 5)
+            .await
+            .expect("mixed-case Location redirect succeeds");
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.body, b"OK-BIN");
+
+        let bad = get_follow_for_download(&client, "https://dl.test/redir-bad", None, None, 5)
+            .await
+            .err()
+            .expect("file:// redirect must be rejected");
+        assert!(bad.to_string().contains("unsupported scheme"));
+
+        let bad_init = get_follow_for_download(&client, "file:///etc/passwd", None, None, 5)
+            .await
+            .err()
+            .expect("initial file:// URL must be rejected");
+        assert!(bad_init.to_string().contains("unsupported scheme"));
     }
 }

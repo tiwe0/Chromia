@@ -1,14 +1,16 @@
 //! Pure PyO3 0.28 (`abi3-py38`-safe) Python <-> `serde_json::Value` and typed
 //! option conversion helpers with bounded recursion depth.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use chromia::host::{
-    ApiHeaderMode, MouseButton, ResourceType, SpaWaitOptions, UrlPattern, WsDirectionFilter,
+    ApiHeaderMode, InputFilePayload, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_FILES, MouseButton,
+    ResourceType, SpaWaitOptions, UrlPattern, WsDirectionFilter,
 };
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Number, Value};
@@ -242,4 +244,157 @@ pub(crate) fn parse_ws_direction_filter(raw: &str) -> PyResult<WsDirectionFilter
             "invalid WebSocket direction {raw:?}: expected 'both', 'inbound', or 'outbound'"
         ))),
     }
+}
+
+/// Client-side Python file upload specification extracted while holding the GIL
+/// and resolved into [`InputFilePayload`]s inside `py.detach(...)`.
+pub(crate) enum PyInputFileSpec {
+    LocalPath(PathBuf),
+    Payload(InputFilePayload),
+}
+
+/// Parse Python `files` argument for `set_input_files` accepting:
+/// - a single `str` / `os.PathLike` local path (read client-side),
+/// - a single `dict` (`{name, mime_type?, content_base64}` or `{name, mime_type?, content: bytes}`),
+/// - or a sequence (`list` / `tuple`) of any combination of the above (empty list clears).
+pub(crate) fn parse_input_files(obj: &Bound<'_, PyAny>) -> PyResult<Vec<PyInputFileSpec>> {
+    if obj.is_instance_of::<PyString>() || obj.is_instance_of::<PyDict>() {
+        return Ok(vec![parse_single_input_file(obj)?]);
+    }
+    if obj.hasattr("__fspath__")? {
+        return Ok(vec![parse_single_input_file(obj)?]);
+    }
+    let items: Vec<Bound<'_, PyAny>> = if let Ok(list) = obj.cast::<PyList>() {
+        list.iter().collect()
+    } else if let Ok(tuple) = obj.cast::<PyTuple>() {
+        tuple.iter().collect()
+    } else {
+        return Err(PyTypeError::new_err(
+            "files must be a file path, a file dict, or a list/tuple of paths/dicts",
+        ));
+    };
+    if items.len() > MAX_UPLOAD_FILES {
+        return Err(PyValueError::new_err(format!(
+            "too many files: {} exceeds maximum of {MAX_UPLOAD_FILES}",
+            items.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for item in &items {
+        out.push(parse_single_input_file(item)?);
+    }
+    Ok(out)
+}
+
+fn parse_single_input_file(obj: &Bound<'_, PyAny>) -> PyResult<PyInputFileSpec> {
+    if obj.is_instance_of::<PyString>() {
+        let s = obj.extract::<String>()?;
+        if s.trim().is_empty() {
+            return Err(PyValueError::new_err("file path must not be empty"));
+        }
+        return Ok(PyInputFileSpec::LocalPath(PathBuf::from(s)));
+    }
+    if obj.hasattr("__fspath__")? {
+        let fspath = obj.call_method0("__fspath__")?;
+        if let Ok(s) = fspath.extract::<String>() {
+            if s.trim().is_empty() {
+                return Err(PyValueError::new_err("file path must not be empty"));
+            }
+            return Ok(PyInputFileSpec::LocalPath(PathBuf::from(s)));
+        }
+        return Err(PyTypeError::new_err(
+            "__fspath__() must return a str path for set_input_files",
+        ));
+    }
+    let Ok(dict) = obj.cast::<PyDict>() else {
+        return Err(PyTypeError::new_err(
+            "each file entry must be a str/PathLike path or a dict with 'name' and 'content' or 'content_base64'",
+        ));
+    };
+    for (k, _) in dict.iter() {
+        let key_str = k
+            .extract::<String>()
+            .map_err(|_| PyValueError::new_err("file dict keys must be strings"))?;
+        if !matches!(
+            key_str.as_str(),
+            "name" | "mime_type" | "content" | "content_base64"
+        ) {
+            return Err(PyValueError::new_err(format!(
+                "unknown key {key_str:?} in file dict; expected 'name', optional 'mime_type', and either 'content' or 'content_base64' (pass a str/PathLike directly for a local file path)"
+            )));
+        }
+    }
+    let name: String = match dict.get_item("name")? {
+        Some(v) => v
+            .extract::<String>()
+            .map_err(|_| PyValueError::new_err("file dict 'name' must be a str"))?,
+        None => {
+            return Err(PyValueError::new_err(
+                "file dict missing required 'name' field",
+            ));
+        }
+    };
+    let mime_type: Option<String> =
+        match dict.get_item("mime_type")? {
+            Some(v) if !v.is_none() => Some(v.extract::<String>().map_err(|_| {
+                PyValueError::new_err("file dict 'mime_type' must be a str or None")
+            })?),
+            _ => None,
+        };
+    let raw_bytes_item = dict.get_item("content")?.filter(|v| !v.is_none());
+    let b64_item = dict.get_item("content_base64")?.filter(|v| !v.is_none());
+
+    match (raw_bytes_item, b64_item) {
+        (Some(_), Some(_)) => Err(PyValueError::new_err(
+            "file dict cannot specify both 'content' and 'content_base64'",
+        )),
+        (None, None) => Err(PyValueError::new_err(
+            "file dict must specify either 'content' (bytes) or 'content_base64' (str)",
+        )),
+        (Some(content_obj), None) => {
+            let bytes: Vec<u8> = if let Ok(py_bytes) = content_obj.cast::<PyBytes>() {
+                py_bytes.as_bytes().to_vec()
+            } else {
+                content_obj.extract::<Vec<u8>>().map_err(|_| {
+                    PyTypeError::new_err("file dict 'content' must be bytes or bytearray")
+                })?
+            };
+            if bytes.len() > MAX_UPLOAD_FILE_BYTES {
+                return Err(PyValueError::new_err(format!(
+                    "file '{name}' exceeds maximum size of {MAX_UPLOAD_FILE_BYTES} bytes"
+                )));
+            }
+            Ok(PyInputFileSpec::Payload(InputFilePayload::from_bytes(
+                name, mime_type, &bytes,
+            )))
+        }
+        (None, Some(b64_obj)) => {
+            let content_base64 = b64_obj
+                .extract::<String>()
+                .map_err(|_| PyTypeError::new_err("file dict 'content_base64' must be a str"))?;
+            Ok(PyInputFileSpec::Payload(InputFilePayload {
+                name,
+                mime_type,
+                content_base64,
+            }))
+        }
+    }
+}
+
+/// Resolve client-side [`PyInputFileSpec`] entries into [`InputFilePayload`]s
+/// (intended to run inside `py.detach(...)` so local disk reads release the GIL).
+pub(crate) fn resolve_input_files(
+    specs: Vec<PyInputFileSpec>,
+) -> Result<Vec<InputFilePayload>, String> {
+    let mut payloads = Vec::with_capacity(specs.len());
+    for spec in specs {
+        match spec {
+            PyInputFileSpec::LocalPath(path) => {
+                let p = InputFilePayload::from_path(&path).map_err(|e| e.to_string())?;
+                payloads.push(p);
+            }
+            PyInputFileSpec::Payload(p) => payloads.push(p),
+        }
+    }
+    Ok(payloads)
 }

@@ -13,12 +13,14 @@ pub mod presets;
 pub mod routes;
 pub mod types;
 pub mod ws;
+mod ws_files;
 mod ws_interact;
 mod ws_network;
 
 use crate::auth::{AuthConfig, require_bearer_auth};
 pub use crate::config::{CliAction, ConfigError, ServerConfig};
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::{delete, get, post};
 use chromia::host::InstanceManager;
@@ -168,6 +170,20 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::select_option_instance),
         )
         .route(
+            "/api/v1/instances/{id}/set_input_files",
+            post(routes::set_input_files_instance).layer(DefaultBodyLimit::max(
+                routes::MAX_SET_INPUT_FILES_HTTP_BODY_BYTES,
+            )),
+        )
+        .route(
+            "/api/v1/instances/{id}/downloads",
+            get(routes::list_downloads).delete(routes::clear_downloads),
+        )
+        .route(
+            "/api/v1/instances/{id}/wait_for_download",
+            post(routes::wait_for_download),
+        )
+        .route(
             "/api/v1/instances/{id}/network/rules",
             get(routes::get_network_rules).put(routes::set_network_rules),
         )
@@ -263,6 +279,12 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/instances/{id}/tabs/{tab_id}/select_option",
             post(routes::select_option_tab),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/set_input_files",
+            post(routes::set_input_files_tab).layer(DefaultBodyLimit::max(
+                routes::MAX_SET_INPUT_FILES_HTTP_BODY_BYTES,
+            )),
         );
 
     #[cfg(feature = "debug")]

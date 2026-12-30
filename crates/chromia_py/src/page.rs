@@ -10,6 +10,7 @@ use std::sync::Arc;
 use chromia::host::PageSnapshot;
 use pyo3::prelude::*;
 
+use crate::browser_files::exec_tab_set_input_files;
 use crate::runtime::{
     BrowserSession, exec_tab_click, exec_tab_evaluate, exec_tab_hover, exec_tab_press,
     exec_tab_query_text, exec_tab_scroll, exec_tab_select_option, exec_tab_type, exec_tab_wait_for,
@@ -283,6 +284,19 @@ impl Page {
             indices,
             timeout_ms,
         )
+    }
+
+    /// Inject native WebIDL `File` / `FileList` objects into an
+    /// `<input type="file">` matching `selector` in this page's tab.
+    #[pyo3(signature = (selector, files, *, timeout_ms=None))]
+    fn set_input_files(
+        &self,
+        py: Python<'_>,
+        selector: &str,
+        files: &Bound<'_, PyAny>,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        exec_tab_set_input_files(py, &self.session, &self.tab_id, selector, files, timeout_ms)
     }
 
     fn __repr__(&self) -> String {

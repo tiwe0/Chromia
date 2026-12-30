@@ -6,13 +6,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chromia::host::{
-    ClickOptions, CreateTabRequest, HoverOptions, NetworkRulesConfig, PressOptions, ScrollOptions,
-    TypeOptions, WaitForOptions, stealth::presets,
+    ClickOptions, CreateTabRequest, NetworkRulesConfig, ScrollOptions, TypeOptions, WaitForOptions,
+    stealth::presets,
 };
 use chromia::profile_store::PersistedState;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+use crate::browser_files::{exec_active_set_input_files, exec_downloads, exec_wait_for_download};
 use crate::browser_network;
 use crate::convert::{
     build_spa_wait, deserialize_from_py, parse_mouse_button, parse_resource_types,
@@ -22,8 +23,8 @@ use crate::errors::{TabNotFoundError, display_to_chromia_err, host_err_to_py};
 use crate::page::Page;
 use crate::profile::Profile;
 use crate::runtime::{
-    BrowserSession, LaunchOptions, build_select_option_options, parse_key_modifiers,
-    parse_press_repeat, tokio_rt, validate_press_key,
+    BrowserSession, LaunchOptions, exec_active_hover, exec_active_press, exec_active_select_option,
+    tokio_rt,
 };
 use crate::tab::{Tab, TabInfo};
 
@@ -330,23 +331,7 @@ impl Browser {
         humanize: bool,
         timeout_ms: Option<u64>,
     ) -> PyResult<Py<PyAny>> {
-        self.session.ensure_open()?;
-        let sel = selector.trim();
-        if sel.is_empty() {
-            return Err(PyValueError::new_err("selector cannot be empty"));
-        }
-        let _ = parse_timeout_ms(timeout_ms, "hover")?;
-        let opts = HoverOptions {
-            selector: sel.to_string(),
-            humanize,
-            timeout_ms,
-        };
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let res = py
-            .detach(move || rt.block_on(handle.hover(opts)))
-            .map_err(host_err_to_py)?;
-        serialize_to_py(py, &res)
+        exec_active_hover(py, &self.session, selector, humanize, timeout_ms)
     }
 
     /// Press a key or shortcut chord (e.g. `"Control+A"`, `"Enter"`) on the active tab.
@@ -361,23 +346,16 @@ impl Browser {
         humanize: bool,
         timeout_ms: Option<u64>,
     ) -> PyResult<Py<PyAny>> {
-        self.session.ensure_open()?;
-        let k = validate_press_key(key)?;
-        let _ = parse_timeout_ms(timeout_ms, "press")?;
-        let opts = PressOptions {
-            key: k,
+        exec_active_press(
+            py,
+            &self.session,
+            key,
             selector,
-            modifiers: parse_key_modifiers(modifiers)?,
-            repeat: parse_press_repeat(repeat)?,
+            modifiers,
+            repeat,
             humanize,
             timeout_ms,
-        };
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let res = py
-            .detach(move || rt.block_on(handle.press(opts)))
-            .map_err(host_err_to_py)?;
-        serialize_to_py(py, &res)
+        )
     }
 
     /// Select `<option>`(s) in a `<select>` element by value, label, or index on the active tab.
@@ -394,16 +372,36 @@ impl Browser {
         indices: Option<Vec<usize>>,
         timeout_ms: Option<u64>,
     ) -> PyResult<Py<PyAny>> {
-        self.session.ensure_open()?;
-        let opts = build_select_option_options(
-            selector, value, values, label, labels, index, indices, timeout_ms,
-        )?;
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let res = py
-            .detach(move || rt.block_on(handle.select_option(opts)))
-            .map_err(host_err_to_py)?;
-        serialize_to_py(py, &res)
+        exec_active_select_option(
+            py,
+            &self.session,
+            selector,
+            value,
+            values,
+            label,
+            labels,
+            index,
+            indices,
+            timeout_ms,
+        )
+    }
+
+    /// Inject native WebIDL `File` / `FileList` objects into an
+    /// `<input type="file">` matching `selector` on the active tab.
+    ///
+    /// `files` accepts a path string / `os.PathLike` (read client-side in
+    /// Python), a dict `{name, mime_type?, content_base64}` or
+    /// `{name, mime_type?, content: bytes}`, or a list/tuple of any of those
+    /// (empty list `[]` clears `input.files`).
+    #[pyo3(signature = (selector, files, *, timeout_ms=None))]
+    fn set_input_files(
+        &self,
+        py: Python<'_>,
+        selector: &str,
+        files: &Bound<'_, PyAny>,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        exec_active_set_input_files(py, &self.session, selector, files, timeout_ms)
     }
 
     // -----------------------------------------------------------------------
@@ -671,6 +669,62 @@ impl Browser {
     /// Purge all cached static subresources for this browser instance.
     fn clear_subresource_cache(&self) -> PyResult<()> {
         browser_network::clear_subresource_cache(&self.session)
+    }
+
+    // -----------------------------------------------------------------------
+    // Wave III download stream capture
+    // -----------------------------------------------------------------------
+
+    /// Query (and optionally drain) captured downloads from this browser's
+    /// bounded FIFO download ring.
+    #[pyo3(signature = (*, tab_id=None, since_seq=None, filename_pattern=None, drain=false, limit=None))]
+    fn downloads(
+        &self,
+        py: Python<'_>,
+        tab_id: Option<String>,
+        since_seq: Option<u64>,
+        filename_pattern: Option<&Bound<'_, PyAny>>,
+        drain: bool,
+        limit: Option<usize>,
+    ) -> PyResult<Py<PyAny>> {
+        exec_downloads(
+            py,
+            &self.session,
+            tab_id,
+            since_seq,
+            filename_pattern,
+            drain,
+            limit,
+        )
+    }
+
+    /// Clear all retained downloads for this browser instance and return the
+    /// number of cleared entries.
+    fn clear_downloads(&self) -> PyResult<usize> {
+        self.session.ensure_open()?;
+        Ok(self.session.handle.clear_downloads())
+    }
+
+    /// Await the next captured download matching the given filter options.
+    #[pyo3(signature = (*, tab_id=None, since_seq=None, filename_pattern=None, url_pattern=None, timeout_ms=None))]
+    fn wait_for_download(
+        &self,
+        py: Python<'_>,
+        tab_id: Option<String>,
+        since_seq: Option<u64>,
+        filename_pattern: Option<&Bound<'_, PyAny>>,
+        url_pattern: Option<&Bound<'_, PyAny>>,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        exec_wait_for_download(
+            py,
+            &self.session,
+            tab_id,
+            since_seq,
+            filename_pattern,
+            url_pattern,
+            timeout_ms,
+        )
     }
 
     // -----------------------------------------------------------------------

@@ -508,19 +508,26 @@ pub(crate) fn set_element_ref_private(
 }
 
 pub(crate) fn reset_descendant_controls(scope: &mut v8::PinScope, form_id: u32) {
-    let (ids, output_ids) = with_dom(scope, |dom| {
+    let (ids, output_ids, file_input_ids) = with_dom(scope, |dom| {
         let mut out = collect_form_listed_ids_in_dom(dom, form_id);
         let mut outputs = Vec::new();
+        let mut file_inputs = Vec::new();
         let mut extra = Vec::new();
         for &cid in &out {
             match tag_lower_of(dom, cid).as_deref() {
                 Some("select") => extra.extend(collect_select_option_ids_in_dom(dom, cid)),
                 Some("output") => outputs.push(cid),
+                Some("input")
+                    if get_attr(dom, cid, "type")
+                        .is_some_and(|t| t.eq_ignore_ascii_case("file")) =>
+                {
+                    file_inputs.push(cid);
+                }
                 _ => {}
             }
         }
         out.extend(extra);
-        (out, outputs)
+        (out, outputs, file_inputs)
     })
     .unwrap_or_default();
     let mut outputs_to_restore: Vec<(u32, String)> = Vec::new();
@@ -536,6 +543,9 @@ pub(crate) fn reset_descendant_controls(scope: &mut v8::PinScope, form_id: u32) 
             s.indeterminate.remove(&id);
             s.option_selected.remove(&id);
         }
+    }
+    for fid in file_input_ids {
+        super::input_el::clear_input_files_if_wrapped(scope, fid);
     }
     if !outputs_to_restore.is_empty() {
         let _ = with_dom_mut(scope, |dom| {

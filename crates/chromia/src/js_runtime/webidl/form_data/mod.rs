@@ -29,11 +29,12 @@ fn form_data_ctor<'s>(
     if !require_construct_call(scope, &args, "FormData") {
         return;
     }
+    let this = args.this();
     let mut data = FormDataData::default();
     if args.length() >= 1 && !args.get(0).is_undefined() {
         let arg0 = args.get(0);
         if let Ok(form_obj) = v8::Local::<v8::Object>::try_from(arg0) {
-            populate_from_form_element(scope, &mut data, form_obj);
+            populate_from_form_element(scope, this, &mut data, form_obj);
         } else {
             throw_type_error(
                 scope,
@@ -44,7 +45,7 @@ fn form_data_ctor<'s>(
     }
     WebIdlStore::wrap(
         scope,
-        args.this(),
+        this,
         InterfaceId::FormData,
         Rc::new(RefCell::new(data)),
     );

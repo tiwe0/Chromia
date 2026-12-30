@@ -517,6 +517,7 @@ impl InterfaceId {
             Self::ServiceWorker => "ServiceWorker",
             Self::ServiceWorkerContainer => "ServiceWorkerContainer",
             Self::ServiceWorkerRegistration => "ServiceWorkerRegistration",
+            Self::FileList => "FileList",
         }
     }
 }

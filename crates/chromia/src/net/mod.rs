@@ -11,6 +11,7 @@ mod capture_types;
 pub mod compression;
 pub mod cookies;
 pub mod csp;
+pub mod download;
 pub mod error;
 pub mod geo_probe;
 pub mod h1_client;
@@ -41,6 +42,7 @@ pub use api_request::{
     MAX_API_RESPONSE_BODY_BYTES,
 };
 pub use capture::*;
+pub use download::*;
 pub use meter::{BandwidthMeter, BandwidthSnapshot};
 pub use policy::{
     CompiledPolicy, CompiledUrlPattern, MAX_MOCK_BODY_BYTES, MAX_MOCK_RULES, MAX_POLICY_PATTERNS,
@@ -265,6 +267,10 @@ pub struct HttpClient {
     interceptor: Option<Arc<NetworkInterceptor>>,
     /// Optional per-instance bounded LRU static subresource cache.
     subresource_cache: Option<Arc<SubresourceCache>>,
+    /// Optional per-instance bounded download capture interceptor.
+    download_interceptor: Option<Arc<DownloadInterceptor>>,
+    /// Optional per-tab identifier carried by tab-cloned clients.
+    tab_id: Option<String>,
 }
 
 impl HttpClient {
@@ -283,6 +289,16 @@ impl HttpClient {
         self.subresource_cache.as_ref()
     }
 
+    /// Borrow this client's installed per-instance [`DownloadInterceptor`], if any.
+    pub fn download_interceptor(&self) -> Option<&Arc<DownloadInterceptor>> {
+        self.download_interceptor.as_ref()
+    }
+
+    /// Borrow the per-tab identifier associated with this client clone, if any.
+    pub fn tab_id(&self) -> Option<&str> {
+        self.tab_id.as_deref()
+    }
+
     /// Attach a shared [`BandwidthMeter`] to this client (builder-style).
     pub fn with_meter(mut self, meter: Arc<BandwidthMeter>) -> Self {
         self.meter = meter;
@@ -298,6 +314,18 @@ impl HttpClient {
     /// Attach a per-instance [`SubresourceCache`] to this client (builder-style).
     pub fn with_subresource_cache(mut self, cache: Arc<SubresourceCache>) -> Self {
         self.subresource_cache = Some(cache);
+        self
+    }
+
+    /// Attach a per-instance [`DownloadInterceptor`] to this client (builder-style).
+    pub fn with_download_interceptor(mut self, downloads: Arc<DownloadInterceptor>) -> Self {
+        self.download_interceptor = Some(downloads);
+        self
+    }
+
+    /// Stamp a per-tab identifier onto this client clone (builder-style).
+    pub fn with_tab_id(mut self, tab_id: impl Into<String>) -> Self {
+        self.tab_id = Some(tab_id.into());
         self
     }
 
@@ -427,6 +455,8 @@ impl HttpClient {
             meter: Arc::new(BandwidthMeter::new()),
             interceptor: None,
             subresource_cache: None,
+            download_interceptor: None,
+            tab_id: None,
         })
     }
 
@@ -488,6 +518,8 @@ impl HttpClient {
             meter: Arc::new(BandwidthMeter::new()),
             interceptor: None,
             subresource_cache: None,
+            download_interceptor: None,
+            tab_id: None,
         })
     }
 
@@ -570,6 +602,8 @@ impl HttpClient {
             meter: Arc::new(BandwidthMeter::new()),
             interceptor: None,
             subresource_cache: None,
+            download_interceptor: None,
+            tab_id: None,
         })
     }
 
@@ -606,6 +640,8 @@ impl HttpClient {
             meter: self.meter.clone(),
             interceptor: self.interceptor.clone(),
             subresource_cache: self.subresource_cache.clone(),
+            download_interceptor: self.download_interceptor.clone(),
+            tab_id: self.tab_id.clone(),
         })
     }
 
@@ -1157,66 +1193,7 @@ impl HttpClient {
         body: &[u8],
         headers: &[(String, String)],
     ) -> Result<Response, NetError> {
-        let parsed = Url::parse(url)?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| NetError::Http(format!("no host in URL: {url}")))?;
-        let plain_http = is_plain_http(&parsed);
-        let port = effective_port(&parsed);
-        let host_hdr = host_header_value(&parsed, host);
-        let path = request_path(&parsed);
-
-        let mut hdrs: Vec<(String, String)> = headers
-            .iter()
-            .filter(|(k, _)| {
-                let lower = k.to_ascii_lowercase();
-                !lower.starts_with(':') && lower != "host" && lower != "connection"
-            })
-            .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
-            .collect();
-
-        if let Some(early) = intercept_hooks::apply_policy_or_mock(
-            self,
-            intercept_hooks::HookMeta::default(),
-            "POST",
-            url,
-            &hdrs,
-            Some(body),
-        ) {
-            return early;
-        }
-
-        // Add cookies
-        let jar = self.cookies.lock().await;
-        if let Some(cookie_str) = jar.cookies_for(&parsed)
-            && !has_header(&hdrs, "cookie")
-        {
-            hdrs.push(("cookie".to_string(), cookie_str));
-        }
-        drop(jar);
-
-        let started = std::time::Instant::now();
-        let mut tcp_stream = self.connect_tcp(host, port).await?;
-        let raw = if plain_http {
-            h1_client::send_post(&mut tcp_stream, &host_hdr, &path, &hdrs, body).await?
-        } else {
-            let connector = tls::chrome_connector(&self.profile)?;
-            let mut tls_stream =
-                tls::connect_tls(&connector, &self.profile, host, tcp_stream).await?;
-            h1_client::send_post(&mut tls_stream, &host_hdr, &path, &hdrs, body).await?
-        };
-        let resp = self.build_response_from_raw(raw, url).await?;
-        intercept_hooks::record_network_completion(
-            self,
-            intercept_hooks::HookMeta::default(),
-            "POST",
-            url,
-            &hdrs,
-            Some(body),
-            &resp,
-            started.elapsed().as_millis() as u64,
-        );
-        Ok(resp)
+        intercept_hooks::post_bytes_with_exact_headers_direct(self, url, body, headers).await
     }
 
     /// POST with a raw byte body and ONLY the caller-provided headers plus cookies.

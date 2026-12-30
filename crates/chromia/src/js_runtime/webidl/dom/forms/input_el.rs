@@ -14,14 +14,15 @@ use super::validity::{
     ctrl_get_validity, ctrl_get_will_validate, ctrl_set_custom_validity, get_element_ref_private,
     set_element_ref_private,
 };
+use crate::js_runtime::webidl::blob::new_file_list;
 use crate::js_runtime::webidl::builder::reflect::parse_html_f64;
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, ReflectAttr, get_private, set_private, throw_dom_exception, to_rust_string,
-    v8_str,
+    InterfaceBuilder, ReflectAttr, get_private, get_prop, set_private, throw_dom_exception,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
-use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
+use crate::js_runtime::webidl::dom::wrapper::{get_cached_wrapper, try_node_id, wrap_node};
 use crate::js_runtime::webidl::store::InterfaceId;
 use deno_core::v8;
 
@@ -83,12 +84,22 @@ fn input_set_value<'s>(
         return;
     };
     let ty = input_type_of(scope, id);
-    if ty == "file" && !val.is_empty() {
-        throw_dom_exception(
-            scope,
-            "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.",
-            "InvalidStateError",
-        );
+    if ty == "file" {
+        if !val.is_empty() {
+            throw_dom_exception(
+                scope,
+                "Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.",
+                "InvalidStateError",
+            );
+            return;
+        }
+        if let Some(empty_list) = new_file_list(scope, &[]) {
+            set_private(scope, this, PRIV_INPUT_FILES, empty_list.into());
+        }
+        FormControlStore::ensure(scope);
+        if let Some(s) = scope.get_slot_mut::<FormControlStore>() {
+            s.dirty_values.insert(id, String::new());
+        }
         return;
     }
     if ty == "checkbox" || ty == "radio" {
@@ -193,9 +204,56 @@ fn input_get_files<'s>(
         rv.set(existing);
         return;
     }
-    let arr = v8::Array::new(scope, 0);
-    set_private(scope, this, PRIV_INPUT_FILES, arr.into());
-    rv.set(arr.into());
+    if let Some(list) = new_file_list(scope, &[]) {
+        set_private(scope, this, PRIV_INPUT_FILES, list.into());
+        rv.set(list.into());
+    }
+}
+
+/// Assign a native `FileList` and `C:\fakepath\<basename>` (or `""`) value
+/// onto an `<input type="file">` element from trusted Rust browser automation
+/// without weakening JS-facing `HTMLInputElement.prototype.value` restrictions.
+pub(crate) fn set_input_files_native(
+    scope: &mut v8::PinScope,
+    el: v8::Local<v8::Object>,
+    node_id: u32,
+    file_list: v8::Local<v8::Object>,
+    fakepath_value: String,
+) {
+    set_private(scope, el, PRIV_INPUT_FILES, file_list.into());
+    FormControlStore::ensure(scope);
+    if let Some(s) = scope.get_slot_mut::<FormControlStore>() {
+        s.dirty_values.insert(node_id, fakepath_value);
+    }
+}
+
+/// Reset the cached `FileList` slot on an `<input type="file">` wrapper if one
+/// exists in the weak wrapper cache (used by `HTMLFormElement.prototype.reset`).
+pub(crate) fn clear_input_files_if_wrapped(scope: &mut v8::PinScope, node_id: u32) {
+    if let Some(el) = get_cached_wrapper(scope, node_id)
+        && let Some(empty_list) = new_file_list(scope, &[])
+    {
+        set_private(scope, el, PRIV_INPUT_FILES, empty_list.into());
+    }
+}
+
+fn extract_first_file_fakepath(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> String {
+    let Some(first) = obj
+        .get_index(scope, 0)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    else {
+        return String::new();
+    };
+    let Some(raw_name) = get_prop(scope, first, "name").and_then(|v| to_rust_string(scope, v))
+    else {
+        return String::new();
+    };
+    let trimmed = raw_name.rsplit(['/', '\\']).next().unwrap_or(&raw_name);
+    if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!("C:\\fakepath\\{trimmed}")
+    }
 }
 
 fn input_set_files<'s>(
@@ -209,8 +267,19 @@ fn input_set_files<'s>(
     };
     if input_type_of(scope, id) == "file" {
         let val = args.get(0);
-        if val.is_null() || val.is_object() {
+        if val.is_null() {
             set_private(scope, this, PRIV_INPUT_FILES, val);
+            FormControlStore::ensure(scope);
+            if let Some(s) = scope.get_slot_mut::<FormControlStore>() {
+                s.dirty_values.insert(id, String::new());
+            }
+        } else if let Ok(obj) = v8::Local::<v8::Object>::try_from(val) {
+            set_private(scope, this, PRIV_INPUT_FILES, obj.into());
+            let fakepath = extract_first_file_fakepath(scope, obj);
+            FormControlStore::ensure(scope);
+            if let Some(s) = scope.get_slot_mut::<FormControlStore>() {
+                s.dirty_values.insert(id, fakepath);
+            }
         }
     }
 }

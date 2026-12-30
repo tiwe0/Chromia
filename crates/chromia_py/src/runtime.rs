@@ -538,3 +538,85 @@ pub(crate) fn exec_tab_select_option(
         .map_err(host_err_to_py)?;
     serialize_to_py(py, &res)
 }
+
+/// Active-tab `hover` runner releasing the GIL.
+pub(crate) fn exec_active_hover(
+    py: Python<'_>,
+    session: &Arc<BrowserSession>,
+    selector: &str,
+    humanize: bool,
+    timeout_ms: Option<u64>,
+) -> PyResult<Py<PyAny>> {
+    session.ensure_open()?;
+    let sel = selector.trim();
+    if sel.is_empty() {
+        return Err(PyValueError::new_err("selector cannot be empty"));
+    }
+    let _ = parse_timeout_ms(timeout_ms, "hover")?;
+    let opts = HoverOptions {
+        selector: sel.to_string(),
+        humanize,
+        timeout_ms,
+    };
+    let rt = tokio_rt()?;
+    let handle = Arc::clone(&session.handle);
+    let res: HoverResult = py
+        .detach(move || rt.block_on(handle.hover(opts)))
+        .map_err(host_err_to_py)?;
+    serialize_to_py(py, &res)
+}
+
+/// Active-tab `press` runner releasing the GIL.
+pub(crate) fn exec_active_press(
+    py: Python<'_>,
+    session: &Arc<BrowserSession>,
+    key: &str,
+    selector: Option<String>,
+    modifiers: Option<Vec<String>>,
+    repeat: u8,
+    humanize: bool,
+    timeout_ms: Option<u64>,
+) -> PyResult<Py<PyAny>> {
+    session.ensure_open()?;
+    let k = validate_press_key(key)?;
+    let _ = parse_timeout_ms(timeout_ms, "press")?;
+    let opts = PressOptions {
+        key: k,
+        selector,
+        modifiers: parse_key_modifiers(modifiers)?,
+        repeat: parse_press_repeat(repeat)?,
+        humanize,
+        timeout_ms,
+    };
+    let rt = tokio_rt()?;
+    let handle = Arc::clone(&session.handle);
+    let res: PressResult = py
+        .detach(move || rt.block_on(handle.press(opts)))
+        .map_err(host_err_to_py)?;
+    serialize_to_py(py, &res)
+}
+
+/// Active-tab `select_option` runner releasing the GIL.
+pub(crate) fn exec_active_select_option(
+    py: Python<'_>,
+    session: &Arc<BrowserSession>,
+    selector: &str,
+    value: Option<String>,
+    values: Option<Vec<String>>,
+    label: Option<String>,
+    labels: Option<Vec<String>>,
+    index: Option<usize>,
+    indices: Option<Vec<usize>>,
+    timeout_ms: Option<u64>,
+) -> PyResult<Py<PyAny>> {
+    session.ensure_open()?;
+    let opts = build_select_option_options(
+        selector, value, values, label, labels, index, indices, timeout_ms,
+    )?;
+    let rt = tokio_rt()?;
+    let handle = Arc::clone(&session.handle);
+    let res: SelectOptionResult = py
+        .detach(move || rt.block_on(handle.select_option(opts)))
+        .map_err(host_err_to_py)?;
+    serialize_to_py(py, &res)
+}

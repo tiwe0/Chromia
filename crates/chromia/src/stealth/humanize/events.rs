@@ -233,7 +233,7 @@ pub(super) fn sync_last_pos(scope: &mut v8::PinScope, x: f64, y: f64) {
     }
 }
 
-pub(super) fn dispatch_trusted(
+pub(crate) fn dispatch_trusted(
     scope: &mut v8::PinScope,
     target: v8::Local<v8::Object>,
     ev: v8::Local<v8::Object>,

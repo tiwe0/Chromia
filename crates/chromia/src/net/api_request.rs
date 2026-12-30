@@ -399,6 +399,7 @@ impl HttpClient {
                                 tab_id: None,
                                 skip_policy: true,
                                 skip_capture: false,
+                                skip_download_capture: true,
                             },
                             &current_method,
                             &url_str,

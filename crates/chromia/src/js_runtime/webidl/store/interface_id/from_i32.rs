@@ -515,6 +515,7 @@ impl InterfaceId {
             507 => Some(Self::ServiceWorker),
             508 => Some(Self::ServiceWorkerContainer),
             509 => Some(Self::ServiceWorkerRegistration),
+            510 => Some(Self::FileList),
             _ => None,
         }
     }

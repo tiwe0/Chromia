@@ -573,4 +573,7 @@ pub enum InterfaceId {
     ServiceWorker = 507,
     ServiceWorkerContainer = 508,
     ServiceWorkerRegistration = 509,
+
+    // === Wave III: File Transfer (`FileList`, `[Exposed=(Window,Worker)]`) ===
+    FileList = 510,
 }

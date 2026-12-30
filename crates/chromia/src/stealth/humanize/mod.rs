@@ -21,7 +21,7 @@ pub(crate) mod actions;
 pub(crate) mod actions_advanced;
 mod actions_dom;
 pub(crate) mod actions_keys;
-mod events;
+pub(crate) mod events;
 
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,

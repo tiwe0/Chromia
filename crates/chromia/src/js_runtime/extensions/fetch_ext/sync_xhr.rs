@@ -170,6 +170,7 @@ pub fn op_net_xhr_sync(
                             tab_id: tab_id.as_deref(),
                             skip_policy: true,
                             skip_capture: false,
+                            skip_download_capture: true,
                         },
                     )
                     .await

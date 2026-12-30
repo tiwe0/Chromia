@@ -18,6 +18,7 @@ use crate::host::manager::tab_worker::{
     CROSS_TAB_PUMP_BUDGET, pump_cross_tab_events, refresh_live_meta, sync_http_cookies,
 };
 use crate::net::HttpClient;
+use crate::page_files::{SetInputFilesOptions, SetInputFilesResult};
 use crate::page_interact::{
     ClickOptions, ClickResult, HoverOptions, HoverResult, InteractError, PressOptions, PressResult,
     ScrollOptions, ScrollResult, SelectOptionOptions, SelectOptionResult, TypeOptions, TypeResult,
@@ -134,6 +135,9 @@ pub(super) async fn handle_interact_cmd(
         TabCmd::Press { opts, reply } => handle_press(current, ctx, opts, reply).await,
         TabCmd::SelectOption { opts, reply } => {
             handle_select_option(current, ctx, opts, reply).await
+        }
+        TabCmd::SetInputFiles { opts, reply } => {
+            handle_set_input_files(current, ctx, opts, reply).await
         }
         _ => false,
     }
@@ -262,5 +266,23 @@ async fn handle_select_option(
     };
     let was_terminated = prepare_interact(page, ctx).await;
     let outcome = race_interact(page.select_option(&opts), ctx.shutdown, &mut reply).await;
+    finish_interact(page, ctx, was_terminated, outcome, reply).await
+}
+
+async fn handle_set_input_files(
+    current: &mut Option<crate::Page>,
+    ctx: &InteractCtx<'_>,
+    opts: SetInputFilesOptions,
+    mut reply: oneshot::Sender<Result<SetInputFilesResult, HostError>>,
+) -> bool {
+    if reply.is_closed() {
+        return false;
+    }
+    let Some(page) = current.as_mut() else {
+        let _ = reply.send(Err(HostError::NoPage));
+        return false;
+    };
+    let was_terminated = prepare_interact(page, ctx).await;
+    let outcome = race_interact(page.set_input_files(&opts), ctx.shutdown, &mut reply).await;
     finish_interact(page, ctx, was_terminated, outcome, reply).await
 }

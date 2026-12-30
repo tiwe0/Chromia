@@ -297,6 +297,9 @@ pub(crate) fn get_input_value(scope: &v8::PinScope, id: u32) -> String {
         return dirty;
     }
     let ty = input_type_of(scope, id);
+    if ty == "file" {
+        return String::new();
+    }
     if let Some(attr) = with_dom(scope, |dom| get_attr(dom, id, "value")).flatten() {
         return attr;
     }

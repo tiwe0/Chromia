@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from types import TracebackType
 from typing import Any, Dict, List, Optional, Sequence, Type, Union
+
+InputFileSpec = Union[str, os.PathLike, Dict[str, Any]]
+InputFilesArg = Union[InputFileSpec, Sequence[InputFileSpec]]
 
 class ChromiaError(RuntimeError): ...
 class NavigationTimeoutError(ChromiaError): ...
@@ -185,6 +189,13 @@ class Page:
         indices: Optional[Sequence[int]] = None,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]: ...
+    def set_input_files(
+        self,
+        selector: str,
+        files: InputFilesArg,
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
     def __repr__(self) -> str: ...
 
 class Tab:
@@ -286,6 +297,13 @@ class Tab:
         labels: Optional[Sequence[str]] = None,
         index: Optional[int] = None,
         indices: Optional[Sequence[int]] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+    def set_input_files(
+        self,
+        selector: str,
+        files: InputFilesArg,
+        *,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]: ...
     def activate(self) -> TabInfo: ...
@@ -402,6 +420,13 @@ class Browser:
         indices: Optional[Sequence[int]] = None,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]: ...
+    def set_input_files(
+        self,
+        selector: str,
+        files: InputFilesArg,
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
     def new_tab(
         self,
         url: Optional[str] = None,
@@ -480,6 +505,25 @@ class Browser:
     def bandwidth_stats(self) -> Dict[str, Any]: ...
     def subresource_cache_stats(self) -> Optional[Dict[str, Any]]: ...
     def clear_subresource_cache(self) -> None: ...
+    def downloads(
+        self,
+        *,
+        tab_id: Optional[str] = None,
+        since_seq: Optional[int] = None,
+        filename_pattern: Optional[Union[str, Dict[str, str]]] = None,
+        drain: bool = False,
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]: ...
+    def clear_downloads(self) -> int: ...
+    def wait_for_download(
+        self,
+        *,
+        tab_id: Optional[str] = None,
+        since_seq: Optional[int] = None,
+        filename_pattern: Optional[Union[str, Dict[str, str]]] = None,
+        url_pattern: Optional[Union[str, Dict[str, str]]] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
     def export_state(self) -> str: ...
     def import_state(self, state_json: str) -> None: ...
     def save_state(self) -> None: ...

@@ -8,7 +8,10 @@
 //! bytes directly via [`blob_bytes_and_type`].
 
 mod file;
+mod file_list;
 mod file_reader;
+
+pub use file_list::{file_list_items, new_file_list};
 
 use super::builder::{
     InterfaceBuilder, get_opt_string, get_prop, make_resolved_promise, require_construct_call,
@@ -579,5 +582,6 @@ pub fn install(scope: &mut v8::PinScope) {
         .finish();
 
     file::install(scope);
+    file_list::install(scope);
     file_reader::install(scope);
 }

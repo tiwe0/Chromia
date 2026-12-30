@@ -358,6 +358,10 @@ fn perform_default_click_activation_inner<'s>(
     {
         let trimmed = href.trim();
         if !trimmed.is_empty() && !trimmed.to_ascii_lowercase().starts_with("javascript:") {
+            if let Some(dl_attr) = get_attr_string(scope, anchor, "download") {
+                crate::page_files::trigger_anchor_download(scope, trimmed, &dl_attr);
+                return;
+            }
             let global = scope.get_current_context().global(scope);
             if let Some(loc) = get_prop(scope, global, "location")
                 .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())

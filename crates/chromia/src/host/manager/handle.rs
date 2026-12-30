@@ -124,7 +124,7 @@ impl InstanceInner {
         let thread_name = format!("ch-{inst_short}-{tab_short}");
 
         let profile = self.profile.clone();
-        let client = self.client.clone();
+        let client = self.client.clone().with_tab_id(tab_id.clone());
         let thread_inbox = Arc::clone(&inbox);
         let thread_meta = Arc::clone(&meta);
         let thread_shutdown = Arc::clone(&shutdown);
@@ -192,6 +192,7 @@ impl InstanceHandle {
         context: Arc<SharedBrowserContext>,
         tokio_handle: tokio::runtime::Handle,
     ) -> Result<Arc<Self>, HostError> {
+        let client = client.with_download_interceptor(Arc::clone(context.download_interceptor()));
         let inner = Arc::new(InstanceInner {
             instance_id,
             profile_id,

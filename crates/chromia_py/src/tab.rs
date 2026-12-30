@@ -5,6 +5,7 @@ use std::sync::Arc;
 use chromia::host::TabInfo as HostTabInfo;
 use pyo3::prelude::*;
 
+use crate::browser_files::exec_tab_set_input_files;
 use crate::convert::{build_spa_wait, parse_timeout_ms, serialize_to_py};
 use crate::errors::host_err_to_py;
 use crate::page::Page;
@@ -384,6 +385,19 @@ impl Tab {
             indices,
             timeout_ms,
         )
+    }
+
+    /// Inject native WebIDL `File` / `FileList` objects into an
+    /// `<input type="file">` matching `selector` in this tab.
+    #[pyo3(signature = (selector, files, *, timeout_ms=None))]
+    fn set_input_files(
+        &self,
+        py: Python<'_>,
+        selector: &str,
+        files: &Bound<'_, PyAny>,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        exec_tab_set_input_files(py, &self.session, &self.tab_id, selector, files, timeout_ms)
     }
 
     /// Make this tab the active tab of its parent [`crate::browser::Browser`].

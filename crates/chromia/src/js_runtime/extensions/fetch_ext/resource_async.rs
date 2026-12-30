@@ -345,6 +345,7 @@ pub async fn op_fetch_resource_async(
             tab_id: tab_id.as_deref(),
             skip_policy: true,
             skip_capture: false,
+            skip_download_capture: true,
         },
         "GET",
         &resolved_url,
@@ -387,6 +388,7 @@ pub async fn op_fetch_resource_async(
                         tab_id: tab_id.as_deref(),
                         skip_policy: true,
                         skip_capture: false,
+                        skip_download_capture: true,
                     },
                 )
                 .await
@@ -457,6 +459,7 @@ pub async fn op_fetch_resource_async(
                             tab_id: tab_id.as_deref(),
                             skip_policy: true,
                             skip_capture: false,
+                            skip_download_capture: true,
                         },
                         "GET",
                         &next_url,

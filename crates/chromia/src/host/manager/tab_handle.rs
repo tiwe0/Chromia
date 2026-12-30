@@ -12,6 +12,7 @@ use crate::host::manager::types::TabInfo;
 use crate::host::{HostError, PageSnapshot};
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
+use crate::page_files::{SetInputFilesOptions, SetInputFilesResult};
 use crate::page_interact::{
     ClickOptions, ClickResult, HoverOptions, HoverResult, PressOptions, PressResult, ScrollOptions,
     ScrollResult, SelectOptionOptions, SelectOptionResult, TypeOptions, TypeResult, WaitForOptions,
@@ -115,6 +116,10 @@ pub(super) enum TabCmd {
     SelectOption {
         opts: SelectOptionOptions,
         reply: oneshot::Sender<Result<SelectOptionResult, HostError>>,
+    },
+    SetInputFiles {
+        opts: SetInputFilesOptions,
+        reply: oneshot::Sender<Result<SetInputFilesResult, HostError>>,
     },
     Content {
         reply: oneshot::Sender<Result<String, HostError>>,
@@ -362,6 +367,19 @@ impl TabHandle {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(TabCmd::SelectOption { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Inject native WebIDL `File` / `FileList` objects into an
+    /// `<input type="file">` matching `opts.selector` on this tab's live page.
+    pub async fn set_input_files(
+        &self,
+        opts: SetInputFilesOptions,
+    ) -> Result<SetInputFilesResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::SetInputFiles { opts, reply })
             .map_err(|_| HostError::Disconnected)?;
         rx.await.map_err(|_| HostError::Disconnected)?
     }

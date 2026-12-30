@@ -11,10 +11,14 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import os
 from types import TracebackType
 from typing import Any, Callable, Dict, List, Optional, Sequence, Type, TypeVar, Union
 
 from ._native import Browser, ChromiaError, Page, Profile, Tab, TabInfo
+
+InputFileSpec = Union[str, os.PathLike, Dict[str, Any]]
+InputFilesArg = Union[InputFileSpec, Sequence[InputFileSpec]]
 
 _T = TypeVar("_T")
 
@@ -133,6 +137,16 @@ class _AsyncDomMixin:
             target.select_option, selector, value=value, values=values, label=label,
             labels=labels, index=index, indices=indices, timeout_ms=timeout_ms,
         )
+
+    async def set_input_files(
+        self,
+        selector: str,
+        files: InputFilesArg,
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        target = await self._dom_target()
+        return await _run(target.set_input_files, selector, files, timeout_ms=timeout_ms)
 
 
 class AsyncPage(_AsyncDomMixin):
@@ -447,6 +461,40 @@ class AsyncBrowser(_AsyncDomMixin):
 
     async def clear_subresource_cache(self) -> None:
         await _run((await self._ensure_open()).clear_subresource_cache)
+
+    async def downloads(
+        self,
+        *,
+        tab_id: Optional[str] = None,
+        since_seq: Optional[int] = None,
+        filename_pattern: Optional[Union[str, Dict[str, str]]] = None,
+        drain: bool = False,
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        b = await self._ensure_open()
+        return await _run(
+            b.downloads, tab_id=tab_id, since_seq=since_seq,
+            filename_pattern=filename_pattern, drain=drain, limit=limit,
+        )
+
+    async def clear_downloads(self) -> int:
+        return await _run((await self._ensure_open()).clear_downloads)
+
+    async def wait_for_download(
+        self,
+        *,
+        tab_id: Optional[str] = None,
+        since_seq: Optional[int] = None,
+        filename_pattern: Optional[Union[str, Dict[str, str]]] = None,
+        url_pattern: Optional[Union[str, Dict[str, str]]] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        b = await self._ensure_open()
+        return await _run(
+            b.wait_for_download, tab_id=tab_id, since_seq=since_seq,
+            filename_pattern=filename_pattern, url_pattern=url_pattern,
+            timeout_ms=timeout_ms,
+        )
 
     async def export_state(self) -> str:
         return await _run((await self._ensure_open()).export_state)

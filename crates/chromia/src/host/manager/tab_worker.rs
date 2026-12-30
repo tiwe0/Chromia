@@ -378,7 +378,8 @@ pub(super) fn tab_thread_loop(
                     | TabCmd::WaitFor { .. }
                     | TabCmd::Hover { .. }
                     | TabCmd::Press { .. }
-                    | TabCmd::SelectOption { .. } => {
+                    | TabCmd::SelectOption { .. }
+                    | TabCmd::SetInputFiles { .. } => {
                         let ctx = InteractCtx::new(&client, &meta, &binding, &inbox, &shutdown);
                         if handle_interact_cmd(&mut current, &ctx, cmd).await {
                             break 'outer;

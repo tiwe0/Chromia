@@ -438,6 +438,16 @@ async fn execute_method(
                 {
                     return res;
                 }
+            } else if other.starts_with("downloads.")
+                || other == "page.set_input_files"
+                || other == "tab.set_input_files"
+            {
+                if let Some(res) =
+                    crate::ws_files::dispatch_files_method(state, bound_instance_id, other, params)
+                        .await
+                {
+                    return res;
+                }
             } else if let Some(res) = crate::ws_interact::dispatch_interact_method(
                 state,
                 bound_instance_id,

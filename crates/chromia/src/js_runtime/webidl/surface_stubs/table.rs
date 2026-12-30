@@ -181,7 +181,6 @@ pub(super) const STUB_SPECS: &[StubSpec] = &[
     s("Fence", "", 0, WIN),
     s("FencedFrameConfig", "", 0, WIN),
     s("FetchLaterResult", "", 0, WIN | SC),
-    s("FileList", "", 0, WIN | WRK),
     s("FileReaderSync", "", 0, WRK),
     s("FileSystemHandle", "", 0, WIN | WRK | SC),
     s(

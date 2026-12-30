@@ -13,6 +13,7 @@
 //!   back on save or destroy.
 
 mod coordinator;
+mod files_ctx;
 mod handle;
 mod handle_interact;
 mod request_ctx;

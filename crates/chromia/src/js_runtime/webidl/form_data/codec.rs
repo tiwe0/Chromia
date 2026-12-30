@@ -2,7 +2,7 @@
 //! extraction, `v8::Private` blob slot storage (zero `v8::Global` roots), and
 //! Chrome-compatible `multipart/form-data` serialization for native `FormData`.
 
-use crate::js_runtime::webidl::blob::{blob_bytes_and_type, file_name, new_file};
+use crate::js_runtime::webidl::blob::{blob_bytes_and_type, file_list_items, file_name, new_file};
 use crate::js_runtime::webidl::builder::{
     get_opt_string, get_prop, throw_type_error, to_rust_string, v8_str,
 };
@@ -272,6 +272,7 @@ pub(super) fn parse_entry_args<'s>(
 /// reading named controls from `form.elements` (best-effort tolerance).
 pub(super) fn populate_from_form_element(
     scope: &mut v8::PinScope,
+    wrapper: v8::Local<v8::Object>,
     data: &mut FormDataData,
     form_obj: v8::Local<v8::Object>,
 ) {
@@ -311,6 +312,65 @@ pub(super) fn populate_from_form_element(
             }
         }
         if matches!(ctrl_type.as_str(), "submit" | "button" | "reset") {
+            continue;
+        }
+        if ctrl_type == "file" {
+            let mut appended = 0usize;
+            if let Some(files_val) = get_prop(scope, ctrl, "files") {
+                if let Some(files) = file_list_items(scope, files_val) {
+                    for file_obj in files {
+                        if is_blob_value(scope, file_obj.into()) {
+                            let normalized = normalize_blob_entry(scope, file_obj, None);
+                            let slot = data.alloc_blob_slot();
+                            set_blob_slot(scope, wrapper, slot, normalized);
+                            data.entries.push(FormDataEntry {
+                                name: name.clone(),
+                                value: FormDataValue::BlobSlot(slot),
+                            });
+                            appended += 1;
+                        }
+                    }
+                } else if let Ok(files_obj) = v8::Local::<v8::Object>::try_from(files_val) {
+                    let flen = get_prop(scope, files_obj, "length")
+                        .and_then(|v| v.uint32_value(scope))
+                        .unwrap_or(0);
+                    for j in 0..flen {
+                        if let Some(item) = files_obj.get_index(scope, j)
+                            && is_blob_value(scope, item)
+                            && let Ok(file_obj) = v8::Local::<v8::Object>::try_from(item)
+                        {
+                            let normalized = normalize_blob_entry(scope, file_obj, None);
+                            let slot = data.alloc_blob_slot();
+                            set_blob_slot(scope, wrapper, slot, normalized);
+                            data.entries.push(FormDataEntry {
+                                name: name.clone(),
+                                value: FormDataValue::BlobSlot(slot),
+                            });
+                            appended += 1;
+                        }
+                    }
+                }
+            }
+            if appended == 0 {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as f64)
+                    .unwrap_or(0.0);
+                if let Some(empty_file) = new_file(
+                    scope,
+                    Vec::new(),
+                    String::new(),
+                    "application/octet-stream".to_string(),
+                    now_ms,
+                ) {
+                    let slot = data.alloc_blob_slot();
+                    set_blob_slot(scope, wrapper, slot, empty_file);
+                    data.entries.push(FormDataEntry {
+                        name,
+                        value: FormDataValue::BlobSlot(slot),
+                    });
+                }
+            }
             continue;
         }
         let value = get_opt_string(scope, ctrl, "value").unwrap_or_default();
@@ -365,8 +425,7 @@ pub(crate) fn serialize_multipart(
                     continue;
                 };
                 let filename = file_name(scope, obj.into())
-                    .or_else(|| get_opt_string(scope, obj, "name"))
-                    .filter(|s| !s.is_empty())
+                    .or_else(|| get_opt_string(scope, obj, "name").filter(|s| !s.is_empty()))
                     .unwrap_or_else(|| "blob".to_string());
                 let escaped_fn = escape_disposition_param(&filename);
                 let (bytes, ct) = read_blob(scope, obj.into()).unwrap_or_else(|| {
