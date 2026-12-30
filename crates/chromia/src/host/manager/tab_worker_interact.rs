@@ -1,5 +1,6 @@
 //! Cancellable high-level interaction execution helpers (`click`, `type_text`,
-//! `scroll`, `wait_for`) for [`super::tab_worker`].
+//! `scroll`, `wait_for`, `hover`, `press`, `select_option`) for
+//! [`super::tab_worker`].
 //!
 //! Kept in a dedicated submodule so `tab_worker.rs` stays well below 800 lines
 //! while ensuring every interaction races cleanly against tab `shutdown` and
@@ -12,13 +13,14 @@ use std::sync::RwLock;
 use tokio::sync::oneshot;
 
 use crate::host::HostError;
-use crate::host::manager::tab_handle::{ShutdownChannel, TabMetaSnapshot};
+use crate::host::manager::tab_handle::{ShutdownChannel, TabCmd, TabMetaSnapshot};
 use crate::host::manager::tab_worker::{
     CROSS_TAB_PUMP_BUDGET, pump_cross_tab_events, refresh_live_meta, sync_http_cookies,
 };
 use crate::net::HttpClient;
 use crate::page_interact::{
-    ClickOptions, ClickResult, InteractError, ScrollOptions, ScrollResult, TypeOptions, TypeResult,
+    ClickOptions, ClickResult, HoverOptions, HoverResult, InteractError, PressOptions, PressResult,
+    ScrollOptions, ScrollResult, SelectOptionOptions, SelectOptionResult, TypeOptions, TypeResult,
     WaitForOptions, WaitForResult,
 };
 use crate::tab_context::{TabContextBinding, TabInbox};
@@ -118,7 +120,26 @@ async fn finish_interact<T>(
     }
 }
 
-pub(super) async fn handle_click(
+pub(super) async fn handle_interact_cmd(
+    current: &mut Option<crate::Page>,
+    ctx: &InteractCtx<'_>,
+    cmd: TabCmd,
+) -> bool {
+    match cmd {
+        TabCmd::Click { opts, reply } => handle_click(current, ctx, opts, reply).await,
+        TabCmd::TypeText { opts, reply } => handle_type_text(current, ctx, opts, reply).await,
+        TabCmd::Scroll { opts, reply } => handle_scroll(current, ctx, opts, reply).await,
+        TabCmd::WaitFor { opts, reply } => handle_wait_for(current, ctx, opts, reply).await,
+        TabCmd::Hover { opts, reply } => handle_hover(current, ctx, opts, reply).await,
+        TabCmd::Press { opts, reply } => handle_press(current, ctx, opts, reply).await,
+        TabCmd::SelectOption { opts, reply } => {
+            handle_select_option(current, ctx, opts, reply).await
+        }
+        _ => false,
+    }
+}
+
+async fn handle_click(
     current: &mut Option<crate::Page>,
     ctx: &InteractCtx<'_>,
     opts: ClickOptions,
@@ -136,7 +157,7 @@ pub(super) async fn handle_click(
     finish_interact(page, ctx, was_terminated, outcome, reply).await
 }
 
-pub(super) async fn handle_type_text(
+async fn handle_type_text(
     current: &mut Option<crate::Page>,
     ctx: &InteractCtx<'_>,
     opts: TypeOptions,
@@ -154,7 +175,7 @@ pub(super) async fn handle_type_text(
     finish_interact(page, ctx, was_terminated, outcome, reply).await
 }
 
-pub(super) async fn handle_scroll(
+async fn handle_scroll(
     current: &mut Option<crate::Page>,
     ctx: &InteractCtx<'_>,
     opts: ScrollOptions,
@@ -172,7 +193,7 @@ pub(super) async fn handle_scroll(
     finish_interact(page, ctx, was_terminated, outcome, reply).await
 }
 
-pub(super) async fn handle_wait_for(
+async fn handle_wait_for(
     current: &mut Option<crate::Page>,
     ctx: &InteractCtx<'_>,
     opts: WaitForOptions,
@@ -187,5 +208,59 @@ pub(super) async fn handle_wait_for(
     };
     let was_terminated = prepare_interact(page, ctx).await;
     let outcome = race_interact(page.wait_for(&opts), ctx.shutdown, &mut reply).await;
+    finish_interact(page, ctx, was_terminated, outcome, reply).await
+}
+
+async fn handle_hover(
+    current: &mut Option<crate::Page>,
+    ctx: &InteractCtx<'_>,
+    opts: HoverOptions,
+    mut reply: oneshot::Sender<Result<HoverResult, HostError>>,
+) -> bool {
+    if reply.is_closed() {
+        return false;
+    }
+    let Some(page) = current.as_mut() else {
+        let _ = reply.send(Err(HostError::NoPage));
+        return false;
+    };
+    let was_terminated = prepare_interact(page, ctx).await;
+    let outcome = race_interact(page.hover(&opts), ctx.shutdown, &mut reply).await;
+    finish_interact(page, ctx, was_terminated, outcome, reply).await
+}
+
+async fn handle_press(
+    current: &mut Option<crate::Page>,
+    ctx: &InteractCtx<'_>,
+    opts: PressOptions,
+    mut reply: oneshot::Sender<Result<PressResult, HostError>>,
+) -> bool {
+    if reply.is_closed() {
+        return false;
+    }
+    let Some(page) = current.as_mut() else {
+        let _ = reply.send(Err(HostError::NoPage));
+        return false;
+    };
+    let was_terminated = prepare_interact(page, ctx).await;
+    let outcome = race_interact(page.press(&opts), ctx.shutdown, &mut reply).await;
+    finish_interact(page, ctx, was_terminated, outcome, reply).await
+}
+
+async fn handle_select_option(
+    current: &mut Option<crate::Page>,
+    ctx: &InteractCtx<'_>,
+    opts: SelectOptionOptions,
+    mut reply: oneshot::Sender<Result<SelectOptionResult, HostError>>,
+) -> bool {
+    if reply.is_closed() {
+        return false;
+    }
+    let Some(page) = current.as_mut() else {
+        let _ = reply.send(Err(HostError::NoPage));
+        return false;
+    };
+    let was_terminated = prepare_interact(page, ctx).await;
+    let outcome = race_interact(page.select_option(&opts), ctx.shutdown, &mut reply).await;
     finish_interact(page, ctx, was_terminated, outcome, reply).await
 }

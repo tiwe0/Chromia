@@ -13,8 +13,9 @@ use crate::host::{HostError, PageSnapshot};
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
 use crate::page_interact::{
-    ClickOptions, ClickResult, ScrollOptions, ScrollResult, TypeOptions, TypeResult,
-    WaitForOptions, WaitForResult,
+    ClickOptions, ClickResult, HoverOptions, HoverResult, PressOptions, PressResult, ScrollOptions,
+    ScrollResult, SelectOptionOptions, SelectOptionResult, TypeOptions, TypeResult, WaitForOptions,
+    WaitForResult,
 };
 use crate::page_spa::SpaWaitOptions;
 use crate::tab_context::TabInbox;
@@ -102,6 +103,18 @@ pub(super) enum TabCmd {
     WaitFor {
         opts: WaitForOptions,
         reply: oneshot::Sender<Result<WaitForResult, HostError>>,
+    },
+    Hover {
+        opts: HoverOptions,
+        reply: oneshot::Sender<Result<HoverResult, HostError>>,
+    },
+    Press {
+        opts: PressOptions,
+        reply: oneshot::Sender<Result<PressResult, HostError>>,
+    },
+    SelectOption {
+        opts: SelectOptionOptions,
+        reply: oneshot::Sender<Result<SelectOptionResult, HostError>>,
     },
     Content {
         reply: oneshot::Sender<Result<String, HostError>>,
@@ -316,6 +329,39 @@ impl TabHandle {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(TabCmd::WaitFor { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Move the pointer onto an element matching `opts.selector` on this tab's
+    /// live page, firing trusted pointer/mouse transitions and updating `:hover`.
+    pub async fn hover(&self, opts: HoverOptions) -> Result<HoverResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::Hover { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Dispatch a trusted keyboard key or modifier shortcut chord on this tab's
+    /// live page (targeting `opts.selector` or `document.activeElement`).
+    pub async fn press(&self, opts: PressOptions) -> Result<PressResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::Press { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Select one or more enabled `<option>` elements inside a `<select>`
+    /// matching `opts.selector` on this tab's live page.
+    pub async fn select_option(
+        &self,
+        opts: SelectOptionOptions,
+    ) -> Result<SelectOptionResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::SelectOption { opts, reply })
             .map_err(|_| HostError::Disconnected)?;
         rx.await.map_err(|_| HostError::Disconnected)?
     }

@@ -40,13 +40,8 @@ class _AsyncDomMixin:
         return await _run((await self._dom_target()).query_text, selector)
 
     async def click(
-        self,
-        selector: str,
-        *,
-        button: str = "left",
-        click_count: int = 1,
-        humanize: bool = True,
-        timeout_ms: Optional[int] = None,
+        self, selector: str, *, button: str = "left", click_count: int = 1,
+        humanize: bool = True, timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
         target = await self._dom_target()
         return await _run(
@@ -55,15 +50,8 @@ class _AsyncDomMixin:
         )
 
     async def type_text(
-        self,
-        selector: str,
-        text: str,
-        *,
-        clear: bool = False,
-        press_enter: bool = False,
-        humanize: bool = True,
-        wpm: Optional[float] = None,
-        timeout_ms: Optional[int] = None,
+        self, selector: str, text: str, *, clear: bool = False, press_enter: bool = False,
+        humanize: bool = True, wpm: Optional[float] = None, timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
         target = await self._dom_target()
         return await _run(
@@ -72,15 +60,8 @@ class _AsyncDomMixin:
         )
 
     async def type(
-        self,
-        selector: str,
-        text: str,
-        *,
-        clear: bool = False,
-        press_enter: bool = False,
-        humanize: bool = True,
-        wpm: Optional[float] = None,
-        timeout_ms: Optional[int] = None,
+        self, selector: str, text: str, *, clear: bool = False, press_enter: bool = False,
+        humanize: bool = True, wpm: Optional[float] = None, timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
         return await self.type_text(
             selector, text, clear=clear, press_enter=press_enter,
@@ -88,14 +69,8 @@ class _AsyncDomMixin:
         )
 
     async def scroll(
-        self,
-        *,
-        selector: Optional[str] = None,
-        delta_x: float = 0.0,
-        delta_y: float = 0.0,
-        to_top: bool = False,
-        to_bottom: bool = False,
-        humanize: bool = True,
+        self, *, selector: Optional[str] = None, delta_x: float = 0.0, delta_y: float = 0.0,
+        to_top: bool = False, to_bottom: bool = False, humanize: bool = True,
     ) -> Dict[str, Any]:
         target = await self._dom_target()
         return await _run(
@@ -117,6 +92,46 @@ class _AsyncDomMixin:
             target.wait_for, selector=selector, function=function,
             network_idle_ms=network_idle_ms,
             network_idle_max_inflight=network_idle_max_inflight, timeout_ms=timeout_ms,
+        )
+
+    async def hover(
+        self, selector: str, *, humanize: bool = True, timeout_ms: Optional[int] = None
+    ) -> Dict[str, Any]:
+        target = await self._dom_target()
+        return await _run(target.hover, selector, humanize=humanize, timeout_ms=timeout_ms)
+
+    async def press(
+        self,
+        key: str,
+        *,
+        selector: Optional[str] = None,
+        modifiers: Optional[Sequence[str]] = None,
+        repeat: int = 1,
+        humanize: bool = True,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        target = await self._dom_target()
+        return await _run(
+            target.press, key, selector=selector, modifiers=modifiers,
+            repeat=repeat, humanize=humanize, timeout_ms=timeout_ms,
+        )
+
+    async def select_option(
+        self,
+        selector: str,
+        *,
+        value: Optional[str] = None,
+        values: Optional[Sequence[str]] = None,
+        label: Optional[str] = None,
+        labels: Optional[Sequence[str]] = None,
+        index: Optional[int] = None,
+        indices: Optional[Sequence[int]] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        target = await self._dom_target()
+        return await _run(
+            target.select_option, selector, value=value, values=values, label=label,
+            labels=labels, index=index, indices=indices, timeout_ms=timeout_ms,
         )
 
 

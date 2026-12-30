@@ -41,9 +41,10 @@ pub use crate::net::{
 #[cfg(feature = "debug")]
 pub use crate::page_diagnostics::DiagnosticsSnapshot;
 pub use crate::page_interact::{
-    ClickOptions, ClickResult, DEFAULT_WAIT_FOR_TIMEOUT_MS, InteractError, MAX_INTERACT_TIMEOUT_MS,
-    MAX_TYPE_TEXT_LEN, MouseButton, ScrollOptions, ScrollResult, TypeOptions, TypeResult,
-    WaitForOptions, WaitForResult,
+    ClickOptions, ClickResult, DEFAULT_WAIT_FOR_TIMEOUT_MS, HoverOptions, HoverResult,
+    InteractError, KeyModifier, MAX_INTERACT_TIMEOUT_MS, MAX_PRESS_REPEAT, MAX_TYPE_TEXT_LEN,
+    MouseButton, PressOptions, PressResult, ScrollOptions, ScrollResult, SelectOptionOptions,
+    SelectOptionResult, TypeOptions, TypeResult, WaitForOptions, WaitForResult,
 };
 pub use crate::page_spa::SpaWaitOptions;
 pub use crate::stealth::{self, StealthProfile};
@@ -180,6 +181,18 @@ enum Cmd {
     WaitFor {
         opts: WaitForOptions,
         reply: Sender<Result<WaitForResult, HostError>>,
+    },
+    Hover {
+        opts: HoverOptions,
+        reply: Sender<Result<HoverResult, HostError>>,
+    },
+    Press {
+        opts: PressOptions,
+        reply: Sender<Result<PressResult, HostError>>,
+    },
+    SelectOption {
+        opts: SelectOptionOptions,
+        reply: Sender<Result<SelectOptionResult, HostError>>,
     },
     Shutdown,
 }
@@ -322,6 +335,42 @@ impl EngineHandle {
             .map_err(|_| HostError::Disconnected)?;
         rx.recv().map_err(|_| HostError::Disconnected)?
     }
+
+    /// Hover over an element on the current page via the native Rust Σ-Λ driver.
+    pub fn hover(&self, opts: HoverOptions) -> Result<HoverResult, HostError> {
+        let (reply, rx) = channel();
+        self.tx
+            .lock()
+            .map_err(|_| HostError::Disconnected)?
+            .send(Cmd::Hover { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.recv().map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Press a key or shortcut chord on the current page.
+    pub fn press(&self, opts: PressOptions) -> Result<PressResult, HostError> {
+        let (reply, rx) = channel();
+        self.tx
+            .lock()
+            .map_err(|_| HostError::Disconnected)?
+            .send(Cmd::Press { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.recv().map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Select one or more `<option>` elements inside a `<select>` on the current page.
+    pub fn select_option(
+        &self,
+        opts: SelectOptionOptions,
+    ) -> Result<SelectOptionResult, HostError> {
+        let (reply, rx) = channel();
+        self.tx
+            .lock()
+            .map_err(|_| HostError::Disconnected)?
+            .send(Cmd::SelectOption { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.recv().map_err(|_| HostError::Disconnected)?
+    }
 }
 
 impl Drop for EngineHandle {
@@ -438,6 +487,27 @@ fn engine_loop(rx: Receiver<Cmd>) {
                     Cmd::WaitFor { opts, reply } => {
                         let res = match current.as_mut() {
                             Some(p) => p.wait_for(&opts).await.map_err(HostError::from),
+                            None => Err(HostError::NoPage),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    Cmd::Hover { opts, reply } => {
+                        let res = match current.as_mut() {
+                            Some(p) => p.hover(&opts).await.map_err(HostError::from),
+                            None => Err(HostError::NoPage),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    Cmd::Press { opts, reply } => {
+                        let res = match current.as_mut() {
+                            Some(p) => p.press(&opts).await.map_err(HostError::from),
+                            None => Err(HostError::NoPage),
+                        };
+                        let _ = reply.send(res);
+                    }
+                    Cmd::SelectOption { opts, reply } => {
+                        let res = match current.as_mut() {
+                            Some(p) => p.select_option(&opts).await.map_err(HostError::from),
                             None => Err(HostError::NoPage),
                         };
                         let _ = reply.send(res);

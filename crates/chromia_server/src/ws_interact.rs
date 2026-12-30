@@ -1,14 +1,20 @@
 //! WebSocket JSON-RPC handlers for high-level page and tab interactions
-//! (`page.{click,type,scroll,wait_for}` and `tab.{click,type,scroll,wait_for}`).
+//! (`page.{click,type,scroll,wait_for,hover,press,select_option}` and
+//! `tab.{click,type,scroll,wait_for,hover,press,select_option}`).
 
 use crate::AppState;
 use crate::error::ApiError;
 use crate::routes::{
-    click_instance_impl, click_tab_impl, scroll_instance_impl, scroll_tab_impl, type_instance_impl,
-    type_tab_impl, wait_for_instance_impl, wait_for_tab_impl,
+    click_instance_impl, click_tab_impl, hover_instance_impl, hover_tab_impl, press_instance_impl,
+    press_tab_impl, scroll_instance_impl, scroll_tab_impl, select_option_instance_impl,
+    select_option_tab_impl, type_instance_impl, type_tab_impl, wait_for_instance_impl,
+    wait_for_tab_impl,
 };
 use crate::ws::{parse_params, require_tab_id, resolve_instance_id, to_json_value};
-use chromia::host::{ClickOptions, ScrollOptions, TypeOptions, WaitForOptions};
+use chromia::host::{
+    ClickOptions, HoverOptions, PressOptions, ScrollOptions, SelectOptionOptions, TypeOptions,
+    WaitForOptions,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -84,9 +90,63 @@ struct WsTabWaitForParams {
     opts: WaitForOptions,
 }
 
-/// Attempts to dispatch a `page.{click,type,scroll,wait_for}` or
-/// `tab.{click,type,scroll,wait_for}` WebSocket RPC method. Returns `None` if
-/// `method` is not an interaction method.
+#[derive(Debug, Deserialize)]
+struct WsPageHoverParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(flatten)]
+    opts: HoverOptions,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsPagePressParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(flatten)]
+    opts: PressOptions,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsPageSelectOptionParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(flatten)]
+    opts: SelectOptionOptions,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsTabHoverParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(default)]
+    tab_id: Option<String>,
+    #[serde(flatten)]
+    opts: HoverOptions,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsTabPressParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(default)]
+    tab_id: Option<String>,
+    #[serde(flatten)]
+    opts: PressOptions,
+}
+
+#[derive(Debug, Deserialize)]
+struct WsTabSelectOptionParams {
+    #[serde(default, alias = "id")]
+    instance_id: Option<String>,
+    #[serde(default)]
+    tab_id: Option<String>,
+    #[serde(flatten)]
+    opts: SelectOptionOptions,
+}
+
+/// Attempts to dispatch a `page.{click,type,scroll,wait_for,hover,press,select_option}`
+/// or `tab.{click,type,scroll,wait_for,hover,press,select_option}` WebSocket RPC method.
+/// Returns `None` if `method` is not an interaction method.
 pub(crate) async fn dispatch_interact_method(
     state: &AppState,
     bound_instance_id: Option<&str>,
@@ -178,6 +238,69 @@ pub(crate) async fn dispatch_interact_method(
             .await,
         ),
 
+        "page.hover" => Some(
+            async {
+                let p: WsPageHoverParams = parse_params(params)?;
+                let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+                let resp = hover_instance_impl(state, &inst_id, p.opts).await?;
+                to_json_value(resp)
+            }
+            .await,
+        ),
+
+        "page.press" => Some(
+            async {
+                let p: WsPagePressParams = parse_params(params)?;
+                let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+                let resp = press_instance_impl(state, &inst_id, p.opts).await?;
+                to_json_value(resp)
+            }
+            .await,
+        ),
+
+        "page.select_option" => Some(
+            async {
+                let p: WsPageSelectOptionParams = parse_params(params)?;
+                let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+                let resp = select_option_instance_impl(state, &inst_id, p.opts).await?;
+                to_json_value(resp)
+            }
+            .await,
+        ),
+
+        "tab.hover" => Some(
+            async {
+                let p: WsTabHoverParams = parse_params(params)?;
+                let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+                let tab_id = require_tab_id(p.tab_id.as_deref())?;
+                let resp = hover_tab_impl(state, &inst_id, &tab_id, p.opts).await?;
+                to_json_value(resp)
+            }
+            .await,
+        ),
+
+        "tab.press" => Some(
+            async {
+                let p: WsTabPressParams = parse_params(params)?;
+                let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+                let tab_id = require_tab_id(p.tab_id.as_deref())?;
+                let resp = press_tab_impl(state, &inst_id, &tab_id, p.opts).await?;
+                to_json_value(resp)
+            }
+            .await,
+        ),
+
+        "tab.select_option" => Some(
+            async {
+                let p: WsTabSelectOptionParams = parse_params(params)?;
+                let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
+                let tab_id = require_tab_id(p.tab_id.as_deref())?;
+                let resp = select_option_tab_impl(state, &inst_id, &tab_id, p.opts).await?;
+                to_json_value(resp)
+            }
+            .await,
+        ),
+
         _ => None,
     }
 }
@@ -230,5 +353,32 @@ mod tests {
         .unwrap();
         assert_eq!(wait.opts.selector.as_deref(), Some("#done"));
         assert_eq!(wait.opts.timeout_ms, Some(2500));
+
+        let hover: WsPageHoverParams =
+            parse_params(json!({ "id": "inst-1", "selector": ".menu" })).unwrap();
+        assert_eq!(hover.opts.selector, ".menu");
+        assert!(hover.opts.humanize);
+
+        let press: WsTabPressParams = parse_params(json!({
+            "instance_id": "inst-1",
+            "tab_id": "tab-2",
+            "key": "Control+A",
+            "repeat": 2
+        }))
+        .unwrap();
+        assert_eq!(press.tab_id.as_deref(), Some("tab-2"));
+        assert_eq!(press.opts.key, "Control+A");
+        assert_eq!(press.opts.repeat, 2);
+        assert!(press.opts.humanize);
+
+        let sel: WsTabSelectOptionParams = parse_params(json!({
+            "instance_id": "inst-1",
+            "tab_id": "tab-2",
+            "selector": "#country",
+            "values": ["us", "jp"]
+        }))
+        .unwrap();
+        assert_eq!(sel.opts.selector, "#country");
+        assert_eq!(sel.opts.values, vec!["us", "jp"]);
     }
 }

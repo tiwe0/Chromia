@@ -77,16 +77,18 @@ pub struct ElementData {
     pub attrs: Vec<Attribute>,
     pub shadow_root: Option<NodeId>,
     pub popover_open: bool,
+    pub hovered: bool,
 }
 
 impl ElementData {
-    /// Construct a new element payload with no shadow root and popover closed.
+    /// Construct a new element payload with no shadow root, popover closed, and not hovered.
     pub fn new(name: QualName, attrs: Vec<Attribute>) -> Self {
         Self {
             name,
             attrs,
             shadow_root: None,
             popover_open: false,
+            hovered: false,
         }
     }
 }

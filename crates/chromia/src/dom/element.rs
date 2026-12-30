@@ -2,10 +2,14 @@ use crate::css_selectors::Element;
 use crate::dom::arena::Dom;
 use crate::dom::node::{NodeData, NodeId};
 
-/// Reset `popover_open = false` on `root` and every descendant (including
-/// attached shadow-DOM subtrees) whenever a node is detached from its parent.
-pub fn clear_subtree_popover_open(dom: &mut Dom, root: NodeId) {
+/// Reset `popover_open = false` and `hovered = false` on `root` and every
+/// descendant (including attached shadow-DOM subtrees) whenever a node is
+/// detached from its parent. If any detached node was hovered, also clear
+/// `hovered = false` up `old_parent`'s flat-tree ancestor chain so removed
+/// hovered elements never leave ancestors permanently stuck in `:hover`.
+pub fn clear_subtree_transient_state(dom: &mut Dom, root: NodeId, old_parent: Option<NodeId>) {
     let mut stack = vec![root];
+    let mut had_hovered = false;
     while let Some(nid) = stack.pop() {
         let (first_child, shadow_root) = {
             let Some(node) = dom.get_mut(nid) else {
@@ -13,6 +17,10 @@ pub fn clear_subtree_popover_open(dom: &mut Dom, root: NodeId) {
             };
             let sr = if let Some(el) = node.as_element_mut() {
                 el.popover_open = false;
+                if el.hovered {
+                    had_hovered = true;
+                    el.hovered = false;
+                }
                 el.shadow_root
             } else {
                 None
@@ -26,6 +34,77 @@ pub fn clear_subtree_popover_open(dom: &mut Dom, root: NodeId) {
         while let Some(cid) = cur {
             stack.push(cid);
             cur = dom.get(cid).and_then(|n| n.next_sibling);
+        }
+    }
+    if had_hovered {
+        clear_ancestor_hover_chain(dom, old_parent);
+    }
+}
+
+/// Backward-compatible alias for [`clear_subtree_transient_state`].
+pub fn clear_subtree_popover_open(dom: &mut Dom, root: NodeId) {
+    clear_subtree_transient_state(dom, root, None);
+}
+
+fn clear_ancestor_hover_chain(dom: &mut Dom, start: Option<NodeId>) {
+    let mut cur = start;
+    let mut steps = 0usize;
+    while let Some(nid) = cur {
+        let parent = {
+            let Some(node) = dom.get_mut(nid) else {
+                break;
+            };
+            if let Some(el) = node.as_element_mut() {
+                el.hovered = false;
+            }
+            match &node.data {
+                NodeData::ShadowRoot { host, .. } => Some(*host),
+                _ => node.parent,
+            }
+        };
+        cur = parent;
+        steps += 1;
+        if steps > 10_000 {
+            break;
+        }
+    }
+}
+
+/// Update `:hover` pseudo-class state across the DOM/shadow-host ancestor chain
+/// (per CSS Selectors Level 4 §8.2, hovering an element also matches its
+/// flat-tree ancestors). Clears all previously recorded `prev_chain` IDs in
+/// addition to `prev`'s live chain so detaches/reparenting never leave stale `:hover`.
+pub fn set_hovered_element(
+    dom: &mut Dom,
+    prev_chain: &[NodeId],
+    prev: Option<NodeId>,
+    next: Option<NodeId>,
+) {
+    for &old_id in prev_chain {
+        if let Some(el) = dom.get_mut(old_id).and_then(|n| n.as_element_mut()) {
+            el.hovered = false;
+        }
+    }
+    clear_ancestor_hover_chain(dom, prev);
+    let mut cur = next;
+    let mut steps = 0usize;
+    while let Some(nid) = cur {
+        let parent = {
+            let Some(node) = dom.get_mut(nid) else {
+                break;
+            };
+            if let Some(el) = node.as_element_mut() {
+                el.hovered = true;
+            }
+            match &node.data {
+                NodeData::ShadowRoot { host, .. } => Some(*host),
+                _ => node.parent,
+            }
+        };
+        cur = parent;
+        steps += 1;
+        if steps > 10_000 {
+            break;
         }
     }
 }
@@ -261,6 +340,31 @@ impl<'a> Element for DomElement<'a> {
     fn is_link(&self) -> bool {
         let name = self.local_name();
         (name == "a" || name == "area") && self.has_attribute("href")
+    }
+
+    fn is_hover(&self) -> bool {
+        if !self.element_data().hovered {
+            return false;
+        }
+        let mut cur = Some(self.id);
+        let mut steps = 0usize;
+        while let Some(nid) = cur {
+            let Some(node) = self.dom.get(nid) else {
+                return false;
+            };
+            if matches!(node.data, NodeData::Document) {
+                return true;
+            }
+            cur = match &node.data {
+                NodeData::ShadowRoot { host, .. } => Some(*host),
+                _ => node.parent,
+            };
+            steps += 1;
+            if steps > 10_000 {
+                return false;
+            }
+        }
+        false
     }
 
     fn is_popover_open(&self) -> bool {

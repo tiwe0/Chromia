@@ -31,6 +31,7 @@ mod page;
 pub mod page_diagnostics;
 pub mod page_eval;
 pub mod page_interact;
+pub mod page_interact_advanced;
 mod page_persistence;
 pub mod page_spa;
 mod page_verdict;
@@ -63,9 +64,10 @@ pub use page_diagnostics::{
 };
 pub use page_eval::{DEFAULT_EVAL_TIMEOUT, is_eval_timeout_error};
 pub use page_interact::{
-    ClickOptions, ClickResult, DEFAULT_WAIT_FOR_TIMEOUT_MS, InteractError, MAX_INTERACT_TIMEOUT_MS,
-    MAX_TYPE_TEXT_LEN, MouseButton, ScrollOptions, ScrollResult, TypeOptions, TypeResult,
-    WaitForOptions, WaitForResult,
+    ClickOptions, ClickResult, DEFAULT_WAIT_FOR_TIMEOUT_MS, HoverOptions, HoverResult,
+    InteractError, KeyModifier, MAX_INTERACT_TIMEOUT_MS, MAX_PRESS_REPEAT, MAX_TYPE_TEXT_LEN,
+    MouseButton, PressOptions, PressResult, ScrollOptions, ScrollResult, SelectOptionOptions,
+    SelectOptionResult, TypeOptions, TypeResult, WaitForOptions, WaitForResult,
 };
 pub use page_spa::SpaWaitOptions;
 pub use parallel::{NavigateResult, ParallelPager};

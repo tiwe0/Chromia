@@ -543,3 +543,258 @@ async fn test_tab_scoped_rest_and_ws_interactions() {
     server.stop().await;
     target_handle.abort();
 }
+
+async fn spawn_advanced_interact_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind adv server");
+    let addr = listener.local_addr().expect("local addr");
+    let html = r#"<!doctype html>
+<html>
+<head>
+  <title>Wave I Adv</title>
+  <style>
+    .drop { width: 120px; height: 32px; }
+    .drop .menu { display: none; }
+    .drop:hover .menu { display: block; }
+  </style>
+</head>
+<body>
+  <div class="drop" id="drop">Menu<div class="menu" id="menu">Revealed</div></div>
+  <form id="f"><input id="inp" type="text" value="abc" /></form>
+  <select id="single">
+    <option value="us">United States</option>
+    <option value="jp">Japan</option>
+    <option value="de" disabled>Germany</option>
+  </select>
+  <select id="multi" multiple>
+    <option value="r">Red</option>
+    <option value="g">Green</option>
+    <option value="b">Blue</option>
+  </select>
+  <script>
+    window.__adv = { hover: false, ctrlA: false, submitted: false, changed: 0 };
+    document.getElementById('drop').addEventListener('mouseenter', e => {
+      if (e.isTrusted) window.__adv.hover = true;
+    });
+    document.getElementById('inp').addEventListener('keydown', e => {
+      if (e.isTrusted && e.ctrlKey && e.key.toLowerCase() === 'a') window.__adv.ctrlA = true;
+    });
+    document.getElementById('f').addEventListener('submit', e => {
+      e.preventDefault();
+      window.__adv.submitted = true;
+    });
+    document.getElementById('single').addEventListener('change', e => {
+      if (e.isTrusted) window.__adv.changed++;
+    });
+    document.getElementById('multi').addEventListener('change', e => {
+      if (e.isTrusted) window.__adv.changed++;
+    });
+  </script>
+</body>
+</html>"#;
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                    html.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (addr, handle)
+}
+
+#[tokio::test]
+async fn test_rest_and_ws_advanced_interactions_hover_press_select() {
+    let (target_addr, target_handle) = spawn_advanced_interact_server().await;
+    let token = "wave1-secret-token";
+    let mut server =
+        TestServer::start("wave1_adv_e2e", 4, Some(token.to_string()), Vec::new()).await;
+    let base = server.base_http();
+    let ws_base = server.base_ws();
+
+    let (status, created) = http_json(
+        Method::POST,
+        &format!("{base}/api/v1/instances"),
+        Some(token),
+        Some(json!({ "preset": "chrome_160_windows" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let inst_id = created["id"].as_str().unwrap().to_string();
+    let base_ref = &base;
+    let post = |suffix: String, tok: Option<&'static str>, body: Value| async move {
+        http_json(
+            Method::POST,
+            &format!("{base_ref}/api/v1/instances/{suffix}"),
+            tok,
+            Some(body),
+        )
+        .await
+    };
+
+    // 1. All 3 new routes enforce Bearer auth (401 without token).
+    for (suffix, body) in [
+        ("hover", json!({ "selector": "#drop" })),
+        ("press", json!({ "key": "Enter" })),
+        (
+            "select_option",
+            json!({ "selector": "#single", "values": ["jp"] }),
+        ),
+    ] {
+        let (st, _) = post(format!("{inst_id}/{suffix}"), None, body).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "route /{suffix} needs auth");
+    }
+
+    let url = format!("http://{target_addr}/");
+    assert_eq!(
+        post(
+            format!("{inst_id}/navigate"),
+            Some(token),
+            json!({ "url": url })
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (st, tab2) = post(
+        format!("{inst_id}/tabs"),
+        Some(token),
+        json!({ "url": url, "activate": false }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let tab2_id = tab2["tab_id"].as_str().unwrap().to_string();
+
+    // 2. REST instance hover, press (Control+A, literal Space, Enter), select_option (single & multi).
+    let (st, hov) = post(
+        format!("{inst_id}/hover"),
+        Some(token),
+        json!({ "selector": "#drop", "humanize": true }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "hover: {hov}");
+    assert_eq!(hov["hovered"], true);
+    assert!(hov["trajectory_points"].as_u64().unwrap_or(0) >= 2);
+
+    let (st, pr1) = post(
+        format!("{inst_id}/press"),
+        Some(token),
+        json!({ "selector": "#inp", "key": "Control+A", "humanize": false }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "press ctrl+a: {pr1}");
+
+    let (st, sp) = post(
+        format!("{inst_id}/press"),
+        Some(token),
+        json!({ "key": " ", "humanize": false }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "press space: {sp}");
+    assert_eq!(sp["key"], " ");
+    assert_eq!(sp["code"], "Space");
+
+    let (st, pr2) = post(
+        format!("{inst_id}/press"),
+        Some(token),
+        json!({ "key": "Enter", "humanize": false }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "press enter: {pr2}");
+    assert_eq!(pr2["submitted"], true);
+
+    let (st, sel1) = post(
+        format!("{inst_id}/select_option"),
+        Some(token),
+        json!({ "selector": "#single", "labels": ["Japan"] }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "select single: {sel1}");
+    assert_eq!(sel1["selected_values"], json!(["jp"]));
+
+    let (st, sel2) = post(
+        format!("{inst_id}/select_option"),
+        Some(token),
+        json!({ "selector": "#multi", "values": ["r", "b"] }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "select multi: {sel2}");
+    assert_eq!(sel2["selected_values"], json!(["r", "b"]));
+
+    // Verify CSS :hover dropdown visible + trusted events on tab-1.
+    let (st, eval) = post(
+        format!("{inst_id}/evaluate"),
+        Some(token),
+        json!({
+            "script": "JSON.stringify({ adv: window.__adv, disp: getComputedStyle(document.getElementById('menu')).display })"
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let parsed: Value = serde_json::from_str(eval["result"].as_str().unwrap()).unwrap();
+    assert_eq!(parsed["adv"]["hover"], true);
+    assert_eq!(parsed["adv"]["ctrlA"], true);
+    assert_eq!(parsed["adv"]["submitted"], true);
+    assert_eq!(parsed["adv"]["changed"], 2);
+    assert_eq!(parsed["disp"], "block");
+
+    // 3. Tab-scoped REST + WebSocket `page.*` & `tab.*` + validation error.
+    let (st, bad) = post(
+        format!("{inst_id}/select_option"),
+        Some(token),
+        json!({ "selector": "#single" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "bad select: {bad}");
+    assert_eq!(bad["error"]["code"], "missing_select_criteria");
+
+    let (st, thov) = post(
+        format!("{inst_id}/tabs/{tab2_id}/hover"),
+        Some(token),
+        json!({ "selector": "#drop", "humanize": false }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "tab2 hover: {thov}");
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("{ws_base}/ws?token={token}"))
+        .await
+        .expect("connect ws");
+    let w1 = ws_rpc(
+        &mut ws,
+        "a-1",
+        "tab.press",
+        json!({ "instance_id": inst_id, "tab_id": tab2_id, "selector": "#inp", "key": "Backspace", "humanize": false }),
+    )
+    .await;
+    assert_eq!(w1["ok"], true, "ws tab.press: {w1}");
+    let w2 = ws_rpc(
+        &mut ws,
+        "a-2",
+        "tab.select_option",
+        json!({ "instance_id": inst_id, "tab_id": tab2_id, "selector": "#single", "indices": [1] }),
+    )
+    .await;
+    assert_eq!(w2["ok"], true, "ws tab.select_option: {w2}");
+    assert_eq!(w2["result"]["selected_values"], json!(["jp"]));
+    let w3 = ws_rpc(
+        &mut ws,
+        "a-3",
+        "page.hover",
+        json!({ "instance_id": inst_id, "selector": "#drop", "humanize": false }),
+    )
+    .await;
+    assert_eq!(w3["ok"], true, "ws page.hover: {w3}");
+
+    let _ = ws.close(None).await;
+    server.stop().await;
+    target_handle.abort();
+}

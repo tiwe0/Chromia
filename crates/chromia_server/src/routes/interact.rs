@@ -17,7 +17,7 @@ use chromia::host::{
 // Validation Helpers
 // ============================================================================
 
-fn validate_optional_timeout_ms(timeout_ms: Option<u64>) -> Result<(), ApiError> {
+pub(crate) fn validate_optional_timeout_ms(timeout_ms: Option<u64>) -> Result<(), ApiError> {
     match timeout_ms {
         Some(0) => Err(ApiError::bad_request(
             "invalid_timeout_ms",

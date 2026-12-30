@@ -11,12 +11,16 @@
 //!   - `type`             — type text into an element with native keystroke timing
 //!   - `scroll`           — scroll the window or a container with inertia-curved wheel events
 //!   - `wait_for`         — wait for selector, JS predicate, and/or network idle
+//!   - `hover`            — hover an element with Σ-Λ motion and CSS `:hover` state
+//!   - `press`            — press a key or shortcut chord with trusted KeyboardEvents
+//!   - `select_option`    — select `<option>`(s) in a `<select>` by value, label, or index
 //!
 //! Wire it into an MCP client (Claude Desktop / Code / Cursor):
 //! ```json
 //! { "mcpServers": { "chromia": { "command": "chromia-mcp" } } }
 //! ```
 
+mod tools_advanced;
 mod tools_interact;
 
 use chromia::host::{EngineHandle, HostError, MAX_INTERACT_TIMEOUT_MS, StealthProfile};
@@ -141,6 +145,7 @@ pub(crate) fn tools_list() -> Value {
         }),
     ];
     tools.extend(tools_interact::interact_tool_schemas(&url, &profile));
+    tools.extend(tools_advanced::advanced_tool_schemas(&url, &profile));
     json!({ "tools": tools })
 }
 
@@ -204,6 +209,9 @@ pub(crate) fn handle_tool_call(engine: &EngineHandle, id: Value, params: &Value)
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
 
     if let Some(resp) = tools_interact::handle_interact_tool(engine, id.clone(), name, &args) {
+        return resp;
+    }
+    if let Some(resp) = tools_advanced::handle_advanced_tool(engine, id.clone(), name, &args) {
         return resp;
     }
 

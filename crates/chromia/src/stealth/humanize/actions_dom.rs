@@ -25,28 +25,42 @@ pub(super) struct PointerMouseSpec<'a> {
     pub(super) cancelable: bool,
 }
 
-pub(super) fn dispatch_pm<'s>(
+pub(super) fn dispatch_pm_related<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
     target: v8::Local<'s, v8::Object>,
     spec: &PointerMouseSpec<'_>,
+    related_target: Option<v8::Local<'s, v8::Object>>,
 ) -> bool {
-    let Some(ev) = build_pointer_or_mouse_event(scope, global, spec) else {
+    let Some(ev) = build_pointer_or_mouse_event(scope, global, spec, related_target) else {
         return false;
     };
     dispatch_trusted(scope, target, ev);
     is_default_prevented(scope, ev)
 }
 
+pub(super) fn dispatch_pm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    global: v8::Local<'s, v8::Object>,
+    target: v8::Local<'s, v8::Object>,
+    spec: &PointerMouseSpec<'_>,
+) -> bool {
+    dispatch_pm_related(scope, global, target, spec, None)
+}
+
 fn build_pointer_or_mouse_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
     spec: &PointerMouseSpec<'_>,
+    related_target: Option<v8::Local<'s, v8::Object>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let init = v8::Object::new(scope);
     set_bool(scope, init, "bubbles", spec.bubbles);
     set_bool(scope, init, "cancelable", spec.cancelable);
     set_val(scope, init, "view", global.into());
+    if let Some(rt) = related_target {
+        set_val(scope, init, "relatedTarget", rt.into());
+    }
     set_i32(scope, init, "clientX", spec.cx);
     set_i32(scope, init, "clientY", spec.cy);
     set_i32(scope, init, "screenX", spec.cx);
@@ -70,13 +84,24 @@ fn build_pointer_or_mouse_event<'s>(
     construct_event(scope, spec.ctor, spec.ev_type, init)
 }
 
-pub(super) fn dispatch_keyboard_event(
+/// Active modifier bitflags & repeat state for [`dispatch_keyboard_event_ex`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct KeyModFlags {
+    pub(super) ctrl: bool,
+    pub(super) shift: bool,
+    pub(super) alt: bool,
+    pub(super) meta: bool,
+    pub(super) repeat: bool,
+}
+
+pub(super) fn dispatch_keyboard_event_ex(
     scope: &mut v8::PinScope,
     target: v8::Local<v8::Object>,
     ev_type: &str,
     key: &str,
     code: &str,
     key_code: i32,
+    mods: KeyModFlags,
 ) -> bool {
     let init = v8::Object::new(scope);
     set_str(scope, init, "key", key);
@@ -86,6 +111,11 @@ pub(super) fn dispatch_keyboard_event(
     if ev_type == "keypress" {
         set_i32(scope, init, "charCode", key_code);
     }
+    set_bool(scope, init, "ctrlKey", mods.ctrl);
+    set_bool(scope, init, "shiftKey", mods.shift);
+    set_bool(scope, init, "altKey", mods.alt);
+    set_bool(scope, init, "metaKey", mods.meta);
+    set_bool(scope, init, "repeat", mods.repeat);
     set_bool(scope, init, "bubbles", true);
     set_bool(scope, init, "cancelable", true);
     if let Some(ev) = construct_event(scope, "KeyboardEvent", ev_type, init) {
@@ -93,6 +123,25 @@ pub(super) fn dispatch_keyboard_event(
         return is_default_prevented(scope, ev);
     }
     false
+}
+
+pub(super) fn dispatch_keyboard_event(
+    scope: &mut v8::PinScope,
+    target: v8::Local<v8::Object>,
+    ev_type: &str,
+    key: &str,
+    code: &str,
+    key_code: i32,
+) -> bool {
+    dispatch_keyboard_event_ex(
+        scope,
+        target,
+        ev_type,
+        key,
+        code,
+        key_code,
+        KeyModFlags::default(),
+    )
 }
 
 pub(super) fn dispatch_input_event(
@@ -210,8 +259,12 @@ pub(super) fn focus_if_focusable(
     }
 }
 
-fn is_control_disabled(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) -> bool {
+pub(super) fn is_control_disabled(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) -> bool {
     get_prop(scope, el, "disabled").is_some_and(|v| v.boolean_value(scope))
+}
+
+pub(super) fn is_control_readonly(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) -> bool {
+    get_prop(scope, el, "readOnly").is_some_and(|v| v.boolean_value(scope))
 }
 
 fn is_labelable_tag(tag_name: &str) -> bool {
@@ -326,7 +379,7 @@ fn perform_default_click_activation_inner<'s>(
     }
 }
 
-fn fire_input_and_change(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) {
+pub(super) fn fire_input_and_change(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) {
     if let Some(ev) = new_event(scope, "input", true, false) {
         dispatch_trusted(scope, el, ev);
     }
@@ -426,7 +479,7 @@ pub(super) fn submit_enclosing_form<'s>(
     false
 }
 
-fn is_content_editable(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) -> bool {
+pub(super) fn is_content_editable(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) -> bool {
     get_prop(scope, el, "isContentEditable").is_some_and(|v| v.boolean_value(scope))
 }
 
@@ -488,7 +541,7 @@ pub(super) fn set_editable_value(scope: &mut v8::PinScope, el: v8::Local<v8::Obj
     }
 }
 
-fn invoke_proto_value_setter(
+pub(super) fn invoke_proto_value_setter(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
     ctor_name: &str,

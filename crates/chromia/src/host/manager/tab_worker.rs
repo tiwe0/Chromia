@@ -14,9 +14,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::host::manager::tab_handle::{ShutdownChannel, TabCmd, TabMetaSnapshot};
-use crate::host::manager::tab_worker_interact::{
-    InteractCtx, handle_click, handle_scroll, handle_type_text, handle_wait_for,
-};
+use crate::host::manager::tab_worker_interact::{InteractCtx, handle_interact_cmd};
 use crate::host::{HostError, PageSnapshot};
 use crate::net::HttpClient;
 use crate::net::proxy::redact_raw_proxy_url;
@@ -374,27 +372,15 @@ pub(super) fn tab_thread_loop(
                             }
                         }
                     }
-                    TabCmd::Click { opts, reply } => {
+                    TabCmd::Click { .. }
+                    | TabCmd::TypeText { .. }
+                    | TabCmd::Scroll { .. }
+                    | TabCmd::WaitFor { .. }
+                    | TabCmd::Hover { .. }
+                    | TabCmd::Press { .. }
+                    | TabCmd::SelectOption { .. } => {
                         let ctx = InteractCtx::new(&client, &meta, &binding, &inbox, &shutdown);
-                        if handle_click(&mut current, &ctx, opts, reply).await {
-                            break 'outer;
-                        }
-                    }
-                    TabCmd::TypeText { opts, reply } => {
-                        let ctx = InteractCtx::new(&client, &meta, &binding, &inbox, &shutdown);
-                        if handle_type_text(&mut current, &ctx, opts, reply).await {
-                            break 'outer;
-                        }
-                    }
-                    TabCmd::Scroll { opts, reply } => {
-                        let ctx = InteractCtx::new(&client, &meta, &binding, &inbox, &shutdown);
-                        if handle_scroll(&mut current, &ctx, opts, reply).await {
-                            break 'outer;
-                        }
-                    }
-                    TabCmd::WaitFor { opts, reply } => {
-                        let ctx = InteractCtx::new(&client, &meta, &binding, &inbox, &shutdown);
-                        if handle_wait_for(&mut current, &ctx, opts, reply).await {
+                        if handle_interact_cmd(&mut current, &ctx, cmd).await {
                             break 'outer;
                         }
                     }

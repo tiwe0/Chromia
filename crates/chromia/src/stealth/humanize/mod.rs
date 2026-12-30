@@ -18,7 +18,9 @@
 //!   in Rust without exposing any page-reachable global minter.
 
 pub(crate) mod actions;
+pub(crate) mod actions_advanced;
 mod actions_dom;
+pub(crate) mod actions_keys;
 mod events;
 
 use crate::js_runtime::webidl::builder::{
@@ -44,6 +46,8 @@ pub(super) struct HumanizeState {
     rng: StdRng,
     pub(super) t0_ms: f64,
     pub(super) last_pos: Option<(f64, f64)>,
+    pub(super) hovered_node_id: Option<u32>,
+    pub(super) hovered_chain: Vec<u32>,
     pub(super) generation: u64,
 }
 
@@ -57,6 +61,8 @@ impl HumanizeState {
             rng: StdRng::seed_from_u64(seed),
             t0_ms: 0.0,
             last_pos: None,
+            hovered_node_id: None,
+            hovered_chain: Vec::new(),
             generation: 0,
         }
     }
@@ -518,6 +524,8 @@ pub fn reset_buffer(scope: &mut v8::PinScope) {
         st.generation = st.generation.wrapping_add(1);
         st.t0_ms = now;
         st.last_pos = None;
+        st.hovered_node_id = None;
+        st.hovered_chain.clear();
     }
 
     let global = scope.get_current_context().global(scope);

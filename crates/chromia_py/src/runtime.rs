@@ -9,9 +9,11 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chromia::host::{
-    ClickOptions, ClickResult, CreateInstanceRequest, InstanceHandle, InstanceManager,
-    NetworkRulesConfig, PageSnapshot, ResourceType, ScrollOptions, ScrollResult, SpaWaitOptions,
-    StealthProfile, TypeOptions, TypeResult, WaitForOptions, WaitForResult,
+    ClickOptions, ClickResult, CreateInstanceRequest, HoverOptions, HoverResult, InstanceHandle,
+    InstanceManager, KeyModifier, MAX_PRESS_REPEAT, NetworkRulesConfig, PageSnapshot, PressOptions,
+    PressResult, ResourceType, ScrollOptions, ScrollResult, SelectOptionOptions,
+    SelectOptionResult, SpaWaitOptions, StealthProfile, TypeOptions, TypeResult, WaitForOptions,
+    WaitForResult,
 };
 use chromia::profile_store::{FsProfileStore, ProfileConfig, ProfileStoreError};
 use pyo3::exceptions::PyValueError;
@@ -360,6 +362,179 @@ pub(crate) fn exec_tab_wait_for(
     let tid = tab_id.to_string();
     let res: WaitForResult = py
         .detach(move || rt.block_on(handle.tab_wait_for(&tid, opts)))
+        .map_err(host_err_to_py)?;
+    serialize_to_py(py, &res)
+}
+
+/// Validate and parse optional key modifier names (`control`/`ctrl`, `shift`, `alt`/`option`, `meta`/`cmd`/`command`).
+pub(crate) fn parse_key_modifiers(raw: Option<Vec<String>>) -> PyResult<Vec<KeyModifier>> {
+    let Some(items) = raw else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let m = match item.trim().to_ascii_lowercase().as_str() {
+            "control" | "ctrl" => KeyModifier::Control,
+            "shift" => KeyModifier::Shift,
+            "alt" | "option" => KeyModifier::Alt,
+            "meta" | "cmd" | "command" => KeyModifier::Meta,
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "invalid key modifier {item:?}: expected 'control', 'shift', 'alt', or 'meta'"
+                )));
+            }
+        };
+        out.push(m);
+    }
+    Ok(out)
+}
+
+/// Validate `press(key, ...)` while preserving literal Space (`" "`) and
+/// modifier chords ending in Space (e.g. `"Shift+ "`).
+pub(crate) fn validate_press_key(key: &str) -> PyResult<String> {
+    if key.is_empty() || (key.trim().is_empty() && key != " ") {
+        return Err(PyValueError::new_err("key cannot be empty"));
+    }
+    Ok(key.to_string())
+}
+
+/// Validate `press(..., repeat=...)` (`1..=MAX_PRESS_REPEAT`).
+pub(crate) fn parse_press_repeat(repeat: u8) -> PyResult<u8> {
+    if repeat == 0 || repeat > MAX_PRESS_REPEAT {
+        return Err(PyValueError::new_err(format!(
+            "repeat must be in 1..={MAX_PRESS_REPEAT}"
+        )));
+    }
+    Ok(repeat)
+}
+
+/// Merge singular (`value`/`label`/`index`) and plural (`values`/`labels`/`indices`)
+/// selection criteria and validate at least one criterion and `timeout_ms`.
+pub(crate) fn build_select_option_options(
+    selector: &str,
+    value: Option<String>,
+    values: Option<Vec<String>>,
+    label: Option<String>,
+    labels: Option<Vec<String>>,
+    index: Option<usize>,
+    indices: Option<Vec<usize>>,
+    timeout_ms: Option<u64>,
+) -> PyResult<SelectOptionOptions> {
+    let sel = selector.trim();
+    if sel.is_empty() {
+        return Err(PyValueError::new_err("selector cannot be empty"));
+    }
+    let _ = parse_timeout_ms(timeout_ms, "select_option")?;
+    let mut all_values = values.unwrap_or_default();
+    if let Some(v) = value {
+        all_values.push(v);
+    }
+    let mut all_labels = labels.unwrap_or_default();
+    if let Some(l) = label {
+        all_labels.push(l);
+    }
+    let mut all_indices = indices.unwrap_or_default();
+    if let Some(i) = index {
+        all_indices.push(i);
+    }
+    if all_values.is_empty() && all_labels.is_empty() && all_indices.is_empty() {
+        return Err(PyValueError::new_err(
+            "provide at least one of value/values, label/labels, or index/indices",
+        ));
+    }
+    Ok(SelectOptionOptions {
+        selector: sel.to_string(),
+        values: all_values,
+        labels: all_labels,
+        indices: all_indices,
+        timeout_ms,
+    })
+}
+
+/// Shared tab-targeted `hover` runner releasing the GIL.
+pub(crate) fn exec_tab_hover(
+    py: Python<'_>,
+    session: &Arc<BrowserSession>,
+    tab_id: &str,
+    selector: &str,
+    humanize: bool,
+    timeout_ms: Option<u64>,
+) -> PyResult<Py<PyAny>> {
+    session.ensure_open()?;
+    let sel = selector.trim();
+    if sel.is_empty() {
+        return Err(PyValueError::new_err("selector cannot be empty"));
+    }
+    let _ = parse_timeout_ms(timeout_ms, "hover")?;
+    let opts = HoverOptions {
+        selector: sel.to_string(),
+        humanize,
+        timeout_ms,
+    };
+    let rt = tokio_rt()?;
+    let handle = Arc::clone(&session.handle);
+    let tid = tab_id.to_string();
+    let res: HoverResult = py
+        .detach(move || rt.block_on(handle.tab_hover(&tid, opts)))
+        .map_err(host_err_to_py)?;
+    serialize_to_py(py, &res)
+}
+
+/// Shared tab-targeted `press` runner releasing the GIL.
+pub(crate) fn exec_tab_press(
+    py: Python<'_>,
+    session: &Arc<BrowserSession>,
+    tab_id: &str,
+    key: &str,
+    selector: Option<String>,
+    modifiers: Option<Vec<String>>,
+    repeat: u8,
+    humanize: bool,
+    timeout_ms: Option<u64>,
+) -> PyResult<Py<PyAny>> {
+    session.ensure_open()?;
+    let k = validate_press_key(key)?;
+    let _ = parse_timeout_ms(timeout_ms, "press")?;
+    let opts = PressOptions {
+        key: k,
+        selector,
+        modifiers: parse_key_modifiers(modifiers)?,
+        repeat: parse_press_repeat(repeat)?,
+        humanize,
+        timeout_ms,
+    };
+    let rt = tokio_rt()?;
+    let handle = Arc::clone(&session.handle);
+    let tid = tab_id.to_string();
+    let res: PressResult = py
+        .detach(move || rt.block_on(handle.tab_press(&tid, opts)))
+        .map_err(host_err_to_py)?;
+    serialize_to_py(py, &res)
+}
+
+/// Shared tab-targeted `select_option` runner releasing the GIL.
+pub(crate) fn exec_tab_select_option(
+    py: Python<'_>,
+    session: &Arc<BrowserSession>,
+    tab_id: &str,
+    selector: &str,
+    value: Option<String>,
+    values: Option<Vec<String>>,
+    label: Option<String>,
+    labels: Option<Vec<String>>,
+    index: Option<usize>,
+    indices: Option<Vec<usize>>,
+    timeout_ms: Option<u64>,
+) -> PyResult<Py<PyAny>> {
+    session.ensure_open()?;
+    let opts = build_select_option_options(
+        selector, value, values, label, labels, index, indices, timeout_ms,
+    )?;
+    let rt = tokio_rt()?;
+    let handle = Arc::clone(&session.handle);
+    let tid = tab_id.to_string();
+    let res: SelectOptionResult = py
+        .detach(move || rt.block_on(handle.tab_select_option(&tid, opts)))
         .map_err(host_err_to_py)?;
     serialize_to_py(py, &res)
 }

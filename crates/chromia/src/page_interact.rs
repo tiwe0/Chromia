@@ -22,7 +22,12 @@ const CHAR_BY_CHAR_LIMIT: usize = 512;
 const BULK_TYPE_CHUNK_CHARS: usize = 1_024;
 /// Default per-action V8 dispatch guard preventing infinite-loop listeners from
 /// wedging a tab worker indefinitely.
-const ACTION_DISPATCH_DEADLINE: Duration = Duration::from_secs(10);
+pub(crate) const ACTION_DISPATCH_DEADLINE: Duration = Duration::from_secs(10);
+
+pub use crate::page_interact_advanced::{
+    HoverOptions, HoverResult, KeyModifier, MAX_PRESS_REPEAT, PressOptions, PressResult,
+    SelectOptionOptions, SelectOptionResult,
+};
 
 fn default_true() -> bool {
     true
@@ -218,7 +223,7 @@ impl From<ActionError> for InteractError {
     }
 }
 
-fn validate_selector(selector: &str) -> Result<&str, InteractError> {
+pub(crate) fn validate_selector(selector: &str) -> Result<&str, InteractError> {
     let s = selector.trim();
     if s.is_empty() {
         return Err(InteractError::InvalidOptions(
@@ -228,7 +233,9 @@ fn validate_selector(selector: &str) -> Result<&str, InteractError> {
     Ok(s)
 }
 
-fn validate_timeout_ms(timeout_ms: Option<u64>) -> Result<Option<Duration>, InteractError> {
+pub(crate) fn validate_timeout_ms(
+    timeout_ms: Option<u64>,
+) -> Result<Option<Duration>, InteractError> {
     match timeout_ms {
         None => Ok(None),
         Some(0) => Err(InteractError::InvalidOptions(
@@ -243,7 +250,7 @@ fn validate_timeout_ms(timeout_ms: Option<u64>) -> Result<Option<Duration>, Inte
 
 impl Page {
     /// Wait for `selector` to exist when `timeout_ms` is configured.
-    async fn await_selector_if_requested(
+    pub(crate) async fn await_selector_if_requested(
         &mut self,
         selector: &str,
         timeout: Option<Duration>,
@@ -268,13 +275,13 @@ impl Page {
         })
     }
 
-    fn pause_ambient_humanize(&mut self) {
+    pub(crate) fn pause_ambient_humanize(&mut self) {
         self.event_loop
             .runtime_mut()
             .with_scope(crate::stealth::humanize::pause_ambient_cycle);
     }
 
-    async fn run_mouse_stroke(&mut self, x: f64, y: f64, width: f64) -> usize {
+    pub(crate) async fn run_mouse_stroke(&mut self, x: f64, y: f64, width: f64) -> usize {
         let steps = self
             .event_loop
             .runtime_mut()

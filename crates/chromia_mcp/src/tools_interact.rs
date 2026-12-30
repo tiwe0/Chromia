@@ -86,7 +86,7 @@ pub(crate) fn interact_tool_schemas(url: &Value, profile: &Value) -> Vec<Value> 
     ]
 }
 
-fn format_host_err(action: &str, err: HostError) -> String {
+pub(crate) fn format_host_err(action: &str, err: HostError) -> String {
     match err {
         HostError::ElementNotFound(msg) => format!("element_not_found: {msg}"),
         HostError::WaitTimeout(msg) => format!("wait_timeout: {msg}"),
@@ -96,7 +96,7 @@ fn format_host_err(action: &str, err: HostError) -> String {
     }
 }
 
-fn maybe_navigate(engine: &EngineHandle, args: &Value) -> Result<(), String> {
+pub(crate) fn maybe_navigate(engine: &EngineHandle, args: &Value) -> Result<(), String> {
     if let Some(url) = args
         .get("url")
         .and_then(|u| u.as_str())
@@ -111,7 +111,7 @@ fn maybe_navigate(engine: &EngineHandle, args: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_optional_bool(args: &Value, key: &str, default: bool) -> Result<bool, String> {
+pub(crate) fn parse_optional_bool(args: &Value, key: &str, default: bool) -> Result<bool, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(v) => v
@@ -130,7 +130,10 @@ fn parse_optional_f64(args: &Value, key: &str, default: f64) -> Result<f64, Stri
     }
 }
 
-fn parse_optional_non_empty_str(args: &Value, key: &str) -> Result<Option<String>, String> {
+pub(crate) fn parse_optional_non_empty_str(
+    args: &Value,
+    key: &str,
+) -> Result<Option<String>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => match v.as_str().map(str::trim) {
@@ -140,7 +143,7 @@ fn parse_optional_non_empty_str(args: &Value, key: &str) -> Result<Option<String
     }
 }
 
-fn parse_optional_timeout(args: &Value) -> Result<Option<u64>, String> {
+pub(crate) fn parse_optional_timeout(args: &Value) -> Result<Option<u64>, String> {
     match args.get("timeout_ms") {
         None | Some(Value::Null) => Ok(None),
         Some(v) => {

@@ -235,25 +235,7 @@ pub(crate) fn dispatch_click_sequence(
         _ => 1,
     };
 
-    for (ctor, ev_type, bubbles) in [
-        ("PointerEvent", "pointerover", true),
-        ("MouseEvent", "mouseover", true),
-        ("PointerEvent", "pointerenter", false),
-        ("MouseEvent", "mouseenter", false),
-    ] {
-        let hover = PointerMouseSpec {
-            ctor,
-            ev_type,
-            cx,
-            cy,
-            button: 0,
-            buttons: 0,
-            detail: 0,
-            bubbles,
-            cancelable: true,
-        };
-        let _ = dispatch_pm(scope, global, el, &hover);
-    }
+    super::actions_advanced::apply_hover_transition(scope, global, el, cx, cy, false);
 
     let count = click_count.clamp(1, 3);
     for detail in 1..=(count as i32) {
@@ -330,6 +312,7 @@ pub(crate) fn prepare_type_target(
         let existing = read_editable_value(scope, el);
         if !existing.is_empty() {
             set_editable_value(scope, el, "");
+            super::actions_advanced::sync_caret_to_end(scope, el, "");
             dispatch_input_event(scope, el, "input", "deleteContentBackward", None, false);
         }
     }
@@ -398,6 +381,7 @@ pub(crate) fn dispatch_type_chunk(
         let mut next = read_editable_value(scope, el);
         next.push_str(chunk);
         set_editable_value(scope, el, &next);
+        super::actions_advanced::sync_caret_to_end(scope, el, &next);
         dispatch_input_event(scope, el, "input", "insertText", Some(chunk), false);
     }
     if let Some(last_ch) = chunk.chars().last() {
@@ -442,6 +426,7 @@ pub(crate) fn dispatch_type_char(
             let mut next = read_editable_value(scope, el);
             next.push(ch);
             set_editable_value(scope, el, &next);
+            super::actions_advanced::sync_caret_to_end(scope, el, &next);
             dispatch_input_event(scope, el, "input", "insertText", Some(&data_s), false);
         }
     }

@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chromia::host::{
-    ApiRequestOptions, CaptureQuery, ClickOptions, CreateTabRequest, NetworkRulesConfig,
-    ScrollOptions, TypeOptions, WaitForOptions, WaitForResponseOptions, stealth::presets,
+    ApiRequestOptions, CaptureQuery, ClickOptions, CreateTabRequest, HoverOptions,
+    NetworkRulesConfig, PressOptions, ScrollOptions, TypeOptions, WaitForOptions,
+    WaitForResponseOptions, stealth::presets,
 };
 use chromia::profile_store::PersistedState;
 use pyo3::exceptions::PyValueError;
@@ -20,7 +21,10 @@ use crate::convert::{
 use crate::errors::{TabNotFoundError, display_to_chromia_err, host_err_to_py};
 use crate::page::Page;
 use crate::profile::Profile;
-use crate::runtime::{BrowserSession, LaunchOptions, tokio_rt};
+use crate::runtime::{
+    BrowserSession, LaunchOptions, build_select_option_options, parse_key_modifiers,
+    parse_press_repeat, tokio_rt, validate_press_key,
+};
 use crate::tab::{Tab, TabInfo};
 
 /// An isolated stealth headless browser instance with multi-tab context,
@@ -313,6 +317,91 @@ impl Browser {
         let handle = Arc::clone(&self.session.handle);
         let res = py
             .detach(move || rt.block_on(handle.wait_for(opts)))
+            .map_err(host_err_to_py)?;
+        serialize_to_py(py, &res)
+    }
+
+    /// Hover an element matching `selector` on the active tab with native Σ-Λ motion.
+    #[pyo3(signature = (selector, *, humanize=true, timeout_ms=None))]
+    fn hover(
+        &self,
+        py: Python<'_>,
+        selector: &str,
+        humanize: bool,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        self.session.ensure_open()?;
+        let sel = selector.trim();
+        if sel.is_empty() {
+            return Err(PyValueError::new_err("selector cannot be empty"));
+        }
+        let _ = parse_timeout_ms(timeout_ms, "hover")?;
+        let opts = HoverOptions {
+            selector: sel.to_string(),
+            humanize,
+            timeout_ms,
+        };
+        let rt = tokio_rt()?;
+        let handle = Arc::clone(&self.session.handle);
+        let res = py
+            .detach(move || rt.block_on(handle.hover(opts)))
+            .map_err(host_err_to_py)?;
+        serialize_to_py(py, &res)
+    }
+
+    /// Press a key or shortcut chord (e.g. `"Control+A"`, `"Enter"`) on the active tab.
+    #[pyo3(signature = (key, *, selector=None, modifiers=None, repeat=1, humanize=true, timeout_ms=None))]
+    fn press(
+        &self,
+        py: Python<'_>,
+        key: &str,
+        selector: Option<String>,
+        modifiers: Option<Vec<String>>,
+        repeat: u8,
+        humanize: bool,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        self.session.ensure_open()?;
+        let k = validate_press_key(key)?;
+        let _ = parse_timeout_ms(timeout_ms, "press")?;
+        let opts = PressOptions {
+            key: k,
+            selector,
+            modifiers: parse_key_modifiers(modifiers)?,
+            repeat: parse_press_repeat(repeat)?,
+            humanize,
+            timeout_ms,
+        };
+        let rt = tokio_rt()?;
+        let handle = Arc::clone(&self.session.handle);
+        let res = py
+            .detach(move || rt.block_on(handle.press(opts)))
+            .map_err(host_err_to_py)?;
+        serialize_to_py(py, &res)
+    }
+
+    /// Select `<option>`(s) in a `<select>` element by value, label, or index on the active tab.
+    #[pyo3(signature = (selector, *, value=None, values=None, label=None, labels=None, index=None, indices=None, timeout_ms=None))]
+    fn select_option(
+        &self,
+        py: Python<'_>,
+        selector: &str,
+        value: Option<String>,
+        values: Option<Vec<String>>,
+        label: Option<String>,
+        labels: Option<Vec<String>>,
+        index: Option<usize>,
+        indices: Option<Vec<usize>>,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        self.session.ensure_open()?;
+        let opts = build_select_option_options(
+            selector, value, values, label, labels, index, indices, timeout_ms,
+        )?;
+        let rt = tokio_rt()?;
+        let handle = Arc::clone(&self.session.handle);
+        let res = py
+            .detach(move || rt.block_on(handle.select_option(opts)))
             .map_err(host_err_to_py)?;
         serialize_to_py(py, &res)
     }

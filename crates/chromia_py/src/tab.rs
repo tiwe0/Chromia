@@ -9,8 +9,9 @@ use crate::convert::{build_spa_wait, parse_timeout_ms, serialize_to_py};
 use crate::errors::host_err_to_py;
 use crate::page::Page;
 use crate::runtime::{
-    BrowserSession, exec_tab_click, exec_tab_evaluate, exec_tab_navigate, exec_tab_query_text,
-    exec_tab_scroll, exec_tab_type, exec_tab_wait_for, tokio_rt,
+    BrowserSession, exec_tab_click, exec_tab_evaluate, exec_tab_hover, exec_tab_navigate,
+    exec_tab_press, exec_tab_query_text, exec_tab_scroll, exec_tab_select_option, exec_tab_type,
+    exec_tab_wait_for, tokio_rt,
 };
 
 /// Read-only status snapshot of a single browser tab.
@@ -308,6 +309,79 @@ impl Tab {
             function,
             network_idle_ms,
             network_idle_max_inflight,
+            timeout_ms,
+        )
+    }
+
+    /// Hover an element matching `selector` in this tab.
+    #[pyo3(signature = (selector, *, humanize=true, timeout_ms=None))]
+    fn hover(
+        &self,
+        py: Python<'_>,
+        selector: &str,
+        humanize: bool,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        exec_tab_hover(
+            py,
+            &self.session,
+            &self.tab_id,
+            selector,
+            humanize,
+            timeout_ms,
+        )
+    }
+
+    /// Press a key or shortcut chord in this tab.
+    #[pyo3(signature = (key, *, selector=None, modifiers=None, repeat=1, humanize=true, timeout_ms=None))]
+    fn press(
+        &self,
+        py: Python<'_>,
+        key: &str,
+        selector: Option<String>,
+        modifiers: Option<Vec<String>>,
+        repeat: u8,
+        humanize: bool,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        exec_tab_press(
+            py,
+            &self.session,
+            &self.tab_id,
+            key,
+            selector,
+            modifiers,
+            repeat,
+            humanize,
+            timeout_ms,
+        )
+    }
+
+    /// Select `<option>`(s) in a `<select>` element in this tab.
+    #[pyo3(signature = (selector, *, value=None, values=None, label=None, labels=None, index=None, indices=None, timeout_ms=None))]
+    fn select_option(
+        &self,
+        py: Python<'_>,
+        selector: &str,
+        value: Option<String>,
+        values: Option<Vec<String>>,
+        label: Option<String>,
+        labels: Option<Vec<String>>,
+        index: Option<usize>,
+        indices: Option<Vec<usize>>,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        exec_tab_select_option(
+            py,
+            &self.session,
+            &self.tab_id,
+            selector,
+            value,
+            values,
+            label,
+            labels,
+            index,
+            indices,
             timeout_ms,
         )
     }

@@ -160,6 +160,31 @@ class Page:
         network_idle_max_inflight: Optional[int] = None,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]: ...
+    def hover(
+        self, selector: str, *, humanize: bool = True, timeout_ms: Optional[int] = None
+    ) -> Dict[str, Any]: ...
+    def press(
+        self,
+        key: str,
+        *,
+        selector: Optional[str] = None,
+        modifiers: Optional[Sequence[str]] = None,
+        repeat: int = 1,
+        humanize: bool = True,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+    def select_option(
+        self,
+        selector: str,
+        *,
+        value: Optional[str] = None,
+        values: Optional[Sequence[str]] = None,
+        label: Optional[str] = None,
+        labels: Optional[Sequence[str]] = None,
+        index: Optional[int] = None,
+        indices: Optional[Sequence[int]] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
     def __repr__(self) -> str: ...
 
 class Tab:
@@ -236,6 +261,31 @@ class Tab:
         function: Optional[str] = None,
         network_idle_ms: Optional[int] = None,
         network_idle_max_inflight: Optional[int] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+    def hover(
+        self, selector: str, *, humanize: bool = True, timeout_ms: Optional[int] = None
+    ) -> Dict[str, Any]: ...
+    def press(
+        self,
+        key: str,
+        *,
+        selector: Optional[str] = None,
+        modifiers: Optional[Sequence[str]] = None,
+        repeat: int = 1,
+        humanize: bool = True,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+    def select_option(
+        self,
+        selector: str,
+        *,
+        value: Optional[str] = None,
+        values: Optional[Sequence[str]] = None,
+        label: Optional[str] = None,
+        labels: Optional[Sequence[str]] = None,
+        index: Optional[int] = None,
+        indices: Optional[Sequence[int]] = None,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]: ...
     def activate(self) -> TabInfo: ...
@@ -325,6 +375,31 @@ class Browser:
         function: Optional[str] = None,
         network_idle_ms: Optional[int] = None,
         network_idle_max_inflight: Optional[int] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+    def hover(
+        self, selector: str, *, humanize: bool = True, timeout_ms: Optional[int] = None
+    ) -> Dict[str, Any]: ...
+    def press(
+        self,
+        key: str,
+        *,
+        selector: Optional[str] = None,
+        modifiers: Optional[Sequence[str]] = None,
+        repeat: int = 1,
+        humanize: bool = True,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+    def select_option(
+        self,
+        selector: str,
+        *,
+        value: Optional[str] = None,
+        values: Optional[Sequence[str]] = None,
+        label: Optional[str] = None,
+        labels: Optional[Sequence[str]] = None,
+        index: Optional[int] = None,
+        indices: Optional[Sequence[int]] = None,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]: ...
     def new_tab(

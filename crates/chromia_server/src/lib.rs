@@ -161,6 +161,12 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/instances/{id}/wait_for",
             post(routes::wait_for_instance),
         )
+        .route("/api/v1/instances/{id}/hover", post(routes::hover_instance))
+        .route("/api/v1/instances/{id}/press", post(routes::press_instance))
+        .route(
+            "/api/v1/instances/{id}/select_option",
+            post(routes::select_option_instance),
+        )
         .route(
             "/api/v1/instances/{id}/network/rules",
             get(routes::get_network_rules).put(routes::set_network_rules),
@@ -237,6 +243,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/instances/{id}/tabs/{tab_id}/wait_for",
             post(routes::wait_for_tab),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/hover",
+            post(routes::hover_tab),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/press",
+            post(routes::press_tab),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/select_option",
+            post(routes::select_option_tab),
         );
 
     #[cfg(feature = "debug")]

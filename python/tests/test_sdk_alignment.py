@@ -106,17 +106,25 @@ class _LocalFixtureServer:
                         "<style>"
                         "body{margin:0;height:2400px;}"
                         "#name,#go{display:block;width:160px;height:32px;margin:8px;}"
+                        ".drop{width:120px;height:32px;} .drop .menu{display:none;} .drop:hover .menu{display:block;}"
                         "</style></head><body>"
                         "<main><h1>Chromia Python SDK Verification Application</h1>"
                         "<p>Full integration page exercising multi-tab storage, native "
                         "input actions, response capture, filtering, and asset caching.</p>"
+                        '<div class="drop" id="drop">Menu<div class="menu" id="menu">Revealed</div></div>'
                         '<input id="name" type="text" value="init" />'
                         '<button id="go" type="button">Submit</button>'
+                        '<select id="country"><option value="us">United States</option><option value="jp">Japan</option></select>'
+                        '<select id="tags" multiple><option value="r">Red</option><option value="g">Green</option><option value="b">Blue</option></select>'
                         '<div id="out">pending</div></main>'
                         "<script>"
-                        "window.__log = { clickTrusted: false, inputTrusted: false, wheelTrusted: false };"
+                        "window.__log = { clickTrusted: false, inputTrusted: false, wheelTrusted: false, hoverTrusted: false, ctrlA: false, selectChanged: 0 };"
+                        "document.getElementById('drop').addEventListener('mouseenter', e => { if (e.isTrusted) window.__log.hoverTrusted = true; });"
                         "const inp = document.getElementById('name');"
                         "inp.addEventListener('input', e => { if (e.isTrusted) window.__log.inputTrusted = true; });"
+                        "inp.addEventListener('keydown', e => { if (e.isTrusted && e.ctrlKey && e.key.toLowerCase() === 'a') window.__log.ctrlA = true; });"
+                        "document.getElementById('country').addEventListener('change', e => { if (e.isTrusted) window.__log.selectChanged++; });"
+                        "document.getElementById('tags').addEventListener('change', e => { if (e.isTrusted) window.__log.selectChanged++; });"
                         "window.addEventListener('wheel', e => { if (e.isTrusted) window.__log.wheelTrusted = true; });"
                         "document.getElementById('go').addEventListener('click', e => {"
                         "  if (e.isTrusted) window.__log.clickTrusted = true;"
@@ -311,8 +319,19 @@ def test_sync_multitab_actions_eval_wave_a_and_exceptions(local_server: _LocalFi
         assert local_server.count("css") == 1
         assert local_server.count("js") == 1
 
-        # Native Σ-Λ actions + await_promise evaluate
+        # Native Σ-Λ actions + Wave I hover/press/select_option + await_promise evaluate
+        hov = page.hover("#drop")
+        assert hov["hovered"] is True
+        assert page.evaluate("getComputedStyle(document.getElementById('menu')).display") == "block"
         page.type_text("#name", "chromia", clear=True)
+        pr = page.press("Control+A", selector="#name", humanize=False)
+        assert pr["repeat"] == 1
+        sp = page.press(" ", humanize=False)
+        assert sp["key"] == " " and sp["code"] == "Space"
+        sel1 = page.select_option("#country", label="Japan")
+        assert sel1["selected_values"] == ["jp"]
+        sel2 = page.select_option("#tags", values=["r", "b"])
+        assert sel2["selected_values"] == ["r", "b"]
         page.click("#go")
         page.wait_for(selector="#clicked-ok", timeout_ms=3000)
         assert page.query_text("#clicked-ok") == "hi:chromia"
@@ -321,6 +340,9 @@ def test_sync_multitab_actions_eval_wave_a_and_exceptions(local_server: _LocalFi
         assert log["clickTrusted"] is True
         assert log["inputTrusted"] is True
         assert log["wheelTrusted"] is True
+        assert log["hoverTrusted"] is True
+        assert log["ctrlA"] is True
+        assert log["selectChanged"] == 2
         assert page.evaluate("Promise.resolve('async-ok')", await_promise=True) == "async-ok"
 
         # Multi-tab shared localStorage + C1 SubresourceCache 2-tab hit
@@ -444,6 +466,9 @@ def test_async_browser_and_concurrent_wait_for_response(local_server: _LocalFixt
             page = await browser.navigate(f"{base}/app")
             assert isinstance(page, AsyncPage)
             assert page.verdict == Verdict.PASS
+            assert (await page.hover("#drop", humanize=False))["hovered"] is True
+            assert (await page.press("Escape", humanize=False))["key"] == "Escape"
+            assert (await page.select_option("#country", value="jp"))["selected_values"] == ["jp"]
 
             tab = await browser.new_tab(f"{base}/app")
             assert isinstance(tab, AsyncTab)
@@ -504,6 +529,16 @@ def test_persistent_profile_and_input_validation(local_server: _LocalFixtureServ
             b1.wait_for_response(url_pattern="/api/items", timeout_ms=0)
         with pytest.raises(ValueError):
             b1.request(f"{base}/api/whoami", timeout_ms=0)
+        with pytest.raises(ValueError):
+            b1.hover("#drop", timeout_ms=0)
+        with pytest.raises(ValueError):
+            b1.press("   ")
+        with pytest.raises(ValueError):
+            b1.press("Enter", repeat=0)
+        with pytest.raises(ValueError):
+            b1.press("Enter", modifiers=["invalid-mod"])
+        with pytest.raises(ValueError):
+            b1.select_option("#country")
         with pytest.raises(ValueError):
             b1.import_state("{not-valid-json")
     finally:

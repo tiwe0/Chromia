@@ -4,6 +4,7 @@
 pub mod debug;
 pub mod instances;
 pub mod interact;
+pub mod interact_advanced;
 pub mod network;
 pub mod profiles;
 pub mod request;
@@ -13,6 +14,7 @@ pub mod tabs;
 
 pub use instances::*;
 pub use interact::*;
+pub use interact_advanced::*;
 pub use network::*;
 pub use profiles::*;
 pub use request::*;

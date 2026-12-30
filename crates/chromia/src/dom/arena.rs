@@ -256,7 +256,7 @@ impl Dom {
             node.prev_sibling = None;
             node.next_sibling = None;
         }
-        crate::dom::element::clear_subtree_popover_open(self, id);
+        crate::dom::element::clear_subtree_transient_state(self, id, parent);
     }
 
     /// Remove a node from the arena entirely (recycles its slot).
