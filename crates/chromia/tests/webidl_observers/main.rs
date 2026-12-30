@@ -36,9 +36,20 @@ pub(crate) async fn eval_async_json(body: &str, js_async_body: &str) -> serde_js
         );"
     );
     page.evaluate(&script).expect("evaluate script");
-    page.evaluate_async("void 0", Duration::from_millis(80))
-        .await
-        .ok();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let _ = page
+            .evaluate_async("void 0", Duration::from_millis(100))
+            .await;
+        if matches!(
+            page.evaluate("globalThis.__res !== undefined").as_deref(),
+            Ok("true")
+        ) || std::time::Instant::now() >= deadline
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let raw = page.evaluate("globalThis.__res").expect("read __res");
     let val: serde_json::Value =
         serde_json::from_str(&raw).unwrap_or_else(|e| panic!("invalid json `{raw}`: {e}"));

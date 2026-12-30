@@ -45,6 +45,14 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Clear stale v8 fingerprint if rusty_v8 static lib was pruned from cache
+        shell: bash
+        run: |
+          for dir in target/debug target/release target/llvm-cov-target/debug; do
+            if [ -d "$dir" ] && [ -z "$(find "$dir" -type f \( -name 'librusty_v8.a' -o -name 'rusty_v8.lib' \) 2>/dev/null)" ]; then
+              rm -rf "$dir"/.fingerprint/v8-* "$dir"/build/v8-*
+            fi
+          done
       - run: cargo clippy --all-targets --workspace -- -D warnings
       - run: cargo clippy --all-targets -p chromia -p chromia_server --features chromia/debug,chromia_server/debug -- -D warnings
 
@@ -89,6 +97,14 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
           key: ${{ matrix.rust }}
+      - name: Clear stale v8 fingerprint if rusty_v8 static lib was pruned from cache
+        shell: bash
+        run: |
+          for dir in target/debug target/release target/llvm-cov-target/debug; do
+            if [ -d "$dir" ] && [ -z "$(find "$dir" -type f \( -name 'librusty_v8.a' -o -name 'rusty_v8.lib' \) 2>/dev/null)" ]; then
+              rm -rf "$dir"/.fingerprint/v8-* "$dir"/build/v8-*
+            fi
+          done
 
       # skia-safe links system freetype + fontconfig on Linux (macOS uses
       # CoreText, Windows DirectWrite, so neither needs them).
@@ -137,6 +153,14 @@ jobs:
         with:
           toolchain: "1.91"
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Clear stale v8 fingerprint if rusty_v8 static lib was pruned from cache
+        shell: bash
+        run: |
+          for dir in target/debug target/release target/llvm-cov-target/debug; do
+            if [ -d "$dir" ] && [ -z "$(find "$dir" -type f \( -name 'librusty_v8.a' -o -name 'rusty_v8.lib' \) 2>/dev/null)" ]; then
+              rm -rf "$dir"/.fingerprint/v8-* "$dir"/build/v8-*
+            fi
+          done
       - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
       - run: cargo build --workspace
 
@@ -218,6 +242,14 @@ jobs:
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
         with:
           key: hack
+      - name: Clear stale v8 fingerprint if rusty_v8 static lib was pruned from cache
+        shell: bash
+        run: |
+          for dir in target/debug target/release target/llvm-cov-target/debug; do
+            if [ -d "$dir" ] && [ -z "$(find "$dir" -type f \( -name 'librusty_v8.a' -o -name 'rusty_v8.lib' \) 2>/dev/null)" ]; then
+              rm -rf "$dir"/.fingerprint/v8-* "$dir"/build/v8-*
+            fi
+          done
       - uses: taiki-e/install-action@15449e3094499af05d8d964a1c884208e4b8b595 # v2
         with:
           tool: cargo-hack
@@ -250,6 +282,14 @@ jobs:
         with:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Clear stale v8 fingerprint if rusty_v8 static lib was pruned from cache
+        shell: bash
+        run: |
+          for dir in target/debug target/release target/llvm-cov-target/debug; do
+            if [ -d "$dir" ] && [ -z "$(find "$dir" -type f \( -name 'librusty_v8.a' -o -name 'rusty_v8.lib' \) 2>/dev/null)" ]; then
+              rm -rf "$dir"/.fingerprint/v8-* "$dir"/build/v8-*
+            fi
+          done
       - uses: taiki-e/install-action@cargo-llvm-cov
       - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
       # Single-threaded (V8 per-thread constraint). No hard threshold: a large
@@ -269,6 +309,14 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v4
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
       - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - name: Clear stale v8 fingerprint if rusty_v8 static lib was pruned from cache
+        shell: bash
+        run: |
+          for dir in target/debug target/release target/llvm-cov-target/debug; do
+            if [ -d "$dir" ] && [ -z "$(find "$dir" -type f \( -name 'librusty_v8.a' -o -name 'rusty_v8.lib' \) 2>/dev/null)" ]; then
+              rm -rf "$dir"/.fingerprint/v8-* "$dir"/build/v8-*
+            fi
+          done
       - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
       - run: cargo bench --workspace --no-run
 
