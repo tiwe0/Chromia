@@ -1,91 +1,115 @@
 <p align="center">
-  <img src="assets/logo.png" alt="Chromia" width="140" />
+  <img src="assets/logo.png" alt="Chromia" width="128" />
 </p>
 
 <h1 align="center">Chromia</h1>
 
 <p align="center">
-  <strong>基于 Rust 原生内核的隐身无头浏览器引擎 —— 原生 V8 WebIDL、持久化指纹环境与多实例控制平面</strong>
+  <strong>基于 Rust 从零构建的隐匿无头浏览器引擎 — 具备完整的 HTML5、CSS、DOM、布局、V8 与 BoringSSL TLS/JA4 栈，无需 Chromium 二进制文件，也不强制依赖 CDP 驱动。</strong>
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <a href="README.zh-CN.md"><strong>简体中文</strong></a>
+  <a href="README.md">English</a> · <strong>简体中文</strong>
 </p>
 
 <p align="center">
-  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="License: MIT OR Apache-2.0" /></a>
-  <img src="https://img.shields.io/badge/built%20with-Rust%202024%20(1.91+)-orange.svg" alt="Rust 2024 (1.91+)" />
-  <img src="https://img.shields.io/badge/V8-158%20(deno__core%200.415)-blue.svg" alt="V8 158" />
-  <img src="https://img.shields.io/badge/identity-Chrome%20160-4285F4.svg" alt="Chrome 160" />
-  <img src="https://img.shields.io/badge/JS%20bootstrap-0%20files%20(100%25%20Rust%2FV8)-brightgreen.svg" alt="Zero JS Bootstrap" />
-  <img src="https://img.shields.io/badge/Chrome%20148%20WebIDL-100%25%20(960%2F960)-brightgreen.svg" alt="Chrome 148 WebIDL: 100%" />
-  <img src="https://img.shields.io/badge/bindings-Rust%20%C2%B7%20Python%20%C2%B7%20MCP%20%C2%B7%20REST%2FWS-informational.svg" alt="Bindings: Rust · Python · MCP · REST/WS" />
+  Rust 2024 · MSRV 1.91 · V8 158（<code>deno_core</code> 0.415）· BoringSSL（<code>boring2</code> 4.15）· MIT / Apache-2.0 双许可
 </p>
 
 ---
 
-**Chromia** 是一款使用 Rust 从零构建的零 JS 隐身无头浏览器引擎，集成了 Arena 内存布局的 DOM/CSS/Layout 引擎、支持单飞（Single-Flight）HTTP/2 连接合并的 BoringSSL TLS/JA4 指纹模拟、搭载 **100% 原生 Rust/V8 WebIDL（`crates/chromia/src/` 下 `0` 个 `.js` 引导或拟人化脚本）** 的 V8 158.1.0 运行时、完整多标签 `BrowserContext`、持久化指纹环境，以及多实例 HTTP REST / WebSocket 控制平面 —— **底层无 Chromium 进程，无 Chrome DevTools Protocol (CDP) 驱动痕迹**。
+Chromia 直接在 Rust 中实现了完整的无头浏览器管线，面向 AI Agent、网页归档、无障碍渲染、安全研究与自动化工作流。与封装或魔改 Chromium / Firefox 不同，Chromia 自研 HTML5/CSS/布局引擎，通过 `deno_core` 集成 V8 并以**零 JS 文件的原生 WebIDL** 暴露完整浏览器环境（`crates/chromia/src` 下 `0` 个 `.js` 文件），同时为每个隔离实例提供线级一致的 BoringSSL TLS 与 HTTP/2 指纹。
 
-> **当前状态：pre-1.0，源码编译使用。** 尚未发布至 crates.io 或 PyPI，请通过 Cargo 与 `maturin develop` 从源码构建。采用 **MIT OR Apache-2.0** 双许可协议。
+## 系统架构
 
-## 核心能力
+```mermaid
+flowchart TB
+    subgraph Clients["控制平面与多语言 SDK"]
+        RS["Rust 核心库 (chromia)"]
+        SRV["控制平面服务 (chromia-server: REST + WS + /ui)"]
+        MCP["MCP 服务 (chromia-mcp: stdio JSON-RPC 2.0)"]
+        PY["Python SDK (chromia: PyO3 同步 + AsyncBrowser)"]
+        CDP["CDP 服务 (CdpServer: 兼容 Puppeteer / Playwright)"]
+    end
 
-- **Rust 2024 Edition 与 V8 158.1.0（`deno_core` 0.415）**：工作区采用 `edition = "2024"` / `resolver = "3"`（MSRV **1.91+**）；完整支持 ES2025/2026（含原生 `Temporal`）、WebAssembly、JIT，并**默认启用 V8 158 启动快照**与统一堆上限及磁盘缓存（可通过 `CHROMIA_NO_SNAPSHOT=1` 或 `CHROMIA_USE_SNAPSHOT=0` 关闭）。
-- **零 JS 100% 原生 Rust/V8 WebIDL 引擎（`crates/chromia/src/` 下 `0` 个 `.js` 文件）**：全部 19 个遗留 JS 引导/拟人化脚本（12,979 行）已彻底退役并迁移为真实 `v8::FunctionTemplate` + `v8::Signature` 原生实现（原生 `[native code]`、严格 receiver 品牌校验、无 GC 环的 `v8::Private` 插槽、零 JS 闭包、零 `BOOTSTRAP_JS` 快照），完整覆盖 **509 个全功能原生接口 + 401 个表驱动原生表面构造器 + 7 个历史别名 + `NodeFilter`**：DOM/HTML/Forms/SVG/MathML/XML/CustomElements、Canvas 2D（`skia-safe` 0.99）、WebGL 1/2、WebGPU、Fonts/Media/WebRTC、WebCrypto、Streams、Fetch/XHR/WebSocket/SSE/BroadcastChannel、原生 Rust `OpState` `IndexedDB`、`CacheStorage`、`Window`/`WindowProxy`/`Screen`/`VisualViewport`/TrustedTypes/PaymentRequest、完整 `Navigator`/`WorkerNavigator` 生态、按隔离域独立的原生 `Intl`/`Date` 时区/解析/Setter 包装、`Worker`/`SharedWorker`/`ServiceWorker*`、原生 Σ-Λ 行为拟人化器，以及无 GC 环的原生 V8 `v8::Context` iframe 隔离域（完整保留父级 `HttpClient` CookieJar 与代理配置）。
-  - 与本地真实 `/usr/bin/google-chrome` 148 差分对比：**Secure Window 100.0%（960/960）**、**Secure Worker 100.0%（298/298）**、**Insecure Window 100.0%（735/735）**，**0 个 `[SecureContext]` 泄漏，0 处形态/原型链差异**。
-- **零痕迹生产隐身、事件循环对齐与有界 Flex 布局**：
-  - **默认构建与 `--features debug` 均保持零 JS 痕迹**：`window`/`globalThis` 上零内部全局变量、零 `Symbol.for` 泄漏；所有诊断与遥测数据仅存于 Rust `OpState`（`InternalPageState`）与 `v8::Private`，`Document.prototype.cookie`、`fetch`、`XMLHttpRequest` 与 `window.onerror` 始终保持原生未篡改状态（`[native code]`）。
-  - **Chrome 对齐的宏任务调度**：`ResizeObserver`、`IntersectionObserver`、`window.postMessage`、`MessageChannel` 及延迟 `<script>` 事件均在宏任务边界派发，内部计时器采用独立负数 ID 避免被页面 `clearTimeout()` 误清，并实现 `focus`/`blur` 去重，彻底消除 React 水合错误 `#327`。
-  - **`BudgetedLayoutTree`（`taffy`）**：每节点 64 槽位关联测量缓存配合步数/时间/深度硬上限，彻底消除深层嵌套 Flexbox DOM 树的指数级布局卡顿。
-- **并行异步 HTTP/2 动态脚本加载与单飞（Single-Flight）H2 连接池自愈**：
-  - 动态插入的 `<script>` 与 `<link rel="stylesheet">` 通过共享 HTTP/2 连接池并行拉取（单页 **32** 并发、上限 **512** 个资源），遵循 WHATWG HTML §4.12.1.1 `"force async"` 语义与非异步脚本插入顺序执行队列，并强制执行 CSP 与 `nonce` 校验。
-  - 按 `(host, port)` 维度的**单飞 HTTP/2 建连合并**（`net/pool.rs`）将冷主机并发子资源突发折叠为 1 次 TCP+TLS+H2 握手并配备取消安全的 RAII 唤醒机制，同时内置基于代际校验的故障连接淘汰（遇到 `connection reset`/`GOAWAY`/`unexpected EOF` 或驱动退出自动驱逐），杜绝坏连接污染连接池。
-- **高阶原生 Σ-Λ 交互动作 API（`click`、`type`、`scroll`、`wait_for`）**：
-  - 纯 Rust/V8 原生动作驱动（覆盖 `Page::{click, type_text, scroll, wait_for}`、`InstanceManager`/`InstanceHandle`/`TabHandle`、REST、WebSocket、Python SDK 与 MCP），全程派发 `isTrusted === true` 真实事件：Sigma-Lognormal 鼠标轨迹、CMU+Buffalo 双字键入节奏（`MAX_TYPE_TEXT_LEN = 65_536`）、兼容 React 受控组件的原生值 Setter、惯性曲线滚轮/滚动步进、循环 `<label>` / 禁用控件 / 死循环监听器防护，且零 JS 全局变量泄漏。
-- **Wave A —— 零痕迹网络响应捕获、`wait_for_response`、无 V8 `APIRequestContext`、资源拦截/Mock 与 `BandwidthMeter`**：
-  - 纯 Rust `NetworkInterceptor` 与无锁 `BandwidthMeter` 严格运行在 `HttpClient` / `SharedBrowserContext` / `fetch_ext` 层（**零 JS 全局变量、零 JS 猴子补丁、零敏感请求头/正文日志**）：
-    - **响应捕获与无竞态 `wait_for_response`**：有界 FIFO `CaptureRing`（`128` 条 / `32 MiB`，单响应体上限 `16 MiB`）、线性时间 Thompson NFA 正则引擎 `url_regex.rs`（`Substring`/`Glob`/`Regex`）、RAII 临时等待器，以及实例销毁即时取消。
-    - **资源拦截与合成响应（`NetworkPolicy`）**：支持 `block_resource_types`（`document`/`script`/`stylesheet`/`image`/`media`/`font`/`fetch`/`xhr`/`other`）、`block_url_patterns`、`allow_url_patterns`（始终优先放行）与 `mock_responses`（解码前 Base64 长度硬限制）。
-    - **无 V8 `APIRequestContext`（`POST /api/v1/instances/{id}/request`、WS `http.request`、Python `browser.request()`）**：直接复用实例的 BoringSSL TLS/H2 连接池、代理/绕过规则与共享 `CookieJar`（响应非 `HttpOnly` `Set-Cookie` 自动同步至打开标签页并严格隔离 `HttpOnly`，跨源重定向自动剥离 `Authorization`/`Proxy-Authorization`/`Cookie`，HTTPS→HTTP 降级自动清除 `Referer`/`Origin`）。
-- **C1 —— 单实例跨标签不可变 `SubresourceCache`**：
-  - 纯 Rust O(1) 侵入式 LRU 缓存（总容量 `64 MiB` / 单条目 `4 MiB` / `4,096` 条，按实例默认开启并支持 `disable_subresource_cache: true` 关闭；严格隔离于单实例 `SharedBrowserContext` 内，绝不跨实例或跨环境共享）。
-  - 严格遵循 RFC 9111 缓存规则（仅缓存 `GET` + `200` + `{Script, Stylesheet, Font, Image}`；支持带引号的 `immutable`/`max-age` 且 TTL 上限 24h；拒绝 `no-store`/`no-cache`/`max-age=0`/`Set-Cookie`/`Vary: *|Cookie|Authorization`），强制 `NetworkPolicy → SubresourceCache → Network` 优先级（提供 `DELETE /api/v1/instances/{id}/network/cache`、WS `network.clear_cache` 与 `GET /network/stats` `subresource_cache` 指标）。
-  - 实测登录态双标签 `x.com/home`：**带宽降低 `80.7%`**（`14.92 MiB → 2.89 MiB`）、**子资源命中率 `94.8%`**（`164` 次命中）、**端到端延迟降低 `49.9%`**（`9.01s → 4.52s`，**提速 2.0×**）。
-- **韧性 SPA 等待、纯净文本/裁决、超时状态保留与 `await_promise` 异步求值**：
-  - 当调用方显式指定导航超时，构建期预算自动放宽超过默认 25 s 上限（仍尊重显式设置的 `CHROMIA_BUILD_BUDGET_MS`）。
-  - **提交前（pre-commit）**导航失败或超时完整保留原 `Page` 与标签元数据；**提交后（post-commit）**超时保留已部分渲染的 `Page`，确保 `/evaluate`、`/query`、`/diagnostics`、`/preview` 与 `GET /tabs` 立即可检查。
-  - **容忍 SSE/心跳的 `wait_for_network_idle_ms`**：自动豁免 `Accept: text/event-stream` 与持续 ≥5 s 的长轮询，防止 `networkidle` 死锁；导航与建标签接口支持可选 `network_idle_max_inflight`（默认 `0`，如设为 `2` 即 `networkidle2`）。
-  - **纯净可见文本、实时 DOM 裁决与细粒度错误码**：纯 Rust `dom_text` 从 `Page::text_content()`、REST `text` 与 MCP `fetch_page` 中剔除 `<script>`/`<style>`/`<noscript>`/`<template>`/`hidden` 与内联 `display: none`；实时 DOM 裁决准确将有效静态页（如 `example.com`）判定为 `pass` 同时保留未水合 SPA 空壳告警；提供独立错误码（`404 element_not_found`、`504 navigation_timeout`、`504 evaluate_timeout`、`504 wait_timeout`）、单层清晰超时文案及零无门控生产 `stderr` 输出。
-  - **全栈 `await_promise`（兼容别名 `awaitPromise`）与 `timeout_ms`**（`1..=120_000`，默认 `30_000`）：覆盖 `Page::evaluate_with_options`、`InstanceManager`、REST `/evaluate` 与 `/tabs/{tab_id}/evaluate`、WebSocket `page.evaluate` 与 `tab.evaluate`、CDP `Runtime.evaluate`、MCP `evaluate`，以及 Debug UI `/ui` REPL 中的 `Await Promise` 开关。
-- **完整多标签 `BrowserContext`（`SharedBrowserContext`）**：
-  - 单实例内支持多标签并发运行（独立 V8 线程，`max_tabs` 默认 **32**、上限 **64**；自动创建 `tab-1` 保证 100% 向后兼容；基于 `TabInbox` 的零 CPU 空闲事件唤醒）。
-  - 同实例内共享 `HttpClient`/CookieJar/代理/TLS 指纹、按 Origin 共享 `localStorage` 并实时跨标签派发 `StorageEvent`、严格按标签隔离 `sessionStorage`、按 Origin 共享原生 `IndexedDB`，以及统一多 Origin 状态导出/导入。
-  - 支持同源跨标签 `BroadcastChannel` 与原生 `window.open()` / `window.opener` / `WindowProxy`（`closed`、`close()`、`focus()`、`blur()`、带 `event.source` 身份校验 / `targetOrigin` / `ArrayBuffer` 转移的双向 `postMessage()`、`noopener`/`noreferrer` 隔离与命名目标复用）。
-- **Chrome 160 全栈一致性**：基于 BoringSSL（`boring2`）的 TLS/JA4 ClientHello、HTTP/1.1 + HTTP/2（HTTP/3 已接入但默认关闭，因上游 `quinn-proto` 会随机打乱传输参数顺序）、确定性 Chromium GREASE Client Hints（`Sec-CH-UA*`）实现 **HTTP ↔ Window ↔ Worker 三层字节级一致**，内置 `chrome_160_{macos,windows,linux}`、`firefox_135_{macos,windows,linux}`、`pixel_9_pro_chrome_160` 与 `iphone_15_pro_safari_18` 预设（并支持 YAML/JSON 自定义加载）。
-- **持久化指纹环境与贝叶斯指纹生成器**：`ProfileConfig` 与 `FsProfileStore` 跨会话持久化 Cookies、`localStorage` 与原生 Rust `OpState` `IndexedDB`；`FingerprintGenerator` 基于贝叶斯网络生成跨层自洽的操作系统、浏览器、GPU/WebGL、屏幕几何、地区语言及确定性 Canvas/Audio 种子。
-- **多实例隔离、系统/默认代理与 GeoIP 自动对齐**：`chromia::host::InstanceManager` 与 `EngineHandle` 为每标签 `!Send` V8 隔离区提供 `Send + Sync` 桥接（库层默认严格隔离、不隐式继承外部代理），支持按实例独立的 SOCKS5/HTTP 代理（自动脱敏凭据）、环境变量 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` 与操作系统代理自动识别（macOS `scutil --proxy` `ExceptionsList`、Windows `ProxyOverride`），以及启动前 GeoIP 时区/语言自动校准。
-- **`chromia-server` 控制平面与可选 Debug Web Inspector**：基于 `axum` 的版本化 `/api/v1` REST API（含完整 `/tabs` 生命周期、按标签操控、`await_promise`/`awaitPromise`、`network_idle_max_inflight` 与按实例 `"direct": true` 直连绕过）及 `/ws`、`/ws/instances/{id}` JSON-RPC WebSocket 协议（`tab.*` 与 `page.*`），支持可选 Bearer Token 鉴权（`CHROMIA_API_TOKEN`）、服务端 `--default-proxy`（`CHROMIA_DEFAULT_PROXY`）与 `--no-system-proxy`（`CHROMIA_NO_SYSTEM_PROXY=1`）、`GET /health` 返回脱敏 `default_proxy`，并提供按需编译的 `--features debug` 零 CDN 嵌入式调试台（`/ui`），内建顶部多标签栏、带 `Await Promise` 开关的 JS REPL、控制台日志、JS 异常、请求瀑布、存储、布局盒模型与净化 DOM 预览。
-- **CDP 兼容接口与 MCP 服务**：内置 Puppeteer/Playwright 兼容 CDP WebSocket 服务（`chromia::protocol::CdpServer`，支持 `Runtime.evaluate` 的 `awaitPromise` 与 `timeout`）以及面向 AI Agent 的 Model Context Protocol 服务（`chromia-mcp`）。
+    subgraph Host["多实例与多标签页托管层"]
+        MGR["InstanceManager + FsProfileStore (持久化环境档案)"]
+        CTX["SharedBrowserContext (localStorage, IndexedDB, BroadcastChannel, window.open)"]
+        TAB["每标签页独立 OS 线程 (64 MiB 栈, 单线程 Tokio + LocalSet)"]
+    end
 
-## 工作区架构
+    subgraph Engine["核心浏览器引擎 (crates/chromia)"]
+        DOM["html5ever DOM Arena + 自研 CSS 引擎 + BudgetedLayoutTree (taffy)"]
+        JS["V8 158 / deno_core 0.415 (启动快照, 零 JS 原生 WebIDL, InternalPageState)"]
+        GFX["Canvas 2D / WebGL / WebAudio (skia-safe, rustybuzz, swash, 可选 OSMesa)"]
+        STL["隐匿引擎 (贝叶斯 FingerprintGenerator, Chrome 160 预设, 原生 Sigma-Lambda 拟人输入)"]
+    end
 
-Chromia 由 **4 个 Crate** 构成（3 个位于主 Cargo Workspace，1 个独立 PyO3 Workspace）：
+    subgraph Net["隐匿网络协议栈"]
+        POL["NetworkInterceptor (捕获环形缓冲, 策略拦截/Mock, BandwidthMeter)"]
+        CACHE["SubresourceCache (单实例 64 MiB LRU) + APIRequestContext (免 V8 直连请求)"]
+        TRANS["BoringSSL TLS/JA4 + Single-Flight HTTP/2 建连合并 + HTTP/1.1 + 可选 HTTP/3 (quinn/h3)"]
+        PROXY["代理层 (HTTP/HTTPS CONNECT, SOCKS5/SOCKS5h, GeoIP 地域校准)"]
+    end
 
-| Crate / 路径 | 二进制 / 包名 | 职责 |
-|---|---|---|
-| [`crates/chromia`](crates/chromia) | `chromia`（lib） | 核心无头浏览器引擎：HTML5 解析器（`html5ever`）、Arena DOM / Shadow DOM / 原生 iframe 域、CSS Syntax L3 / Selectors L4 / Cascade、`BudgetedLayoutTree`（`taffy`）布局、Canvas 2D（`skia-safe` 0.99）、V8 158.1.0（默认启动快照）+ 零 JS 100% 原生 WebIDL（509 个全功能接口 + 401 个表面构造器）与零痕迹 Rust `OpState` 诊断、支持单飞合并与代际淘汰的 BoringSSL 隐身 HTTP/2 与并行异步动态脚本加载、多标签 `SharedBrowserContext`（`localStorage`/`StorageEvent`、`IndexedDB`、`BroadcastChannel`、`window.open`/`WindowProxy`）、`FsProfileStore`、贝叶斯 `FingerprintGenerator`、`EngineHandle`/`InstanceManager`/`TabHandle`（超时状态保留与 `evaluate_with_options`）、`PagePool` 与 `CdpServer`。 |
-| [`crates/chromia_server`](crates/chromia_server) | `chromia-server` | 基于 `axum` 的 HTTP REST（`/api/v1/*`，含 `/instances/{id}/tabs*`）与 WebSocket（`/ws`、`/ws/instances/{id}`，含 `tab.*`）多实例多标签控制平面，以及可选 `--features debug` 嵌入式调试台（`/ui`，含顶部多标签栏）。详见 [`crates/chromia_server/README.md`](crates/chromia_server/README.md)。 |
-| [`crates/chromia_mcp`](crates/chromia_mcp) | `chromia-mcp` | 面向 AI Agent 的 Model Context Protocol 服务，基于持久化 `EngineHandle` 暴露 7 个有状态工具（`fetch_page`、`evaluate`、`check_protection`、`click`、`type`、`scroll`、`wait_for`）。 |
-| [`crates/chromia_py`](crates/chromia_py) + [`python/chromia`](python/chromia) | `chromia`（Python） | 独立 PyO3 工作区（`abi3-py38`，通过 `maturin develop` 构建），暴露同步 `Browser`/`Tab`/`TabInfo`/`Page`/`Profile`/`Verdict`、Python 3.8+ `AsyncBrowser`/`AsyncTab`/`AsyncPage`、PEP 561 `_native.pyi` 类型存根、细粒度异常体系、Wave A 网络捕获/拦截/Mock/`request()`、C1 `SubresourceCache` 与 Scrapy 中间件示例，全程释放 GIL（`py.detach`）。 |
+    Clients --> Host
+    Host --> Engine
+    Engine --> Net
+    POL --> CACHE --> TRANS --> PROXY
+```
+
+### Workspace 结构
+
+| Crate | 路径 | 产物 | 职责说明 |
+| --- | --- | --- | --- |
+| `chromia` | `crates/chromia` | 库（`rlib`） | 核心浏览器引擎：DOM、CSS、布局、V8 WebIDL、BoringSSL 网络栈、指纹与拟人隐匿、多标签页托管及 CDP 服务。 |
+| `chromia_server` | `crates/chromia_server` | `chromia-server` | 版本化 HTTP REST（`/api/v1`）+ WebSocket（`/ws`）多实例控制平面，以及按需编译的嵌入式调试检查器（`/ui`）。 |
+| `chromia_mcp` | `crates/chromia_mcp` | `chromia-mcp` | 基于 stdio JSON-RPC 2.0 的 Model Context Protocol 服务，为 AI Agent 提供 7 个网页浏览与交互工具。 |
+| `chromia_py` | `crates/chromia_py` | `chromia._native`（`cdylib`） | 独立的 PyO3 Workspace（`abi3-py38`，默认排除在根 Workspace 之外），提供 `Browser`、`AsyncBrowser`、`Tab`、`Page`、`Profile` 与 `Verdict`。 |
+
+### 可选 Cargo 特性
+
+| Feature | 所属 Crate | 默认状态 | 说明 |
+| --- | --- | --- | --- |
+| `debug` | `chromia`、`chromia_server` | 关闭 | 启用 `Page::diagnostics`、有界控制台/请求/错误诊断采集、`/diagnostics` 与 `/preview` 接口，以及 `/ui` 嵌入式 Web Inspector。 |
+| `webgl-render` | `chromia` | 关闭 | 链接 `glow` 与系统 `OSMesa` 软件 OpenGL 后端，启用完整 WebGL 像素渲染。 |
+| `blocker` | `chromia` | 关闭 | 通过 Brave 的 `adblock` crate（MPL-2.0）启用可选引擎内广告与追踪器拦截。 |
+
+## 核心工程能力
+
+### 渲染管线、V8 运行时与零 JS 原生 WebIDL
+- **V8 158 与启动快照**：基于 `deno_core` 0.415（`v8` 158.1），默认开启启动快照（进程内 `OnceLock` + 跨进程原子磁盘缓存，按可执行文件大小/修改时间与堆限额自动失效；可通过 `CHROMIA_NO_SNAPSHOT=1` 或 `CHROMIA_NO_SNAPSHOT_CACHE=1` 关闭）。
+- **零 JS 原生 WebIDL**：全部浏览器 Web API（`DOM`、`CSSOM`、`Events`、`Fetch`、`Streams`、`WebCrypto`、`Canvas 2D`、`WebGL`、`WebGPU`、`AudioContext`、`IndexedDB`、`Storage`、`CacheStorage`、`Workers`、`Observers`、`Range/Selection`、`Intl`）均直接在 Rust/V8 层注册，**`crates/chromia/src` 下不存在任何 `.js` 文件**。
+- **零全局污染内部状态**：页面诊断日志、待执行导航、脚本异常历史、`document.cookie` 写入记录与 CSP 违规事件均存储于 `OpState` 中的纯 Rust `InternalPageState`（`globalThis`/`window` 上无任何非标准属性残留）。
+- **受预算保护的布局树**：自研 CSS 词法/选择器/值/级联模块配合基于 `taffy` 0.12 的 `BudgetedLayoutTree`——为每个节点提供 64 项关联测量缓存以消除深层嵌套 Flex 的指数级回溯，并强制执行 `120,000` 次缓存未命中步数、`120 ms` 时长与 `96` 层递归深度硬上限。
+- **可见文本提取、诚实判定与 SPA 就绪等待**：原生 DOM 可见文本提取（`dom_text`）自动跳过 `<script>`、`<style>`、`<noscript>`、`<template>` 与隐藏节点；`Page::challenge_verdict()` 结合实时 DOM 信号输出准确的 `Pass`、`ThinShell`、`RenderIncomplete`、`EdgeBlock`、`SensorFail` 或 `ChallengeIncomplete`；`Page::evaluate_with_options()` 使用 `v8::Private` 私有槽位和 `V8DeadlineWatcher` 安全等待异步 `Promise`；`Page::wait_for_spa()` 支持 `wait_for_selector`、`wait_for_function` 与 `wait_for_network_idle_ms`（支持 `network_idle_max_inflight`，且自动豁免 SSE 与 ≥ 5 s 的长轮询请求）。
+
+### 隐匿网络协议栈、拦截与混合 HTTP
+- **BoringSSL TLS/JA4 与 HTTP/2 线级仿真**：基于 `boring2` 4.15（开启 `pq-experimental` X25519+MLKEM768 与证书压缩）和 `http2` 0.5，精确还原 Chrome 147–160、Firefox 135 与 Safari iOS 18 的 TLS ClientHello、HTTP/2 `SETTINGS`、连接窗口增量、伪头部顺序与请求头排列。内置 QUIC/HTTP/3（`quinn` + `h3`）实现，并在内置预设中默认关闭（`allow_http3: false`）。
+- **Single-Flight HTTP/2 建连合并与并行 SPA 资源加载**：`ConnectionPool` 对同一 `(host, port)` 的并发冷建连合并为单次握手，并结合单调递增连接代际（`evict_if_generation`）实现安全的单次过期连接重试（`h2_retry`）。动态插入的 `<script>` 与 `<link rel="stylesheet">` 复用共享连接池并发加载，最高支持 `32` 路并发、单页上限 `512` 个资源。
+- **纯 Rust 网络拦截、Mock 与流量计量**：`NetworkInterceptor` 在有界 FIFO 环形缓冲（`128` 条 / `32 MiB`）中捕获响应并提供无竞态 `wait_for_response`；`NetworkPolicy` 支持按 `ResourceType` 或 URL 子串/通配/正则拦截与合成 Mock 响应（单条最大 `4 MiB`）；`BandwidthMeter` 基于原子计数器无锁统计 `bytes_tx`、`bytes_rx`、请求数、拦截数、Mock 数与缓存命中数。
+- **免 V8 的 `APIRequestContext` 与跨标签页静态资源缓存**：`HttpClient::send_api_request` 直接复用实例的 BoringSSL TLS/H2 指纹、代理、`CookieJar`、策略和流量计发起 HTTP(S) 请求，无需唤醒 V8。`SubresourceCache` 在同一实例的多个标签页间共享 `immutable` 与 `max-age` 静态资源（`64 MiB` / `4,096` 条 LRU），同时确保不同实例完全隔离。
+- **代理与 GeoIP 地域校准**：支持 `http://`、`https://`、`socks5://`、`socks5h://` 代理（SOCKS5 始终远端解析 DNS，API 与错误消息自动脱敏代理凭据），支持环境变量（`HTTP(S)_PROXY` / `ALL_PROXY` / `NO_PROXY`）与系统代理自动发现（macOS `scutil`、Windows 注册表；可通过 `CHROMIA_NO_SYSTEM_PROXY=1` 禁用），以及启动期 GeoIP 时区/语言自动对齐（`geo_probe`）。
+
+### 指纹生成与拟人交互
+- **贝叶斯指纹生成器与内置预设**：`FingerprintGenerator::default_bayesian()` 按统计相关性联合采样操作系统、浏览器、GPU、分辨率、语言与硬件参数，并校验 TLS、HTTP/2、`Sec-CH-UA` GREASE、`navigator`、WebGL 与确定性 Canvas/Audio 种子之间的跨层一致性。内置预设涵盖 Chrome 160（`chrome_160_{macos,windows,linux,ru,cn,de,jp}`、`pixel_9_pro_chrome_160` 及 Apple Silicon 采样器 `chrome_160_macos_sampled`）、Firefox 135（`firefox_135_{macos,windows,linux}`）、iOS Safari 18（`iphone_15_pro_safari_18`）以及兼容旧版的 Chrome 148 别名。
+- **原生 Rust Σ-Λ 拟人输入与可信事件**：`Page::{click, type_text, scroll, wait_for}` 直接在 Rust 层派发 `isTrusted === true` 的指针、鼠标、键盘、输入与滚轮事件，结合 Plamondon Sigma-Lognormal 鼠标轨迹动力学与 CMU+Buffalo 双字母击键时序（完整兼容 React 受控输入组件）。
+
+### 多实例、多标签页与持久化
+- **严格单实例隔离**：`InstanceManager` 为每个标签页分配独立 OS 线程（`64 MiB` 栈），运行单线程 Tokio + `LocalSet`，并隔离各实例的 `HttpClient`、代理与 `StealthProfile`。
+- **多标签页共享上下文**：`SharedBrowserContext`（默认上限 `32` 个标签页，硬上限 `64`）在严格的锁序契约（`L1 → L2 → L3 → L4`）下同步跨标签页 `localStorage` + `StorageEvent`、共享 `IndexedDB`、`BroadcastChannel` 以及 `window.open()` / `window.opener` / `postMessage()`。
+- **持久化环境档案**：`FsProfileStore` 实现“1 个环境档案 = 1 套固定指纹 + 持久化 Cookies / localStorage / IndexedDB”的指纹浏览器模型，采用原子文件写入。
+- **CDP 协议兼容**：`chromia::protocol::CdpServer` 同时提供 Chrome DevTools Protocol WebSocket 服务端，便于对接既有 Puppeteer / Playwright 脚本。
 
 ## 快速开始
 
-### 1. Rust 库（`chromia`）
+### 1. Rust 核心库（`chromia`）
 
-由于 V8 Isolate 绑定单线程（`!Send`），请在单线程 Tokio 运行时 + `LocalSet` 中使用 `Page`（若需跨线程 `Send + Sync` 句柄，请使用 `chromia::host::EngineHandle` 或 `InstanceManager`）：
+由于 V8 Isolate 绑定线程，`Page` 为 `!Send`。请在单线程 Tokio 运行时配合 `LocalSet` 中使用；多线程异步服务可直接使用 `Send + Sync` 的 `chromia::host::{EngineHandle, InstanceManager}`。
 
 ```rust
-use chromia::{ChallengeVerdict, Page};
+use std::time::Duration;
+use chromia::{ChallengeVerdict, ClickOptions, Page, stealth::presets};
 
 fn main() {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -95,17 +119,27 @@ fn main() {
     let local = tokio::task::LocalSet::new();
 
     local.block_on(&rt, async {
-        let profile = chromia::stealth::presets::chrome_160_macos();
+        let profile = presets::chrome_160_macos();
         let mut page = Page::navigate("https://example.com", profile, 5)
             .await
             .expect("navigation failed");
 
         println!("title   : {}", page.title());
-        println!("ua      : {}", page.evaluate("navigator.userAgent").unwrap());
+        println!("h1      : {:?}", page.text_of("h1"));
         println!("verdict : {}", page.challenge_verdict().as_str());
 
-        if page.challenge_verdict() == ChallengeVerdict::Pass {
-            println!("rendered {} bytes", page.content().len());
+        let ua = page
+            .evaluate_with_options(
+                "Promise.resolve(navigator.userAgent)",
+                true,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+        println!("ua      : {ua}");
+
+        if page.challenge_verdict() == ChallengeVerdict::Pass && page.has_element("a") {
+            let _ = page.click(&ClickOptions::new("a")).await;
         }
     });
 }
@@ -117,163 +151,176 @@ fn main() {
 cargo run --release -p chromia --example getting_started -- https://example.com
 ```
 
-从 YAML/JSON 加载自定义指纹配置并持久化到本地环境存储：
-
-```rust
-use chromia::stealth::StealthProfile;
-use chromia::{FsProfileStore, ProfileConfig, ProfileStorageBackend};
-
-let profile = StealthProfile::load_from_file("crates/chromia/profiles/chrome_160_macos.yaml")?;
-profile.validate().map_err(|errs| errs.join("; "))?;
-
-let store = FsProfileStore::open("./.chromia_data")?;
-let cfg = ProfileConfig::from_stealth_profile("macOS Chrome 160", profile);
-store.create(&cfg)?;
-```
-
-### 2. 多实例控制平面与 Debug Web Inspector（`chromia-server`）
+### 2. 控制平面服务（`chromia-server`）
 
 ```bash
-# 生产构建（默认不含调试接口与前端资源，/health 返回 debug_enabled: false）
-cargo run --release -p chromia_server --bin chromia-server -- \
-  --bind 127.0.0.1:8787 \
-  --data-dir ./.chromia_data \
-  --default-proxy http://127.0.0.1:7890   # 可选（或 --no-system-proxy / CHROMIA_NO_SYSTEM_PROXY=1）
+# 生产模式启动（默认监听 127.0.0.1:8787）
+cargo run --release -p chromia_server -- --bind 127.0.0.1:8787 --data-dir ./.chromia_data
 
-# 开发调试构建（启用含多标签栏与 Await Promise REPL 的嵌入式调试台 http://127.0.0.1:8787/ui）
-cargo run --release -p chromia_server --features debug --bin chromia-server -- \
-  --bind 127.0.0.1:8787 \
-  --data-dir ./.chromia_data
+# 可选：启用嵌入式 Debug Web Inspector（访问 http://127.0.0.1:8787/ui）
+cargo run --release -p chromia_server --features debug -- --bind 127.0.0.1:8787
 ```
 
-**多标签控制平面 API（`chromia-server`）：**
+```bash
+# 创建带 Chrome 160 预设与静态资源拦截的隔离实例
+curl -s -X POST http://127.0.0.1:8787/api/v1/instances \
+  -H 'Content-Type: application/json' \
+  -d '{"instance_id":"demo","preset":"chrome_160_macos","block_resource_types":["image","font"]}'
 
-- **实例创建、代理与元数据**：`POST /api/v1/instances` 支持可选 `max_tabs`（默认 `32`，上限 `64`）、`"direct": true`、`network_rules`、`block_resource_types` 与 `disable_subresource_cache`；`GET /health` 返回脱敏 `default_proxy`；实例信息返回 `active_tab_id`、`tab_count` 与实时 `bandwidth`。新建实例自动创建 `tab-1`，所有既有 `/api/v1/instances/{id}/{navigate,evaluate,query,diagnostics,preview}` 接口保持 100% 向后兼容。
-- **REST `/tabs`、高阶交互、Wave A 网络、C1 缓存与异步求值接口**：
-  - `GET /api/v1/instances/{id}/tabs` 与 `POST /api/v1/instances/{id}/tabs`（支持 `url`、`name`、`activate`、`timeout_ms` 与含 `network_idle_max_inflight` 的 SPA 等待选项；超限返回 `429 too_many_tabs`）
-  - `GET /api/v1/instances/{id}/tabs/{tab_id}` 与 `DELETE /api/v1/instances/{id}/tabs/{tab_id}`
-  - `POST /api/v1/instances/{id}/{click,type,scroll,wait_for}` 与 `POST /api/v1/instances/{id}/tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for}`（`evaluate` 支持 `await_promise` / `awaitPromise` 与 `timeout_ms` `1..=120_000`、默认 `30_000`；`click_count` `1..=3`，`type` 上限 `65_536` 字节；细粒度错误码 `404 element_not_found`、`504 navigation_timeout`、`504 evaluate_timeout`、`504 wait_timeout`；导航超时保留既有或部分渲染的标签页状态）
-  - `GET`/`PUT /api/v1/instances/{id}/network/rules`、`GET /api/v1/instances/{id}/network/captured`、`POST /api/v1/instances/{id}/wait_for_response`、`POST /api/v1/instances/{id}/request`、`GET /api/v1/instances/{id}/network/stats` 与 `DELETE /api/v1/instances/{id}/network/cache`
-  - `GET /api/v1/instances/{id}/tabs/{tab_id}/{diagnostics,preview}`（`--features debug`）
-- **WebSocket JSON-RPC（`/ws` 与 `/ws/instances/{id}`）**：`page.navigate`、`page.evaluate`（支持 `await_promise`/`awaitPromise` 与 `timeout_ms`）、`page.query`、`page.{click,type,scroll,wait_for}`、`tab.list`、`tab.create`、`tab.info`、`tab.activate`、`tab.close`、`tab.navigate`、`tab.evaluate`、`tab.query`、`tab.{click,type,scroll,wait_for}`、`network.{set_rules,get_rules,captured,wait_for_response,stats,clear_cache}`、`http.request`，以及 `--features debug` 下的 `tab.diagnostics`（`debug.diagnostics` 亦支持可选 `tab_id`）。
-- **Debug Web Inspector `/ui` 多标签栏（`--features debug`）**：顶部多标签条（`+ New Tab`、切换、关闭、`popup ← opener_tab_id` 标识），导航、JS REPL（含 `Await Promise` 开关）、控制台与异常、网络瀑布、DOM 预览与线框均按当前标签隔离呈现，存储面板统一展示共享 `BrowserContext` 状态。
+# 导航并等待指定选择器渲染完成
+curl -s -X POST http://127.0.0.1:8787/api/v1/instances/demo/navigate \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://example.com","wait_for_selector":"h1","timeout_ms":30000}'
 
-完整 REST、WebSocket 与 Debug Inspector 接口文档请参阅 [`crates/chromia_server/README.md`](crates/chromia_server/README.md)。
+# 执行 JavaScript（支持等待 Promise）
+curl -s -X POST http://127.0.0.1:8787/api/v1/instances/demo/evaluate \
+  -H 'Content-Type: application/json' \
+  -d '{"script":"Promise.resolve(document.title)","await_promise":true}'
 
-### 3. Python 绑定（`chromia` —— 同步、Asyncio 与 Scrapy，源码构建）
+# 复用实例 TLS、代理与 CookieJar 发起免 V8 直连 HTTP 请求
+curl -s -X POST http://127.0.0.1:8787/api/v1/instances/demo/request \
+  -H 'Content-Type: application/json' \
+  -d '{"method":"GET","url":"https://example.com","header_mode":"fetch"}'
+```
 
-与 Rust 引擎能力全面对齐（`Browser`、`Tab`、`TabInfo`、`Page`、`AsyncBrowser`、`AsyncTab`、`AsyncPage`、PEP 561 `_native.pyi` 类型存根、细粒度异常体系、多标签 `BrowserContext`、原生 Σ-Λ 交互、Wave A 响应捕获/拦截/Mock/`request()` 与 C1 `SubresourceCache`，支持 Python 3.8+ `abi3-py38`）：
+### 3. Python SDK（`chromia`）
+
+使用 `maturin` 构建本地 PyO3 扩展（`abi3-py38`，支持 Python 3.8+；Linux 平台构建说明见[构建前置条件与测试](#构建前置条件与测试)）：
 
 ```bash
-# 在当前虚拟环境中通过 maturin 编译安装
 maturin develop --release -m crates/chromia_py/Cargo.toml
 ```
 
 ```python
-import asyncio
-from chromia import AsyncBrowser, Profile, Verdict
+from chromia import Browser, Profile, Verdict
 
-async def main():
-    async with AsyncBrowser(
-        profile=Profile.chrome_160_windows(),
-        block_resource_types=["image", "media", "font"],
-    ) as browser:
-        page = await browser.navigate("https://example.com", timeout_ms=30_000)
-        if page.verdict == Verdict.PASS:
-            print(page.title, await page.evaluate("navigator.userAgent"))
-        api = await browser.request("https://crates.io/api/v1/crates/tokio")
-        print(api["status"], await browser.bandwidth_stats())
-
-asyncio.run(main())
+with Browser(
+    profile=Profile.chrome_160_macos(),
+    block_resource_types=["image", "media", "font"],
+) as browser:
+    page = browser.navigate("https://example.com", wait_for_selector="h1", timeout_ms=30_000)
+    print(page.title, page.verdict, page.query_text("h1"))
+    if page.verdict == Verdict.PASS:
+        print(page.evaluate("Promise.resolve(navigator.userAgent)", await_promise=True))
+    resp = browser.request("https://example.com", header_mode="fetch")
+    print(resp["status"], browser.bandwidth_stats())
 ```
 
-详见 [`python/README.md`](python/README.md)、[`python/examples/async_crawler.py`](python/examples/async_crawler.py) 与 [`python/examples/scrapy_middleware.py`](python/examples/scrapy_middleware.py)。
+异步场景请使用 `AsyncBrowser`（`async with AsyncBrowser(...) as b:`）——所有阻塞式引擎调用均通过 `py.detach(...)` 释放 Python GIL。完整示例见 [`python/examples/async_crawler.py`](python/examples/async_crawler.py) 以及零外部依赖的 Scrapy 下载器中间件 [`python/examples/scrapy_middleware.py`](python/examples/scrapy_middleware.py)。
 
-### 4. MCP 服务（AI Agent 接入，`chromia-mcp`）
+### 4. MCP 服务（`chromia-mcp`）
 
-基于持久化 `EngineHandle` 提供 7 个有状态 stdio JSON-RPC 工具（`fetch_page`、`evaluate` [支持可选 `url`、`await_promise`、`timeout_ms`]、`check_protection`、`click`、`type`、`scroll`、`wait_for`），支持 Agent 连续编排 `fetch_page` → `type` → `click` → `scroll` → `wait_for` → `evaluate` 且保持零 `stderr` 杂讯：
+编译基于 stdio JSON-RPC 2.0 的 MCP 可执行文件（`protocolVersion: 2024-11-05`）：
 
 ```bash
-cargo build --release -p chromia_mcp --bin chromia-mcp
+cargo build --release -p chromia_mcp
 ```
+
+在 MCP 客户端（Claude Desktop、Claude Code、Cursor 等）中配置：
 
 ```json
 {
   "mcpServers": {
     "chromia": {
-      "command": "/path/to/target/release/chromia-mcp"
+      "command": "chromia-mcp"
     }
   }
 }
 ```
 
-### 5. CDP 兼容服务（Puppeteer / Playwright 直连）
+## API 参考
 
-```rust
-use chromia::protocol::CdpServer;
+### `chromia-server` 命令行参数与环境变量
 
-let server = CdpServer::start_navigable(9222)?;
-// 使用 Puppeteer 或 Playwright 连接 ws://127.0.0.1:9222
-```
+| CLI 参数 | 环境变量 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--bind <ADDR>` | `CHROMIA_BIND` | `127.0.0.1:8787` | HTTP / WebSocket 监听地址。 |
+| `--data-dir <PATH>` | `CHROMIA_DATA_DIR` | `./.chromia_data` | `FsProfileStore` 持久化档案存储目录。 |
+| `--max-instances <N>` | `CHROMIA_MAX_INSTANCES` | `16` | 允许并发运行的最大浏览器实例数。 |
+| `--api-token <TOKEN>` | `CHROMIA_API_TOKEN` | *（未启用）* | 可选 Bearer 鉴权密钥（`Authorization: Bearer <token>`，WS 支持 `?token=`）。 |
+| `--geo-probe-url <URLS>` | `CHROMIA_GEO_PROBE_URL` | *（引擎默认）* | 逗号分隔的 GeoIP 探测端点，供 `auto_calibrate_geo` 使用。 |
+| `--nav-timeout-ms <MS>` | `CHROMIA_NAV_TIMEOUT_MS` | `30000` | 默认单次导航超时毫秒数（`1..=86400000`）。 |
+| `--default-proxy <URL>` | `CHROMIA_DEFAULT_PROXY` / `CHROMIA_PROXY` | *（自动发现）* | 全局默认代理（未显式指定代理且未设置 `direct: true` 时生效）。 |
+| `--no-system-proxy` | `CHROMIA_NO_SYSTEM_PROXY=1` | *（自动发现）* | 禁用 `HTTP(S)_PROXY` / `ALL_PROXY` 环境变量及操作系统代理自动发现。 |
 
-## 真实站点验证与基准说明
+### REST API 路由（`/api/v1`）
 
-### 真实站点实测（零 JS `--release --features debug` 验证 —— 8/8 全部通过）
+启用 `--api-token` 后，全部 `/api/v1/*` 与 `/ws*` 路由均执行常量时间 Bearer 鉴权（`GET /health` 与静态 `/ui` 资源保持公开）。所有错误均返回统一的脱敏信封 `{"error":{"code":"...","message":"..."}}`（常见错误码：`unauthorized`、`not_found`、`already_exists`、`capacity_exceeded`、`too_many_tabs`、`profile_in_use`、`no_page`、`element_not_found`、`navigation_timeout`、`evaluate_timeout`、`wait_timeout`、`invalid_proxy`）。
 
-以下 8 个真实目标站点均已在零 JS 发布版二进制（`crates/chromia/src/` 下 `0` 个 `.js` 文件）搭配 `chrome_160_windows` 配置下实测通过（`x.com/home`、`crates.io/crates/tokio` 与 `x.com/rustlang` 已在 Waves 1–3 完成后复测）：
+| 模块 | 方法与路径 | 用途 |
+| --- | --- | --- |
+| 健康检查 | `GET /health` | 返回服务版本、活跃/最大实例数、`debug_enabled` 与脱敏后的默认代理。 |
+| 指纹生成 | `POST /api/v1/fingerprints/generate` | 按约束与可选种子采样通过跨层校验的贝叶斯 `StealthProfile`。 |
+| 档案管理 | `POST\|GET /api/v1/profiles`、`GET\|PUT\|DELETE /api/v1/profiles/{id}` | 持久化环境档案增删改查（`FsProfileStore`）。 |
+| 档案状态 | `GET\|PUT /api/v1/profiles/{id}/state` | 导出或覆写已存储的 Cookies、`localStorage` 与 `IndexedDB`。 |
+| 实例管理 | `POST\|GET /api/v1/instances`、`GET\|DELETE /api/v1/instances/{id}` | 创建、枚举、查看与销毁隔离浏览器实例。 |
+| 页面控制 | `POST /api/v1/instances/{id}/{navigate,evaluate,query,click,type,scroll,wait_for}` | 在活跃标签页执行导航、同步/异步 JS 求值、文本查询与拟人交互。 |
+| 多标签页 | `GET\|POST /api/v1/instances/{id}/tabs`、`GET\|DELETE /api/v1/instances/{id}/tabs/{tab_id}`、`POST .../tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for}` | 在共享 `SharedBrowserContext` 中打开、切换、关闭并操作指定标签页。 |
+| 网络与直连请求 | `GET\|PUT .../network/rules`、`GET .../network/captured`、`POST .../wait_for_response`、`GET .../network/stats`、`DELETE .../network/cache`、`POST .../request` | 下发捕获/拦截/Mock 规则、等待匹配响应、查询流量与缓存统计、发送免 V8 HTTP 请求。 |
+| 会话状态 | `GET .../state`、`POST .../state/save`、`POST .../state/import` | 导出当前会话状态、持久化到绑定档案或导入外部状态。 |
+| 调试检查器（`--features debug`） | `GET /ui`、`GET .../instances/{id}/{diagnostics,preview}`、`GET .../tabs/{tab_id}/{diagnostics,preview}` | 嵌入式 Web Inspector、控制台/请求/布局诊断与净化后的 HTML 预览。 |
 
-| 目标站点 | 实测结果 |
-|---|---|
-| `x.com/home`（登录态） | **通过**（200，`wait_for_selector="article"` `7.49s` / 默认 `15.18s`，最高 `3,334` 节点与 `12` 条真实 `<article>` 推文）：`HomeTimeline 200`、`0` 条 React `#327` 错误、`0` 条 `[INSTRUMENT]` 日志、`0` 个全局/Symbol 泄漏、`await_promise` `0.27–0.51s`、`0` 次 H2 连接池重置 |
-| `crates.io/crates/tokio` | **通过**（200，`9.34s`，`947` 节点，`0` 报错）：完整 Ember SPA 水合（`<h1>tokio v1.55.1</h1>`）、Chart.js `<canvas>` `960×404`、`21/21` 请求 `200`；提交后超时仍保留标签页供 `/evaluate` 与 `/diagnostics` 检查 |
-| `x.com/rustlang` | **通过**（200，`8.74s`，`875` 节点，`0` `script_errors`）：完整 SPA 引导与时间线推文水合（`5` 条 `<article>` 推文、`UserByScreenName` GraphQL `200`） |
-| **CreepJS** | **通过**（200，7.4s，**22/22** 计时模块全部完成、`FP ID` 收敛）：Window 与 `SharedWorkerGlobalScope` 隔离域均一致报告 `America/New_York (300)`（1113 年 LMT `-27028667038000`，零宿主机时区偏移泄漏） |
-| **Pixelscan** | **通过**（200，1,456 节点，0 报错）：首页与全部检测器完整水合，Chrome 160 浏览器 / TLS / 时区 / 硬件指纹一致 |
-| **Sannysoft** | **通过**（**10/10** 全部通过 / 0 失败 / 0 警告）：Chrome 160、WebDriver 与 WebDriver Advanced、`window.chrome`、Permissions、5 项 `PluginArray`、NVIDIA RTX 3060 |
-| **BrowserLeaks** | **通过**（200，814 节点）：`Chrome/160.0.0.0`、`userAgentData`、`crypto.subtle`、V8 158 原生 `Temporal`、`America/New_York` `GMT-0500`、真实 `iframe.contentWindow` |
-| **`tls.peet.ws/api/all`** | **通过**（200，2.6s，0 报错）：HTTP/2（`h2`）、TLS 1.3（`772`）、Chrome 160 JA4（`t13d1516h2_8daaf6152771_d8a2da3f94cd`）、Akamai H2 与 `Sec-CH-UA*` 完整对齐 |
+### WebSocket RPC（`/ws` 与 `/ws/instances/{id}`）
 
-### 上游历史语料库与内存基准
+消息帧格式为 `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}`（失败时返回 `"ok":false,"error":{...}`）。连接 `/ws/instances/{id}` 时会自动绑定 `instance_id`。
 
-本仓库同时保留了上游项目的历史 126 站点反爬语料库与内存占用对比文档（单进程 Rust 对比多进程无头 Chrome，单页峰值 RSS 轻约 13×–21×，零定制绕过代码下多配置路由通过率 118/126；Kasada 仍为开源通用难点）。详细历史测试口径与说明请参阅 [`docs/BENCHMARK.md`](docs/BENCHMARK.md) 与 [`docs/MEMORY.md`](docs/MEMORY.md)。
+| 命名空间 | 方法列表 |
+| --- | --- |
+| 系统 | `ping` |
+| 实例 | `instance.create`、`instance.list`、`instance.info`、`instance.destroy` |
+| 活跃页面 | `page.navigate`、`page.evaluate`、`page.query`、`page.click`、`page.type`、`page.scroll`、`page.wait_for` |
+| 标签页 | `tab.list`、`tab.create`、`tab.info`、`tab.activate`、`tab.close`、`tab.navigate`、`tab.evaluate`、`tab.query`、`tab.click`、`tab.type`、`tab.scroll`、`tab.wait_for` |
+| 状态 | `state.export`、`state.save`、`state.import` |
+| 网络与请求 | `network.set_rules`、`network.get_rules`、`network.captured`、`network.wait_for_response`、`network.stats`、`network.clear_cache`、`http.request` |
+| 调试（`--features debug`） | `debug.diagnostics`、`tab.diagnostics` |
 
-## 构建与测试
+### MCP 工具列表（`chromia-mcp`）
 
-双特性验证（默认配置 + `--features debug`，Rust 2024 Edition，默认启用 V8 158 启动快照）全量离线测试矩阵已全部通过（`1,341+` 项通过，`0` 条 clippy/rustdoc 警告，`crates/chromia/src/` 下 `0` 个 `.js` 文件）：
+| 工具名 | 必填参数 | 主要可选参数 | 功能说明 |
+| --- | --- | --- | --- |
+| `fetch_page` | `url` | `profile`、`format`（`text` \| `html`） | 渲染目标 URL，返回可见文本或 HTML 以及 `ChallengeVerdict`。 |
+| `evaluate` | `js` | `url`、`profile`、`await_promise`、`timeout_ms` | 在当前页面执行 JS（支持先导航及等待 Promise 解析）。 |
+| `check_protection` | `url` | `profile` | 返回页面 `verdict`、`is_challenge`、`rendered_bytes` 与 `title`。 |
+| `click` | `selector` | `url`、`profile`、`button`、`click_count`、`humanize`、`timeout_ms` | 使用原生 Σ-Λ 鼠标轨迹点击元素（`isTrusted === true`）。 |
+| `type` | `selector`、`text` | `url`、`profile`、`clear`、`press_enter`、`humanize`、`wpm`、`timeout_ms` | 按原生击键节奏向可编辑元素输入文本（上限 `64 KiB`）。 |
+| `scroll` | *（无）* | `url`、`profile`、`selector`、`delta_x`、`delta_y`、`to_top`、`to_bottom`、`humanize` | 使用惯性曲线滚轮/滚动事件滚动窗口或容器。 |
+| `wait_for` | *（至少指定一项条件）* | `url`、`profile`、`selector`、`function`、`network_idle_ms`、`network_idle_max_inflight`、`timeout_ms` | 等待 CSS 选择器、JS 断言或网络静默窗口达成。 |
+
+### Python SDK 接口概览（`chromia`）
+
+- **核心类**：同步接口 `Browser`、`Tab`、`TabInfo`、`Page`、`Profile`、`Verdict`，以及基于 `run_in_executor` 的异步接口 `AsyncBrowser`、`AsyncTab`、`AsyncPage`。
+- **类型化异常**：`ChromiaError`（继承自 `RuntimeError`），下设 `NavigationTimeoutError`、`EvaluateTimeoutError`、`WaitTimeoutError`、`ElementNotFoundError` 与 `TabNotFoundError`，异常消息自动清理内嵌代理凭据。
+
+## 构建前置条件与测试
+
+- **工具链**：Rust **1.91+**（MSRV，Rust **2024** edition）。
+- **系统依赖**：
+  - C/C++ 编译器（`clang` 或 `gcc`）、`cmake` 以及 `libclang`/LLVM 头文件（供 `boring-sys2` / `bindgen` 编译）。
+  - **Linux**：需安装 `libfontconfig1-dev` 与 `libfreetype6-dev`（供 `skia-safe` 链接；macOS 使用 CoreText，Windows 使用 DirectWrite）。
+  - **可选（`--features webgl-render`）**：需安装 `OSMesa`（Debian/Ubuntu 为 `libosmesa6-dev`）。
+  - **首次构建联网**：默认构建会下载约 130 MB 的 V8 预编译静态库，后续构建可离线运行。
+- **线程栈与单线程测试**：`.cargo/config.toml` 配置了 `RUST_MIN_STACK=67108864`（64 MiB）以匹配 Chrome 渲染线程的 V8 栈空间。由于 V8 Isolate 按线程绑定，运行测试需指定单线程：
 
 ```bash
-# V8 Isolate 绑定线程，运行 Cargo 测试时请始终附带 --test-threads=1
+cargo build --workspace
 cargo test --workspace -- --test-threads=1
-cargo test -p chromia -p chromia_server --features debug -- --test-threads=1
-cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy -p chromia -p chromia_server --all-targets --features debug -- -D warnings
+cargo clippy --all-targets --workspace -- -D warnings
 cargo fmt --all -- --check
 ```
 
-## 文档导航
+- **Python Wheel 构建说明（`crates/chromia_py`）**：`chromia_py` 会将 V8 链接为 `-shared` 共享库（`cdylib`）。macOS 与 Windows 可直接链接预编译 V8；在 Linux ELF 目标上，预编译 V8 的 local-exec TLS 模型无法直接链接进共享库，需设置 `V8_FROM_SOURCE=1` 并配备 `clang` 与 `cmake` 从源码构建 V8（详见 [`.github/workflows/python.yml`](.github/workflows/python.yml)）。
 
-| 文档 | 说明 |
-|---|---|
-| [`docs/getting-started-rust.md`](docs/getting-started-rust.md) | Rust 快速上手、页面导航、裁决结果与 `PagePool` |
-| [`docs/getting-started-python.md`](docs/getting-started-python.md) | Python 绑定（`Browser`/`Page`/`Profile`/`Verdict`） |
-| [`crates/chromia_server/README.md`](crates/chromia_server/README.md) | REST API、WebSocket JSON-RPC 与 `--features debug` 调试台 |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 引擎内部架构与模块说明 |
-| [`docs/STEALTH.md`](docs/STEALTH.md) | `StealthProfile` 字段定义、YAML/JSON 加载与一致性校验 |
-| [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) | 环境变量、超时、CSP 与运行参数调优 |
-| [`docs/guides/PROFILES.md`](docs/guides/PROFILES.md) | 内置浏览器预设与自定义身份配置 |
-| [`docs/guides/CHALLENGES.md`](docs/guides/CHALLENGES.md) | `ChallengeVerdict` 语义与 `ChallengeSolver` 扩展接口 |
-| [`docs/guides/CDP.md`](docs/guides/CDP.md) | Puppeteer / Playwright 兼容 CDP 服务指南 |
-| [`docs/BENCHMARK.md`](docs/BENCHMARK.md) 与 [`docs/MEMORY.md`](docs/MEMORY.md) | 上游历史语料库通过率与内存占用基准 |
+## 使用范围与伦理边界
 
-## 项目来源、致谢与引用
+在提交 Issue 或 PR 前请先阅读 [`SCOPE.md`](SCOPE.md)。Chromia 定位于网页归档、无障碍支持、AI Agent、安全研究与经授权的防御性测试。**本仓库不内置任何针对特定反爬厂商的挑战求解器**——`Page::navigate` 默认注册空的求解器集合，同时通过 `ChallengeSolver` trait（`Page::navigate_with_solvers`）为嵌入方保留扩展点。
 
-Chromia 基于并深度扩展了 Yury Fedoseev 创建的开源 Rust 浏览器引擎 [`yfedoseev/browser_oxide`](https://github.com/yfedoseev/browser_oxide)（采用 **MIT OR Apache-2.0** 双许可），在其基础上演进为零 JS 的 100% 原生 Rust/V8 WebIDL 引擎（509 个全功能原生接口 + 401 个表驱动表面构造器，100% Chrome 148 差分覆盖）、原生 V8 iframe 隔离域、支持单飞合并的并行异步 HTTP/2 动态脚本加载、完整多标签 `BrowserContext`（共享 `localStorage`/`StorageEvent`、`IndexedDB`、`BroadcastChannel`、`window.open`/`WindowProxy`）、Chrome 160 全栈一致性对齐、`FsProfileStore` 持久化环境、贝叶斯指纹生成器、多实例代理与 GeoIP 自动对齐，以及 `chromia-server` REST/WebSocket 控制平面与嵌入式 Debug Web Inspector。
+## 引用与致谢
 
-如果在科研或项目中使用了 Chromia，请同时引用以下两个项目：
+Chromia 在上游 [`browser_oxide`](https://github.com/yfedoseev/browser_oxide) 引擎的基础上持续演进与扩展。若你在科研或工程出版物中使用了 Chromia，请同时引用两个项目：
 
 ```bibtex
 @software{chromia,
-  title  = {Chromia: A Rust-Native Stealth Headless Browser Engine with Native V8 WebIDL, Persistent Fingerprint Profiles, and Control Plane},
+  title  = {Chromia: Stealth Headless Browser Engine, Multi-Instance Control Plane, and AI Agent Runtime in Rust},
   author = {Ivory},
   year   = {2026},
   url    = {https://github.com/tiwe0/Chromia}
@@ -289,9 +336,9 @@ Chromia 基于并深度扩展了 Yury Fedoseev 创建的开源 Rust 浏览器引
 
 ## 开源许可
 
-本项目采用以下任一许可协议（可任选其一）：
+本项目采用双许可协议，你可任选其一：
 
-- Apache License, Version 2.0（[LICENSE-APACHE](LICENSE-APACHE)）
-- MIT License（[LICENSE-MIT](LICENSE-MIT)）
+- **Apache License, Version 2.0**（[`LICENSE-APACHE`](LICENSE-APACHE)）
+- **MIT License**（[`LICENSE-MIT`](LICENSE-MIT)）
 
-请自觉遵守目标网站的服务条款、`robots.txt` 规范及请求频率限制。
+启用可选的 `blocker` 特性后会引入 Brave 的 `adblock` crate（MPL-2.0 文件级著佐权协议，默认关闭）。
