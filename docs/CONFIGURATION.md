@@ -37,7 +37,6 @@ override it.
 | `CHROMIA_CSP_BYPASS` | If set, parse + report CSP but do not enforce it (useful for A/B-ing CSP effects). |
 | `CHROMIA_BLOCKER` / `CHROMIA_BLOCKER_RULES` | Enable the optional ad/tracker blocker (the `blocker` feature) and point it at a rules file. |
 | `CHROMIA_BEHAVIOR_SEED` | Seed the humanized-behavior engine for deterministic mouse/key timing (reproducible runs). |
-| `CHROMIA_INIT_JS` | Path to a JS file injected **before** the page's own scripts (pre-app instrumentation/diagnostics). |
 
 ## Session, cookie & state sharing
 

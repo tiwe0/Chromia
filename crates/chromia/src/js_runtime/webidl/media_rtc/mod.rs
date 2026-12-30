@@ -24,6 +24,7 @@ mod media_devices;
 mod media_recorder;
 mod media_session;
 mod media_source;
+mod media_source_registry;
 mod media_stream;
 mod media_stream_track;
 mod rtc_data_channel;
@@ -34,6 +35,18 @@ mod rtc_peer_members;
 mod rtc_rtp;
 mod rtc_transports;
 mod shared;
+mod source_buffer;
+mod source_buffer_list;
+
+pub use media_source::{
+    attach_media_source_to_element, attached_media_source_duration,
+    detach_media_source_from_element,
+};
+pub use media_source_registry::{
+    MediaSourceUrlRegistry, lookup_media_source_url, register_media_source_url,
+    revoke_media_source_url,
+};
+pub(crate) use shared::is_media_type_supported;
 
 use deno_core::v8;
 
@@ -251,6 +264,7 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
 /// Clear cached realm singletons (`FontFaceSet`, `MediaDevices`, `MediaSession`,
 /// `MediaCapabilities`) and re-sync Navigator accessors on warm page reuse.
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
+    media_source_registry::reset_for_reuse(scope);
     let global = scope.get_current_context().global(scope);
     delete_private(scope, global, font_face_set::PRIV_REALM_FONTS);
     delete_private(scope, global, media_devices::PRIV_NAV_MEDIA_DEVICES);

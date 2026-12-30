@@ -1,18 +1,28 @@
-//! Native V8 Media Source Extensions (`InterfaceId 203..=206`,
-//! `[Exposed=(Window,Worker)]`): `MediaSource`, `MediaSourceHandle`,
-//! `SourceBuffer`, and `SourceBufferList`.
+//! Native V8 Media Source Extensions `MediaSource` (`203`),
+//! `MediaSourceHandle` (`204`), and W3C MSE attachment/detachment lifecycle
+//! (`[Exposed=(Window,Worker)]`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use deno_core::v8;
 
+use super::media_source_registry::{
+    MediaSourceUrlRegistry, dispatch_trusted_event, schedule_mse_macrotask,
+};
 use super::shared::{get_event_handler, is_media_type_supported, set_event_handler};
+use super::source_buffer::{new_source_buffer, sb_mark_removed_and_abort};
+use super::source_buffer_list::{
+    new_source_buffer_list, sbl_any_updating, sbl_clear_all_buffers, sbl_contains_buffer,
+    sbl_push_buffer, sbl_remove_buffer,
+};
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, get_private, make_array_iterator, require_construct_call, set_private,
+    InterfaceBuilder, delete_private, get_private, require_construct_call, set_private,
     throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+
+const PRIV_MEDIA_ATTACHED_MS: &str = "__bo_media_attached_ms__";
 
 const PRIV_MS_SBL: &str = "__bo_ms_source_buffers__";
 const PRIV_MS_ASBL: &str = "__bo_ms_active_buffers__";
@@ -20,43 +30,251 @@ const PRIV_MS_ONOPEN: &str = "__bo_ms_onopen__";
 const PRIV_MS_ONENDED: &str = "__bo_ms_onended__";
 const PRIV_MS_ONCLOSE: &str = "__bo_ms_onclose__";
 
-const PRIV_SB_ONUPDATESTART: &str = "__bo_sb_onupdatestart__";
-const PRIV_SB_ONUPDATE: &str = "__bo_sb_onupdate__";
-const PRIV_SB_ONUPDATEEND: &str = "__bo_sb_onupdateend__";
-const PRIV_SB_ONERROR: &str = "__bo_sb_onerror__";
-const PRIV_SB_ONABORT: &str = "__bo_sb_onabort__";
-
-const PRIV_SBL_ITEMS: &str = "__bo_sbl_items__";
-const PRIV_SBL_ONADD: &str = "__bo_sbl_onadd__";
-const PRIV_SBL_ONREMOVE: &str = "__bo_sbl_onremove__";
-
 struct MediaSourceState {
     ready_state: &'static str,
     duration: f64,
+    attached_media_node_id: Option<u32>,
+    live_seekable_range: Option<(f64, f64)>,
+    generation: u64,
 }
 
-struct SourceBufferState {
-    mode: &'static str,
-    updating: bool,
-    timestamp_offset: f64,
-    append_window_start: f64,
-    append_window_end: f64,
-}
-
-struct SourceBufferListState;
-
-fn new_source_buffer_list<'s>(
+fn ensure_ms_sbl<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    ms_obj: v8::Local<v8::Object>,
+    priv_key: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let obj =
-        WebIdlStore::new_instance(scope, InterfaceId::SourceBufferList, SourceBufferListState)?;
-    let arr = v8::Array::new(scope, 0);
-    set_private(scope, obj, PRIV_SBL_ITEMS, arr.into());
-    Some(obj)
+    if let Some(v) = get_private(scope, ms_obj, priv_key)
+        && let Ok(obj) = v8::Local::<v8::Object>::try_from(v)
+    {
+        return Some(obj);
+    }
+    let sbl = new_source_buffer_list(scope)?;
+    set_private(scope, ms_obj, priv_key, sbl.into());
+    Some(sbl)
 }
 
 // ============================================================================
-// MediaSource
+// MSE Attachment Lifecycle (W3C MSE §2.4.1–§2.4.2)
+// ============================================================================
+
+fn ms_open_macrotask_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    let Ok(payload) = v8::Local::<v8::Array>::try_from(args.data()) else {
+        return;
+    };
+    let Some(ms_obj) = payload
+        .get_index(scope, 0)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    else {
+        return;
+    };
+    let expected_gen = payload
+        .get_index(scope, 1)
+        .and_then(|v| v.number_value(scope))
+        .unwrap_or(-1.0) as u64;
+    let Some(rc) =
+        WebIdlStore::clone_rc::<MediaSourceState>(scope, ms_obj.into(), InterfaceId::MediaSource)
+    else {
+        return;
+    };
+    {
+        let mut st = rc.borrow_mut();
+        if st.generation != expected_gen || st.attached_media_node_id.is_none() {
+            return;
+        }
+        if st.ready_state == "closed" {
+            st.ready_state = "open";
+        }
+    }
+    dispatch_trusted_event(scope, ms_obj, "sourceopen");
+}
+
+fn ms_event_macrotask_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    let Ok(payload) = v8::Local::<v8::Array>::try_from(args.data()) else {
+        return;
+    };
+    let Some(ms_obj) = payload
+        .get_index(scope, 0)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    else {
+        return;
+    };
+    let Some(ev_type) = payload
+        .get_index(scope, 1)
+        .filter(|v| v.is_string())
+        .map(|v| v.to_rust_string_lossy(scope))
+    else {
+        return;
+    };
+    let expected_gen = payload
+        .get_index(scope, 2)
+        .and_then(|v| v.number_value(scope))
+        .unwrap_or(-1.0) as u64;
+    // Only session-scoped events (`sourceopen`, `sourceended`) require matching
+    // `generation`; `sourceclose` records teardown of a completed session even
+    // if the element immediately re-attaches in the same JS turn.
+    if ev_type != "sourceclose" {
+        let still_valid = WebIdlStore::clone_rc::<MediaSourceState>(
+            scope,
+            ms_obj.into(),
+            InterfaceId::MediaSource,
+        )
+        .is_some_and(|rc| rc.borrow().generation == expected_gen);
+        if !still_valid {
+            return;
+        }
+    }
+    dispatch_trusted_event(scope, ms_obj, &ev_type);
+}
+
+fn queue_ms_event(
+    scope: &mut v8::PinScope,
+    ms_obj: v8::Local<v8::Object>,
+    event_type: &str,
+    generation: u64,
+) {
+    let payload = v8::Array::new(scope, 3);
+    payload.set_index(scope, 0, ms_obj.into());
+    if let Some(ev_str) = v8_str(scope, event_type) {
+        payload.set_index(scope, 1, ev_str.into());
+        let gen_val = v8::Number::new(scope, generation as f64);
+        payload.set_index(scope, 2, gen_val.into());
+        schedule_mse_macrotask(scope, ms_event_macrotask_cb, payload.into());
+    }
+}
+
+/// Attach `ms_obj` to `media_el` (`media_node_id`), respecting W3C MSE
+/// single-attachment (returns `false` without mutating `ms_obj` if already
+/// attached to another media element or not `"closed"`).
+pub fn attach_media_source_to_element(
+    scope: &mut v8::PinScope,
+    media_el: v8::Local<v8::Object>,
+    media_node_id: u32,
+    ms_obj: v8::Local<v8::Object>,
+) -> bool {
+    let Some(rc) =
+        WebIdlStore::clone_rc::<MediaSourceState>(scope, ms_obj.into(), InterfaceId::MediaSource)
+    else {
+        return false;
+    };
+    let generation = {
+        let mut st = rc.borrow_mut();
+        if st.attached_media_node_id.is_some() || st.ready_state != "closed" {
+            return false;
+        }
+        st.attached_media_node_id = Some(media_node_id);
+        st.generation = st.generation.wrapping_add(1);
+        st.generation
+    };
+    set_private(scope, media_el, PRIV_MEDIA_ATTACHED_MS, ms_obj.into());
+
+    let payload = v8::Array::new(scope, 2);
+    payload.set_index(scope, 0, ms_obj.into());
+    let gen_val = v8::Number::new(scope, generation as f64);
+    payload.set_index(scope, 1, gen_val.into());
+    schedule_mse_macrotask(scope, ms_open_macrotask_cb, payload.into());
+    true
+}
+
+/// Detach any `MediaSource` currently attached to `media_el` (`media_node_id`):
+/// clears `sourceBuffers`/`activeSourceBuffers`, transitions `readyState` to
+/// `"closed"`, resets `duration` to `NaN`, and queues `"sourceclose"` if it had
+/// opened.
+pub fn detach_media_source_from_element(
+    scope: &mut v8::PinScope,
+    media_el: v8::Local<v8::Object>,
+    media_node_id: u32,
+) {
+    let Some(ms_obj) = get_private(scope, media_el, PRIV_MEDIA_ATTACHED_MS)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    else {
+        return;
+    };
+    delete_private(scope, media_el, PRIV_MEDIA_ATTACHED_MS);
+    let Some(rc) =
+        WebIdlStore::clone_rc::<MediaSourceState>(scope, ms_obj.into(), InterfaceId::MediaSource)
+    else {
+        return;
+    };
+    let (was_opened, generation) = {
+        let mut st = rc.borrow_mut();
+        if st.attached_media_node_id != Some(media_node_id) {
+            return;
+        }
+        let opened = st.ready_state != "closed";
+        st.ready_state = "closed";
+        st.duration = f64::NAN;
+        st.attached_media_node_id = None;
+        st.live_seekable_range = None;
+        st.generation = st.generation.wrapping_add(1);
+        (opened, st.generation)
+    };
+    if let Some(asbl) = get_private(scope, ms_obj, PRIV_MS_ASBL)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    {
+        sbl_clear_all_buffers(scope, asbl, false);
+    }
+    if let Some(sbl) = get_private(scope, ms_obj, PRIV_MS_SBL)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    {
+        sbl_clear_all_buffers(scope, sbl, true);
+    }
+    if was_opened {
+        queue_ms_event(scope, ms_obj, "sourceclose", generation);
+    }
+}
+
+/// Read the `duration` of the `MediaSource` attached to `media_el`, if any.
+pub fn attached_media_source_duration(
+    scope: &mut v8::PinScope,
+    media_el: v8::Local<v8::Object>,
+) -> Option<f64> {
+    let ms_obj = get_private(scope, media_el, PRIV_MEDIA_ATTACHED_MS)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())?;
+    WebIdlStore::clone_rc::<MediaSourceState>(scope, ms_obj.into(), InterfaceId::MediaSource)
+        .map(|rc| rc.borrow().duration)
+}
+
+/// Return `true` iff `ms_obj`'s `readyState` is `"open"`.
+pub(super) fn is_media_source_open(scope: &v8::PinScope, ms_obj: v8::Local<v8::Object>) -> bool {
+    WebIdlStore::clone_rc::<MediaSourceState>(scope, ms_obj.into(), InterfaceId::MediaSource)
+        .is_some_and(|rc| rc.borrow().ready_state == "open")
+}
+
+/// Ensure `ms_obj` is `"open"` (re-opening from `"ended"` and queueing
+/// `"sourceopen"` per W3C MSE §3.5.1 step 4). Returns `false` if `"closed"`.
+pub(super) fn reopen_if_ended(scope: &mut v8::PinScope, ms_obj: v8::Local<v8::Object>) -> bool {
+    let Some(rc) =
+        WebIdlStore::clone_rc::<MediaSourceState>(scope, ms_obj.into(), InterfaceId::MediaSource)
+    else {
+        return false;
+    };
+    let reopen_gen = {
+        let mut st = rc.borrow_mut();
+        match st.ready_state {
+            "open" => None,
+            "ended" => {
+                st.ready_state = "open";
+                Some(st.generation)
+            }
+            _ => return false,
+        }
+    };
+    if let Some(generation) = reopen_gen {
+        queue_ms_event(scope, ms_obj, "sourceopen", generation);
+    }
+    true
+}
+
+// ============================================================================
+// MediaSource WebIDL callbacks
 // ============================================================================
 
 fn ms_ctor<'s>(
@@ -71,14 +289,13 @@ fn ms_ctor<'s>(
     let st = Rc::new(RefCell::new(MediaSourceState {
         ready_state: "closed",
         duration: f64::NAN,
+        attached_media_node_id: None,
+        live_seekable_range: None,
+        generation: 0,
     }));
     WebIdlStore::wrap(scope, this, InterfaceId::MediaSource, st);
-    if let Some(sbl) = new_source_buffer_list(scope) {
-        set_private(scope, this, PRIV_MS_SBL, sbl.into());
-    }
-    if let Some(asbl) = new_source_buffer_list(scope) {
-        set_private(scope, this, PRIV_MS_ASBL, asbl.into());
-    }
+    let _ = ensure_ms_sbl(scope, this, PRIV_MS_SBL);
+    let _ = ensure_ms_sbl(scope, this, PRIV_MS_ASBL);
 }
 
 fn ms_is_type_supported<'s>(
@@ -112,14 +329,7 @@ fn ms_get_source_buffers<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_MS_SBL)
-        && v.is_object()
-    {
-        rv.set(v);
-        return;
-    }
-    if let Some(sbl) = new_source_buffer_list(scope) {
-        set_private(scope, args.this(), PRIV_MS_SBL, sbl.into());
+    if let Some(sbl) = ensure_ms_sbl(scope, args.this(), PRIV_MS_SBL) {
         rv.set(sbl.into());
     }
 }
@@ -129,15 +339,8 @@ fn ms_get_active_source_buffers<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(v) = get_private(scope, args.this(), PRIV_MS_ASBL)
-        && v.is_object()
-    {
-        rv.set(v);
-        return;
-    }
-    if let Some(sbl) = new_source_buffer_list(scope) {
-        set_private(scope, args.this(), PRIV_MS_ASBL, sbl.into());
-        rv.set(sbl.into());
+    if let Some(asbl) = ensure_ms_sbl(scope, args.this(), PRIV_MS_ASBL) {
+        rv.set(asbl.into());
     }
 }
 
@@ -188,29 +391,37 @@ fn ms_set_duration<'s>(
         );
         return;
     }
-    if let Some(rc) = WebIdlStore::clone_rc::<MediaSourceState>(
-        scope,
-        args.this().into(),
-        InterfaceId::MediaSource,
-    ) {
-        let mut st = rc.borrow_mut();
-        if st.ready_state != "open" {
-            drop(st);
-            throw_dom_exception(
-                scope,
-                "Failed to set the 'duration' property on 'MediaSource': The MediaSource's readyState is not 'open'.",
-                "InvalidStateError",
-            );
-            return;
-        }
-        st.duration = n;
+    let this = args.this();
+    let Some(rc) =
+        WebIdlStore::clone_rc::<MediaSourceState>(scope, this.into(), InterfaceId::MediaSource)
+    else {
+        return;
+    };
+    if rc.borrow().ready_state != "open" {
+        throw_dom_exception(
+            scope,
+            "Failed to set the 'duration' property on 'MediaSource': The MediaSource's readyState is not 'open'.",
+            "InvalidStateError",
+        );
+        return;
     }
+    if let Some(sbl) = ensure_ms_sbl(scope, this, PRIV_MS_SBL)
+        && sbl_any_updating(scope, sbl)
+    {
+        throw_dom_exception(
+            scope,
+            "Failed to set the 'duration' property on 'MediaSource': Updating attribute is true on one or more SourceBuffers.",
+            "InvalidStateError",
+        );
+        return;
+    }
+    rc.borrow_mut().duration = n;
 }
 
 fn ms_add_source_buffer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
+    mut rv: v8::ReturnValue,
 ) {
     if args.length() < 1 {
         throw_type_error(
@@ -219,11 +430,48 @@ fn ms_add_source_buffer<'s>(
         );
         return;
     }
-    throw_dom_exception(
-        scope,
-        "Failed to execute 'addSourceBuffer' on 'MediaSource': The MediaSource's readyState is not 'open'.",
-        "InvalidStateError",
-    );
+    let Some(mime) = to_rust_string(scope, args.get(0)) else {
+        return;
+    };
+    if mime.trim().is_empty() {
+        throw_type_error(
+            scope,
+            "Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided ('') is empty.",
+        );
+        return;
+    }
+    if !is_media_type_supported(&mime) {
+        throw_dom_exception(
+            scope,
+            &format!(
+                "Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided ('{mime}') is unsupported."
+            ),
+            "NotSupportedError",
+        );
+        return;
+    }
+    let this = args.this();
+    let is_open =
+        WebIdlStore::clone_rc::<MediaSourceState>(scope, this.into(), InterfaceId::MediaSource)
+            .is_some_and(|rc| rc.borrow().ready_state == "open");
+    if !is_open {
+        throw_dom_exception(
+            scope,
+            "Failed to execute 'addSourceBuffer' on 'MediaSource': The MediaSource's readyState is not 'open'.",
+            "InvalidStateError",
+        );
+        return;
+    }
+    let Some(sb) = new_source_buffer(scope, this, mime) else {
+        return;
+    };
+    if let Some(sbl) = ensure_ms_sbl(scope, this, PRIV_MS_SBL) {
+        sbl_push_buffer(scope, sbl, sb);
+    }
+    if let Some(asbl) = ensure_ms_sbl(scope, this, PRIV_MS_ASBL) {
+        sbl_push_buffer(scope, asbl, sb);
+    }
+    rv.set(sb.into());
 }
 
 fn ms_remove_source_buffer<'s>(
@@ -238,11 +486,34 @@ fn ms_remove_source_buffer<'s>(
         );
         return;
     }
-    throw_dom_exception(
-        scope,
-        "Failed to execute 'removeSourceBuffer' on 'MediaSource': The SourceBuffer provided is not contained in this MediaSource.",
-        "NotFoundError",
-    );
+    let arg = args.get(0);
+    if !WebIdlStore::is_instance(scope, arg, InterfaceId::SourceBuffer) {
+        throw_type_error(
+            scope,
+            "Failed to execute 'removeSourceBuffer' on 'MediaSource': parameter 1 is not of type 'SourceBuffer'.",
+        );
+        return;
+    }
+    let Ok(sb_obj) = v8::Local::<v8::Object>::try_from(arg) else {
+        return;
+    };
+    let this = args.this();
+    let Some(sbl) = ensure_ms_sbl(scope, this, PRIV_MS_SBL) else {
+        return;
+    };
+    if !sbl_contains_buffer(scope, sbl, sb_obj) {
+        throw_dom_exception(
+            scope,
+            "Failed to execute 'removeSourceBuffer' on 'MediaSource': The SourceBuffer provided is not contained in this MediaSource.",
+            "NotFoundError",
+        );
+        return;
+    }
+    sb_mark_removed_and_abort(scope, sb_obj);
+    if let Some(asbl) = ensure_ms_sbl(scope, this, PRIV_MS_ASBL) {
+        sbl_remove_buffer(scope, asbl, sb_obj);
+    }
+    sbl_remove_buffer(scope, sbl, sb_obj);
 }
 
 fn ms_end_of_stream<'s>(
@@ -250,19 +521,50 @@ fn ms_end_of_stream<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let closed = WebIdlStore::clone_rc::<MediaSourceState>(
-        scope,
-        args.this().into(),
-        InterfaceId::MediaSource,
-    )
-    .is_none_or(|rc| rc.borrow().ready_state != "open");
-    if closed {
+    if args.length() >= 1 && !args.get(0).is_undefined() {
+        let Some(err_str) = to_rust_string(scope, args.get(0)) else {
+            return;
+        };
+        if err_str != "network" && err_str != "decode" {
+            throw_type_error(
+                scope,
+                &format!(
+                    "Failed to execute 'endOfStream' on 'MediaSource': The provided value '{err_str}' is not a valid enum value of type EndOfStreamError."
+                ),
+            );
+            return;
+        }
+    }
+    let this = args.this();
+    let Some(rc) =
+        WebIdlStore::clone_rc::<MediaSourceState>(scope, this.into(), InterfaceId::MediaSource)
+    else {
+        return;
+    };
+    if rc.borrow().ready_state != "open" {
         throw_dom_exception(
             scope,
             "Failed to execute 'endOfStream' on 'MediaSource': The MediaSource's readyState is not 'open'.",
             "InvalidStateError",
         );
+        return;
     }
+    if let Some(sbl) = ensure_ms_sbl(scope, this, PRIV_MS_SBL)
+        && sbl_any_updating(scope, sbl)
+    {
+        throw_dom_exception(
+            scope,
+            "Failed to execute 'endOfStream' on 'MediaSource': The MediaSource's updating attribute is true on one or more of its SourceBuffers.",
+            "InvalidStateError",
+        );
+        return;
+    }
+    let generation = {
+        let mut st = rc.borrow_mut();
+        st.ready_state = "ended";
+        st.generation
+    };
+    queue_ms_event(scope, this, "sourceended", generation);
 }
 
 fn ms_set_live_range<'s>(
@@ -280,23 +582,70 @@ fn ms_set_live_range<'s>(
         );
         return;
     }
-    throw_dom_exception(
+    let Some(start) = args.get(0).number_value(scope) else {
+        return;
+    };
+    let Some(end) = args.get(1).number_value(scope) else {
+        return;
+    };
+    if !start.is_finite() || !end.is_finite() {
+        throw_type_error(
+            scope,
+            "Failed to execute 'setLiveSeekableRange' on 'MediaSource': The provided double value is non-finite.",
+        );
+        return;
+    }
+    let Some(rc) = WebIdlStore::clone_rc::<MediaSourceState>(
         scope,
-        "Failed to execute 'setLiveSeekableRange' on 'MediaSource': The MediaSource's readyState is not 'open'.",
-        "InvalidStateError",
-    );
+        args.this().into(),
+        InterfaceId::MediaSource,
+    ) else {
+        return;
+    };
+    let mut st = rc.borrow_mut();
+    if st.ready_state != "open" {
+        drop(st);
+        throw_dom_exception(
+            scope,
+            "Failed to execute 'setLiveSeekableRange' on 'MediaSource': The MediaSource's readyState is not 'open'.",
+            "InvalidStateError",
+        );
+        return;
+    }
+    if start < 0.0 || start > end {
+        drop(st);
+        throw_type_error(
+            scope,
+            "Failed to execute 'setLiveSeekableRange' on 'MediaSource': The start value must be non-negative and less than or equal to end.",
+        );
+        return;
+    }
+    st.live_seekable_range = Some((start, end));
 }
 
 fn ms_clear_live_range<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    throw_dom_exception(
+    let Some(rc) = WebIdlStore::clone_rc::<MediaSourceState>(
         scope,
-        "Failed to execute 'clearLiveSeekableRange' on 'MediaSource': The MediaSource's readyState is not 'open'.",
-        "InvalidStateError",
-    );
+        args.this().into(),
+        InterfaceId::MediaSource,
+    ) else {
+        return;
+    };
+    let mut st = rc.borrow_mut();
+    if st.ready_state != "open" {
+        drop(st);
+        throw_dom_exception(
+            scope,
+            "Failed to execute 'clearLiveSeekableRange' on 'MediaSource': The MediaSource's readyState is not 'open'.",
+            "InvalidStateError",
+        );
+        return;
+    }
+    st.live_seekable_range = None;
 }
 
 fn ms_get_onopen<'s>(
@@ -342,259 +691,13 @@ fn ms_set_onclose<'s>(
     set_event_handler(scope, args.this(), PRIV_MS_ONCLOSE, args.get(0));
 }
 
-// ============================================================================
-// SourceBuffer & SourceBufferList
-// ============================================================================
-
-fn sb_get_mode<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let m = WebIdlStore::clone_rc::<SourceBufferState>(
-        scope,
-        args.this().into(),
-        InterfaceId::SourceBuffer,
-    )
-    .map(|rc| rc.borrow().mode)
-    .unwrap_or("segments");
-    if let Some(s) = v8_str(scope, m) {
-        rv.set(s.into());
-    }
-}
-fn sb_set_mode<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Some(s) = to_rust_string(scope, args.get(0)) else {
-        return;
-    };
-    let mode = match s.as_str() {
-        "segments" => "segments",
-        "sequence" => "sequence",
-        _ => return,
-    };
-    if let Some(rc) = WebIdlStore::clone_rc::<SourceBufferState>(
-        scope,
-        args.this().into(),
-        InterfaceId::SourceBuffer,
-    ) {
-        rc.borrow_mut().mode = mode;
-    }
-}
-fn sb_get_updating<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let u = WebIdlStore::clone_rc::<SourceBufferState>(
-        scope,
-        args.this().into(),
-        InterfaceId::SourceBuffer,
-    )
-    .is_some_and(|rc| rc.borrow().updating);
-    rv.set_bool(u);
-}
-fn sb_get_buffered<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    if let Some(tr) = super::media_recorder::new_empty_time_ranges(scope) {
-        rv.set(tr.into());
-    } else {
-        rv.set_null();
-    }
-}
-fn sb_get_ts_offset<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let v = WebIdlStore::clone_rc::<SourceBufferState>(
-        scope,
-        args.this().into(),
-        InterfaceId::SourceBuffer,
-    )
-    .map(|rc| rc.borrow().timestamp_offset)
-    .unwrap_or(0.0);
-    rv.set_double(v);
-}
-fn sb_set_ts_offset<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    if let Some(n) = args.get(0).number_value(scope)
-        && let Some(rc) = WebIdlStore::clone_rc::<SourceBufferState>(
-            scope,
-            args.this().into(),
-            InterfaceId::SourceBuffer,
-        )
-    {
-        rc.borrow_mut().timestamp_offset = n;
-    }
-}
-fn sb_get_aw_start<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let v = WebIdlStore::clone_rc::<SourceBufferState>(
-        scope,
-        args.this().into(),
-        InterfaceId::SourceBuffer,
-    )
-    .map(|rc| rc.borrow().append_window_start)
-    .unwrap_or(0.0);
-    rv.set_double(v);
-}
-fn sb_set_aw_start<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    if let Some(n) = args.get(0).number_value(scope)
-        && let Some(rc) = WebIdlStore::clone_rc::<SourceBufferState>(
-            scope,
-            args.this().into(),
-            InterfaceId::SourceBuffer,
-        )
-    {
-        rc.borrow_mut().append_window_start = n;
-    }
-}
-fn sb_get_aw_end<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let v = WebIdlStore::clone_rc::<SourceBufferState>(
-        scope,
-        args.this().into(),
-        InterfaceId::SourceBuffer,
-    )
-    .map(|rc| rc.borrow().append_window_end)
-    .unwrap_or(f64::INFINITY);
-    rv.set_double(v);
-}
-fn sb_set_aw_end<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    if let Some(n) = args.get(0).number_value(scope)
-        && let Some(rc) = WebIdlStore::clone_rc::<SourceBufferState>(
-            scope,
-            args.this().into(),
-            InterfaceId::SourceBuffer,
-        )
-    {
-        rc.borrow_mut().append_window_end = n;
-    }
-}
-fn sb_noop<'s>(
-    _scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-}
-
-macro_rules! priv_eh_pair {
-    ($g:ident, $s:ident, $k:expr) => {
-        fn $g<'s>(
-            scope: &mut v8::PinScope<'s, '_>,
-            args: v8::FunctionCallbackArguments<'s>,
-            mut rv: v8::ReturnValue,
-        ) {
-            rv.set(get_event_handler(scope, args.this(), $k));
-        }
-        fn $s<'s>(
-            scope: &mut v8::PinScope<'s, '_>,
-            args: v8::FunctionCallbackArguments<'s>,
-            _rv: v8::ReturnValue,
-        ) {
-            set_event_handler(scope, args.this(), $k, args.get(0));
-        }
-    };
-}
-
-priv_eh_pair!(
-    sb_get_onupdatestart,
-    sb_set_onupdatestart,
-    PRIV_SB_ONUPDATESTART
-);
-priv_eh_pair!(sb_get_onupdate, sb_set_onupdate, PRIV_SB_ONUPDATE);
-priv_eh_pair!(sb_get_onupdateend, sb_set_onupdateend, PRIV_SB_ONUPDATEEND);
-priv_eh_pair!(sb_get_onerror, sb_set_onerror, PRIV_SB_ONERROR);
-priv_eh_pair!(sb_get_onabort, sb_set_onabort, PRIV_SB_ONABORT);
-priv_eh_pair!(sbl_get_onadd, sbl_set_onadd, PRIV_SBL_ONADD);
-priv_eh_pair!(sbl_get_onremove, sbl_set_onremove, PRIV_SBL_ONREMOVE);
-
-fn sbl_get_length<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let len = get_private(scope, args.this(), PRIV_SBL_ITEMS)
-        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-        .map_or(0, |a| a.length());
-    rv.set_uint32(len);
-}
-
-fn sbl_iter<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let mut elems = Vec::new();
-    if let Some(arr) = get_private(scope, args.this(), PRIV_SBL_ITEMS)
-        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-    {
-        for i in 0..arr.length() {
-            if let Some(e) = arr.get_index(scope, i) {
-                elems.push(e);
-            }
-        }
-    }
-    if let Some(iter) = make_array_iterator(scope, &elems) {
-        rv.set(iter);
-    }
-}
-
 /// Register `MediaSource`, `MediaSourceHandle`, `SourceBuffer`, and
 /// `SourceBufferList` (`[Exposed=(Window,Worker)]`).
 pub(super) fn install(scope: &mut v8::PinScope) {
+    MediaSourceUrlRegistry::ensure(scope);
     InterfaceBuilder::illegal_constructor(scope, InterfaceId::MediaSourceHandle).finish();
-
-    InterfaceBuilder::illegal_constructor(scope, InterfaceId::SourceBuffer)
-        .inherit(InterfaceId::EventTarget)
-        .getter_setter("mode", sb_get_mode, sb_set_mode)
-        .getter("updating", sb_get_updating)
-        .getter("buffered", sb_get_buffered)
-        .getter_setter("timestampOffset", sb_get_ts_offset, sb_set_ts_offset)
-        .getter_setter("appendWindowStart", sb_get_aw_start, sb_set_aw_start)
-        .getter_setter("appendWindowEnd", sb_get_aw_end, sb_set_aw_end)
-        .getter_setter("onupdatestart", sb_get_onupdatestart, sb_set_onupdatestart)
-        .getter_setter("onupdate", sb_get_onupdate, sb_set_onupdate)
-        .getter_setter("onupdateend", sb_get_onupdateend, sb_set_onupdateend)
-        .getter_setter("onerror", sb_get_onerror, sb_set_onerror)
-        .getter_setter("onabort", sb_get_onabort, sb_set_onabort)
-        .method("abort", sb_noop, 0)
-        .method("appendBuffer", sb_noop, 1)
-        .method("changeType", sb_noop, 1)
-        .method("remove", sb_noop, 2)
-        .finish();
-
-    let sym_iter = v8::Symbol::get_iterator(scope);
-    InterfaceBuilder::illegal_constructor(scope, InterfaceId::SourceBufferList)
-        .inherit(InterfaceId::EventTarget)
-        .getter("length", sbl_get_length)
-        .getter_setter("onaddsourcebuffer", sbl_get_onadd, sbl_set_onadd)
-        .getter_setter("onremovesourcebuffer", sbl_get_onremove, sbl_set_onremove)
-        .symbol_method(sym_iter, "[Symbol.iterator]", sbl_iter, 0)
-        .finish();
+    super::source_buffer::install(scope);
+    super::source_buffer_list::install(scope);
 
     InterfaceBuilder::new(scope, InterfaceId::MediaSource, ms_ctor, 0)
         .inherit(InterfaceId::EventTarget)

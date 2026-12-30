@@ -18,6 +18,7 @@ use super::blob;
 use super::builder::{
     InterfaceBuilder, get_prop, require_construct_call, throw_type_error, to_rust_string, v8_str,
 };
+use super::media_rtc;
 use super::store::{InterfaceId, WebIdlStore};
 
 /// Isolate-scoped handle to `Deno.core.ops.{op_blob_register, op_blob_revoke}`
@@ -259,6 +260,19 @@ fn url_create_object_url<'s>(
     }
     let arg = args.get(0);
 
+    // W3C Media Source Extensions: `URL.createObjectURL(MediaSource)`.
+    if WebIdlStore::is_instance(scope, arg, InterfaceId::MediaSource)
+        && let Ok(ms_obj) = v8::Local::<v8::Object>::try_from(arg)
+    {
+        let origin = current_location_origin(scope);
+        let blob_url = format!("blob:{origin}/{}", random_uuid_v4());
+        media_rtc::register_media_source_url(scope, &blob_url, ms_obj);
+        if let Some(out) = v8_str(scope, &blob_url) {
+            rv.set(out.into());
+        }
+        return;
+    }
+
     // Primary path: native Wave 1 Blob / File read directly in Rust.
     let extracted = blob::blob_bytes_and_type(scope, arg).or_else(|| {
         // Fallback for any legacy JS Blob carrying `_data: Uint8Array`.
@@ -332,6 +346,7 @@ fn url_revoke_object_url<'s>(
     let Some(url_str) = to_rust_string(scope, args.get(0)) else {
         return;
     };
+    media_rtc::revoke_media_source_url(scope, &url_str);
     let rev_fn = scope
         .get_slot::<BlobOpsSlot>()
         .and_then(|s| s.revoke.as_ref())

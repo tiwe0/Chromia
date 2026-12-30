@@ -4,13 +4,20 @@
 //! out of `window_bootstrap.js` and keeps all playback/rVFC state as pure-POD
 //! structs inside [`MediaModuleState`] (zero `v8::Global` GC cycles).
 
+use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::reflect::resolve_reflected_url;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, ReflectAttr, delete_private, get_private, make_resolved_promise, set_private,
     throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
-use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom};
+use crate::js_runtime::webidl::dom::arena_ops::{
+    HTML_NS, child_node_ids, get_attr, has_attr, with_dom,
+};
 use crate::js_runtime::webidl::dom::try_node_id;
+use crate::js_runtime::webidl::media_rtc::{
+    attach_media_source_to_element, attached_media_source_duration,
+    detach_media_source_from_element, is_media_type_supported, lookup_media_source_url,
+};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 use std::collections::HashMap;
@@ -27,6 +34,7 @@ pub(super) struct MediaPlaybackState {
     pub volume: f64,
     pub muted: Option<bool>,
     pub preserves_pitch: bool,
+    pub current_src: String,
 }
 
 impl Default for MediaPlaybackState {
@@ -40,6 +48,7 @@ impl Default for MediaPlaybackState {
             volume: 1.0,
             muted: None,
             preserves_pitch: true,
+            current_src: String::new(),
         }
     }
 }
@@ -225,18 +234,142 @@ fn media_can_play_type<'s>(
     }
 }
 
+fn lookup_ms_for_url<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    raw_url: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(ms) = lookup_media_source_url(scope, trimmed) {
+        return Some(ms);
+    }
+    let resolved = resolve_reflected_url(scope, trimmed);
+    if resolved != trimmed {
+        return lookup_media_source_url(scope, &resolved);
+    }
+    None
+}
+
+/// WHATWG HTML §4.8.11.5 / W3C MSE §2.4.1 media resource selection for
+/// `HTMLMediaElement`: detaches any previously attached `MediaSource` and
+/// resolves `srcObject` → `src` attribute → child `<source>` elements.
+fn run_media_resource_selection(
+    scope: &mut v8::PinScope,
+    media_el: v8::Local<v8::Object>,
+    media_node_id: u32,
+) {
+    detach_media_source_from_element(scope, media_el, media_node_id);
+    with_media_state_mut(scope, |s| {
+        if let Some(entry) = s.elements.get_mut(&media_node_id) {
+            entry.current_src.clear();
+        }
+    });
+
+    // 1. `srcObject` takes precedence over `src` attribute and `<source>` children.
+    if let Some(src_obj) = get_private(scope, media_el, PRIV_MEDIA_SRC_OBJ)
+        && !src_obj.is_null_or_undefined()
+    {
+        if WebIdlStore::is_instance(scope, src_obj, InterfaceId::MediaSource)
+            && let Ok(ms_obj) = v8::Local::<v8::Object>::try_from(src_obj)
+        {
+            let _ = attach_media_source_to_element(scope, media_el, media_node_id, ms_obj);
+        }
+        return;
+    }
+
+    // 2. `src` content attribute (suppresses `<source>` fallback when present).
+    let attr_src = with_dom(scope, |dom| get_attr(dom, media_node_id, "src")).flatten();
+    if let Some(raw_src) = attr_src {
+        let trimmed = raw_src.trim();
+        if !trimmed.is_empty()
+            && let Some(ms_obj) = lookup_ms_for_url(scope, trimmed)
+        {
+            let _ = attach_media_source_to_element(scope, media_el, media_node_id, ms_obj);
+        }
+        return;
+    }
+
+    // 3. Direct child `<source>` elements in tree order.
+    let candidates: Vec<(String, Option<String>)> = with_dom(scope, |dom| {
+        let mut out = Vec::new();
+        for cid in child_node_ids(dom, media_node_id) {
+            if let Some(el) = dom.get(NodeId::from_raw(cid)).and_then(|n| n.as_element())
+                && matches!(el.name.ns.as_deref(), None | Some(HTML_NS))
+                && el.name.local.eq_ignore_ascii_case("source")
+                && let Some(src) = get_attr(dom, cid, "src")
+            {
+                let trimmed = src.trim().to_string();
+                if !trimmed.is_empty() {
+                    out.push((trimmed, get_attr(dom, cid, "type")));
+                }
+            }
+        }
+        out
+    })
+    .unwrap_or_default();
+
+    for (src, type_attr) in candidates {
+        if let Some(t) = type_attr.as_deref()
+            && !t.trim().is_empty()
+            && !is_media_type_supported(t)
+        {
+            continue;
+        }
+        if let Some(ms_obj) = lookup_ms_for_url(scope, &src)
+            && attach_media_source_to_element(scope, media_el, media_node_id, ms_obj)
+        {
+            let resolved = resolve_reflected_url(scope, &src);
+            with_media_state_mut(scope, |s| {
+                s.elements.entry(media_node_id).or_default().current_src = resolved;
+            });
+            break;
+        }
+    }
+}
+
+/// Hook invoked by `Element.setAttribute` / `removeAttribute` when the `"src"`
+/// attribute changes. Fast no-op for non-`HTMLMediaElement` nodes.
+pub(crate) fn notify_media_src_changed(
+    scope: &mut v8::PinScope,
+    el: v8::Local<v8::Object>,
+    node_id: u32,
+) {
+    if !WebIdlStore::is_instance(scope, el.into(), InterfaceId::HtmlMediaElement) {
+        return;
+    }
+    run_media_resource_selection(scope, el, node_id);
+}
+
 fn media_get_current_src<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let Some(id) = try_node_id(scope, args.this().into()) else {
+    let this = args.this();
+    let Some(id) = try_node_id(scope, this.into()) else {
         return;
     };
+    if get_private(scope, this, PRIV_MEDIA_SRC_OBJ).is_some_and(|v| !v.is_null_or_undefined()) {
+        if let Some(s) = v8_str(scope, "") {
+            rv.set(s.into());
+        }
+        return;
+    }
     let raw = with_dom(scope, |dom| get_attr(dom, id, "src"))
         .flatten()
         .unwrap_or_default();
-    let resolved = resolve_reflected_url(scope, &raw);
+    let resolved = if !raw.trim().is_empty() {
+        resolve_reflected_url(scope, &raw)
+    } else {
+        with_media_state(scope, |s| {
+            s.elements
+                .get(&id)
+                .map(|e| e.current_src.clone())
+                .unwrap_or_default()
+        })
+    };
     if let Some(s) = v8_str(scope, &resolved) {
         rv.set(s.into());
     }
@@ -263,14 +396,16 @@ fn media_set_src_object<'s>(
     _rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if try_node_id(scope, this.into()).is_none() {
+    let Some(id) = try_node_id(scope, this.into()) else {
         return;
-    }
+    };
     let val = args.get(0);
     if val.is_null_or_undefined() {
         delete_private(scope, this, PRIV_MEDIA_SRC_OBJ);
+        run_media_resource_selection(scope, this, id);
     } else if val.is_object() {
         set_private(scope, this, PRIV_MEDIA_SRC_OBJ, val);
+        run_media_resource_selection(scope, this, id);
     } else {
         throw_type_error(
             scope,
@@ -296,11 +431,12 @@ fn media_null<'s>(
 }
 
 fn media_get_duration<'s>(
-    _s: &mut v8::PinScope<'s, '_>,
-    _a: v8::FunctionCallbackArguments<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    rv.set_double(f64::NAN);
+    let d = attached_media_source_duration(scope, args.this()).unwrap_or(f64::NAN);
+    rv.set_double(d);
 }
 
 fn media_get_time_ranges<'s>(
@@ -577,7 +713,8 @@ fn media_load<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(id) = try_node_id(scope, args.this().into()) else {
+    let this = args.this();
+    let Some(id) = try_node_id(scope, this.into()) else {
         return;
     };
     with_media_state_mut(scope, |s| {
@@ -586,6 +723,7 @@ fn media_load<'s>(
         entry.ended = false;
         entry.current_time = 0.0;
     });
+    run_media_resource_selection(scope, this, id);
 }
 
 /// Register native `HTMLMediaElement` (`HTMLElement` subclass).

@@ -374,6 +374,7 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
 pub fn dispose_isolate_weak_slots(isolate: &mut v8::Isolate) {
     let _ = isolate.remove_slot::<observers::ObserverRegistry>();
     let _ = isolate.remove_slot::<dom::wrapper::DomWrapperCache>();
+    let _ = isolate.remove_slot::<media_rtc::MediaSourceUrlRegistry>();
     let _ = isolate.remove_slot::<store::WebIdlStore>();
 }
 

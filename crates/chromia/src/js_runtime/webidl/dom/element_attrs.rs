@@ -124,6 +124,9 @@ pub(crate) fn set_attribute_internal(
         old_val.as_deref(),
         Some(&value),
     );
+    if norm == "src" {
+        super::html_elements::notify_media_src_changed(scope, el, node_id);
+    }
 }
 
 /// Core namespaced attribute setter (`setAttributeNS`, namespaced `Attr.value`).
@@ -218,6 +221,9 @@ pub(crate) fn remove_attribute_internal(
         );
     }
     custom_elements::lifecycle::notify_attr_changed(scope, el, &norm, Some(&old_val), None);
+    if norm == "src" {
+        super::html_elements::notify_media_src_changed(scope, el, node_id);
+    }
     Some(old_val)
 }
 

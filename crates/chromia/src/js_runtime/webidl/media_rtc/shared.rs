@@ -195,7 +195,7 @@ pub(super) fn schedule_microtask(
 
 /// Chrome 148 MIME + codec support predicate shared by
 /// `MediaSource.isTypeSupported` and `MediaRecorder.isTypeSupported`.
-pub(super) fn is_media_type_supported(raw: &str) -> bool {
+pub(crate) fn is_media_type_supported(raw: &str) -> bool {
     const EXACT_OR_BASE: &[&str] = &[
         "video/mp4",
         "video/webm",

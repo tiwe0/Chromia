@@ -16,6 +16,7 @@ use crate::dom::NodeId;
 use crate::js_runtime::webidl::canvas;
 use deno_core::v8;
 
+pub(crate) use media::notify_media_src_changed;
 pub(crate) use script_link_dialog::{
     clear_script_force_async, is_script_async, mark_script_force_async,
 };
