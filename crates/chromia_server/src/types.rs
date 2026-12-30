@@ -1,7 +1,10 @@
 //! Versioned JSON request and response DTOs for REST and WebSocket endpoints.
 
 use crate::error::{ErrorDetail, redact_optional_proxy, redact_proxy_urls_in_text};
-use chromia::host::{InstanceInfo, PageSnapshot, TabInfo};
+use chromia::host::{
+    BandwidthSnapshot, CapturedExchange, InstanceInfo, NetworkRulesConfig, PageSnapshot,
+    ResourceType, TabInfo,
+};
 use chromia::net::geo_probe::GeoInfo;
 use chromia::profile_store::{PersistedState, ProfileConfig};
 use chromia::stealth::StealthProfile;
@@ -163,6 +166,12 @@ pub struct CreateInstanceApiRequest {
     pub initial_state: Option<PersistedState>,
     #[serde(default)]
     pub max_tabs: Option<usize>,
+    /// Optional initial network capture and policy ruleset (blocking + mock responses).
+    #[serde(default)]
+    pub network_rules: Option<NetworkRulesConfig>,
+    /// Shorthand resource types to block on launch (merged into `network_rules.policy.block_resource_types`).
+    #[serde(default)]
+    pub block_resource_types: Vec<ResourceType>,
 }
 
 /// API representation of a running browser instance (proxy credentials always redacted).
@@ -182,6 +191,9 @@ pub struct InstanceView {
     pub active_tab_id: Option<String>,
     #[serde(default)]
     pub tab_count: usize,
+    /// Cumulative network bandwidth and request counters for this instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth: Option<BandwidthSnapshot>,
     pub created_at: String,
 }
 
@@ -201,6 +213,7 @@ impl From<InstanceInfo> for InstanceView {
             verdict: info.verdict,
             active_tab_id: info.active_tab_id,
             tab_count: info.tab_count,
+            bandwidth: info.bandwidth,
             created_at: info.created_at,
         }
     }
@@ -417,6 +430,32 @@ pub struct DestroyInstanceResponse {
     pub destroyed: bool,
     pub instance_id: String,
     pub state_saved: bool,
+}
+
+/// Response body for `GET`/`PUT /api/v1/instances/{id}/network/rules` and WebSocket
+/// `network.get_rules` / `network.set_rules`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkRulesResponse {
+    pub instance_id: String,
+    pub rules: NetworkRulesConfig,
+}
+
+/// Response body for `GET /api/v1/instances/{id}/network/captured` and WebSocket
+/// `network.captured`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapturedResponsesList {
+    pub instance_id: String,
+    pub exchanges: Vec<CapturedExchange>,
+    pub total: usize,
+}
+
+/// Response body for `GET /api/v1/instances/{id}/network/stats` and WebSocket
+/// `network.stats`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetworkStatsResponse {
+    pub instance_id: String,
+    #[serde(flatten)]
+    pub stats: BandwidthSnapshot,
 }
 
 /// WebSocket JSON RPC request envelope.

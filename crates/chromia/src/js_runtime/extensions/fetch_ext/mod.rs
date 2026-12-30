@@ -14,12 +14,21 @@ pub use resource_async::{
 pub use sync_xhr::op_net_xhr_sync;
 
 use crate::js_runtime::state::DomState;
+use crate::net::intercept_hooks::{self, HookMeta};
+use crate::net::{PolicyDecision, ResourceType};
 use deno_core::OpState;
 use deno_core::op2;
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use url::Url;
+
+pub(super) fn tab_id_from_op_state(state: &OpState) -> Option<String> {
+    state
+        .try_borrow::<crate::tab_context::TabContextBinding>()
+        .map(|b| b.tab_id.clone())
+}
 
 /// Per-page sync-fetch chain ceiling. Without this, sites like
 /// delta.com and taobao.com cascade nested document.write(<script src>)
@@ -264,11 +273,13 @@ pub struct FetchResponse {
 #[op2(async(deferred))]
 #[serde]
 pub async fn op_fetch(
+    state: Rc<RefCell<OpState>>,
     #[string] url: String,
     #[string] method: String,
     #[serde] headers: HashMap<String, String>,
     #[string] body: String,
 ) -> Result<FetchResponse, deno_error::JsErrorBox> {
+    let tab_id = tab_id_from_op_state(&state.borrow());
     // CSP `connect-src` enforcement — `window.fetch()` and XHR both
     // route through this op. Real Chrome blocks fetches that violate
     // the active policy by returning a 0-status, opaque, network-error
@@ -360,14 +371,23 @@ pub async fn op_fetch(
     // origin context so the net layer can compute sec-fetch-site correctly.
     let mut extra_headers: Vec<(String, String)> = Vec::with_capacity(headers.len());
     let mut origin: Option<String> = None;
+    let mut req_type_hint: Option<String> = None;
     for (k, v) in headers.into_iter() {
         let lk = k.to_ascii_lowercase();
         if lk == "x-chromia-origin" {
             origin = Some(v);
             continue;
         }
+        if lk == "x-chromia-request-type" {
+            req_type_hint = Some(v);
+            continue;
+        }
         extra_headers.push((lk, v));
     }
+    let res_type = req_type_hint
+        .as_deref()
+        .and_then(ResourceType::from_hint)
+        .unwrap_or(ResourceType::Fetch);
 
     // Decode the body marker. Legacy callers that don't set a marker send
     // plain UTF-8 strings; we treat those as 's' by default.
@@ -382,11 +402,39 @@ pub async fn op_fetch(
         body.as_bytes().to_vec()
     };
 
-    // Use fetch-API-style headers (accept: */*, sec-fetch-dest: empty, no
-    // upgrade-insecure-requests) — this is a JS fetch() call, not a navigation.
-    // The nav-vs-fetch header distinction is observable, so a real fetch()
-    // must send fetch-style headers (not navigation headers) here.
     let method_upper = method.to_uppercase();
+    let has_body = matches!(method_upper.as_str(), "POST" | "PUT" | "PATCH")
+        || (!body_bytes.is_empty() && !matches!(method_upper.as_str(), "GET" | "HEAD"));
+    let body_opt = has_body.then_some(body_bytes.as_slice());
+
+    match intercept_hooks::check_policy(client, &method_upper, &url, res_type) {
+        PolicyDecision::Block => {
+            return Err(deno_error::JsErrorBox::generic(
+                "Failed to fetch: blocked by network policy",
+            ));
+        }
+        PolicyDecision::Mock(payload) => {
+            let mock_resp = intercept_hooks::response_from_mock(&url, payload);
+            intercept_hooks::record_mock_capture(
+                client,
+                tab_id.as_deref(),
+                &method_upper,
+                &url,
+                Some(&extra_headers),
+                body_opt,
+                &mock_resp,
+            );
+            return Ok(FetchResponse {
+                ok: mock_resp.ok(),
+                status: mock_resp.status,
+                status_text: mock_resp.status_text.clone(),
+                headers: mock_resp.headers.clone(),
+                body: mock_resp.text(),
+                url: mock_resp.url,
+            });
+        }
+        PolicyDecision::Allow => {}
+    }
 
     // Apply a 30-second hard timeout so hanging connections (e.g. a server
     // that black-holes requests it dislikes) don't hold the V8 event loop
@@ -394,20 +442,22 @@ pub async fn op_fetch(
     // fetches open ≥ LONG_POLL_EXEMPT_AGE do not deadlock `networkidle`.
     let _active_fetch_guard = track_active_js_fetch(is_sse_request_headers(&extra_headers));
     let fetch_timeout = std::time::Duration::from_secs(30);
-    let resp_result = tokio::time::timeout(fetch_timeout, async {
-        match method_upper.as_str() {
-            "POST" | "PUT" | "PATCH" => {
-                client
-                    .fetch_post_bytes(&url, &body_bytes, &extra_headers, origin.as_deref())
-                    .await
-            }
-            _ => {
-                client
-                    .fetch_get(&url, &extra_headers, origin.as_deref())
-                    .await
-            }
-        }
-    })
+    let resp_result = tokio::time::timeout(
+        fetch_timeout,
+        client.send_fetch_with_meta(
+            &method_upper,
+            &url,
+            body_opt,
+            &extra_headers,
+            origin.as_deref(),
+            HookMeta {
+                resource_type: Some(res_type),
+                tab_id: tab_id.as_deref(),
+                skip_policy: true,
+                skip_capture: false,
+            },
+        ),
+    )
     .await;
     let resp = match resp_result {
         Ok(r) => r,
@@ -531,7 +581,12 @@ pub fn op_cookie_set_sync(#[string] url: String, #[string] cookie: String) {
 /// is required.
 #[op2]
 #[string]
-pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> String {
+pub fn op_net_fetch_sync(
+    state: &mut OpState,
+    #[string] url: String,
+    #[string] referer: String,
+) -> String {
+    let tab_id = tab_id_from_op_state(state);
     // Decode inline `data:` scripts directly without consuming the per-page
     // sync-fetch budget or spawning an HTTP thread, while enforcing CSP
     // (`script-src-elem`, `parser_inserted = false`).
@@ -614,6 +669,25 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
     // sidesteps the deadlock. We DO read the profile from FETCH_CLIENT
     // so cookies + stealth settings are consistent.
     let main_client = FETCH_CLIENT.with(|c| c.borrow().clone());
+    if let Some(main) = main_client.as_ref() {
+        match intercept_hooks::check_policy(main, "GET", &url, ResourceType::Script) {
+            PolicyDecision::Block => return String::new(),
+            PolicyDecision::Mock(payload) => {
+                let mock_resp = intercept_hooks::response_from_mock(&url, payload);
+                intercept_hooks::record_mock_capture(
+                    main,
+                    tab_id.as_deref(),
+                    "GET",
+                    &url,
+                    None,
+                    None,
+                    &mock_resp,
+                );
+                return mock_resp.text();
+            }
+            PolicyDecision::Allow => {}
+        }
+    }
     let client_res = match main_client.as_ref() {
         Some(main) => main.clone_with_fresh_pool(),
         None => {
@@ -655,7 +729,16 @@ pub fn op_net_fetch_sync(#[string] url: String, #[string] referer: String) -> St
         rt.block_on(async move {
             match tokio::time::timeout(
                 std::time::Duration::from_secs(30),
-                client.get_with_headers(&url_clone, &extra_headers),
+                client.get_with_headers_meta(
+                    &url_clone,
+                    &extra_headers,
+                    HookMeta {
+                        resource_type: Some(ResourceType::Script),
+                        tab_id: tab_id.as_deref(),
+                        skip_policy: true,
+                        skip_capture: false,
+                    },
+                ),
             )
             .await
             {

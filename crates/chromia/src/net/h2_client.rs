@@ -236,55 +236,31 @@ where
 pub async fn send_get(
     sender: &mut SendRequest<Bytes>,
     uri: &str,
-    _host: &str,
+    host: &str,
     headers: &[(String, String)],
 ) -> Result<(http::response::Parts, Vec<u8>), NetError> {
-    let mut ready_sender = sender
-        .clone()
-        .ready()
-        .await
-        .map_err(|e| NetError::Http(format!("HTTP/2 not ready: {e}")))?;
-
-    // In HTTP/2, :authority is derived from the URI automatically.
-    // Do NOT add an explicit `host` header — some servers (nginx) reject it.
-    let mut request = http::Request::builder().method(http::Method::GET).uri(uri);
-
-    for (name, value) in headers {
-        request = request.header(name.as_str(), value.as_str());
-    }
-
-    let request = request
-        .body(())
-        .map_err(|e| NetError::Http(format!("failed to build request: {e}")))?;
-
-    let (response, _) = ready_sender
-        .send_request(request, true) // true = end of stream (no body)
-        .map_err(|e| NetError::Http(format!("failed to send request: {e}")))?;
-
-    let response = response
-        .await
-        .map_err(|e| NetError::Http(format!("HTTP/2 response error: {e}")))?;
-
-    let (parts, mut body) = response.into_parts();
-
-    // Read the response body
-    let mut data = Vec::new();
-    while let Some(chunk) = body.data().await {
-        let chunk = chunk.map_err(|e| NetError::Http(format!("body read error: {e}")))?;
-        let _ = body.flow_control().release_capacity(chunk.len());
-        data.extend_from_slice(&chunk);
-    }
-
-    Ok((parts, data))
+    send_method(sender, http::Method::GET, uri, host, headers, None).await
 }
 
 /// Send a POST request over an HTTP/2 connection.
 pub async fn send_post(
     sender: &mut SendRequest<Bytes>,
     uri: &str,
-    _host: &str,
+    host: &str,
     headers: &[(String, String)],
     body: &[u8],
+) -> Result<(http::response::Parts, Vec<u8>), NetError> {
+    send_method(sender, http::Method::POST, uri, host, headers, Some(body)).await
+}
+
+/// Send an arbitrary HTTP/2 method request with optional body bytes.
+pub async fn send_method(
+    sender: &mut SendRequest<Bytes>,
+    method: http::Method,
+    uri: &str,
+    _host: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
 ) -> Result<(http::response::Parts, Vec<u8>), NetError> {
     let mut ready_sender = sender
         .clone()
@@ -292,11 +268,17 @@ pub async fn send_post(
         .await
         .map_err(|e| NetError::Http(format!("HTTP/2 not ready: {e}")))?;
 
-    let mut request = http::Request::builder()
-        .method(http::Method::POST)
-        .uri(uri)
-        .header("content-length", body.len().to_string());
-
+    let is_head = method == http::Method::HEAD;
+    // In HTTP/2, :authority is derived from the URI automatically.
+    // Do NOT add an explicit `host` header — some servers (nginx) reject it.
+    let mut request = http::Request::builder().method(method).uri(uri);
+    if let Some(b) = body
+        && !headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+    {
+        request = request.header("content-length", b.len().to_string());
+    }
     for (name, value) in headers {
         request = request.header(name.as_str(), value.as_str());
     }
@@ -306,19 +288,23 @@ pub async fn send_post(
         .map_err(|e| NetError::Http(format!("failed to build request: {e}")))?;
 
     let (response, mut send_stream) = ready_sender
-        .send_request(request, false) // false = body follows
+        .send_request(request, body.is_none())
         .map_err(|e| NetError::Http(format!("failed to send request: {e}")))?;
 
-    // Send the body
-    send_stream
-        .send_data(Bytes::copy_from_slice(body), true)
-        .map_err(|e| NetError::Http(format!("failed to send body: {e}")))?;
+    if let Some(b) = body {
+        send_stream
+            .send_data(Bytes::copy_from_slice(b), true)
+            .map_err(|e| NetError::Http(format!("failed to send body: {e}")))?;
+    }
 
     let response = response
         .await
         .map_err(|e| NetError::Http(format!("HTTP/2 response error: {e}")))?;
 
     let (parts, mut resp_body) = response.into_parts();
+    if is_head {
+        return Ok((parts, Vec::new()));
+    }
 
     let mut data = Vec::new();
     while let Some(chunk) = resp_body.data().await {

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::host::HostError;
 use crate::net::geo_probe::{GeoInfo, GeoProbeConfig};
+use crate::net::{BandwidthSnapshot, NetworkRulesConfig, ResourceType};
 use crate::page_spa::SpaWaitOptions;
 use crate::profile_store::{PersistedState, ProfileStoreError};
 use crate::stealth::StealthProfile;
@@ -64,6 +65,14 @@ pub struct CreateInstanceRequest {
     /// defaults to [`crate::tab_context::DEFAULT_MAX_TABS`] = 32).
     #[serde(default)]
     pub max_tabs: Option<usize>,
+    /// Optional initial network ruleset (capture rules, URL/resource blocking,
+    /// mock responses) installed on this instance's shared `HttpClient`.
+    #[serde(default)]
+    pub network_rules: Option<NetworkRulesConfig>,
+    /// Convenience list of [`ResourceType`] categories to block from launch
+    /// (merged into `network_rules.policy.block_resource_types`).
+    #[serde(default)]
+    pub block_resource_types: Vec<ResourceType>,
 }
 
 fn default_true() -> bool {
@@ -150,6 +159,9 @@ pub struct InstanceInfo {
     /// Number of currently open tabs in this instance.
     #[serde(default)]
     pub tab_count: usize,
+    /// Cumulative network bandwidth and request counters for this instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bandwidth: Option<BandwidthSnapshot>,
     /// RFC 3339 UTC timestamp when this instance was launched.
     pub created_at: String,
 }

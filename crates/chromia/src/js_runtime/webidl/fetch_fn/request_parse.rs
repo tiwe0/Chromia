@@ -550,8 +550,12 @@ pub(super) fn parse_fetch_args<'s>(
     }
 
     // Carry the page's origin as `x-chromia-origin` so the Rust net layer
-    // computes `Sec-Fetch-Site`, `Origin`, and `Referer` identically to Chrome.
+    // computes `Sec-Fetch-Site`, `Origin`, and `Referer` identically to Chrome,
+    // and stamp `x-chromia-request-type` authoritatively so page JS cannot spoof
+    // it to bypass `block_resource_types`.
+    let _ = headers.delete("x-chromia-origin");
     attach_page_origin_header(scope, &mut headers);
+    let _ = headers.set("x-chromia-request-type", "fetch");
 
     Ok(ParsedFetchRequest {
         url,

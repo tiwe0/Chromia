@@ -46,10 +46,11 @@ pub(super) struct InstanceInner {
     profile_id: Option<String>,
     base_info: InstanceBaseInfo,
     profile: StealthProfile,
-    client: HttpClient,
+    pub(super) client: HttpClient,
     pub(super) context: Arc<SharedBrowserContext>,
     pub(super) tokio_handle: tokio::runtime::Handle,
     pub(super) shutting_down: AtomicBool,
+    pub(super) shutdown_notify: tokio::sync::Notify,
     ensure_tab_lock: tokio::sync::Mutex<()>,
     pub(super) state: RwLock<InstanceTabState>,
 }
@@ -166,7 +167,7 @@ impl InstanceInner {
 
 /// `Send + Sync` handle to a single isolated multi-tab browser instance.
 pub struct InstanceHandle {
-    inner: Arc<InstanceInner>,
+    pub(super) inner: Arc<InstanceInner>,
 }
 
 impl std::fmt::Debug for InstanceHandle {
@@ -200,6 +201,7 @@ impl InstanceHandle {
             context: Arc::clone(&context),
             tokio_handle,
             shutting_down: AtomicBool::new(false),
+            shutdown_notify: tokio::sync::Notify::new(),
             ensure_tab_lock: tokio::sync::Mutex::new(()),
             state: RwLock::new(InstanceTabState {
                 tabs: HashMap::new(),
@@ -286,6 +288,7 @@ impl InstanceHandle {
             verdict,
             active_tab_id,
             tab_count,
+            bandwidth: Some(self.inner.context.bandwidth_meter().snapshot()),
             created_at: self.inner.base_info.created_at.clone(),
         }
     }
@@ -715,18 +718,7 @@ impl InstanceHandle {
             .import_persisted_state(&self.inner.client, &state)
             .await
             .map_err(HostError::Engine)?;
-        let tabs: Vec<Arc<TabHandle>> = self
-            .inner
-            .state
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .tabs
-            .values()
-            .cloned()
-            .collect();
-        for tab in tabs {
-            tab.sync_js_cookies().await;
-        }
+        self.sync_js_cookies_all_tabs().await;
         Ok(())
     }
 
@@ -748,6 +740,7 @@ impl InstanceHandle {
         export_state: bool,
     ) -> Result<Option<PersistedState>, HostError> {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.inner.shutdown_notify.notify_waiters();
         self.inner.context.clear_host_callbacks();
 
         let tabs: Vec<Arc<TabHandle>> = {
@@ -780,6 +773,7 @@ impl InstanceHandle {
 impl Drop for InstanceHandle {
     fn drop(&mut self) {
         self.inner.shutting_down.store(true, Ordering::SeqCst);
+        self.inner.shutdown_notify.notify_waiters();
         self.inner.context.clear_host_callbacks();
         let tabs: Vec<Arc<TabHandle>> = {
             let mut state = self.inner.state.write().unwrap_or_else(|e| e.into_inner());

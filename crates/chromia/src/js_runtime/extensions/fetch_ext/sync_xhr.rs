@@ -1,7 +1,10 @@
 //! Synchronous XMLHttpRequest op (`op_net_xhr_sync`), split out of
 //! `fetch_ext` to keep each submodule compact and focused.
 
-use deno_core::op2;
+use super::tab_id_from_op_state;
+use crate::net::intercept_hooks::{self, HookMeta};
+use crate::net::{PolicyDecision, ResourceType};
+use deno_core::{OpState, op2};
 
 /// Synchronous XHR op: makes a network request (GET or POST) synchronously,
 /// returning a JSON string `{status, headers, body, url}`.
@@ -15,15 +18,24 @@ use deno_core::op2;
 #[op2]
 #[string]
 pub fn op_net_xhr_sync(
+    state: &mut OpState,
     #[string] url: String,
     #[string] method: String,
     #[string] headers_json: String,
     #[string] body: String,
     #[string] origin: String,
 ) -> String {
-    // Parse extra headers provided by JS.
+    let tab_id = tab_id_from_op_state(state);
+    // Parse extra headers provided by JS (stripping internal pseudo-headers).
     let extra_headers: Vec<(String, String)> =
-        serde_json::from_str(&headers_json).unwrap_or_default();
+        serde_json::from_str::<Vec<(String, String)>>(&headers_json)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(k, _)| {
+                !k.eq_ignore_ascii_case("x-chromia-request-type")
+                    && !k.eq_ignore_ascii_case("x-chromia-origin")
+            })
+            .collect();
 
     // Decode the body.
     let body_bytes: Vec<u8> = if let Some(rest) = body.strip_prefix("b:") {
@@ -68,6 +80,42 @@ pub fn op_net_xhr_sync(
     // main client in by ownership and share its state into a fresh client
     // owned by the spawned runtime.
     let main_client = super::fetch_client();
+    if let Some(main) = main_client.as_ref() {
+        match intercept_hooks::check_policy(main, &method_upper, &url, ResourceType::Xhr) {
+            PolicyDecision::Block => {
+                return serde_json::json!({
+                    "status": 0, "url": url, "headers": [], "body": "", "error": "blocked by network policy"
+                })
+                .to_string();
+            }
+            PolicyDecision::Mock(payload) => {
+                let mock_resp = intercept_hooks::response_from_mock(&url, payload);
+                let body_opt = (!body_bytes.is_empty()).then_some(body_bytes.as_slice());
+                intercept_hooks::record_mock_capture(
+                    main,
+                    tab_id.as_deref(),
+                    &method_upper,
+                    &url,
+                    Some(&extra_headers),
+                    body_opt,
+                    &mock_resp,
+                );
+                let headers_arr: Vec<[String; 2]> = mock_resp
+                    .headers
+                    .iter()
+                    .map(|(k, v)| [k.clone(), v.clone()])
+                    .collect();
+                return serde_json::json!({
+                    "status": mock_resp.status,
+                    "url": mock_resp.url,
+                    "headers": headers_arr,
+                    "body": mock_resp.text(),
+                })
+                .to_string();
+            }
+            PolicyDecision::Allow => {}
+        }
+    }
 
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_current_thread()
@@ -105,20 +153,26 @@ pub fn op_net_xhr_sync(
             };
 
             let timed = tokio::time::timeout(std::time::Duration::from_secs(15), async {
-                match method_upper.as_str() {
-                    "GET" | "HEAD" => client.get_with_headers(&url_clone, &extra_headers).await,
-                    _ => {
-                        let mut merged = crate::net::headers::chrome_headers_fetch(
-                            client.profile(),
-                            &url_clone,
-                            origin_str.as_deref(),
-                        );
-                        merged.extend(extra_headers.iter().cloned());
-                        client
-                            .post_bytes_with_exact_headers(&url_clone, &body_bytes, &merged)
-                            .await
-                    }
-                }
+                let body_opt = if matches!(method_upper.as_str(), "GET" | "HEAD") {
+                    None
+                } else {
+                    Some(body_bytes.as_slice())
+                };
+                client
+                    .send_fetch_with_meta(
+                        &method_upper,
+                        &url_clone,
+                        body_opt,
+                        &extra_headers,
+                        origin_str.as_deref(),
+                        HookMeta {
+                            resource_type: Some(ResourceType::Xhr),
+                            tab_id: tab_id.as_deref(),
+                            skip_policy: true,
+                            skip_capture: false,
+                        },
+                    )
+                    .await
             })
             .await;
 

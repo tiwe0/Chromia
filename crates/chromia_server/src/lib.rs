@@ -14,6 +14,7 @@ pub mod routes;
 pub mod types;
 pub mod ws;
 mod ws_interact;
+mod ws_network;
 
 use crate::auth::{AuthConfig, require_bearer_auth};
 pub use crate::config::{CliAction, ConfigError, ServerConfig};
@@ -159,6 +160,26 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/instances/{id}/wait_for",
             post(routes::wait_for_instance),
+        )
+        .route(
+            "/api/v1/instances/{id}/network/rules",
+            get(routes::get_network_rules).put(routes::set_network_rules),
+        )
+        .route(
+            "/api/v1/instances/{id}/network/captured",
+            get(routes::get_captured_responses),
+        )
+        .route(
+            "/api/v1/instances/{id}/wait_for_response",
+            post(routes::wait_for_response),
+        )
+        .route(
+            "/api/v1/instances/{id}/network/stats",
+            get(routes::get_network_stats),
+        )
+        .route(
+            "/api/v1/instances/{id}/request",
+            post(routes::api_request_instance),
         )
         .route(
             "/api/v1/instances/{id}/state",

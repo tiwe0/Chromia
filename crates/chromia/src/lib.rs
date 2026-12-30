@@ -41,6 +41,18 @@ pub mod stylesheet_collector;
 
 pub use challenge::{ChallengeKind, ChallengeSolver, SolveOutcome};
 pub use classify::{EngineClass, engine_classify};
+pub use net::{
+    ApiHeaderMode, ApiRequestError, ApiRequestOptions, ApiResponse, BandwidthMeter,
+    BandwidthSnapshot, CaptureError, CaptureQuery, CaptureRule, CapturedExchange, CompiledPolicy,
+    CompiledUrlPattern, DEFAULT_API_REQUEST_TIMEOUT_MS, DEFAULT_CAPTURE_MAX_BODY_BYTES,
+    DEFAULT_WAIT_FOR_RESPONSE_TIMEOUT_MS, ExchangeInput, HARD_MAX_CAPTURE_BODY_BYTES,
+    MAX_API_REDIRECTS, MAX_API_REQUEST_BODY_BYTES, MAX_API_REQUEST_TIMEOUT_MS,
+    MAX_API_RESPONSE_BODY_BYTES, MAX_CAPTURE_ENTRIES, MAX_CAPTURE_RULES, MAX_CAPTURE_TOTAL_BYTES,
+    MAX_MOCK_BODY_BYTES, MAX_MOCK_RULES, MAX_POLICY_PATTERNS, MAX_URL_PATTERN_LEN,
+    MAX_WAIT_FOR_RESPONSE_TIMEOUT_MS, MockPayload, MockResponseRule, NetworkInterceptor,
+    NetworkPolicy, NetworkRulesConfig, PolicyDecision, PolicyError, ResourceType, UrlPattern,
+    WaitForResponseOptions, infer_resource_type,
+};
 pub use page::{ChallengeVerdict, Page};
 #[cfg(feature = "debug")]
 pub use page_diagnostics::{

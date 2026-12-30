@@ -41,6 +41,21 @@ where
     send_request(stream, "POST", host, path, headers, Some(body)).await
 }
 
+/// Send an HTTP/1.1 request with an arbitrary method and optional body.
+pub async fn send_method<S>(
+    stream: &mut S,
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+) -> Result<RawResponse, NetError>
+where
+    S: AsyncReadExt + AsyncWriteExt + Unpin,
+{
+    send_request(stream, method, host, path, headers, body).await
+}
+
 async fn send_request<S>(
     stream: &mut S,
     method: &str,
@@ -92,11 +107,12 @@ where
         .await
         .map_err(|e| NetError::Http(format!("failed to flush: {e}")))?;
 
-    // Read the response
-    read_response(stream).await
+    // Read the response (RFC 9110 §6.4.1: HEAD responses carry no body).
+    let no_body = method.eq_ignore_ascii_case("HEAD");
+    read_response(stream, no_body).await
 }
 
-async fn read_response<S>(stream: &mut S) -> Result<RawResponse, NetError>
+async fn read_response<S>(stream: &mut S, head_request: bool) -> Result<RawResponse, NetError>
 where
     S: AsyncReadExt + Unpin,
 {
@@ -153,9 +169,11 @@ where
         headers.push((name, value));
     }
 
-    // Read the body
+    // Read the body (RFC 9110 §6.4.1: HEAD, 1xx, 204, 304 have no message body).
     let body_start = &buf[header_len..];
-    let body = if chunked {
+    let body = if head_request || status == 204 || status == 304 || (100..200).contains(&status) {
+        Vec::new()
+    } else if chunked {
         read_chunked_body(stream, body_start).await?
     } else if let Some(len) = content_length {
         read_content_length_body(stream, body_start, len).await?

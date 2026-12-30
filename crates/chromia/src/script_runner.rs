@@ -441,7 +441,10 @@ pub(crate) async fn load_script_src_for_html(
         tracing::debug!(url = %full_url, directive = %violated, "[csp] refused script");
         return None;
     }
-    match client.get_follow(&full_url, 10).await {
+    match client
+        .get_follow_as(&full_url, 10, crate::net::ResourceType::Script)
+        .await
+    {
         Ok(resp) => Some(resp.text()),
         Err(e) => {
             tracing::warn!(script_src = %src, error = %e, "Failed to fetch script");

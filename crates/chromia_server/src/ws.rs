@@ -427,7 +427,18 @@ async fn execute_method(
         }
 
         other => {
-            if let Some(res) = crate::ws_interact::dispatch_interact_method(
+            if other.starts_with("network.") || other == "http.request" {
+                if let Some(res) = crate::ws_network::dispatch_network_method(
+                    state,
+                    bound_instance_id,
+                    other,
+                    params,
+                )
+                .await
+                {
+                    return res;
+                }
+            } else if let Some(res) = crate::ws_interact::dispatch_interact_method(
                 state,
                 bound_instance_id,
                 other,

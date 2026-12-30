@@ -15,6 +15,7 @@
 mod coordinator;
 mod handle;
 mod handle_interact;
+mod request_ctx;
 mod tab_handle;
 mod tab_worker;
 mod tab_worker_interact;
@@ -225,6 +226,8 @@ impl InstanceManager {
                 "max_tabs must be at least 1".into(),
             ));
         }
+        let (network_interceptor, bandwidth_meter) =
+            request_ctx::build_initial_network_state(req.network_rules, req.block_resource_types)?;
 
         // Atomically check capacity, instance_id uniqueness, and profile_id
         // exclusivity, then reserve both pending slots under the same write lock.
@@ -340,6 +343,14 @@ impl InstanceManager {
             (None, probe_client)
         };
 
+        // Attach meter & interceptor strictly AFTER optional geo probe so
+        // internal exit-IP probe traffic is neither blocked by user policy nor
+        // mixed into user captures or bandwidth counters.
+        let instance_client = instance_client.with_meter_and_interceptor(
+            Arc::clone(&bandwidth_meter),
+            Arc::clone(&network_interceptor),
+        );
+
         // Step 4: Load persisted state (explicit request > ProfileStore > empty).
         let initial_state = if let Some(explicit) = req.initial_state {
             explicit
@@ -357,7 +368,11 @@ impl InstanceManager {
         // Seed the shared BrowserContext (cookies + all-origin localStorage +
         // all-origin IndexedDB) immediately so pre-navigation export_state()
         // and all tabs see restored state right away.
-        let context = SharedBrowserContext::with_max_tabs(req.max_tabs.unwrap_or(DEFAULT_MAX_TABS));
+        let context = SharedBrowserContext::with_max_tabs_and_network(
+            req.max_tabs.unwrap_or(DEFAULT_MAX_TABS),
+            network_interceptor,
+            bandwidth_meter,
+        );
         context
             .import_persisted_state(&instance_client, &initial_state)
             .await

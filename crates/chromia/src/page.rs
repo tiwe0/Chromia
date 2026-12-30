@@ -1,9 +1,9 @@
-use crate::dom::Dom;
 use crate::event_loop::{BrowserEventLoop, IdleReason};
 use crate::iframe;
 use crate::js_runtime::{BrowserJsRuntime, runtime::BrowserRuntimeOptions};
 use crate::script_runner;
 use crate::stylesheet_collector;
+use crate::{dom::Dom, net::ResourceType};
 use std::time::Duration;
 
 /// Whether a URL is a "secure context" per WICG/secure-contexts §3.2.
@@ -1656,7 +1656,7 @@ impl Page {
                     let full_url = Self::resolve_url(&resp_url, href)?;
                     let client = client.clone();
                     Some(async move {
-                        match client.get(&full_url).await {
+                        match client.get_as(&full_url, ResourceType::Stylesheet).await {
                             Ok(r) if r.ok() => {
                                 let text = r.text();
                                 if !text.trim_start().starts_with("<!") {
@@ -3270,7 +3270,7 @@ impl Page {
                     let full_url = Self::resolve_url(url, href)?;
                     let client = client.clone();
                     Some(async move {
-                        match client.get(&full_url).await {
+                        match client.get_as(&full_url, ResourceType::Stylesheet).await {
                             Ok(resp) if resp.ok() => {
                                 let text = resp.text();
                                 if !text.trim_start().starts_with("<!") {

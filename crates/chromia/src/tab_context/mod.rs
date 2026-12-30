@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::js_runtime::webidl::indexeddb::IdbState;
-use crate::net::HttpClient;
+use crate::net::{BandwidthMeter, HttpClient, NetworkInterceptor};
 use crate::profile_store::PersistedState;
 
 pub use inbox::{
@@ -64,6 +64,8 @@ pub struct SharedBrowserContext {
     local_storage: SharedLocalStorageStore,
     indexed_db: SharedIdbStore,
     host_callbacks: RwLock<Option<Arc<dyn TabHostCallbacks>>>,
+    network_interceptor: Arc<NetworkInterceptor>,
+    bandwidth_meter: Arc<BandwidthMeter>,
     max_tabs: usize,
     next_tab_seq: AtomicU64,
 }
@@ -86,14 +88,40 @@ impl SharedBrowserContext {
     /// Create a new [`SharedBrowserContext`] with an explicit `max_tabs` cap
     /// (clamped to `1..=MAX_TABS_CEILING`).
     pub fn with_max_tabs(max_tabs: usize) -> Arc<Self> {
+        Self::with_max_tabs_and_network(
+            max_tabs,
+            Arc::new(NetworkInterceptor::new()),
+            Arc::new(BandwidthMeter::new()),
+        )
+    }
+
+    /// Create a new [`SharedBrowserContext`] bound to a shared
+    /// [`NetworkInterceptor`] and [`BandwidthMeter`].
+    pub fn with_max_tabs_and_network(
+        max_tabs: usize,
+        network_interceptor: Arc<NetworkInterceptor>,
+        bandwidth_meter: Arc<BandwidthMeter>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             tabs: RwLock::new(HashMap::new()),
             local_storage: SharedLocalStorageStore::new(),
             indexed_db: SharedIdbStore::new(),
             host_callbacks: RwLock::new(None),
+            network_interceptor,
+            bandwidth_meter,
             max_tabs: max_tabs.clamp(1, MAX_TABS_CEILING),
             next_tab_seq: AtomicU64::new(1),
         })
+    }
+
+    /// Borrow the [`NetworkInterceptor`] shared across all tabs in this context.
+    pub fn network_interceptor(&self) -> &Arc<NetworkInterceptor> {
+        &self.network_interceptor
+    }
+
+    /// Borrow the [`BandwidthMeter`] shared across all tabs in this context.
+    pub fn bandwidth_meter(&self) -> &Arc<BandwidthMeter> {
+        &self.bandwidth_meter
     }
 
     /// Configured maximum number of concurrent open tabs in this context.

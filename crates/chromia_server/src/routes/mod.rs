@@ -4,14 +4,18 @@
 pub mod debug;
 pub mod instances;
 pub mod interact;
+pub mod network;
 pub mod profiles;
+pub mod request;
 #[cfg(feature = "debug")]
 pub mod sanitize;
 pub mod tabs;
 
 pub use instances::*;
 pub use interact::*;
+pub use network::*;
 pub use profiles::*;
+pub use request::*;
 pub use tabs::*;
 
 use crate::error::{ApiError, ApiJson, redact_proxy_urls_in_text};

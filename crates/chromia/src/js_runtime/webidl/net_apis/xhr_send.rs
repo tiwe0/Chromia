@@ -697,7 +697,11 @@ pub(super) fn xhr_send<'s>(
 
     let headers_obj = v8::Object::new(scope);
     for (k, v) in &req_headers {
-        if let (Some(ks), Some(vs)) = (v8_str(scope, &k.to_ascii_lowercase()), v8_str(scope, v)) {
+        let lower = k.to_ascii_lowercase();
+        if lower == "x-chromia-origin" || lower == "x-chromia-request-type" {
+            continue;
+        }
+        if let (Some(ks), Some(vs)) = (v8_str(scope, &lower), v8_str(scope, v)) {
             let _ = headers_obj.set(scope, ks.into(), vs.into());
         }
     }
@@ -705,6 +709,12 @@ pub(super) fn xhr_send<'s>(
     if !origin.is_empty()
         && let (Some(ks), Some(vs)) = (v8_str(scope, "x-chromia-origin"), v8_str(scope, &origin))
     {
+        let _ = headers_obj.set(scope, ks.into(), vs.into());
+    }
+    if let (Some(ks), Some(vs)) = (
+        v8_str(scope, "x-chromia-request-type"),
+        v8_str(scope, "xhr"),
+    ) {
         let _ = headers_obj.set(scope, ks.into(), vs.into());
     }
 

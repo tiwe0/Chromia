@@ -24,6 +24,18 @@ use serde::{Deserialize, Serialize};
 
 pub mod manager;
 
+pub use crate::net::{
+    ApiHeaderMode, ApiRequestError, ApiRequestOptions, ApiResponse, BandwidthMeter,
+    BandwidthSnapshot, CaptureError, CaptureQuery, CaptureRule, CapturedExchange,
+    DEFAULT_API_REQUEST_TIMEOUT_MS, DEFAULT_CAPTURE_MAX_BODY_BYTES,
+    DEFAULT_WAIT_FOR_RESPONSE_TIMEOUT_MS, HARD_MAX_CAPTURE_BODY_BYTES, MAX_API_REDIRECTS,
+    MAX_API_REQUEST_BODY_BYTES, MAX_API_REQUEST_TIMEOUT_MS, MAX_API_RESPONSE_BODY_BYTES,
+    MAX_CAPTURE_ENTRIES, MAX_CAPTURE_RULES, MAX_CAPTURE_TOTAL_BYTES, MAX_MOCK_BODY_BYTES,
+    MAX_MOCK_RULES, MAX_POLICY_PATTERNS, MAX_URL_PATTERN_LEN, MAX_WAIT_FOR_RESPONSE_TIMEOUT_MS,
+    MockPayload, MockResponseRule, NetworkInterceptor, NetworkPolicy, NetworkRulesConfig,
+    PolicyDecision, PolicyError, ResourceType, UrlPattern, WaitForResponseOptions,
+    infer_resource_type,
+};
 #[cfg(feature = "debug")]
 pub use crate::page_diagnostics::DiagnosticsSnapshot;
 pub use crate::page_interact::{
@@ -105,6 +117,31 @@ impl From<InteractError> for HostError {
             InteractError::ElementNotFound(msg) => Self::ElementNotFound(msg),
             InteractError::WaitTimeout(msg) => Self::WaitTimeout(msg),
             InteractError::Engine(msg) => Self::Engine(msg),
+        }
+    }
+}
+
+impl From<PolicyError> for HostError {
+    fn from(err: PolicyError) -> Self {
+        Self::InvalidConfig(err.to_string())
+    }
+}
+
+impl From<CaptureError> for HostError {
+    fn from(err: CaptureError) -> Self {
+        match err {
+            CaptureError::InvalidConfig(msg) => Self::InvalidConfig(msg),
+            CaptureError::WaitTimeout(msg) => Self::WaitTimeout(msg),
+        }
+    }
+}
+
+impl From<ApiRequestError> for HostError {
+    fn from(err: ApiRequestError) -> Self {
+        match err {
+            ApiRequestError::InvalidRequest(msg) => Self::InvalidConfig(msg),
+            ApiRequestError::Blocked(msg) | ApiRequestError::Network(msg) => Self::Engine(msg),
+            ApiRequestError::Timeout(msg) => Self::Timeout(msg),
         }
     }
 }

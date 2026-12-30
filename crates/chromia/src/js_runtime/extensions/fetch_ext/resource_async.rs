@@ -9,11 +9,14 @@
 //! `script-src-elem` / `style-src-elem` CSP enforcement (with nonce support),
 //! ad/tracker filtering, `data:` / `blob:` fast paths, and bounded concurrency.
 
-use super::{check_csp, fetch_client, track_active_resource};
+use super::{check_csp, fetch_client, tab_id_from_op_state, track_active_resource};
 use crate::net::csp::Directive;
-use deno_core::op2;
+use crate::net::intercept_hooks::{self, HookMeta};
+use crate::net::{PolicyDecision, ResourceType};
+use deno_core::{OpState, op2};
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -113,6 +116,13 @@ impl ResourceKind {
         match self {
             Self::Script => "*/*",
             Self::Style => "text/css,*/*;q=0.1",
+        }
+    }
+
+    fn policy_resource_type(self) -> ResourceType {
+        match self {
+            Self::Script => ResourceType::Script,
+            Self::Style => ResourceType::Stylesheet,
         }
     }
 }
@@ -229,11 +239,13 @@ fn resolve_blob_resource(
 #[op2(async(deferred), fast)]
 #[serde]
 pub async fn op_fetch_resource_async(
+    state: Rc<RefCell<OpState>>,
     #[string] url: String,
     #[string] referer: String,
     #[string] kind: String,
     #[string] nonce: String,
 ) -> ResourceFetchResult {
+    let tab_id = tab_id_from_op_state(&state.borrow());
     let res_kind = ResourceKind::from_str(&kind);
     let trimmed_nonce = nonce.trim();
     let nonce_opt = (!trimmed_nonce.is_empty()).then_some(trimmed_nonce);
@@ -290,6 +302,25 @@ pub async fn op_fetch_resource_async(
             Err(_) => return ResourceFetchResult::failed(0, resolved_url),
         },
     };
+    let policy_type = res_kind.policy_resource_type();
+    match intercept_hooks::check_policy(&client, "GET", &resolved_url, policy_type) {
+        PolicyDecision::Block => return ResourceFetchResult::blocked(resolved_url),
+        PolicyDecision::Mock(payload) => {
+            let mock_resp = intercept_hooks::response_from_mock(&resolved_url, payload);
+            intercept_hooks::record_mock_capture(
+                &client,
+                tab_id.as_deref(),
+                "GET",
+                &resolved_url,
+                None,
+                None,
+                &mock_resp,
+            );
+            return ResourceFetchResult::ok(mock_resp.status, mock_resp.text(), mock_resp.url);
+        }
+        PolicyDecision::Allow => {}
+    }
+
     let semaphore = ASYNC_RESOURCE_SEMAPHORE.with(|s| s.borrow().clone());
     let start_gen = current_async_resource_gen();
     let sanitized_ref = sanitize_referer(&referer);
@@ -326,7 +357,19 @@ pub async fn op_fetch_resource_async(
         let mut current_url = resolved_url;
         for hop in 0..=MAX_RESOURCE_REDIRECTS {
             let resp = match client
-                .fetch_get(&current_url, &extra_headers, origin.as_deref())
+                .send_fetch_with_meta(
+                    "GET",
+                    &current_url,
+                    None,
+                    &extra_headers,
+                    origin.as_deref(),
+                    HookMeta {
+                        resource_type: Some(policy_type),
+                        tab_id: tab_id.as_deref(),
+                        skip_policy: true,
+                        skip_capture: false,
+                    },
+                )
                 .await
             {
                 Ok(r) => r,
@@ -366,6 +409,27 @@ pub async fn op_fetch_resource_async(
                     );
                     if crate::net::blocker::should_block(&next_url, &clean_referer, hop_type) {
                         return ResourceFetchResult::blocked(next_url);
+                    }
+                    match intercept_hooks::check_policy(&client, "GET", &next_url, policy_type) {
+                        PolicyDecision::Block => return ResourceFetchResult::blocked(next_url),
+                        PolicyDecision::Mock(payload) => {
+                            let mock_resp = intercept_hooks::response_from_mock(&next_url, payload);
+                            intercept_hooks::record_mock_capture(
+                                &client,
+                                tab_id.as_deref(),
+                                "GET",
+                                &next_url,
+                                Some(&extra_headers),
+                                None,
+                                &mock_resp,
+                            );
+                            return ResourceFetchResult::ok(
+                                mock_resp.status,
+                                mock_resp.text(),
+                                mock_resp.url,
+                            );
+                        }
+                        PolicyDecision::Allow => {}
                     }
                     current_url = next_url;
                     continue;

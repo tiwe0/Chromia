@@ -118,6 +118,8 @@ pub async fn create_instance_impl(
         geo_probe,
         initial_state: req.initial_state,
         max_tabs: req.max_tabs,
+        network_rules: req.network_rules,
+        block_resource_types: req.block_resource_types,
     };
 
     let info = state.instances.create_instance(engine_req).await?;

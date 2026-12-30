@@ -4,7 +4,10 @@
 //! Uses quinn+h3 for HTTP/3 (QUIC) with automatic Alt-Svc discovery and fallback.
 
 pub mod alt_svc;
+pub mod api_request;
 pub mod blocker;
+pub mod capture;
+mod capture_types;
 pub mod compression;
 pub mod cookies;
 pub mod csp;
@@ -15,16 +18,39 @@ pub mod h2_client;
 mod h2_retry;
 pub mod h3_request;
 pub mod headers;
+pub(crate) mod intercept_hooks;
 // JA4H is patent-pending under FoxIO License 1.1 (non-commercial). The
 // computer is test-gated so it never reaches a release binary, fitting the
 // "internal testing/evaluation" carve-out. See ja4h.rs and LICENSE-NOTE.md.
 #[cfg(test)]
 pub(crate) mod ja4h;
+pub mod meter;
+pub mod policy;
 pub mod pool;
 pub mod proxy;
 pub mod quic;
 pub mod tcp;
 pub mod tls;
+mod url_regex;
+
+pub use api_request::{
+    ApiHeaderMode, ApiRequestError, ApiRequestOptions, ApiResponse, DEFAULT_API_REQUEST_TIMEOUT_MS,
+    MAX_API_REDIRECTS, MAX_API_REQUEST_BODY_BYTES, MAX_API_REQUEST_TIMEOUT_MS,
+    MAX_API_RESPONSE_BODY_BYTES,
+};
+pub use capture::{
+    CaptureError, CaptureQuery, CaptureRule, CapturedExchange, DEFAULT_CAPTURE_MAX_BODY_BYTES,
+    DEFAULT_WAIT_FOR_RESPONSE_TIMEOUT_MS, ExchangeInput, HARD_MAX_CAPTURE_BODY_BYTES,
+    MAX_CAPTURE_ENTRIES, MAX_CAPTURE_RULES, MAX_CAPTURE_TOTAL_BYTES,
+    MAX_WAIT_FOR_RESPONSE_TIMEOUT_MS, NetworkInterceptor, NetworkRulesConfig,
+    WaitForResponseOptions,
+};
+pub use meter::{BandwidthMeter, BandwidthSnapshot};
+pub use policy::{
+    CompiledPolicy, CompiledUrlPattern, MAX_MOCK_BODY_BYTES, MAX_MOCK_RULES, MAX_POLICY_PATTERNS,
+    MAX_URL_PATTERN_LEN, MockPayload, MockResponseRule, NetworkPolicy, PolicyDecision, PolicyError,
+    ResourceType, UrlPattern, infer_resource_type,
+};
 
 use crate::stealth::StealthProfile;
 use alt_svc::AltSvcCache;
@@ -231,9 +257,45 @@ pub struct HttpClient {
     /// [`HttpClient::with_proxy_config`]. Prevents any reads/writes to the
     /// process-global `CHROMIA_COOKIE_JAR` or `SharedSession`.
     isolated: bool,
+    /// Lock-free bandwidth & request counter shared across clones and tabs.
+    meter: Arc<BandwidthMeter>,
+    /// Optional per-instance policy + response capture interceptor.
+    interceptor: Option<Arc<NetworkInterceptor>>,
 }
 
 impl HttpClient {
+    /// Borrow this client's lock-free [`BandwidthMeter`].
+    pub fn meter(&self) -> &Arc<BandwidthMeter> {
+        &self.meter
+    }
+
+    /// Borrow this client's installed [`NetworkInterceptor`], if any.
+    pub fn interceptor(&self) -> Option<&Arc<NetworkInterceptor>> {
+        self.interceptor.as_ref()
+    }
+
+    /// Attach a shared [`BandwidthMeter`] to this client (builder-style).
+    pub fn with_meter(mut self, meter: Arc<BandwidthMeter>) -> Self {
+        self.meter = meter;
+        self
+    }
+
+    /// Attach a shared [`NetworkInterceptor`] to this client (builder-style).
+    pub fn with_interceptor(mut self, interceptor: Arc<NetworkInterceptor>) -> Self {
+        self.interceptor = Some(interceptor);
+        self
+    }
+
+    /// Attach both a shared [`BandwidthMeter`] and [`NetworkInterceptor`].
+    pub fn with_meter_and_interceptor(
+        mut self,
+        meter: Arc<BandwidthMeter>,
+        interceptor: Arc<NetworkInterceptor>,
+    ) -> Self {
+        self.meter = meter;
+        self.interceptor = Some(interceptor);
+        self
+    }
     /// Borrow this client's stealth profile (read-only). Useful for
     /// callers that need to spawn auxiliary clients with the same UA /
     /// locale / TLS profile (e.g., the sync-fetch op which builds a
@@ -347,6 +409,8 @@ impl HttpClient {
             // Resolve proxy: CHROMIA_PROXY > profile.proxy > ambient HTTP(S)_PROXY > OS proxy.
             proxy: proxy::ProxyConfig::resolve_with_bypass_or_log(profile.proxy.as_deref()),
             isolated: false,
+            meter: Arc::new(BandwidthMeter::new()),
+            interceptor: None,
         })
     }
 
@@ -405,6 +469,8 @@ impl HttpClient {
             h1_only_hosts: Arc::new(Mutex::new(HashSet::new())),
             proxy,
             isolated: true,
+            meter: Arc::new(BandwidthMeter::new()),
+            interceptor: None,
         })
     }
 
@@ -484,6 +550,8 @@ impl HttpClient {
             proxy: proxy::ProxyConfig::resolve_with_bypass(profile.proxy.as_deref())
                 .unwrap_or_default(),
             isolated: false,
+            meter: Arc::new(BandwidthMeter::new()),
+            interceptor: None,
         })
     }
 
@@ -517,6 +585,8 @@ impl HttpClient {
             h1_only_hosts: Arc::new(Mutex::new(HashSet::new())),
             proxy: self.proxy.clone(),
             isolated: self.isolated,
+            meter: self.meter.clone(),
+            interceptor: self.interceptor.clone(),
         })
     }
 
@@ -743,6 +813,46 @@ impl HttpClient {
         self.get_with_headers(url, &[]).await
     }
 
+    /// Perform a GET request tagged with an explicit [`ResourceType`] for
+    /// policy evaluation (e.g. static `<link rel="stylesheet">` fetches).
+    pub(crate) async fn get_as(
+        &self,
+        url: &str,
+        resource_type: ResourceType,
+    ) -> Result<Response, NetError> {
+        self.get_with_headers_meta(
+            url,
+            &[],
+            intercept_hooks::HookMeta {
+                resource_type: Some(resource_type),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// Perform a redirect-following GET request tagged with an explicit
+    /// [`ResourceType`] for policy evaluation (e.g. static `<script>` fetches).
+    pub(crate) async fn get_follow_as(
+        &self,
+        url: &str,
+        max_redirects: u8,
+        resource_type: ResourceType,
+    ) -> Result<Response, NetError> {
+        let mut current_url = url.to_string();
+        for _ in 0..max_redirects {
+            let resp = self.get_as(&current_url, resource_type).await?;
+            if matches!(resp.status, 301 | 302 | 303 | 307 | 308)
+                && let Some(loc) = resp.headers.get("location")
+            {
+                current_url = resolve_redirect(&current_url, loc)?;
+                continue;
+            }
+            return Ok(resp);
+        }
+        self.get_as(&current_url, resource_type).await
+    }
+
     /// Fetch-API-style GET: uses `chrome_headers_fetch` (accept: */*, no
     /// upgrade-insecure-requests, sec-fetch-dest: empty, etc.) as the base
     /// header set, with caller's extras merged in. `origin` is the page's
@@ -772,6 +882,22 @@ impl HttpClient {
         self.post_bytes_with_exact_headers(url, body, &hdrs).await
     }
 
+    /// Execute a JS `fetch()` / XHR / dynamic subresource request with explicit
+    /// method, `ResourceType`, and `tab_id` metadata (used by `fetch_ext`).
+    pub(crate) async fn send_fetch_with_meta(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&[u8]>,
+        extra_headers: &[(String, String)],
+        origin: Option<&str>,
+        meta: intercept_hooks::HookMeta<'_>,
+    ) -> Result<Response, NetError> {
+        let mut hdrs = headers::nav_headers_fetch(&self.profile, url, origin);
+        merge_headers(&mut hdrs, extra_headers);
+        intercept_hooks::dispatch_with_hooks(self, method, url, hdrs, body, meta).await
+    }
+
     /// GET with the caller's exact header set — NO chrome_headers overlay.
     /// Used for "reload" flavors where sec-fetch-user must be omitted
     /// (chrome_headers always adds it). The caller is responsible for
@@ -782,16 +908,7 @@ impl HttpClient {
         url: &str,
         headers: &[(String, String)],
     ) -> Result<Response, NetError> {
-        let parsed = Url::parse(url)?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| NetError::Http(format!("no host in URL: {url}")))?;
-        let plain_http = is_plain_http(&parsed);
-        let port = effective_port(&parsed);
-        let host_hdr = host_header_value(&parsed, host);
-        let path = request_path(&parsed);
-
-        let mut hdrs: Vec<(String, String)> = headers
+        let hdrs: Vec<(String, String)> = headers
             .iter()
             .filter(|(k, _)| {
                 let lower = k.to_ascii_lowercase();
@@ -799,60 +916,15 @@ impl HttpClient {
             })
             .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
             .collect();
-
-        if !has_header(&hdrs, "cookie") {
-            let jar = self.cookies.lock().await;
-            if let Some(cookie_str) = jar.cookies_for(&parsed) {
-                insert_before_priority(&mut hdrs, "cookie".to_string(), cookie_str);
-            }
-        }
-
-        let response = if plain_http {
-            let mut tcp_stream = self.connect_tcp(host, port).await?;
-            let raw = h1_client::send_get(&mut tcp_stream, &host_hdr, &path, &hdrs).await?;
-            self.build_response_from_raw(raw, url).await?
-        } else {
-            let uri = parsed.as_str();
-            let h2_resp = match h2_retry::send_h2_with_pool_retry(
-                &self.pool,
-                host,
-                port,
-                uri,
-                false,
-                || self.get_sender(host, port),
-                |mut sender| {
-                    let hdrs_ref = &hdrs;
-                    async move {
-                        tracing::debug!(uri = %uri, header_count = hdrs_ref.len(), "[net] sending H2 GET");
-                        h2_client::send_get(&mut sender, uri, host, hdrs_ref).await
-                    }
-                },
-            )
-            .await?
-            {
-                Some((parts, body)) => Some(self.build_response(parts, body, url).await?),
-                None => None,
-            };
-            match h2_resp {
-                Some(r) => r,
-                None => {
-                    let tcp_stream = self.connect_tcp(host, port).await?;
-                    let mut tls_stream =
-                        tls::connect_tls(&self.tls_connector, &self.profile, host, tcp_stream)
-                            .await?;
-                    tracing::debug!(url = %url, header_count = hdrs.len(), "[net] sending H1 GET");
-                    let raw = h1_client::send_get(&mut tls_stream, &host_hdr, &path, &hdrs).await?;
-                    self.build_response_from_raw(raw, url).await?
-                }
-            }
-        };
-        self.learn_alt_svc(url, &response.headers).await;
-        let upgrade = self.learn_accept_ch(host, &response.headers).await;
-        self.store_set_cookies(&parsed, &response.set_cookies).await;
-
-        let mut final_response = response;
-        final_response.accept_ch_upgrade = upgrade;
-        Ok(final_response)
+        intercept_hooks::dispatch_with_hooks(
+            self,
+            "GET",
+            url,
+            hdrs,
+            None,
+            intercept_hooks::HookMeta::default(),
+        )
+        .await
     }
 
     /// GET follow for exact-header requests.
@@ -883,101 +955,62 @@ impl HttpClient {
         url: &str,
         extra_headers: &[(String, String)],
     ) -> Result<Response, NetError> {
-        // Try HTTP/3 first
-        if let Ok(resp) = self.try_h3_request(url, Method::Get, extra_headers).await {
-            return Ok(resp);
-        }
+        self.get_with_headers_meta(url, extra_headers, intercept_hooks::HookMeta::default())
+            .await
+    }
 
+    pub(crate) async fn get_with_headers_meta(
+        &self,
+        url: &str,
+        extra_headers: &[(String, String)],
+        meta: intercept_hooks::HookMeta<'_>,
+    ) -> Result<Response, NetError> {
         let parsed = Url::parse(url)?;
         let host = parsed
             .host_str()
             .ok_or_else(|| NetError::Http(format!("no host in URL: {url}")))?;
-        let plain_http = is_plain_http(&parsed);
-        let port = effective_port(&parsed);
-        let host_hdr = host_header_value(&parsed, host);
-        let path = request_path(&parsed);
-
-        // Browser-aware nav headers. For Chrome, may upgrade to high-entropy
-        // Client Hints if this origin has sent Accept-CH. Firefox profiles
-        // skip the upgrade (Firefox has no Client Hints).
-        // `nav_headers_for_url` swaps in a regional `accept-language` when
-        // the host's TLD has a documented expectation (amazon-fr → fr-FR…).
         let accept_ch_upgraded = self.has_accept_ch(host).await;
         let mut hdrs = headers::nav_headers_for_url(&self.profile, url, accept_ch_upgraded);
         merge_headers(&mut hdrs, extra_headers);
 
-        // Add cookies (unless caller already supplied one)
-        if !has_header(&hdrs, "cookie") {
-            let jar = self.cookies.lock().await;
-            if let Some(cookie_str) = jar.cookies_for(&parsed) {
-                insert_before_priority(&mut hdrs, "cookie".to_string(), cookie_str);
-            }
+        if let Some(early) =
+            intercept_hooks::apply_policy_or_mock(self, meta, "GET", url, &hdrs, None)
+        {
+            return early;
         }
 
-        let response = if plain_http {
-            let mut tcp_stream = self.connect_tcp(host, port).await?;
-            let raw = h1_client::send_get(&mut tcp_stream, &host_hdr, &path, &hdrs).await?;
-            self.build_response_from_raw(raw, url).await?
-        } else {
-            let uri = parsed.as_str();
-            let h2_resp = match h2_retry::send_h2_with_pool_retry(
-                &self.pool,
-                host,
-                port,
-                uri,
-                false,
-                || self.get_sender(host, port),
-                |mut sender| {
-                    let hdrs_ref = &hdrs;
-                    async move {
-                        tracing::debug!(uri = %uri, header_count = hdrs_ref.len(), "[net] sending H2 GET");
-                        h2_client::send_get(&mut sender, uri, host, hdrs_ref).await
-                    }
-                },
-            )
-            .await?
-            {
-                Some((parts, body)) => Some(self.build_response(parts, body, url).await?),
-                None => None,
-            };
+        let h3_started = std::time::Instant::now();
+        if let Ok(resp) = self.try_h3_request(url, Method::Get, extra_headers).await {
+            intercept_hooks::record_network_completion(
+                self,
+                meta,
+                "GET",
+                url,
+                &hdrs,
+                None,
+                &resp,
+                h3_started.elapsed().as_millis() as u64,
+            );
+            return Ok(resp);
+        }
 
-            match h2_resp {
-                Some(r) => r,
-                None => {
-                    // HTTP/1.1 fallback
-                    let tcp_stream = self.connect_tcp(host, port).await?;
-                    let mut tls_stream =
-                        tls::connect_tls(&self.tls_connector, &self.profile, host, tcp_stream)
-                            .await?;
-                    tracing::debug!(url = %url, header_count = hdrs.len(), "[net] sending H1 GET");
-                    let raw = h1_client::send_get(&mut tls_stream, &host_hdr, &path, &hdrs).await?;
-                    self.build_response_from_raw(raw, url).await?
-                }
-            }
-        };
+        let response = intercept_hooks::dispatch_with_hooks(
+            self,
+            "GET",
+            url,
+            hdrs,
+            None,
+            intercept_hooks::HookMeta {
+                skip_policy: true,
+                ..meta
+            },
+        )
+        .await?;
 
-        // Learn Alt-Svc from response
-        self.learn_alt_svc(url, &response.headers).await;
-
-        // Learn the challenge vendor's session from the response (look for x-kpsdk-cr + x-kpsdk-st).
-        let upgrade = self.learn_accept_ch(host, &response.headers).await;
-
-        // Store Set-Cookie from response into jar
-        self.store_set_cookies(&parsed, &response.set_cookies).await;
-
-        // Critical-CH per W3 spec: when the server demands immediate-retry
-        // hints AND we weren't already sending full CH, retry the same
-        // URL once with the high-entropy hints. Some challenge vendors
-        // (e.g. on udemy.com, yelp/leboncoin/etsy/wsj)
-        // both send Critical-CH; without an immediate retry they treat
-        // us as non-Chrome and serve the captcha. One-shot to avoid loops.
         if !accept_ch_upgraded && Self::needs_critical_ch_retry(&response.headers) {
-            return Box::pin(self.get_with_headers(url, extra_headers)).await;
+            return Box::pin(self.get_with_headers_meta(url, extra_headers, meta)).await;
         }
-
-        let mut final_response = response;
-        final_response.accept_ch_upgrade = upgrade;
-        Ok(final_response)
+        Ok(response)
     }
 
     /// Store all Set-Cookie headers from a response into the cookie jar.
@@ -1158,6 +1191,17 @@ impl HttpClient {
             .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
             .collect();
 
+        if let Some(early) = intercept_hooks::apply_policy_or_mock(
+            self,
+            intercept_hooks::HookMeta::default(),
+            "POST",
+            url,
+            &hdrs,
+            Some(body),
+        ) {
+            return early;
+        }
+
         // Add cookies
         let jar = self.cookies.lock().await;
         if let Some(cookie_str) = jar.cookies_for(&parsed)
@@ -1167,6 +1211,7 @@ impl HttpClient {
         }
         drop(jar);
 
+        let started = std::time::Instant::now();
         let mut tcp_stream = self.connect_tcp(host, port).await?;
         let raw = if plain_http {
             h1_client::send_post(&mut tcp_stream, &host_hdr, &path, &hdrs, body).await?
@@ -1176,7 +1221,18 @@ impl HttpClient {
                 tls::connect_tls(&connector, &self.profile, host, tcp_stream).await?;
             h1_client::send_post(&mut tls_stream, &host_hdr, &path, &hdrs, body).await?
         };
-        self.build_response_from_raw(raw, url).await
+        let resp = self.build_response_from_raw(raw, url).await?;
+        intercept_hooks::record_network_completion(
+            self,
+            intercept_hooks::HookMeta::default(),
+            "POST",
+            url,
+            &hdrs,
+            Some(body),
+            &resp,
+            started.elapsed().as_millis() as u64,
+        );
+        Ok(resp)
     }
 
     /// POST with a raw byte body and ONLY the caller-provided headers plus cookies.
@@ -1186,16 +1242,7 @@ impl HttpClient {
         body: &[u8],
         headers: &[(String, String)],
     ) -> Result<Response, NetError> {
-        let parsed = Url::parse(url)?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| NetError::Http(format!("no host in URL: {url}")))?;
-        let plain_http = is_plain_http(&parsed);
-        let port = effective_port(&parsed);
-        let host_hdr = host_header_value(&parsed, host);
-        let path = request_path(&parsed);
-
-        let mut hdrs: Vec<(String, String)> = headers
+        let hdrs: Vec<(String, String)> = headers
             .iter()
             .filter(|(k, _)| {
                 let lower = k.to_ascii_lowercase();
@@ -1203,100 +1250,15 @@ impl HttpClient {
             })
             .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
             .collect();
-
-        // Add cookies (unless already supplied)
-        if !has_header(&hdrs, "cookie") {
-            let jar = self.cookies.lock().await;
-            if let Some(cookie_str) = jar.cookies_for(&parsed) {
-                hdrs.push(("cookie".to_string(), cookie_str));
-            }
-        }
-
-        // Env-gated POST body dump
-        if let Ok(dir) = std::env::var("CHROMIA_DUMP_POST_DIR") {
-            use std::io::Write;
-            let _ = std::fs::create_dir_all(&dir);
-            let counter_path = format!("{}/.counter", dir);
-            let next: usize = std::fs::read_to_string(&counter_path)
-                .ok()
-                .and_then(|s| s.trim().parse().ok())
-                .unwrap_or(0)
-                + 1;
-            let _ = std::fs::write(&counter_path, next.to_string());
-            let stem = format!("{}/{:03}", dir, next);
-            if let Ok(mut f) = std::fs::File::create(format!("{stem}.body")) {
-                let _ = f.write_all(body);
-            }
-            let mut meta = String::new();
-            meta.push_str("{\n");
-            meta.push_str(&format!(
-                "  \"url\": {},\n",
-                serde_json::to_string(url).unwrap_or_else(|_| "\"\"".into())
-            ));
-            meta.push_str(&format!("  \"body_len\": {},\n", body.len()));
-            meta.push_str("  \"headers\": {\n");
-            for (i, (k, v)) in hdrs.iter().enumerate() {
-                let trailing = if i + 1 == hdrs.len() { "" } else { "," };
-                meta.push_str(&format!(
-                    "    {}: {}{}\n",
-                    serde_json::to_string(k).unwrap_or_else(|_| "\"\"".into()),
-                    serde_json::to_string(v).unwrap_or_else(|_| "\"\"".into()),
-                    trailing
-                ));
-            }
-            meta.push_str("  }\n}\n");
-            let _ = std::fs::write(format!("{stem}.meta.json"), meta);
-        }
-
-        let response = if plain_http {
-            let mut tcp_stream = self.connect_tcp(host, port).await?;
-            let raw = h1_client::send_post(&mut tcp_stream, &host_hdr, &path, &hdrs, body).await?;
-            self.build_response_from_raw(raw, url).await?
-        } else {
-            let uri = parsed.as_str();
-            let h2_resp = match h2_retry::send_h2_with_pool_retry(
-                &self.pool,
-                host,
-                port,
-                uri,
-                true,
-                || self.get_sender(host, port),
-                |mut sender| {
-                    let hdrs_ref = &hdrs;
-                    async move {
-                        tracing::debug!(uri = %uri, header_count = hdrs_ref.len(), "[net] sending H2 POST");
-                        h2_client::send_post(&mut sender, uri, host, hdrs_ref, body).await
-                    }
-                },
-            )
-            .await?
-            {
-                Some((parts, resp_body)) => Some(self.build_response(parts, resp_body, url).await?),
-                None => None,
-            };
-
-            match h2_resp {
-                Some(r) => r,
-                None => {
-                    let tcp_stream = self.connect_tcp(host, port).await?;
-                    let connector = tls::chrome_connector(&self.profile)?;
-                    let mut tls_stream =
-                        tls::connect_tls(&connector, &self.profile, host, tcp_stream).await?;
-                    tracing::debug!(url = %url, header_count = hdrs.len(), "[net] sending H1 POST");
-                    let raw = h1_client::send_post(&mut tls_stream, &host_hdr, &path, &hdrs, body)
-                        .await?;
-                    self.build_response_from_raw(raw, url).await?
-                }
-            }
-        };
-
-        let upgrade = self.learn_accept_ch(host, &response.headers).await;
-        self.store_set_cookies(&parsed, &response.set_cookies).await;
-
-        let mut final_response = response;
-        final_response.accept_ch_upgrade = upgrade;
-
-        Ok(final_response)
+        intercept_hooks::dispatch_with_hooks(
+            self,
+            "POST",
+            url,
+            hdrs,
+            Some(body),
+            intercept_hooks::HookMeta::default(),
+        )
+        .await
     }
 
     /// POST with a raw byte body and caller-provided headers. The binary-
@@ -1308,124 +1270,63 @@ impl HttpClient {
         body: &[u8],
         extra_headers: &[(String, String)],
     ) -> Result<Response, NetError> {
-        // Try HTTP/3 first
-        if let Ok(resp) = self
-            .try_h3_request(url, Method::Post(body.to_vec()), extra_headers)
-            .await
-        {
-            return Ok(resp);
-        }
-
         let parsed = Url::parse(url)?;
         let host = parsed
             .host_str()
             .ok_or_else(|| NetError::Http(format!("no host in URL: {url}")))?;
-        let plain_http = is_plain_http(&parsed);
-        let port = effective_port(&parsed);
-        let host_hdr = host_header_value(&parsed, host);
-        let path = request_path(&parsed);
-
-        // Browser-aware nav headers (Chrome may upgrade with high-entropy
-        // Client Hints if origin sent Accept-CH; Firefox profiles skip).
-        // Regional accept-language override per target TLD.
         let accept_ch_upgraded = self.has_accept_ch(host).await;
         let mut hdrs = headers::nav_headers_for_url(&self.profile, url, accept_ch_upgraded);
         merge_headers(&mut hdrs, extra_headers);
 
-        // Env-gated POST body dump (for sensor-payload diffing). Writes one
-        // file per POST into CHROMIA_DUMP_POST_DIR with a numeric index, plus
-        // a sidecar .meta.json holding the URL and request headers.
-        if let Ok(dir) = std::env::var("CHROMIA_DUMP_POST_DIR") {
-            use std::io::Write;
-            let _ = std::fs::create_dir_all(&dir);
-            let counter_path = format!("{}/.counter", dir);
-            let next: usize = std::fs::read_to_string(&counter_path)
-                .ok()
-                .and_then(|s| s.trim().parse().ok())
-                .unwrap_or(0)
-                + 1;
-            let _ = std::fs::write(&counter_path, next.to_string());
-            let stem = format!("{}/{:03}", dir, next);
-            if let Ok(mut f) = std::fs::File::create(format!("{stem}.body")) {
-                let _ = f.write_all(body);
+        let res_type = intercept_hooks::infer_type_from_headers(url, &hdrs);
+        match intercept_hooks::check_policy(self, "POST", url, res_type) {
+            PolicyDecision::Block => return Err(NetError::Blocked(url.to_string())),
+            PolicyDecision::Mock(payload) => {
+                let mock_resp = intercept_hooks::response_from_mock(url, payload);
+                intercept_hooks::record_mock_capture(
+                    self,
+                    None,
+                    "POST",
+                    url,
+                    Some(&hdrs),
+                    Some(body),
+                    &mock_resp,
+                );
+                return Ok(mock_resp);
             }
-            let mut meta = String::new();
-            meta.push_str("{\n");
-            meta.push_str(&format!(
-                "  \"url\": {},\n",
-                serde_json::to_string(url).unwrap_or_else(|_| "\"\"".into())
-            ));
-            meta.push_str(&format!("  \"body_len\": {},\n", body.len()));
-            meta.push_str("  \"headers\": {\n");
-            for (i, (k, v)) in hdrs.iter().enumerate() {
-                let trailing = if i + 1 == hdrs.len() { "" } else { "," };
-                meta.push_str(&format!(
-                    "    {}: {}{}\n",
-                    serde_json::to_string(k).unwrap_or_else(|_| "\"\"".into()),
-                    serde_json::to_string(v).unwrap_or_else(|_| "\"\"".into()),
-                    trailing
-                ));
-            }
-            meta.push_str("  }\n}\n");
-            let _ = std::fs::write(format!("{stem}.meta.json"), meta);
+            PolicyDecision::Allow => {}
         }
 
-        if !has_header(&hdrs, "cookie") {
-            let jar = self.cookies.lock().await;
-            if let Some(cookie_str) = jar.cookies_for(&parsed) {
-                insert_before_priority(&mut hdrs, "cookie".to_string(), cookie_str);
-            }
+        let h3_started = std::time::Instant::now();
+        if let Ok(resp) = self
+            .try_h3_request(url, Method::Post(body.to_vec()), extra_headers)
+            .await
+        {
+            intercept_hooks::record_network_completion(
+                self,
+                intercept_hooks::HookMeta::default(),
+                "POST",
+                url,
+                &hdrs,
+                Some(body),
+                &resp,
+                h3_started.elapsed().as_millis() as u64,
+            );
+            return Ok(resp);
         }
 
-        let response = if plain_http {
-            let mut tcp_stream = self.connect_tcp(host, port).await?;
-            let raw = h1_client::send_post(&mut tcp_stream, &host_hdr, &path, &hdrs, body).await?;
-            self.build_response_from_raw(raw, url).await?
-        } else {
-            let uri = parsed.as_str();
-            let h2_resp = match h2_retry::send_h2_with_pool_retry(
-                &self.pool,
-                host,
-                port,
-                uri,
-                false,
-                || self.get_sender(host, port),
-                |mut sender| {
-                    let hdrs_ref = &hdrs;
-                    async move {
-                        h2_client::send_post(&mut sender, uri, host, hdrs_ref, body).await
-                    }
-                },
-            )
-            .await?
-            {
-                Some((parts, resp_body)) => Some(self.build_response(parts, resp_body, url).await?),
-                None => None,
-            };
-
-            match h2_resp {
-                Some(r) => r,
-                None => {
-                    let tcp_stream = self.connect_tcp(host, port).await?;
-                    let mut tls_stream =
-                        tls::connect_tls(&self.tls_connector, &self.profile, host, tcp_stream)
-                            .await?;
-                    let raw = h1_client::send_post(&mut tls_stream, &host_hdr, &path, &hdrs, body)
-                        .await?;
-                    self.build_response_from_raw(raw, url).await?
-                }
-            }
-        };
-
-        // Store Set-Cookie from POST response — some challenge vendors set a
-        // session token here (e.g. KP_UIDz / akm_bmfp_b2 session cookies).
-        // Also learn the vendor session: the /tl POST returns x-kpsdk-cr/st here.
-        let upgrade = self.learn_accept_ch(host, &response.headers).await;
-        self.store_set_cookies(&parsed, &response.set_cookies).await;
-
-        let mut final_response = response;
-        final_response.accept_ch_upgrade = upgrade;
-        Ok(final_response)
+        intercept_hooks::dispatch_with_hooks(
+            self,
+            "POST",
+            url,
+            hdrs,
+            Some(body),
+            intercept_hooks::HookMeta {
+                skip_policy: true,
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     /// Snapshot all cookies for a URL as a "name=value; name2=value2" string.

@@ -23,4 +23,7 @@ pub enum NetError {
 
     #[error("TCP error: {0}")]
     Tcp(String),
+
+    #[error("Blocked by network policy: {0}")]
+    Blocked(String),
 }
