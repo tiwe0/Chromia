@@ -55,7 +55,7 @@ reasoned allow only when the lint is a genuine false positive.
   modules — `dom`, `html_parser`, `js_runtime`, `event_loop`, `net`,
   `stealth`, `canvas`, `workers`, `css_parser`/`css_selectors`/
   `css_values`/`css_cascade`, `layout`, `protocol`, `host` — each with a
-  single responsibility (see `docs/ARCHITECTURE.md`). The workspace
+  single responsibility (see `docs/architecture/overview.md`). The workspace
   publishes exactly two crates: `chromia` and the `chromia_mcp`
   server. `chromia_py` is a standalone (PyPI) workspace.
 - **Per-vendor challenge solving is out of scope here.** The engine
@@ -108,5 +108,5 @@ reasoned allow only when the lint is a genuine false positive.
 - `CONTRIBUTING.md` — fuller contributor guide
 - `SCOPE.md` — intended use, what this project is not for
 - `SECURITY.md` — vulnerability reporting
-- `docs/ARCHITECTURE.md` — workspace layout, dependency graph
-- `docs/<CRATE>.md` — per-crate engineering reference
+- `docs/architecture/overview.md` — workspace layout, dependency graph
+- `docs/architecture/` & `docs/reference/` — per-module architecture & reference specs (`docs/README.md` for full index)

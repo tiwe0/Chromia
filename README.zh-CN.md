@@ -269,7 +269,7 @@ cargo build --release -p chromia_mcp
 
 ### REST API 路由（`/api/v1`）
 
-完整的机器可读协议规范见 [`docs/openapi.yaml`](docs/openapi.yaml)（OpenAPI 3.1.0，拆分于 `docs/openapi-paths-tabs.yaml` 与 `docs/openapi-schemas*.yaml`）及 [`docs/ws-schema.json`](docs/ws-schema.json)（JSON Schema Draft 2020-12）。启用 `--api-token` 后，全部 `/api/v1/*` 与 `/ws*` 路由均执行常量时间 Bearer 鉴权（`GET /health` 与静态 `/ui` 资源保持公开）。所有错误均返回统一的脱敏信封 `{"error":{"code":"...","message":"..."}}`（常见错误码：`unauthorized`、`not_found`、`already_exists`、`capacity_exceeded`、`too_many_tabs`、`profile_in_use`、`no_page`、`element_not_found`、`frame_not_found`、`filesystem_path_forbidden`、`navigation_timeout`、`evaluate_timeout`、`wait_timeout`、`invalid_proxy`）。
+完整的机器可读协议规范见 [`docs/api/openapi.yaml`](docs/api/openapi.yaml)（OpenAPI 3.1.0，拆分于 `docs/api/openapi-paths-tabs.yaml` 与 `docs/api/openapi-schemas*.yaml`）及 [`docs/api/ws-schema.json`](docs/api/ws-schema.json)（JSON Schema Draft 2020-12）。启用 `--api-token` 后，全部 `/api/v1/*` 与 `/ws*` 路由均执行常量时间 Bearer 鉴权（`GET /health` 与静态 `/ui` 资源保持公开）。所有错误均返回统一的脱敏信封 `{"error":{"code":"...","message":"..."}}`（常见错误码：`unauthorized`、`not_found`、`already_exists`、`capacity_exceeded`、`too_many_tabs`、`profile_in_use`、`no_page`、`element_not_found`、`frame_not_found`、`filesystem_path_forbidden`、`navigation_timeout`、`evaluate_timeout`、`wait_timeout`、`invalid_proxy`）。
 
 | 模块 | 方法与路径 | 用途 |
 | --- | --- | --- |
@@ -286,7 +286,7 @@ cargo build --release -p chromia_mcp
 
 ### WebSocket RPC（`/ws` 与 `/ws/instances/{id}`）
 
-消息帧格式为 `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}`（失败时返回 `"ok":false,"error":{...}`）；形式化 Schema 见 [`docs/ws-schema.json`](docs/ws-schema.json)。连接 `/ws/instances/{id}` 时会自动绑定 `instance_id`。
+消息帧格式为 `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}`（失败时返回 `"ok":false,"error":{...}`）；形式化 Schema 见 [`docs/api/ws-schema.json`](docs/api/ws-schema.json)。连接 `/ws/instances/{id}` 时会自动绑定 `instance_id`。
 
 | 命名空间 | 方法列表 |
 | --- | --- |

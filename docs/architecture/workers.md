@@ -1,0 +1,79 @@
+# Workers, Messaging & `BlobRegistry` (`workers/`, `worker_ext.rs`, `webidl/workers/`)
+
+> **Language**: English | [简体中文](../zh-CN/architecture/workers.md)
+
+Chromia provides real multi-threaded Web Workers alongside Chrome-compatible `SharedWorker`, `ServiceWorker`, `BroadcastChannel`, and `BlobRegistry` implementations — all under **MITNC-1.1** (`LICENSE`) with zero JS bootstrap files and strict V8 `158.1.0` isolate-disposal safety.
+
+---
+
+## Architecture Overview
+
+Worker functionality spans three cohesive layers inside `crates/chromia/src/`:
+
+| Layer | Location | Responsibility |
+|---|---|---|
+| **Native WebIDL Surface** | `js_runtime/webidl/workers/` (`InterfaceId 501..=509`) | `Worker`, `SharedWorker`, `WorkerGlobalScope`, `DedicatedWorkerGlobalScope`, `SharedWorkerGlobalScope`, `WorkerLocation`, `ServiceWorker`, `ServiceWorkerContainer`, `ServiceWorkerRegistration` |
+| **Thread-Based Worker Engine & `BlobRegistry`** | `js_runtime/extensions/worker_ext.rs` | Spawns real OS threads owning independent `deno_core::JsRuntime` V8 isolates, `mpsc` + `tokio::sync::Notify` message passing, `importScripts` fetching, and process-global `BlobRegistry` |
+| **Cross-Tab Messaging** | `js_runtime/webidl/net_apis/broadcast_channel.rs` + `tab_context/` | `BroadcastChannel` delivery within a realm and across tabs sharing a `BrowserContext` |
+| **Direct Rust Wrapper** | `workers/mod.rs` (`WebWorker`) | Lightweight Rust-side standalone worker harness for unit tests and direct isolate scripting |
+
+---
+
+## Dedicated & Shared Web Workers
+
+### Real Thread-Isolated V8 Isolates (`worker_ext.rs`)
+
+When page JavaScript calls `new Worker(url, opts)` or `new SharedWorker(url, opts)`:
+
+1. **Script resolution**:
+   - `blob:` URLs resolve directly from the in-process `BlobRegistry` (`op_blob_fetch_text` / `get_blob_bytes`).
+   - `http:` / `https:` URLs are fetched via the instance's `HttpClient` (preserving TLS fingerprint, proxy, and cookies).
+2. **Thread & isolate spawn (`op_worker_spawn`)**:
+   - Spawns a dedicated OS thread with its own `deno_core::JsRuntime` wrapped in **`WorkerRuntimeGuard`**.
+   - Installs `[Exposed=(Window,Worker)]` native WebIDL interfaces only (`is_worker = true`): `self`, `WorkerLocation` (`self.location.href`/`origin`), `WorkerNavigator`, `fetch()`, `XMLHttpRequest` / `WebSocket` / `EventSource`, `BroadcastChannel`, `IndexedDB`, `CacheStorage`, `WebCrypto`, `Streams`, `OffscreenCanvas`, `WebGL`, `WebGPU`, `MediaSource`, `URL`, `Blob`/`File`, `Timers`, `requestAnimationFrame`, `structuredClone`, `WebAssembly`, and `importScripts()`.
+   - Strictly excludes `[Exposed=Window]`-only interfaces (`Document`, `HTMLElement`, `Window`, `Storage`, `History`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver`, `MediaDevices`, `RTCPeerConnection`, etc.) so worker realm parity matches Chrome 148/160.
+3. **Structured-clone wire transport**:
+   - Messages cross the thread boundary via unidirectional `std::sync::mpsc` channels (`to_worker` / `from_worker`) paired with `Arc<tokio::sync::Notify>` (`notify_parent`) so the parent awaits worker messages without polling `setInterval` timers.
+   - Wire serialization delegates directly to native Rust `webidl::clone_encoding::{serialize_wire_envelope, deserialize_wire_envelope}` (zero JS bridge hooks).
+   - Idle parent pumps unref after a `250 ms` grace window and carry warm-reuse generation guards so orphan workers never pin `run_until_idle` or leak across `Page::reset_for_reuse`.
+
+### V8 158.1.0 Safe Isolate Disposal (`WorkerRuntimeGuard`)
+
+Every worker thread wraps its `deno_core::JsRuntime` in `WorkerRuntimeGuard`, whose `Drop` implementation calls:
+
+```rust
+crate::js_runtime::webidl::dispose_isolate_weak_slots(self.0.v8_isolate());
+```
+
+This unregisters all isolate-slot `v8::Weak<v8::Object>` handles (`ObserverRegistry`, `DomWrapperCache`, `MediaSourceUrlRegistry`, `WebIdlStore`) **before** `v8::OwnedIsolate::drop` nulls `isolate_handle`, preventing V8 `158.1.0` final-GC UAF/SIGABRT when workers terminate.
+
+---
+
+## `BlobRegistry` (`worker_ext.rs` + `webidl/url/mod.rs`)
+
+- **`op_blob_register` / `op_blob_revoke` / `op_blob_fetch_bytes` / `op_blob_fetch_text`**: Process-global `Mutex<BlobRegistry>` backing `URL.createObjectURL(Blob | File)` and `URL.revokeObjectURL(url)`.
+- Enables inline Blob Workers (`new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })))`), `importScripts(blobUrl)`, and binary `fetch(blobUrl)` without touching the HTTP stack.
+- Captured into isolate-scoped `BlobOpsSlot` / `v8::Private` handles before `Deno` is stripped so `URL.createObjectURL` works identically in the main window, child iframes, and workers.
+- *(Note: `URL.createObjectURL(MediaSource)` uses the separate isolate-scoped `MediaSourceUrlRegistry` so `MediaSource` URLs remain isolated per isolate and properly GC-disposed.)*
+
+---
+
+## `ServiceWorker` & `BroadcastChannel`
+
+### `ServiceWorker` Surface (`webidl/workers/service_worker.rs`)
+
+- Exposes `[SecureContext]`-gated `ServiceWorker`, `ServiceWorkerContainer` (`navigator.serviceWorker`), and `ServiceWorkerRegistration` as genuine native `EventTarget` subclasses.
+- Supports `navigator.serviceWorker.register(...)`, `.getRegistration()`, `.getRegistrations()`, `.ready` (Promise), `.controller`, and registration lifecycle properties (`scope`, `installing`, `waiting`, `active`, `update()`, `unregister()`) so anti-bot probes and PWA shells initialize without throwing.
+
+### `BroadcastChannel` (`webidl/net_apis/broadcast_channel.rs`, `webidl/mod.rs`)
+
+- Native `EventTarget` implementing same-origin broadcast messaging across same-page listeners and across tabs sharing a `tab_context::BrowserContext`.
+- Cross-tab payloads are queued as `CrossTabEvent::BroadcastMessage` and delivered natively via `webidl::drain_cross_tab_events` using `clone_encoding` deserialization.
+
+---
+
+## See Also
+
+- [architecture/js-runtime.md](js-runtime.md) — `is_worker` WebIDL gating and `dispose_isolate_weak_slots`
+- [architecture/event-loop.md](event-loop.md) — Unref timers and warm-reuse cancellation
+- [architecture/networking.md](networking.md) — Worker `fetch()` / `importScripts` transport inheritance

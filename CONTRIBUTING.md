@@ -112,7 +112,7 @@ all version manifests synchronized (`Cargo.toml`, `pyproject.toml`,
 `crates/chromia_py/Cargo.toml`, `python/chromia/__init__.py`,
 `crates/chromia_node/Cargo.toml`, `crates/chromia_node/src/lib.rs`,
 `node/index.cjs`, `node/package.json`, `node/npm/*/package.json`,
-`docs/openapi.yaml`, `docs/ws-schema.json`, and `CHANGELOG.md`).
+`docs/api/openapi.yaml`, `docs/api/ws-schema.json`, and `CHANGELOG.md`).
 
 ## License
 

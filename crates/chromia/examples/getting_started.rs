@@ -23,7 +23,7 @@ fn main() {
     let local = tokio::task::LocalSet::new();
 
     local.block_on(&rt, async move {
-        // Pick a browser identity. See docs/guides/PROFILES.md for the full set.
+        // Pick a browser identity. See docs/guides/profiles.md for the full set.
         let profile = chromia::stealth::presets::chrome_160_macos();
 
         // Cold navigation. `max_iterations` bounds the redirect/challenge-retry

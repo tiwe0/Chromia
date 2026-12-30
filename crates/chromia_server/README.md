@@ -13,8 +13,8 @@ download stream capture, unified `iframe` targeting, and an opt-in Debug
 Web Inspector (`/ui`).
 
 Machine-readable wire contracts:
-- **OpenAPI 3.1.0**: [`docs/openapi.yaml`](../../docs/openapi.yaml) (modularized with `openapi-paths-tabs.yaml` & `openapi-schemas*.yaml` — **51 paths / 61 operations**)
-- **WebSocket JSON-RPC Schema (Draft 2020-12)**: [`docs/ws-schema.json`](../../docs/ws-schema.json) (**51 methods**)
+- **OpenAPI 3.1.0**: [`docs/api/openapi.yaml`](../../docs/api/openapi.yaml) (modularized with `openapi-paths-tabs.yaml` & `openapi-schemas*.yaml` — **51 paths / 61 operations**)
+- **WebSocket JSON-RPC Schema (Draft 2020-12)**: [`docs/api/ws-schema.json`](../../docs/api/ws-schema.json) (**51 methods**)
 
 ## Configuration
 
@@ -69,7 +69,7 @@ Common error codes: `unauthorized` (`401`), `not_found` / `element_not_found` /
 
 ## REST API Surface (`/api/v1` — 51 Paths / 61 Operations)
 
-See [`docs/openapi.yaml`](../../docs/openapi.yaml) for full schemas and bounds.
+See [`docs/api/openapi.yaml`](../../docs/api/openapi.yaml) for full schemas and bounds.
 
 | Area | Endpoints | Summary |
 | --- | --- | --- |
@@ -118,7 +118,7 @@ Connect to `GET /ws` (multiplexed; pass `params.instance_id` or alias `params.id
 or `GET /ws/instances/{id}` (auto-binds `{id}`; unknown IDs return HTTP `404`
 before upgrade). Limits: `4 MiB` max message, `1 MiB` max frame, UTF-8 JSON text
 frames only (binary frames return `invalid_frame`). Formal schema:
-[`docs/ws-schema.json`](../../docs/ws-schema.json).
+[`docs/api/ws-schema.json`](../../docs/api/ws-schema.json).
 
 Envelope:
 `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}`

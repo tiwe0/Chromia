@@ -1,0 +1,577 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chromia.dev/schemas/ws-rpc-v1.schema.json",
+  "title": "Chromia WebSocket JSON-RPC Protocol",
+  "description": "Formal wire schema for chromia-server WebSocket endpoints (`/ws` multiplexed and `/ws/instances/{id}` instance-scoped) covering multi-tab lifecycle, humanized interactions, HTTP/WebSocket capture, base64 file uploads, downloads, and unified iframe targeting. Auth accepts `Authorization: Bearer <token>` or `?token=<percent-encoded-token>`. Shared parameter definitions live in `docs/api/ws-schema-defs.json`.",
+  "x-protocol": {
+    "version": "0.2.1",
+    "license": "LicenseRef-MITNC-1.1",
+    "endpoints": {
+      "multiplex": {
+        "path": "/ws",
+        "description": "Multiplexed control channel across all instances; `params.instance_id` (or alias `params.id`) is required for instance-scoped methods."
+      },
+      "instanceScoped": {
+        "path": "/ws/instances/{id}",
+        "description": "Instance-bound channel where `params.instance_id` defaults to `{id}` (mismatched IDs fail with `instance_id_mismatch`; unknown `{id}` returns HTTP 404 before upgrade)."
+      }
+    },
+    "auth": {
+      "header": "Authorization: Bearer <token>",
+      "queryParam": "?token=<percent-encoded-token>"
+    },
+    "limits": {
+      "maxMessageBytes": 4194304,
+      "maxFrameBytes": 1048576,
+      "frameType": "text-utf8-json",
+      "binaryFrameErrorCode": "invalid_frame"
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/WsRequest" },
+    { "$ref": "#/$defs/WsResponse" }
+  ],
+  "$defs": {
+    "RequestId": {
+      "description": "Caller-chosen correlation value echoed verbatim in `WsResponse.id` (or `null` when omitted)."
+    },
+    "ErrorDetail": {
+      "type": "object",
+      "required": ["code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" }
+      }
+    },
+    "WsSuccessResponse": {
+      "type": "object",
+      "required": ["id", "ok", "result"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "ok": { "const": true },
+        "result": {}
+      }
+    },
+    "WsErrorResponse": {
+      "type": "object",
+      "required": ["id", "ok", "error"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "ok": { "const": false },
+        "error": { "$ref": "#/$defs/ErrorDetail" }
+      }
+    },
+    "WsResponse": {
+      "oneOf": [
+        { "$ref": "#/$defs/WsSuccessResponse" },
+        { "$ref": "#/$defs/WsErrorResponse" }
+      ]
+    },
+    "WsRequest": {
+      "oneOf": [
+        { "$ref": "#/$defs/ReqPing" },
+        { "$ref": "#/$defs/ReqInstanceCreate" },
+        { "$ref": "#/$defs/ReqInstanceList" },
+        { "$ref": "#/$defs/ReqInstanceInfo" },
+        { "$ref": "#/$defs/ReqInstanceDestroy" },
+        { "$ref": "#/$defs/ReqPageNavigate" },
+        { "$ref": "#/$defs/ReqPageEvaluate" },
+        { "$ref": "#/$defs/ReqPageQuery" },
+        { "$ref": "#/$defs/ReqPageClick" },
+        { "$ref": "#/$defs/ReqPageType" },
+        { "$ref": "#/$defs/ReqPageScroll" },
+        { "$ref": "#/$defs/ReqPageWaitFor" },
+        { "$ref": "#/$defs/ReqPageHover" },
+        { "$ref": "#/$defs/ReqPagePress" },
+        { "$ref": "#/$defs/ReqPageSelectOption" },
+        { "$ref": "#/$defs/ReqPageSetInputFiles" },
+        { "$ref": "#/$defs/ReqPageFrames" },
+        { "$ref": "#/$defs/ReqStateExport" },
+        { "$ref": "#/$defs/ReqStateSave" },
+        { "$ref": "#/$defs/ReqStateImport" },
+        { "$ref": "#/$defs/ReqTabList" },
+        { "$ref": "#/$defs/ReqTabCreate" },
+        { "$ref": "#/$defs/ReqTabInfo" },
+        { "$ref": "#/$defs/ReqTabActivate" },
+        { "$ref": "#/$defs/ReqTabClose" },
+        { "$ref": "#/$defs/ReqTabNavigate" },
+        { "$ref": "#/$defs/ReqTabEvaluate" },
+        { "$ref": "#/$defs/ReqTabQuery" },
+        { "$ref": "#/$defs/ReqTabClick" },
+        { "$ref": "#/$defs/ReqTabType" },
+        { "$ref": "#/$defs/ReqTabScroll" },
+        { "$ref": "#/$defs/ReqTabWaitFor" },
+        { "$ref": "#/$defs/ReqTabHover" },
+        { "$ref": "#/$defs/ReqTabPress" },
+        { "$ref": "#/$defs/ReqTabSelectOption" },
+        { "$ref": "#/$defs/ReqTabSetInputFiles" },
+        { "$ref": "#/$defs/ReqTabFrames" },
+        { "$ref": "#/$defs/ReqNetworkSetRules" },
+        { "$ref": "#/$defs/ReqNetworkGetRules" },
+        { "$ref": "#/$defs/ReqNetworkCaptured" },
+        { "$ref": "#/$defs/ReqNetworkWaitForResponse" },
+        { "$ref": "#/$defs/ReqNetworkWsCaptured" },
+        { "$ref": "#/$defs/ReqNetworkWaitForWsFrame" },
+        { "$ref": "#/$defs/ReqNetworkStats" },
+        { "$ref": "#/$defs/ReqNetworkClearCache" },
+        { "$ref": "#/$defs/ReqHttpRequest" },
+        { "$ref": "#/$defs/ReqDownloadsList" },
+        { "$ref": "#/$defs/ReqDownloadsClear" },
+        { "$ref": "#/$defs/ReqDownloadsWait" },
+        { "$ref": "#/$defs/ReqDebugDiagnostics" },
+        { "$ref": "#/$defs/ReqTabDiagnostics" }
+      ]
+    },
+
+    "ReqPing": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "ping" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/EmptyParams" } },
+      "x-result-schema": "ws-schema-defs.json#/$defs/PingResult"
+    },
+    "ReqInstanceCreate": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "instance.create" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/CreateInstanceParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/InstanceView"
+    },
+    "ReqInstanceList": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "instance.list" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/EmptyParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/InstanceListResponse"
+    },
+    "ReqInstanceInfo": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "instance.info" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/InstanceView"
+    },
+    "ReqInstanceDestroy": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "instance.destroy" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/DestroyInstanceParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/DestroyInstanceResponse"
+    },
+    "ReqPageNavigate": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "page.navigate" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/NavigateFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/NavigateResponse"
+    },
+    "ReqPageEvaluate": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "page.evaluate" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/EvaluateFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/EvaluateResponse"
+    },
+    "ReqPageQuery": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "page.query" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/QueryFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/QueryResponse"
+    },
+    "ReqPageClick": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "page.click" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/ClickFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/ClickResult"
+    },
+    "ReqPageType": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "page.type" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/TypeFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/TypeResult"
+    },
+    "ReqPageScroll": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "page.scroll" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/ScrollFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/ScrollResult"
+    },
+    "ReqPageWaitFor": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "page.wait_for" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/WaitForFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/WaitForResult"
+    },
+    "ReqPageHover": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "page.hover" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/HoverFields" }] }
+      },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/HoverResult"
+    },
+    "ReqPagePress": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "page.press" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/PressFields" }] }
+      },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/PressResult"
+    },
+    "ReqPageSelectOption": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "page.select_option" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/SelectOptionFields" }] }
+      },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/SelectOptionResult"
+    },
+    "ReqPageSetInputFiles": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "page.set_input_files" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/SetInputFilesFields" }] }
+      },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/SetInputFilesResult"
+    },
+    "ReqPageFrames": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "page.frames" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" } },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/FrameListResponse"
+    },
+    "ReqStateExport": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "state.export" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/PersistedState"
+    },
+    "ReqStateSave": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "state.save" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/SaveStateResponse"
+    },
+    "ReqStateImport": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "state.import" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/ImportStateParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/ImportStateResponse"
+    },
+    "ReqTabList": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "tab.list" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/TabListResponse"
+    },
+    "ReqTabCreate": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "tab.create" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/CreateTabParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/TabView"
+    },
+    "ReqTabInfo": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "tab.info" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/TabView"
+    },
+    "ReqTabActivate": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "tab.activate" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/TabView"
+    },
+    "ReqTabClose": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "tab.close" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/CloseTabResponse"
+    },
+    "ReqTabNavigate": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "tab.navigate" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/NavigateFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/NavigateResponse"
+    },
+    "ReqTabEvaluate": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "tab.evaluate" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/EvaluateFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/EvaluateResponse"
+    },
+    "ReqTabQuery": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "tab.query" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/QueryFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/QueryResponse"
+    },
+    "ReqTabClick": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "tab.click" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/ClickFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/ClickResult"
+    },
+    "ReqTabType": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "tab.type" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/TypeFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/TypeResult"
+    },
+    "ReqTabScroll": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "tab.scroll" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/ScrollFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/ScrollResult"
+    },
+    "ReqTabWaitFor": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "tab.wait_for" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/WaitForFields" }] }
+      },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/WaitForResult"
+    },
+    "ReqTabHover": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "tab.hover" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/HoverFields" }] }
+      },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/HoverResult"
+    },
+    "ReqTabPress": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "tab.press" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/PressFields" }] }
+      },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/PressResult"
+    },
+    "ReqTabSelectOption": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "tab.select_option" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/SelectOptionFields" }] }
+      },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/SelectOptionResult"
+    },
+    "ReqTabSetInputFiles": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/RequestId" },
+        "method": { "const": "tab.set_input_files" },
+        "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/SetInputFilesFields" }] }
+      },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/SetInputFilesResult"
+    },
+    "ReqTabFrames": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "tab.frames" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" } },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/FrameListResponse"
+    },
+    "ReqNetworkSetRules": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "network.set_rules" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/SetNetworkRulesParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/NetworkRulesResponse"
+    },
+    "ReqNetworkGetRules": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "network.get_rules" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/NetworkRulesResponse"
+    },
+    "ReqNetworkCaptured": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "network.captured" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/CapturedParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/CapturedResponsesList"
+    },
+    "ReqNetworkWaitForResponse": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "network.wait_for_response" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/WaitForResponseParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/CapturedExchange"
+    },
+    "ReqNetworkWsCaptured": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "network.ws_captured" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/WsCapturedParams" } },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/CapturedWsFramesList"
+    },
+    "ReqNetworkWaitForWsFrame": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "network.wait_for_ws_frame" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/WaitForWsFrameParams" } },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/CapturedWsFrame"
+    },
+    "ReqNetworkStats": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "network.stats" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/NetworkStatsResponse"
+    },
+    "ReqNetworkClearCache": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "network.clear_cache" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/ClearNetworkCacheResponse"
+    },
+    "ReqHttpRequest": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "http.request" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/HttpRequestParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/ApiResponse"
+    },
+    "ReqDownloadsList": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "downloads.list" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/DownloadsListParams" } },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/DownloadsListResponse"
+    },
+    "ReqDownloadsClear": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "downloads.clear" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" } },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/ClearDownloadsResponse"
+    },
+    "ReqDownloadsWait": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "downloads.wait" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/DownloadsWaitParams" } },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/CapturedDownload"
+    },
+    "ReqDebugDiagnostics": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "x-feature-gate": "debug",
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "debug.diagnostics" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/DiagnosticsParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/DiagnosticsSnapshot"
+    },
+    "ReqTabDiagnostics": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "x-feature-gate": "debug",
+      "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "tab.diagnostics" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/TabDiagnosticsParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/DiagnosticsSnapshot"
+    }
+  }
+}

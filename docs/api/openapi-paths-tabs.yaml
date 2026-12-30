@@ -1,0 +1,273 @@
+# Modular OpenAPI 3.1.0 multi-tab PathItem definitions referenced by `docs/api/openapi.yaml`.
+components:
+  pathItems:
+    TabsCollection:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      get:
+        operationId: listTabs
+        tags: [Tabs]
+        summary: List all open tabs inside an instance
+        responses:
+          '200':
+            description: Open tabs list
+            content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/TabListResponse' } } }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+      post:
+        operationId: createTab
+        tags: [Tabs]
+        summary: Open a new tab inside an instance's shared BrowserContext
+        requestBody:
+          required: true
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/CreateTabApiRequest' } } }
+        responses:
+          '201': { $ref: './openapi.yaml#/components/responses/TabViewCreated' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '429': { $ref: './openapi.yaml#/components/responses/TooManyRequests' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabItem:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      get:
+        operationId: getTab
+        tags: [Tabs]
+        summary: Get metadata for a specific tab
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/TabViewOk' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+      delete:
+        operationId: closeTab
+        tags: [Tabs]
+        summary: Close a specific tab
+        responses:
+          '200':
+            description: Tab closed
+            content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/CloseTabResponse' } } }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+
+    TabActivate:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: activateTab
+        tags: [Tabs]
+        summary: Make a tab the active tab of the instance
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/TabViewOk' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+
+    TabNavigate:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: navigateTab
+        tags: [Tabs]
+        summary: Navigate a specific tab to an HTTP(S) URL
+        requestBody: { $ref: './openapi.yaml#/components/requestBodies/NavigateBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/NavigateOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabEvaluate:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: evaluateTab
+        tags: [Tabs, Frames]
+        summary: Evaluate JavaScript inside a specific tab (optionally targeting an iframe)
+        requestBody: { $ref: './openapi.yaml#/components/requestBodies/EvaluateBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/EvaluateOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabQuery:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: queryTab
+        tags: [Tabs, Frames]
+        summary: Query CSS selector text inside a specific tab (optionally inside an iframe)
+        requestBody: { $ref: './openapi.yaml#/components/requestBodies/QueryBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/QueryOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+
+    TabClick:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: clickTab
+        tags: [Tabs, Frames]
+        summary: Click an element inside a specific tab (optionally inside an iframe)
+        requestBody: { $ref: './openapi.yaml#/components/requestBodies/ClickBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/ClickOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabType:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: typeTab
+        tags: [Tabs, Frames]
+        summary: Type text into an element inside a specific tab (optionally inside an iframe)
+        requestBody: { $ref: './openapi.yaml#/components/requestBodies/TypeBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/TypeOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabScroll:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: scrollTab
+        tags: [Tabs, Frames]
+        summary: Scroll viewport or target element inside a specific tab (optionally inside an iframe)
+        requestBody: { $ref: './openapi.yaml#/components/requestBodies/ScrollBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/ScrollOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    TabWaitFor:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: waitForTab
+        tags: [Tabs, Frames]
+        summary: Wait for selector, JS predicate, or network idle inside a specific tab (optionally inside an iframe)
+        requestBody: { $ref: './openapi.yaml#/components/requestBodies/WaitForBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/WaitForOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabHover:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: hoverTab
+        tags: [Tabs, Frames]
+        summary: Hover an element inside a specific tab (optionally inside an iframe)
+        requestBody: { $ref: './openapi.yaml#/components/requestBodies/HoverBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/HoverOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabPress:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: pressTab
+        tags: [Tabs, Frames]
+        summary: Press a key or shortcut chord inside a specific tab (optionally inside an iframe)
+        requestBody: { $ref: './openapi.yaml#/components/requestBodies/PressBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/PressOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabSelectOption:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: selectOptionTab
+        tags: [Tabs, Frames]
+        summary: Select `<option>` entries inside a specific tab (optionally inside an iframe)
+        requestBody: { $ref: './openapi.yaml#/components/requestBodies/SelectOptionBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/SelectOptionOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabSetInputFiles:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: setInputFilesTab
+        tags: [Tabs, Files, Frames]
+        summary: Inject base64 files into `<input type="file">` inside a specific tab (48 MiB limit; rejects paths with `400 filesystem_path_forbidden`)
+        requestBody: { $ref: './openapi.yaml#/components/requestBodies/SetInputFilesBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/SetInputFilesOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabFrames:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      get:
+        operationId: listFramesTab
+        tags: [Tabs, Frames]
+        summary: List all active iframes inside a specific tab
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/FrameListOk' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+
+    TabDiagnostics:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId', $ref: './openapi.yaml#/components/parameters/MaxBoxes' ]
+      get:
+        operationId: getTabDiagnostics
+        x-feature-gate: debug
+        tags: [Debug, Tabs]
+        summary: Live diagnostics snapshot for a specific tab (requires --features debug)
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/DiagnosticsOk' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+
+    TabPreview:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      get:
+        operationId: getTabPreview
+        x-feature-gate: debug
+        tags: [Debug, Tabs]
+        summary: Sanitized HTML preview for a specific tab (requires --features debug)
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/PreviewOk' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }

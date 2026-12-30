@@ -269,7 +269,7 @@ Register in any MCP client (Claude Desktop, Claude Code, Cursor):
 
 ### REST API Endpoints (`/api/v1`)
 
-Formal machine-readable schemas ship in [`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.1.0, modularized with `docs/openapi-paths-tabs.yaml` & `docs/openapi-schemas*.yaml`) and [`docs/ws-schema.json`](docs/ws-schema.json) (JSON Schema Draft 2020-12). When `--api-token` is set, all `/api/v1/*` and `/ws*` routes require constant-time verified Bearer auth (`GET /health` and static `/ui` assets remain public). Every error returns `{"error":{"code":"...","message":"..."}}` with credential redaction (codes include `unauthorized`, `not_found`, `already_exists`, `capacity_exceeded`, `too_many_tabs`, `profile_in_use`, `no_page`, `element_not_found`, `frame_not_found`, `filesystem_path_forbidden`, `navigation_timeout`, `evaluate_timeout`, `wait_timeout`, `invalid_proxy`).
+Formal machine-readable schemas ship in [`docs/api/openapi.yaml`](docs/api/openapi.yaml) (OpenAPI 3.1.0, modularized with `docs/api/openapi-paths-tabs.yaml` & `docs/api/openapi-schemas*.yaml`) and [`docs/api/ws-schema.json`](docs/api/ws-schema.json) (JSON Schema Draft 2020-12). When `--api-token` is set, all `/api/v1/*` and `/ws*` routes require constant-time verified Bearer auth (`GET /health` and static `/ui` assets remain public). Every error returns `{"error":{"code":"...","message":"..."}}` with credential redaction (codes include `unauthorized`, `not_found`, `already_exists`, `capacity_exceeded`, `too_many_tabs`, `profile_in_use`, `no_page`, `element_not_found`, `frame_not_found`, `filesystem_path_forbidden`, `navigation_timeout`, `evaluate_timeout`, `wait_timeout`, `invalid_proxy`).
 
 | Area | Method & Path | Purpose |
 | --- | --- | --- |
@@ -286,7 +286,7 @@ Formal machine-readable schemas ship in [`docs/openapi.yaml`](docs/openapi.yaml)
 
 ### WebSocket RPC (`/ws` & `/ws/instances/{id}`)
 
-Frames use `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}` (or `"ok":false,"error":{...}`); formally defined in [`docs/ws-schema.json`](docs/ws-schema.json). Connecting to `/ws/instances/{id}` binds `instance_id` automatically.
+Frames use `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}` (or `"ok":false,"error":{...}`); formally defined in [`docs/api/ws-schema.json`](docs/api/ws-schema.json). Connecting to `/ws/instances/{id}` binds `instance_id` automatically.
 
 | Namespace | Methods |
 | --- | --- |

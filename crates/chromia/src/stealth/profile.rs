@@ -29,7 +29,7 @@ pub struct MediaDeviceInfo {
 /// constructor (or load a YAML/JSON profile via
 /// [`StealthProfile::load_from_file`]); to customise, clone a preset,
 /// mutate fields, and call [`StealthProfile::validate`]. See
-/// `docs/STEALTH.md` for the full field reference and consistency rules.
+/// `docs/reference/stealth.md` for the full field reference and consistency rules.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StealthProfile {
     // === Identity ===
