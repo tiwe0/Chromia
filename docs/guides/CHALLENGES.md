@@ -1,78 +1,110 @@
-# Guide: challenge verdicts & solvers
+# Guide: Challenge Verdicts & Pluggable Solvers
 
-Anti-bot endpoints answer with HTTP 200 and a *challenge* body, so status codes
-don't tell you whether you got real content. Chromia classifies the
-result for you, and exposes a pluggable hook for custom challenge handling.
+> **Language**: English | [简体中文](../zh-CN/guides/CHALLENGES.md)
 
-## The verdict
+Anti-bot endpoints frequently return HTTP `200 OK` with an interstitial or
+challenge body, so HTTP status codes do not tell you whether a page rendered
+real content. Chromia classifies every render honestly and exposes a pluggable
+`ChallengeSolver` trait for embedders.
+
+## 1. Honest Verdicts (`ChallengeVerdict`)
 
 ```rust
-let mut page = Page::navigate(url, profile, 5).await?;
-let v = page.challenge_verdict();   // browser::ChallengeVerdict
+use chromia::{ChallengeVerdict, Page, stealth::presets};
+
+let mut page = Page::navigate("https://example.com", presets::chrome_160_macos(), 5).await?;
+let verdict = page.challenge_verdict();
+println!("{} (challenge={})", verdict.as_str(), verdict.is_challenge());
 ```
 
-| Verdict | `is_challenge()` | Meaning |
-|---|:--:|---|
-| `Pass` | no | Real content rendered, no challenge markers |
-| `ThinShell` | no | Rendered, but body is below the real-content floor (SPA pre-hydration stub) |
-| `RenderIncomplete` | no | No markers, but a thin/empty body (e.g. redirect/captcha shell) |
-| `EdgeBlock` | **yes** | Challenge marker + small body — an interstitial/deny page served before our JS earned trust |
-| `SensorFail` | **yes** | Challenge marker + large body — the vendor JS ran and scored our telemetry as bot |
-| `ChallengeIncomplete` | **yes** | A challenge is structurally present but its flow never completed (no clearance token) |
+| Verdict | `as_str()` | `is_challenge()` | Meaning |
+|---|---|:--:|---|
+| `Pass` | `"pass"` | no | Real content rendered, no challenge markers |
+| `ThinShell` | `"thin-shell"` | no | Rendered, but body is below real-content floor (SPA pre-hydration stub) |
+| `RenderIncomplete` | `"render-incomplete"` | no | No challenge markers, thin or empty body (redirect/blank shell) |
+| `EdgeBlock` | `"edge-block"` | **yes** | Challenge marker + small body — edge deny/interstitial before JS ran |
+| `SensorFail` | `"sensor-fail"` | **yes** | Challenge marker + large body — vendor telemetry scored the run as bot |
+| `ChallengeIncomplete` | `"challenge-incomplete"` | **yes** | Challenge structurally present but never cleared |
 
-`v.as_str()` gives a stable lowercase tag for logs; `v.is_challenge()` is true for
-the three challenge classes.
+### Thin-Shell Calibration (`crates/chromia/src/page_verdict.rs`)
 
-The same logic is available without a `Page` via the classifier:
+Raw HTML classification (`chromia::engine_classify(&html)`) uses static body
+length and marker heuristics, which would misclassify genuine short static pages
+like `https://example.com` as `ThinShell` or `RenderIncomplete`.
+
+`Page::challenge_verdict()` refines `ThinShell` / `RenderIncomplete` using live
+DOM arena structure and runtime health signals before returning:
+
+- **Requires clean runtime state:** `pending_scripts == 0`, zero recorded script
+  errors (`script_errors_snapshot().is_empty()`), and JS isolate not terminated.
+- **Rejects SPA stubs and JS gates:** refuses promotion if any `<noscript>`
+  contains JS-required copy, if an empty SPA mount (`#root`, `#app`, `#__next`,
+  `#__nuxt`, `#svelte`, `data-reactroot`, `data-v-app`, `ng-app`) is present, or
+  if visible text contains stub copy (`"loading..."`, `"unsupported browser"`).
+- **Requires visible semantic content:** visible text (excluding `<script>`,
+  `<style>`, `<noscript>`, `<template>`, and `display: none` / `hidden` nodes)
+  inside semantic tags (`h1`–`h6`, `p`, `article`, `main`, `section`, `pre`,
+  `table`, `ul`/`ol`, `blockquote`, `dl`, `form`) with `≥ 15` non-whitespace
+  chars when `script_count == 0` (or `≥ 40` chars with prose body + heading /
+  `≥ 80` chars when scripts exist).
+
+Anti-bot verdicts (`EdgeBlock`, `SensorFail`, `ChallengeIncomplete`) are **never**
+promoted by thin-shell calibration.
+
+## 2. Honest Scope (No Per-Vendor Bypass Code)
+
+Chromia renders through many protected sites purely from its from-scratch
+BoringSSL TLS, coherent fingerprint, and V8 158 stack. The public repository
+ships **zero per-vendor bypass code**: `Page::navigate` registers an empty
+solver slice, so hard interactive or proof-of-work challenges that do not
+self-clear surface as `ChallengeIncomplete` (see [../../SCOPE.md](../../SCOPE.md)
+and [../BENCHMARK.md](../BENCHMARK.md)).
+
+## 3. Extension Point: `ChallengeSolver`
+
+Embedders can register custom solvers in their own crate without forking the
+engine (`crates/chromia/src/challenge.rs`):
 
 ```rust
-let res = chromia::engine_classify(&html);   // -> { verdict, tag, len }
-```
-
-## What the open-source engine does (and doesn't) clear
-
-The engine renders through many protections **from the from-scratch TLS +
-fingerprint + V8 stack alone** — most Cloudflare, Akamai, AWS WAF, and a chunk of
-DataDome. It ships **no per-vendor bypass code**: `Page::navigate` registers an
-empty solver set, so a hard challenge resolves to `ChallengeIncomplete` rather
-than being auto-cleared. Per-vendor solving is deliberately out of scope (see
-[../../SCOPE.md](../../SCOPE.md)). Measured pass rates: [../BENCHMARK.md](../BENCHMARK.md).
-
-## Extension point: `ChallengeSolver`
-
-Embedders can plug in their own per-vendor handling. The engine dispatches
-registered solvers during navigation:
-
-```rust
-use browser::{ChallengeKind, ChallengeSolver, SolveOutcome, Page};
+use std::sync::Arc;
+use chromia::{ChallengeKind, ChallengeSolver, Page, SolveOutcome, net};
 
 struct MySolver;
 
-#[async_trait::async_trait(?Send)]   // !Send: runs on the engine thread
+#[async_trait::async_trait(?Send)]
 impl ChallengeSolver for MySolver {
     fn name(&self) -> &'static str { "my-vendor" }
 
-    // Identify the challenge from the response/body.
-    fn detect(&self, resp: &net::Response, html: &str) -> Option<ChallengeKind> {
+    // Optional: observe every response / inject headers on outgoing requests.
+    async fn observe_response(&self, _host: &str, _resp: &net::Response) {}
+    fn prepare_request(&self, _host: &str, _headers: &mut Vec<(String, String)>) {}
+
+    // Pure detection over (response, html); cheap, no I/O.
+    fn detect(&self, _resp: &net::Response, html: &str) -> Option<ChallengeKind> {
         html.contains("my_marker").then(|| ChallengeKind::new("my-vendor", "type-a"))
     }
 
-    // Do the work; return Solved to make the engine refetch the URL.
-    async fn solve(&self, page: &mut Page, client: &net::HttpClient, kind: ChallengeKind)
-        -> SolveOutcome
-    {
-        // ... acquire a clearance cookie / run the PoW / round-trip the interstitial ...
+    // Drive resolution using live Page + HttpClient; return SolveOutcome.
+    async fn solve(
+        &self,
+        _page: &mut Page,
+        _client: &net::HttpClient,
+        _kind: ChallengeKind,
+    ) -> SolveOutcome {
         SolveOutcome::Solved
     }
 }
 
-let solvers: std::sync::Arc<[std::sync::Arc<dyn ChallengeSolver>]> =
-    std::sync::Arc::from(vec![std::sync::Arc::new(MySolver) as _]);
+let solvers: Arc<[Arc<dyn ChallengeSolver>]> = Arc::from(vec![Arc::new(MySolver) as _]);
 let mut page = Page::navigate_with_solvers(url, profile, 5, solvers).await?;
 ```
 
-`SolveOutcome`: `NotApplicable` (not this vendor) · `InProgress` (keep iterating)
-· `Solved` (cleared → refetch) · `Unsolvable` (surface `ChallengeIncomplete`).
+`ChallengeSolver` must be `Send + Sync` (shared via `Arc` across the runtime),
+while its async methods are `?Send` because they run on the engine's
+single-threaded `LocalSet`.
 
-This is the supported way to add bypass logic **in your own crate** without
-forking the engine — the public tree stays vendor-neutral.
+`SolveOutcome` variants:
+- `NotApplicable` — not this vendor; engine tries the next registered solver.
+- `InProgress` — side effects applied; continue outer navigation retry loop.
+- `Solved` — clearance acquired; engine refetches the target URL.
+- `Unsolvable` — stop retrying and surface `ChallengeIncomplete`.

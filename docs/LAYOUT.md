@@ -1,123 +1,79 @@
-# layout — Box Model for getBoundingClientRect
+# Layout — Taffy Box Model & `BudgetedLayoutTree`
 
-Provides layout computation so JS APIs like `getBoundingClientRect()`, `offsetWidth`, `offsetHeight` return meaningful values.
+> **Language**: English | [简体中文](zh-CN/LAYOUT.md)
 
-## Why We Need Layout (Without Rendering)
+Chromia's layout engine lives inside the `chromia` crate at `crates/chromia/src/layout/` (licensed under **MITNC-1.1**, root [`LICENSE`](../LICENSE)). It uses permissive MIT-licensed **`taffy 0.12`** for CSS Block, Flexbox, and Grid box computation so `getBoundingClientRect()`, `offset*`, `client*`, `scroll*`, `ResizeObserver`, `IntersectionObserver`, and Σ-Λ click/hover coordinate resolution return realistic geometry without running a GPU compositor.
 
-Many websites and anti-bot systems call layout APIs:
+## Module Layout (`0.2.1`)
 
-```javascript
-// SPA frameworks (React, Vue) check element dimensions
-const rect = element.getBoundingClientRect();
-if (rect.width === 0) { /* element not visible, skip */ }
-
-// Anti-bot checks (visibility verification)
-const nav = document.querySelector('nav');
-if (nav.offsetHeight === 0) { /* suspicious — bot doesn't have layout */ }
-
-// Lazy loading
-if (entry.isIntersecting) { loadImage(); }
+```text
+crates/chromia/src/layout/
+├── mod.rs           # Public exports: LayoutEngine, LayoutUnit, DOMRect, LayoutRule, Viewport
+├── engine.rs        # LayoutEngine: DOM + CSS rules → BudgetedLayoutTree, dirty/generation tracking
+├── budget_tree.rs   # BudgetedLayoutTree: 64-entry associative measurement cache + step/time/depth guards
+├── rules.rs         # LayoutRule, LayoutRuleIndex, non-rendered tag filtering
+├── resolve.rs       # ResolveContext: em/rem/vh/vw/% and CSS Values 4 calc() resolution
+├── style_map.rs     # ComputedStyle → taffy::Style mapping
+├── viewport.rs      # Viewport { width, height, device_pixel_ratio }
+├── layout_unit.rs   # LayoutUnit helpers
+└── query.rs         # DOMRect & getBoundingClientRect / offset* / client* / scroll* queries
 ```
 
-If these return `0` or `undefined`, sites break or flag us as a bot.
+## Pipeline Overview
 
-## Core: taffy
+```text
+Dom (main document or iframe root) + collected stylesheets + inline style="..."
+  │
+  ▼  rules.rs (LayoutRuleIndex) + resolve.rs (ResolveContext) + style_map.rs
+BudgetedLayoutTree (taffy::LayoutPartialTree / LayoutFlexboxContainer / LayoutGridContainer)
+  │
+  ▼  taffy::compute_root_layout + round_layout (bounded by step, wall-clock & depth budgets)
+query.rs (DOMRect, offsetWidth/Height, clientWidth/Height, scrollWidth/Height)
+```
 
-| Property | Value |
+## `BudgetedLayoutTree` (`budget_tree.rs`) — Eliminating Nested-Flex Blowups
+
+Chromia implements `taffy`'s low-level tree traits (`LayoutPartialTree`, `LayoutBlockContainer`, `LayoutFlexboxContainer`, `LayoutGridContainer`, `CacheTree`, `RoundTree`) on a custom flat-arena **`BudgetedLayoutTree`** instead of using `taffy::TaffyTree` directly:
+
+1. **64-Entry Associative Measurement Cache (`MAX_MEASURE_CACHE_ENTRIES = 64`)**:
+   - `taffy 0.12`'s stock 9-slot direct-mapped cache maps `AvailableSpace::MaxContent` and every `AvailableSpace::Definite(w)` into the same slot (and distinct known widths into one slot). On deep nested `display: flex` trees (20–30+ levels deep, e.g., `react-native-web` on `x.com`), alternating `MaxContent` / `MinContent` / `Definite(w)` probes thrash those slots at every level, causing an exponential $O(2^d)$–$O(3^d)$ blowup (15–31 seconds per layout pass).
+   - `BudgetedLayoutTree` stores up to **64 distinct `MeasureCacheKey` entries per node** for `RunMode::ComputeSize` (mirroring `x_axis_parent_size` equivalence on `parent_size.width`) plus an exact `FinalCacheKey` slot for `RunMode::PerformLayout`, bringing nested flexbox layout back to **$O(N)$ (< 5 ms)**.
+2. **Synchronous Preemption Guards**:
+   - Because Rust layout runs synchronously on a tab's dedicated single-threaded OS thread, neither `V8DeadlineWatcher` nor `tokio::time::timeout` can preempt an unbounded layout recursion.
+   - `BudgetedLayoutTree` enforces hard limits on every layout pass:
+     - **`DEFAULT_MAX_LAYOUT_STEPS = 120_000`** cache-miss evaluations
+     - **`DEFAULT_MAX_LAYOUT_DURATION = 120 ms`** wall-clock budget (sampled every `DEADLINE_CHECK_STRIDE = 256` cache-miss steps to avoid hot-path clock syscalls)
+     - **`MAX_LAYOUT_DEPTH = 96`** maximum recursive layout nesting depth
+   - If any budget is exceeded, `BudgetedLayoutTree` sets `budget_exceeded` and returns bounded fallback sizes so every layout pass finishes deterministically even on adversarial CSS trees.
+
+## Lazy Computation, Document Roots & `Viewport`
+
+- **`LayoutEngine` (`engine.rs`)**:
+  - Computes lazily when JS or native interactions query geometry (`needs_layout_for(root_doc, rules_len)`).
+  - Tracks a monotonic `generation: u64` incremented on `mark_dirty()` and `set_viewport(...)` so per-document stylesheet caches invalidate cleanly.
+  - Supports both the main document (`compute_with_rules`) and nested iframe documents (`compute_for_root_with_rules(dom, root_doc, rules)`), with quirks-mode detection (`<!DOCTYPE ...>`) and `LAYOUT_BUILD_LIMIT = 100_000` cycle protection during DOM-to-tree construction.
+- **`Viewport` (`viewport.rs`)**:
+  ```rust
+  pub struct Viewport {
+      pub width: f32,              // Default: 1920.0 (synced to StealthProfile)
+      pub height: f32,             // Default: 1080.0 (synced to StealthProfile)
+      pub device_pixel_ratio: f32, // Default: 1.0 (synced to StealthProfile)
+  }
+  ```
+
+## JS Geometry API Mapping
+
+| JS Property / Method | Backing Source |
 |---|---|
-| Crate | `taffy` |
-| License | MIT |
-| Algorithms | CSS Block, Flexbox, Grid |
-| Used by | Dioxus, Zed editor, Bevy UI |
+| `Element.getBoundingClientRect()` | `DOMRect` from `LayoutEngine` absolute position & rounded box size, scroll-adjusted |
+| `offsetWidth` / `offsetHeight` | Border-box width / height (content + padding + border) |
+| `clientWidth` / `clientHeight` | Padding-box width / height (content + padding) |
+| `offsetTop` / `offsetLeft` | Box offset relative to containing block / `offsetParent` |
+| `scrollWidth` / `scrollHeight` | Content overflow extents |
+| `window.innerWidth` / `window.innerHeight` | Active `Viewport` dimensions synced from [`StealthProfile`](./STEALTH.md) |
 
-taffy takes a tree of nodes with `Style` structs and computes `Layout` (position + size) for each node.
+## Related Documentation
 
-## Architecture
-
-```
-layout/
-├── src/
-│   ├── lib.rs              # LayoutEngine — compute + query
-│   ├── engine.rs           # DOM → taffy tree conversion
-│   ├── style_map.rs        # CSS computed styles → taffy::Style
-│   ├── viewport.rs         # Virtual viewport (1920x1080 default)
-│   ├── fonts.rs            # Font metrics (character widths for text sizing)
-│   └── query.rs            # getBoundingClientRect, offset*, client*, scroll*
-├── tests/
-│   ├── basic_layout.rs
-│   ├── flexbox.rs
-│   └── bounding_rect.rs
-└── Cargo.toml
-```
-
-## How It Works
-
-```
-DOM tree + computed styles
-        │
-        ▼
-  ┌─────────────┐
-  │ Convert DOM  │  Map each DOM element to a taffy node with
-  │ → taffy tree │  Style { display, width, height, padding, margin, ... }
-  └──────┬──────┘
-         │
-         ▼
-  ┌─────────────┐
-  │ taffy layout │  Compute position (x, y) and size (w, h) for every node
-  │  algorithm   │
-  └──────┬──────┘
-         │
-         ▼
-  ┌─────────────┐
-  │ Layout cache │  Store results, invalidate on DOM mutation
-  └─────────────┘
-```
-
-## Font Metrics
-
-To compute text layout, taffy needs to know how wide text is. We need basic font metrics without full font rendering:
-
-| Crate | License | Purpose |
-|---|---|---|
-| `fontdb` | MIT | System font database (find fonts by family name) |
-| `rustybuzz` | MIT | Text shaping (compute glyph advances/widths) |
-| `ttf-parser` | MIT/Apache-2.0 | Parse TrueType/OpenType font files |
-
-We load system fonts (or bundle a default), measure text widths, and feed them to taffy's `MeasureFunc`.
-
-## JS API Mapping
-
-| JS API | Implementation |
-|---|---|
-| `getBoundingClientRect()` | taffy layout position/size, offset by scroll position |
-| `offsetWidth` / `offsetHeight` | taffy layout size including padding + border |
-| `clientWidth` / `clientHeight` | taffy layout size including padding, excluding border + scrollbar |
-| `offsetTop` / `offsetLeft` | Position relative to `offsetParent` |
-| `scrollWidth` / `scrollHeight` | Content overflow dimensions |
-| `window.innerWidth` | Virtual viewport width (default 1920) |
-| `window.innerHeight` | Virtual viewport height (default 1080) |
-
-## Lazy Computation
-
-Layout is expensive. We only compute it when JS actually calls a layout API:
-
-1. DOM mutation marks layout as dirty
-2. `getBoundingClientRect()` triggers layout if dirty
-3. Layout result is cached until next DOM mutation
-4. Only the dirty subtree is re-laid-out (incremental)
-
-## Virtual Viewport
-
-No real screen. We simulate one:
-
-```rust
-pub struct Viewport {
-    pub width: f32,          // 1920.0
-    pub height: f32,         // 1080.0
-    pub device_pixel_ratio: f32,  // 1.0
-    pub scroll_x: f32,      // 0.0
-    pub scroll_y: f32,      // 0.0
-}
-```
-
-This matches the stealth profile's `screen` configuration.
+- [`DOM.md`](./DOM.md) — Arena DOM tree consumed by `LayoutEngine`
+- [`CSS_CASCADE.md`](./CSS_CASCADE.md) — Computed styles feeding `style_map.rs`
+- [`MEMORY.md`](./MEMORY.md) — Per-tab memory bounds including `BudgetedLayoutTree`

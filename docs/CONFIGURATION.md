@@ -1,5 +1,7 @@
 # Configuration — environment variables
 
+> **Language**: English | [简体中文](zh-CN/CONFIGURATION.md)
+
 Chromia reads a number of environment variables for runtime tuning,
 stealth/identity, performance, and debugging. None are required — every one
 has a sensible default. This page documents the user-facing ones.
@@ -33,7 +35,8 @@ override it.
 | Variable | Effect |
 |----------|--------|
 | `CHROMIA_PROFILE` / `CHROMIA_TARGET` | Select the stealth profile (e.g. `chrome_160_macos`, `firefox_135_macos`) for tools/examples that honor it. |
-| `CHROMIA_PROXY` | Upstream proxy URL for the engine's HTTP/TLS stack. |
+| `CHROMIA_PROXY` | Upstream proxy URL for the engine's HTTP/TLS stack (`ProxyConfig::resolve`). |
+| `CHROMIA_NO_SYSTEM_PROXY` | If set (`1`/`true`/`yes`/`on`), skip ambient `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` env vars and OS system proxy detection (`scutil` / Windows registry). |
 | `CHROMIA_CSP_BYPASS` | If set, parse + report CSP but do not enforce it (useful for A/B-ing CSP effects). |
 | `CHROMIA_BLOCKER` / `CHROMIA_BLOCKER_RULES` | Enable the optional ad/tracker blocker (the `blocker` feature) and point it at a rules file. |
 | `CHROMIA_BEHAVIOR_SEED` | Seed the humanized-behavior engine for deterministic mouse/key timing (reproducible runs). |
@@ -71,7 +74,7 @@ clamped down to it, because V8 rejects that combination outright.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `CHROMIA_USE_SNAPSHOT` | unset (**off**) | Set to `1` to enable the V8 startup snapshot (faster cold start). **Disabled by default** on V8 158 (as on V8 149) — snapshot *restore* currently crashes; the cold-bootstrap path is used instead. |
+| `CHROMIA_NO_SNAPSHOT` / `CHROMIA_USE_SNAPSHOT` | snapshots **on** by default | V8 158 startup snapshots are **enabled by default** (`OnceLock` in-process + atomic on-disk cache). Disable with `CHROMIA_NO_SNAPSHOT=1` (`true`/`yes`) or `CHROMIA_USE_SNAPSHOT=0` (`false`/`no`). |
 | `CHROMIA_NO_SNAPSHOT_CACHE` | unset | Disable the on-disk snapshot cache (forces an in-memory build per process). |
 | `CHROMIA_SNAPSHOT_CACHE` | system temp dir | Override the snapshot cache directory. |
 

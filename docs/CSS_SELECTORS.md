@@ -1,224 +1,111 @@
-# css_selectors — Selectors Level 4 Parser + Matcher
+# CSS Selectors — Selectors Level 4 Parser & Matching Engine
 
-MIT/Apache-2.0 alternative to Servo's `selectors` crate (MPL-2.0).
+> **Language**: English | [简体中文](zh-CN/CSS_SELECTORS.md)
+
+Chromia's CSS selector parser, matcher, and specificity calculator live inside the `chromia` crate at `crates/chromia/src/css_selectors/`.
+
+## Licensing & Dependency Rationale
+
+Part of Chromia (**MITNC-1.1**, root [`LICENSE`](../LICENSE); upstream `browser_oxide` MIT/Apache-2.0 notices in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)). Built from scratch in pure safe Rust over [`css_parser`](./CSS_PARSER.md) so Chromia avoids MPL-2.0 crates such as Servo's `selectors` (`deny.toml` allows only permissive third-party dependencies).
 
 ## Scope
 
-Implements the [Selectors Level 4](https://www.w3.org/TR/selectors-4/) specification:
+Implements [Selectors Level 4](https://www.w3.org/TR/selectors-4/):
 
-1. **Selector parser** — Parses CSS selector strings into a typed AST
-2. **Selector matcher** — Matches selectors against DOM nodes via a generic `Element` trait
-3. **Specificity calculator** — Computes (a, b, c) specificity per §17
+1. **Selector parser** — parses selector lists into a typed AST (`parse_selector_list` and forgiving `parse_selector_list_forgiving` for `:is()`/`:where()`).
+2. **Right-to-left matcher** — evaluates selectors against any DOM implementing the generic `Element` trait (`matches_selector`, `matches_any`, `query_selector`, `query_selector_all`).
+3. **Specificity calculator (§17)** — computes `(a, b, c)` specificity tuples via `compute_specificity`.
 
-## Selector Types (what we implement)
+## Module Layout (`0.2.1`)
 
-### Simple Selectors (§5)
+```text
+crates/chromia/src/css_selectors/
+├── mod.rs          # Public exports: Element, parse_selector_list*, matches_*, query_selector*, compute_specificity
+├── ast.rs          # SelectorList, ComplexSelector, CompoundSelector, SimpleSelector, PseudoClass, Combinator
+├── element.rs      # Generic Element trait (identity, attributes, tree nav, :scope, :hover, :popover-open, input states)
+├── parser.rs       # Selector syntax parser using css_parser tokens
+├── nth.rs          # An+B microsyntax parser (odd, even, 3n+1, -n+6, etc.)
+├── matching.rs     # Right-to-left complex selector matcher & DOM tree query walkers
+├── specificity.rs  # Selectors Level 4 §17 specificity computation
+└── error.rs        # SelectorParseError
+```
 
-| Selector | Example | Spec Section |
-|---|---|---|
-| Type | `div`, `span` | §5.1 |
-| Universal | `*` | §5.2 |
-| Class | `.foo` | §5.4 |
-| ID | `#bar` | §5.5 |
-| Attribute | `[href]`, `[type="text"]` | §5.3 |
-| Attribute operators | `=`, `~=`, `\|=`, `^=`, `$=`, `*=` | §5.3 |
-| Attribute case | `[type="text" i]`, `[type="text" s]` | §5.3 |
+## Supported Syntax
 
-### Pseudo-classes (§6-14)
-
-| Category | Selectors |
+| Category | Supported Features |
 |---|---|
-| Linguistic | `:lang(en)` |
-| Location | `:any-link`, `:link`, `:visited`, `:local-link`, `:target` |
-| User action | `:hover`, `:active`, `:focus`, `:focus-within`, `:focus-visible` |
-| Input | `:enabled`, `:disabled`, `:read-write`, `:read-only`, `:checked`, `:default`, `:indeterminate`, `:required`, `:optional`, `:valid`, `:invalid`, `:in-range`, `:out-of-range`, `:placeholder-shown` |
-| Tree-structural | `:root`, `:empty`, `:nth-child(An+B)`, `:nth-last-child(An+B)`, `:first-child`, `:last-child`, `:only-child`, `:nth-of-type(An+B)`, `:nth-last-of-type(An+B)`, `:first-of-type`, `:last-of-type`, `:only-of-type` |
-| Functional | `:is()`, `:not()`, `:where()`, `:has()` |
+| **Simple selectors (§5)** | Type (`div`), universal (`*`), class (`.foo`), ID (`#bar`), attribute presence/operators (`=`, `~=`, `\|=`, `^=`, `$=`, `*=`), case flags (`i` / `s`) |
+| **Combinators (§16)** | Descendant (`A B`), child (`A > B`), next-sibling (`A + B`), subsequent-sibling (`A ~ B`) |
+| **User-action & UI states** | **`:hover`** (live DOM state), `:active`, `:focus`, `:focus-within`, `:focus-visible`, **`:popover-open`**, `:target` |
+| **Location & linguistic** | `:any-link`, `:link`, `:visited`, `:lang(...)` |
+| **Input & form states** | `:enabled`, `:disabled`, `:checked`, `:default`, `:indeterminate`, `:required`, `:optional`, `:read-write`, `:read-only`, `:valid`, `:invalid`, `:user-valid`, `:user-invalid`, `:in-range`, `:out-of-range`, `:placeholder-shown` |
+| **Tree-structural (§14)** | `:root`, `:scope`, `:empty`, `:first-child`, `:last-child`, `:only-child`, `:nth-child(An+B)`, `:nth-last-child(An+B)`, `:first-of-type`, `:last-of-type`, `:only-of-type`, `:nth-of-type(An+B)`, `:nth-last-of-type(An+B)` |
+| **Functional (§4)** | `:is(...)`, `:where(...)` (forgiving selector lists; `:where` contributes `0` specificity), `:not(...)`, `:has(...)` |
+| **Pseudo-elements (§15)** | `::before`, `::after`, `::first-line`, `::first-letter`, `::placeholder`, `::selection` |
 
-### Pseudo-elements (§15)
+## Real `:hover`, `:popover-open`, and `:scope` Matching
 
-| Pseudo-element | Notes |
-|---|---|
-| `::before` | Content generation |
-| `::after` | Content generation |
-| `::first-line` | Text styling |
-| `::first-letter` | Text styling |
-| `::placeholder` | Input placeholder |
-| `::selection` | User selection |
+Chromia wires live DOM interaction state directly into selector matching (`crates/chromia/src/dom/element.rs` + `css_selectors/matching.rs`):
 
-### Combinators (§16)
+- **`:hover` (`Element::is_hover`)**: Reflects `ElementData.hovered` on [`Dom`](./DOM.md). Calling native Σ-Λ `hover(selector)` (or dispatching pointer moves) sets `hovered = true` on the hit element and its flat-tree ancestor chain (crossing shadow hosts) via `set_hovered_element`. Detaching a hovered node automatically clears stale `:hover` flags via `clear_subtree_transient_state`, so CSS hover menus, tooltips, and `:hover` selectors work identically to desktop browsers.
+- **`:popover-open` (`Element::is_popover_open`)**: Reflects `ElementData.popover_open`, automatically cleared on DOM detach.
+- **`:scope` (`Element::is_scope` / `with_self_as_scope`)**: Distinguishes document-root matching (`ScopeMode::DocumentRoot`, where `:scope` matches `:root`) from element-scoped queries (`ScopeMode::Element(id)` for `el.querySelector(":scope > li")`, `el.matches`, and `el.closest`).
 
-| Combinator | Syntax | Meaning |
-|---|---|---|
-| Descendant | `A B` | B is descendant of A |
-| Child | `A > B` | B is direct child of A |
-| Next-sibling | `A + B` | B immediately follows A |
-| Subsequent-sibling | `A ~ B` | B follows A (not necessarily immediately) |
-| Column | `A \|\| B` | Column combinator (Level 4) |
-
-### Selector Lists (§4)
-
-- Comma-separated selector lists: `h1, h2, h3`
-- Forgiving selector lists in `:is()`, `:where()` — invalid selectors are dropped, not an error
-- Non-forgiving lists in `:not()`, `:has()` — invalid selectors are an error
-
-## API Design
-
-### Generic Element Trait
-
-The matcher works with any DOM representation via a trait:
+## Generic `Element` Trait (`element.rs`)
 
 ```rust
-/// Implement this for your DOM node type.
-pub trait Element {
-    type Impl: SelectorImpl;
-
-    // Identity
+pub trait Element: Sized + Clone {
     fn local_name(&self) -> &str;
-    fn namespace(&self) -> Option<&str>;
+    fn namespace(&self) -> Option<&str> { None }
     fn id(&self) -> Option<&str>;
-    fn classes(&self) -> ClassIter<'_>;
-
-    // Attributes
+    fn has_class(&self, name: &str) -> bool;
     fn has_attribute(&self, name: &str) -> bool;
-    fn attribute(&self, name: &str) -> Option<&str>;
+    fn attribute_value(&self, name: &str) -> Option<&str>;
 
-    // Tree traversal
-    fn parent(&self) -> Option<Self>;
-    fn prev_sibling(&self) -> Option<Self>;
-    fn next_sibling(&self) -> Option<Self>;
-    fn first_child(&self) -> Option<Self>;
-    fn last_child(&self) -> Option<Self>;
-    fn children(&self) -> ChildIter<Self>;
+    fn parent_element(&self) -> Option<Self>;
+    fn prev_sibling_element(&self) -> Option<Self>;
+    fn next_sibling_element(&self) -> Option<Self>;
+    fn first_child_element(&self) -> Option<Self>;
+    fn last_child_element(&self) -> Option<Self>;
 
-    // Tree position
-    fn is_root(&self) -> bool;
-    fn is_empty(&self) -> bool;
+    fn is_root(&self) -> bool { self.parent_element().is_none() }
+    fn is_scope(&self) -> bool { self.is_root() }
+    fn with_self_as_scope(&self) -> Self { self.clone() }
+    fn is_empty(&self) -> bool { self.first_child_element().is_none() }
 
-    // Pseudo-class state (consumer provides this)
-    fn is_link(&self) -> bool;
-    fn is_visited(&self) -> bool;
-    fn is_hover(&self) -> bool;
-    fn is_active(&self) -> bool;
-    fn is_focus(&self) -> bool;
-    fn is_enabled(&self) -> bool;
-    fn is_disabled(&self) -> bool;
-    fn is_checked(&self) -> bool;
+    // Live pseudo-class state hooks (default false, overridden by DomElement)
+    fn is_hover(&self) -> bool { false }
+    fn is_popover_open(&self) -> bool { false }
+    fn is_focus(&self) -> bool { false }
+    fn is_checked(&self) -> bool { false }
+    // ... plus :link, :visited, :active, :enabled, :disabled, :required, :valid, etc.
 }
 ```
 
-### Parsing
+## Usage Example
 
 ```rust
-use css_selectors::{SelectorList, parse_selector_list};
+use chromia::css_selectors::{
+    compute_specificity, matches_selector, parse_selector_list, parse_selector_list_forgiving,
+};
 
-// Parse a selector string
-let selectors = parse_selector_list("div.foo > span:first-child, #bar")?;
+let selectors = parse_selector_list("div#main .menu:hover > a[href^='https']").unwrap();
+let spec = compute_specificity(&selectors[0]);
+// (a=1 ID, b=3 class/attr/pseudo-class, c=2 type)
 
-// Inspect the AST
-for selector in &selectors {
-    println!("specificity: {:?}", selector.specificity());
-    println!("components: {:?}", selector.components());
-}
-
-// Parse with error recovery (forgiving, for :is()/:where())
-let selectors = parse_selector_list_forgiving("div, ::invalid, span")?;
-// Returns [div, span] — ::invalid is dropped
-```
-
-### Matching
-
-```rust
-use css_selectors::{matches_selector, query_selector, query_selector_all};
-
-// Does this element match?
-let matches: bool = matches_selector(&element, &selector);
-
-// querySelector — first match (depth-first pre-order)
-let first: Option<NodeRef> = query_selector(&root, "div.content > p")?;
-
-// querySelectorAll — all matches
-let all: Vec<NodeRef> = query_selector_all(&root, "a[href^='https']")?;
-```
-
-### Specificity
-
-```rust
-use css_selectors::Specificity;
-
-let sel = parse_selector("div#main .content > p:first-child")?;
-let spec = sel.specificity();
-// Specificity(a=1, b=1, c=2)
-// a: 1 ID (#main)
-// b: 1 class (.content) + 0 pseudo-class (:first-child counts in b)
-// Correction: :first-child is a pseudo-class → b
-// b: 1 class + 1 pseudo-class = 2
-// c: 2 type selectors (div, p)
-// → Specificity(1, 2, 2)
-```
-
-## Architecture
-
-```
-css_selectors/
-├── src/
-│   ├── lib.rs              # Public API
-│   ├── parser.rs           # Selector string → AST
-│   ├── ast.rs              # Selector, SimpleSelector, Combinator, etc.
-│   ├── specificity.rs      # Specificity computation (§17)
-│   ├── matching.rs         # Selector matching against Element trait
-│   ├── nth.rs              # An+B microsyntax parser (§14.4)
-│   ├── element.rs          # Element trait definition
-│   └── error.rs            # Parse errors with source locations
-├── tests/
-│   ├── parser_tests.rs     # Parsing various selector syntaxes
-│   ├── matching_tests.rs   # Match against mock DOM
-│   ├── specificity_tests.rs
-│   └── nth_tests.rs        # An+B edge cases (odd, even, 3n+1, -n+6, etc.)
-└── Cargo.toml
+// Forgiving list drops invalid entries (used by :is() and :where())
+let forgiving = parse_selector_list_forgiving("div, :invalid-pseudo((, span");
+assert_eq!(forgiving.len(), 2);
 ```
 
 ## Key Design Decisions
 
-### 1. Generic over DOM representation
+1. **Right-to-left evaluation**: Complex selectors match from the subject compound selector outward toward ancestors/siblings for immediate early rejection.
+2. **Trait-based decoupling**: Matching depends only on `Element`, making it straightforward to test with lightweight mock elements as well as `DomElement`.
+3. **Zero `unsafe` & shared tokenizer**: Reuses `css_parser` tokenization rather than duplicating CSS lexing.
 
-The `Element` trait lets css_selectors work with:
-- Chromia's own DOM
-- `html5ever` + `markup5ever_rcdom` trees
-- `scraper` crate's nodes
-- Any custom tree structure
+## Related Documentation
 
-This makes the crate useful outside Chromia.
-
-### 2. Right-to-left matching
-
-Selectors are matched right-to-left (as browsers do). For `div.foo > span`, we:
-1. Check if the current element matches `span`
-2. Check if its parent matches `div.foo`
-
-This is O(n) in tree depth per selector, with early bailout.
-
-### 3. Bloom filter for fast rejection
-
-For `querySelectorAll`, we maintain a Bloom filter of ancestor class names, IDs, and tag names. This lets us reject selectors that can't possibly match without walking the tree. Borrowed technique from browser engines.
-
-### 4. `:has()` with subject tracking
-
-`:has()` requires matching relative to the subject element (upward/sibling matching). Implementation uses a scoped subtree walk from the subject, with cycle detection for complex cases.
-
-### 5. Depends on css_parser
-
-Selector parsing uses `css_parser`'s tokenizer for the low-level token stream (ident, hash, string, delimiters, etc.). This avoids reimplementing CSS tokenization.
-
-## Conformance Target
-
-- [Selectors Level 4](https://www.w3.org/TR/selectors-4/) — W3C Working Draft
-- [An+B microsyntax](https://www.w3.org/TR/css-syntax-3/#anb-microsyntax) — from CSS Syntax Level 3
-- Test suite: [web-platform-tests/wpt/css/selectors](https://github.com/nicolo-ribaudo/css-parser-tests)
-
-## What This Crate Does NOT Do
-
-- Parse CSS rules or declarations — that's css_parser
-- Compute specificity ordering across multiple stylesheets — that's the cascade/style engine
-- Handle CSS property values — that's the style engine
-- Provide a DOM — consumers bring their own via the Element trait
+- [`DOM.md`](./DOM.md) — `DomElement`, `ElementData.hovered`, and `Dom::detach` transient state cleanup
+- [`CSS_PARSER.md`](./CSS_PARSER.md) — Tokenization and stylesheet AST
+- [`CSS_CASCADE.md`](./CSS_CASCADE.md) — Using selector specificity during cascade sorting

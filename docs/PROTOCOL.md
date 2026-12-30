@@ -1,99 +1,80 @@
-# protocol — CDP Server (Puppeteer/Playwright Compatibility)
+# Protocol — Control Plane (REST + WS JSON-RPC), Debug UI, and Embedded CDP
 
-Chromia exposes a Chrome DevTools Protocol (CDP) server so it can be driven by existing tools: Puppeteer, Playwright, scraper_oxide's browser layer.
+> **Language**: English | [简体中文](zh-CN/PROTOCOL.md)
 
-## Why Implement CDP
+Chromia (`0.2.1`, **MITNC-1.1**, root [`LICENSE`](../LICENSE)) exposes two distinct automation protocols:
 
-- **Drop-in replacement**: Existing automation code that uses Puppeteer/Playwright works without changes
-- **scraper_oxide integration**: scraper_oxide already speaks CDP — Chromia just needs to respond to it
-- **Ecosystem compatibility**: Testing tools, debugging tools, and CI/CD pipelines speak CDP
-- **Lightpanda validates this approach**: They implemented CDP and achieved Puppeteer/Playwright compatibility
+1. **Chromia Control Plane (`chromia-server`)** — the primary production API: versioned HTTP REST (`/api/v1`) and WebSocket JSON-RPC (`/ws`, `/ws/instances/{id}`) with full multi-tab, Σ-Λ humanization, network capture/mocking, WebSocket capture, file upload/download, and unified `iframe` targeting.
+2. **Embedded CDP Compatibility Server (`chromia::protocol::CdpServer`)** — an in-process Chrome DevTools Protocol WebSocket server for lightweight Puppeteer/Playwright compatibility without Chromium's `Runtime.enable` leak.
 
-## Scope: CDP Subset
+> For native zero-network embedded usage without any protocol hop, use the Rust crate (`chromia`), Python SDK (`pip install chromia`), or Node.js N-API SDK (`npm install chromia-browser`).
 
-Full CDP has 40+ domains and thousands of commands. We implement the subset that scraping/automation tools actually use:
+## 1. Chromia Control Plane (`crates/chromia_server/`)
 
-### Priority 1 — Core Navigation + Content
+The control plane is formally specified by machine-validated schemas in this directory:
 
-| Domain | Commands | Events |
+- **OpenAPI 3.1.0 REST specification** (**51 paths / 61 operations**):
+  - [`openapi.yaml`](./openapi.yaml) — core routes, profiles, instances, Wave A–IV endpoints
+  - [`openapi-paths-tabs.yaml`](./openapi-paths-tabs.yaml) — multi-tab routes (`/api/v1/instances/{id}/tabs/...`)
+  - [`openapi-schemas.yaml`](./openapi-schemas.yaml) & [`openapi-schemas-waves.yaml`](./openapi-schemas-waves.yaml) — request/response DTOs
+- **WebSocket JSON-RPC Draft 2020-12 specification** (**51 methods**):
+  - [`ws-schema.json`](./ws-schema.json) & [`ws-schema-defs.json`](./ws-schema-defs.json)
+
+### Control Plane Capability Surface (`0.2.1`)
+
+| Area | REST Routes (`/api/v1/...`) | WS JSON-RPC (`/ws`, `/ws/instances/{id}`) |
 |---|---|---|
-| **Target** | `createTarget`, `closeTarget`, `getTargets`, `attachToTarget` | `targetCreated`, `targetDestroyed`, `targetInfoChanged` |
-| **Page** | `navigate`, `reload`, `getFrameTree`, `setLifecycleEventsEnabled`, `addScriptToEvaluateOnNewDocument` | `frameNavigated`, `loadEventFired`, `domContentEventFired`, `lifecycleEvent` |
-| **Runtime** | `evaluate`, `callFunctionOn`, `getProperties`, `releaseObject` | `executionContextCreated`, `executionContextDestroyed`, `consoleAPICalled` |
-| **DOM** | `getDocument`, `querySelector`, `querySelectorAll`, `getOuterHTML`, `setOuterHTML`, `getAttributes` | `documentUpdated` |
+| **Health & Fingerprints** | `GET /health`, `POST /fingerprints/generate` | `ping` |
+| **Persistent Profiles** | `GET\|POST /profiles`, `GET\|PUT\|DELETE /profiles/{id}`, `GET\|PUT /profiles/{id}/state` | `state.{export, import, save}` (profile-bound instances) |
+| **Instances & Multi-Tab** | `GET\|POST /instances`, `GET\|DELETE /instances/{id}`, `GET\|POST /tabs`, `GET\|DELETE /tabs/{tab_id}`, `POST /tabs/{tab_id}/activate` | `instance.{create, list, info, destroy}`, `tab.{create, list, info, activate, close}` |
+| **Navigation, Eval & Σ-Λ** | `POST /navigate`, `/evaluate`, `/query`, `/click`, `/type`, `/scroll`, `/wait_for`, `/hover`, `/press`, `/select_option` (page & tab scoped) | `page.{navigate, evaluate, query, click, type, scroll, wait_for, hover, press, select_option}` and `tab.*` equivalents |
+| **Wave A & C1 Network** | `GET\|PUT /network/rules`, `GET /network/captured`, `POST /wait_for_response`, `POST /request`, `GET /network/stats`, `DELETE /network/cache` | `network.{get_rules, set_rules, captured, wait_for_response, stats, clear_cache}`, `http.request` |
+| **Wave II WebSocket Capture** | `ws_capture_rules` in `/network/rules`, `GET /network/ws/captured`, `POST /wait_for_ws_frame` | `network.ws_captured`, `network.wait_for_ws_frame` |
+| **Wave III Files & Downloads** | `POST /set_input_files` (page & tab; strictly base64-only, 48 MiB body limit, `400 filesystem_path_forbidden` on path fields), `GET\|DELETE /downloads`, `POST /wait_for_download` | `page.set_input_files`, `tab.set_input_files`, `downloads.{list, clear, wait}` |
+| **Wave IV Unified `iframe`s** | `GET /frames` (page & tab), optional `frame?: FrameTarget` on all 10 page & tab eval/query/action routes (`404 frame_not_found`) | `page.frames`, `tab.frames`, plus optional `frame` target on frame-capable methods |
+| **Optional Debug (`--features debug`)** | `GET /ui`, `GET /ui/assets/{file}`, `GET /diagnostics`, `GET /preview` (page & tab) | `debug.diagnostics`, `tab.diagnostics` |
 
-### Priority 2 — Network + Interception
+Security & middleware (`crates/chromia_server/src/lib.rs`, `auth.rs`): optional Bearer token auth (`--api-token` / `CHROMIA_API_TOKEN`) protecting all `/api/v1/*` and `/ws*` endpoints while keeping `GET /health` public, CORS headers, request tracing, and uniform JSON error envelopes.
 
-| Domain | Commands | Events |
+### Optional `--features debug` Embedded Web Inspector (`/ui`)
+
+Building `chromia_server` with `--features debug` enables the embedded developer inspector (`crates/chromia_server/src/debug_ui/mod.rs` and `routes/debug.rs`):
+
+- `GET /ui`, `GET /ui/`, and allow-listed `GET /ui/assets/{file}` (`styles.css`, `app.js`, `tabs.js`, `inspector.js`, `preview.js`, `logo.png`, `favicon.png`) are compiled into the binary (`include_str!`/`include_bytes!`, zero filesystem access) and served with strict CSP (`default-src 'self'; script-src 'self'; ...`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`.
+- Protected diagnostics APIs remain behind Bearer authentication. In default production builds (`debug` feature off), `/ui` and diagnostics routes are completely compiled out. See [`guides/DEBUGGING.md`](./guides/DEBUGGING.md).
+
+## 2. Embedded CDP Compatibility Server (`crates/chromia/src/protocol/`)
+
+```text
+crates/chromia/src/protocol/
+├── mod.rs       # Re-exports CdpServer, CdpSession, CDP JSON-RPC types
+├── server.rs    # CdpServer (tokio-tungstenite WebSocket + HTTP /json/version, /json, /json/list)
+├── session.rs   # CdpSession JSON-RPC method router & event emission
+└── types.rs     # CdpRequest, CdpResponse, CdpEvent, CdpError, CdpErrorDetail
+```
+
+`CdpServer` runs a dedicated single-threaded Tokio runtime + `LocalSet` (`start`, `start_ephemeral`, `start_with_url`, `start_navigable`) accepting both HTTP discovery requests (`GET /json/version`, `GET /json`, `GET /json/list`) and WebSocket JSON-RPC connections.
+
+### Implemented CDP Domains & Methods (`protocol/session.rs`)
+
+| Domain | Implemented Methods | Emitted Events |
 |---|---|---|
-| **Network** | `enable`, `disable`, `setCookies`, `getCookies`, `setExtraHTTPHeaders`, `setUserAgentOverride` | `requestWillBeSent`, `responseReceived`, `loadingFinished`, `loadingFailed` |
-| **Fetch** | `enable`, `disable`, `fulfillRequest`, `continueRequest`, `failRequest` | `requestPaused` |
+| **Target** | `Target.getTargets` | — |
+| **Page** | `enable`, `navigate`, `getFrameTree`, `addScriptToEvaluateOnNewDocument`, `setLifecycleEventsEnabled`, `createIsolatedWorld` | `Page.frameNavigated`, `Page.domContentEventFired`, `Page.loadEventFired` |
+| **Runtime** | `enable`, `disable`, `evaluate` (supports `awaitPromise`), `callFunctionOn`, `runIfWaitingForDebugger` | `Runtime.executionContextCreated` |
+| **DOM** | `enable`, `disable`, `getDocument`, `querySelector`, `querySelectorAll`, `getOuterHTML` | — |
+| **Network** | `enable`, `disable`, `getCookies`, `setCookies`, `setExtraHTTPHeaders`, `setRequestInterception`, `getResponseBody`, `clearBrowserCache`, `clearBrowserCookies`, `setCacheDisabled`, `emulateNetworkConditions` | — |
+| **Emulation** | `setDeviceMetricsOverride`, `setUserAgentOverride`, `setTouchEmulationEnabled` | — |
+| **Input** | `dispatchMouseEvent`, `dispatchKeyEvent`, `dispatchTouchEvent`, `insertText`, `setIgnoreInputEvents` | — |
+| **Misc** | `Browser.getVersion`, `Log.{enable,disable}`, `Inspector.enable`, `Performance.enable`, `Security.enable` | — |
 
-### Priority 3 — Input + Emulation
+### Why `Runtime.enable` Avoids Chrome's Detection Leak
 
-| Domain | Commands |
-|---|---|
-| **Input** | `dispatchMouseEvent`, `dispatchKeyEvent`, `dispatchTouchEvent` |
-| **Emulation** | `setDeviceMetricsOverride`, `setUserAgentOverride`, `setGeolocationOverride`, `setTimezoneOverride`, `setLocaleOverride` |
+In Chromium, enabling `Runtime.enable` causes V8's DevTools agent to eagerly serialize `console.*` arguments and error stacks, triggering Proxy/getter traps deployed by anti-bot detectors. Chromia's `CdpSession` handles `Runtime.enable` purely in Rust (`protocol/session.rs`) without attaching a V8 inspector protocol agent or triggering console-argument preview serialization.
 
-### Priority 4 — Screenshots + PDF (Future)
+## Related Documentation
 
-| Domain | Commands |
-|---|---|
-| **Page** | `captureScreenshot`, `printToPDF` |
-
-These would require a minimal rendering pipeline — deferred.
-
-## Architecture
-
-```
-protocol/
-├── src/
-│   ├── lib.rs              # CdpServer — accepts WebSocket connections
-│   ├── server.rs           # WebSocket server (tokio-tungstenite)
-│   ├── session.rs          # Per-connection session state
-│   ├── router.rs           # Method dispatch (domain.method → handler)
-│   ├── types.rs            # CDP JSON types (auto-generated from protocol.json)
-│   ├── domains/
-│   │   ├── target.rs       # Target domain handlers
-│   │   ├── page.rs         # Page domain handlers
-│   │   ├── runtime.rs      # Runtime domain handlers
-│   │   ├── dom.rs          # DOM domain handlers
-│   │   ├── network.rs      # Network domain handlers
-│   │   ├── fetch.rs        # Fetch domain handlers
-│   │   ├── input.rs        # Input domain handlers
-│   │   └── emulation.rs    # Emulation domain handlers
-│   └── codegen/            # Generate Rust types from Chrome's protocol.json
-│       ├── protocol.json   # Official CDP protocol definition
-│       └── generate.rs     # Build script: JSON → Rust structs
-├── tests/
-│   ├── puppeteer_compat.rs # Run Puppeteer test suite against our server
-│   └── playwright_compat.rs
-└── Cargo.toml
-```
-
-## CDP Wire Format
-
-CDP uses JSON-RPC over WebSocket:
-
-```json
-// Request (client → Chromia)
-{"id": 1, "method": "Page.navigate", "params": {"url": "https://example.com"}}
-
-// Response (Chromia → client)
-{"id": 1, "result": {"frameId": "main", "loaderId": "loader1"}}
-
-// Event (Chromia → client, no id)
-{"method": "Page.loadEventFired", "params": {"timestamp": 1234567890.123}}
-```
-
-## Key Design Consideration: No Runtime.enable Leak
-
-We use V8 (same as Chrome), but our `Runtime.enable` implementation avoids the detection leak:
-
-1. **We control the CDP server** — We decide what `Runtime.enable` actually does. Chrome's leak happens because `Runtime.enable` triggers V8's console argument serialization (which invokes Proxy traps, error stack getters). Our CDP server can enable runtime event reporting WITHOUT calling V8's `Runtime.enable` internally.
-2. **Isolated execution contexts** — All automation code runs in V8 isolated contexts invisible to page scripts (same technique as Patchright/rebrowser-patches).
-3. **Console interception at the Rust layer** — We intercept `console.*` calls via V8 ops before they reach the CDP event stream. No V8 preview serialization is triggered.
-4. **No unconditional serialization** — Only serialize console arguments when a CDP client explicitly requests it AND the arguments are from the page context (not from automation).
-
-This means `Runtime.enable` is safe by default in Chromia, even though we use V8.
+- [`openapi.yaml`](./openapi.yaml) — Full OpenAPI 3.1.0 REST specification
+- [`ws-schema.json`](./ws-schema.json) — Full WebSocket JSON-RPC Draft 2020-12 schema
+- [`guides/CDP.md`](./guides/CDP.md) — Practical CDP usage guide
+- [`guides/DEBUGGING.md`](./guides/DEBUGGING.md) — `--features debug` Web Inspector and troubleshooting

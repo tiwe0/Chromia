@@ -1,177 +1,95 @@
-# event_loop — Timers, Microtasks, Promises, rAF
+# Event Loop, Timers & SPA Hydration (`event_loop/`, `timers/`, `spa_loader/`, `page_spa.rs`)
 
-Implements the [HTML Living Standard event loop](https://html.spec.whatwg.org/multipage/webappapis.html#event-loops).
+> **Language**: English | [简体中文](zh-CN/EVENT_LOOP.md)
 
-**Note**: With deno_core as the V8 ops layer, we get a production-grade event loop for free. deno_core integrates V8 microtasks with tokio, handles async ops, and manages Promise resolution. This crate wraps deno_core's event loop with browser-specific scheduling (rAF, idle callbacks, timer clamping).
+Chromia builds a browser-accurate task, microtask, and hydration scheduler directly on top of **`deno_core 0.415`** + **Tokio**, with native V8 timers, negative internal macrotask IDs, a parallel HTTP/2 dynamic script loader, SSE-tolerant `networkidle`, and deterministic V8 preemption guards.
 
-## Why This Matters
-
-JavaScript is single-threaded and event-driven. Without a correct event loop, nothing works:
-- `setTimeout(() => {}, 0)` never fires
-- `fetch().then(...)` callbacks never execute
-- `Promise.resolve().then(...)` never runs
-- `MutationObserver` callbacks never fire
-- SPAs that use `requestAnimationFrame` hang
-- WASM proof-of-work challenges never complete
-
-## Event Loop Model
-
-```
-┌─────────────────────────────────────────┐
-│              Event Loop                 │
-│                                         │
-│  1. Run oldest task from task queue     │
-│  2. Run ALL microtasks                  │
-│  3. If rendering opportunity:           │
-│     a. Run rAF callbacks               │
-│     b. Run IntersectionObserver        │
-│     c. Run ResizeObserver              │
-│  4. Go to 1                             │
-│                                         │
-│  Task Queue:                            │
-│  ┌────┬────┬────┬────┐                  │
-│  │ T1 │ T2 │ T3 │ ...│                  │
-│  └────┴────┴────┴────┘                  │
-│                                         │
-│  Microtask Queue:                       │
-│  ┌────┬────┬────┐                       │
-│  │ M1 │ M2 │ M3 │                       │
-│  └────┴────┴────┘                       │
-└─────────────────────────────────────────┘
-```
-
-### Task Sources
-
-| Source | Example |
-|---|---|
-| Timers | `setTimeout`, `setInterval` callbacks |
-| Networking | `fetch` response callbacks, XHR `onload` |
-| DOM events | `click`, `input`, `load`, `DOMContentLoaded` |
-| History | `popstate` events |
-| Messaging | `postMessage` handlers |
-
-### Microtask Sources
-
-| Source | Example |
-|---|---|
-| Promises | `.then()`, `.catch()`, `.finally()` callbacks |
-| `queueMicrotask()` | Explicit microtask scheduling |
-| MutationObserver | Mutation record delivery |
-
-## Implementation
-
-The event loop wraps deno_core's JsRuntime event loop with browser-specific scheduling:
-
-```rust
-pub struct BrowserEventLoop {
-    /// deno_core handles: V8 microtasks, async ops, Promise resolution
-    js_runtime: JsRuntime,    // deno_core::JsRuntime
-    
-    /// Browser-specific scheduling on top of deno_core
-    timers: TimerRegistry,
-    raf_callbacks: Vec<RafCallback>,
-    idle_callbacks: Vec<IdleCallback>,
-    running: bool,
-}
-
-pub struct TimerRegistry {
-    next_id: u32,
-    timers: BTreeMap<Instant, Vec<TimerEntry>>,
-}
-
-struct TimerEntry {
-    id: u32,
-    callback: v8::Global<v8::Function>,
-    interval: Option<Duration>,  // None = setTimeout, Some = setInterval
-    nesting_level: u8,           // For 4ms clamping at depth > 5
-}
-```
-
-### Running the Loop
-
-For scraping, we don't run forever. We run until:
-1. The page is "stable" (no pending network requests, no pending timers < threshold)
-2. A timeout is reached
-3. A specific condition is met (e.g., an element appears)
-
-```rust
-impl BrowserEventLoop {
-    pub async fn run_until_idle(&mut self, timeout: Duration) -> Result<()> {
-        let deadline = Instant::now() + timeout;
-
-        loop {
-            // 1. Run deno_core event loop tick (handles V8 microtasks + async ops)
-            self.js_runtime.run_event_loop(PollEventLoopOptions {
-                wait_for_inspector: false,
-                pump_v8_message_loop: true,
-            }).await?;
-
-            // 2. Fire ready timers
-            self.fire_ready_timers()?;
-
-            // 3. Fire rAF (simulated 60fps ticks)
-            self.fire_raf_callbacks()?;
-
-            // 4. Fire idle callbacks (if time remaining)
-            self.fire_idle_callbacks(deadline)?;
-
-            // 5. Check termination
-            if self.is_idle() || Instant::now() >= deadline {
-                break;
-            }
-
-            // 6. Sleep until next timer or network event
-            let next_wake = self.next_timer_deadline();
-            tokio::time::sleep_until(next_wake.min(deadline)).await;
-        }
-
-        Ok(())
-    }
-}
-```
-
-## Timer Semantics
-
-Per the spec:
-- `setTimeout(fn, 0)` clamps to 0ms (but runs after current task + microtasks)
-- Nested `setTimeout` (depth > 5) clamps to minimum 4ms
-- `setInterval` minimum is 4ms (to prevent CPU hogging, though for scraping we may relax this)
-- Timer IDs are monotonically increasing integers
-- `clearTimeout` / `clearInterval` cancel by ID
-
-## Integration with deno_core + tokio
-
-deno_core provides the async bridge between V8 and tokio:
-
-```
-tokio runtime
-  └── deno_core JsRuntime
-        ├── V8 Isolate (JS execution + WASM)
-        ├── Op futures (Rust async ops callable from JS)
-        ├── V8 microtask checkpoint (after each op resolves)
-        └── Module loading (ES modules fetched async)
-  └── BrowserEventLoop (wraps JsRuntime)
-        ├── Timer scheduling (setTimeout/setInterval)
-        ├── rAF simulation (16.67ms ticks)
-        ├── requestIdleCallback
-        └── Idle detection (network quiescence + timer drain)
-```
-
-Each iframe/worker has its own `BrowserEventLoop` + `JsRuntime`. They run as independent tokio tasks.
+---
 
 ## Architecture
 
+```text
+Tokio Runtime
+  └── BrowserEventLoop (crates/chromia/src/event_loop/mod.rs)
+        ├── deno_core::JsRuntime event loop (V8 microtasks + async ops + Promises)
+        ├── Native Timers (webidl/timers/mod.rs)
+        │     ├── User setTimeout / setInterval (positive IDs 1, 2, ...)
+        │     ├── Internal macrotasks (negative IDs -1, -2, ... — invisible to clearTimeout)
+        │     ├── requestAnimationFrame (Box-Muller Gaussian cadence jitter)
+        │     └── requestIdleCallback / IdleDeadline
+        ├── Dynamic SPA Script Loader (webidl/dom/spa_loader/)
+        │     ├── Parallel async H2 fetches (`op_fetch_resource_async`)
+        │     └── Insertion-ordered execution queue (`<script async=false>`)
+        ├── Cross-Tab Event Drain (webidl::drain_cross_tab_events)
+        └── Preemption & Hydration (page_spa.rs)
+              ├── V8DeadlineWatcher / V8ActionGuard (terminate_execution)
+              └── SpaWaitOptions (wait_for_selector + SSE-tolerant networkidle)
 ```
-event_loop/
-├── src/
-│   ├── lib.rs          # EventLoop struct
-│   ├── task.rs         # Task, Microtask, TaskSource
-│   ├── timers.rs       # TimerRegistry, setTimeout/setInterval/clearTimeout
-│   ├── raf.rs          # requestAnimationFrame (simulated)
-│   └── idle.rs         # Idle detection (when is the page "done"?)
-├── tests/
-│   ├── timer_order.rs  # Verify correct execution order
-│   ├── microtask.rs    # Promise/microtask interleaving
-│   └── idle.rs         # Idle detection heuristics
-└── Cargo.toml
-```
+
+---
+
+## Native Timers & Internal Macrotasks (`webidl/timers/mod.rs`)
+
+All timer callbacks and arguments live inside per-context `v8::Private` `v8::Map`s (`PRIV_TIMER_CBS`, `PRIV_RAF_CBS`, `PRIV_RIC_CBS`) with zero `v8::Global` cycles and zero JS-visible globals. Pristine `Deno.core.ops.op_timer_sleep` and `Deno.core.unrefOpPromise` are captured into `v8::Private` slots before `Deno` is stripped and inherited by child iframe realms.
+
+### User Timers vs. Negative Internal Macrotasks
+
+- **User timers** (`setTimeout`, `setInterval`) receive positive monotonic IDs (`1, 2, ...`). `setInterval` clamps delays to `>= 4 ms`.
+- **Internal browser macrotasks** (`timers::schedule_macrotask`, `timers::schedule_bg_timeout`) receive **negative IDs (`-1, -2, ...`)** via `TimerRegistry::alloc_internal_id`. Because `clearTimeout` / `clearInterval` ignore `id <= 0`, page scripts cannot cancel engine macrotasks or detect internal scheduling through gaps in user timer IDs.
+- **Unref heuristics**:
+  - `setTimeout` unrefs delays `>= 2000 ms` unless `InternalPageState.keep_long_timers_refed` is active (e.g., challenge wait mode).
+  - `setInterval` keeps tick 0 ref'd (`< 2000 ms`) and unrefs subsequent recurring ticks so polling loops do not pin `run_until_idle` indefinitely.
+  - `schedule_macrotask` is always ref'd (`0 ms`) so `run_until_idle` drains engine-queued events cleanly before returning, while `schedule_bg_timeout` always unrefs background pumps.
+
+### Subsystems Using Internal Macrotasks
+
+Multiple WebIDL subsystems schedule asynchronous delivery onto `timers::schedule_macrotask` (falling back to microtasks only in bare unit-test isolates without timers):
+
+- **`ResizeObserver` & `IntersectionObserver`** (`webidl/observers/mod.rs`) — Initial observation delivery runs on a macrotask so `.observe()` inside a React `useLayoutEffect` / commit phase never re-enters synchronously in the same microtask checkpoint (preventing React Error #327).
+- **`window.postMessage` & `MessagePort` / `MessageChannel`** (`webidl/messaging/`, `window_env/`) — Delivers structured-cloned `MessageEvent`s asynchronously across tasks and realms.
+- **W3C MSE (`MediaSource` / `SourceBuffer` / `SourceBufferList`)** (`webidl/media_rtc/`) — Fires trusted `sourceopen`, `sourceended`, `sourceclose`, `addsourcebuffer`, `removesourcebuffer`, `updatestart` → `update` → `updateend`, and `abort` events in strict FIFO task order with generation / `op_seq` guards.
+
+On `Page::reset_for_reuse`, `timers::reset_for_reuse` increments `TimerRegistry.generation`, clears all private callback maps, and clears `TimerState`, automatically discarding any in-flight timers or macrotasks from the outgoing document.
+
+---
+
+## Dynamic SPA Script Loader (`webidl/dom/spa_loader/`)
+
+Modern SPAs (Next.js, Webpack, Vite, TikTok, X) dynamically append `<script src="...">` tags during hydration. Chromia handles this natively without blocking V8:
+
+1. **Parallel async H2 fetches**: When JS appends a dynamic `<script>` element, `spa_loader` dispatches `op_fetch_resource_async` concurrently over the shared single-flight HTTP/2 connection pool (and C1 `SubresourceCache`).
+2. **HTML-spec ordered execution (`spa_loader/ordered_queue.rs`)**:
+   - `<script async>` executes as soon as its fetch resolves.
+   - `<script async=false>` (WHATWG HTML §4.12.1.1) fetches in parallel but drains strictly in DOM insertion order via `OrderedScriptEntry` in `SpaLoaderState`, storing `HTMLScriptElement` references in a `v8::Private` `v8::Map` (`PRIV_ORDERED_SCRIPT_ELS`) and dropping all `RefCell` borrows before evaluating scripts or firing `load` / `error` events.
+3. **Safety caps**: Recursion depth is capped (`MAX_SYNC_EVAL_DEPTH = 4`, `MAX_NODE_INSERT_DEPTH = 64`) to protect against pathological self-inserting scripts.
+
+---
+
+## SPA Hydration & SSE-Tolerant `networkidle` (`page_spa.rs`)
+
+`Page::wait_for_spa` and `SpaWaitOptions` wait explicitly for post-navigation hydration without hanging on persistent connections:
+
+- **`wait_for_selector`**: Polls until a CSS selector matches in the live DOM.
+- **`wait_for_network_idle_ms`**: Requires the quiet window to elapse while pending dynamic `<script>` fetches are `0` AND active short-lived non-SSE `fetch()` / XHR calls stay at or below `network_idle_max_inflight` (`None` / `Some(0)` = `networkidle0`, `Some(2)` = `networkidle2`).
+- **SSE & long-poll tolerance**: `fetch_ext::track_active_js_fetch(is_sse)` tracks `Accept: text/event-stream` and long-poll streams separately so open Server-Sent Events or streaming endpoints never stall `networkidle`.
+
+---
+
+## Preemption Guards & Event-Loop Profiling
+
+### `V8DeadlineWatcher` & `V8ActionGuard` (`page_spa.rs`)
+
+- **`V8DeadlineWatcher`**: Spawns a lightweight watcher thread polling cancellation at `<= 20 ms` granularity; if the deadline expires before drop, it invokes `v8::IsolateHandle::terminate_execution()`. Calling `stop_and_was_fired()` joins the watcher before inspecting `fired`, eliminating check-before-drop races.
+- **`V8ActionGuard`**: Scoped RAII wrapper used by discrete interactions (`click`, `type_text`, `scroll`, `hover`, `press`, `select_option`, `set_input_files`) and iframe operations. It always stops the watcher and calls `cancel_terminate_execution()` on both normal return and async future cancellation/drop without poisoning `InternalPageState.js_terminated`.
+
+### Profiling (`event_loop/mod.rs`)
+
+Set `CHROMIA_EVENT_LOOP_PROFILE=1` (and optionally `CHROMIA_EVENT_LOOP_PROFILE_LABEL`) to record per-tick wall-clock microseconds and `deno_core` `RuntimeActivity` counts (pending async ops, timers, intervals, open resources) and print a summary histogram at exit. Zero overhead when unset (cached via `OnceLock`).
+
+---
+
+## See Also
+
+- [JS_RUNTIME.md](JS_RUNTIME.md) — V8 158 runtime, Zero-JS WebIDL, and `InternalPageState`
+- [NETWORKING.md](NETWORKING.md) — Single-flight H2 pool and `SubresourceCache` powering dynamic scripts
+- [CONFIGURATION.md](CONFIGURATION.md) — Navigation & build budget environment variables

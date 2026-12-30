@@ -1,136 +1,138 @@
-# Chromia Architecture
+# Chromia Architecture (`0.2.1`)
 
-A from-scratch headless browser engine in Rust. Stealth by design, `MITNC-1.1` licensed (with upstream `browser_oxide` MIT/Apache-2.0 notices in `THIRD_PARTY_NOTICES.md`).
+> **Language**: English | [简体中文](zh-CN/ARCHITECTURE.md)
 
-Designed to render through 2026-class anti-bot stacks (Cloudflare, Akamai,
-AWS WAF, DataDome, HUMAN/PerimeterX) from a from-scratch TLS + fingerprint +
-V8 engine — no per-vendor bypass code in the tree. For *measured* per-protection
-results (routed 118/126, and the Kasada/DataDome residual that does **not** pass),
-see [`BENCHMARK.md`](BENCHMARK.md). Kasada is the standing open gap — no
-open-source tool publicly passes it from scratch.
+Chromia is a from-scratch headless browser engine written in **Rust 2024 Edition** (MSRV `1.91`) with V8 `158.1.0` (`deno_core 0.415`), an in-house BoringSSL TLS + HTTP/1.1/2/3 stack, and a 100% native Zero-JS WebIDL surface (`0` `.js` bootstrap files under `crates/chromia/src/`).
 
-## Why
+- **Repository**: `https://github.com/tiwe0/Chromia`
+- **License**: **MITNC-1.1** (`LicenseRef-MITNC-1.1`, root [`LICENSE`](../LICENSE)); upstream `browser_oxide` MIT / Apache-2.0 notices are preserved verbatim in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md). Third-party dependencies remain strictly permissive (mechanically enforced by [`deny.toml`](../deny.toml)).
+- **Packages**: Rust engine `chromia`, REST/WS control plane `chromia-server`, MCP server `chromia-mcp`, Python SDK (`pip install chromia`, PyPI `0.2.1`), and Node.js N-API SDK (`npm install chromia-browser`, npm `0.2.1`).
 
-Every existing approach to stealth web scraping is fundamentally flawed:
+Chromia renders through modern anti-bot stacks from a clean-room TLS + fingerprint + V8 engine with **no per-vendor bypass code** in the tree (see [`SCOPE.md`](../SCOPE.md) and [`BENCHMARK.md`](BENCHMARK.md) for measured corpus pass rates and standing gaps such as Kasada).
 
-- **Chrome + CDP** (Puppeteer, Playwright, chromiumoxide): Controlling someone else's browser means fighting an endless war against detection vectors — `Runtime.enable` leaks, `navigator.webdriver`, `cdc_*` variables, CDP WebSocket fingerprints. You're patching a system designed to be detectable.
-- **Servo**: 14 years in, still not production-ready. MPL-2.0 license on critical CSS components.
-- **Lightpanda** (Zig): Proves the concept works (11x faster than Chrome) but is AGPL-3.0 — incompatible with MIT. Cannot pass canvas/WebGL challenges.
-
-Chromia is the missing piece: a **Rust-native headless browser** where stealth isn't bolted on — it's the default, because you control every API surface from TLS handshake through WASM execution to canvas rendering.
+---
 
 ## Design Principles
 
-1. **Zero detection surface by default** — No automation artifacts exist unless explicitly added
-2. **Minimal rendering** — No full GPU pipeline, but real Canvas 2D rendering (via tiny-skia/skia) and WebGL parameter stubs for fingerprint challenges
-3. **Permissive third-party stack, `MITNC-1.1` project license** — Every core engine component, including CSS parser and selectors, is built in-house without Servo's MPL crates; Chromia is licensed under `MITNC-1.1` (`LICENSE`) with upstream `browser_oxide` MIT/Apache-2.0 notices preserved in `THIRD_PARTY_NOTICES.md`
-4. **V8-powered** — Full ES2025/2026, WebAssembly, and JIT performance via `deno_core 0.415` / `v8 158` (MIT). Required for Cloudflare Turnstile WASM challenges and heavy SPA bundles
-5. **Composable crates** — Each component is a standalone crate usable outside Chromia
-6. **Anti-bot by design** — Built against 2026-class detection: JA4 TLS, HTTP/2 frames, WASM proof-of-work, canvas rendering verification, behavioral ML (measured results in [`BENCHMARK.md`](BENCHMARK.md))
+1. **Zero-footprint stealth by default** — No Chromium process, no CDP automation markers, and zero non-standard globals or `Symbol.for` entries on `window` / `globalThis`. Internal runtime bookkeeping lives in pure-Rust `OpState` (`InternalPageState`) and V8-private `v8::Private` slots.
+2. **One cohesive engine crate (`chromia`)** — All browser subsystems (`dom`, `html_parser`, `css_*`, `layout`, `canvas`, `js_runtime`, `event_loop`, `workers`, `net`, `stealth`, `profile_store`, `tab_context`, `protocol`, `host`) live as focused modules inside `crates/chromia`, avoiding cross-crate glue overhead.
+3. **100% Native WebIDL (`Zero-JS`)** — Standard browser interfaces are installed as genuine `v8::FunctionTemplate` + `v8::Signature` native functions (`[native code]`) across `Window`, same-origin `v8::Context` iframes, cross-origin `ChildIframe`s, and `DedicatedWorkerGlobalScope`.
+4. **Permissive dependency tree** — CSS parsing, selectors, values, and cascade are written in-house without Servo's MPL crates. `deny.toml` enforces permissive third-party licensing with only two cited exceptions (`cooked-waker` transitive via `deno_core`, and optional `adblock` behind the default-off `blocker` feature).
+5. **Bounded memory & preemptible execution** — Every capture buffer, subresource cache, download ring, layout pass, and JS evaluation enforces explicit hard bounds and wall-clock guards (`V8DeadlineWatcher` / `V8ActionGuard`).
 
-## Workspace Structure
+---
 
-```
-chromia/
-├── Cargo.toml                    # Workspace root
+## Workspace & Package Layout
+
+```text
+Chromia/
+├── Cargo.toml                     # Root workspace (chromia, chromia_server, chromia_mcp)
+├── deny.toml                      # License, advisory, and source enforcement
 ├── crates/
-│   ├── css_parser/               # CSS Syntax Level 3 tokenizer + parser (+ nesting)
-│   ├── css_selectors/            # Selectors Level 4 parser + matcher
-│   ├── css_values/               # CSS property value parsing + computed values
-│   ├── css_cascade/              # Cascade, specificity, inheritance, @layer, @media
-│   ├── dom/                      # Mutable DOM tree + Web API interfaces + Shadow DOM
-│   ├── html_parser/              # html5ever integration + TreeSink → DOM
-│   ├── js_runtime/               # V8 engine (rusty_v8) + DOM bindings + WASM
-│   ├── canvas/                   # Canvas 2D API (tiny-skia backend) + WebGL stubs
-│   ├── layout/                   # Box model via taffy (getBoundingClientRect)
-│   ├── net/                      # HTTP/1.1 + HTTP/2 + HTTP/3 + stealth TLS + cookies
-│   ├── event_loop/               # Timers, microtasks, Promises, rAF
-│   ├── workers/                  # Web Workers + Service Workers (separate V8 isolates)
-│   ├── stealth/                  # Fingerprint profiles + navigator spoofing
-│   ├── protocol/                 # CDP server (Puppeteer/Playwright compat)
-│   └── browser/                  # Top-level Browser/Page/Context + iframes
-├── tests/                        # Integration tests
-├── benches/                      # Benchmarks vs Chrome headless, Lightpanda
-└── docs/                         # This documentation
+│   ├── chromia/                   # Core browser engine crate
+│   │   └── src/
+│   │       ├── page.rs            # Page lifecycle & navigation entrypoints
+│   │       ├── page_spa.rs        # SpaWaitOptions, V8DeadlineWatcher, V8ActionGuard
+│   │       ├── page_eval.rs       # Promise-awaiting JS evaluation (v8::Private slot)
+│   │       ├── page_interact*.rs  # Σ-Λ click/type/scroll/wait_for/hover/press/select_option
+│   │       ├── page_files.rs      # Native <input type="file"> FileList injection
+│   │       ├── page_frames*.rs    # Unified same-origin & cross-origin iframe targeting
+│   │       ├── page_persistence.rs# Persistent profile state + NavBudget
+│   │       ├── page_diagnostics.rs# Optional `--features debug` diagnostics & preview
+│   │       ├── host/              # Multi-tab EngineHandle / InstanceHandle / InstanceManager
+│   │       ├── tab_context/       # Tier B BrowserContext (shared cookies/storage/cache)
+│   │       ├── profile_store/     # On-disk ProfileConfig + cookies/storage/IndexedDB store
+│   │       ├── net/               # BoringSSL TLS, H1/H2/H3, proxy, interceptor, cache, WS, downloads
+│   │       ├── js_runtime/        # V8 158 (deno_core 0.415), snapshot, extensions, native webidl/
+│   │       ├── event_loop/        # BrowserEventLoop + idle detection + profiling
+│   │       ├── workers/           # WebWorker isolate wrapper (plus worker_ext thread isolates)
+│   │       ├── dom/               # Arena DOM (NodeId), Shadow DOM, forms, transient :hover state
+│   │       ├── html_parser/       # html5ever TreeSink → Arena DOM
+│   │       ├── css_{parser,selectors,values,cascade}/ # From-scratch CSS engine
+│   │       ├── layout/            # Taffy + BudgetedLayoutTree (64-entry cache & step/time caps)
+│   │       ├── canvas/            # Skia-backed Canvas 2D + audio/WebGL fingerprint surfaces
+│   │       ├── stealth/           # Chrome 160 primary presets, Bayesian generator, Σ-Λ behavior
+│   │       ├── protocol/          # CDP protocol adapter
+│   │       └── pool.rs            # Warm single-thread PagePool (`reset_for_reuse`)
+│   ├── chromia_server/            # HTTP REST + WebSocket JSON-RPC control plane (`chromia-server`)
+│   ├── chromia_mcp/               # Model Context Protocol server (`chromia-mcp`, 11 tools)
+│   ├── chromia_py/                # Standalone PyO3 abi3-py38 native extension workspace
+│   └── chromia_node/              # Standalone napi-rs native addon workspace
+├── python/                        # Pure-Python package (`chromia` 0.2.1): sync/async/sugar/Scrapy
+├── node/                          # Node.js/TypeScript package (`chromia-browser` 0.2.1) + npm/
+└── docs/
+    ├── openapi.yaml               # Formal OpenAPI 3.1.0 spec (+ paths/schemas external $refs)
+    ├── ws-schema.json             # Formal WebSocket JSON-RPC Draft 2020-12 schema (+ defs)
+    └── *.md, guides/*.md          # Subsystem references & guides
 ```
 
-## Crate Dependency Graph
+`crates/chromia_py` and `crates/chromia_node` are excluded from the root Cargo workspace because they compile V8 into `cdylib` artifacts (`V8_FROM_SOURCE=1` on Linux, prebuilt V8 on macOS/Windows) on their own CI/release workflows.
 
-```
-                       ┌──────────┐
-                       │ browser  │  ← top-level API + iframe contexts
-                       └────┬─────┘
-                            │
-         ┌──────────────────┼──────────────────┐
-         │                  │                  │
-    ┌────▼────┐   ┌────────▼────────┐  ┌──────▼──────┐
-    │protocol ��   │   js_runtime    │  │   stealth   │
-    │  (CDP)  │   │  (V8 + WASM)   │  └─────────────┘
-    └─────────┘   └────────┬────────┘
-                           │
-              ┌────────────┼──────────────┬────────────┐
-              │            │              │            │
-        ┌─────▼──┐   ┌────▼───┐   ┌─��────▼─────┐ ┌───▼─────┐
-        │  dom   │   │ canvas │   │ event_loop │ │ workers │
-        │+shadow │   │(skia)  │   └────────────┘ └─────────┘
-        └───┬────┘   └────────┘
-            │
-   ┌────────┼──────────┐
-   │        │          │
-┌──▼─────┐┌─▼────┐┌───▼──────┐
-│html    ││css   ││css       │
-│_parser ││_sel. ││_cascade  │
-└────────┘└──────┘└───┬──────┘
-                      │
-               ┌──────▼──────┐
-               │ css_values  ���
-               └──────┬──────┘
-                      │
-               ┌──────▼──────┐
-               │ css_parser  │
-               └─────────────┘
+---
 
-    ┌─────────────┐   ┌────────┐
-    │ net         │   │ layout │
-    │ (HTTP/1+2+3)│   │(taffy) │
-    └─────────────┘   └────────┘
+## High-Level Data Flow
+
+```text
+  Caller (Rust API / Python SDK / Node.js SDK / chromia-server REST & WS / chromia-mcp)
+                                      │
+                                      ▼
+                host::InstanceManager / InstanceHandle / TabHandle
+                   (per-instance BrowserContext + isolated HttpClient)
+                                      │
+                                      ▼
+                          Page (dedicated V8 Isolate)
+          ┌───────────────────────────┼───────────────────────────┐
+          ▼                           ▼                           ▼
+   net::HttpClient             js_runtime (V8 158)        dom + css_* + layout
+   - BoringSSL TLS (JA4)       - Zero-JS native webidl/   - Arena DOM + Shadow DOM
+   - H1 / H2 (single-flight)   - Snapshot restore (ON)    - From-scratch CSS 1–4
+   - H3 (quinn + h3)           - Same/cross-origin frames - BudgetedLayoutTree
+   - Policy → Cache → Net      - Thread-isolated Workers  - Skia Canvas 2D
+   - Capture / WS / Downloads  - V8DeadlineWatcher guards
 ```
 
-## External Dependencies
+---
 
-| Crate | License | Purpose | Layer |
-|---|---|---|---|
-| `html5ever` | MIT/Apache-2.0 | HTML5 spec-compliant parser | html_parser |
-| `v8` (`deno_v8`) | MIT | V8 158 JavaScript engine bindings | js_runtime |
-| `deno_core` | MIT | V8 ops layer (`0.415`) + event loop + module loader | js_runtime |
-| `rquest` | Apache-2.0 | HTTP/1.1+2 client + BoringSSL TLS impersonation | net |
-| `quinn` | MIT/Apache-2.0 | QUIC transport (pure Rust) | net |
-| `h3` + `h3-quinn` | MIT | HTTP/3 client | net |
-| `tiny-skia` | MIT/Apache-2.0 | CPU-based 2D rendering (Canvas API backend) | canvas |
-| `taffy` | MIT | Flexbox/Grid layout computation | layout |
-| `fontdb` | MIT | Font database (find system fonts) | layout, canvas |
-| `rustybuzz` | MIT | Text shaping (glyph advances) | layout, canvas |
-| `cosmic-text` | MIT/Apache-2.0 | Text layout + rendering | canvas |
-| `tokio` | MIT | Async runtime | all |
-| `tokio-tungstenite` | MIT | WebSocket (CDP server + client API) | protocol, net |
-| `cookie_store` | MIT/Apache-2.0 | RFC 6265 cookie jar | net |
-| `serde` / `serde_json` | MIT/Apache-2.0 | Serialization | all |
+## External Dependencies (`crates/chromia/Cargo.toml`)
 
-**No GPL/LGPL/AGPL dependencies.** CSS parsing, selectors, values, and cascade are all implemented from scratch — we do not pull in Servo's MPL crates. The only MPL-2.0 in the default tree is `cooked-waker`, pulled in transitively via `deno_core` → `v8` and linked unmodified; MPL-2.0 is file-scope copyleft so this does not infect downstream code. An optional `blocker` Cargo feature (off by default) on the `net` crate adds Brave's MPL-2.0 `adblock` crate. Both are tracked as explicit per-crate exceptions in `deny.toml`.
+Every crate below is verified directly against `crates/chromia/Cargo.toml` (`0.2.1`):
 
-## Anti-Bot Detection Coverage
+| Crate | Version | License | Role |
+|---|---:|---|---|
+| `deno_core` / `deno_error` | `0.415` / `0.7` | MIT | V8 `158.1.0` runtime, `#[op2]` ops, event loop, snapshots |
+| `tokio` / `futures-util` | `1.55+` / `0.3` | MIT / Apache-2.0 | Async executor & stream combinators |
+| `boring2` / `tokio-boring2` / `boring-sys2` | `4.15` | Apache-2.0 | BoringSSL TLS (`pq-experimental`, `cert-compression`) |
+| `http` / `http2` / `httparse` / `bytes` | `1` / `0.5` / `1` / `1` | MIT / Apache-2.0 | HTTP/1.1 & fingerprinted HTTP/2 client stack |
+| `quinn` / `h3` / `h3-quinn` / `rustls` | `0.11` / `0.0.8` / `0.0.10` / `0.23` | MIT / Apache-2.0 | QUIC & HTTP/3 transport |
+| `tokio-tungstenite` | `0.30` | MIT | WebSocket client (`ws://` / `wss://`) & server support |
+| `flate2` (`zlib-rs`) / `brotli` / `zstd` | `1` / `8` / `0.13` | MIT / Apache-2.0 / BSD | Content decoding & byte-pinned PNG compression |
+| `html5ever` / `markup5ever` | `0.39` | MIT / Apache-2.0 | WHATWG HTML5 parser |
+| `skia-safe` / `png` / `image` | `0.99` / `0.17` / `0.25` | MIT / Apache-2.0 | Canvas 2D rasterization & PNG/JPEG codecs |
+| `fontdb` / `rustybuzz` / `swash` | `0.23` / `0.20` / `0.2` | MIT / Apache-2.0 | Font discovery, OpenType shaping, glyph metrics |
+| `taffy` | `0.12` | MIT | Flexbox/Grid/Block layout engine (`BudgetedLayoutTree`) |
+| `rustfft` | `6` | MIT / Apache-2.0 | Web Audio FFT & deterministic audio fingerprinting |
+| `sha1` / `sha2` / `rand` / `rand_chacha` / `rand_distr` | `0.11` / `0.10` / `0.6` | MIT / Apache-2.0 | WebCrypto, deterministic seeds, Σ-Λ motor distributions |
+| `serde` / `serde_json` / `serde_yaml_ng` / `url` / `chrono` | `1` / `0.10` / `2` / `0.4` | MIT / Apache-2.0 | Serialization, profiles, URL parsing, timestamps |
+| `glow` *(optional `webgl-render`)* | `0.18` | MIT / Apache-2.0 | Optional OSMesa software-GL backend (off by default) |
+| `adblock` *(optional `blocker`)* | `0.13` | MPL-2.0 | Optional ad/tracker filter engine (off by default) |
 
-Engine mechanism vs. **measured** outcome on the 126-site corpus (see
-[`BENCHMARK.md`](BENCHMARK.md) for the full table and caveats). "Mostly" =
-passes on at least one routed profile for most corpus sites of that class;
-anti-bot responses are noisy (±1–2 sites/run from WAF lottery).
+**License hygiene**: Zero GPL/LGPL/AGPL dependencies. The only MPL-2.0 crates permitted in `deny.toml` are `cooked-waker` (unmodified transitive dependency of `deno_core`) and optional `adblock` (`blocker` feature, off by default).
 
-| Anti-Bot System | Detection Method | Engine mechanism | Measured |
-|---|---|---|---|
-| **Cloudflare Turnstile** | WASM PoW + canvas render + env checks | V8 runs WASM natively; tiny-skia renders canvas; native env APIs | mostly passes |
-| **Cloudflare Managed** | JA4 TLS + HTTP/2 frames + JS fingerprint | BoringSSL TLS; correct HTTP/2 SETTINGS; clean JS surface | mostly passes |
-| **Akamai** (BMP/sec-cpt) | 150+ sensor signals + timing + rendering | Full navigator/window surface; correct `performance.now()` | mostly passes; flaky tail (adidas, homedepot) |
-| **AWS WAF** | token challenge + cookie handshake | challenge.js runs inline; cookie persistence | mostly passes |
-| **DataDome** | canvas + behavioral ML + device graph | real canvas; consistent profiles; FF-TLS arm | partial — interactive Device-Check (etsy) is human-gated, does **not** pass |
-| **HUMAN/PerimeterX** | prototype integrity + iframe isolation + behavioral | native `toString`; iframe execution; behavior sim | partial |
-| **Kasada** | polymorphic WASM challenges + timing | V8 WASM at native speed; no instrumentation | **open gap** — canadagoose/hyatt/realtor do **not** pass (no OSS tool does, from scratch) |
+---
+
+## Optional Cargo Features (`crates/chromia`)
+
+- `debug` (off by default): Enables `Page::diagnostics`, bounded console/error history, and in `chromia_server` unlocks the embedded Debug Web Inspector (`/ui`) and diagnostic/preview routes.
+- `blocker` (off by default): Enables the `adblock` filter engine (`net/blocker.rs`).
+- `webgl-render` (off by default): Links the `glow` software-GL backend for full WebGL pixel readback.
+
+---
+
+## See Also
+
+- [NETWORKING.md](NETWORKING.md) — BoringSSL TLS, HTTP/1.1/2/3, pool coalescing, interception, cache, WebSocket capture, downloads
+- [JS_RUNTIME.md](JS_RUNTIME.md) — V8 158, Zero-JS native WebIDL, snapshots, weak-slot safety, iframes, MSE
+- [EVENT_LOOP.md](EVENT_LOOP.md) — Timers, macrotasks, dynamic SPA script loader, SSE-tolerant `networkidle`, deadline guards
+- [WORKERS.md](WORKERS.md) — Thread-isolated `Worker`/`SharedWorker`, `ServiceWorker`, `BroadcastChannel`, `BlobRegistry`
+- [MEMORY.md](MEMORY.md) — RSS benchmarks, `PagePool`, bounded rings, `SubresourceCache`, `BudgetedLayoutTree`
+- [openapi.yaml](openapi.yaml) & [ws-schema.json](ws-schema.json) — Control-plane REST & WebSocket JSON-RPC specifications

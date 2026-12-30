@@ -1,155 +1,108 @@
-# js_runtime — V8 Engine + DOM Bindings + WebAssembly
+# JavaScript Runtime (`crates/chromia/src/js_runtime/`)
 
-Executes page JavaScript and WebAssembly with full access to Chromia's DOM and Web APIs.
+> **Language**: English | [简体中文](zh-CN/JS_RUNTIME.md)
 
-## Engine: V8 via rusty_v8 + deno_core
+Chromia embeds **V8 `158.1.0`** via **`deno_core 0.415`** (MIT) with a **100% native Zero-JS WebIDL layer**: every browser constructor, prototype method, accessor, and DOM interface is built directly from `v8::FunctionTemplate` + `v8::Signature` in Rust, with **zero `.js` bootstrap files** under `crates/chromia/src/`.
 
-| Property | Value |
-|---|---|
-| Engine | V8 158 (same engine as Chrome, Deno, Node.js) |
-| Rust bindings | `deno_v8` / `v8` (`rusty_v8`, MIT) — currently `v8 158.1.0` |
-| Ops layer | `deno_core` 0.415 (MIT) — Rust functions as JS ops, event loop, module loading |
-| ES conformance | 100% (ES2025/2026, including `Temporal`, `Iterator` helpers, `RegExp.escape`, `Uint8Array` base64/hex, `Float16Array`) |
-| WebAssembly | Full support (free with V8) — WASM MVP, SIMD, threads, GC |
-| Build | Prebuilt V8 static libraries (seconds). Source build: ~30min |
-| Binary size | ~30MB (V8 static lib) |
+---
 
-### Why V8, Not QuickJS
+## Module Architecture
 
-QuickJS (previous plan) fails for SOTA 2026:
-
-| Requirement | QuickJS | V8 |
-|---|---|---|
-| Cloudflare Turnstile WASM challenges | **No WASM support** | Full WASM |
-| Kasada proof-of-work (WASM) | **Fails** | Passes |
-| Heavy SPA bundles (React 19, Next.js 15) | 70x slower, pages timeout | JIT-compiled, native speed |
-| ES2024+ features | ~ES2023 only | Complete |
-| Performance.now() timing accuracy | Different from Chrome | Same as Chrome |
-
-### Why deno_core, Not Raw rusty_v8
-
-`deno_core` adds critical infrastructure on top of raw V8 bindings:
-
-- **Op system**: Define Rust functions callable from JS with `#[op2]` macro. Handles serialization, async, error propagation.
-- **Event loop**: Integrated tokio event loop that drives V8 microtasks, timers, and async ops.
-- **Module loader**: ES module resolution and loading via a `ModuleLoader` trait.
-- **Snapshot support**: Serialize initialized V8 heap → restore instantly for fast page creation.
-- **Extension system**: Bundle ops + JS glue into reusable extensions.
-
-`deno_core` does NOT include Deno's runtime (no built-in fetch, no file system, no Node compat). It's a blank V8 + ops infrastructure.
-
-## Architecture
-
-```
-js_runtime/
-├── src/
-│   ├── lib.rs              # JsRuntime struct — owns V8 Isolate via deno_core
-│   ├── runtime.rs          # Runtime creation, snapshot, extension loading
-│   ├── extensions/         # deno_core extensions (groups of ops)
-│   │   ├── dom_ext.rs      # DOM ops (querySelector, createElement, etc.)
-│   │   ├── window_ext.rs   # Window global (setTimeout, location, navigator)
-│   │   ├── fetch_ext.rs    # fetch() → net crate
-│   │   ├── console_ext.rs  # console.log/warn/error → Rust tracing
-│   │   ├── event_ext.rs    # addEventListener, dispatchEvent
-│   │   ├── storage_ext.rs  # localStorage, sessionStorage
-│   │   ├── canvas_ext.rs   # Canvas 2D API → canvas crate
-│   │   ├── webgl_ext.rs    # WebGL parameter stubs
-│   │   ├── crypto_ext.rs   # crypto.getRandomValues, crypto.subtle
-│   │   ├── url_ext.rs      # URL, URLSearchParams
-│   │   ├── timer_ext.rs    # setTimeout, setInterval → event_loop
-│   │   ├── perf_ext.rs     # performance.now(), performance.timing
-│   │   ├── intl_ext.rs     # Intl.* locale verification (V8 built-in)
-│   │   ├── speech_ext.rs   # speechSynthesis.getVoices() stub
-│   │   ├── media_ext.rs    # MediaDevices, MediaSession stubs
-│   │   └── websocket_ext.rs # WebSocket client → tokio-tungstenite
-│   ├── bindings/
-│   │   ├── mod.rs
-│   │   ├── document.rs     # Document interface → DOM ops
-│   │   ├── element.rs      # Element/HTMLElement → DOM ops
-│   │   ├── node.rs         # Node interface → DOM ops
-│   │   ├── navigator.rs    # navigator.* (stealth-controlled)
-│   │   ├── screen.rs       # screen.* (stealth-controlled)
-│   │   ├── location.rs     # window.location
-│   │   ├── history.rs      # history.pushState, replaceState
-│   │   └── mutation_observer.rs
-│   ├── module_loader.rs    # ES module resolution → net crate fetch
-│   └── snapshot.rs         # V8 heap snapshot for fast startup
-├── tests/
-│   ├── dom_manipulation.rs
-│   ├── wasm_execution.rs   # WASM module instantiation
-│   ├── fetch_tests.rs
-│   └── timer_tests.rs
-└── Cargo.toml
+```text
+crates/chromia/src/js_runtime/
+├── mod.rs                # BrowserJsRuntime wrapper + Drop calling dispose_isolate_weak_slots
+├── runtime.rs            # Isolate creation, heap limits (1 GiB init / 4 GiB max), snapshot restore
+├── snapshot.rs           # V8 startup snapshot builder + exe/heap-keyed disk cache (ON by default)
+├── state.rs              # DomState (DOM arena handle, base_url, storage, IndexedDB snapshots)
+├── internal_state.rs     # Pure-Rust InternalPageState in OpState (zero window.* baggage)
+├── module_loader.rs      # ES module loader backed by net::HttpClient
+├── native_fns.rs         # Child realm creation + native runtime helpers
+├── utils.rs              # Shared V8 conversion utilities
+├── extensions/           # deno_core #[op2] extensions (17 focused op modules)
+│   ├── dom_ext.rs, nav_ext.rs, fetch_ext/, sse_ext.rs, websocket_ext.rs
+│   ├── timer_ext.rs, perf_ext.rs, console_ext.rs, crypto_ext.rs, audio_ext.rs
+│   ├── canvas_ext.rs, webgl_ext.rs, layout_ext.rs, input_ext.rs, stealth_ext.rs
+│   └── worker_ext.rs     # Thread-isolated Web Workers + process-wide BlobRegistry
+└── webidl/               # Zero-JS native WebIDL engine (Waves 1–10)
+    ├── mod.rs            # install_wave1..10, apply_secure_context, reset_for_reuse, dispose_isolate_weak_slots
+    ├── store/            # Per-isolate WebIdlStore + InterfaceId hierarchy + brand checks
+    ├── builder/          # InterfaceBuilder, ReflectAttr table reflection, v8::Private helpers
+    ├── dom/              # Arena-backed Node/Element/Document/ShadowRoot/HTML*/SVG*/Forms/FileList
+    │   ├── iframe_realm/ # Same-origin v8::Context child realms + frame_bridge
+    │   └── spa_loader/   # Parallel async H2 dynamic <script> loader + HTML ordered queue
+    ├── events/ & events_ui/ # EventTarget dispatch + trusted UI/Pointer/Mouse/Keyboard events
+    ├── timers/           # setTimeout/setInterval/rAF/rIC + negative internal macrotask IDs
+    ├── media_rtc/        # MediaSource / SourceBuffer / SourceBufferList / MediaSourceUrlRegistry / WebRTC
+    ├── url/ & blob/      # WHATWG URL, Blob/File, URL.createObjectURL(Blob|File|MediaSource)
+    ├── indexeddb/ & storage/ & cache_storage/ # Persistent IndexedDB, Storage, Cache API
+    ├── canvas/ & webgl/ & webgpu/ & audio/    # Graphics, GPU, and Web Audio surfaces
+    ├── observers/        # MutationObserver, ResizeObserver, IntersectionObserver
+    ├── window_env/ & navigator/ & workers/ & intl_date/ # Window, Navigator, Worker*, Intl/Date
+    └── stealth_cleanup/  # Native Function.prototype.toString & stealth slot hygiene
 ```
 
-## V8 Isolate Lifecycle
+---
 
-```
-1. Create V8 Isolate (or restore from snapshot)
-2. Create Context with global object template
-3. Populate globals (window, document, navigator, ...)
-4. Execute page scripts
-5. Run event loop (timers, fetch callbacks, WASM)
-6. Extract content
-7. Destroy Isolate (all JS objects freed)
-```
+## Zero-Footprint Stealth Invariants
 
-**Snapshots** — Pre-initialize DOM bindings + Web API stubs, serialize V8 heap. On page creation, restore from snapshot (~5ms) instead of re-running setup JS (~50ms). This is how Deno achieves fast startup.
+1. **Zero JS bootstrap files**: `crates/chromia/src/` contains `0` `.js` files. All WebIDL functions report genuine `[native code]` from V8 and enforce WebIDL `v8::Signature` receiver brand checks (`Illegal invocation`).
+2. **Pure-Rust `InternalPageState` (`internal_state.rs`)**: Script errors (`512` cap), fetch/XHR logs (`512` cap), `document.cookie` writes (`256` cap), resource timing entries (`512` cap), CSP violations (`256` cap), pending navigations, and termination flags live strictly in `deno_core`'s `OpState` — **zero non-standard properties or `Symbol.for` keys on `window` / `globalThis`**.
+3. **Cycle-free `v8::Private` slots**: JS-to-JS edges (such as `[SameObject]` wrappers, event handlers, `MediaSource` blob URL maps, and pending `evaluate_with_options` Promises) live in `v8::Private` slots traced natively by V8's GC rather than `v8::Global` roots.
+4. **Trusted synthetic events**: User interactions (`click`, `type_text`, `hover`, `press`, `select_option`, `set_input_files`) and MSE lifecycle events (`sourceopen`, `updatestart`, `update`, `updateend`, `sourceended`, `sourceclose`) mint genuine `isTrusted === true` events natively in Rust (`events::mark_event_trusted`).
 
-**Concurrent pages** — Each page gets its own V8 Isolate. Isolates are independent and can run on different tokio tasks. No shared mutable state between pages.
+---
 
-## Global Object Surface
+## V8 158 Startup Snapshots & Weak-Slot Disposal
 
-The JS global must match what anti-bot scripts expect from Chrome. The full surface includes 50+ navigator properties, window properties, and API constructors. See [STEALTH.md](STEALTH.md) for the exhaustive list.
+### Startup Snapshots (`snapshot.rs`)
 
-Critical globals that must exist and behave correctly:
+- **Enabled by default (`true`)** on V8 `158.1.0` / `deno_core 0.415` (`should_use_snapshot()`).
+- Opt out with `CHROMIA_NO_SNAPSHOT=1` (or `CHROMIA_USE_SNAPSHOT=0`).
+- Cached on disk in the system temp directory (override via `CHROMIA_SNAPSHOT_CACHE`, disable via `CHROMIA_NO_SNAPSHOT_CACHE`), keyed by the current executable's size + mtime and the active `(CHROMIA_HEAP_INITIAL_MB, CHROMIA_HEAP_MAX_MB)` limits so snapshots auto-invalidate on rebuild or heap reconfiguration.
 
-```javascript
-// Identity
-window.chrome            // Must exist with correct shape
-navigator.userAgent      // Profile UA
-navigator.webdriver      // undefined (NOT false)
-navigator.plugins        // Realistic plugin list
-navigator.languages      // Profile languages
+### V8 158.1.0 Weak-Slot Disposal Rule (`webidl::dispose_isolate_weak_slots`)
 
-// APIs anti-bot probes for existence
-window.speechSynthesis   // Must have getVoices()
-window.Notification      // Constructor + permission
-window.RTCPeerConnection // WebRTC presence
-navigator.mediaDevices   // enumerateDevices()
-navigator.bluetooth      // Presence (Chrome)
-navigator.usb            // Presence (Chrome)
-navigator.credentials    // Credential Management
-navigator.permissions    // query() with realistic states
+In `v8 158.1.0`, `v8::OwnedIsolate::drop` nulls `isolate_handle` before dropping annex slots, which causes any `v8::Weak<T>` still living in an isolate slot to skip `v8__Global__Reset` while freeing its `WeakData` — triggering UAF/SIGABRT during final GC.
 
-// Timing
-performance.now()        // Chrome resolution (100μs normal, 5μs COOP)
-performance.memory       // Chrome-specific heap info
+To eliminate this class of bug, **both** `BrowserJsRuntime::drop` (`js_runtime/mod.rs`) and `WorkerRuntimeGuard::drop` (`extensions/worker_ext.rs`) call `webidl::dispose_isolate_weak_slots(isolate)` *before* the isolate drops, explicitly removing every slot that holds `v8::Weak<v8::Object>`:
 
-// Integrity checks
-document.hasFocus()      // Must return true
-Function.prototype.toString.call(fn) // Must return "[native code]" for native fns
-```
+- `observers::ObserverRegistry`
+- `dom::wrapper::DomWrapperCache`
+- `media_rtc::MediaSourceUrlRegistry`
+- `store::WebIdlStore`
 
-## WebAssembly
+Any new isolate slot storing `v8::Weak<T>` **must** be registered in `dispose_isolate_weak_slots`.
 
-V8 provides WASM for free. Critical for:
+---
 
-- **Cloudflare Turnstile**: Runs WASM proof-of-work (~50-200ms computation)
-- **Kasada**: Polymorphic WASM challenges with environment integrity checks
-- **DataDome**: WASM-based browser verification (2025+)
+## Key Engine Capabilities (`0.2.1`)
 
-Implementation: WASM modules loaded via `WebAssembly.compile()` / `WebAssembly.instantiate()` run natively in V8. No additional work needed beyond exposing the standard WebAssembly global (which V8 provides by default).
+### Unified Same-Origin & Cross-Origin Iframe Realms (`page_frames*.rs`, `iframe.rs`, `dom/iframe_realm/`)
 
-Key consideration: WASM timing must be realistic. Running in a debugger or instrumented V8 adds overhead that Kasada detects. Chromia runs V8 without debugging hooks by default.
+- **Same-origin iframes** (`srcdoc`, `about:blank`, same-origin `http(s):`) run in distinct `v8::Context` realms sharing the parent isolate's `Dom` arena (`dom/iframe_realm/`), with per-realm constructors/prototypes installed via `webidl::install_in_current_context` and synchronized `window.frames` / `contentWindow` / `contentDocument`.
+- **Cross-origin iframes** (`ChildIframe` in `iframe.rs`) run in their own isolated V8 runtime and origin-scoped state with structured `postMessage` bridging.
+- `Page::list_frames` and `Page::frame_*` (`evaluate`, `query_text`, `query_html`, `click`, `type_text`, `scroll`, `wait_for`, `hover`, `press`, `select_option`, `set_input_files`) target both models uniformly through `ResolvedFrame` / `with_frame_scope` (`DocUrlGuard` + `V8ActionGuard`).
 
-## Module Loading
+### W3C Media Source Extensions (`media_rtc/media_source*.rs`, `source_buffer*.rs`, `url/mod.rs`)
 
-ES modules (`import ... from "..."`) resolved via custom `ModuleLoader`:
+- `URL.createObjectURL` accepts `(Blob | File | MediaSource)`, generating `blob:<origin>/<uuidv4>` (`blob:null/<uuidv4>` for opaque origins) and throwing `TypeError: Overload resolution failed` for invalid inputs.
+- `MediaSourceUrlRegistry` maps `blob:` URLs to live `MediaSource` objects (with realm-private strong retention until `URL.revokeObjectURL` or `reset_for_reuse`).
+- Assigning `video.src`, `setAttribute("src", ...)`, `<source src="blob:...">` + `video.load()`, `video.srcObject = ms`, or `new Audio(url)` runs WHATWG HTML §4.8.11.5 resource selection, enforces W3C MSE single-attachment, and drives full async `sourceopen` / `addSourceBuffer` / `SourceBuffer::{appendBuffer, remove, abort, changeType}` (`updatestart` → `update` → `updateend`) / `endOfStream` (`sourceended`) / detach (`sourceclose`) lifecycles — keeping real-world MSE players (`xgplayer`, `hls.js`, `dash.js`) error-free.
 
-1. Relative URLs resolved against page's base URL
-2. Absolute URLs fetched via net crate
-3. Module source cached (same-URL dedup)
-4. `import.meta.url` returns resolved module URL
-5. Dynamic `import()` supported (returns Promise)
-6. WASM modules importable via `import ... from "mod.wasm"` (stage 3 proposal)
+### Native `<input type="file">` `FileList` Injection (`page_files.rs`)
+
+- Injects `InputFilePayload` directly into native `HTMLInputElement` state, exposing genuine `File` + `FileList` objects (`name`, `type`, `size`, `lastModified`, `text()`, `arrayBuffer()`), synthetic `C:\fakepath\<name>` `.value`, and trusted `input` + `change` events.
+
+### Promise-Awaiting Evaluation & Preemption (`page_eval.rs`, `page_spa.rs`)
+
+- `Page::evaluate_with_options(js, await_promise, timeout)` compiles and runs JS natively via V8; when `await_promise` is `true` and the result is a pending `v8::Promise`, the handle is stashed in a constant `v8::Private` slot (`chromia::eval_pending_promise`, cleaned on every exit path) while the event loop pumps until settlement or `timeout` (default `30s`).
+- CPU-bound scripts and runaway listeners are preempted via `V8DeadlineWatcher` / `V8ActionGuard` (`isolate.terminate_execution()` + `cancel_terminate_execution()` on clean exit or drop).
+
+---
+
+## See Also
+
+- [EVENT_LOOP.md](EVENT_LOOP.md) — Timers, macrotasks, dynamic SPA script loading, and `networkidle`
+- [WORKERS.md](WORKERS.md) — Dedicated/Shared Workers, ServiceWorker surface, and `BlobRegistry`
+- [MEMORY.md](MEMORY.md) — Heap defaults, `PagePool`, and `reset_for_reuse`
+- [STEALTH.md](STEALTH.md) — Fingerprint presets and anti-bot surface verification

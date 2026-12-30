@@ -1,301 +1,191 @@
-# Stealth profiles
+# Stealth Profiles, Fingerprint Generation & Behavioral Humanization
 
-A `StealthProfile` is the browser identity Chromia presents to a
-site: User-Agent, screen geometry, GPU, locale, Client Hints, TLS
-ClientHello label, fingerprint seeds, and more. It is a plain serde
-struct, so you can use a built-in preset, clone-and-tweak one, or load
-a fully custom profile from YAML/JSON at runtime — no recompile.
+> **Language**: English | [简体中文](zh-CN/STEALTH.md)
 
-- **Struct (source of truth):** `crates/chromia/src/stealth/profile.rs`
-- **Loader:** `crates/chromia/src/stealth/config.rs`
-- **Worked example file:** `crates/chromia/profiles/chrome_160_macos.yaml`
-- **Coherent references:** `crates/chromia/src/stealth/presets.rs`
+A `StealthProfile` (`chromia::stealth::StealthProfile`) is the browser identity
+Chromia presents coherently across every layer: BoringSSL TLS/JA4 ClientHello,
+HTTP/2 `SETTINGS` and header ordering, `Sec-CH-UA` Client Hints, User-Agent,
+`navigator`/screen/GPU surfaces, WebGL parameters, locale/timezone, and
+deterministic canvas/audio seeds.
 
-> A profile must be **internally consistent** — every loader validates
-> the profile and rejects incoherent combinations (e.g. a macOS UA with
-> a `Win32` platform). An incoherent fingerprint is itself a strong bot
-> signal, so this is enforced, not advisory. See
-> [Consistency rules](#consistency-rules-validate).
+- **Profile struct:** `crates/chromia/src/stealth/profile.rs`
+- **YAML/JSON loader:** `crates/chromia/src/stealth/config.rs`
+- **Built-in presets & samplers:** `crates/chromia/src/stealth/presets/` (`chrome.rs`, `firefox.rs`, `mobile.rs`, `samplers.rs`)
+- **Bayesian generator:** `crates/chromia/src/stealth/generator/`
+- **Worked YAML example:** `crates/chromia/profiles/chrome_160_macos.yaml`
+- **Σ-Λ behavioral engine:** `crates/chromia/src/stealth/behavior.rs` and `crates/chromia/src/stealth/humanize/`
 
-## Three ways to get a profile
+> Every loader validates internal consistency (`StealthProfile::validate()`) and
+> rejects incoherent identities (for example a macOS UA with `platform: "Win32"`
+> or an Apple GPU on Windows). An incoherent fingerprint is itself a strong
+> automation signal.
 
-### 1. Built-in presets (recommended starting point)
+## 1. Zero-Footprint Production Stealth (`0.2.1`)
 
-The presets are hand-verified coherent identities. Use one directly, or
-as a base to tweak.
+Chromia ships a **Zero-JS 100% native Rust/V8 WebIDL** engine (`0` `.js` files
+under `crates/chromia/src/`):
+
+- **Zero leaked JS globals:** No `window.__scriptErrors`, `window.__cookieWrites`,
+  `globalThis.__jsCookies`, `Symbol.for(...)` registries, or `navigator.webdriver`
+  properties are ever defined. Internal page telemetry lives in pure-Rust
+  `InternalPageState` inside `deno_core::OpState`.
+- **Native trusted events:** Synthetic user interactions mark `isTrusted === true`
+  directly inside Rust/V8 without exposing any page-reachable minter function.
+- **No Chromium / no CDP driver:** There are no `cdc_*` variables, no
+  `Runtime.enable` leaks, and no patched-Chromium artifacts.
+
+## 2. Four Ways to Obtain a Coherent Profile
+
+### Built-in presets (`chromia::stealth::presets`)
+
+Primary desktop and Android Chrome presets target **Chrome 160** (with legacy
+`chrome_148_*` and `pixel_9_pro_chrome_148` aliases retained for backwards
+compatibility):
 
 ```rust
-use browser::Page;
+use chromia::{Page, stealth::presets};
 
-let profile = stealth::presets::chrome_160_macos();
+let profile = presets::chrome_160_macos();
 let page = Page::navigate_stealth("https://example.com", profile).await?;
 ```
 
-Available constructors (`stealth::presets::*`):
-
 | Constructor | Identity |
 |---|---|
-| `chrome_160_windows` / `_macos` / `_linux` | Chrome 160 desktop |
-| `chrome_160_ru` / `_cn` / `_de` / `_jp` | Chrome 160, regional locale |
-| `firefox_135_windows` / `_macos` / `_linux` | Firefox 135 desktop |
-| `pixel_9_pro_chrome_160` | Chrome 160 on Android 15 (Pixel 9 Pro) |
+| `chrome_160_windows` / `_macos` / `_linux` | Chrome 160 desktop (`tls_impersonate: "chrome_160"`) |
+| `chrome_160_ru` / `_cn` / `_de` / `_jp` | Chrome 160 desktop, regional locale + timezone |
+| `chrome_160_macos_sampled` | Coherent Apple Silicon M3 / M3 Pro / M3 Max sampler |
+| `firefox_135_windows` / `_macos` / `_linux` | Firefox 135 desktop (NSS TLS ClientHello, masked WebGL) |
+| `pixel_9_pro_chrome_160` | Chrome 160 on Android 15 (`tls_impersonate: "chrome_160_android"`) |
 | `iphone_15_pro_safari_18` | Safari 18 on iOS 18 (iPhone 15 Pro) |
+| `random_desktop` | Random Chrome 160 desktop preset with fresh canvas/audio seeds |
+| `with_locale(base, lang, langs, tz)` | Coherently override `language`, `languages`, and `timezone` |
 
-Legacy `chrome_148_*` and `pixel_9_pro_chrome_148` constructors remain available
-for backwards compatibility.
+### Probabilistic Bayesian fingerprint generator
 
-### 2. Clone a preset and override fields
-
-The simplest way to make a custom profile in code: start from a coherent
-preset and change what you need. (There is no separate builder type —
-`StealthProfile` is just a struct; mutate its fields directly.)
+`FingerprintGenerator::default_bayesian()` samples statistically correlated
+browser, OS, device, GPU, screen, hardware, and locale combinations from a
+bundled Bayesian network DAG (schema-compatible with Apify/`veilus`
+`fingerprint-generator` JSON networks via `from_network_file` / `from_network_json`)
+and enforces cross-layer validation before returning:
 
 ```rust
-let mut profile = stealth::presets::chrome_160_macos();
-profile.screen_width = 3840;
-profile.screen_height = 2160;
-profile.inner_width = 3840;
-profile.inner_height = 2076;
-profile.outer_width = 3840;
-profile.outer_height = 2160;
-profile.device_pixel_ratio = 2.0;
+use chromia::stealth::generator::{FingerprintGenerator, GeneratorConstraints};
+
+let gen = FingerprintGenerator::default_bayesian();
+let fp = gen.generate(
+    &GeneratorConstraints::default()
+        .with_operating_systems(["macos", "windows"])
+        .with_browsers(["chrome"])
+        .with_locales(["en-US"])
+        .with_seed(42),
+)?;
+assert!(fp.profile.validate().is_ok());
+```
+
+### Clone-and-tweak a preset in Rust
+
+```rust
+use chromia::stealth::presets;
+
+let mut profile = presets::chrome_160_macos();
 profile.timezone = "America/Los_Angeles".into();
 profile.language = "en-US".into();
 profile.languages = vec!["en-US".into(), "en".into()];
-
-// Always re-validate after editing — catches combinations that no
-// longer cohere (e.g. inner_width > screen_width).
-profile.validate().expect("profile must stay coherent");
-
-let page = Page::navigate_stealth(url, profile).await?;
+profile.validate()?;
 ```
 
-### 3. Load from a file (YAML or JSON)
+### Load from YAML or JSON (no recompile)
 
-Profiles can live as data — ship them, edit them, reload them without a
-rebuild. Format is chosen by extension (`.yaml` / `.yml` / `.json`).
+`StealthProfile::load_from_file` (`.yaml` / `.yml` / `.json`), `from_yaml_str`,
+and `from_json_str` validate automatically and return `ConfigError::Invalid(Vec<String>)`
+listing every violation. Export any preset with `profile.to_yaml_string()?`,
+or start from `crates/chromia/profiles/chrome_160_macos.yaml`.
 
-```rust
-use stealth::StealthProfile;
+## 3. Per-Instance Proxy & GeoIP Isolation
 
-// load_from_file VALIDATES internally and returns Err on an incoherent
-// or malformed profile — you do NOT need a separate validate() call.
-let profile = StealthProfile::load_from_file("profiles/my_chrome.yaml")?;
-let page = Page::navigate_stealth(url, profile).await?;
-```
+Chromia enforces strict separation between process-shared clients and isolated
+multi-instance browsers (`InstanceManager`):
 
-From an in-memory string:
+- **Legacy / direct `Page::navigate` (`ProxyConfig::resolve`)**: precedence is
+  `CHROMIA_PROXY` > `profile.proxy` > ambient `HTTPS_PROXY` / `HTTP_PROXY` /
+  `ALL_PROXY` (honoring `NO_PROXY`) > OS system proxy (`scutil` on macOS,
+  Internet Settings on Windows). Set `CHROMIA_NO_SYSTEM_PROXY=1` to skip
+  ambient env and OS proxy detection.
+- **Isolated instances (`ProxyConfig::resolve_isolated`)**: uses ONLY explicit
+  per-instance `CreateInstanceRequest.proxy` or `profile.proxy` — never reads
+  `CHROMIA_PROXY`, `HTTP(S)_PROXY`, or OS proxy settings, preventing cross-tenant
+  bleed. Proxy credentials are redacted in API payloads and error messages.
+- **GeoIP calibration (`chromia::net::geo_probe`)**: when `auto_calibrate_geo`
+  (or SDK `align_geo=True` / `alignGeo: true`) is enabled at launch, the
+  instance probes its exit IP over its own isolated `HttpClient` and aligns
+  `timezone`, `language`, and `languages` before any navigation runs.
 
-```rust
-let profile = StealthProfile::from_yaml_str(yaml_text)?;   // or from_json_str
-```
+## 4. Σ-Λ Behavioral Engine & Trusted Interactions
 
-Dump-and-edit workflow (export a preset, hand-tweak the YAML, reload):
+Native humanized input (`crates/chromia/src/stealth/behavior.rs` + `humanize/`)
+synthesizes realistic, `isTrusted === true` pointer, mouse, keyboard, input,
+select, and wheel events directly in Rust:
 
-```rust
-let yaml = stealth::presets::chrome_160_macos().to_yaml_string()?;
-std::fs::write("profiles/base.yaml", yaml)?;
-// …edit profiles/base.yaml…
-let profile = StealthProfile::load_from_file("profiles/base.yaml")?;
-```
+- **Mouse kinematics:** Plamondon's Sigma-Lognormal multi-stroke decomposition
+  at 8 ms (125 Hz) cadence obeying Fitts's Law with smooth endpoint deceleration.
+- **Keystroke dynamics:** CMU+Buffalo bigram-modulated flight/dwell timing
+  (`keystroke_timings`), plus React/Vue controlled-input value synchronization.
+- **Scrolling:** Trackpad exponential momentum decay (60 Hz) or discrete 100 px
+  mouse-wheel notches with LogNormal intervals (`wheel_burst`).
+- **Actions (`Page`, `InstanceHandle`, REST/WS, Python & Node SDKs):**
+  `click`, `type_text`, `scroll`, `wait_for`, `hover` (updates live DOM/CSS
+  `:hover` ancestor chain + `mouseenter`/`mouseover`/`mouseleave`), `press`
+  (shortcut chords like `Control+A`, `Shift+Tab`, named keys, repeat), and
+  `select_option` (value / label / index selection dispatching `input` + `change`).
+- **Deterministic seeding:** Set `CHROMIA_BEHAVIOR_SEED` for reproducible
+  trajectories and timings in tests; `BehaviorProfile::rng_for(stream_id)`
+  derives distinct deterministic `ChaCha20Rng` streams per call site.
 
-`crates/chromia/profiles/chrome_160_macos.yaml` is the canonical worked
-example — copy it as your starting point.
+## 5. Field Reference (`StealthProfile`)
 
-## Field reference
+Fields marked **(opt)** have serde defaults and may be omitted in YAML/JSON.
 
-Grouped as in `profile.rs`. Fields marked **(optional)** have a serde
-default and may be omitted from YAML/JSON; everything else is required.
-
-### Identity
-
+### Identity & Client Hints
 | Field | Type | Notes |
 |---|---|---|
-| `user_agent` | String | Full UA string. Must contain the reduced major version (see rules). |
-| `browser_name` | String | `"Chrome"`, `"Firefox"`, `"Safari"`. |
-| `browser_version` | String | Full version, e.g. `"160.0.8195.45"`. Feeds `Sec-CH-UA-Full-Version-List`. |
-| `os_name` | String | `"Windows"` / `"macOS"` / `"Linux"` / `"Android"` / etc. |
-| `os_version` | String | e.g. `"15.2"`. |
-| `platform` | String | `navigator.platform` — must match OS (see rules). |
-| `vendor` | String | `navigator.vendor`, e.g. `"Google Inc."` (empty for Firefox). |
-| `vendor_sub`, `product_sub` | String | `navigator.vendorSub` / `productSub`. |
-| `app_version` | String | `navigator.appVersion` (UA minus the `Mozilla/` prefix). |
+| `user_agent` | `String` | Must contain `<major>.0.0.0` (Chrome UA-reduction) or `<major>.0` (Firefox). |
+| `browser_name`, `browser_version` | `String` | e.g. `"Chrome"`, `"160.0.8195.45"` (feeds `Sec-CH-UA-Full-Version-List`). |
+| `os_name`, `os_version`, `platform` | `String` | Must agree (`Windows`→`Win32`, `macOS`→`MacIntel`, `Linux`→`Linux*`). |
+| `vendor`, `vendor_sub`, `product_sub`, `app_version` | `String` | `navigator.vendor` (`""` on Firefox), `productSub`, `appVersion`. |
+| `cpu_architecture`, `cpu_bitness` | `String` **(opt)** | `"x86"`/`"arm"` (`arm` only on macOS/Android/ChromeOS); `"64"`/`"32"`. |
+| `platform_version`, `ua_model`, `ua_wow64` | **(opt)** | `platform_version` empty on Linux Chrome; `ua_model` requires touch. |
+| `device_class` | `DeviceClass` **(opt)** | `Desktop`, `MobileAndroid`, or `MobileIOS` (drives TLS curves & `Sec-CH-UA-Mobile`). |
 
-### Screen & window
-
+### Screen, Hardware, GPU & Locale
 | Field | Type | Notes |
 |---|---|---|
-| `screen_width`, `screen_height` | u32 | Physical screen, CSS px. |
-| `screen_avail_width`, `screen_avail_height` | u32 | Minus OS chrome (taskbar/dock). |
-| `screen_avail_top` | u32 | Top inset (e.g. macOS menu bar ≈ 25). |
-| `screen_color_depth` | u32 | Usually 24 or 30. |
-| `device_pixel_ratio` | f64 | 1.0 standard, 2.0 Retina, 3.0 high-DPI mobile. |
-| `inner_width`, `inner_height` | u32 | Viewport. |
-| `outer_width`, `outer_height` | u32 | Window incl. browser chrome. |
+| `screen_{width,height,avail_width,avail_height,avail_top,color_depth}` | `u32` | Non-zero; `inner_width <= screen_width <= outer_width` sanity checked. |
+| `inner_{width,height}`, `outer_{width,height}`, `device_pixel_ratio` | `u32` / `f64` | Viewport, window chrome, DPR (`1.0`, `2.0`, `3.0`). |
+| `cpu_cores`, `device_memory`, `max_touch_points` | `u8` | `cpu_cores` 1–128, `device_memory` 1–64; desktop width + fine pointer rejects touch > 0. |
+| `webgl_vendor`, `webgl_renderer`, `gpu_profile` **(opt)** | `String` / `GpuProfile` | Vendor must match renderer; Apple GPU only on macOS. See `stealth/gpu.rs`. |
+| `language`, `languages`, `timezone` | `String` / `Vec<String>` | Primary `language` must appear in `languages`; valid IANA timezone. |
 
-### Hardware
-
+### Network, Media & Engine Controls
 | Field | Type | Notes |
 |---|---|---|
-| `cpu_cores` | u8 | `navigator.hardwareConcurrency` (1–128). |
-| `device_memory` | u8 | `navigator.deviceMemory` GiB, rounded to {0.25,0.5,1,2,4,8} (1–64). |
-| `max_touch_points` | u8 | 0 on desktop, >0 on touch devices. |
+| `tls_impersonate` | `String` | Internal BoringSSL ClientHello profile label (e.g. `"chrome_160"`, `"firefox_135"`). |
+| `allow_http3` | `bool` **(opt, default `false`)** | Keep `false` on presets; vanilla `quinn` transport params differ from Chrome. |
+| `proxy` | `Option<String>` **(opt)** | `http://`, `https://`, `socks5://`, or `socks5h://` outbound proxy. |
+| `connection_effective_type`, `connection_rtt`, `connection_downlink` | `String`/`u32`/`f64` | `navigator.connection` telemetry. |
+| `canvas_seed`, `audio_seed` | `u64` | Deterministic per-profile Canvas 2D / AudioContext noise seeds. |
+| `prefers_color_scheme`, `pointer_type`, `hover_capability`, `color_gamut` **(opt)** | `String` | `"p3"` on macOS/iOS, `"srgb"` elsewhere. |
+| `pdf_viewer_enabled`, `plugins_count`, `mime_types_count`, `media_devices` **(opt)** | — | Navigator plugin/MIME & `enumerateDevices` surfaces. |
+| `has_platform_authenticator`, `conditional_mediation` **(opt)** | `bool` | WebAuthn UVPA / conditional mediation capabilities. |
+| `enforce_csp` | `bool` **(opt, default `true`)** | Enforces page CSP (`CHROMIA_CSP_BYPASS=1` overrides at runtime). |
 
-### GPU / WebGL
+## 6. Validation Rules (`validate()`) & Errors
 
-| Field | Type | Notes |
-|---|---|---|
-| `webgl_vendor` | String | `UNMASKED_VENDOR_WEBGL`. |
-| `webgl_renderer` | String | `UNMASKED_RENDERER_WEBGL` — must match vendor (see rules). |
-| `gpu_profile` | `GpuProfile` | **(optional)** Full GPU catalog entry (extensions, getParameter values, shader precision). Defaults to an NVIDIA RTX 3060 profile. See `crates/chromia/src/stealth/gpu.rs` for catalog entries. |
+`StealthProfile::validate()` enforces 8 coherence invariants: (1) reduced major
+version present in `user_agent`, (2) OS/platform agreement, (3) touch vs desktop
+fine-pointer consistency, (4) GPU vendor/renderer/OS agreement, (5) non-zero
+screen and window bounds, (6) CPU/memory bounds, (7) `language ∈ languages`, and
+(8) Client Hints (`cpu_architecture`, `cpu_bitness`, `ua_wow64`, Linux empty
+`platform_version`, mobile `ua_model`).
 
-### Locale
-
-| Field | Type | Notes |
-|---|---|---|
-| `language` | String | Primary, e.g. `"en-US"`. Must appear in `languages`. |
-| `languages` | Vec<String> | `navigator.languages`. |
-| `timezone` | String | IANA name, e.g. `"America/New_York"`. |
-
-### Client Hints (high-entropy)
-
-| Field | Type | Notes |
-|---|---|---|
-| `cpu_architecture` | String | **(opt, default `"x86"`)** `"x86"` or `"arm"`. `arm` only on macOS/Android/ChromeOS. |
-| `cpu_bitness` | String | **(opt, default `"64"`)** `"64"` or `"32"`. |
-| `platform_version` | String | **(opt)** Zero-padded triple, e.g. `"15.0.0"`. Must be empty on Linux Chrome. |
-| `ua_model` | String | **(opt)** Device model (empty on desktop). |
-| `ua_wow64` | bool | **(opt)** Only valid with Windows + `cpu_bitness="32"`. |
-| `device_class` | enum | **(opt, default `Desktop`)** `Desktop` / `MobileAndroid` / `MobileIOS`. Drives TLS curve set, `Sec-CH-UA-Mobile`, form-factors. |
-
-### Network
-
-| Field | Type | Notes |
-|---|---|---|
-| `tls_impersonate` | String | boring2 ClientHello codename, e.g. `"chrome_160"`. **Not** a display version — internal label, not on the wire. |
-| `connection_effective_type` | String | `"4g"` etc. |
-| `connection_rtt`, `connection_downlink` | u32 / f64 | `navigator.connection`. |
-| `allow_http3` | bool | **(opt, default false)** Leave false unless you have a Chrome-matched QUIC stack — vanilla `quinn-proto` emits a worse fingerprint than no h3. |
-| `proxy` | Option<String> | **(opt)** Proxy URL; `CHROMIA_PROXY` env overrides. |
-
-### Plugins / media / fingerprint
-
-| Field | Type | Notes |
-|---|---|---|
-| `pdf_viewer_enabled` | bool | `navigator.pdfViewerEnabled`. |
-| `plugins_count`, `mime_types_count` | u32 | Reported plugin/MIME counts. |
-| `canvas_seed`, `audio_seed` | u64 | Deterministic per-profile FP noise seeds. |
-| `prefers_color_scheme` | String | `"light"` / `"dark"`. |
-| `pointer_type` | String | `"fine"` (mouse) / `"coarse"` (touch). |
-| `hover_capability` | String | `"hover"` / `"none"`. |
-| `color_gamut` | String | **(opt, default `"srgb"`)** `"p3"` on macOS/iPhone; mismatch vs UA is a FingerprintJS probe. |
-| `media_devices` | Vec<MediaDeviceInfo> | **(opt)** Each has `device_id`, `kind`, `label`, `group_id`. |
-| `has_platform_authenticator` | bool | **(opt)** WebAuthn UVPA available (true on modern Mac/Windows desktop). |
-| `conditional_mediation` | bool | **(opt, default true)** WebAuthn conditional-mediation available. |
-
-### Engine behaviour
-
-| Field | Type | Notes |
-|---|---|---|
-| `enforce_csp` | bool | **(opt, default true)** Refuse sub-resource fetches that violate the page CSP (matches real Chrome). `CHROMIA_CSP_BYPASS=1` overrides at runtime. |
-
-## Consistency rules (`validate()`)
-
-Every loader (`load_from_file`, `from_yaml_str`, `from_json_str`) runs
-these and returns `Err(ConfigError::Invalid(Vec<String>))` listing every
-violation. After editing a profile in code, call `validate()` yourself.
-
-1. **UA contains the reduced major version** — `user_agent` must contain
-   `"<major>.0.0.0"` (Chrome UA-reduction form) or `"<major>.0"`
-   (Firefox form), where `<major>` is the first segment of
-   `browser_version`.
-2. **Platform matches OS** — `Windows`→`Win32`, `macOS`→`MacIntel`,
-   `Linux`→platform starting with `Linux`.
-3. **Touch vs pointer** — `max_touch_points > 0` with a desktop-sized
-   screen (`> 1024` wide) and `pointer_type == "fine"` is rejected.
-4. **GPU vendor matches renderer** — NVIDIA/Intel/Apple renderer requires
-   the matching vendor string; an Apple GPU is only valid on macOS.
-5. **Screen sanity** — non-zero dimensions; `inner_width ≤ screen_width`;
-   `outer_width ≥ inner_width`.
-6. **CPU/memory sanity** — `cpu_cores` in 1–128, `device_memory` in 1–64.
-7. **Language in list** — `language` must appear in `languages`.
-8. **Client Hints** — `cpu_architecture` ∈ {`x86`,`arm`};
-   `cpu_bitness` ∈ {`64`,`32`}; `ua_wow64` only with Windows + 32-bit;
-   Linux Chrome must report empty `platform_version`; `arm` only on
-   macOS/Android/ChromeOS; a non-empty `ua_model` requires a touch
-   device (`max_touch_points > 0`).
-
-When in doubt, start from the preset closest to your target identity and
-change one field at a time, re-running `validate()` — the presets in
-`presets.rs` are the reference for every coherent combination.
-
-## Minimal custom YAML
-
-A trimmed profile (omitted optional fields fall back to serde defaults).
-See `crates/chromia/profiles/chrome_160_macos.yaml` for the full example.
-
-```yaml
-# Chrome 160 on Windows 11, 1080p, en-GB
-user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"
-browser_name: "Chrome"
-browser_version: "160.0.8195.45"
-os_name: "Windows"
-os_version: "10.0.0"
-platform: "Win32"
-vendor: "Google Inc."
-vendor_sub: ""
-product_sub: "20030107"
-app_version: "5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36"
-
-screen_width: 1920
-screen_height: 1080
-screen_avail_width: 1920
-screen_avail_height: 1032
-screen_avail_top: 0
-screen_color_depth: 24
-device_pixel_ratio: 1.0
-cpu_cores: 16
-device_memory: 8
-max_touch_points: 0
-
-webgl_vendor: "Google Inc. (NVIDIA)"
-webgl_renderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)"
-
-language: "en-GB"
-languages: ["en-GB", "en"]
-timezone: "Europe/London"
-
-cpu_architecture: "x86"
-cpu_bitness: "64"
-platform_version: "15.0.0"
-
-tls_impersonate: "chrome_160"
-connection_effective_type: "4g"
-connection_rtt: 50
-connection_downlink: 10.0
-
-pdf_viewer_enabled: true
-plugins_count: 5
-mime_types_count: 2
-canvas_seed: 123456789
-audio_seed: 987654321
-
-prefers_color_scheme: "light"
-pointer_type: "fine"
-hover_capability: "hover"
-
-inner_width: 1920
-inner_height: 953
-outer_width: 1920
-outer_height: 1032
-```
-
-## Error handling
-
-`ConfigError` variants (`crates/chromia/src/stealth/config.rs`):
-
-- `Io` — file read failed.
-- `UnknownFormat` — extension wasn't `.yaml`/`.yml`/`.json`.
-- `Yaml` / `Json` — parse error.
-- `Invalid(Vec<String>)` — parsed fine but failed `validate()`; the vec
-  lists every consistency violation so you can fix them in one pass.
+`ConfigError` variants (`crates/chromia/src/stealth/config.rs`): `Io`,
+`UnknownFormat`, `Yaml`, `Json`, and `Invalid(Vec<String>)`.

@@ -1,73 +1,138 @@
-# Guide: browser profiles (identities)
+# Guide: Browser Profiles, Persistence & Multi-Tab Contexts
 
-A **profile** (`stealth::StealthProfile`) is the browser identity the engine
-presents — coherently, across every layer: TLS ClientHello + HTTP/2 fingerprint,
-request headers + Client Hints, `navigator`/`window` properties, screen/GPU,
-canvas & audio fingerprint seeds, timezone & locale. You pick one per navigation.
+> **Language**: English | [简体中文](../zh-CN/guides/PROFILES.md)
 
-> Coherence is the whole point: a profile sets *all* of these together so they
-> agree (a Firefox UA ships a Firefox TLS handshake, an iOS profile ships
-> Safari headers + Apple GPU strings, etc.). Mixing layers yourself is the
-> classic detection tell — let the preset keep them consistent.
+A **profile** (`chromia::stealth::StealthProfile`) defines the complete identity
+Chromia presents across every layer: BoringSSL TLS ClientHello + HTTP/2
+fingerprint, request headers + `Sec-CH-UA` Client Hints, `navigator`/`window`
+properties, screen/GPU catalog, deterministic canvas & audio seeds, and
+timezone/locale.
 
-## Built-in presets
+> Coherence is the whole point: a preset keeps TLS, HTTP/2, headers, GPU,
+> screen, and JS properties aligned so they never contradict one another.
+
+## 1. Built-In Presets (`chromia::stealth::presets`)
+
+Primary presets ship **Chrome 160** (legacy `chrome_148_*` and
+`pixel_9_pro_chrome_148` aliases remain available for backwards compatibility):
 
 ```rust
-use stealth::presets;
+use chromia::stealth::presets;
 
-// Desktop — Chrome 160 (primary; legacy chrome_148_* aliases remain available)
+// Desktop — Chrome 160 (primary)
 presets::chrome_160_macos();    presets::chrome_160_windows();   presets::chrome_160_linux();
-presets::chrome_160_ru();  presets::chrome_160_cn();  presets::chrome_160_de();  presets::chrome_160_jp();
+presets::chrome_160_ru();       presets::chrome_160_cn();
+presets::chrome_160_de();       presets::chrome_160_jp();
+presets::chrome_160_macos_sampled(); // coherent M3 / M3 Pro / M3 Max sampler
 
-// Desktop — Firefox 135 (real NSS ClientHello, not Chrome-on-wire)
+// Desktop — Firefox 135 (NSS ClientHello + masked WebGL)
 presets::firefox_135_macos();   presets::firefox_135_windows();  presets::firefox_135_linux();
 
 // Mobile
-presets::pixel_9_pro_chrome_160();      // Android + Chrome (legacy pixel_9_pro_chrome_148 also available)
-presets::iphone_15_pro_safari_18();     // iOS + Safari
+presets::pixel_9_pro_chrome_160();  // Android 15 + Chrome 160
+presets::iphone_15_pro_safari_18(); // iOS 18 + Safari 18
 
 // Helpers
-presets::with_locale(profile, "de-DE"); // override language/timezone coherently
-presets::random_desktop();              // a random desktop preset
+let de = presets::with_locale(
+    presets::chrome_160_macos(),
+    "de-DE",
+    &["de-DE", "de", "en-US", "en"],
+    "Europe/Berlin",
+);
+let rand_desktop = presets::random_desktop();
 ```
 
-## Loading a custom profile
+## 2. Probabilistic Bayesian Generator
+
+For large fleets needing distinct yet statistically realistic identities, use
+`FingerprintGenerator::default_bayesian()` (or load an external Apify/`veilus`
+JSON network via `from_network_file`):
 
 ```rust
-let profile = stealth::StealthProfile::load_from_file("my_profile.yaml")?; // .yaml or .json
-profile.validate()?;   // catches incoherent field combinations
+use chromia::stealth::generator::{FingerprintGenerator, GeneratorConstraints};
+
+let gen = FingerprintGenerator::default_bayesian();
+let fp = gen.generate(
+    &GeneratorConstraints::default()
+        .with_devices(["desktop"])
+        .with_operating_systems(["macos", "windows"])
+        .with_browsers(["chrome"])
+        .with_locales(["en-US"])
+        .with_seed(1337),
+)?;
+// Guaranteed to pass StealthProfile::validate() and cross-layer checks.
+let profile = fp.profile;
 ```
 
-See `crates/chromia/profiles/chrome_160_macos.yaml` for the full schema, and
-[../STEALTH.md](../STEALTH.md) for the per-field reference and consistency rules.
-
-## Routing across profiles
-
-Anti-bot tenants react differently to different identities — a site that walls
-Chrome may wave through Firefox or a mobile profile, and vice-versa. Real
-pipelines try the best profile per domain. In the 126-site benchmark this
-"routed" strategy passes **118/126** vs ~111–118 for any single profile (see
-[../BENCHMARK.md](../BENCHMARK.md)).
-
-A minimal router:
+## 3. Custom YAML / JSON Profiles
 
 ```rust
-for make in [presets::chrome_160_macos, presets::iphone_15_pro_safari_18,
-             presets::firefox_135_macos] {
+use chromia::stealth::StealthProfile;
+
+// load_from_file validates internally (.yaml / .yml / .json)
+let profile = StealthProfile::load_from_file("crates/chromia/profiles/chrome_160_macos.yaml")?;
+```
+
+See `crates/chromia/profiles/chrome_160_macos.yaml` for the full worked schema
+and [../STEALTH.md](../STEALTH.md) for every field and validation rule.
+
+## 4. Persistent Profiles (`FsProfileStore`) & Tier B Multi-Tab Sharing
+
+`chromia::profile_store::FsProfileStore` implements the **1 profile = 1 fixed
+fingerprint + persistent on-disk state** model (`cookies`, `localStorage`,
+`IndexedDB`) with atomic filesystem writes:
+
+- Pass `profile_id` and `data_dir` to `InstanceManager`, `chromia-server`,
+  Python `Browser(profile_id=..., data_dir=...)`, or Node.js
+  `Browser.launch({ profileId, dataDir })`.
+- Re-opening the same `profile_id` restores the exact saved `StealthProfile`
+  and `PersistedState` (preventing concurrent double-use via `HostError::ProfileInUse`).
+- Inside a running instance, **Tier B `SharedBrowserContext`** shares one
+  `StealthProfile`, `CookieJar`, live `localStorage` + `StorageEvent`,
+  `IndexedDB`, `BroadcastChannel`, `SubresourceCache` (`64 MiB` LRU), and
+  `HttpClient`/proxy across all tabs (default `32`, max `64` tabs), while
+  separate instances stay strictly isolated.
+
+## 5. Proxies, `NO_PROXY` & GeoIP Alignment
+
+Supported proxy schemes: `http://`, `https://`, `socks5://`, and `socks5h://`
+(SOCKS5 always resolves hostnames remotely so local DNS never leaks).
+
+- **Direct `Page::navigate` (`ProxyConfig::resolve`):**
+  1. `CHROMIA_PROXY` env var
+  2. `StealthProfile.proxy`
+  3. Ambient `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` (honoring `NO_PROXY` / `no_proxy`)
+  4. OS system proxy (`scutil --proxy` on macOS, Internet Settings on Windows, honoring OS bypass lists)
+  *(Set `CHROMIA_NO_SYSTEM_PROXY=1` to skip steps 3–4.)*
+- **Isolated `InstanceManager` instances (`ProxyConfig::resolve_isolated`):**
+  Uses ONLY explicit per-instance `proxy` (or `profile.proxy`) — never reads
+  `CHROMIA_PROXY` or ambient/OS proxies unless explicitly supplied with
+  `proxy_bypass`.
+- **GeoIP alignment:** Enable `auto_calibrate_geo` (`align_geo=True` in Python,
+  `alignGeo: true` in Node.js) to probe the instance's exit IP via
+  `chromia::net::geo_probe` and align `timezone` and `language`/`languages`
+  automatically before first navigation.
+
+## 6. Routing Across Profiles
+
+Anti-bot tenants score browser families differently. Production pipelines often
+route by domain or fall back across presets:
+
+```rust
+use chromia::{ChallengeVerdict, Page, stealth::presets};
+
+for make in [
+    presets::chrome_160_macos,
+    presets::iphone_15_pro_safari_18,
+    presets::firefox_135_macos,
+] {
     let mut page = Page::navigate(url, make(), 5).await?;
-    if page.challenge_verdict() == browser::ChallengeVerdict::Pass {
-        return Ok(page);                // first profile that renders real content
+    if page.challenge_verdict() == ChallengeVerdict::Pass {
+        return Ok(page);
     }
 }
 ```
 
-Real example: `adidas.com` renders 1.5 MB on `chrome_160_macos` and 1.38 MB on
-`iphone_15_pro_safari_18`, but stays at a 2.5 KB interstitial on Firefox/Pixel —
-routing wins it.
-
-## Notes
-
-- One `PagePool` reuses a single isolate's profile; if you need multiple profiles
-  concurrently, run **one pool per profile**.
-- Space out same-IP, same-vendor requests — bursts trip token-clustering
-  heuristics and produce false failures.
+- One `PagePool` reuses a single isolate's profile; run **one pool per profile**
+  for multi-profile concurrency.
+- Space same-IP, same-vendor requests to avoid token-clustering false failures.

@@ -1,160 +1,82 @@
-# css_cascade — Cascade, Specificity, Inheritance, @layer, @media
+# CSS Cascade — Origin Ordering, `@layer`, `@media`, and Inheritance
 
-New crate. Applies CSS rules to the DOM tree to produce computed styles per element.
+> **Language**: English | [简体中文](zh-CN/CSS_CASCADE.md)
 
-## Scope
+Chromia's cascade, inheritance, and media-query primitives live inside the `chromia` crate at `crates/chromia/src/css_cascade/` (licensed under **MITNC-1.1**, root [`LICENSE`](../LICENSE); upstream `browser_oxide` MIT/Apache-2.0 notices in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md); zero MPL/GPL third-party dependencies per `deny.toml`).
 
-Implements the cascade algorithm from [CSS Cascading and Inheritance Level 4](https://www.w3.org/TR/css-cascade-4/) plus modern at-rule evaluation.
+`css_cascade` implements the core [CSS Cascading and Inheritance Level 4](https://www.w3.org/TR/css-cascade-4/) resolution primitives, while `crates/chromia/src/layout/{rules.rs, resolve.rs, engine.rs}` indexes stylesheet rules and computes styles across the DOM tree.
 
-## What We Implement
+## Module Layout (`0.2.1`)
 
-### Cascade Algorithm
-
-Given all applicable style rules for an element, determine which declaration wins:
-
-1. **Origin & Importance** — User-agent < user < author; `!important` reverses order
-2. **@layer ordering** — Unlayered > named layers (in declaration order). `!important` within layers reverses
-3. **Specificity** — (a, b, c) from css_selectors
-4. **Source order** — Last declaration wins
-
-### @layer (Cascade Layers) — Critical for 2026
-
-Tailwind v4 and modern CSS frameworks use `@layer`:
-
-```css
-@layer base, components, utilities;
-
-@layer base {
-    h1 { font-size: 2rem; }
-}
-@layer utilities {
-    .text-lg { font-size: 1.125rem; }
-}
+```text
+crates/chromia/src/css_cascade/
+├── mod.rs          # Public exports: CascadeEntry, Origin, cascade_sort, ComputedStyle, is_inherited, initial_value, LayerId, LayerOrder, MediaFeatures, evaluate_media_query
+├── cascade.rs      # Origin & !important ordering, layer priority, specificity, source order (cascade_sort)
+├── layers.rs       # @layer declaration ordering (LayerId, LayerOrder, nested/anonymous layers)
+├── media.rs        # @media prelude evaluation against MediaFeatures (viewport, DPR, color scheme, pointer/hover)
+├── inheritance.rs  # Property inheritance table (is_inherited)
+├── initial.rs      # Spec initial values for every PropertyId (initial_value)
+└── computed.rs     # ComputedStyle storage and inheritance/CSS-wide keyword resolution
 ```
 
-Implementation:
-- Track layer declaration order
-- Anonymous layers (unnamed) are ordered after named layers in their parent
-- Nested layers: `@layer framework.base { ... }`
-- `@import url(...) layer(name)` — import into a layer
+## Cascade Priority (`cascade.rs` & `layers.rs`)
 
-### @media Query Evaluation
+`cascade_sort` orders competing `CascadeEntry` declarations according to CSS Cascade Level 4:
 
-Must evaluate against the virtual viewport from the stealth profile:
+1. **Origin & Importance (`Origin`)**: User-Agent < User < Author for normal declarations; `!important` reverses origin precedence.
+2. **Cascade Layers (`@layer` via `LayerOrder` / `LayerId`)**: Unlayered author rules beat named layers in normal declarations; named layers follow first-declared order (including dotted nested layers like `@layer framework.base` and anonymous layers). `!important` reverses layer precedence.
+3. **Specificity**: `(a, b, c)` computed by [`css_selectors::compute_specificity`](./CSS_SELECTORS.md).
+4. **Source order**: Later declarations win ties.
 
-| Media Feature | Source |
-|---|---|
-| `width`, `height` | Viewport (default 1920x1080) |
-| `device-pixel-ratio` / `resolution` | StealthProfile |
-| `prefers-color-scheme` | StealthProfile (default `light`) |
-| `prefers-reduced-motion` | StealthProfile (default `no-preference`) |
-| `pointer`, `hover` | StealthProfile (`fine`/`hover` for desktop) |
-| `orientation` | Derived from viewport w/h |
-| `color`, `color-gamut` | `srgb` |
-| `scripting` | `enabled` |
+## `@media` Evaluation (`media.rs`)
 
-### @container Query Evaluation
+`evaluate_media_query(prelude, features)` evaluates `@media` preludes against a `MediaFeatures` snapshot derived from the active virtual viewport and [`StealthProfile`](./STEALTH.md):
 
-Container queries check the size of an ancestor container element:
+| `MediaFeatures` Field | Default | Supported Queries |
+|---|---|---|
+| `width`, `height` | `1920.0`, `1080.0` | `min-width`, `max-width`, `min-height`, `max-height`, `orientation`, range syntax (`width > 768px`, `width >= 768px`, etc.) |
+| `device_pixel_ratio` | `1.0` | `resolution`, `min-resolution`, `device-pixel-ratio`, `-webkit-min-device-pixel-ratio` |
+| `prefers_color_scheme` | `ColorScheme::Light` | `(prefers-color-scheme: light \| dark)` |
+| `prefers_reduced_motion` | `ReducedMotion::NoPreference` | `(prefers-reduced-motion: no-preference \| reduce)` |
+| `pointer` | `PointerType::Fine` | `(pointer: none \| coarse \| fine)` |
+| `hover` | `HoverCapability::Hover` | `(hover: none \| hover)` |
+| `scripting` | `Scripting::Enabled` | `(scripting: none \| enabled)` |
 
-```css
-.card-container { container-type: inline-size; }
+Also handles media types (`all`, `screen`, `print`), comma-separated OR lists, `screen and ...` / `all and ...` prefixes, and `not (...)` negation.
 
-@container (min-width: 400px) {
-    .card { flex-direction: row; }
-}
-```
+## Inheritance & `ComputedStyle` (`computed.rs`, `inheritance.rs`, `initial.rs`)
 
-Implementation:
-- Track elements with `container-type: size | inline-size`
-- Evaluate container queries against the container's computed size (requires layout)
-- Re-evaluate after layout changes (two-pass: layout → container query → re-layout)
+`ComputedStyle::resolve(cascaded, parent)` computes the final `CssValue` for every known `PropertyId`:
 
-### @supports Evaluation
+1. Explicit `CssValue::Initial` → `initial_value(prop)`.
+2. Explicit `CssValue::Inherit` → parent's computed value (falling back to `initial_value(prop)` at root).
+3. Explicit `CssValue::Unset` / `Revert` / `RevertLayer` → inherits if `is_inherited(prop)`, otherwise `initial_value(prop)`.
+4. Any other cascaded value → kept directly.
+5. Missing declaration → inherits from `parent` when `is_inherited(prop)` is `true` (e.g., `color`, `font-size`, `font-family`, `font-weight`, `font-style`, `line-height`, `text-align`, `white-space`, `visibility`), otherwise `initial_value(prop)`.
 
-```css
-@supports (display: grid) { ... }
-@supports not (container-type: inline-size) { ... }
-@supports selector(:has(*)) { ... }
-```
-
-Check if a property:value or selector is supported. Must reflect our actual capabilities.
-
-### Custom Property Resolution
-
-`var()` substitution must happen during cascade:
-
-```css
-:root { --spacing: 1rem; }
-.box { padding: var(--spacing); }           /* → 1rem */
-.box { padding: var(--missing, 0.5rem); }   /* → 0.5rem (fallback) */
-.box { padding: var(--a, var(--b, 1px)); }  /* → nested fallback */
-```
-
-`@property` registered properties get typed defaults and inheritance behavior:
-
-```css
-@property --color-primary {
-    syntax: "<color>";
-    initial-value: blue;
-    inherits: true;
-}
-```
-
-### Inheritance
-
-Some properties inherit by default (color, font-*, line-height, etc.), others don't (margin, padding, border, etc.). Implementation:
-
-1. If a property has a cascaded value → use it
-2. Else if the property inherits → use parent's computed value
-3. Else → use the property's initial value
-4. `@property` registered custom properties may override inherit behavior
-
-### Computed Value Resolution
-
-Convert specified values → computed values:
-- `em` → `px` (relative to parent font-size)
-- `rem` → `px` (relative to root font-size)
-- `%` → resolved against containing block
-- `vh`/`vw` → resolved against viewport
-- `currentcolor` → resolved to actual color value
-- `var()` → substituted
-- `calc()` → simplified where possible
-
-## API Design
+## Usage Example
 
 ```rust
-use css_cascade::{StyleEngine, ComputedStyle};
+use chromia::css_cascade::{ComputedStyle, MediaFeatures, evaluate_media_query};
+use chromia::css_parser::parse_stylesheet;
+use chromia::css_values::{CssValue, Display, PropertyId};
+use std::collections::HashMap;
 
-let mut engine = StyleEngine::new(viewport, media_features);
+let (sheet, _) = parse_stylesheet("@media screen and (min-width: 1024px) { main { display: flex; } }");
+let features = MediaFeatures::default(); // 1920x1080 desktop
+if let chromia::css_parser::Rule::At(at) = &sheet.rules[0] {
+    assert!(evaluate_media_query(&at.prelude, &features));
+}
 
-// Add stylesheets (parsed by css_parser)
-engine.add_stylesheet(user_agent_styles, Origin::UserAgent);
-engine.add_stylesheet(page_styles, Origin::Author);
-
-// Compute style for an element
-let style = engine.compute_style(&dom, element_id);
-assert_eq!(style.display(), Display::Flex);
-assert_eq!(style.color(), Color::Rgb(0, 0, 0));
-assert_eq!(style.get_custom_property("--spacing"), Some("1rem"));
+let mut cascaded = HashMap::new();
+cascaded.insert(PropertyId::Display, CssValue::Display(Display::Flex));
+let computed = ComputedStyle::resolve(&cascaded, None);
+assert_eq!(computed.get(&PropertyId::Display), Some(&CssValue::Display(Display::Flex)));
 ```
 
-## Architecture
+## Related Documentation
 
-```
-css_cascade/
-├── src/
-│   ├── lib.rs
-│   ├── engine.rs           # StyleEngine — main entry point
-│   ├── cascade.rs          # Cascade sort (origin, layer, specificity, order)
-│   ├── layers.rs           # @layer ordering and resolution
-│   ├── media.rs            # @media query evaluation
-│   ├── container.rs        # @container query evaluation
-│   ├── supports.rs         # @supports evaluation
-│   ├── inheritance.rs      # Property inheritance
-│   ├── computed.rs         # Specified → computed value resolution
-│   ├── custom_properties.rs # var() substitution + @property
-│   ├── matching.rs         # Rule → element matching (uses css_selectors)
-│   └── initial.rs          # Initial values for all properties
-└── Cargo.toml
-```
+- [`CSS_PARSER.md`](./CSS_PARSER.md) — Produces `@media` preludes, `@layer` rules, and declarations
+- [`CSS_SELECTORS.md`](./CSS_SELECTORS.md) — Provides selector matching and specificity
+- [`CSS_VALUES.md`](./CSS_VALUES.md) — Provides `PropertyId` and `CssValue`
+- [`LAYOUT.md`](./LAYOUT.md) — Consumes `ComputedStyle` and indexed `LayoutRule`s during layout

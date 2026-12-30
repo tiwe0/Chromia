@@ -24,6 +24,8 @@
 
 Chromia implements a full headless browser pipeline directly in Rust for AI agents, archival, accessibility, security research, and automated web workflows. Instead of wrapping and patching Chromium or Firefox, Chromia builds its own HTML5/CSS/layout engine, embeds V8 through `deno_core` with a **Zero-JS native WebIDL** surface (`0` `.js` files under `crates/chromia/src`), and speaks wire-accurate BoringSSL TLS and HTTP/2 profiles per isolated instance.
 
+> **Documentation**: Browse the full bilingual documentation hub in [**`docs/README.md`**](docs/README.md) (Getting Started for Rust / Python / Node.js, Practical Guides, Architecture, OpenAPI 3.1 & WS Schema).
+
 ## Architecture
 
 ```mermaid

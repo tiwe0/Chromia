@@ -1,85 +1,98 @@
-# Chromia — stealth headless browser engine in Rust (anti-bot, Python + MCP, camoufox alternative)
+# Chromia (v0.2.1) — Stealth Headless Browser Engine in Rust (Python, Node.js, REST/WS, MCP)
 
-> A from-scratch headless browser engine in Rust for web scraping, archival, and
-> AI agents: real HTML/CSS/DOM parser, V8 JavaScript (via deno_core), own CSS
-> engine (Syntax L3, Selectors L4, cascade), arena DOM, Canvas 2D (tiny-skia),
-> and its own stealth HTTP/TLS stack (boring2/BoringSSL) with a Chrome/Firefox-
-> accurate fingerprint (JA3/JA4, HTTP/2). Not a Chromium fork, not a Firefox
-> fork, no CDP driver — the stealth is native to the engine. Renders through
-> Cloudflare, Akamai, AWS WAF, and much of DataDome from a from-scratch stack
-> (no per-vendor bypass code shipped). MITNC-1.1 (LicenseRef-MITNC-1.1), pre-1.0.
+> A from-scratch stealth headless browser engine in Rust (2024 edition, MSRV
+> 1.91) for archival, AI agents, web automation, and authorized security
+> research: real HTML5/CSS/DOM/Layout, V8 158.1.0 (`deno_core 0.415`) with
+> Zero-JS 100% native Rust/V8 WebIDL (`0` `.js` files under `crates/chromia/src/`),
+> BoringSSL (`boring2 4.15`) TLS/JA4 & HTTP/2 wire impersonation, Tier B
+> multi-tab `SharedBrowserContext`, Wave A pure-Rust HTTP capture/mocking &
+> V8-free `APIRequestContext`, C1 cross-tab `SubresourceCache`, Wave I Σ-Λ
+> humanized interactions, Wave II WebSocket bypass capture, Wave III native file
+> upload & download stream capture, Wave IV unified same-origin & cross-origin
+> `iframe` targeting, and W3C MSE `URL.createObjectURL(MediaSource)`. Not a
+> Chromium or Firefox fork; no CDP driver required. Ships zero per-vendor
+> anti-bot challenge solvers (`ChallengeSolver` trait hook only).
 
-- Rust: add via git dependency (`browser = { git = "https://github.com/yfedoseev/browser_oxide" }`); crates are `publish = false` pending a single-crate release
-- Python: `pip install chromia`
-- MCP server (for AI agents): `cargo install --git https://github.com/yfedoseev/browser_oxide chromia_mcp` → `chromia-mcp`
-- Repository: https://github.com/yfedoseev/browser_oxide
-- License: MITNC-1.1 (`LicenseRef-MITNC-1.1`, source-available; see `LICENSE`; upstream `browser_oxide` MIT/Apache-2.0 notices preserved in `THIRD_PARTY_NOTICES.md`); third-party dependencies remain permissive-only (no GPL/LGPL/AGPL; one MPL-2.0 transitive `cooked-waker`, plus optional `blocker` feature adds MPL-2.0 `adblock` — both `deny.toml` exceptions)
-- Workspace: 18 Rust crates (15 engine + host/python/mcp bindings)
-- Maturity: pre-1.0, API not yet stable
+- Repository: https://github.com/tiwe0/Chromia (builds upon and attributes upstream `yfedoseev/browser_oxide`)
+- Rust engine crate: `chromia = { git = "https://github.com/tiwe0/Chromia" }` (`crates/chromia`)
+- Control plane server: `chromia-server` (`crates/chromia_server`) — 51 REST paths / 61 ops + 51 WS JSON-RPC methods + opt-in `--features debug` `/ui`
+- MCP server (AI agents): `cargo install --git https://github.com/tiwe0/Chromia chromia_mcp` → `chromia-mcp` (11 stdio JSON-RPC tools)
+- Python SDK (PyPI `0.2.1`, Python 3.8+): `pip install chromia`
+- Node.js / TypeScript SDK (npm `0.2.1`, Node 18+): `npm install chromia-browser`
+- License: **MITNC-1.1** (`LicenseRef-MITNC-1.1`, source-available; see `LICENSE`; upstream `browser_oxide` MIT/Apache-2.0 notices preserved in `THIRD_PARTY_NOTICES.md`); third-party dependencies remain strictly permissive (`deny.toml`, with two cited MPL-2.0 exceptions: transitive `cooked-waker` and optional `adblock` behind `--features blocker`).
+- Workspace layout: root workspace (`crates/chromia`, `crates/chromia_server`, `crates/chromia_mcp`) plus standalone binding workspaces (`crates/chromia_py` / `python/`, `crates/chromia_node` / `node/`).
 
 ## Keywords
 
 stealth browser, headless browser, anti-bot, anti-detect browser, web scraping,
-Rust browser engine, TLS fingerprint, JA3, JA4, BoringSSL impersonation,
-Cloudflare alternative, Akamai, DataDome, PerimeterX, Kasada, Puppeteer
-alternative, Playwright alternative, Selenium alternative, undetected browser,
-AI agent browser, MCP browser, scraping in Python, scraping in Rust.
+Rust browser engine, BoringSSL TLS fingerprint, JA4, HTTP/2 impersonation,
+Playwright alternative, Puppeteer alternative, Selenium alternative, camoufox
+alternative, AI agent browser, MCP browser, Python headless browser, Node.js
+napi-rs browser, OpenAPI browser control plane.
 
-## Getting started
+## Documentation Index (Raw Links)
 
-- [Getting started — Rust](https://raw.githubusercontent.com/yfedoseev/browser_oxide/main/docs/getting-started-rust.md): the `!Send`/LocalSet pattern, `Page::navigate`, content extraction, `challenge_verdict`, `PagePool`
-- [Getting started — Python](https://raw.githubusercontent.com/yfedoseev/browser_oxide/main/docs/getting-started-python.md): `pip install chromia`; `Browser` / `Page` / `Profile` / `Verdict`
-- [Profiles guide](https://raw.githubusercontent.com/yfedoseev/browser_oxide/main/docs/guides/PROFILES.md): identities + multi-profile routing
-- [Challenges guide](https://raw.githubusercontent.com/yfedoseev/browser_oxide/main/docs/guides/CHALLENGES.md): verdict semantics + the `ChallengeSolver` extension point
-- [Stealth FAQ](https://raw.githubusercontent.com/yfedoseev/browser_oxide/main/docs/guides/STEALTH_FAQ.md): what's native vs. not (honest boundary)
-- [Benchmark](https://raw.githubusercontent.com/yfedoseev/browser_oxide/main/docs/BENCHMARK.md): measured anti-bot pass rates
-- [Architecture](https://raw.githubusercontent.com/yfedoseev/browser_oxide/main/docs/ARCHITECTURE.md): the crates + dependency graph
-- [SCOPE.md](https://raw.githubusercontent.com/yfedoseev/browser_oxide/main/SCOPE.md): what it's for / not for
+- [Docs Hub](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/README.md)
+- [Getting Started — Rust](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/getting-started-rust.md)
+- [Getting Started — Python](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/getting-started-python.md)
+- [Getting Started — Node.js](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/getting-started-node.md)
+- [Guide: Network Interception, Caching, WebSockets & Files](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/guides/NETWORK_AND_FILES.md)
+- [Guide: Multi-Tab, Σ-Λ Interactions & Unified Iframes](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/guides/INTERACTIONS_AND_IFRAMES.md)
+- [Guide: Profiles & Fingerprints](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/guides/PROFILES.md)
+- [Guide: Verdicts & ChallengeSolver](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/guides/CHALLENGES.md)
+- [Guide: Stealth FAQ](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/guides/STEALTH_FAQ.md)
+- [Guide: Debugging & Web Inspector](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/guides/DEBUGGING.md)
+- [Guide: CDP Compatibility](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/guides/CDP.md)
+- [OpenAPI 3.1.0 Spec](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/openapi.yaml)
+- [WebSocket JSON-RPC Schema (Draft 2020-12)](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/ws-schema.json)
+- [Server README](https://raw.githubusercontent.com/tiwe0/Chromia/main/crates/chromia_server/README.md)
+- [MCP README](https://raw.githubusercontent.com/tiwe0/Chromia/main/crates/chromia_mcp/README.md)
+- [Architecture](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/ARCHITECTURE.md)
+- [Configuration](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/CONFIGURATION.md)
+- [Networking](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/NETWORKING.md)
+- [Stealth](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/STEALTH.md)
+- [JS Runtime](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/JS_RUNTIME.md)
+- [Event Loop](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/EVENT_LOOP.md)
+- [Memory](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/MEMORY.md)
+- [Benchmark](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/BENCHMARK.md)
+- [Scope & Intended Use](https://raw.githubusercontent.com/tiwe0/Chromia/main/SCOPE.md)
 
-## Top-level Rust API (crate `browser`)
+## Top-Level Rust API (crate `chromia`)
 
-- `browser::Page::navigate(url, profile, max_iterations) -> Result<Page>` — cold, humanized navigation.
-- `browser::Page::from_html(html, Some(profile))` — render a literal HTML string (no network).
-- `page.title()`, `page.content()` (outerHTML), `page.text_content()`, `page.text_of(selector)` — extract content.
-- `page.evaluate(js) -> Result<String>` — run JavaScript in the page realm.
-- `page.challenge_verdict() -> ChallengeVerdict` — Pass / ThinShell / RenderIncomplete / EdgeBlock / SensorFail / ChallengeIncomplete (HTTP status lies on challenge pages).
-- `browser::PagePool::new(n)` + `pool.navigate(url, profile)` — warm-isolate reuse for benign high-throughput pages.
-- `browser::ChallengeSolver` trait + `Page::navigate_with_solvers(...)` — pluggable per-vendor handling (engine ships an empty solver set).
-- `protocol::CdpServer::start_navigable(port)` — Puppeteer/Playwright drop-in over WebSocket.
+- `!Send` direct engine (`LocalSet` + current-thread Tokio): `Page::navigate(url, profile, max_iter)`, `Page::from_html`, `PagePool::new(n)`, `page.title()`, `page.content()`, `page.text_content()`, `page.text_of(sel)`, `page.evaluate(js)`, `page.challenge_verdict()`, `ChallengeSolver` trait (`Page::navigate_with_solvers`).
+- `Send + Sync` multi-instance scheduler: `chromia::host::InstanceManager` (`create_instance`, `create_tab`, `navigate_with_options`, `evaluate_with_options`, `click`, `type_text`, `scroll`, `wait_for`, `hover`, `press`, `select_option`, `set_input_files`, `get_downloads`, `wait_for_download`, `list_frames`, `frame_*`, `set_network_rules`, `get_captured_responses`, `wait_for_response`, `get_captured_ws_frames`, `wait_for_ws_frame`, `api_request`, `bandwidth_stats`, `subresource_cache_stats`, `export_state`/`save_state`/`import_state`).
+- CDP server: `chromia::protocol::CdpServer`.
 
-## Python API (`pip install chromia`)
+## Python API (`pip install chromia`, v0.2.1)
 
-- `Browser(profile=Profile.chrome())` — context-managed; spawns the engine thread.
-- `b.navigate(url, max_iterations=5) -> Page` — GIL released during the call.
-- `page.url / .title / .html / .text / .verdict / .is_challenge` — properties.
-- `page.evaluate(js)`, `page.query_text(selector)` — scripting.
-- `Profile.chrome() / .firefox() / .iphone() / .pixel() / .from_file(path)`.
-- `Verdict.PASS / THIN_SHELL / RENDER_INCOMPLETE / EDGE_BLOCK / SENSOR_FAIL / CHALLENGE_INCOMPLETE`.
+- Sync facades: `Browser`, `Tab`, `TabInfo`, `Page`, `Frame`, `FrameInfo`, `Profile`, `Verdict`.
+- Asyncio wrappers (Python 3.8+, GIL released, zero `asyncio.to_thread`): `AsyncBrowser`, `AsyncTab`, `AsyncPage`, `AsyncFrame`.
+- Ergonomic sugar: `eval_json(js, *, await_promise=False, timeout_ms=None)` on Browser/Tab/Page/Frame + `Async*`, scoped `with browser.capture(...) as cap:` (`CaptureSession` / `AsyncCaptureSession`), scoped `with browser.capture_ws(...) as ws:` (`WsCaptureSession` / `AsyncWsCaptureSession`), automatic glob normalization (`"*/api/*"`, `"*.csv"`).
+- Full Waves I–IV & Wave A/C1 methods: `hover`, `press`, `select_option`, `set_input_files`, `downloads`/`clear_downloads`/`wait_for_download`, `frames`/`frame`, `captured_responses`/`wait_for_response`, `captured_ws_frames`/`wait_for_ws_frame`, `request`, `bandwidth_stats`, `subresource_cache_stats`.
+- Typed exceptions: `ChromiaError` (`NavigationTimeoutError`, `EvaluateTimeoutError`, `WaitTimeoutError`, `ElementNotFoundError`, `FrameNotFoundError`, `TabNotFoundError`).
 
-## MCP tools (`chromia-mcp`, stdio JSON-RPC)
+## Node.js / TypeScript API (`npm install chromia-browser`, v0.2.1)
 
-- `fetch_page(url, profile?, format?)` — render and return text/html + verdict.
-- `evaluate(url, js, profile?)` — render then run JS.
-- `check_protection(url, profile?)` — report whether a URL is bot-walled and whether a real render got through.
+- CJS + ESM + TypeScript (`node/index.d.ts`), `Symbol.asyncDispose` (`await using`).
+- `Browser.launch(...)`, `Tab`, `Page`, `Frame`, `Profile`, `Verdict`, `ChromiaError` (`ERR_CHROMIA_*` codes).
+- Sugar: `evalJson<T>(...)`, `withCapture(pattern, fn, opts?)`, `withWsCapture(pattern, fn, opts?)`.
+- Full Waves I–IV & Wave A/C1 methods: `newTab`/`tabs`/`switchTab`/`closeTab`, `hover`/`press`/`selectOption`/`click`/`typeText`/`scroll`/`waitFor`, `setInputFiles`/`downloads`/`clearDownloads`/`waitForDownload`, `frames`/`frame`, `capturedResponses`/`waitForResponse`/`capturedWsFrames`/`waitForWsFrame`, `request`, `cookies`/`setCookie`/`deleteCookies`, `bandwidthStats`, `cacheStats`/`clearCache`.
 
-## Stealth / fingerprint profiles (crate `stealth`)
+## Control Plane (`chromia-server`) & MCP (`chromia-mcp`)
 
-- `stealth::StealthProfile` — coherent browser identity (UA, screen, locale, GPU, TLS impersonation label, canvas/audio seeds, …).
-- `stealth::StealthProfile::load_from_file(path)` — YAML or JSON (auto-detected); runs `validate()`.
-- Built-in presets: `chrome_148_{macos,windows,linux,ru,cn,de,jp}`, `firefox_135_{macos,windows,linux}`, `pixel_9_pro_chrome_148`, `iphone_15_pro_safari_18`.
-- Example YAML: `crates/stealth/profiles/chrome_148_macos.yaml`.
+- `chromia-server`: 51 REST paths / 61 ops (`/api/v1/*`, `/health`, opt-in `--features debug` `/ui`) and 51 WS JSON-RPC methods (`/ws`, `/ws/instances/{id}`), constant-time Bearer auth, proxy credential redaction, base64-only remote uploads (`400 filesystem_path_forbidden`, `48 MiB` body cap).
+- `chromia-mcp` (11 stdio JSON-RPC tools): `fetch_page`, `check_protection`, `evaluate`, `list_frames`, `click`, `type`, `scroll`, `wait_for`, `hover`, `press`, `select_option` (8 eval/action tools accept optional `frame` target).
 
-## Measured coverage (see BENCHMARK.md)
+## Stealth Profiles
 
-126-site anti-bot corpus, release build, honest gate (rendered tag AND ≥15 KB):
-routed best-of-4 118/126. Residual that does not pass: Kasada
-(canadagoose/hyatt/realtor), DataDome interactive (etsy), plus flaky Akamai
-(adidas/homedepot) and a couple of CSR SPAs. Kasada is the open gap — no
-open-source tool publicly passes it from scratch.
+- Primary presets (`chromia::stealth::presets::*`): `chrome_160_{macos,windows,linux,ru,cn,de,jp}`, `pixel_9_pro_chrome_160`, `firefox_135_{macos,windows,linux}`, `iphone_15_pro_safari_18` (legacy `chrome_148_*` aliases retained).
+- Custom YAML/JSON: `StealthProfile::load_from_file(path)` (example: `crates/chromia/profiles/chrome_160_macos.yaml`) or `FingerprintGenerator`.
 
-## Build and test
+## Build & Test
 
 ```bash
 cargo build --workspace
-cargo test --workspace -- --test-threads=1    # V8 isolates are per-thread
+cargo test --workspace -- --test-threads=1 --skip connect_invalid_host
+cargo clippy --all-targets --workspace -- -D warnings
+cargo fmt --all -- --check
 ```

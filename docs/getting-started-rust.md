@@ -1,141 +1,204 @@
-# Getting started (Rust)
+# Getting Started (Rust)
 
-Chromia is a **stealth headless browser engine** — a real HTML/CSS/DOM/JS
-browser built from the parser up in Rust, with its own BoringSSL TLS stack and a
-native fingerprint. No Chromium, no CDP driver. You drive it as a library: give it
-a URL and a browser identity, get back a rendered page you can read and script.
+> **Language**: English | [简体中文](zh-CN/getting-started-rust.md)
 
-## 1. Add the dependency
+**Chromia** (`v0.2.1`) is a from-scratch stealth headless browser engine in Rust
+(2024 edition, MSRV 1.91): real HTML5/CSS/DOM/Layout, V8 158.1.0 (`deno_core
+0.415`) with 100% native Rust/V8 WebIDL (`0` JS polyfill files), BoringSSL
+(`boring2 4.15`) TLS/HTTP2 impersonation, multi-tab `SharedBrowserContext`,
+native Σ-Λ behavioral interactions, and pure-Rust HTTP/WebSocket/download
+interception — with no Chromium and no CDP driver underneath.
 
-The crates are **not yet published to crates.io** (a rename pass is pending — see
-the repo roadmap). Until then, depend on the workspace via git or a local path:
+## 1. Add the Dependency
+
+The engine lives in the single crate `chromia` (`crates/chromia`):
 
 ```toml
 # Cargo.toml
 [dependencies]
-browser = { git = "https://github.com/<owner>/browser_oxide" }   # the top-level API
-stealth = { git = "https://github.com/<owner>/browser_oxide" }   # browser profiles
-tokio   = { version = "1", features = ["rt", "macros"] }
+chromia = { git = "https://github.com/tiwe0/Chromia" }
+tokio   = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 ```
 
-> Heads-up: V8 (via `deno_core`) downloads a ~130 MB prebuilt binary on first
-> build. The first `cargo build` is slow; subsequent builds are cached.
+### Build Prerequisites
 
-## 2. The one rule that shapes all usage: the engine is `!Send`
+- **Rust 1.91+** (Rust 2024 edition), `clang` or `gcc`, `cmake`, and
+  `libclang`/LLVM headers (for `boring-sys2` / `bindgen`).
+- **Linux**: `libfontconfig1-dev` and `libfreetype6-dev` (for `skia-safe`).
+- **First build**: `v8` downloads a ~130 MB prebuilt static library once and
+  caches it locally.
+- **Stack headroom & test threads**: `.cargo/config.toml` sets
+  `RUST_MIN_STACK=67108864` (64 MiB) for V8; run tests single-threaded
+  (`cargo test -- --test-threads=1`).
 
-V8 isolates are per-thread. `Page`, `PagePool`, and the event loop **cannot move
-across threads**. So you run the engine on a **current-thread** runtime with a
-`LocalSet` — not a naive `#[tokio::main]` (which is multi-thread by default):
+Optional Cargo features on `chromia`:
+
+| Feature | Default | Purpose |
+| --- | --- | --- |
+| `debug` | Off | Enables `Page::diagnostics`, bounded console/fetch/layout telemetry (`DiagnosticsSnapshot`). |
+| `webgl-render` | Off | Links `glow` + system `OSMesa` software OpenGL for pixel-backed WebGL. |
+| `blocker` | Off | Enables optional ad/tracker filtering via Brave's `adblock` crate (MPL-2.0). |
+
+## 2. Direct `!Send` Usage (`Page` + `LocalSet`)
+
+V8 isolates are per-thread, so `Page` and `PagePool` are `!Send`. Drive them on
+a current-thread Tokio runtime inside a `LocalSet`:
 
 ```rust
-use browser::{ChallengeVerdict, Page};
+use chromia::{ChallengeVerdict, Page};
 
 fn main() {
     let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all().build().unwrap();
+        .enable_all()
+        .build()
+        .unwrap();
     let local = tokio::task::LocalSet::new();
 
     local.block_on(&rt, async {
-        let profile = stealth::presets::chrome_160_macos();
-        let mut page = Page::navigate("https://example.com", profile, 5).await.unwrap();
+        let profile = chromia::stealth::presets::chrome_160_macos();
+        let mut page = Page::navigate("https://example.com", profile, 5)
+            .await
+            .unwrap();
 
-        println!("{}", page.title());          // document.title
-        println!("{} bytes", page.content().len());   // outerHTML
-        println!("{}", page.evaluate("navigator.userAgent").unwrap());
+        println!("title : {}", page.title());
+        println!("bytes : {}", page.content().len());
+        println!("ua    : {}", page.evaluate("navigator.userAgent").unwrap());
 
         match page.challenge_verdict() {
-            ChallengeVerdict::Pass => println!("real content"),
+            ChallengeVerdict::Pass => println!("real content rendered"),
             v if v.is_challenge() => println!("blocked: {}", v.as_str()),
-            v => println!("{}", v.as_str()),   // thin shell / render-incomplete
+            v => println!("partial: {}", v.as_str()),
         }
     });
 }
 ```
 
-A complete, compiling version lives at
-[`crates/chromia/examples/getting_started.rs`](../crates/chromia/examples/getting_started.rs):
+Run the bundled example directly:
 
 ```bash
 cargo run --release -p chromia --example getting_started -- https://example.com
 ```
 
-## 3. Navigating
+### Key `Page` Methods
+
+| Method | Purpose |
+| --- | --- |
+| `Page::navigate(url, profile, max_iter)` | Cold humanized navigation (`max_iter` bounds redirect/retry loops; `5` is a good default). |
+| `Page::navigate_pure(...)` | Non-humanized variant for deterministic offline tests. |
+| `Page::from_html(html, Some(profile))` | Render a local HTML string without network I/O. |
+| `page.url()` / `page.title()` / `page.content()` / `page.text_content()` | Current URL, `document.title`, `outerHTML`, and script/style-stripped visible text. |
+| `page.text_of(selector)` / `page.has_element(selector)` | CSS selector text lookup (`Option<String>`) and existence check. |
+| `page.evaluate(js)` / `page.evaluate_with_options(js, await_promise, timeout)` | Sync or Promise-awaiting JS execution in the page realm. |
+| `page.challenge_verdict()` | Honest render outcome: `Pass`, `ThinShell`, `RenderIncomplete`, `EdgeBlock`, `SensorFail`, `ChallengeIncomplete`. |
+
+For high-throughput benign pages (no JS interstitials), `chromia::PagePool::new(n)`
+reuses warm V8 isolates across navigations; use cold `Page::navigate` for
+challenged targets. See [guides/CHALLENGES.md](guides/CHALLENGES.md) for the
+`ChallengeSolver` trait (`Page::navigate_with_solvers`).
+
+## 3. Multi-Instance & Multi-Tab Host (`InstanceManager` — `Send + Sync`)
+
+For concurrent async services (servers, crawlers, worker pools), use
+`chromia::host::InstanceManager`. It is `Clone + Send + Sync`: each instance
+owns a dedicated 64 MiB V8 OS thread per tab, an isolated `HttpClient`
+(private `CookieJar`, connection pools, proxy, optional exit-IP GeoIP
+calibration), a `SharedBrowserContext` (shared cookies, `localStorage`,
+`IndexedDB`, `SubresourceCache`, `NetworkInterceptor`, `DownloadInterceptor`),
+and optional on-disk `FsProfileStore` persistence.
 
 ```rust
-// signature: takes the profile by value; max_iterations bounds the
-// redirect / challenge-retry loop (5 is a good default).
-Page::navigate(url: &str, profile: StealthProfile, max_iterations: u8)
-    -> Result<Page, AnyError>
-```
+use chromia::host::{
+    ApiRequestOptions, ClickOptions, CreateInstanceRequest, CreateTabRequest,
+    DEFAULT_WS_CAPTURE_MAX_PAYLOAD_BYTES, DownloadQuery, FrameTarget, HoverOptions,
+    InstanceManager, NetworkRulesConfig, PressOptions, ResourceType, SelectOptionOptions,
+    SetInputFilesOptions, UrlPattern, WsCaptureRule, WsDirectionFilter,
+};
+use chromia::{FsProfileStore, InputFilePayload};
 
-- `Page::navigate` is **humanized by default** (synthetic mouse/scroll/key
-  signals — sensor-based detectors score "zero input in the first 2 s" as a bot
-  tell). `Page::navigate_pure` is the non-humanized variant for deterministic
-  tests. `navigate_humanized` is a back-compat alias of `navigate`.
-- `Page::from_html(html, Some(profile))` builds a page from a string (no network)
-  — handy for tests and rendering local HTML.
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let store = FsProfileStore::open("./.chromia_data")?;
+    let mgr = InstanceManager::with_fs_store(16, store);
 
-## 4. Reading the page
+    let mut rules = NetworkRulesConfig::default();
+    rules.ws_capture_rules.push(WsCaptureRule {
+        id: "ws-feed".into(),
+        url_pattern: UrlPattern::Glob("*/ws/*".into()),
+        direction: WsDirectionFilter::Both,
+        payload_pattern: None,
+        max_payload_bytes: DEFAULT_WS_CAPTURE_MAX_PAYLOAD_BYTES,
+        include_binary: false,
+    });
 
-| Method | Returns |
-|---|---|
-| `page.title()` | `document.title` |
-| `page.content()` | `document.documentElement.outerHTML` |
-| `page.text_content()` | `document.body.textContent` |
-| `page.text_of(selector)` | `querySelector(sel)?.textContent` (`Option<String>`) |
-| `page.has_element(selector)` | `bool` |
-| `page.url()` | current URL (after redirects) |
-| `page.evaluate(js)` | run JS in the page realm → `Result<String, _>` |
+    let info = mgr
+        .create_instance(CreateInstanceRequest {
+            profile: Some(chromia::stealth::presets::chrome_160_windows()),
+            block_resource_types: vec![ResourceType::Image, ResourceType::Font],
+            network_rules: Some(rules),
+            ..Default::default()
+        })
+        .await?;
+    let id = &info.instance_id;
 
-## 5. Did it actually work? — `challenge_verdict()`
+    // Navigate, open a second tab sharing CookieJar/localStorage/SubresourceCache
+    let snap = mgr.navigate(id, "https://example.com", 5).await?;
+    println!("{} ({})", snap.title, snap.verdict);
+    let tab2 = mgr
+        .create_tab(id, CreateTabRequest { url: Some("https://example.com".into()), ..Default::default() })
+        .await?;
+    println!("opened tab {}", tab2.tab_id);
 
-Anti-bot pages return HTTP 200 with a challenge body, so status codes lie. Use the
-engine's own classifier:
+    // Native Σ-Λ interactions (isTrusted === true)
+    let _ = mgr.hover(id, HoverOptions::new("#menu")).await;
+    let _ = mgr.click(id, ClickOptions::new("button.submit")).await;
+    let _ = mgr.press(id, PressOptions::new("Enter")).await;
+    let _ = mgr.select_option(id, SelectOptionOptions::by_value("#country", "jp")).await;
 
-```rust
-match page.challenge_verdict() {
-    ChallengeVerdict::Pass            => {/* real content rendered */}
-    ChallengeVerdict::ThinShell       => {/* rendered, but a small SPA shell */}
-    ChallengeVerdict::RenderIncomplete=> {/* no markers, thin/empty body */}
-    ChallengeVerdict::EdgeBlock       => {/* interstitial / deny page */}
-    ChallengeVerdict::SensorFail      => {/* vendor JS scored us as a bot */}
-    ChallengeVerdict::ChallengeIncomplete => {/* challenge ran, never cleared */}
+    // Wave III file upload & download queries
+    let upload = SetInputFilesOptions {
+        selector: "#file-input".into(),
+        files: vec![InputFilePayload::from_bytes("note.txt", Some("text/plain"), b"hello")],
+        timeout_ms: None,
+    };
+    let _ = mgr.set_input_files(id, upload).await;
+    let _downloads = mgr.get_downloads(id, &DownloadQuery::default()).await?;
+
+    // Wave IV unified same-origin & cross-origin iframe targeting
+    let frames = mgr.list_frames(id).await?;
+    if let Some(first) = frames.first() {
+        let _ = mgr
+            .frame_click(id, FrameTarget::by_frame_id(&first.frame_id), ClickOptions::new("button"))
+            .await;
+    }
+
+    // Wave A V8-free HTTP request sharing TLS/H2, proxy & CookieJar
+    let api = mgr.api_request(id, ApiRequestOptions::get("https://example.com")).await?;
+    println!("direct status={} cache={:?}", api.status, mgr.subresource_cache_stats(id).await?);
+
+    mgr.destroy_instance(id, false).await?;
+    Ok(())
 }
-// verdict.is_challenge() == true for EdgeBlock | SensorFail | ChallengeIncomplete
-// verdict.as_str() gives a stable lowercase tag for logging
 ```
 
-See [guides/CHALLENGES.md](guides/CHALLENGES.md) for the full semantics and the
-pluggable `ChallengeSolver` extension point.
+## 4. Browser Identities & License
 
-## 6. Reusing isolates: `PagePool`
+`chromia::stealth::presets::*` ships Chrome 160 (`chrome_160_{macos,windows,linux,ru,cn,de,jp}`,
+`pixel_9_pro_chrome_160`), Firefox 135 (`firefox_135_{macos,windows,linux}`),
+and Safari iOS 18 (`iphone_15_pro_safari_18`) — with legacy `chrome_148_*`
+aliases retained. Load custom YAML/JSON via `StealthProfile::load_from_file`
+(example: [`crates/chromia/profiles/chrome_160_macos.yaml`](../crates/chromia/profiles/chrome_160_macos.yaml))
+or sample coherent profiles with `chromia::stealth::generator::FingerprintGenerator`.
 
-Cold `Page::navigate` pays V8 isolate + snapshot setup each time. A warm pool
-amortizes it (~150 ms saved per navigation):
+Chromia is licensed under **MITNC-1.1** (`LicenseRef-MITNC-1.1`; see
+[`LICENSE`](../LICENSE) and [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)).
 
-```rust
-let pool = browser::PagePool::new(4);
-let mut page = pool.navigate("https://example.com", profile).await?;
-let html = page.content();
-pool.release(page);   // return the isolate to the pool for reuse
-```
+## Next Steps
 
-> **Warm-path caveat:** the pool skips the cold challenge-follow loop, so a JS
-> *interstitial* site can warm-render a thin shell where `Page::navigate` would
-> follow the challenge to the real page. **For challenged/protected targets, use
-> the cold `Page::navigate`.** The pool is for high-throughput benign pages.
-
-## 7. Picking a browser identity
-
-`stealth::presets::*` ship 12 ready profiles (desktop + mobile), or load your own
-from YAML/JSON. The profile you pick changes TLS fingerprint, headers, navigator,
-GPU, canvas/audio seeds — everything. See [guides/PROFILES.md](guides/PROFILES.md).
-
-## Next
-
-- [guides/PROFILES.md](guides/PROFILES.md) — choosing & customizing identities
-- [guides/CHALLENGES.md](guides/CHALLENGES.md) — verdicts & custom solvers
-- [guides/STEALTH_FAQ.md](guides/STEALTH_FAQ.md) — what's native vs. not
-- [guides/DEBUGGING.md](guides/DEBUGGING.md) — thin renders, fetch logs, JS errors
-- [guides/CDP.md](guides/CDP.md) — Puppeteer/Playwright drop-in
-- [BENCHMARK.md](BENCHMARK.md) — measured anti-bot pass rates
+- [guides/NETWORK_AND_FILES.md](guides/NETWORK_AND_FILES.md) — HTTP/WS capture, mocking, `APIRequestContext`, `SubresourceCache`, uploads & downloads
+- [guides/INTERACTIONS_AND_IFRAMES.md](guides/INTERACTIONS_AND_IFRAMES.md) — multi-tab `SharedBrowserContext`, Σ-Λ actions & unified `iframe` targeting
+- [guides/PROFILES.md](guides/PROFILES.md) — presets, Bayesian generator & persistent profiles
+- [guides/CHALLENGES.md](guides/CHALLENGES.md) — verdict taxonomy & `ChallengeSolver`
+- [guides/STEALTH_FAQ.md](guides/STEALTH_FAQ.md) — honest stealth boundaries
+- [guides/DEBUGGING.md](guides/DEBUGGING.md) — `--features debug`, `/ui` inspector & error codes
+- [guides/CDP.md](guides/CDP.md) — Puppeteer/Playwright CDP drop-in
+- [BENCHMARK.md](BENCHMARK.md) — measured pass rates & cache numbers

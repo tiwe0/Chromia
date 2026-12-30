@@ -1,57 +1,79 @@
-# Memory footprint
+# Memory Footprint & Resource Bounds (`0.2.1`)
 
-Chromia renders pages in **tens of MB**. A headless Chrome instance
-rendering the same page runs a multi-process tree that climbs into the
-**gigabytes**. On the same box, same pages, Chromia is **roughly an order
-of magnitude (~15×) lighter**.
+> **Language**: English | [简体中文](zh-CN/MEMORY.md)
 
-This is not a tuning trick — it falls out of the architecture. Chromia is
-a **single Rust process** with its own HTML/CSS/DOM/JS engine, V8 for scripting,
-and a from-scratch BoringSSL network stack. There is **no Chromium, no Chrome
-DevTools Protocol driver, and no renderer/GPU/utility subprocess fan-out**. A
-headless Chrome "instance" is really a browser process plus one renderer process
-per site (often more), a GPU process, and several utility processes — each with
-its own heap, V8 isolate, and graphics buffers.
+Chromia renders pages in **tens of megabytes** inside a single Rust process rather than spawning Chromium's multi-process tree (browser + per-site renderers + GPU + utility processes), giving roughly **~15× lower peak RSS** than headless Chrome on the same workload.
 
-## Measured: Chromia vs headless Chrome
+Every long-lived subsystem in `0.2.1` enforces explicit, deterministic memory bounds so multi-tab instances and pooled workers stay flat under continuous load.
 
-Peak resident set size (RSS), **5-run median**, same machine, warm binary cache.
-Chromia is measured as single-process peak (`VmHWM`); Chrome is measured as
-the **summed RSS of its entire process tree** (browser + renderers + GPU +
-utility), which is the fair "total memory to render one page" number.
+---
 
-| Page | Chromia | headless Chrome 147 | Advantage |
+## Measured: Chromia vs. Headless Chrome
+
+Peak resident set size (RSS), **5-run median**, same machine, warm binary cache. Chromia is measured via single-process `VmHWM`; Chrome is measured as the **summed RSS across its full process tree**:
+
+| Page | Chromia | Headless Chrome 147 | Advantage |
 |---|--:|--:|--:|
 | `example.com` (528 B) | **49 MB** | 1,028 MB | **21.0× lighter** |
 | `en.wikipedia.org` (~230 KB) | **63 MB** | 1,111 MB | **17.6× lighter** |
 | `x.com` (heavy SPA) | **87 MB** | 1,302 MB | **15.0× lighter** |
 | `nytimes.com` | **133 MB** | 1,743 MB | **13.1× lighter** |
 
-Chromia's RSS is strikingly stable run-to-run (e.g. wikipedia across 5 runs:
-62–63 MB); Chrome varies more (renderer/GC timing), so the median is the honest
-central number.
+Across the 126-site anti-bot corpus, Chromia's **median per-page RSS is ~79 MB** (p90 ~126 MB). On a 16 GB host, that translates from a handful of Chrome tabs to dozens of concurrent Chromia pages.
 
-Across the full 126-site anti-bot corpus, Chromia's **median per-page RSS
-is ~79 MB** (p90 ~126 MB; the tail is heavy SPAs and multi-MB DOMs).
+*(Historical point-in-time measurement on one Linux host; absolute RSS varies with page weight and Chrome version, while the ~15× single-process advantage is architectural.)*
 
-## Why it matters: fleet density
+---
 
-Memory is usually the binding constraint when you scale headless browsing, not
-CPU. The footprint difference translates directly into how many concurrent pages
-fit on a host:
+## V8 Heap Limits & Startup Snapshots
 
-- One headless Chrome page: **~1–2 GB**.
-- One Chromia page: **~60–135 MB**.
+### Per-Isolate V8 Heap (`js_runtime/runtime.rs`)
 
-On a 16 GB worker that's a handful of Chrome tabs versus **dozens of
-Chromia pages**. With the warm `PagePool`, isolates are reused across
-navigations so steady-state stays in the same band rather than growing per page.
+| Environment Variable | Default | Effect |
+|---|---:|---|
+| `CHROMIA_HEAP_MAX_MB` | `4096` (4 GiB) | Per-isolate V8 heap ceiling (`DEFAULT_HEAP_MAX_MB`). Lower on small containers to fail fast instead of OOM-killing; raise for multi-GB SPAs. |
+| `CHROMIA_HEAP_INITIAL_MB` | `1024` (1 GiB) | Initial V8 virtual-address reservation (`DEFAULT_HEAP_INITIAL_MB`) to avoid early old-space compaction churn on fingerprint-heavy pages. Clamped to `CHROMIA_HEAP_MAX_MB`. |
 
-## Methodology
+### V8 158 Startup Snapshots (`js_runtime/snapshot.rs`)
 
-So anyone can reproduce the numbers:
+- **Enabled by default** (`should_use_snapshot() == true`), restoring pre-initialized runtime state instead of re-bootstrapping from scratch.
+- Cached on disk keyed by executable size + mtime + `(heap_initial, heap_max)` (`CHROMIA_SNAPSHOT_CACHE`, disable disk cache via `CHROMIA_NO_SNAPSHOT_CACHE`, opt out of snapshots via `CHROMIA_NO_SNAPSHOT=1` or `CHROMIA_USE_SNAPSHOT=0`).
 
-**Chromia** — single-process peak RSS via `/proc/<pid>/status` `VmHWM`:
+---
+
+## Warm Reuse: `PagePool` & `reset_for_reuse` (`pool.rs`, `webidl/mod.rs`)
+
+`PagePool` reuses warm `Page` isolates across navigations on a thread (skipping isolate creation and bootstrap). Before handing out a pooled page, `PagePool::acquire` calls `page.reset_for_reuse()` followed by `page.reload_html(...)`.
+
+`webidl::reset_for_reuse` clears every per-document transient structure so steady-state heap remains flat instead of growing per navigation:
+- Event listeners, timers/rAF/rIC callback maps (bumping `TimerRegistry.generation`), and orphan worker pumps
+- `MutationObserver` / `ResizeObserver` / `IntersectionObserver` registries and `Performance` buffers
+- DOM wrapper cache, custom element registries, CSSOM computed-style cache, `Selection`, `History`
+- `MediaSourceUrlRegistry` + realm `PRIV_MS_BLOB_URLS` map, `FontFaceSet`, `Canvas`/`WebGL`/`WebGPU` transient state, and `humanize` mouse/hover buffers
+
+*Note*: `PagePool` is intended for benign content extraction; challenge-protected origins should use the cold `Page::navigate` path (or multi-tab `InstanceManager`). Because V8 requires `OwnedIsolate` instances created on the same thread to drop cleanly, `BrowserJsRuntime::drop` and `WorkerRuntimeGuard::drop` always call `webidl::dispose_isolate_weak_slots` before isolate disposal.
+
+---
+
+## Hard Memory Bounds Across Engine Subsystems (`0.2.1`)
+
+All capture rings, caches, layout trees, and diagnostic queues enforce strict upper limits verified directly in `crates/chromia/src/`:
+
+| Subsystem | Module | Bounded Capacity / Budget |
+|---|---|---|
+| **C1 `SubresourceCache`** | `net/subresource_cache.rs` | **`64 MiB`** total (`DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES`), **`4 MiB`** max entry (`MAX_SUBRESOURCE_CACHE_ENTRY_BYTES`), **`4,096`** max entries (`MAX_SUBRESOURCE_CACHE_ENTRIES`), O(1) intrusive LRU eviction, `86,400s` max TTL |
+| **HTTP `CaptureRing`** | `net/capture_types.rs` | **`128`** max entries (`MAX_CAPTURE_ENTRIES`), **`32 MiB`** total (`MAX_CAPTURE_TOTAL_BYTES`), `2 MiB` default / `16 MiB` hard per-body cap, `64` max rules |
+| **WebSocket `WsCaptureRing`** | `net/ws_capture.rs` | **`256`** max frames (`MAX_WS_CAPTURE_ENTRIES`), **`16 MiB`** total (`MAX_WS_CAPTURE_TOTAL_BYTES`), `1 MiB` default / `8 MiB` hard per-frame cap, `64` max rules |
+| **`DownloadInterceptor`** | `net/download.rs` | **`32`** max downloads (`MAX_DOWNLOADS`), **`16 MiB`** per file (`MAX_DOWNLOAD_FILE_BYTES`), **`32 MiB`** total (`MAX_DOWNLOAD_TOTAL_BYTES`) |
+| **`APIRequestContext`** | `net/api_request.rs` | `16 MiB` max request body, `32 MiB` max response body, `10` max redirects (zero V8 isolate allocation) |
+| **`InternalPageState`** | `js_runtime/internal_state.rs` | Bounded `VecDeque`s: `512` script errors, `512` fetch logs, `256` cookie writes, `512` perf resource entries, `256` CSP violations |
+| **`BudgetedLayoutTree`** | `layout/budget_tree.rs` | **`64`-entry** associative per-node measurement cache (`MAX_MEASURE_CACHE_ENTRIES`), **`120,000`** max cache-miss steps (`DEFAULT_MAX_LAYOUT_STEPS`), **`120 ms`** max pass wall time (`DEFAULT_MAX_LAYOUT_DURATION`), **`96`** max nesting depth (`MAX_LAYOUT_DEPTH`) — eliminates $O(3^d)$ nested-flex blowups while bounding RAM |
+
+---
+
+## Reproducing Peak RSS Measurements
+
+**Chromia** (single-process `VmHWM` from `/proc/<pid>/status`):
 
 ```bash
 cargo build --release -p chromia --example thin_probe
@@ -65,8 +87,7 @@ done
 echo "Chromia peak RSS: $((peak/1024)) MB"
 ```
 
-**Headless Chrome** — summed RSS across the whole process tree (the launch uses
-a unique `--user-data-dir` token so every child process can be matched):
+**Headless Chrome** (summed `VmRSS` across the full process tree tagged by `--user-data-dir`):
 
 ```bash
 tag="ch_$$"; udd="/tmp/$tag"
@@ -85,18 +106,11 @@ done
 echo "Chrome full-tree peak RSS: $((peak/1024)) MB"; rm -rf "$udd" "/tmp/$tag.png"
 ```
 
-## Caveats
+---
 
-- **Point-in-time, one box.** Absolute numbers depend on the host, page weight,
-  and Chrome version; re-measure on your own hardware. The *ratio* (~15×) is the
-  durable claim and is stable across the pages tested.
-- **Fair comparison = full Chrome tree.** Measuring only Chrome's parent process
-  undercounts it badly (it misses the renderers, where most page memory lives).
-  The numbers here sum the entire tree.
-- **Functionality differs.** Chrome paints to a real compositor/GPU; Chromia
-  renders to an in-process Canvas 2D / WebGL surface and is built for headless
-  scraping and agents, not interactive display. The memory comparison is for the
-  "load and extract a page" workload these tools share.
+## See Also
 
-See also: [BENCHMARK.md](BENCHMARK.md) for anti-bot pass-rate, and the README
-[Per-page performance](../README.md#per-page-performance) section for wall-clock.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Engine module overview
+- [BENCHMARK.md](BENCHMARK.md) — Anti-bot pass-rate and C1 cross-tab cache benchmarks
+- [CONFIGURATION.md](CONFIGURATION.md) — Heap, snapshot, and timeout budget environment variables
+- [LAYOUT.md](LAYOUT.md) — `BudgetedLayoutTree` cache & step/depth budgets

@@ -1,138 +1,73 @@
-# canvas — Canvas 2D API + WebGL Parameter Stubs
+# Canvas — Skia 2D Rendering, Text Shaping, WebGL, and Web Audio
 
-New crate. Provides real Canvas 2D rendering (not stubs) for anti-bot challenges, plus WebGL parameter responses for fingerprinting.
+> **Language**: English | [简体中文](zh-CN/CANVAS.md)
 
-## Why Real Rendering Is Required
+Chromia's graphics, typography, WebGL, and audio fingerprint engines live inside the `chromia` crate at `crates/chromia/src/canvas/` (licensed under **MITNC-1.1**, root [`LICENSE`](../LICENSE); upstream `browser_oxide` MIT/Apache-2.0 notices in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md); all third-party rendering/shaping dependencies are permissive per `deny.toml`).
 
-The previous plan used fake canvas hashes. This fails in 2026:
+Modern anti-bot systems (Cloudflare Turnstile, DataDome, Akamai, CreepJS) render real Canvas 2D geometry and text, verify pixel values via `getImageData()` / `toDataURL()`, compare repeated renders for consistency, probe WebGL parameters/shaders, and hash `OfflineAudioContext` output. Chromia executes real CPU rendering and DSP rather than returning fake static hashes.
 
-- **Cloudflare Turnstile** renders specific shapes to canvas and verifies pixel data
-- **DataDome** renders canvas multiple times and compares for artificial noise injection
-- **Akamai** uses canvas + font rendering as a hardware fingerprint
-- A fake `toDataURL()` hash is trivially detected by checking `getImageData()` pixel values
+## Verified Dependency Stack (`crates/chromia/Cargo.toml`, `0.2.1`)
 
-We need **actual 2D rendering** — but not a full GPU pipeline. CPU-based rendering via tiny-skia is sufficient.
-
-## Canvas 2D: tiny-skia Backend
-
-| Property | Value |
-|---|---|
-| Crate | `tiny-skia` |
-| License | MIT/Apache-2.0 |
-| Backend | CPU-based (no GPU required) |
-| API | Subset of Skia (Google's 2D library used in Chrome) |
-| Supports | Paths, fills, strokes, gradients, patterns, clipping, compositing, anti-aliasing |
-
-### Canvas 2D Operations Needed
-
-Anti-bot systems use these Canvas 2D operations:
-
-| Operation | tiny-skia Support | Anti-bot Usage |
+| Crate | Version | Role |
 |---|---|---|
-| `fillRect()` | Yes | Basic rendering |
-| `fillText()` / `strokeText()` | Via cosmic-text/rustybuzz | **Primary fingerprint** — font rendering varies by OS/GPU |
-| `arc()`, `bezierCurveTo()` | Yes (path API) | Shape rendering |
-| `createLinearGradient()` | Yes | Gradient rendering |
-| `createRadialGradient()` | Yes | Gradient rendering |
-| `drawImage()` | Yes (pixmap compositing) | Image compositing |
-| `getImageData()` | Yes (read pixmap) | Pixel-level verification |
-| `toDataURL()` / `toBlob()` | Yes (encode to PNG/JPEG) | **The fingerprint extraction** |
-| `globalCompositeOperation` | Yes (blend modes) | Composite rendering |
-| `shadowBlur/Color/Offset` | Manual (blur + composite) | Shadow rendering |
-| `clip()` | Yes (clipping paths) | Clipping |
-| `transform()` / `setTransform()` | Yes (matrix transform) | Transform rendering |
-| `globalAlpha` | Yes (opacity) | Alpha compositing |
-| `imageSmoothingEnabled` | Yes (pixmap sampling) | Anti-aliasing control |
+| `skia-safe` | `0.99` | CPU raster **Canvas 2D** rendering (`Surface::new_raster_direct`) — the same Skia engine Chrome uses (replaced earlier `tiny-skia` prototype) |
+| `fontdb` | `0.23` | In-process font database loaded with bundled Liberation Sans/Serif/Mono, DejaVu Sans, and Noto Sans `.ttf` faces |
+| `rustybuzz` | `0.20` | HarfBuzz-compatible text shaping producing positioned glyph runs (`ShapedRun`) |
+| `swash` | `0.2` | Glyph outline rasterization (`GlyphBitmap`) and Chrome-compatible `TextMetrics` (replaced earlier `ab_glyph` stub) |
+| `png` + `flate2` (`zlib-rs`) | `0.17` / `1` | Deterministic PNG encoding (`zlib-rs` backend pins exact PNG byte parity) |
+| `image` | `0.25` (`png`, `jpeg`) | Image decoding for `drawImage` and canvas image helpers |
+| `rustfft` | `6` | Band-limited Fourier synthesis for Web Audio `PeriodicWave` |
+| `glow` *(optional feature `webgl-render`)* | `0.18` | Software OpenGL WebGL rendering via OSMesa FFI (`osmesa_ffi.rs`; off by default since OSMesa adds ~15 MB) |
 
-### Text Rendering (The Critical Part)
+## Module Layout (`0.2.1`)
 
-Canvas fingerprinting is primarily based on **text rendering** — `fillText("Cwm fjordbank glyphs vext quiz", 2, 15)` produces different pixel output on different OS/GPU/font combinations.
-
-We need real font rendering:
-
-| Crate | License | Purpose |
-|---|---|---|
-| `fontdb` | MIT | System font database — find fonts by family name, weight, style |
-| `rustybuzz` | MIT | Text shaping — HarfBuzz port, converts text to positioned glyphs |
-| `cosmic-text` | MIT/Apache-2.0 | Text layout — line breaking, alignment, bidi, shaping |
-| `ab_glyph` | Apache-2.0 | Glyph rasterization — convert outlines to bitmaps |
-
-Pipeline: `text string` → `cosmic-text` (layout) → `rustybuzz` (shaping) → `ab_glyph` (rasterize) → `tiny-skia` (composite onto canvas pixmap)
-
-### Deterministic Rendering per Profile
-
-For the same `StealthProfile`, canvas output must be **deterministic** (same input → same pixels). Anti-bot runs canvas tests multiple times and compares.
-
-Factors we control:
-- **Font selection**: Profile specifies available fonts and default font
-- **Font hinting**: Profile specifies hinting mode (match target OS)
-- **Sub-pixel rendering**: Profile specifies LCD vs grayscale anti-aliasing
-- **Floating-point determinism**: Use consistent rounding (IEEE 754 compliant)
-
-## WebGL: Parameter Stubs + Minimal Rendering
-
-### Do Anti-Bot Systems Actually Render with WebGL?
-
-Research shows anti-bot primarily **queries WebGL parameters** rather than rendering:
-
-- `getParameter(UNMASKED_VENDOR_WEBGL)` → GPU vendor string
-- `getParameter(UNMASKED_RENDERER_WEBGL)` → GPU model string
-- `getSupportedExtensions()` → extension list
-- `getParameter(MAX_TEXTURE_SIZE)` → GPU capability
-- `getParameter(MAX_RENDERBUFFER_SIZE)` → GPU capability
-- `getShaderPrecisionFormat()` → shader precision
-
-Some advanced checks do render a triangle and hash the output. For this we have two options:
-
-### Option A: Parameter stubs only (MVP)
-
-Return pre-computed values from the StealthProfile:
-
-```rust
-fn get_parameter(&self, pname: u32) -> Value {
-    match pname {
-        UNMASKED_VENDOR_WEBGL => self.profile.gpu.vendor.clone(),
-        UNMASKED_RENDERER_WEBGL => self.profile.gpu.renderer.clone(),
-        MAX_TEXTURE_SIZE => self.profile.gpu.max_texture_size,
-        // ... 40+ parameters
-    }
-}
+```text
+crates/chromia/src/canvas/
+├── mod.rs              # Exports Canvas2D, Path2D, WebGLParams, AudioFingerprint, AudioParams, WaveType
+├── canvas2d.rs         # Canvas2D state machine backed by skia-safe + deterministic pixel jitter
+├── path.rs             # Path2D geometry builder
+├── svg_path.rs         # SVG path data parser for Path2D(d)
+├── text/
+│   ├── mod.rs          # TextMetrics (12 spec fields), measure_text_metrics, rasterize_text
+│   ├── font_shorthand.rs # CSS ctx.font shorthand parser (ParsedFont)
+│   ├── font_database.rs  # FontDatabase family/OS fallback resolution
+│   ├── shaper.rs       # rustybuzz shaping → ShapedRun
+│   └── raster.rs       # swash glyph rasterizer → GlyphBitmap
+├── fonts/              # Bundled Liberation Sans/Serif/Mono, DejaVuSans, NotoSans TTFs + licenses
+├── webgl.rs            # WebGLParams GPU capability & parameter emulation (UNMASKED_VENDOR/RENDERER, limits)
+├── webgl_render.rs     # #[cfg(feature = "webgl-render")] WebGLContext via OSMesa + glow
+├── osmesa_ffi.rs       # #[cfg(feature = "webgl-render")] OSMesa C FFI bindings
+├── audio.rs            # Chrome/Blink-compatible OfflineAudioContext + DynamicsCompressorKernel port
+└── periodic_wave.rs    # Band-limited PeriodicWave wavetable synthesis (rustfft)
 ```
 
-### Option B: Real WebGL via wgpu (future)
+## Canvas 2D Engine (`canvas2d.rs` & `text/`)
 
-For sites that actually render:
-- `wgpu` (MIT/Apache-2.0) — Rust GPU abstraction (Vulkan/Metal/DX12/OpenGL)
-- Can create offscreen render targets
-- Would provide real WebGL rendering with profile-matching GPU output
-- Significant complexity, deferred to later phase
+- **Backing Buffer**: `Canvas2D` owns a premultiplied RGBA8 `Vec<u8>` pixel buffer. Paint operations construct an ephemeral `skia_safe::Surface` via `Surface::new_raster_direct` borrowing that buffer, giving `get_image_data`, `put_image_data`, and text blitting direct access without self-referential lifetimes.
+- **Drawing Features**: Paths (`Path2D`, arcs, Bézier curves, SVG path strings), fills/strokes, linear / radial / **conic** (`createConicGradient`) gradients, transforms, clipping paths, alpha/blend modes (`globalCompositeOperation`), shadows, filters, and `drawImage` decoding via `image`.
+- **Text Pipeline**:
+  ```text
+  ctx.font + text ─► font_shorthand (ParsedFont)
+                  ─► FontDatabase (OS-aware family fallback over bundled TTFs)
+                  ─► rustybuzz (ShapedRun)
+                  ─► swash (GlyphBitmap) ─► composite onto RGBA8 buffer
+  ```
+  `measure_text_metrics` populates `width`, `actual_bounding_box_{left,right,ascent,descent}`, `font_bounding_box_{ascent,descent}`, `em_height_{ascent,descent}`, and `{hanging,alphabetic,ideographic}_baseline`.
+- **Deterministic Fingerprint Noise**:
+  - Each `Canvas2D::new(width, height, os_name, seed)` receives the profile's deterministic `canvas_seed` (derived from `StealthProfile`).
+  - `to_data_url()` encodes exact rendered PNG bytes; `to_data_url_with_jitter()` applies a **PCG32-style PRNG** seeded from `self.seed` perturbing ~5% of pixels by `±1` RGB channel value before PNG encoding.
+  - Because the PRNG is deterministic per `seed`, repeated canvas probes inside the same profile produce identical hashes (passing consistency detectors like DataDome), while distinct profiles produce distinct fingerprints.
 
-**Recommendation**: Start with Option A (parameter stubs). Most anti-bot passes with correct parameters. Add Option B if specific sites require actual WebGL rendering.
+## WebGL Emulation & Optional Software Rendering (`webgl.rs`, `webgl_render.rs`)
 
-## AudioContext Fingerprint
+- **Default (`WebGLParams`)**: Emulates WebGL 1/2 parameter queries cleanly from the active [`StealthProfile`](./STEALTH.md) GPU profile — including `VENDOR`, `RENDERER`, `VERSION`, `SHADING_LANGUAGE_VERSION`, `WEBGL_debug_renderer_info` (`UNMASKED_VENDOR_WEBGL`, `UNMASKED_RENDERER_WEBGL`), texture/renderbuffer/viewport/vertex/fragment uniform limits, `ShaderPrecision` formats, and realistic extension lists (NVIDIA, AMD, Intel, Apple, Adreno/Mali presets).
+- **Optional `--features webgl-render` (`WebGLContext`)**: Compiles real software OpenGL shader compilation, draw calls, and pixel readback using OSMesa + `glow 0.18` inside a single-threaded (`!Send`, `!Sync`) context seeded with the profile seed. Disabled by default to keep binaries lean.
 
-`OfflineAudioContext` renders audio and hashes the output. Similar to canvas — varies by hardware/driver.
+## Web Audio Fingerprint (`audio.rs` & `periodic_wave.rs`)
 
-Implementation: Generate deterministic audio samples from the profile seed. The `OfflineAudioContext.startRendering()` call returns pre-computed `AudioBuffer` data.
+`AudioFingerprint` implements a Chrome/Blink-compatible `OfflineAudioContext(1, 5000, 44100)` DSP pipeline (10 kHz band-limited triangle oscillator → Rust port of WebKit/Blink's BSD-3 `DynamicsCompressorKernel.cpp` using `f32` arithmetic, 6 ms pre-delay buffer, adaptive 4th-order release curve, and `asin`/`sin` gain warping), deterministically parameterized by `StealthProfile.audio_seed`.
 
-## Architecture
+## Related Documentation
 
-```
-canvas/
-├── src/
-│   ├── lib.rs
-│   ├── canvas2d.rs         # CanvasRenderingContext2D — state machine + tiny-skia
-│   ├── text.rs             # Text rendering pipeline (cosmic-text + rustybuzz + ab_glyph)
-│   ├── gradient.rs         # Linear/radial gradient
-│   ├── pattern.rs          # Pattern fill
-│   ├── image_data.rs       # ImageData (getImageData, putImageData)
-│   ├── encoding.rs         # toDataURL (PNG/JPEG encoding)
-│   ├── webgl.rs            # WebGLRenderingContext parameter stubs
-│   ├── audio.rs            # OfflineAudioContext fingerprint stub
-│   └── offscreen.rs        # OffscreenCanvas support
-├── tests/
-│   ├── canvas2d_tests.rs   # Verify rendering output
-│   ├── text_rendering.rs   # Font rendering consistency
-│   └── fingerprint.rs      # Verify deterministic fingerprints
-└── Cargo.toml
-```
+- [`STEALTH.md`](./STEALTH.md) — `StealthProfile` GPU presets, `canvas_seed`, `audio_seed`, and Bayesian generator
+- [`JS_RUNTIME.md`](./JS_RUNTIME.md) — Native WebIDL `CanvasRenderingContext2D`, `WebGLRenderingContext`, and `OfflineAudioContext` bindings

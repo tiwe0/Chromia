@@ -1,125 +1,123 @@
 # Contributing to Chromia
 
-Thanks for your interest. This document is the quick orientation for
-contributors. The longer architectural references live in `docs/`.
+Thanks for contributing to **Chromia**. This guide covers local setup, code
+conventions, DCO sign-off, and verification gates. AI coding assistants should
+also read [`AGENTS.md`](AGENTS.md) (mirrored by [`GEMINI.md`](GEMINI.md)).
 
-## Code of Conduct
+## Code of Conduct & Scope
 
-This project adheres to the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md).
-By participating you accept its terms. Report violations privately via a
-GitHub security advisory or by emailing **yfedoseev@gmail.com**.
+- This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md).
+  Report violations privately via a GitHub Security Advisory on
+  `tiwe0/Chromia` or by emailing **contact@ivory.cafe**.
+- Before filing a feature request or PR, read [`SCOPE.md`](SCOPE.md). Per-vendor
+  anti-bot bypass solvers are strictly out of scope for this repository.
 
-## Scope
-
-Before opening a feature request or non-trivial PR, please read
-[SCOPE.md](SCOPE.md). It defines what this project is for (archival,
-accessibility, AI agents, security research, CTF, defensive testing) and
-what it explicitly is not for. PRs whose primary purpose falls outside
-scope will be politely declined.
-
-## Getting set up
+## Getting Set Up
 
 ```bash
-git clone https://github.com/yfedoseev/browser_oxide
-cd browser_oxide
+git clone https://github.com/tiwe0/Chromia
+cd Chromia
 cargo build --workspace
-cargo test --workspace -- --test-threads=1
+cargo test --workspace -- --test-threads=1 --skip connect_invalid_host
 ```
 
 ### Prerequisites
 
-- **Rust 1.84+** — pinned by `deno_core 0.403` / V8 prebuilts.
-- **C compiler** — `gcc` or `clang` for native deps (BoringSSL via
-  `boring2`).
-- **~15 GB free disk** — V8 prebuilts are ~130 MB at fetch time and the
-  workspace build artifacts grow quickly.
-- **Internet** — first build pulls the V8 prebuilt binaries from
-  `deno_core`'s release storage. Subsequent builds are offline.
+- **Rust 1.91+** (MSRV, **Rust 2024** edition).
+- **C/C++ toolchain**: `clang` or `gcc`, `cmake`, and `libclang`/LLVM headers
+  (required by `boring-sys2` / `bindgen`).
+- **Linux**: `libfontconfig1-dev` and `libfreetype6-dev` (for `skia-safe`;
+  macOS uses CoreText and Windows uses DirectWrite).
+- **Optional (`--features webgl-render`)**: `OSMesa` (`libosmesa6-dev` on
+  Debian/Ubuntu).
+- **Disk & first build**: First build downloads a ~130 MB prebuilt V8 static
+  library (cached for subsequent offline builds); allow ~15 GB for build
+  artifacts.
+- **Stack size & test threads**: `.cargo/config.toml` sets
+  `RUST_MIN_STACK=67108864` (64 MiB) for V8. Because V8 isolates are
+  per-thread, always run Cargo tests with `-- --test-threads=1`. Pass
+  `--skip connect_invalid_host` when running in offline environments without
+  DNS.
 
-The V8 isolate is **per-thread**; tests must run with `--test-threads=1`.
-The CI lane enforces this.
+## Workspace Layout
 
-## Workflow
+The root Cargo workspace builds 3 crates; Python and Node.js bindings are
+standalone workspaces excluded from root `cargo build --workspace`:
 
-1. Open or claim an issue. For non-trivial work, agree on the approach
-   in the issue before writing code.
-2. Branch off `main`. Naming: `fix/<topic>`, `feat/<topic>`,
-   `docs/<topic>`, `chore/<topic>`.
-3. Make focused commits. Conventional Commits format
-   (`feat:`, `fix:`, `docs:`, `chore:`, `refactor:`, `perf:`, `test:`,
-   `build:`, `ci:`) — the PR title is what matters most.
-4. Run the gates before pushing:
+| Path | Package / Artifact | Role |
+| --- | --- | --- |
+| `crates/chromia` | `chromia` (`rlib`) | Core engine: DOM, HTML/CSS, Taffy layout, V8 158 native WebIDL, BoringSSL networking, stealth, multi-tab host, CDP. |
+| `crates/chromia_server` | `chromia-server` | REST (`/api/v1`) + WebSocket (`/ws`) control plane + opt-in `--features debug` `/ui`. |
+| `crates/chromia_mcp` | `chromia-mcp` | Stdio JSON-RPC 2.0 MCP server (11 tools). |
+| `crates/chromia_py` + `python/` | `chromia` (PyO3 `abi3-py38`) | Standalone Python SDK workspace (`pip install chromia`). |
+| `crates/chromia_node` + `node/` | `chromia-browser` (`napi-rs`) | Standalone Node.js / TypeScript SDK workspace (`npm install chromia-browser`). |
+
+## Workflow & DCO Sign-Off
+
+1. Branch off `main` using `feat/<topic>`, `fix/<topic>`, `docs/<topic>`, or
+   `chore/<topic>`.
+2. Use Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `refactor:`,
+   `perf:`, `test:`, `build:`, `ci:`) and **sign off every commit with DCO**:
    ```bash
-   cargo fmt --all -- --check
-   cargo clippy --workspace -- -D warnings
-   cargo test --workspace -- --test-threads=1
-   cargo doc --no-deps --workspace
+   git commit -s -m "fix(net): clarify proxy error redaction"
    ```
-5. Open a PR using the template. Link the issue. Describe how you tested.
+3. Run all applicable verification gates before opening a PR:
 
-## Code style
+```bash
+# Root workspace
+cargo fmt --all -- --check
+cargo clippy --all-targets --workspace -- -D warnings
+cargo clippy --all-targets -p chromia -p chromia_server --features chromia/debug,chromia_server/debug -- -D warnings
+cargo test --workspace -- --test-threads=1 --skip connect_invalid_host
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
+cargo deny check all
+taplo fmt --check Cargo.toml crates/chromia_py/Cargo.toml crates/chromia_node/Cargo.toml pyproject.toml deny.toml
 
-- `cargo fmt` is the formatter; no manual reformatting.
-- `clippy -D warnings` is the lint gate; new warnings block merge.
-- Public APIs need rustdoc — at minimum a one-line summary; a worked
-  example for anything non-obvious.
-- `unsafe` blocks need a `// SAFETY: …` comment explaining the invariant.
-- Don't write comments that re-narrate the code. Write them when the
-  *why* is non-obvious — a constraint, an invariant, a workaround.
-- Don't add features beyond what the issue or task requires.
+# Python SDK (standalone workspace)
+python3 -B -m unittest -v python/tests/test_sugar.py
+cargo clippy --manifest-path crates/chromia_py/Cargo.toml -- -D warnings
 
-## Project structure
+# Node.js SDK (standalone workspace)
+node --test node/tests/sdk.test.mjs
+cargo clippy --manifest-path crates/chromia_node/Cargo.toml -- -D warnings
+```
 
-The whole engine is the single `chromia` crate
-(`crates/chromia`), organized into single-responsibility modules
-under `src/`. The workspace publishes exactly two crates —
-`chromia` and the `chromia_mcp` server; `chromia_py`
-is a standalone (PyPI) workspace.
+> On Linux, linking V8 into a `-shared` `cdylib` (`chromia_py` / `chromia_node`)
+> requires `V8_FROM_SOURCE=1` with `clang` and `cmake` (macOS and Windows link
+> prebuilt V8 directly).
 
-| Module (`chromia::…`) | Purpose |
-|---|---|
-| `css_parser` / `css_selectors` / `css_values` / `css_cascade` | The CSS engine. Our own, not Servo's MPL crates. |
-| `dom` / `html_parser` | Arena DOM + `html5ever` integration. |
-| `js_runtime` | V8 via `deno_core`, DOM bindings, WASM, Web APIs. |
-| `canvas` / `layout` | Canvas 2D rendering and box-model layout. |
-| `net` | HTTP/1+2+3 + stealth TLS via `boring2`. |
-| `event_loop` / `workers` | Timers, microtasks, dedicated/shared/service workers. |
-| `stealth` | Fingerprint profiles + navigator spoofing. |
-| `protocol` | CDP server (Puppeteer/Playwright drop-in). |
-| `host` | `Send + Sync` handle over the `!Send` engine (binding bridge). |
-| crate root | Top-level `Browser` / `Page` API. |
+## Code Style & Modularity Rules
 
-When adding a new file, put it under the module that owns the
-responsibility. If it doesn't fit, that's a design discussion — open an
-issue.
+See [`AGENTS.md`](AGENTS.md) for the full contributor contract:
+- **800-line hard cap per source/test file**: Split responsibilities cleanly
+  into focused submodules instead of growing monoliths; never delete comments,
+  docstrings, or formatting to dodge the limit.
+- **Zero warnings**: `clippy -D warnings` and `rustdoc -D warnings` gate CI.
+  `clippy::allow_attributes_without_reason = "deny"` is enforced workspace-wide
+  — bare `#[allow(...)]` fails CI; remove dead code rather than suppressing it.
+- **Zero JS polyfills under `crates/chromia/src/`**: WebIDL surfaces are
+  implemented 100% natively in Rust/V8 with zero `globalThis` / `Symbol.for`
+  stealth leakage.
+- **No `unsafe` without a `// SAFETY:` invariant**, and never log captured
+  payloads, cookies, or proxy credentials.
+- **Dependency policy**: Third-party crates must pass `deny.toml` (permissive
+  licenses only, no unknown advisories, `crates.io` sources only).
 
-## Tests
+## Releasing (Maintainers)
 
-- **Unit tests** live next to the code in `#[cfg(test)] mod tests`.
-- **Integration tests** live in `crates/chromia/tests/`.
-- **Live (network) tests** are gated with `#[ignore]` and not run in
-  CI by default.
-- **Snapshot data** (HTML, captured headers) belongs under
-  `crates/<crate>/tests/fixtures/`.
-
-## Documentation
-
-- Engineering docs are in `docs/<topic>.md`. One per topic. Date stamps
-  in filenames are out of style for public docs — they belong in
-  private session notes, not engineering reference.
-- Per-crate rustdoc on the lib.rs preamble explains what the crate is
-  for and how it interacts with neighbours.
-
-## Releasing (maintainers)
-
-Releases are driven from `main`. Tag with `vX.Y.Z`; `cargo publish`
-`chromia` first, then `chromia_mcp`. Don't release with a
-red CI.
+Both PyPI (`chromia`, `.github/workflows/pypi.yml`) and npm (`chromia-browser`
++ 3 platform packages, `.github/workflows/npm.yml`) publish automatically via
+GitHub Actions **OIDC Trusted Publishing** with provenance attestations. Keep
+all version manifests synchronized (`Cargo.toml`, `pyproject.toml`,
+`crates/chromia_py/Cargo.toml`, `python/chromia/__init__.py`,
+`crates/chromia_node/Cargo.toml`, `crates/chromia_node/src/lib.rs`,
+`node/index.cjs`, `node/package.json`, `node/npm/*/package.json`,
+`docs/openapi.yaml`, `docs/ws-schema.json`, and `CHANGELOG.md`).
 
 ## License
 
-By contributing you agree your work is licensed under **MIT + No Capture License
-(`MITNC-1.1`, `LicenseRef-MITNC-1.1`, see [`LICENSE`](LICENSE))**, matching the
-project license, unless you state otherwise in your PR. Upstream `browser_oxide`
-MIT and Apache-2.0 notices are preserved in
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+By contributing, you agree that your contributions are licensed under the
+**MIT + No Capture License (`MITNC-1.1`, `LicenseRef-MITNC-1.1`)**
+([`LICENSE`](LICENSE)), matching the project license, unless explicitly stated
+otherwise in your PR. Upstream `browser_oxide` MIT and Apache-2.0 notices are
+preserved verbatim in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

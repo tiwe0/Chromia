@@ -96,8 +96,9 @@ reasoned allow only when the lint is a genuine false positive.
   modules) all have one — match the pattern.
 - **Stealth profiles** are loaded from YAML/JSON via
   `StealthProfile::load_from_file(path)` or built from
-  `stealth::presets::chrome_148_*` / `firefox_135_*` / mobile presets.
-  See `crates/chromia/profiles/chrome_148_macos.yaml` for the schema.
+  `stealth::presets::chrome_160_*` (legacy `chrome_148_*` aliases retained) /
+  `firefox_135_*` / mobile presets. See
+  `crates/chromia/profiles/chrome_160_macos.yaml` for the schema.
 - **Scope:** `SCOPE.md` defines what's in/out of scope for this
   project. Changes whose primary purpose is out of scope (e.g.
   site-specific exploit code) will be declined.

@@ -24,6 +24,8 @@
 
 Chromia 直接在 Rust 中实现了完整的无头浏览器管线，面向 AI Agent、网页归档、无障碍渲染、安全研究与自动化工作流。与封装或魔改 Chromium / Firefox 不同，Chromia 自研 HTML5/CSS/布局引擎，通过 `deno_core` 集成 V8 并以**零 JS 文件的原生 WebIDL** 暴露完整浏览器环境（`crates/chromia/src` 下 `0` 个 `.js` 文件），同时为每个隔离实例提供线级一致的 BoringSSL TLS 与 HTTP/2 指纹。
 
+> **完整文档**：浏览中英双语文档索引 [**`docs/zh-CN/README.md`**](docs/zh-CN/README.md)（Rust / Python / Node.js 快速上手、实战指南、架构文档与 OpenAPI 3.1 / WS 协议规范）。
+
 ## 系统架构
 
 ```mermaid

@@ -1,126 +1,88 @@
-# css_values — CSS Property Value Parsing + Computed Values
+# CSS Values — Property Value Parsing & CSS Values Level 4 Math
 
-New crate (not in original docs). Parses CSS property values from component values into typed Rust structs. Sits between css_parser (syntax) and css_cascade (application).
+> **Language**: English | [简体中文](zh-CN/CSS_VALUES.md)
 
-## Why a Separate Crate
+Chromia's CSS property value parser lives inside the `chromia` crate at `crates/chromia/src/css_values/` (licensed under **MITNC-1.1**, root [`LICENSE`](../LICENSE); zero MPL/GPL third-party dependencies per `deny.toml`).
 
-css_parser handles CSS syntax generically — it doesn't know what `color: oklch(0.7 0.15 180)` means. css_values knows every CSS property's grammar and produces typed values that the layout engine and JS APIs can consume.
+It sits between [`css_parser`](./CSS_PARSER.md) (syntax tokens / component values) and [`css_cascade`](./CSS_CASCADE.md) + [`layout`](./LAYOUT.md) (computed values and Taffy box styles).
 
-## Scope
+## Module Layout (`0.2.1`)
 
-### Properties We Must Parse (2026 critical set)
-
-**Layout-affecting (getBoundingClientRect depends on these):**
-
-| Property | Value Grammar | Notes |
-|---|---|---|
-| `display` | `none \| block \| flex \| grid \| inline \| inline-block \| ...` | Most-read property via getComputedStyle |
-| `position` | `static \| relative \| absolute \| fixed \| sticky` | |
-| `width`, `height` | `<length-percentage> \| auto \| min-content \| max-content \| fit-content()` | |
-| `min-width/height`, `max-width/height` | same + `none` for max | |
-| `margin` (shorthand + longhands) | `<length-percentage> \| auto` | |
-| `padding` (shorthand + longhands) | `<length-percentage>` | |
-| `border-width` (shorthand + longhands) | `<length> \| thin \| medium \| thick` | |
-| `box-sizing` | `content-box \| border-box` | Critical — changes how width/height work |
-| `overflow`, `overflow-x`, `overflow-y` | `visible \| hidden \| scroll \| auto \| clip` | |
-| `flex` shorthand + longhands | `flex-grow`, `flex-shrink`, `flex-basis` | |
-| `grid-*` properties | `grid-template-columns/rows`, `grid-area`, etc. | |
-| `gap`, `row-gap`, `column-gap` | `<length-percentage>` | |
-| `align-*`, `justify-*` | alignment keywords | |
-| `float`, `clear` | keywords | |
-| `font-size` | `<length-percentage> \| <absolute-size> \| <relative-size>` | Affects text layout |
-| `font-family` | comma-separated family names | Font selection |
-| `font-weight`, `font-style` | numeric / keywords | Font matching |
-| `line-height` | `normal \| <number> \| <length-percentage>` | Text block height |
-| `text-align` | keywords | |
-| `white-space` | `normal \| nowrap \| pre \| ...` | Text wrapping |
-| `transform` | `translate() \| scale() \| rotate() \| matrix() \| ...` | Affects getBoundingClientRect |
-
-**Visibility (anti-bot honeypot detection):**
-
-| Property | Notes |
-|---|---|
-| `visibility` | `visible \| hidden \| collapse` |
-| `opacity` | `<number>` 0-1 |
-| `z-index` | `auto \| <integer>` |
-| `content-visibility` | `visible \| hidden \| auto` |
-
-**Custom properties:**
-
-| Feature | Notes |
-|---|---|
-| `var()` | Must resolve references, handle fallbacks, nested var() |
-| `env()` | Safe area insets, viewport segments |
-| `calc()`, `min()`, `max()`, `clamp()` | Math functions with mixed units |
-| `@property` registered types | `syntax`, `initial-value`, `inherits` |
-
-**Color (for getComputedStyle):**
-
-| Function/Syntax | Notes |
-|---|---|
-| Named colors, `#hex`, `rgb()`, `rgba()` | Legacy |
-| `hsl()`, `hsla()` | Legacy |
-| `oklch()`, `oklab()`, `lab()`, `lch()` | 2024+ color spaces |
-| `color-mix()` | Mix two colors in any color space |
-| `color()` | Display-p3, srgb, etc. |
-| `currentcolor`, `transparent` | Special values |
-
-### Value Resolution Pipeline
-
+```text
+crates/chromia/src/css_values/
+├── mod.rs              # Public exports: parse_property, PropertyId, CssValue, Color, Length*, Display*, ValueError
+├── property.rs         # PropertyId (53 typed properties + Custom(String)) and CssValue enum
+├── parse.rs            # Property name → typed value parser dispatch
+├── calc.rs             # CSS Values Level 4 calc() and full math function parser/evaluator
+├── error.rs            # ValueError
+└── types/
+    ├── mod.rs
+    ├── color.rs        # Color (Rgba, Hsl, Oklch, Oklab, Lab, Lch, CurrentColor, Transparent) + named colors
+    ├── custom.rs       # VarReference and var() custom property references
+    ├── display.rs      # Display, Position, BoxSizing, Overflow, Float, Clear, Visibility, ContentVisibility, Flex*, Align*, Justify*
+    ├── font.rs         # FontWeight, FontStyle, LineHeight, TextAlign, WhiteSpace
+    ├── length.rs       # Length, LengthUnit, LengthPercentage, LengthPercentageAuto, CalcExpr, CalcValue, AngleUnit, RoundStrategy
+    └── transform.rs    # TransformFunction (translate, scale, rotate, skew, matrix, etc.)
 ```
+
+## Value Resolution Pipeline
+
+```text
 Raw CSS text
-    │  css_parser
-    ▼
-Component values (tokens)
-    │  css_values
-    ▼
-Specified values (typed, per property)
-    │  css_cascade (inheritance, var() resolution)
-    ▼
-Computed values (absolute, resolved)
-    │  layout
-    ▼
-Used values (after layout)
+  └─ css_parser    ──► ComponentValue<'a> token trees
+       └─ css_values    ──► Typed specified CssValue per PropertyId
+            └─ css_cascade   ──► Inheritance, CSS-wide keywords, @layer/@media sorting
+                 └─ layout/resolve ──► Resolved px/f32 values & Taffy Style
 ```
 
-## API Design
+## Typed Properties (`PropertyId`)
+
+`PropertyId::from_name` maps CSS property names (case-insensitively) into typed variants plus `PropertyId::Custom(String)` for `--*` custom properties and untyped properties:
+
+| Category | Typed `PropertyId` Variants |
+|---|---|
+| **Display & Positioning** | `Display`, `Position`, `BoxSizing`, `OverflowX`, `OverflowY`, `Float`, `Clear`, `ZIndex` |
+| **Box Sizing & Spacing** | `Width`, `Height`, `MinWidth`, `MinHeight`, `MaxWidth`, `MaxHeight`, `Margin{Top,Right,Bottom,Left}`, `Padding{Top,Right,Bottom,Left}`, `Border{Top,Right,Bottom,Left}Width` |
+| **Flexbox & Alignment** | `FlexDirection`, `FlexWrap`, `FlexGrow`, `FlexShrink`, `FlexBasis`, `AlignItems`, `AlignSelf`, `AlignContent`, `JustifyContent`, `JustifyItems`, `JustifySelf`, `Gap`, `RowGap`, `ColumnGap` |
+| **Typography** | `FontSize`, `FontFamily`, `FontWeight`, `FontStyle`, `LineHeight`, `TextAlign`, `WhiteSpace` |
+| **Color & Visibility** | `Color`, `BackgroundColor`, `Visibility`, `Opacity`, `ContentVisibility`, `Transform` |
+| **CSS-Wide Keywords** | `CssValue::{Initial, Inherit, Unset, Revert, RevertLayer}` |
+
+## Color Representation (`types/color.rs`)
+
+Supports legacy and modern CSS Color 4 syntax:
+
+- Named CSS colors (`named_color`, `transparent`, `currentcolor`) and `#hex` (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`)
+- `Color::Rgba { r, g, b, a }` (`rgb()` / `rgba()`)
+- `Color::Hsl { h, s, l, a }` (`hsl()` / `hsla()`)
+- `Color::Oklch`, `Color::Oklab`, `Color::Lab`, `Color::Lch`
+
+## CSS Values Level 4 Math Engine (`calc.rs`)
+
+Anti-bot probes frequently inject nested `calc()` expressions containing trigonometric, exponential, and stepped math functions and read back computed lengths via `getComputedStyle`. `css_values::calc` implements the complete Chrome CSS Values 4 math surface:
+
+- **Arithmetic**: `+`, `-`, `*`, `/` with mixed lengths, percentages, and numbers
+- **Comparison**: `min(...)`, `max(...)`, `clamp(min, val, max)`
+- **Stepped**: `round([strategy,] a [, b])`, `mod(a, b)`, `rem(a, b)`
+- **Trigonometric**: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2` (with `AngleUnit` conversion)
+- **Exponential & Sign**: `pow(b, e)`, `sqrt(x)`, `hypot(...)`, `log(x [, b])`, `exp(x)`, `abs(x)`, `sign(x)`
+- **Constants**: `pi`, `e`, `infinity`, `-infinity`, `NaN`
+
+Expressions parse into `CalcExpr` trees and evaluate in `f64` precision inside [`layout/resolve.rs`](./LAYOUT.md) against live viewport, font-size, and percentage contexts.
+
+## Usage Example
 
 ```rust
-use css_values::{PropertyValue, parse_property, Color, Length};
+use chromia::css_parser::parse_declaration_list;
+use chromia::css_values::{CssValue, Display, PropertyId, parse_property};
 
-// Parse a specific property
-let display = parse_property("display", "flex")?;
-assert_eq!(display, PropertyValue::Display(Display::Flex));
-
-let color = parse_property("color", "oklch(0.7 0.15 180)")?;
-assert_eq!(color, PropertyValue::Color(Color::Oklch { l: 0.7, c: 0.15, h: 180.0 }));
-
-let width = parse_property("width", "calc(100% - 2rem)")?;
-// PropertyValue::Width(LengthPercentage::Calc(...))
-
-// Resolve var() references
-let resolved = resolve_var("var(--spacing, 1rem)", &custom_properties)?;
+let (decls, _) = parse_declaration_list("display: flex; width: calc(50% - 1rem); opacity: 0.9");
+let disp = parse_property(&PropertyId::Display, &decls[0].value).unwrap();
+assert_eq!(disp, CssValue::Display(Display::Flex));
 ```
 
-## Architecture
+## Related Documentation
 
-```
-css_values/
-├── src/
-│   ├── lib.rs
-│   ├── property.rs         # PropertyValue enum (one variant per property)
-│   ├── parse.rs            # Property name → parser dispatch
-│   ├���─ types/
-│   │   ├── length.rs       # Length, LengthPercentage, calc()
-│   │   ├── color.rs        # Color (all color spaces + color-mix)
-│   │   ├── display.rs      # Display values
-│   │   ├── position.rs     # Position values
-│   │   ���── flex.rs         # Flex shorthand/longhands
-│   │   ├── grid.rs         # Grid values
-│   │   ├── font.rs         # Font shorthand/longhands
-│   │   ├── transform.rs    # Transform functions
-│   │   ├── custom.rs       # var(), env(), custom properties
-│   │   └── shorthands.rs   # Shorthand → longhand expansion
-│   └── resolve.rs          # var() substitution, calc() evaluation
-└── Cargo.toml
-```
+- [`CSS_PARSER.md`](./CSS_PARSER.md) — Produces `Declaration` and `ComponentValue` inputs
+- [`CSS_CASCADE.md`](./CSS_CASCADE.md) — Resolves `Initial`/`Inherit`/`Unset` and computes styles
+- [`LAYOUT.md`](./LAYOUT.md) — Evaluates `LengthPercentage` / `CalcExpr` into box dimensions

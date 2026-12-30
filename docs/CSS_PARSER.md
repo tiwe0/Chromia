@@ -1,176 +1,124 @@
-# css_parser — CSS Tokenizer + Parser (with Nesting)
+# CSS Parser — Syntax Level 3 Tokenizer & Parser with CSS Nesting
 
-MIT/Apache-2.0 alternative to Servo's `cssparser` (MPL-2.0).
+> **Language**: English | [简体中文](zh-CN/CSS_PARSER.md)
+
+Chromia's CSS tokenizer and syntax parser live inside the `chromia` crate at `crates/chromia/src/css_parser/`.
+
+## Licensing & Dependency Rationale
+
+Chromia itself is source-available under **MITNC-1.1** (root [`LICENSE`](../LICENSE), with upstream `browser_oxide` MIT/Apache-2.0 notices in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)), while `deny.toml` restricts all third-party crates to permissive licenses (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0). Implementing CSS syntax parsing in pure safe Rust avoids copyleft/weak-copyleft dependencies such as Servo's `cssparser` (MPL-2.0).
 
 ## Scope
 
-Implements the [CSS Syntax Level 3](https://www.w3.org/TR/css-syntax-3/) specification plus the [CSS Nesting Module](https://www.w3.org/TR/css-nesting-1/):
+Implements [CSS Syntax Level 3](https://www.w3.org/TR/css-syntax-3/) and [CSS Nesting Level 1](https://www.w3.org/TR/css-nesting-1/):
 
-1. **Tokenizer** — CSS source text → token stream
-2. **Parser** — Token stream → tree of rules, declarations, and component values
-3. **Nesting** — Qualified rules inside qualified rules (native CSS nesting, not Sass)
+1. **Zero-copy tokenizer (§4)** — streams `Token<'a>` values borrowing directly from `&str`, with `resolve_escapes` for CSS escape sequences.
+2. **Error-tolerant parser (§5 + Nesting)** — parses stylesheets, qualified rules, at-rules, declarations (with `!important`), functions, and simple blocks (`{}`, `[]`, `()`).
+3. **Native CSS nesting** — `QualifiedRule` and `Block::DeclarationBlock` support interleaved property declarations and nested rules (`& .child`, implicit selector nesting, nested `@media`/`@layer`).
 
-This crate does **not** interpret specific CSS properties or at-rules semantically. That's the job of css_values (property parsing) and css_cascade (at-rule evaluation).
+Semantic property grammars live in [`CSS_VALUES.md`](./CSS_VALUES.md), selector parsing/matching in [`CSS_SELECTORS.md`](./CSS_SELECTORS.md), and cascade/at-rule evaluation in [`CSS_CASCADE.md`](./CSS_CASCADE.md).
 
-## What We Implement
+## Module Layout (`0.2.1`)
 
-### Tokenizer (CSS Syntax §4)
-
-All token types per spec:
-
-| Token | Example | Spec Section |
-|---|---|---|
-| `Ident` | `color`, `--custom` | §4.3.11 |
-| `Function` | `rgb(`, `var(`, `env(` | §4.3.4 |
-| `AtKeyword` | `@media`, `@layer`, `@container`, `@scope`, `@property` | §4.3.3 |
-| `Hash` | `#fff`, `#id` | ��4.3.6 (id vs unrestricted) |
-| `String` | `"hello"`, `'world'` | §4.3.5 |
-| `Number` | `42`, `3.14`, `1e10` | §4.3.12 |
-| `Percentage` | `50%` | §4.3.13 |
-| `Dimension` | `10px`, `2em`, `100vh`, `1cqw` | §4.3.14 |
-| `Url` | `url(image.png)` | §4.3.6 |
-| `Whitespace` | ` `, `\t`, `\n` | §4.3.1 |
-| `Delim` | `+`, `>`, `~`, `&` | catch-all single code point |
-| `Colon`, `Semicolon`, `Comma` | `:`, `;`, `,` | |
-| `OpenSquare/CloseSquare` | `[`, `]` | |
-| `OpenParen/CloseParen` | `(`, `)` | |
-| `OpenCurly/CloseCurly` | `{`, `}` | |
-| `CDO` / `CDC` | `<!--`, `-->` | legacy |
-| `BadString` / `BadUrl` | unterminated | error recovery |
-
-### Parser (CSS Syntax §5 + Nesting Module)
-
-Parses token stream into CSS grammar structures:
-
-- **Stylesheet** — list of rules
-- **QualifiedRule** — selector + block, may contain **nested rules** interleaved with declarations
-- **AtRule** — at-rules with optional prelude and block
-- **Declaration** — property: value (with `!important` flag)
-- **ComponentValue** — preserved tokens, functions, simple blocks
-- **Function** — name + list of component values
-- **SimpleBlock** — `{...}`, `[...]`, or `(...)` with contents
-
-### CSS Nesting (Critical for 2026)
-
-Native CSS nesting is now shipped in all browsers and actively used by frameworks (Tailwind v4, PostCSS output). The parser must handle:
-
-```css
-.card {
-    color: black;
-
-    /* Nested rule — & refers to parent selector */
-    & .title { font-weight: bold; }
-
-    /* Implicit nesting (starts with combinator/selector) */
-    .title { font-weight: bold; }
-
-    /* Nested at-rule */
-    @media (width > 768px) {
-        padding: 2rem;
-    }
-
-    /* Deeply nested */
-    &:hover {
-        color: blue;
-        & .icon { opacity: 1; }
-    }
-}
+```text
+crates/chromia/src/css_parser/
+├── mod.rs          # Public entrypoints: parse_stylesheet, parse_declaration_list, re-exports
+├── source.rs       # Input preprocessing (§3.3) & SourceLocation { offset, line, column }
+├── token.rs        # Token<'a>, TokenKind, resolve_escapes
+├── tokenizer.rs    # Streaming CSS Syntax §4 tokenizer
+├── ast.rs          # Stylesheet, Rule, QualifiedRule, AtRule, Block, Declaration, ComponentValue
+├── parser.rs       # CSS Syntax §5 + CSS Nesting recursive-descent parser
+└── error.rs        # Non-fatal ParseError with source location
 ```
 
-This changes the parsing algorithm: a qualified rule's block contains **both declarations and nested rules**, interleaved. The parser must distinguish between `property: value;` and a nested `selector { ... }`.
+## Tokenizer Coverage (CSS Syntax §4)
 
-### At-Rules We Must Parse Syntactically
+| Token Kind | Examples | Spec Section |
+|---|---|---|
+| `Ident` | `color`, `--custom-prop` | §4.3.11 |
+| `Function` | `rgb(`, `var(`, `calc(`, `oklch(` | §4.3.4 |
+| `AtKeyword` | `@media`, `@layer`, `@container`, `@supports`, `@property`, `@font-face` | §4.3.3 |
+| `Hash` | `#fff`, `#main` (ID vs unrestricted flag) | §4.3.6 |
+| `String` | `"hello"`, `'world'` | §4.3.5 |
+| `Number` / `Percentage` / `Dimension` | `42`, `50%`, `10px`, `2rem`, `100vh` | §4.3.12–14 |
+| `Url` | `url(image.png)` | §4.3.6 |
+| `Whitespace`, `Delim` | ` `, `\n`, `+`, `>`, `~`, `&` | §4.3.1 |
+| Punctuation & delimiters | `:`, `;`, `,`, `[ ]`, `( )`, `{ }` | §4 |
+| `CDO` / `CDC` / `BadString` / `BadUrl` | `<!--`, `-->`, unterminated recovery tokens | §4.3 |
 
-The parser handles these at the syntax level (semantic evaluation is in css_cascade):
-
-| At-Rule | Prelude | Block | 2026 Importance |
-|---|---|---|---|
-| `@media` | media query list | rule list | Critical — responsive design |
-| `@layer` | layer name(s) | rule list or statement | Critical — Tailwind v4 |
-| `@container` | container query | rule list | High — component libraries |
-| `@supports` | condition | rule list | High — feature detection |
-| `@font-face` | none | declaration list | High — web fonts |
-| `@keyframes` | name | keyframe rule list | Medium — animations |
-| `@property` | none (dashed-ident in block) | declaration list | Medium — typed custom props |
-| `@scope` | scope start/end | rule list | Growing |
-| `@import` | url + conditions | none (statement) | Medium |
-| `@charset` | encoding | none (statement) | Legacy |
-| `@namespace` | prefix + url | none (statement) | Legacy |
-
-### Error Recovery (§3.2)
-
-CSS is forward-compatible. The parser must:
-- Skip unknown at-rules without crashing
-- Skip invalid declarations
-- Balance brackets even in error cases
-- Never panic on malformed input
-- Preserve source locations for error reporting
-
-## API Design
+## AST Types (`ast.rs`)
 
 ```rust
-use css_parser::{Tokenizer, Token, Parser, Stylesheet, Rule};
-
-// Low-level: tokenize
-let mut tokenizer = Tokenizer::new("h1 { color: red; }");
-for token in &mut tokenizer {
-    println!("{:?}", token);
+pub struct Stylesheet<'a> {
+    pub rules: Vec<Rule<'a>>,
+    pub loc: SourceLocation,
 }
 
-// High-level: parse stylesheet
-let stylesheet = Parser::parse_stylesheet(css_source)?;
+pub enum Rule<'a> {
+    Qualified(QualifiedRule<'a>),
+    At(AtRule<'a>),
+}
+
+pub struct QualifiedRule<'a> {
+    pub prelude: Vec<ComponentValue<'a>>,  // Parsed into selectors by css_selectors
+    pub declarations: Vec<Declaration<'a>>,
+    pub rules: Vec<Rule<'a>>,              // Nested qualified & at-rules
+    pub loc: SourceLocation,
+}
+
+pub struct AtRule<'a> {
+    pub name: &'a str,                     // Without leading '@'
+    pub prelude: Vec<ComponentValue<'a>>,
+    pub block: Option<Block<'a>>,          // None for statement rules (@import, @charset)
+    pub loc: SourceLocation,
+}
+
+pub enum Block<'a> {
+    RuleList(Vec<Rule<'a>>),
+    DeclarationBlock {
+        declarations: Vec<Declaration<'a>>,
+        rules: Vec<Rule<'a>>,
+    },
+}
+
+pub struct Declaration<'a> {
+    pub name: &'a str,
+    pub value: Vec<ComponentValue<'a>>,
+    pub important: bool,
+    pub loc: SourceLocation,
+}
+```
+
+## Public API
+
+```rust
+use chromia::css_parser::{Rule, parse_declaration_list, parse_stylesheet};
+
+let (stylesheet, errors) = parse_stylesheet(
+    ".card { color: black; & .title { font-weight: bold; } @media (width > 768px) { padding: 2rem; } }",
+);
+assert!(errors.is_empty());
+
 for rule in &stylesheet.rules {
-    match rule {
-        Rule::Qualified(qr) => {
-            println!("selector: {:?}", qr.prelude);
-            println!("declarations: {:?}", qr.declarations);
-            println!("nested rules: {:?}", qr.rules);  // nested!
-        }
-        Rule::At(at) => {
-            println!("@{} ...", at.name);
-        }
+    if let Rule::Qualified(qr) = rule {
+        // qr.prelude holds selector tokens; qr.declarations and qr.rules hold interleaved content
+        assert_eq!(qr.declarations.len(), 1);
+        assert_eq!(qr.rules.len(), 2);
     }
 }
 
-// Parse inline style attribute
-let decls = Parser::parse_declaration_list("color: red; font-size: 16px")?;
-
-// Parse a single component value
-let value = Parser::parse_component_value("rgb(255, 0, 0)")?;
+let (inline_decls, _) = parse_declaration_list("color: red !important; font-size: 16px");
+assert_eq!(inline_decls.len(), 2);
 ```
 
-## Architecture
+## Error Recovery & Safety
 
-```
-css_parser/
-├── src/
-│   ├── lib.rs              # Public API re-exports
-│   ├── tokenizer.rs        # CSS Syntax §4 — code-point-by-code-point tokenizer
-│   ├── token.rs            # Token enum + associated data
-│   ├── parser.rs           # CSS Syntax §5 + Nesting — rules, declarations, values
-│   ├── ast.rs              # Stylesheet, Rule, QualifiedRule, AtRule, Declaration
-│   ├── error.rs            # ParseError with source location (line, column, offset)
-│   ��── source.rs           # SourcePosition tracking, input preprocessing (§3.3)
-├── tests/
-│   ├── tokenizer_tests.rs  # Token-by-token spec conformance
-│   ├── parser_tests.rs     # Rule/declaration parsing
-│   ├── nesting_tests.rs    # CSS nesting edge cases
-│   └── error_recovery.rs   # Malformed input handling
-└── Cargo.toml
-```
+- **Forward-compatible recovery (§3.2)**: Malformed declarations, unknown at-rules, and unbalanced brackets are collected into `Vec<ParseError>` without aborting parsing of the rest of the stylesheet.
+- **Zero `unsafe`**: Pure safe Rust (`#![forbid]`-compatible style across Chromia's CSS pipeline); zero panics on adversarial/truncated inputs.
+- **Source tracking**: Every token, declaration, rule, and parse error carries a `SourceLocation`.
 
-## Key Design Decisions
+## Related Documentation
 
-1. **Zero-copy where possible** — Tokens borrow from input `&str`. `.to_owned()` when needed.
-2. **Streaming tokenizer** — `Iterator<Item = Token<'a>>`. No buffering the full stream.
-3. **Spec-literal implementation** — Each spec algorithm maps to a named method for easy auditing.
-4. **Source locations on everything** — `SourceLocation { offset, line, column }` on every token and AST node.
-5. **No `unsafe`** — Performance via zero-copy borrows, not unsafe.
-6. **Nesting-aware** — QualifiedRule blocks contain interleaved declarations and nested rules.
-
-## Conformance Targets
-
-- [CSS Syntax Level 3](https://www.w3.org/TR/css-syntax-3/) — W3C Candidate Recommendation
-- [CSS Nesting Module Level 1](https://www.w3.org/TR/css-nesting-1/) — W3C Candidate Recommendation
-- [CSS Values and Units Level 4](https://www.w3.org/TR/css-values-4/) — for numeric/dimension tokens
-- Test suite: css-parser-tests JSON fixtures
+- [`CSS_SELECTORS.md`](./CSS_SELECTORS.md) — Selector parsing and matching over `QualifiedRule.prelude`
+- [`CSS_VALUES.md`](./CSS_VALUES.md) — Property grammar parsing over `Declaration.value`
+- [`CSS_CASCADE.md`](./CSS_CASCADE.md) — Cascade ordering, `@layer`, and `@media` evaluation

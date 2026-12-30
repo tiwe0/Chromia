@@ -1,103 +1,170 @@
-# Getting started (Python)
+# Getting Started (Python)
 
-Python bindings for the Chromia stealth headless browser engine — a real
-HTML/CSS/DOM/JS browser with its own BoringSSL TLS stack and a native
-fingerprint. No Chromium, no CDP driver, no Selenium.
+> **Language**: English | [简体中文](zh-CN/getting-started-python.md)
 
-## Install
+Official Python bindings (`chromia` `v0.2.1`, Python 3.8+) for the Chromia
+stealth headless browser engine — built from scratch in Rust with BoringSSL
+TLS/HTTP2, V8 158 (100% native WebIDL), multi-tab `SharedBrowserContext`,
+pure-Rust HTTP/WS/download capture, Σ-Λ humanized interactions, and unified
+`iframe` targeting. No Chromium process, no CDP driver.
+
+## 1. Install
 
 ```bash
-pip install chromia          # once published to PyPI
+pip install chromia
 ```
 
-From source (this repo) with [maturin](https://www.maturin.rs/):
+Prebuilt `cp38-abi3` wheels are published to PyPI for **macOS Apple Silicon**,
+**macOS Intel**, and **Windows x64** (`requires-python >= 3.8`).
+
+To build from source (for example on Linux, where linking V8 into a `-shared`
+ELF `cdylib` requires `V8_FROM_SOURCE=1` + `clang` + `cmake`):
 
 ```bash
+git clone https://github.com/tiwe0/Chromia && cd Chromia
 python -m venv .venv && source .venv/bin/activate
 pip install maturin
-maturin develop --release          # builds the Rust engine + installs the wheel
+maturin develop --release -m crates/chromia_py/Cargo.toml
 ```
 
-> First build downloads a ~130 MB prebuilt V8. It's slow once, then cached.
-
-## Hello, stealth browser
+## 2. Sync Quickstart (`Browser`, `Tab`, `Page`, `Frame`)
 
 ```python
 from chromia import Browser, Profile, Verdict
 
-with Browser(profile=Profile.chrome()) as b:
-    page = b.navigate("https://example.com")
-    print(page.title)          # "Example Domain"
-    print(len(page.html))      # rendered outerHTML length
-    print(page.verdict)        # "pass" / "thin-shell" / "edge-block" / ...
+with Browser(
+    profile=Profile.chrome_160_windows(),
+    block_resource_types=["image", "media", "font"],
+) as browser:
+    page = browser.navigate(
+        "https://example.com",
+        timeout_ms=30_000,
+        wait_for_selector="h1",
+        wait_for_network_idle_ms=400,
+    )
+    print(page.title, page.verdict)
 
     if page.verdict == Verdict.PASS:
-        print(page.evaluate("navigator.userAgent"))
-        print(page.query_text("h1"))
+        # Automatic V8 JSON serialization with zero globalThis leakage
+        meta = page.eval_json("{ ua: navigator.userAgent, h1: document.querySelector('h1')?.textContent }")
+        print(meta)
+
+    # Multi-tab sharing: CookieJar, localStorage, IndexedDB & C1 SubresourceCache
+    tab2 = browser.new_tab("https://example.com", name="secondary")
+    print(tab2.tab_id, browser.subresource_cache_stats())
+    tab2.close()
 ```
 
-## API
+## 3. Asyncio API (`AsyncBrowser`, `AsyncTab`, `AsyncPage`, `AsyncFrame`)
 
-### `Profile` — the browser identity
-```python
-Profile.chrome()     # Chrome 160 / macOS (default)
-Profile.firefox()    # Firefox 135 / macOS (real NSS TLS)
-Profile.iphone()     # Safari 18 / iPhone 15 Pro
-Profile.pixel()      # Chrome 160 / Pixel 9 Pro
-Profile.from_preset("chrome_160_windows")  # explicit preset (legacy chrome_148_* aliases also supported)
-Profile.from_file("my_profile.yaml")       # custom (YAML or JSON)
-```
-A profile sets TLS fingerprint, headers, `navigator`, GPU, canvas/audio seeds —
-coherently. See [guides/PROFILES.md](guides/PROFILES.md).
-
-### `Browser`
-```python
-Browser(profile=None)              # spawns the engine thread (defaults to chrome)
-b.navigate(url, max_iterations=5)  # -> Page  (releases the GIL while it works)
-b.evaluate(js)                     # -> str   (against the current page)
-b.query_text(selector)            # -> str | None
-b.close()                          # also happens on __exit__/GC
-```
-Use it as a context manager (`with Browser() as b:`) so the engine thread is
-cleaned up deterministically.
-
-### `Page` (properties + methods)
-```python
-page.url            # str        page.title    # str
-page.html           # str        page.text     # str
-page.verdict        # str (compares to Verdict)   page.is_challenge  # bool
-page.evaluate(js)            # -> str
-page.query_text(selector)   # -> str | None
-```
-
-### `Verdict`
-```python
-Verdict.PASS, Verdict.THIN_SHELL, Verdict.RENDER_INCOMPLETE,
-Verdict.EDGE_BLOCK, Verdict.SENSOR_FAIL, Verdict.CHALLENGE_INCOMPLETE
-Verdict.EDGE_BLOCK.is_challenge   # True
-```
-Challenge pages return HTTP 200, so check the **verdict**, not a status code.
-
-## Notes & limits
-
-- The engine is single-threaded (per-thread V8); one `Browser` serializes its
-  calls. For parallelism, use multiple `Browser` instances (each owns a thread),
-  or a process pool.
-- `evaluate`/`query_text` run against the **most recent** `navigate`.
-- Same honest boundary as the Rust API — see [guides/STEALTH_FAQ.md](guides/STEALTH_FAQ.md)
-  (no real WebGL raster, no HTTP/3 by default, no built-in vendor bypass; Kasada
-  is the open gap). Measured pass rates: [BENCHMARK.md](BENCHMARK.md).
-
-## A small scraper
+Every blocking Rust call releases the Python GIL (`py.detach`), and the async
+wrappers use `loop.run_in_executor` (zero `asyncio.to_thread`, strict Python
+3.8+ compatibility) so concurrent navigations, `wait_for_response`,
+`wait_for_ws_frame`, and `wait_for_download` run in true parallel:
 
 ```python
-from chromia import Browser, Profile, Verdict
+import asyncio
+from chromia import AsyncBrowser, Profile
 
-URLS = ["https://example.com", "https://news.ycombinator.com"]
+async def main() -> None:
+    async with AsyncBrowser(profile=Profile.chrome()) as browser:
+        page = await browser.navigate("https://example.com", timeout_ms=15_000)
+        data = await page.eval_json("Promise.resolve({ ok: true, title: document.title })", await_promise=True)
+        print(data)
 
-with Browser(profile=Profile.chrome()) as b:
-    for url in URLS:
-        page = b.navigate(url)
-        status = "ok" if page.verdict == Verdict.PASS else page.verdict
-        print(f"{status:18} {len(page.html):>8}  {page.title}")
+        async with browser.capture("*/api/items*", content_types=["application/json"]) as cap:
+            await browser.navigate("https://example.com")
+            items = await cap.json_responses()
+            print(items)
+
+asyncio.run(main())
 ```
+
+## 4. Ergonomic Sugar: `eval_json`, `capture()`, and `capture_ws()`
+
+- **`eval_json(js, *, await_promise=False, timeout_ms=None)`**: Available on
+  `Browser`, `Tab`, `Page`, `Frame`, and all `Async*` counterparts. Wraps `js`
+  in a scope-isolated IIFE (never touching `globalThis`) and decodes JSON into
+  native Python types (`undefined` / `null` → `None`).
+- **`with browser.capture(url_pattern, ...) as cap:`** (and `async with`):
+  Installs a temporary HTTP `CaptureRule` without disturbing existing rules or
+  policies, exposes `cap.responses()`, `cap.json_responses()`, and `cap.wait()`,
+  and always removes the rule on exit without masking user exceptions.
+- **`with browser.capture_ws(url_pattern, *, direction=None, payload_pattern=None, include_binary=False, max_payload_bytes=None) as ws:`** (and `async with`):
+  Same non-destructive, exception-safe lifecycle for Wave II WebSocket bypass
+  capture (`ws.frames()`, `ws.json_frames()`, `ws.wait()`).
+- **Wildcard glob normalization**: String patterns containing `*` (for example
+  `"*/api/*"` or `"*.csv"`) automatically normalize to `{"glob": ...}` across
+  `capture`, `capture_ws`, `wait_for_response`, `wait_for_ws_frame`,
+  `downloads`, and `wait_for_download`; plain strings without `*` become
+  `{"substring": ...}`; explicit tagged dicts (`{"substring"|"glob"|"regex": ...}`)
+  pass through verbatim.
+
+## 5. Interactions, Files, Downloads & Unified `iframe` Targeting
+
+```python
+from chromia import Browser, Profile
+
+with Browser(profile=Profile.chrome()) as browser:
+    page = browser.navigate("https://example.com/form")
+
+    # Wave I — Native Σ-Λ interactions (emit isTrusted === true events)
+    page.hover("#account-menu")
+    page.type_text("#email", "alice@example.com", clear=True)
+    page.press("Control+A", selector="#email")
+    page.select_option("#country", label="Japan")
+    page.click("#submit")
+    page.wait_for(selector="#confirmation", timeout_ms=5_000)
+
+    # Wave III — Native <input type="file"> upload & download stream capture
+    page.set_input_files(
+        "#upload",
+        [
+            "/tmp/local-report.pdf",
+            {"name": "memo.txt", "mime_type": "text/plain", "content": b"hello"},
+        ],
+    )
+    page.click("#export-csv")
+    dl = browser.wait_for_download(filename_pattern="*.csv", timeout_ms=10_000)
+    print(dl["suggested_filename"], dl["size_bytes"])
+
+    # Wave IV — Same-origin, srcdoc, nested & cross-origin <iframe> targeting
+    for f in page.frames():
+        print(f.frame_id, f.name, f.same_origin, f.url)
+    checkout = page.frame(selector_chain=["iframe#outer", "iframe#checkout"])
+    total = checkout.eval_json("document.querySelector('.total')?.textContent")
+    checkout.click("button.pay")
+
+    # Wave A — V8-free HTTP request sharing TLS/H2, proxy & HttpOnly cookies
+    api = browser.request("https://example.com/api/me")
+    print(api["status"], browser.bandwidth_stats())
+```
+
+## 6. Profiles, Verdicts & Typed Exceptions
+
+```python
+Profile.chrome()                         # Chrome 160 / macOS (default)
+Profile.chrome_160_windows()             # Chrome 160 / Windows
+Profile.chrome_160_linux()               # Chrome 160 / Linux
+Profile.firefox()                        # Firefox 135 / macOS
+Profile.iphone()                         # Safari 18 / iPhone 15 Pro
+Profile.pixel()                          # Chrome 160 / Pixel 9 Pro
+Profile.from_preset("chrome_160_jp")     # explicit preset (legacy chrome_148_* aliases accepted)
+Profile.from_file("my_profile.yaml")     # custom YAML or JSON profile
+```
+
+`Page.verdict` compares equal to `Verdict.PASS`, `THIN_SHELL`,
+`RENDER_INCOMPLETE`, `EDGE_BLOCK`, `SENSOR_FAIL`, and `CHALLENGE_INCOMPLETE`.
+
+All engine errors inherit from `ChromiaError(RuntimeError)` with proxy
+credentials automatically redacted: `NavigationTimeoutError`,
+`EvaluateTimeoutError`, `WaitTimeoutError`, `ElementNotFoundError`,
+`FrameNotFoundError`, and `TabNotFoundError`.
+
+## Next Steps
+
+- [`python/README.md`](../python/README.md) — full Python API table & Playwright→Chromia cheatsheet
+- [`python/examples/async_crawler.py`](../python/examples/async_crawler.py) & [`python/examples/scrapy_middleware.py`](../python/examples/scrapy_middleware.py) — production crawler & Scrapy examples
+- [guides/NETWORK_AND_FILES.md](guides/NETWORK_AND_FILES.md) — HTTP/WS capture, mocking, `SubresourceCache`, uploads & downloads
+- [guides/INTERACTIONS_AND_IFRAMES.md](guides/INTERACTIONS_AND_IFRAMES.md) — multi-tab, Σ-Λ actions & unified `iframe` targeting
+- [guides/PROFILES.md](guides/PROFILES.md) · [guides/CHALLENGES.md](guides/CHALLENGES.md) · [guides/STEALTH_FAQ.md](guides/STEALTH_FAQ.md)
