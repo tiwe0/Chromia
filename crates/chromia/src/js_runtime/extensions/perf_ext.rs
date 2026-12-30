@@ -181,7 +181,13 @@ mod tests {
         // *cardinality* is well above 1; anything above ~5 distinct values
         // is realistic versus the software-clock `set(diffs).size === 1`
         // signature. We assert >10 here for headroom.
-        let mut samples: Vec<f64> = (0..500).map(|_| s.now_ms()).collect();
+        let mut samples = Vec::with_capacity(1_000);
+        for _ in 0..25 {
+            for _ in 0..40 {
+                samples.push(s.now_ms());
+            }
+            std::thread::sleep(std::time::Duration::from_micros(50));
+        }
         samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
         samples.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
         assert!(

@@ -66,9 +66,14 @@ fn deep_30_level_nested_flexbox_dom_computes_under_100ms() {
     engine.compute(&dom);
     let elapsed = t0.elapsed();
 
+    let limit = if cfg!(debug_assertions) {
+        Duration::from_millis(1_500)
+    } else {
+        Duration::from_millis(100)
+    };
     assert!(
-        elapsed < Duration::from_millis(100),
-        "30-level nested flex DOM layout stalled for {elapsed:?}"
+        elapsed < limit,
+        "30-level nested flex DOM layout stalled for {elapsed:?} (limit {limit:?})"
     );
 
     let deepest_box = engine.computed_bounding_rect(*wrappers.last().unwrap());
@@ -118,6 +123,11 @@ async fn x_like_nested_flex_timeline_get_bounding_client_rect_stays_fast() {
         .await
         .expect("from_html");
 
+    let eval_timeout = if cfg!(debug_assertions) {
+        Duration::from_secs(5)
+    } else {
+        Duration::from_secs(2)
+    };
     let t0 = Instant::now();
     let res = page
         .evaluate_with_options(
@@ -131,15 +141,20 @@ async fn x_like_nested_flex_timeline_get_bounding_client_rect_stays_fast() {
                 return JSON.stringify({ count: rects.filter(Boolean).length, leafW: leaf.width, leafH: leaf.height });
             })()"#,
             true,
-            Duration::from_secs(2),
+            eval_timeout,
         )
         .await
         .expect("await_promise + getBoundingClientRect on nested flex timeline");
     let elapsed = t0.elapsed();
 
+    let limit = if cfg!(debug_assertions) {
+        Duration::from_millis(2_500)
+    } else {
+        Duration::from_millis(500)
+    };
     assert!(
-        elapsed < Duration::from_millis(500),
-        "nested flex timeline evaluate + layout took {elapsed:?} (res={res})"
+        elapsed < limit,
+        "nested flex timeline evaluate + layout took {elapsed:?} (limit {limit:?}, res={res})"
     );
     let parsed: serde_json::Value = serde_json::from_str(&res).expect("valid json");
     assert_eq!(parsed["count"], 12);

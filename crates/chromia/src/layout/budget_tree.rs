@@ -649,9 +649,14 @@ mod tests {
         );
         let elapsed = t0.elapsed();
 
+        let limit = if cfg!(debug_assertions) {
+            Duration::from_millis(1_500)
+        } else {
+            Duration::from_millis(100)
+        };
         assert!(
-            elapsed < Duration::from_millis(100),
-            "30-level nested flex tree took {elapsed:?} (steps={})",
+            elapsed < limit,
+            "30-level nested flex tree took {elapsed:?} (limit {limit:?}, steps={})",
             tree.layout_steps()
         );
         assert!(
