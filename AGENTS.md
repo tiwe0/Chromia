@@ -63,7 +63,10 @@ reasoned allow only when the lint is a genuine false positive.
   hook; concrete per-vendor solver implementations are out of scope for
   this repository (see `SCOPE.md`). `Page::navigate` registers an empty
   solver set. Do NOT add vendor-specific bypass code to the public crate.
-- **License:** MIT OR Apache-2.0; no GPL/LGPL/AGPL. One MPL-2.0
+- **License:** Chromia is licensed under **MITNC-1.1** (`LicenseRef-MITNC-1.1`,
+  source-available; see `LICENSE`). Upstream `browser_oxide` MIT / Apache-2.0
+  notices are preserved verbatim in `THIRD_PARTY_NOTICES.md`. Third-party
+  dependencies remain strictly permissive (no GPL/LGPL/AGPL), with one MPL-2.0
   transitive (`cooked-waker` via `deno_core` → `v8`) and one optional
   MPL-2.0 (`adblock`, behind the `blocker` feature, off by default), both
   tracked as exceptions in `deny.toml`. Mechanically enforced by

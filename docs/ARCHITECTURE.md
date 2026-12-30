@@ -1,6 +1,6 @@
 # Chromia Architecture
 
-A from-scratch headless browser engine in Rust. Stealth by design, MIT/Apache-2.0 licensed.
+A from-scratch headless browser engine in Rust. Stealth by design, `MITNC-1.1` licensed (with upstream `browser_oxide` MIT/Apache-2.0 notices in `THIRD_PARTY_NOTICES.md`).
 
 Designed to render through 2026-class anti-bot stacks (Cloudflare, Akamai,
 AWS WAF, DataDome, HUMAN/PerimeterX) from a from-scratch TLS + fingerprint +
@@ -23,7 +23,7 @@ Chromia is the missing piece: a **Rust-native headless browser** where stealth i
 
 1. **Zero detection surface by default** — No automation artifacts exist unless explicitly added
 2. **Minimal rendering** — No full GPU pipeline, but real Canvas 2D rendering (via tiny-skia/skia) and WebGL parameter stubs for fingerprint challenges
-3. **100% MIT/Apache-2.0** — Every component, including CSS parser and selectors, is permissively licensed
+3. **Permissive third-party stack, `MITNC-1.1` project license** — Every core engine component, including CSS parser and selectors, is built in-house without Servo's MPL crates; Chromia is licensed under `MITNC-1.1` (`LICENSE`) with upstream `browser_oxide` MIT/Apache-2.0 notices preserved in `THIRD_PARTY_NOTICES.md`
 4. **V8-powered** — Full ES2025/2026, WebAssembly, and JIT performance via `deno_core 0.415` / `v8 158` (MIT). Required for Cloudflare Turnstile WASM challenges and heavy SPA bundles
 5. **Composable crates** — Each component is a standalone crate usable outside Chromia
 6. **Anti-bot by design** — Built against 2026-class detection: JA4 TLS, HTTP/2 frames, WASM proof-of-work, canvas rendering verification, behavioral ML (measured results in [`BENCHMARK.md`](BENCHMARK.md))

@@ -28,4 +28,4 @@ cargo install --git https://github.com/yfedoseev/browser_oxide chromia_mcp
 Speaks JSON-RPC 2.0 over stdio (`initialize` / `tools/list` / `tools/call`).
 Each tool takes `url` and an optional `profile` (`chrome` | `firefox` | `iphone`
 | `pixel`, or an explicit preset such as `chrome_160_macos`, `chrome_160_windows`,
-`pixel_9_pro_chrome_160`, or legacy `chrome_148_*` aliases). MIT OR Apache-2.0.
+`pixel_9_pro_chrome_160`, or legacy `chrome_148_*` aliases). Licensed under `MITNC-1.1` (`LicenseRef-MITNC-1.1`; see root `LICENSE` and `THIRD_PARTY_NOTICES.md`).

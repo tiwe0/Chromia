@@ -118,5 +118,8 @@ red CI.
 
 ## License
 
-By contributing you agree your work is dual-licensed MIT OR Apache-2.0,
-matching the project license, unless you state otherwise in your PR.
+By contributing you agree your work is licensed under **MIT + No Capture License
+(`MITNC-1.1`, `LicenseRef-MITNC-1.1`, see [`LICENSE`](LICENSE))**, matching the
+project license, unless you state otherwise in your PR. Upstream `browser_oxide`
+MIT and Apache-2.0 notices are preserved in
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

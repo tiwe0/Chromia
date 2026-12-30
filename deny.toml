@@ -7,10 +7,13 @@
 # CI enforces this via the `deny` job in .github/workflows/ci.yml.
 #
 # Policy summary:
-#   - Licenses: permissive only (MIT, Apache-2.0, BSD-3, ISC, Zlib, Unicode,
-#     CDLA-Permissive-2.0). NO AGPL, NO GPL/LGPL. MPL-2.0 is denied EXCEPT two
-#     cited transitive/optional exceptions (cooked-waker, adblock) carved out
-#     in [licenses.exceptions] below. Mechanically enforced here.
+#   - Licenses: workspace crates (`chromia`, `chromia_mcp`, `chromia_server`)
+#     use `MITNC-1.1` (`LicenseRef-MITNC-1.1`, clarified & excepted per-crate
+#     below); third-party dependencies remain strictly permissive (MIT,
+#     Apache-2.0, BSD-3, ISC, Zlib, Unicode, CDLA-Permissive-2.0). NO AGPL,
+#     NO GPL/LGPL. MPL-2.0 is denied EXCEPT two cited transitive/optional
+#     exceptions (`cooked-waker`, `adblock`) carved out in [licenses.exceptions].
+#     Mechanically enforced here.
 #   - Sources: crates.io only. Reject git/path/registry alternatives.
 #   - Advisories: fail on any known security vulnerability.
 
@@ -75,11 +78,16 @@ allow = [
   "CC0-1.0",
 ]
 
-# Per-crate exceptions. MPL-2.0 is *file-scope* copyleft: only modified
-# MPL-licensed source files need to stay MPL. Linking from MIT/Apache
-# code is fine and does not infect downstream. Each entry MUST cite the
-# reason and the transitive root that pulls it in.
+# Per-crate exceptions. Workspace crates (`chromia`, `chromia_mcp`,
+# `chromia_server`) are licensed under `MITNC-1.1` (`LicenseRef-MITNC-1.1`,
+# clarified below) while third-party deps stay strictly permissive-only.
+# MPL-2.0 is *file-scope* copyleft: only modified MPL-licensed source files
+# need to stay MPL. Each entry MUST cite its reason.
 exceptions = [
+  # First-party workspace crates licensed under MITNC-1.1 (root `LICENSE`).
+  { name = "chromia", allow = ["LicenseRef-MITNC-1.1"] },
+  { name = "chromia_mcp", allow = ["LicenseRef-MITNC-1.1"] },
+  { name = "chromia_server", allow = ["LicenseRef-MITNC-1.1"] },
   # cooked-waker is pulled in by deno_core 0.415. We do not vendor
   # or modify it, just link against it. Removing requires forking the
   # V8 stack. Re-evaluate on every deno_core bump.
@@ -89,8 +97,24 @@ exceptions = [
   { name = "adblock", allow = ["MPL-2.0"] },
 ]
 
-# Explicit clarifications for crates whose license metadata is ambiguous
-# but the actual licensing is clear from upstream.
+# Explicit clarifications for crates whose license metadata is non-SPDX or
+# ambiguous. First-party workspace crates pin the exact hash of root `LICENSE`
+# (`MITNC-1.1`) so any unintended edit fails CI immediately.
+[[licenses.clarify]]
+name = "chromia"
+expression = "LicenseRef-MITNC-1.1"
+license-files = [{ path = "../../LICENSE", hash = 0xdd7644ce }]
+
+[[licenses.clarify]]
+name = "chromia_mcp"
+expression = "LicenseRef-MITNC-1.1"
+license-files = [{ path = "../../LICENSE", hash = 0xdd7644ce }]
+
+[[licenses.clarify]]
+name = "chromia_server"
+expression = "LicenseRef-MITNC-1.1"
+license-files = [{ path = "../../LICENSE", hash = 0xdd7644ce }]
+
 [[licenses.clarify]]
 name = "ring"
 expression = "MIT AND ISC AND OpenSSL"

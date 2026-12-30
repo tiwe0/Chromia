@@ -7,13 +7,13 @@
 > accurate fingerprint (JA3/JA4, HTTP/2). Not a Chromium fork, not a Firefox
 > fork, no CDP driver — the stealth is native to the engine. Renders through
 > Cloudflare, Akamai, AWS WAF, and much of DataDome from a from-scratch stack
-> (no per-vendor bypass code shipped). MIT OR Apache-2.0, pre-1.0.
+> (no per-vendor bypass code shipped). MITNC-1.1 (LicenseRef-MITNC-1.1), pre-1.0.
 
 - Rust: add via git dependency (`browser = { git = "https://github.com/yfedoseev/browser_oxide" }`); crates are `publish = false` pending a single-crate release
 - Python: `pip install chromia`
 - MCP server (for AI agents): `cargo install --git https://github.com/yfedoseev/browser_oxide chromia_mcp` → `chromia-mcp`
 - Repository: https://github.com/yfedoseev/browser_oxide
-- License: MIT OR Apache-2.0 (no GPL/LGPL/AGPL; one MPL-2.0 transitive `cooked-waker`, plus optional `blocker` feature adds MPL-2.0 `adblock` — both `deny.toml` exceptions)
+- License: MITNC-1.1 (`LicenseRef-MITNC-1.1`, source-available; see `LICENSE`; upstream `browser_oxide` MIT/Apache-2.0 notices preserved in `THIRD_PARTY_NOTICES.md`); third-party dependencies remain permissive-only (no GPL/LGPL/AGPL; one MPL-2.0 transitive `cooked-waker`, plus optional `blocker` feature adds MPL-2.0 `adblock` — both `deny.toml` exceptions)
 - Workspace: 18 Rust crates (15 engine + host/python/mcp bindings)
 - Maturity: pre-1.0, API not yet stable
 

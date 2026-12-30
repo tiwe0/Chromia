@@ -1,3 +1,50 @@
+# Third-Party Notices
+
+Chromia (`https://github.com/tiwe0/Chromia`) is licensed under the **MIT + No
+Capture License (`MITNC-1.1`, `LicenseRef-MITNC-1.1`)** — see [`LICENSE`](LICENSE).
+
+Per Section 1 and the third-party code policy of `MITNC-1.1`, `MITNC-1.1` applies
+to Chromia's original work and modifications; all upstream copyright and license
+notices from [`yfedoseev/browser_oxide`](https://github.com/yfedoseev/browser_oxide)
+are preserved verbatim below.
+
+---
+
+## Upstream: `browser_oxide` (MIT License)
+
+Original upstream repository: `https://github.com/yfedoseev/browser_oxide`
+
+```text
+MIT License
+
+Copyright (c) 2026 Yury Fedoseev
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+---
+
+## Upstream: `browser_oxide` (Apache License, Version 2.0)
+
+Original upstream repository: `https://github.com/yfedoseev/browser_oxide`
+
+```text
                               Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
@@ -187,3 +234,5 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+
+```

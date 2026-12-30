@@ -13,7 +13,11 @@
 </p>
 
 <p align="center">
-  Rust 2024 · MSRV 1.91 · V8 158（<code>deno_core</code> 0.415）· BoringSSL（<code>boring2</code> 4.15）· MIT / Apache-2.0 双许可
+  <a href="https://github.com/the-shop/mitnc/blob/v1.1/LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red.svg" alt="License: MITNC-1.1" /></a>
+</p>
+
+<p align="center">
+  Rust 2024 · MSRV 1.91 · V8 158（<code>deno_core</code> 0.415）· BoringSSL（<code>boring2</code> 4.15）· MITNC-1.1（源码可用）
 </p>
 
 ---
@@ -334,11 +338,11 @@ Chromia 在上游 [`browser_oxide`](https://github.com/yfedoseev/browser_oxide) 
 }
 ```
 
-## 开源许可
+## 许可证
 
-本项目采用双许可协议，你可任选其一：
+Chromia 采用 **MIT + No Capture License（`MITNC-1.1`，`LicenseRef-MITNC-1.1`）**（[`LICENSE`](LICENSE)）—— 源码可用许可（非 OSI 开源许可）：
 
-- **Apache License, Version 2.0**（[`LICENSE-APACHE`](LICENSE-APACHE)）
-- **MIT License**（[`LICENSE-MIT`](LICENSE-MIT)）
+- **Chromia（`MITNC-1.1`）**：[`LICENSE`](LICENSE)
+- **上游 `browser_oxide` 许可声明（MIT / Apache-2.0）**：完整原文保留于 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 
 启用可选的 `blocker` 特性后会引入 Brave 的 `adblock` crate（MPL-2.0 文件级著佐权协议，默认关闭）。

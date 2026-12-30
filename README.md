@@ -13,7 +13,11 @@
 </p>
 
 <p align="center">
-  Rust 2024 · MSRV 1.91 · V8 158 (<code>deno_core</code> 0.415) · BoringSSL (<code>boring2</code> 4.15) · Dual MIT / Apache-2.0
+  <a href="https://github.com/the-shop/mitnc/blob/v1.1/LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red.svg" alt="License: MITNC-1.1" /></a>
+</p>
+
+<p align="center">
+  Rust 2024 · MSRV 1.91 · V8 158 (<code>deno_core</code> 0.415) · BoringSSL (<code>boring2</code> 4.15) · MITNC-1.1 (Source-Available)
 </p>
 
 ---
@@ -336,9 +340,9 @@ Chromia builds upon and extends the upstream [`browser_oxide`](https://github.co
 
 ## License
 
-Dual-licensed under either of:
+Chromia is licensed under the **MIT + No Capture License (`MITNC-1.1`, `LicenseRef-MITNC-1.1`)** ([`LICENSE`](LICENSE)) — a source-available license (not OSI Open Source):
 
-- **Apache License, Version 2.0** ([`LICENSE-APACHE`](LICENSE-APACHE))
-- **MIT License** ([`LICENSE-MIT`](LICENSE-MIT))
+- **Chromia (`MITNC-1.1`)**: [`LICENSE`](LICENSE)
+- **Upstream `browser_oxide` notices (MIT / Apache-2.0)**: preserved verbatim in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 
-at your option. Enabling the optional `blocker` feature adds Brave's `adblock` crate (MPL-2.0, file-scope copyleft, disabled by default).
+Enabling the optional `blocker` feature adds Brave's `adblock` crate (MPL-2.0, file-scope copyleft, disabled by default).

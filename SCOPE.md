@@ -69,14 +69,16 @@ asked them?* If yes, you're fine. If no, this is the wrong tool.
 - **Honesty over marketing.** Measured numbers, named residuals, and
   explicit caveats live in the README. Aspirational marketing does
   not.
-- **Permissive license, minimal copyleft.** Dual MIT / Apache-2.0; no
-  GPL/LGPL/AGPL. One MPL-2.0 transitive (`cooked-waker`, via
-  `deno_core` → `v8`) which we link but do not modify, and an
-  optional `blocker` Cargo feature (off by default) that adds Brave's
-  MPL-2.0 `adblock` crate. MPL-2.0 is file-scope copyleft and does
-  not infect downstream code. Both are tracked as explicit per-crate
-  exceptions in `deny.toml`. Drop-in for proprietary downstream is
-  intentional.
+- **MITNC-1.1 project license, permissive third-party dependencies.**
+  Chromia is licensed under `MITNC-1.1` (`LicenseRef-MITNC-1.1`,
+  source-available; see `LICENSE`), while upstream `browser_oxide` MIT
+  and Apache-2.0 notices are preserved verbatim in
+  `THIRD_PARTY_NOTICES.md`. Third-party dependencies remain permissive
+  (no GPL/LGPL/AGPL): one MPL-2.0 transitive (`cooked-waker`, via
+  `deno_core` → `v8`) which we link but do not modify, and an optional
+  `blocker` Cargo feature (off by default) that adds Brave's MPL-2.0
+  `adblock` crate. Both are tracked as explicit per-crate exceptions in
+  `deny.toml`.
 - **Reproducible measurement.** Every claim in `README.md` traces to
   a test in `crates/chromia/tests/` or a benchmark in `crates/chromia/benches/`. If
   it doesn't, it doesn't go in the README.
@@ -91,6 +93,7 @@ will publicly disassociate from clear violations.
 
 ## Legal
 
-This document is not a license. The license is in `LICENSE-MIT` and
-`LICENSE-APACHE`. Nothing here grants permission to do anything that
-the law of your jurisdiction prohibits.
+This document is not a license. The license is in `LICENSE` (`MITNC-1.1`,
+`LicenseRef-MITNC-1.1`); upstream `browser_oxide` MIT and Apache-2.0
+notices are preserved in `THIRD_PARTY_NOTICES.md`. Nothing here grants
+permission to do anything that the law of your jurisdiction prohibits.
