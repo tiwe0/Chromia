@@ -32,7 +32,7 @@ pub use frame::NativeFrame;
 pub use page::NativePage;
 pub use tab::NativeTab;
 
-/// Return the crate/package version string (`"0.1.3"`).
+/// Return the crate/package version string (`"0.2.0"`).
 #[napi]
 pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()

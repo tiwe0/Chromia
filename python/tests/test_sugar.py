@@ -21,8 +21,6 @@ import unittest
 from typing import Any, Dict, List, Optional, Tuple
 
 _PYTHON_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-if _PYTHON_ROOT not in sys.path:
-    sys.path.insert(0, _PYTHON_ROOT)
 
 
 class _MockChromiaError(RuntimeError):
@@ -268,6 +266,10 @@ class SugarTestCase(unittest.TestCase):
             k: sys.modules[k] for k in list(sys.modules)
             if k == "chromia" or k.startswith("chromia.")
         }
+        self._added_python_root = False
+        if _PYTHON_ROOT not in sys.path:
+            sys.path.append(_PYTHON_ROOT)
+            self._added_python_root = True
         for k in list(self._saved):
             del sys.modules[k]
         sys.modules["chromia._native"] = _make_mock_native_module()
@@ -279,6 +281,8 @@ class SugarTestCase(unittest.TestCase):
             if k == "chromia" or k.startswith("chromia."):
                 del sys.modules[k]
         sys.modules.update(self._saved)
+        if self._added_python_root and _PYTHON_ROOT in sys.path:
+            sys.path.remove(_PYTHON_ROOT)
 
     def test_module_exports_and_wave1_to_4_facade_alignment(self) -> None:
         expected = {

@@ -296,17 +296,15 @@ impl NetworkPolicy {
 
         let block_types: HashSet<ResourceType> =
             self.block_resource_types.iter().copied().collect();
-        let mut block_urls =
-            Vec::with_capacity(self.block_url_patterns.len().min(MAX_POLICY_PATTERNS));
+        let mut block_urls = Vec::new();
         for p in &self.block_url_patterns {
             block_urls.push(p.compile()?);
         }
-        let mut allow_urls =
-            Vec::with_capacity(self.allow_url_patterns.len().min(MAX_POLICY_PATTERNS));
+        let mut allow_urls = Vec::new();
         for p in &self.allow_url_patterns {
             allow_urls.push(p.compile()?);
         }
-        let mut mocks = Vec::with_capacity(self.mock_responses.len().min(MAX_MOCK_RULES));
+        let mut mocks = Vec::new();
         for rule in &self.mock_responses {
             mocks.push(compile_mock_rule(rule)?);
         }

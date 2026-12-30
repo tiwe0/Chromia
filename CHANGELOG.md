@@ -6,6 +6,53 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
+> First Chromia release on Rust 2024, Chrome 160 / V8 158, Zero-JS native
+> WebIDL bindings, multi-tab isolation, full Waves I–IV automation across
+> Rust/REST/WS/MCP/Python/Node.js, formal API schemas, and `MITNC-1.1` licensing.
+
+### Added
+- **Engine & Runtime**: Upgraded to Rust 2024, Chrome 160 fingerprints, and V8
+  158 (`deno_core`), replacing legacy injected JS shims with Zero-JS native
+  WebIDL Rust bindings and full W3C Media Source Extensions (`MediaSource` /
+  `SourceBuffer` / `URL.createObjectURL(MediaSource)`) lifecycle support.
+- **Tier B Multi-Tab & Networking**: Isolated multi-tab `BrowserContext`
+  (`Tab` / `TabInfo`), parallel async HTTP/2 with request single-flight, Wave A
+  network interception/capture/mocking + V8-free `request()` (`HttpOnly` cookie
+  sharing), and C1 per-instance cross-tab immutable `SubresourceCache`.
+- **Waves I–IV Automation** (across Core, Host, REST `/api/v1`, WebSocket
+  JSON-RPC, MCP, Python SDK, and Node.js SDK):
+  - Wave I: native `hover`, `press` (shortcuts, modifiers, literal Space `" "`),
+    and `select_option`.
+  - Wave II: WebSocket bypass frame capture, `wait_for_ws_frame`, and URL
+    blocking rules.
+  - Wave III: native `<input type="file">` `FileList` injection and download
+    stream capture (`downloads`, `wait_for_download`, `clear_downloads`).
+  - Wave IV: unified same-origin and cross-origin `<iframe>` enumeration and
+    targeting (`frames()`, `frame(...)`, including Wave I & III frame actions).
+- **SDKs & Developer Experience**:
+  - Python SDK (`chromia`, Python 3.8+ `cp38-abi3` wheels via OIDC Trusted
+    Publishing) with sync/async facades, typing stubs, `eval_json`, and scoped
+    `capture()` / `capture_ws()` context managers.
+  - Native Node.js SDK (`chromia-browser`, `napi-rs` CJS/ESM + `.d.ts` + OIDC
+    release workflow) with full Waves I–IV and sugar parity.
+  - Formal OpenAPI 3.1 control-plane specification (`docs/openapi.yaml`) and
+    WebSocket JSON-RPC JSON Schema (`docs/ws-schema.json`), plus bilingual
+    `README.md` / `README.zh-CN.md`.
+
+### Changed
+- Adopted `MITNC-1.1` (`LicenseRef-MITNC-1.1`) in root `LICENSE` while
+  preserving upstream `browser_oxide` attribution and notices verbatim in
+  `THIRD_PARTY_NOTICES.md`.
+
+### Fixed
+- Eliminated remaining CodeQL `rust/uncontrolled-allocation-size` alerts in
+  `net/policy.rs` and `net/capture.rs` by removing redundant `Vec::with_capacity`
+  pre-allocations after explicit bounds checks.
+- Ensured `python/tests/test_sugar.py` avoids global `sys.path` mutation at
+  import time so offline sugar tests coexist cleanly with compiled wheels.
+
 ## [0.1.3]
 
 > Lands the `deno_core` 0.408 bump deferred from 0.1.2 — a V8 isolate must now be
@@ -233,5 +280,6 @@ resolved.
   sidecar (engine binary + thin Python client). The Rust crate and the MCP server
   are unaffected and support Linux, macOS, and Windows.
 
-[Unreleased]: https://github.com/yfedoseev/browser_oxide/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/tiwe0/Chromia/releases/tag/v0.2.0
 [0.1.0]: https://github.com/yfedoseev/browser_oxide/releases/tag/v0.1.0
