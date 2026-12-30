@@ -21,6 +21,7 @@ use crate::{AppState, SERVER_VERSION};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::IntoResponse;
+use chromia::host::FrameTarget;
 use chromia::profile_store::PersistedState;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -231,6 +232,7 @@ async fn execute_method(
                     script: p.script,
                     await_promise: p.await_promise,
                     timeout_ms: p.timeout_ms,
+                    frame: p.frame,
                 },
             )
             .await?;
@@ -245,6 +247,7 @@ async fn execute_method(
                 &inst_id,
                 QueryRequest {
                     selector: p.selector,
+                    frame: p.frame,
                 },
             )
             .await?;
@@ -367,6 +370,7 @@ async fn execute_method(
                     script: p.script,
                     await_promise: p.await_promise,
                     timeout_ms: p.timeout_ms,
+                    frame: p.frame,
                 },
             )
             .await?;
@@ -383,6 +387,7 @@ async fn execute_method(
                 &tab_id,
                 QueryRequest {
                     selector: p.selector,
+                    frame: p.frame,
                 },
             )
             .await?;
@@ -448,6 +453,15 @@ async fn execute_method(
                 {
                     return res;
                 }
+            } else if let Some(res) = crate::ws_frames::dispatch_frame_method(
+                state,
+                bound_instance_id,
+                other,
+                params.clone(),
+            )
+            .await
+            {
+                return res;
             } else if let Some(res) = crate::ws_interact::dispatch_interact_method(
                 state,
                 bound_instance_id,
@@ -583,6 +597,8 @@ struct WsTabEvaluateParams {
     await_promise: bool,
     #[serde(default)]
     timeout_ms: Option<u64>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -592,6 +608,8 @@ struct WsTabQueryParams {
     #[serde(default)]
     tab_id: Option<String>,
     selector: String,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -622,6 +640,8 @@ struct WsEvaluateParams {
     await_promise: bool,
     #[serde(default)]
     timeout_ms: Option<u64>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -629,6 +649,8 @@ struct WsQueryParams {
     #[serde(default, alias = "id")]
     instance_id: Option<String>,
     selector: String,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
 }
 
 #[derive(Debug, Deserialize)]

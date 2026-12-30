@@ -285,21 +285,34 @@ pub(crate) fn resolve_nav_timeout(
     }
 }
 
-/// Shared implementation for evaluating JavaScript on an instance.
+/// Shared implementation for evaluating JavaScript on an instance (optionally
+/// targeting a specific `<iframe>`).
 pub async fn evaluate_instance_impl(
     state: &AppState,
     id: &str,
     req: EvaluateRequest,
 ) -> Result<EvaluateResponse, ApiError> {
     let timeout = resolve_eval_timeout(req.timeout_ms, req.await_promise)?;
-    let result = state
-        .instances
-        .evaluate_with_options(id, &req.script, req.await_promise, timeout)
-        .await?;
+    let result = match req.frame {
+        Some(target) => {
+            let norm = crate::routes::frames::validate_frame_target(&target)?;
+            state
+                .instances
+                .frame_evaluate_with_options(id, norm, &req.script, req.await_promise, timeout)
+                .await?
+        }
+        None => {
+            state
+                .instances
+                .evaluate_with_options(id, &req.script, req.await_promise, timeout)
+                .await?
+        }
+    };
     Ok(EvaluateResponse { result })
 }
 
-/// Shared implementation for querying a CSS selector on an instance.
+/// Shared implementation for querying a CSS selector on an instance (optionally
+/// targeting a specific `<iframe>`).
 pub async fn query_instance_impl(
     state: &AppState,
     id: &str,
@@ -312,7 +325,13 @@ pub async fn query_instance_impl(
             "selector cannot be empty",
         ));
     }
-    let text = state.instances.query_text(id, selector).await?;
+    let text = match req.frame {
+        Some(target) => {
+            let norm = crate::routes::frames::validate_frame_target(&target)?;
+            state.instances.frame_query_text(id, norm, selector).await?
+        }
+        None => state.instances.query_text(id, selector).await?,
+    };
     Ok(QueryResponse { text })
 }
 

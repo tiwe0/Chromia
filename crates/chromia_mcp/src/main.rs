@@ -21,6 +21,7 @@
 //! ```
 
 mod tools_advanced;
+mod tools_frames;
 mod tools_interact;
 
 use chromia::host::{EngineHandle, HostError, MAX_INTERACT_TIMEOUT_MS, StealthProfile};
@@ -129,11 +130,13 @@ pub(crate) fn tools_list() -> Value {
                     "js": { "type": "string", "description": "JavaScript to evaluate in the page" },
                     "profile": profile,
                     "await_promise": { "type": "boolean", "description": "Await a returned Promise before returning (default: false)" },
-                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_INTERACT_TIMEOUT_MS, "description": "Optional evaluation timeout in ms (default: 30000 when await_promise is true)" }
+                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_INTERACT_TIMEOUT_MS, "description": "Optional evaluation timeout in ms (default: 30000 when await_promise is true)" },
+                    "frame": tools_frames::frame_param_schema()
                 },
                 "required": ["js"]
             }
         }),
+        tools_frames::list_frames_tool_schema(&url, &profile),
         json!({
             "name": "check_protection",
             "description": "Render a URL and report whether it is behind an anti-bot wall and whether a real render got through. Returns the verdict (pass / thin-shell / edge-block / sensor-fail / challenge-incomplete), whether it is a challenge, and the rendered byte size.",
@@ -208,6 +211,9 @@ pub(crate) fn handle_tool_call(engine: &EngineHandle, id: Value, params: &Value)
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or(Value::Null);
 
+    if let Some(resp) = tools_frames::handle_frame_tool(engine, id.clone(), name, &args) {
+        return resp;
+    }
     if let Some(resp) = tools_interact::handle_interact_tool(engine, id.clone(), name, &args) {
         return resp;
     }
@@ -272,12 +278,18 @@ pub(crate) fn handle_tool_call(engine: &EngineHandle, id: Value, params: &Value)
                     }
                 },
             };
+            let frame = match tools_frames::parse_optional_frame_target(&args) {
+                Ok(f) => f,
+                Err(msg) => return tool_err(id, msg),
+            };
             if let Some(target_url) = url
                 && let Err(e) = engine.navigate(target_url, profile, 5)
             {
                 return tool_err(id, format!("navigation failed: {e}"));
             }
-            let res = if await_promise || timeout.is_some() {
+            let res = if let Some(target) = frame {
+                engine.frame_evaluate(target, js, await_promise, timeout)
+            } else if await_promise || timeout.is_some() {
                 engine.evaluate_with_options(js, await_promise, timeout)
             } else {
                 engine.evaluate(js)
@@ -286,6 +298,9 @@ pub(crate) fn handle_tool_call(engine: &EngineHandle, id: Value, params: &Value)
                 Ok(r) => tool_text(id, r),
                 Err(HostError::EvaluateTimeout(msg)) => {
                     tool_err(id, format!("evaluate_timeout: {msg}"))
+                }
+                Err(HostError::FrameNotFound(msg)) => {
+                    tool_err(id, format!("frame_not_found: {msg}"))
                 }
                 Err(e) => tool_err(id, format!("evaluate failed: {e}")),
             }

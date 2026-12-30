@@ -14,10 +14,11 @@
 
 use crate::AppState;
 use crate::error::{ApiError, ApiJson, ApiQuery};
+use crate::routes::frames::validate_frame_target;
 use axum::Json;
 use axum::extract::{Path, State};
 use chromia::host::{
-    CapturedDownload, DownloadQuery, InputFilePayload, MAX_INTERACT_TIMEOUT_MS,
+    CapturedDownload, DownloadQuery, FrameTarget, InputFilePayload, MAX_INTERACT_TIMEOUT_MS,
     MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_FILES, MAX_UPLOAD_TOTAL_BYTES,
     MAX_WAIT_FOR_DOWNLOAD_TIMEOUT_MS, SetInputFilesOptions, SetInputFilesResult, UrlPattern,
     WaitForDownloadOptions,
@@ -56,6 +57,8 @@ pub struct RestSetInputFilesRequest {
     pub files: Vec<RestInputFilePayload>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub frame: Option<FrameTarget>,
 }
 
 /// Query string parameters for `GET /api/v1/instances/{id}/downloads`.
@@ -258,30 +261,52 @@ pub(crate) fn validate_wait_for_download_options(
 // ============================================================================
 
 /// Shared implementation for setting `<input type="file">` files on an
-/// instance's active tab.
+/// instance's active tab (optionally inside a targeted `iframe`).
 pub async fn set_input_files_instance_impl(
     state: &AppState,
     id: &str,
-    req: RestSetInputFilesRequest,
+    mut req: RestSetInputFilesRequest,
 ) -> Result<SetInputFilesResult, ApiError> {
+    let frame = req.frame.take();
     let opts = validate_rest_set_input_files(req)?;
-    let res = state.instances.set_input_files(id, opts).await?;
+    let frame = frame.as_ref().map(validate_frame_target).transpose()?;
+    let res = match frame {
+        Some(target) => {
+            state
+                .instances
+                .frame_set_input_files(id, target, opts)
+                .await?
+        }
+        None => state.instances.set_input_files(id, opts).await?,
+    };
     Ok(res)
 }
 
 /// Shared implementation for setting `<input type="file">` files inside a
-/// specific tab.
+/// specific tab (optionally inside a targeted `iframe`).
 pub async fn set_input_files_tab_impl(
     state: &AppState,
     instance_id: &str,
     tab_id: &str,
-    req: RestSetInputFilesRequest,
+    mut req: RestSetInputFilesRequest,
 ) -> Result<SetInputFilesResult, ApiError> {
+    let frame = req.frame.take();
     let opts = validate_rest_set_input_files(req)?;
-    let res = state
-        .instances
-        .tab_set_input_files(instance_id, tab_id, opts)
-        .await?;
+    let frame = frame.as_ref().map(validate_frame_target).transpose()?;
+    let res = match frame {
+        Some(target) => {
+            state
+                .instances
+                .tab_frame_set_input_files(instance_id, tab_id, target, opts)
+                .await?
+        }
+        None => {
+            state
+                .instances
+                .tab_set_input_files(instance_id, tab_id, opts)
+                .await?
+        }
+    };
     Ok(res)
 }
 

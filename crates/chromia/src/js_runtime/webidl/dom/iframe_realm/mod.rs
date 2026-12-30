@@ -13,6 +13,7 @@
 //!   [`reset_for_reuse`], allowing V8 GC to reclaim detached and cyclic iframe
 //!   graphs cleanly.
 
+pub(crate) mod frame_bridge;
 mod mirror_msg;
 mod realm_init;
 
@@ -28,11 +29,12 @@ use crate::js_runtime::webidl::builder::{
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
-const PRIV_IFRAME_CW: &str = "__bo_iframe_cw__";
-const PRIV_IFRAME_CD: &str = "__bo_iframe_cd__";
-const PRIV_IFRAME_ANCHOR: &str = "__bo_iframe_anchor__";
+pub(super) const PRIV_IFRAME_CW: &str = "__bo_iframe_cw__";
+pub(super) const PRIV_IFRAME_CD: &str = "__bo_iframe_cd__";
+pub(super) const PRIV_IFRAME_ANCHOR: &str = "__bo_iframe_anchor__";
 const PRIV_IFRAME_SRCDOC_PROC: &str = "__bo_iframe_srcdoc_proc__";
-const PRIV_IFRAME_IS_XO: &str = "__bo_iframe_is_xo__";
+pub(super) const PRIV_IFRAME_LOADED_SRC: &str = "__bo_iframe_loaded_src__";
+pub(super) const PRIV_IFRAME_IS_XO: &str = "__bo_iframe_is_xo__";
 const PRIV_WIN_FRAMES: &str = "__bo_win_frames__";
 
 // ---------------------------------------------------------------------------
@@ -287,6 +289,7 @@ fn clear_iframe_realm_slots(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::O
     delete_private(scope, iframe_el, PRIV_IFRAME_ANCHOR);
     delete_private(scope, iframe_el, PRIV_IFRAME_IS_XO);
     delete_private(scope, iframe_el, PRIV_IFRAME_SRCDOC_PROC);
+    delete_private(scope, iframe_el, PRIV_IFRAME_LOADED_SRC);
 }
 
 /// Read `iframe.srcdoc` from the underlying DOM attribute.
@@ -360,6 +363,16 @@ pub(crate) fn get_iframe_content_window<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     iframe_el: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
+    get_iframe_content_window_with_html(scope, iframe_el, None)
+}
+
+/// Materialize (or return) `iframe_el`'s `contentWindow`, optionally supplying
+/// pre-fetched HTML for a same-origin `src` iframe to avoid duplicate fetches.
+pub(super) fn get_iframe_content_window_with_html<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    iframe_el: v8::Local<'s, v8::Object>,
+    preloaded_html: Option<&str>,
+) -> Option<v8::Local<'s, v8::Value>> {
     let parent_win = owner_window_of(scope, iframe_el);
     let src_class = classify_iframe_src(scope, parent_win, iframe_el);
 
@@ -375,6 +388,7 @@ pub(crate) fn get_iframe_content_window<'s>(
                 set_private(scope, iframe_el, PRIV_IFRAME_CD, v8::null(scope).into());
                 delete_private(scope, iframe_el, PRIV_IFRAME_ANCHOR);
                 delete_private(scope, iframe_el, PRIV_IFRAME_SRCDOC_PROC);
+                delete_private(scope, iframe_el, PRIV_IFRAME_LOADED_SRC);
                 set_private(
                     scope,
                     iframe_el,
@@ -385,9 +399,19 @@ pub(crate) fn get_iframe_content_window<'s>(
             }
             return Some(existing_cw);
         }
-        if was_xo {
-            // Transitioned from cross-origin back to same-origin / about:blank / srcdoc:
-            // drop stale cross-origin proxy slots and materialize a fresh realm below.
+        let src_changed = match &src_class {
+            IframeSrcClass::SameOriginUrl(cur_url) => {
+                let loaded = get_private(scope, iframe_el, PRIV_IFRAME_LOADED_SRC)
+                    .filter(|v| v.is_string())
+                    .map(|v| v.to_rust_string_lossy(scope))
+                    .unwrap_or_default();
+                loaded != cur_url.as_str()
+            }
+            _ => false,
+        };
+        if was_xo || src_changed {
+            // Transitioned from cross-origin or mutated same-origin `src`:
+            // drop stale realm slots and materialize a fresh realm below.
             clear_iframe_realm_slots(scope, iframe_el);
         } else {
             let cur_srcdoc = get_iframe_srcdoc(scope, iframe_el);
@@ -421,12 +445,13 @@ pub(crate) fn get_iframe_content_window<'s>(
         _ => None,
     };
 
-    let (cw, doc, anchor) = realm_init::create_same_origin_realm(
+    let (cw, doc, anchor) = realm_init::create_same_origin_realm_with_html(
         scope,
         parent_win,
         iframe_el,
         &initial_srcdoc,
         same_origin_src,
+        preloaded_html,
     )?;
 
     set_private(scope, iframe_el, PRIV_IFRAME_CW, cw.into());
@@ -440,6 +465,9 @@ pub(crate) fn get_iframe_content_window<'s>(
     );
     if let Some(s) = v8_str(scope, &initial_srcdoc) {
         set_private(scope, iframe_el, PRIV_IFRAME_SRCDOC_PROC, s.into());
+    }
+    if let Some(s) = v8_str(scope, same_origin_src.unwrap_or("")) {
+        set_private(scope, iframe_el, PRIV_IFRAME_LOADED_SRC, s.into());
     }
     if is_iframe_connected(scope, iframe_el) {
         register_single_frame_on_window(scope, parent_win, iframe_el);

@@ -409,7 +409,7 @@ impl Page {
     }
 }
 
-fn inject_files_in_scope(
+pub(crate) fn inject_files_in_scope(
     scope: &mut v8::PinScope,
     selector: &str,
     decoded: Vec<DecodedInputFile>,

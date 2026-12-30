@@ -15,7 +15,7 @@ import os
 from types import TracebackType
 from typing import Any, Callable, Dict, List, Optional, Sequence, Type, TypeVar, Union
 
-from ._native import Browser, ChromiaError, Page, Profile, Tab, TabInfo
+from ._native import Browser, ChromiaError, Frame, FrameInfo, Page, Profile, Tab, TabInfo
 
 InputFileSpec = Union[str, os.PathLike, Dict[str, Any]]
 InputFilesArg = Union[InputFileSpec, Sequence[InputFileSpec]]
@@ -149,7 +149,50 @@ class _AsyncDomMixin:
         return await _run(target.set_input_files, selector, files, timeout_ms=timeout_ms)
 
 
-class AsyncPage(_AsyncDomMixin):
+class AsyncFrame(_AsyncDomMixin):
+    """Async wrapper over a `Frame` locator targeting an `<iframe>`."""
+
+    def __init__(self, native: Frame) -> None:
+        self._native = native
+
+    async def _dom_target(self) -> Frame:
+        return self._native
+
+    def __repr__(self) -> str:
+        return f"AsyncFrame({self._native!r})"
+
+
+class _AsyncFrameHostMixin(_AsyncDomMixin):
+    """Shared async iframe enumeration and locator methods."""
+
+    async def frames(self) -> List[FrameInfo]:
+        return await _run((await self._dom_target()).frames)
+
+    async def frame(
+        self,
+        *,
+        selector: Optional[str] = None,
+        selector_chain: Optional[Sequence[str]] = None,
+        name: Optional[str] = None,
+        url_substring: Optional[str] = None,
+        frame_id: Optional[str] = None,
+        index: Optional[int] = None,
+    ) -> AsyncFrame:
+        target = await self._dom_target()
+        chain = list(selector_chain) if selector_chain is not None else None
+        native = await _run(
+            target.frame,
+            selector=selector,
+            selector_chain=chain,
+            name=name,
+            url_substring=url_substring,
+            frame_id=frame_id,
+            index=index,
+        )
+        return AsyncFrame(native)
+
+
+class AsyncPage(_AsyncFrameHostMixin):
     """Async wrapper over a rendered `Page` bound to a live tab."""
 
     def __init__(self, native: Page) -> None:
@@ -190,7 +233,7 @@ class AsyncPage(_AsyncDomMixin):
         return f"AsyncPage({self._native!r})"
 
 
-class AsyncTab(_AsyncDomMixin):
+class AsyncTab(_AsyncFrameHostMixin):
     """Async wrapper over a single `Tab` inside an `AsyncBrowser`."""
 
     def __init__(self, native: Tab) -> None:
@@ -238,7 +281,7 @@ class AsyncTab(_AsyncDomMixin):
         return f"AsyncTab({self._native!r})"
 
 
-class AsyncBrowser(_AsyncDomMixin):
+class AsyncBrowser(_AsyncFrameHostMixin):
     """Asyncio-native stealth browser supporting `async with AsyncBrowser(...) as b:`."""
 
     def __init__(

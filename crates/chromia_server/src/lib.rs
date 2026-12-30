@@ -14,6 +14,7 @@ pub mod routes;
 pub mod types;
 pub mod ws;
 mod ws_files;
+mod ws_frames;
 mod ws_interact;
 mod ws_network;
 
@@ -184,6 +185,10 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::wait_for_download),
         )
         .route(
+            "/api/v1/instances/{id}/frames",
+            get(routes::list_frames_instance),
+        )
+        .route(
             "/api/v1/instances/{id}/network/rules",
             get(routes::get_network_rules).put(routes::set_network_rules),
         )
@@ -285,6 +290,10 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::set_input_files_tab).layer(DefaultBodyLimit::max(
                 routes::MAX_SET_INPUT_FILES_HTTP_BODY_BYTES,
             )),
+        )
+        .route(
+            "/api/v1/instances/{id}/tabs/{tab_id}/frames",
+            get(routes::list_frames_tab),
         );
 
     #[cfg(feature = "debug")]

@@ -2,6 +2,7 @@
 //! (`click`, `type`, `scroll`, `wait_for`) backed by `EngineHandle`'s persistent
 //! browser page and native Rust Σ-Λ humanize engine.
 
+use crate::tools_frames::{frame_param_schema, parse_optional_frame_target};
 use crate::{profile_from_name, tool_err, tool_text};
 use chromia::host::{
     ClickOptions, EngineHandle, HostError, MAX_INTERACT_TIMEOUT_MS, MAX_TYPE_TEXT_LEN, MouseButton,
@@ -26,7 +27,8 @@ pub(crate) fn interact_tool_schemas(url: &Value, profile: &Value) -> Vec<Value> 
                     "button": { "type": "string", "enum": ["left", "middle", "right"], "description": "Mouse button (default: left)" },
                     "click_count": { "type": "integer", "minimum": 1, "maximum": 3, "description": "Number of clicks (1 for click, 2 for dblclick, 3 for triple-click)" },
                     "humanize": { "type": "boolean", "description": "Use human-like Sigma-Lognormal mouse motion (default: true)" },
-                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_INTERACT_TIMEOUT_MS, "description": "Optional ms to wait for selector before clicking" }
+                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_INTERACT_TIMEOUT_MS, "description": "Optional ms to wait for selector before clicking" },
+                    "frame": frame_param_schema()
                 },
                 "required": ["selector"]
             }
@@ -45,7 +47,8 @@ pub(crate) fn interact_tool_schemas(url: &Value, profile: &Value) -> Vec<Value> 
                     "press_enter": { "type": "boolean", "description": "Press Enter and submit enclosing form if applicable (default: false)" },
                     "humanize": { "type": "boolean", "description": "Use human-like keystroke timing (default: true)" },
                     "wpm": { "type": "number", "description": "Optional typing speed in words per minute (15..=240)" },
-                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_INTERACT_TIMEOUT_MS, "description": "Optional ms to wait for selector before typing" }
+                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_INTERACT_TIMEOUT_MS, "description": "Optional ms to wait for selector before typing" },
+                    "frame": frame_param_schema()
                 },
                 "required": ["selector", "text"]
             }
@@ -63,7 +66,8 @@ pub(crate) fn interact_tool_schemas(url: &Value, profile: &Value) -> Vec<Value> 
                     "delta_y": { "type": "number", "description": "Vertical scroll delta in pixels" },
                     "to_top": { "type": "boolean", "description": "Scroll to the top of the target" },
                     "to_bottom": { "type": "boolean", "description": "Scroll to the bottom of the target" },
-                    "humanize": { "type": "boolean", "description": "Use multi-step inertia-curved scroll events (default: true)" }
+                    "humanize": { "type": "boolean", "description": "Use multi-step inertia-curved scroll events (default: true)" },
+                    "frame": frame_param_schema()
                 }
             }
         }),
@@ -79,7 +83,8 @@ pub(crate) fn interact_tool_schemas(url: &Value, profile: &Value) -> Vec<Value> 
                     "function": { "type": "string", "description": "JS expression or zero-arg function polled until truthy" },
                     "network_idle_ms": { "type": "integer", "minimum": 1, "maximum": 30000, "description": "Network quiet window in ms" },
                     "network_idle_max_inflight": { "type": "integer", "minimum": 0, "description": "Optional max tolerated short-lived non-SSE fetches during network idle (default: 0)" },
-                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_INTERACT_TIMEOUT_MS, "description": "Wait timeout in ms (default: 15000)" }
+                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_INTERACT_TIMEOUT_MS, "description": "Wait timeout in ms (default: 15000)" },
+                    "frame": frame_param_schema()
                 }
             }
         }),
@@ -89,6 +94,7 @@ pub(crate) fn interact_tool_schemas(url: &Value, profile: &Value) -> Vec<Value> 
 pub(crate) fn format_host_err(action: &str, err: HostError) -> String {
     match err {
         HostError::ElementNotFound(msg) => format!("element_not_found: {msg}"),
+        HostError::FrameNotFound(msg) => format!("frame_not_found: {msg}"),
         HostError::WaitTimeout(msg) => format!("wait_timeout: {msg}"),
         HostError::EvaluateTimeout(msg) => format!("evaluate_timeout: {msg}"),
         HostError::Timeout(msg) => format!("navigation_timeout: {msg}"),
@@ -221,6 +227,10 @@ fn handle_click(engine: &EngineHandle, id: Value, args: &Value) -> Value {
         Ok(v) => v,
         Err(msg) => return tool_err(id, msg),
     };
+    let frame = match parse_optional_frame_target(args) {
+        Ok(v) => v,
+        Err(msg) => return tool_err(id, msg),
+    };
     if let Err(msg) = maybe_navigate(engine, args) {
         return tool_err(id, msg);
     }
@@ -231,7 +241,11 @@ fn handle_click(engine: &EngineHandle, id: Value, args: &Value) -> Value {
         humanize,
         timeout_ms,
     };
-    match engine.click(opts) {
+    let res = match frame {
+        Some(target) => engine.frame_click(target, opts),
+        None => engine.click(opts),
+    };
+    match res {
         Ok(res) => tool_text(id, json!(res).to_string()),
         Err(e) => tool_err(id, format_host_err("click", e)),
     }
@@ -278,6 +292,10 @@ fn handle_type(engine: &EngineHandle, id: Value, args: &Value) -> Value {
         Ok(v) => v,
         Err(msg) => return tool_err(id, msg),
     };
+    let frame = match parse_optional_frame_target(args) {
+        Ok(v) => v,
+        Err(msg) => return tool_err(id, msg),
+    };
     if let Err(msg) = maybe_navigate(engine, args) {
         return tool_err(id, msg);
     }
@@ -290,7 +308,11 @@ fn handle_type(engine: &EngineHandle, id: Value, args: &Value) -> Value {
         wpm,
         timeout_ms,
     };
-    match engine.type_text(opts) {
+    let res = match frame {
+        Some(target) => engine.frame_type_text(target, opts),
+        None => engine.type_text(opts),
+    };
+    match res {
         Ok(res) => tool_text(id, json!(res).to_string()),
         Err(e) => tool_err(id, format_host_err("type", e)),
     }
@@ -324,6 +346,10 @@ fn handle_scroll(engine: &EngineHandle, id: Value, args: &Value) -> Value {
     if to_top && to_bottom {
         return tool_err(id, "cannot specify both to_top and to_bottom".into());
     }
+    let frame = match parse_optional_frame_target(args) {
+        Ok(v) => v,
+        Err(msg) => return tool_err(id, msg),
+    };
     if let Err(msg) = maybe_navigate(engine, args) {
         return tool_err(id, msg);
     }
@@ -335,7 +361,11 @@ fn handle_scroll(engine: &EngineHandle, id: Value, args: &Value) -> Value {
         to_bottom,
         humanize,
     };
-    match engine.scroll(opts) {
+    let res = match frame {
+        Some(target) => engine.frame_scroll(target, opts),
+        None => engine.scroll(opts),
+    };
+    match res {
         Ok(res) => tool_text(id, json!(res).to_string()),
         Err(e) => tool_err(id, format_host_err("scroll", e)),
     }
@@ -384,6 +414,10 @@ fn handle_wait_for(engine: &EngineHandle, id: Value, args: &Value) -> Value {
             "provide at least one of selector, function, or network_idle_ms".into(),
         );
     }
+    let frame = match parse_optional_frame_target(args) {
+        Ok(v) => v,
+        Err(msg) => return tool_err(id, msg),
+    };
     if let Err(msg) = maybe_navigate(engine, args) {
         return tool_err(id, msg);
     }
@@ -394,7 +428,11 @@ fn handle_wait_for(engine: &EngineHandle, id: Value, args: &Value) -> Value {
         network_idle_max_inflight,
         timeout_ms,
     };
-    match engine.wait_for(opts) {
+    let res = match frame {
+        Some(target) => engine.frame_wait_for(target, opts),
+        None => engine.wait_for(opts),
+    };
+    match res {
         Ok(res) => tool_text(id, json!(res).to_string()),
         Err(e) => tool_err(id, format_host_err("wait_for", e)),
     }

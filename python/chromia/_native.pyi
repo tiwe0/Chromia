@@ -14,6 +14,7 @@ class NavigationTimeoutError(ChromiaError): ...
 class EvaluateTimeoutError(ChromiaError): ...
 class WaitTimeoutError(ChromiaError): ...
 class ElementNotFoundError(ChromiaError): ...
+class FrameNotFoundError(ChromiaError): ...
 class TabNotFoundError(ChromiaError): ...
 
 class Profile:
@@ -87,6 +88,127 @@ class TabInfo:
     @property
     def created_at(self) -> str: ...
     def to_dict(self) -> Dict[str, Any]: ...
+    def __repr__(self) -> str: ...
+
+class FrameInfo:
+    """Metadata snapshot for an active `<iframe>` on a page."""
+
+    @property
+    def frame_id(self) -> str: ...
+    @property
+    def index(self) -> int: ...
+    @property
+    def name(self) -> Optional[str]: ...
+    @property
+    def id_attr(self) -> Optional[str]: ...
+    @property
+    def url(self) -> str: ...
+    @property
+    def src(self) -> Optional[str]: ...
+    @property
+    def same_origin(self) -> bool: ...
+    @property
+    def parent_frame_id(self) -> Optional[str]: ...
+    @property
+    def element_count(self) -> int: ...
+    @property
+    def rect(self) -> Dict[str, float]: ...
+    def to_dict(self) -> Dict[str, Any]: ...
+    def __repr__(self) -> str: ...
+
+class Frame:
+    """Locator targeting a same-origin, nested, srcdoc, or cross-origin `<iframe>`."""
+
+    def evaluate(
+        self,
+        js: str,
+        *,
+        await_promise: bool = False,
+        timeout_ms: Optional[int] = None,
+    ) -> str: ...
+    def query_text(self, selector: str) -> Optional[str]: ...
+    def click(
+        self,
+        selector: str,
+        *,
+        button: str = "left",
+        click_count: int = 1,
+        humanize: bool = True,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+    def type_text(
+        self,
+        selector: str,
+        text: str,
+        *,
+        clear: bool = False,
+        press_enter: bool = False,
+        humanize: bool = True,
+        wpm: Optional[float] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+    def type(
+        self,
+        selector: str,
+        text: str,
+        *,
+        clear: bool = False,
+        press_enter: bool = False,
+        humanize: bool = True,
+        wpm: Optional[float] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+    def scroll(
+        self,
+        *,
+        selector: Optional[str] = None,
+        delta_x: float = 0.0,
+        delta_y: float = 0.0,
+        to_top: bool = False,
+        to_bottom: bool = False,
+        humanize: bool = True,
+    ) -> Dict[str, Any]: ...
+    def wait_for(
+        self,
+        *,
+        selector: Optional[str] = None,
+        function: Optional[str] = None,
+        network_idle_ms: Optional[int] = None,
+        network_idle_max_inflight: Optional[int] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+    def hover(
+        self, selector: str, *, humanize: bool = True, timeout_ms: Optional[int] = None
+    ) -> Dict[str, Any]: ...
+    def press(
+        self,
+        key: str,
+        *,
+        selector: Optional[str] = None,
+        modifiers: Optional[Sequence[str]] = None,
+        repeat: int = 1,
+        humanize: bool = True,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+    def select_option(
+        self,
+        selector: str,
+        *,
+        value: Optional[str] = None,
+        values: Optional[Sequence[str]] = None,
+        label: Optional[str] = None,
+        labels: Optional[Sequence[str]] = None,
+        index: Optional[int] = None,
+        indices: Optional[Sequence[int]] = None,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
+    def set_input_files(
+        self,
+        selector: str,
+        files: InputFilesArg,
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Dict[str, Any]: ...
     def __repr__(self) -> str: ...
 
 class Page:
@@ -196,6 +318,17 @@ class Page:
         *,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]: ...
+    def frames(self) -> List[FrameInfo]: ...
+    def frame(
+        self,
+        *,
+        selector: Optional[str] = None,
+        selector_chain: Optional[Sequence[str]] = None,
+        name: Optional[str] = None,
+        url_substring: Optional[str] = None,
+        frame_id: Optional[str] = None,
+        index: Optional[int] = None,
+    ) -> Frame: ...
     def __repr__(self) -> str: ...
 
 class Tab:
@@ -306,6 +439,17 @@ class Tab:
         *,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]: ...
+    def frames(self) -> List[FrameInfo]: ...
+    def frame(
+        self,
+        *,
+        selector: Optional[str] = None,
+        selector_chain: Optional[Sequence[str]] = None,
+        name: Optional[str] = None,
+        url_substring: Optional[str] = None,
+        frame_id: Optional[str] = None,
+        index: Optional[int] = None,
+    ) -> Frame: ...
     def activate(self) -> TabInfo: ...
     def close(self) -> None: ...
     def __repr__(self) -> str: ...
@@ -427,6 +571,17 @@ class Browser:
         *,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]: ...
+    def frames(self) -> List[FrameInfo]: ...
+    def frame(
+        self,
+        *,
+        selector: Optional[str] = None,
+        selector_chain: Optional[Sequence[str]] = None,
+        name: Optional[str] = None,
+        url_substring: Optional[str] = None,
+        frame_id: Optional[str] = None,
+        index: Optional[int] = None,
+    ) -> Frame: ...
     def new_tab(
         self,
         url: Optional[str] = None,

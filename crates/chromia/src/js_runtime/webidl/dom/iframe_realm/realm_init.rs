@@ -9,7 +9,7 @@
 //!   installed natively via `webidl::install_in_current_context(cs)` from the
 //!   isolate's shared `WebIdlStore` templates.
 
-use super::super::arena_ops::{get_attr, with_dom};
+use super::super::arena_ops::{get_attr, has_attr, with_dom};
 use super::super::document::iframe_doc::{
     create_iframe_document_in_current_context, install_window_document_accessor,
     set_iframe_document_html,
@@ -232,23 +232,32 @@ fn set_enum_prop(
 }
 
 /// Create and initialize a full native child `v8::Context` for a same-origin
-/// `<iframe>` element. Returns `(child_global, child_document, anchor)` with
-/// ZERO `v8::Global<v8::Context>` or per-iframe `v8::Global<v8::Object>` roots.
-pub(super) fn create_same_origin_realm<'s>(
+/// `<iframe>` element, optionally reusing `preloaded_html` for a same-origin
+/// `src` iframe so Wave IV enumeration and async targeting never issue
+/// duplicate synchronous HTTP fetches.
+///
+/// Returns `(child_global, child_document, anchor)` with ZERO
+/// `v8::Global<v8::Context>` or per-iframe `v8::Global<v8::Object>` roots.
+pub(super) fn create_same_origin_realm_with_html<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     parent_win: v8::Local<'s, v8::Object>,
     iframe_el: v8::Local<'s, v8::Object>,
     initial_srcdoc: &str,
     same_origin_src: Option<&str>,
+    preloaded_html: Option<&str>,
 ) -> Option<(
     v8::Local<'s, v8::Object>,
     v8::Local<'s, v8::Object>,
     v8::Local<'s, v8::Object>,
 )> {
     let snap = capture_parent_snapshot(scope, parent_win);
-    let iframe_name = try_node_id(scope, iframe_el.into())
+    let iframe_node_id = try_node_id(scope, iframe_el.into());
+    let iframe_name = iframe_node_id
         .and_then(|id| with_dom(scope, |dom| get_attr(dom, id, "name")).flatten())
         .unwrap_or_default();
+    let has_srcdoc_attr = iframe_node_id
+        .and_then(|id| with_dom(scope, |dom| has_attr(dom, id, "srcdoc")))
+        .unwrap_or(false);
 
     let child_ctx = v8::Context::new(scope, v8::ContextOptions::default());
     let parent_tok = scope.get_current_context().get_security_token(scope);
@@ -318,7 +327,11 @@ pub(super) fn create_same_origin_realm<'s>(
         install_bidirectional_post_message(cs, child_global, snap.parent_win);
 
         // 5. Native child-realm `Location` & `HTMLDocument`.
-        let initial_url = same_origin_src.unwrap_or("about:blank");
+        let initial_url = same_origin_src.unwrap_or(if has_srcdoc_attr {
+            "about:srcdoc"
+        } else {
+            "about:blank"
+        });
         navigation::set_context_location_url(cs, initial_url);
 
         let iframe_doc =
@@ -332,12 +345,19 @@ pub(super) fn create_same_origin_realm<'s>(
             eval_html_scripts_in_child(cs, initial_srcdoc, None);
         }
 
-        // 6. Same-origin `src` fetch, DOM population, and script execution.
+        // 6. Same-origin `src` fetch (or preloaded HTML), DOM population, and script execution.
         if let Some(src_url) = same_origin_src {
-            let doc_html = spa_loader::sync_fetch_text(cs, src_url, &snap.parent_href);
+            let owned_html;
+            let doc_html = match preloaded_html {
+                Some(pre) => pre,
+                None => {
+                    owned_html = spa_loader::sync_fetch_text(cs, src_url, &snap.parent_href);
+                    owned_html.as_str()
+                }
+            };
             if !doc_html.is_empty() && doc_html.len() < 5_000_000 {
-                set_iframe_document_html(cs, iframe_doc, &doc_html);
-                eval_html_scripts_in_child(cs, &doc_html, Some(src_url));
+                set_iframe_document_html(cs, iframe_doc, doc_html);
+                eval_html_scripts_in_child(cs, doc_html, Some(src_url));
             }
         }
 

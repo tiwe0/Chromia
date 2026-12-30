@@ -198,6 +198,9 @@ impl From<HostError> for ApiError {
             HostError::ElementNotFound(msg) => {
                 Self::not_found("element_not_found", redact_proxy_urls_in_text(&msg))
             }
+            HostError::FrameNotFound(msg) => {
+                Self::not_found("frame_not_found", redact_proxy_urls_in_text(&msg))
+            }
             HostError::WaitTimeout(msg) => {
                 Self::gateway_timeout("wait_timeout", redact_proxy_urls_in_text(&msg))
             }
@@ -424,6 +427,12 @@ mod tests {
         ));
         assert_eq!(not_found_err.status(), StatusCode::NOT_FOUND);
         assert_eq!(not_found_err.code(), "element_not_found");
+
+        let frame_not_found = ApiError::from(HostError::FrameNotFound(
+            "frame not found matching name='missing'".to_string(),
+        ));
+        assert_eq!(frame_not_found.status(), StatusCode::NOT_FOUND);
+        assert_eq!(frame_not_found.code(), "frame_not_found");
 
         let wait_err = ApiError::from(HostError::WaitTimeout(
             "wait_for timed out after 500ms".to_string(),

@@ -13,6 +13,7 @@ use crate::host::{HostError, PageSnapshot};
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
 use crate::page_files::{SetInputFilesOptions, SetInputFilesResult};
+use crate::page_frames::{FrameInfo, FrameTarget};
 use crate::page_interact::{
     ClickOptions, ClickResult, HoverOptions, HoverResult, PressOptions, PressResult, ScrollOptions,
     ScrollResult, SelectOptionOptions, SelectOptionResult, TypeOptions, TypeResult, WaitForOptions,
@@ -118,6 +119,61 @@ pub(super) enum TabCmd {
         reply: oneshot::Sender<Result<SelectOptionResult, HostError>>,
     },
     SetInputFiles {
+        opts: SetInputFilesOptions,
+        reply: oneshot::Sender<Result<SetInputFilesResult, HostError>>,
+    },
+    ListFrames {
+        reply: oneshot::Sender<Result<Vec<FrameInfo>, HostError>>,
+    },
+    FrameEvaluate {
+        target: FrameTarget,
+        js: String,
+        await_promise: bool,
+        timeout: Option<Duration>,
+        reply: oneshot::Sender<Result<String, HostError>>,
+    },
+    FrameQueryText {
+        target: FrameTarget,
+        selector: String,
+        reply: oneshot::Sender<Result<Option<String>, HostError>>,
+    },
+    FrameClick {
+        target: FrameTarget,
+        opts: ClickOptions,
+        reply: oneshot::Sender<Result<ClickResult, HostError>>,
+    },
+    FrameTypeText {
+        target: FrameTarget,
+        opts: TypeOptions,
+        reply: oneshot::Sender<Result<TypeResult, HostError>>,
+    },
+    FrameScroll {
+        target: FrameTarget,
+        opts: ScrollOptions,
+        reply: oneshot::Sender<Result<ScrollResult, HostError>>,
+    },
+    FrameWaitFor {
+        target: FrameTarget,
+        opts: WaitForOptions,
+        reply: oneshot::Sender<Result<WaitForResult, HostError>>,
+    },
+    FrameHover {
+        target: FrameTarget,
+        opts: HoverOptions,
+        reply: oneshot::Sender<Result<HoverResult, HostError>>,
+    },
+    FramePress {
+        target: FrameTarget,
+        opts: PressOptions,
+        reply: oneshot::Sender<Result<PressResult, HostError>>,
+    },
+    FrameSelectOption {
+        target: FrameTarget,
+        opts: SelectOptionOptions,
+        reply: oneshot::Sender<Result<SelectOptionResult, HostError>>,
+    },
+    FrameSetInputFiles {
+        target: FrameTarget,
         opts: SetInputFilesOptions,
         reply: oneshot::Sender<Result<SetInputFilesResult, HostError>>,
     },
@@ -380,6 +436,202 @@ impl TabHandle {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(TabCmd::SetInputFiles { opts, reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Enumerate all active iframes (same-origin & cross-origin) on this tab's live page.
+    pub async fn list_frames(&self) -> Result<Vec<FrameInfo>, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::ListFrames { reply })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Evaluate JavaScript inside a targeted iframe on this tab's live page.
+    pub async fn frame_evaluate(&self, target: FrameTarget, js: &str) -> Result<String, HostError> {
+        self.frame_evaluate_with_options(target, js, false, None)
+            .await
+    }
+
+    /// Evaluate JavaScript inside a targeted iframe with optional Promise
+    /// awaiting and optional wall-clock `timeout`.
+    pub async fn frame_evaluate_with_options(
+        &self,
+        target: FrameTarget,
+        js: &str,
+        await_promise: bool,
+        timeout: Option<Duration>,
+    ) -> Result<String, HostError> {
+        if timeout == Some(Duration::ZERO) {
+            return Err(HostError::InvalidConfig(
+                "evaluate timeout must be greater than zero".into(),
+            ));
+        }
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::FrameEvaluate {
+                target,
+                js: js.to_string(),
+                await_promise,
+                timeout,
+                reply,
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Query `document.querySelector(selector)?.textContent` inside a targeted iframe.
+    pub async fn frame_query_text(
+        &self,
+        target: FrameTarget,
+        selector: &str,
+    ) -> Result<Option<String>, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::FrameQueryText {
+                target,
+                selector: selector.to_string(),
+                reply,
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Click an element inside a targeted iframe on this tab's live page.
+    pub async fn frame_click(
+        &self,
+        target: FrameTarget,
+        opts: ClickOptions,
+    ) -> Result<ClickResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::FrameClick {
+                target,
+                opts,
+                reply,
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Type text into an element inside a targeted iframe on this tab's live page.
+    pub async fn frame_type_text(
+        &self,
+        target: FrameTarget,
+        opts: TypeOptions,
+    ) -> Result<TypeResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::FrameTypeText {
+                target,
+                opts,
+                reply,
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Scroll a targeted iframe's window or container element on this tab's live page.
+    pub async fn frame_scroll(
+        &self,
+        target: FrameTarget,
+        opts: ScrollOptions,
+    ) -> Result<ScrollResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::FrameScroll {
+                target,
+                opts,
+                reply,
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Wait for a selector, JS predicate, and/or network idle inside a targeted iframe.
+    pub async fn frame_wait_for(
+        &self,
+        target: FrameTarget,
+        opts: WaitForOptions,
+    ) -> Result<WaitForResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::FrameWaitFor {
+                target,
+                opts,
+                reply,
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Hover an element inside a targeted iframe on this tab's live page.
+    pub async fn frame_hover(
+        &self,
+        target: FrameTarget,
+        opts: HoverOptions,
+    ) -> Result<HoverResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::FrameHover {
+                target,
+                opts,
+                reply,
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Press a key or shortcut chord inside a targeted iframe on this tab's live page.
+    pub async fn frame_press(
+        &self,
+        target: FrameTarget,
+        opts: PressOptions,
+    ) -> Result<PressResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::FramePress {
+                target,
+                opts,
+                reply,
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Select `<option>`(s) inside a `<select>` in a targeted iframe on this tab's live page.
+    pub async fn frame_select_option(
+        &self,
+        target: FrameTarget,
+        opts: SelectOptionOptions,
+    ) -> Result<SelectOptionResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::FrameSelectOption {
+                target,
+                opts,
+                reply,
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.await.map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Inject native WebIDL `File` / `FileList` objects into an
+    /// `<input type="file">` inside a targeted iframe on this tab's live page.
+    pub async fn frame_set_input_files(
+        &self,
+        target: FrameTarget,
+        opts: SetInputFilesOptions,
+    ) -> Result<SetInputFilesResult, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(TabCmd::FrameSetInputFiles {
+                target,
+                opts,
+                reply,
+            })
             .map_err(|_| HostError::Disconnected)?;
         rx.await.map_err(|_| HostError::Disconnected)?
     }

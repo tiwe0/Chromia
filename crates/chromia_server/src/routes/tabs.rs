@@ -164,7 +164,8 @@ pub async fn navigate_tab_impl(
     Ok(NavigateResponse::from(snap))
 }
 
-/// Shared implementation for evaluating JavaScript inside a specific tab.
+/// Shared implementation for evaluating JavaScript inside a specific tab
+/// (optionally targeting a specific `<iframe>`).
 pub async fn evaluate_tab_impl(
     state: &AppState,
     instance_id: &str,
@@ -172,14 +173,39 @@ pub async fn evaluate_tab_impl(
     req: EvaluateRequest,
 ) -> Result<EvaluateResponse, ApiError> {
     let timeout = resolve_eval_timeout(req.timeout_ms, req.await_promise)?;
-    let result = state
-        .instances
-        .tab_evaluate_with_options(instance_id, tab_id, &req.script, req.await_promise, timeout)
-        .await?;
+    let result = match req.frame {
+        Some(target) => {
+            let norm = crate::routes::frames::validate_frame_target(&target)?;
+            state
+                .instances
+                .tab_frame_evaluate_with_options(
+                    instance_id,
+                    tab_id,
+                    norm,
+                    &req.script,
+                    req.await_promise,
+                    timeout,
+                )
+                .await?
+        }
+        None => {
+            state
+                .instances
+                .tab_evaluate_with_options(
+                    instance_id,
+                    tab_id,
+                    &req.script,
+                    req.await_promise,
+                    timeout,
+                )
+                .await?
+        }
+    };
     Ok(EvaluateResponse { result })
 }
 
-/// Shared implementation for querying a CSS selector inside a specific tab.
+/// Shared implementation for querying a CSS selector inside a specific tab
+/// (optionally targeting a specific `<iframe>`).
 pub async fn query_tab_impl(
     state: &AppState,
     instance_id: &str,
@@ -193,10 +219,21 @@ pub async fn query_tab_impl(
             "selector cannot be empty",
         ));
     }
-    let text = state
-        .instances
-        .tab_query_text(instance_id, tab_id, selector)
-        .await?;
+    let text = match req.frame {
+        Some(target) => {
+            let norm = crate::routes::frames::validate_frame_target(&target)?;
+            state
+                .instances
+                .tab_frame_query_text(instance_id, tab_id, norm, selector)
+                .await?
+        }
+        None => {
+            state
+                .instances
+                .tab_query_text(instance_id, tab_id, selector)
+                .await?
+        }
+    };
     Ok(QueryResponse { text })
 }
 

@@ -34,12 +34,16 @@ import pytest
 import chromia
 from chromia import (
     AsyncBrowser,
+    AsyncFrame,
     AsyncPage,
     AsyncTab,
     Browser,
     ChromiaError,
     ElementNotFoundError,
     EvaluateTimeoutError,
+    Frame,
+    FrameInfo,
+    FrameNotFoundError,
     NavigationTimeoutError,
     Page,
     Profile,
@@ -201,6 +205,33 @@ class _LocalFixtureServer:
                 elif path == "/slow":
                     time.sleep(1.0)
                     self._send(200, "text/html; charset=utf-8", b"<html><body>slow</body></html>")
+                elif path == "/frames-host":
+                    html = (
+                        "<!doctype html><html><head><title>Frames Host</title></head><body>"
+                        '<iframe id="same" name="sameBox" width="360" height="220" src="/frames-child"></iframe>'
+                        '<iframe id="inline" name="inlineBox" srcdoc="<!doctype html><html><body>'
+                        '<p id=sd>srcdoc-ok</p></body></html>"></iframe>'
+                        "</body></html>"
+                    ).encode("utf-8")
+                    self._send(200, "text/html; charset=utf-8", html)
+                elif path == "/frames-child":
+                    html = (
+                        "<!doctype html><html><head><style>body{height:1500px;margin:0;}</style></head><body>"
+                        '<input id="user" type="text" />'
+                        '<button id="submit" type="button">Login</button>'
+                        '<div id="status">idle</div>'
+                        "<script>"
+                        "document.getElementById('submit').addEventListener('click', () => {"
+                        "  setTimeout(() => {"
+                        "    const el = document.createElement('span');"
+                        "    el.id = 'logged-in';"
+                        "    el.textContent = 'welcome:' + document.getElementById('user').value;"
+                        "    document.getElementById('status').appendChild(el);"
+                        "  }, 25);"
+                        "});"
+                        "</script></body></html>"
+                    ).encode("utf-8")
+                    self._send(200, "text/html; charset=utf-8", html)
                 else:
                     self._send(404, "text/plain", b"not found")
 
@@ -253,12 +284,16 @@ def test_aligned_module_surface_and_exception_hierarchy():
     assert chromia.__version__ == "0.1.3"
     expected = {
         AsyncBrowser,
+        AsyncFrame,
         AsyncPage,
         AsyncTab,
         Browser,
         ChromiaError,
         ElementNotFoundError,
         EvaluateTimeoutError,
+        Frame,
+        FrameInfo,
+        FrameNotFoundError,
         NavigationTimeoutError,
         Page,
         Profile,
@@ -275,6 +310,7 @@ def test_aligned_module_surface_and_exception_hierarchy():
         EvaluateTimeoutError,
         WaitTimeoutError,
         ElementNotFoundError,
+        FrameNotFoundError,
         TabNotFoundError,
     ):
         assert issubclass(exc_cls, ChromiaError)

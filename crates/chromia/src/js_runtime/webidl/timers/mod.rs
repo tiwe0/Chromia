@@ -26,8 +26,8 @@ use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
 use super::builder::{
-    clear_global_private_map, get_or_create_global_private_map, get_private, get_prop, set_private,
-    throw_type_error, to_rust_string, v8_str,
+    clear_global_private_map, get_or_create_global_private_map, get_prop, throw_type_error,
+    to_rust_string, v8_str,
 };
 use super::store::WebIdlStore;
 use crate::js_runtime::extensions::timer_ext::{TimerInfo, TimerState};
@@ -153,52 +153,12 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
 }
 
 /// Capture `Deno.core.ops.op_timer_sleep` & `Deno.core.unrefOpPromise` into
-/// `v8::Private` slots on `globalThis` (or inherit them from the entered parent
-/// context for child iframe realms created after `cleanup_bootstrap.js`).
+/// the isolate-wide [`WebIdlStore`] captured-fn registry so main, worker, and
+/// same-origin/nested child iframe realms all resolve them reliably even when
+/// entered directly from Rust after `Deno` is purged.
 fn capture_deno_timer_ops(scope: &mut v8::PinScope) {
-    let global = scope.get_current_context().global(scope);
-    let has_sleep =
-        get_private(scope, global, PRIV_OP_TIMER_SLEEP).is_some_and(|v| v.is_function());
-    if has_sleep {
-        return;
-    }
-
-    // Path 1: read directly from `globalThis.Deno.core` (main / snapshot-restore / worker).
-    if let Some(deno_val) = get_prop(scope, global, "Deno")
-        && let Ok(deno_obj) = v8::Local::<v8::Object>::try_from(deno_val)
-        && let Some(core_val) = get_prop(scope, deno_obj, "core")
-        && let Ok(core_obj) = v8::Local::<v8::Object>::try_from(core_val)
-    {
-        if let Some(ops_val) = get_prop(scope, core_obj, "ops")
-            && let Ok(ops_obj) = v8::Local::<v8::Object>::try_from(ops_val)
-            && let Some(sleep_fn) = get_prop(scope, ops_obj, "op_timer_sleep")
-            && sleep_fn.is_function()
-        {
-            set_private(scope, global, PRIV_OP_TIMER_SLEEP, sleep_fn);
-        }
-        if let Some(unref_fn) = get_prop(scope, core_obj, "unrefOpPromise")
-            && unref_fn.is_function()
-        {
-            set_private(scope, global, PRIV_UNREF_OP, unref_fn);
-        }
-        return;
-    }
-
-    // Path 2: child iframe realm created post-cleanup — inherit from entered context.
-    let entered = scope.get_entered_or_microtask_context();
-    let parent_global = entered.global(scope);
-    if parent_global != global {
-        if let Some(sleep_fn) = get_private(scope, parent_global, PRIV_OP_TIMER_SLEEP)
-            && sleep_fn.is_function()
-        {
-            set_private(scope, global, PRIV_OP_TIMER_SLEEP, sleep_fn);
-        }
-        if let Some(unref_fn) = get_private(scope, parent_global, PRIV_UNREF_OP)
-            && unref_fn.is_function()
-        {
-            set_private(scope, global, PRIV_UNREF_OP, unref_fn);
-        }
-    }
+    WebIdlStore::capture_deno_op(scope, PRIV_OP_TIMER_SLEEP, "op_timer_sleep");
+    WebIdlStore::capture_deno_core_fn(scope, PRIV_UNREF_OP, "unrefOpPromise");
 }
 
 pub(super) fn define_global_fn(
@@ -326,29 +286,7 @@ pub(super) fn sleep_and_attach(
     on_fulfilled: v8::Local<v8::Function>,
 ) -> bool {
     let global = scope.get_current_context().global(scope);
-    let sleep_val =
-        match get_private(scope, global, PRIV_OP_TIMER_SLEEP).filter(|v| v.is_function()) {
-            Some(v) => v,
-            None => {
-                // Child realm created from Rust without an entered JS frame:
-                // resolve `op_timer_sleep` & `unrefOpPromise` from the entered
-                // calling realm on first use and cache onto this realm's global.
-                let entered_global = scope.get_entered_or_microtask_context().global(scope);
-                let Some(v) = get_private(scope, entered_global, PRIV_OP_TIMER_SLEEP)
-                    .filter(|v| v.is_function())
-                else {
-                    return false;
-                };
-                set_private(scope, global, PRIV_OP_TIMER_SLEEP, v);
-                if let Some(u) =
-                    get_private(scope, entered_global, PRIV_UNREF_OP).filter(|v| v.is_function())
-                {
-                    set_private(scope, global, PRIV_UNREF_OP, u);
-                }
-                v
-            }
-        };
-    let Ok(sleep_fn) = v8::Local::<v8::Function>::try_from(sleep_val) else {
+    let Some(sleep_fn) = WebIdlStore::get_captured_fn(scope, PRIV_OP_TIMER_SLEEP) else {
         return false;
     };
     let ms_val = v8::Integer::new(scope, delay_ms.max(0));
@@ -360,10 +298,7 @@ pub(super) fn sleep_and_attach(
     };
     let should_unref =
         force_unref || (delay_ms >= UNREF_THRESHOLD_MS && !is_keep_long_timers_refed(scope));
-    if should_unref
-        && let Some(unref_val) = get_private(scope, global, PRIV_UNREF_OP)
-        && let Ok(unref_fn) = v8::Local::<v8::Function>::try_from(unref_val)
-    {
+    if should_unref && let Some(unref_fn) = WebIdlStore::get_captured_fn(scope, PRIV_UNREF_OP) {
         let _ = unref_fn.call(scope, global.into(), &[promise.into()]);
     }
     let _ = promise.then(scope, on_fulfilled);

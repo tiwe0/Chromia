@@ -3,6 +3,7 @@
 #[cfg(feature = "debug")]
 pub mod debug;
 pub mod files;
+pub mod frames;
 pub mod instances;
 pub mod interact;
 pub mod interact_advanced;
@@ -14,6 +15,7 @@ pub mod sanitize;
 pub mod tabs;
 
 pub use files::*;
+pub use frames::*;
 pub use instances::*;
 pub use interact::*;
 pub use interact_advanced::*;

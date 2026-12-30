@@ -5,15 +5,17 @@
 use crate::AppState;
 use crate::error::ApiError;
 use crate::routes::{
-    click_instance_impl, click_tab_impl, hover_instance_impl, hover_tab_impl, press_instance_impl,
-    press_tab_impl, scroll_instance_impl, scroll_tab_impl, select_option_instance_impl,
-    select_option_tab_impl, type_instance_impl, type_tab_impl, wait_for_instance_impl,
-    wait_for_tab_impl,
+    click_instance_with_frame_impl, click_tab_with_frame_impl, hover_instance_with_frame_impl,
+    hover_tab_with_frame_impl, press_instance_with_frame_impl, press_tab_with_frame_impl,
+    scroll_instance_with_frame_impl, scroll_tab_with_frame_impl,
+    select_option_instance_with_frame_impl, select_option_tab_with_frame_impl,
+    type_instance_with_frame_impl, type_tab_with_frame_impl, wait_for_instance_with_frame_impl,
+    wait_for_tab_with_frame_impl,
 };
 use crate::ws::{parse_params, require_tab_id, resolve_instance_id, to_json_value};
 use chromia::host::{
-    ClickOptions, HoverOptions, PressOptions, ScrollOptions, SelectOptionOptions, TypeOptions,
-    WaitForOptions,
+    ClickOptions, FrameTarget, HoverOptions, PressOptions, ScrollOptions, SelectOptionOptions,
+    TypeOptions, WaitForOptions,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -22,6 +24,8 @@ use serde_json::Value;
 struct WsPageClickParams {
     #[serde(default, alias = "id")]
     instance_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: ClickOptions,
 }
@@ -30,6 +34,8 @@ struct WsPageClickParams {
 struct WsPageTypeParams {
     #[serde(default, alias = "id")]
     instance_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: TypeOptions,
 }
@@ -38,6 +44,8 @@ struct WsPageTypeParams {
 struct WsPageScrollParams {
     #[serde(default, alias = "id")]
     instance_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: ScrollOptions,
 }
@@ -46,6 +54,8 @@ struct WsPageScrollParams {
 struct WsPageWaitForParams {
     #[serde(default, alias = "id")]
     instance_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: WaitForOptions,
 }
@@ -56,6 +66,8 @@ struct WsTabClickParams {
     instance_id: Option<String>,
     #[serde(default)]
     tab_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: ClickOptions,
 }
@@ -66,6 +78,8 @@ struct WsTabTypeParams {
     instance_id: Option<String>,
     #[serde(default)]
     tab_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: TypeOptions,
 }
@@ -76,6 +90,8 @@ struct WsTabScrollParams {
     instance_id: Option<String>,
     #[serde(default)]
     tab_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: ScrollOptions,
 }
@@ -86,6 +102,8 @@ struct WsTabWaitForParams {
     instance_id: Option<String>,
     #[serde(default)]
     tab_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: WaitForOptions,
 }
@@ -94,6 +112,8 @@ struct WsTabWaitForParams {
 struct WsPageHoverParams {
     #[serde(default, alias = "id")]
     instance_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: HoverOptions,
 }
@@ -102,6 +122,8 @@ struct WsPageHoverParams {
 struct WsPagePressParams {
     #[serde(default, alias = "id")]
     instance_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: PressOptions,
 }
@@ -110,6 +132,8 @@ struct WsPagePressParams {
 struct WsPageSelectOptionParams {
     #[serde(default, alias = "id")]
     instance_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: SelectOptionOptions,
 }
@@ -120,6 +144,8 @@ struct WsTabHoverParams {
     instance_id: Option<String>,
     #[serde(default)]
     tab_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: HoverOptions,
 }
@@ -130,6 +156,8 @@ struct WsTabPressParams {
     instance_id: Option<String>,
     #[serde(default)]
     tab_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: PressOptions,
 }
@@ -140,6 +168,8 @@ struct WsTabSelectOptionParams {
     instance_id: Option<String>,
     #[serde(default)]
     tab_id: Option<String>,
+    #[serde(default)]
+    frame: Option<FrameTarget>,
     #[serde(flatten)]
     opts: SelectOptionOptions,
 }
@@ -158,7 +188,7 @@ pub(crate) async fn dispatch_interact_method(
             async {
                 let p: WsPageClickParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
-                let resp = click_instance_impl(state, &inst_id, p.opts).await?;
+                let resp = click_instance_with_frame_impl(state, &inst_id, p.opts, p.frame).await?;
                 to_json_value(resp)
             }
             .await,
@@ -168,7 +198,7 @@ pub(crate) async fn dispatch_interact_method(
             async {
                 let p: WsPageTypeParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
-                let resp = type_instance_impl(state, &inst_id, p.opts).await?;
+                let resp = type_instance_with_frame_impl(state, &inst_id, p.opts, p.frame).await?;
                 to_json_value(resp)
             }
             .await,
@@ -178,7 +208,8 @@ pub(crate) async fn dispatch_interact_method(
             async {
                 let p: WsPageScrollParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
-                let resp = scroll_instance_impl(state, &inst_id, p.opts).await?;
+                let resp =
+                    scroll_instance_with_frame_impl(state, &inst_id, p.opts, p.frame).await?;
                 to_json_value(resp)
             }
             .await,
@@ -188,7 +219,8 @@ pub(crate) async fn dispatch_interact_method(
             async {
                 let p: WsPageWaitForParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
-                let resp = wait_for_instance_impl(state, &inst_id, p.opts).await?;
+                let resp =
+                    wait_for_instance_with_frame_impl(state, &inst_id, p.opts, p.frame).await?;
                 to_json_value(resp)
             }
             .await,
@@ -199,7 +231,8 @@ pub(crate) async fn dispatch_interact_method(
                 let p: WsTabClickParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
                 let tab_id = require_tab_id(p.tab_id.as_deref())?;
-                let resp = click_tab_impl(state, &inst_id, &tab_id, p.opts).await?;
+                let resp =
+                    click_tab_with_frame_impl(state, &inst_id, &tab_id, p.opts, p.frame).await?;
                 to_json_value(resp)
             }
             .await,
@@ -210,7 +243,8 @@ pub(crate) async fn dispatch_interact_method(
                 let p: WsTabTypeParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
                 let tab_id = require_tab_id(p.tab_id.as_deref())?;
-                let resp = type_tab_impl(state, &inst_id, &tab_id, p.opts).await?;
+                let resp =
+                    type_tab_with_frame_impl(state, &inst_id, &tab_id, p.opts, p.frame).await?;
                 to_json_value(resp)
             }
             .await,
@@ -221,7 +255,8 @@ pub(crate) async fn dispatch_interact_method(
                 let p: WsTabScrollParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
                 let tab_id = require_tab_id(p.tab_id.as_deref())?;
-                let resp = scroll_tab_impl(state, &inst_id, &tab_id, p.opts).await?;
+                let resp =
+                    scroll_tab_with_frame_impl(state, &inst_id, &tab_id, p.opts, p.frame).await?;
                 to_json_value(resp)
             }
             .await,
@@ -232,7 +267,8 @@ pub(crate) async fn dispatch_interact_method(
                 let p: WsTabWaitForParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
                 let tab_id = require_tab_id(p.tab_id.as_deref())?;
-                let resp = wait_for_tab_impl(state, &inst_id, &tab_id, p.opts).await?;
+                let resp =
+                    wait_for_tab_with_frame_impl(state, &inst_id, &tab_id, p.opts, p.frame).await?;
                 to_json_value(resp)
             }
             .await,
@@ -242,7 +278,7 @@ pub(crate) async fn dispatch_interact_method(
             async {
                 let p: WsPageHoverParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
-                let resp = hover_instance_impl(state, &inst_id, p.opts).await?;
+                let resp = hover_instance_with_frame_impl(state, &inst_id, p.opts, p.frame).await?;
                 to_json_value(resp)
             }
             .await,
@@ -252,7 +288,7 @@ pub(crate) async fn dispatch_interact_method(
             async {
                 let p: WsPagePressParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
-                let resp = press_instance_impl(state, &inst_id, p.opts).await?;
+                let resp = press_instance_with_frame_impl(state, &inst_id, p.opts, p.frame).await?;
                 to_json_value(resp)
             }
             .await,
@@ -262,7 +298,8 @@ pub(crate) async fn dispatch_interact_method(
             async {
                 let p: WsPageSelectOptionParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
-                let resp = select_option_instance_impl(state, &inst_id, p.opts).await?;
+                let resp = select_option_instance_with_frame_impl(state, &inst_id, p.opts, p.frame)
+                    .await?;
                 to_json_value(resp)
             }
             .await,
@@ -273,7 +310,8 @@ pub(crate) async fn dispatch_interact_method(
                 let p: WsTabHoverParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
                 let tab_id = require_tab_id(p.tab_id.as_deref())?;
-                let resp = hover_tab_impl(state, &inst_id, &tab_id, p.opts).await?;
+                let resp =
+                    hover_tab_with_frame_impl(state, &inst_id, &tab_id, p.opts, p.frame).await?;
                 to_json_value(resp)
             }
             .await,
@@ -284,7 +322,8 @@ pub(crate) async fn dispatch_interact_method(
                 let p: WsTabPressParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
                 let tab_id = require_tab_id(p.tab_id.as_deref())?;
-                let resp = press_tab_impl(state, &inst_id, &tab_id, p.opts).await?;
+                let resp =
+                    press_tab_with_frame_impl(state, &inst_id, &tab_id, p.opts, p.frame).await?;
                 to_json_value(resp)
             }
             .await,
@@ -295,7 +334,9 @@ pub(crate) async fn dispatch_interact_method(
                 let p: WsTabSelectOptionParams = parse_params(params)?;
                 let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
                 let tab_id = require_tab_id(p.tab_id.as_deref())?;
-                let resp = select_option_tab_impl(state, &inst_id, &tab_id, p.opts).await?;
+                let resp =
+                    select_option_tab_with_frame_impl(state, &inst_id, &tab_id, p.opts, p.frame)
+                        .await?;
                 to_json_value(resp)
             }
             .await,

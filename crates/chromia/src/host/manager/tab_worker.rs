@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::host::manager::tab_handle::{ShutdownChannel, TabCmd, TabMetaSnapshot};
+use crate::host::manager::tab_worker_frames::handle_frame_cmd;
 use crate::host::manager::tab_worker_interact::{InteractCtx, handle_interact_cmd};
 use crate::host::{HostError, PageSnapshot};
 use crate::net::HttpClient;
@@ -382,6 +383,22 @@ pub(super) fn tab_thread_loop(
                     | TabCmd::SetInputFiles { .. } => {
                         let ctx = InteractCtx::new(&client, &meta, &binding, &inbox, &shutdown);
                         if handle_interact_cmd(&mut current, &ctx, cmd).await {
+                            break 'outer;
+                        }
+                    }
+                    cmd @ (TabCmd::ListFrames { .. }
+                    | TabCmd::FrameEvaluate { .. }
+                    | TabCmd::FrameQueryText { .. }
+                    | TabCmd::FrameClick { .. }
+                    | TabCmd::FrameTypeText { .. }
+                    | TabCmd::FrameScroll { .. }
+                    | TabCmd::FrameWaitFor { .. }
+                    | TabCmd::FrameHover { .. }
+                    | TabCmd::FramePress { .. }
+                    | TabCmd::FrameSelectOption { .. }
+                    | TabCmd::FrameSetInputFiles { .. }) => {
+                        let ctx = InteractCtx::new(&client, &meta, &binding, &inbox, &shutdown);
+                        if handle_frame_cmd(&mut current, &ctx, cmd).await {
                             break 'outer;
                         }
                     }

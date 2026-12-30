@@ -5,6 +5,12 @@
 
 use crate::AppState;
 use crate::error::{ApiError, ApiJson};
+use crate::routes::frames::{
+    ClickApiRequest, ScrollApiRequest, TypeApiRequest, WaitForApiRequest,
+    click_instance_with_frame_impl, click_tab_with_frame_impl, scroll_instance_with_frame_impl,
+    scroll_tab_with_frame_impl, type_instance_with_frame_impl, type_tab_with_frame_impl,
+    wait_for_instance_with_frame_impl, wait_for_tab_with_frame_impl,
+};
 use crate::routes::instances::MAX_WAIT_NETWORK_IDLE_MS;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -258,72 +264,88 @@ pub async fn wait_for_tab_impl(
 pub async fn click_instance(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    ApiJson(opts): ApiJson<ClickOptions>,
+    ApiJson(req): ApiJson<ClickApiRequest>,
 ) -> Result<Json<ClickResult>, ApiError> {
-    Ok(Json(click_instance_impl(&state, &id, opts).await?))
+    Ok(Json(
+        click_instance_with_frame_impl(&state, &id, req.opts, req.frame).await?,
+    ))
 }
 
 /// `POST /api/v1/instances/{id}/type`
 pub async fn type_instance(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    ApiJson(opts): ApiJson<TypeOptions>,
+    ApiJson(req): ApiJson<TypeApiRequest>,
 ) -> Result<Json<TypeResult>, ApiError> {
-    Ok(Json(type_instance_impl(&state, &id, opts).await?))
+    Ok(Json(
+        type_instance_with_frame_impl(&state, &id, req.opts, req.frame).await?,
+    ))
 }
 
 /// `POST /api/v1/instances/{id}/scroll`
 pub async fn scroll_instance(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    ApiJson(opts): ApiJson<ScrollOptions>,
+    ApiJson(req): ApiJson<ScrollApiRequest>,
 ) -> Result<Json<ScrollResult>, ApiError> {
-    Ok(Json(scroll_instance_impl(&state, &id, opts).await?))
+    Ok(Json(
+        scroll_instance_with_frame_impl(&state, &id, req.opts, req.frame).await?,
+    ))
 }
 
 /// `POST /api/v1/instances/{id}/wait_for`
 pub async fn wait_for_instance(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    ApiJson(opts): ApiJson<WaitForOptions>,
+    ApiJson(req): ApiJson<WaitForApiRequest>,
 ) -> Result<Json<WaitForResult>, ApiError> {
-    Ok(Json(wait_for_instance_impl(&state, &id, opts).await?))
+    Ok(Json(
+        wait_for_instance_with_frame_impl(&state, &id, req.opts, req.frame).await?,
+    ))
 }
 
 /// `POST /api/v1/instances/{id}/tabs/{tab_id}/click`
 pub async fn click_tab(
     State(state): State<AppState>,
     Path((id, tab_id)): Path<(String, String)>,
-    ApiJson(opts): ApiJson<ClickOptions>,
+    ApiJson(req): ApiJson<ClickApiRequest>,
 ) -> Result<Json<ClickResult>, ApiError> {
-    Ok(Json(click_tab_impl(&state, &id, &tab_id, opts).await?))
+    Ok(Json(
+        click_tab_with_frame_impl(&state, &id, &tab_id, req.opts, req.frame).await?,
+    ))
 }
 
 /// `POST /api/v1/instances/{id}/tabs/{tab_id}/type`
 pub async fn type_tab(
     State(state): State<AppState>,
     Path((id, tab_id)): Path<(String, String)>,
-    ApiJson(opts): ApiJson<TypeOptions>,
+    ApiJson(req): ApiJson<TypeApiRequest>,
 ) -> Result<Json<TypeResult>, ApiError> {
-    Ok(Json(type_tab_impl(&state, &id, &tab_id, opts).await?))
+    Ok(Json(
+        type_tab_with_frame_impl(&state, &id, &tab_id, req.opts, req.frame).await?,
+    ))
 }
 
 /// `POST /api/v1/instances/{id}/tabs/{tab_id}/scroll`
 pub async fn scroll_tab(
     State(state): State<AppState>,
     Path((id, tab_id)): Path<(String, String)>,
-    ApiJson(opts): ApiJson<ScrollOptions>,
+    ApiJson(req): ApiJson<ScrollApiRequest>,
 ) -> Result<Json<ScrollResult>, ApiError> {
-    Ok(Json(scroll_tab_impl(&state, &id, &tab_id, opts).await?))
+    Ok(Json(
+        scroll_tab_with_frame_impl(&state, &id, &tab_id, req.opts, req.frame).await?,
+    ))
 }
 
 /// `POST /api/v1/instances/{id}/tabs/{tab_id}/wait_for`
 pub async fn wait_for_tab(
     State(state): State<AppState>,
     Path((id, tab_id)): Path<(String, String)>,
-    ApiJson(opts): ApiJson<WaitForOptions>,
+    ApiJson(req): ApiJson<WaitForApiRequest>,
 ) -> Result<Json<WaitForResult>, ApiError> {
-    Ok(Json(wait_for_tab_impl(&state, &id, &tab_id, opts).await?))
+    Ok(Json(
+        wait_for_tab_with_frame_impl(&state, &id, &tab_id, req.opts, req.frame).await?,
+    ))
 }
 
 #[cfg(test)]

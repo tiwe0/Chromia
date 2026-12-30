@@ -21,6 +21,9 @@ from ._native import (
     ChromiaError,
     ElementNotFoundError,
     EvaluateTimeoutError,
+    Frame,
+    FrameInfo,
+    FrameNotFoundError,
     NavigationTimeoutError,
     Page,
     Profile,
@@ -29,16 +32,20 @@ from ._native import (
     TabNotFoundError,
     WaitTimeoutError,
 )
-from .async_api import AsyncBrowser, AsyncPage, AsyncTab
+from .async_api import AsyncBrowser, AsyncFrame, AsyncPage, AsyncTab
 
 __all__ = [
     "AsyncBrowser",
+    "AsyncFrame",
     "AsyncPage",
     "AsyncTab",
     "Browser",
     "ChromiaError",
     "ElementNotFoundError",
     "EvaluateTimeoutError",
+    "Frame",
+    "FrameInfo",
+    "FrameNotFoundError",
     "NavigationTimeoutError",
     "Page",
     "Profile",

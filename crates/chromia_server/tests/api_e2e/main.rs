@@ -29,6 +29,7 @@ mod auth_tests;
 mod debug_tests;
 mod file_transfer_tests;
 mod fixtures;
+mod frame_tests;
 mod interact_tests;
 mod proxy_tests;
 mod rest_tests;

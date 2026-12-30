@@ -8,9 +8,11 @@
 
 mod browser;
 mod browser_files;
+mod browser_interact;
 mod browser_network;
 mod convert;
 mod errors;
+mod frame;
 mod page;
 mod profile;
 mod runtime;
@@ -20,6 +22,7 @@ use pyo3::prelude::*;
 
 use crate::browser::Browser;
 use crate::errors::register_exceptions;
+use crate::frame::{Frame, FrameInfo};
 use crate::page::Page;
 use crate::profile::Profile;
 use crate::tab::{Tab, TabInfo};
@@ -31,6 +34,8 @@ fn _native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Tab>()?;
     m.add_class::<TabInfo>()?;
     m.add_class::<Page>()?;
+    m.add_class::<Frame>()?;
+    m.add_class::<FrameInfo>()?;
     register_exceptions(py, m)?;
     Ok(())
 }

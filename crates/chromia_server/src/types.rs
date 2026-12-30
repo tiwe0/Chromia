@@ -2,8 +2,8 @@
 
 use crate::error::{ErrorDetail, redact_optional_proxy, redact_proxy_urls_in_text};
 use chromia::host::{
-    BandwidthSnapshot, CapturedExchange, CapturedWsFrame, InstanceInfo, NetworkRulesConfig,
-    PageSnapshot, ResourceType, SubresourceCacheStats, TabInfo,
+    BandwidthSnapshot, CapturedExchange, CapturedWsFrame, FrameTarget, InstanceInfo,
+    NetworkRulesConfig, PageSnapshot, ResourceType, SubresourceCacheStats, TabInfo,
 };
 use chromia::net::geo_probe::GeoInfo;
 use chromia::profile_store::{PersistedState, ProfileConfig};
@@ -382,6 +382,9 @@ pub struct EvaluateRequest {
     /// when `await_promise` is `true`).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    /// Optional target `<iframe>` selector (omitted targets the main document).
+    #[serde(default)]
+    pub frame: Option<FrameTarget>,
 }
 
 /// Response body for `POST /api/v1/instances/{id}/evaluate` and WebSocket `page.evaluate`.
@@ -394,6 +397,9 @@ pub struct EvaluateResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryRequest {
     pub selector: String,
+    /// Optional target `<iframe>` selector (omitted targets the main document).
+    #[serde(default)]
+    pub frame: Option<FrameTarget>,
 }
 
 /// Response body for `POST /api/v1/instances/{id}/query` and WebSocket `page.query`.

@@ -2,6 +2,7 @@
 //! (`hover`, `press`, `select_option`) backed by `EngineHandle` and native
 //! Rust Σ-Λ drivers.
 
+use crate::tools_frames::{frame_param_schema, parse_optional_frame_target};
 use crate::tools_interact::{
     format_host_err, maybe_navigate, parse_optional_bool, parse_optional_non_empty_str,
     parse_optional_timeout,
@@ -26,7 +27,8 @@ pub(crate) fn advanced_tool_schemas(url: &Value, profile: &Value) -> Vec<Value> 
                     "url": url,
                     "profile": profile,
                     "humanize": { "type": "boolean", "description": "Use human-like Sigma-Lognormal mouse motion (default: true)" },
-                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_INTERACT_TIMEOUT_MS, "description": "Optional ms to wait for selector before hovering" }
+                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_INTERACT_TIMEOUT_MS, "description": "Optional ms to wait for selector before hovering" },
+                    "frame": frame_param_schema()
                 },
                 "required": ["selector"]
             }
@@ -48,7 +50,8 @@ pub(crate) fn advanced_tool_schemas(url: &Value, profile: &Value) -> Vec<Value> 
                     "humanize": { "type": "boolean", "description": "Use realistic keystroke hold/inter-key timing (default: true)" },
                     "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_INTERACT_TIMEOUT_MS, "description": "Optional ms to wait for selector before pressing" },
                     "url": url,
-                    "profile": profile
+                    "profile": profile,
+                    "frame": frame_param_schema()
                 },
                 "required": ["key"]
             }
@@ -65,7 +68,8 @@ pub(crate) fn advanced_tool_schemas(url: &Value, profile: &Value) -> Vec<Value> 
                     "indices": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "Zero-based option indices to select" },
                     "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_INTERACT_TIMEOUT_MS, "description": "Optional ms to wait for selector before selecting" },
                     "url": url,
-                    "profile": profile
+                    "profile": profile,
+                    "frame": frame_param_schema()
                 },
                 "required": ["selector"]
             }
@@ -161,6 +165,10 @@ fn handle_hover(engine: &EngineHandle, id: Value, args: &Value) -> Value {
         Ok(v) => v,
         Err(msg) => return tool_err(id, msg),
     };
+    let frame = match parse_optional_frame_target(args) {
+        Ok(f) => f,
+        Err(msg) => return tool_err(id, msg),
+    };
     if let Err(msg) = maybe_navigate(engine, args) {
         return tool_err(id, msg);
     }
@@ -169,7 +177,11 @@ fn handle_hover(engine: &EngineHandle, id: Value, args: &Value) -> Value {
         humanize,
         timeout_ms,
     };
-    match engine.hover(opts) {
+    let res = match frame {
+        Some(target) => engine.frame_hover(target, opts),
+        None => engine.hover(opts),
+    };
+    match res {
         Ok(res) => tool_text(id, json!(res).to_string()),
         Err(e) => tool_err(id, format_host_err("hover", e)),
     }
@@ -211,6 +223,10 @@ fn handle_press(engine: &EngineHandle, id: Value, args: &Value) -> Value {
         Ok(v) => v,
         Err(msg) => return tool_err(id, msg),
     };
+    let frame = match parse_optional_frame_target(args) {
+        Ok(f) => f,
+        Err(msg) => return tool_err(id, msg),
+    };
     if let Err(msg) = maybe_navigate(engine, args) {
         return tool_err(id, msg);
     }
@@ -222,7 +238,11 @@ fn handle_press(engine: &EngineHandle, id: Value, args: &Value) -> Value {
         humanize,
         timeout_ms,
     };
-    match engine.press(opts) {
+    let res = match frame {
+        Some(target) => engine.frame_press(target, opts),
+        None => engine.press(opts),
+    };
+    match res {
         Ok(res) => tool_text(id, json!(res).to_string()),
         Err(e) => tool_err(id, format_host_err("press", e)),
     }
@@ -259,6 +279,10 @@ fn handle_select_option(engine: &EngineHandle, id: Value, args: &Value) -> Value
         Ok(v) => v,
         Err(msg) => return tool_err(id, msg),
     };
+    let frame = match parse_optional_frame_target(args) {
+        Ok(f) => f,
+        Err(msg) => return tool_err(id, msg),
+    };
     if let Err(msg) = maybe_navigate(engine, args) {
         return tool_err(id, msg);
     }
@@ -269,7 +293,11 @@ fn handle_select_option(engine: &EngineHandle, id: Value, args: &Value) -> Value
         indices,
         timeout_ms,
     };
-    match engine.select_option(opts) {
+    let res = match frame {
+        Some(target) => engine.frame_select_option(target, opts),
+        None => engine.select_option(opts),
+    };
+    match res {
         Ok(res) => tool_text(id, json!(res).to_string()),
         Err(e) => tool_err(id, format_host_err("select_option", e)),
     }
@@ -291,8 +319,8 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(names.len(), 10, "expected 10 tools, got {names:?}");
-        for req in ["hover", "press", "select_option"] {
+        assert_eq!(names.len(), 11, "expected 11 tools, got {names:?}");
+        for req in ["list_frames", "hover", "press", "select_option"] {
             assert!(names.contains(&req), "missing '{req}' in {names:?}");
         }
 

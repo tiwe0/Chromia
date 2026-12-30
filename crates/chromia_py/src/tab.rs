@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 use crate::browser_files::exec_tab_set_input_files;
 use crate::convert::{build_spa_wait, parse_timeout_ms, serialize_to_py};
 use crate::errors::host_err_to_py;
+use crate::frame::{Frame, FrameInfo, build_frame_target, exec_list_frames};
 use crate::page::Page;
 use crate::runtime::{
     BrowserSession, exec_tab_click, exec_tab_evaluate, exec_tab_hover, exec_tab_navigate,
@@ -398,6 +399,38 @@ impl Tab {
         timeout_ms: Option<u64>,
     ) -> PyResult<Py<PyAny>> {
         exec_tab_set_input_files(py, &self.session, &self.tab_id, selector, files, timeout_ms)
+    }
+
+    /// Enumerate all active iframes inside this tab.
+    fn frames(&self, py: Python<'_>) -> PyResult<Vec<FrameInfo>> {
+        exec_list_frames(py, &self.session, Some(&self.tab_id))
+    }
+
+    /// Create a [`Frame`] locator targeting an iframe inside this tab.
+    #[pyo3(signature = (*, selector=None, selector_chain=None, name=None, url_substring=None, frame_id=None, index=None))]
+    fn frame(
+        &self,
+        selector: Option<String>,
+        selector_chain: Option<Vec<String>>,
+        name: Option<String>,
+        url_substring: Option<String>,
+        frame_id: Option<String>,
+        index: Option<usize>,
+    ) -> PyResult<Frame> {
+        self.session.ensure_open()?;
+        let target = build_frame_target(
+            selector,
+            selector_chain,
+            name,
+            url_substring,
+            frame_id,
+            index,
+        )?;
+        Ok(Frame {
+            session: Arc::clone(&self.session),
+            tab_id: Some(self.tab_id.clone()),
+            target,
+        })
     }
 
     /// Make this tab the active tab of its parent [`crate::browser::Browser`].

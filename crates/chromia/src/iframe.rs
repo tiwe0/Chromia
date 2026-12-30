@@ -21,6 +21,11 @@ pub struct IframeInfo {
 /// A child iframe with its own V8 runtime and DOM.
 pub struct ChildIframe {
     pub node_id: NodeId,
+    /// Live or initial URL of the iframe (`about:srcdoc` or resolved `src`).
+    pub url: String,
+    /// Raw HTML fetched for this iframe (reused to materialize native
+    /// same-origin `v8::Context` realms without duplicate HTTP requests).
+    pub(crate) raw_html: Option<String>,
     pub event_loop: BrowserEventLoop,
 }
 
@@ -69,6 +74,8 @@ impl ChildIframe {
 
         Ok(Self {
             node_id,
+            url: "about:srcdoc".to_string(),
+            raw_html: Some(html.to_string()),
             event_loop,
         })
     }
@@ -115,13 +122,15 @@ impl ChildIframe {
         // Skip if response looks like non-HTML (binary, error page)
         if html.trim().is_empty() {
             let effective_profile = stealth_profile.unwrap_or_else(|| client.profile());
-            return Box::pin(Self::from_srcdoc(
+            let mut child = Box::pin(Self::from_srcdoc(
                 node_id,
                 "<html><body></body></html>",
                 effective_profile,
                 client,
             ))
-            .await;
+            .await?;
+            child.url = url.to_string();
+            return Ok(child);
         }
 
         let dom = crate::html_parser::parse_html(&html);
@@ -238,6 +247,8 @@ impl ChildIframe {
 
         Ok(Self {
             node_id,
+            url: url.to_string(),
+            raw_html: Some(html),
             event_loop,
         })
     }

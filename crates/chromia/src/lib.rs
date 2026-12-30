@@ -31,6 +31,11 @@ mod page;
 pub mod page_diagnostics;
 pub mod page_eval;
 pub mod page_files;
+pub mod page_frames;
+mod page_frames_actions;
+mod page_frames_advanced;
+mod page_frames_eval;
+mod page_frames_tree;
 pub mod page_interact;
 pub mod page_interact_advanced;
 mod page_persistence;
@@ -77,6 +82,7 @@ pub use page_files::{
     MAX_UPLOAD_TOTAL_BYTES, SetInputFilesOptions, SetInputFilesResult, infer_mime_from_filename,
     sanitize_upload_filename,
 };
+pub use page_frames::{FrameError, FrameInfo, FrameRect, FrameTarget};
 pub use page_interact::{
     ClickOptions, ClickResult, DEFAULT_WAIT_FOR_TIMEOUT_MS, HoverOptions, HoverResult,
     InteractError, KeyModifier, MAX_INTERACT_TIMEOUT_MS, MAX_PRESS_REPEAT, MAX_TYPE_TEXT_LEN,

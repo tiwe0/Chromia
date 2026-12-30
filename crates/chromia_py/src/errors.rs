@@ -42,6 +42,12 @@ create_exception!(
     ChromiaError,
     "Raised when referencing a closed or unknown browser tab."
 );
+create_exception!(
+    chromia._native,
+    FrameNotFoundError,
+    ChromiaError,
+    "Raised when a target iframe cannot be found on the page."
+);
 
 /// Register all typed Chromia exception classes onto `_native`.
 pub(crate) fn register_exceptions(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -60,6 +66,7 @@ pub(crate) fn register_exceptions(py: Python<'_>, m: &Bound<'_, PyModule>) -> Py
         py.get_type::<ElementNotFoundError>(),
     )?;
     m.add("TabNotFoundError", py.get_type::<TabNotFoundError>())?;
+    m.add("FrameNotFoundError", py.get_type::<FrameNotFoundError>())?;
     Ok(())
 }
 
@@ -74,6 +81,9 @@ pub(crate) fn host_err_to_py(err: HostError) -> PyErr {
         HostError::WaitTimeout(msg) => WaitTimeoutError::new_err(redact_proxy_urls_in_text(&msg)),
         HostError::ElementNotFound(msg) => {
             ElementNotFoundError::new_err(redact_proxy_urls_in_text(&msg))
+        }
+        HostError::FrameNotFound(msg) => {
+            FrameNotFoundError::new_err(redact_proxy_urls_in_text(&msg))
         }
         HostError::TabNotFound(id) => TabNotFoundError::new_err(format!("tab '{id}' not found")),
         HostError::Disconnected => ChromiaError::new_err("browser engine thread disconnected"),

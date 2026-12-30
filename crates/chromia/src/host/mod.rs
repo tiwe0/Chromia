@@ -22,6 +22,7 @@ use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
 
+mod frames;
 pub mod manager;
 
 pub use crate::net::{
@@ -52,6 +53,7 @@ pub use crate::page_files::{
     MAX_UPLOAD_TOTAL_BYTES, SetInputFilesOptions, SetInputFilesResult, infer_mime_from_filename,
     sanitize_upload_filename,
 };
+pub use crate::page_frames::{FrameError, FrameInfo, FrameRect, FrameTarget};
 pub use crate::page_interact::{
     ClickOptions, ClickResult, DEFAULT_WAIT_FOR_TIMEOUT_MS, HoverOptions, HoverResult,
     InteractError, KeyModifier, MAX_INTERACT_TIMEOUT_MS, MAX_PRESS_REPEAT, MAX_TYPE_TEXT_LEN,
@@ -116,6 +118,8 @@ pub enum HostError {
     #[error("{0}")]
     ElementNotFound(String),
     #[error("{0}")]
+    FrameNotFound(String),
+    #[error("{0}")]
     WaitTimeout(String),
     #[error("operation cancelled")]
     Cancelled,
@@ -132,6 +136,21 @@ impl From<InteractError> for HostError {
             InteractError::ElementNotFound(msg) => Self::ElementNotFound(msg),
             InteractError::WaitTimeout(msg) => Self::WaitTimeout(msg),
             InteractError::Engine(msg) => Self::Engine(msg),
+        }
+    }
+}
+
+impl From<FrameError> for HostError {
+    fn from(err: FrameError) -> Self {
+        match err {
+            FrameError::InvalidTarget(msg) | FrameError::InvalidOptions(msg) => {
+                Self::InvalidConfig(msg)
+            }
+            FrameError::FrameNotFound(msg) => Self::FrameNotFound(msg),
+            FrameError::ElementNotFound(msg) => Self::ElementNotFound(msg),
+            FrameError::WaitTimeout(msg) => Self::WaitTimeout(msg),
+            FrameError::EvaluateTimeout(msg) => Self::EvaluateTimeout(msg),
+            FrameError::Engine(msg) => Self::Engine(msg),
         }
     }
 }
@@ -207,6 +226,61 @@ enum Cmd {
         reply: Sender<Result<SelectOptionResult, HostError>>,
     },
     SetInputFiles {
+        opts: SetInputFilesOptions,
+        reply: Sender<Result<SetInputFilesResult, HostError>>,
+    },
+    ListFrames {
+        reply: Sender<Result<Vec<FrameInfo>, HostError>>,
+    },
+    FrameEvaluate {
+        target: FrameTarget,
+        js: String,
+        await_promise: bool,
+        timeout: Option<std::time::Duration>,
+        reply: Sender<Result<String, HostError>>,
+    },
+    FrameQueryText {
+        target: FrameTarget,
+        selector: String,
+        reply: Sender<Result<Option<String>, HostError>>,
+    },
+    FrameClick {
+        target: FrameTarget,
+        opts: ClickOptions,
+        reply: Sender<Result<ClickResult, HostError>>,
+    },
+    FrameTypeText {
+        target: FrameTarget,
+        opts: TypeOptions,
+        reply: Sender<Result<TypeResult, HostError>>,
+    },
+    FrameScroll {
+        target: FrameTarget,
+        opts: ScrollOptions,
+        reply: Sender<Result<ScrollResult, HostError>>,
+    },
+    FrameWaitFor {
+        target: FrameTarget,
+        opts: WaitForOptions,
+        reply: Sender<Result<WaitForResult, HostError>>,
+    },
+    FrameHover {
+        target: FrameTarget,
+        opts: HoverOptions,
+        reply: Sender<Result<HoverResult, HostError>>,
+    },
+    FramePress {
+        target: FrameTarget,
+        opts: PressOptions,
+        reply: Sender<Result<PressResult, HostError>>,
+    },
+    FrameSelectOption {
+        target: FrameTarget,
+        opts: SelectOptionOptions,
+        reply: Sender<Result<SelectOptionResult, HostError>>,
+    },
+    FrameSetInputFiles {
+        target: FrameTarget,
         opts: SetInputFilesOptions,
         reply: Sender<Result<SetInputFilesResult, HostError>>,
     },
@@ -549,6 +623,19 @@ fn engine_loop(rx: Receiver<Cmd>) {
                             None => Err(HostError::NoPage),
                         };
                         let _ = reply.send(res);
+                    }
+                    cmd @ (Cmd::ListFrames { .. }
+                    | Cmd::FrameEvaluate { .. }
+                    | Cmd::FrameQueryText { .. }
+                    | Cmd::FrameClick { .. }
+                    | Cmd::FrameTypeText { .. }
+                    | Cmd::FrameScroll { .. }
+                    | Cmd::FrameWaitFor { .. }
+                    | Cmd::FrameHover { .. }
+                    | Cmd::FramePress { .. }
+                    | Cmd::FrameSelectOption { .. }
+                    | Cmd::FrameSetInputFiles { .. }) => {
+                        frames::handle_engine_frame_cmd(&mut current, cmd).await;
                     }
                 }
             }

@@ -6,20 +6,22 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chromia::host::{
-    ClickOptions, CreateTabRequest, NetworkRulesConfig, ScrollOptions, TypeOptions, WaitForOptions,
+    CreateTabRequest, NetworkRulesConfig, ScrollOptions, TypeOptions, WaitForOptions,
     stealth::presets,
 };
-use chromia::profile_store::PersistedState;
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use crate::browser_files::{exec_active_set_input_files, exec_downloads, exec_wait_for_download};
+use crate::browser_interact::{
+    exec_active_click, exec_active_navigate, exec_active_scroll, exec_active_type_text,
+    exec_active_wait_for, exec_export_state, exec_import_state, exec_new_tab, exec_save_state,
+};
 use crate::browser_network;
 use crate::convert::{
-    build_spa_wait, deserialize_from_py, parse_mouse_button, parse_resource_types,
-    parse_timeout_ms, serialize_to_py,
+    build_spa_wait, deserialize_from_py, parse_resource_types, parse_timeout_ms, serialize_to_py,
 };
-use crate::errors::{TabNotFoundError, display_to_chromia_err, host_err_to_py};
+use crate::errors::{TabNotFoundError, host_err_to_py};
+use crate::frame::{Frame, FrameInfo, build_frame_target, exec_list_frames};
 use crate::page::Page;
 use crate::profile::Profile;
 use crate::runtime::{
@@ -104,52 +106,13 @@ impl Browser {
         wait_for_network_idle_ms: Option<u64>,
         network_idle_max_inflight: Option<usize>,
     ) -> PyResult<Page> {
-        self.session.ensure_open()?;
-        let timeout = parse_timeout_ms(timeout_ms, "navigation")?;
         let wait = build_spa_wait(
             wait_for_selector,
             wait_for_function,
             wait_for_network_idle_ms,
             network_idle_max_inflight,
         );
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let url = url.to_string();
-        let (tab_id, snap) = py
-            .detach(move || {
-                rt.block_on(async {
-                    if let Some(tid) = handle.info().active_tab_id {
-                        match handle
-                            .tab_navigate_with_options(
-                                &tid,
-                                &url,
-                                max_iterations,
-                                timeout,
-                                wait.clone(),
-                            )
-                            .await
-                        {
-                            Ok(snap) => return Ok((tid, snap)),
-                            Err(chromia::host::HostError::TabNotFound(_)) => {}
-                            Err(err) => return Err(err),
-                        }
-                    }
-                    let snap = handle
-                        .navigate_with_options(&url, max_iterations, timeout, wait)
-                        .await?;
-                    let tid = handle
-                        .info()
-                        .active_tab_id
-                        .unwrap_or_else(|| "tab-1".to_string());
-                    Ok((tid, snap))
-                })
-            })
-            .map_err(host_err_to_py)?;
-        Ok(Page {
-            session: Arc::clone(&self.session),
-            tab_id,
-            snap,
-        })
+        exec_active_navigate(py, &self.session, url, max_iterations, timeout_ms, wait)
     }
 
     /// Evaluate JavaScript in the active tab.
@@ -191,21 +154,15 @@ impl Browser {
         humanize: bool,
         timeout_ms: Option<u64>,
     ) -> PyResult<Py<PyAny>> {
-        self.session.ensure_open()?;
-        let _ = parse_timeout_ms(timeout_ms, "click")?;
-        let opts = ClickOptions {
-            selector: selector.to_string(),
-            button: parse_mouse_button(button)?,
+        exec_active_click(
+            py,
+            &self.session,
+            selector,
+            button,
             click_count,
             humanize,
             timeout_ms,
-        };
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let res = py
-            .detach(move || rt.block_on(handle.click(opts)))
-            .map_err(host_err_to_py)?;
-        serialize_to_py(py, &res)
+        )
     }
 
     /// Type text into an element matching `selector` on the active tab.
@@ -221,23 +178,19 @@ impl Browser {
         wpm: Option<f32>,
         timeout_ms: Option<u64>,
     ) -> PyResult<Py<PyAny>> {
-        self.session.ensure_open()?;
-        let _ = parse_timeout_ms(timeout_ms, "type_text")?;
-        let opts = TypeOptions {
-            selector: selector.to_string(),
-            text: text.to_string(),
-            clear,
-            press_enter,
-            humanize,
-            wpm,
-            timeout_ms,
-        };
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let res = py
-            .detach(move || rt.block_on(handle.type_text(opts)))
-            .map_err(host_err_to_py)?;
-        serialize_to_py(py, &res)
+        exec_active_type_text(
+            py,
+            &self.session,
+            TypeOptions {
+                selector: selector.to_string(),
+                text: text.to_string(),
+                clear,
+                press_enter,
+                humanize,
+                wpm,
+                timeout_ms,
+            },
+        )
     }
 
     /// Alias of [`Self::type_text`].
@@ -277,21 +230,18 @@ impl Browser {
         to_bottom: bool,
         humanize: bool,
     ) -> PyResult<Py<PyAny>> {
-        self.session.ensure_open()?;
-        let opts = ScrollOptions {
-            selector,
-            delta_x,
-            delta_y,
-            to_top,
-            to_bottom,
-            humanize,
-        };
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let res = py
-            .detach(move || rt.block_on(handle.scroll(opts)))
-            .map_err(host_err_to_py)?;
-        serialize_to_py(py, &res)
+        exec_active_scroll(
+            py,
+            &self.session,
+            ScrollOptions {
+                selector,
+                delta_x,
+                delta_y,
+                to_top,
+                to_bottom,
+                humanize,
+            },
+        )
     }
 
     /// Wait for a selector, JS predicate, and/or network idle window on the active tab.
@@ -305,21 +255,17 @@ impl Browser {
         network_idle_max_inflight: Option<usize>,
         timeout_ms: Option<u64>,
     ) -> PyResult<Py<PyAny>> {
-        self.session.ensure_open()?;
-        let _ = parse_timeout_ms(timeout_ms, "wait_for")?;
-        let opts = WaitForOptions {
-            selector,
-            function,
-            network_idle_ms,
-            network_idle_max_inflight,
-            timeout_ms,
-        };
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let res = py
-            .detach(move || rt.block_on(handle.wait_for(opts)))
-            .map_err(host_err_to_py)?;
-        serialize_to_py(py, &res)
+        exec_active_wait_for(
+            py,
+            &self.session,
+            WaitForOptions {
+                selector,
+                function,
+                network_idle_ms,
+                network_idle_max_inflight,
+                timeout_ms,
+            },
+        )
     }
 
     /// Hover an element matching `selector` on the active tab with native Σ-Λ motion.
@@ -404,6 +350,39 @@ impl Browser {
         exec_active_set_input_files(py, &self.session, selector, files, timeout_ms)
     }
 
+    /// Enumerate all active iframes (same-origin, nested, srcdoc, and cross-origin)
+    /// on the active tab.
+    fn frames(&self, py: Python<'_>) -> PyResult<Vec<FrameInfo>> {
+        exec_list_frames(py, &self.session, None)
+    }
+
+    /// Create a [`Frame`] locator targeting an iframe on the active tab.
+    #[pyo3(signature = (*, selector=None, selector_chain=None, name=None, url_substring=None, frame_id=None, index=None))]
+    fn frame(
+        &self,
+        selector: Option<String>,
+        selector_chain: Option<Vec<String>>,
+        name: Option<String>,
+        url_substring: Option<String>,
+        frame_id: Option<String>,
+        index: Option<usize>,
+    ) -> PyResult<Frame> {
+        self.session.ensure_open()?;
+        let target = build_frame_target(
+            selector,
+            selector_chain,
+            name,
+            url_substring,
+            frame_id,
+            index,
+        )?;
+        Ok(Frame {
+            session: Arc::clone(&self.session),
+            tab_id: None,
+            target,
+        })
+    }
+
     // -----------------------------------------------------------------------
     // Multi-tab lifecycle
     // -----------------------------------------------------------------------
@@ -439,15 +418,7 @@ impl Browser {
             timeout,
             wait,
         };
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let info = py
-            .detach(move || rt.block_on(handle.create_tab(req)))
-            .map_err(host_err_to_py)?;
-        Ok(Tab {
-            session: Arc::clone(&self.session),
-            tab_id: info.tab_id,
-        })
+        exec_new_tab(py, &self.session, req)
     }
 
     /// List all currently open tabs in creation order.
@@ -733,35 +704,17 @@ impl Browser {
 
     /// Export unified live cookies, `localStorage`, and `IndexedDB` as a JSON string.
     fn export_state(&self, py: Python<'_>) -> PyResult<String> {
-        self.session.ensure_open()?;
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let state = py
-            .detach(move || rt.block_on(handle.export_state()))
-            .map_err(host_err_to_py)?;
-        serde_json::to_string(&state).map_err(display_to_chromia_err)
+        exec_export_state(py, &self.session)
     }
 
     /// Import cookies, `localStorage`, and `IndexedDB` from a JSON string.
     fn import_state(&self, py: Python<'_>, state_json: &str) -> PyResult<()> {
-        self.session.ensure_open()?;
-        let state: PersistedState = serde_json::from_str(state_json)
-            .map_err(|e| PyValueError::new_err(format!("invalid state_json: {e}")))?;
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        py.detach(move || rt.block_on(handle.import_state(state)))
-            .map_err(host_err_to_py)
+        exec_import_state(py, &self.session, state_json)
     }
 
     /// Persist live state to the bound profile store (`profile_id` + `data_dir`).
     fn save_state(&self, py: Python<'_>) -> PyResult<()> {
-        self.session.ensure_open()?;
-        let rt = tokio_rt()?;
-        let manager = self.session.manager.clone();
-        let instance_id = self.session.instance_id.clone();
-        py.detach(move || rt.block_on(manager.save_state(&instance_id)))
-            .map_err(host_err_to_py)?;
-        Ok(())
+        exec_save_state(py, &self.session)
     }
 
     /// Return a dict snapshot of this browser instance's runtime metadata.
