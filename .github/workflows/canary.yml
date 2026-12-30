@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871 # main
         # large-packages removes `^llvm-.*` (libclang/lld) → breaks boring-sys2
         # bindgen + lld linking. Keep it false; the rest still frees ~20 GB.
         with: { tool-cache: true, android: true, dotnet: true, haskell: true, large-packages: false, swap-storage: false }

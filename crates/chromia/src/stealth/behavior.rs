@@ -12,7 +12,7 @@
 //!
 //! Per-session determinism via `ChaCha20Rng` seeded from `BehaviorProfile.seed`
 //! — same seed produces same sequence so tests reproduce, but each call site
-//! folds in a salt so different `(from, to)` pairs differ.
+//! folds in a stream ID so different `(from, to)` pairs differ.
 
 use rand::{Rng, RngExt};
 use rand_chacha::ChaCha20Rng;
@@ -104,13 +104,13 @@ impl Default for BehaviorProfile {
 
 impl BehaviorProfile {
     /// Derive a deterministic sub-RNG for a specific call site. Folds the
-    /// session seed with a `salt` so different (from,to) pairs or different
+    /// session seed with a `stream_id` so different (from,to) pairs or different
     /// stroke types under the same seed produce different sequences.
-    pub fn rng_for(&self, salt: u64) -> ChaCha20Rng {
+    pub fn rng_for(&self, stream_id: u64) -> ChaCha20Rng {
         let combined = self
             .seed
             .wrapping_mul(0x9E3779B97F4A7C15)
-            .wrapping_add(salt);
+            .wrapping_add(stream_id);
         ChaCha20Rng::seed_from_u64(combined)
     }
 }
@@ -570,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn rng_for_differs_across_salts() {
+    fn rng_for_differs_across_streams() {
         let p = BehaviorProfile::default();
         let mut a = p.rng_for(1);
         let mut b = p.rng_for(2);

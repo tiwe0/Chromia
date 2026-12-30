@@ -222,7 +222,8 @@ pub(super) fn read_buffer_source(
             return Ok(Vec::new());
         }
         let len = view.byte_length();
-        let mut out = vec![0u8; len];
+        let mut out = Vec::with_capacity(len);
+        out.resize_with(len, u8::default);
         if len > 0 {
             let copied = view.copy_contents(&mut out);
             out.truncate(copied);
@@ -240,7 +241,8 @@ pub(super) fn read_buffer_source(
         let Some(u8_view) = v8::Uint8Array::new(scope, ab, 0, len) else {
             return Err(CryptoErr::op_err("Failed to read ArrayBuffer contents"));
         };
-        let mut out = vec![0u8; len];
+        let mut out = Vec::with_capacity(len);
+        out.resize_with(len, u8::default);
         let copied = u8_view.copy_contents(&mut out);
         out.truncate(copied);
         return Ok(out);

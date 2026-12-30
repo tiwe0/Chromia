@@ -78,7 +78,7 @@ jobs:
     steps:
       - name: Free disk space (Linux)
         if: runner.os == 'Linux'
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871 # main
         with:
           tool-cache: true
           android: true
@@ -181,6 +181,7 @@ jobs:
           # (older cargo-deny chokes on e.g. RUSTSEC-2026-0124).
           tool: cargo-deny@0.19.4
       - run: cargo deny check all
+      - run: cargo deny --manifest-path crates/chromia_py/Cargo.toml check -c deny.toml advisories
 
   audit:
     name: Security audit (cargo-audit / RUSTSEC)
@@ -236,7 +237,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871 # main
         with: { tool-cache: true, android: true, dotnet: true, haskell: true, large-packages: false, swap-storage: false }
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v4
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
@@ -276,7 +277,7 @@ jobs:
     continue-on-error: true
     steps:
       - name: Free disk space
-        uses: jlumbroso/free-disk-space@main
+        uses: jlumbroso/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871 # main
         with: { tool-cache: true, android: true, dotnet: true, haskell: true, large-packages: false, swap-storage: false }
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v4
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
@@ -291,13 +292,13 @@ jobs:
               rm -rf "$dir"/.fingerprint/v8-* "$dir"/build/v8-*
             fi
           done
-      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: taiki-e/install-action@bb786a897a93f5d9f6227becacf6794e6aee7b95 # cargo-llvm-cov
       - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
       # Single-threaded (V8 per-thread constraint). No hard threshold: a large
       # share of the engine is exercised only by #[ignore] live-network tests,
       # so a line-% gate would be misleading. Reported + uploaded, not enforced.
       - run: cargo llvm-cov --workspace --lcov --output-path lcov.info -- --test-threads=1
-      - uses: codecov/codecov-action@v7
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           files: ./lcov.info
           fail_ci_if_error: false

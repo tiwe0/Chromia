@@ -484,7 +484,7 @@ fn compile_rules(cfg: &NetworkRulesConfig) -> Result<CompiledRules, PolicyError>
             "capture_rules exceeds limit ({MAX_CAPTURE_RULES})"
         )));
     }
-    let mut capture = Vec::with_capacity(cfg.capture_rules.len());
+    let mut capture = Vec::with_capacity(cfg.capture_rules.len().min(MAX_CAPTURE_RULES));
     for rule in &cfg.capture_rules {
         let id = rule.id.trim();
         if id.is_empty() || id.len() > 128 {
