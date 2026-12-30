@@ -9,7 +9,7 @@ stack and a native fingerprint — no Chromium, no CDP driver.
         page = b.navigate("https://example.com")
         print(page.title, len(page.html), page.verdict)
         if page.verdict == Verdict.PASS:
-            print(page.evaluate("navigator.userAgent"))
+            print(page.eval_json("{ ua: navigator.userAgent }"))
 """
 
 from __future__ import annotations
@@ -17,29 +17,35 @@ from __future__ import annotations
 from enum import Enum
 
 from ._native import (
-    Browser,
     ChromiaError,
     ElementNotFoundError,
     EvaluateTimeoutError,
-    Frame,
     FrameInfo,
     FrameNotFoundError,
     NavigationTimeoutError,
-    Page,
     Profile,
-    Tab,
     TabInfo,
     TabNotFoundError,
     WaitTimeoutError,
 )
 from .async_api import AsyncBrowser, AsyncFrame, AsyncPage, AsyncTab
+from .sugar import (
+    AsyncCaptureSession,
+    AsyncWsCaptureSession,
+    CaptureSession,
+    WsCaptureSession,
+)
+from .sync_api import Browser, Frame, Page, Tab
 
 __all__ = [
     "AsyncBrowser",
+    "AsyncCaptureSession",
     "AsyncFrame",
     "AsyncPage",
     "AsyncTab",
+    "AsyncWsCaptureSession",
     "Browser",
+    "CaptureSession",
     "ChromiaError",
     "ElementNotFoundError",
     "EvaluateTimeoutError",
@@ -54,6 +60,7 @@ __all__ = [
     "TabNotFoundError",
     "Verdict",
     "WaitTimeoutError",
+    "WsCaptureSession",
 ]
 __version__ = "0.1.3"
 

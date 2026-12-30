@@ -33,6 +33,7 @@ flowchart TB
         SRV["控制平面服务 (chromia-server: REST + WS + /ui)"]
         MCP["MCP 服务 (chromia-mcp: stdio JSON-RPC 2.0)"]
         PY["Python SDK (chromia: PyO3 同步 + AsyncBrowser)"]
+        NODE["Node.js SDK (chromia-browser: napi-rs)"]
         CDP["CDP 服务 (CdpServer: 兼容 Puppeteer / Playwright)"]
     end
 
@@ -69,7 +70,8 @@ flowchart TB
 | `chromia` | `crates/chromia` | 库（`rlib`） | 核心浏览器引擎：DOM、CSS、布局、V8 WebIDL、BoringSSL 网络栈、指纹与拟人隐匿、多标签页托管及 CDP 服务。 |
 | `chromia_server` | `crates/chromia_server` | `chromia-server` | 版本化 HTTP REST（`/api/v1`）+ WebSocket（`/ws`）多实例控制平面，以及按需编译的嵌入式调试检查器（`/ui`）。 |
 | `chromia_mcp` | `crates/chromia_mcp` | `chromia-mcp` | 基于 stdio JSON-RPC 2.0 的 Model Context Protocol 服务，为 AI Agent 提供 7 个网页浏览与交互工具。 |
-| `chromia_py` | `crates/chromia_py` | `chromia._native`（`cdylib`） | 独立的 PyO3 Workspace（`abi3-py38`，默认排除在根 Workspace 之外），提供 `Browser`、`AsyncBrowser`、`Tab`、`Page`、`Profile` 与 `Verdict`。 |
+| `chromia_py` | `crates/chromia_py` | `chromia._native`（`cdylib`） | 独立的 PyO3 Workspace（`abi3-py38`，默认排除在根 Workspace 之外），提供 `Browser`、`AsyncBrowser`、`Tab`、`Page`、`Frame`、`Profile`、`Verdict`、`eval_json` 及作用域 `capture()` / `capture_ws()`。 |
+| `chromia_node` | `crates/chromia_node` | `chromia-browser`（`.node`） | 独立的 `napi-rs` Node.js / TypeScript 原生扩展（`node/`，默认排除在根 Workspace 之外），提供异步 `Browser`、`Tab`、`Page`、`Frame`、`evalJson`、`withCapture`、`withWsCapture`、文件上传与下载捕获。 |
 
 ### 可选 Cargo 特性
 
@@ -91,13 +93,14 @@ flowchart TB
 ### 隐匿网络协议栈、拦截与混合 HTTP
 - **BoringSSL TLS/JA4 与 HTTP/2 线级仿真**：基于 `boring2` 4.15（开启 `pq-experimental` X25519+MLKEM768 与证书压缩）和 `http2` 0.5，精确还原 Chrome 147–160、Firefox 135 与 Safari iOS 18 的 TLS ClientHello、HTTP/2 `SETTINGS`、连接窗口增量、伪头部顺序与请求头排列。内置 QUIC/HTTP/3（`quinn` + `h3`）实现，并在内置预设中默认关闭（`allow_http3: false`）。
 - **Single-Flight HTTP/2 建连合并与并行 SPA 资源加载**：`ConnectionPool` 对同一 `(host, port)` 的并发冷建连合并为单次握手，并结合单调递增连接代际（`evict_if_generation`）实现安全的单次过期连接重试（`h2_retry`）。动态插入的 `<script>` 与 `<link rel="stylesheet">` 复用共享连接池并发加载，最高支持 `32` 路并发、单页上限 `512` 个资源。
-- **纯 Rust 网络拦截、Mock 与流量计量**：`NetworkInterceptor` 在有界 FIFO 环形缓冲（`128` 条 / `32 MiB`）中捕获响应并提供无竞态 `wait_for_response`；`NetworkPolicy` 支持按 `ResourceType` 或 URL 子串/通配/正则拦截与合成 Mock 响应（单条最大 `4 MiB`）；`BandwidthMeter` 基于原子计数器无锁统计 `bytes_tx`、`bytes_rx`、请求数、拦截数、Mock 数与缓存命中数。
+- **纯 Rust 网络拦截、WebSocket 帧捕获、Mock 与流量计量**：`NetworkInterceptor` 在有界 FIFO 环形缓冲中捕获 HTTP 交换（`128` 条 / `32 MiB`）与 WebSocket 帧（`256` 条 / `16 MiB`，零 JS 猴子补丁）并提供无竞态 `wait_for_response` / `wait_for_ws_frame`；`NetworkPolicy` 支持拦截 HTTP/WS URL 或 `ResourceType` 与合成 Mock 响应（单条最大 `4 MiB`）；`BandwidthMeter` 基于原子计数器无锁计量。
+- **原生文件上传、下载流捕获与统一 `iframe` 定位**：`set_input_files` 原生注入 `FileList`（SDK 支持本地路径/字节，REST/WS 强制仅限 base64 并拒绝路径访问 `filesystem_path_forbidden`）；`DownloadInterceptor` 捕获 `<a download>` / 附件下载流（`32` 条 / `32 MiB`）并支持 `wait_for_download`；`frames()` / `frame(...)` 统一操控同源、`srcdoc`、嵌套及跨域 `<iframe>`。
 - **免 V8 的 `APIRequestContext` 与跨标签页静态资源缓存**：`HttpClient::send_api_request` 直接复用实例的 BoringSSL TLS/H2 指纹、代理、`CookieJar`、策略和流量计发起 HTTP(S) 请求，无需唤醒 V8。`SubresourceCache` 在同一实例的多个标签页间共享 `immutable` 与 `max-age` 静态资源（`64 MiB` / `4,096` 条 LRU），同时确保不同实例完全隔离。
 - **代理与 GeoIP 地域校准**：支持 `http://`、`https://`、`socks5://`、`socks5h://` 代理（SOCKS5 始终远端解析 DNS，API 与错误消息自动脱敏代理凭据），支持环境变量（`HTTP(S)_PROXY` / `ALL_PROXY` / `NO_PROXY`）与系统代理自动发现（macOS `scutil`、Windows 注册表；可通过 `CHROMIA_NO_SYSTEM_PROXY=1` 禁用），以及启动期 GeoIP 时区/语言自动对齐（`geo_probe`）。
 
 ### 指纹生成与拟人交互
 - **贝叶斯指纹生成器与内置预设**：`FingerprintGenerator::default_bayesian()` 按统计相关性联合采样操作系统、浏览器、GPU、分辨率、语言与硬件参数，并校验 TLS、HTTP/2、`Sec-CH-UA` GREASE、`navigator`、WebGL 与确定性 Canvas/Audio 种子之间的跨层一致性。内置预设涵盖 Chrome 160（`chrome_160_{macos,windows,linux,ru,cn,de,jp}`、`pixel_9_pro_chrome_160` 及 Apple Silicon 采样器 `chrome_160_macos_sampled`）、Firefox 135（`firefox_135_{macos,windows,linux}`）、iOS Safari 18（`iphone_15_pro_safari_18`）以及兼容旧版的 Chrome 148 别名。
-- **原生 Rust Σ-Λ 拟人输入与可信事件**：`Page::{click, type_text, scroll, wait_for}` 直接在 Rust 层派发 `isTrusted === true` 的指针、鼠标、键盘、输入与滚轮事件，结合 Plamondon Sigma-Lognormal 鼠标轨迹动力学与 CMU+Buffalo 双字母击键时序（完整兼容 React 受控输入组件）。
+- **原生 Rust Σ-Λ 拟人输入与可信事件**：`Page::{click, type_text, scroll, wait_for, hover, press, select_option}` 直接在 Rust 层派发 `isTrusted === true` 的指针、鼠标、键盘（含组合快捷键与修饰键）、输入、下拉选择与滚轮事件，结合 Plamondon Sigma-Lognormal 鼠标轨迹动力学与 CMU+Buffalo 双字母击键时序（完整兼容 React 受控输入与真实 DOM/CSS `:hover` 状态）。
 
 ### 多实例、多标签页与持久化
 - **严格单实例隔离**：`InstanceManager` 为每个标签页分配独立 OS 线程（`64 MiB` 栈），运行单线程 Tokio + `LocalSet`，并隔离各实例的 `HttpClient`、代理与 `StealthProfile`。
@@ -232,6 +235,21 @@ cargo build --release -p chromia_mcp
 }
 ```
 
+### Playwright → Chromia 对照速查表
+
+| Playwright（Python） | Chromia（Python） |
+| --- | --- |
+| `page.goto(url, wait_until="networkidle")` | `browser.navigate(url, wait_for_network_idle_ms=500)` |
+| `page.evaluate(...)` / `eval_on_selector(...)` | `page.eval_json("{ title: document.title }")` *（支持 `await_promise=True`）* |
+| `page.expect_response("**/api/*")` | `browser.wait_for_response(url_pattern="*/api/*")` 或 `with browser.capture("*/api/*") as cap:` |
+| `context.request.get(url)` | `browser.request(url)` *（免 V8，共享 TLS/H2、代理与 `HttpOnly` Cookie）* |
+| `click` / `fill` / `hover` / `press` / `select_option` | `page.click` / `type_text(..., clear=True)` / `hover` / `press` / `select_option` |
+| `page.set_input_files("#up", files)` | `page.set_input_files("#up", files)` *（SDK 支持本地路径/字节，REST/WS 仅限 base64）* |
+| `page.expect_download()` | `browser.wait_for_download(filename_pattern="*.csv")` / `browser.downloads()` |
+| `page.frame_locator("iframe#pay")` | `page.frame(selector="iframe#pay")` *（统一支持同源、`srcdoc`、嵌套与跨域 iframe）* |
+| `page.on("websocket", ...)` | `with browser.capture_ws("*/ws*") as ws:` / `browser.wait_for_ws_frame(...)` |
+| `context.new_page()` | `browser.new_tab(url)` *（共享 `CookieJar`、`localStorage`、`IndexedDB` 与 `SubresourceCache`）* |
+
 ## API 参考
 
 ### `chromia-server` 命令行参数与环境变量
@@ -249,7 +267,7 @@ cargo build --release -p chromia_mcp
 
 ### REST API 路由（`/api/v1`）
 
-启用 `--api-token` 后，全部 `/api/v1/*` 与 `/ws*` 路由均执行常量时间 Bearer 鉴权（`GET /health` 与静态 `/ui` 资源保持公开）。所有错误均返回统一的脱敏信封 `{"error":{"code":"...","message":"..."}}`（常见错误码：`unauthorized`、`not_found`、`already_exists`、`capacity_exceeded`、`too_many_tabs`、`profile_in_use`、`no_page`、`element_not_found`、`navigation_timeout`、`evaluate_timeout`、`wait_timeout`、`invalid_proxy`）。
+完整的机器可读协议规范见 [`docs/openapi.yaml`](docs/openapi.yaml)（OpenAPI 3.1.0，拆分于 `docs/openapi-paths-tabs.yaml` 与 `docs/openapi-schemas*.yaml`）及 [`docs/ws-schema.json`](docs/ws-schema.json)（JSON Schema Draft 2020-12）。启用 `--api-token` 后，全部 `/api/v1/*` 与 `/ws*` 路由均执行常量时间 Bearer 鉴权（`GET /health` 与静态 `/ui` 资源保持公开）。所有错误均返回统一的脱敏信封 `{"error":{"code":"...","message":"..."}}`（常见错误码：`unauthorized`、`not_found`、`already_exists`、`capacity_exceeded`、`too_many_tabs`、`profile_in_use`、`no_page`、`element_not_found`、`frame_not_found`、`filesystem_path_forbidden`、`navigation_timeout`、`evaluate_timeout`、`wait_timeout`、`invalid_proxy`）。
 
 | 模块 | 方法与路径 | 用途 |
 | --- | --- | --- |
@@ -258,24 +276,24 @@ cargo build --release -p chromia_mcp
 | 档案管理 | `POST\|GET /api/v1/profiles`、`GET\|PUT\|DELETE /api/v1/profiles/{id}` | 持久化环境档案增删改查（`FsProfileStore`）。 |
 | 档案状态 | `GET\|PUT /api/v1/profiles/{id}/state` | 导出或覆写已存储的 Cookies、`localStorage` 与 `IndexedDB`。 |
 | 实例管理 | `POST\|GET /api/v1/instances`、`GET\|DELETE /api/v1/instances/{id}` | 创建、枚举、查看与销毁隔离浏览器实例。 |
-| 页面控制 | `POST /api/v1/instances/{id}/{navigate,evaluate,query,click,type,scroll,wait_for}` | 在活跃标签页执行导航、同步/异步 JS 求值、文本查询与拟人交互。 |
-| 多标签页 | `GET\|POST /api/v1/instances/{id}/tabs`、`GET\|DELETE /api/v1/instances/{id}/tabs/{tab_id}`、`POST .../tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for}` | 在共享 `SharedBrowserContext` 中打开、切换、关闭并操作指定标签页。 |
-| 网络与直连请求 | `GET\|PUT .../network/rules`、`GET .../network/captured`、`POST .../wait_for_response`、`GET .../network/stats`、`DELETE .../network/cache`、`POST .../request` | 下发捕获/拦截/Mock 规则、等待匹配响应、查询流量与缓存统计、发送免 V8 HTTP 请求。 |
+| 页面与 iframe | `GET .../frames`、`POST .../{navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files}` | 导航、枚举 iframe、执行 JS/拟人交互（均支持可选 `frame` 目标）及注入 base64 文件上传。 |
+| 多标签页 | `GET\|POST .../tabs`、`GET\|DELETE .../tabs/{tab_id}`、`GET .../tabs/{tab_id}/frames`、`POST .../tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files}` | 在共享 `SharedBrowserContext` 中打开、切换、关闭并操作指定标签页及 iframe。 |
+| 网络、WS 与下载 | `GET\|PUT .../network/rules`、`GET .../network/{captured,ws/captured,stats}`、`POST .../{wait_for_response,wait_for_ws_frame,request,wait_for_download}`、`GET\|DELETE .../downloads`、`DELETE .../network/cache` | 下发 HTTP/WS 捕获与策略规则、等待响应/WS 帧/下载、查询统计、发送免 V8 请求。 |
 | 会话状态 | `GET .../state`、`POST .../state/save`、`POST .../state/import` | 导出当前会话状态、持久化到绑定档案或导入外部状态。 |
 | 调试检查器（`--features debug`） | `GET /ui`、`GET .../instances/{id}/{diagnostics,preview}`、`GET .../tabs/{tab_id}/{diagnostics,preview}` | 嵌入式 Web Inspector、控制台/请求/布局诊断与净化后的 HTML 预览。 |
 
 ### WebSocket RPC（`/ws` 与 `/ws/instances/{id}`）
 
-消息帧格式为 `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}`（失败时返回 `"ok":false,"error":{...}`）。连接 `/ws/instances/{id}` 时会自动绑定 `instance_id`。
+消息帧格式为 `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}`（失败时返回 `"ok":false,"error":{...}`）；形式化 Schema 见 [`docs/ws-schema.json`](docs/ws-schema.json)。连接 `/ws/instances/{id}` 时会自动绑定 `instance_id`。
 
 | 命名空间 | 方法列表 |
 | --- | --- |
 | 系统 | `ping` |
 | 实例 | `instance.create`、`instance.list`、`instance.info`、`instance.destroy` |
-| 活跃页面 | `page.navigate`、`page.evaluate`、`page.query`、`page.click`、`page.type`、`page.scroll`、`page.wait_for` |
-| 标签页 | `tab.list`、`tab.create`、`tab.info`、`tab.activate`、`tab.close`、`tab.navigate`、`tab.evaluate`、`tab.query`、`tab.click`、`tab.type`、`tab.scroll`、`tab.wait_for` |
-| 状态 | `state.export`、`state.save`、`state.import` |
-| 网络与请求 | `network.set_rules`、`network.get_rules`、`network.captured`、`network.wait_for_response`、`network.stats`、`network.clear_cache`、`http.request` |
+| 活跃页面 | `page.{navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files,frames}` |
+| 标签页 | `tab.{list,create,info,activate,close,navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files,frames}` |
+| 状态与下载 | `state.{export,save,import}`、`downloads.{list,clear,wait}` |
+| 网络与请求 | `network.{set_rules,get_rules,captured,wait_for_response,ws_captured,wait_for_ws_frame,stats,clear_cache}`、`http.request` |
 | 调试（`--features debug`） | `debug.diagnostics`、`tab.diagnostics` |
 
 ### MCP 工具列表（`chromia-mcp`）
@@ -290,10 +308,10 @@ cargo build --release -p chromia_mcp
 | `scroll` | *（无）* | `url`、`profile`、`selector`、`delta_x`、`delta_y`、`to_top`、`to_bottom`、`humanize` | 使用惯性曲线滚轮/滚动事件滚动窗口或容器。 |
 | `wait_for` | *（至少指定一项条件）* | `url`、`profile`、`selector`、`function`、`network_idle_ms`、`network_idle_max_inflight`、`timeout_ms` | 等待 CSS 选择器、JS 断言或网络静默窗口达成。 |
 
-### Python SDK 接口概览（`chromia`）
+### Python 与 Node.js SDK 接口概览
 
-- **核心类**：同步接口 `Browser`、`Tab`、`TabInfo`、`Page`、`Profile`、`Verdict`，以及基于 `run_in_executor` 的异步接口 `AsyncBrowser`、`AsyncTab`、`AsyncPage`。
-- **类型化异常**：`ChromiaError`（继承自 `RuntimeError`），下设 `NavigationTimeoutError`、`EvaluateTimeoutError`、`WaitTimeoutError`、`ElementNotFoundError` 与 `TabNotFoundError`，异常消息自动清理内嵌代理凭据。
+- **Python（`chromia`）**：同步封装 `Browser`、`Tab`、`TabInfo`、`Page`、`Frame`、`FrameInfo`、`Profile`、`Verdict`，异步封装 `AsyncBrowser`、`AsyncTab`、`AsyncPage`、`AsyncFrame`，以及语法糖 `eval_json(...)`、`CaptureSession`（`with browser.capture(...)`）与 `WsCaptureSession`（`with browser.capture_ws(...)`）。类型化异常：`ChromiaError`（`NavigationTimeoutError`、`EvaluateTimeoutError`、`WaitTimeoutError`、`ElementNotFoundError`、`FrameNotFoundError`、`TabNotFoundError`）。
+- **Node.js（`chromia-browser`）**：位于 `crates/chromia_node` / `node/` 的原生 `napi-rs` 扩展，暴露异步 `Browser`、`Tab`、`Page`、`Frame`、`evalJson`、`withCapture`、`withWsCapture`、`setInputFiles`、`downloads` 及完整 TypeScript 类型定义（`node/index.d.ts`，CJS + ESM）。
 
 ## 构建前置条件与测试
 

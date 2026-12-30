@@ -15,12 +15,23 @@ import os
 from types import TracebackType
 from typing import Any, Callable, Dict, List, Optional, Sequence, Type, TypeVar, Union
 
-from ._native import Browser, ChromiaError, Frame, FrameInfo, Page, Profile, Tab, TabInfo
+from . import _native
+from .sugar import (
+    AsyncCaptureSession,
+    AsyncWsCaptureSession,
+    decode_eval_json_result,
+    normalize_url_pattern,
+    wrap_eval_json_js,
+)
 
 InputFileSpec = Union[str, os.PathLike, Dict[str, Any]]
 InputFilesArg = Union[InputFileSpec, Sequence[InputFileSpec]]
 
 _T = TypeVar("_T")
+
+
+def _opt_pattern(pattern: Optional[Union[str, Dict[str, str]]]) -> Optional[Dict[str, str]]:
+    return normalize_url_pattern(pattern) if pattern is not None else None
 
 
 async def _run(fn: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
@@ -39,6 +50,17 @@ class _AsyncDomMixin:
     ) -> str:
         target = await self._dom_target()
         return await _run(target.evaluate, js, await_promise=await_promise, timeout_ms=timeout_ms)
+
+    async def eval_json(
+        self, js: str, *, await_promise: bool = False, timeout_ms: Optional[int] = None
+    ) -> Any:
+        """Evaluate `js`, serialize to JSON in V8 without leaking globals, and decode."""
+        wrapped = wrap_eval_json_js(js, await_promise=await_promise)
+        target = await self._dom_target()
+        raw = await _run(
+            target.evaluate, wrapped, await_promise=await_promise, timeout_ms=timeout_ms
+        )
+        return decode_eval_json_result(raw)
 
     async def query_text(self, selector: str) -> Optional[str]:
         return await _run((await self._dom_target()).query_text, selector)
@@ -152,10 +174,10 @@ class _AsyncDomMixin:
 class AsyncFrame(_AsyncDomMixin):
     """Async wrapper over a `Frame` locator targeting an `<iframe>`."""
 
-    def __init__(self, native: Frame) -> None:
+    def __init__(self, native: _native.Frame) -> None:
         self._native = native
 
-    async def _dom_target(self) -> Frame:
+    async def _dom_target(self) -> _native.Frame:
         return self._native
 
     def __repr__(self) -> str:
@@ -165,7 +187,7 @@ class AsyncFrame(_AsyncDomMixin):
 class _AsyncFrameHostMixin(_AsyncDomMixin):
     """Shared async iframe enumeration and locator methods."""
 
-    async def frames(self) -> List[FrameInfo]:
+    async def frames(self) -> List[_native.FrameInfo]:
         return await _run((await self._dom_target()).frames)
 
     async def frame(
@@ -195,10 +217,10 @@ class _AsyncFrameHostMixin(_AsyncDomMixin):
 class AsyncPage(_AsyncFrameHostMixin):
     """Async wrapper over a rendered `Page` bound to a live tab."""
 
-    def __init__(self, native: Page) -> None:
+    def __init__(self, native: _native.Page) -> None:
         self._native = native
 
-    async def _dom_target(self) -> Page:
+    async def _dom_target(self) -> _native.Page:
         return self._native
 
     @property
@@ -236,17 +258,17 @@ class AsyncPage(_AsyncFrameHostMixin):
 class AsyncTab(_AsyncFrameHostMixin):
     """Async wrapper over a single `Tab` inside an `AsyncBrowser`."""
 
-    def __init__(self, native: Tab) -> None:
+    def __init__(self, native: _native.Tab) -> None:
         self._native = native
 
-    async def _dom_target(self) -> Tab:
+    async def _dom_target(self) -> _native.Tab:
         return self._native
 
     @property
     def tab_id(self) -> str:
         return self._native.tab_id
 
-    async def info(self) -> TabInfo:
+    async def info(self) -> _native.TabInfo:
         return await _run(self._native.info)
 
     async def navigate(
@@ -271,7 +293,7 @@ class AsyncTab(_AsyncFrameHostMixin):
     async def snapshot(self) -> AsyncPage:
         return AsyncPage(await _run(self._native.snapshot))
 
-    async def activate(self) -> TabInfo:
+    async def activate(self) -> _native.TabInfo:
         return await _run(self._native.activate)
 
     async def close(self) -> None:
@@ -286,7 +308,7 @@ class AsyncBrowser(_AsyncFrameHostMixin):
 
     def __init__(
         self,
-        profile: Optional[Profile] = None,
+        profile: Optional[_native.Profile] = None,
         *,
         proxy: Optional[str] = None,
         align_geo: bool = False,
@@ -303,7 +325,7 @@ class AsyncBrowser(_AsyncFrameHostMixin):
             "block_resource_types": block_resource_types, "network_rules": network_rules,
             "disable_subresource_cache": disable_subresource_cache,
         }
-        self._native: Optional[Browser] = None
+        self._native: Optional[_native.Browser] = None
         self._closed: bool = False
         self._lock: Optional[asyncio.Lock] = None
 
@@ -314,21 +336,21 @@ class AsyncBrowser(_AsyncFrameHostMixin):
         await browser._ensure_open()
         return browser
 
-    async def _dom_target(self) -> Browser:
+    async def _dom_target(self) -> _native.Browser:
         return await self._ensure_open()
 
-    async def _ensure_open(self) -> Browser:
+    async def _ensure_open(self) -> _native.Browser:
         if self._closed:
-            raise ChromiaError("browser is closed")
+            raise _native.ChromiaError("browser is closed")
         if self._native is not None:
             return self._native
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:
             if self._closed:
-                raise ChromiaError("browser is closed")
+                raise _native.ChromiaError("browser is closed")
             if self._native is None:
-                self._native = await _run(Browser, **self._init_kwargs)
+                self._native = await _run(_native.Browser, **self._init_kwargs)
             return self._native
 
     async def __aenter__(self) -> AsyncBrowser:
@@ -386,7 +408,7 @@ class AsyncBrowser(_AsyncFrameHostMixin):
         )
         return AsyncTab(tab)
 
-    async def tabs(self) -> List[TabInfo]:
+    async def tabs(self) -> List[_native.TabInfo]:
         return await _run((await self._ensure_open()).tabs)
 
     async def tab(self, tab_id: str) -> AsyncTab:
@@ -395,7 +417,7 @@ class AsyncBrowser(_AsyncFrameHostMixin):
     async def active_tab(self) -> AsyncTab:
         return AsyncTab(await _run((await self._ensure_open()).active_tab))
 
-    async def activate_tab(self, tab_id: str) -> TabInfo:
+    async def activate_tab(self, tab_id: str) -> _native.TabInfo:
         return await _run((await self._ensure_open()).activate_tab, tab_id)
 
     async def close_tab(self, tab_id: str) -> None:
@@ -406,6 +428,46 @@ class AsyncBrowser(_AsyncFrameHostMixin):
 
     async def network_rules(self) -> Dict[str, Any]:
         return await _run((await self._ensure_open()).network_rules)
+
+    def capture(
+        self,
+        url_pattern: Union[str, Dict[str, str]],
+        *,
+        methods: Optional[Sequence[str]] = None,
+        content_types: Optional[Sequence[str]] = None,
+        max_body_bytes: Optional[int] = None,
+        capture_request_headers: bool = False,
+        capture_request_body: bool = False,
+    ) -> AsyncCaptureSession:
+        """Return an async context manager installing a temporary HTTP capture rule."""
+        return AsyncCaptureSession(
+            self,
+            url_pattern,
+            methods=methods,
+            content_types=content_types,
+            max_body_bytes=max_body_bytes,
+            capture_request_headers=capture_request_headers,
+            capture_request_body=capture_request_body,
+        )
+
+    def capture_ws(
+        self,
+        url_pattern: Union[str, Dict[str, str]],
+        *,
+        direction: Optional[str] = None,
+        payload_pattern: Optional[Union[str, Dict[str, str]]] = None,
+        include_binary: bool = False,
+        max_payload_bytes: Optional[int] = None,
+    ) -> AsyncWsCaptureSession:
+        """Return an async context manager installing a temporary WebSocket capture rule."""
+        return AsyncWsCaptureSession(
+            self,
+            url_pattern,
+            direction=direction,
+            payload_pattern=payload_pattern,
+            include_binary=include_binary,
+            max_payload_bytes=max_payload_bytes,
+        )
 
     async def captured_responses(
         self,
@@ -433,9 +495,10 @@ class AsyncBrowser(_AsyncFrameHostMixin):
         since_seq: Optional[int] = None,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
+        pat = _opt_pattern(url_pattern)
         b = await self._ensure_open()
         return await _run(
-            b.wait_for_response, rule_id=rule_id, url_pattern=url_pattern,
+            b.wait_for_response, rule_id=rule_id, url_pattern=pat,
             methods=methods, status=status, tab_id=tab_id,
             since_seq=since_seq, timeout_ms=timeout_ms,
         )
@@ -469,10 +532,12 @@ class AsyncBrowser(_AsyncFrameHostMixin):
         since_seq: Optional[int] = None,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
+        url_pat = _opt_pattern(url_pattern)
+        payload_pat = _opt_pattern(payload_pattern)
         b = await self._ensure_open()
         return await _run(
-            b.wait_for_ws_frame, rule_id=rule_id, url_pattern=url_pattern,
-            direction=direction, payload_pattern=payload_pattern,
+            b.wait_for_ws_frame, rule_id=rule_id, url_pattern=url_pat,
+            direction=direction, payload_pattern=payload_pat,
             tab_id=tab_id, since_seq=since_seq, timeout_ms=timeout_ms,
         )
 
@@ -514,10 +579,11 @@ class AsyncBrowser(_AsyncFrameHostMixin):
         drain: bool = False,
         limit: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
+        pat = _opt_pattern(filename_pattern)
         b = await self._ensure_open()
         return await _run(
             b.downloads, tab_id=tab_id, since_seq=since_seq,
-            filename_pattern=filename_pattern, drain=drain, limit=limit,
+            filename_pattern=pat, drain=drain, limit=limit,
         )
 
     async def clear_downloads(self) -> int:
@@ -532,10 +598,12 @@ class AsyncBrowser(_AsyncFrameHostMixin):
         url_pattern: Optional[Union[str, Dict[str, str]]] = None,
         timeout_ms: Optional[int] = None,
     ) -> Dict[str, Any]:
+        fname_pat = _opt_pattern(filename_pattern)
+        url_pat = _opt_pattern(url_pattern)
         b = await self._ensure_open()
         return await _run(
             b.wait_for_download, tab_id=tab_id, since_seq=since_seq,
-            filename_pattern=filename_pattern, url_pattern=url_pattern,
+            filename_pattern=fname_pat, url_pattern=url_pat,
             timeout_ms=timeout_ms,
         )
 

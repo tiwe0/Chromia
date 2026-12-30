@@ -1,4 +1,10 @@
-"""PEP 561 type stubs for the compiled `chromia._native` PyO3 extension."""
+"""PEP 561 type stubs for the compiled `chromia._native` PyO3 extension.
+
+Public `chromia.Browser`, `chromia.Tab`, `chromia.Page`, and `chromia.Frame`
+(exported from `chromia/__init__.py` via `chromia.sync_api` and `chromia.sugar`)
+transparently wrap these native classes and add `eval_json(...)`,
+`browser.capture(...)`, and `browser.capture_ws(...)`.
+"""
 
 from __future__ import annotations
 

@@ -1,0 +1,294 @@
+# Modular OpenAPI 3.1.0 Wave I–IV DTO schemas referenced by `docs/openapi.yaml`,
+# `docs/openapi-schemas.yaml`, and `docs/ws-schema.json`.
+components:
+  schemas:
+    # Wave I: Advanced Interactions (hover, press, select_option)
+    KeyModifier:
+      type: string
+      enum: [control, shift, alt, meta]
+
+    HoverOptions:
+      type: object
+      required: [selector]
+      properties:
+        selector: { type: string, minLength: 1 }
+        humanize: { type: boolean, default: true }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+
+    HoverApiRequest:
+      allOf:
+        - { $ref: '#/components/schemas/HoverOptions' }
+        - type: object
+          properties:
+            frame: { anyOf: [{ $ref: '#/components/schemas/FrameTarget' }, { type: "null" }] }
+
+    HoverResult:
+      type: object
+      required: [hovered, selector, x, y, tag_name, trajectory_points, duration_ms]
+      properties:
+        hovered: { type: boolean }
+        selector: { type: string }
+        x: { type: number }
+        y: { type: number }
+        tag_name: { type: string }
+        trajectory_points: { type: integer, minimum: 0 }
+        duration_ms: { type: integer, minimum: 0 }
+
+    PressOptions:
+      type: object
+      required: [key]
+      properties:
+        key: { type: string, minLength: 1, description: "DOM key, shortcut chord (e.g. `Control+A`), or literal space `\" \"`." }
+        selector: { type: [string, "null"] }
+        modifiers: { type: array, items: { $ref: '#/components/schemas/KeyModifier' } }
+        repeat: { type: integer, minimum: 1, maximum: 20, default: 1 }
+        humanize: { type: boolean, default: true }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+
+    PressApiRequest:
+      allOf:
+        - { $ref: '#/components/schemas/PressOptions' }
+        - type: object
+          properties:
+            frame: { anyOf: [{ $ref: '#/components/schemas/FrameTarget' }, { type: "null" }] }
+
+    PressResult:
+      type: object
+      required: [key, code, modifiers, target_tag, repeat, duration_ms, submitted]
+      properties:
+        key: { type: string }
+        code: { type: string }
+        modifiers: { type: array, items: { $ref: '#/components/schemas/KeyModifier' } }
+        target_tag: { type: string }
+        repeat: { type: integer, minimum: 1, maximum: 20 }
+        duration_ms: { type: integer, minimum: 0 }
+        submitted: { type: boolean }
+
+    SelectOptionOptions:
+      type: object
+      required: [selector]
+      description: Provide at least one of `values`, `labels`, or `indices`.
+      properties:
+        selector: { type: string, minLength: 1 }
+        values: { type: array, items: { type: string } }
+        labels: { type: array, items: { type: string } }
+        indices: { type: array, items: { type: integer, minimum: 0 } }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+
+    SelectOptionApiRequest:
+      allOf:
+        - { $ref: '#/components/schemas/SelectOptionOptions' }
+        - type: object
+          properties:
+            frame: { anyOf: [{ $ref: '#/components/schemas/FrameTarget' }, { type: "null" }] }
+
+    SelectOptionResult:
+      type: object
+      required: [selector, selected_values, selected_labels, selected_indices]
+      properties:
+        selector: { type: string }
+        selected_values: { type: array, items: { type: string } }
+        selected_labels: { type: array, items: { type: string } }
+        selected_indices: { type: array, items: { type: integer, minimum: 0 } }
+
+    # Wave II: WebSocket Bypass Capture
+    WsDirectionFilter:
+      type: string
+      enum: [both, inbound, outbound]
+
+    WsDirection:
+      type: string
+      enum: [inbound, outbound]
+
+    WsOpcode:
+      type: string
+      enum: [text, binary, close]
+
+    WsCaptureRule:
+      type: object
+      required: [id, url_pattern]
+      properties:
+        id: { type: string, minLength: 1 }
+        url_pattern: { $ref: './openapi-schemas.yaml#/components/schemas/UrlPattern' }
+        direction: { $ref: '#/components/schemas/WsDirectionFilter', default: both }
+        payload_pattern: { anyOf: [{ $ref: './openapi-schemas.yaml#/components/schemas/UrlPattern' }, { type: "null" }] }
+        max_payload_bytes: { type: integer, minimum: 1, maximum: 8388608, default: 1048576 }
+        include_binary: { type: boolean, default: false }
+
+    CapturedWsFrame:
+      type: object
+      required: [seq, rule_id, tab_id, ws_id, url, direction, opcode, is_binary, payload_truncated, captured_at_ms]
+      properties:
+        seq: { type: integer, minimum: 0 }
+        rule_id: { type: string }
+        tab_id: { type: string }
+        ws_id: { type: integer, minimum: 0 }
+        url: { type: string }
+        direction: { $ref: '#/components/schemas/WsDirection' }
+        opcode: { $ref: '#/components/schemas/WsOpcode' }
+        payload_text: { type: [string, "null"] }
+        payload_base64: { type: [string, "null"] }
+        is_binary: { type: boolean }
+        payload_truncated: { type: boolean }
+        captured_at_ms: { type: integer, minimum: 0 }
+
+    CapturedWsFramesList:
+      type: object
+      required: [instance_id, frames, total]
+      properties:
+        instance_id: { type: string }
+        frames: { type: array, items: { $ref: '#/components/schemas/CapturedWsFrame' } }
+        total: { type: integer, minimum: 0 }
+
+    WaitForWsFrameOptions:
+      type: object
+      properties:
+        rule_id: { type: [string, "null"] }
+        url_pattern: { anyOf: [{ $ref: './openapi-schemas.yaml#/components/schemas/UrlPattern' }, { type: "null" }] }
+        direction: { anyOf: [{ $ref: '#/components/schemas/WsDirectionFilter' }, { type: "null" }] }
+        payload_pattern: { anyOf: [{ $ref: './openapi-schemas.yaml#/components/schemas/UrlPattern' }, { type: "null" }] }
+        tab_id: { type: [string, "null"] }
+        since_seq: { type: [integer, "null"], minimum: 0 }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+
+    # Wave III: File Upload & Download Stream Capture
+    RestInputFilePayload:
+      type: object
+      required: [name, content_base64]
+      description: Remote base64-only upload payload (max 16 MiB/file, 32 MiB total). Supplying `path`/`file_path`/`filepath` is rejected with `400 filesystem_path_forbidden`.
+      properties:
+        name: { type: string, minLength: 1, maxLength: 255 }
+        mime_type: { type: [string, "null"] }
+        content_base64: { type: string }
+
+    RestSetInputFilesRequest:
+      type: object
+      required: [selector]
+      description: Empty `files` array clears `<input type="file">`. Max 16 files, 16 MiB/file, 32 MiB total.
+      properties:
+        selector: { type: string, minLength: 1 }
+        files: { type: array, maxItems: 16, items: { $ref: '#/components/schemas/RestInputFilePayload' } }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+        frame: { anyOf: [{ $ref: '#/components/schemas/FrameTarget' }, { type: "null" }] }
+
+    SetInputFilesResult:
+      type: object
+      required: [selector, file_count, file_names, total_bytes]
+      properties:
+        selector: { type: string }
+        file_count: { type: integer, minimum: 0 }
+        file_names: { type: array, items: { type: string } }
+        total_bytes: { type: integer, minimum: 0 }
+
+    CapturedDownload:
+      type: object
+      required: [seq, tab_id, url, suggested_filename, status, size_bytes, body_base64, truncated, captured_at_ms]
+      properties:
+        seq: { type: integer, minimum: 0 }
+        tab_id: { type: string }
+        url: { type: string }
+        suggested_filename: { type: string }
+        content_type: { type: [string, "null"] }
+        status: { type: integer }
+        size_bytes: { type: integer, minimum: 0 }
+        body_base64: { type: string }
+        truncated: { type: boolean }
+        captured_at_ms: { type: integer, minimum: 0 }
+
+    DownloadsListResponse:
+      type: object
+      required: [instance_id, downloads, total]
+      properties:
+        instance_id: { type: string }
+        downloads: { type: array, items: { $ref: '#/components/schemas/CapturedDownload' } }
+        total: { type: integer, minimum: 0 }
+
+    ClearDownloadsResponse:
+      type: object
+      required: [cleared, count, instance_id]
+      properties:
+        cleared: { type: boolean }
+        count: { type: integer, minimum: 0 }
+        instance_id: { type: string }
+
+    WaitForDownloadOptions:
+      type: object
+      properties:
+        tab_id: { type: [string, "null"] }
+        since_seq: { type: [integer, "null"], minimum: 0 }
+        filename_pattern: { anyOf: [{ $ref: './openapi-schemas.yaml#/components/schemas/UrlPattern' }, { type: "null" }] }
+        url_pattern: { anyOf: [{ $ref: './openapi-schemas.yaml#/components/schemas/UrlPattern' }, { type: "null" }] }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+
+    # Wave IV: Unified Same-Origin & Cross-Origin iframe Targeting
+    FrameRect:
+      type: object
+      required: [x, y, width, height]
+      properties:
+        x: { type: number }
+        y: { type: number }
+        width: { type: number }
+        height: { type: number }
+
+    FrameInfo:
+      type: object
+      required: [frame_id, index, name, id_attr, url, src, same_origin, parent_frame_id, element_count, rect]
+      properties:
+        frame_id: { type: string }
+        index: { type: integer, minimum: 0 }
+        name: { type: [string, "null"] }
+        id_attr: { type: [string, "null"] }
+        url: { type: string }
+        src: { type: [string, "null"] }
+        same_origin: { type: boolean }
+        parent_frame_id: { type: [string, "null"] }
+        element_count: { type: integer, minimum: 0 }
+        rect: { $ref: '#/components/schemas/FrameRect' }
+
+    FrameTarget:
+      type: object
+      description: Provide at least one criterion (`frame_id`, `name`, `selector`, `selector_chain`, `url_substring`, or `index`); multiple criteria use AND semantics. `selector` and `selector_chain` are mutually exclusive.
+      properties:
+        frame_id: { type: [string, "null"] }
+        name: { type: [string, "null"] }
+        selector: { type: [string, "null"] }
+        selector_chain: { type: array, maxItems: 16, items: { type: string, minLength: 1 } }
+        url_substring: { type: [string, "null"] }
+        index: { type: [integer, "null"], minimum: 0 }
+
+    FrameListResponse:
+      type: object
+      required: [instance_id, frames, total]
+      properties:
+        instance_id: { type: string }
+        tab_id: { type: [string, "null"] }
+        frames: { type: array, items: { $ref: '#/components/schemas/FrameInfo' } }
+        total: { type: integer, minimum: 0 }
+
+    ClickApiRequest:
+      allOf:
+        - { $ref: './openapi-schemas.yaml#/components/schemas/ClickOptions' }
+        - type: object
+          properties:
+            frame: { anyOf: [{ $ref: '#/components/schemas/FrameTarget' }, { type: "null" }] }
+
+    TypeApiRequest:
+      allOf:
+        - { $ref: './openapi-schemas.yaml#/components/schemas/TypeOptions' }
+        - type: object
+          properties:
+            frame: { anyOf: [{ $ref: '#/components/schemas/FrameTarget' }, { type: "null" }] }
+
+    ScrollApiRequest:
+      allOf:
+        - { $ref: './openapi-schemas.yaml#/components/schemas/ScrollOptions' }
+        - type: object
+          properties:
+            frame: { anyOf: [{ $ref: '#/components/schemas/FrameTarget' }, { type: "null" }] }
+
+    WaitForApiRequest:
+      allOf:
+        - { $ref: './openapi-schemas.yaml#/components/schemas/WaitForOptions' }
+        - type: object
+          properties:
+            frame: { anyOf: [{ $ref: '#/components/schemas/FrameTarget' }, { type: "null" }] }

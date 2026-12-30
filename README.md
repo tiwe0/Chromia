@@ -33,6 +33,7 @@ flowchart TB
         SRV["Control Server (chromia-server: REST + WS + /ui)"]
         MCP["MCP Server (chromia-mcp: stdio JSON-RPC 2.0)"]
         PY["Python SDK (chromia: PyO3 Sync + AsyncBrowser)"]
+        NODE["Node.js SDK (chromia-browser: napi-rs)"]
         CDP["CDP Server (CdpServer: Puppeteer / Playwright)"]
     end
 
@@ -69,7 +70,8 @@ flowchart TB
 | `chromia` | `crates/chromia` | Library (`rlib`) | Core browser engine: DOM, CSS, layout, V8 WebIDL, BoringSSL networking, stealth, multi-tab host, and CDP server. |
 | `chromia_server` | `crates/chromia_server` | `chromia-server` | Versioned HTTP REST (`/api/v1`) + WebSocket (`/ws`) multi-instance control plane and opt-in Debug Web Inspector (`/ui`). |
 | `chromia_mcp` | `crates/chromia_mcp` | `chromia-mcp` | Stdio JSON-RPC 2.0 Model Context Protocol server exposing 7 browser navigation and interaction tools for AI agents. |
-| `chromia_py` | `crates/chromia_py` | `chromia._native` (`cdylib`) | Standalone PyO3 workspace (`abi3-py38`, excluded from root workspace) providing `Browser`, `AsyncBrowser`, `Tab`, `Page`, `Profile`, and `Verdict`. |
+| `chromia_py` | `crates/chromia_py` | `chromia._native` (`cdylib`) | Standalone PyO3 workspace (`abi3-py38`, excluded from root workspace) providing `Browser`, `AsyncBrowser`, `Tab`, `Page`, `Frame`, `Profile`, `Verdict`, `eval_json`, and scoped `capture()` / `capture_ws()`. |
+| `chromia_node` | `crates/chromia_node` | `chromia-browser` (`.node`) | Standalone `napi-rs` Node.js / TypeScript native addon (`node/`, excluded from root workspace) exposing async `Browser`, `Tab`, `Page`, `Frame`, `evalJson`, `withCapture`, `withWsCapture`, file uploads & downloads. |
 
 ### Optional Cargo Features
 
@@ -91,13 +93,14 @@ flowchart TB
 ### Stealth Networking, Interception & Hybrid HTTP
 - **BoringSSL TLS/JA4 & HTTP/2 Fidelity**: Built on `boring2` 4.15 (with `pq-experimental` X25519+MLKEM768 and certificate compression) and `http2` 0.5 with wire-exact Chrome 147–160, Firefox 135, and Safari iOS 18 `SETTINGS`, connection window updates, pseudo-header ordering, and browser-specific HTTP header ordering. QUIC/HTTP/3 (`quinn` + `h3`) is compiled in and kept off by default on presets (`allow_http3: false`).
 - **Single-Flight HTTP/2 Coalescing & Parallel SPA Loader**: `ConnectionPool` coalesces concurrent cold connects per `(host, port)` under one leader handshake and uses monotonic generation IDs (`evict_if_generation`) for safe single-retry stale-connection recovery (`h2_retry`). Dynamic `<script>` and `<link rel="stylesheet">` elements load asynchronously over the shared pool with up to `32` concurrent streams and a `512` resource/page safety cap.
-- **Pure-Rust Interception, Mocking & Metering**: `NetworkInterceptor` captures matching responses into a bounded FIFO ring (`128` entries / `32 MiB`) and provides race-free `wait_for_response`; `NetworkPolicy` blocks by `ResourceType` or URL substring/glob/regex and serves synthetic mock payloads (up to `4 MiB`); `BandwidthMeter` tracks `bytes_tx`, `bytes_rx`, requests, blocks, mocks, and cache hits lock-free via atomics.
+- **Pure-Rust Interception, WebSocket Capture, Mocking & Metering**: `NetworkInterceptor` captures matching HTTP exchanges (`128` entries / `32 MiB`) and WebSocket frames (`256` entries / `16 MiB`, zero JS monkey-patching) with race-free `wait_for_response` & `wait_for_ws_frame`; `NetworkPolicy` blocks HTTP/WS URLs or `ResourceType`s and serves mock payloads (up to `4 MiB`); `BandwidthMeter` tracks counters lock-free via atomics.
+- **Native File Uploads, Download Capture & Unified `iframe` Targeting**: `set_input_files` injects `FileList` payloads natively (local paths in SDKs; base64-only over REST/WS with `filesystem_path_forbidden`), `DownloadInterceptor` captures `<a download>` / attachment streams (`32` entries / `32 MiB`) with `wait_for_download`, and `frames()` / `frame(...)` unifies same-origin, `srcdoc`, nested, and cross-origin `<iframe>` realms.
 - **V8-Free `APIRequestContext` & Cross-Tab Subresource Cache**: `HttpClient::send_api_request` executes direct HTTP(S) requests reusing an instance's exact BoringSSL TLS/H2 stack, proxy, `CookieJar`, policy, and meter without invoking V8. `SubresourceCache` shares immutable and `max-age` static assets (`64 MiB` / `4,096` entries LRU) across tabs inside one instance while strictly isolating separate instances.
 - **Proxies & GeoIP Calibration**: Supports `http://`, `https://`, `socks5://`, and `socks5h://` proxies (remote DNS resolution on SOCKS5, automatic credential redaction in APIs/errors), ambient env (`HTTP(S)_PROXY` / `ALL_PROXY` / `NO_PROXY`) and OS system proxy detection (macOS `scutil`, Windows registry; opt out via `CHROMIA_NO_SYSTEM_PROXY=1`), and optional launch-time GeoIP timezone/locale alignment (`geo_probe`).
 
 ### Fingerprint Generation & Behavioral Humanization
 - **Bayesian Fingerprint Generator & Presets**: `FingerprintGenerator::default_bayesian()` samples correlated OS, browser, GPU, screen, locale, and hardware traits and validates cross-layer coherence across TLS, HTTP/2, `Sec-CH-UA` GREASE, `navigator`, WebGL, and deterministic canvas/audio seeds. Built-in presets cover Chrome 160 (`chrome_160_{macos,windows,linux,ru,cn,de,jp}`, `pixel_9_pro_chrome_160`, plus Apple Silicon sampler `chrome_160_macos_sampled`), Firefox 135 (`firefox_135_{macos,windows,linux}`), iOS Safari 18 (`iphone_15_pro_safari_18`), and backwards-compatible Chrome 148 aliases.
-- **Native Rust Σ-Λ Humanize & Trusted Interactions**: `Page::{click, type_text, scroll, wait_for}` dispatch `isTrusted === true` pointer, mouse, keyboard, input, and wheel events natively from Rust using Plamondon's Sigma-Lognormal mouse kinematics and CMU+Buffalo bigram keystroke timings (compatible with React controlled inputs).
+- **Native Rust Σ-Λ Humanize & Trusted Interactions**: `Page::{click, type_text, scroll, wait_for, hover, press, select_option}` dispatch `isTrusted === true` pointer, mouse, keyboard (including shortcut chords & modifiers), input, select, and wheel events natively from Rust using Plamondon's Sigma-Lognormal mouse kinematics and CMU+Buffalo bigram keystroke timings (compatible with React controlled inputs and real DOM/CSS `:hover`).
 
 ### Multi-Instance, Multi-Tab & Persistence
 - **Strict Per-Instance Isolation**: `InstanceManager` spawns dedicated per-tab OS threads (`64 MiB` stack) running single-threaded Tokio + `LocalSet` with isolated `HttpClient`, proxy, and `StealthProfile`.
@@ -232,6 +235,21 @@ Register in any MCP client (Claude Desktop, Claude Code, Cursor):
 }
 ```
 
+### Playwright → Chromia Cheatsheet
+
+| Playwright (Python) | Chromia (Python) |
+| --- | --- |
+| `page.goto(url, wait_until="networkidle")` | `browser.navigate(url, wait_for_network_idle_ms=500)` |
+| `page.evaluate(...)` / `eval_on_selector(...)` | `page.eval_json("{ title: document.title }")` *(supports `await_promise=True`)* |
+| `page.expect_response("**/api/*")` | `browser.wait_for_response(url_pattern="*/api/*")` or `with browser.capture("*/api/*") as cap:` |
+| `context.request.get(url)` | `browser.request(url)` *(V8-free; shares TLS/H2, proxy & `HttpOnly` cookies)* |
+| `click` / `fill` / `hover` / `press` / `select_option` | `page.click` / `type_text(..., clear=True)` / `hover` / `press` / `select_option` |
+| `page.set_input_files("#up", files)` | `page.set_input_files("#up", files)` *(paths/bytes in SDK; base64 over REST/WS)* |
+| `page.expect_download()` | `browser.wait_for_download(filename_pattern="*.csv")` / `browser.downloads()` |
+| `page.frame_locator("iframe#pay")` | `page.frame(selector="iframe#pay")` *(same-origin, `srcdoc`, nested & cross-origin)* |
+| `page.on("websocket", ...)` | `with browser.capture_ws("*/ws*") as ws:` / `browser.wait_for_ws_frame(...)` |
+| `context.new_page()` | `browser.new_tab(url)` *(shared `CookieJar`, `localStorage`, `IndexedDB`, `SubresourceCache`)* |
+
 ## API Reference
 
 ### `chromia-server` CLI Flags & Environment Variables
@@ -249,7 +267,7 @@ Register in any MCP client (Claude Desktop, Claude Code, Cursor):
 
 ### REST API Endpoints (`/api/v1`)
 
-When `--api-token` is set, all `/api/v1/*` and `/ws*` routes require constant-time verified Bearer auth (`GET /health` and static `/ui` assets remain public). Every error returns `{"error":{"code":"...","message":"..."}}` with credential redaction (codes include `unauthorized`, `not_found`, `already_exists`, `capacity_exceeded`, `too_many_tabs`, `profile_in_use`, `no_page`, `element_not_found`, `navigation_timeout`, `evaluate_timeout`, `wait_timeout`, `invalid_proxy`).
+Formal machine-readable schemas ship in [`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.1.0, modularized with `docs/openapi-paths-tabs.yaml` & `docs/openapi-schemas*.yaml`) and [`docs/ws-schema.json`](docs/ws-schema.json) (JSON Schema Draft 2020-12). When `--api-token` is set, all `/api/v1/*` and `/ws*` routes require constant-time verified Bearer auth (`GET /health` and static `/ui` assets remain public). Every error returns `{"error":{"code":"...","message":"..."}}` with credential redaction (codes include `unauthorized`, `not_found`, `already_exists`, `capacity_exceeded`, `too_many_tabs`, `profile_in_use`, `no_page`, `element_not_found`, `frame_not_found`, `filesystem_path_forbidden`, `navigation_timeout`, `evaluate_timeout`, `wait_timeout`, `invalid_proxy`).
 
 | Area | Method & Path | Purpose |
 | --- | --- | --- |
@@ -258,24 +276,24 @@ When `--api-token` is set, all `/api/v1/*` and `/ws*` routes require constant-ti
 | Profiles | `POST\|GET /api/v1/profiles`, `GET\|PUT\|DELETE /api/v1/profiles/{id}` | Persistent profile CRUD (`FsProfileStore`). |
 | Profile State | `GET\|PUT /api/v1/profiles/{id}/state` | Export or replace stored cookies, `localStorage`, and `IndexedDB`. |
 | Instances | `POST\|GET /api/v1/instances`, `GET\|DELETE /api/v1/instances/{id}` | Launch, list, inspect, and destroy isolated browser instances. |
-| Page Control | `POST /api/v1/instances/{id}/{navigate,evaluate,query,click,type,scroll,wait_for}` | Navigate, run sync/async JS, query text, and dispatch humanized interactions on the active tab. |
-| Multi-Tab | `GET\|POST /api/v1/instances/{id}/tabs`, `GET\|DELETE /api/v1/instances/{id}/tabs/{tab_id}`, `POST .../tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for}` | Open, switch, close, and control individual tabs in a shared `SharedBrowserContext`. |
-| Network & HTTP | `GET\|PUT .../network/rules`, `GET .../network/captured`, `POST .../wait_for_response`, `GET .../network/stats`, `DELETE .../network/cache`, `POST .../request` | Configure capture/blocking/mocking rules, await matching responses, read bandwidth/cache stats, and send V8-free HTTP requests. |
+| Page & Frames | `GET .../frames`, `POST .../{navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files}` | Navigate, enumerate iframes, run JS/interactions (all supporting optional `frame` target), and inject base64 file uploads. |
+| Multi-Tab | `GET\|POST .../tabs`, `GET\|DELETE .../tabs/{tab_id}`, `GET .../tabs/{tab_id}/frames`, `POST .../tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files}` | Open, switch, close, and control individual tabs & iframes in a shared `SharedBrowserContext`. |
+| Network, WS & Files | `GET\|PUT .../network/rules`, `GET .../network/{captured,ws/captured,stats}`, `POST .../{wait_for_response,wait_for_ws_frame,request,wait_for_download}`, `GET\|DELETE .../downloads`, `DELETE .../network/cache` | Configure HTTP/WS capture & policy rules, await responses/WS frames/downloads, read stats, and send V8-free HTTP requests. |
 | Session State | `GET .../state`, `POST .../state/save`, `POST .../state/import` | Export, persist to bound profile, or import live cookies/storage/IndexedDB. |
 | Debug (`--features debug`) | `GET /ui`, `GET .../instances/{id}/{diagnostics,preview}`, `GET .../tabs/{tab_id}/{diagnostics,preview}` | Embedded Web Inspector UI, console/fetch/layout diagnostics, and sanitized HTML preview. |
 
 ### WebSocket RPC (`/ws` & `/ws/instances/{id}`)
 
-Frames use `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}` (or `"ok":false,"error":{...}`). Connecting to `/ws/instances/{id}` binds `instance_id` automatically.
+Frames use `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}` (or `"ok":false,"error":{...}`); formally defined in [`docs/ws-schema.json`](docs/ws-schema.json). Connecting to `/ws/instances/{id}` binds `instance_id` automatically.
 
 | Namespace | Methods |
 | --- | --- |
 | System | `ping` |
 | Instances | `instance.create`, `instance.list`, `instance.info`, `instance.destroy` |
-| Active Page | `page.navigate`, `page.evaluate`, `page.query`, `page.click`, `page.type`, `page.scroll`, `page.wait_for` |
-| Tabs | `tab.list`, `tab.create`, `tab.info`, `tab.activate`, `tab.close`, `tab.navigate`, `tab.evaluate`, `tab.query`, `tab.click`, `tab.type`, `tab.scroll`, `tab.wait_for` |
-| State | `state.export`, `state.save`, `state.import` |
-| Network & HTTP | `network.set_rules`, `network.get_rules`, `network.captured`, `network.wait_for_response`, `network.stats`, `network.clear_cache`, `http.request` |
+| Active Page | `page.{navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files,frames}` |
+| Tabs | `tab.{list,create,info,activate,close,navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files,frames}` |
+| State & Downloads | `state.{export,save,import}`, `downloads.{list,clear,wait}` |
+| Network & HTTP | `network.{set_rules,get_rules,captured,wait_for_response,ws_captured,wait_for_ws_frame,stats,clear_cache}`, `http.request` |
 | Debug (`--features debug`) | `debug.diagnostics`, `tab.diagnostics` |
 
 ### MCP Tools (`chromia-mcp`)
@@ -290,10 +308,10 @@ Frames use `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok
 | `scroll` | *(none)* | `url`, `profile`, `selector`, `delta_x`, `delta_y`, `to_top`, `to_bottom`, `humanize` | Scroll window or container with inertia-curved wheel/scroll events. |
 | `wait_for` | *(at least one condition)* | `url`, `profile`, `selector`, `function`, `network_idle_ms`, `network_idle_max_inflight`, `timeout_ms` | Wait for DOM selector, JS predicate, and/or network idle. |
 
-### Python SDK Surface (`chromia`)
+### Python & Node.js SDK Surface
 
-- **Core Classes**: `Browser`, `Tab`, `TabInfo`, `Page`, `Profile`, `Verdict` (sync) and `AsyncBrowser`, `AsyncTab`, `AsyncPage` (`asyncio` wrappers backed by `run_in_executor`).
-- **Typed Exceptions**: `ChromiaError` (subclass of `RuntimeError`), with subclasses `NavigationTimeoutError`, `EvaluateTimeoutError`, `WaitTimeoutError`, `ElementNotFoundError`, and `TabNotFoundError`. Proxy credentials are scrubbed from error messages.
+- **Python (`chromia`)**: Sync facades `Browser`, `Tab`, `TabInfo`, `Page`, `Frame`, `FrameInfo`, `Profile`, `Verdict`, async wrappers `AsyncBrowser`, `AsyncTab`, `AsyncPage`, `AsyncFrame`, and ergonomic sugar `eval_json(...)`, `CaptureSession` (`with browser.capture(...)`), and `WsCaptureSession` (`with browser.capture_ws(...)`). Typed exceptions: `ChromiaError` (`NavigationTimeoutError`, `EvaluateTimeoutError`, `WaitTimeoutError`, `ElementNotFoundError`, `FrameNotFoundError`, `TabNotFoundError`).
+- **Node.js (`chromia-browser`)**: Native `napi-rs` addon in `crates/chromia_node` / `node/` exposing async `Browser`, `Tab`, `Page`, `Frame`, `evalJson`, `withCapture`, `withWsCapture`, `setInputFiles`, `downloads`, and full TypeScript definitions (`node/index.d.ts`, CJS + ESM).
 
 ## Build Prerequisites & Testing
 

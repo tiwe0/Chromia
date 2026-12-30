@@ -1,0 +1,736 @@
+openapi: 3.1.0
+info:
+  title: Chromia Control Plane API
+  version: 0.1.3
+  summary: HTTP REST and WebSocket JSON-RPC control plane for Chromia stealth browser instances.
+  description: >
+    Versioned `/api/v1` REST control plane backed by `FsProfileStore`, Bayesian `FingerprintGenerator`,
+    and isolated multi-tab `InstanceManager`. Covers Waves I–IV (native hover/press/select_option,
+    WebSocket bypass capture, base64 file uploads & download capture, and unified same-origin +
+    cross-origin iframe targeting). Optional Bearer auth (`--api-token` / `CHROMIA_API_TOKEN`)
+    protects all `/api/v1/*` and `/ws*` routes (`GET /health` is always public). Proxy credentials
+    are always redacted (`scheme://***@host:port`) in responses and errors. Modular paths and DTO
+    schemas live in `docs/openapi-paths-tabs.yaml`, `docs/openapi-schemas.yaml`, and
+    `docs/openapi-schemas-waves.yaml`; WebSocket JSON-RPC frames (`/ws`, `/ws/instances/{id}`) are
+    specified in `docs/ws-schema.json`. `Debug` endpoints (`x-feature-gate: debug`) plus `/ui`
+    require `--features debug`.
+  license:
+    name: LicenseRef-MITNC-1.1
+    url: https://github.com/tiwe0/Chromia/blob/main/LICENSE
+servers:
+  - url: http://127.0.0.1:8787
+    description: Default local chromia-server bind address
+security:
+  - BearerAuth: []
+tags:
+  - { name: Health }
+  - { name: Fingerprints }
+  - { name: Profiles }
+  - { name: Instances }
+  - { name: Page }
+  - { name: Tabs }
+  - { name: Network }
+  - { name: Files }
+  - { name: Frames }
+  - { name: State }
+  - { name: Debug }
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      tags: [Health]
+      summary: Server health and capacity snapshot
+      security: []
+      responses:
+        '200':
+          description: Server status
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/HealthResponse' } } }
+
+  /api/v1/fingerprints/generate:
+    post:
+      operationId: generateFingerprint
+      tags: [Fingerprints]
+      summary: Generate a cross-layer-validated Bayesian stealth fingerprint
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/GeneratorConstraints' } } }
+      responses:
+        '200':
+          description: Generated fingerprint
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/GeneratedFingerprint' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/profiles:
+    post:
+      operationId: createProfile
+      tags: [Profiles]
+      summary: Create a persistent browser profile
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/CreateProfileRequest' } } }
+      responses:
+        '201': { $ref: '#/components/responses/ProfileViewCreated' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+    get:
+      operationId: listProfiles
+      tags: [Profiles]
+      summary: List all saved persistent profiles
+      responses:
+        '200':
+          description: Saved profiles list
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ProfileListResponse' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalServerError' }
+
+  /api/v1/profiles/{id}:
+    parameters: [ $ref: '#/components/parameters/ProfileId' ]
+    get:
+      operationId: getProfile
+      tags: [Profiles]
+      summary: Fetch one saved profile (proxy credentials redacted)
+      responses:
+        '200': { $ref: '#/components/responses/ProfileViewOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: updateProfile
+      tags: [Profiles]
+      summary: Partially update a saved profile (null clears proxy/notes)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/UpdateProfileRequest' } } }
+      responses:
+        '200': { $ref: '#/components/responses/ProfileViewOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+    delete:
+      operationId: deleteProfile
+      tags: [Profiles]
+      summary: Delete a saved profile (409 if bound to an active instance)
+      responses:
+        '200':
+          description: Profile deleted
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/DeleteProfileResponse' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/profiles/{id}/state:
+    parameters: [ $ref: '#/components/parameters/ProfileId' ]
+    get:
+      operationId: getProfileState
+      tags: [Profiles, State]
+      summary: Load persisted cookies, localStorage, and IndexedDB for a profile
+      responses:
+        '200': { $ref: '#/components/responses/PersistedStateOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: putProfileState
+      tags: [Profiles, State]
+      summary: Replace persisted state stored for a profile
+      requestBody: { $ref: '#/components/requestBodies/PersistedStateBody' }
+      responses:
+        '200':
+          description: Profile state saved
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ProfileStateSavedResponse' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+
+  /api/v1/instances:
+    post:
+      operationId: createInstance
+      tags: [Instances]
+      summary: Launch an isolated browser instance
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/CreateInstanceApiRequest' } } }
+      responses:
+        '201': { $ref: '#/components/responses/InstanceViewCreated' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+    get:
+      operationId: listInstances
+      tags: [Instances]
+      summary: List all running browser instances
+      responses:
+        '200':
+          description: Active instances list
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/InstanceListResponse' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/v1/instances/{id}:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    get:
+      operationId: getInstance
+      tags: [Instances]
+      summary: Get status metadata for one running instance
+      responses:
+        '200': { $ref: '#/components/responses/InstanceViewOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: destroyInstance
+      tags: [Instances]
+      summary: Destroy a running instance (auto-persists bound profile state by default)
+      parameters:
+        - { name: save_state, in: query, required: false, description: Persist state to bound profile before exit (default true when bound)., schema: { type: boolean } }
+      responses:
+        '200':
+          description: Instance destroyed
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/DestroyInstanceResponse' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/instances/{id}/navigate:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: navigateInstance
+      tags: [Page]
+      summary: Navigate the active tab to an HTTP(S) URL
+      requestBody: { $ref: '#/components/requestBodies/NavigateBody' }
+      responses:
+        '200': { $ref: '#/components/responses/NavigateOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '504': { $ref: '#/components/responses/GatewayTimeout' }
+
+  /api/v1/instances/{id}/evaluate:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: evaluateInstance
+      tags: [Page, Frames]
+      summary: Evaluate JavaScript in the active tab (optionally targeting an iframe)
+      requestBody: { $ref: '#/components/requestBodies/EvaluateBody' }
+      responses:
+        '200': { $ref: '#/components/responses/EvaluateOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '504': { $ref: '#/components/responses/GatewayTimeout' }
+
+  /api/v1/instances/{id}/query:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: queryInstance
+      tags: [Page, Frames]
+      summary: Query text content of the first matching CSS selector (optionally inside an iframe)
+      requestBody: { $ref: '#/components/requestBodies/QueryBody' }
+      responses:
+        '200': { $ref: '#/components/responses/QueryOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/instances/{id}/click:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: clickInstance
+      tags: [Page, Frames]
+      summary: Click an element on the active tab (optionally inside an iframe)
+      requestBody: { $ref: '#/components/requestBodies/ClickBody' }
+      responses:
+        '200': { $ref: '#/components/responses/ClickOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '504': { $ref: '#/components/responses/GatewayTimeout' }
+
+  /api/v1/instances/{id}/type:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: typeInstance
+      tags: [Page, Frames]
+      summary: Type text into an element on the active tab (optionally inside an iframe)
+      requestBody: { $ref: '#/components/requestBodies/TypeBody' }
+      responses:
+        '200': { $ref: '#/components/responses/TypeOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '504': { $ref: '#/components/responses/GatewayTimeout' }
+
+  /api/v1/instances/{id}/scroll:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: scrollInstance
+      tags: [Page, Frames]
+      summary: Scroll the viewport or target element on the active tab (optionally inside an iframe)
+      requestBody: { $ref: '#/components/requestBodies/ScrollBody' }
+      responses:
+        '200': { $ref: '#/components/responses/ScrollOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+
+  /api/v1/instances/{id}/wait_for:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: waitForInstance
+      tags: [Page, Frames]
+      summary: Wait for selector, JS predicate, or network idle on the active tab (optionally inside an iframe)
+      requestBody: { $ref: '#/components/requestBodies/WaitForBody' }
+      responses:
+        '200': { $ref: '#/components/responses/WaitForOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '504': { $ref: '#/components/responses/GatewayTimeout' }
+
+  /api/v1/instances/{id}/hover:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: hoverInstance
+      tags: [Page, Frames]
+      summary: Hover an element on the active tab (sets DOM/CSS `:hover`, optionally inside an iframe)
+      requestBody: { $ref: '#/components/requestBodies/HoverBody' }
+      responses:
+        '200': { $ref: '#/components/responses/HoverOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '504': { $ref: '#/components/responses/GatewayTimeout' }
+
+  /api/v1/instances/{id}/press:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: pressInstance
+      tags: [Page, Frames]
+      summary: Press a key or shortcut chord on the active tab (optionally inside an iframe)
+      requestBody: { $ref: '#/components/requestBodies/PressBody' }
+      responses:
+        '200': { $ref: '#/components/responses/PressOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '504': { $ref: '#/components/responses/GatewayTimeout' }
+
+  /api/v1/instances/{id}/select_option:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: selectOptionInstance
+      tags: [Page, Frames]
+      summary: Select `<option>` entries in a `<select>` on the active tab (optionally inside an iframe)
+      requestBody: { $ref: '#/components/requestBodies/SelectOptionBody' }
+      responses:
+        '200': { $ref: '#/components/responses/SelectOptionOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '504': { $ref: '#/components/responses/GatewayTimeout' }
+
+  /api/v1/instances/{id}/set_input_files:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: setInputFilesInstance
+      tags: [Files, Page, Frames]
+      summary: Inject base64 files into `<input type="file">` (48 MiB body limit; rejects filesystem paths with `400 filesystem_path_forbidden`)
+      requestBody: { $ref: '#/components/requestBodies/SetInputFilesBody' }
+      responses:
+        '200': { $ref: '#/components/responses/SetInputFilesOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '504': { $ref: '#/components/responses/GatewayTimeout' }
+
+  /api/v1/instances/{id}/downloads:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    get:
+      operationId: listDownloads
+      tags: [Files]
+      summary: Query or drain captured downloads from the instance FIFO ring (max 32 / 32 MiB)
+      parameters:
+        - { name: tab_id, in: query, schema: { type: string } }
+        - { name: since_seq, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: filename_pattern, in: query, description: Substring match on `suggested_filename` (mutually exclusive with `filename_glob`/`filename_regex`)., schema: { type: string } }
+        - { name: filename_glob, in: query, description: Glob match on `suggested_filename`., schema: { type: string } }
+        - { name: filename_regex, in: query, description: Regex match on `suggested_filename`., schema: { type: string } }
+        - { name: drain, in: query, schema: { type: boolean, default: false } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: Captured downloads list
+          content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/DownloadsListResponse' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: clearDownloads
+      tags: [Files]
+      summary: Clear all retained downloads for the instance
+      responses:
+        '200':
+          description: Downloads cleared
+          content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/ClearDownloadsResponse' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/instances/{id}/wait_for_download:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: waitForDownload
+      tags: [Files]
+      summary: Await the next matching captured download on the instance
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/WaitForDownloadOptions' } } }
+      responses:
+        '200':
+          description: Matched captured download
+          content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/CapturedDownload' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '504': { $ref: '#/components/responses/GatewayTimeout' }
+
+  /api/v1/instances/{id}/frames:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    get:
+      operationId: listFramesInstance
+      tags: [Frames]
+      summary: List all active same-origin, nested, srcdoc, and cross-origin iframes on the active tab
+      responses:
+        '200': { $ref: '#/components/responses/FrameListOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/instances/{id}/network/rules:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    get:
+      operationId: getNetworkRules
+      tags: [Network]
+      summary: Read active HTTP capture rules, WebSocket capture rules, and blocking/mocking policy
+      responses:
+        '200': { $ref: '#/components/responses/NetworkRulesOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: setNetworkRules
+      tags: [Network]
+      summary: Atomically replace HTTP/WS capture rules and blocking/mocking policy
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/NetworkRulesConfig' } } }
+      responses:
+        '200': { $ref: '#/components/responses/NetworkRulesOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+
+  /api/v1/instances/{id}/network/captured:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    get:
+      operationId: getCapturedResponses
+      tags: [Network]
+      summary: Query or drain captured HTTP exchanges from the instance ring buffer
+      parameters:
+        - { name: rule_id, in: query, schema: { type: string } }
+        - { name: since_seq, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: tab_id, in: query, schema: { type: string } }
+        - { name: drain, in: query, schema: { type: boolean, default: false } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: Captured HTTP exchanges
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/CapturedResponsesList' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/instances/{id}/wait_for_response:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: waitForResponse
+      tags: [Network]
+      summary: Await the next matching captured HTTP response on the instance
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/WaitForResponseOptions' } } }
+      responses:
+        '200':
+          description: Matched HTTP exchange
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/CapturedExchange' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '504': { $ref: '#/components/responses/GatewayTimeout' }
+
+  /api/v1/instances/{id}/network/ws/captured:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    get:
+      operationId: getCapturedWsFrames
+      tags: [Network]
+      summary: Query or drain captured WebSocket frames from the instance bypass ring (max 256 / 16 MiB)
+      parameters:
+        - { name: rule_id, in: query, schema: { type: string } }
+        - { name: since_seq, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: tab_id, in: query, schema: { type: string } }
+        - { name: ws_id, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: direction, in: query, schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/WsDirectionFilter' } }
+        - { name: drain, in: query, schema: { type: boolean, default: false } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1 } }
+      responses:
+        '200':
+          description: Captured WebSocket frames
+          content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/CapturedWsFramesList' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/instances/{id}/wait_for_ws_frame:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: waitForWsFrame
+      tags: [Network]
+      summary: Await the next matching captured WebSocket frame on the instance
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/WaitForWsFrameOptions' } } }
+      responses:
+        '200':
+          description: Matched WebSocket frame
+          content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/CapturedWsFrame' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '504': { $ref: '#/components/responses/GatewayTimeout' }
+
+  /api/v1/instances/{id}/network/stats:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    get:
+      operationId: getNetworkStats
+      tags: [Network]
+      summary: Snapshot cumulative bandwidth counters and subresource cache metrics
+      responses:
+        '200':
+          description: Bandwidth and subresource cache stats
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/NetworkStatsResponse' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/instances/{id}/network/cache:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    delete:
+      operationId: clearNetworkCache
+      tags: [Network]
+      summary: Clear the per-instance cross-tab immutable subresource cache
+      responses:
+        '200':
+          description: Cache cleared
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ClearNetworkCacheResponse' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/instances/{id}/request:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: apiRequestInstance
+      tags: [Network]
+      summary: Execute a V8-free HTTP(S) request reusing the instance's TLS, proxy, and CookieJar
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ApiRequestOptions' } } }
+      responses:
+        '200':
+          description: Direct HTTP response
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ApiResponse' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+        '504': { $ref: '#/components/responses/GatewayTimeout' }
+
+  /api/v1/instances/{id}/state:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    get:
+      operationId: exportInstanceState
+      tags: [State]
+      summary: Export live cookies, localStorage, and IndexedDB from a running instance
+      responses:
+        '200': { $ref: '#/components/responses/PersistedStateOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/instances/{id}/state/save:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: saveInstanceState
+      tags: [State]
+      summary: Persist live instance state back to its bound persistent profile
+      responses:
+        '200':
+          description: State persisted
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/SaveStateResponse' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /api/v1/instances/{id}/state/import:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    post:
+      operationId: importInstanceState
+      tags: [State]
+      summary: Import cookies, localStorage, and IndexedDB into a running instance
+      requestBody: { $ref: '#/components/requestBodies/PersistedStateBody' }
+      responses:
+        '200':
+          description: State imported
+          content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ImportStateResponse' } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+
+  /api/v1/instances/{id}/diagnostics:
+    parameters: [ $ref: '#/components/parameters/InstanceId', $ref: '#/components/parameters/MaxBoxes' ]
+    get:
+      operationId: getInstanceDiagnostics
+      x-feature-gate: debug
+      tags: [Debug]
+      summary: Live diagnostics snapshot for the active tab (requires --features debug)
+      responses:
+        '200': { $ref: '#/components/responses/DiagnosticsOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /api/v1/instances/{id}/preview:
+    parameters: [ $ref: '#/components/parameters/InstanceId' ]
+    get:
+      operationId: getInstancePreview
+      x-feature-gate: debug
+      tags: [Debug]
+      summary: Sanitized HTML preview for the active tab (requires --features debug)
+      responses:
+        '200': { $ref: '#/components/responses/PreviewOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # Multi-tab and tab-scoped paths (modularized into docs/openapi-paths-tabs.yaml)
+  /api/v1/instances/{id}/tabs: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabsCollection' }
+  /api/v1/instances/{id}/tabs/{tab_id}: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabItem' }
+  /api/v1/instances/{id}/tabs/{tab_id}/activate: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabActivate' }
+  /api/v1/instances/{id}/tabs/{tab_id}/navigate: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabNavigate' }
+  /api/v1/instances/{id}/tabs/{tab_id}/evaluate: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabEvaluate' }
+  /api/v1/instances/{id}/tabs/{tab_id}/query: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabQuery' }
+  /api/v1/instances/{id}/tabs/{tab_id}/click: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabClick' }
+  /api/v1/instances/{id}/tabs/{tab_id}/type: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabType' }
+  /api/v1/instances/{id}/tabs/{tab_id}/scroll: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabScroll' }
+  /api/v1/instances/{id}/tabs/{tab_id}/wait_for: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabWaitFor' }
+  /api/v1/instances/{id}/tabs/{tab_id}/hover: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabHover' }
+  /api/v1/instances/{id}/tabs/{tab_id}/press: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabPress' }
+  /api/v1/instances/{id}/tabs/{tab_id}/select_option: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabSelectOption' }
+  /api/v1/instances/{id}/tabs/{tab_id}/set_input_files: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabSetInputFiles' }
+  /api/v1/instances/{id}/tabs/{tab_id}/frames: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabFrames' }
+  /api/v1/instances/{id}/tabs/{tab_id}/diagnostics: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabDiagnostics' }
+  /api/v1/instances/{id}/tabs/{tab_id}/preview: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabPreview' }
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: Optional Bearer token configured via --api-token or CHROMIA_API_TOKEN.
+
+  parameters:
+    ProfileId: { name: id, in: path, required: true, description: "Profile identifier (`[A-Za-z0-9_-]{1,128}`).", schema: { type: string, minLength: 1, maxLength: 128 } }
+    InstanceId: { name: id, in: path, required: true, description: "Instance identifier (`[A-Za-z0-9_-]{1,128}`).", schema: { type: string, minLength: 1, maxLength: 128 } }
+    TabId: { name: tab_id, in: path, required: true, description: "Tab identifier (e.g. `tab-1`).", schema: { type: string, minLength: 1 } }
+    MaxBoxes: { name: max_boxes, in: query, required: false, description: "Maximum layout boxes (`1..=500`, default `250`).", schema: { type: integer, minimum: 1, maximum: 500, default: 250 } }
+
+  requestBodies:
+    NavigateBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/NavigateRequest' } } } }
+    EvaluateBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/EvaluateRequest' } } } }
+    QueryBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/QueryRequest' } } } }
+    ClickBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/ClickApiRequest' } } } }
+    TypeBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/TypeApiRequest' } } } }
+    ScrollBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/ScrollApiRequest' } } } }
+    WaitForBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/WaitForApiRequest' } } } }
+    HoverBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/HoverApiRequest' } } } }
+    PressBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/PressApiRequest' } } } }
+    SelectOptionBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/SelectOptionApiRequest' } } } }
+    SetInputFilesBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/RestSetInputFilesRequest' } } } }
+    PersistedStateBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/PersistedState' } } } }
+
+  responses:
+    ProfileViewOk: { description: Saved profile, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ProfileView' } } } }
+    ProfileViewCreated: { description: Profile created, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ProfileView' } } } }
+    PersistedStateOk: { description: Persisted cookies, localStorage, and IndexedDB, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/PersistedState' } } } }
+    InstanceViewOk: { description: Running instance status, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/InstanceView' } } } }
+    InstanceViewCreated: { description: Instance created, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/InstanceView' } } } }
+    TabViewOk: { description: Tab metadata, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/TabView' } } } }
+    TabViewCreated: { description: Tab created, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/TabView' } } } }
+    NavigateOk: { description: Rendered page snapshot, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/NavigateResponse' } } } }
+    EvaluateOk: { description: Stringified JavaScript result, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/EvaluateResponse' } } } }
+    QueryOk: { description: Matched selector text or null, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/QueryResponse' } } } }
+    ClickOk: { description: Click execution summary, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ClickResult' } } } }
+    TypeOk: { description: Typing execution summary, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/TypeResult' } } } }
+    ScrollOk: { description: Scroll execution summary, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ScrollResult' } } } }
+    WaitForOk: { description: Wait condition satisfied, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/WaitForResult' } } } }
+    HoverOk: { description: Hover execution summary, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/HoverResult' } } } }
+    PressOk: { description: Key/chord press execution summary, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/PressResult' } } } }
+    SelectOptionOk: { description: Select option execution summary, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/SelectOptionResult' } } } }
+    SetInputFilesOk: { description: File input injection summary, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/SetInputFilesResult' } } } }
+    FrameListOk: { description: Active iframes list, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/FrameListResponse' } } } }
+    NetworkRulesOk: { description: Active network rules, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/NetworkRulesResponse' } } } }
+    DiagnosticsOk: { description: Live diagnostics snapshot, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/DiagnosticsSnapshot' } } } }
+    PreviewOk: { description: Sanitized preview payload, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/PreviewResponse' } } } }
+    BadRequest: { description: Invalid request parameter, JSON syntax, proxy URL, filesystem_path_forbidden, or option conflict, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }
+    Unauthorized:
+      description: Missing or invalid Bearer token
+      headers: { WWW-Authenticate: { schema: { type: string, const: Bearer } } }
+      content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } }
+    NotFound: { description: Profile, instance, tab, element (`element_not_found`), iframe (`frame_not_found`), or endpoint not found, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }
+    Conflict: { description: Resource already exists, profile in use, no active page, or cancelled, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }
+    UnprocessableEntity: { description: JSON schema mismatch or fingerprint cross-layer validation failed, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }
+    TooManyRequests: { description: Max instances (`capacity_exceeded`) or tabs (`too_many_tabs`) reached, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }
+    InternalServerError: { description: Unexpected server or storage I/O error, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }
+    BadGateway: { description: Upstream browser engine, proxy, or geolocation probe failure, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }
+    GatewayTimeout: { description: Navigation, evaluation, wait_for, wait_for_response, wait_for_ws_frame, or wait_for_download timeout exceeded, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }

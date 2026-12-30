@@ -86,15 +86,48 @@ production crawler and Scrapy downloader-middleware integration examples.
 | `Profile.chrome() / .chrome_160_{macos,windows,linux}() / .firefox() / .iphone() / .pixel()` | Coherent identities (TLS + H2 + Client Hints + navigator + GPU) |
 | `Profile.from_preset(name)` · `Profile.from_file(path)` | Resolve preset by name or load custom YAML/JSON profile |
 | `Browser(profile=None, *, proxy=None, align_geo=False, profile_id=None, data_dir=None, max_tabs=32, block_resource_types=None, network_rules=None, disable_subresource_cache=False)` | Isolated browser instance backed by `SharedBrowserContext` |
-| `b.navigate(...) -> Page` · `b.evaluate(js, *, await_promise=False, timeout_ms=None)` · `b.query_text(sel)` | Navigation, SPA waits, async JS eval, selector text |
-| `b.click / .type_text / .type / .scroll / .wait_for` (also on `Tab` & `Page`) | Native Σ-Λ humanized interactions (`isTrusted === true`) |
+| `b.navigate(...) -> Page` · `b.evaluate(js, *, await_promise=False, timeout_ms=None)` · `b.eval_json(js, *, await_promise=False, timeout_ms=None)` · `b.query_text(sel)` | Navigation, SPA waits, async JS eval + automatic JSON decoding (`undefined`/`null` → `None`), selector text |
+| `b.click / .type_text / .type / .scroll / .wait_for / .hover / .press / .select_option` (also on `Tab`, `Page`, `Frame`) | Native Σ-Λ humanized interactions (`isTrusted === true`, shortcuts, `:hover`, `<select>`) |
+| `b.set_input_files / .downloads / .clear_downloads / .wait_for_download` | Native file uploads (local paths or in-memory bytes/base64) & download stream capture |
+| `b.frames() / .frame(...) -> Frame` (`Frame.eval_json`, `AsyncFrame.eval_json`) | Unified same-origin, `srcdoc`, nested & cross-origin `<iframe>` targeting |
 | `b.new_tab / .tabs / .tab / .active_tab / .activate_tab / .close_tab` | Multi-tab `BrowserContext` (shared CookieJar + `localStorage` + `SubresourceCache`) |
-| `b.set_network_rules / .network_rules / .captured_responses / .wait_for_response / .request / .bandwidth_stats` | Wave A pure-Rust JSON capture, blocking/mocking, V8-free HTTP, bandwidth meter |
+| `with b.capture(pattern, ...) as cap:` · `with b.capture_ws(pattern, ...) as ws:` | Scoped temporary HTTP / WebSocket capture rules (`cap.json_responses()`, `ws.json_frames()`, `.wait()`) with automatic non-destructive cleanup |
+| `b.set_network_rules / .network_rules / .captured_responses / .wait_for_response / .captured_ws_frames / .wait_for_ws_frame / .request / .bandwidth_stats` | Pure-Rust HTTP & WebSocket capture, blocking/mocking, V8-free HTTP, bandwidth meter |
 | `b.subresource_cache_stats() / .clear_subresource_cache()` | C1 per-instance cross-tab immutable asset cache (`64 MiB` / `4,096` entries) |
 | `b.export_state() / .import_state(json) / .save_state() / .info() / .close(save_state=False)` | Session persistence & lifecycle |
-| `AsyncBrowser`, `AsyncTab`, `AsyncPage` | Python 3.8+ `asyncio` wrappers (`async with AsyncBrowser(...) as b:`) |
-| `ChromiaError`, `NavigationTimeoutError`, `EvaluateTimeoutError`, `WaitTimeoutError`, `ElementNotFoundError`, `TabNotFoundError` | Typed exception hierarchy (subclasses of `RuntimeError`) |
+| `AsyncBrowser`, `AsyncTab`, `AsyncPage`, `AsyncFrame`, `CaptureSession`, `AsyncCaptureSession`, `WsCaptureSession`, `AsyncWsCaptureSession` | Python 3.8+ `asyncio` wrappers & scoped HTTP/WS capture sessions |
+| `ChromiaError`, `NavigationTimeoutError`, `EvaluateTimeoutError`, `WaitTimeoutError`, `ElementNotFoundError`, `FrameNotFoundError`, `TabNotFoundError` | Typed exception hierarchy (subclasses of `RuntimeError`) |
 | `Verdict.PASS / THIN_SHELL / RENDER_INCOMPLETE / EDGE_BLOCK / SENSOR_FAIL / CHALLENGE_INCOMPLETE` | Honest render outcome enum |
+
+## Ergonomic Sugar (`eval_json`, `capture()`, `capture_ws()`)
+
+```python
+from chromia import Browser, Profile
+
+with Browser(profile=Profile.chrome()) as browser:
+    with browser.capture("*/api/items*", content_types=["application/json"]) as cap:
+        with browser.capture_ws("*/ws/feed*", direction="inbound") as ws:
+            page = browser.navigate("https://example.com/shop", wait_for_network_idle_ms=400)
+            items = cap.json_responses()      # parsed JSON list; rule auto-removed on exit
+            events = ws.json_frames()         # parsed WS JSON frames; rule auto-removed on exit
+    meta = page.eval_json("{ title: document.title, links: document.links.length }")
+    child = page.frame(selector="iframe#widget").eval_json("{ ok: true }")
+```
+
+## Playwright → Chromia Cheatsheet
+
+| Playwright (Python) | Chromia (Python) |
+|---|---|
+| `page.goto(url, wait_until="networkidle")` | `browser.navigate(url, wait_for_network_idle_ms=500)` |
+| `page.evaluate(...)` / `eval_on_selector(...)` | `page.eval_json("{ title: document.title }")` |
+| `page.expect_response("**/api/*")` | `browser.wait_for_response(url_pattern="*/api/*")` / `with browser.capture("*/api/*") as cap:` |
+| `context.request.get(url)` | `browser.request(url)` (V8-free, shares TLS/H2 + proxy + `HttpOnly` cookies) |
+| `click` / `fill` / `hover` / `press` / `select_option` | `page.click` / `type_text(..., clear=True)` / `hover` / `press` / `select_option` |
+| `page.set_input_files("#up", files)` | `page.set_input_files("#up", files)` |
+| `page.expect_download()` | `browser.wait_for_download(filename_pattern="*.csv")` / `browser.downloads()` |
+| `page.frame_locator("iframe#pay")` | `page.frame(selector="iframe#pay")` |
+| `page.on("websocket", ...)` | `with browser.capture_ws("*/ws*") as ws:` / `browser.wait_for_ws_frame(...)` |
+| `context.new_page()` | `browser.new_tab(url)` |
 
 Complete PEP 561 type stubs ship inside `chromia/_native.pyi` (`py.typed`).
 For full engine architecture, REST/WebSocket control plane, and benchmarks, see

@@ -1,0 +1,478 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chromia.dev/schemas/ws-rpc-v1-defs.schema.json",
+  "title": "Chromia WebSocket JSON-RPC Shared Parameter Definitions",
+  "description": "Modular JSON Schema Draft 2020-12 parameter definitions referenced by `docs/ws-schema.json`.",
+  "$defs": {
+    "EmptyParams": { "type": ["object", "null"] },
+    "PingResult": {
+      "type": "object",
+      "required": ["pong", "version"],
+      "additionalProperties": false,
+      "properties": {
+        "pong": { "const": true },
+        "version": { "type": "string" }
+      }
+    },
+    "InstanceTargetParams": {
+      "type": ["object", "null"],
+      "properties": {
+        "instance_id": { "type": ["string", "null"] },
+        "id": { "type": ["string", "null"], "description": "Alias for `instance_id`." }
+      }
+    },
+    "TabTargetParams": {
+      "allOf": [
+        { "$ref": "#/$defs/InstanceTargetParams" },
+        {
+          "type": "object",
+          "required": ["tab_id"],
+          "properties": { "tab_id": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "FrameTarget": {
+      "type": "object",
+      "description": "Provide at least one targeting criterion (`frame_id`, `name`, `selector`, `selector_chain`, `url_substring`, or `index`); `selector` and `selector_chain` are mutually exclusive.",
+      "properties": {
+        "frame_id": { "type": ["string", "null"] },
+        "name": { "type": ["string", "null"] },
+        "selector": { "type": ["string", "null"] },
+        "selector_chain": { "type": "array", "maxItems": 16, "items": { "type": "string", "minLength": 1 } },
+        "url_substring": { "type": ["string", "null"] },
+        "index": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "UrlPattern": {
+      "oneOf": [
+        { "type": "object", "required": ["substring"], "additionalProperties": false, "properties": { "substring": { "type": "string", "minLength": 1 } } },
+        { "type": "object", "required": ["glob"], "additionalProperties": false, "properties": { "glob": { "type": "string", "minLength": 1 } } },
+        { "type": "object", "required": ["regex"], "additionalProperties": false, "properties": { "regex": { "type": "string", "minLength": 1 } } }
+      ]
+    },
+    "ResourceType": {
+      "type": "string",
+      "enum": ["document", "script", "stylesheet", "image", "media", "font", "fetch", "xhr", "other"]
+    },
+    "KeyModifier": {
+      "type": "string",
+      "enum": ["control", "shift", "alt", "meta"]
+    },
+    "WsDirectionFilter": {
+      "type": "string",
+      "enum": ["both", "inbound", "outbound"]
+    },
+    "CaptureRule": {
+      "type": "object",
+      "required": ["id", "url_pattern"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "url_pattern": { "$ref": "#/$defs/UrlPattern" },
+        "methods": { "type": "array", "items": { "type": "string" } },
+        "content_types": { "type": "array", "items": { "type": "string" } },
+        "max_body_bytes": { "type": "integer", "minimum": 1, "maximum": 16777216, "default": 2097152 },
+        "capture_request_headers": { "type": "boolean", "default": false },
+        "capture_request_body": { "type": "boolean", "default": false }
+      }
+    },
+    "WsCaptureRule": {
+      "type": "object",
+      "required": ["id", "url_pattern"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "url_pattern": { "$ref": "#/$defs/UrlPattern" },
+        "direction": { "$ref": "#/$defs/WsDirectionFilter", "default": "both" },
+        "payload_pattern": { "anyOf": [{ "$ref": "#/$defs/UrlPattern" }, { "type": "null" }] },
+        "max_payload_bytes": { "type": "integer", "minimum": 1, "maximum": 8388608, "default": 1048576 },
+        "include_binary": { "type": "boolean", "default": false }
+      }
+    },
+    "MockResponseRule": {
+      "type": "object",
+      "required": ["id", "url_pattern"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "url_pattern": { "$ref": "#/$defs/UrlPattern" },
+        "methods": { "type": "array", "items": { "type": "string" } },
+        "status": { "type": "integer", "minimum": 100, "maximum": 599, "default": 200 },
+        "content_type": { "type": ["string", "null"] },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+        "body": { "type": ["string", "null"] },
+        "body_base64": { "type": ["string", "null"] }
+      }
+    },
+    "NetworkPolicy": {
+      "type": "object",
+      "properties": {
+        "block_resource_types": { "type": "array", "items": { "$ref": "#/$defs/ResourceType" } },
+        "block_url_patterns": { "type": "array", "items": { "$ref": "#/$defs/UrlPattern" } },
+        "allow_url_patterns": { "type": "array", "items": { "$ref": "#/$defs/UrlPattern" } },
+        "mock_responses": { "type": "array", "items": { "$ref": "#/$defs/MockResponseRule" } }
+      }
+    },
+    "NetworkRulesConfig": {
+      "type": "object",
+      "properties": {
+        "capture_rules": { "type": "array", "items": { "$ref": "#/$defs/CaptureRule" } },
+        "ws_capture_rules": { "type": "array", "items": { "$ref": "#/$defs/WsCaptureRule" } },
+        "policy": { "$ref": "#/$defs/NetworkPolicy" }
+      }
+    },
+    "PersistedCookie": {
+      "type": "object",
+      "required": ["name", "value", "domain", "path"],
+      "properties": {
+        "name": { "type": "string" },
+        "value": { "type": "string" },
+        "domain": { "type": "string" },
+        "path": { "type": "string" },
+        "expires": { "type": ["integer", "null"], "minimum": 0 },
+        "secure": { "type": "boolean", "default": false },
+        "http_only": { "type": "boolean", "default": false },
+        "same_site": { "type": ["string", "null"] },
+        "host_only": { "type": "boolean", "default": false }
+      }
+    },
+    "PersistedState": {
+      "type": "object",
+      "properties": {
+        "cookies": { "type": "array", "items": { "$ref": "#/$defs/PersistedCookie" } },
+        "local_storage": { "type": "object", "additionalProperties": { "type": "object", "additionalProperties": { "type": "string" } } },
+        "indexed_db": { "type": "object" }
+      }
+    },
+    "CreateInstanceParams": {
+      "type": "object",
+      "properties": {
+        "instance_id": { "type": ["string", "null"] },
+        "id": { "type": ["string", "null"], "description": "Alias for `instance_id`." },
+        "profile_id": { "type": ["string", "null"] },
+        "generate": { "type": ["object", "null"] },
+        "preset": { "type": ["string", "null"] },
+        "fingerprint": { "type": ["object", "null"] },
+        "profile": { "type": ["object", "null"], "description": "Alias for `fingerprint`." },
+        "proxy": { "type": ["string", "null"] },
+        "direct": { "type": ["boolean", "null"] },
+        "auto_calibrate_geo": { "type": ["boolean", "null"] },
+        "geo_probe_url": { "type": ["string", "null"] },
+        "geo_probe_endpoints": { "type": ["array", "null"], "items": { "type": "string" } },
+        "initial_state": { "anyOf": [{ "$ref": "#/$defs/PersistedState" }, { "type": "null" }] },
+        "max_tabs": { "type": ["integer", "null"], "minimum": 1, "maximum": 64 },
+        "network_rules": { "anyOf": [{ "$ref": "#/$defs/NetworkRulesConfig" }, { "type": "null" }] },
+        "block_resource_types": { "type": "array", "items": { "$ref": "#/$defs/ResourceType" } },
+        "disable_subresource_cache": { "type": "boolean", "default": false }
+      }
+    },
+    "DestroyInstanceParams": {
+      "allOf": [
+        { "$ref": "#/$defs/InstanceTargetParams" },
+        { "type": "object", "properties": { "save_state": { "type": ["boolean", "null"] } } }
+      ]
+    },
+    "NavigateFields": {
+      "type": "object",
+      "required": ["url"],
+      "properties": {
+        "url": { "type": "string", "minLength": 1 },
+        "max_iterations": { "type": ["integer", "null"], "minimum": 1, "maximum": 255 },
+        "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 86400000 },
+        "wait_for_selector": { "type": ["string", "null"] },
+        "wait_for_function": { "type": ["string", "null"] },
+        "wait_for_network_idle_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 30000 },
+        "network_idle_max_inflight": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "EvaluateFields": {
+      "type": "object",
+      "required": ["script"],
+      "properties": {
+        "script": { "type": "string" },
+        "await_promise": { "type": "boolean", "default": false },
+        "awaitPromise": { "type": "boolean", "description": "CamelCase alias for `await_promise`." },
+        "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 },
+        "frame": { "anyOf": [{ "$ref": "#/$defs/FrameTarget" }, { "type": "null" }] }
+      }
+    },
+    "QueryFields": {
+      "type": "object",
+      "required": ["selector"],
+      "properties": {
+        "selector": { "type": "string", "minLength": 1 },
+        "frame": { "anyOf": [{ "$ref": "#/$defs/FrameTarget" }, { "type": "null" }] }
+      }
+    },
+    "ClickFields": {
+      "type": "object",
+      "required": ["selector"],
+      "properties": {
+        "selector": { "type": "string", "minLength": 1 },
+        "button": { "type": "string", "enum": ["left", "middle", "right"], "default": "left" },
+        "click_count": { "type": "integer", "minimum": 1, "maximum": 3, "default": 1 },
+        "humanize": { "type": "boolean", "default": true },
+        "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 },
+        "frame": { "anyOf": [{ "$ref": "#/$defs/FrameTarget" }, { "type": "null" }] }
+      }
+    },
+    "TypeFields": {
+      "type": "object",
+      "required": ["selector", "text"],
+      "properties": {
+        "selector": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "maxLength": 65536 },
+        "clear": { "type": "boolean", "default": false },
+        "press_enter": { "type": "boolean", "default": false },
+        "humanize": { "type": "boolean", "default": true },
+        "wpm": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 },
+        "frame": { "anyOf": [{ "$ref": "#/$defs/FrameTarget" }, { "type": "null" }] }
+      }
+    },
+    "ScrollFields": {
+      "type": "object",
+      "properties": {
+        "selector": { "type": ["string", "null"] },
+        "delta_x": { "type": "number", "default": 0.0 },
+        "delta_y": { "type": "number", "default": 0.0 },
+        "to_top": { "type": "boolean", "default": false },
+        "to_bottom": { "type": "boolean", "default": false },
+        "humanize": { "type": "boolean", "default": true },
+        "frame": { "anyOf": [{ "$ref": "#/$defs/FrameTarget" }, { "type": "null" }] }
+      }
+    },
+    "WaitForFields": {
+      "type": "object",
+      "properties": {
+        "selector": { "type": ["string", "null"] },
+        "function": { "type": ["string", "null"] },
+        "network_idle_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 30000 },
+        "network_idle_max_inflight": { "type": ["integer", "null"], "minimum": 0 },
+        "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 },
+        "frame": { "anyOf": [{ "$ref": "#/$defs/FrameTarget" }, { "type": "null" }] }
+      }
+    },
+    "HoverFields": {
+      "type": "object",
+      "required": ["selector"],
+      "properties": {
+        "selector": { "type": "string", "minLength": 1 },
+        "humanize": { "type": "boolean", "default": true },
+        "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 },
+        "frame": { "anyOf": [{ "$ref": "#/$defs/FrameTarget" }, { "type": "null" }] }
+      }
+    },
+    "PressFields": {
+      "type": "object",
+      "required": ["key"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "selector": { "type": ["string", "null"] },
+        "modifiers": { "type": "array", "items": { "$ref": "#/$defs/KeyModifier" } },
+        "repeat": { "type": "integer", "minimum": 1, "maximum": 20, "default": 1 },
+        "humanize": { "type": "boolean", "default": true },
+        "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 },
+        "frame": { "anyOf": [{ "$ref": "#/$defs/FrameTarget" }, { "type": "null" }] }
+      }
+    },
+    "SelectOptionFields": {
+      "type": "object",
+      "required": ["selector"],
+      "properties": {
+        "selector": { "type": "string", "minLength": 1 },
+        "values": { "type": "array", "items": { "type": "string" } },
+        "labels": { "type": "array", "items": { "type": "string" } },
+        "indices": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 },
+        "frame": { "anyOf": [{ "$ref": "#/$defs/FrameTarget" }, { "type": "null" }] }
+      }
+    },
+    "RestInputFilePayload": {
+      "type": "object",
+      "required": ["name", "content_base64"],
+      "description": "Remote base64-only upload payload; supplying `path`/`file_path`/`filepath` is rejected with `filesystem_path_forbidden`.",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "mime_type": { "type": ["string", "null"] },
+        "content_base64": { "type": "string" }
+      }
+    },
+    "SetInputFilesFields": {
+      "type": "object",
+      "required": ["selector"],
+      "properties": {
+        "selector": { "type": "string", "minLength": 1 },
+        "files": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/RestInputFilePayload" } },
+        "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 },
+        "frame": { "anyOf": [{ "$ref": "#/$defs/FrameTarget" }, { "type": "null" }] }
+      }
+    },
+    "CreateTabParams": {
+      "allOf": [
+        { "$ref": "#/$defs/InstanceTargetParams" },
+        {
+          "type": "object",
+          "properties": {
+            "url": { "type": ["string", "null"] },
+            "name": { "type": ["string", "null"] },
+            "activate": { "type": "boolean", "default": true },
+            "max_iterations": { "type": ["integer", "null"], "minimum": 1, "maximum": 255 },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 86400000 },
+            "wait_for_selector": { "type": ["string", "null"] },
+            "wait_for_function": { "type": ["string", "null"] },
+            "wait_for_network_idle_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 30000 },
+            "network_idle_max_inflight": { "type": ["integer", "null"], "minimum": 0 }
+          }
+        }
+      ]
+    },
+    "ImportStateParams": {
+      "description": "Accepts nested `{ instance_id?, state: PersistedState }` or flat `{ instance_id?, cookies?, local_storage?, indexed_db? }`.",
+      "allOf": [
+        { "$ref": "#/$defs/InstanceTargetParams" },
+        { "$ref": "#/$defs/PersistedState" },
+        { "type": "object", "properties": { "state": { "anyOf": [{ "$ref": "#/$defs/PersistedState" }, { "type": "null" }] } } }
+      ]
+    },
+    "SetNetworkRulesParams": {
+      "description": "Accepts nested `{ instance_id?, rules: NetworkRulesConfig }` or flat `{ instance_id?, capture_rules?, ws_capture_rules?, policy? }` (not both).",
+      "allOf": [
+        { "$ref": "#/$defs/InstanceTargetParams" },
+        { "$ref": "#/$defs/NetworkRulesConfig" },
+        { "type": "object", "properties": { "rules": { "anyOf": [{ "$ref": "#/$defs/NetworkRulesConfig" }, { "type": "null" }] } } }
+      ]
+    },
+    "CapturedParams": {
+      "allOf": [
+        { "$ref": "#/$defs/InstanceTargetParams" },
+        {
+          "type": "object",
+          "properties": {
+            "rule_id": { "type": ["string", "null"] },
+            "since_seq": { "type": ["integer", "null"], "minimum": 0 },
+            "tab_id": { "type": ["string", "null"] },
+            "drain": { "type": "boolean", "default": false },
+            "limit": { "type": ["integer", "null"], "minimum": 1 }
+          }
+        }
+      ]
+    },
+    "WaitForResponseParams": {
+      "allOf": [
+        { "$ref": "#/$defs/InstanceTargetParams" },
+        {
+          "type": "object",
+          "properties": {
+            "rule_id": { "type": ["string", "null"] },
+            "url_pattern": { "anyOf": [{ "$ref": "#/$defs/UrlPattern" }, { "type": "null" }] },
+            "methods": { "type": "array", "items": { "type": "string" } },
+            "status": { "type": ["integer", "null"] },
+            "tab_id": { "type": ["string", "null"] },
+            "since_seq": { "type": ["integer", "null"], "minimum": 0 },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 }
+          }
+        }
+      ]
+    },
+    "WsCapturedParams": {
+      "allOf": [
+        { "$ref": "#/$defs/InstanceTargetParams" },
+        {
+          "type": "object",
+          "properties": {
+            "rule_id": { "type": ["string", "null"] },
+            "since_seq": { "type": ["integer", "null"], "minimum": 0 },
+            "tab_id": { "type": ["string", "null"] },
+            "ws_id": { "type": ["integer", "null"], "minimum": 0 },
+            "direction": { "anyOf": [{ "$ref": "#/$defs/WsDirectionFilter" }, { "type": "null" }] },
+            "drain": { "type": "boolean", "default": false },
+            "limit": { "type": ["integer", "null"], "minimum": 1 }
+          }
+        }
+      ]
+    },
+    "WaitForWsFrameParams": {
+      "allOf": [
+        { "$ref": "#/$defs/InstanceTargetParams" },
+        {
+          "type": "object",
+          "properties": {
+            "rule_id": { "type": ["string", "null"] },
+            "url_pattern": { "anyOf": [{ "$ref": "#/$defs/UrlPattern" }, { "type": "null" }] },
+            "direction": { "anyOf": [{ "$ref": "#/$defs/WsDirectionFilter" }, { "type": "null" }] },
+            "payload_pattern": { "anyOf": [{ "$ref": "#/$defs/UrlPattern" }, { "type": "null" }] },
+            "tab_id": { "type": ["string", "null"] },
+            "since_seq": { "type": ["integer", "null"], "minimum": 0 },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 }
+          }
+        }
+      ]
+    },
+    "HttpRequestParams": {
+      "allOf": [
+        { "$ref": "#/$defs/InstanceTargetParams" },
+        {
+          "type": "object",
+          "required": ["url"],
+          "properties": {
+            "method": { "type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"], "default": "GET" },
+            "url": { "type": "string", "minLength": 1 },
+            "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+            "body": { "type": ["string", "null"] },
+            "body_base64": { "type": ["string", "null"] },
+            "header_mode": { "type": "string", "enum": ["fetch", "navigate", "raw"], "default": "fetch" },
+            "referer": { "type": ["string", "null"] },
+            "follow_redirects": { "type": "boolean", "default": true },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 }
+          }
+        }
+      ]
+    },
+    "DownloadsListParams": {
+      "allOf": [
+        { "$ref": "#/$defs/InstanceTargetParams" },
+        {
+          "type": "object",
+          "properties": {
+            "tab_id": { "type": ["string", "null"] },
+            "since_seq": { "type": ["integer", "null"], "minimum": 0 },
+            "filename_pattern": { "anyOf": [{ "$ref": "#/$defs/UrlPattern" }, { "type": "null" }] },
+            "drain": { "type": "boolean", "default": false },
+            "limit": { "type": ["integer", "null"], "minimum": 1 }
+          }
+        }
+      ]
+    },
+    "DownloadsWaitParams": {
+      "allOf": [
+        { "$ref": "#/$defs/InstanceTargetParams" },
+        {
+          "type": "object",
+          "properties": {
+            "tab_id": { "type": ["string", "null"] },
+            "since_seq": { "type": ["integer", "null"], "minimum": 0 },
+            "filename_pattern": { "anyOf": [{ "$ref": "#/$defs/UrlPattern" }, { "type": "null" }] },
+            "url_pattern": { "anyOf": [{ "$ref": "#/$defs/UrlPattern" }, { "type": "null" }] },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 }
+          }
+        }
+      ]
+    },
+    "DiagnosticsParams": {
+      "allOf": [
+        { "$ref": "#/$defs/InstanceTargetParams" },
+        {
+          "type": "object",
+          "properties": {
+            "tab_id": { "type": ["string", "null"] },
+            "max_boxes": { "type": ["integer", "null"], "minimum": 1, "maximum": 500 }
+          }
+        }
+      ]
+    },
+    "TabDiagnosticsParams": {
+      "allOf": [
+        { "$ref": "#/$defs/TabTargetParams" },
+        { "type": "object", "properties": { "max_boxes": { "type": ["integer", "null"], "minimum": 1, "maximum": 500 } } }
+      ]
+    }
+  }
+}
