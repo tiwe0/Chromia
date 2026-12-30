@@ -22,12 +22,13 @@ Platform-specific prebuilt `.node` binaries are installed automatically via
 | `chromia-browser-darwin-arm64` | macOS Apple Silicon |
 | `chromia-browser-darwin-x64` | macOS Intel |
 | `chromia-browser-win32-x64-msvc` | Windows x64 MSVC |
+| `chromia-browser-linux-x64-gnu` | Linux x86_64 (glibc) |
+| `chromia-browser-linux-arm64-gnu` | Linux ARM64 (glibc) |
 
-> **Linux note**: Linking V8 into a Linux ELF `.node` shared library requires
-> building V8 from source (`V8_FROM_SOURCE=1`). On Linux, either build
-> `crates/chromia_node` locally with `V8_FROM_SOURCE=1` and point
-> `CHROMIA_NODE_NATIVE_PATH` at the compiled `.node` binary, or connect to
+> **Linux note**: Prebuilt Linux binaries target GNU glibc (`x86_64` glibc 2.35+,
+> `aarch64` glibc 2.39+). On Alpine Linux (musl), use a glibc container or connect to
 > [`chromia-server`](../../crates/chromia_server/README.md) over REST/WebSocket.
+> To load a custom locally built binary, set `CHROMIA_NODE_NATIVE_PATH`.
 
 ## 2. ESM, CommonJS & TypeScript Quickstart
 

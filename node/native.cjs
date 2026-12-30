@@ -26,7 +26,13 @@ const PLATFORM_TARGETS = Object.freeze({
     triple: 'linux-x64-gnu',
     pkgName: 'chromia-browser-linux-x64-gnu',
     filename: 'chromia-browser.linux-x64-gnu.node',
-    prebuilt: false,
+    prebuilt: true,
+  }),
+  'linux:arm64': Object.freeze({
+    triple: 'linux-arm64-gnu',
+    pkgName: 'chromia-browser-linux-arm64-gnu',
+    filename: 'chromia-browser.linux-arm64-gnu.node',
+    prebuilt: true,
   }),
 });
 
@@ -36,6 +42,35 @@ const PLATFORM_TARGETS = Object.freeze({
  */
 function resolvePlatformTarget(platform = process.platform, arch = process.arch) {
   return PLATFORM_TARGETS[`${platform}:${arch}`] || null;
+}
+
+/**
+ * Detect whether a Linux runtime lacks GNU glibc (e.g. Alpine Linux / musl).
+ * Only probes `process.report.getReport()` when actually executing on Linux
+ * unless `opts.isMusl` or `opts.report` is injected for testing.
+ */
+function isLinuxMusl(platform, opts = {}) {
+  if (platform !== 'linux') {
+    return false;
+  }
+  if (typeof opts.isMusl === 'boolean') {
+    return opts.isMusl;
+  }
+  if (opts.report !== undefined) {
+    return !(opts.report && opts.report.header && opts.report.header.glibcVersionRuntime);
+  }
+  if (process.platform !== 'linux') {
+    return false;
+  }
+  try {
+    const report =
+      process.report && typeof process.report.getReport === 'function'
+        ? process.report.getReport()
+        : null;
+    return !(report && report.header && report.header.glibcVersionRuntime);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -69,7 +104,7 @@ function loadNativeBinding(opts = {}) {
   if (!target) {
     throw new Error(
       `Unsupported platform for chromia-browser: ${platform}/${arch}. ` +
-      'Prebuilt binaries are published for darwin/arm64, darwin/x64, and win32/x64. ' +
+      'Prebuilt binaries are published for darwin/arm64, darwin/x64, win32/x64, linux/x64 (glibc), and linux/arm64 (glibc). ' +
       'Set CHROMIA_NODE_NATIVE_PATH to a locally built .node addon to override.',
     );
   }
@@ -91,12 +126,12 @@ function loadNativeBinding(opts = {}) {
     errors.push(`package ${target.pkgName}: ${err && err.message ? err.message : String(err)}`);
   }
 
-  const linuxHint = platform === 'linux'
-    ? ' Prebuilt Linux .node binaries are not published on npm yet because linking V8 into a Linux ELF cdylib requires building V8 from source (V8_FROM_SOURCE=1). Build crates/chromia_node locally with V8_FROM_SOURCE=1 or point CHROMIA_NODE_NATIVE_PATH at the built .node binary.'
+  const hint = isLinuxMusl(platform, opts)
+    ? ` Prebuilt Linux binaries require GNU glibc (${target.pkgName}); musl libc (e.g. Alpine Linux) is not supported. Use a glibc-based Linux distribution or connect to chromia-server over REST/WebSocket.`
     : ` Ensure optionalDependencies were not disabled (e.g. avoid --omit=optional) or install ${target.pkgName}.`;
 
   const loadErr = new Error(
-    `Failed to load native binding for chromia-browser (${platform}/${arch}).${linuxHint} Attempts: ${errors.join('; ')}`,
+    `Failed to load native binding for chromia-browser (${platform}/${arch}).${hint} Attempts: ${errors.join('; ')}`,
   );
   loadErr.code = 'ERR_CHROMIA_NATIVE_LOAD';
   throw loadErr;

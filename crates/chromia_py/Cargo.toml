@@ -1,12 +1,10 @@
 # NOTE: this crate is a STANDALONE workspace, excluded from the root workspace
 # (`[workspace] exclude` in the top-level Cargo.toml), so `cargo build
-# --workspace` for the engine does NOT try to build it. It links V8 into a
-# `-shared` cdylib, which on Linux requires V8 compiled with the shared-library-
-# safe TLS model (`-DV8_TLS_USED_IN_LIBRARY`) — only produced by a *from-source*
-# V8 build (`V8_FROM_SOURCE=1`). The prebuilt V8 the engine uses is fine for
-# macOS/Windows wheels but fails to link on Linux. The Python wheel is therefore
-# built on its own track via maturin (see .github/workflows/python.yml); on
-# Linux that job sets `V8_FROM_SOURCE=1`.
+# --workspace` for the engine does NOT try to build it. `v8 158.1.0` prebuilt
+# archives ship with shared-library-safe TLS (`v8_monolithic_for_shared_library`)
+# across macOS, Windows, and Linux x86_64/aarch64, so maturin builds cp38-abi3
+# wheels directly against prebuilt V8 on all 5 platforms (see
+# .github/workflows/python.yml and .github/workflows/pypi.yml).
 [workspace]
 
 [package]

@@ -10,9 +10,9 @@
 pip install chromia
 ```
 
-PyPI 提供适用于 **macOS Apple Silicon**、**macOS Intel** 与 **Windows x64** 的预编译 `cp38-abi3` Wheel（`requires-python >= 3.8`）。
+PyPI 提供适用于 **macOS Apple Silicon**、**macOS Intel**、**Windows x64**、**Linux x86_64（`manylinux`，glibc）** 与 **Linux ARM64（`manylinux`，glibc）** 的预编译 `cp38-abi3` Wheel（`requires-python >= 3.8`）。
 
-如需从源码编译（例如在 Linux 上，将 V8 链接为 `-shared` ELF `cdylib` 需设置 `V8_FROM_SOURCE=1` 并安装 `clang` 与 `cmake`）：
+如需从源码编译（预编译 V8 158 在 macOS、Windows 与 Linux `x86_64`/`aarch64` 上均可直接链接；Debian/Ubuntu 需安装 `libfontconfig1-dev`、`libfreetype6-dev`、`cmake`、`clang` 与 `libclang-dev`）：
 
 ```bash
 git clone https://github.com/tiwe0/Chromia && cd Chromia

@@ -66,7 +66,7 @@ Chromia/
     └── *.md, guides/*.md, zh-CN/  # 中英双语子系统文档与指南
 ```
 
-`crates/chromia_py` 与 `crates/chromia_node` 作为独立工作区被根 `Cargo.toml` 排除，因为它们需要将 V8 链接为 `cdylib` 产物（Linux 上需 `V8_FROM_SOURCE=1`，macOS/Windows 使用预编译 V8），并由各自独立的 CI/发布工作流构建。
+`crates/chromia_py` 与 `crates/chromia_node` 作为独立工作区被根 `Cargo.toml` 排除，因为它们将 V8 编译为独立的 `cdylib` 产物（在 macOS、Windows 与 Linux `x86_64`/`aarch64` 上均直接链接预编译 V8 158），并由各自独立的 CI/发布工作流构建。
 
 ---
 

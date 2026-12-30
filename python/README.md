@@ -7,7 +7,10 @@ per-instance cross-tab immutable `SubresourceCache`, and Python 3.8+ `asyncio`
 wrappers — with **no Chromium process and no CDP driver underneath**.
 
 ```bash
-# Build & install from source via maturin
+# Install prebuilt cp38-abi3 wheels (macOS arm64/x86_64, Windows x64, Linux x86_64/aarch64 glibc)
+pip install chromia
+
+# Or build & install from source via maturin (uses prebuilt V8 on macOS, Windows, and Linux)
 maturin develop --release -m crates/chromia_py/Cargo.toml
 ```
 

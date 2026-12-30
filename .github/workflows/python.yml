@@ -1,8 +1,9 @@
 name: Python wheels
 
 # CI-only wheel build, offline pytest smoke test, and twine check dry-run for
-# pushes/PRs to main. Tagged releases and PyPI OIDC Trusted Publishing are
-# handled solely by `.github/workflows/pypi.yml`.
+# pushes/PRs to main across all 5 supported platforms (macOS arm64/x64, Windows
+# x64, Linux x86_64/aarch64). Tagged releases and PyPI OIDC Trusted Publishing
+# are handled solely by `.github/workflows/pypi.yml`.
 on:
   push:
     branches: [main]
@@ -18,8 +19,11 @@ permissions:
   contents: read
 
 jobs:
-  # Build abi3 wheels across platforms with maturin. abi3-py38 → one wheel per
-  # platform covers Python 3.8+. The Rust engine fetches a ~130 MB prebuilt V8.
+  # Build cp38-abi3 wheels across macOS, Windows, and Linux with maturin.
+  # v8 158.1.0 prebuilt archives compile with shared-library-safe TLS on Linux
+  # x86_64 and aarch64, so all 5 targets link prebuilt V8 directly without
+  # V8_FROM_SOURCE=1. Linux builds run natively on Ubuntu hosts with maturin's
+  # built-in auditwheel repair (`container: off`, `manylinux: auto`).
   wheels:
     name: wheel (${{ matrix.platform.target }})
     runs-on: ${{ matrix.platform.runner }}
@@ -27,112 +31,63 @@ jobs:
       fail-fast: false
       matrix:
         platform:
-          # NOTE: the Linux x86_64 wheel is intentionally NOT built for v0.1.0.
-          # The PyO3 cdylib links V8, but the prebuilt V8 (149.2.0) uses a
-          # local-exec TLS model (R_X86_64_TPOFF32 against g_current_isolate_)
-          # that cannot link into a `-shared` object, and a from-source rebuild
-          # is impossible from the crates.io v8 tarball (it omits the
-          # third_party/rust/chromium_crates_io vendor tree). The Linux package
-          # is tracked as a 0.1.1 follow-up via a sidecar binary (ship the engine
-          # executable + a thin Python client) or a custom TLS-safe V8 archive.
-          # macOS (Mach-O) and Windows (PE) link the prebuilt V8 fine.
-          # Both macOS wheels build on macos-latest (Apple Silicon): aarch64
-          # natively, x86_64 via cross-compile. The deprecated Intel `macos-13`
-          # pool is backlogged/unavailable, so we don't depend on it. Linux is
-          # deferred to 0.1.1 (sidecar).
-          - { runner: macos-latest,   target: aarch64-apple-darwin }
-          - { runner: macos-latest,   target: x86_64-apple-darwin }
-          - { runner: windows-latest, target: x86_64-pc-windows-msvc }
-    env:
-      # The cdylib links V8. On Linux/ELF, the prebuilt V8 emits a TLS
-      # relocation (R_X86_64_TPOFF32 against v8::internal::g_current_isolate_)
-      # that cannot link into a `-shared` object — so Linux must build V8 from
-      # source, where the v8 crate auto-injects `-DV8_TLS_USED_IN_LIBRARY` (the
-      # shared-library-safe TLS model) and auto-downloads gn/ninja. macOS
-      # (Mach-O) and Windows (PE) link the prebuilt V8 fine.
-      V8_FROM_SOURCE: ${{ startsWith(matrix.platform.runner, 'ubuntu') && '1' || '' }}
+          - { runner: macos-latest, target: aarch64-apple-darwin, native: true }
+          - { runner: macos-latest, target: x86_64-apple-darwin, native: false }
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc, native: true }
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, native: true }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, native: true }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      # The from-source V8 build (Linux) is disk-heavy; free host space (which
-      # the docker build shares). large-packages stays false (keeps llvm/clang).
-      - name: Free disk space (Linux)
-        if: startsWith(matrix.platform.runner, 'ubuntu')
-        uses: jlumbroso/free-disk-space@cf1e78c50ca91e757bab3edc229027eebfc07871 # main
-        with: { tool-cache: true, android: true, dotnet: true, haskell: true, large-packages: false, swap-storage: true }
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.platform.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates/chromia_py -> target
+          key: chromia-py-${{ matrix.platform.target }}
+      - name: Clear stale v8 fingerprint if rusty_v8 static lib was pruned from cache
+        env:
+          TARGET: ${{ matrix.platform.target }}
+        shell: bash
+        run: |
+          dir="crates/chromia_py/target/${TARGET}/release"
+          if [ -d "$dir" ] && [ -z "$(find "$dir" -type f \( -name 'librusty_v8.a' -o -name 'rusty_v8.lib' \) 2>/dev/null)" ]; then
+            rm -rf "$dir"/.fingerprint/v8-* "$dir"/build/v8-*
+          fi
+      - name: Install Linux build and auditwheel deps
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev patchelf cmake clang libclang-dev
       - name: Build wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           target: ${{ matrix.platform.target }}
-          # abi3-py38 → build against the 3.8 floor so the wheel is cp38-abi3
-          # (runs on Python 3.8+). On Linux maturin resolves `python3.8` to the
-          # manylinux container's bundled /opt/python/cp38; macOS/Windows use the
-          # runner's setup-python.
-          args: --release --out dist ${{ startsWith(matrix.platform.runner, 'ubuntu') && '-i python3.8' || '' }}
-          # manylinux_2_28 has a modern toolchain; V8 from source needs clang.
-          # macOS/Windows use the default (prebuilt V8) path.
-          manylinux: ${{ startsWith(matrix.platform.runner, 'ubuntu') && '2_28' || '' }}
-          # Forward V8_FROM_SOURCE into the manylinux container — the host env is
-          # NOT inherited by the docker build, and prebuilt V8 emits a TLS
-          # relocation (R_X86_64_TPOFF32) that can't link into the -shared cdylib.
-          docker-options: ${{ startsWith(matrix.platform.runner, 'ubuntu') && '-e V8_FROM_SOURCE=1' || '' }}
-          # Linux only: V8-from-source prereqs (clang + cmake; gn/ninja auto-
-          # downloaded by the v8 crate) + skia's freetype/fontconfig link deps.
-          # Then patch the v8 crate: its vendored source omits
-          # third_party/icu/common/icudtl.dat (the GN build needs it to embed
-          # ICU), but ships a version-matched copy under chromecast_video/. We
-          # pre-fetch sources and copy it into place (cargo won't re-extract the
-          # crate, so the patch persists into the build).
-          before-script-linux: |
-            (dnf install -y clang cmake fontconfig-devel freetype-devel \
-              || yum install -y clang cmake fontconfig-devel freetype-devel) || true
-            export PATH="$HOME/.cargo/bin:/usr/local/cargo/bin:/root/.cargo/bin:$PATH"
-            [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env" || true
-            CARGO="$(command -v cargo || echo /usr/local/cargo/bin/cargo)"
-            echo "before-script: using cargo=$CARGO  CARGO_HOME=${CARGO_HOME:-unset}  HOME=$HOME"
-            "$CARGO" fetch --manifest-path crates/chromia_py/Cargo.toml || echo "WARN cargo fetch failed"
-            # `cargo fetch` only fills registry/cache/*.crate; it does NOT extract
-            # sources to registry/src (that happens at build time). `cargo metadata`
-            # reads every dep's Cargo.toml, forcing extraction — so the patch below
-            # can find and edit the v8 source tree.
-            "$CARGO" metadata --manifest-path crates/chromia_py/Cargo.toml --format-version 1 >/dev/null 2>&1 || echo "WARN cargo metadata failed"
-            # Patch the v8 crate's missing third_party/icu/common/icudtl.dat (GN
-            # uses data_dir=common on Linux) from the version-matched copy under
-            # chromecast_video/. Search every plausible cargo registry base.
-            for base in "$HOME/.cargo" /usr/local/cargo /root/.cargo "${CARGO_HOME:-/nonexistent}"; do
-              for d in $(find "$base/registry/src" -maxdepth 2 -type d -name 'v8-*' 2>/dev/null); do
-                icu="$d/third_party/icu"
-                if [ -d "$icu" ] && [ ! -f "$icu/common/icudtl.dat" ]; then
-                  mkdir -p "$icu/common"
-                  src="$icu/chromecast_video/icudtl.dat"
-                  [ -f "$src" ] || src="$(find "$icu" -name icudtl.dat 2>/dev/null | head -1)"
-                  if [ -n "$src" ] && [ -f "$src" ]; then
-                    cp "$src" "$icu/common/icudtl.dat"
-                    echo "PATCHED $icu/common/icudtl.dat <- $src"
-                  fi
-                fi
-              done
-            done
+          args: --release --out dist
+          container: ${{ runner.os == 'Linux' && 'off' || '' }}
+          manylinux: ${{ runner.os == 'Linux' && 'auto' || '' }}
       - name: Install Python CI tools (hash-pinned)
         shell: bash
         run: python -m pip install --require-hashes -r .github/requirements/ci-python-tools.txt
       - name: Smoke test (offline)
-        # Run only on native combos (wheel arch == runner arch): aarch64-mac on
-        # the Apple-Silicon runner, and Windows x86_64. Skip the cross-compiled
-        # x86_64-apple-darwin wheel — it can't execute on the arm64 runner.
-        if: ${{ matrix.platform.target != 'x86_64-apple-darwin' }}
+        # Skip cross-compiled x86_64 macOS wheel on the Apple Silicon runner.
+        if: ${{ matrix.platform.native }}
         shell: bash
         run: |
           python -m pip install --no-index --no-deps dist/*.whl
           python -m pytest python/tests/ -q
-      # Dry-run gate: every build validates the wheel metadata with twine so a
-      # broken wheel is caught on PRs/pushes before cutting a release tag.
+      # Dry-run gate: validate wheel metadata and manylinux compliance before release.
       - name: Validate wheel (twine check — dry run)
         shell: bash
-        run: python -m twine check --strict dist/*.whl
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            ls -lh dist/*manylinux*.whl
+          fi
+          python -m twine check --strict dist/*.whl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: wheels-${{ matrix.platform.target }}
           path: dist/*.whl
+          if-no-files-found: error

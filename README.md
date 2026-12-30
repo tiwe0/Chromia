@@ -194,7 +194,7 @@ curl -s -X POST http://127.0.0.1:8787/api/v1/instances/demo/request \
 
 ### 3. Python SDK (`chromia`)
 
-Build the local PyO3 extension (`abi3-py38`, Python 3.8+) with `maturin` (see [Build Prerequisites](#build-prerequisites--testing) for Linux `V8_FROM_SOURCE=1`):
+Install prebuilt `cp38-abi3` wheels (`pip install chromia` — macOS arm64/x86_64, Windows x64, Linux x86_64/aarch64 glibc), or build the local PyO3 extension (`abi3-py38`, Python 3.8+) with `maturin`:
 
 ```bash
 maturin develop --release -m crates/chromia_py/Cargo.toml
@@ -332,7 +332,7 @@ cargo clippy --all-targets --workspace -- -D warnings
 cargo fmt --all -- --check
 ```
 
-- **Python Wheel Note (`crates/chromia_py`)**: `chromia_py` links V8 into a `-shared` `cdylib`. Prebuilt V8 links directly on macOS and Windows; on Linux ELF targets, prebuilt V8's local-exec TLS model requires building V8 from source (`V8_FROM_SOURCE=1`) with `clang` and `cmake` (see [`.github/workflows/python.yml`](.github/workflows/python.yml)).
+- **Python & Node.js Native Bindings (`crates/chromia_py`, `crates/chromia_node`)**: Prebuilt `v8 158.1.0` links directly into `-shared` `cdylib` artifacts across macOS (`arm64`/`x86_64`), Windows (`x64`), and Linux (`x86_64`/`aarch64` glibc) without `V8_FROM_SOURCE=1` (see [`.github/workflows/python.yml`](.github/workflows/python.yml) and [`.github/workflows/node.yml`](.github/workflows/node.yml)).
 
 ## Scope & Intended Use
 

@@ -12,8 +12,10 @@ Prebuilt native `.node` binaries are distributed automatically via `optionalDepe
 - **macOS Apple Silicon** (`chromia-browser-darwin-arm64`)
 - **macOS Intel** (`chromia-browser-darwin-x64`)
 - **Windows x64 MSVC** (`chromia-browser-win32-x64-msvc`)
+- **Linux x86_64 glibc** (`chromia-browser-linux-x64-gnu`)
+- **Linux ARM64 glibc** (`chromia-browser-linux-arm64-gnu`)
 
-> **Linux note**: Linking V8 into a Linux ELF `.node` shared library requires building V8 from source (`V8_FROM_SOURCE=1`). On Linux you can build `crates/chromia_node` locally with `V8_FROM_SOURCE=1` and point `CHROMIA_NODE_NATIVE_PATH` at the resulting `.node` file, or talk to the `chromia-server` HTTP/WebSocket daemon.
+> **Linux note**: Prebuilt Linux binaries target GNU glibc (`x86_64` glibc 2.35+, `aarch64` glibc 2.39+). On Alpine Linux (musl), use a glibc container or connect to the `chromia-server` HTTP/WebSocket daemon. You can also override the addon path via `CHROMIA_NODE_NATIVE_PATH`.
 
 ## Quickstart
 

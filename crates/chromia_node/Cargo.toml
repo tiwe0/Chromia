@@ -1,9 +1,9 @@
 # NOTE: this crate is a STANDALONE workspace, excluded from the root workspace
 # (`[workspace] exclude` in the top-level Cargo.toml), so `cargo build
-# --workspace` for the engine does NOT try to link the V8 cdylib. On Linux/ELF
-# linking V8 into a `-shared` object requires `V8_FROM_SOURCE=1` for the
-# shared-library-safe TLS model, while macOS (Mach-O) and Windows (PE) link
-# the prebuilt V8 directly. See `.github/workflows/node.yml` and `npm.yml`.
+# --workspace` for the engine does not build the Node.js cdylib on every run.
+# Prebuilt V8 158 archives link directly into cdylibs across macOS (Mach-O),
+# Windows (PE), and Linux x86_64/aarch64 glibc (ELF). See
+# `.github/workflows/node.yml` and `npm.yml`.
 [workspace]
 
 [package]

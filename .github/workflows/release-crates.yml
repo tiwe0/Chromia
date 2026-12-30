@@ -2,12 +2,12 @@ name: Release (crates.io)
 
 # Publishes the two public crates to crates.io: `chromia` (the engine)
 # then `chromia_mcp` (which depends on it). PyPI wheels are handled by
-# python.yml and the MCP binaries by release-mcp.yml — both also tag-triggered.
+# pypi.yml, npm packages by npm.yml, and GitHub Release binaries by release.yml.
+# Manually gated (no tag push trigger) so `v*` tags never fail when
+# CARGO_REGISTRY_TOKEN is unset.
 on:
-  push:
-    tags: ["v*.*.*"]
   # PR dry-run: build + test + `cargo publish --dry-run` on release-relevant
-  # changes so packaging/version failures surface on the PR, never post-tag
+  # changes so packaging/version failures surface on the PR, never post-release
   # (publishing is irreversible). The mutating job is hard-gated to never run
   # on a pull_request.
   pull_request:
@@ -39,8 +39,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0 # need full history + branches for the on-main check
-      - name: Install skia system deps (freetype + fontconfig)
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
+      - name: Install Linux build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev cmake clang libclang-dev
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
@@ -65,14 +65,59 @@ jobs:
         env:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          py_cargo=$(grep -m1 '^version = ' crates/chromia_py/Cargo.toml | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
-          pyproject=$(grep -m1 -E '^version *= *"' pyproject.toml | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
-          bad=0
-          for pair in "chromia_py/Cargo.toml:$py_cargo" "pyproject.toml:$pyproject"; do
-            name="${pair%%:*}"; v="${pair##*:}"
-            if [ "$v" != "$VERSION" ]; then echo "::error::$name version $v != workspace $VERSION"; bad=1; fi
-          done
-          [ "$bad" = 0 ] && echo "all manifests == $VERSION ✓" || exit 1
+          python3 - <<'PY'
+          import ast
+          import json
+          import os
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          expected = os.environ["VERSION"]
+          versions = {"Cargo.toml": expected}
+
+          with Path("crates/chromia_py/Cargo.toml").open("rb") as f:
+              versions["crates/chromia_py/Cargo.toml"] = tomllib.load(f)["package"]["version"]
+          with Path("pyproject.toml").open("rb") as f:
+              versions["pyproject.toml"] = tomllib.load(f)["project"]["version"]
+
+          init_src = Path("python/chromia/__init__.py").read_text(encoding="utf-8")
+          init_ver = None
+          for node in ast.parse(init_src).body:
+              if isinstance(node, ast.Assign):
+                  for target in node.targets:
+                      if (
+                          isinstance(target, ast.Name)
+                          and target.id == "__version__"
+                          and isinstance(node.value, ast.Constant)
+                          and isinstance(node.value.value, str)
+                      ):
+                          init_ver = node.value.value
+          versions["python/chromia/__init__.py"] = init_ver
+
+          with Path("crates/chromia_node/Cargo.toml").open("rb") as f:
+              versions["crates/chromia_node/Cargo.toml"] = tomllib.load(f)["package"]["version"]
+
+          node_pkg = json.loads(Path("node/package.json").read_text(encoding="utf-8"))
+          versions["node/package.json"] = node_pkg.get("version")
+          for triple in (
+              "darwin-arm64",
+              "darwin-x64",
+              "win32-x64-msvc",
+              "linux-x64-gnu",
+              "linux-arm64-gnu",
+          ):
+              pkg_path = f"node/npm/{triple}/package.json"
+              versions[pkg_path] = json.loads(Path(pkg_path).read_text(encoding="utf-8")).get("version")
+              versions[f"node/package.json:optionalDependencies.chromia-browser-{triple}"] = (
+                  node_pkg.get("optionalDependencies", {}).get(f"chromia-browser-{triple}")
+              )
+
+          mismatches = {k: v for k, v in versions.items() if v != expected}
+          if mismatches:
+              sys.exit(f"::error::Manifest version mismatch (expected {expected}): {mismatches}")
+          print(f"all {len(versions)} manifests == {expected} ✓")
+          PY
       - name: Verify the tag is on main
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -89,23 +134,21 @@ jobs:
       - name: Package + verify (chromia)
         run: cargo publish -p chromia --dry-run
 
-  # Mutating publish. Hard-gated: a pull_request can NEVER publish; only a real
-  # tag push, or a manual run with publish=true. Crates are published in
-  # dependency order and skipped if already on crates.io (idempotent reruns).
+  # Mutating publish. Hard-gated: a pull_request can NEVER publish; only an
+  # explicit manual `workflow_dispatch` with `publish=true` can publish. Crates
+  # are published in dependency order and skipped if already on crates.io.
   publish-crates:
     name: publish to crates.io
     needs: verify
-    if: >-
-      github.event_name != 'pull_request' &&
-      (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == true
     runs-on: ubuntu-latest
     environment:
       name: crates-io
       url: https://crates.io/crates/chromia
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Install skia system deps (freetype + fontconfig)
-        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
+      - name: Install Linux build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev cmake clang libclang-dev
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable

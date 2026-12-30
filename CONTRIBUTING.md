@@ -82,9 +82,11 @@ node --test node/tests/sdk.test.mjs
 cargo clippy --manifest-path crates/chromia_node/Cargo.toml -- -D warnings
 ```
 
-> On Linux, linking V8 into a `-shared` `cdylib` (`chromia_py` / `chromia_node`)
-> requires `V8_FROM_SOURCE=1` with `clang` and `cmake` (macOS and Windows link
-> prebuilt V8 directly).
+> Prebuilt `v8 158.1.0` links directly into `-shared` `cdylib` artifacts
+> (`chromia_py` / `chromia_node`) across macOS, Windows, and Linux
+> `x86_64`/`aarch64` (glibc) without `V8_FROM_SOURCE=1`. On Linux, install
+> `libfontconfig1-dev`, `libfreetype6-dev`, `cmake`, `clang`, and
+> `libclang-dev` (plus `patchelf` when packaging wheels with `maturin`).
 
 ## Code Style & Modularity Rules
 
@@ -106,9 +108,10 @@ See [`AGENTS.md`](AGENTS.md) for the full contributor contract:
 ## Releasing (Maintainers)
 
 Both PyPI (`chromia`, `.github/workflows/pypi.yml`) and npm (`chromia-browser`
-+ 3 platform packages, `.github/workflows/npm.yml`) publish automatically via
-GitHub Actions **OIDC Trusted Publishing** with provenance attestations. Keep
-all version manifests synchronized (`Cargo.toml`, `pyproject.toml`,
++ 5 platform packages, `.github/workflows/npm.yml`) publish automatically via
+GitHub Actions **OIDC Trusted Publishing** with provenance attestations, and
+GitHub Releases ship 5-platform `chromia-server` + `chromia-mcp` binaries
+(`.github/workflows/release.yml`). Keep all version manifests synchronized (`Cargo.toml`, `pyproject.toml`,
 `crates/chromia_py/Cargo.toml`, `python/chromia/__init__.py`,
 `crates/chromia_node/Cargo.toml`, `crates/chromia_node/src/lib.rs`,
 `node/index.cjs`, `node/package.json`, `node/npm/*/package.json`,

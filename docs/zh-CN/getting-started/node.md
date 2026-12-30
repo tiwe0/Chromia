@@ -17,8 +17,10 @@ npm install chromia-browser
 | `chromia-browser-darwin-arm64` | macOS Apple Silicon |
 | `chromia-browser-darwin-x64` | macOS Intel |
 | `chromia-browser-win32-x64-msvc` | Windows x64 MSVC |
+| `chromia-browser-linux-x64-gnu` | Linux x86_64（glibc） |
+| `chromia-browser-linux-arm64-gnu` | Linux ARM64（glibc） |
 
-> **Linux 说明**：将 V8 链接进 Linux ELF `.node` 共享库需要从源码编译 V8（`V8_FROM_SOURCE=1`）。在 Linux 环境下可本地设置 `V8_FROM_SOURCE=1` 构建 `crates/chromia_node` 并通过 `CHROMIA_NODE_NATIVE_PATH` 指定 `.node` 路径，或直接通过 REST/WebSocket 连接 [`chromia-server`](../../../crates/chromia_server/README.md)。
+> **Linux 说明**：预编译 Linux 原生扩展面向 GNU glibc（`x86_64` 需 glibc 2.35+，`aarch64` 需 glibc 2.39+）。在 Alpine Linux（musl）环境下请使用基于 glibc 的容器，或通过 REST/WebSocket 连接 [`chromia-server`](../../../crates/chromia_server/README.md)。也可通过 `CHROMIA_NODE_NATIVE_PATH` 指定本地构建的 `.node` 文件。
 
 ## 2. ESM、CommonJS 与 TypeScript 快速上手
 

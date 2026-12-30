@@ -74,10 +74,17 @@ test('CJS and ESM exports stay in 1:1 parity', () => {
 });
 
 test('native loader resolves platforms, local fallback, optional pkg, and diagnostics', () => {
-  assert.equal(resolvePlatformTarget('darwin', 'arm64')?.pkgName, 'chromia-browser-darwin-arm64');
-  assert.equal(resolvePlatformTarget('darwin', 'x64')?.pkgName, 'chromia-browser-darwin-x64');
-  assert.equal(resolvePlatformTarget('win32', 'x64')?.pkgName, 'chromia-browser-win32-x64-msvc');
-  assert.equal(resolvePlatformTarget('linux', 'x64')?.pkgName, 'chromia-browser-linux-x64-gnu');
+  for (const [p, a, pkg] of [
+    ['darwin', 'arm64', 'chromia-browser-darwin-arm64'],
+    ['darwin', 'x64', 'chromia-browser-darwin-x64'],
+    ['win32', 'x64', 'chromia-browser-win32-x64-msvc'],
+    ['linux', 'x64', 'chromia-browser-linux-x64-gnu'],
+    ['linux', 'arm64', 'chromia-browser-linux-arm64-gnu'],
+  ]) {
+    const t = resolvePlatformTarget(p, a);
+    assert.equal(t?.pkgName, pkg);
+    assert.equal(t?.prebuilt, true);
+  }
   assert.equal(resolvePlatformTarget('freebsd', 'x64'), null);
 
   // 1. CHROMIA_NODE_NATIVE_PATH override wins when present.
@@ -122,35 +129,37 @@ test('native loader resolves platforms, local fallback, optional pkg, and diagno
   assert.equal(localRes.source, 'local');
   assert.deepEqual(localCalls, [path.join('/fake/node', 'chromia-browser.darwin-arm64.node')]);
 
-  // 3. Falls back to platform optionalDependency package when local .node absent.
-  const pkgCalls = [];
-  const pkgRes = loadNativeBinding({
-    platform: 'win32',
-    arch: 'x64',
-    env: {},
-    baseDir: '/fake/node',
-    existsSync: () => false,
-    requireFn: (id) => {
-      pkgCalls.push(id);
-      return { source: 'pkg' };
-    },
-  });
-  assert.equal(pkgRes.source, 'pkg');
-  assert.deepEqual(pkgCalls, ['chromia-browser-win32-x64-msvc']);
+  // 3. Falls back to platform optionalDependency package across Windows & Linux x64/arm64.
+  for (const [plat, arch, pkg] of [
+    ['win32', 'x64', 'chromia-browser-win32-x64-msvc'],
+    ['linux', 'x64', 'chromia-browser-linux-x64-gnu'],
+    ['linux', 'arm64', 'chromia-browser-linux-arm64-gnu'],
+  ]) {
+    const pkgCalls = [];
+    const pkgRes = loadNativeBinding({
+      platform: plat, arch, env: {}, baseDir: '/fake/node', existsSync: () => false,
+      requireFn: (id) => { pkgCalls.push(id); return { source: 'pkg' }; },
+    });
+    assert.equal(pkgRes.source, 'pkg');
+    assert.deepEqual(pkgCalls, [pkg]);
+  }
 
-  // 4. Missing Linux binary includes V8_FROM_SOURCE=1 guidance and typed code.
+  // 4. Missing Linux glibc binary hints optionalDependencies; Alpine musl reports glibc-only clearly.
   assert.throws(
-    () =>
-      loadNativeBinding({
-        platform: 'linux',
-        arch: 'x64',
-        env: {},
-        existsSync: () => false,
-        requireFn: () => {
-          throw new Error('MODULE_NOT_FOUND');
-        },
-      }),
-    (err) => err.code === 'ERR_CHROMIA_NATIVE_LOAD' && /V8_FROM_SOURCE=1/.test(err.message),
+    () => loadNativeBinding({
+      platform: 'linux', arch: 'x64', env: {}, existsSync: () => false,
+      report: { header: { glibcVersionRuntime: '2.35' } },
+      requireFn: () => { throw new Error('MODULE_NOT_FOUND'); },
+    }),
+    (err) => err.code === 'ERR_CHROMIA_NATIVE_LOAD' && /chromia-browser-linux-x64-gnu/.test(err.message) && !/V8_FROM_SOURCE/.test(err.message),
+  );
+  assert.throws(
+    () => loadNativeBinding({
+      platform: 'linux', arch: 'arm64', env: {}, existsSync: () => false,
+      report: { header: {} },
+      requireFn: () => { throw new Error('MODULE_NOT_FOUND'); },
+    }),
+    (err) => err.code === 'ERR_CHROMIA_NATIVE_LOAD' && /glibc/i.test(err.message) && /musl/i.test(err.message),
   );
 
   // 5. Unsupported platform fails clearly.
@@ -393,7 +402,7 @@ test('version parity holds across Cargo.toml, chromia_node, node/package.json, a
   assert.equal(mainPkg.name, 'chromia-browser');
   assert.equal(mainPkg.license, 'SEE LICENSE IN LICENSE');
 
-  const triples = ['darwin-arm64', 'darwin-x64', 'win32-x64-msvc'];
+  const triples = ['darwin-arm64', 'darwin-x64', 'win32-x64-msvc', 'linux-x64-gnu', 'linux-arm64-gnu'];
   for (const triple of triples) {
     const pkgPath = path.join(nodeDir, 'npm', triple, 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
@@ -402,6 +411,9 @@ test('version parity holds across Cargo.toml, chromia_node, node/package.json, a
     assert.equal(pkg.version, rootVer, `${pkgPath} version mismatch`);
     assert.equal(pkg.license, 'SEE LICENSE IN LICENSE');
     assert.equal(pkg.main, `chromia-browser.${triple}.node`);
+    if (triple.startsWith('linux-')) {
+      assert.deepEqual(pkg.libc, ['glibc'], `${pkgPath} must declare libc: ["glibc"]`);
+    }
     assert.equal(
       mainPkg.optionalDependencies[expectedName],
       rootVer,

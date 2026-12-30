@@ -43,11 +43,7 @@ jobs:
         shell: bash
         run: |
           python - <<'PY'
-          import ast
-          import os
-          import re
-          import sys
-          import tomllib
+          import ast, os, re, sys, tomllib
           from pathlib import Path
 
           with Path("pyproject.toml").open("rb") as f:
@@ -88,7 +84,6 @@ jobs:
               "python/chromia/__init__.py": init_ver,
           }
           print("Detected versions:", versions)
-
           if any(not v for v in versions.values()) or len(set(versions.values())) != 1:
               sys.exit(f"::error::Version mismatch across manifests: {versions}")
 
@@ -114,9 +109,10 @@ jobs:
           print(f"Version check passed: chromia=={version}")
           PY
 
-  # Build cp38-abi3 wheels across macOS (arm64 + x86_64) and Windows (x86_64).
-  # Linux x86_64 wheel is intentionally omitted until the prebuilt V8 ELF TLS
-  # relocation (R_X86_64_TPOFF32) issue is resolved via sidecar or custom V8.
+  # Build cp38-abi3 wheels across macOS (arm64 + x86_64), Windows (x86_64),
+  # and Linux (x86_64 + aarch64). v8 158.1.0 prebuilt Linux archives ship with
+  # v8_monolithic_for_shared_library=true, so native host builds + auditwheel
+  # repair produce PyPI-compliant manylinux wheels without V8_FROM_SOURCE.
   wheels:
     name: wheel (${{ matrix.platform.target }})
     needs: check-version
@@ -125,32 +121,60 @@ jobs:
       fail-fast: false
       matrix:
         platform:
-          - { runner: macos-latest, target: aarch64-apple-darwin }
-          - { runner: macos-latest, target: x86_64-apple-darwin }
-          - { runner: windows-latest, target: x86_64-pc-windows-msvc }
+          - { runner: macos-latest, target: aarch64-apple-darwin, native: true }
+          - { runner: macos-latest, target: x86_64-apple-darwin, native: false }
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc, native: true }
+          - { runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, native: true }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, native: true }
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.platform.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: crates/chromia_py -> target
+          key: chromia-py-release-${{ matrix.platform.target }}
+      - name: Clear stale v8 fingerprint if rusty_v8 static lib was pruned from cache
+        env:
+          TARGET: ${{ matrix.platform.target }}
+        shell: bash
+        run: |
+          dir="crates/chromia_py/target/${TARGET}/release"
+          if [ -d "$dir" ] && [ -z "$(find "$dir" -type f \( -name 'librusty_v8.a' -o -name 'rusty_v8.lib' \) 2>/dev/null)" ]; then
+            rm -rf "$dir"/.fingerprint/v8-* "$dir"/build/v8-*
+          fi
+      - name: Install Linux build and auditwheel deps
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev patchelf cmake clang libclang-dev
       - name: Build wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           target: ${{ matrix.platform.target }}
           args: --release --out dist
+          container: ${{ runner.os == 'Linux' && 'off' || '' }}
+          manylinux: ${{ runner.os == 'Linux' && 'auto' || '' }}
       - name: Install Python CI tools (hash-pinned)
         shell: bash
         run: python -m pip install --require-hashes -r .github/requirements/ci-python-tools.txt
       - name: Smoke test (offline)
-        # Skip cross-compiled x86_64 wheel on the Apple Silicon runner.
-        if: ${{ matrix.platform.target != 'x86_64-apple-darwin' }}
+        # Skip cross-compiled x86_64 macOS wheel on the Apple Silicon runner.
+        if: ${{ matrix.platform.native }}
         shell: bash
         run: |
           python -m pip install --no-index --no-deps dist/*.whl
           python -m pytest python/tests/ -q
-      - name: Validate wheel (twine check)
+      - name: Validate wheel (twine check & manylinux tag)
         shell: bash
-        run: python -m twine check --strict dist/*.whl
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            ls -lh dist/*manylinux*.whl
+          fi
+          python -m twine check --strict dist/*.whl
       - name: Upload wheel artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -158,7 +182,7 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
-  # Upload verified wheels via PyPI OIDC Trusted Publishing (no API token).
+  # Upload all 5 verified wheels via PyPI OIDC Trusted Publishing (no API token).
   # Runs only on v* tags or manual workflow_dispatch with publish=true.
   publish:
     name: publish to PyPI
@@ -192,8 +216,8 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           wheels=(dist/*.whl)
-          if [ "${#wheels[@]}" -eq 0 ]; then
-            echo "::error::No wheel files found in dist/"
+          if [ "${#wheels[@]}" -ne 5 ]; then
+            echo "::error::Expected 5 wheels (macOS arm64/x64, Windows x64, Linux x86_64/aarch64), found ${#wheels[@]}"
             exit 1
           fi
           echo "Found ${#wheels[@]} wheel(s) for chromia ${EXPECTED_VERSION}:"

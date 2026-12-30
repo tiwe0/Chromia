@@ -63,7 +63,7 @@ jobs:
             'node/index.cjs': indexVer,
           };
 
-          for (const triple of ['darwin-arm64', 'darwin-x64', 'win32-x64-msvc']) {
+          for (const triple of ['darwin-arm64', 'darwin-x64', 'win32-x64-msvc', 'linux-x64-gnu', 'linux-arm64-gnu']) {
             const p = `node/npm/${triple}/package.json`;
             const pkg = JSON.parse(fs.readFileSync(p, 'utf8'));
             const expectedName = `chromia-browser-${triple}`;
@@ -128,6 +128,16 @@ jobs:
             triple: win32-x64-msvc
             cdylib: chromia_node.dll
             native: true
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            triple: linux-x64-gnu
+            cdylib: libchromia_node.so
+            native: true
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            triple: linux-arm64-gnu
+            cdylib: libchromia_node.so
+            native: true
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -140,6 +150,13 @@ jobs:
         with:
           workspaces: crates/chromia_node -> target
           key: chromia-node-release-${{ matrix.platform.target }}
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libfreetype6-dev cmake clang libclang-dev
       - name: Build release cdylib
         env:
           TARGET: ${{ matrix.platform.target }}
@@ -241,7 +258,7 @@ jobs:
             }
           ' "$(npm --version)"
 
-          for triple in darwin-arm64 darwin-x64 win32-x64-msvc; do
+          for triple in darwin-arm64 darwin-x64 win32-x64-msvc linux-x64-gnu linux-arm64-gnu; do
             bin="staged-binaries/chromia-browser.${triple}.node"
             test -f "$bin"
             cp "$bin" "node/npm/${triple}/chromia-browser.${triple}.node"
@@ -249,12 +266,12 @@ jobs:
           done
           cp LICENSE THIRD_PARTY_NOTICES.md node/
           ls -lh node/npm/*/*.node
-          echo "All 3 platform binaries staged for chromia-browser@${EXPECTED_VERSION}"
+          echo "All 5 platform binaries staged for chromia-browser@${EXPECTED_VERSION}"
       - name: Publish platform binary packages first (OIDC Trusted Publishing)
         shell: bash
         run: |
           set -euo pipefail
-          for triple in darwin-arm64 darwin-x64 win32-x64-msvc; do
+          for triple in darwin-arm64 darwin-x64 win32-x64-msvc linux-x64-gnu linux-arm64-gnu; do
             echo "Publishing chromia-browser-${triple}..."
             (cd "node/npm/${triple}" && npm publish --provenance --access public)
           done

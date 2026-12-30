@@ -66,7 +66,7 @@ Chromia/
     └── *.md, guides/*.md          # Subsystem references & guides
 ```
 
-`crates/chromia_py` and `crates/chromia_node` are excluded from the root Cargo workspace because they compile V8 into `cdylib` artifacts (`V8_FROM_SOURCE=1` on Linux, prebuilt V8 on macOS/Windows) on their own CI/release workflows.
+`crates/chromia_py` and `crates/chromia_node` are excluded from the root Cargo workspace because they compile V8 into standalone `cdylib` artifacts (linking prebuilt V8 158 across macOS, Windows, and Linux `x86_64`/`aarch64`) on their own CI/release workflows.
 
 ---
 

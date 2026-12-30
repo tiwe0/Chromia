@@ -1,0 +1,30 @@
+{
+  "name": "chromia-browser-linux-arm64-gnu",
+  "version": "0.2.1",
+  "description": "Prebuilt Linux arm64 (glibc) native binary for chromia-browser",
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "Ivory <contact@ivory.cafe>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tiwe0/Chromia.git",
+    "directory": "node/npm/linux-arm64-gnu"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "main": "chromia-browser.linux-arm64-gnu.node",
+  "files": [
+    "*.node",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ]
+}

@@ -143,31 +143,33 @@ cat >> release-notes.md << 'FOOTER'
 
 ### Installation
 
-**Rust (crates.io)**
-```bash
-cargo add chromia
-```
-
 **Python (PyPI)**
 ```bash
 pip install chromia
 ```
 
-**MCP Server (for AI assistants)**
+**Node.js (npm)**
 ```bash
-cargo install chromia_mcp
+npm install chromia-browser
 ```
 
-Or download a pre-built `chromia-mcp` binary for Linux, macOS, or Windows
-from the assets below.
+**Rust (`chromia-server` / `chromia-mcp`)**
+```bash
+cargo install --git https://github.com/tiwe0/Chromia chromia_server chromia_mcp
+```
 
-### Platform Support (MCP binary)
-| Platform | Architecture | Archive |
-|----------|-------------|---------|
-| Linux | x86_64 (glibc) | `chromia-mcp-x86_64-unknown-linux-gnu.tar.gz` |
-| macOS | ARM64 (Apple Silicon) | `chromia-mcp-aarch64-apple-darwin.tar.gz` |
-| macOS | x86_64 (Intel) | `chromia-mcp-x86_64-apple-darwin.tar.gz` |
-| Windows | x86_64 | `chromia-mcp-x86_64-pc-windows-msvc.tar.gz` |
+Or download a pre-built slim production binary (`chromia-server` or `chromia-mcp`,
+bundled with `LICENSE` and `THIRD_PARTY_NOTICES.md`) for Linux, macOS, or Windows
+from the assets below and verify against `SHA256SUMS.txt`.
+
+### Prebuilt Binaries (Slim Production — Default Features)
+| Platform | Architecture | `chromia-server` | `chromia-mcp` |
+|----------|-------------|------------------|---------------|
+| Linux | x86_64 (glibc) | `chromia-server-x86_64-unknown-linux-gnu.tar.gz` | `chromia-mcp-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux | ARM64 (glibc) | `chromia-server-aarch64-unknown-linux-gnu.tar.gz` | `chromia-mcp-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS | ARM64 (Apple Silicon) | `chromia-server-aarch64-apple-darwin.tar.gz` | `chromia-mcp-aarch64-apple-darwin.tar.gz` |
+| macOS | x86_64 (Intel) | `chromia-server-x86_64-apple-darwin.tar.gz` | `chromia-mcp-x86_64-apple-darwin.tar.gz` |
+| Windows | x86_64 (MSVC) | `chromia-server-x86_64-pc-windows-msvc.tar.gz` | `chromia-mcp-x86_64-pc-windows-msvc.tar.gz` |
 
 ### Changelog
 See [CHANGELOG.md](https://github.com/tiwe0/Chromia/blob/main/CHANGELOG.md) for full details.

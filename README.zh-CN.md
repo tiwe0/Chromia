@@ -194,7 +194,7 @@ curl -s -X POST http://127.0.0.1:8787/api/v1/instances/demo/request \
 
 ### 3. Python SDK（`chromia`）
 
-使用 `maturin` 构建本地 PyO3 扩展（`abi3-py38`，支持 Python 3.8+；Linux 平台构建说明见[构建前置条件与测试](#构建前置条件与测试)）：
+可直接安装预编译 `cp38-abi3` Wheel（`pip install chromia`，支持 macOS arm64/x86_64、Windows x64、Linux x86_64/aarch64 glibc），或使用 `maturin` 本地构建 PyO3 扩展（`abi3-py38`，支持 Python 3.8+）：
 
 ```bash
 maturin develop --release -m crates/chromia_py/Cargo.toml
@@ -332,7 +332,7 @@ cargo clippy --all-targets --workspace -- -D warnings
 cargo fmt --all -- --check
 ```
 
-- **Python Wheel 构建说明（`crates/chromia_py`）**：`chromia_py` 会将 V8 链接为 `-shared` 共享库（`cdylib`）。macOS 与 Windows 可直接链接预编译 V8；在 Linux ELF 目标上，预编译 V8 的 local-exec TLS 模型无法直接链接进共享库，需设置 `V8_FROM_SOURCE=1` 并配备 `clang` 与 `cmake` 从源码构建 V8（详见 [`.github/workflows/python.yml`](.github/workflows/python.yml)）。
+- **Python 与 Node.js 原生绑定构建说明（`crates/chromia_py`、`crates/chromia_node`）**：预编译 `v8 158.1.0` 在 macOS（`arm64`/`x86_64`）、Windows（`x64`）以及 Linux（`x86_64`/`aarch64` glibc）上均可直接链接为 `-shared` 共享库（`cdylib`），无需 `V8_FROM_SOURCE=1`（详见 [`.github/workflows/python.yml`](.github/workflows/python.yml) 与 [`.github/workflows/node.yml`](.github/workflows/node.yml)）。
 
 ## 使用范围与伦理边界
 

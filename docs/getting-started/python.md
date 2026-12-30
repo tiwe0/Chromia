@@ -15,10 +15,12 @@ pip install chromia
 ```
 
 Prebuilt `cp38-abi3` wheels are published to PyPI for **macOS Apple Silicon**,
-**macOS Intel**, and **Windows x64** (`requires-python >= 3.8`).
+**macOS Intel**, **Windows x64**, **Linux x86_64 (`manylinux`, glibc)**, and
+**Linux ARM64 (`manylinux`, glibc)** (`requires-python >= 3.8`).
 
-To build from source (for example on Linux, where linking V8 into a `-shared`
-ELF `cdylib` requires `V8_FROM_SOURCE=1` + `clang` + `cmake`):
+To build from source (prebuilt V8 158 links directly on macOS, Windows, and
+Linux `x86_64`/`aarch64` — install `libfontconfig1-dev`, `libfreetype6-dev`,
+`cmake`, `clang`, and `libclang-dev` on Debian/Ubuntu):
 
 ```bash
 git clone https://github.com/tiwe0/Chromia && cd Chromia
