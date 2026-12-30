@@ -26,9 +26,9 @@
 
 | 指南 | 涵盖主题 |
 |---|---|
-| [guides/PROFILES.md](guides/PROFILES.md) | Chrome 160 / Firefox 135 / Safari 18 预设、贝叶斯指纹生成器、`FsProfileStore` 持久化、Tier B 多标签上下文、代理与 `NO_PROXY`、GeoIP 对齐 |
+| [guides/PROFILES.md](guides/PROFILES.md) | Chrome 160 / Firefox 135 / Safari 18 预设、贝叶斯指纹生成器、`FsProfileStore` 持久化、多标签浏览器上下文、代理与 `NO_PROXY`、GeoIP 对齐 |
 | [guides/INTERACTIONS_AND_IFRAMES.md](guides/INTERACTIONS_AND_IFRAMES.md) | 多标签 `BrowserContext`、Σ-Λ 拟人化 `click`/`type`/`scroll`/`wait_for`/`hover`/`press`/`select_option`、同源与跨源 `<iframe>` 统一操作 |
-| [guides/NETWORK_AND_FILES.md](guides/NETWORK_AND_FILES.md) | Wave A HTTP 捕获/拦截/Mock/`APIRequestContext`、C1 跨标签 `SubresourceCache`、WebSocket 旁路捕获、`<input type="file">` 上传与 `DownloadInterceptor` |
+| [guides/NETWORK_AND_FILES.md](guides/NETWORK_AND_FILES.md) | HTTP 捕获/拦截/Mock/`APIRequestContext`、单实例跨标签 `SubresourceCache`、WebSocket 旁路捕获、`<input type="file">` 上传与 `DownloadInterceptor` |
 | [guides/CHALLENGES.md](guides/CHALLENGES.md) | `ChallengeVerdict`、实时 DOM 薄壳校准、诚实边界说明、可插拔 `ChallengeSolver` Trait |
 | [guides/CDP.md](guides/CDP.md) | 兼容 Puppeteer/Playwright 的 `CdpServer`，以及 CDP、原生 SDK 与 `chromia-server` 的选型建议 |
 | [guides/DEBUGGING.md](guides/DEBUGGING.md) | `--features debug` 内置 Web 检查器 `/ui`、`/diagnostics` 与 `/preview`、`CHROMIA_DEBUG_NAV`、CLI 探针与结构化错误码 |
@@ -40,7 +40,7 @@
 
 - [CONFIGURATION.md](CONFIGURATION.md) — 环境变量参考（`CHROMIA_NAV_BUDGET_MS`、`CHROMIA_HOST_BUDGET_MS`、`CHROMIA_HEAP_MAX_MB`、`CHROMIA_PROXY`、追踪与性能剖析标志）
 - [STEALTH.md](STEALTH.md) — `StealthProfile` 完整字段参考、贝叶斯生成器、代理隔离、Σ-Λ 行为模型与 `validate()` 一致性规则
-- [BENCHMARK.md](BENCHMARK.md) — 126 站点反爬语料库评测方法与历史干净环境实测结果、C1 `SubresourceCache` 规格与复现方式
+- [BENCHMARK.md](BENCHMARK.md) — 126 站点反爬语料库评测方法与历史干净环境实测结果、单实例跨标签 `SubresourceCache` 规格与复现方式
 
 ---
 
@@ -48,7 +48,7 @@
 
 - **OpenAPI 3.1.0（REST 控制面）：**
   - 主入口：[openapi.yaml](../openapi.yaml)
-  - 拆分路径与 Schema 文件：[openapi-paths-tabs.yaml](../openapi-paths-tabs.yaml)、[openapi-schemas.yaml](../openapi-schemas.yaml)、[openapi-schemas-waves.yaml](../openapi-schemas-waves.yaml)
+  - 拆分路径与 Schema 文件：[openapi-paths-tabs.yaml](../openapi-paths-tabs.yaml)、[openapi-schemas.yaml](../openapi-schemas.yaml)、[openapi-schemas-extended.yaml](../openapi-schemas-extended.yaml)
 - **WebSocket JSON-RPC 2.0 Schema（Draft 2020-12）：**
   - 主入口：[ws-schema.json](../ws-schema.json)
   - 共享定义：[ws-schema-defs.json](../ws-schema-defs.json)

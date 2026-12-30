@@ -154,7 +154,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = mgr.press(id, PressOptions::new("Enter")).await;
     let _ = mgr.select_option(id, SelectOptionOptions::by_value("#country", "jp")).await;
 
-    // Wave III file upload & download queries
+    // Native file upload & download queries
     let upload = SetInputFilesOptions {
         selector: "#file-input".into(),
         files: vec![InputFilePayload::from_bytes("note.txt", Some("text/plain"), b"hello")],
@@ -163,7 +163,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = mgr.set_input_files(id, upload).await;
     let _downloads = mgr.get_downloads(id, &DownloadQuery::default()).await?;
 
-    // Wave IV unified same-origin & cross-origin iframe targeting
+    // Unified same-origin & cross-origin iframe targeting
     let frames = mgr.list_frames(id).await?;
     if let Some(first) = frames.first() {
         let _ = mgr
@@ -171,7 +171,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await;
     }
 
-    // Wave A V8-free HTTP request sharing TLS/H2, proxy & CookieJar
+    // V8-free HTTP request sharing TLS/H2, proxy & CookieJar
     let api = mgr.api_request(id, ApiRequestOptions::get("https://example.com")).await?;
     println!("direct status={} cache={:?}", api.status, mgr.subresource_cache_stats(id).await?);
 

@@ -76,7 +76,7 @@ rather than `async(lazy)` to preserve async-settle cadence; (2)
 `performance.memory` is quantized to 100 KB and stable per page; (3)
 `document.currentScript` resolves absolute `.src` URLs for PoW bundles.
 
-## 3. C1 Per-Instance Cross-Tab `SubresourceCache` (`0.2.1`)
+## 3. Per-Instance Cross-Tab `SubresourceCache` (`0.2.1`)
 
 In `0.2.1`, every browser instance's `SharedBrowserContext` includes an
 in-memory bounded LRU cache (`crates/chromia/src/net/subresource_cache.rs`) for

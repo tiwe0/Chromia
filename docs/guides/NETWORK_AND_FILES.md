@@ -11,7 +11,7 @@ footprint, and zero logging of captured headers, bodies, cookies, or file bytes.
 All limits below are verified directly against `v0.2.1` constants in
 `crates/chromia/src/net/` and `crates/chromia/src/page_files.rs`.
 
-## 1. Wave A — HTTP Capture, Policy & Bandwidth Metering
+## 1. HTTP Capture, Policy & Bandwidth Metering
 
 Each browser instance owns one `NetworkInterceptor` and one lock-free
 `BandwidthMeter` attached to its isolated `HttpClient` and shared across all
@@ -62,7 +62,7 @@ the server is synced immediately back into all open tabs' `document.cookie`.
   response body, up to `10` redirects (`follow_redirects: true`), default `30s`
   / max `120s` timeout.
 
-## 3. C1 — Per-Instance Cross-Tab `SubresourceCache`
+## 3. Per-Instance Cross-Tab `SubresourceCache`
 
 Enabled by default (`disable_subresource_cache: false`), each instance maintains
 an in-memory LRU cache strictly scoped to its own `SharedBrowserContext` —
@@ -77,7 +77,7 @@ separate instances **never** share cached assets (strict tenant isolation).
   `GET .../network/stats`; purge via `clear_subresource_cache()` / `clearCache()`
   / `DELETE .../network/cache` / WS `network.clear_cache`.
 
-## 4. Wave II — WebSocket Bypass Capture & URL Blocking
+## 4. WebSocket Bypass Capture & URL Blocking
 
 WebSocket traffic is intercepted inside Rust's `websocket_ext` transport layer
 — pages see standard native `WebSocket` objects with zero prototype hooks.
@@ -98,7 +98,7 @@ WebSocket traffic is intercepted inside Rust's `websocket_ext` transport layer
   `GET .../network/ws/captured` & `POST .../wait_for_ws_frame`; WS
   `network.ws_captured` & `network.wait_for_ws_frame`.
 
-## 5. Wave III — Native File Uploads & Download Stream Capture
+## 5. Native File Uploads & Download Stream Capture
 
 ### `<input type="file">` Injection (`set_input_files`)
 

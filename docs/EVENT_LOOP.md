@@ -57,7 +57,7 @@ On `Page::reset_for_reuse`, `timers::reset_for_reuse` increments `TimerRegistry.
 
 Modern SPAs (Next.js, Webpack, Vite, TikTok, X) dynamically append `<script src="...">` tags during hydration. Chromia handles this natively without blocking V8:
 
-1. **Parallel async H2 fetches**: When JS appends a dynamic `<script>` element, `spa_loader` dispatches `op_fetch_resource_async` concurrently over the shared single-flight HTTP/2 connection pool (and C1 `SubresourceCache`).
+1. **Parallel async H2 fetches**: When JS appends a dynamic `<script>` element, `spa_loader` dispatches `op_fetch_resource_async` concurrently over the shared single-flight HTTP/2 connection pool (and cross-tab `SubresourceCache`).
 2. **HTML-spec ordered execution (`spa_loader/ordered_queue.rs`)**:
    - `<script async>` executes as soon as its fetch resolves.
    - `<script async=false>` (WHATWG HTML §4.12.1.1) fetches in parallel but drains strictly in DOM insertion order via `OrderedScriptEntry` in `SpaLoaderState`, storing `HTMLScriptElement` references in a `v8::Private` `v8::Map` (`PRIV_ORDERED_SCRIPT_ELS`) and dropping all `RefCell` borrows before evaluating scripts or firing `load` / `error` events.

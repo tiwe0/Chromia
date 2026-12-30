@@ -43,7 +43,7 @@ with Browser(
         meta = page.eval_json("{ ua: navigator.userAgent, h1: document.querySelector('h1')?.textContent }")
         print(meta)
 
-    # 多标签页共享：CookieJar、localStorage、IndexedDB 与 C1 SubresourceCache
+    # 多标签页共享：CookieJar、localStorage、IndexedDB 与 SubresourceCache
     tab2 = browser.new_tab("https://example.com", name="secondary")
     print(tab2.tab_id, browser.subresource_cache_stats())
     tab2.close()
@@ -75,7 +75,7 @@ asyncio.run(main())
 
 - **`eval_json(js, *, await_promise=False, timeout_ms=None)`**：同步的 `Browser`、`Tab`、`Page`、`Frame` 及全部 `Async*` 对应类均已提供。通过作用域隔离的 IIFE 在 V8 内执行 `JSON.stringify`（不污染 `globalThis`），并自动解码为 Python 原生类型（`undefined` / `null` → `None`）。
 - **`with browser.capture(url_pattern, ...) as cap:`**（及 `async with`）：无损注入临时 HTTP `CaptureRule`（保留现有规则与策略），提供 `cap.responses()`、`cap.json_responses()` 与 `cap.wait()`，退出作用域时必定清理且不掩盖业务异常。
-- **`with browser.capture_ws(url_pattern, *, direction=None, payload_pattern=None, include_binary=False, max_payload_bytes=None) as ws:`**（及 `async with`）：为 Wave II WebSocket 旁路捕获提供同样的无损、异常安全上下文管理（`ws.frames()`、`ws.json_frames()`、`ws.wait()`）。
+- **`with browser.capture_ws(url_pattern, *, direction=None, payload_pattern=None, include_binary=False, max_payload_bytes=None) as ws:`**（及 `async with`）：为 WebSocket 旁路捕获提供同样的无损、异常安全上下文管理（`ws.frames()`、`ws.json_frames()`、`ws.wait()`）。
 - **通配符 Glob 自动归一化**：在 `capture`、`capture_ws`、`wait_for_response`、`wait_for_ws_frame`、`downloads` 与 `wait_for_download` 中，含 `*` 的字符串（如 `"*/api/*"`、`"*.csv"`）会自动转换为 `{"glob": ...}`；不含 `*` 的普通字符串转换为 `{"substring": ...}`；显式带标签字典（`{"substring"|"glob"|"regex": ...}`）则原样透传。
 
 ## 5. 交互、文件上传下载与统一 `iframe` 定位
@@ -86,7 +86,7 @@ from chromia import Browser, Profile
 with Browser(profile=Profile.chrome()) as browser:
     page = browser.navigate("https://example.com/form")
 
-    # Wave I — 原生 Σ-Λ 交互（触发 isTrusted === true 事件）
+    # 原生 Σ-Λ 交互（触发 isTrusted === true 事件）
     page.hover("#account-menu")
     page.type_text("#email", "alice@example.com", clear=True)
     page.press("Control+A", selector="#email")
@@ -94,7 +94,7 @@ with Browser(profile=Profile.chrome()) as browser:
     page.click("#submit")
     page.wait_for(selector="#confirmation", timeout_ms=5_000)
 
-    # Wave III — 原生 <input type="file"> 注入与下载流捕获
+    # 原生 <input type="file"> 注入与下载流捕获
     page.set_input_files(
         "#upload",
         [
@@ -106,14 +106,14 @@ with Browser(profile=Profile.chrome()) as browser:
     dl = browser.wait_for_download(filename_pattern="*.csv", timeout_ms=10_000)
     print(dl["suggested_filename"], dl["size_bytes"])
 
-    # Wave IV — 统一操控同源、srcdoc、嵌套与跨域 <iframe>
+    # 统一操控同源、srcdoc、嵌套与跨域 <iframe>
     for f in page.frames():
         print(f.frame_id, f.name, f.same_origin, f.url)
     checkout = page.frame(selector_chain=["iframe#outer", "iframe#checkout"])
     total = checkout.eval_json("document.querySelector('.total')?.textContent")
     checkout.click("button.pay")
 
-    # Wave A — 免 V8 HTTP 请求（共享 TLS/H2、代理与 HttpOnly Cookie）
+    # 免 V8 HTTP 请求（共享 TLS/H2、代理与 HttpOnly Cookie）
     api = browser.request("https://example.com/api/me")
     print(api["status"], browser.bandwidth_stats())
 ```

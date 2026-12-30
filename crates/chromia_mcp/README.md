@@ -51,7 +51,7 @@ loaded page — or pass `url` to navigate first.
 | `press` | `key` | `selector`, `modifiers` (`control`\|`shift`\|`alt`\|`meta`), `repeat` (`1..=20`), `humanize`, `timeout_ms`, `url`, `profile`, `frame` | Press a key or shortcut chord (e.g. `Enter`, `Escape`, `Control+A`, `Control+Shift+K`, `Meta+V`). |
 | `select_option` | `selector` *(+ `values`, `labels`, or `indices`)* | `values`, `labels`, `indices`, `timeout_ms`, `url`, `profile`, `frame` | Select `<option>` entries in a `<select>` element (fires trusted `input` & `change`). |
 
-### Optional `frame` Parameter (Wave IV)
+### Optional `frame` Parameter (Unified `iframe` Targeting)
 
 All 8 eval/interaction tools (`evaluate`, `click`, `type`, `scroll`, `wait_for`,
 `hover`, `press`, `select_option`) accept an optional `frame` object targeting

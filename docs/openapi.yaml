@@ -5,13 +5,13 @@ info:
   summary: HTTP REST and WebSocket JSON-RPC control plane for Chromia stealth browser instances.
   description: >
     Versioned `/api/v1` REST control plane backed by `FsProfileStore`, Bayesian `FingerprintGenerator`,
-    and isolated multi-tab `InstanceManager`. Covers Waves I–IV (native hover/press/select_option,
+    and isolated multi-tab `InstanceManager`. Covers native hover/press/select_option interactions,
     WebSocket bypass capture, base64 file uploads & download capture, and unified same-origin +
-    cross-origin iframe targeting). Optional Bearer auth (`--api-token` / `CHROMIA_API_TOKEN`)
+    cross-origin iframe targeting. Optional Bearer auth (`--api-token` / `CHROMIA_API_TOKEN`)
     protects all `/api/v1/*` and `/ws*` routes (`GET /health` is always public). Proxy credentials
     are always redacted (`scheme://***@host:port`) in responses and errors. Modular paths and DTO
     schemas live in `docs/openapi-paths-tabs.yaml`, `docs/openapi-schemas.yaml`, and
-    `docs/openapi-schemas-waves.yaml`; WebSocket JSON-RPC frames (`/ws`, `/ws/instances/{id}`) are
+    `docs/openapi-schemas-extended.yaml`; WebSocket JSON-RPC frames (`/ws`, `/ws/instances/{id}`) are
     specified in `docs/ws-schema.json`. `Debug` endpoints (`x-feature-gate: debug`) plus `/ui`
     require `--features debug`.
   license:
@@ -389,7 +389,7 @@ paths:
       responses:
         '200':
           description: Captured downloads list
-          content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/DownloadsListResponse' } } }
+          content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/DownloadsListResponse' } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -400,7 +400,7 @@ paths:
       responses:
         '200':
           description: Downloads cleared
-          content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/ClearDownloadsResponse' } } }
+          content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/ClearDownloadsResponse' } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
 
@@ -412,11 +412,11 @@ paths:
       summary: Await the next matching captured download on the instance
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/WaitForDownloadOptions' } } }
+        content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/WaitForDownloadOptions' } } }
       responses:
         '200':
           description: Matched captured download
-          content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/CapturedDownload' } } }
+          content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/CapturedDownload' } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -509,13 +509,13 @@ paths:
         - { name: since_seq, in: query, schema: { type: integer, minimum: 0 } }
         - { name: tab_id, in: query, schema: { type: string } }
         - { name: ws_id, in: query, schema: { type: integer, minimum: 0 } }
-        - { name: direction, in: query, schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/WsDirectionFilter' } }
+        - { name: direction, in: query, schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/WsDirectionFilter' } }
         - { name: drain, in: query, schema: { type: boolean, default: false } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1 } }
       responses:
         '200':
           description: Captured WebSocket frames
-          content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/CapturedWsFramesList' } } }
+          content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/CapturedWsFramesList' } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -528,11 +528,11 @@ paths:
       summary: Await the next matching captured WebSocket frame on the instance
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/WaitForWsFrameOptions' } } }
+        content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/WaitForWsFrameOptions' } } }
       responses:
         '200':
           description: Matched WebSocket frame
-          content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/CapturedWsFrame' } } }
+          content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/CapturedWsFrame' } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -689,14 +689,14 @@ components:
     NavigateBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/NavigateRequest' } } } }
     EvaluateBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/EvaluateRequest' } } } }
     QueryBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/QueryRequest' } } } }
-    ClickBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/ClickApiRequest' } } } }
-    TypeBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/TypeApiRequest' } } } }
-    ScrollBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/ScrollApiRequest' } } } }
-    WaitForBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/WaitForApiRequest' } } } }
-    HoverBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/HoverApiRequest' } } } }
-    PressBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/PressApiRequest' } } } }
-    SelectOptionBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/SelectOptionApiRequest' } } } }
-    SetInputFilesBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/RestSetInputFilesRequest' } } } }
+    ClickBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/ClickApiRequest' } } } }
+    TypeBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/TypeApiRequest' } } } }
+    ScrollBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/ScrollApiRequest' } } } }
+    WaitForBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/WaitForApiRequest' } } } }
+    HoverBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/HoverApiRequest' } } } }
+    PressBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/PressApiRequest' } } } }
+    SelectOptionBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/SelectOptionApiRequest' } } } }
+    SetInputFilesBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/RestSetInputFilesRequest' } } } }
     PersistedStateBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/PersistedState' } } } }
 
   responses:
@@ -714,11 +714,11 @@ components:
     TypeOk: { description: Typing execution summary, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/TypeResult' } } } }
     ScrollOk: { description: Scroll execution summary, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ScrollResult' } } } }
     WaitForOk: { description: Wait condition satisfied, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/WaitForResult' } } } }
-    HoverOk: { description: Hover execution summary, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/HoverResult' } } } }
-    PressOk: { description: Key/chord press execution summary, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/PressResult' } } } }
-    SelectOptionOk: { description: Select option execution summary, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/SelectOptionResult' } } } }
-    SetInputFilesOk: { description: File input injection summary, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/SetInputFilesResult' } } } }
-    FrameListOk: { description: Active iframes list, content: { application/json: { schema: { $ref: './openapi-schemas-waves.yaml#/components/schemas/FrameListResponse' } } } }
+    HoverOk: { description: Hover execution summary, content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/HoverResult' } } } }
+    PressOk: { description: Key/chord press execution summary, content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/PressResult' } } } }
+    SelectOptionOk: { description: Select option execution summary, content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/SelectOptionResult' } } } }
+    SetInputFilesOk: { description: File input injection summary, content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/SetInputFilesResult' } } } }
+    FrameListOk: { description: Active iframes list, content: { application/json: { schema: { $ref: './openapi-schemas-extended.yaml#/components/schemas/FrameListResponse' } } } }
     NetworkRulesOk: { description: Active network rules, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/NetworkRulesResponse' } } } }
     DiagnosticsOk: { description: Live diagnostics snapshot, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/DiagnosticsSnapshot' } } } }
     PreviewOk: { description: Sanitized preview payload, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/PreviewResponse' } } } }

@@ -68,7 +68,7 @@ use `try { ... } finally { await browser.close(); }`.
 
 Tabs within a `Browser` share `CookieJar`, live `localStorage` + `StorageEvent`,
 `IndexedDB`, `BroadcastChannel`, `NetworkInterceptor`, `BandwidthMeter`,
-`DownloadInterceptor`, and the C1 `SubresourceCache`:
+`DownloadInterceptor`, and the per-instance `SubresourceCache`:
 
 ```ts
 await using tab = await browser.newTab({ url: 'https://example.com/dashboard', name: 'dash' });
@@ -85,14 +85,14 @@ const snapshotJson = await browser.exportState();
 ## 4. Native Σ-Λ Interactions & Unified `iframe` Targeting
 
 ```ts
-// Wave I — Trusted Σ-Λ interactions (isTrusted === true)
+// Trusted Σ-Λ interactions (isTrusted === true)
 await page.hover('#menu-trigger');
 await page.typeText('#email', 'alice@example.com', { clear: true });
 await page.selectOption('#country', { label: 'Japan' });
 await page.press('Control+Enter');
 await page.waitFor({ selector: '#saved', timeoutMs: 5_000 });
 
-// Wave IV — Same-origin, srcdoc, nested & cross-origin <iframe> targeting
+// Same-origin, srcdoc, nested & cross-origin <iframe> targeting
 const list = await page.frames();
 const pay = page.frame({ selectorChain: ['iframe#outer', 'iframe#checkout'] });
 const total = await pay.evalJson<string>('document.querySelector(".total")?.textContent ?? ""');
@@ -107,7 +107,7 @@ handles.
 ## 5. HTTP/WS Capture (`withCapture` / `withWsCapture`), Files & V8-Free HTTP
 
 ```ts
-// Wave A — Non-destructive, exception-safe HTTP capture
+// Non-destructive, exception-safe HTTP capture
 const { responses } = await browser.withCapture(
   { glob: '*/api/feed*' },
   async () => {
@@ -116,7 +116,7 @@ const { responses } = await browser.withCapture(
   { contentTypes: ['application/json'] },
 );
 
-// Wave II — Zero-JS WebSocket bypass capture
+// Zero-JS WebSocket bypass capture
 const { frames } = await browser.withWsCapture(
   { glob: '*/realtime*' },
   async () => {
@@ -126,7 +126,7 @@ const { frames } = await browser.withWsCapture(
   { direction: 'both' },
 );
 
-// Wave III — File upload (paths, Buffer/Uint8Array/string, or contentBase64; [] clears) & downloads
+// File upload (paths, Buffer/Uint8Array/string, or contentBase64; [] clears) & downloads
 await browser.setInputFiles('#avatar', [
   '/tmp/photo.png',
   { name: 'notes.txt', mimeType: 'text/plain', content: Buffer.from('hello') },
@@ -135,7 +135,7 @@ await browser.click('#export-csv');
 const dl = await browser.waitForDownload({ filenamePattern: { glob: '*.csv' }, timeoutMs: 10_000 });
 const csvBytes = Buffer.from(dl.body_base64, 'base64');
 
-// Wave A — V8-free HTTP(S) request reusing BoringSSL TLS/H2, proxy & CookieJar
+// V8-free HTTP(S) request reusing BoringSSL TLS/H2, proxy & CookieJar
 const apiResp = await browser.request('https://example.com/api/me');
 console.log(apiResp.status, browser.bandwidthStats());
 ```

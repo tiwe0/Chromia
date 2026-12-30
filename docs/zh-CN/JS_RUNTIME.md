@@ -23,8 +23,8 @@ crates/chromia/src/js_runtime/
 │   ├── timer_ext.rs, perf_ext.rs, console_ext.rs, crypto_ext.rs, audio_ext.rs
 │   ├── canvas_ext.rs, webgl_ext.rs, layout_ext.rs, input_ext.rs, stealth_ext.rs
 │   └── worker_ext.rs     # 线程隔离 Web Workers 与进程级 BlobRegistry
-└── webidl/               # Zero-JS 原生 WebIDL 引擎（Waves 1–10）
-    ├── mod.rs            # install_wave1..10、apply_secure_context、reset_for_reuse、dispose_isolate_weak_slots
+└── webidl/               # Zero-JS 原生 WebIDL 引擎（完整浏览器接口面）
+    ├── mod.rs            # 原生接口安装、apply_secure_context、reset_for_reuse、dispose_isolate_weak_slots
     ├── store/            # 单 Isolate WebIdlStore、InterfaceId 继承体系与品牌校验
     ├── builder/          # InterfaceBuilder、ReflectAttr 表驱动反射、v8::Private 工具
     ├── dom/              # Arena DOM Node/Element/Document/ShadowRoot/HTML*/SVG*/表单/FileList

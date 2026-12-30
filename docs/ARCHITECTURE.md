@@ -40,7 +40,7 @@ Chromia/
 │   │       ├── page_persistence.rs# Persistent profile state + NavBudget
 │   │       ├── page_diagnostics.rs# Optional `--features debug` diagnostics & preview
 │   │       ├── host/              # Multi-tab EngineHandle / InstanceHandle / InstanceManager
-│   │       ├── tab_context/       # Tier B BrowserContext (shared cookies/storage/cache)
+│   │       ├── tab_context/       # Multi-tab BrowserContext (shared cookies/storage/cache)
 │   │       ├── profile_store/     # On-disk ProfileConfig + cookies/storage/IndexedDB store
 │   │       ├── net/               # BoringSSL TLS, H1/H2/H3, proxy, interceptor, cache, WS, downloads
 │   │       ├── js_runtime/        # V8 158 (deno_core 0.415), snapshot, extensions, native webidl/

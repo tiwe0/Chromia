@@ -72,7 +72,7 @@ console.log('Subresource cache:', browser.cacheStats());
 ## WebSocket Capture (`withWsCapture`), File Uploads & Downloads, and `iframe` Targeting
 
 ```js
-// Wave II — Exception-safe WebSocket bypass capture (zero JS monkey-patching)
+// Exception-safe WebSocket bypass capture (zero JS monkey-patching)
 const { frames } = await browser.withWsCapture(
   { glob: '*/realtime*' },
   async () => {
@@ -82,7 +82,7 @@ const { frames } = await browser.withWsCapture(
   { direction: 'both' },
 );
 
-// Wave III — File uploads (local path or in-memory Buffer/Uint8Array/string/base64) & downloads
+// File uploads (local path or in-memory Buffer/Uint8Array/string/base64) & downloads
 await browser.setInputFiles('#avatar', [
   '/tmp/photo.png',
   { name: 'notes.txt', mimeType: 'text/plain', content: Buffer.from('hello') },
@@ -91,7 +91,7 @@ await browser.click('#export-csv');
 const download = await browser.waitForDownload({ filenamePattern: { glob: '*.csv' }, timeoutMs: 10_000 });
 const csvBytes = Buffer.from(download.body_base64, 'base64');
 
-// Wave IV — Unified same-origin, nested, srcdoc & cross-origin <iframe> targeting
+// Unified same-origin, nested, srcdoc & cross-origin <iframe> targeting
 const list = await browser.frames();
 const checkout = browser.frame({ selectorChain: ['iframe#outer', 'iframe#checkout'] });
 const total = await checkout.evalJson('document.querySelector(".total")?.textContent');

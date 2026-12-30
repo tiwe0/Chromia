@@ -23,15 +23,15 @@ crates/chromia/src/net/
 ├── compression.rs        # gzip (`zlib-rs`), deflate, brotli, zstd decoding
 ├── proxy/                # HTTP CONNECT, SOCKS5/5h, ambient env/OS proxy, NO_PROXY bypass
 ├── geo_probe/            # Exit-IP GeoIP calibration (timezone/locale alignment)
-├── policy.rs             # Wave A NetworkPolicy (block / mock / header inject / resource types)
+├── policy.rs             # NetworkPolicy (block / mock / header inject / resource types)
 ├── url_regex.rs          # Linear-time Thompson NFA URL matcher (ReDoS-proof)
-├── capture.rs / capture_types.rs # Wave A HTTP response capture ring + wait_for_response
+├── capture.rs / capture_types.rs # HTTP response capture ring + wait_for_response
 ├── intercept_hooks.rs    # Unified Policy → SubresourceCache → Network dispatch hooks
-├── subresource_cache.rs  # C1 cross-tab immutable O(1) LRU SubresourceCache
+├── subresource_cache.rs  # Per-instance cross-tab immutable O(1) LRU SubresourceCache
 ├── meter.rs              # Per-context BandwidthMeter (wire & decoded bytes, by resource type)
 ├── api_request.rs        # V8-free APIRequestContext (`HttpClient::send_api_request`)
-├── ws_capture.rs         # Wave II WebSocket bypass capture ring + URL blocking
-├── download.rs           # Wave III DownloadInterceptor + wait_for_download
+├── ws_capture.rs         # WebSocket bypass capture ring + URL blocking
+├── download.rs           # DownloadInterceptor + wait_for_download
 ├── csp.rs                # Content-Security-Policy parser & enforcement
 └── blocker.rs            # Optional `--features blocker` (`adblock`) filter hook
 ```
@@ -95,7 +95,7 @@ Every navigation, subresource, `fetch()`, XHR, and `APIRequestContext` request f
     │        ├─ Block → fail immediately (0 wire bytes)
     │        └─ Mock  → synthetic response (still visible to CaptureRing)
     │
-    ├─► 2. SubresourceCache (C1 cross-tab immutable O(1) LRU)
+    ├─► 2. SubresourceCache (per-instance cross-tab immutable O(1) LRU)
     │        └─ Hit (GET/HEAD immutable/max-age subresource, Vary-checked, no Set-Cookie) → return cached
     │
     └─► 3. Transport (H2 pool / H1 / H3 + CookieJar + Compression)
@@ -110,7 +110,7 @@ Every navigation, subresource, `fetch()`, XHR, and `APIRequestContext` request f
 |---|---|---|
 | **URL Regex Engine** | `net/url_regex.rs` | Pure-Rust linear-time Thompson NFA (zero ReDoS backtracking): max pattern `512` chars, `256` NFA states, `32` repeat count, `32` group depth |
 | **HTTP Policy & Capture** | `net/policy.rs`, `net/capture.rs`, `net/capture_types.rs` | Block/mock/header-inject rules; `CaptureRing` holds up to `128` entries / `32 MiB` total (`2 MiB` default, `16 MiB` hard per-body cap, `64` rules); `wait_for_response` (`15s` default / `120s` max timeout) |
-| **C1 SubresourceCache** | `net/subresource_cache.rs` | O(1) intrusive LRU shared across tabs in a `BrowserContext`: `64 MiB` total (`DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES`), `4 MiB` max entry, `4,096` max entries, `86,400s` max TTL; honors `Cache-Control`, `Vary`, and skips responses with `Set-Cookie` |
+| **Cross-Tab SubresourceCache** | `net/subresource_cache.rs` | O(1) intrusive LRU shared across tabs in a `BrowserContext`: `64 MiB` total (`DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES`), `4 MiB` max entry, `4,096` max entries, `86,400s` max TTL; honors `Cache-Control`, `Vary`, and skips responses with `Set-Cookie` |
 | **BandwidthMeter** | `net/meter.rs` | Lock-light counters tracking request count, blocked count, cache hits, wire bytes, and decoded bytes globally and per `ResourceType` |
 | **WebSocket Capture** | `net/ws_capture.rs` | Intercepts `ws://` / `wss://` in Rust with zero JS footprint: URL blocking + `WsCaptureRing` (`256` entries, `16 MiB` total, `1 MiB` default / `8 MiB` hard per-frame cap, `64` rules) + `wait_for_ws_frame` (`15s` / `120s`) |
 | **Download Interceptor** | `net/download.rs` | Captures `Content-Disposition: attachment`, `<a download>` (incl. `data:`/`blob:` URLs), and binary downloads into a FIFO ring (`32` max entries, `16 MiB`/file, `32 MiB` total) + `wait_for_download` (`15s` / `120s`) |

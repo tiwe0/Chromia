@@ -4,11 +4,11 @@
 
 Chromia 无需 Chromium 或 CDP 即可实现完整浏览器自动化：每个标签页在共享的 `SharedBrowserContext` 内独占一个 V8 OS 线程，交互动作通过原生 Sigma-Lognormal（Σ-Λ）运动学派发 `isTrusted === true` 事件，且 `iframe` 定位层将同源与跨域框架统一在单一 API 之下。
 
-## 1. Tier B — 多标签页 `SharedBrowserContext`
+## 1. 多标签页 `SharedBrowserContext`
 
 每个 `InstanceHandle` / `Browser` 拥有一个 `SharedBrowserContext`，默认最多支持 `32` 个并发标签页（`DEFAULT_MAX_TABS = 32`，可通过 `max_tabs` 配置 `1..=64`）。每个标签页独占一个 64 MiB V8 OS 线程，单个标签页的重负载 JS 不会阻塞其他标签页；同时同一实例内的所有标签页共享：
 
-- **网络栈**：隔离的 `HttpClient`（含 `HttpOnly` Cookie 的 `CookieJar`、BoringSSL 连接池与代理）、`NetworkInterceptor`、`BandwidthMeter`、C1 `SubresourceCache` 与 `DownloadInterceptor`。
+- **网络栈**：隔离的 `HttpClient`（含 `HttpOnly` Cookie 的 `CookieJar`、BoringSSL 连接池与代理）、`NetworkInterceptor`、`BandwidthMeter`、单实例 `SubresourceCache` 与 `DownloadInterceptor`。
 - **存储与跨标签页通信**：实时同步并向同源标签页广播 `StorageEvent` 的 `localStorage`、共享 `IndexedDB`、`BroadcastChannel` 以及 `window.open()` / `window.opener` / `WindowProxy.postMessage()`。
 - **统一状态持久化**：`export_state()` / `save_state()` / `import_state()` 原子化导出与恢复 Cookie、`localStorage` 和 `IndexedDB`。
 - **无死锁锁序**：严格遵守全局单调锁序（`L1 tabs → L2 localStorage → L3 IndexedDB 映射 → L4 单源 IdbState`），绝不跨 `.await` 或 V8 执行持锁。
@@ -32,13 +32,13 @@ Chromia 无需 Chromium 或 CDP 即可实现完整浏览器自动化：每个标
 | `type_text`（`type`） | `selector`、`text`（上限 `64 KiB`）、`clear`、`press_enter`、`humanize`、`wpm`、`timeout_ms` | 聚焦可编辑元素，512 字符以内逐字合成击键节奏，超出自动切换分块受信任 `InputEvent`，支持回车提交表单（`TypeResult`）。 |
 | `scroll` | `selector?`（默认窗口）、`delta_x`、`delta_y`、`to_top`、`to_bottom`、`humanize` | 按惯性曲线分步派发 `wheel` 与 `scroll` 事件滚动视口或可滚动容器（`ScrollResult`）。 |
 | `wait_for` | 至少指定 `selector`、`function`、`network_idle_ms`（`1..=30_000`）之一；`network_idle_max_inflight`、`timeout_ms`（默认 `15_000`） | 轮询等待 CSS 选择器、JS 断言或容忍 SSE 长连接的网络静默窗口（`WaitForResult`）。 |
-| `hover` *（Wave I）* | `selector`、`humanize`、`timeout_ms` | 通过 Σ-Λ 轨迹移动指针，派发 `pointerover`/`pointerenter`/`mouseover`/`mouseenter`/`mousemove`，并更新实时 DOM/CSS `:hover` 状态（`ElementData.hovered`），直接展开 `:hover .menu` 下拉菜单（`HoverResult`）。 |
-| `press` *（Wave I）* | `key`（DOM 键名、字面空格 `" "` 或组合键如 `"Control+A"` / `"Control+Shift+K"` / `"Meta+V"`）、`selector?`、`modifiers?`、`repeat`（`1..=20`）、`humanize`、`timeout_ms` | 派发受信任 `keydown`/`keypress`/`keyup` 并执行浏览器原生默认行为（如 `Control+A` 全选、`Enter` 提交表单、`Escape`、`Tab`）（`PressResult`）。 |
-| `select_option` *（Wave I）* | `selector`，以及 `values`、`labels`、`indices` 至少其一（Python/Node 同时支持单数 `value`/`label`/`index`）、`timeout_ms` | 更新单选或 `<select multiple>` 选中项并派发受信任 `input` 与 `change` 事件（`SelectOptionResult`）。 |
+| `hover` | `selector`、`humanize`、`timeout_ms` | 通过 Σ-Λ 轨迹移动指针，派发 `pointerover`/`pointerenter`/`mouseover`/`mouseenter`/`mousemove`，并更新实时 DOM/CSS `:hover` 状态（`ElementData.hovered`），直接展开 `:hover .menu` 下拉菜单（`HoverResult`）。 |
+| `press` | `key`（DOM 键名、字面空格 `" "` 或组合键如 `"Control+A"` / `"Control+Shift+K"` / `"Meta+V"`）、`selector?`、`modifiers?`、`repeat`（`1..=20`）、`humanize`、`timeout_ms` | 派发受信任 `keydown`/`keypress`/`keyup` 并执行浏览器原生默认行为（如 `Control+A` 全选、`Enter` 提交表单、`Escape`、`Tab`）（`PressResult`）。 |
+| `select_option` | `selector`，以及 `values`、`labels`、`indices` 至少其一（Python/Node 同时支持单数 `value`/`label`/`index`）、`timeout_ms` | 更新单选或 `<select multiple>` 选中项并派发受信任 `input` 与 `change` 事件（`SelectOptionResult`）。 |
 
 在追求极速的确定性自动化测试中，可显式传入 `humanize: false` 跳过拟人化轨迹耗时。
 
-## 3. Wave IV — 同源与跨域 `iframe` 统一操控
+## 3. 同源与跨域 `iframe` 统一操控
 
 Chromia 底层同时运行两套 `iframe` 执行模型，并由同一套定位 API 透明抽象：
 
@@ -81,6 +81,6 @@ Chromia 底层同时运行两套 `iframe` 执行模型，并由同一套定位 A
 
 ## 相关文档
 
-- [NETWORK_AND_FILES.md](NETWORK_AND_FILES.md) — Wave A/C1/II/III 网络捕获、缓存与文件传输
+- [NETWORK_AND_FILES.md](NETWORK_AND_FILES.md) — HTTP/WebSocket 网络捕获、资源缓存与文件传输
 - [docs/openapi.yaml](../../openapi.yaml) 与 [docs/ws-schema.json](../../ws-schema.json) — REST 与 WebSocket 协议规范
 - [getting-started-rust.md](../getting-started-rust.md) · [getting-started-python.md](../getting-started-python.md) · [getting-started-node.md](../getting-started-node.md)

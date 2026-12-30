@@ -6,10 +6,10 @@
 
 Versioned HTTP REST (`/api/v1`) + WebSocket JSON-RPC (`/ws` & `/ws/instances/{id}`)
 multi-instance control plane for **Chromia**, covering persistent profiles,
-Bayesian fingerprint generation, Tier B multi-tab contexts, Wave A network
-capture/mocking/V8-free `request`, C1 cross-tab `SubresourceCache`, Wave I Σ-Λ
-interactions, Wave II WebSocket bypass capture, Wave III base64 file uploads &
-download stream capture, Wave IV unified `iframe` targeting, and an opt-in Debug
+Bayesian fingerprint generation, multi-tab browser contexts, HTTP network
+capture/mocking/V8-free `request`, per-instance cross-tab `SubresourceCache`,
+Σ-Λ humanized interactions, WebSocket bypass capture, base64 file uploads &
+download stream capture, unified `iframe` targeting, and an opt-in Debug
 Web Inspector (`/ui`).
 
 Machine-readable wire contracts:
@@ -78,8 +78,8 @@ See [`docs/openapi.yaml`](../../docs/openapi.yaml) for full schemas and bounds.
 | Profiles | `POST\|GET /api/v1/profiles`, `GET\|PUT\|DELETE /api/v1/profiles/{id}`, `GET\|PUT /api/v1/profiles/{id}/state` | Persistent `FsProfileStore` CRUD and stored cookies / `localStorage` / `IndexedDB`. |
 | Instances | `POST\|GET /api/v1/instances`, `GET\|DELETE /api/v1/instances/{id}` | Launch (`profile_id` or `generate`/`preset`/`fingerprint`, `proxy`, `direct`, `auto_calibrate_geo`, `max_tabs`, `network_rules`, `block_resource_types`, `disable_subresource_cache`), inspect, and destroy (`?save_state=true`). |
 | Page & Frames | `GET .../frames`, `POST .../{navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files}` | Navigate (with SPA waits), enumerate iframes, run JS/Σ-Λ actions (all 10 accept optional `frame?: FrameTarget`), and inject base64 uploads. |
-| Multi-Tab | `GET\|POST .../tabs`, `GET\|DELETE .../tabs/{tab_id}`, `GET .../tabs/{tab_id}/frames`, `POST .../tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files}` | Full Tier B multi-tab + Wave I/III/IV control inside `SharedBrowserContext`. |
-| Network, WS & HTTP | `GET\|PUT .../network/rules`, `GET .../network/{captured,ws/captured,stats}`, `POST .../{wait_for_response,wait_for_ws_frame,request}`, `DELETE .../network/cache` | HTTP/WS capture rules & policies, race-free waiters, V8-free `APIRequestContext`, bandwidth & C1 `SubresourceCache` stats/clear. |
+| Multi-Tab | `GET\|POST .../tabs`, `GET\|DELETE .../tabs/{tab_id}`, `GET .../tabs/{tab_id}/frames`, `POST .../tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files}` | Full multi-tab, interaction, file upload, and iframe control inside `SharedBrowserContext`. |
+| Network, WS & HTTP | `GET\|PUT .../network/rules`, `GET .../network/{captured,ws/captured,stats}`, `POST .../{wait_for_response,wait_for_ws_frame,request}`, `DELETE .../network/cache` | HTTP/WS capture rules & policies, race-free waiters, V8-free `APIRequestContext`, bandwidth & `SubresourceCache` stats/clear. |
 | Downloads | `GET\|DELETE .../downloads`, `POST .../wait_for_download` | Query/drain (`filename_pattern`/`filename_glob`/`filename_regex`), clear, or await captured downloads (`32` entries / `32 MiB` ring). |
 | Session State | `GET .../state`, `POST .../state/{save,import}` | Live cookies, `localStorage`, and `IndexedDB` export, persist, and import. |
 | Debug (`--features debug`) | `GET /ui`, `GET .../{diagnostics,preview}`, `GET .../tabs/{tab_id}/{diagnostics,preview}` | Embedded zero-CDN Web Inspector, console/fetch/layout diagnostics, sanitized HTML preview. |

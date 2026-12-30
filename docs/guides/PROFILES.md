@@ -76,7 +76,7 @@ let profile = StealthProfile::load_from_file("crates/chromia/profiles/chrome_160
 See `crates/chromia/profiles/chrome_160_macos.yaml` for the full worked schema
 and [../STEALTH.md](../STEALTH.md) for every field and validation rule.
 
-## 4. Persistent Profiles (`FsProfileStore`) & Tier B Multi-Tab Sharing
+## 4. Persistent Profiles (`FsProfileStore`) & Multi-Tab Browser Contexts
 
 `chromia::profile_store::FsProfileStore` implements the **1 profile = 1 fixed
 fingerprint + persistent on-disk state** model (`cookies`, `localStorage`,
@@ -87,7 +87,7 @@ fingerprint + persistent on-disk state** model (`cookies`, `localStorage`,
   `Browser.launch({ profileId, dataDir })`.
 - Re-opening the same `profile_id` restores the exact saved `StealthProfile`
   and `PersistedState` (preventing concurrent double-use via `HostError::ProfileInUse`).
-- Inside a running instance, **Tier B `SharedBrowserContext`** shares one
+- Inside a running instance, the multi-tab **`SharedBrowserContext`** shares one
   `StealthProfile`, `CookieJar`, live `localStorage` + `StorageEvent`,
   `IndexedDB`, `BroadcastChannel`, `SubresourceCache` (`64 MiB` LRU), and
   `HttpClient`/proxy across all tabs (default `32`, max `64` tabs), while

@@ -40,7 +40,7 @@ Chromia/
 │   │       ├── page_persistence.rs# 持久化配置状态与 NavBudget 预算控制
 │   │       ├── page_diagnostics.rs# 可选 `--features debug` 诊断与预览钩子
 │   │       ├── host/              # 多标签 EngineHandle / InstanceHandle / InstanceManager
-│   │       ├── tab_context/       # Tier B BrowserContext（跨标签共享 Cookie/存储/缓存）
+│   │       ├── tab_context/       # 多标签 BrowserContext（跨标签共享 Cookie/存储/缓存）
 │   │       ├── profile_store/     # 磁盘持久化 ProfileConfig + Cookie/Storage/IndexedDB
 │   │       ├── net/               # BoringSSL TLS、H1/H2/H3、代理、拦截器、缓存、WS、下载
 │   │       ├── js_runtime/        # V8 158（deno_core 0.415）、快照、扩展与原生 webidl/

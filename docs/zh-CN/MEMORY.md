@@ -61,7 +61,7 @@ Chromia 在单个 Rust 进程内以**数十 MB** 级别内存完成页面渲染�
 
 | 子系统 | 模块 | 有界容量 / 预算 |
 |---|---|---|
-| **C1 `SubresourceCache`** | `net/subresource_cache.rs` | 总计 **`64 MiB`**（`DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES`）、单条 **`4 MiB`**（`MAX_SUBRESOURCE_CACHE_ENTRY_BYTES`）、最多 **`4,096`** 条（`MAX_SUBRESOURCE_CACHE_ENTRIES`），O(1) 侵入式 LRU 淘汰，最大 TTL `86,400s` |
+| **跨标签 `SubresourceCache`** | `net/subresource_cache.rs` | 总计 **`64 MiB`**（`DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES`）、单条 **`4 MiB`**（`MAX_SUBRESOURCE_CACHE_ENTRY_BYTES`）、最多 **`4,096`** 条（`MAX_SUBRESOURCE_CACHE_ENTRIES`），O(1) 侵入式 LRU 淘汰，最大 TTL `86,400s` |
 | **HTTP `CaptureRing`** | `net/capture_types.rs` | 最多 **`128`** 条（`MAX_CAPTURE_ENTRIES`）、总计 **`32 MiB`**（`MAX_CAPTURE_TOTAL_BYTES`），单响应体默认 `2 MiB` / 硬顶 `16 MiB`，最多 `64` 条规则 |
 | **WebSocket `WsCaptureRing`** | `net/ws_capture.rs` | 最多 **`256`** 帧（`MAX_WS_CAPTURE_ENTRIES`）、总计 **`16 MiB`**（`MAX_WS_CAPTURE_TOTAL_BYTES`），单帧默认 `1 MiB` / 硬顶 `8 MiB`，最多 `64` 条规则 |
 | **`DownloadInterceptor`** | `net/download.rs` | 最多 **`32`** 个下载（`MAX_DOWNLOADS`）、单文件 **`16 MiB`**（`MAX_DOWNLOAD_FILE_BYTES`）、总计 **`32 MiB`**（`MAX_DOWNLOAD_TOTAL_BYTES`） |
@@ -111,6 +111,6 @@ echo "Chrome full-tree peak RSS: $((peak/1024)) MB"; rm -rf "$udd" "/tmp/$tag.pn
 ## 延伸阅读
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — 引擎总体架构与模块职责
-- [BENCHMARK.md](BENCHMARK.md) — 反爬通过率与 C1 跨标签缓存实测基准
+- [BENCHMARK.md](BENCHMARK.md) — 反爬通过率与跨标签子资源缓存实测基准
 - [CONFIGURATION.md](CONFIGURATION.md) — 堆限制、快照与超时预算环境变量
 - [LAYOUT.md](LAYOUT.md) — `BudgetedLayoutTree` 缓存与步数/深度预算设计

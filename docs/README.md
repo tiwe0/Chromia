@@ -30,9 +30,9 @@ interfaces.
 
 | Guide | Topics Covered |
 |---|---|
-| [guides/PROFILES.md](guides/PROFILES.md) | Chrome 160 / Firefox 135 / Safari 18 presets, Bayesian generator, `FsProfileStore`, Tier B multi-tab contexts, proxies & `NO_PROXY`, GeoIP alignment |
+| [guides/PROFILES.md](guides/PROFILES.md) | Chrome 160 / Firefox 135 / Safari 18 presets, Bayesian generator, `FsProfileStore`, multi-tab browser contexts, proxies & `NO_PROXY`, GeoIP alignment |
 | [guides/INTERACTIONS_AND_IFRAMES.md](guides/INTERACTIONS_AND_IFRAMES.md) | Multi-tab `BrowserContext`, Σ-Λ humanized `click`/`type`/`scroll`/`wait_for`/`hover`/`press`/`select_option`, unified same-origin & cross-origin `<iframe>` targeting |
-| [guides/NETWORK_AND_FILES.md](guides/NETWORK_AND_FILES.md) | Wave A HTTP capture/blocking/mocking/`APIRequestContext`, C1 cross-tab `SubresourceCache`, WebSocket bypass capture, `<input type="file">` uploads & `DownloadInterceptor` |
+| [guides/NETWORK_AND_FILES.md](guides/NETWORK_AND_FILES.md) | HTTP capture/blocking/mocking/`APIRequestContext`, per-instance cross-tab `SubresourceCache`, WebSocket bypass capture, `<input type="file">` uploads & `DownloadInterceptor` |
 | [guides/CHALLENGES.md](guides/CHALLENGES.md) | `ChallengeVerdict`, live-DOM thin-shell calibration, honest scope, pluggable `ChallengeSolver` trait |
 | [guides/CDP.md](guides/CDP.md) | Drop-in `CdpServer` for Puppeteer/Playwright and choosing between CDP, native SDKs, and `chromia-server` |
 | [guides/DEBUGGING.md](guides/DEBUGGING.md) | `--features debug` Web Inspector `/ui`, `/diagnostics` & `/preview`, `CHROMIA_DEBUG_NAV`, CLI probes, typed error codes |
@@ -44,7 +44,7 @@ interfaces.
 
 - [CONFIGURATION.md](CONFIGURATION.md) — Environment variables (`CHROMIA_NAV_BUDGET_MS`, `CHROMIA_HOST_BUDGET_MS`, `CHROMIA_HEAP_MAX_MB`, `CHROMIA_PROXY`, trace/profiling flags)
 - [STEALTH.md](STEALTH.md) — Full `StealthProfile` field reference, Bayesian generator, proxy isolation, Σ-Λ behavior model, and `validate()` rules
-- [BENCHMARK.md](BENCHMARK.md) — 126-site anti-bot corpus methodology & historical cleanroom results, C1 `SubresourceCache` specs, reproducibility
+- [BENCHMARK.md](BENCHMARK.md) — 126-site anti-bot corpus methodology & historical cleanroom results, per-instance cross-tab `SubresourceCache` specs, reproducibility
 
 ---
 
@@ -52,7 +52,7 @@ interfaces.
 
 - **OpenAPI 3.1.0 (REST Control Plane):**
   - Entrypoint: [openapi.yaml](openapi.yaml)
-  - Split path & schema files: [openapi-paths-tabs.yaml](openapi-paths-tabs.yaml), [openapi-schemas.yaml](openapi-schemas.yaml), [openapi-schemas-waves.yaml](openapi-schemas-waves.yaml)
+  - Split path & schema files: [openapi-paths-tabs.yaml](openapi-paths-tabs.yaml), [openapi-schemas.yaml](openapi-schemas.yaml), [openapi-schemas-extended.yaml](openapi-schemas-extended.yaml)
 - **WebSocket JSON-RPC 2.0 Schema (Draft 2020-12):**
   - Entrypoint: [ws-schema.json](ws-schema.json)
   - Shared definitions: [ws-schema-defs.json](ws-schema-defs.json)

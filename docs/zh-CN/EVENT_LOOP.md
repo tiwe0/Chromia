@@ -57,7 +57,7 @@ Tokio 运行时
 
 现代 SPA（Next.js、Webpack、Vite、TikTok、X）在水合阶段会动态插入大量 `<script src="...">`。Chromia 在不阻塞 V8 的前提下原生完成并行加载与规范执行：
 
-1. **并行异步 H2 拉取**：JS 动态追加 `<script>` 时，`spa_loader` 经由共享的单飞 HTTP/2 连接池（与 C1 `SubresourceCache`）并发发起 `op_fetch_resource_async`。
+1. **并行异步 H2 拉取**：JS 动态追加 `<script>` 时，`spa_loader` 经由共享的单飞 HTTP/2 连接池（与跨标签 `SubresourceCache`）并发发起 `op_fetch_resource_async`。
 2. **HTML 规范有序执行队列（`spa_loader/ordered_queue.rs`）**：
    - `<script async>` 下载完成即刻执行。
    - `<script async=false>`（WHATWG HTML §4.12.1.1）并行下载但严格按 DOM 插入顺序出队执行：`SpaLoaderState` 仅存纯 POD 的 `OrderedScriptEntry`，`HTMLScriptElement` 包装对象存于 `v8::Private` `v8::Map`（`PRIV_ORDERED_SCRIPT_ELS`），且在执行脚本或派发 `load` / `error` 事件前释放全部 `RefCell` 借用，防止重入冲突。

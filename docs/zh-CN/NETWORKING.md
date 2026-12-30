@@ -23,15 +23,15 @@ crates/chromia/src/net/
 ├── compression.rs        # gzip（`zlib-rs`）、deflate、brotli、zstd 解压
 ├── proxy/                # HTTP CONNECT、SOCKS5/5h、环境变量/系统代理与 NO_PROXY 绕过
 ├── geo_probe/            # 出口 IP GeoIP 校准（时区/语言自动对齐）
-├── policy.rs             # Wave A NetworkPolicy（拦截 / Mock / 请求头注入 / 资源类型过滤）
+├── policy.rs             # NetworkPolicy（拦截 / Mock / 请求头注入 / 资源类型过滤）
 ├── url_regex.rs          # 线性时间 Thompson NFA URL 正则引擎（防 ReDoS）
-├── capture.rs / capture_types.rs # Wave A HTTP 响应捕获环形缓冲与 wait_for_response
+├── capture.rs / capture_types.rs # HTTP 响应捕获环形缓冲与 wait_for_response
 ├── intercept_hooks.rs    # 统一 Policy → SubresourceCache → Network 分发钩子
-├── subresource_cache.rs  # C1 跨标签不可变 O(1) LRU SubresourceCache
+├── subresource_cache.rs  # 单实例跨标签不可变 O(1) LRU SubresourceCache
 ├── meter.rs              # 单上下文 BandwidthMeter（按资源类型统计线路与解码字节）
 ├── api_request.rs        # 无 V8 的 APIRequestContext（`HttpClient::send_api_request`）
-├── ws_capture.rs         # Wave II WebSocket 旁路帧捕获环形缓冲与 URL 拦截
-├── download.rs           # Wave III DownloadInterceptor 与 wait_for_download
+├── ws_capture.rs         # WebSocket 旁路帧捕获环形缓冲与 URL 拦截
+├── download.rs           # DownloadInterceptor 与 wait_for_download
 ├── csp.rs                # Content-Security-Policy 解析与执行
 └── blocker.rs            # 可选 `--features blocker`（`adblock`）过滤钩子
 ```
@@ -95,7 +95,7 @@ crates/chromia/src/net/
     │        ├─ Block → 立即失败（0 线路字节）
     │        └─ Mock  → 返回合成响应（仍对 CaptureRing 可见）
     │
-    ├─► 2. SubresourceCache（C1 跨标签不可变 O(1) LRU 缓存）
+    ├─► 2. SubresourceCache（单实例跨标签不可变 O(1) LRU 缓存）
     │        └─ 命中（GET/HEAD 不可变或 max-age 子资源、校验 Vary、无 Set-Cookie）→ 直接返回缓存
     │
     └─► 3. 传输层（H2 连接池 / H1 / H3 + CookieJar + 解压）
@@ -110,7 +110,7 @@ crates/chromia/src/net/
 |---|---|---|
 | **URL 正则引擎** | `net/url_regex.rs` | 纯 Rust 线性时间 Thompson NFA（防 ReDoS 回溯）：最大模式长度 `512` 字符、`256` NFA 状态、重复次数上限 `32`、分组嵌套深度上限 `32` |
 | **HTTP 策略与捕获** | `net/policy.rs`、`net/capture.rs`、`net/capture_types.rs` | 支持拦截/Mock/头注入；`CaptureRing` 上限 `128` 条 / 总计 `32 MiB`（单响应默认 `2 MiB`、硬顶 `16 MiB`、最多 `64` 条规则）；`wait_for_response` 超时默认 `15s` / 上限 `120s` |
-| **C1 SubresourceCache** | `net/subresource_cache.rs` | 同一 `BrowserContext` 内跨标签共享的 O(1) 侵入式 LRU：总计 **`64 MiB`**（`DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES`）、单条 **`4 MiB`**、最多 **`4,096`** 条、最大 TTL `86,400s`；遵循 `Cache-Control` 与 `Vary`，跳过含 `Set-Cookie` 的响应 |
+| **跨标签 SubresourceCache** | `net/subresource_cache.rs` | 同一 `BrowserContext` 内跨标签共享的 O(1) 侵入式 LRU：总计 **`64 MiB`**（`DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES`）、单条 **`4 MiB`**、最多 **`4,096`** 条、最大 TTL `86,400s`；遵循 `Cache-Control` 与 `Vary`，跳过含 `Set-Cookie` 的响应 |
 | **BandwidthMeter** | `net/meter.rs` | 轻量级计数器，全局及按 `ResourceType` 统计请求数、拦截数、缓存命中数、线路字节与解码字节 |
 | **WebSocket 捕获** | `net/ws_capture.rs` | 纯 Rust 零 JS 痕迹拦截 `ws://` / `wss://`：支持 URL 拦截 + `WsCaptureRing`（`256` 帧、总计 `16 MiB`、单帧默认 `1 MiB` / 硬顶 `8 MiB`、最多 `64` 条规则）+ `wait_for_ws_frame`（`15s` / `120s`） |
 | **下载拦截器** | `net/download.rs` | 捕获 `Content-Disposition: attachment`、`<a download>`（含 `data:`/`blob:`）及二进制下载至 FIFO 队列（最多 `32` 条、单文件 `16 MiB`、总计 `32 MiB`）+ `wait_for_download`（`15s` / `120s`） |

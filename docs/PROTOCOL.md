@@ -14,9 +14,9 @@ Chromia (`0.2.1`, **MITNC-1.1**, root [`LICENSE`](../LICENSE)) exposes two disti
 The control plane is formally specified by machine-validated schemas in this directory:
 
 - **OpenAPI 3.1.0 REST specification** (**51 paths / 61 operations**):
-  - [`openapi.yaml`](./openapi.yaml) — core routes, profiles, instances, Wave A–IV endpoints
+  - [`openapi.yaml`](./openapi.yaml) — core routes, profiles, instances, network, files, and frame endpoints
   - [`openapi-paths-tabs.yaml`](./openapi-paths-tabs.yaml) — multi-tab routes (`/api/v1/instances/{id}/tabs/...`)
-  - [`openapi-schemas.yaml`](./openapi-schemas.yaml) & [`openapi-schemas-waves.yaml`](./openapi-schemas-waves.yaml) — request/response DTOs
+  - [`openapi-schemas.yaml`](./openapi-schemas.yaml) & [`openapi-schemas-extended.yaml`](./openapi-schemas-extended.yaml) — request/response DTOs
 - **WebSocket JSON-RPC Draft 2020-12 specification** (**51 methods**):
   - [`ws-schema.json`](./ws-schema.json) & [`ws-schema-defs.json`](./ws-schema-defs.json)
 
@@ -28,10 +28,10 @@ The control plane is formally specified by machine-validated schemas in this dir
 | **Persistent Profiles** | `GET\|POST /profiles`, `GET\|PUT\|DELETE /profiles/{id}`, `GET\|PUT /profiles/{id}/state` | `state.{export, import, save}` (profile-bound instances) |
 | **Instances & Multi-Tab** | `GET\|POST /instances`, `GET\|DELETE /instances/{id}`, `GET\|POST /tabs`, `GET\|DELETE /tabs/{tab_id}`, `POST /tabs/{tab_id}/activate` | `instance.{create, list, info, destroy}`, `tab.{create, list, info, activate, close}` |
 | **Navigation, Eval & Σ-Λ** | `POST /navigate`, `/evaluate`, `/query`, `/click`, `/type`, `/scroll`, `/wait_for`, `/hover`, `/press`, `/select_option` (page & tab scoped) | `page.{navigate, evaluate, query, click, type, scroll, wait_for, hover, press, select_option}` and `tab.*` equivalents |
-| **Wave A & C1 Network** | `GET\|PUT /network/rules`, `GET /network/captured`, `POST /wait_for_response`, `POST /request`, `GET /network/stats`, `DELETE /network/cache` | `network.{get_rules, set_rules, captured, wait_for_response, stats, clear_cache}`, `http.request` |
-| **Wave II WebSocket Capture** | `ws_capture_rules` in `/network/rules`, `GET /network/ws/captured`, `POST /wait_for_ws_frame` | `network.ws_captured`, `network.wait_for_ws_frame` |
-| **Wave III Files & Downloads** | `POST /set_input_files` (page & tab; strictly base64-only, 48 MiB body limit, `400 filesystem_path_forbidden` on path fields), `GET\|DELETE /downloads`, `POST /wait_for_download` | `page.set_input_files`, `tab.set_input_files`, `downloads.{list, clear, wait}` |
-| **Wave IV Unified `iframe`s** | `GET /frames` (page & tab), optional `frame?: FrameTarget` on all 10 page & tab eval/query/action routes (`404 frame_not_found`) | `page.frames`, `tab.frames`, plus optional `frame` target on frame-capable methods |
+| **HTTP Interception, Capture & Cache** | `GET\|PUT /network/rules`, `GET /network/captured`, `POST /wait_for_response`, `POST /request`, `GET /network/stats`, `DELETE /network/cache` | `network.{get_rules, set_rules, captured, wait_for_response, stats, clear_cache}`, `http.request` |
+| **WebSocket Bypass Capture** | `ws_capture_rules` in `/network/rules`, `GET /network/ws/captured`, `POST /wait_for_ws_frame` | `network.ws_captured`, `network.wait_for_ws_frame` |
+| **Native File Upload & Downloads** | `POST /set_input_files` (page & tab; strictly base64-only, 48 MiB body limit, `400 filesystem_path_forbidden` on path fields), `GET\|DELETE /downloads`, `POST /wait_for_download` | `page.set_input_files`, `tab.set_input_files`, `downloads.{list, clear, wait}` |
+| **Unified `iframe` Targeting** | `GET /frames` (page & tab), optional `frame?: FrameTarget` on all 10 page & tab eval/query/action routes (`404 frame_not_found`) | `page.frames`, `tab.frames`, plus optional `frame` target on frame-capable methods |
 | **Optional Debug (`--features debug`)** | `GET /ui`, `GET /ui/assets/{file}`, `GET /diagnostics`, `GET /preview` (page & tab) | `debug.diagnostics`, `tab.diagnostics` |
 
 Security & middleware (`crates/chromia_server/src/lib.rs`, `auth.rs`): optional Bearer token auth (`--api-token` / `CHROMIA_API_TOKEN`) protecting all `/api/v1/*` and `/ws*` endpoints while keeping `GET /health` public, CORS headers, request tracing, and uniform JSON error envelopes.

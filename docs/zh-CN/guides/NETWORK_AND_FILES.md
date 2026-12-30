@@ -6,7 +6,7 @@ Chromia 将 HTTP 响应捕获、请求拦截与 Mock、免 V8 `APIRequestContext
 
 下文所有上限常量均直接核验自 `v0.2.1` 源码（`crates/chromia/src/net/` 与 `crates/chromia/src/page_files.rs`）。
 
-## 1. Wave A — HTTP 捕获、策略拦截与流量计量
+## 1. HTTP 捕获、策略拦截与流量计量
 
 每个浏览器实例拥有一个 `NetworkInterceptor` 与一个无锁 `BandwidthMeter`，绑定到该实例的隔离 `HttpClient` 并在其 `SharedBrowserContext` 的所有标签页之间共享。
 
@@ -43,14 +43,14 @@ Rust、Python、Node.js、REST 与 WebSocket 统一支持三种带标签模式�
 - **`header_mode`**：`fetch`（默认，模拟浏览器 `fetch()` 头）、`navigate`（顶级导航头与 Client Hints）或 `raw`（仅发送调用方头与 CookieJar）。
 - **硬上限**：请求体上限 `16 MiB`（`body` 或 `body_base64`），响应体上限 `32 MiB`，最多跟随 `10` 次重定向（`follow_redirects: true`），默认超时 `30s` / 上限 `120s`。
 
-## 3. C1 — 单实例跨标签页 `SubresourceCache`
+## 3. 单实例跨标签页 `SubresourceCache`
 
 默认开启（`disable_subresource_cache: false`）。每个实例在其 `SharedBrowserContext` 内维护独立的内存 LRU 缓存——同一实例内多个标签页可零网络 I/O 复用带 `Cache-Control: immutable` 或 `max-age` 的 `200 OK` 静态资源（`Script`、`Stylesheet`、`Font`、`Image`），而不同实例之间**严格零共享**（租户隔离）。
 
 - **硬上限**：总容量 `64 MiB`（`DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES`）、最多 `4,096` 条（`MAX_SUBRESOURCE_CACHE_ENTRIES`）、单体上限 `4 MiB`（`MAX_SUBRESOURCE_CACHE_ENTRY_BYTES`）、最大 TTL `24h`（`86,400s`）。
 - **控制接口**：通过 `subresource_cache_stats()` / `cacheStats()` / `GET .../network/stats` 查询指标；通过 `clear_subresource_cache()` / `clearCache()` / `DELETE .../network/cache` / WS `network.clear_cache` 清空缓存。
 
-## 4. Wave II — WebSocket 旁路捕获与 URL 拦截
+## 4. WebSocket 旁路捕获与 URL 拦截
 
 WebSocket 帧在 Rust 的 `websocket_ext` 传输层内原生旁路拦截，页面看到的是完全标准的原生 `WebSocket` 对象，无任何原型链钩子。
 
@@ -59,7 +59,7 @@ WebSocket 帧在 Rust 的 `websocket_ext` 传输层内原生旁路拦截，页�
 - **环形缓冲（`CapturedWsFrame`）**：最多 `256` 帧 / `16 MiB` FIFO；记录 `seq`、`rule_id`、`tab_id`、`ws_id`、`url`、`direction`、`opcode`（`text` | `binary` | `close`）、`payload_text` / `payload_base64`、`is_binary`、`payload_truncated`、`captured_at_ms`。
 - **无竞态等待与作用域封装**：`wait_for_ws_frame`（默认 `15s` / 上限 `120s`）；Python `with browser.capture_ws("*/ws/*") as ws:`；Node.js `await browser.withWsCapture({ glob: '*/ws/*' }, async () => { ... })`；REST `GET .../network/ws/captured` 与 `POST .../wait_for_ws_frame`；WS `network.ws_captured` 与 `network.wait_for_ws_frame`。
 
-## 5. Wave III — 原生文件上传与下载流捕获
+## 5. 原生文件上传与下载流捕获
 
 ### `<input type="file">` 注入（`set_input_files`）
 

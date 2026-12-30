@@ -20,7 +20,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.2.0] - 2026-12-30
 
 > First Chromia release on Rust 2024, Chrome 160 / V8 158, Zero-JS native
-> WebIDL bindings, multi-tab isolation, full Waves I–IV automation across
+> WebIDL bindings, multi-tab isolation, full browser automation across
 > Rust/REST/WS/MCP/Python/Node.js, formal API schemas, and `MITNC-1.1` licensing.
 
 ### Added
@@ -28,26 +28,26 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   158 (`deno_core`), replacing legacy injected JS shims with Zero-JS native
   WebIDL Rust bindings and full W3C Media Source Extensions (`MediaSource` /
   `SourceBuffer` / `URL.createObjectURL(MediaSource)`) lifecycle support.
-- **Tier B Multi-Tab & Networking**: Isolated multi-tab `BrowserContext`
-  (`Tab` / `TabInfo`), parallel async HTTP/2 with request single-flight, Wave A
-  network interception/capture/mocking + V8-free `request()` (`HttpOnly` cookie
-  sharing), and C1 per-instance cross-tab immutable `SubresourceCache`.
-- **Waves I–IV Automation** (across Core, Host, REST `/api/v1`, WebSocket
+- **Multi-Tab Context & Networking**: Isolated multi-tab `BrowserContext`
+  (`Tab` / `TabInfo`), parallel async HTTP/2 with request single-flight,
+  pure-Rust HTTP interception/capture/mocking + V8-free `request()` (`HttpOnly`
+  cookie sharing), and per-instance cross-tab immutable `SubresourceCache`.
+- **Full Browser Automation** (across Core, Host, REST `/api/v1`, WebSocket
   JSON-RPC, MCP, Python SDK, and Node.js SDK):
-  - Wave I: native `hover`, `press` (shortcuts, modifiers, literal Space `" "`),
-    and `select_option`.
-  - Wave II: WebSocket bypass frame capture, `wait_for_ws_frame`, and URL
-    blocking rules.
-  - Wave III: native `<input type="file">` `FileList` injection and download
-    stream capture (`downloads`, `wait_for_download`, `clear_downloads`).
-  - Wave IV: unified same-origin and cross-origin `<iframe>` enumeration and
-    targeting (`frames()`, `frame(...)`, including Wave I & III frame actions).
+  - Humanized pointer, keyboard & form interactions: native `hover`, `press`
+    (shortcuts, modifiers, literal Space `" "`), and `select_option`.
+  - WebSocket bypass frame capture, `wait_for_ws_frame`, and URL blocking rules.
+  - Native `<input type="file">` `FileList` injection and download stream
+    capture (`downloads`, `wait_for_download`, `clear_downloads`).
+  - Unified same-origin and cross-origin `<iframe>` enumeration and targeting
+    (`frames()`, `frame(...)`, including full interaction and upload parity
+    inside frames).
 - **SDKs & Developer Experience**:
   - Python SDK (`chromia`, Python 3.8+ `cp38-abi3` wheels via OIDC Trusted
     Publishing) with sync/async facades, typing stubs, `eval_json`, and scoped
     `capture()` / `capture_ws()` context managers.
   - Native Node.js SDK (`chromia-browser`, `napi-rs` CJS/ESM + `.d.ts` + OIDC
-    release workflow) with full Waves I–IV and sugar parity.
+    release workflow) with full automation and ergonomic sugar parity.
   - Formal OpenAPI 3.1 control-plane specification (`docs/openapi.yaml`) and
     WebSocket JSON-RPC JSON Schema (`docs/ws-schema.json`), plus bilingual
     `README.md` / `README.zh-CN.md`.

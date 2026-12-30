@@ -239,7 +239,7 @@ components:
       type: object
       properties:
         capture_rules: { type: array, items: { $ref: '#/components/schemas/CaptureRule' } }
-        ws_capture_rules: { type: array, items: { $ref: './openapi-schemas-waves.yaml#/components/schemas/WsCaptureRule' } }
+        ws_capture_rules: { type: array, items: { $ref: './openapi-schemas-extended.yaml#/components/schemas/WsCaptureRule' } }
         policy: { $ref: '#/components/schemas/NetworkPolicy' }
 
     CreateInstanceApiRequest:
@@ -326,7 +326,7 @@ components:
         script: { type: string }
         await_promise: { type: boolean, default: false }
         timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
-        frame: { anyOf: [{ $ref: './openapi-schemas-waves.yaml#/components/schemas/FrameTarget' }, { type: "null" }] }
+        frame: { anyOf: [{ $ref: './openapi-schemas-extended.yaml#/components/schemas/FrameTarget' }, { type: "null" }] }
 
     EvaluateResponse:
       type: object
@@ -339,7 +339,7 @@ components:
       required: [selector]
       properties:
         selector: { type: string, minLength: 1 }
-        frame: { anyOf: [{ $ref: './openapi-schemas-waves.yaml#/components/schemas/FrameTarget' }, { type: "null" }] }
+        frame: { anyOf: [{ $ref: './openapi-schemas-extended.yaml#/components/schemas/FrameTarget' }, { type: "null" }] }
 
     QueryResponse:
       type: object

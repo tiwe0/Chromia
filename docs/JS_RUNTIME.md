@@ -23,8 +23,8 @@ crates/chromia/src/js_runtime/
 │   ├── timer_ext.rs, perf_ext.rs, console_ext.rs, crypto_ext.rs, audio_ext.rs
 │   ├── canvas_ext.rs, webgl_ext.rs, layout_ext.rs, input_ext.rs, stealth_ext.rs
 │   └── worker_ext.rs     # Thread-isolated Web Workers + process-wide BlobRegistry
-└── webidl/               # Zero-JS native WebIDL engine (Waves 1–10)
-    ├── mod.rs            # install_wave1..10, apply_secure_context, reset_for_reuse, dispose_isolate_weak_slots
+└── webidl/               # Zero-JS native WebIDL engine (full browser API surface)
+    ├── mod.rs            # Native interface installation, apply_secure_context, reset_for_reuse, dispose_isolate_weak_slots
     ├── store/            # Per-isolate WebIdlStore + InterfaceId hierarchy + brand checks
     ├── builder/          # InterfaceBuilder, ReflectAttr table reflection, v8::Private helpers
     ├── dom/              # Arena-backed Node/Element/Document/ShadowRoot/HTML*/SVG*/Forms/FileList

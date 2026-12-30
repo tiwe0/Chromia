@@ -135,7 +135,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = mgr.press(id, PressOptions::new("Enter")).await;
     let _ = mgr.select_option(id, SelectOptionOptions::by_value("#country", "jp")).await;
 
-    // Wave III 文件上传注入与下载查询
+    // 原生文件上传注入与下载查询
     let upload = SetInputFilesOptions {
         selector: "#file-input".into(),
         files: vec![InputFilePayload::from_bytes("note.txt", Some("text/plain"), b"hello")],
@@ -144,7 +144,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = mgr.set_input_files(id, upload).await;
     let _downloads = mgr.get_downloads(id, &DownloadQuery::default()).await?;
 
-    // Wave IV 同源与跨域 iframe 统一操控
+    // 同源与跨域 iframe 统一操控
     let frames = mgr.list_frames(id).await?;
     if let Some(first) = frames.first() {
         let _ = mgr
@@ -152,7 +152,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await;
     }
 
-    // Wave A 免 V8 直连 HTTP 请求（共享 TLS/H2、代理与 CookieJar）
+    // 免 V8 直连 HTTP 请求（共享 TLS/H2、代理与 CookieJar）
     let api = mgr.api_request(id, ApiRequestOptions::get("https://example.com")).await?;
     println!("direct status={} cache={:?}", api.status, mgr.subresource_cache_stats(id).await?);
 

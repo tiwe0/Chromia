@@ -1,8 +1,9 @@
-# Modular OpenAPI 3.1.0 Wave I–IV DTO schemas referenced by `docs/openapi.yaml`,
+# Modular OpenAPI 3.1.0 extended automation DTO schemas (interactions, WebSocket capture,
+# file transfers, and iframe targeting) referenced by `docs/openapi.yaml`,
 # `docs/openapi-schemas.yaml`, and `docs/ws-schema.json`.
 components:
   schemas:
-    # Wave I: Advanced Interactions (hover, press, select_option)
+    # Humanized Pointer, Keyboard & Select Interactions (hover, press, select_option)
     KeyModifier:
       type: string
       enum: [control, shift, alt, meta]
@@ -91,7 +92,7 @@ components:
         selected_labels: { type: array, items: { type: string } }
         selected_indices: { type: array, items: { type: integer, minimum: 0 } }
 
-    # Wave II: WebSocket Bypass Capture
+    # WebSocket Bypass Capture
     WsDirectionFilter:
       type: string
       enum: [both, inbound, outbound]
@@ -151,7 +152,7 @@ components:
         since_seq: { type: [integer, "null"], minimum: 0 }
         timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
 
-    # Wave III: File Upload & Download Stream Capture
+    # Native File Upload & Download Stream Capture
     RestInputFilePayload:
       type: object
       required: [name, content_base64]
@@ -220,7 +221,7 @@ components:
         url_pattern: { anyOf: [{ $ref: './openapi-schemas.yaml#/components/schemas/UrlPattern' }, { type: "null" }] }
         timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
 
-    # Wave IV: Unified Same-Origin & Cross-Origin iframe Targeting
+    # Unified Same-Origin & Cross-Origin iframe Targeting
     FrameRect:
       type: object
       required: [x, y, width, height]

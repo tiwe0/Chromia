@@ -61,7 +61,7 @@ All capture rings, caches, layout trees, and diagnostic queues enforce strict up
 
 | Subsystem | Module | Bounded Capacity / Budget |
 |---|---|---|
-| **C1 `SubresourceCache`** | `net/subresource_cache.rs` | **`64 MiB`** total (`DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES`), **`4 MiB`** max entry (`MAX_SUBRESOURCE_CACHE_ENTRY_BYTES`), **`4,096`** max entries (`MAX_SUBRESOURCE_CACHE_ENTRIES`), O(1) intrusive LRU eviction, `86,400s` max TTL |
+| **Cross-Tab `SubresourceCache`** | `net/subresource_cache.rs` | **`64 MiB`** total (`DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES`), **`4 MiB`** max entry (`MAX_SUBRESOURCE_CACHE_ENTRY_BYTES`), **`4,096`** max entries (`MAX_SUBRESOURCE_CACHE_ENTRIES`), O(1) intrusive LRU eviction, `86,400s` max TTL |
 | **HTTP `CaptureRing`** | `net/capture_types.rs` | **`128`** max entries (`MAX_CAPTURE_ENTRIES`), **`32 MiB`** total (`MAX_CAPTURE_TOTAL_BYTES`), `2 MiB` default / `16 MiB` hard per-body cap, `64` max rules |
 | **WebSocket `WsCaptureRing`** | `net/ws_capture.rs` | **`256`** max frames (`MAX_WS_CAPTURE_ENTRIES`), **`16 MiB`** total (`MAX_WS_CAPTURE_TOTAL_BYTES`), `1 MiB` default / `8 MiB` hard per-frame cap, `64` max rules |
 | **`DownloadInterceptor`** | `net/download.rs` | **`32`** max downloads (`MAX_DOWNLOADS`), **`16 MiB`** per file (`MAX_DOWNLOAD_FILE_BYTES`), **`32 MiB`** total (`MAX_DOWNLOAD_TOTAL_BYTES`) |
@@ -111,6 +111,6 @@ echo "Chrome full-tree peak RSS: $((peak/1024)) MB"; rm -rf "$udd" "/tmp/$tag.pn
 ## See Also
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Engine module overview
-- [BENCHMARK.md](BENCHMARK.md) — Anti-bot pass-rate and C1 cross-tab cache benchmarks
+- [BENCHMARK.md](BENCHMARK.md) — Anti-bot pass-rate and cross-tab subresource cache benchmarks
 - [CONFIGURATION.md](CONFIGURATION.md) — Heap, snapshot, and timeout budget environment variables
 - [LAYOUT.md](LAYOUT.md) — `BudgetedLayoutTree` cache & step/depth budgets

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://chromia.dev/schemas/ws-rpc-v1.schema.json",
   "title": "Chromia WebSocket JSON-RPC Protocol",
-  "description": "Formal wire schema for chromia-server WebSocket endpoints (`/ws` multiplexed and `/ws/instances/{id}` instance-scoped) covering Waves I–IV. Auth accepts `Authorization: Bearer <token>` or `?token=<percent-encoded-token>`. Shared parameter definitions live in `docs/ws-schema-defs.json`.",
+  "description": "Formal wire schema for chromia-server WebSocket endpoints (`/ws` multiplexed and `/ws/instances/{id}` instance-scoped) covering multi-tab lifecycle, humanized interactions, HTTP/WebSocket capture, base64 file uploads, downloads, and unified iframe targeting. Auth accepts `Authorization: Bearer <token>` or `?token=<percent-encoded-token>`. Shared parameter definitions live in `docs/ws-schema-defs.json`.",
   "x-protocol": {
     "version": "0.2.1",
     "license": "LicenseRef-MITNC-1.1",
@@ -247,7 +247,7 @@
         "method": { "const": "page.hover" },
         "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/HoverFields" }] }
       },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/HoverResult"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/HoverResult"
     },
     "ReqPagePress": {
       "type": "object",
@@ -258,7 +258,7 @@
         "method": { "const": "page.press" },
         "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/PressFields" }] }
       },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/PressResult"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/PressResult"
     },
     "ReqPageSelectOption": {
       "type": "object",
@@ -269,7 +269,7 @@
         "method": { "const": "page.select_option" },
         "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/SelectOptionFields" }] }
       },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/SelectOptionResult"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/SelectOptionResult"
     },
     "ReqPageSetInputFiles": {
       "type": "object",
@@ -280,14 +280,14 @@
         "method": { "const": "page.set_input_files" },
         "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/SetInputFilesFields" }] }
       },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/SetInputFilesResult"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/SetInputFilesResult"
     },
     "ReqPageFrames": {
       "type": "object",
       "required": ["method"],
       "additionalProperties": false,
       "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "page.frames" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" } },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/FrameListResponse"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/FrameListResponse"
     },
     "ReqStateExport": {
       "type": "object",
@@ -431,7 +431,7 @@
         "method": { "const": "tab.hover" },
         "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/HoverFields" }] }
       },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/HoverResult"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/HoverResult"
     },
     "ReqTabPress": {
       "type": "object",
@@ -442,7 +442,7 @@
         "method": { "const": "tab.press" },
         "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/PressFields" }] }
       },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/PressResult"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/PressResult"
     },
     "ReqTabSelectOption": {
       "type": "object",
@@ -453,7 +453,7 @@
         "method": { "const": "tab.select_option" },
         "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/SelectOptionFields" }] }
       },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/SelectOptionResult"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/SelectOptionResult"
     },
     "ReqTabSetInputFiles": {
       "type": "object",
@@ -464,14 +464,14 @@
         "method": { "const": "tab.set_input_files" },
         "params": { "allOf": [{ "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" }, { "$ref": "./ws-schema-defs.json#/$defs/SetInputFilesFields" }] }
       },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/SetInputFilesResult"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/SetInputFilesResult"
     },
     "ReqTabFrames": {
       "type": "object",
       "required": ["method", "params"],
       "additionalProperties": false,
       "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "tab.frames" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/TabTargetParams" } },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/FrameListResponse"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/FrameListResponse"
     },
     "ReqNetworkSetRules": {
       "type": "object",
@@ -506,14 +506,14 @@
       "required": ["method"],
       "additionalProperties": false,
       "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "network.ws_captured" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/WsCapturedParams" } },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/CapturedWsFramesList"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/CapturedWsFramesList"
     },
     "ReqNetworkWaitForWsFrame": {
       "type": "object",
       "required": ["method"],
       "additionalProperties": false,
       "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "network.wait_for_ws_frame" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/WaitForWsFrameParams" } },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/CapturedWsFrame"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/CapturedWsFrame"
     },
     "ReqNetworkStats": {
       "type": "object",
@@ -541,21 +541,21 @@
       "required": ["method"],
       "additionalProperties": false,
       "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "downloads.list" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/DownloadsListParams" } },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/DownloadsListResponse"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/DownloadsListResponse"
     },
     "ReqDownloadsClear": {
       "type": "object",
       "required": ["method"],
       "additionalProperties": false,
       "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "downloads.clear" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" } },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/ClearDownloadsResponse"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/ClearDownloadsResponse"
     },
     "ReqDownloadsWait": {
       "type": "object",
       "required": ["method"],
       "additionalProperties": false,
       "properties": { "id": { "$ref": "#/$defs/RequestId" }, "method": { "const": "downloads.wait" }, "params": { "$ref": "./ws-schema-defs.json#/$defs/DownloadsWaitParams" } },
-      "x-result-schema": "openapi-schemas-waves.yaml#/components/schemas/CapturedDownload"
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/CapturedDownload"
     },
     "ReqDebugDiagnostics": {
       "type": "object",

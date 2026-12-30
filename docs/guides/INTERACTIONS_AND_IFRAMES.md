@@ -8,7 +8,7 @@ actions synthesize physically plausible Sigma-Lognormal (Σ-Λ) kinematics with
 `isTrusted === true`, and `iframe` targeting unifies same-origin and
 cross-origin frames behind a single API.
 
-## 1. Tier B — Multi-Tab `SharedBrowserContext`
+## 1. Multi-Tab `SharedBrowserContext`
 
 Every `InstanceHandle` / `Browser` owns one `SharedBrowserContext` supporting up
 to `32` concurrent tabs by default (`DEFAULT_MAX_TABS = 32`, configurable
@@ -17,7 +17,7 @@ in one tab never stalls another, while all tabs in the instance share:
 
 - **Networking**: isolated `HttpClient` (`CookieJar` including `HttpOnly`
   cookies, BoringSSL connection pools, proxy), `NetworkInterceptor`,
-  `BandwidthMeter`, C1 `SubresourceCache`, and `DownloadInterceptor`.
+  `BandwidthMeter`, per-instance `SubresourceCache`, and `DownloadInterceptor`.
 - **Storage & Cross-Tab Messaging**: live `localStorage` mutations broadcasting
   `StorageEvent` across same-origin tabs, shared `IndexedDB`,
   `BroadcastChannel`, and `window.open()` / `window.opener` /
@@ -50,14 +50,14 @@ deadline). Every `timeout_ms` is bounded to `1..=120_000` ms.
 | `type_text` (`type`) | `selector`, `text` (max `64 KiB`), `clear`, `press_enter`, `humanize`, `wpm`, `timeout_ms` | Focuses input/textarea/contenteditable, dispatches realistic per-char keystrokes (or chunked trusted `InputEvent`s above 512 chars), optional Enter form submit (`TypeResult`). |
 | `scroll` | `selector?` (default window), `delta_x`, `delta_y`, `to_top`, `to_bottom`, `humanize` | Inertia-curved multi-step `wheel` + `scroll` events on viewport or scrollable container (`ScrollResult`). |
 | `wait_for` | At least one of `selector`, `function`, `network_idle_ms` (`1..=30_000`); `network_idle_max_inflight`, `timeout_ms` (default `15_000`) | Polls DOM selector, JS predicate, and/or SSE-tolerant network quiet window (`WaitForResult`). |
-| `hover` *(Wave I)* | `selector`, `humanize`, `timeout_ms` | Moves pointer via Σ-Λ kinematics, dispatches `pointerover`/`pointerenter`/`mouseover`/`mouseenter`/`mousemove`, and updates live DOM/CSS `:hover` (`ElementData.hovered`) so CSS dropdowns (`:hover .menu`) reveal immediately (`HoverResult`). |
-| `press` *(Wave I)* | `key` (DOM key, literal space `" "`, or chord like `"Control+A"` / `"Control+Shift+K"` / `"Meta+V"`), `selector?`, `modifiers?`, `repeat` (`1..=20`), `humanize`, `timeout_ms` | Fires trusted `keydown`/`keypress`/`keyup` with native default actions (e.g. `Control+A` select-all, `Enter` form submit, `Escape`, `Tab`) (`PressResult`). |
-| `select_option` *(Wave I)* | `selector`, at least one of `values`, `labels`, `indices` (Python/Node also accept singular `value`/`label`/`index`), `timeout_ms` | Updates single or `<select multiple>` selection and dispatches trusted `input` + `change` events (`SelectOptionResult`). |
+| `hover` | `selector`, `humanize`, `timeout_ms` | Moves pointer via Σ-Λ kinematics, dispatches `pointerover`/`pointerenter`/`mouseover`/`mouseenter`/`mousemove`, and updates live DOM/CSS `:hover` (`ElementData.hovered`) so CSS dropdowns (`:hover .menu`) reveal immediately (`HoverResult`). |
+| `press` | `key` (DOM key, literal space `" "`, or chord like `"Control+A"` / `"Control+Shift+K"` / `"Meta+V"`), `selector?`, `modifiers?`, `repeat` (`1..=20`), `humanize`, `timeout_ms` | Fires trusted `keydown`/`keypress`/`keyup` with native default actions (e.g. `Control+A` select-all, `Enter` form submit, `Escape`, `Tab`) (`PressResult`). |
+| `select_option` | `selector`, at least one of `values`, `labels`, `indices` (Python/Node also accept singular `value`/`label`/`index`), `timeout_ms` | Updates single or `<select multiple>` selection and dispatches trusted `input` + `change` events (`SelectOptionResult`). |
 
 Set `humanize: false` for fast deterministic tests when realistic motion timing
 is not required.
 
-## 3. Wave IV — Unified Same-Origin & Cross-Origin `iframe` Targeting
+## 3. Unified Same-Origin & Cross-Origin `iframe` Targeting
 
 Chromia runs two distinct iframe execution models under the hood and unifies
 both behind a single targeting API:
@@ -116,6 +116,6 @@ Every DOM/eval/interaction operation supports targeting a frame:
 
 ## See Also
 
-- [NETWORK_AND_FILES.md](NETWORK_AND_FILES.md) — Wave A/C1/II/III network & file transfers
+- [NETWORK_AND_FILES.md](NETWORK_AND_FILES.md) — HTTP/WebSocket capture, caching, uploads & downloads
 - [docs/openapi.yaml](../openapi.yaml) & [docs/ws-schema.json](../ws-schema.json) — REST & WebSocket schemas
 - [getting-started-rust.md](../getting-started-rust.md) · [getting-started-python.md](../getting-started-python.md) · [getting-started-node.md](../getting-started-node.md)

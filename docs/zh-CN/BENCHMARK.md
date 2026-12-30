@@ -49,7 +49,7 @@ Release 构建、同机器、同出口 IP、同小时完成。表中名称记录
 
 此前迁移中定位并修复的三项问题在 `0.2.1` 中持续生效：(1) `op_fetch` 与 `op_timer_sleep` 使用 `async(deferred)` 而非 `async(lazy)`，保持异步收敛节奏；(2) `performance.memory` 按 100 KB 量化并在单页内保持稳定；(3) `document.currentScript` 将 `.src` 解析为绝对 URL，供 PoW 脚本定位自身。
 
-## 3. C1 单实例跨标签 `SubresourceCache`（`0.2.1`）
+## 3. 单实例跨标签 `SubresourceCache`（`0.2.1`）
 
 在 `0.2.1` 中，每个浏览器实例的 `SharedBrowserContext` 内置有界内存 LRU 缓存（`crates/chromia/src/net/subresource_cache.rs`），用于缓存 `200 OK` 且带 `immutable` 或 `Cache-Control: max-age` 的静态子资源（`Script`、`Stylesheet`、`Font`、`Image`）：
 

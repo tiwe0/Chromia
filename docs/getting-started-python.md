@@ -49,7 +49,7 @@ with Browser(
         meta = page.eval_json("{ ua: navigator.userAgent, h1: document.querySelector('h1')?.textContent }")
         print(meta)
 
-    # Multi-tab sharing: CookieJar, localStorage, IndexedDB & C1 SubresourceCache
+    # Multi-tab sharing: CookieJar, localStorage, IndexedDB & SubresourceCache
     tab2 = browser.new_tab("https://example.com", name="secondary")
     print(tab2.tab_id, browser.subresource_cache_stats())
     tab2.close()
@@ -91,7 +91,7 @@ asyncio.run(main())
   policies, exposes `cap.responses()`, `cap.json_responses()`, and `cap.wait()`,
   and always removes the rule on exit without masking user exceptions.
 - **`with browser.capture_ws(url_pattern, *, direction=None, payload_pattern=None, include_binary=False, max_payload_bytes=None) as ws:`** (and `async with`):
-  Same non-destructive, exception-safe lifecycle for Wave II WebSocket bypass
+  Same non-destructive, exception-safe lifecycle for WebSocket bypass
   capture (`ws.frames()`, `ws.json_frames()`, `ws.wait()`).
 - **Wildcard glob normalization**: String patterns containing `*` (for example
   `"*/api/*"` or `"*.csv"`) automatically normalize to `{"glob": ...}` across
@@ -108,7 +108,7 @@ from chromia import Browser, Profile
 with Browser(profile=Profile.chrome()) as browser:
     page = browser.navigate("https://example.com/form")
 
-    # Wave I — Native Σ-Λ interactions (emit isTrusted === true events)
+    # Native Σ-Λ interactions (emit isTrusted === true events)
     page.hover("#account-menu")
     page.type_text("#email", "alice@example.com", clear=True)
     page.press("Control+A", selector="#email")
@@ -116,7 +116,7 @@ with Browser(profile=Profile.chrome()) as browser:
     page.click("#submit")
     page.wait_for(selector="#confirmation", timeout_ms=5_000)
 
-    # Wave III — Native <input type="file"> upload & download stream capture
+    # Native <input type="file"> upload & download stream capture
     page.set_input_files(
         "#upload",
         [
@@ -128,14 +128,14 @@ with Browser(profile=Profile.chrome()) as browser:
     dl = browser.wait_for_download(filename_pattern="*.csv", timeout_ms=10_000)
     print(dl["suggested_filename"], dl["size_bytes"])
 
-    # Wave IV — Same-origin, srcdoc, nested & cross-origin <iframe> targeting
+    # Same-origin, srcdoc, nested & cross-origin <iframe> targeting
     for f in page.frames():
         print(f.frame_id, f.name, f.same_origin, f.url)
     checkout = page.frame(selector_chain=["iframe#outer", "iframe#checkout"])
     total = checkout.eval_json("document.querySelector('.total')?.textContent")
     checkout.click("button.pay")
 
-    # Wave A — V8-free HTTP request sharing TLS/H2, proxy & HttpOnly cookies
+    # V8-free HTTP request sharing TLS/H2, proxy & HttpOnly cookies
     api = browser.request("https://example.com/api/me")
     print(api["status"], browser.bandwidth_stats())
 ```

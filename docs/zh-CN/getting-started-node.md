@@ -54,7 +54,7 @@ if (page.verdict === Verdict.PASS) {
 
 ## 3. 多标签页、Cookie 管理与持久化档案
 
-同一 `Browser` 内的所有标签页共享 `CookieJar`、实时 `localStorage` + `StorageEvent`、`IndexedDB`、`BroadcastChannel`、`NetworkInterceptor`、`BandwidthMeter`、`DownloadInterceptor` 与 C1 `SubresourceCache`：
+同一 `Browser` 内的所有标签页共享 `CookieJar`、实时 `localStorage` + `StorageEvent`、`IndexedDB`、`BroadcastChannel`、`NetworkInterceptor`、`BandwidthMeter`、`DownloadInterceptor` 与单实例 `SubresourceCache`：
 
 ```ts
 await using tab = await browser.newTab({ url: 'https://example.com/dashboard', name: 'dash' });
@@ -71,14 +71,14 @@ const snapshotJson = await browser.exportState();
 ## 4. 原生 Σ-Λ 交互与统一 `iframe` 定位
 
 ```ts
-// Wave I — 拟人化 Σ-Λ 交互（触发 isTrusted === true）
+// 拟人化 Σ-Λ 交互（触发 isTrusted === true）
 await page.hover('#menu-trigger');
 await page.typeText('#email', 'alice@example.com', { clear: true });
 await page.selectOption('#country', { label: 'Japan' });
 await page.press('Control+Enter');
 await page.waitFor({ selector: '#saved', timeoutMs: 5_000 });
 
-// Wave IV — 同源、srcdoc、嵌套与跨域 <iframe> 统一操控
+// 同源、srcdoc、嵌套与跨域 <iframe> 统一操控
 const list = await page.frames();
 const pay = page.frame({ selectorChain: ['iframe#outer', 'iframe#checkout'] });
 const total = await pay.evalJson<string>('document.querySelector(".total")?.textContent ?? ""');
@@ -90,7 +90,7 @@ await pay.click('button.pay');
 ## 5. HTTP/WS 捕获（`withCapture` / `withWsCapture`）、文件与免 V8 HTTP
 
 ```ts
-// Wave A — 无损、异常安全的 HTTP 响应捕获
+// 无损、异常安全的 HTTP 响应捕获
 const { responses } = await browser.withCapture(
   { glob: '*/api/feed*' },
   async () => {
@@ -99,7 +99,7 @@ const { responses } = await browser.withCapture(
   { contentTypes: ['application/json'] },
 );
 
-// Wave II — 零 JS 注入的 WebSocket 旁路捕获
+// 零 JS 注入的 WebSocket 旁路捕获
 const { frames } = await browser.withWsCapture(
   { glob: '*/realtime*' },
   async () => {
@@ -109,7 +109,7 @@ const { frames } = await browser.withWsCapture(
   { direction: 'both' },
 );
 
-// Wave III — 文件上传（本地路径、Buffer/Uint8Array/string 或 contentBase64；传 [] 清空）与下载捕获
+// 文件上传（本地路径、Buffer/Uint8Array/string 或 contentBase64；传 [] 清空）与下载捕获
 await browser.setInputFiles('#avatar', [
   '/tmp/photo.png',
   { name: 'notes.txt', mimeType: 'text/plain', content: Buffer.from('hello') },
@@ -118,7 +118,7 @@ await browser.click('#export-csv');
 const dl = await browser.waitForDownload({ filenamePattern: { glob: '*.csv' }, timeoutMs: 10_000 });
 const csvBytes = Buffer.from(dl.body_base64, 'base64');
 
-// Wave A — 免 V8 HTTP(S) 直连请求（复用 BoringSSL TLS/H2、代理与 CookieJar）
+// 免 V8 HTTP(S) 直连请求（复用 BoringSSL TLS/H2、代理与 CookieJar）
 const apiResp = await browser.request('https://example.com/api/me');
 console.log(apiResp.status, browser.bandwidthStats());
 ```

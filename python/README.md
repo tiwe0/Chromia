@@ -2,7 +2,7 @@
 
 **A Rust-native stealth headless browser engine with Python bindings.** Real
 HTML5/CSS/DOM/Layout, BoringSSL TLS/JA4, V8 158 with 100% native Rust/V8 WebIDL,
-multi-tab `BrowserContext`, Wave A network capture & V8-free `request()`, C1
+multi-tab `BrowserContext`, pure-Rust network capture & V8-free `request()`,
 per-instance cross-tab immutable `SubresourceCache`, and Python 3.8+ `asyncio`
 wrappers — with **no Chromium process and no CDP driver underneath**.
 
@@ -93,7 +93,7 @@ production crawler and Scrapy downloader-middleware integration examples.
 | `b.new_tab / .tabs / .tab / .active_tab / .activate_tab / .close_tab` | Multi-tab `BrowserContext` (shared CookieJar + `localStorage` + `SubresourceCache`) |
 | `with b.capture(pattern, ...) as cap:` · `with b.capture_ws(pattern, ...) as ws:` | Scoped temporary HTTP / WebSocket capture rules (`cap.json_responses()`, `ws.json_frames()`, `.wait()`) with automatic non-destructive cleanup |
 | `b.set_network_rules / .network_rules / .captured_responses / .wait_for_response / .captured_ws_frames / .wait_for_ws_frame / .request / .bandwidth_stats` | Pure-Rust HTTP & WebSocket capture, blocking/mocking, V8-free HTTP, bandwidth meter |
-| `b.subresource_cache_stats() / .clear_subresource_cache()` | C1 per-instance cross-tab immutable asset cache (`64 MiB` / `4,096` entries) |
+| `b.subresource_cache_stats() / .clear_subresource_cache()` | Per-instance cross-tab immutable asset cache (`64 MiB` / `4,096` entries) |
 | `b.export_state() / .import_state(json) / .save_state() / .info() / .close(save_state=False)` | Session persistence & lifecycle |
 | `AsyncBrowser`, `AsyncTab`, `AsyncPage`, `AsyncFrame`, `CaptureSession`, `AsyncCaptureSession`, `WsCaptureSession`, `AsyncWsCaptureSession` | Python 3.8+ `asyncio` wrappers & scoped HTTP/WS capture sessions |
 | `ChromiaError`, `NavigationTimeoutError`, `EvaluateTimeoutError`, `WaitTimeoutError`, `ElementNotFoundError`, `FrameNotFoundError`, `TabNotFoundError` | Typed exception hierarchy (subclasses of `RuntimeError`) |
