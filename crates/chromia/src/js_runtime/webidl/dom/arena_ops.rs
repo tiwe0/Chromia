@@ -61,6 +61,10 @@ pub(crate) fn mark_layout_dirty(scope: &v8::PinScope) {
     let _ = with_dom_state_mut(scope, |ds| ds.layout_engine.mark_dirty());
 }
 
+pub(crate) use super::style_epoch::{
+    mark_layout_and_maybe_style_dirty, mark_move_dirty, replace_children_with_text,
+};
+
 /// Returns `true` iff `tag_lower` is a standard SVG element local name.
 pub(crate) fn is_svg_tag(tag_lower: &str) -> bool {
     matches!(

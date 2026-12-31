@@ -41,12 +41,13 @@ pub struct DomState {
     /// Parsed and simplified CSS rules for fast lookup
     pub cached_rules: Vec<CachedRule>,
     /// Per-document cached CSS rules keyed by root `NodeData::Document` raw id:
-    /// `root_doc_id -> (layout_generation, media_env_key, rules)`.
+    /// `root_doc_id -> (style_epoch, media_env_key, rules)`.
     /// Keeps main-document and iframe-document stylesheets strictly isolated.
     pub doc_rules_cache: HashMap<u32, (u64, u64, Vec<CachedRule>)>,
     /// Raw CSS input snapshot `(media_env_key, active_css_texts)` corresponding
     /// to `doc_rules_cache`, allowing `ensure_doc_rules` to skip re-parsing
-    /// unchanged stylesheets when non-stylesheet DOM mutations dirty layout.
+    /// unchanged stylesheets when a `<style>` mutation leaves effective CSS
+    /// unchanged.
     doc_rules_sources: HashMap<u32, (u64, Vec<String>)>,
     /// Pre-compiled layout selector/declaration index per root document
     /// `(rules_version, Arc<CompiledLayoutRuleIndex>)`, rebuilt only when
@@ -54,6 +55,12 @@ pub struct DomState {
     doc_layout_index: HashMap<u32, (u64, Arc<CompiledLayoutRuleIndex>)>,
     /// Monotonic version counter bumped whenever `doc_layout_index` is rebuilt.
     rules_version_seq: u64,
+    /// Event-driven stylesheet epoch (starts at `1`), incremented ONLY when
+    /// a `<style>` node, `<style>` attribute (`media`/`disabled`/`type`),
+    /// `CSSStyleSheet`, or `adoptedStyleSheets` entry mutates. Allows
+    /// `ensure_doc_rules` to return in O(1) with zero DOM walk on non-style
+    /// DOM mutations.
+    style_epoch: u64,
     /// Initial `<style>` element texts present in `NodeId::DOCUMENT` that are
     /// already represented in `self.stylesheets` (`node_id -> initial text`) so
     /// dynamically inserted/edited `<style>` elements layer cleanly on top
@@ -126,6 +133,7 @@ impl DomState {
             doc_rules_sources: HashMap::new(),
             doc_layout_index: HashMap::new(),
             rules_version_seq: 0,
+            style_epoch: 1,
             initial_style_nodes: HashMap::new(),
             initial_styles_reconciled: false,
             stealth_profile: None,
@@ -160,8 +168,21 @@ impl DomState {
         }
     }
 
+    /// Increment the event-driven stylesheet epoch so the next
+    /// [`Self::ensure_doc_rules`] re-checks document `<style>` elements and
+    /// `self.stylesheets`.
+    pub(crate) fn bump_style_epoch(&mut self) {
+        self.style_epoch = self.style_epoch.wrapping_add(1).max(1);
+    }
+
+    /// Return the current monotonic stylesheet epoch (starts at `1`).
+    pub fn style_epoch(&self) -> u64 {
+        self.style_epoch
+    }
+
     pub fn update_cached_rules(&mut self) {
         self.reconcile_initial_style_nodes();
+        self.bump_style_epoch();
         self.cached_rules.clear();
         self.doc_rules_cache.clear();
         self.doc_rules_sources.clear();
@@ -176,6 +197,7 @@ impl DomState {
     /// to the main document, invalidating cached CSS rules and layout.
     pub(crate) fn add_stylesheet(&mut self, css: String) {
         self.stylesheets.push(css);
+        self.bump_style_epoch();
         self.cached_rules.clear();
         self.doc_rules_cache.clear();
         self.doc_rules_sources.clear();
@@ -207,11 +229,11 @@ impl DomState {
     /// (including matching `@media` blocks and live `<style>` elements) scoped
     /// strictly to `root_doc`.
     pub(crate) fn ensure_doc_rules(&mut self, root_doc: NodeId, media_env: &MediaEnv) {
-        let generation = self.layout_engine.generation();
+        let epoch = self.style_epoch;
         let media_sig = media_env.cache_key();
         let key = root_doc.to_raw();
-        if let Some((cached_gen, cached_sig, _)) = self.doc_rules_cache.get(&key)
-            && *cached_gen == generation
+        if let Some((cached_epoch, cached_sig, _)) = self.doc_rules_cache.get(&key)
+            && *cached_epoch == epoch
             && *cached_sig == media_sig
         {
             return;
@@ -244,7 +266,7 @@ impl DomState {
                         .all(|(a, b)| a.as_str() == *b)
             });
         if sources_unchanged && let Some(entry) = self.doc_rules_cache.get_mut(&key) {
-            entry.0 = generation;
+            entry.0 = epoch;
             entry.1 = media_sig;
             return;
         }
@@ -259,8 +281,7 @@ impl DomState {
         self.doc_rules_sources
             .insert(key, (media_sig, owned_sources));
         self.doc_layout_index.insert(key, (ver, compiled_index));
-        self.doc_rules_cache
-            .insert(key, (generation, media_sig, rules));
+        self.doc_rules_cache.insert(key, (epoch, media_sig, rules));
     }
 
     /// Return the cached `(rules_version, Arc<CompiledLayoutRuleIndex>)` for
@@ -560,4 +581,105 @@ fn parse_css_rules_into(css_text: &str, media_env: &MediaEnv, out: &mut Vec<Cach
     }
     let (stylesheet, _errors) = crate::css_parser::parse_stylesheet(css_text);
     collect_rules_recursive(&stylesheet.rules, media_env, out, 0);
+}
+
+#[cfg(test)]
+mod style_epoch_tests {
+    use super::*;
+    use crate::dom::node::QualName;
+    use crate::html_parser::parse_html;
+
+    #[test]
+    fn ensure_doc_rules_skips_dom_walk_when_style_epoch_unchanged() {
+        let dom = parse_html(
+            "<!doctype html><html><head><style>#b { width: 100px; }</style></head><body><div id='b'></div></body></html>",
+        );
+        let mut ds = DomState::new(dom);
+        let env = MediaEnv::from_profile(None);
+        assert_eq!(ds.style_epoch(), 1);
+
+        ds.ensure_doc_rules(NodeId::DOCUMENT, &env);
+        let (ver_1, _) = ds
+            .layout_index_for(NodeId::DOCUMENT)
+            .expect("initial compiled index");
+        assert_eq!(ds.doc_rules_cache[&NodeId::DOCUMENT.to_raw()].0, 1);
+
+        // Non-style DOM mutation + layout dirtying bumps layout generation, NOT style_epoch.
+        let body = ds
+            .dom
+            .get_elements_by_tag_name(NodeId::DOCUMENT, "body")
+            .into_iter()
+            .next()
+            .expect("body");
+        let extra = ds.dom.create_element(QualName::new("div"), Vec::new());
+        ds.dom.append_child(body, extra);
+        let gen_before = ds.layout_engine.generation();
+        ds.layout_engine.mark_dirty();
+        assert_ne!(ds.layout_engine.generation(), gen_before);
+        assert_eq!(ds.style_epoch(), 1);
+
+        // Mutate a <style> node directly in the arena WITHOUT bumping style_epoch:
+        // O(1) cache hit must NOT walk the DOM until style_epoch advances.
+        let style_id = ds
+            .dom
+            .get_elements_by_tag_name(NodeId::DOCUMENT, "style")
+            .into_iter()
+            .next()
+            .expect("style");
+        ds.dom.set_text_content(style_id, "#b { width: 250px; }");
+        ds.ensure_doc_rules(NodeId::DOCUMENT, &env);
+        assert_eq!(
+            ds.doc_rules_cache[&NodeId::DOCUMENT.to_raw()].2[0]
+                .declarations
+                .get("width")
+                .map(String::as_str),
+            Some("100px"),
+            "ensure_doc_rules must return in O(1) without walking DOM while style_epoch is unchanged"
+        );
+        assert_eq!(ds.layout_index_for(NodeId::DOCUMENT).unwrap().0, ver_1);
+
+        // Once style_epoch bumps, ensure_doc_rules refreshes immediately.
+        ds.bump_style_epoch();
+        assert_eq!(ds.style_epoch(), 2);
+        ds.ensure_doc_rules(NodeId::DOCUMENT, &env);
+        let (ver_2, _) = ds.layout_index_for(NodeId::DOCUMENT).unwrap();
+        assert!(ver_2 > ver_1);
+        assert_eq!(
+            ds.doc_rules_cache[&NodeId::DOCUMENT.to_raw()].2[0]
+                .declarations
+                .get("width")
+                .map(String::as_str),
+            Some("250px")
+        );
+    }
+
+    #[test]
+    fn noop_style_epoch_bump_preserves_rules_version_via_source_guard() {
+        let dom = parse_html(
+            "<!doctype html><html><head><style>#b { width: 120px; }</style></head><body><div id='b'></div></body></html>",
+        );
+        let mut ds = DomState::new(dom);
+        let env = MediaEnv::from_profile(None);
+        ds.ensure_doc_rules(NodeId::DOCUMENT, &env);
+        let (ver_1, _) = ds.layout_index_for(NodeId::DOCUMENT).unwrap();
+
+        // Bump style_epoch without changing effective CSS text: second-level
+        // byte-equality guard must avoid CSS re-parse and keep rules_version.
+        ds.bump_style_epoch();
+        ds.ensure_doc_rules(NodeId::DOCUMENT, &env);
+        let (ver_2, _) = ds.layout_index_for(NodeId::DOCUMENT).unwrap();
+        assert_eq!(ver_2, ver_1);
+        assert_eq!(
+            ds.doc_rules_cache[&NodeId::DOCUMENT.to_raw()].0,
+            ds.style_epoch()
+        );
+
+        // add_stylesheet & update_cached_rules must both advance style_epoch.
+        let before_add = ds.style_epoch();
+        ds.add_stylesheet("#b { height: 40px; }".to_string());
+        assert!(ds.style_epoch() > before_add);
+        let before_update = ds.style_epoch();
+        ds.update_cached_rules();
+        assert!(ds.style_epoch() > before_update);
+    }
 }

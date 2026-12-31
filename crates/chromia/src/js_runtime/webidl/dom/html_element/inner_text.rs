@@ -8,7 +8,7 @@ use crate::dom::{Dom, DomElement, NodeId};
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{throw_dom_exception, to_rust_string, v8_str};
 use crate::js_runtime::webidl::dom::arena_ops::{
-    child_node_ids, mark_layout_dirty, with_dom, with_dom_mut, with_dom_state_mut,
+    child_node_ids, mark_layout_and_maybe_style_dirty, with_dom, with_dom_mut, with_dom_state_mut,
 };
 use crate::js_runtime::webidl::dom::wrapper::wrap_node;
 use crate::js_runtime::webidl::observers::{
@@ -447,7 +447,7 @@ pub(super) fn html_set_inner_text<'s>(
         created
     })
     .unwrap_or_default();
-    mark_layout_dirty(scope);
+    mark_layout_and_maybe_style_dirty(scope, &[id], &old_kids, &[]);
 
     if has_active_mutation_observers(scope) && (!old_kids.is_empty() || !new_kids.is_empty()) {
         let added = new_kids
@@ -517,5 +517,5 @@ pub(super) fn html_set_outer_text<'s>(
         }
         dom.detach(tid);
     });
-    mark_layout_dirty(scope);
+    mark_layout_and_maybe_style_dirty(scope, &[pid], &[id], &[]);
 }

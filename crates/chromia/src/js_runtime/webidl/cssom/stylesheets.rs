@@ -92,6 +92,7 @@ fn write_dom_stylesheet(scope: &mut v8::PinScope, idx: usize, css_text: String) 
     {
         ds.stylesheets[idx] = css_text;
         ds.cached_rules.clear();
+        ds.bump_style_epoch();
         ds.layout_engine.mark_dirty();
     }
 }
@@ -130,10 +131,11 @@ fn ensure_sheet_rule_list<'s>(
     Some(list)
 }
 
-fn mark_layout_dirty(scope: &mut v8::PinScope) {
+pub(super) fn mark_layout_dirty(scope: &mut v8::PinScope) {
     let op_state_rc = JsRuntime::op_state_from(scope);
     let mut op_state = op_state_rc.borrow_mut();
     if let Some(ds) = op_state.try_borrow_mut::<DomState>() {
+        ds.bump_style_epoch();
         ds.layout_engine.mark_dirty();
     }
 }
@@ -308,6 +310,7 @@ fn ss_set_media<'s>(
         s
     };
     rc.borrow_mut().media_text = txt;
+    mark_layout_dirty(scope);
 }
 
 fn ss_get_disabled<'s>(

@@ -394,12 +394,23 @@ fn sr_get_selector_text<'s>(
     }
 }
 
+fn sync_parent_sheet(scope: &mut v8::PinScope, rule_obj: v8::Local<v8::Object>) {
+    if let Some(sheet_val) = get_private(scope, rule_obj, PRIV_RULE_PARENT_SHEET)
+        && let Ok(sheet) = v8::Local::<v8::Object>::try_from(sheet_val)
+    {
+        super::stylesheets::sync_sheet_if_doc_backed(scope, sheet);
+    } else {
+        super::stylesheets::mark_layout_dirty(scope);
+    }
+}
+
 fn sr_set_selector_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(rc) = require_style_rule_rc(scope, args.this()) else {
+    let this = args.this();
+    let Some(rc) = require_style_rule_rc(scope, this) else {
         return;
     };
     let Some(new_sel) = to_rust_string(scope, args.get(0)) else {
@@ -408,6 +419,7 @@ fn sr_set_selector_text<'s>(
     let trimmed = new_sel.trim();
     if !trimmed.is_empty() {
         rc.borrow_mut().selector_text = trimmed.to_string();
+        sync_parent_sheet(scope, this);
     }
 }
 
@@ -518,6 +530,7 @@ fn sr_insert_rule<'s>(
     if let Some(inserted) =
         insert_rule_into_list(scope, list, &rule_text, index, parent_sheet, Some(this))
     {
+        sync_parent_sheet(scope, this);
         rv.set_uint32(inserted);
     }
 }
@@ -544,7 +557,9 @@ fn sr_delete_rule<'s>(
     let Some(list) = get_or_create_nested_rules(scope, this) else {
         return;
     };
-    let _ = delete_rule_from_list(scope, list, index);
+    if delete_rule_from_list(scope, list, index) {
+        sync_parent_sheet(scope, this);
+    }
 }
 
 // ---------------------------------------------------------------------------

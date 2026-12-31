@@ -1,17 +1,14 @@
-use crate::css_values::property::{CssValue, PropertyId};
-use crate::css_values::types::display::{Display, Overflow, Position};
+use crate::css_values::types::display::Position;
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
 use crate::layout::bloom::AncestorMask;
 use crate::layout::budget_tree::BudgetedLayoutTree;
 use crate::layout::query::{
-    DOMRect, compute_scroll_size, resolve_layout_computed, taffy_node_client_size,
-    taffy_node_position, taffy_node_size,
+    DOMRect, compute_scroll_size, taffy_node_client_size, taffy_node_position, taffy_node_size,
 };
 use crate::layout::resolve::ResolveContext;
 use crate::layout::rule_index::CompiledLayoutRuleIndex;
 use crate::layout::rules::{LayoutRule, is_non_rendered_tag};
-use crate::layout::style_map::computed_to_taffy_with_extras;
 use crate::layout::viewport::Viewport;
 use std::collections::{HashMap, HashSet};
 use taffy::prelude::*;
@@ -505,31 +502,21 @@ impl LayoutEngine {
                             }
                         }
                         NodeData::Element(elem) => {
-                            let resolved = rule_index.resolve_element_with_mask(
+                            let resolved = rule_index.resolve_element_to_taffy(
                                 dom,
                                 node_id,
                                 elem,
                                 ctx,
                                 ancestor_mask,
                             );
-                            if !resolved.has_explicit_display
-                                && is_non_rendered_tag(&elem.name.local)
-                            {
-                                continue;
-                            }
-                            let computed = resolve_layout_computed(resolved.cascaded);
-                            if let Some(CssValue::Display(Display::None)) =
-                                computed.get(&PropertyId::Display)
+                            if (!resolved.has_explicit_display
+                                && is_non_rendered_tag(&elem.name.local))
+                                || resolved.is_display_none
                             {
                                 continue;
                             }
 
-                            let mut taffy_style = computed_to_taffy_with_extras(
-                                &computed,
-                                ctx,
-                                &resolved.insets,
-                                &resolved.explicit_borders,
-                            );
+                            let mut taffy_style = resolved.taffy;
 
                             // Quirks Mode: an unstyled `<html>`/`<body>`
                             // stretches to the viewport height (CSS Quirks
@@ -542,10 +529,7 @@ impl LayoutEngine {
                                 taffy_style.min_size.height = Dimension::length(ctx.viewport_h);
                             }
 
-                            let pos = match computed.get(&PropertyId::Position) {
-                                Some(CssValue::Position(p)) => *p,
-                                _ => Position::Static,
-                            };
+                            let pos = resolved.position;
                             let is_fixed_subtree =
                                 in_fixed_subtree || matches!(pos, Position::Fixed);
                             if is_fixed_subtree {
@@ -564,24 +548,12 @@ impl LayoutEngine {
                                 Position::Static => containing_block,
                             };
 
-                            let clips_axis = |prop: PropertyId| {
-                                matches!(
-                                    computed.get(&prop),
-                                    Some(CssValue::Overflow(
-                                        Overflow::Hidden
-                                            | Overflow::Scroll
-                                            | Overflow::Auto
-                                            | Overflow::Clip
-                                    ))
-                                )
-                            };
                             // CSS Overflow §3: `<body>` overflow propagates to the viewport
                             // (`<html>`), so never trap scroll extent inside `<body>`.
                             let scroll_clip_mask = if elem.name.local.eq_ignore_ascii_case("body") {
                                 0
                             } else {
-                                u8::from(clips_axis(PropertyId::OverflowX))
-                                    | (u8::from(clips_axis(PropertyId::OverflowY)) << 1)
+                                resolved.scroll_clip_mask
                             };
 
                             stack.push(Work::Finish {

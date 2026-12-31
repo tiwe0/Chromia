@@ -165,8 +165,21 @@ fn read_prop_value(scope: &mut v8::PinScope, kind: &StyleDeclKind, prop: &str) -
     }
 }
 
+fn sync_rule_owner_sheet(scope: &mut v8::PinScope, style_obj: v8::Local<v8::Object>) {
+    if let Some(rule_val) = get_private(scope, style_obj, PRIV_STYLE_PARENT_RULE)
+        && let Ok(rule_obj) = v8::Local::<v8::Object>::try_from(rule_val)
+        && let Some(sheet_val) = get_private(scope, rule_obj, super::rules::PRIV_RULE_PARENT_SHEET)
+        && let Ok(sheet) = v8::Local::<v8::Object>::try_from(sheet_val)
+    {
+        super::stylesheets::sync_sheet_if_doc_backed(scope, sheet);
+    } else {
+        super::stylesheets::mark_layout_dirty(scope);
+    }
+}
+
 fn write_prop_value(
     scope: &mut v8::PinScope,
+    style_obj: v8::Local<v8::Object>,
     kind: &StyleDeclKind,
     prop: &str,
     value: &str,
@@ -186,6 +199,7 @@ fn write_prop_value(
         }
         StyleDeclKind::Rule(rc) => {
             rc.borrow_mut().set_property(prop, value, priority);
+            sync_rule_owner_sheet(scope, style_obj);
             true
         }
     }
@@ -210,7 +224,10 @@ pub(super) fn set_style_css_text(
     let parsed = DeclList::parse(&text);
     match kind {
         StyleDeclKind::Inline { node_id } => write_inline_decls(scope, node_id, &parsed),
-        StyleDeclKind::Rule(rc) => *rc.borrow_mut() = parsed,
+        StyleDeclKind::Rule(rc) => {
+            *rc.borrow_mut() = parsed;
+            sync_rule_owner_sheet(scope, style_obj);
+        }
         StyleDeclKind::Computed { .. } => {}
     }
 }
@@ -290,13 +307,14 @@ fn style_set_css_float<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(kind) = require_kind(scope, args.this()) else {
+    let this = args.this();
+    let Some(kind) = require_kind(scope, this) else {
         return;
     };
     let Some(val) = legacy_null_to_empty(scope, args.get(0)) else {
         return;
     };
-    let _ = write_prop_value(scope, &kind, "float", &val, "");
+    let _ = write_prop_value(scope, this, &kind, "float", &val, "");
 }
 
 fn style_get_property_value<'s>(
@@ -358,7 +376,8 @@ fn style_set_property<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(kind) = require_kind(scope, args.this()) else {
+    let this = args.this();
+    let Some(kind) = require_kind(scope, this) else {
         return;
     };
     if args.length() < 2 {
@@ -385,7 +404,7 @@ fn style_set_property<'s>(
     } else {
         String::new()
     };
-    let _ = write_prop_value(scope, &kind, &prop, &val, &prio);
+    let _ = write_prop_value(scope, this, &kind, &prop, &val, &prio);
 }
 
 fn style_remove_property<'s>(
@@ -393,7 +412,8 @@ fn style_remove_property<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let Some(kind) = require_kind(scope, args.this()) else {
+    let this = args.this();
+    let Some(kind) = require_kind(scope, this) else {
         return;
     };
     if args.length() < 1 {
@@ -417,7 +437,11 @@ fn style_remove_property<'s>(
             write_inline_decls(scope, node_id, &decls);
             old
         }
-        StyleDeclKind::Rule(rc) => rc.borrow_mut().remove_property(&prop),
+        StyleDeclKind::Rule(rc) => {
+            let old = rc.borrow_mut().remove_property(&prop);
+            sync_rule_owner_sheet(scope, this);
+            old
+        }
     };
     if let Some(s) = v8_str(scope, &old) {
         rv.set(s.into());
@@ -525,7 +549,8 @@ fn style_named_setter<'s>(
     let Ok(prop_str) = v8::Local::<v8::String>::try_from(property) else {
         return v8::Intercepted::kNo;
     };
-    let Some(kind) = kind_of(scope, args.holder()) else {
+    let holder = args.holder();
+    let Some(kind) = kind_of(scope, holder) else {
         return v8::Intercepted::kNo;
     };
     let key = prop_str.to_rust_string_lossy(scope);
@@ -535,7 +560,7 @@ fn style_named_setter<'s>(
     let Some(val_str) = legacy_null_to_empty(scope, value) else {
         return v8::Intercepted::kYes;
     };
-    let ok = write_prop_value(scope, &kind, &css_name, &val_str, "");
+    let ok = write_prop_value(scope, holder, &kind, &css_name, &val_str, "");
     rv.set_bool(ok);
     v8::Intercepted::kYes
 }
@@ -553,7 +578,8 @@ fn style_named_definer<'s>(
     let Ok(prop_str) = v8::Local::<v8::String>::try_from(property) else {
         return v8::Intercepted::kNo;
     };
-    let Some(kind) = kind_of(scope, args.holder()) else {
+    let holder = args.holder();
+    let Some(kind) = kind_of(scope, holder) else {
         return v8::Intercepted::kNo;
     };
     let key = prop_str.to_rust_string_lossy(scope);
@@ -563,7 +589,7 @@ fn style_named_definer<'s>(
     let Some(val_str) = legacy_null_to_empty(scope, desc.value()) else {
         return v8::Intercepted::kYes;
     };
-    let ok = write_prop_value(scope, &kind, &css_name, &val_str, "");
+    let ok = write_prop_value(scope, holder, &kind, &css_name, &val_str, "");
     rv.set_bool(ok);
     v8::Intercepted::kYes
 }

@@ -1,16 +1,22 @@
-//! Exact indexed 256-bit ancestor bitmask (`AncestorMask([u64; 4])`) and
-//! per-stylesheet `AncestorFilterTable` for 0% false-positive, 0% false-negative
-//! rejection of non-matching ancestor/descendant CSS rules during layout.
+//! Exact indexed 256-bit ancestor bitmask + 256-bit secondary overflow Bloom
+//! filter (`AncestorMask`) and per-stylesheet `AncestorFilterTable`.
 //!
 //! Unlike a fixed 64-bit hash Bloom filter (which saturates to `u64::MAX` at
 //! depth 3–4 on Tailwind / React Native Web DOMs carrying 10–15 classes per
 //! node), `AncestorFilterTable` indexes **only** the distinct ancestor keys
-//! actually referenced by layout rules in the active stylesheet, assigning each
-//! one a dedicated exact bit slot `0..256` (prioritizing high-fanout universal
-//! and tag/attr rules, and selective `Id`/`Class`/`AttrExact`/`Attr` keys over
-//! `Tag`). Unreferenced classes on DOM elements touch zero bits. Any referenced
-//! key beyond slot 255 simply leaves its required bit unset (`0`), guaranteeing
-//! 0% false negatives at all times.
+//! actually referenced by layout rules in the active stylesheet:
+//! - The top 256 prioritized referenced ancestor keys receive dedicated exact
+//!   bit slots `0..256` (`exact: [u64; 4]`) — **0% false positives, 0% false
+//!   negatives** — prioritizing high-fanout universal and tag/attr rules, and
+//!   selective `Id`/`Class`/`AttrExact`/`Attr` keys over `Tag`.
+//! - When a giant stylesheet references **more than 256** distinct ancestor
+//!   keys, keys beyond slot 255 are registered into a dedicated 256-bit
+//!   secondary Bloom filter (`overflow: [u64; 4]`) using two deterministic
+//!   independent FNV-1a bit indices `(b1, b2)`. Unreferenced Tailwind classes
+//!   on DOM elements still touch **zero bits** in both `exact` and `overflow`,
+//!   preserving 0% FN always, 0% FP on the top 256 keys, and near-0% FP on
+//!   keys 257+. When `<= 256` keys exist, `has_overflow == false` and the hot
+//!   path skips overflow lookups in a single branch.
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,51 +27,90 @@ use crate::dom::node::ElementData;
 
 const MAX_EXACT_ATTR_VAL_LEN: usize = 64;
 
-/// 256-bit exact ancestor presence mask (`[u64; 4]`).
+/// 256-bit exact ancestor presence mask (`exact`) paired with a 256-bit
+/// secondary overflow Bloom filter (`overflow`) for stylesheets referencing
+/// more than 256 distinct ancestor keys.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AncestorMask([u64; 4]);
+pub struct AncestorMask {
+    exact: [u64; 4],
+    overflow: [u64; 4],
+}
 
 impl AncestorMask {
     /// Empty mask (root document, no element ancestors).
-    pub const EMPTY: Self = Self([0; 4]);
+    pub const EMPTY: Self = Self {
+        exact: [0; 4],
+        overflow: [0; 4],
+    };
 
     /// Saturated mask (matches every required mask). Used by standalone
     /// single-element callers that do not track an ancestor chain.
-    pub const ALL: Self = Self([u64::MAX; 4]);
+    pub const ALL: Self = Self {
+        exact: [u64::MAX; 4],
+        overflow: [u64::MAX; 4],
+    };
 
-    /// Maximum number of exact indexed ancestor keys supported in `[u64; 4]`.
+    /// Maximum number of exact indexed ancestor keys supported in `exact`.
     pub const MAX_BITS: usize = 256;
 
     /// Set exact bit index `bit` (`0..=255`).
     #[inline]
     pub fn set_bit(&mut self, bit: u8) {
-        self.0[(bit >> 6) as usize] |= 1u64 << (bit & 63);
+        self.exact[(bit >> 6) as usize] |= 1u64 << (bit & 63);
     }
 
-    /// Return `true` iff every bit set in `required` is also set in `self`.
+    /// Set a pair of secondary overflow Bloom bit indices `(b1, b2)` (`0..=255`).
+    #[inline]
+    fn set_overflow_bits(&mut self, bits: (u8, u8)) {
+        self.overflow[(bits.0 >> 6) as usize] |= 1u64 << (bits.0 & 63);
+        self.overflow[(bits.1 >> 6) as usize] |= 1u64 << (bits.1 & 63);
+    }
+
+    /// Return `true` iff every bit set in `required` (both exact and overflow)
+    /// is also set in `self`.
     #[inline]
     pub const fn contains_all(self, required: Self) -> bool {
-        (self.0[0] & required.0[0]) == required.0[0]
-            && (self.0[1] & required.0[1]) == required.0[1]
-            && (self.0[2] & required.0[2]) == required.0[2]
-            && (self.0[3] & required.0[3]) == required.0[3]
+        (self.exact[0] & required.exact[0]) == required.exact[0]
+            && (self.exact[1] & required.exact[1]) == required.exact[1]
+            && (self.exact[2] & required.exact[2]) == required.exact[2]
+            && (self.exact[3] & required.exact[3]) == required.exact[3]
+            && (self.overflow[0] & required.overflow[0]) == required.overflow[0]
+            && (self.overflow[1] & required.overflow[1]) == required.overflow[1]
+            && (self.overflow[2] & required.overflow[2]) == required.overflow[2]
+            && (self.overflow[3] & required.overflow[3]) == required.overflow[3]
     }
 
     /// Bitwise union of two masks (used when propagating down to children).
     #[inline]
     pub const fn union(self, other: Self) -> Self {
-        Self([
-            self.0[0] | other.0[0],
-            self.0[1] | other.0[1],
-            self.0[2] | other.0[2],
-            self.0[3] | other.0[3],
-        ])
+        Self {
+            exact: [
+                self.exact[0] | other.exact[0],
+                self.exact[1] | other.exact[1],
+                self.exact[2] | other.exact[2],
+                self.exact[3] | other.exact[3],
+            ],
+            overflow: [
+                self.overflow[0] | other.overflow[0],
+                self.overflow[1] | other.overflow[1],
+                self.overflow[2] | other.overflow[2],
+                self.overflow[3] | other.overflow[3],
+            ],
+        }
     }
 
-    /// Return `true` iff no bits are set.
+    /// Return `true` iff no bits are set in either `exact` or `overflow`.
     #[inline]
     pub const fn is_empty(self) -> bool {
-        (self.0[0] | self.0[1] | self.0[2] | self.0[3]) == 0
+        (self.exact[0]
+            | self.exact[1]
+            | self.exact[2]
+            | self.exact[3]
+            | self.overflow[0]
+            | self.overflow[1]
+            | self.overflow[2]
+            | self.overflow[3])
+            == 0
     }
 }
 
@@ -94,18 +139,149 @@ impl AncestorKey {
     }
 }
 
+#[inline]
+fn fnv1a_step(mut h: u64, bytes: &[u8]) -> u64 {
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    h
+}
+
+#[inline]
+fn mix64(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// Compute two deterministic, distinct, domain-separated FNV-1a bit indices in
+/// `0..=255` for an overflowed [`AncestorKey`].
+fn overflow_bloom_bits(key: &AncestorKey) -> (u8, u8) {
+    const FNV_OFFSET_1: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_OFFSET_2: u64 = 0x8422_2325_cbf2_9ce4;
+    let feed = |h: u64| -> u64 {
+        match key {
+            AncestorKey::Id(s) => fnv1a_step(fnv1a_step(h, &[0x01]), s.as_bytes()),
+            AncestorKey::Class(s) => fnv1a_step(fnv1a_step(h, &[0x02]), s.as_bytes()),
+            AncestorKey::Attr(s) => fnv1a_step(fnv1a_step(h, &[0x03]), s.as_bytes()),
+            AncestorKey::AttrExact(name, val) => {
+                let h = fnv1a_step(fnv1a_step(h, &[0x04]), name.as_bytes());
+                fnv1a_step(fnv1a_step(h, &[0x00]), val.as_bytes())
+            }
+            AncestorKey::Tag(s) => fnv1a_step(fnv1a_step(h, &[0x05]), s.as_bytes()),
+        }
+    };
+    let h1 = mix64(feed(FNV_OFFSET_1));
+    let h2 = mix64(feed(FNV_OFFSET_2));
+    let b1 = (h1 ^ (h1 >> 32)) as u8;
+    let mut b2 = (h2 ^ (h2 >> 32)) as u8;
+    if b2 == b1 {
+        b2 = b1.wrapping_add(((h2 >> 8) as u8) | 1);
+    }
+    (b1, b2)
+}
+
+/// Shared 5-kind ancestor key lookup map parameterized by slot payload (`u8`
+/// for exact 256-bit slots, `(u8, u8)` for secondary overflow Bloom bits).
+#[derive(Debug, Default)]
+struct KeySlotMap<V> {
+    by_id: HashMap<String, V>,
+    by_class: HashMap<String, V>,
+    by_attr: HashMap<String, V>,
+    /// Keyed by ASCII-lowercased attribute name -> `(val_lower, slot)` pairs
+    /// for zero-allocation exact attribute matching during tree walk.
+    by_attr_exact: HashMap<String, Vec<(String, V)>>,
+    by_tag: HashMap<String, V>,
+}
+
+impl<V: Copy> KeySlotMap<V> {
+    fn insert(&mut self, key: &AncestorKey, val: V) {
+        match key {
+            AncestorKey::Id(id) => {
+                self.by_id.insert(id.clone(), val);
+            }
+            AncestorKey::Class(cls) => {
+                self.by_class.insert(cls.clone(), val);
+            }
+            AncestorKey::Attr(name) => {
+                self.by_attr.insert(name.clone(), val);
+            }
+            AncestorKey::AttrExact(name, attr_val) => {
+                self.by_attr_exact
+                    .entry(name.clone())
+                    .or_default()
+                    .push((attr_val.clone(), val));
+            }
+            AncestorKey::Tag(tag) => {
+                self.by_tag.insert(tag.clone(), val);
+            }
+        }
+    }
+
+    fn lookup(&self, key: &AncestorKey) -> Option<V> {
+        match key {
+            AncestorKey::Id(id) => self.by_id.get(id).copied(),
+            AncestorKey::Class(cls) => self.by_class.get(cls).copied(),
+            AncestorKey::Attr(name) => self.by_attr.get(name).copied(),
+            AncestorKey::AttrExact(name, val) => self
+                .by_attr_exact
+                .get(name)
+                .and_then(|pairs| pairs.iter().find(|(v, _)| v == val).map(|(_, b)| *b)),
+            AncestorKey::Tag(tag) => self.by_tag.get(tag).copied(),
+        }
+    }
+
+    #[inline]
+    fn apply_element(&self, elem: &ElementData, mut on_hit: impl FnMut(V)) {
+        if !self.by_tag.is_empty()
+            && let Some(val) = lookup_ci_val(&self.by_tag, elem.name.local.as_str())
+        {
+            on_hit(val);
+        }
+        let check_id = !self.by_id.is_empty();
+        let check_cls = !self.by_class.is_empty();
+        let check_attr = !self.by_attr.is_empty();
+        let check_exact = !self.by_attr_exact.is_empty();
+        if check_id || check_cls || check_attr || check_exact {
+            for attr in &elem.attrs {
+                let name = attr.name.local.as_str();
+                if check_id && name.eq_ignore_ascii_case("id") {
+                    if let Some(&val) = self.by_id.get(attr.value.as_str()) {
+                        on_hit(val);
+                    }
+                } else if check_cls && name.eq_ignore_ascii_case("class") {
+                    for cls in attr.value.split_whitespace() {
+                        if let Some(&val) = self.by_class.get(cls) {
+                            on_hit(val);
+                        }
+                    }
+                }
+                if check_attr && let Some(val) = lookup_ci_val(&self.by_attr, name) {
+                    on_hit(val);
+                }
+                if check_exact && let Some(pairs) = lookup_ci_pairs(&self.by_attr_exact, name) {
+                    for (val_lower, slot) in pairs {
+                        if attr.value.eq_ignore_ascii_case(val_lower) {
+                            on_hit(*slot);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Per-stylesheet table mapping only the ancestor keys actually referenced by
-/// layout rules to dedicated exact bit slots `0..256`.
+/// layout rules to exact bit slots `0..256`, with a secondary 256-bit Bloom
+/// table for any additional referenced keys beyond slot 255.
 #[derive(Debug, Default)]
 pub struct AncestorFilterTable {
-    by_id: HashMap<String, u8>,
-    by_class: HashMap<String, u8>,
-    by_attr: HashMap<String, u8>,
-    /// Keyed by ASCII-lowercased attribute name -> `(val_lower, bit)` pairs
-    /// for zero-allocation exact attribute matching during tree walk.
-    by_attr_exact: HashMap<String, Vec<(String, u8)>>,
-    by_tag: HashMap<String, u8>,
+    exact: KeySlotMap<u8>,
     next_bit: usize,
+    overflow: KeySlotMap<(u8, u8)>,
+    has_overflow: bool,
 }
 
 impl AncestorFilterTable {
@@ -119,69 +295,58 @@ impl AncestorFilterTable {
     /// Return `true` if no ancestor keys are indexed.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.next_bit == 0
+        self.next_bit == 0 && !self.has_overflow
     }
 
-    /// Register `key` if it is not already present and a slot `< 256` remains.
+    /// Register `key` into the exact 256-slot table if a slot remains, or into
+    /// the secondary 256-bit overflow Bloom table once exact slots are full.
     pub(crate) fn register_key(&mut self, key: &AncestorKey) {
-        if self.lookup_bit(key).is_some() || self.next_bit >= AncestorMask::MAX_BITS {
+        if self.lookup_bit(key).is_some() {
             return;
         }
-        let bit = self.next_bit as u8;
-        self.next_bit += 1;
-        match key {
-            AncestorKey::Id(id) => {
-                self.by_id.insert(id.clone(), bit);
-            }
-            AncestorKey::Class(cls) => {
-                self.by_class.insert(cls.clone(), bit);
-            }
-            AncestorKey::Attr(name) => {
-                self.by_attr.insert(name.clone(), bit);
-            }
-            AncestorKey::AttrExact(name, val) => {
-                self.by_attr_exact
-                    .entry(name.clone())
-                    .or_default()
-                    .push((val.clone(), bit));
-            }
-            AncestorKey::Tag(tag) => {
-                self.by_tag.insert(tag.clone(), bit);
-            }
+        if self.next_bit < AncestorMask::MAX_BITS {
+            let bit = self.next_bit as u8;
+            self.next_bit += 1;
+            self.exact.insert(key, bit);
+            return;
         }
+        if self.has_overflow && self.overflow.lookup(key).is_some() {
+            return;
+        }
+        let bits = overflow_bloom_bits(key);
+        self.has_overflow = true;
+        self.overflow.insert(key, bits);
     }
 
     /// Look up the exact bit assigned to `key`, or `None` if it overflowed the
-    /// 256-slot table (graceful sound fallback).
+    /// 256-slot exact table or is unregistered.
     pub(crate) fn lookup_bit(&self, key: &AncestorKey) -> Option<u8> {
-        match key {
-            AncestorKey::Id(id) => self.by_id.get(id).copied(),
-            AncestorKey::Class(cls) => self.by_class.get(cls).copied(),
-            AncestorKey::Attr(name) => self.by_attr.get(name).copied(),
-            AncestorKey::AttrExact(name, val) => self
-                .by_attr_exact
-                .get(name)
-                .and_then(|pairs| pairs.iter().find(|(v, _)| v == val).map(|(_, b)| *b)),
-            AncestorKey::Tag(tag) => self.by_tag.get(tag).copied(),
-        }
+        self.exact.lookup(key)
     }
 
     /// Build the required `AncestorMask` for a slice of unconditionally-required
-    /// ancestor keys. Any key beyond the 256-slot cap is omitted (sound: 0% FN).
+    /// ancestor keys (setting exact bits for top-256 keys and secondary Bloom
+    /// bits for overflowed referenced keys; unregistered keys remain unset for
+    /// 0% FN).
     pub(crate) fn mask_for_keys(&self, keys: &[AncestorKey]) -> AncestorMask {
         let mut mask = AncestorMask::EMPTY;
         for key in keys {
             if let Some(bit) = self.lookup_bit(key) {
                 mask.set_bit(bit);
+            } else if self.has_overflow
+                && let Some(bits) = self.overflow.lookup(key)
+            {
+                mask.set_overflow_bits(bits);
             }
         }
         mask
     }
 
-    /// Assign exact 256-bit ancestor slots prioritizing high-fanout buckets
-    /// (`tier`: 0 = Universal, 1 = Tag/Attr/Parent, 2 = Class/Id) and selective
-    /// keys first (`Id` -> `Class` -> `AttrExact` -> `Attr` -> `Tag`), then
-    /// invoke `set_mask(entry_idx, mask)` for each entry.
+    /// Assign exact 256-bit ancestor slots (and secondary overflow Bloom bits
+    /// beyond slot 255) prioritizing high-fanout buckets (`tier`: 0 = Universal,
+    /// 1 = Tag/Attr/Parent, 2 = Class/Id) and selective keys first (`Id` ->
+    /// `Class` -> `AttrExact` -> `Attr` -> `Tag`), then invoke
+    /// `set_mask(entry_idx, mask)` for each entry.
     pub(crate) fn finalize_entries(
         &mut self,
         pending: Vec<(u32, u8, Vec<AncestorKey>)>,
@@ -202,47 +367,18 @@ impl AncestorFilterTable {
         }
     }
 
-    /// Compute the exact ancestor mask contribution of a single DOM element.
-    /// Touches only bits of ancestor keys actually referenced by the stylesheet.
+    /// Compute the ancestor mask contribution of a single DOM element.
+    /// Touches only bits of ancestor keys actually referenced by the stylesheet;
+    /// skips overflow tables in a single branch when `self.has_overflow == false`.
     pub fn element_mask(&self, elem: &ElementData) -> AncestorMask {
         if self.is_empty() {
             return AncestorMask::EMPTY;
         }
         let mut mask = AncestorMask::EMPTY;
-        if !self.by_tag.is_empty()
-            && let Some(bit) = lookup_ci_bit(&self.by_tag, elem.name.local.as_str())
-        {
-            mask.set_bit(bit);
-        }
-        let check_id = !self.by_id.is_empty();
-        let check_cls = !self.by_class.is_empty();
-        let check_attr = !self.by_attr.is_empty();
-        let check_exact = !self.by_attr_exact.is_empty();
-        if check_id || check_cls || check_attr || check_exact {
-            for attr in &elem.attrs {
-                let name = attr.name.local.as_str();
-                if check_id && name.eq_ignore_ascii_case("id") {
-                    if let Some(&bit) = self.by_id.get(attr.value.as_str()) {
-                        mask.set_bit(bit);
-                    }
-                } else if check_cls && name.eq_ignore_ascii_case("class") {
-                    for cls in attr.value.split_whitespace() {
-                        if let Some(&bit) = self.by_class.get(cls) {
-                            mask.set_bit(bit);
-                        }
-                    }
-                }
-                if check_attr && let Some(bit) = lookup_ci_bit(&self.by_attr, name) {
-                    mask.set_bit(bit);
-                }
-                if check_exact && let Some(pairs) = lookup_ci_pairs(&self.by_attr_exact, name) {
-                    for (val_lower, bit) in pairs {
-                        if attr.value.eq_ignore_ascii_case(val_lower) {
-                            mask.set_bit(*bit);
-                        }
-                    }
-                }
-            }
+        self.exact.apply_element(elem, |bit| mask.set_bit(bit));
+        if self.has_overflow {
+            self.overflow
+                .apply_element(elem, |bits| mask.set_overflow_bits(bits));
         }
         mask
     }
@@ -341,9 +477,9 @@ fn should_index_exact_attr(name_lower: &str, value: &str) -> bool {
 }
 
 #[inline]
-fn lookup_ci_bit(map: &HashMap<String, u8>, key: &str) -> Option<u8> {
-    if let Some(&b) = map.get(key) {
-        return Some(b);
+fn lookup_ci_val<V: Copy>(map: &HashMap<String, V>, key: &str) -> Option<V> {
+    if let Some(&v) = map.get(key) {
+        return Some(v);
     }
     if key.bytes().any(|b| b.is_ascii_uppercase()) {
         return map.get(&key.to_ascii_lowercase()).copied();
@@ -352,10 +488,10 @@ fn lookup_ci_bit(map: &HashMap<String, u8>, key: &str) -> Option<u8> {
 }
 
 #[inline]
-fn lookup_ci_pairs<'a>(
-    map: &'a HashMap<String, Vec<(String, u8)>>,
+fn lookup_ci_pairs<'a, V>(
+    map: &'a HashMap<String, Vec<(String, V)>>,
     key: &str,
-) -> Option<&'a [(String, u8)]> {
+) -> Option<&'a [(String, V)]> {
     if let Some(v) = map.get(key) {
         return Some(v.as_slice());
     }
@@ -447,6 +583,25 @@ mod tests {
         }
     }
 
+    fn cls_el(cls: &str) -> ElementData {
+        el("div", &[("class", cls)])
+    }
+
+    fn unrelated_tailwind_chain(
+        table: &AncestorFilterTable,
+        extra: &[(&str, &str)],
+    ) -> AncestorMask {
+        (0..20).fold(AncestorMask::EMPTY, |mask, depth| {
+            let classes = (0..12)
+                .map(|i| format!("r-tw-depth{depth}-cls{i}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut attrs = vec![("class", classes.as_str())];
+            attrs.extend_from_slice(extra);
+            mask.union(table.element_mask(&el("div", &attrs)))
+        })
+    }
+
     #[test]
     fn exact_ancestor_mask_zero_fp_under_200_unrelated_classes_at_depth_20() {
         let xcom =
@@ -462,22 +617,17 @@ mod tests {
             table.register_key(k);
         }
         assert_eq!(table.len(), 2);
+        assert!(!table.has_overflow);
 
         let req_xcom = table.mask_for_keys(&keys_xcom);
         let req_rtl = table.mask_for_keys(&keys_rtl);
         assert!(!req_xcom.is_empty());
         assert!(!req_rtl.is_empty());
+        assert_eq!(req_xcom.overflow, [0; 4]);
+        assert_eq!(req_rtl.overflow, [0; 4]);
 
         // Simulate 20 nested Tailwind/RNW divs carrying 240 unrelated classes + dir="ltr".
-        let mut chain_mask = AncestorMask::EMPTY;
-        for depth in 0..20 {
-            let classes = (0..12)
-                .map(|i| format!("r-tw-depth{depth}-cls{i}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let node = el("div", &[("class", &classes), ("dir", "ltr")]);
-            chain_mask = chain_mask.union(table.element_mask(&node));
-        }
+        let chain_mask = unrelated_tailwind_chain(&table, &[("dir", "ltr")]);
 
         assert!(
             chain_mask.is_empty(),
@@ -502,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn sibling_isolation_branch_intersection_and_256_overflow_soundness() {
+    fn sibling_isolation_branch_intersection_and_256_exact_cap() {
         let sib_only = parse_selector_list(".prev + .target").unwrap();
         assert!(extract_required_ancestor_keys(&sib_only[0]).is_empty());
 
@@ -524,17 +674,105 @@ mod tests {
         let not_anc = parse_selector_list(":not(.bad) > .child").unwrap();
         assert!(extract_required_ancestor_keys(&not_anc[0]).is_empty());
 
-        // Overflow > 256 distinct ancestor keys: slot 256+ gets required mask 0 (0% FN).
+        // Exactly 256 distinct keys: zero overflow activation, 0% FP across all 256 pairs.
         let mut table = AncestorFilterTable::default();
-        for i in 0..300 {
-            table.register_key(&AncestorKey::Class(format!("anc-{i}")));
+        for i in 0..AncestorMask::MAX_BITS {
+            table.register_key(&AncestorKey::Class(format!("exact-{i}")));
         }
         assert_eq!(table.len(), AncestorMask::MAX_BITS);
-        let overflow_mask = table.mask_for_keys(&[AncestorKey::Class("anc-299".into())]);
-        assert!(
-            overflow_mask.is_empty(),
-            "overflow keys beyond 256 must produce empty mask for 0% FN"
-        );
-        assert!(AncestorMask::EMPTY.contains_all(overflow_mask));
+        assert!(!table.has_overflow);
+        let m0 = table.element_mask(&el("div", &[("class", "exact-0")]));
+        assert_eq!(m0.overflow, [0; 4]);
+        for i in 0..AncestorMask::MAX_BITS {
+            let req = table.mask_for_keys(&[AncestorKey::Class(format!("exact-{i}"))]);
+            assert_eq!(req.overflow, [0; 4]);
+            assert_eq!(m0.contains_all(req), i == 0);
+        }
+    }
+
+    #[test]
+    fn secondary_overflow_bloom_beyond_256_zero_fn_and_near_zero_fp() {
+        let mut table = AncestorFilterTable::default();
+        let exact_n = AncestorMask::MAX_BITS;
+        let pending: Vec<_> = (0..exact_n)
+            .map(|i| {
+                (
+                    i as u32,
+                    0u8,
+                    vec![AncestorKey::Class(format!("exact-{i}"))],
+                )
+            })
+            .chain((0..160).map(|i| {
+                (
+                    (exact_n + i) as u32,
+                    2u8,
+                    vec![AncestorKey::Class(format!("ovf-cls-{i}"))],
+                )
+            }))
+            .collect();
+        let mut assigned = vec![AncestorMask::EMPTY; pending.len()];
+        table.finalize_entries(pending, |idx, m| assigned[idx as usize] = m);
+
+        let ovf_id = AncestorKey::Id("ovf-root".into());
+        let ovf_attr = AncestorKey::Attr("data-ovf-flag".into());
+        let ovf_exact = AncestorKey::AttrExact("data-ovf-role".into(), "admin".into());
+        let ovf_tag = AncestorKey::Tag("x-ovf-host".into());
+        for k in [&ovf_id, &ovf_attr, &ovf_exact, &ovf_tag, &ovf_exact] {
+            table.register_key(k);
+        }
+        assert_eq!(table.len(), exact_n);
+        assert!(table.has_overflow);
+        assert_eq!(table.overflow.by_attr_exact["data-ovf-role"].len(), 1);
+        for m in &assigned[..exact_n] {
+            assert_eq!(m.overflow, [0; 4]);
+            assert!(!m.is_empty());
+        }
+
+        // 1. Deep DOM with 240 unrelated Tailwind classes sets ZERO bits in exact & overflow.
+        let unrelated_chain = unrelated_tailwind_chain(&table, &[]);
+        assert!(unrelated_chain.is_empty());
+        for m in &assigned[exact_n..] {
+            assert_eq!(m.exact, [0; 4]);
+            assert_ne!(m.overflow, [0; 4]);
+            assert!(!unrelated_chain.contains_all(*m));
+            assert!(AncestorMask::ALL.contains_all(*m));
+        }
+
+        // 2. 0% FN across every overflowed key variant (incl. case-insensitive AttrExact/Tag).
+        let hits = |e: ElementData, k: &AncestorKey| {
+            table
+                .element_mask(&e)
+                .contains_all(table.mask_for_keys(std::slice::from_ref(k)))
+        };
+        for i in 0..160 {
+            let em = table.element_mask(&cls_el(&format!("ovf-cls-{i}")));
+            assert!(em.contains_all(assigned[exact_n + i]), "FN on ovf-cls-{i}");
+        }
+        assert!(hits(el("div", &[("ID", "ovf-root")]), &ovf_id));
+        assert!(hits(el("div", &[("DATA-OVF-FLAG", "")]), &ovf_attr));
+        assert!(hits(el("div", &[("DATA-OVF-ROLE", "ADMIN")]), &ovf_exact));
+        assert!(!hits(el("div", &[("DATA-OVF-ROLE", "guest")]), &ovf_exact));
+        assert!(hits(el("X-OVF-HOST", &[]), &ovf_tag));
+
+        // 3. Mixed exact + overflow rule requires BOTH, and 0% FP on exact keys.
+        let mixed_req = table.mask_for_keys(&[
+            AncestorKey::Class("exact-7".into()),
+            AncestorKey::Class("ovf-cls-42".into()),
+        ]);
+        let only_exact = table.element_mask(&cls_el("exact-7"));
+        let only_ovf = table.element_mask(&cls_el("ovf-cls-42"));
+        assert!(!only_exact.contains_all(mixed_req));
+        assert!(!only_ovf.contains_all(mixed_req));
+        assert!(only_exact.union(only_ovf).contains_all(mixed_req));
+
+        // 4. Near-0% FP when 8 overflowed referenced keys are active on an ancestor chain.
+        let active_chain = (0..8).fold(AncestorMask::EMPTY, |acc, i| {
+            acc.union(table.element_mask(&cls_el(&format!("ovf-cls-{i}"))))
+        });
+        assert_eq!(active_chain.exact, [0; 4]);
+        let fp_count = (8..160)
+            .filter(|i| active_chain.contains_all(assigned[exact_n + i]))
+            .count();
+        assert!(fp_count <= 5, "expected near-0% FP, got {fp_count}");
     }
 }

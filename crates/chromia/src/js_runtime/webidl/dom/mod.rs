@@ -31,6 +31,7 @@ pub(crate) mod node;
 pub(crate) mod node_mutations;
 pub(crate) mod node_queries;
 pub(crate) mod spa_loader;
+pub(crate) mod style_epoch;
 pub(crate) mod svg_element;
 pub(crate) mod svg_elements;
 pub mod tag_dispatch;

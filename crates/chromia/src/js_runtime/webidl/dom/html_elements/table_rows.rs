@@ -11,7 +11,7 @@ use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, ReflectAttr, throw_dom_exception, throw_type_error,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, mark_layout_dirty, with_dom, with_dom_mut,
+    HTML_NS, mark_layout_and_maybe_style_dirty, mark_layout_dirty, with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::try_node_id;
 use crate::js_runtime::webidl::store::InterfaceId;
@@ -94,7 +94,7 @@ fn sec_delete_row<'s>(
     let Some(index) = args.get(0).int32_value(scope) else {
         return;
     };
-    let res = with_dom_mut(scope, |dom| -> Result<(), String> {
+    let res = with_dom_mut(scope, |dom| -> Result<u32, String> {
         let rows = direct_children_with_tags(dom, id, &["tr"]);
         let len = rows.len() as i32;
         if index < -1 || index >= len || (index == -1 && rows.is_empty()) {
@@ -108,10 +108,10 @@ fn sec_delete_row<'s>(
             rows[index as usize]
         };
         dom.detach(NodeId::from_raw(target));
-        Ok(())
+        Ok(target)
     });
     match res {
-        Some(Ok(())) => mark_layout_dirty(scope),
+        Some(Ok(target)) => mark_layout_and_maybe_style_dirty(scope, &[], &[target], &[]),
         Some(Err(msg)) => throw_dom_exception(scope, &msg, "IndexSizeError"),
         None => {}
     }
@@ -253,7 +253,7 @@ fn row_delete_cell<'s>(
     let Some(index) = args.get(0).int32_value(scope) else {
         return;
     };
-    let res = with_dom_mut(scope, |dom| -> Result<(), String> {
+    let res = with_dom_mut(scope, |dom| -> Result<u32, String> {
         let cells = direct_children_with_tags(dom, id, &["td", "th"]);
         let len = cells.len() as i32;
         if index < -1 || index >= len || (index == -1 && cells.is_empty()) {
@@ -267,10 +267,10 @@ fn row_delete_cell<'s>(
             cells[index as usize]
         };
         dom.detach(NodeId::from_raw(target));
-        Ok(())
+        Ok(target)
     });
     match res {
-        Some(Ok(())) => mark_layout_dirty(scope),
+        Some(Ok(target)) => mark_layout_and_maybe_style_dirty(scope, &[], &[target], &[]),
         Some(Err(msg)) => throw_dom_exception(scope, &msg, "IndexSizeError"),
         None => {}
     }

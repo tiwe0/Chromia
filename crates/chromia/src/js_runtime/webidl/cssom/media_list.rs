@@ -64,6 +64,7 @@ fn media_set_text<'s>(
         s
     };
     rc.borrow_mut().media_text = txt;
+    super::stylesheets::mark_layout_dirty(scope);
 }
 
 fn media_get_length<'s>(
@@ -129,11 +130,19 @@ fn media_append<'s>(
     if trimmed.is_empty() {
         return;
     }
-    let mut st = rc.borrow_mut();
-    let mut items = parse_media_items(&st.media_text);
-    if !items.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
-        items.push(trimmed.to_string());
-        st.media_text = items.join(", ");
+    let changed = {
+        let mut st = rc.borrow_mut();
+        let mut items = parse_media_items(&st.media_text);
+        if !items.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+            items.push(trimmed.to_string());
+            st.media_text = items.join(", ");
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        super::stylesheets::mark_layout_dirty(scope);
     }
 }
 
@@ -154,10 +163,17 @@ fn media_delete<'s>(
         return;
     };
     let trimmed = medium.trim();
-    let mut st = rc.borrow_mut();
-    let mut items = parse_media_items(&st.media_text);
-    items.retain(|x| !x.eq_ignore_ascii_case(trimmed));
-    st.media_text = items.join(", ");
+    let changed = {
+        let mut st = rc.borrow_mut();
+        let mut items = parse_media_items(&st.media_text);
+        let before = items.len();
+        items.retain(|x| !x.eq_ignore_ascii_case(trimmed));
+        st.media_text = items.join(", ");
+        items.len() != before
+    };
+    if changed {
+        super::stylesheets::mark_layout_dirty(scope);
+    }
 }
 
 fn media_iterator<'s>(

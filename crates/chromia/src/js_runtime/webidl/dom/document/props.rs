@@ -2,8 +2,8 @@
 //! native V8 `Document` (Wave 3B).
 
 use super::super::arena_ops::{
-    child_element_ids, get_attr, is_ancestor_or_self, mark_layout_dirty, with_dom, with_dom_mut,
-    with_dom_state,
+    child_element_ids, get_attr, is_ancestor_or_self, mark_layout_and_maybe_style_dirty,
+    replace_children_with_text, with_dom, with_dom_mut, with_dom_state,
 };
 use super::super::html_element::set_reflected_attr;
 use super::super::mathml_xml::PRIV_DOC_CONTENT_TYPE;
@@ -118,7 +118,7 @@ pub(super) fn doc_set_body<'s>(
         let old_body = find_first_tag_id(dom, doc_id, "body")
             .or_else(|| find_first_tag_id(dom, doc_id, "frameset"));
         if old_body == Some(new_id) {
-            return Ok(false);
+            return Ok(None);
         }
         dom.detach(NodeId::from_raw(new_id));
         if let Some(ob) = old_body {
@@ -131,11 +131,12 @@ pub(super) fn doc_set_body<'s>(
         } else {
             dom.append_child(NodeId::from_raw(html_id), NodeId::from_raw(new_id));
         }
-        Ok(true)
+        Ok(Some(old_body))
     });
     match outcome {
-        Some(Ok(true)) => mark_layout_dirty(scope),
-        Some(Ok(false)) | None => {}
+        Some(Ok(Some(Some(ob)))) => mark_layout_and_maybe_style_dirty(scope, &[], &[ob], &[new_id]),
+        Some(Ok(Some(None))) => mark_layout_and_maybe_style_dirty(scope, &[], &[], &[new_id]),
+        Some(Ok(None)) | None => {}
         Some(Err(msg)) => throw_dom_exception(scope, msg, "HierarchyRequestError"),
     }
 }
@@ -170,24 +171,21 @@ pub(super) fn doc_set_title<'s>(
     let Some(new_title) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let _ = with_dom_mut(scope, |dom| {
-        let title_id = if let Some(tid) = find_first_tag_id(dom, doc_id, "title") {
-            NodeId::from_raw(tid)
+    let title_id = with_dom_mut(scope, |dom| {
+        if let Some(tid) = find_first_tag_id(dom, doc_id, "title") {
+            Some(tid)
         } else if let Some(head_id) = find_first_tag_id(dom, doc_id, "head") {
             let t = dom.create_element(QualName::new("title"), Vec::new());
             dom.append_child(NodeId::from_raw(head_id), t);
-            t
+            Some(t.to_raw())
         } else {
-            return;
-        };
-        for cid in dom.children(title_id) {
-            dom.detach(cid);
+            None
         }
-        if !new_title.is_empty() {
-            let txt = dom.create_text(new_title);
-            dom.append_child(title_id, txt);
-        }
-    });
+    })
+    .flatten();
+    if let Some(tid) = title_id {
+        replace_children_with_text(scope, tid, new_title);
+    }
 }
 
 pub(super) fn doc_get_doctype<'s>(

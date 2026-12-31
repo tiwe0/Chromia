@@ -9,7 +9,8 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::collections::new_html_collection;
 use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, child_element_ids, is_ancestor_or_self, mark_layout_dirty, with_dom, with_dom_mut,
+    HTML_NS, child_element_ids, is_ancestor_or_self, mark_layout_and_maybe_style_dirty,
+    mark_layout_dirty, with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::wrapper::{cache_wrapper, get_cached_wrapper};
 use crate::js_runtime::webidl::dom::{DomNodeState, try_node_id, wrap_node};
@@ -102,12 +103,20 @@ fn replace_single_section(
     prop: &str,
 ) {
     if val.is_null_or_undefined() {
-        let _ = with_dom_mut(scope, |dom| {
-            if let Some(&old) = direct_children_with_tags(dom, table_id, &[tag]).first() {
-                dom.detach(NodeId::from_raw(old));
+        let removed = with_dom_mut(scope, |dom| {
+            let old = direct_children_with_tags(dom, table_id, &[tag])
+                .first()
+                .copied();
+            if let Some(old_id) = old {
+                dom.detach(NodeId::from_raw(old_id));
             }
-        });
-        mark_layout_dirty(scope);
+            old
+        })
+        .flatten();
+        match removed {
+            Some(old_id) => mark_layout_and_maybe_style_dirty(scope, &[], &[old_id], &[]),
+            None => mark_layout_dirty(scope),
+        }
         return;
     }
     if !WebIdlStore::is_instance(scope, val, expected_iface) {
@@ -146,11 +155,13 @@ fn replace_single_section(
         );
         return;
     }
-    let _ = with_dom_mut(scope, |dom| {
-        if let Some(&old) = direct_children_with_tags(dom, table_id, &[tag]).first()
-            && old != new_id
-        {
-            dom.detach(NodeId::from_raw(old));
+    let replaced = with_dom_mut(scope, |dom| {
+        let old = direct_children_with_tags(dom, table_id, &[tag])
+            .first()
+            .copied()
+            .filter(|&o| o != new_id);
+        if let Some(old_id) = old {
+            dom.detach(NodeId::from_raw(old_id));
         }
         dom.detach(NodeId::from_raw(new_id));
         let tbl = NodeId::from_raw(table_id);
@@ -164,8 +175,13 @@ fn replace_single_section(
         } else {
             dom.append_child(tbl, new_nid);
         }
-    });
-    mark_layout_dirty(scope);
+        old
+    })
+    .flatten();
+    match replaced {
+        Some(old_id) => mark_layout_and_maybe_style_dirty(scope, &[], &[old_id], &[new_id]),
+        None => mark_layout_and_maybe_style_dirty(scope, &[], &[], &[new_id]),
+    }
 }
 
 fn table_get_section<'s>(
@@ -232,12 +248,18 @@ fn table_delete_section(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArg
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let _ = with_dom_mut(scope, |dom| {
-        if let Some(&existing) = direct_children_with_tags(dom, id, &[tag]).first() {
-            dom.detach(NodeId::from_raw(existing));
+    let removed = with_dom_mut(scope, |dom| {
+        let existing = direct_children_with_tags(dom, id, &[tag]).first().copied();
+        if let Some(eid) = existing {
+            dom.detach(NodeId::from_raw(eid));
         }
-    });
-    mark_layout_dirty(scope);
+        existing
+    })
+    .flatten();
+    match removed {
+        Some(eid) => mark_layout_and_maybe_style_dirty(scope, &[], &[eid], &[]),
+        None => mark_layout_dirty(scope),
+    }
 }
 
 fn tbl_get_caption<'s>(
@@ -484,7 +506,7 @@ fn tbl_delete_row<'s>(
     let Some(index) = args.get(0).int32_value(scope) else {
         return;
     };
-    let res = with_dom_mut(scope, |dom| -> Result<(), String> {
+    let res = with_dom_mut(scope, |dom| -> Result<u32, String> {
         let rows = collect_table_rows(dom, id);
         let len = rows.len() as i32;
         if index < -1 || index >= len || (index == -1 && rows.is_empty()) {
@@ -498,10 +520,10 @@ fn tbl_delete_row<'s>(
             rows[index as usize]
         };
         dom.detach(NodeId::from_raw(target));
-        Ok(())
+        Ok(target)
     });
     match res {
-        Some(Ok(())) => mark_layout_dirty(scope),
+        Some(Ok(target)) => mark_layout_and_maybe_style_dirty(scope, &[], &[target], &[]),
         Some(Err(msg)) => throw_dom_exception(scope, &msg, "IndexSizeError"),
         None => {}
     }

@@ -23,6 +23,9 @@ use crate::layout::bloom::{
     AncestorFilterTable, AncestorKey, AncestorMask, collect_referenced_attrs,
     extract_required_ancestor_keys,
 };
+use crate::layout::direct_style::{
+    ResolvedTaffyStyle, apply_compiled_action_direct, finalize_direct_borders,
+};
 use crate::layout::resolve::ResolveContext;
 use crate::layout::rules::{
     CascadeRank, CompiledDeclAction, ElementLayoutStyle, LayoutProp, LayoutRule,
@@ -263,6 +266,64 @@ impl CompiledLayoutRuleIndex {
         ctx: &ResolveContext,
         ancestor_mask: AncestorMask,
     ) -> ElementLayoutStyle {
+        let mut out = ElementLayoutStyle::default();
+        let mut border_visible: [Option<bool>; 4] = [None; 4];
+        self.cascade_element(dom, node_id, elem, ancestor_mask, |action| {
+            apply_compiled_action(action, ctx, &mut out, &mut border_visible);
+        });
+
+        // CSS Backgrounds & Borders Level 3 §3.3: initial `border-style` is
+        // `none`, so computed border-width is `0px` unless a visible border
+        // style is active; a visible style with no explicit width uses `3px`.
+        for (visible, border) in border_visible.iter().zip(out.explicit_borders.iter_mut()) {
+            match visible {
+                Some(true) if border.is_none() => *border = Some(3.0),
+                Some(true) => {}
+                Some(false) | None => *border = Some(0.0),
+            }
+        }
+
+        out
+    }
+
+    /// Resolve winning layout declarations for `node_id` directly into a
+    /// stack-allocated [`ResolvedTaffyStyle`] with zero intermediate `HashMap`
+    /// allocations (used on the [`crate::layout::LayoutEngine`] hot path).
+    pub(crate) fn resolve_element_to_taffy(
+        &self,
+        dom: &Dom,
+        node_id: NodeId,
+        elem: &ElementData,
+        ctx: &ResolveContext,
+        ancestor_mask: AncestorMask,
+    ) -> ResolvedTaffyStyle {
+        let mut out = ResolvedTaffyStyle::default();
+        let mut border_visible: [Option<bool>; 4] = [None; 4];
+        let mut explicit_borders: [Option<f32>; 4] = [None; 4];
+        self.cascade_element(dom, node_id, elem, ancestor_mask, |action| {
+            apply_compiled_action_direct(
+                action,
+                ctx,
+                &mut out,
+                &mut border_visible,
+                &mut explicit_borders,
+            );
+        });
+        finalize_direct_borders(&mut out, &border_visible, &explicit_borders);
+        out
+    }
+
+    /// Shared zero-HashMap stack cascade core feeding every winning
+    /// [`CompiledDeclAction`] in ascending `(rank, longhand_priority, prop)`
+    /// order to `apply`.
+    fn cascade_element(
+        &self,
+        dom: &Dom,
+        node_id: NodeId,
+        elem: &ElementData,
+        ancestor_mask: AncestorMask,
+        mut apply: impl FnMut(&CompiledDeclAction),
+    ) {
         let mut winning: [Option<(CascadeRank, CascadeVal<'_>)>; LayoutProp::COUNT] =
             [const { None }; LayoutProp::COUNT];
         let mut style_attr: Option<&str> = None;
@@ -412,26 +473,11 @@ impl CompiledLayoutRuleIndex {
         }
         active[..active_len].sort_unstable_by_key(|&(rank, prio, idx)| (rank, prio, idx));
 
-        let mut out = ElementLayoutStyle::default();
-        let mut border_visible: [Option<bool>; 4] = [None; 4];
         for &(_, _, idx) in &active[..active_len] {
             if let Some((_, val)) = &winning[idx as usize] {
-                apply_compiled_action(val.as_action(), ctx, &mut out, &mut border_visible);
+                apply(val.as_action());
             }
         }
-
-        // CSS Backgrounds & Borders Level 3 §3.3: initial `border-style` is
-        // `none`, so computed border-width is `0px` unless a visible border
-        // style is active; a visible style with no explicit width uses `3px`.
-        for (visible, border) in border_visible.iter().zip(out.explicit_borders.iter_mut()) {
-            match visible {
-                Some(true) if border.is_none() => *border = Some(3.0),
-                Some(true) => {}
-                Some(false) | None => *border = Some(0.0),
-            }
-        }
-
-        out
     }
 }
 

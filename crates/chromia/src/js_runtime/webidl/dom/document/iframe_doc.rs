@@ -7,8 +7,8 @@
 //! wrapper — ZERO `v8::Global` strong roots!
 
 use super::super::arena_ops::{
-    child_element_ids, mark_layout_dirty, subtree_contains_tag, with_dom, with_dom_mut,
-    with_dom_state_mut,
+    child_element_ids, mark_layout_and_maybe_style_dirty, subtree_contains_tag, with_dom,
+    with_dom_mut, with_dom_state_mut,
 };
 use super::super::iframe_realm;
 use super::super::wrapper::{
@@ -330,7 +330,7 @@ pub(crate) fn create_iframe_document_in_current_context<'s>(
     if let Some(win) = cw {
         set_private(scope, doc_obj, PRIV_DOC_DEFAULT_VIEW, win.into());
     }
-    mark_layout_dirty(scope);
+    mark_layout_and_maybe_style_dirty(scope, &[], &[], &[doc_id]);
     Some(doc_obj)
 }
 
@@ -347,12 +347,16 @@ pub(crate) fn set_iframe_document_html(
     if doc_id == NodeId::DOCUMENT.to_raw() || !is_iframe_doc(scope, doc_id) {
         return;
     }
-    let has_nested_iframe = with_dom_mut(scope, |dom| {
-        populate_document_from_html(dom, doc_id, html);
-        subtree_contains_tag(dom, doc_id, "iframe")
+    let has_nested_iframe = with_dom_state_mut(scope, |ds| {
+        let had_style = subtree_contains_tag(&ds.dom, doc_id, "style");
+        populate_document_from_html(&mut ds.dom, doc_id, html);
+        ds.layout_engine.mark_dirty();
+        if had_style || subtree_contains_tag(&ds.dom, doc_id, "style") {
+            ds.bump_style_epoch();
+        }
+        subtree_contains_tag(&ds.dom, doc_id, "iframe")
     })
     .unwrap_or(false);
-    mark_layout_dirty(scope);
     if has_nested_iframe {
         iframe_realm::register_nested_iframe(scope, doc_obj, doc_obj);
     }

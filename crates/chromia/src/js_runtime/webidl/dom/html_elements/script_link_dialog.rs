@@ -9,7 +9,8 @@ use crate::js_runtime::webidl::builder::{
     throw_type_error, to_rust_string, try_get_opt_bool, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
-    child_node_ids, get_attr, has_attr, is_connected, mark_layout_dirty, with_dom, with_dom_mut,
+    child_node_ids, get_attr, has_attr, is_connected, mark_layout_dirty,
+    replace_children_with_text, with_dom,
 };
 use crate::js_runtime::webidl::dom::element_attrs::{
     remove_attribute_internal, set_attribute_internal,
@@ -96,16 +97,7 @@ fn script_set_text<'s>(
     let Some(text) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let _ = with_dom_mut(scope, |dom| {
-        let nid = NodeId::from_raw(id);
-        for c in dom.children(nid) {
-            dom.detach(c);
-        }
-        if !text.is_empty() {
-            let t = dom.create_text(text);
-            dom.append_child(nid, t);
-        }
-    });
+    replace_children_with_text(scope, id, text);
 }
 
 fn script_get_async<'s>(

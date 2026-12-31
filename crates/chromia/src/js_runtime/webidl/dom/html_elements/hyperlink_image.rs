@@ -15,7 +15,7 @@ use crate::js_runtime::webidl::builder::{
     to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, get_attr, mark_layout_dirty, with_dom, with_dom_mut,
+    HTML_NS, get_attr, replace_children_with_text, with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
 use crate::js_runtime::webidl::dom::html_element::computed_bounding_rect;
@@ -471,17 +471,7 @@ fn anchor_set_text<'s>(
     let Some(txt) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let _ = with_dom_mut(scope, |dom| {
-        let nid = NodeId::from_raw(id);
-        for c in dom.children(nid) {
-            dom.detach(c);
-        }
-        if !txt.is_empty() {
-            let t = dom.create_text(txt);
-            dom.append_child(nid, t);
-        }
-    });
-    mark_layout_dirty(scope);
+    replace_children_with_text(scope, id, txt);
 }
 
 fn attach_hyperlink_utils<'s, 'p, 'i>(

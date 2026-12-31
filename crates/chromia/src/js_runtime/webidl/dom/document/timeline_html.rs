@@ -3,7 +3,8 @@
 //! `Element.prototype.{setHTMLUnsafe, getHTML}` (WHATWG HTML §13.3 / Web Animations).
 
 use super::super::arena_ops::{
-    is_in_active_document, mark_layout_dirty, replace_children_with_html, with_dom, with_dom_mut,
+    is_in_active_document, mark_layout_and_maybe_style_dirty, replace_children_with_html, with_dom,
+    with_dom_mut,
 };
 use super::super::node_mutations::notify_subtree_disconnected;
 use super::super::wrapper::{emit_child_list_mo, try_node_id, wrap_node};
@@ -396,7 +397,7 @@ pub(crate) fn el_set_html_unsafe<'s>(
     for &old in &old_kids {
         on_detached_from_doc(scope, old, prev_doc);
     }
-    mark_layout_dirty(scope);
+    mark_layout_and_maybe_style_dirty(scope, &[nid], &old_kids, &new_kids);
     for &old in &old_kids {
         notify_subtree_disconnected(scope, old, was_connected);
     }

@@ -2,8 +2,8 @@
 //! fullscreen, and viewport point queries for native V8 `Document` (Wave 3B).
 
 use super::super::arena_ops::{
-    child_element_ids, mark_layout_dirty, parse_html_fragment_nodes, subtree_contains_tag,
-    with_dom, with_dom_mut, with_dom_state,
+    child_element_ids, mark_layout_and_maybe_style_dirty, parse_html_fragment_nodes,
+    subtree_contains_tag, with_dom, with_dom_mut, with_dom_state,
 };
 use super::super::iframe_realm;
 use super::super::spa_loader;
@@ -244,7 +244,7 @@ fn doc_write_impl(
         (body_id.to_raw(), parsed)
     })
     .unwrap_or((0, Vec::new()));
-    mark_layout_dirty(scope);
+    mark_layout_and_maybe_style_dirty(scope, &[target_parent_id], &[], &new_ids);
 
     if let (Some((script_obj, _, _)), Some(&last_id)) = (&active_script, new_ids.last()) {
         let lid_v = v8::Integer::new_from_unsigned(scope, last_id);

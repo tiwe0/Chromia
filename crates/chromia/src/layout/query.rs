@@ -1,5 +1,8 @@
+#[cfg(test)]
 use crate::css_cascade::ComputedStyle;
+#[cfg(test)]
 use crate::css_values::property::{CssValue, PropertyId};
+#[cfg(test)]
 use crate::css_values::types::display::{BoxSizing, Display};
 use crate::layout::budget_tree::BudgetedLayoutTree;
 use crate::layout::layout_unit::LayoutUnit;
@@ -116,6 +119,7 @@ pub(crate) fn compute_scroll_size(
 /// plus the two CSS initial values that differ from `taffy::Style::default()`
 /// (`display: inline` -> `Block`, `box-sizing: content-box`). Avoids inserting
 /// all ~95 paint/typography CSS initial values per element during layout.
+#[cfg(test)]
 pub(crate) fn resolve_layout_computed(cascaded: HashMap<PropertyId, CssValue>) -> ComputedStyle {
     let mut style = ComputedStyle::new();
     style.set(PropertyId::Display, CssValue::Display(Display::Inline));

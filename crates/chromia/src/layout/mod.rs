@@ -5,6 +5,7 @@
 
 pub(crate) mod bloom;
 mod budget_tree;
+pub(crate) mod direct_style;
 pub mod engine;
 pub mod layout_unit;
 pub mod query;

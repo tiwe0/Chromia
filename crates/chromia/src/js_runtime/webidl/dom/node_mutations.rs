@@ -11,7 +11,8 @@
 
 use super::arena_ops::{
     child_node_ids, clone_node_in_dom, collect_custom_elements, is_ancestor_or_self,
-    is_in_active_document, mark_layout_dirty, subtree_contains_tag, with_dom, with_dom_mut,
+    is_in_active_document, mark_layout_and_maybe_style_dirty, mark_move_dirty,
+    subtree_contains_tag, with_dom, with_dom_mut,
 };
 use super::custom_elements;
 use super::document::iframe_doc::{
@@ -112,9 +113,14 @@ fn require_arena_node_arg(
     None
 }
 
-fn is_valid_container_parent(scope: &v8::PinScope, parent_id: u32) -> bool {
-    with_dom(scope, |dom| {
-        matches!(
+fn validate_parent_and_child(
+    scope: &mut v8::PinScope,
+    parent_id: u32,
+    child_id: u32,
+    method: &str,
+) -> bool {
+    let (valid_parent, valid_child) = with_dom(scope, |dom| {
+        let p = matches!(
             dom.get(NodeId::from_raw(parent_id)).map(|n| &n.data),
             Some(
                 NodeData::Element(_)
@@ -122,28 +128,15 @@ fn is_valid_container_parent(scope: &v8::PinScope, parent_id: u32) -> bool {
                     | NodeData::DocumentFragment
                     | NodeData::ShadowRoot { .. }
             )
-        )
-    })
-    .unwrap_or(false)
-}
-
-fn is_insertable_child(scope: &v8::PinScope, child_id: u32) -> bool {
-    with_dom(scope, |dom| {
-        !matches!(
+        );
+        let c = !matches!(
             dom.get(NodeId::from_raw(child_id)).map(|n| &n.data),
             Some(NodeData::Document | NodeData::ShadowRoot { .. })
-        )
+        );
+        (p, c)
     })
-    .unwrap_or(false)
-}
-
-fn validate_parent_and_child(
-    scope: &mut v8::PinScope,
-    parent_id: u32,
-    child_id: u32,
-    method: &str,
-) -> bool {
-    if !is_valid_container_parent(scope, parent_id) {
+    .unwrap_or((false, false));
+    if !valid_parent {
         throw_dom_exception(
             scope,
             &format!(
@@ -154,7 +147,7 @@ fn validate_parent_and_child(
         );
         return false;
     }
-    if !is_insertable_child(scope, child_id) {
+    if !valid_child {
         throw_dom_exception(
             scope,
             &format!(
@@ -276,7 +269,7 @@ pub(crate) fn insert_node_before<'s>(
                 set_subtree_owner_doc(scope, kid, target_doc);
             }
         }
-        mark_layout_dirty(scope);
+        mark_layout_and_maybe_style_dirty(scope, &[parent_id], &[], &frag_kids);
 
         emit_child_list_mo(scope, child_id, &[], &frag_kids, None, None);
         emit_child_list_mo(scope, parent_id, &frag_kids, &[], prev_sib, next_sib);
@@ -344,7 +337,7 @@ pub(crate) fn insert_node_before<'s>(
     if let Some(td) = target_doc {
         set_subtree_owner_doc(scope, child_id, td);
     }
-    mark_layout_dirty(scope);
+    mark_move_dirty(scope, parent_id, old_parent, &[], &[child_id]);
 
     if let Some(old_pid) = old_parent {
         emit_child_list_mo(scope, old_pid, &[], &[child_id], old_prev, old_next);
@@ -398,7 +391,7 @@ pub(crate) fn remove_child_node<'s>(
 
     let _ = with_dom_mut(scope, |dom| dom.detach(NodeId::from_raw(child_id)));
     on_detached_from_doc(scope, child_id, prev_doc);
-    mark_layout_dirty(scope);
+    mark_layout_and_maybe_style_dirty(scope, &[parent_id], &[child_id], &[]);
 
     notify_subtree_disconnected(scope, child_id, was_connected);
     emit_child_list_mo(scope, parent_id, &[], &[child_id], prev_sib, next_sib);
@@ -513,7 +506,8 @@ pub(crate) fn replace_child_node<'s>(
             set_subtree_owner_doc(scope, aid, target_doc);
         }
     }
-    mark_layout_dirty(scope);
+    let old_new_pid = prev_parent_info.and_then(|(p, _, _, _)| p);
+    mark_move_dirty(scope, parent_id, old_new_pid, &[old_id], &added_ids);
 
     notify_subtree_disconnected(scope, old_id, old_connected);
     let new_was_connected = prev_parent_info.is_some_and(|(_, _, _, c)| c);

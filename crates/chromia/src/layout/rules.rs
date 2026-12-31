@@ -484,7 +484,7 @@ fn compile_border_shorthand(raw: &str, sides_mask: u8) -> CompiledDeclAction {
     }
 }
 
-fn resolve_border_len(l: &Length, ctx: &ResolveContext) -> f32 {
+pub(crate) fn resolve_border_len(l: &Length, ctx: &ResolveContext) -> f32 {
     match l {
         Length::Zero => 0.0,
         _ => resolve_length(l, ctx).max(0.0),

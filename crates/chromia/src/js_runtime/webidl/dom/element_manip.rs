@@ -7,8 +7,9 @@ use deno_core::v8;
 
 use super::arena_ops::{
     HTML_NS, SVG_NS, collect_custom_elements, element_matches_selector, is_in_active_document,
-    is_svg_tag, mark_layout_dirty, parse_html_fragment_nodes, query_selector_in_root,
-    replace_children_with_html, subtree_contains_tag, with_dom, with_dom_mut,
+    is_svg_tag, mark_layout_and_maybe_style_dirty, parse_html_fragment_nodes,
+    query_selector_in_root, replace_children_with_html, subtree_contains_tag, with_dom,
+    with_dom_mut,
 };
 use super::custom_elements;
 use super::document::iframe_doc::{
@@ -113,7 +114,7 @@ pub(super) fn el_set_inner_html<'s>(
     for &old in &old_kids {
         on_detached_from_doc(scope, old, prev_doc);
     }
-    mark_layout_dirty(scope);
+    mark_layout_and_maybe_style_dirty(scope, &[nid], &old_kids, &new_kids);
     for &old in &old_kids {
         notify_subtree_disconnected(scope, old, was_connected);
     }
@@ -185,7 +186,7 @@ pub(super) fn el_set_outer_html<'s>(
     })
     .unwrap_or_default();
     on_detached_from_doc(scope, nid, prev_doc);
-    mark_layout_dirty(scope);
+    mark_layout_and_maybe_style_dirty(scope, &[parent_id], &[nid], &new_kids);
     notify_subtree_disconnected(scope, nid, was_connected);
     emit_child_list_mo(scope, parent_id, &new_kids, &[nid], prev_sib, next_sib);
     notify_html_inserted(scope, &new_kids);
@@ -312,7 +313,7 @@ pub(super) fn el_insert_adjacent_html<'s>(
         parsed
     })
     .unwrap_or_default();
-    mark_layout_dirty(scope);
+    mark_layout_and_maybe_style_dirty(scope, &[target_id], &[], &new_kids);
     emit_child_list_mo(scope, target_id, &new_kids, &[], prev_sib, next_sib);
     notify_html_inserted(scope, &new_kids);
 }

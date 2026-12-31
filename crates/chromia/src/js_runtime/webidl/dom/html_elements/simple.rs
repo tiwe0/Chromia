@@ -9,7 +9,7 @@
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{InterfaceBuilder, ReflectAttr, to_rust_string, v8_str};
 use crate::js_runtime::webidl::collections::new_html_collection;
-use crate::js_runtime::webidl::dom::arena_ops::{mark_layout_dirty, with_dom, with_dom_mut};
+use crate::js_runtime::webidl::dom::arena_ops::{replace_children_with_text, with_dom};
 use crate::js_runtime::webidl::dom::{try_node_id, wrap_node};
 use crate::js_runtime::webidl::store::InterfaceId;
 use deno_core::v8;
@@ -249,17 +249,7 @@ fn title_set_text<'s>(
     let Some(text) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let _ = with_dom_mut(scope, |dom| {
-        let nid = NodeId::from_raw(id);
-        for child in dom.children(nid) {
-            dom.detach(child);
-        }
-        if !text.is_empty() {
-            let t = dom.create_text(text);
-            dom.append_child(nid, t);
-        }
-    });
-    mark_layout_dirty(scope);
+    replace_children_with_text(scope, id, text);
 }
 
 fn track_get_ready_state<'s>(

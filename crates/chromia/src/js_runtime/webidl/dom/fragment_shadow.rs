@@ -2,8 +2,9 @@
 //! and `ShadowRoot` (`[Exposed=Window]`).
 
 use super::arena_ops::{
-    child_element_ids, find_element_by_id_in_root, is_in_active_document, mark_layout_dirty,
-    query_selector_in_root, replace_children_with_html, with_dom, with_dom_mut,
+    child_element_ids, find_element_by_id_in_root, is_in_active_document,
+    mark_layout_and_maybe_style_dirty, query_selector_in_root, replace_children_with_html,
+    with_dom, with_dom_mut,
 };
 use super::node_mutations::{
     child_node_after, child_node_before, child_node_remove, child_node_replace_with,
@@ -511,7 +512,7 @@ fn sr_set_inner_html<'s>(
     let was_conn = with_dom(scope, |dom| is_in_active_document(dom, id)).unwrap_or(false);
     let (old_kids, new_kids) =
         with_dom_mut(scope, |dom| replace_children_with_html(dom, id, &html)).unwrap_or_default();
-    mark_layout_dirty(scope);
+    mark_layout_and_maybe_style_dirty(scope, &[id], &old_kids, &new_kids);
     for &cid in &old_kids {
         notify_subtree_disconnected(scope, cid, was_conn);
     }

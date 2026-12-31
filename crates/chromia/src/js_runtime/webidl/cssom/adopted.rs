@@ -27,6 +27,7 @@ fn mark_layout_dirty(scope: &mut v8::PinScope) {
     let op_state_rc = JsRuntime::op_state_from(scope);
     let mut op_state = op_state_rc.borrow_mut();
     if let Some(ds) = op_state.try_borrow_mut::<DomState>() {
+        ds.bump_style_epoch();
         ds.layout_engine.mark_dirty();
     }
 }
@@ -191,6 +192,7 @@ pub(super) fn reset_adopted_stylesheets(scope: &mut v8::PinScope) {
         && let Ok(doc_obj) = v8::Local::<v8::Object>::try_from(doc_val)
     {
         delete_private(scope, doc_obj, PRIV_DOC_ADOPTED_SHEETS);
+        mark_layout_dirty(scope);
     }
 }
 

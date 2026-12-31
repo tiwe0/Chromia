@@ -8,8 +8,8 @@
 //! to `attr::{is_attr, attr_node_name, read_attr_value, write_attr_value}`.
 
 use super::arena_ops::{
-    child_node_ids, is_connected, is_in_active_document, mark_layout_dirty, node_name, node_type,
-    with_dom, with_dom_mut, with_dom_state,
+    child_node_ids, is_connected, is_in_active_document, mark_layout_and_maybe_style_dirty,
+    node_name, node_type, with_dom, with_dom_mut, with_dom_state,
 };
 use super::attr::{
     attr_node_name, clone_attr_state, is_attr, new_detached_attr, read_attr_value, write_attr_value,
@@ -70,7 +70,7 @@ pub(crate) fn set_char_data_in_place(
     })
     .flatten();
     if let Some(old_val) = old_opt {
-        mark_layout_dirty(scope);
+        mark_layout_and_maybe_style_dirty(scope, &[node_id], &[], &[]);
         if has_active_mutation_observers(scope) {
             notify_mutation_direct(
                 scope,
@@ -448,7 +448,7 @@ fn node_set_text_content<'s>(
                 (olds, added)
             })
             .unwrap_or_default();
-            mark_layout_dirty(scope);
+            mark_layout_and_maybe_style_dirty(scope, &[id], &old_kids, &[]);
             for &cid in &old_kids {
                 notify_subtree_disconnected(scope, cid, was_conn);
             }

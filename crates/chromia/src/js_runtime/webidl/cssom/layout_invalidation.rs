@@ -193,6 +193,7 @@ fn is_intrinsic_layout_attr(attr_lower: &str, tag_lower: &str) -> bool {
     }
     match attr_lower {
         "media" => matches!(tag_lower, "style" | "link" | "source"),
+        "disabled" | "type" => tag_lower == "style",
         "href" => matches!(tag_lower, "link" | "use" | "image"),
         "src" => matches!(tag_lower, "img" | "iframe" | "video" | "canvas"),
         _ => false,
@@ -203,7 +204,8 @@ fn is_intrinsic_layout_attr(attr_lower: &str, tag_lower: &str) -> bool {
 /// attribute actually changed on a connected element AND can affect layout
 /// (layout-affecting inline `style` delta, intrinsic HTML/SVG layout attribute,
 /// or an attribute referenced by a layout-affecting CSS selector in the
-/// element's document).
+/// element's document). Also bumps `DomState::style_epoch` when a `<style>`
+/// element's `media`, `disabled`, or `type` attribute mutates.
 pub(crate) fn maybe_mark_layout_dirty_for_attr(
     scope: &v8::PinScope,
     node_id: u32,
@@ -232,6 +234,9 @@ pub(crate) fn maybe_mark_layout_dirty_for_attr(
             .and_then(|n| n.as_element())
             .map(|e| e.name.local.to_ascii_lowercase())
             .unwrap_or_default();
+        if tag_lower == "style" && matches!(attr_lower, "media" | "disabled" | "type") {
+            ds.bump_style_epoch();
+        }
         is_intrinsic_layout_attr(attr_lower, &tag_lower)
             || ds.attr_affects_layout(root_doc, attr_lower)
     };
