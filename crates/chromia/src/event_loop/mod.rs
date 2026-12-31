@@ -345,7 +345,21 @@ impl BrowserEventLoop {
             } else {
                 None
             };
+            let hp_en = crate::perf_profile::ops_enabled();
+            let _hp_tick =
+                crate::perf_profile::scope(crate::perf_profile::OpKind::RunEventLoopTick);
+            let hp_tc0 = if hp_en {
+                crate::perf_profile::thread_cpu_us()
+            } else {
+                0
+            };
             let result = tokio::time::timeout(tick_timeout, self.runtime.run_event_loop()).await;
+            if hp_en {
+                crate::perf_profile::record_el_cpu_us(
+                    crate::perf_profile::thread_cpu_us().saturating_sub(hp_tc0),
+                );
+            }
+            drop(_hp_tick);
 
             // Capture pending-task snapshot AFTER the tick (so the row
             // reflects what's still in-flight). Skipped when profiling

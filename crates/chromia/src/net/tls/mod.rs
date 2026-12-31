@@ -625,9 +625,22 @@ pub async fn connect_tls(
     let config = configure_connection(connector, profile, domain)?;
     let sni_domain = domain.trim_start_matches('[').trim_end_matches(']');
 
-    tokio_boring2::connect(config, sni_domain, stream)
+    let tls_t0 = crate::perf_profile::ops_enabled().then(std::time::Instant::now);
+    let tls_stream = tokio_boring2::connect(config, sni_domain, stream)
         .await
-        .map_err(|e| NetError::Tls(format!("TLS handshake failed: {e}")))
+        .map_err(|e| NetError::Tls(format!("TLS handshake failed: {e}")))?;
+    if let Some(t0) = tls_t0 {
+        let alpn = negotiated_alpn(&tls_stream)
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_else(|| "none".to_string());
+        crate::perf_profile::record_net_connect(
+            domain,
+            "tls",
+            t0.elapsed().as_micros() as u64,
+            format!("alpn={alpn}"),
+        );
+    }
+    Ok(tls_stream)
 }
 
 /// Returns the negotiated ALPN protocol from a TLS stream, if any.

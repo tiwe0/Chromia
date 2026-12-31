@@ -57,6 +57,7 @@ impl QuicClient {
 
     /// Connect to a server via QUIC.
     pub async fn connect(&self, host: &str, port: u16) -> Result<quinn::Connection, NetError> {
+        let q_t0 = crate::perf_profile::ops_enabled().then(std::time::Instant::now);
         let addr = format!("{}:{}", host, port)
             .to_socket_addrs()
             .map_err(|e| NetError::Quic(format!("DNS resolve {}: {}", host, e)))?
@@ -70,6 +71,14 @@ impl QuicClient {
             .await
             .map_err(|e| NetError::Quic(e.to_string()))?;
 
+        if let Some(t0) = q_t0 {
+            crate::perf_profile::record_net_connect(
+                host,
+                "h3_quic",
+                t0.elapsed().as_micros() as u64,
+                format!("port={port}"),
+            );
+        }
         Ok(connection)
     }
 

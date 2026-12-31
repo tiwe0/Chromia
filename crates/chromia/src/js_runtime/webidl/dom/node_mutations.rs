@@ -36,6 +36,7 @@ pub(crate) fn notify_subtree_inserted(
     inserted_ids: &[u32],
     sync_scripts: bool,
 ) {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::DomNotifyInserted);
     for &id in inserted_ids {
         let info = with_dom(scope, |dom| {
             if !is_in_active_document(dom, id) {
@@ -192,6 +193,7 @@ pub(crate) fn insert_node_before<'s>(
     ref_node_val: Option<v8::Local<'s, v8::Value>>,
     method: &str,
 ) -> Option<v8::Local<'s, v8::Value>> {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::DomTreeMut);
     let child_id = require_arena_node_arg(scope, new_child_val, method, 1)?;
     if !validate_parent_and_child(scope, parent_id, child_id, method) {
         return None;

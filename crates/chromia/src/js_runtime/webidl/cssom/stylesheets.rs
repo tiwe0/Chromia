@@ -102,6 +102,7 @@ fn ensure_sheet_rule_list<'s>(
     sheet_obj: v8::Local<'s, v8::Object>,
     rc: &Rc<RefCell<StyleSheetState>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::CssomEnsureRuleList);
     let list = if let Some(existing) = get_private(scope, sheet_obj, PRIV_SHEET_RULES) {
         if let Ok(obj) = v8::Local::<v8::Object>::try_from(existing) {
             obj
@@ -145,6 +146,7 @@ fn sync_back_if_doc_sheet(
     list: v8::Local<v8::Object>,
     rc: &Rc<RefCell<StyleSheetState>>,
 ) {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::CssomSyncBackDocSheet);
     let doc_idx = rc.borrow().doc_index;
     if let Some(idx) = doc_idx {
         let serialized = serialize_rule_list(scope, list);
@@ -419,6 +421,7 @@ fn css_sheet_insert_rule<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::CssomInsertRule);
     let this = args.this();
     let Some(rc) = require_css_sheet_rc(scope, this) else {
         return;
@@ -483,6 +486,7 @@ fn css_sheet_add_rule<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::CssomInsertRule);
     let this = args.this();
     let Some(rc) = require_css_sheet_rc(scope, this) else {
         return;

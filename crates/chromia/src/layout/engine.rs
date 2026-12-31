@@ -235,19 +235,22 @@ impl LayoutEngine {
                 .len()
                 .saturating_add(self.dirty_children.len())
                 <= 256
-            && self.apply_incremental_updates(dom, root_doc, &ctx, rule_index, quirks_mode)
         {
-            if let Some(root_id) = self.root_taffy {
-                self.tree.compute_layout_incremental(root_id, avail);
+            let _hp_inc = crate::perf_profile::scope(crate::perf_profile::OpKind::LayoutIncr);
+            if self.apply_incremental_updates(dom, root_doc, &ctx, rule_index, quirks_mode) {
+                if let Some(root_id) = self.root_taffy {
+                    self.tree.compute_layout_incremental(root_id, avail);
+                }
+                self.dirty = false;
+                self.dirty_full = false;
+                self.dirty_style.clear();
+                self.dirty_children.clear();
+                self.incremental_passes = self.incremental_passes.saturating_add(1);
+                return;
             }
-            self.dirty = false;
-            self.dirty_full = false;
-            self.dirty_style.clear();
-            self.dirty_children.clear();
-            self.incremental_passes = self.incremental_passes.saturating_add(1);
-            return;
         }
 
+        let _hp_full = crate::perf_profile::scope(crate::perf_profile::OpKind::LayoutFull);
         // Clear previous tree while reusing dense buffer capacities.
         self.tree = BudgetedLayoutTree::new();
         let prev_len = self.dom_to_taffy.len();

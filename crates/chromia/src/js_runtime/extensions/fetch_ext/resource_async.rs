@@ -245,6 +245,7 @@ pub async fn op_fetch_resource_async(
     #[string] kind: String,
     #[string] nonce: String,
 ) -> ResourceFetchResult {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::OpFetchResourceAsync);
     let tab_id = tab_id_from_op_state(&state.borrow());
     let res_kind = ResourceKind::from_str(&kind);
     let trimmed_nonce = nonce.trim();

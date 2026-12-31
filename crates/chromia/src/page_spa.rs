@@ -483,6 +483,12 @@ impl Page {
         }
 
         let t0 = Instant::now();
+        let prof = crate::perf_profile::is_enabled();
+        let mut _p_spa = crate::perf_profile::PhaseGuard::start("wait_for_spa");
+        let mut spa_ticks = 0u64;
+        let mut spa_drain_us = 0u64;
+        let mut spa_sleep_us = 0u64;
+        let mut spa_check_us = 0u64;
         let max_inflight = opts.network_idle_max_inflight.unwrap_or(0);
         let mut watcher = (!budget.is_zero()).then(|| {
             V8DeadlineWatcher::new(self.event_loop.runtime_mut().isolate_handle(), budget)
@@ -504,6 +510,7 @@ impl Page {
                 idle_since = None;
             }
 
+            let chk_t0 = prof.then(Instant::now);
             let selector_ok = match opts.wait_for_selector.as_deref() {
                 Some(sel) => check_selector_ready(&mut self.event_loop, sel),
                 None => true,
@@ -512,6 +519,9 @@ impl Page {
                 Some(expr) => check_function_ready(&mut self.event_loop, expr),
                 None => true,
             };
+            if let Some(t) = chk_t0 {
+                spa_check_us += t.elapsed().as_micros() as u64;
+            }
             let net_ok = match opts.wait_for_network_idle_ms {
                 Some(idle_ms) => idle_since
                     .is_some_and(|since| since.elapsed() >= Duration::from_millis(idle_ms)),
@@ -577,24 +587,32 @@ impl Page {
             }
 
             let tick_t0 = Instant::now();
+            spa_ticks += 1;
             let step = Duration::from_millis(50).min(rem);
             if let Err(e) = self.event_loop.run_until_idle(step).await {
                 tracing::debug!(error = %e, "SPA wait event loop error");
                 #[cfg(feature = "debug")]
                 crate::page_diagnostics::record_script_error(&mut self.event_loop, "spa_wait", &e);
             }
+            let tick_elapsed = tick_t0.elapsed();
+            if prof {
+                spa_drain_us += tick_elapsed.as_micros() as u64;
+            }
 
             // Always yield back to Tokio's `LocalSet` scheduler on every tick so
             // sibling `select!` cancellation arms (`shutdown`, `reply.closed()`,
             // timeout) are never starved even under CPU contention, and pace
             // idle ticks to avoid busy-spinning when no JS timers are active.
-            let tick_elapsed = tick_t0.elapsed();
             let rem_after = budget.saturating_sub(t0.elapsed());
             if tick_elapsed < Duration::from_millis(20) && !rem_after.is_zero() {
                 let pause = Duration::from_millis(20)
                     .saturating_sub(tick_elapsed)
                     .min(rem_after);
+                let sl_t0 = prof.then(Instant::now);
                 tokio::time::sleep(pause).await;
+                if let Some(t) = sl_t0 {
+                    spa_sleep_us += t.elapsed().as_micros() as u64;
+                }
             } else {
                 tokio::task::yield_now().await;
             }
@@ -609,6 +627,19 @@ impl Page {
             self.event_loop.runtime_mut().set_js_terminated(true);
         }
         self.event_loop.runtime_mut().cancel_terminate_execution();
+        _p_spa.set_detail_with(|| {
+            format!(
+                "ticks={spa_ticks} drain={:.1}ms sleep={:.1}ms check={:.1}ms",
+                spa_drain_us as f64 / 1000.0,
+                spa_sleep_us as f64 / 1000.0,
+                spa_check_us as f64 / 1000.0
+            )
+        });
+        drop(_p_spa);
+        self.event_loop
+            .runtime_mut()
+            .flush_cpu_profile("spa_wait_done", false);
+        crate::perf_profile::dump("spa_wait_done");
         outcome
     }
 }

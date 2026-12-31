@@ -34,14 +34,20 @@ fn fire_listeners_on(
     event_state: &Rc<RefCell<EventState>>,
     event_type: &str,
     capture_filter: Option<bool>,
+    js_listener_us: &mut u64,
 ) {
+    let prof = crate::perf_profile::ops_enabled();
     if capture_filter != Some(true) && !event_state.borrow().stop_immediate_propagation {
         let on_name = format!("on{event_type}");
         if let Some(handler_val) = get_prop(scope, target, &on_name)
             && let Ok(handler_fn) = v8::Local::<v8::Function>::try_from(handler_val)
         {
             v8::tc_scope!(let tc, scope);
+            let t0 = prof.then(std::time::Instant::now);
             let res = handler_fn.call(tc, target.into(), &[event_obj.into()]);
+            if let Some(t) = t0 {
+                *js_listener_us += t.elapsed().as_micros() as u64;
+            }
             if tc.has_caught() {
                 if let Some(exc) = tc.exception() {
                     report_listener_exception(tc, exc);
@@ -74,7 +80,11 @@ fn fire_listeners_on(
         }
         if let Ok(cb_fn) = v8::Local::<v8::Function>::try_from(cb_obj) {
             v8::tc_scope!(let tc, scope);
+            let t0 = prof.then(std::time::Instant::now);
             let _ = cb_fn.call(tc, target.into(), &[event_obj.into()]);
+            if let Some(t) = t0 {
+                *js_listener_us += t.elapsed().as_micros() as u64;
+            }
             if tc.has_caught()
                 && let Some(exc) = tc.exception()
             {
@@ -84,7 +94,11 @@ fn fire_listeners_on(
             && let Ok(he_fn) = v8::Local::<v8::Function>::try_from(he_val)
         {
             v8::tc_scope!(let tc, scope);
+            let t0 = prof.then(std::time::Instant::now);
             let _ = he_fn.call(tc, cb_obj.into(), &[event_obj.into()]);
+            if let Some(t) = t0 {
+                *js_listener_us += t.elapsed().as_micros() as u64;
+            }
             if tc.has_caught()
                 && let Some(exc) = tc.exception()
             {
@@ -101,6 +115,9 @@ pub fn dispatch_event_on(
     target: v8::Local<v8::Object>,
     event_obj: v8::Local<v8::Object>,
 ) -> Option<bool> {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::DomDispatchEvent);
+    let ev_t0 = crate::perf_profile::ops_enabled().then(std::time::Instant::now);
+    let mut js_listener_us = 0u64;
     let Some(ev_state) =
         WebIdlStore::clone_rc::<EventState>(scope, event_obj.into(), InterfaceId::Event)
     else {
@@ -162,14 +179,30 @@ pub fn dispatch_event_on(
             }
             set_private(scope, event_obj, PRIV_EV_CURRENT_TARGET, node.into());
             ev_state.borrow_mut().event_phase = 1;
-            fire_listeners_on(scope, node, event_obj, &ev_state, &event_type, Some(true));
+            fire_listeners_on(
+                scope,
+                node,
+                event_obj,
+                &ev_state,
+                &event_type,
+                Some(true),
+                &mut js_listener_us,
+            );
         }
     }
 
     if !ev_state.borrow().stop_propagation {
         set_private(scope, event_obj, PRIV_EV_CURRENT_TARGET, target.into());
         ev_state.borrow_mut().event_phase = 2;
-        fire_listeners_on(scope, target, event_obj, &ev_state, &event_type, None);
+        fire_listeners_on(
+            scope,
+            target,
+            event_obj,
+            &ev_state,
+            &event_type,
+            None,
+            &mut js_listener_us,
+        );
     }
 
     if bubbles && path_locals.len() > 1 {
@@ -179,7 +212,15 @@ pub fn dispatch_event_on(
             }
             set_private(scope, event_obj, PRIV_EV_CURRENT_TARGET, node.into());
             ev_state.borrow_mut().event_phase = 3;
-            fire_listeners_on(scope, node, event_obj, &ev_state, &event_type, Some(false));
+            fire_listeners_on(
+                scope,
+                node,
+                event_obj,
+                &ev_state,
+                &event_type,
+                Some(false),
+                &mut js_listener_us,
+            );
         }
     }
 
@@ -213,6 +254,13 @@ pub fn dispatch_event_on(
                 crate::js_runtime::internal_state::push_script_error(scope, trimmed);
             }
         }
+    }
+    if let Some(t0) = ev_t0 {
+        crate::perf_profile::record_event_dispatch(
+            &event_type,
+            t0.elapsed().as_micros() as u64,
+            js_listener_us,
+        );
     }
     Some(not_canceled)
 }

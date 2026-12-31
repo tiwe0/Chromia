@@ -181,6 +181,7 @@ impl DomState {
     }
 
     pub fn update_cached_rules(&mut self) {
+        let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::InitUpdateCachedRules);
         self.reconcile_initial_style_nodes();
         self.bump_style_epoch();
         self.cached_rules.clear();
@@ -196,6 +197,11 @@ impl DomState {
     /// Append a dynamically loaded stylesheet (e.g. `<link rel="stylesheet">`)
     /// to the main document, invalidating cached CSS rules and layout.
     pub(crate) fn add_stylesheet(&mut self, css: String) {
+        let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::DynStylesheetAdd);
+        crate::perf_profile::record_op_bytes(
+            crate::perf_profile::OpKind::DynStylesheetAdd,
+            css.len() as u64,
+        );
         self.stylesheets.push(css);
         self.bump_style_epoch();
         self.cached_rules.clear();
@@ -236,6 +242,7 @@ impl DomState {
             && *cached_epoch == epoch
             && *cached_sig == media_sig
         {
+            crate::perf_profile::record_op_hit(crate::perf_profile::OpKind::EnsureDocRulesHit);
             return;
         }
         let dyn_styles = self.dynamic_doc_style_elements(root_doc);
@@ -271,10 +278,24 @@ impl DomState {
             return;
         }
         let mut rules = Vec::new();
-        for css_text in &active_sources {
-            parse_css_rules_into(css_text, media_env, &mut rules);
+        {
+            let _hp =
+                crate::perf_profile::scope(crate::perf_profile::OpKind::EnsureDocRulesParseCss);
+            let mut css_bytes = 0u64;
+            for css_text in &active_sources {
+                css_bytes += css_text.len() as u64;
+                parse_css_rules_into(css_text, media_env, &mut rules);
+            }
+            crate::perf_profile::record_op_bytes(
+                crate::perf_profile::OpKind::EnsureDocRulesParseCss,
+                css_bytes,
+            );
         }
-        let compiled_index = Arc::new(CompiledLayoutRuleIndex::from_cached_rules(&rules));
+        let compiled_index = {
+            let _hp =
+                crate::perf_profile::scope(crate::perf_profile::OpKind::EnsureDocRulesCompileIdx);
+            Arc::new(CompiledLayoutRuleIndex::from_cached_rules(&rules))
+        };
         self.rules_version_seq = self.rules_version_seq.wrapping_add(1).max(1);
         let ver = self.rules_version_seq;
         let owned_sources: Vec<String> = active_sources.into_iter().map(str::to_string).collect();

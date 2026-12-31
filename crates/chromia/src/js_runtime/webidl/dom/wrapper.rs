@@ -292,8 +292,10 @@ pub fn wrap_node<'s>(
     // cross-realm calls (e.g. a moved iframe element reading `.ownerDocument`
     // inside `child_ctx`) return the canonical main `window.document` wrapper.
     if let Some(existing) = get_cached_wrapper(scope, node_id) {
+        crate::perf_profile::record_op_hit(crate::perf_profile::OpKind::V8WrapNodeHit);
         return Some(existing);
     }
+    let _hp_miss = crate::perf_profile::scope(crate::perf_profile::OpKind::V8WrapNodeMiss);
     if node_id == NodeId::DOCUMENT.to_raw() {
         return get_or_create_document(scope);
     }

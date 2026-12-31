@@ -186,12 +186,18 @@ pub(super) fn parse_rules_from_css<'s>(
     parent_sheet: Option<v8::Local<v8::Object>>,
     parent_rule: Option<v8::Local<v8::Object>>,
 ) -> Vec<v8::Local<'s, v8::Value>> {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::CssomParseRules);
+    crate::perf_profile::record_op_bytes(
+        crate::perf_profile::OpKind::CssomParseRules,
+        css_text.len() as u64,
+    );
     let (sheet, _errors) = crate::css_parser::parse_stylesheet(css_text);
     parse_rule_slice(scope, &sheet.rules, parent_sheet, parent_rule, 0)
 }
 
 /// Serialize all rules currently inside a `CSSRuleList` back to CSS text.
 pub(super) fn serialize_rule_list(scope: &mut v8::PinScope, list: v8::Local<v8::Object>) -> String {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::CssomSerializeRuleList);
     let arr = get_rule_list_array(scope, list);
     let len = arr.length();
     let mut parts = Vec::with_capacity(len as usize);
@@ -205,7 +211,12 @@ pub(super) fn serialize_rule_list(scope: &mut v8::PinScope, list: v8::Local<v8::
             }
         }
     }
-    parts.join("\n")
+    let out = parts.join("\n");
+    crate::perf_profile::record_op_bytes(
+        crate::perf_profile::OpKind::CssomSerializeRuleList,
+        out.len() as u64,
+    );
+    out
 }
 
 /// Insert a single parsed CSS rule into `list` at `index`, validating bounds

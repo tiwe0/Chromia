@@ -129,6 +129,7 @@ struct DispatchPayload<'s> {
 /// Dispatch a mutation record to all matching live observers. Holds ZERO
 /// `RefCell` borrows across V8/JS execution.
 fn dispatch_mutation_record<'s>(scope: &mut v8::PinScope<'s, '_>, p: DispatchPayload<'s>) {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::MutationObserverNotify);
     let target_hash = v8::Local::<v8::Object>::try_from(p.target_val)
         .ok()
         .map(|o| o.get_identity_hash().get());

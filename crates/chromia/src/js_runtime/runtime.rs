@@ -332,6 +332,7 @@ pub fn create_runtime_with_signals(
         // separately on `cross_origin_isolated`.
         shared_array_buffer_store: Some(SharedArrayBufferStore::default()),
         module_loader,
+        inspector: crate::perf_profile::cpu_enabled(),
         ..Default::default()
     });
 

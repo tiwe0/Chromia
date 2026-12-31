@@ -279,6 +279,7 @@ pub async fn op_fetch(
     #[serde] headers: HashMap<String, String>,
     #[string] body: String,
 ) -> Result<FetchResponse, deno_error::JsErrorBox> {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::OpFetch);
     let tab_id = tab_id_from_op_state(&state.borrow());
     // CSP `connect-src` enforcement — `window.fetch()` and XHR both
     // route through this op. Real Chrome blocks fetches that violate
@@ -587,6 +588,7 @@ pub fn op_net_fetch_sync(
     #[string] url: String,
     #[string] referer: String,
 ) -> String {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::OpNetFetchSync);
     let tab_id = tab_id_from_op_state(state);
     // Decode inline `data:` scripts directly without consuming the per-page
     // sync-fetch budget or spawning an HTTP thread, while enforcing CSP

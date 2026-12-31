@@ -12,16 +12,15 @@ pub mod state;
 pub mod utils;
 pub mod webidl;
 
-use crate::dom::Dom;
-use crate::stealth::StealthProfile;
-use deno_core::JsRuntime;
-use deno_core::v8;
+use crate::{dom::Dom, stealth::StealthProfile};
+use deno_core::{JsRuntime, v8};
 use extensions::nav_ext::NavSignal;
 use runtime::{BrowserRuntimeOptions, create_runtime_with_signals};
 use state::{ConsoleMessage, DomState};
 
 /// A V8 JavaScript runtime with browser DOM bindings.
 pub struct BrowserJsRuntime {
+    cpu_profiler: Option<crate::perf_profile_cpu::V8CpuProfilerHandle>,
     inner: JsRuntime,
     /// Per-runtime navigation-pending signal. JS sets it via
     /// `op_set_pending_nav` whenever `__pendingNavigation` is assigned. The
@@ -35,6 +34,10 @@ pub struct BrowserJsRuntime {
 
 impl Drop for BrowserJsRuntime {
     fn drop(&mut self) {
+        if let Some(prof) = self.cpu_profiler.take() {
+            let _enter = IsolateEnterGuard::enter(self.inner.v8_isolate());
+            drop(prof);
+        }
         webidl::dispose_isolate_weak_slots(self.inner.v8_isolate());
         runtime::unregister_thread_isolate(self.isolate_seq);
     }
@@ -102,12 +105,20 @@ impl BrowserJsRuntime {
         if options.startup_snapshot.is_none() && snapshot::should_use_snapshot() {
             options.startup_snapshot = Some(snapshot::get_snapshot());
         }
-        let (inner, nav_signal) = create_runtime_with_signals(dom, options);
-        let isolate_seq = runtime::register_thread_isolate();
+        let (mut inner, nav_signal) = create_runtime_with_signals(dom, options);
         Self {
+            cpu_profiler: crate::perf_profile_cpu::V8CpuProfilerHandle::start(&mut inner),
             inner,
             nav_signal,
-            isolate_seq,
+            isolate_seq: runtime::register_thread_isolate(),
+        }
+    }
+
+    pub(crate) fn flush_cpu_profile(&mut self, stage: &str, keep_running: bool) {
+        if let Some(mut prof) = self.cpu_profiler.take() {
+            let _enter = IsolateEnterGuard::enter(self.inner.v8_isolate());
+            prof.flush_and_dump(stage, keep_running);
+            self.cpu_profiler = keep_running.then_some(prof);
         }
     }
 

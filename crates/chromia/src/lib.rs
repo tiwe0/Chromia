@@ -15,6 +15,8 @@ pub mod html_parser;
 pub mod js_runtime;
 pub mod layout;
 pub mod net;
+pub(crate) mod perf_profile;
+pub(crate) mod perf_profile_cpu;
 pub mod profile_store;
 pub mod protocol;
 pub mod stealth;
@@ -27,6 +29,7 @@ pub mod csp_collector;
 mod dom_text;
 pub mod iframe;
 mod page;
+mod page_build_helpers;
 #[cfg(feature = "debug")]
 pub mod page_diagnostics;
 pub mod page_eval;

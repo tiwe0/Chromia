@@ -76,6 +76,7 @@ pub(crate) fn set_attribute_internal(
     name: &str,
     value: String,
 ) {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::DomSetAttr);
     let norm = name.to_ascii_lowercase();
     let old = with_dom_mut(scope, |dom| {
         set_attr(dom, node_id, &norm, None, value.clone())

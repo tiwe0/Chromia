@@ -299,6 +299,7 @@ pub(super) fn read_inline_decls(scope: &mut v8::PinScope, node_id: i32) -> DeclL
 /// custom property, or a CSS `[style]` selector) actually changed on a
 /// connected element.
 pub(super) fn write_inline_decls(scope: &mut v8::PinScope, node_id: i32, decls: &DeclList) {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::WriteInlineDecls);
     if node_id < 0 {
         return;
     }
@@ -532,6 +533,7 @@ pub(super) fn compute_single_style(
     raw_property: &str,
     pseudo: &ComputedPseudo,
 ) -> String {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::GetComputedStyle);
     let target_pseudo = match pseudo {
         ComputedPseudo::Invalid => return String::new(),
         ComputedPseudo::None => None,

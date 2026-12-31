@@ -450,6 +450,7 @@ pub(crate) fn query_selector_in_root(
     selector_str: &str,
     first_only: bool,
 ) -> Result<Vec<u32>, String> {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::QuerySelector);
     let selectors = parse_selector_list(selector_str).map_err(|e| format!("{e:?}"))?;
     let root_nid = NodeId::from_raw(root_id);
     let scope_mode = match dom.get(root_nid).map(|n| &n.data) {
@@ -478,6 +479,7 @@ pub(crate) fn element_matches_selector(
     el_id: u32,
     selector_str: &str,
 ) -> Result<bool, String> {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::ElementMatches);
     let selectors = parse_selector_list(selector_str).map_err(|e| format!("{e:?}"))?;
     let nid = NodeId::from_raw(el_id);
     let Some(el) = DomElement::with_scope_mode(dom, nid, ScopeMode::Element(nid)) else {
@@ -532,6 +534,11 @@ pub(crate) fn find_element_by_id_in_root(dom: &Dom, root_id: u32, target: &str) 
 /// Parse `html` as an HTML fragment and return the newly allocated top-level
 /// child `NodeId`s merged into `dom` (detached — caller inserts them where needed).
 pub(crate) fn parse_html_fragment_nodes(dom: &mut Dom, html: &str) -> Vec<u32> {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::DomInnerHtml);
+    crate::perf_profile::record_op_bytes(
+        crate::perf_profile::OpKind::DomInnerHtml,
+        html.len() as u64,
+    );
     let fragment_dom = crate::html_parser::parse_html(&format!("<body>{html}</body>"));
     let body = fragment_dom
         .get_elements_by_tag_name(NodeId::DOCUMENT, "body")

@@ -425,6 +425,7 @@ fn timer_fire_cb<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::TimerFireCb);
     let Ok(payload) = v8::Local::<v8::Array>::try_from(args.data()) else {
         return;
     };

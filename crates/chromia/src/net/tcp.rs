@@ -96,7 +96,8 @@ pub async fn connect_via_proxy(
     proxy: Option<&crate::net::proxy::ProxyConfig>,
 ) -> Result<TcpStream, NetError> {
     if let Some(proxy) = proxy {
-        return tokio::time::timeout(
+        let p_t0 = crate::perf_profile::ops_enabled().then(Instant::now);
+        let res = tokio::time::timeout(
             timeout,
             crate::net::proxy::connect(host, port, timeout, dns_cache, proxy),
         )
@@ -107,6 +108,15 @@ pub async fn connect_via_proxy(
                 timeout.as_secs()
             ))
         })?;
+        if let Some(t0) = p_t0 {
+            crate::perf_profile::record_net_connect(
+                host,
+                "proxy",
+                t0.elapsed().as_micros() as u64,
+                format!("ok={} port={port}", res.is_ok()),
+            );
+        }
+        return res;
     }
     connect_with_cache(host, port, timeout, dns_cache).await
 }
@@ -118,6 +128,8 @@ pub async fn connect_with_cache(
     timeout: Duration,
     dns_cache: Option<&DnsCache>,
 ) -> Result<TcpStream, NetError> {
+    let prof = crate::perf_profile::ops_enabled();
+    let dns_t0 = prof.then(Instant::now);
     let addrs: Vec<SocketAddr> = if let Some(cache) = dns_cache {
         cache.resolve(host, port).await?
     } else {
@@ -143,10 +155,31 @@ pub async fn connect_with_cache(
             ipv4.push(*addr);
         }
     }
+    if let Some(t0) = dns_t0 {
+        crate::perf_profile::record_net_connect(
+            host,
+            "dns",
+            t0.elapsed().as_micros() as u64,
+            format!("v6={} v4={}", ipv6.len(), ipv4.len()),
+        );
+    }
 
+    let tcp_t0 = prof.then(Instant::now);
     let stream = tokio::time::timeout(timeout, happy_eyeballs(&ipv6, &ipv4))
         .await
         .map_err(|_| NetError::Tcp(format!("connection to {host}:{port} timed out")))??;
+    if let Some(t0) = tcp_t0 {
+        let fam = stream
+            .peer_addr()
+            .map(|a| if a.is_ipv6() { "v6" } else { "v4" })
+            .unwrap_or("?");
+        crate::perf_profile::record_net_connect(
+            host,
+            "tcp",
+            t0.elapsed().as_micros() as u64,
+            format!("fam={fam} port={port}"),
+        );
+    }
 
     // Enable TCP_NODELAY for lower latency and set TTL
     stream

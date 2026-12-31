@@ -156,7 +156,26 @@ pub(super) fn eval_classic_script(
     set_current_script(scope, script_el.into());
     if let Some(src) = v8_str(scope, code) {
         v8::tc_scope!(let tc, scope);
-        let ran = v8::Script::compile(tc, src, None).and_then(|s| s.run(tc));
+        let hp_en = crate::perf_profile::ops_enabled();
+        let c_t0 = hp_en.then(std::time::Instant::now);
+        let compiled = {
+            let _hp_c = crate::perf_profile::scope(crate::perf_profile::OpKind::DynScriptCompile);
+            crate::perf_profile::record_op_bytes(
+                crate::perf_profile::OpKind::DynScriptCompile,
+                code.len() as u64,
+            );
+            v8::Script::compile(tc, src, None)
+        };
+        let compile_us = c_t0.map(|t| t.elapsed().as_micros() as u64).unwrap_or(0);
+        let r_t0 = hp_en.then(std::time::Instant::now);
+        let ran = compiled.and_then(|s| {
+            let _hp_r = crate::perf_profile::scope(crate::perf_profile::OpKind::DynScriptRun);
+            s.run(tc)
+        });
+        let run_us = r_t0.map(|t| t.elapsed().as_micros() as u64).unwrap_or(0);
+        if hp_en {
+            crate::perf_profile::record_dyn_script(label, code.len(), compile_us, run_us);
+        }
         if ran.is_none()
             && tc.has_caught()
             && let Some(exc) = tc.exception()

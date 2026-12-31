@@ -104,6 +104,7 @@ fn doc_create_element<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::DomCreateElement);
     let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
     };
@@ -151,6 +152,7 @@ fn doc_create_element_ns<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
+    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::DomCreateElement);
     let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
     };

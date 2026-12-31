@@ -548,6 +548,7 @@ impl ModuleLoader for BrowserModuleLoader {
 
         let fut = async move {
             let _active_guard = active_guard;
+            let _hp_mod = crate::perf_profile::scope(crate::perf_profile::OpKind::EsModuleFetch);
             let client = client.ok_or_else(|| {
                 ModuleLoaderError::generic("module loader: HTTP client unavailable")
             })?;
@@ -571,6 +572,10 @@ impl ModuleLoader for BrowserModuleLoader {
                 )));
             }
             let code = resp.text();
+            crate::perf_profile::record_op_bytes(
+                crate::perf_profile::OpKind::EsModuleFetch,
+                code.len() as u64,
+            );
             Ok(ModuleSource::new(
                 ModuleType::JavaScript,
                 ModuleSourceCode::String(code.into()),

@@ -1247,6 +1247,7 @@ impl Page {
         nav_budget: Option<Duration>,
     ) -> Result<crate::tab_context::NavigateTabOutcome, deno_core::error::AnyError> {
         let nav_started_at = std::time::Instant::now();
+        crate::perf_profile::reset(url);
         if nav_budget == Some(Duration::ZERO) {
             return Err(deno_core::error::AnyError::msg(
                 "navigation budget exhausted (0ms)",
@@ -1268,13 +1269,18 @@ impl Page {
         let debug_nav = std::env::var("CHROMIA_DEBUG_NAV").is_ok();
 
         tracing::debug!(url = %url, "navigate initial fetch");
-        let resp = crate::page_persistence::run_with_optional_budget(
-            nav_started_at,
-            nav_budget,
-            "initial fetch",
-            client.get_follow(url, 10),
-        )
-        .await?;
+        let resp = {
+            let mut _p_fetch = crate::perf_profile::PhaseGuard::start("initial_html_fetch");
+            let r = crate::page_persistence::run_with_optional_budget(
+                nav_started_at,
+                nav_budget,
+                "initial fetch",
+                client.get_follow(url, 10),
+            )
+            .await?;
+            _p_fetch.set_detail_with(|| format!("status={} bytes={}", r.status, r.body.len()));
+            r
+        };
 
         if debug_nav && (resp.status == 498 || resp.status == 403 || resp.status == 429) {
             eprintln!(
@@ -1285,83 +1291,7 @@ impl Page {
                 eprintln!("  {}: {}", k, v);
             }
         }
-        // Log known anti-bot vendor response markers so post-run
-        // analysis can split CHL outcomes by protocol. Each marker also
-        // hints whether the site needs a vendor-specific solver. No
-        // flow change yet —
-        // the adaptive budget already short-circuits when
-        // the body is small + readyState complete, so we don't burn the
-        // full 75 s on a 2 KB challenge stub.
-        if let Some(waf) = resp.headers.get("x-amzn-waf-action") {
-            tracing::debug!(waf = %waf, url = %resp.url, "[challenge-detect] aws-waf");
-        }
-        if resp.headers.contains_key("x-datadome") {
-            tracing::debug!(url = %resp.url, "[challenge-detect] interstitial-vendor");
-        }
-        if resp.headers.contains_key("x-wbaas-token") {
-            tracing::debug!(url = %resp.url, "[challenge-detect] token-vendor");
-        }
-        // Extended challenge-detect markers. Pure observability —
-        // post-run analysis splits CHL outcomes by protocol.
-        if let Some(v) = resp.headers.get("cf-mitigated") {
-            tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] managed-mitigated");
-        }
-        if let Some(v) = resp.headers.get("cf-ray")
-            && matches!(resp.status, 403 | 429 | 498 | 503)
-        {
-            tracing::debug!(cf_ray = %v, status = resp.status, url = %resp.url, "[challenge-detect] managed");
-        }
-        if let Some(v) = resp.headers.get("x-iinfo") {
-            tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] edge-vendor-a");
-        }
-        if resp
-            .headers
-            .get("x-cdn")
-            .map(|v| v.to_ascii_lowercase().contains("imperva"))
-            .unwrap_or(false)
-        {
-            tracing::debug!(url = %resp.url, "[challenge-detect] edge-vendor-a-cdn");
-        }
-        if let Some(v) = resp.headers.get("x-perimeterx-id") {
-            tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] behavior-vendor");
-        }
-        if let Some(v) = resp.headers.get("x-sucuri-id") {
-            tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] edge-vendor-b");
-        }
-        if let Some(v) = resp.headers.get("x-akamai-transformed") {
-            tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] sensor-edge");
-        }
-        if resp
-            .headers
-            .iter()
-            .any(|(k, _)| k.to_ascii_lowercase().starts_with("x-kpsdk"))
-        {
-            tracing::debug!(url = %resp.url, "[challenge-detect] script-vendor (x-kpsdk-*)");
-        }
-        if let Some(v) = resp.headers.get("x-armor-shield-zone") {
-            tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] edge-vendor-c");
-        }
-        if resp
-            .headers
-            .get("server")
-            .map(|v| v.to_ascii_lowercase().contains("cloudflare"))
-            .unwrap_or(false)
-            && !resp.headers.contains_key("cf-mitigated")
-            && !resp.headers.contains_key("cf-ray")
-        {
-            // Server: cloudflare with no cf-mitigated/ray = passive
-            // CDN edge, not active bot management. Logged only when
-            // we don't already have a more specific signal.
-            tracing::debug!(url = %resp.url, "[challenge-detect] managed-edge");
-        }
-        if resp
-            .headers
-            .get("via")
-            .map(|v| v.to_ascii_lowercase().contains("varnish"))
-            .unwrap_or(false)
-        {
-            tracing::debug!(url = %resp.url, "[challenge-detect] cdn-edge (via: varnish)");
-        }
+        crate::page_build_helpers::log_challenge_response_markers(&resp);
         // Collect response-header CSP value(s) before consuming `resp`.
         // CSP3 §3.2 allows the header to repeat (multiple Policy values
         // applied conjunctively); we keep each instance separate so the
@@ -1381,6 +1311,7 @@ impl Page {
         let html = resp.text();
         let resp_url = resp.url.clone();
         let timings = resp.timings.clone();
+        let has_spa_wait = init_cfg.has_spa_wait;
         let mut outcome = Box::pin(Self::navigate_loop_internal(
             html,
             resp_url,
@@ -1405,6 +1336,13 @@ impl Page {
             .event_loop()
             .runtime_mut()
             .record_resource_timing(timings);
+        let keep_cpu = has_spa_wait && outcome.wait_error.is_none();
+        outcome
+            .page
+            .event_loop()
+            .runtime_mut()
+            .flush_cpu_profile("navigate_done", keep_cpu);
+        crate::perf_profile::dump("navigate_done");
         Ok(outcome)
     }
 
@@ -1607,6 +1545,7 @@ impl Page {
 
         // Install CSP for this navigation (same logic as the cold build).
         {
+            let _p_csp = crate::perf_profile::PhaseGuard::start("csp_parse_html");
             let csp_dom = crate::html_parser::parse_html(&html);
             let header_refs: Vec<&str> = csp_headers.iter().map(|s| s.as_str()).collect();
             let report_refs: Vec<&str> = csp_headers_ro.iter().map(|s| s.as_str()).collect();
@@ -1935,6 +1874,7 @@ impl Page {
         // means CSP is parsed and reported but doesn't gate fetches —
         // useful for A/B comparison on the holistic sweep.
         {
+            let _p_csp = crate::perf_profile::PhaseGuard::start("csp_parse_html");
             let csp_dom = crate::html_parser::parse_html(&html);
             let header_refs: Vec<&str> = csp_headers.iter().map(|s| s.as_str()).collect();
             let report_refs: Vec<&str> = csp_headers_ro.iter().map(|s| s.as_str()).collect();
@@ -2226,6 +2166,7 @@ impl Page {
                     _watcher.remaining(),
                     init_cfg.has_spa_wait && !page.is_anti_bot_challenge(),
                 );
+                let _p_iter_drain = crate::perf_profile::PhaseGuard::start("loop_iter_drain");
                 if !drain_timeout.is_zero()
                     && let Err(e) = page.event_loop().run_until_idle(drain_timeout).await
                 {
@@ -3251,9 +3192,21 @@ impl Page {
                 }
             };
         }
-        let dom = crate::html_parser::parse_html(html);
-        let scripts = script_runner::find_scripts(&dom);
-        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
+        let (dom, scripts, stylesheet_entries) = {
+            let mut _p_parse = crate::perf_profile::PhaseGuard::start("build_parse_html_collect");
+            let dom = crate::html_parser::parse_html(html);
+            let scripts = script_runner::find_scripts(&dom);
+            let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
+            _p_parse.set_detail_with(|| {
+                format!(
+                    "html_bytes={} scripts={} stylesheets={}",
+                    html.len(),
+                    scripts.len(),
+                    stylesheet_entries.len()
+                )
+            });
+            (dom, scripts, stylesheet_entries)
+        };
         mark!("parse_html + find_scripts + find_stylesheets");
 
         // Fetch ALL external stylesheets in parallel
@@ -3413,6 +3366,7 @@ impl Page {
             .collect();
 
         // Await all fetches in parallel (strictly bounded when explicit budget is set)
+        let mut _p_subres = crate::perf_profile::PhaseGuard::start("build_subresource_fetch");
         let (fetched_css_results, fetched_scripts_results) =
             Box::pin(crate::page_persistence::join_subresources_with_budget(
                 explicit_budget,
@@ -3420,6 +3374,26 @@ impl Page {
                 script_futures,
             ))
             .await?;
+        _p_subres.set_detail_with(|| {
+            let fetched_css_n = fetched_css_results.iter().flatten().count();
+            let fetched_css_b: usize = fetched_css_results
+                .iter()
+                .flatten()
+                .map(|(c, _)| c.len())
+                .sum();
+            let fetched_js_n = fetched_scripts_results.iter().flatten().count();
+            let fetched_js_b: usize = fetched_scripts_results
+                .iter()
+                .flatten()
+                .map(|(_, t, _)| t.len())
+                .sum();
+            format!(
+                "css={fetched_css_n} ({}KB) js={fetched_js_n} ({}KB)",
+                fetched_css_b / 1024,
+                fetched_js_b / 1024
+            )
+        });
+        drop(_p_subres);
         mark!("subresource fetch join (css + scripts)");
 
         if let Some(b) = explicit_budget {
@@ -3441,20 +3415,27 @@ impl Page {
             all_timings.push(timings);
         }
 
-        let runtime = BrowserJsRuntime::with_options(
-            dom,
-            crate::tab_context::PageRuntimeBuild {
-                url,
-                profile,
-                stylesheets,
-                storage,
-                indexed_db,
-                client,
-                init_cfg,
-            }
-            .into_options(),
-        );
-        let mut event_loop = BrowserEventLoop::new(runtime);
+        let mut event_loop = {
+            let mut _p_rt = crate::perf_profile::PhaseGuard::start("build_runtime_new");
+            _p_rt.set_detail_with(|| {
+                let ss_b: usize = stylesheets.iter().map(String::len).sum();
+                format!("init_css={} ({}KB)", stylesheets.len(), ss_b / 1024)
+            });
+            let runtime = BrowserJsRuntime::with_options(
+                dom,
+                crate::tab_context::PageRuntimeBuild {
+                    url,
+                    profile,
+                    stylesheets,
+                    storage,
+                    indexed_db,
+                    client,
+                    init_cfg,
+                }
+                .into_options(),
+            );
+            BrowserEventLoop::new(runtime)
+        };
         mark!("BrowserJsRuntime::with_options (V8 isolate + bootstrap)");
 
         // Install all sub-resource timings
@@ -3520,111 +3501,14 @@ impl Page {
         }
 
         // Execute scripts in document order using pre-fetched code.
-        // Interleave with event loop ticks to allow for microtasks and
-        // macrotasks scheduled by one script to run before the next.
-        for (i, script) in scripts.iter().enumerate() {
-            if explicit_budget.is_some_and(|b| b.is_exhausted()) {
-                break;
-            }
-            if script.is_nomodule {
-                continue;
-            }
-            let code = if script.src.is_some() {
-                match prefetched.get(&i) {
-                    Some(code) => code.clone(),
-                    None => {
-                        tracing::warn!(
-                            script_index = i,
-                            "Script not prefetched (fetch failed), skipping"
-                        );
-                        continue;
-                    }
-                }
-            } else {
-                script.code.clone()
-            };
-
-            if code.trim().is_empty() {
-                continue;
-            }
-
-            let name = if let Some(src) = &script.src {
-                src.clone()
-            } else {
-                // Real Chrome inline <script> stack frames report the
-                // document URL, not a synthetic <script_N> tag. The
-                // latter would leak the index/wrapper layer to a
-                // challenge vendor's sensor.
-                url.to_string()
-            };
-
-            if script.is_module {
-                // `<script type="module">`: execute via side-module loading so
-                // multiple modules per document all run cleanly, bounded by the
-                // remaining nav budget (10s default per module).
-                let module_timeout = crate::page_persistence::clamp_optional_budget(
-                    explicit_budget,
-                    Duration::from_secs(10),
-                );
-                crate::page_spa::eval_module_script(
-                    &mut event_loop,
-                    url,
-                    script,
-                    i,
-                    code,
-                    module_timeout,
-                    "build",
-                )
-                .await;
-            } else {
-                // Classic script. Set document.currentScript to THIS <script>
-                // element's wrapper for the duration of execution (the web-API
-                // contract: currentScript is the running classic script, null
-                // for modules and outside execution).
-                crate::page_spa::set_current_script(&mut event_loop, Some(script.node_id));
-                if let Err(e) = event_loop.execute_script_with_name(&code, &name) {
-                    tracing::warn!(script = %name, error = %e, "Script execution error");
-                    #[cfg(feature = "debug")]
-                    crate::page_diagnostics::record_script_error(&mut event_loop, &name, &e);
-                }
-                crate::page_spa::set_current_script(&mut event_loop, None);
-            }
-
-            // Flush logs for this script
-            {
-                let _ = &script.src;
-                let logs = {
-                    let runtime = event_loop.runtime_mut().inner();
-                    let state = runtime.op_state();
-                    let mut state = state.borrow_mut();
-                    let dom_state = state.borrow_mut::<crate::js_runtime::state::DomState>();
-                    dom_state.take_console_output()
-                };
-                for log in logs {
-                    let prefix = match log.level {
-                        crate::js_runtime::state::ConsoleLevel::Log => "[JS LOG]",
-                        crate::js_runtime::state::ConsoleLevel::Warn => "[JS WARN]",
-                        crate::js_runtime::state::ConsoleLevel::Error => "[JS ERROR]",
-                        _ => "[JS INFO]",
-                    };
-                    tracing::debug!(level = prefix, message = %log.args.join(" "), "JS console output");
-                }
-            }
-
-            // Run loop for a short burst between scripts to flush tasks
-            let step_drain = crate::page_persistence::clamp_optional_budget(
-                explicit_budget,
-                Duration::from_millis(50),
-            );
-            if !step_drain.is_zero()
-                && let Err(e) = event_loop.run_until_idle(step_drain).await
-            {
-                #[cfg(feature = "debug")]
-                crate::page_diagnostics::record_script_error(&mut event_loop, &name, &e);
-                #[cfg(not(feature = "debug"))]
-                let _ = e;
-            }
-        }
+        crate::page_build_helpers::execute_build_scripts(
+            &mut event_loop,
+            url,
+            &scripts,
+            &prefetched,
+            explicit_budget,
+        )
+        .await;
         mark!("inline scripts + interleaved drains");
 
         // Final native cleanup — hides Deno and internal globals from user JS.
@@ -3651,15 +3535,19 @@ impl Page {
             _build_watcher.as_ref().map(V8DeadlineWatcher::remaining),
             init_cfg.has_spa_wait,
         );
-        if !build_drain.is_zero()
-            && !_build_watcher
-                .as_ref()
-                .is_some_and(V8DeadlineWatcher::was_fired)
-            && let Err(e) = event_loop.run_until_idle(build_drain).await
         {
-            tracing::warn!(error = %e, "Event loop error during run");
-            #[cfg(feature = "debug")]
-            crate::page_diagnostics::record_script_error(&mut event_loop, url, &e);
+            let mut _p_bdrain = crate::perf_profile::PhaseGuard::start("build_run_until_idle");
+            _p_bdrain.set_detail_with(|| format!("cap_ms={}", build_drain.as_millis()));
+            if !build_drain.is_zero()
+                && !_build_watcher
+                    .as_ref()
+                    .is_some_and(V8DeadlineWatcher::was_fired)
+                && let Err(e) = event_loop.run_until_idle(build_drain).await
+            {
+                tracing::warn!(error = %e, "Event loop error during run");
+                #[cfg(feature = "debug")]
+                crate::page_diagnostics::record_script_error(&mut event_loop, url, &e);
+            }
         }
         mark!("build-phase run_until_idle");
 
@@ -3693,6 +3581,7 @@ impl Page {
         }
 
         // Process iframes (srcdoc and src; LIFO-safe on cancel/early return)
+        let mut _p_iframes = crate::perf_profile::PhaseGuard::start("build_iframes");
         let mut children = iframe::ChildIframeStack::new();
         let iframes = {
             let dom_ref = event_loop.runtime_mut().inner();
@@ -3701,6 +3590,7 @@ impl Page {
             let dom_state = state.borrow::<crate::js_runtime::state::DomState>();
             iframe::find_iframes(&dom_state.dom)
         };
+        _p_iframes.set_detail_with(|| format!("iframes={}", iframes.len()));
         for info in &iframes {
             if explicit_budget.is_some_and(|b| b.is_exhausted()) {
                 break;
