@@ -537,15 +537,7 @@ impl Page {
         );
         let mut event_loop = BrowserEventLoop::new(runtime);
 
-        // Set location.href (URL-state setup, not a real navigation —
-        // reset the nav-pending signal afterward so subsequent
-        // run_until_idle calls don't short-circuit).
-        let url_js = url.replace('\\', "\\\\").replace('\'', "\\'");
-        event_loop
-            .execute_script(&format!("location.href = '{}';", url_js))
-            .ok();
-        event_loop.reset_nav_pending();
-        crate::js_runtime::module_loader::set_document_url(url);
+        crate::page_spa::begin_first_document(&mut event_loop, url);
 
         // Share the HTTP client with JS fetch()
         let client = crate::net::HttpClient::shared(&profile)
@@ -593,14 +585,8 @@ impl Page {
         // Drop old iframe children in strict LIFO order
         iframe::drop_children_lifo(&mut self.children);
 
-        // Update URL (URL-state setup, not a real navigation).
         self.url = url.to_string();
-        let url_js = url.replace('\\', "\\\\").replace('\'', "\\'");
-        self.event_loop
-            .execute_script(&format!("location.href = '{}';", url_js))
-            .ok();
-        self.event_loop.reset_nav_pending();
-        crate::js_runtime::module_loader::set_document_url(url);
+        crate::page_spa::set_location(&mut self.event_loop, url);
 
         // Execute inline scripts in document order
         for (i, script) in scripts.iter().enumerate() {
@@ -673,13 +659,7 @@ impl Page {
         );
         let mut event_loop = BrowserEventLoop::new(runtime);
 
-        // Set location.href (URL-state setup, not a real navigation).
-        let url_js = url.replace('\\', "\\\\").replace('\'', "\\'");
-        event_loop
-            .execute_script(&format!("location.href = '{}';", url_js))
-            .ok();
-        event_loop.reset_nav_pending();
-        crate::js_runtime::module_loader::set_document_url(url);
+        crate::page_spa::begin_first_document(&mut event_loop, url);
 
         // Share the HTTP client with JS fetch()
         let p = profile.unwrap_or_else(crate::stealth::presets::chrome_160_ru);
@@ -1749,15 +1729,7 @@ impl Page {
             build_deadline,
         );
 
-        // Seed `location` for this navigation. The `reset_nav_pending` now
-        // scrubs the spurious `__pendingNavigation` the setter writes, so
-        // downstream `PENDING_NAV_JS` reads see a clean empty value.
-        let url_js = resp_url.replace('\\', "\\\\").replace('\'', "\\'");
-        let _ = self
-            .event_loop
-            .execute_script(&format!("location.href = '{}';", url_js));
-        self.event_loop.reset_nav_pending();
-        crate::js_runtime::module_loader::set_document_url(&resp_url);
+        crate::page_spa::set_location(&mut self.event_loop, &resp_url);
 
         // Refresh `document.cookie` for the new origin from the client's jar.
         crate::page_persistence::sync_js_cookies_from_client(
@@ -3448,31 +3420,13 @@ impl Page {
             ))
         };
 
-        // Set location (URL-state setup, not a real navigation —
-        // reset the nav-pending signal so subsequent run_until_idle calls
-        // don't short-circuit immediately, see crates/event_loop).
-        let url_js = url.replace('\\', "\\\\").replace('\'', "\\'");
-        if let Err(e) = event_loop.execute_script(&format!("location.href = '{}';", url_js)) {
-            tracing::error!(error = %e, "Failed to set location");
-        }
-        event_loop.reset_nav_pending();
-        crate::js_runtime::module_loader::set_document_url(url);
-        let loc = event_loop
-            .execute_script("globalThis.location.href")
-            .unwrap_or_default();
-        tracing::debug!(location = %loc, "Location set");
-        mark!("location.href setup + reset_nav_pending");
+        crate::page_spa::begin_first_document(&mut event_loop, url);
+        mark!("begin_first_document");
 
         // Synchronize JS-visible cookies from the client's jar directly into
         // pure-Rust `InternalPageState.js_cookies` before any page scripts run.
         crate::page_persistence::sync_js_cookies_from_client(&mut event_loop, client, url).await;
         mark!("sync_js_cookies_from_client");
-
-        // Snapshot engine-owned globals and `on*` handlers as the warm-reuse
-        // reset baseline purely in Rust/`v8::Private` (zero JS instrumentation
-        // wrappers on `document.cookie`, `window.onerror`, `fetch`, or `XHR`).
-        event_loop.runtime_mut().mark_globals_baseline();
-        mark!("mark_globals_baseline");
 
         // If the initial document is an anti-bot challenge, keep long timers
         // ref'd via pure-Rust `InternalPageState.keep_long_timers_refed` (zero

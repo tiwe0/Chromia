@@ -189,6 +189,27 @@ impl SpaWaitOptions {
     }
 }
 
+/// Prepare a new runtime for its first document, before any script of the page
+/// runs: set its address and take note of the globals that the page finds, for
+/// [`Page::reset_for_reuse`] to delete all others.
+pub(crate) fn begin_first_document(event_loop: &mut BrowserEventLoop, url: &str) {
+    set_location(event_loop, url);
+    event_loop.runtime_mut().mark_globals_baseline();
+}
+
+/// Set the address of the document without loading it. The setter of
+/// `location.href` also asks for a navigation, which is taken back here.
+/// Otherwise the event loop would stop early, and the caller would load the
+/// page a second time.
+pub(crate) fn set_location(event_loop: &mut BrowserEventLoop, url: &str) {
+    let url_js = serde_json::Value::from(url);
+    if let Err(e) = event_loop.execute_script(&format!("location.href = {url_js};")) {
+        tracing::error!(error = %e, "Failed to set location");
+    }
+    event_loop.reset_nav_pending();
+    crate::js_runtime::module_loader::set_document_url(url);
+}
+
 /// Set or clear `document.currentScript` natively on `event_loop` via
 /// `BrowserJsRuntime::set_current_script_node` (zero JS globals on `globalThis`).
 ///

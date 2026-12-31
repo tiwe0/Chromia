@@ -321,12 +321,7 @@ impl Page {
         );
         let mut event_loop = BrowserEventLoop::new(runtime);
 
-        let url_js = url.replace('\\', "\\\\").replace('\'', "\\'");
-        event_loop
-            .execute_script(&format!("location.href = '{}';", url_js))
-            .ok();
-        event_loop.reset_nav_pending();
-        crate::js_runtime::module_loader::set_document_url(url);
+        crate::page_spa::begin_first_document(&mut event_loop, url);
 
         for (i, script) in scripts.iter().enumerate() {
             if script.is_nomodule {

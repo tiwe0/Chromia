@@ -6,7 +6,7 @@
 //! Safety & GC invariants:
 //! - Zero `unsafe`, zero `#[allow(`, zero JS `eval` / `Script::compile`.
 //! - Zero instance-held `v8::Global` GC-cycle roots: all per-realm baseline
-//!   sets/maps (`PRIV_BASELINE_KEYS`, `PRIV_BASELINE_WIN_ON`,
+//!   lists/maps (`PRIV_BASELINE_KEYS`, `PRIV_BASELINE_WIN_ON`,
 //!   `PRIV_BASELINE_DOC_ON`) live in `v8::Private` slots on `globalThis` traced
 //!   by V8 GC; `StealthCleanupTemplates` holds only isolate-lifetime
 //!   `v8::FunctionTemplate`s and pure-POD `StdRng`.
@@ -30,8 +30,6 @@ const PRIV_OP_BEHAVIOR_RANDOM: &str = "__bo_op_behavior_random__";
 const PRIV_BASELINE_KEYS: &str = "__bo_globals_baseline_keys__";
 const PRIV_BASELINE_WIN_ON: &str = "__bo_globals_baseline_win_on__";
 const PRIV_BASELINE_DOC_ON: &str = "__bo_globals_baseline_doc_on__";
-
-const BASELINE_ALWAYS_KEEP: &[&str] = &[];
 
 const INTERNAL_GLOBALS_TO_PURGE: &[&str] = &[
     "Deno",
@@ -354,30 +352,42 @@ pub fn apply_ios_device_event_permissions(scope: &mut v8::PinScope) {
 // Native `v8::Private`-backed Globals Baseline & Warm-Reuse Reaper
 // ---------------------------------------------------------------------------
 
+/// All own string and symbol keys of `target`, including non-enumerable ones.
+fn own_keys<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<v8::Object>,
+) -> Option<v8::Local<'s, v8::Array>> {
+    let args = v8::GetPropertyNamesArgs {
+        mode: v8::KeyCollectionMode::OwnOnly,
+        property_filter: v8::PropertyFilter::ALL_PROPERTIES,
+        index_filter: v8::IndexFilter::IncludeIndices,
+        key_conversion: v8::KeyConversionMode::ConvertToString,
+    };
+    target.get_own_property_names(scope, args)
+}
+
+/// Whether a property key starts with `on`, without copying the whole string.
+fn is_on_handler_name(scope: &mut v8::PinScope, key: v8::Local<v8::Value>) -> bool {
+    let Ok(name) = v8::Local::<v8::String>::try_from(key) else {
+        return false;
+    };
+    let mut start = [0u16; 2];
+    name.write_v2(scope, 0, &mut start, v8::WriteFlags::empty());
+    start == [u16::from(b'o'), u16::from(b'n')]
+}
+
 fn snapshot_on_handlers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<v8::Object>,
+    keys: v8::Local<v8::Array>,
 ) -> v8::Local<'s, v8::Map> {
     let map = v8::Map::new(scope);
-    let args = v8::GetPropertyNamesArgs {
-        mode: v8::KeyCollectionMode::OwnOnly,
-        property_filter: v8::PropertyFilter::SKIP_SYMBOLS,
-        index_filter: v8::IndexFilter::SkipIndices,
-        key_conversion: v8::KeyConversionMode::ConvertToString,
-    };
     v8::tc_scope!(let tc, scope);
-    let Some(names) = target.get_own_property_names(tc, args) else {
-        return map;
-    };
-    for i in 0..names.length() {
-        let Some(k) = names.get_index(tc, i) else {
+    for i in 0..keys.length() {
+        let Some(k) = keys.get_index(tc, i) else {
             continue;
         };
-        if !k.is_string() {
-            continue;
-        }
-        let ks = k.to_rust_string_lossy(tc);
-        if !ks.starts_with("on") {
+        if !is_on_handler_name(tc, k) {
             continue;
         }
         v8::tc_scope!(let inner, tc);
@@ -393,25 +403,15 @@ fn restore_on_handlers(
     target: v8::Local<v8::Object>,
     baseline: v8::Local<v8::Map>,
 ) {
-    let args = v8::GetPropertyNamesArgs {
-        mode: v8::KeyCollectionMode::OwnOnly,
-        property_filter: v8::PropertyFilter::SKIP_SYMBOLS,
-        index_filter: v8::IndexFilter::SkipIndices,
-        key_conversion: v8::KeyConversionMode::ConvertToString,
-    };
-    v8::tc_scope!(let tc, scope);
-    let Some(names) = target.get_own_property_names(tc, args) else {
+    let Some(keys) = own_keys(scope, target) else {
         return;
     };
-    for i in 0..names.length() {
-        let Some(k) = names.get_index(tc, i) else {
+    v8::tc_scope!(let tc, scope);
+    for i in 0..keys.length() {
+        let Some(k) = keys.get_index(tc, i) else {
             continue;
         };
-        if !k.is_string() {
-            continue;
-        }
-        let ks = k.to_rust_string_lossy(tc);
-        if !ks.starts_with("on") {
+        if !is_on_handler_name(tc, k) {
             continue;
         }
         v8::tc_scope!(let inner, tc);
@@ -443,35 +443,21 @@ fn restore_on_handlers(
 /// `document` into cycle-free `v8::Private` slots on `globalThis`.
 pub fn mark_globals_baseline(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
-    let seen = v8::Map::new(scope);
-    let marker: v8::Local<v8::Value> = v8::Boolean::new(scope, true).into();
-    for &keep in BASELINE_ALWAYS_KEEP {
-        if let Some(s) = v8_str(scope, keep) {
-            let _ = seen.set(scope, s.into(), marker);
-        }
-    }
-    let prop_args = v8::GetPropertyNamesArgs {
-        mode: v8::KeyCollectionMode::OwnOnly,
-        property_filter: v8::PropertyFilter::ALL_PROPERTIES,
-        index_filter: v8::IndexFilter::IncludeIndices,
-        key_conversion: v8::KeyConversionMode::ConvertToString,
+    let Some(keys) = own_keys(scope, global) else {
+        return;
     };
-    if let Some(keys) = global.get_own_property_names(scope, prop_args) {
-        for i in 0..keys.length() {
-            if let Some(k) = keys.get_index(scope, i) {
-                let _ = seen.set(scope, k, marker);
-            }
-        }
-    }
-    set_private(scope, global, PRIV_BASELINE_KEYS, seen.into());
+    // Kept as the plain list: most pages are never reset, so that building a
+    // set of 1,200 names is left to `reset_page_globals`.
+    set_private(scope, global, PRIV_BASELINE_KEYS, keys.into());
 
-    let win_on = snapshot_on_handlers(scope, global);
+    let win_on = snapshot_on_handlers(scope, global, keys);
     set_private(scope, global, PRIV_BASELINE_WIN_ON, win_on.into());
 
     if let Some(doc) =
         get_prop(scope, global, "document").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+        && let Some(doc_keys) = own_keys(scope, doc)
     {
-        let doc_on = snapshot_on_handlers(scope, doc);
+        let doc_on = snapshot_on_handlers(scope, doc, doc_keys);
         set_private(scope, global, PRIV_BASELINE_DOC_ON, doc_on.into());
     }
 }
@@ -481,19 +467,19 @@ pub fn mark_globals_baseline(scope: &mut v8::PinScope) {
 /// `document`. Returns the number of deleted properties.
 pub fn reset_page_globals(scope: &mut v8::PinScope) -> u32 {
     let global = scope.get_current_context().global(scope);
-    let Some(seen) = get_private(scope, global, PRIV_BASELINE_KEYS)
-        .and_then(|v| v8::Local::<v8::Map>::try_from(v).ok())
+    let Some(baseline) = get_private(scope, global, PRIV_BASELINE_KEYS)
+        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
     else {
         return 0;
     };
-    let prop_args = v8::GetPropertyNamesArgs {
-        mode: v8::KeyCollectionMode::OwnOnly,
-        property_filter: v8::PropertyFilter::ALL_PROPERTIES,
-        index_filter: v8::IndexFilter::IncludeIndices,
-        key_conversion: v8::KeyConversionMode::ConvertToString,
-    };
+    let seen = v8::Set::new(scope);
+    for i in 0..baseline.length() {
+        if let Some(k) = baseline.get_index(scope, i) {
+            let _ = seen.add(scope, k);
+        }
+    }
     let mut removed = 0u32;
-    if let Some(keys) = global.get_own_property_names(scope, prop_args) {
+    if let Some(keys) = own_keys(scope, global) {
         for i in 0..keys.length() {
             let Some(k) = keys.get_index(scope, i) else {
                 continue;
@@ -520,15 +506,6 @@ pub fn reset_page_globals(scope: &mut v8::PinScope) -> u32 {
         restore_on_handlers(scope, doc, doc_on);
     }
     removed
-}
-
-fn ensure_baseline_seeded(scope: &mut v8::PinScope) {
-    let global = scope.get_current_context().global(scope);
-    let already_seeded = get_private(scope, global, PRIV_BASELINE_KEYS)
-        .is_some_and(|v| v8::Local::<v8::Map>::try_from(v).is_ok());
-    if !already_seeded {
-        mark_globals_baseline(scope);
-    }
 }
 
 fn purge_on_target(scope: &mut v8::PinScope, target: v8::Local<v8::Object>) {
@@ -562,8 +539,9 @@ pub fn purge_internal_globals(scope: &mut v8::PinScope) {
 /// 2. Applies `[SecureContext]` gating across all native WebIDL subsystems.
 /// 3. Applies iOS 13+ `Device{Motion,Orientation}Event.requestPermission` gating.
 /// 4. Purges `Deno` and all internal/retired bootstrap hooks from `globalThis`.
-/// 5. Installs `__markGlobalsBaseline` / `__resetPageGlobals` and seeds the
-///    initial baseline once (idempotent across repeated calls).
+///
+/// It takes no globals baseline: the page does, after its last own change to
+/// `globalThis` and before the first script of the site.
 pub fn run_cleanup(scope: &mut v8::PinScope, is_worker: bool) {
     install_stealth_slots(scope);
     let (is_secure, _) = read_stealth_flags(scope);
@@ -572,7 +550,6 @@ pub fn run_cleanup(scope: &mut v8::PinScope, is_worker: bool) {
         apply_ios_device_event_permissions(scope);
     }
     purge_internal_globals(scope);
-    ensure_baseline_seeded(scope);
 }
 
 /// Re-apply profile-conditional device-event permissions and defensive internal
