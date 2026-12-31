@@ -21,6 +21,19 @@ use tracing;
 
 const CHILD_ASYNC_POLL_WATCHER_GRACE: Duration = Duration::from_millis(100);
 
+/// How long the page waits for the timers and requests of a frame from an
+/// address. The frames of a page load one after the other, and most of them are
+/// advertisements. What is left goes on when something is done in the frame.
+const FIRST_TURN: Duration = Duration::from_millis(150);
+
+/// Run the timers and requests of a new frame. Whatever its scripts do, the
+/// frame is there.
+async fn settle(event_loop: &mut BrowserEventLoop, limit: Duration) {
+    if let Err(error) = event_loop.run_until_idle(limit).await {
+        tracing::warn!(%error, "iframe event loop error");
+    }
+}
+
 /// Info about an iframe found in the DOM.
 pub struct IframeInfo {
     pub node_id: NodeId,
@@ -79,8 +92,7 @@ impl ChildIframe {
             }
         }
 
-        // Run child event loop
-        event_loop.run_until_idle(Duration::from_secs(5)).await?;
+        settle(&mut event_loop, Duration::from_secs(5)).await;
 
         Ok(Self {
             node_id,
@@ -197,11 +209,8 @@ impl ChildIframe {
         let runtime = BrowserJsRuntime::with_options(dom, options);
         let mut event_loop = BrowserEventLoop::new(runtime);
 
-        // Set location
-        let url_js = url.replace('\\', "\\\\").replace('\'', "\\'");
-        event_loop
-            .execute_script(&format!("location.href = '{}';", url_js))
-            .ok();
+        let _doc_url = DocUrlGuard::push(url);
+        crate::page_spa::set_location(&mut event_loop, url);
 
         // Execute scripts, fetching external ones
         for (i, script) in scripts.iter().enumerate() {
@@ -252,8 +261,7 @@ impl ChildIframe {
             }
         }
 
-        // Run child event loop (shorter timeout for iframes)
-        event_loop.run_until_idle(Duration::from_secs(10)).await?;
+        settle(&mut event_loop, FIRST_TURN).await;
 
         Ok(Self {
             node_id,

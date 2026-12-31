@@ -320,11 +320,14 @@ impl BrowserEventLoop {
             if self.runtime.nav_pending() {
                 let tail_deadline = Instant::now() + NAV_TAIL;
                 while Instant::now() < tail_deadline {
-                    let _ = tokio::time::timeout(
+                    let tick = tokio::time::timeout(
                         Duration::from_millis(25),
                         self.runtime.run_event_loop(),
                     )
                     .await;
+                    if matches!(tick, Ok(Ok(()))) {
+                        break; // nothing in flight, waiting would only spin
+                    }
                 }
                 break Ok(IdleReason::AllWorkDone);
             }
