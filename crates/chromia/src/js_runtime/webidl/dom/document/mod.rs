@@ -22,6 +22,7 @@ use super::node_mutations::{
 };
 use super::wrapper::{
     DomNodeState, cache_wrapper, get_or_create_document, set_owner_doc, try_node_id, wrap_node,
+    xml_content_type,
 };
 use crate::dom::node::{NodeData, QualName};
 use crate::dom::{Dom, NodeId};
@@ -64,10 +65,11 @@ fn is_valid_xml_name(name: &str) -> bool {
 }
 
 pub(super) fn find_first_tag_id(dom: &Dom, doc_id: u32, tag: &str) -> Option<u32> {
-    dom.get_elements_by_tag_name(NodeId::from_raw(doc_id), tag)
-        .into_iter()
-        .next()
-        .map(NodeId::to_raw)
+    dom.find_element(NodeId::from_raw(doc_id), &|node| {
+        node.as_element()
+            .is_some_and(|el| el.name.local.eq_ignore_ascii_case(tag))
+    })
+    .map(NodeId::to_raw)
 }
 
 // ---------------------------------------------------------------------------
@@ -129,10 +131,13 @@ fn doc_create_element<'s>(
         return;
     }
     let tag_lower = raw.to_ascii_lowercase();
-    let Some(el_id) = with_dom_mut(scope, |dom| {
-        dom.create_element(QualName::with_ns(HTML_NS, tag_lower.clone()), Vec::new())
-            .to_raw()
-    }) else {
+    let name = match xml_content_type(scope, doc_id) {
+        None => QualName::with_ns(HTML_NS, tag_lower.clone()),
+        Some("application/xhtml+xml") => QualName::with_ns(HTML_NS, raw),
+        Some(_) => QualName::with_ns("", raw),
+    };
+    let Some(el_id) = with_dom_mut(scope, |dom| dom.create_element(name, Vec::new()).to_raw())
+    else {
         return;
     };
     set_owner_doc(scope, el_id, doc_id);
@@ -185,21 +190,13 @@ fn doc_create_element_ns<'s>(
         );
         return;
     }
-    let local = qname
+    let stored_local = qname
         .split_once(':')
         .map(|(_, l)| l.to_string())
         .unwrap_or_else(|| qname.clone());
     let is_svg = ns.as_deref() == Some(SVG_NS);
-    let stored_local = if ns.as_deref() == Some(HTML_NS) {
-        local.to_ascii_lowercase()
-    } else {
-        local.clone()
-    };
     let Some(el_id) = with_dom_mut(scope, |dom| {
-        let q = match &ns {
-            Some(uri) => QualName::with_ns(uri.clone(), stored_local.clone()),
-            None => QualName::new(stored_local.clone()),
-        };
+        let q = QualName::with_ns(ns.as_deref().unwrap_or_default(), stored_local.clone());
         dom.create_element(q, Vec::new()).to_raw()
     }) else {
         return;

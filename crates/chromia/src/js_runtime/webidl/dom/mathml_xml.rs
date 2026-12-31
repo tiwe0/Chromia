@@ -16,23 +16,17 @@ use super::html_element::{
     blur_element_common, focus_element_common, get_or_create_inline_style, set_inline_style_val,
     set_reflected_attr,
 };
-use super::wrapper::{DomNodeState, cache_wrapper, try_node_id};
+use super::wrapper::{register_xml_doc, try_node_id, wrap_node};
 use crate::dom::node::{Attribute, NodeData, QualName};
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, ReflectAttr, require_construct_call, set_private, throw_type_error,
-    to_rust_string, v8_str,
+    InterfaceBuilder, ReflectAttr, require_construct_call, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 const MAX_XML_BYTES: usize = 16 * 1024 * 1024;
 const MAX_XML_NODES: usize = 50_000;
 const MAX_XML_DEPTH: usize = 256;
-
-/// `v8::Private` key storing the parsed MIME type (e.g. `"image/svg+xml"`,
-/// `"application/xml"`, `"text/html"`) on `DOMParser`-produced documents so
-/// `Document.prototype.contentType` reflects it accurately.
-pub(crate) const PRIV_DOC_CONTENT_TYPE: &str = "__bo_doc_content_type__";
 
 struct DomParserState;
 struct XmlSerializerState;
@@ -448,7 +442,7 @@ fn parse_xml_into_doc(dom: &mut Dom, doc_id: NodeId, src: &str, default_ns: Opti
                     };
                 }
                 attrs.push(Attribute {
-                    name: QualName::new(a_name),
+                    name: QualName::of_xml_attribute(a_name),
                     value: a_val,
                 });
             }
@@ -462,10 +456,7 @@ fn parse_xml_into_doc(dom: &mut Dom, doc_id: NodeId, src: &str, default_ns: Opti
                 }
                 has_root_el = true;
             }
-            let qname = match &ns {
-                Some(uri) => QualName::with_ns(uri.as_str(), tag_name),
-                None => QualName::new(tag_name),
-            };
+            let qname = QualName::with_ns(ns.as_deref().unwrap_or_default(), tag_name);
             let el_id = dom.create_element(qname, attrs);
             dom.append_child(cur_parent, el_id);
             nodes += 1;
@@ -536,9 +527,12 @@ fn dom_parser_parse<'s>(
         );
         return;
     }
-    let is_html = match mime.as_str() {
-        "text/html" => true,
-        "text/xml" | "application/xml" | "application/xhtml+xml" | "image/svg+xml" => false,
+    let xml_type = match mime.as_str() {
+        "text/html" => None,
+        "text/xml" => Some("text/xml"),
+        "application/xml" => Some("application/xml"),
+        "application/xhtml+xml" => Some("application/xhtml+xml"),
+        "image/svg+xml" => Some("image/svg+xml"),
         other => {
             throw_type_error(
                 scope,
@@ -556,112 +550,20 @@ fn dom_parser_parse<'s>(
     };
     let Some(doc_id) = with_dom_mut(scope, |dom| {
         let id = alloc_detached_doc(dom);
-        if is_html {
-            populate_html_doc(dom, id, &input);
-        } else {
+        if xml_type.is_some() {
             parse_xml_into_doc(dom, id, &input, default_ns);
+        } else {
+            populate_html_doc(dom, id, &input);
         }
         id.to_raw()
     }) else {
         return;
     };
-    let iface = if is_html {
-        InterfaceId::Document
-    } else {
-        InterfaceId::XmlDocument
-    };
-    if let Some(doc_obj) = WebIdlStore::new_instance(scope, iface, DomNodeState { node_id: doc_id })
-    {
-        if let Some(mime_v8) = v8_str(scope, &mime) {
-            set_private(scope, doc_obj, PRIV_DOC_CONTENT_TYPE, mime_v8.into());
-        }
-        cache_wrapper(scope, doc_id, doc_obj);
-        rv.set(doc_obj.into());
+    if let Some(content_type) = xml_type {
+        register_xml_doc(scope, doc_id, content_type);
     }
-}
-
-fn push_escaped(out: &mut String, s: &str, is_attr: bool) {
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' if is_attr => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-}
-
-fn serialize_node_xml(dom: &Dom, id: NodeId, out: &mut String, depth: usize) {
-    if depth > MAX_XML_DEPTH || out.len() >= MAX_XML_BYTES {
-        return;
-    }
-    let Some(node) = dom.get(id) else { return };
-    match &node.data {
-        NodeData::Document | NodeData::DocumentFragment | NodeData::ShadowRoot { .. } => {
-            for child in dom.children(id) {
-                serialize_node_xml(dom, child, out, depth + 1);
-            }
-        }
-        NodeData::Element(el) => {
-            out.push('<');
-            out.push_str(&el.name.local);
-            let mut has_xmlns = false;
-            for attr in &el.attrs {
-                if attr.name.local == "xmlns" {
-                    has_xmlns = true;
-                }
-                out.push(' ');
-                out.push_str(&attr.name.local);
-                out.push_str("=\"");
-                push_escaped(out, &attr.value, true);
-                out.push('"');
-            }
-            if !has_xmlns && let Some(ns) = &el.name.ns {
-                let parent_ns = node
-                    .parent
-                    .and_then(|p| dom.get(p))
-                    .and_then(|p| p.as_element())
-                    .and_then(|pe| pe.name.ns.as_deref());
-                if parent_ns != Some(ns.as_str()) {
-                    out.push_str(" xmlns=\"");
-                    push_escaped(out, ns, true);
-                    out.push('"');
-                }
-            }
-            let children = dom.children(id);
-            if children.is_empty() {
-                out.push_str("/>");
-            } else {
-                out.push('>');
-                for child in children {
-                    serialize_node_xml(dom, child, out, depth + 1);
-                }
-                out.push_str("</");
-                out.push_str(&el.name.local);
-                out.push('>');
-            }
-        }
-        NodeData::Text(t) => push_escaped(out, t, false),
-        NodeData::Comment(c) => {
-            out.push_str("<!--");
-            out.push_str(c);
-            out.push_str("-->");
-        }
-        NodeData::DocumentType { name, .. } => {
-            out.push_str("<!DOCTYPE ");
-            out.push_str(name);
-            out.push('>');
-        }
-        NodeData::ProcessingInstruction { target, data } => {
-            out.push_str("<?");
-            out.push_str(target);
-            if !data.is_empty() {
-                out.push(' ');
-                out.push_str(data);
-            }
-            out.push_str("?>");
-        }
+    if let Some(doc) = wrap_node(scope, doc_id) {
+        rv.set(doc.into());
     }
 }
 
@@ -704,12 +606,8 @@ fn xml_serializer_serialize<'s>(
     let Some(id) = try_node_id(scope, arg) else {
         return;
     };
-    let serialized = with_dom(scope, |dom| {
-        let mut out = String::new();
-        serialize_node_xml(dom, NodeId::from_raw(id), &mut out, 0);
-        out
-    })
-    .unwrap_or_default();
+    let serialized =
+        with_dom(scope, |dom| dom.serialize_xml(NodeId::from_raw(id))).unwrap_or_default();
     if let Some(s) = v8_str(scope, &serialized) {
         rv.set(s.into());
     }

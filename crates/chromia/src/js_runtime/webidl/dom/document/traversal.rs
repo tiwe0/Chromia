@@ -11,12 +11,12 @@ use crate::js_runtime::webidl::builder::{
     get_private, get_prop, set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
-    child_node_ids, node_type, with_dom, with_dom_mut,
+    HTML_NS, SVG_NS, child_node_ids, node_type, with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::document::{
     alloc_detached_document_node, new_detached_document, require_doc_id,
 };
-use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
+use crate::js_runtime::webidl::dom::wrapper::{register_xml_doc, try_node_id, wrap_node};
 use deno_core::v8;
 
 const PRIV_DOC_IMPL: &str = "__bo_doc_impl__";
@@ -94,23 +94,28 @@ fn impl_create_document<'s>(
     } else {
         None
     };
+    let content_type = match ns.as_deref() {
+        Some(HTML_NS) => "application/xhtml+xml",
+        Some(SVG_NS) => "image/svg+xml",
+        _ => "application/xml",
+    };
     let doc_id = with_dom_mut(scope, |dom| {
         let d = alloc_detached_document_node(dom);
         if let Some(dt) = doctype_id {
             dom.append_child(d, NodeId::from_raw(dt));
         }
         if !qname.is_empty() {
-            let q = match ns {
-                Some(uri) => QualName::with_ns(uri, qname),
-                None => QualName::new(qname),
-            };
+            let q = QualName::with_ns(ns.unwrap_or_default(), qname);
             let root = dom.create_element(q, Vec::new());
             dom.append_child(d, root);
         }
         d.to_raw()
     });
-    if let Some(obj) = doc_id.and_then(|id| new_detached_document(scope, id)) {
-        rv.set(obj.into());
+    if let Some(id) = doc_id {
+        register_xml_doc(scope, id, content_type);
+        if let Some(obj) = wrap_node(scope, id) {
+            rv.set(obj.into());
+        }
     }
 }
 

@@ -15,12 +15,13 @@
 
 use deno_core::v8;
 
-use super::arena_ops::{get_attr, get_attr_ns, list_attrs, with_dom};
+use super::arena_ops::{get_attr, get_attr_ns, list_attr_names, list_attrs, with_dom};
 use super::attr::{attach_attr, clone_attr_state, detach_attr, new_owned_attr};
 use super::element_attrs::{
     remove_attribute_internal, remove_attribute_ns_internal, set_attribute_internal,
     set_attribute_ns_internal,
 };
+use crate::dom::{Attribute, NodeId};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, get_prop, set_private, throw_dom_exception, throw_type_error,
     to_rust_string, v8_str,
@@ -104,27 +105,28 @@ pub(crate) fn get_or_create_named_node_map<'s>(
 }
 
 /// Resolve or create the `[SameObject]` `Attr` wrapper for an existing
-/// attribute `(ns, local_name)` on `el` (`node_id`). Returns `None` if absent.
+/// attribute on `el` (`node_id`): the one with this namespace and local name,
+/// or without a namespace the one written as `name`. `None` if absent.
 pub(crate) fn get_or_create_attr_for_element<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     el: v8::Local<'s, v8::Object>,
     node_id: u32,
     ns: Option<&str>,
-    local_name: &str,
+    name: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let found = with_dom(scope, |dom| match ns {
-        Some(uri) => get_attr_ns(dom, node_id, Some(uri), local_name)
-            .map(|v| (local_name.to_string(), Some(uri.to_string()), v)),
-        None => {
-            let attrs = list_attrs(dom, node_id);
-            attrs
-                .into_iter()
-                .find(|(n, _, _)| n.eq_ignore_ascii_case(local_name))
-        }
+    let found = with_dom(scope, |dom| {
+        let el = dom.get(NodeId::from_raw(node_id))?.as_element()?;
+        let mut attrs = el.attrs.iter();
+        let attr = attrs.find(|a| match ns {
+            Some(_) => a.name.ns.as_deref() == ns && a.name.local == name,
+            None => a.is_called(name),
+        })?;
+        Some((attr.clone(), attr.prefix().map(str::to_string)))
     })
     .flatten()?;
 
-    let (actual_local, actual_ns, value) = found;
+    let (Attribute { name, value }, prefix) = found;
+    let (actual_local, actual_ns) = (name.local, name.ns);
     let nnm = get_or_create_named_node_map(scope, el, node_id)?;
     let cache = nnm_attr_cache(scope, nnm);
     let key_str = attr_cache_key(actual_ns.as_deref(), &actual_local);
@@ -134,7 +136,7 @@ pub(crate) fn get_or_create_attr_for_element<'s>(
     {
         return Some(obj);
     }
-    let attr = new_owned_attr(scope, el, node_id, actual_local, actual_ns, None, value)?;
+    let attr = new_owned_attr(scope, el, node_id, actual_local, actual_ns, prefix, value)?;
     let _ = cache.set(scope, k.into(), attr.into());
     Some(attr)
 }
@@ -596,11 +598,9 @@ fn nnm_named_enumerator<'s>(
     let names: Vec<String> = nnm_node_id(scope, args.holder())
         .and_then(|nid| {
             with_dom(scope, |dom| {
-                list_attrs(dom, nid)
-                    .into_iter()
-                    .map(|(n, _, _)| n)
-                    .filter(|n| !is_v8_array_index(n))
-                    .collect()
+                let mut names = list_attr_names(dom, nid);
+                names.retain(|n| !is_v8_array_index(n));
+                names
             })
         })
         .unwrap_or_default();

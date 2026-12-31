@@ -1,27 +1,14 @@
 use crate::dom::node::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Arena-allocated DOM tree. All nodes live in a flat Vec, referenced by NodeId.
 pub struct Dom {
     nodes: Vec<Option<Node>>,
     free_list: Vec<usize>,
+    /// Fragments with the content of `<template>` elements. A template that no
+    /// script has looked at yet still has its content as children.
+    template_contents: HashMap<NodeId, NodeId>,
 }
-
-/// Tripwire for tree-walking helpers. A correct DOM tree never has cycles
-/// and is bounded by `nodes.len()` unique ids. The `visited` guards in these
-/// walkers already make a cycle impossible, so this is really a size ceiling:
-/// raised to 2M because real pages (usa.gov and other huge gov/data pages)
-/// legitimately exceed 100K nodes, and a walker that hits the limit now BAILS
-/// (returns partial results) rather than `panic!`ing — a panic here crosses the
-/// V8 FFI boundary as a non-unwinding abort that takes down the whole process
-/// (observed crashing the 126-gate at a 100K+-node gov page). Graceful bail >
-/// process abort.
-const WALK_LIMIT: usize = 2_000_000;
-
-/// Bound for ancestor walks used by the cycle assertion at mutation sites.
-/// Realistic DOMs are <100 deep; 10K is several orders of magnitude beyond
-/// any legitimate document.
-const ANCESTOR_LIMIT: usize = 10_000;
 
 impl Dom {
     /// Create a new DOM with a Document node at index 0.
@@ -30,6 +17,7 @@ impl Dom {
         Self {
             nodes: vec![Some(doc_node)],
             free_list: Vec::new(),
+            template_contents: HashMap::new(),
         }
     }
 
@@ -118,21 +106,13 @@ impl Dom {
         if candidate == target {
             return true;
         }
-        let mut current = self.get(target).and_then(|n| n.parent);
-        let mut depth = 0usize;
-        while let Some(id) = current {
-            if id == candidate {
-                return true;
-            }
-            depth += 1;
-            if depth > ANCESTOR_LIMIT {
-                // Pathological parent chain (cycle / corruption): bail rather
-                // than panic across the FFI boundary — treat as not-an-ancestor.
-                break;
-            }
-            current = self.get(id).and_then(|n| n.parent);
+        if self.get(candidate).is_none_or(|n| n.first_child.is_none()) {
+            return false; // nobody's parent, like every node that is new
         }
-        false
+        let parent = |id: &NodeId| self.get(*id).and_then(|n| n.parent);
+        std::iter::successors(parent(&target), parent)
+            .take(self.nodes.len()) // no chain of parents is longer
+            .any(|id| id == candidate)
     }
 
     /// Append `child` as the last child of `parent`.
@@ -264,6 +244,7 @@ impl Dom {
         self.detach(id);
         if id.0 < self.nodes.len() {
             self.nodes[id.0] = None;
+            self.template_contents.remove(&id);
             self.free_list.push(id.0);
         }
     }
@@ -276,6 +257,27 @@ impl Dom {
                 Some(child_id) => self.append_child(target, child_id),
                 None => break,
             }
+        }
+    }
+
+    // --- Contents of `<template>` elements ---
+
+    /// The fragment with the content of a `<template>`, if it was split off.
+    pub fn template_content(&self, template: NodeId) -> Option<NodeId> {
+        self.template_contents.get(&template).copied()
+    }
+
+    /// Make `fragment` the content of a `<template>`.
+    pub fn set_template_content(&mut self, template: NodeId, fragment: NodeId) {
+        self.template_contents.insert(template, fragment);
+    }
+
+    /// The first child of `node` in its markup. That of a `<template>` is in
+    /// its content.
+    pub(super) fn first_child_in_markup(&self, node: &Node) -> Option<NodeId> {
+        match self.template_content(node.id) {
+            Some(fragment) => self.get(fragment)?.first_child,
+            None => node.first_child,
         }
     }
 
@@ -302,45 +304,7 @@ impl Dom {
 
     /// Get text content of a subtree.
     pub fn text_content(&self, id: NodeId) -> String {
-        let mut result = String::new();
-        self.collect_text(id, &mut result);
-        result
-    }
-
-    /// Iterative pre-order DFS that concatenates text-node payloads in document order.
-    /// `visited` + step counter guard against cycles in the arena (which should be
-    /// impossible given `append_child`/`insert_before` cycle assertions, but provides
-    /// a clear panic message instead of an OS abort if state ever becomes corrupt).
-    fn collect_text(&self, root: NodeId, result: &mut String) {
-        let mut stack: Vec<NodeId> = vec![root];
-        let mut visited: HashSet<NodeId> = HashSet::with_capacity(64);
-        let mut steps: usize = 0;
-        while let Some(id) = stack.pop() {
-            if !visited.insert(id) {
-                continue;
-            }
-            steps += 1;
-            if steps > WALK_LIMIT {
-                break; // huge/pathological DOM — return text collected so far
-            }
-            let node = match self.get(id) {
-                Some(n) => n,
-                None => continue,
-            };
-            match &node.data {
-                NodeData::Text(t) => result.push_str(t),
-                _ => {
-                    // Push children in reverse so leftmost child pops first (document order).
-                    let mut kids: Vec<NodeId> = Vec::new();
-                    let mut child = node.first_child;
-                    while let Some(c) = child {
-                        kids.push(c);
-                        child = self.get(c).and_then(|n| n.next_sibling);
-                    }
-                    stack.extend(kids.into_iter().rev());
-                }
-            }
-        }
+        self.preorder(id).filter_map(Node::as_text).collect()
     }
 
     // --- Phase 2: Methods for JS integration ---
@@ -397,127 +361,6 @@ impl Dom {
         results
     }
 
-    /// Serialize a subtree as HTML.
-    pub fn serialize_html(&self, id: NodeId) -> String {
-        let mut out = String::new();
-        self.serialize_node(id, &mut out);
-        out
-    }
-
-    /// Serialize children of a node as HTML (for innerHTML getter).
-    pub fn serialize_inner_html(&self, id: NodeId) -> String {
-        let mut out = String::new();
-        let mut kids: Vec<NodeId> = Vec::new();
-        let mut child = self.get(id).and_then(|n| n.first_child);
-        while let Some(child_id) = child {
-            kids.push(child_id);
-            child = self.get(child_id).and_then(|n| n.next_sibling);
-        }
-        for c in kids {
-            self.serialize_node(c, &mut out);
-        }
-        out
-    }
-
-    /// Iterative serializer. Uses an explicit work-stack with two kinds of
-    /// items: `Open(id)` to begin processing a node, `Close(s)` to emit a
-    /// closing tag string after that node's descendants have been serialized.
-    /// `visited` + step counter guard against cycles in the arena.
-    fn serialize_node(&self, root: NodeId, out: &mut String) {
-        enum SerWork {
-            Open(NodeId),
-            Close(String),
-        }
-        const VOID_ELEMENTS: &[&str] = &[
-            "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
-            "source", "track", "wbr",
-        ];
-
-        let mut stack: Vec<SerWork> = vec![SerWork::Open(root)];
-        let mut visited: HashSet<NodeId> = HashSet::with_capacity(64);
-        let mut steps: usize = 0;
-        while let Some(work) = stack.pop() {
-            match work {
-                SerWork::Close(s) => out.push_str(&s),
-                SerWork::Open(id) => {
-                    if !visited.insert(id) {
-                        continue;
-                    }
-                    steps += 1;
-                    if steps > WALK_LIMIT {
-                        break; // huge/pathological DOM — return partial serialization
-                    }
-                    let node = match self.get(id) {
-                        Some(n) => n,
-                        None => continue,
-                    };
-                    match &node.data {
-                        NodeData::Element(elem) => {
-                            out.push('<');
-                            out.push_str(&elem.name.local);
-                            for attr in &elem.attrs {
-                                out.push(' ');
-                                out.push_str(&attr.name.local);
-                                out.push_str("=\"");
-                                out.push_str(
-                                    &attr.value.replace('&', "&amp;").replace('"', "&quot;"),
-                                );
-                                out.push('"');
-                            }
-                            out.push('>');
-
-                            let is_void = VOID_ELEMENTS.contains(&elem.name.local.as_str());
-                            // Schedule the close tag first so it pops last (after all descendants).
-                            if !is_void {
-                                stack.push(SerWork::Close(format!("</{}>", elem.name.local)));
-                            }
-                            // Then push children in reverse so leftmost pops first.
-                            let mut kids: Vec<NodeId> = Vec::new();
-                            let mut child = node.first_child;
-                            while let Some(c) = child {
-                                kids.push(c);
-                                child = self.get(c).and_then(|n| n.next_sibling);
-                            }
-                            for c in kids.into_iter().rev() {
-                                stack.push(SerWork::Open(c));
-                            }
-                        }
-                        NodeData::Text(text) => {
-                            out.push_str(
-                                &text
-                                    .replace('&', "&amp;")
-                                    .replace('<', "&lt;")
-                                    .replace('>', "&gt;"),
-                            );
-                        }
-                        NodeData::Comment(text) => {
-                            out.push_str("<!--");
-                            out.push_str(text);
-                            out.push_str("-->");
-                        }
-                        NodeData::DocumentType { name, .. } => {
-                            out.push_str("<!DOCTYPE ");
-                            out.push_str(name);
-                            out.push('>');
-                        }
-                        NodeData::Document | NodeData::DocumentFragment => {
-                            let mut kids: Vec<NodeId> = Vec::new();
-                            let mut child = node.first_child;
-                            while let Some(c) = child {
-                                kids.push(c);
-                                child = self.get(c).and_then(|n| n.next_sibling);
-                            }
-                            for c in kids.into_iter().rev() {
-                                stack.push(SerWork::Open(c));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
-
     /// Copy a subtree from another Dom into this one. Returns the new root NodeId.
     /// Iterative: each work item is `(source_id, dest_parent_id)`. The root is
     /// created up-front and returned; descendants are appended in document order.
@@ -560,7 +403,7 @@ impl Dom {
             let (src_id, dest_parent) = queue[i];
             i += 1;
             steps += 1;
-            if steps > WALK_LIMIT {
+            if steps > super::walk::WALK_LIMIT {
                 break; // huge/pathological subtree — stop merging gracefully
             }
             if !visited.insert(src_id) {
@@ -598,49 +441,20 @@ impl Dom {
 
     // --- Internal helpers ---
 
-    /// Iterative pre-order DFS that returns the first descendant of `root`
-    /// (excluding `root` itself) matching `predicate`, in document order.
-    fn find_element(&self, root: NodeId, predicate: &dyn Fn(&Node) -> bool) -> Option<NodeId> {
-        let mut stack: Vec<NodeId> = Vec::new();
-        // Seed with children of root (predicate is not checked against root itself,
-        // matching the original recursive semantics).
-        let mut child = self.get(root).and_then(|n| n.first_child);
-        let mut seed: Vec<NodeId> = Vec::new();
-        while let Some(c) = child {
-            seed.push(c);
-            child = self.get(c).and_then(|n| n.next_sibling);
-        }
-        stack.extend(seed.into_iter().rev());
-
-        let mut visited: HashSet<NodeId> = HashSet::with_capacity(64);
-        let mut steps: usize = 0;
-        while let Some(id) = stack.pop() {
-            if !visited.insert(id) {
-                continue;
-            }
-            steps += 1;
-            if steps > WALK_LIMIT {
-                break; // huge/pathological DOM — return None (not found within limit)
-            }
-            let node = match self.get(id) {
-                Some(n) => n,
-                None => continue,
-            };
-            if predicate(node) {
-                return Some(id);
-            }
-            let mut kids: Vec<NodeId> = Vec::new();
-            let mut child = node.first_child;
-            while let Some(c) = child {
-                kids.push(c);
-                child = self.get(c).and_then(|n| n.next_sibling);
-            }
-            stack.extend(kids.into_iter().rev());
-        }
-        None
+    /// The first descendant of `root` (excluding `root` itself) matching
+    /// `predicate`, in document order.
+    pub(crate) fn find_element(
+        &self,
+        root: NodeId,
+        predicate: &dyn Fn(&Node) -> bool,
+    ) -> Option<NodeId> {
+        self.preorder(root)
+            .skip(1)
+            .find(|node| predicate(node))
+            .map(|node| node.id)
     }
 
-    /// Iterative pre-order DFS that pushes every descendant of `root` matching
+    /// Push every descendant of `root` (excluding `root` itself) matching
     /// `predicate` into `results`, in document order.
     fn collect_elements(
         &self,
@@ -648,40 +462,12 @@ impl Dom {
         predicate: &dyn Fn(&Node) -> bool,
         results: &mut Vec<NodeId>,
     ) {
-        let mut stack: Vec<NodeId> = Vec::new();
-        let mut seed: Vec<NodeId> = Vec::new();
-        let mut child = self.get(root).and_then(|n| n.first_child);
-        while let Some(c) = child {
-            seed.push(c);
-            child = self.get(c).and_then(|n| n.next_sibling);
-        }
-        stack.extend(seed.into_iter().rev());
-
-        let mut visited: HashSet<NodeId> = HashSet::with_capacity(64);
-        let mut steps: usize = 0;
-        while let Some(id) = stack.pop() {
-            if !visited.insert(id) {
-                continue;
-            }
-            steps += 1;
-            if steps > WALK_LIMIT {
-                break; // huge/pathological DOM — return elements collected so far
-            }
-            let node = match self.get(id) {
-                Some(n) => n,
-                None => continue,
-            };
-            if predicate(node) {
-                results.push(id);
-            }
-            let mut kids: Vec<NodeId> = Vec::new();
-            let mut child = node.first_child;
-            while let Some(c) = child {
-                kids.push(c);
-                child = self.get(c).and_then(|n| n.next_sibling);
-            }
-            stack.extend(kids.into_iter().rev());
-        }
+        results.extend(
+            self.preorder(root)
+                .skip(1)
+                .filter(|node| predicate(node))
+                .map(|node| node.id),
+        );
     }
 }
 
@@ -1107,11 +893,26 @@ mod tests {
     }
 
     #[test]
+    fn append_child_rejects_a_cycle_at_any_depth() {
+        let mut dom = Dom::new();
+        let top = dom.create_element(QualName::new("i"), vec![]);
+        dom.append_child(NodeId::DOCUMENT, top);
+        let mut deepest = top;
+        for _ in 0..20_000 {
+            let child = dom.create_element(QualName::new("i"), vec![]);
+            dom.append_child(deepest, child);
+            deepest = child;
+        }
+        dom.append_child(deepest, top);
+        assert!(dom.children(deepest).is_empty());
+        assert_eq!(dom.get(top).unwrap().parent, Some(NodeId::DOCUMENT));
+    }
+
+    #[test]
     fn iterative_walkers_terminate_on_cycle_instead_of_overflowing() {
         // Force a cycle by directly mutating arena pointers (bypassing the
-        // public mutation API which would reject this). The original recursive
-        // walker would overflow the C stack; the iterative walker's visited
-        // set must dedup cycle nodes and complete in bounded time.
+        // public mutation API which would reject this). A recursive walker
+        // would overflow the C stack; `Dom::edges` must stop at its limit.
         let mut dom = Dom::new();
         let a = dom.create_element(QualName::new("a"), vec![]);
         let b = dom.create_element(QualName::new("b"), vec![]);

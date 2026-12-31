@@ -274,7 +274,7 @@ pub fn element_interface_id(ns: Option<&str>, local: &str) -> InterfaceId {
     match ns {
         Some(SVG_NS) => svg_tag_to_interface_id(local),
         Some(MATHML_NS) => InterfaceId::MathMlElement,
-        Some(HTML_NS) => html_tag_to_interface_id(&local.to_ascii_lowercase()),
+        Some(HTML_NS) => html_tag_to_interface_id(local),
         None => {
             let lower = local.to_ascii_lowercase();
             if is_svg_tag_complete(&lower) {

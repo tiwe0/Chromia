@@ -13,7 +13,7 @@ use super::arena_ops::{
 };
 use super::custom_elements;
 use super::document::iframe_doc::{
-    notify_iframe_tree_inserted, on_detached_from_doc, root_document_id,
+    in_xml_document, notify_iframe_tree_inserted, on_detached_from_doc, root_document_id,
 };
 use super::iframe_realm;
 use super::node_mutations::{insert_node_before, notify_subtree_disconnected};
@@ -86,10 +86,16 @@ pub(super) fn el_get_inner_html<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let html = try_node_id(scope, args.this().into())
-        .and_then(|nid| with_dom(scope, |dom| dom.serialize_inner_html(NodeId::from_raw(nid))))
-        .unwrap_or_default();
-    if let Some(s) = v8_str(scope, &html) {
+    let Some(node_id) = try_node_id(scope, args.this().into()) else {
+        return;
+    };
+    let is_xml = in_xml_document(scope, node_id);
+    let id = NodeId::from_raw(node_id);
+    let markup = with_dom(scope, |dom| match is_xml {
+        true => dom.serialize_inner_xml(id),
+        false => dom.serialize_inner_html(id),
+    });
+    if let Some(s) = markup.and_then(|m| v8_str(scope, &m)) {
         rv.set(s.into());
     }
 }
@@ -127,10 +133,16 @@ pub(super) fn el_get_outer_html<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let html = try_node_id(scope, args.this().into())
-        .and_then(|nid| with_dom(scope, |dom| dom.serialize_html(NodeId::from_raw(nid))))
-        .unwrap_or_default();
-    if let Some(s) = v8_str(scope, &html) {
+    let Some(node_id) = try_node_id(scope, args.this().into()) else {
+        return;
+    };
+    let is_xml = in_xml_document(scope, node_id);
+    let id = NodeId::from_raw(node_id);
+    let markup = with_dom(scope, |dom| match is_xml {
+        true => dom.serialize_xml(id),
+        false => dom.serialize_html(id),
+    });
+    if let Some(s) = markup.and_then(|m| v8_str(scope, &m)) {
         rv.set(s.into());
     }
 }

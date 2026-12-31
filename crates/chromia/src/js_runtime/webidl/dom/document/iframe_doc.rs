@@ -13,7 +13,8 @@ use super::super::arena_ops::{
 use super::super::iframe_realm;
 use super::super::wrapper::{
     DomNodeState, DomWrapperCache, cache_wrapper, get_or_create_document, get_owner_doc,
-    is_iframe_doc, register_iframe_doc, set_owner_doc, try_node_id, wrap_node,
+    has_xml_docs, is_iframe_doc, register_iframe_doc, set_owner_doc, try_node_id, wrap_node,
+    xml_content_type,
 };
 use super::find_first_tag_id;
 use crate::dom::node::{NodeData, QualName};
@@ -169,6 +170,14 @@ pub(crate) fn node_document_id(scope: &v8::PinScope, id: u32) -> Option<u32> {
     } else {
         owner_doc_id(scope, id)
     }
+}
+
+/// Whether the document of `id` is an XML document.
+pub(crate) fn in_xml_document(scope: &v8::PinScope, id: u32) -> bool {
+    has_xml_docs(scope)
+        && node_document_id(scope, id)
+            .and_then(|doc_id| xml_content_type(scope, doc_id))
+            .is_some()
 }
 
 /// Resolve `node.ownerDocument` as a wrapped native V8 `Document` object.

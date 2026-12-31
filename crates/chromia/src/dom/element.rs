@@ -1,6 +1,6 @@
 use crate::css_selectors::Element;
 use crate::dom::arena::Dom;
-use crate::dom::node::{NodeData, NodeId};
+use crate::dom::node::{Attribute, NodeData, NodeId};
 
 /// Reset `popover_open = false` and `hovered = false` on `root` and every
 /// descendant (including attached shadow-DOM subtrees) whenever a node is
@@ -206,14 +206,14 @@ impl<'a> Element for DomElement<'a> {
         self.element_data()
             .attrs
             .iter()
-            .any(|a| a.name.local.eq_ignore_ascii_case(name))
+            .any(|a| a.name.ns.is_none() && a.name.local.eq_ignore_ascii_case(name))
     }
 
     fn attribute_value(&self, name: &str) -> Option<&str> {
         self.element_data()
             .attrs
             .iter()
-            .find(|a| a.name.local.eq_ignore_ascii_case(name))
+            .find(|a| a.name.ns.is_none() && a.name.local.eq_ignore_ascii_case(name))
             .map(|a| a.value.as_str())
     }
 
@@ -343,8 +343,9 @@ impl<'a> Element for DomElement<'a> {
     }
 
     fn is_link(&self) -> bool {
-        let name = self.local_name();
-        (name == "a" || name == "area") && self.has_attribute("href")
+        let el = self.element_data();
+        let links = |a: &Attribute| a.name.local == "href" && (a.name.ns.is_none() || a.is_xlink());
+        matches!(el.name.local.as_str(), "a" | "area") && el.attrs.iter().any(links)
     }
 
     fn is_hover(&self) -> bool {
@@ -410,7 +411,7 @@ impl<'a> Element for DomElement<'a> {
 mod tests {
     use super::*;
     use crate::dom::arena::Dom;
-    use crate::dom::node::{Attribute, QualName};
+    use crate::dom::node::QualName;
 
     fn build_test_dom() -> Dom {
         let mut dom = Dom::new();

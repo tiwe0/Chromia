@@ -11,6 +11,7 @@
 use deno_core::v8;
 
 use super::arena_ops::{HTML_NS, SVG_NS, child_element_ids, is_svg_tag, with_dom, with_dom_mut};
+use super::document::iframe_doc::in_xml_document;
 use super::document::timeline_html::{PRIV_SR_SERIALIZABLE, el_get_html, el_set_html_unsafe};
 use super::element_manip::wrap_ids_values;
 use super::fragment_shadow::{PRIV_SR_DELEGATES_FOCUS, PRIV_SR_SLOT_ASSIGNMENT};
@@ -44,11 +45,12 @@ fn el_get_tag_name<'s>(
 ) {
     let tag = try_node_id(scope, args.this().into())
         .and_then(|nid| {
+            let is_xml = in_xml_document(scope, nid);
             with_dom(scope, |dom| {
                 let el = dom.get(NodeId::from_raw(nid))?.as_element()?;
                 let is_svg = el.name.ns.as_deref() == Some(SVG_NS)
                     || (el.name.ns.is_none() && is_svg_tag(&el.name.local.to_ascii_lowercase()));
-                if is_svg || el.name.ns.as_deref().is_some_and(|u| u != HTML_NS) {
+                if is_xml || is_svg || !el.name.is_html() {
                     Some(el.name.local.clone())
                 } else {
                     Some(el.name.local.to_ascii_uppercase())
@@ -91,6 +93,7 @@ fn el_get_namespace_uri<'s>(
             with_dom(scope, |dom| {
                 let el = dom.get(NodeId::from_raw(nid))?.as_element()?;
                 match el.name.ns.as_deref() {
+                    Some("") => None,
                     Some(uri) => Some(uri.to_string()),
                     None if is_svg_tag(&el.name.local.to_ascii_lowercase()) => {
                         Some(SVG_NS.to_string())

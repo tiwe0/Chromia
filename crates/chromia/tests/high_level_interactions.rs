@@ -10,6 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 
+use chromia::Page;
 use chromia::host::{
     ClickOptions, CreateInstanceRequest, CreateTabRequest, HostError, InstanceManager, MouseButton,
     ScrollOptions, TypeOptions, WaitForOptions,
@@ -626,4 +627,28 @@ async fn react_controlled_input_and_link_click_navigated_flag() {
 
     mgr.destroy_instance(id, false).await.unwrap();
     server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_click_follows_svg_links() {
+    for address in ["href='#there'", "xlink:href='#there'"] {
+        let html = format!(
+            "<!DOCTYPE html><body style='margin:0'>\
+             <svg style='display:block;width:200px;height:100px'><a {address}>\
+             <rect id=target style='display:block;width:100px;height:50px'/></a></svg>"
+        );
+        let mut page = Page::from_html_with_url(&html, "https://example.com/", None)
+            .await
+            .expect("page");
+        let click = ClickOptions {
+            humanize: false,
+            ..ClickOptions::new("#target")
+        };
+        page.click(&click).await.expect("click");
+        assert_eq!(
+            page.evaluate("location.hash").expect("evaluate"),
+            "#there",
+            "<a {address}>"
+        );
+    }
 }

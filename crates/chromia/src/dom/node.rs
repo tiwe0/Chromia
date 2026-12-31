@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 /// Opaque, lightweight handle to a node in the DOM arena.
 /// Copy + Eq + Hash so it can be used as a key/value everywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -18,14 +20,37 @@ impl NodeId {
     }
 }
 
+pub(super) const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
+const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
+
 /// A qualified name (namespace + local name).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QualName {
+    /// `None` for HTML elements and for attributes without a namespace. An
+    /// element of an XML document that is in no namespace has an empty one.
     pub ns: Option<String>,
     pub local: String,
 }
 
 impl QualName {
+    /// The name of an attribute in XML. `xlink:href` and the like get the
+    /// namespace that belongs to their prefix.
+    pub fn of_xml_attribute(written: &str) -> Self {
+        match written.split_once(':') {
+            Some(("xlink", local)) => Self::with_ns(XLINK_NS, local),
+            Some(("xml", local)) => Self::with_ns(XML_NS, local),
+            Some(("xmlns", local)) => Self::with_ns(XMLNS_NS, local),
+            _ => Self::new(written),
+        }
+    }
+
+    /// Whether this is the name of an HTML element.
+    pub fn is_html(&self) -> bool {
+        self.ns.as_deref().is_none_or(|ns| ns == HTML_NS)
+    }
+
     pub fn new(local: impl Into<String>) -> Self {
         Self {
             ns: None,
@@ -46,6 +71,37 @@ impl QualName {
 pub struct Attribute {
     pub name: QualName,
     pub value: String,
+}
+
+impl Attribute {
+    /// The prefix that the namespace of the attribute has in HTML
+    /// (<https://html.spec.whatwg.org/#attribute's-serialised-name>).
+    pub fn prefix(&self) -> Option<&'static str> {
+        match self.name.ns.as_deref()? {
+            XLINK_NS => Some("xlink"),
+            XML_NS => Some("xml"),
+            XMLNS_NS if self.name.local != "xmlns" => Some("xmlns"),
+            _ => None,
+        }
+    }
+
+    /// The name with its prefix, such as `xlink:href`.
+    pub fn written_name(&self) -> Cow<'_, str> {
+        match self.prefix() {
+            Some(prefix) => Cow::Owned(format!("{prefix}:{}", self.name.local)),
+            None => Cow::Borrowed(&self.name.local),
+        }
+    }
+
+    /// Whether [`Self::written_name`] is `name`, in any ASCII case.
+    pub fn is_called(&self, name: &str) -> bool {
+        self.written_name().eq_ignore_ascii_case(name)
+    }
+
+    /// Whether the attribute links to something with `xlink:`, as SVG does.
+    pub(crate) fn is_xlink(&self) -> bool {
+        self.name.ns.as_deref() == Some(XLINK_NS)
+    }
 }
 
 /// Node data — the payload for each node in the arena.

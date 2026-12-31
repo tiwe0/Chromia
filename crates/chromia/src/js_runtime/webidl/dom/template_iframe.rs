@@ -2,7 +2,7 @@
 //! (Wave 3B, `[Exposed=Window]`).
 //!
 //! - `HTMLTemplateElement`: `[SameObject]` `.content` (`DocumentFragment`) backed
-//!   by `DomWrapperCache.template_contents` + `PRIV_TEMPLATE_CONTENT`, `.innerHTML`
+//!   by `Dom::template_content` + `PRIV_TEMPLATE_CONTENT`, `.innerHTML`
 //!   parsing/serializing `.content`, and reflected declarative shadow-root attrs.
 //! - `HTMLIFrameElement`: reflected attributes + `[SameObject]` `sandbox`
 //!   (`DOMTokenList`) + `contentWindow`/`contentDocument`/`srcdoc` delegated cleanly

@@ -11,8 +11,8 @@
 use deno_core::v8;
 
 use super::arena_ops::{
-    get_attr, get_attr_ns, has_attr, has_attr_ns, list_attrs, remove_attr, remove_attr_ns,
-    set_attr, with_dom, with_dom_mut,
+    get_attr, get_attr_ns, has_attr, has_attr_ns, list_attr_names, list_attrs, namespaced_attr,
+    remove_attr, remove_attr_ns, set_attr, with_dom, with_dom_mut,
 };
 use super::custom_elements;
 use super::named_node_map::{
@@ -77,9 +77,14 @@ pub(crate) fn set_attribute_internal(
     value: String,
 ) {
     let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::DomSetAttr);
+    if let Some((ns, local)) = with_dom(scope, |dom| namespaced_attr(dom, node_id, name)).flatten()
+    {
+        set_attribute_ns_internal(scope, el, node_id, Some(&ns), &local, value);
+        return;
+    }
     let norm = name.to_ascii_lowercase();
     let old = with_dom_mut(scope, |dom| {
-        set_attr(dom, node_id, &norm, None, value.clone())
+        set_attr(dom, node_id, name, None, value.clone())
     })
     .flatten();
     let Some(old_val) = old else {
@@ -186,6 +191,10 @@ pub(crate) fn remove_attribute_internal(
     node_id: u32,
     name: &str,
 ) -> Option<String> {
+    if let Some((ns, local)) = with_dom(scope, |dom| namespaced_attr(dom, node_id, name)).flatten()
+    {
+        return remove_attribute_ns_internal(scope, el, node_id, Some(&ns), &local);
+    }
     let norm = name.to_ascii_lowercase();
     let old_val = with_dom_mut(scope, |dom| {
         let old = remove_attr(dom, node_id, &norm);
@@ -413,14 +422,7 @@ pub(super) fn el_get_attribute_names<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let names: Vec<String> = try_node_id(scope, args.this().into())
-        .and_then(|nid| {
-            with_dom(scope, |dom| {
-                list_attrs(dom, nid)
-                    .into_iter()
-                    .map(|(n, _, _)| n)
-                    .collect()
-            })
-        })
+        .and_then(|nid| with_dom(scope, |dom| list_attr_names(dom, nid)))
         .unwrap_or_default();
     let arr = v8::Array::new(scope, names.len() as i32);
     for (i, n) in names.iter().enumerate() {

@@ -6,9 +6,8 @@ use super::super::arena_ops::{
     replace_children_with_text, with_dom, with_dom_mut, with_dom_state,
 };
 use super::super::html_element::set_reflected_attr;
-use super::super::mathml_xml::PRIV_DOC_CONTENT_TYPE;
 use super::super::spa_loader;
-use super::super::wrapper::{DomWrapperCache, try_node_id, wrap_node};
+use super::super::wrapper::{DomWrapperCache, try_node_id, wrap_node, xml_content_type};
 use super::iframe_doc::PRIV_DOC_DEFAULT_VIEW;
 use super::{find_first_tag_id, queries, require_doc_id};
 use crate::dom::NodeId;
@@ -491,16 +490,11 @@ pub(super) fn doc_get_content_type<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
-    }
-    if let Some(ct) = get_private(scope, args.this(), PRIV_DOC_CONTENT_TYPE)
-        && ct.is_string()
-    {
-        rv.set(ct);
-        return;
-    }
-    if let Some(s) = v8_str(scope, "text/html") {
+    };
+    let content_type = xml_content_type(scope, doc_id).unwrap_or("text/html");
+    if let Some(s) = v8_str(scope, content_type) {
         rv.set(s.into());
     }
 }

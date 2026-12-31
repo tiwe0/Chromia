@@ -39,8 +39,6 @@ pub struct DomWrapperCache {
     wrappers: HashMap<u32, v8::Weak<v8::Object>>,
     /// Per-element scroll offsets `(scroll_top, scroll_left)`.
     pub scroll_state: HashMap<u32, (f64, f64)>,
-    /// `<template>` element `NodeId` -> inert content `DocumentFragment` `NodeId`.
-    pub template_contents: HashMap<u32, u32>,
     /// Currently focused `document.activeElement` `NodeId`, if explicitly focused.
     pub active_element: Option<u32>,
     /// Script-assigned `document.domain` override.
@@ -53,6 +51,8 @@ pub struct DomWrapperCache {
     pub referrer: Option<String>,
     /// Arena `NodeId`s of native iframe `HTMLDocument`s (distinct from `NodeId::DOCUMENT`).
     pub iframe_docs: HashSet<u32>,
+    /// Content types of the `XMLDocument`s, by arena `NodeId`.
+    pub xml_docs: HashMap<u32, &'static str>,
     /// Detached node `NodeId` -> owning non-main `Document` `NodeId` (for `ownerDocument`).
     pub owner_docs: HashMap<u32, u32>,
 }
@@ -125,21 +125,6 @@ pub fn set_scroll(scope: &mut v8::PinScope, node_id: u32, top: f64, left: f64) {
     }
 }
 
-/// Read mapped `<template>` `.content` `DocumentFragment` `NodeId`, if any.
-pub fn get_template_content_id(scope: &v8::PinScope, tpl_id: u32) -> Option<u32> {
-    scope
-        .get_slot::<DomWrapperCache>()
-        .and_then(|c| c.template_contents.get(&tpl_id).copied())
-}
-
-/// Record `<template>` `.content` `DocumentFragment` `NodeId`.
-pub fn set_template_content_id(scope: &mut v8::PinScope, tpl_id: u32, frag_id: u32) {
-    DomWrapperCache::ensure(scope);
-    if let Some(c) = scope.get_slot_mut::<DomWrapperCache>() {
-        c.template_contents.insert(tpl_id, frag_id);
-    }
-}
-
 /// Register `doc_id` as an iframe `HTMLDocument` in [`DomWrapperCache`].
 pub fn register_iframe_doc(scope: &mut v8::PinScope, doc_id: u32) {
     DomWrapperCache::ensure(scope);
@@ -153,6 +138,27 @@ pub fn is_iframe_doc(scope: &v8::PinScope, doc_id: u32) -> bool {
     scope
         .get_slot::<DomWrapperCache>()
         .is_some_and(|c| c.iframe_docs.contains(&doc_id))
+}
+
+/// Register `doc_id` as an `XMLDocument` with this `contentType`.
+pub fn register_xml_doc(scope: &mut v8::PinScope, doc_id: u32, content_type: &'static str) {
+    DomWrapperCache::ensure(scope);
+    if let Some(c) = scope.get_slot_mut::<DomWrapperCache>() {
+        c.xml_docs.insert(doc_id, content_type);
+    }
+}
+
+/// Whether there is any `XMLDocument`.
+pub fn has_xml_docs(scope: &v8::PinScope) -> bool {
+    scope
+        .get_slot::<DomWrapperCache>()
+        .is_some_and(|c| !c.xml_docs.is_empty())
+}
+
+/// `contentType` of the `XMLDocument` `doc_id`, `None` for other documents.
+pub fn xml_content_type(scope: &v8::PinScope, doc_id: u32) -> Option<&'static str> {
+    let cache = scope.get_slot::<DomWrapperCache>()?;
+    cache.xml_docs.get(&doc_id).copied()
 }
 
 /// Record the owning document `doc_id` for a detached node `node_id`.
@@ -180,28 +186,16 @@ pub fn get_owner_doc(scope: &v8::PinScope, node_id: u32) -> Option<u32> {
 /// Return (or lazily create + adopt parser children into) the inert
 /// `DocumentFragment` `NodeId` backing `<template>.content`.
 pub fn get_or_create_template_content_id(scope: &mut v8::PinScope, tpl_id: u32) -> Option<u32> {
-    if let Some(existing) = get_template_content_id(scope, tpl_id) {
-        let valid = with_dom(scope, |dom| {
-            matches!(
-                dom.get(NodeId::from_raw(existing)).map(|n| &n.data),
-                Some(NodeData::DocumentFragment)
-            )
-        })
-        .unwrap_or(false);
-        if valid {
-            return Some(existing);
-        }
-    }
-    let frag_id = with_dom_mut(scope, |dom| {
-        let frag = dom.create_document_fragment();
-        let raw_kids = dom.children(NodeId::from_raw(tpl_id));
-        for kid in raw_kids {
-            dom.append_child(frag, kid);
-        }
-        frag.to_raw()
-    })?;
-    set_template_content_id(scope, tpl_id, frag_id);
-    Some(frag_id)
+    with_dom_mut(scope, |dom| {
+        let template = NodeId::from_raw(tpl_id);
+        let content = dom.template_content(template).unwrap_or_else(|| {
+            let fragment = dom.create_document_fragment();
+            dom.reparent_children(template, fragment);
+            dom.set_template_content(template, fragment);
+            fragment
+        });
+        content.to_raw()
+    })
 }
 
 /// Return (or lazily create and pin in `PRIV_WIN_DOCUMENT`) the canonical
@@ -307,6 +301,8 @@ pub fn wrap_node<'s>(
         ResolvedNodeKind::Document => {
             let iface = if is_iframe_doc(scope, node_id) {
                 InterfaceId::HtmlDocument
+            } else if xml_content_type(scope, node_id).is_some() {
+                InterfaceId::XmlDocument
             } else {
                 InterfaceId::Document
             };
@@ -341,13 +337,13 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     if let Some(cache) = scope.get_slot_mut::<DomWrapperCache>() {
         cache.wrappers.clear();
         cache.scroll_state.clear();
-        cache.template_contents.clear();
         cache.active_element = None;
         cache.domain_override = None;
         cache.design_mode = None;
         cache.ready_state = None;
         cache.referrer = None;
         cache.iframe_docs.clear();
+        cache.xml_docs.clear();
         cache.owner_docs.clear();
     }
     let global = scope.get_current_context().global(scope);

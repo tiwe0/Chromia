@@ -119,7 +119,8 @@ const PHRASE: &[(&str, &str)] = &[
     ("just a moment", "ManagedChallenge-CHL"),
     ("checking your browser", "ManagedChallenge-CHL"),
     ("captcha-delivery.com", "Interstitial-CHL"),
-    ("press &amp; hold", "HoldChallenge-PaH"),
+    ("press &amp; hold", "HoldChallenge-PaH"), // in text
+    ("press & hold", "HoldChallenge-PaH"),     // in a script
     ("pardon our interruption", "SensorChallenge-CHL"),
 ];
 
@@ -424,6 +425,9 @@ mod tests {
         let pah = r#"<html><body><p>Press &amp; Hold to confirm</p></body></html>"#;
         assert_eq!(engine_classify(pah).tag, "HoldChallenge-PaH");
         assert!(engine_classify(pah).verdict.is_challenge());
+        // Also if a script writes it, where `&` stands for itself.
+        let script = r#"<html><body><script>show("Press & Hold")</script></body></html>"#;
+        assert_eq!(engine_classify(script).tag, "HoldChallenge-PaH");
     }
 
     // FP-B5 regression: AWS-WAF token-challenge markers

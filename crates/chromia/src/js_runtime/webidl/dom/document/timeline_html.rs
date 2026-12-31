@@ -14,7 +14,7 @@ use super::iframe_doc::{
 };
 use super::require_doc_id;
 use crate::dom::node::{NodeData, ShadowRootMode};
-use crate::dom::{Dom, NodeId};
+use crate::dom::{Dom, NodeId, ShadowTemplates};
 use crate::js_runtime::webidl::builder::{
     define_on_global, get_private, set_private, throw_type_error, to_rust_string, try_get_opt_bool,
     try_get_prop, v8_str,
@@ -408,180 +408,46 @@ pub(crate) fn el_set_html_unsafe<'s>(
     emit_child_list_mo(scope, nid, &new_kids, &old_kids, None, None);
 }
 
-fn escape_attr_value(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '"' => out.push_str("&quot;"),
-            '\u{00a0}' => out.push_str("&nbsp;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-fn escape_text_content(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\u{00a0}' => out.push_str("&nbsp;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-fn is_void_html_tag(tag: &str) -> bool {
-    matches!(
-        tag,
-        "area"
-            | "base"
-            | "br"
-            | "col"
-            | "embed"
-            | "hr"
-            | "img"
-            | "input"
-            | "link"
-            | "meta"
-            | "param"
-            | "source"
-            | "track"
-            | "wbr"
-    )
-}
-
-fn serialize_children_with_shadows(
+/// The shadow roots below `node_id` that `getHTML()` writes, with their
+/// `<template>` start tags.
+fn shadow_templates(
     scope: &mut v8::PinScope,
-    parent_id: u32,
-    serializable_shadow_roots: bool,
-    explicit_shadow_roots: &[u32],
-    depth: usize,
-    out: &mut String,
-) {
-    if depth > 256 {
-        return;
-    }
-    let child_ids: Vec<u32> = with_dom(scope, |dom| {
-        dom.children(NodeId::from_raw(parent_id))
-            .into_iter()
-            .map(NodeId::to_raw)
-            .collect()
-    })
-    .unwrap_or_default();
-
-    for cid in child_ids {
-        enum NodeSnap {
-            Text(String),
-            Comment(String),
-            Element {
-                tag: String,
-                attrs: Vec<(String, String)>,
-                shadow_root: Option<(u32, ShadowRootMode)>,
-            },
-            Other,
-        }
-        let snap = with_dom(scope, |dom| {
-            let node = dom.get(NodeId::from_raw(cid))?;
-            Some(match &node.data {
-                NodeData::Text(t) => NodeSnap::Text(t.clone()),
-                NodeData::Comment(c) => NodeSnap::Comment(c.clone()),
-                NodeData::Element(el) => {
-                    let sr =
-                        el.shadow_root
-                            .and_then(|sr_id| match dom.get(sr_id).map(|n| &n.data) {
-                                Some(NodeData::ShadowRoot { mode, .. }) => {
-                                    Some((sr_id.to_raw(), *mode))
-                                }
-                                _ => None,
-                            });
-                    NodeSnap::Element {
-                        tag: el.name.local.clone(),
-                        attrs: el
-                            .attrs
-                            .iter()
-                            .map(|a| (a.name.local.clone(), a.value.clone()))
-                            .collect(),
-                        shadow_root: sr,
-                    }
-                }
-                _ => NodeSnap::Other,
-            })
-        })
-        .flatten();
-
-        match snap {
-            Some(NodeSnap::Text(t)) => out.push_str(&escape_text_content(&t)),
-            Some(NodeSnap::Comment(c)) => {
-                out.push_str("<!--");
-                out.push_str(&c);
-                out.push_str("-->");
+    node_id: u32,
+    serializable: bool,
+    explicit: &[u32],
+) -> ShadowTemplates {
+    let mut templates = ShadowTemplates::new();
+    let mut trees = vec![NodeId::from_raw(node_id)];
+    while let Some(tree) = trees.pop() {
+        let roots = with_dom(scope, |dom| {
+            let elements = dom.preorder(tree).filter_map(|n| n.as_element());
+            let roots = elements.filter_map(|el| el.shadow_root);
+            let modes = roots.filter_map(|id| match dom.get(id)?.data {
+                NodeData::ShadowRoot { mode, .. } => Some((id, mode)),
+                _ => None,
+            });
+            modes.collect::<Vec<_>>()
+        });
+        for (id, mode) in roots.unwrap_or_default() {
+            let is_serializable = wrap_node(scope, id.to_raw())
+                .and_then(|root| get_private(scope, root, PRIV_SR_SERIALIZABLE))
+                .is_some_and(|v| v.boolean_value(scope));
+            if explicit.contains(&id.to_raw()) || (serializable && is_serializable) {
+                let mode = match mode {
+                    ShadowRootMode::Open => "open",
+                    ShadowRootMode::Closed => "closed",
+                };
+                let flag = match is_serializable {
+                    true => " shadowrootserializable=\"\"",
+                    false => "",
+                };
+                let tag = format!("<template shadowrootmode=\"{mode}\"{flag}>");
+                templates.insert(id, tag);
+                trees.push(id);
             }
-            Some(NodeSnap::Element {
-                tag,
-                attrs,
-                shadow_root,
-            }) => {
-                out.push('<');
-                out.push_str(&tag);
-                for (k, v) in &attrs {
-                    out.push(' ');
-                    out.push_str(k);
-                    out.push_str("=\"");
-                    out.push_str(&escape_attr_value(v));
-                    out.push('"');
-                }
-                out.push('>');
-                if !is_void_html_tag(&tag.to_ascii_lowercase()) {
-                    if let Some((sr_id, mode)) = shadow_root {
-                        let is_serializable = wrap_node(scope, sr_id)
-                            .and_then(|o| get_private(scope, o, PRIV_SR_SERIALIZABLE))
-                            .is_some_and(|v| v.boolean_value(scope));
-                        let include = explicit_shadow_roots.contains(&sr_id)
-                            || (serializable_shadow_roots && is_serializable);
-                        if include {
-                            let mode_s = match mode {
-                                ShadowRootMode::Open => "open",
-                                ShadowRootMode::Closed => "closed",
-                            };
-                            out.push_str("<template shadowrootmode=\"");
-                            out.push_str(mode_s);
-                            out.push('"');
-                            if is_serializable {
-                                out.push_str(" shadowrootserializable=\"\"");
-                            }
-                            out.push('>');
-                            serialize_children_with_shadows(
-                                scope,
-                                sr_id,
-                                serializable_shadow_roots,
-                                explicit_shadow_roots,
-                                depth + 1,
-                                out,
-                            );
-                            out.push_str("</template>");
-                        }
-                    }
-                    serialize_children_with_shadows(
-                        scope,
-                        cid,
-                        serializable_shadow_roots,
-                        explicit_shadow_roots,
-                        depth + 1,
-                        out,
-                    );
-                    out.push_str("</");
-                    out.push_str(&tag);
-                    out.push('>');
-                }
-            }
-            _ => {}
         }
     }
+    templates
 }
 
 /// `Element.prototype.getHTML(options?)` (WHATWG HTML §13.3).
@@ -636,20 +502,20 @@ pub(crate) fn el_get_html<'s>(
         }
     }
 
-    let html = if !serializable_shadow_roots && explicit_shadow_roots.is_empty() {
-        with_dom(scope, |dom| dom.serialize_inner_html(NodeId::from_raw(nid))).unwrap_or_default()
-    } else {
-        let mut out = String::new();
-        serialize_children_with_shadows(
+    let templates = if serializable_shadow_roots || !explicit_shadow_roots.is_empty() {
+        shadow_templates(
             scope,
             nid,
             serializable_shadow_roots,
             &explicit_shadow_roots,
-            0,
-            &mut out,
-        );
-        out
+        )
+    } else {
+        ShadowTemplates::new()
     };
+    let html = with_dom(scope, |dom| {
+        dom.serialize_with_shadow_roots(NodeId::from_raw(nid), &templates)
+    })
+    .unwrap_or_default();
     if let Some(s) = v8_str(scope, &html) {
         rv.set(s.into());
     }
