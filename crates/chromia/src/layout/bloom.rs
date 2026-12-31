@@ -18,12 +18,11 @@
 //!   keys 257+. When `<= 256` keys exist, `has_overflow == false` and the hot
 //!   path skips overflow lookups in a single branch.
 
-use std::collections::{HashMap, HashSet};
-
 use crate::css_selectors::ast::{
     AttributeOperator, Combinator, Component, PseudoClass, Selector, SimpleSelector,
 };
 use crate::dom::node::ElementData;
+use crate::layout::fast_hash::{FastMap, FastSet, split_ascii_whitespace};
 
 const MAX_EXACT_ATTR_VAL_LEN: usize = 64;
 
@@ -61,7 +60,7 @@ impl AncestorMask {
 
     /// Set a pair of secondary overflow Bloom bit indices `(b1, b2)` (`0..=255`).
     #[inline]
-    fn set_overflow_bits(&mut self, bits: (u8, u8)) {
+    pub(crate) fn set_overflow_bits(&mut self, bits: (u8, u8)) {
         self.overflow[(bits.0 >> 6) as usize] |= 1u64 << (bits.0 & 63);
         self.overflow[(bits.1 >> 6) as usize] |= 1u64 << (bits.1 & 63);
     }
@@ -187,49 +186,53 @@ fn overflow_bloom_bits(key: &AncestorKey) -> (u8, u8) {
 /// for exact 256-bit slots, `(u8, u8)` for secondary overflow Bloom bits).
 #[derive(Debug, Default)]
 struct KeySlotMap<V> {
-    by_id: HashMap<String, V>,
-    by_class: HashMap<String, V>,
-    by_attr: HashMap<String, V>,
+    by_id: FastMap<Box<str>, V>,
+    by_class: FastMap<Box<str>, V>,
+    by_attr: FastMap<Box<str>, V>,
     /// Keyed by ASCII-lowercased attribute name -> `(val_lower, slot)` pairs
     /// for zero-allocation exact attribute matching during tree walk.
-    by_attr_exact: HashMap<String, Vec<(String, V)>>,
-    by_tag: HashMap<String, V>,
+    by_attr_exact: FastMap<Box<str>, Vec<(Box<str>, V)>>,
+    by_tag: FastMap<Box<str>, V>,
 }
 
 impl<V: Copy> KeySlotMap<V> {
     fn insert(&mut self, key: &AncestorKey, val: V) {
         match key {
             AncestorKey::Id(id) => {
-                self.by_id.insert(id.clone(), val);
+                self.by_id.insert(id.as_str().into(), val);
             }
             AncestorKey::Class(cls) => {
-                self.by_class.insert(cls.clone(), val);
+                self.by_class.insert(cls.as_str().into(), val);
             }
             AncestorKey::Attr(name) => {
-                self.by_attr.insert(name.clone(), val);
+                self.by_attr.insert(name.as_str().into(), val);
             }
             AncestorKey::AttrExact(name, attr_val) => {
                 self.by_attr_exact
-                    .entry(name.clone())
+                    .entry(name.as_str().into())
                     .or_default()
-                    .push((attr_val.clone(), val));
+                    .push((attr_val.as_str().into(), val));
             }
             AncestorKey::Tag(tag) => {
-                self.by_tag.insert(tag.clone(), val);
+                self.by_tag.insert(tag.as_str().into(), val);
             }
         }
     }
 
     fn lookup(&self, key: &AncestorKey) -> Option<V> {
         match key {
-            AncestorKey::Id(id) => self.by_id.get(id).copied(),
-            AncestorKey::Class(cls) => self.by_class.get(cls).copied(),
-            AncestorKey::Attr(name) => self.by_attr.get(name).copied(),
-            AncestorKey::AttrExact(name, val) => self
-                .by_attr_exact
-                .get(name)
-                .and_then(|pairs| pairs.iter().find(|(v, _)| v == val).map(|(_, b)| *b)),
-            AncestorKey::Tag(tag) => self.by_tag.get(tag).copied(),
+            AncestorKey::Id(id) => self.by_id.get(id.as_str()).copied(),
+            AncestorKey::Class(cls) => self.by_class.get(cls.as_str()).copied(),
+            AncestorKey::Attr(name) => self.by_attr.get(name.as_str()).copied(),
+            AncestorKey::AttrExact(name, val) => {
+                self.by_attr_exact.get(name.as_str()).and_then(|pairs| {
+                    pairs
+                        .iter()
+                        .find(|(v, _)| v.as_ref() == val.as_str())
+                        .map(|(_, b)| *b)
+                })
+            }
+            AncestorKey::Tag(tag) => self.by_tag.get(tag.as_str()).copied(),
         }
     }
 
@@ -252,7 +255,7 @@ impl<V: Copy> KeySlotMap<V> {
                         on_hit(val);
                     }
                 } else if check_cls && name.eq_ignore_ascii_case("class") {
-                    for cls in attr.value.split_whitespace() {
+                    for cls in split_ascii_whitespace(&attr.value) {
                         if let Some(&val) = self.by_class.get(cls) {
                             on_hit(val);
                         }
@@ -367,6 +370,78 @@ impl AncestorFilterTable {
         }
     }
 
+    /// Return `true` iff any exact-attribute ancestor rule (`[attr="val"]`) is
+    /// indexed in either the exact or overflow table.
+    #[inline]
+    pub(crate) fn has_attr_exact(&self) -> bool {
+        !self.exact.by_attr_exact.is_empty()
+            || (self.has_overflow && !self.overflow.by_attr_exact.is_empty())
+    }
+
+    /// Apply any matching exact-attribute ancestor bits for `(attr_name, attr_val)`.
+    #[inline]
+    pub(crate) fn apply_attr_exact(
+        &self,
+        attr_name: &str,
+        attr_val: &str,
+        mask: &mut AncestorMask,
+    ) {
+        if let Some(pairs) = lookup_ci_pairs(&self.exact.by_attr_exact, attr_name) {
+            for (val_lower, bit) in pairs {
+                if attr_val.eq_ignore_ascii_case(val_lower) {
+                    mask.set_bit(*bit);
+                }
+            }
+        }
+        if self.has_overflow
+            && let Some(pairs) = lookup_ci_pairs(&self.overflow.by_attr_exact, attr_name)
+        {
+            for (val_lower, bits) in pairs {
+                if attr_val.eq_ignore_ascii_case(val_lower) {
+                    mask.set_overflow_bits(*bits);
+                }
+            }
+        }
+    }
+
+    /// Visit every indexed `Id`/`Class`/`Tag`/`Attr` ancestor key and its
+    /// assigned exact or overflow slot so `CompiledLayoutRuleIndex` can fold
+    /// them into its unified single-probe `KeySlot` maps.
+    pub(crate) fn visit_slot_keys(
+        &self,
+        mut on_id: impl FnMut(&str, Option<u8>, Option<(u8, u8)>),
+        mut on_class: impl FnMut(&str, Option<u8>, Option<(u8, u8)>),
+        mut on_tag: impl FnMut(&str, Option<u8>, Option<(u8, u8)>),
+        mut on_attr: impl FnMut(&str, Option<u8>, Option<(u8, u8)>),
+    ) {
+        for (k, &b) in &self.exact.by_id {
+            on_id(k, Some(b), None);
+        }
+        for (k, &b) in &self.exact.by_class {
+            on_class(k, Some(b), None);
+        }
+        for (k, &b) in &self.exact.by_tag {
+            on_tag(k, Some(b), None);
+        }
+        for (k, &b) in &self.exact.by_attr {
+            on_attr(k, Some(b), None);
+        }
+        if self.has_overflow {
+            for (k, &bits) in &self.overflow.by_id {
+                on_id(k, None, Some(bits));
+            }
+            for (k, &bits) in &self.overflow.by_class {
+                on_class(k, None, Some(bits));
+            }
+            for (k, &bits) in &self.overflow.by_tag {
+                on_tag(k, None, Some(bits));
+            }
+            for (k, &bits) in &self.overflow.by_attr {
+                on_attr(k, None, Some(bits));
+            }
+        }
+    }
+
     /// Compute the ancestor mask contribution of a single DOM element.
     /// Touches only bits of ancestor keys actually referenced by the stylesheet;
     /// skips overflow tables in a single branch when `self.has_overflow == false`.
@@ -477,26 +552,28 @@ fn should_index_exact_attr(name_lower: &str, value: &str) -> bool {
 }
 
 #[inline]
-fn lookup_ci_val<V: Copy>(map: &HashMap<String, V>, key: &str) -> Option<V> {
+fn lookup_ci_val<V: Copy>(map: &FastMap<Box<str>, V>, key: &str) -> Option<V> {
     if let Some(&v) = map.get(key) {
         return Some(v);
     }
     if key.bytes().any(|b| b.is_ascii_uppercase()) {
-        return map.get(&key.to_ascii_lowercase()).copied();
+        return map.get(key.to_ascii_lowercase().as_str()).copied();
     }
     None
 }
 
 #[inline]
 fn lookup_ci_pairs<'a, V>(
-    map: &'a HashMap<String, Vec<(String, V)>>,
+    map: &'a FastMap<Box<str>, Vec<(Box<str>, V)>>,
     key: &str,
-) -> Option<&'a [(String, V)]> {
+) -> Option<&'a [(Box<str>, V)]> {
     if let Some(v) = map.get(key) {
         return Some(v.as_slice());
     }
     if key.bytes().any(|b| b.is_ascii_uppercase()) {
-        return map.get(&key.to_ascii_lowercase()).map(Vec::as_slice);
+        return map
+            .get(key.to_ascii_lowercase().as_str())
+            .map(Vec::as_slice);
     }
     None
 }
@@ -504,14 +581,14 @@ fn lookup_ci_pairs<'a, V>(
 /// Recursively collect every attribute name (and attribute-backed pseudo-class)
 /// referenced anywhere in `selector` so `DomState::attr_affects_layout` never
 /// misses an invalidation dependency.
-pub(crate) fn collect_referenced_attrs(selector: &Selector, out: &mut HashSet<String>) {
+pub(crate) fn collect_referenced_attrs(selector: &Selector, out: &mut FastSet<Box<str>>) {
     for comp in selector.components() {
         let Component::Simple(simple) = comp else {
             continue;
         };
         match simple {
             SimpleSelector::Attribute { name, .. } => {
-                out.insert(name.to_ascii_lowercase());
+                out.insert(name.to_ascii_lowercase().into_boxed_str());
             }
             SimpleSelector::PseudoClass(pc) => match pc {
                 PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
@@ -530,29 +607,29 @@ pub(crate) fn collect_referenced_attrs(selector: &Selector, out: &mut HashSet<St
                     }
                 }
                 PseudoClass::Link | PseudoClass::AnyLink => {
-                    out.insert("href".to_string());
+                    out.insert("href".into());
                 }
                 PseudoClass::PopoverOpen => {
-                    out.insert("popover".to_string());
+                    out.insert("popover".into());
                 }
                 PseudoClass::Disabled | PseudoClass::Enabled => {
-                    out.insert("disabled".to_string());
+                    out.insert("disabled".into());
                 }
                 PseudoClass::Checked => {
-                    out.insert("checked".to_string());
+                    out.insert("checked".into());
                 }
                 PseudoClass::Required | PseudoClass::Optional => {
-                    out.insert("required".to_string());
+                    out.insert("required".into());
                 }
                 PseudoClass::ReadOnly | PseudoClass::ReadWrite => {
-                    out.insert("readonly".to_string());
+                    out.insert("readonly".into());
                 }
                 PseudoClass::Open => {
-                    out.insert("open".to_string());
-                    out.insert("popover".to_string());
+                    out.insert("open".into());
+                    out.insert("popover".into());
                 }
                 PseudoClass::Lang(_) => {
-                    out.insert("lang".to_string());
+                    out.insert("lang".into());
                 }
                 _ => {}
             },
@@ -562,217 +639,5 @@ pub(crate) fn collect_referenced_attrs(selector: &Selector, out: &mut HashSet<St
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::css_selectors::parse_selector_list;
-    use crate::dom::node::{Attribute, QualName};
-
-    fn el(tag: &str, attrs: &[(&str, &str)]) -> ElementData {
-        ElementData {
-            name: QualName::new(tag),
-            attrs: attrs
-                .iter()
-                .map(|(k, v)| Attribute {
-                    name: QualName::new(*k),
-                    value: (*v).to_string(),
-                })
-                .collect(),
-            popover_open: false,
-            hovered: false,
-            shadow_root: None,
-        }
-    }
-
-    fn cls_el(cls: &str) -> ElementData {
-        el("div", &[("class", cls)])
-    }
-
-    fn unrelated_tailwind_chain(
-        table: &AncestorFilterTable,
-        extra: &[(&str, &str)],
-    ) -> AncestorMask {
-        (0..20).fold(AncestorMask::EMPTY, |mask, depth| {
-            let classes = (0..12)
-                .map(|i| format!("r-tw-depth{depth}-cls{i}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let mut attrs = vec![("class", classes.as_str())];
-            attrs.extend_from_slice(extra);
-            mask.union(table.element_mask(&el("div", &attrs)))
-        })
-    }
-
-    #[test]
-    fn exact_ancestor_mask_zero_fp_under_200_unrelated_classes_at_depth_20() {
-        let xcom =
-            parse_selector_list(".x-commerce :not(:where(.not-x-commerce, .not-x-commerce *))")
-                .unwrap();
-        let rtl = parse_selector_list(r#"[dir="rtl"] *"#).unwrap();
-
-        let keys_xcom = extract_required_ancestor_keys(&xcom[0]);
-        let keys_rtl = extract_required_ancestor_keys(&rtl[0]);
-
-        let mut table = AncestorFilterTable::default();
-        for k in keys_xcom.iter().chain(keys_rtl.iter()) {
-            table.register_key(k);
-        }
-        assert_eq!(table.len(), 2);
-        assert!(!table.has_overflow);
-
-        let req_xcom = table.mask_for_keys(&keys_xcom);
-        let req_rtl = table.mask_for_keys(&keys_rtl);
-        assert!(!req_xcom.is_empty());
-        assert!(!req_rtl.is_empty());
-        assert_eq!(req_xcom.overflow, [0; 4]);
-        assert_eq!(req_rtl.overflow, [0; 4]);
-
-        // Simulate 20 nested Tailwind/RNW divs carrying 240 unrelated classes + dir="ltr".
-        let chain_mask = unrelated_tailwind_chain(&table, &[("dir", "ltr")]);
-
-        assert!(
-            chain_mask.is_empty(),
-            "unrelated Tailwind classes & dir=ltr must set ZERO bits"
-        );
-        assert!(!chain_mask.contains_all(req_xcom));
-        assert!(!chain_mask.contains_all(req_rtl));
-
-        // Adding an ancestor with `.x-commerce` or `DIR="RTL"` matches cleanly (0% FN).
-        let xcom_anc = el("div", &[("class", "foo x-commerce bar")]);
-        assert!(
-            chain_mask
-                .union(table.element_mask(&xcom_anc))
-                .contains_all(req_xcom)
-        );
-        let rtl_anc = el("section", &[("DIR", "RTL")]);
-        assert!(
-            chain_mask
-                .union(table.element_mask(&rtl_anc))
-                .contains_all(req_rtl)
-        );
-    }
-
-    #[test]
-    fn sibling_isolation_branch_intersection_and_256_exact_cap() {
-        let sib_only = parse_selector_list(".prev + .target").unwrap();
-        assert!(extract_required_ancestor_keys(&sib_only[0]).is_empty());
-
-        let parent_then_sib = parse_selector_list(".wrap > .prev + .target").unwrap();
-        assert_eq!(
-            extract_required_ancestor_keys(&parent_then_sib[0]),
-            vec![AncestorKey::Class("wrap".into())]
-        );
-
-        let is_common = parse_selector_list(":is(.a > .x, .a > .y)").unwrap();
-        assert_eq!(
-            extract_required_ancestor_keys(&is_common[0]),
-            vec![AncestorKey::Class("a".into())]
-        );
-
-        let is_disjoint = parse_selector_list(":is(.a > .x, .b > .y)").unwrap();
-        assert!(extract_required_ancestor_keys(&is_disjoint[0]).is_empty());
-
-        let not_anc = parse_selector_list(":not(.bad) > .child").unwrap();
-        assert!(extract_required_ancestor_keys(&not_anc[0]).is_empty());
-
-        // Exactly 256 distinct keys: zero overflow activation, 0% FP across all 256 pairs.
-        let mut table = AncestorFilterTable::default();
-        for i in 0..AncestorMask::MAX_BITS {
-            table.register_key(&AncestorKey::Class(format!("exact-{i}")));
-        }
-        assert_eq!(table.len(), AncestorMask::MAX_BITS);
-        assert!(!table.has_overflow);
-        let m0 = table.element_mask(&el("div", &[("class", "exact-0")]));
-        assert_eq!(m0.overflow, [0; 4]);
-        for i in 0..AncestorMask::MAX_BITS {
-            let req = table.mask_for_keys(&[AncestorKey::Class(format!("exact-{i}"))]);
-            assert_eq!(req.overflow, [0; 4]);
-            assert_eq!(m0.contains_all(req), i == 0);
-        }
-    }
-
-    #[test]
-    fn secondary_overflow_bloom_beyond_256_zero_fn_and_near_zero_fp() {
-        let mut table = AncestorFilterTable::default();
-        let exact_n = AncestorMask::MAX_BITS;
-        let pending: Vec<_> = (0..exact_n)
-            .map(|i| {
-                (
-                    i as u32,
-                    0u8,
-                    vec![AncestorKey::Class(format!("exact-{i}"))],
-                )
-            })
-            .chain((0..160).map(|i| {
-                (
-                    (exact_n + i) as u32,
-                    2u8,
-                    vec![AncestorKey::Class(format!("ovf-cls-{i}"))],
-                )
-            }))
-            .collect();
-        let mut assigned = vec![AncestorMask::EMPTY; pending.len()];
-        table.finalize_entries(pending, |idx, m| assigned[idx as usize] = m);
-
-        let ovf_id = AncestorKey::Id("ovf-root".into());
-        let ovf_attr = AncestorKey::Attr("data-ovf-flag".into());
-        let ovf_exact = AncestorKey::AttrExact("data-ovf-role".into(), "admin".into());
-        let ovf_tag = AncestorKey::Tag("x-ovf-host".into());
-        for k in [&ovf_id, &ovf_attr, &ovf_exact, &ovf_tag, &ovf_exact] {
-            table.register_key(k);
-        }
-        assert_eq!(table.len(), exact_n);
-        assert!(table.has_overflow);
-        assert_eq!(table.overflow.by_attr_exact["data-ovf-role"].len(), 1);
-        for m in &assigned[..exact_n] {
-            assert_eq!(m.overflow, [0; 4]);
-            assert!(!m.is_empty());
-        }
-
-        // 1. Deep DOM with 240 unrelated Tailwind classes sets ZERO bits in exact & overflow.
-        let unrelated_chain = unrelated_tailwind_chain(&table, &[]);
-        assert!(unrelated_chain.is_empty());
-        for m in &assigned[exact_n..] {
-            assert_eq!(m.exact, [0; 4]);
-            assert_ne!(m.overflow, [0; 4]);
-            assert!(!unrelated_chain.contains_all(*m));
-            assert!(AncestorMask::ALL.contains_all(*m));
-        }
-
-        // 2. 0% FN across every overflowed key variant (incl. case-insensitive AttrExact/Tag).
-        let hits = |e: ElementData, k: &AncestorKey| {
-            table
-                .element_mask(&e)
-                .contains_all(table.mask_for_keys(std::slice::from_ref(k)))
-        };
-        for i in 0..160 {
-            let em = table.element_mask(&cls_el(&format!("ovf-cls-{i}")));
-            assert!(em.contains_all(assigned[exact_n + i]), "FN on ovf-cls-{i}");
-        }
-        assert!(hits(el("div", &[("ID", "ovf-root")]), &ovf_id));
-        assert!(hits(el("div", &[("DATA-OVF-FLAG", "")]), &ovf_attr));
-        assert!(hits(el("div", &[("DATA-OVF-ROLE", "ADMIN")]), &ovf_exact));
-        assert!(!hits(el("div", &[("DATA-OVF-ROLE", "guest")]), &ovf_exact));
-        assert!(hits(el("X-OVF-HOST", &[]), &ovf_tag));
-
-        // 3. Mixed exact + overflow rule requires BOTH, and 0% FP on exact keys.
-        let mixed_req = table.mask_for_keys(&[
-            AncestorKey::Class("exact-7".into()),
-            AncestorKey::Class("ovf-cls-42".into()),
-        ]);
-        let only_exact = table.element_mask(&cls_el("exact-7"));
-        let only_ovf = table.element_mask(&cls_el("ovf-cls-42"));
-        assert!(!only_exact.contains_all(mixed_req));
-        assert!(!only_ovf.contains_all(mixed_req));
-        assert!(only_exact.union(only_ovf).contains_all(mixed_req));
-
-        // 4. Near-0% FP when 8 overflowed referenced keys are active on an ancestor chain.
-        let active_chain = (0..8).fold(AncestorMask::EMPTY, |acc, i| {
-            acc.union(table.element_mask(&cls_el(&format!("ovf-cls-{i}"))))
-        });
-        assert_eq!(active_chain.exact, [0; 4]);
-        let fp_count = (8..160)
-            .filter(|i| active_chain.contains_all(assigned[exact_n + i]))
-            .count();
-        assert!(fp_count <= 5, "expected near-0% FP, got {fp_count}");
-    }
-}
+#[path = "bloom_tests.rs"]
+mod tests;

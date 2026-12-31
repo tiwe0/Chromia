@@ -7,11 +7,13 @@ pub(crate) mod bloom;
 mod budget_tree;
 pub(crate) mod direct_style;
 pub mod engine;
+pub(crate) mod fast_hash;
 pub mod layout_unit;
 pub mod query;
 pub mod resolve;
 pub mod rule_index;
 pub mod rules;
+mod selector_buckets;
 pub mod style_map;
 pub mod viewport;
 

@@ -8,12 +8,12 @@
 //! - Re-tokenizing and re-parsing static CSS declaration strings on every element
 //! - Per-element `HashMap<String, ...>` / `String` cascade allocations
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::css_parser::parse_declaration_list;
 use crate::css_selectors::Element;
-use crate::css_selectors::ast::{Combinator, Component, PseudoClass, Selector, SimpleSelector};
+use crate::css_selectors::ast::Selector;
 use crate::css_selectors::{compute_specificity, matches_selector, selector_has_pseudo_element};
 use crate::dom::Dom;
 use crate::dom::element::DomElement;
@@ -26,10 +26,14 @@ use crate::layout::bloom::{
 use crate::layout::direct_style::{
     ResolvedTaffyStyle, apply_compiled_action_direct, finalize_direct_borders,
 };
+use crate::layout::fast_hash::{FastMap, FastSet, split_ascii_whitespace};
 use crate::layout::resolve::ResolveContext;
 use crate::layout::rules::{
     CascadeRank, CompiledDeclAction, ElementLayoutStyle, LayoutProp, LayoutRule,
     apply_compiled_action, compile_declaration, format_component_values, strip_important_flag,
+};
+use crate::layout::selector_buckets::{
+    BucketKey, BucketTarget, SubjectClassification, classify_selector,
 };
 
 #[derive(Debug, Clone)]
@@ -70,23 +74,157 @@ impl CascadeVal<'_> {
     }
 }
 
+/// Contiguous slice range inside [`CompiledLayoutRuleIndex::bucket_entries`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct BucketRange {
+    start: u32,
+    len: u32,
+}
+
+impl BucketRange {
+    #[inline]
+    fn is_empty(self) -> bool {
+        self.len == 0
+    }
+}
+
+/// Unified single-probe metadata per `#id` / `.class` / `tag` / `[attr]` key:
+/// subject rules, direct-parent child rules, and ancestor filter bit slot(s).
+#[derive(Debug, Clone, Copy, Default)]
+struct KeySlot {
+    subject: BucketRange,
+    parent: BucketRange,
+    anc_exact: Option<u8>,
+    anc_overflow: Option<(u8, u8)>,
+}
+
+/// Per-node borrowed inputs for [`CompiledLayoutRuleIndex::resolve_element_for_tree`].
+pub(crate) struct TreeResolveInput<'a> {
+    pub dom: &'a Dom,
+    pub node_id: NodeId,
+    pub elem: &'a ElementData,
+    pub ctx: &'a ResolveContext,
+    pub ancestor_mask: AncestorMask,
+    pub has_children: bool,
+    pub parent_cand_range: (usize, usize),
+}
+
+/// Optional tree-walk scratch state enabling single-probe subject + ancestor
+/// mask + child parent-candidate collection in one pass over `elem.attrs`.
+struct TreeProbeCtx<'a> {
+    has_children: bool,
+    parent_cand_range: (usize, usize),
+    parent_cand_buf: &'a mut Vec<u32>,
+    elem_mask: &'a mut AncestorMask,
+}
+
 /// Pre-compiled, owned layout rule index cached across layout passes.
 #[derive(Debug, Default)]
 pub struct CompiledLayoutRuleIndex {
     entries: Vec<CompiledSelectorEntry>,
-    by_id: HashMap<String, Vec<u32>>,
-    by_class: HashMap<String, Vec<u32>>,
-    by_tag: HashMap<String, Vec<u32>>,
-    by_attr: HashMap<String, Vec<u32>>,
-    by_parent_id: HashMap<String, Vec<u32>>,
-    by_parent_class: HashMap<String, Vec<u32>>,
-    by_parent_tag: HashMap<String, Vec<u32>>,
-    by_parent_attr: HashMap<String, Vec<u32>>,
+    /// Single flat contiguous arena holding all subject & parent bucket entries.
+    bucket_entries: Vec<u32>,
+    by_id: FastMap<Box<str>, KeySlot>,
+    by_class: FastMap<Box<str>, KeySlot>,
+    by_tag: FastMap<Box<str>, KeySlot>,
+    by_attr: FastMap<Box<str>, KeySlot>,
     has_parent_buckets: bool,
     ancestor_filter: AncestorFilterTable,
     root_only: Vec<u32>,
     universal: Vec<u32>,
-    referenced_attrs: HashSet<String>,
+    referenced_attrs: FastSet<Box<str>>,
+}
+
+#[derive(Default)]
+struct StagingBuckets {
+    by_id: FastMap<String, (Vec<u32>, Vec<u32>)>,
+    by_class: FastMap<String, (Vec<u32>, Vec<u32>)>,
+    by_tag: FastMap<String, (Vec<u32>, Vec<u32>)>,
+    by_attr: FastMap<String, (Vec<u32>, Vec<u32>)>,
+    has_parent_buckets: bool,
+}
+
+impl StagingBuckets {
+    fn insert(&mut self, target: BucketTarget, entry_idx: u32) {
+        let (is_parent, key) = match target {
+            BucketTarget::Subject(k) => (false, k),
+            BucketTarget::Parent(k) => {
+                self.has_parent_buckets = true;
+                (true, k)
+            }
+        };
+        let pair = match key {
+            BucketKey::Id(id) => self.by_id.entry(id).or_default(),
+            BucketKey::Class(cls) => self.by_class.entry(cls).or_default(),
+            BucketKey::Tag(tag) => self.by_tag.entry(tag).or_default(),
+            BucketKey::Attr(attr) => self.by_attr.entry(attr).or_default(),
+        };
+        let vec = if is_parent { &mut pair.1 } else { &mut pair.0 };
+        if vec.last().copied() != Some(entry_idx) {
+            vec.push(entry_idx);
+        }
+    }
+}
+
+fn flatten_bucket_map(
+    staging: FastMap<String, (Vec<u32>, Vec<u32>)>,
+    arena: &mut Vec<u32>,
+) -> FastMap<Box<str>, KeySlot> {
+    let mut out = FastMap::with_capacity_and_hasher(staging.len(), Default::default());
+    for (key, (subj, par)) in staging {
+        let subject = push_range(arena, &subj);
+        let parent = push_range(arena, &par);
+        out.insert(
+            key.into_boxed_str(),
+            KeySlot {
+                subject,
+                parent,
+                anc_exact: None,
+                anc_overflow: None,
+            },
+        );
+    }
+    out
+}
+
+#[inline]
+fn push_range(arena: &mut Vec<u32>, items: &[u32]) -> BucketRange {
+    if items.is_empty() {
+        return BucketRange::default();
+    }
+    let start = arena.len() as u32;
+    arena.extend_from_slice(items);
+    BucketRange {
+        start,
+        len: items.len() as u32,
+    }
+}
+
+#[inline]
+fn merge_anc_slot(
+    map: &mut FastMap<Box<str>, KeySlot>,
+    key: &str,
+    exact: Option<u8>,
+    overflow: Option<(u8, u8)>,
+) {
+    if let Some(slot) = map.get_mut(key) {
+        if exact.is_some() {
+            slot.anc_exact = exact;
+        }
+        if overflow.is_some() {
+            slot.anc_overflow = overflow;
+        }
+    } else {
+        map.insert(
+            key.into(),
+            KeySlot {
+                subject: BucketRange::default(),
+                parent: BucketRange::default(),
+                anc_exact: exact,
+                anc_overflow: overflow,
+            },
+        );
+    }
 }
 
 impl CompiledLayoutRuleIndex {
@@ -108,7 +246,7 @@ impl CompiledLayoutRuleIndex {
         rules: impl Iterator<Item = (&'a [Selector], &'a HashMap<String, String>)>,
     ) -> Self {
         let mut index = Self::default();
-
+        let mut staging = StagingBuckets::default();
         let mut pending_anc_keys: Vec<(u32, u8, Vec<AncestorKey>)> = Vec::new();
 
         for (i, (selectors, declarations)) in rules.enumerate() {
@@ -177,11 +315,11 @@ impl CompiledLayoutRuleIndex {
 
                 match classification {
                     SubjectClassification::Trivial(key) => {
-                        index.insert_target(BucketTarget::Subject(key), entry_idx);
+                        staging.insert(BucketTarget::Subject(key), entry_idx);
                     }
                     SubjectClassification::Targets(targets) => {
                         for target in targets {
-                            index.insert_target(target, entry_idx);
+                            staging.insert(target, entry_idx);
                         }
                     }
                     SubjectClassification::RootOnly => index.root_only.push(entry_idx),
@@ -196,28 +334,26 @@ impl CompiledLayoutRuleIndex {
                 index.entries[entry_idx as usize].required_ancestor_mask = mask;
             });
 
+        index.has_parent_buckets = staging.has_parent_buckets;
+        index.by_id = flatten_bucket_map(staging.by_id, &mut index.bucket_entries);
+        index.by_class = flatten_bucket_map(staging.by_class, &mut index.bucket_entries);
+        index.by_tag = flatten_bucket_map(staging.by_tag, &mut index.bucket_entries);
+        index.by_attr = flatten_bucket_map(staging.by_attr, &mut index.bucket_entries);
+
+        index.ancestor_filter.visit_slot_keys(
+            |k, e, o| merge_anc_slot(&mut index.by_id, k, e, o),
+            |k, e, o| merge_anc_slot(&mut index.by_class, k, e, o),
+            |k, e, o| merge_anc_slot(&mut index.by_tag, k, e, o),
+            |k, e, o| merge_anc_slot(&mut index.by_attr, k, e, o),
+        );
+
         index
     }
 
-    fn insert_target(&mut self, target: BucketTarget, entry_idx: u32) {
-        let bucket = match target {
-            BucketTarget::Subject(BucketKey::Id(id)) => self.by_id.entry(id).or_default(),
-            BucketTarget::Subject(BucketKey::Class(cls)) => self.by_class.entry(cls).or_default(),
-            BucketTarget::Subject(BucketKey::Tag(tag)) => self.by_tag.entry(tag).or_default(),
-            BucketTarget::Subject(BucketKey::Attr(attr)) => self.by_attr.entry(attr).or_default(),
-            BucketTarget::Parent(key) => {
-                self.has_parent_buckets = true;
-                match key {
-                    BucketKey::Id(id) => self.by_parent_id.entry(id).or_default(),
-                    BucketKey::Class(cls) => self.by_parent_class.entry(cls).or_default(),
-                    BucketKey::Tag(tag) => self.by_parent_tag.entry(tag).or_default(),
-                    BucketKey::Attr(attr) => self.by_parent_attr.entry(attr).or_default(),
-                }
-            }
-        };
-        if bucket.last().copied() != Some(entry_idx) {
-            bucket.push(entry_idx);
-        }
+    #[inline]
+    fn bucket_slice(&self, range: BucketRange) -> &[u32] {
+        let start = range.start as usize;
+        &self.bucket_entries[start..start + range.len as usize]
     }
 
     /// Return `true` if no layout-affecting selectors were indexed.
@@ -268,7 +404,7 @@ impl CompiledLayoutRuleIndex {
     ) -> ElementLayoutStyle {
         let mut out = ElementLayoutStyle::default();
         let mut border_visible: [Option<bool>; 4] = [None; 4];
-        self.cascade_element(dom, node_id, elem, ancestor_mask, |action| {
+        self.cascade_element(dom, node_id, elem, ancestor_mask, None, |action| {
             apply_compiled_action(action, ctx, &mut out, &mut border_visible);
         });
 
@@ -288,7 +424,8 @@ impl CompiledLayoutRuleIndex {
 
     /// Resolve winning layout declarations for `node_id` directly into a
     /// stack-allocated [`ResolvedTaffyStyle`] with zero intermediate `HashMap`
-    /// allocations (used on the [`crate::layout::LayoutEngine`] hot path).
+    /// allocations (standalone callers without pre-collected parent candidates).
+    #[cfg(test)]
     pub(crate) fn resolve_element_to_taffy(
         &self,
         dom: &Dom,
@@ -300,7 +437,7 @@ impl CompiledLayoutRuleIndex {
         let mut out = ResolvedTaffyStyle::default();
         let mut border_visible: [Option<bool>; 4] = [None; 4];
         let mut explicit_borders: [Option<f32>; 4] = [None; 4];
-        self.cascade_element(dom, node_id, elem, ancestor_mask, |action| {
+        self.cascade_element(dom, node_id, elem, ancestor_mask, None, |action| {
             apply_compiled_action_direct(
                 action,
                 ctx,
@@ -313,6 +450,46 @@ impl CompiledLayoutRuleIndex {
         out
     }
 
+    /// Single-probe tree-walk resolution for [`crate::layout::LayoutEngine`]:
+    /// resolves `input.node_id`'s [`ResolvedTaffyStyle`] using pre-collected
+    /// parent candidate entries (`input.parent_cand_range` inside
+    /// `parent_cand_buf`) while simultaneously accumulating `input.elem`'s own
+    /// [`AncestorMask`] contribution and appending its direct-parent child
+    /// candidates to `parent_cand_buf` when `input.has_children` is `true`.
+    pub(crate) fn resolve_element_for_tree(
+        &self,
+        input: TreeResolveInput<'_>,
+        parent_cand_buf: &mut Vec<u32>,
+    ) -> (ResolvedTaffyStyle, AncestorMask) {
+        let mut out = ResolvedTaffyStyle::default();
+        let mut border_visible: [Option<bool>; 4] = [None; 4];
+        let mut explicit_borders: [Option<f32>; 4] = [None; 4];
+        let mut elem_mask = AncestorMask::EMPTY;
+        self.cascade_element(
+            input.dom,
+            input.node_id,
+            input.elem,
+            input.ancestor_mask,
+            Some(TreeProbeCtx {
+                has_children: input.has_children,
+                parent_cand_range: input.parent_cand_range,
+                parent_cand_buf,
+                elem_mask: &mut elem_mask,
+            }),
+            |action| {
+                apply_compiled_action_direct(
+                    action,
+                    input.ctx,
+                    &mut out,
+                    &mut border_visible,
+                    &mut explicit_borders,
+                );
+            },
+        );
+        finalize_direct_borders(&mut out, &border_visible, &explicit_borders);
+        (out, elem_mask)
+    }
+
     /// Shared zero-HashMap stack cascade core feeding every winning
     /// [`CompiledDeclAction`] in ascending `(rank, longhand_priority, prop)`
     /// order to `apply`.
@@ -322,6 +499,7 @@ impl CompiledLayoutRuleIndex {
         node_id: NodeId,
         elem: &ElementData,
         ancestor_mask: AncestorMask,
+        mut tree_ctx: Option<TreeProbeCtx<'_>>,
         mut apply: impl FnMut(&CompiledDeclAction),
     ) {
         let mut winning: [Option<(CascadeRank, CascadeVal<'_>)>; LayoutProp::COUNT] =
@@ -360,63 +538,102 @@ impl CompiledLayoutRuleIndex {
                 }
             };
 
-            let has_attr_buckets = !self.by_attr.is_empty();
+            let collect_children = tree_ctx.as_ref().is_some_and(|tc| tc.has_children);
+            let has_id = !self.by_id.is_empty();
+            let has_cls = !self.by_class.is_empty();
+            let has_attr = !self.by_attr.is_empty();
+            let has_attr_exact = collect_children && self.ancestor_filter.has_attr_exact();
+
+            let mut on_slot = |slot: KeySlot, tc: &mut Option<TreeProbeCtx<'_>>| {
+                if !slot.subject.is_empty() {
+                    consider(self.bucket_slice(slot.subject));
+                }
+                if collect_children && let Some(tc) = tc.as_mut() {
+                    if let Some(bit) = slot.anc_exact {
+                        tc.elem_mask.set_bit(bit);
+                    }
+                    if let Some(bits) = slot.anc_overflow {
+                        tc.elem_mask.set_overflow_bits(bits);
+                    }
+                    if !slot.parent.is_empty() {
+                        tc.parent_cand_buf
+                            .extend_from_slice(self.bucket_slice(slot.parent));
+                    }
+                }
+            };
+
             for attr in &elem.attrs {
                 let name = attr.name.local.as_str();
-                if name.eq_ignore_ascii_case("id") {
-                    if let Some(bucket) = self.by_id.get(attr.value.as_str()) {
-                        consider(bucket);
-                    }
-                } else if name.eq_ignore_ascii_case("class") {
-                    for cls in attr.value.split_whitespace() {
-                        if let Some(bucket) = self.by_class.get(cls) {
-                            consider(bucket);
+                if name.eq_ignore_ascii_case("class") {
+                    if has_cls {
+                        for cls in split_ascii_whitespace(&attr.value) {
+                            if let Some(&slot) = self.by_class.get(cls) {
+                                on_slot(slot, &mut tree_ctx);
+                            }
                         }
                     }
                 } else if name.eq_ignore_ascii_case("style") {
                     style_attr = Some(attr.value.as_str());
+                } else if name.eq_ignore_ascii_case("id")
+                    && has_id
+                    && let Some(&slot) = self.by_id.get(attr.value.as_str())
+                {
+                    on_slot(slot, &mut tree_ctx);
                 }
-                if has_attr_buckets && let Some(bucket) = lookup_ci(&self.by_attr, name) {
-                    consider(bucket);
+                if has_attr && let Some(slot) = lookup_ci_slot(&self.by_attr, name) {
+                    on_slot(slot, &mut tree_ctx);
+                }
+                if has_attr_exact && let Some(tc) = tree_ctx.as_mut() {
+                    self.ancestor_filter
+                        .apply_attr_exact(name, &attr.value, tc.elem_mask);
                 }
             }
 
-            let tag = elem.name.local.as_str();
-            if let Some(bucket) = lookup_ci(&self.by_tag, tag) {
-                consider(bucket);
+            if !self.by_tag.is_empty()
+                && let Some(slot) = lookup_ci_slot(&self.by_tag, elem.name.local.as_str())
+            {
+                on_slot(slot, &mut tree_ctx);
             }
 
-            if self.has_parent_buckets
+            if let Some(tc) = tree_ctx {
+                let (p_start, p_len) = tc.parent_cand_range;
+                if p_len > 0 {
+                    consider(&tc.parent_cand_buf[p_start..p_start + p_len]);
+                }
+            } else if self.has_parent_buckets
                 && let Some(parent_el) = dom_el.parent_element()
                 && let Some(parent_elem) = dom.get(parent_el.id).and_then(|n| n.as_element())
             {
-                let has_p_id = !self.by_parent_id.is_empty();
-                let has_p_cls = !self.by_parent_class.is_empty();
-                let has_p_attr = !self.by_parent_attr.is_empty();
-                if has_p_id || has_p_cls || has_p_attr {
-                    for attr in &parent_elem.attrs {
-                        let name = attr.name.local.as_str();
-                        if has_p_id && name.eq_ignore_ascii_case("id") {
-                            if let Some(bucket) = self.by_parent_id.get(attr.value.as_str()) {
-                                consider(bucket);
-                            }
-                        } else if has_p_cls && name.eq_ignore_ascii_case("class") {
-                            for cls in attr.value.split_whitespace() {
-                                if let Some(bucket) = self.by_parent_class.get(cls) {
-                                    consider(bucket);
-                                }
+                for attr in &parent_elem.attrs {
+                    let name = attr.name.local.as_str();
+                    if has_cls && name.eq_ignore_ascii_case("class") {
+                        for cls in split_ascii_whitespace(&attr.value) {
+                            if let Some(&slot) = self.by_class.get(cls)
+                                && !slot.parent.is_empty()
+                            {
+                                consider(self.bucket_slice(slot.parent));
                             }
                         }
-                        if has_p_attr && let Some(bucket) = lookup_ci(&self.by_parent_attr, name) {
-                            consider(bucket);
-                        }
+                    } else if has_id
+                        && name.eq_ignore_ascii_case("id")
+                        && let Some(&slot) = self.by_id.get(attr.value.as_str())
+                        && !slot.parent.is_empty()
+                    {
+                        consider(self.bucket_slice(slot.parent));
+                    }
+                    if has_attr
+                        && let Some(slot) = lookup_ci_slot(&self.by_attr, name)
+                        && !slot.parent.is_empty()
+                    {
+                        consider(self.bucket_slice(slot.parent));
                     }
                 }
-                if !self.by_parent_tag.is_empty() {
-                    let ptag = parent_elem.name.local.as_str();
-                    if let Some(bucket) = lookup_ci(&self.by_parent_tag, ptag) {
-                        consider(bucket);
-                    }
+                if !self.by_tag.is_empty()
+                    && let Some(slot) =
+                        lookup_ci_slot(&self.by_tag, parent_elem.name.local.as_str())
+                    && !slot.parent.is_empty()
+                {
+                    consider(self.bucket_slice(slot.parent));
                 }
             }
 
@@ -486,248 +703,14 @@ impl CompiledLayoutRuleIndex {
 // ---------------------------------------------------------------------------
 
 #[inline]
-fn lookup_ci<'a>(map: &'a HashMap<String, Vec<u32>>, key: &str) -> Option<&'a [u32]> {
-    if let Some(bucket) = map.get(key) {
-        return Some(bucket.as_slice());
+fn lookup_ci_slot(map: &FastMap<Box<str>, KeySlot>, key: &str) -> Option<KeySlot> {
+    if let Some(&slot) = map.get(key) {
+        return Some(slot);
     }
     if key.bytes().any(|b| b.is_ascii_uppercase()) {
-        let lower = key.to_ascii_lowercase();
-        return map.get(&lower).map(Vec::as_slice);
+        return map.get(key.to_ascii_lowercase().as_str()).copied();
     }
     None
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum BucketKey {
-    Id(String),
-    Class(String),
-    Tag(String),
-    Attr(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum BucketTarget {
-    Subject(BucketKey),
-    Parent(BucketKey),
-}
-
-enum SubjectClassification {
-    /// Single-component selector whose match is fully implied by its bucket key.
-    Trivial(BucketKey),
-    /// One or more concrete subject or direct-parent bucket targets.
-    Targets(Vec<BucketTarget>),
-    /// `:root`-anchored subject selector (checked only on Document children).
-    RootOnly,
-    /// Unconstrained universal selector (`*`, `[dir=rtl] *`, etc.).
-    Universal,
-}
-
-const MAX_EXPANDED_BUCKETS: usize = 64;
-
-fn classify_selector(selector: &Selector) -> SubjectClassification {
-    // Fast-path trivial single-component selectors (e.g. `.r-1oszu61`, `#app`,
-    // `div`, `[hidden]`) — >85% of Tailwind / React Native Web utility rules.
-    if let [Component::Simple(single)] = selector.components() {
-        match single {
-            SimpleSelector::Id(id) => {
-                return SubjectClassification::Trivial(BucketKey::Id(id.clone()));
-            }
-            SimpleSelector::Class(cls) => {
-                return SubjectClassification::Trivial(BucketKey::Class(cls.clone()));
-            }
-            SimpleSelector::Type(tag) => {
-                return SubjectClassification::Trivial(BucketKey::Tag(tag.to_ascii_lowercase()));
-            }
-            SimpleSelector::Attribute {
-                name,
-                operator: None,
-                ..
-            } => {
-                return SubjectClassification::Trivial(BucketKey::Attr(name.to_ascii_lowercase()));
-            }
-            SimpleSelector::PseudoClass(PseudoClass::Root) => {
-                return SubjectClassification::RootOnly;
-            }
-            _ => {}
-        }
-    }
-
-    classify_selector_targets(selector.components(), 0)
-}
-
-fn classify_selector_targets(components: &[Component], depth: usize) -> SubjectClassification {
-    if depth > 4 {
-        return SubjectClassification::Universal;
-    }
-
-    // 1. Prefer concrete subject-compound buckets (including `:is`/`:where`
-    //    whose branches all carry concrete subject keys).
-    match extract_compound_keys(components, depth) {
-        CompoundKeys::RootOnly => return SubjectClassification::RootOnly,
-        CompoundKeys::Keys(keys) if !keys.is_empty() => {
-            return SubjectClassification::Targets(
-                keys.into_iter().map(BucketTarget::Subject).collect(),
-            );
-        }
-        _ => {}
-    }
-
-    // 2. If the subject compound is universal/pseudo (e.g. `*`, `:not(...)`,
-    //    `:has(...)`) and immediately preceded by a direct-child `>` combinator,
-    //    index by the parent compound's concrete keys.
-    let mut subject_branch_lists: Vec<&[Selector]> = Vec::new();
-    for (idx, comp) in components.iter().enumerate() {
-        match comp {
-            Component::Combinator(Combinator::Child) => {
-                if let CompoundKeys::Keys(pkeys) =
-                    extract_compound_keys(&components[idx + 1..], depth + 1)
-                    && !pkeys.is_empty()
-                {
-                    return SubjectClassification::Targets(
-                        pkeys.into_iter().map(BucketTarget::Parent).collect(),
-                    );
-                }
-                break;
-            }
-            Component::Combinator(_) => break,
-            Component::Simple(SimpleSelector::PseudoClass(
-                PseudoClass::Where(list) | PseudoClass::Is(list),
-            )) => {
-                subject_branch_lists.push(list.as_slice());
-            }
-            Component::Simple(_) => {}
-        }
-    }
-
-    // 3. Unwrap `:is(...)` / `:where(...)` wrapping child-variant rules such as
-    //    Tailwind v4 `:is(.*:flex-1 > *)` or `:where(.space-y-2 > :not(:last-child))`.
-    for list in subject_branch_lists {
-        if list.is_empty() {
-            continue;
-        }
-        let mut expanded: Vec<BucketTarget> = Vec::new();
-        let mut all_concrete = true;
-        for branch in list {
-            match classify_selector_targets(branch.components(), depth + 1) {
-                SubjectClassification::Trivial(k) => {
-                    let t = BucketTarget::Subject(k);
-                    if !expanded.contains(&t) {
-                        expanded.push(t);
-                    }
-                }
-                SubjectClassification::Targets(ts) if !ts.is_empty() => {
-                    for t in ts {
-                        if !expanded.contains(&t) {
-                            expanded.push(t);
-                        }
-                    }
-                }
-                _ => {
-                    all_concrete = false;
-                    break;
-                }
-            }
-            if expanded.len() > MAX_EXPANDED_BUCKETS {
-                all_concrete = false;
-                break;
-            }
-        }
-        if all_concrete && !expanded.is_empty() {
-            return SubjectClassification::Targets(expanded);
-        }
-    }
-
-    SubjectClassification::Universal
-}
-
-enum CompoundKeys {
-    Keys(Vec<BucketKey>),
-    RootOnly,
-    Universal,
-}
-
-fn extract_compound_keys(components: &[Component], depth: usize) -> CompoundKeys {
-    if depth > 4 {
-        return CompoundKeys::Universal;
-    }
-    let mut class_key: Option<String> = None;
-    let mut attr_key: Option<String> = None;
-    let mut tag_key: Option<String> = None;
-    let mut is_root = false;
-    let mut branch_lists: Vec<&[Selector]> = Vec::new();
-
-    for comp in components {
-        match comp {
-            Component::Combinator(_) => break,
-            Component::Simple(SimpleSelector::Id(id)) => {
-                return CompoundKeys::Keys(vec![BucketKey::Id(id.clone())]);
-            }
-            Component::Simple(SimpleSelector::Class(cls)) if class_key.is_none() => {
-                class_key = Some(cls.clone());
-            }
-            Component::Simple(SimpleSelector::Attribute { name, .. }) if attr_key.is_none() => {
-                attr_key = Some(name.to_ascii_lowercase());
-            }
-            Component::Simple(SimpleSelector::Type(tag)) if tag_key.is_none() => {
-                tag_key = Some(tag.to_ascii_lowercase());
-            }
-            Component::Simple(SimpleSelector::PseudoClass(PseudoClass::Root)) => {
-                is_root = true;
-            }
-            Component::Simple(SimpleSelector::PseudoClass(
-                PseudoClass::Where(list) | PseudoClass::Is(list),
-            )) => {
-                branch_lists.push(list.as_slice());
-            }
-            Component::Simple(_) => {}
-        }
-    }
-
-    if let Some(cls) = class_key {
-        return CompoundKeys::Keys(vec![BucketKey::Class(cls)]);
-    }
-    if let Some(attr) = attr_key {
-        return CompoundKeys::Keys(vec![BucketKey::Attr(attr)]);
-    }
-    if let Some(tag) = tag_key {
-        return CompoundKeys::Keys(vec![BucketKey::Tag(tag)]);
-    }
-    if is_root {
-        return CompoundKeys::RootOnly;
-    }
-
-    // Unwrap `:where(...)` / `:is(...)` when EVERY branch yields concrete keys.
-    for list in branch_lists {
-        if list.is_empty() {
-            continue;
-        }
-        let mut expanded = Vec::new();
-        let mut all_concrete = true;
-        for branch in list {
-            match extract_compound_keys(branch.components(), depth + 1) {
-                CompoundKeys::Keys(ks) if !ks.is_empty() => {
-                    for k in ks {
-                        if !expanded.contains(&k) {
-                            expanded.push(k);
-                        }
-                    }
-                    if expanded.len() > MAX_EXPANDED_BUCKETS {
-                        all_concrete = false;
-                        break;
-                    }
-                }
-                _ => {
-                    all_concrete = false;
-                    break;
-                }
-            }
-        }
-        if all_concrete && !expanded.is_empty() {
-            return CompoundKeys::Keys(expanded);
-        }
-    }
-
-    CompoundKeys::Universal
 }
 
 #[cfg(test)]

@@ -279,3 +279,185 @@ fn x_commerce_and_rtl_univ_rules_have_zero_fp_under_deep_tailwind_dom() {
         Some(&CssValue::Display(Display::Flex))
     );
 }
+
+#[test]
+fn single_probe_resolve_element_for_tree_matches_standalone_to_taffy_exactly() {
+    // Include subject rules, Tailwind v4 parent-child rules, parent-attr :has(),
+    // exact ancestor rules, and >256 overflow ancestor rules to verify 100% parity
+    // between single-probe `resolve_element_for_tree` and standalone `resolve_element_to_taffy`.
+    let mut rules: Vec<CachedRule> = (0..270)
+        .map(|i| rule(&format!(".anc-ovf-{i} .deep-target"), "padding-left", "9px"))
+        .collect();
+    rules.extend([
+        rule(r":is(.\*\:flex-1 > *)", "flex-grow", "1"),
+        rule(
+            r":where(.space-y-2 > :not(:last-child))",
+            "margin-bottom",
+            "8px",
+        ),
+        rule(r#"[data-list="1"] > :has([data-open])"#, "width", "210px"),
+        rule(r#"[dir="rtl"] *"#, "margin-left", "14px"),
+        rule("#abs-child", "position", "absolute"),
+        rule("#abs-child", "top", "12px"),
+        rule("#hidden-child", "display", "none"),
+        rule(".deep-target", "height", "44px"),
+        rule(".anc-ovf-265 .deep-target", "padding-right", "17px"),
+    ]);
+    let idx = CompiledLayoutRuleIndex::from_cached_rules(&rules);
+
+    let mut dom = Dom::new();
+    let outer = dom.create_element(
+        QualName::new("section"),
+        vec![
+            Attribute {
+                name: QualName::new("class"),
+                value: "anc-ovf-265 anc-ovf-3".into(),
+            },
+            Attribute {
+                name: QualName::new("dir"),
+                value: "rtl".into(),
+            },
+        ],
+    );
+    dom.append_child(NodeId::DOCUMENT, outer);
+
+    let parent = dom.create_element(
+        QualName::new("div"),
+        vec![
+            Attribute {
+                name: QualName::new("class"),
+                value: "*:flex-1 space-y-2".into(),
+            },
+            Attribute {
+                name: QualName::new("data-list"),
+                value: "1".into(),
+            },
+        ],
+    );
+    dom.append_child(outer, parent);
+
+    let abs_child = dom.create_element(
+        QualName::new("div"),
+        vec![
+            Attribute {
+                name: QualName::new("id"),
+                value: "abs-child".into(),
+            },
+            Attribute {
+                name: QualName::new("class"),
+                value: "deep-target".into(),
+            },
+        ],
+    );
+    let open_leaf = dom.create_element(
+        QualName::new("span"),
+        vec![Attribute {
+            name: QualName::new("data-open"),
+            value: "1".into(),
+        }],
+    );
+    let hidden_child = dom.create_element(
+        QualName::new("div"),
+        vec![Attribute {
+            name: QualName::new("id"),
+            value: "hidden-child".into(),
+        }],
+    );
+    dom.append_child(parent, abs_child);
+    dom.append_child(abs_child, open_leaf);
+    dom.append_child(parent, hidden_child);
+
+    let ctx = ResolveContext::default();
+    let mut cand_buf: Vec<u32> = Vec::new();
+
+    // Walk outer -> parent -> {abs_child, hidden_child} using single-probe tree API
+    // and assert 100% field-for-field equivalence with standalone `resolve_element_to_taffy`.
+    let outer_el = dom.get(outer).unwrap().as_element().unwrap();
+    let outer_start = cand_buf.len();
+    let (tree_outer, outer_mask) = idx.resolve_element_for_tree(
+        TreeResolveInput {
+            dom: &dom,
+            node_id: outer,
+            elem: outer_el,
+            ctx: &ctx,
+            ancestor_mask: AncestorMask::EMPTY,
+            has_children: true,
+            parent_cand_range: (0, 0),
+        },
+        &mut cand_buf,
+    );
+    let ref_outer = idx.resolve_element_to_taffy(&dom, outer, outer_el, &ctx, AncestorMask::EMPTY);
+    assert_eq!(tree_outer.taffy, ref_outer.taffy);
+    assert_eq!(outer_mask, idx.element_ancestor_mask(outer_el));
+    let outer_range = (outer_start, cand_buf.len() - outer_start);
+
+    let parent_el = dom.get(parent).unwrap().as_element().unwrap();
+    let parent_start = cand_buf.len();
+    let (tree_parent, parent_mask) = idx.resolve_element_for_tree(
+        TreeResolveInput {
+            dom: &dom,
+            node_id: parent,
+            elem: parent_el,
+            ctx: &ctx,
+            ancestor_mask: outer_mask,
+            has_children: true,
+            parent_cand_range: outer_range,
+        },
+        &mut cand_buf,
+    );
+    let ref_parent = idx.resolve_element_to_taffy(&dom, parent, parent_el, &ctx, outer_mask);
+    assert_eq!(tree_parent.taffy, ref_parent.taffy);
+    assert_eq!(parent_mask, idx.element_ancestor_mask(parent_el));
+    let parent_range = (parent_start, cand_buf.len() - parent_start);
+    let child_anc_mask = outer_mask.union(parent_mask);
+
+    for (nid, has_kids) in [(abs_child, true), (hidden_child, false)] {
+        let el = dom.get(nid).unwrap().as_element().unwrap();
+        let (tree_res, _) = idx.resolve_element_for_tree(
+            TreeResolveInput {
+                dom: &dom,
+                node_id: nid,
+                elem: el,
+                ctx: &ctx,
+                ancestor_mask: child_anc_mask,
+                has_children: has_kids,
+                parent_cand_range: parent_range,
+            },
+            &mut cand_buf,
+        );
+        let ref_res = idx.resolve_element_to_taffy(&dom, nid, el, &ctx, child_anc_mask);
+        assert_eq!(tree_res.taffy, ref_res.taffy);
+        assert_eq!(tree_res.position, ref_res.position);
+        assert_eq!(tree_res.is_display_none, ref_res.is_display_none);
+        assert_eq!(tree_res.scroll_clip_mask, ref_res.scroll_clip_mask);
+    }
+
+    // Verify overflow ancestor rule `.anc-ovf-265 .deep-target` + parent rules actually applied!
+    let abs_el = dom.get(abs_child).unwrap().as_element().unwrap();
+    let (abs_res, _) = idx.resolve_element_for_tree(
+        TreeResolveInput {
+            dom: &dom,
+            node_id: abs_child,
+            elem: abs_el,
+            ctx: &ctx,
+            ancestor_mask: child_anc_mask,
+            has_children: false,
+            parent_cand_range: parent_range,
+        },
+        &mut cand_buf,
+    );
+    assert_eq!(abs_res.taffy.flex_grow, 1.0);
+    assert_eq!(abs_res.taffy.size.width, taffy::Dimension::length(210.0));
+    assert_eq!(
+        abs_res.taffy.padding.right,
+        taffy::LengthPercentage::length(17.0)
+    );
+    assert_eq!(
+        abs_res.taffy.margin.left,
+        taffy::LengthPercentageAuto::length(14.0)
+    );
+    assert_eq!(
+        abs_res.taffy.margin.bottom,
+        taffy::LengthPercentageAuto::length(8.0)
+    );
+}

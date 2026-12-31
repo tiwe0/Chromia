@@ -5,9 +5,11 @@ use crate::css_values::property::{CssValue, PropertyId};
 #[cfg(test)]
 use crate::css_values::types::display::{BoxSizing, Display};
 use crate::layout::budget_tree::BudgetedLayoutTree;
+use crate::layout::fast_hash::DenseBitSet;
 use crate::layout::layout_unit::LayoutUnit;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::collections::HashMap;
 use taffy::TraversePartialTree;
 
 /// A DOMRect returned by getBoundingClientRect().
@@ -69,8 +71,8 @@ pub(crate) fn compute_scroll_size(
     tree: &BudgetedLayoutTree,
     taffy_id: taffy::NodeId,
     is_doc_root: bool,
-    fixed_taffy_nodes: &HashSet<taffy::NodeId>,
-    scroll_clip_axes: &HashMap<taffy::NodeId, u8>,
+    fixed_taffy_nodes: &DenseBitSet,
+    scroll_clip_axes: &[u8],
     step_limit: usize,
 ) -> (f64, f64) {
     let Some(layout) = tree.layout(taffy_id) else {
@@ -80,7 +82,7 @@ pub(crate) fn compute_scroll_size(
     let mut max_h = layout.size.height;
     let mut stack: Vec<(taffy::NodeId, f32, f32, bool, bool)> = tree
         .child_ids(taffy_id)
-        .filter(|cid| !(is_doc_root && fixed_taffy_nodes.contains(cid)))
+        .filter(|&cid| !(is_doc_root && fixed_taffy_nodes.contains(usize::from(cid))))
         .map(|c| (c, 0.0f32, 0.0f32, true, true))
         .collect();
     let mut steps = 0usize;
@@ -100,7 +102,7 @@ pub(crate) fn compute_scroll_size(
         if contrib_y {
             max_h = max_h.max(ry + cl.size.height);
         }
-        let clip_mask = scroll_clip_axes.get(&cid).copied().unwrap_or(0);
+        let clip_mask = scroll_clip_axes.get(usize::from(cid)).copied().unwrap_or(0);
         let next_x = contrib_x && (clip_mask & 1) == 0;
         let next_y = contrib_y && (clip_mask & 2) == 0;
         if next_x || next_y {
@@ -144,10 +146,15 @@ pub(crate) fn resolve_layout_computed(cascaded: HashMap<PropertyId, CssValue>) -
 
 pub(crate) fn taffy_node_size(
     tree: &BudgetedLayoutTree,
-    dom_to_taffy: &HashMap<u32, taffy::NodeId>,
+    dom_to_taffy: &[Option<taffy::NodeId>],
     node_id: u32,
 ) -> (f64, f64) {
-    match dom_to_taffy.get(&node_id).and_then(|id| tree.layout(*id)) {
+    match dom_to_taffy
+        .get(node_id as usize)
+        .copied()
+        .flatten()
+        .and_then(|id| tree.layout(id))
+    {
         Some(layout) => (
             LayoutUnit::from_taffy_f32(layout.size.width).to_f64_px(),
             LayoutUnit::from_taffy_f32(layout.size.height).to_f64_px(),
@@ -158,10 +165,15 @@ pub(crate) fn taffy_node_size(
 
 pub(crate) fn taffy_node_client_size(
     tree: &BudgetedLayoutTree,
-    dom_to_taffy: &HashMap<u32, taffy::NodeId>,
+    dom_to_taffy: &[Option<taffy::NodeId>],
     node_id: u32,
 ) -> (f64, f64) {
-    match dom_to_taffy.get(&node_id).and_then(|id| tree.layout(*id)) {
+    match dom_to_taffy
+        .get(node_id as usize)
+        .copied()
+        .flatten()
+        .and_then(|id| tree.layout(id))
+    {
         Some(layout) => {
             let w = (layout.size.width - layout.border.left - layout.border.right).max(0.0);
             let h = (layout.size.height - layout.border.top - layout.border.bottom).max(0.0);
@@ -176,10 +188,15 @@ pub(crate) fn taffy_node_client_size(
 
 pub(crate) fn taffy_node_position(
     tree: &BudgetedLayoutTree,
-    dom_to_taffy: &HashMap<u32, taffy::NodeId>,
+    dom_to_taffy: &[Option<taffy::NodeId>],
     node_id: u32,
 ) -> (f64, f64) {
-    match dom_to_taffy.get(&node_id).and_then(|id| tree.layout(*id)) {
+    match dom_to_taffy
+        .get(node_id as usize)
+        .copied()
+        .flatten()
+        .and_then(|id| tree.layout(id))
+    {
         Some(layout) => (
             LayoutUnit::from_taffy_f32(layout.location.x).to_f64_px(),
             LayoutUnit::from_taffy_f32(layout.location.y).to_f64_px(),

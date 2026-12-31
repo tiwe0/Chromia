@@ -3,14 +3,14 @@ use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
 use crate::layout::bloom::AncestorMask;
 use crate::layout::budget_tree::BudgetedLayoutTree;
+use crate::layout::fast_hash::{DenseBitSet, FastMap};
 use crate::layout::query::{
     DOMRect, compute_scroll_size, taffy_node_client_size, taffy_node_position, taffy_node_size,
 };
 use crate::layout::resolve::ResolveContext;
-use crate::layout::rule_index::CompiledLayoutRuleIndex;
+use crate::layout::rule_index::{CompiledLayoutRuleIndex, TreeResolveInput};
 use crate::layout::rules::{LayoutRule, is_non_rendered_tag};
 use crate::layout::viewport::Viewport;
-use std::collections::{HashMap, HashSet};
 use taffy::prelude::*;
 
 /// Step limit for the iterative DOM walk in `build_node`. A correct DOM has
@@ -23,12 +23,20 @@ const LAYOUT_BUILD_LIMIT: usize = 100_000;
 /// The layout engine. Converts a DOM + styles into positioned elements.
 pub struct LayoutEngine {
     tree: BudgetedLayoutTree,
-    dom_to_taffy: HashMap<u32, taffy::NodeId>,
-    fixed_subtree_nodes: HashSet<u32>,
-    fixed_taffy_nodes: HashSet<taffy::NodeId>,
-    /// Per-taffy-node overflow clipping mask (`bit 0` = X clips, `bit 1` = Y clips)
-    /// for CSSOM View `scrollWidth`/`scrollHeight` propagation.
-    scroll_clip_axes: HashMap<taffy::NodeId, u8>,
+    /// Dense table indexed by `node_id.to_raw() as usize` (O(1) slice lookup).
+    dom_to_taffy: Vec<Option<taffy::NodeId>>,
+    /// Dense bitset indexed by `node_id.to_raw() as usize`.
+    fixed_subtree_nodes: DenseBitSet,
+    /// Dense bitset indexed by `usize::from(taffy_id)`.
+    fixed_taffy_nodes: DenseBitSet,
+    /// Dense byte table indexed by `usize::from(taffy_id)` storing overflow
+    /// clipping masks (`bit 0` = X clips, `bit 1` = Y clips) for CSSOM View
+    /// `scrollWidth`/`scrollHeight` propagation.
+    scroll_clip_axes: Vec<u8>,
+    /// Reusable DFS visited bitset (avoids per-rebuild allocation).
+    visited: DenseBitSet,
+    /// Reusable LIFO scratch buffer for pre-collected parent child-rule indices.
+    parent_cand_buf: Vec<u32>,
     viewport: Viewport,
     dirty: bool,
     last_rules_len: usize,
@@ -42,10 +50,12 @@ impl LayoutEngine {
     pub fn new(viewport: Viewport) -> Self {
         Self {
             tree: BudgetedLayoutTree::new(),
-            dom_to_taffy: HashMap::new(),
-            fixed_subtree_nodes: HashSet::new(),
-            fixed_taffy_nodes: HashSet::new(),
-            scroll_clip_axes: HashMap::new(),
+            dom_to_taffy: Vec::new(),
+            fixed_subtree_nodes: DenseBitSet::default(),
+            fixed_taffy_nodes: DenseBitSet::default(),
+            scroll_clip_axes: Vec::new(),
+            visited: DenseBitSet::default(),
+            parent_cand_buf: Vec::new(),
             viewport,
             dirty: true,
             last_rules_len: 0,
@@ -142,11 +152,12 @@ impl LayoutEngine {
         rule_index: &CompiledLayoutRuleIndex,
         rules_version: u64,
     ) {
-        // Clear previous tree
+        // Clear previous tree while reusing dense buffer capacities.
         self.tree = BudgetedLayoutTree::new();
-        self.dom_to_taffy.clear();
-        self.fixed_subtree_nodes.clear();
-        self.fixed_taffy_nodes.clear();
+        let prev_len = self.dom_to_taffy.len();
+        self.dom_to_taffy.fill(None);
+        self.fixed_subtree_nodes.clear_zeroed(prev_len);
+        self.fixed_taffy_nodes.clear_zeroed(prev_len);
         self.scroll_clip_axes.clear();
 
         let ctx = ResolveContext {
@@ -198,13 +209,17 @@ impl LayoutEngine {
     /// Return `true` iff `node_id` has a live node in the most recent layout tree
     /// (i.e. connected and not skipped by `display: none` or non-rendered tags).
     pub fn has_layout_node(&self, node_id: NodeId) -> bool {
-        self.dom_to_taffy.contains_key(&node_id.to_raw())
+        self.dom_to_taffy
+            .get(node_id.to_raw() as usize)
+            .copied()
+            .flatten()
+            .is_some()
     }
 
     /// Return `true` iff `node_id` or any ancestor in the most recent layout
     /// tree has computed `position: fixed` (O(1) lookup, zero CSS/JS scans).
     pub fn is_in_fixed_subtree(&self, node_id: NodeId) -> bool {
-        self.fixed_subtree_nodes.contains(&node_id.to_raw())
+        self.fixed_subtree_nodes.contains(node_id.to_raw() as usize)
     }
 
     /// Read CSSOM View scrollable `(scrollWidth, scrollHeight)` for `node_id`
@@ -212,7 +227,12 @@ impl LayoutEngine {
     /// descendants while respecting `overflow: hidden | clip | scroll | auto`
     /// on intermediate containers.
     pub fn computed_scroll_size(&self, node_id: NodeId) -> (f64, f64) {
-        let Some(&taffy_id) = self.dom_to_taffy.get(&node_id.to_raw()) else {
+        let Some(taffy_id) = self
+            .dom_to_taffy
+            .get(node_id.to_raw() as usize)
+            .copied()
+            .flatten()
+        else {
             return (0.0, 0.0);
         };
         compute_scroll_size(
@@ -228,8 +248,13 @@ impl LayoutEngine {
     /// Read the bounding rect from an already-computed layout tree.
     pub fn computed_bounding_rect(&self, node_id: NodeId) -> DOMRect {
         // Accumulate absolute position by walking up the taffy tree
-        let taffy_id = match self.dom_to_taffy.get(&node_id.to_raw()) {
-            Some(id) => *id,
+        let taffy_id = match self
+            .dom_to_taffy
+            .get(node_id.to_raw() as usize)
+            .copied()
+            .flatten()
+        {
+            Some(id) => id,
             None => return DOMRect::default(),
         };
 
@@ -421,6 +446,8 @@ impl LayoutEngine {
                 containing_block: NodeId,
                 in_fixed_subtree: bool,
                 ancestor_mask: AncestorMask,
+                parent_cand_start: u32,
+                parent_cand_len: u32,
             },
             Finish {
                 node_id: NodeId,
@@ -429,6 +456,7 @@ impl LayoutEngine {
                 is_leaf: bool,
                 in_fixed_subtree: bool,
                 scroll_clip_mask: u8,
+                truncate_parent_cands: u32,
             },
         }
         let mut stack: Vec<Work> = vec![Work::Visit {
@@ -437,9 +465,12 @@ impl LayoutEngine {
             containing_block: root,
             in_fixed_subtree: false,
             ancestor_mask: AncestorMask::EMPTY,
+            parent_cand_start: 0,
+            parent_cand_len: 0,
         }];
-        let mut visited: HashSet<NodeId> = HashSet::with_capacity(64);
-        let mut taffy_children: HashMap<NodeId, Vec<taffy::NodeId>> = HashMap::new();
+        self.visited.clear_zeroed(self.dom_to_taffy.len());
+        self.parent_cand_buf.clear();
+        let mut taffy_children: FastMap<u32, Vec<taffy::NodeId>> = FastMap::default();
         let mut steps: usize = 0;
 
         while let Some(work) = stack.pop() {
@@ -450,16 +481,17 @@ impl LayoutEngine {
                     containing_block,
                     in_fixed_subtree,
                     ancestor_mask,
+                    parent_cand_start,
+                    parent_cand_len,
                 } => {
-                    if !visited.insert(node_id) {
+                    if !self.visited.insert(node_id.to_raw() as usize) {
                         continue;
                     }
                     steps += 1;
                     if steps > LAYOUT_BUILD_LIMIT {
                         panic!(
-                            "Layout build cycle from {:?} — visited {} unique nodes",
-                            root,
-                            visited.len()
+                            "Layout build cycle from {:?} — exceeded {} steps",
+                            root, LAYOUT_BUILD_LIMIT
                         );
                     }
                     let Some(node) = dom.get(node_id) else {
@@ -482,6 +514,7 @@ impl LayoutEngine {
                                 },
                                 ..Default::default()
                             };
+                            let trunc = self.parent_cand_buf.len() as u32;
                             stack.push(Work::Finish {
                                 node_id,
                                 attach_parent: dom_parent,
@@ -489,6 +522,7 @@ impl LayoutEngine {
                                 is_leaf: false,
                                 in_fixed_subtree,
                                 scroll_clip_mask: 0,
+                                truncate_parent_cands: trunc,
                             });
                             let kids = dom.children(node_id);
                             for c in kids.into_iter().rev() {
@@ -498,21 +532,34 @@ impl LayoutEngine {
                                     containing_block: node_id,
                                     in_fixed_subtree,
                                     ancestor_mask,
+                                    parent_cand_start: 0,
+                                    parent_cand_len: 0,
                                 });
                             }
                         }
                         NodeData::Element(elem) => {
-                            let resolved = rule_index.resolve_element_to_taffy(
-                                dom,
-                                node_id,
-                                elem,
-                                ctx,
-                                ancestor_mask,
+                            let has_children = node.first_child.is_some();
+                            let child_cand_start = self.parent_cand_buf.len();
+                            let (resolved, elem_mask) = rule_index.resolve_element_for_tree(
+                                TreeResolveInput {
+                                    dom,
+                                    node_id,
+                                    elem,
+                                    ctx,
+                                    ancestor_mask,
+                                    has_children,
+                                    parent_cand_range: (
+                                        parent_cand_start as usize,
+                                        parent_cand_len as usize,
+                                    ),
+                                },
+                                &mut self.parent_cand_buf,
                             );
                             if (!resolved.has_explicit_display
                                 && is_non_rendered_tag(&elem.name.local))
                                 || resolved.is_display_none
                             {
+                                self.parent_cand_buf.truncate(child_cand_start);
                                 continue;
                             }
 
@@ -533,7 +580,7 @@ impl LayoutEngine {
                             let is_fixed_subtree =
                                 in_fixed_subtree || matches!(pos, Position::Fixed);
                             if is_fixed_subtree {
-                                self.fixed_subtree_nodes.insert(node_id.to_raw());
+                                self.fixed_subtree_nodes.insert(node_id.to_raw() as usize);
                             }
                             let attach_parent = match pos {
                                 Position::Fixed => Some(root),
@@ -556,18 +603,20 @@ impl LayoutEngine {
                                 resolved.scroll_clip_mask
                             };
 
+                            let child_cand_len =
+                                (self.parent_cand_buf.len() - child_cand_start) as u32;
                             stack.push(Work::Finish {
                                 node_id,
                                 attach_parent,
                                 style: Box::new(taffy_style),
-                                is_leaf: false,
+                                is_leaf: !has_children,
                                 in_fixed_subtree: is_fixed_subtree,
                                 scroll_clip_mask,
+                                truncate_parent_cands: child_cand_start as u32,
                             });
-                            let kids = dom.children(node_id);
-                            if !kids.is_empty() {
-                                let child_mask =
-                                    ancestor_mask.union(rule_index.element_ancestor_mask(elem));
+                            if has_children {
+                                let child_mask = ancestor_mask.union(elem_mask);
+                                let kids = dom.children(node_id);
                                 for c in kids.into_iter().rev() {
                                     stack.push(Work::Visit {
                                         node_id: c,
@@ -575,6 +624,8 @@ impl LayoutEngine {
                                         containing_block: child_cb,
                                         in_fixed_subtree: is_fixed_subtree,
                                         ancestor_mask: child_mask,
+                                        parent_cand_start: child_cand_start as u32,
+                                        parent_cand_len: child_cand_len,
                                     });
                                 }
                             }
@@ -590,6 +641,7 @@ impl LayoutEngine {
                                 },
                                 ..Default::default()
                             };
+                            let trunc = self.parent_cand_buf.len() as u32;
                             stack.push(Work::Finish {
                                 node_id,
                                 attach_parent: dom_parent,
@@ -597,6 +649,7 @@ impl LayoutEngine {
                                 is_leaf: true,
                                 in_fixed_subtree,
                                 scroll_clip_mask: 0,
+                                truncate_parent_cands: trunc,
                             });
                         }
                         _ => {}
@@ -609,27 +662,44 @@ impl LayoutEngine {
                     is_leaf,
                     in_fixed_subtree,
                     scroll_clip_mask,
+                    truncate_parent_cands,
                 } => {
+                    self.parent_cand_buf
+                        .truncate(truncate_parent_cands as usize);
                     let taffy_id = if is_leaf {
                         self.tree.new_leaf(*style)
                     } else {
-                        let children = taffy_children.remove(&node_id).unwrap_or_default();
+                        let children = taffy_children.remove(&node_id.to_raw()).unwrap_or_default();
                         self.tree.new_with_children(*style, &children)
                     };
-                    self.dom_to_taffy.insert(node_id.to_raw(), taffy_id);
+                    let raw = node_id.to_raw() as usize;
+                    if self.dom_to_taffy.len() <= raw {
+                        self.dom_to_taffy.resize(raw + 1, None);
+                    }
+                    self.dom_to_taffy[raw] = Some(taffy_id);
+                    let tidx = usize::from(taffy_id);
                     if in_fixed_subtree {
-                        self.fixed_taffy_nodes.insert(taffy_id);
+                        self.fixed_taffy_nodes.insert(tidx);
                     }
                     if scroll_clip_mask != 0 {
-                        self.scroll_clip_axes.insert(taffy_id, scroll_clip_mask);
+                        if self.scroll_clip_axes.len() <= tidx {
+                            self.scroll_clip_axes.resize(tidx + 1, 0);
+                        }
+                        self.scroll_clip_axes[tidx] = scroll_clip_mask;
                     }
                     if let Some(parent_id) = attach_parent {
-                        taffy_children.entry(parent_id).or_default().push(taffy_id);
+                        taffy_children
+                            .entry(parent_id.to_raw())
+                            .or_default()
+                            .push(taffy_id);
                     }
                 }
             }
         }
-        self.dom_to_taffy.get(&root.to_raw()).copied()
+        self.dom_to_taffy
+            .get(root.to_raw() as usize)
+            .copied()
+            .flatten()
     }
 
     fn absolute_position(&self, taffy_id: taffy::NodeId) -> (f32, f32) {
