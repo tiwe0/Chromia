@@ -18,8 +18,7 @@ use deno_core::v8;
 use super::arena_ops::{get_attr, get_attr_ns, with_dom};
 use super::element_attrs::{set_attribute_internal, set_attribute_ns_internal};
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, delete_private, get_private, set_private, throw_type_error, to_rust_string,
-    v8_str,
+    InterfaceBuilder, delete_private, get_private, set_private, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -198,14 +197,6 @@ pub(crate) fn attach_attr(
 // Attr WebIDL callbacks
 // ============================================================================
 
-fn attr_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(scope, "Failed to construct 'Attr': Illegal constructor");
-}
-
 fn attr_get_namespace_uri<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -317,7 +308,7 @@ fn attr_get_specified<'s>(
 
 /// Install `Attr` (inherits `Node`) into the current Window context.
 pub(super) fn install_attr(scope: &mut v8::PinScope) {
-    InterfaceBuilder::new(scope, InterfaceId::Attr, attr_ctor, 0)
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::Attr)
         .inherit(InterfaceId::Node)
         .getter("namespaceURI", attr_get_namespace_uri)
         .getter("prefix", attr_get_prefix)

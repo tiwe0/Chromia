@@ -20,7 +20,8 @@ mod table;
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
-    define_lazy_on_global, get_prop, throw_dom_exception, throw_type_error, v8_str,
+    define_lazy_on_global, get_prop, illegal_constructor_cb, require_construct_call,
+    throw_dom_exception, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -99,21 +100,29 @@ fn parent_interface_id(name: &str) -> Option<InterfaceId> {
     }
 }
 
-/// Shared native constructor callback for all table-driven surface stubs.
-fn illegal_stub_ctor<'s>(
+/// Constructor callback of all table interfaces. None of them can be made here.
+/// For those that Chrome makes, it first checks the call as Chrome does.
+fn stub_constructor_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
+    rv: v8::ReturnValue,
 ) {
-    let name = args
-        .data()
-        .to_string(scope)
-        .map(|s| s.to_rust_string_lossy(scope))
-        .unwrap_or_else(|| "Interface".to_string());
-    throw_type_error(
-        scope,
-        &format!("Failed to construct '{name}': Illegal constructor"),
-    );
+    let name = args.data().to_rust_string_lossy(scope);
+    if let Some(spec) = stub_spec(&name).filter(|spec| spec.is_constructible()) {
+        if !require_construct_call(scope, &args, &name) {
+            return;
+        }
+        let (required, present) = (spec.length, args.length());
+        if present < required {
+            let plural = if required == 1 { "" } else { "s" };
+            let message = format!(
+                "Failed to construct '{name}': {required} argument{plural} required, \
+                 but only {present} present."
+            );
+            return throw_type_error(scope, &message);
+        }
+    }
+    illegal_constructor_cb(scope, args, rv);
 }
 
 fn node_filter_cb<'s>(
@@ -268,7 +277,7 @@ fn stub_template<'s>(
     }
 
     let name = v8_str(scope, spec.name)?;
-    let tmpl = v8::FunctionTemplate::builder(illegal_stub_ctor)
+    let tmpl = v8::FunctionTemplate::builder(stub_constructor_cb)
         .length(spec.length)
         .data(name.into())
         .build(scope);

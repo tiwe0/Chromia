@@ -30,14 +30,6 @@ use crate::js_runtime::webidl::builder::{
 use crate::js_runtime::webidl::collections::new_html_collection;
 use crate::js_runtime::webidl::store::InterfaceId;
 
-fn element_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(scope, "Failed to construct 'Element': Illegal constructor");
-}
-
 fn el_get_tag_name<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -438,7 +430,7 @@ fn el_get_shadow_root<'s>(
 
 /// Install native `Element` (`Node` subclass) into the current Window context.
 pub(super) fn install_element(scope: &mut v8::PinScope) {
-    InterfaceBuilder::new(scope, InterfaceId::Element, element_ctor, 0)
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::Element)
         .inherit(InterfaceId::Node)
         // Identity & namespace
         .getter("namespaceURI", el_get_namespace_uri)

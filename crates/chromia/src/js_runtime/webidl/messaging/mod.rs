@@ -182,17 +182,6 @@ fn enable_and_flush_port(scope: &mut v8::PinScope, port: v8::Local<v8::Object>) 
 // MessagePort callbacks
 // ============================================================================
 
-fn message_port_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(
-        scope,
-        "Failed to construct 'MessagePort': Illegal constructor",
-    );
-}
-
 fn mp_post_message<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -387,7 +376,7 @@ fn mc_get_port2<'s>(
 /// Install `MessagePort` and `MessageChannel` (`[Exposed=(Window,Worker)]`)
 /// into the current context.
 pub fn install(scope: &mut v8::PinScope, _is_worker: bool) {
-    InterfaceBuilder::new(scope, InterfaceId::MessagePort, message_port_ctor, 0)
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::MessagePort)
         .inherit(InterfaceId::EventTarget)
         .method("postMessage", mp_post_message, 1)
         .method("start", mp_start, 0)

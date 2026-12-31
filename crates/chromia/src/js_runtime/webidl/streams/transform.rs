@@ -583,17 +583,6 @@ fn ts_get_writable<'s>(
     }
 }
 
-fn tsc_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(
-        scope,
-        "Failed to construct 'TransformStreamDefaultController': Illegal constructor",
-    );
-}
-
 fn tsc_get_desired_size<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -659,15 +648,10 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .getter("writable", ts_get_writable)
         .finish();
 
-    InterfaceBuilder::new(
-        scope,
-        InterfaceId::TransformStreamDefaultController,
-        tsc_ctor,
-        0,
-    )
-    .getter("desiredSize", tsc_get_desired_size)
-    .method("enqueue", tsc_enqueue, 0)
-    .method("error", tsc_error, 0)
-    .method("terminate", tsc_terminate, 0)
-    .finish();
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::TransformStreamDefaultController)
+        .getter("desiredSize", tsc_get_desired_size)
+        .method("enqueue", tsc_enqueue, 0)
+        .method("error", tsc_error, 0)
+        .method("terminate", tsc_terminate, 0)
+        .finish();
 }

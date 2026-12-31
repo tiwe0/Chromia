@@ -285,17 +285,6 @@ pub(crate) fn remove_attr_node_from_element<'s>(
 // NamedNodeMap WebIDL callbacks & V8 158 interceptors
 // ============================================================================
 
-fn nnm_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(
-        scope,
-        "Failed to construct 'NamedNodeMap': Illegal constructor",
-    );
-}
-
 fn nnm_get_length<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -656,7 +645,7 @@ pub(super) fn install_named_node_map(scope: &mut v8::PinScope) {
                 | v8::PropertyHandlerFlags::ONLY_INTERCEPT_STRINGS,
         );
 
-    InterfaceBuilder::new(scope, InterfaceId::NamedNodeMap, nnm_ctor, 0)
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::NamedNodeMap)
         .indexed_property_handler(indexed_cfg)
         .named_property_handler(named_cfg)
         .getter("length", nnm_get_length)

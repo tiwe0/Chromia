@@ -92,10 +92,11 @@ impl InterfaceSpec {
 
     /// Make the template of this interface in the current isolate.
     pub(crate) fn build<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Template<'s> {
+        let name = intern(scope, self.id.name());
         let tmpl = v8::FunctionTemplate::builder_raw(self.constructor.0)
             .length(self.constructor_length)
+            .data(name.into())
             .build(scope);
-        let name = intern(scope, self.id.name());
         tmpl.set_class_name(name);
         tmpl.prototype_template(scope).set_with_attr(
             v8::Symbol::get_to_string_tag(scope).into(),

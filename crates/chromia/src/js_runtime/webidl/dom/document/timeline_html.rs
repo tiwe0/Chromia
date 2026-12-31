@@ -42,7 +42,7 @@ fn doc_timeline_ctor<'s>(
     if !args.is_construct_call() {
         throw_type_error(
             scope,
-            "Failed to construct 'DocumentTimeline': Please use the 'new' operator.",
+            "Failed to construct 'DocumentTimeline': Please use the 'new' operator, this DOM object constructor cannot be called as a function.",
         );
         return;
     }
@@ -51,7 +51,7 @@ fn doc_timeline_ctor<'s>(
         let Ok(opts) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
             throw_type_error(
                 scope,
-                "Failed to construct 'DocumentTimeline': parameter 1 is not of type 'DocumentTimelineOptions'.",
+                "Failed to construct 'DocumentTimeline': The provided value is not of type 'DocumentTimelineOptions'.",
             );
             return;
         };

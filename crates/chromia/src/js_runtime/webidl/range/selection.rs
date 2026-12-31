@@ -24,7 +24,7 @@ use super::selection_ops::{
     sel_to_string,
 };
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, delete_private, get_private, set_private, throw_type_error, v8_str,
+    InterfaceBuilder, delete_private, get_private, set_private, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -191,17 +191,6 @@ pub(super) fn reset_selection_for_reuse(scope: &mut v8::PinScope) {
 // Selection constructor & attribute getters
 // ============================================================================
 
-fn selection_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(
-        scope,
-        "Failed to construct 'Selection': Illegal constructor",
-    );
-}
-
 fn sel_get_anchor_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -303,7 +292,7 @@ fn sel_get_direction<'s>(
 
 /// Install `Selection` and `window.getSelection` into the current Window context.
 pub(super) fn install_selection(scope: &mut v8::PinScope) {
-    InterfaceBuilder::new(scope, InterfaceId::Selection, selection_ctor, 0)
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::Selection)
         .getter("anchorNode", sel_get_anchor_node)
         .getter("anchorOffset", sel_get_anchor_offset)
         .getter("focusNode", sel_get_focus_node)

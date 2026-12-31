@@ -4,6 +4,15 @@
 use super::InterfaceId;
 
 impl InterfaceId {
+    /// Whether a custom element may extend the interface, so that its
+    /// constructor is there for `super()` (`[HTMLConstructor]`).
+    pub const fn has_html_constructor(self) -> bool {
+        matches!(
+            self.parent(),
+            Some(Self::HtmlElement | Self::HtmlMediaElement)
+        ) && !matches!(self, Self::HtmlMediaElement | Self::HtmlUnknownElement)
+    }
+
     /// Direct parent WebIDL interface, if any, within the Waves 1–9 hierarchy.
     pub const fn parent(self) -> Option<Self> {
         match self {

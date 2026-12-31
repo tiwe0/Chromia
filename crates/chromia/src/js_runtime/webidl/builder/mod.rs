@@ -36,12 +36,32 @@ use deno_core::v8;
 use spec::{Callback, Member, On, Template};
 
 /// Constructor callback for non-constructable interfaces (e.g. `AbortSignal`).
-fn illegal_constructor_cb<'s>(
+/// Its data is the name of the interface.
+pub(super) fn illegal_constructor_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    throw_type_error(scope, "Illegal constructor");
+    if args.is_construct_call() {
+        let name = args.data().to_rust_string_lossy(scope);
+        let message = format!("Failed to construct '{name}': Illegal constructor");
+        throw_type_error(scope, &message);
+    } else {
+        throw_type_error(scope, "Illegal constructor");
+    }
+}
+
+/// Constructor callback for the interfaces of HTML elements. They can only be
+/// called by a custom element that extends them.
+fn html_constructor_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue,
+) {
+    let name = args.data().to_rust_string_lossy(scope);
+    if require_construct_call(scope, &args, &name) {
+        illegal_constructor_cb(scope, args, rv);
+    }
 }
 
 /// Declarative builder for registering a native V8 WebIDL interface.
@@ -81,7 +101,11 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
     /// Start building a non-constructable interface (`new Ctor()` throws
     /// `TypeError: Illegal constructor`), such as `AbortSignal`.
     pub fn illegal_constructor(scope: &'p mut v8::PinScope<'s, 'i>, id: InterfaceId) -> Self {
-        Self::new(scope, id, illegal_constructor_cb, 0)
+        if id.has_html_constructor() {
+            Self::new(scope, id, html_constructor_cb, 0)
+        } else {
+            Self::new(scope, id, illegal_constructor_cb, 0)
+        }
     }
 
     fn add(mut self, member: Member) -> Self {

@@ -358,3 +358,53 @@ async fn surface_stubs_secure_context_warm_reuse_ios_pruning_worker_and_child_re
     assert_eq!(r_w["leaked"], serde_json::json!([]));
     assert_eq!(r_w["skewParentTag"], "CSSTransformComponent");
 }
+
+#[tokio::test]
+async fn constructors_refuse_a_call_like_chrome() {
+    const NOT_HERE: &str = "Illegal constructor";
+    const WITHOUT_NEW: &str = "Failed to construct 'X': Please use the 'new' operator, \
+        this DOM object constructor cannot be called as a function.";
+    const WITH_NEW: &str = "Failed to construct 'X': Illegal constructor";
+
+    let mut rt = make_runtime(Some(presets::chrome_160_windows()), false, true);
+    // What Chrome 159 says to `new X()` and to `X()`.
+    for (name, with_new, without_new) in [
+        ("Node", WITH_NEW, NOT_HERE),
+        ("Attr", WITH_NEW, NOT_HERE),
+        ("HTMLUnknownElement", WITH_NEW, NOT_HERE),
+        ("HTMLDivElement", WITH_NEW, WITHOUT_NEW),
+        ("Sensor", WITH_NEW, NOT_HERE),
+        (
+            "AnimationPlaybackEvent",
+            "Failed to construct 'X': 1 argument required, but only 0 present.",
+            WITHOUT_NEW,
+        ),
+        (
+            "CSSUnitValue",
+            "Failed to construct 'X': 2 arguments required, but only 0 present.",
+            WITHOUT_NEW,
+        ),
+    ] {
+        let said = eval_json(
+            &mut rt,
+            &format!(
+                "const said = (f) => {{ try {{ f(); }} catch (e) {{ return e.message; }} }};
+                 return [said(() => new {name}()), said(() => {name}())];"
+            ),
+        );
+        let expected =
+            [with_new, without_new].map(|said| said.replace("'X'", &format!("'{name}'")));
+        assert_eq!(said, serde_json::json!(expected));
+    }
+    drop(rt);
+
+    let mut worker = make_runtime(Some(presets::chrome_160_windows()), true, true);
+    let said = eval_json(
+        &mut worker,
+        "try { FileReaderSync(); } catch (e) { return e.message; }",
+    );
+    assert_eq!(
+        said,
+        WITHOUT_NEW.replace("'X'", "'FileReaderSync'").as_str()
+    );
+}

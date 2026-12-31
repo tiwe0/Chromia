@@ -2825,7 +2825,7 @@ async fn webauthn_public_key_credential_constructor_throws() {
     assert_eq!(
         check_secure("(() => { try { new PublicKeyCredential(); return 'no-throw'; } catch (e) { return e.message; } })()")
             .await,
-        "Illegal constructor"
+        "Failed to construct 'PublicKeyCredential': Illegal constructor"
     );
 }
 
@@ -2996,7 +2996,7 @@ async fn fedcm_identity_credential_constructor_throws() {
     assert_eq!(
         check_secure("(() => { try { new IdentityCredential(); return 'no-throw'; } catch (e) { return e.message; } })()")
             .await,
-        "Illegal constructor"
+        "Failed to construct 'IdentityCredential': Illegal constructor"
     );
 }
 

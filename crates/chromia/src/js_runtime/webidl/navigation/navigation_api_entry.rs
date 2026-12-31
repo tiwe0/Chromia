@@ -7,8 +7,8 @@ use super::navigation_api::{
 };
 use super::{HistoryEntry, clone_history_state, get_or_create_history_state};
 use crate::js_runtime::webidl::builder::{
-    get_or_create_global_private_map, get_private, get_prop, set_private, throw_type_error,
-    to_rust_string, try_get_prop, v8_str,
+    get_or_create_global_private_map, get_private, get_prop, require_construct_call, set_private,
+    throw_type_error, to_rust_string, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::events;
 use crate::js_runtime::webidl::store::WebIdlStore;
@@ -232,11 +232,7 @@ pub(super) fn ncece_ctor<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if !args.is_construct_call() {
-        throw_type_error(
-            scope,
-            "Failed to construct 'NavigationCurrentEntryChangeEvent': Please use the 'new' operator.",
-        );
+    if !require_construct_call(scope, &args, "NavigationCurrentEntryChangeEvent") {
         return;
     }
     if args.length() < 2 {
