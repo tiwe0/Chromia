@@ -26,14 +26,10 @@ impl FxHasher {
 impl Hasher for FxHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        let mut chunks = bytes.chunks_exact(8);
-        for chunk in chunks.by_ref() {
-            let word = u64::from_ne_bytes([
-                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
-            ]);
-            self.add_word(word);
+        let (chunks, mut rem) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.add_word(u64::from_ne_bytes(*chunk));
         }
-        let mut rem = chunks.remainder();
         if rem.len() >= 4 {
             let word = u32::from_ne_bytes([rem[0], rem[1], rem[2], rem[3]]);
             self.add_word(u64::from(word));
