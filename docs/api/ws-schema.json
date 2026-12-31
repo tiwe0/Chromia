@@ -4,7 +4,7 @@
   "title": "Chromia WebSocket JSON-RPC Protocol",
   "description": "Formal wire schema for chromia-server WebSocket endpoints (`/ws` multiplexed and `/ws/instances/{id}` instance-scoped) covering multi-tab lifecycle, native evaluate_json/extract/locator/handle RPCs, humanized interactions, HTTP/WebSocket capture, base64 file uploads, downloads, and unified iframe targeting. Auth accepts `Authorization: Bearer <token>` or `?token=<percent-encoded-token>`. Shared parameter definitions live in `docs/api/ws-schema-defs.json` and `docs/api/ws-schema-locator.json`.",
   "x-protocol": {
-    "version": "0.3.1",
+    "version": "0.3.2",
     "license": "LicenseRef-MITNC-1.1",
     "endpoints": {
       "multiplex": {

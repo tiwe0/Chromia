@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "chromia"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "chromia_py"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "chromia",
  "pyo3",

@@ -6,6 +6,19 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-31
+
+> Browser-grade incremental layout and selector engine overhaul delivering `35×` faster single-mutation layout rebuilds and `6.5×–9.3×` faster humanized scrolling on heavy virtualized SPAs (bringing logged-in `x.com/home` humanized scrolls well under 1 second with zero stalls).
+
+### Performance
+- **Compiled Bucketed Layout Rule Index & Ancestor Bloom Pre-Filtering**: Replaced linear stylesheet scans with a compiled rule index partitioned by ID, class, tag, attribute, universal, and parent-anchored direct-child buckets stored in a flat contiguous `bucket_entries` arena with unified single-probe `KeySlot` lookups, an exact 256-bit `AncestorMask` with an overflow-safe secondary Bloom filter (`0%` false negatives), and zero-dependency `FxBuildHasher` / `DenseBitSet` / dense `NodeId` `Vec` tables in `LayoutEngine`.
+- **Zero-Allocation Direct `ResolvedTaffyStyle` Pipeline**: Resolved matched stylesheet and inline declarations directly into `ResolvedTaffyStyle` during single-pass tree traversal with LIFO pre-collected parent candidates, eliminating intermediate `HashMap<PropertyId, CssValue>` allocations.
+- **Persistent `BudgetedLayoutTree` & Incremental Dirty-Subtree Restyle**: Retained Taffy layout trees across DOM mutations with slot recycling, associative layout cache invalidation, Blink-style `StyleInvalidationFlags` (covering compound-anchored `:has()`, sibling, structural, `:empty`, and ancestor-mask dependencies), dirty-subtree incremental restyle in `LayoutEngine`, and granular WebIDL DOM/CSSOM dirty hooks (`style_epoch` O(1) stylesheet tracking plus selective paint-only, attribute, `classList`, text, child-list, and move invalidation).
+- **Zero-Allocation `:has()` & Deferred Complex Pseudo-Class Matching**: Evaluated `:has()` with zero-allocation descendant traversal and deferred complex `:not()` / `:is()` / `:where()` checks behind fast local checks with early-exit child/of-type pseudo-classes.
+
+### Verified Impact
+- Live logged-in `https://x.com/home` (`6,801` CSS rules, `3,600+` DOM nodes): single DOM mutation + `getBoundingClientRect()` dropped from `438.4 ms` to `12.4 ms` (`35.4×` faster); 12-step humanized scrolls dropped from `4,996 ms` / `7,100 ms` (and `>10 s` timeouts) to `770 ms` / `761 ms` (`6.5×–9.3×` faster, `0` slow `>= 50 ms` calls).
+
 ## [0.3.1] - 2026-12-31
 
 > Scroll & layout hotfix eliminating the post-scroll `getBoundingClientRect()` / CSSOM stall on heavy SPAs, adding clip-aware CSSOM View `scrollHeight` / `scrollWidth` overflow computation, and fixing warm-reuse `window.onerror` restoration and cross-OS test server stability.
@@ -345,7 +358,8 @@ resolved.
   sidecar (engine binary + thin Python client). The Rust crate and the MCP server
   are unaffected and support Linux, macOS, and Windows.
 
-[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.2
 [0.3.1]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.1
 [0.3.0]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.0
 [0.2.2]: https://github.com/tiwe0/Chromia/releases/tag/v0.2.2

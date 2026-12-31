@@ -1,4 +1,4 @@
-# Chromia 架构设计（`0.3.1`）
+# Chromia 架构设计（`0.3.2`）
 
 > **语言**：[English](../../architecture/overview.md) | 简体中文
 
@@ -6,7 +6,7 @@ Chromia 是基于 **Rust 2024 Edition**（MSRV `1.91`）从零构建的无头浏
 
 - **代码仓库**：`https://github.com/tiwe0/Chromia`
 - **许可证**：**MITNC-1.1**（`LicenseRef-MITNC-1.1`，见根目录 [`LICENSE`](../../../LICENSE)）；上游 `browser_oxide` 的 MIT / Apache-2.0 声明完整保留在 [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)。所有第三方依赖均保持宽松许可（由 [`deny.toml`](../../../deny.toml) 强制校验）。
-- **发行包**：Rust 引擎 crate `chromia`、REST/WS 控制面服务 `chromia-server`、MCP 服务 `chromia-mcp`、Python SDK（`pip install chromia`，PyPI `0.3.1`）以及 Node.js N-API SDK（`npm install chromia-browser`，npm `0.3.1`）。
+- **发行包**：Rust 引擎 crate `chromia`、REST/WS 控制面服务 `chromia-server`、MCP 服务 `chromia-mcp`、Python SDK（`pip install chromia`，PyPI `0.3.2`）以及 Node.js N-API SDK（`npm install chromia-browser`，npm `0.3.2`）。
 
 Chromia 通过自研 TLS + 指纹 + V8 引擎原生渲染受现代反爬系统保护的页面，代码库中**不包含任何针对特定反爬厂商的绕过代码**（实测通过率与 Kasada 等已知差距见 [`SCOPE.md`](../../../SCOPE.md) 与 [`reference/benchmark.md`](../reference/benchmark.md)）。
 
@@ -60,8 +60,8 @@ Chromia/
 │   ├── chromia_mcp/               # Model Context Protocol 服务（`chromia-mcp`，16 个工具）
 │   ├── chromia_py/                # 独立 PyO3 abi3-py38 原生扩展工作区
 │   └── chromia_node/              # 独立 napi-rs 原生插件工作区
-├── python/                        # 纯 Python 包（`chromia` 0.3.1）：同步/异步/定位器/语法糖/Scrapy
-├── node/                          # Node.js/TypeScript 包（`chromia-browser` 0.3.1）与 npm/
+├── python/                        # 纯 Python 包（`chromia` 0.3.2）：同步/异步/定位器/语法糖/Scrapy
+├── node/                          # Node.js/TypeScript 包（`chromia-browser` 0.3.2）与 npm/
 └── docs/
     ├── api/openapi.yaml           # 正式 OpenAPI 3.1.0 规范（85 条路径 / 95 个操作）
     ├── api/ws-schema.json         # 正式 WebSocket JSON-RPC Draft 2020-12 Schema（68 个方法）
@@ -97,7 +97,7 @@ Chromia/
 
 ## 外部依赖清单（`crates/chromia/Cargo.toml`）
 
-下表每一项均直接核对自 `crates/chromia/Cargo.toml`（`0.3.1`）：
+下表每一项均直接核对自 `crates/chromia/Cargo.toml`（`0.3.2`）：
 
 | Crate | 版本 | 许可证 | 职责 |
 |---|---:|---|---|

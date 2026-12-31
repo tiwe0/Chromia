@@ -1,4 +1,4 @@
-# Chromia 文档中心（`0.3.1`）
+# Chromia 文档中心（`0.3.2`）
 
 > **语言**：[English](../README.md) | 简体中文
 
@@ -25,8 +25,8 @@ docs/
 
 | 接入方式 | 安装 / 入口 | 文档 |
 |---|---|---|
-| **Python（`chromia`）** | `pip install chromia`（PyPI `0.3.1`，Python 3.8+） | [getting-started/python.md](getting-started/python.md) · [python/README.md](../../python/README.md) |
-| **Node.js（`chromia-browser`）** | `npm install chromia-browser`（npm `0.3.1`，Node ≥ 18） | [getting-started/node.md](getting-started/node.md) · [node/README.md](../../node/README.md) |
+| **Python（`chromia`）** | `pip install chromia`（PyPI `0.3.2`，Python 3.8+） | [getting-started/python.md](getting-started/python.md) · [python/README.md](../../python/README.md) |
+| **Node.js（`chromia-browser`）** | `npm install chromia-browser`（npm `0.3.2`，Node ≥ 18） | [getting-started/node.md](getting-started/node.md) · [node/README.md](../../node/README.md) |
 | **Rust（`chromia`）** | 单一引擎 crate（`crates/chromia`） | [getting-started/rust.md](getting-started/rust.md) |
 | **控制面服务（`chromia-server`）** | 多租户 REST + WebSocket JSON-RPC + `--features debug` `/ui` | [crates/chromia_server/README.md](../../crates/chromia_server/README.md) |
 | **MCP 服务（`chromia-mcp`）** | AI Agent / LLM 工具服务 | [crates/chromia_mcp/README.md](../../crates/chromia_mcp/README.md) |
@@ -88,7 +88,7 @@ docs/
 ## 项目治理与发布记录
 
 - [README.md](../../README.md) · [README.zh-CN.md](../../README.zh-CN.md) — 项目总览（英文与简体中文）
-- [CHANGELOG.md](../../CHANGELOG.md) — 版本变更记录（`0.3.1`、`0.3.0`、`0.2.2`、`0.2.1`、`0.2.0`、`0.1.x`）
+- [CHANGELOG.md](../../CHANGELOG.md) — 版本变更记录（`0.3.2`、`0.3.1`、`0.3.0`、`0.2.2`、`0.2.1`、`0.2.0`、`0.1.x`）
 - [SCOPE.md](../../SCOPE.md) — 适用范围与明确的非目标边界
 - [CONTRIBUTING.md](../../CONTRIBUTING.md) — 贡献指南、DCO 签署与本地验证命令
 - [SECURITY.md](../../SECURITY.md) — 安全漏洞报告策略
