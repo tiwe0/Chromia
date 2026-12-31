@@ -147,23 +147,33 @@ fn get_computed_style_cb<'s>(
         return;
     }
 
-    let has_pseudo = if args.length() >= 2 && !args.get(1).is_undefined() && !args.get(1).is_null()
-    {
+    let pseudo = if args.length() >= 2 && !args.get(1).is_undefined() && !args.get(1).is_null() {
         let Some(ps) = to_rust_string(scope, args.get(1)) else {
             return;
         };
-        !ps.trim().is_empty()
+        if ps.is_empty() {
+            style_engine::ComputedPseudo::None
+        } else {
+            match crate::css_selectors::normalize_pseudo_element_name(&ps) {
+                Some(name) => style_engine::ComputedPseudo::Valid(name),
+                None => style_engine::ComputedPseudo::Invalid,
+            }
+        }
     } else {
-        false
+        style_engine::ComputedPseudo::None
     };
 
-    if !has_pseudo && let Some(wm) = get_or_create_comp_style_weakmap(scope) {
+    if matches!(pseudo, style_engine::ComputedPseudo::None)
+        && let Some(wm) = get_or_create_comp_style_weakmap(scope)
+    {
         if let Some(cached) = weakmap_get(scope, wm, elt) {
             rv.set(cached.into());
             return;
         }
         let node_id = try_dom_node_id(scope, elt).unwrap_or(-1);
-        if let Some(style_obj) = style_decl::new_computed_style(scope, node_id) {
+        if let Some(style_obj) =
+            style_decl::new_computed_style(scope, node_id, style_engine::ComputedPseudo::None)
+        {
             weakmap_set(scope, wm, elt, style_obj);
             rv.set(style_obj.into());
         }
@@ -171,7 +181,7 @@ fn get_computed_style_cb<'s>(
     }
 
     let node_id = try_dom_node_id(scope, elt).unwrap_or(-1);
-    if let Some(style_obj) = style_decl::new_computed_style(scope, node_id) {
+    if let Some(style_obj) = style_decl::new_computed_style(scope, node_id, pseudo) {
         rv.set(style_obj.into());
     }
 }

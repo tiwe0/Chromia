@@ -36,6 +36,8 @@ pub fn resolve_length(length: &Length, ctx: &ResolveContext) -> f32 {
         Length::Pc(v) => *v as f32 * 16.0,
         Length::Ch(v) => *v as f32 * ctx.font_size * 0.5, // approximate
         Length::Ex(v) => *v as f32 * ctx.font_size * 0.5, // approximate
+        Length::Lh(v) => *v as f32 * ctx.font_size * 1.2, // approximate normal line-height
+        Length::Rlh(v) => *v as f32 * ctx.root_font_size * 1.2, // approximate root line-height
         Length::Cqw(v) => *v as f32 * ctx.viewport_w / 100.0, // approximate
         Length::Cqh(v) => *v as f32 * ctx.viewport_h / 100.0, // approximate
         Length::Calc(_) => 0.0,                           // TODO: evaluate calc expressions
@@ -122,5 +124,14 @@ mod tests {
     #[test]
     fn resolve_zero() {
         assert_eq!(resolve_length(&Length::Zero, &ctx()), 0.0);
+    }
+
+    #[test]
+    fn resolve_lh_and_rlh() {
+        let mut c = ctx();
+        c.font_size = 20.0;
+        c.root_font_size = 10.0;
+        assert!((resolve_length(&Length::Lh(1.0), &c) - 24.0).abs() < 1e-5);
+        assert!((resolve_length(&Length::Rlh(2.0), &c) - 24.0).abs() < 1e-5);
     }
 }

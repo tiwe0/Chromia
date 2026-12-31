@@ -922,25 +922,7 @@ fn try_length_percentage(cv: &ComponentValue<'_>) -> Option<LengthPercentage> {
             kind: TokenKind::Dimension { value, unit, .. },
             ..
         }) => {
-            let length = match unit.to_ascii_lowercase().as_str() {
-                "px" => Length::Px(*value),
-                "em" => Length::Em(*value),
-                "rem" => Length::Rem(*value),
-                "vw" => Length::Vw(*value),
-                "vh" => Length::Vh(*value),
-                "vmin" => Length::Vmin(*value),
-                "vmax" => Length::Vmax(*value),
-                "cm" => Length::Cm(*value),
-                "mm" => Length::Mm(*value),
-                "in" => Length::In(*value),
-                "pt" => Length::Pt(*value),
-                "pc" => Length::Pc(*value),
-                "ch" => Length::Ch(*value),
-                "ex" => Length::Ex(*value),
-                "cqw" => Length::Cqw(*value),
-                "cqh" => Length::Cqh(*value),
-                _ => return None,
-            };
+            let length = Length::from_unit(unit, *value)?;
             Some(LengthPercentage::Length(length))
         }
         ComponentValue::Token(Token {

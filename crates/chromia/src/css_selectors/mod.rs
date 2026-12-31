@@ -21,6 +21,8 @@ pub mod ast;
 pub mod element;
 pub mod error;
 pub mod matching;
+#[cfg(test)]
+mod matching_tests;
 pub mod nth;
 pub mod parser;
 pub mod specificity;
@@ -28,6 +30,9 @@ pub mod specificity;
 pub use ast::*;
 pub use element::Element;
 pub use error::SelectorParseError;
-pub use matching::{matches_any, matches_selector, query_selector, query_selector_all};
+pub use matching::{
+    matches_any, matches_pseudo_selector, matches_selector, normalize_pseudo_element_name,
+    query_selector, query_selector_all, selector_has_pseudo_element,
+};
 pub use parser::{parse_selector_list, parse_selector_list_forgiving};
 pub use specificity::compute_specificity;

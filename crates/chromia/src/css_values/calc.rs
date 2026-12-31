@@ -415,6 +415,8 @@ fn parse_length_unit(unit: &str) -> Option<LengthUnit> {
         "pc" => LengthUnit::Pc,
         "ch" => LengthUnit::Ch,
         "ex" => LengthUnit::Ex,
+        "lh" => LengthUnit::Lh,
+        "rlh" => LengthUnit::Rlh,
         "cqw" => LengthUnit::Cqw,
         "cqh" => LengthUnit::Cqh,
         _ => return None,

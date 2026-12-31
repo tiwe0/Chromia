@@ -1,6 +1,6 @@
 use crate::css_parser::parse_declaration_list;
 use crate::css_selectors::ast::{Component, Selector, SimpleSelector};
-use crate::css_selectors::{compute_specificity, matches_selector};
+use crate::css_selectors::{compute_specificity, matches_selector, selector_has_pseudo_element};
 use crate::css_values::parse_property;
 use crate::css_values::property::{CssValue, PropertyId};
 use crate::css_values::types::length::{Length, LengthPercentageAuto};
@@ -82,7 +82,7 @@ impl<'a> LayoutRuleIndex<'a> {
             }
             let source_order = i as u32;
             for selector in rule.selectors {
-                if subject_has_pseudo_element(selector) {
+                if selector_has_pseudo_element(selector) {
                     continue;
                 }
                 let entry = IndexedSelector {
@@ -247,17 +247,6 @@ enum Bucket {
     Class(String),
     Tag(String),
     Universal,
-}
-
-fn subject_has_pseudo_element(selector: &Selector) -> bool {
-    for comp in selector.components() {
-        match comp {
-            Component::Combinator(_) => break,
-            Component::Simple(SimpleSelector::PseudoElement(_)) => return true,
-            Component::Simple(_) => {}
-        }
-    }
-    false
 }
 
 fn classify_subject_bucket(selector: &Selector) -> Bucket {
@@ -781,5 +770,23 @@ mod tests {
                 LengthPercentageAuto::Length(Length::Px(250.0))
             ))
         );
+    }
+
+    #[test]
+    fn pseudo_element_selectors_excluded_from_layout_index() {
+        let sel_tw = parse_selector_list("::-webkit-datetime-edit").unwrap();
+        let sel_anc = parse_selector_list("div::before > span").unwrap();
+        let decl = HashMap::from([("display".to_string(), "inline-flex".to_string())]);
+        let rules = [
+            LayoutRule {
+                selectors: &sel_tw,
+                declarations: &decl,
+            },
+            LayoutRule {
+                selectors: &sel_anc,
+                declarations: &decl,
+            },
+        ];
+        assert!(LayoutRuleIndex::new(&rules).is_empty());
     }
 }

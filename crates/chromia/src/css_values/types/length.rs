@@ -17,8 +17,37 @@ pub enum Length {
     Pc(f64),
     Ch(f64),
     Ex(f64),
+    Lh(f64),
+    Rlh(f64),
     Calc(Box<CalcExpr>),
     Zero,
+}
+
+impl Length {
+    /// Parse a CSS length dimension unit (case-insensitive) into a [`Length`].
+    pub fn from_unit(unit: &str, value: f64) -> Option<Self> {
+        Some(match unit.to_ascii_lowercase().as_str() {
+            "px" => Self::Px(value),
+            "em" => Self::Em(value),
+            "rem" => Self::Rem(value),
+            "vw" => Self::Vw(value),
+            "vh" => Self::Vh(value),
+            "vmin" => Self::Vmin(value),
+            "vmax" => Self::Vmax(value),
+            "cm" => Self::Cm(value),
+            "mm" => Self::Mm(value),
+            "in" => Self::In(value),
+            "pt" => Self::Pt(value),
+            "pc" => Self::Pc(value),
+            "ch" => Self::Ch(value),
+            "ex" => Self::Ex(value),
+            "lh" => Self::Lh(value),
+            "rlh" => Self::Rlh(value),
+            "cqw" => Self::Cqw(value),
+            "cqh" => Self::Cqh(value),
+            _ => return None,
+        })
+    }
 }
 
 /// A length or percentage.
@@ -211,6 +240,9 @@ impl LengthUnit {
             // typical fallback for fonts without OS/2 sx-Height.
             Self::Ch => ctx.font_size_px * 0.5,
             Self::Ex => ctx.font_size_px * 0.5,
+            // 1lh ≈ normal line-height (~1.2 × element font-size); 1rlh ≈ 1.2 × root font-size.
+            Self::Lh => ctx.font_size_px * 1.2,
+            Self::Rlh => ctx.root_font_size_px * 1.2,
             Self::Vw => ctx.viewport_w / 100.0,
             Self::Vh => ctx.viewport_h / 100.0,
             Self::Vmin => ctx.viewport_w.min(ctx.viewport_h) / 100.0,
@@ -365,6 +397,8 @@ pub enum LengthUnit {
     Pc,
     Ch,
     Ex,
+    Lh,
+    Rlh,
     Cqw,
     Cqh,
 }
@@ -469,6 +503,7 @@ mod calc_eval_tests {
     fn length_units_resolve() {
         let ctx = CalcContext {
             font_size_px: 20.0,
+            root_font_size_px: 10.0,
             viewport_w: 1000.0,
             ..Default::default()
         };
@@ -478,6 +513,15 @@ mod calc_eval_tests {
             Box::new(CalcExpr::Value(CalcValue::Length(50.0, LengthUnit::Vw))),
         );
         assert_eq!(e.evaluate(&ctx), 540.0);
+
+        // 1lh + 2rlh = 20*1.2 + 2*(10*1.2) = 24 + 24 = 48
+        let lh = CalcExpr::Add(
+            Box::new(CalcExpr::Value(CalcValue::Length(1.0, LengthUnit::Lh))),
+            Box::new(CalcExpr::Value(CalcValue::Length(2.0, LengthUnit::Rlh))),
+        );
+        assert!((lh.evaluate(&ctx) - 48.0).abs() < 1e-12);
+        assert_eq!(Length::from_unit("lh", 1.5), Some(Length::Lh(1.5)));
+        assert_eq!(Length::from_unit("RLH", 2.0), Some(Length::Rlh(2.0)));
     }
 
     #[test]

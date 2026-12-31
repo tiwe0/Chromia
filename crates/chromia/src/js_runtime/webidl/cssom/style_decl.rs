@@ -11,8 +11,8 @@
 //!    `v8::Global` GC cycles).
 
 use super::style_engine::{
-    DeclList, compute_all_styles, compute_single_style, js_prop_to_css_name, read_inline_decls,
-    write_inline_decls,
+    ComputedPseudo, DeclList, compute_all_styles, compute_single_style, js_prop_to_css_name,
+    read_inline_decls, write_inline_decls,
 };
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, make_array_iterator, set_private, throw_dom_exception,
@@ -27,8 +27,13 @@ const PRIV_STYLE_PARENT_RULE: &str = "__bo_style_parent_rule__";
 
 #[derive(Clone)]
 pub(super) enum StyleDeclKind {
-    Inline { node_id: i32 },
-    Computed { node_id: i32 },
+    Inline {
+        node_id: i32,
+    },
+    Computed {
+        node_id: i32,
+        pseudo: ComputedPseudo,
+    },
     Rule(Rc<RefCell<DeclList>>),
 }
 
@@ -44,15 +49,17 @@ pub(super) fn new_inline_style<'s>(
     )
 }
 
-/// Construct a native read-only computed `CSSStyleDeclaration` bound to `node_id`.
+/// Construct a native read-only computed `CSSStyleDeclaration` bound to `node_id`
+/// and optional pseudo-element selector target.
 pub(super) fn new_computed_style<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node_id: i32,
+    pseudo: ComputedPseudo,
 ) -> Option<v8::Local<'s, v8::Object>> {
     WebIdlStore::new_instance(
         scope,
         InterfaceId::CssStyleDeclaration,
-        StyleDeclKind::Computed { node_id },
+        StyleDeclKind::Computed { node_id, pseudo },
     )
 }
 
@@ -114,7 +121,7 @@ fn decl_names_for(scope: &mut v8::PinScope, kind: &StyleDeclKind) -> Vec<String>
             .into_iter()
             .map(|d| d.name)
             .collect(),
-        StyleDeclKind::Computed { node_id } => compute_all_styles(scope, *node_id)
+        StyleDeclKind::Computed { node_id, pseudo } => compute_all_styles(scope, *node_id, pseudo)
             .into_iter()
             .map(|(k, _)| k)
             .collect(),
@@ -127,7 +134,9 @@ fn read_prop_value(scope: &mut v8::PinScope, kind: &StyleDeclKind, prop: &str) -
         StyleDeclKind::Inline { node_id } => read_inline_decls(scope, *node_id)
             .get_value(prop)
             .to_string(),
-        StyleDeclKind::Computed { node_id } => compute_single_style(scope, *node_id, prop),
+        StyleDeclKind::Computed { node_id, pseudo } => {
+            compute_single_style(scope, *node_id, prop, pseudo)
+        }
         StyleDeclKind::Rule(rc) => rc.borrow().get_value(prop).to_string(),
     }
 }
@@ -222,7 +231,9 @@ fn style_get_length<'s>(
     };
     let len = match kind {
         StyleDeclKind::Inline { node_id } => read_inline_decls(scope, node_id).len(),
-        StyleDeclKind::Computed { node_id } => compute_all_styles(scope, node_id).len(),
+        StyleDeclKind::Computed { node_id, pseudo } => {
+            compute_all_styles(scope, node_id, &pseudo).len()
+        }
         StyleDeclKind::Rule(rc) => rc.borrow().len(),
     };
     rv.set_uint32(len as u32);

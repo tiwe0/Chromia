@@ -3,11 +3,129 @@ use crate::css_selectors::element::Element;
 use crate::css_selectors::parser::parse_selector_list;
 
 /// Check if an element matches a selector.
+///
+/// Per W3C Selectors Level 4 and the DOM Standard, any selector containing a
+/// pseudo-element (e.g. `::before`, `::-webkit-datetime-edit`) never matches
+/// an element node and always returns `false`. Use [`matches_pseudo_selector`]
+/// when resolving `window.getComputedStyle(el, pseudoElt)`.
 pub fn matches_selector<E: Element>(element: &E, selector: &Selector) -> bool {
     // Components are stored right-to-left.
     // Walk forward = matching from rightmost (the subject) toward the root.
     let components = selector.components();
     match_components(element, components, 0)
+}
+
+/// Returns `true` if `selector` contains any pseudo-element simple selector
+/// anywhere in its component list (subject or ancestor/sibling compounds).
+pub fn selector_has_pseudo_element(selector: &Selector) -> bool {
+    selector
+        .components()
+        .iter()
+        .any(|c| matches!(c, Component::Simple(SimpleSelector::PseudoElement(_))))
+}
+
+/// Normalize a CSS `pseudoElt` string (e.g. `"::before"`, `":before"`,
+/// `"::-webkit-datetime-edit"`) to its ASCII-lowercased identifier without
+/// leading colons.
+///
+/// Double-colon `::<ident>` is accepted for any valid CSS pseudo-element
+/// identifier; legacy single-colon syntax is accepted only for CSS2
+/// pseudo-elements (`:before`, `:after`, `:first-line`, `:first-letter`).
+/// Returns `None` for empty or syntactically invalid strings.
+pub fn normalize_pseudo_element_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("::") {
+        if is_valid_pseudo_ident(rest) {
+            return Some(rest.to_ascii_lowercase());
+        }
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix(':') {
+        let lower = rest.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "before" | "after" | "first-line" | "first-letter"
+        ) {
+            return Some(lower);
+        }
+    }
+    None
+}
+
+/// Check if an element's pseudo-element (e.g. `"::before"`, `":before"`,
+/// `"before"`, or `"::-webkit-datetime-edit"`) matches `selector`.
+///
+/// Returns `true` only when the selector's subject compound contains a single
+/// matching `SimpleSelector::PseudoElement`, all other simple selectors in the
+/// subject compound match `element`, and all combinator-linked ancestor/sibling
+/// compounds match without containing pseudo-elements.
+pub fn matches_pseudo_selector<E: Element>(
+    element: &E,
+    selector: &Selector,
+    pseudo_name: &str,
+) -> bool {
+    let trimmed = pseudo_name.trim();
+    let target = if trimmed.starts_with(':') {
+        match normalize_pseudo_element_name(trimmed) {
+            Some(name) => name,
+            None => return false,
+        }
+    } else if is_valid_pseudo_ident(trimmed) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        return false;
+    };
+
+    let components = selector.components();
+    let mut i = 0;
+    let mut pseudo_count = 0usize;
+
+    while i < components.len() {
+        match &components[i] {
+            Component::Combinator(_) => break,
+            Component::Simple(SimpleSelector::PseudoElement(pe)) => {
+                pseudo_count += 1;
+                if pseudo_count > 1 || !pseudo_element_matches(pe, &target) {
+                    return false;
+                }
+                i += 1;
+            }
+            Component::Simple(simple) => {
+                if !matches_simple(element, simple) {
+                    return false;
+                }
+                i += 1;
+            }
+        }
+    }
+
+    if pseudo_count != 1 {
+        return false;
+    }
+    if i >= components.len() {
+        return true;
+    }
+    match_combinator(element, components, i)
+}
+
+fn is_valid_pseudo_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && s.bytes().any(|b| b.is_ascii_alphabetic())
+}
+
+fn pseudo_element_matches(pe: &PseudoElement, target_lower: &str) -> bool {
+    match pe {
+        PseudoElement::Before => target_lower == "before",
+        PseudoElement::After => target_lower == "after",
+        PseudoElement::FirstLine => target_lower == "first-line",
+        PseudoElement::FirstLetter => target_lower == "first-letter",
+        PseudoElement::Placeholder => target_lower == "placeholder",
+        PseudoElement::Selection => target_lower == "selection",
+        PseudoElement::Custom(name) => name.eq_ignore_ascii_case(target_lower),
+        PseudoElement::Part(_) | PseudoElement::Slotted(_) => false,
+    }
 }
 
 /// Query the first matching element (depth-first pre-order).
@@ -82,18 +200,21 @@ fn match_components<E: Element>(element: &E, components: &[Component], pos: usiz
         return true;
     }
 
-    // Next must be a combinator
-    let combinator = match &components[i] {
+    match_combinator(element, components, i)
+}
+
+fn match_combinator<E: Element>(element: &E, components: &[Component], pos: usize) -> bool {
+    let combinator = match &components[pos] {
         Component::Combinator(c) => *c,
         _ => return false,
     };
-    i += 1; // skip combinator
+    let next = pos + 1;
 
     // Match the rest against the appropriate relative element
     match combinator {
         Combinator::Child => {
             if let Some(parent) = element.parent_element() {
-                match_components(&parent, components, i)
+                match_components(&parent, components, next)
             } else {
                 false
             }
@@ -101,7 +222,7 @@ fn match_components<E: Element>(element: &E, components: &[Component], pos: usiz
         Combinator::Descendant => {
             let mut ancestor = element.parent_element();
             while let Some(anc) = ancestor {
-                if match_components(&anc, components, i) {
+                if match_components(&anc, components, next) {
                     return true;
                 }
                 ancestor = anc.parent_element();
@@ -110,7 +231,7 @@ fn match_components<E: Element>(element: &E, components: &[Component], pos: usiz
         }
         Combinator::NextSibling => {
             if let Some(prev) = element.prev_sibling_element() {
-                match_components(&prev, components, i)
+                match_components(&prev, components, next)
             } else {
                 false
             }
@@ -118,7 +239,7 @@ fn match_components<E: Element>(element: &E, components: &[Component], pos: usiz
         Combinator::SubsequentSibling => {
             let mut prev = element.prev_sibling_element();
             while let Some(sib) = prev {
-                if match_components(&sib, components, i) {
+                if match_components(&sib, components, next) {
                     return true;
                 }
                 prev = sib.prev_sibling_element();
@@ -142,8 +263,11 @@ fn matches_simple<E: Element>(element: &E, simple: &SimpleSelector) -> bool {
         } => match_attribute(element, name, operator, value, case_sensitivity),
         SimpleSelector::PseudoClass(pc) => matches_pseudo_class(element, pc),
         SimpleSelector::PseudoElement(_) => {
-            // Pseudo-elements don't affect element matching in querySelectorAll
-            true
+            // Per W3C Selectors Level 4 & DOM Standard, selectors containing a
+            // pseudo-element never match element nodes (`querySelectorAll`,
+            // `Element.matches`, or element cascade). Pseudo-element rules are
+            // matched explicitly via `matches_pseudo_selector`.
+            false
         }
         SimpleSelector::Nesting => {
             // `&` in matching context: depends on outer context.
@@ -350,338 +474,4 @@ fn has_matching_descendant<E: Element>(element: &E, selector: &Selector) -> bool
         }
     }
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // --- Mock DOM for testing ---
-
-    #[derive(Debug, Clone)]
-    struct MockElement {
-        tag: String,
-        id: Option<String>,
-        classes: Vec<String>,
-        attrs: Vec<(String, String)>,
-        parent: Option<Box<MockElement>>,
-        children: Vec<MockElement>,
-        prev_sibling: Option<Box<MockElement>>,
-        next_sibling: Option<Box<MockElement>>,
-        is_root: bool,
-        is_scope_override: Option<bool>,
-    }
-
-    impl MockElement {
-        fn new(tag: &str) -> Self {
-            Self {
-                tag: tag.to_string(),
-                id: None,
-                classes: Vec::new(),
-                attrs: Vec::new(),
-                parent: None,
-                children: Vec::new(),
-                prev_sibling: None,
-                next_sibling: None,
-                is_root: false,
-                is_scope_override: None,
-            }
-        }
-
-        fn with_scope_flag(mut self, is_scope: bool) -> Self {
-            self.is_scope_override = Some(is_scope);
-            self
-        }
-
-        fn with_id(mut self, id: &str) -> Self {
-            self.id = Some(id.to_string());
-            self
-        }
-
-        fn with_class(mut self, class: &str) -> Self {
-            self.classes.push(class.to_string());
-            self
-        }
-
-        fn with_attr(mut self, name: &str, value: &str) -> Self {
-            self.attrs.push((name.to_string(), value.to_string()));
-            self
-        }
-
-        #[allow(
-            clippy::wrong_self_convention,
-            reason = "test builder: by-value chaining"
-        )]
-        fn as_root(mut self) -> Self {
-            self.is_root = true;
-            self
-        }
-    }
-
-    impl Element for MockElement {
-        fn local_name(&self) -> &str {
-            &self.tag
-        }
-        fn id(&self) -> Option<&str> {
-            self.id.as_deref()
-        }
-        fn has_class(&self, name: &str) -> bool {
-            self.classes.iter().any(|c| c == name)
-        }
-        fn has_attribute(&self, name: &str) -> bool {
-            self.attrs.iter().any(|(n, _)| n == name)
-        }
-        fn attribute_value(&self, name: &str) -> Option<&str> {
-            self.attrs
-                .iter()
-                .find(|(n, _)| n == name)
-                .map(|(_, v)| v.as_str())
-        }
-        fn parent_element(&self) -> Option<Self> {
-            self.parent.as_ref().map(|p| *p.clone())
-        }
-        fn prev_sibling_element(&self) -> Option<Self> {
-            self.prev_sibling.as_ref().map(|s| *s.clone())
-        }
-        fn next_sibling_element(&self) -> Option<Self> {
-            self.next_sibling.as_ref().map(|s| *s.clone())
-        }
-        fn first_child_element(&self) -> Option<Self> {
-            self.children.first().cloned()
-        }
-        fn last_child_element(&self) -> Option<Self> {
-            self.children.last().cloned()
-        }
-        fn is_root(&self) -> bool {
-            self.is_root
-        }
-        fn is_scope(&self) -> bool {
-            self.is_scope_override.unwrap_or(self.is_root)
-        }
-        fn is_empty(&self) -> bool {
-            self.children.is_empty()
-        }
-        fn child_elements(&self) -> Vec<Self> {
-            self.children.clone()
-        }
-    }
-
-    #[test]
-    fn match_type() {
-        let el = MockElement::new("div");
-        let sels = parse_selector_list("div").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-        let sels2 = parse_selector_list("span").unwrap();
-        assert!(!matches_selector(&el, &sels2[0]));
-    }
-
-    #[test]
-    fn match_class() {
-        let el = MockElement::new("div").with_class("foo");
-        let sels = parse_selector_list(".foo").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-        let sels2 = parse_selector_list(".bar").unwrap();
-        assert!(!matches_selector(&el, &sels2[0]));
-    }
-
-    #[test]
-    fn match_id() {
-        let el = MockElement::new("div").with_id("main");
-        let sels = parse_selector_list("#main").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-    }
-
-    #[test]
-    fn match_attribute_presence() {
-        let el = MockElement::new("a").with_attr("href", "https://example.com");
-        let sels = parse_selector_list("[href]").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-    }
-
-    #[test]
-    fn match_attribute_exact() {
-        let el = MockElement::new("input").with_attr("type", "text");
-        let sels = parse_selector_list("[type=\"text\"]").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-        let sels2 = parse_selector_list("[type=\"password\"]").unwrap();
-        assert!(!matches_selector(&el, &sels2[0]));
-    }
-
-    #[test]
-    fn match_attribute_prefix() {
-        let el = MockElement::new("a").with_attr("href", "https://example.com");
-        let sels = parse_selector_list("[href^=\"https\"]").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-    }
-
-    #[test]
-    fn match_attribute_suffix() {
-        let el = MockElement::new("a").with_attr("href", "style.css");
-        let sels = parse_selector_list("[href$=\".css\"]").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-    }
-
-    #[test]
-    fn match_attribute_substring() {
-        let el = MockElement::new("a").with_attr("href", "https://example.com/page");
-        let sels = parse_selector_list("[href*=\"example\"]").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-    }
-
-    #[test]
-    fn match_universal() {
-        let el = MockElement::new("anything");
-        let sels = parse_selector_list("*").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-    }
-
-    #[test]
-    fn match_compound() {
-        let el = MockElement::new("div")
-            .with_id("main")
-            .with_class("content");
-        let sels = parse_selector_list("div#main.content").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-    }
-
-    #[test]
-    fn match_child_combinator() {
-        let parent = MockElement::new("div").with_class("parent");
-        let child = MockElement {
-            parent: Some(Box::new(parent)),
-            ..MockElement::new("span")
-        };
-        let sels = parse_selector_list("div > span").unwrap();
-        assert!(matches_selector(&child, &sels[0]));
-    }
-
-    #[test]
-    fn match_descendant_combinator() {
-        let grandparent = MockElement::new("div").with_class("outer");
-        let parent = MockElement {
-            parent: Some(Box::new(grandparent)),
-            ..MockElement::new("section")
-        };
-        let child = MockElement {
-            parent: Some(Box::new(parent)),
-            ..MockElement::new("p")
-        };
-        let sels = parse_selector_list("div p").unwrap();
-        assert!(matches_selector(&child, &sels[0]));
-    }
-
-    #[test]
-    fn match_root() {
-        let el = MockElement::new("html").as_root();
-        let sels = parse_selector_list(":root").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-    }
-
-    #[test]
-    fn match_empty() {
-        let el = MockElement::new("div");
-        let sels = parse_selector_list(":empty").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-
-        let el_with_child = MockElement {
-            children: vec![MockElement::new("span")],
-            ..MockElement::new("div")
-        };
-        assert!(!matches_selector(&el_with_child, &sels[0]));
-    }
-
-    #[test]
-    fn match_first_child() {
-        let el = MockElement::new("li"); // no prev sibling = first child
-        let sels = parse_selector_list(":first-child").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-
-        let el_with_prev = MockElement {
-            prev_sibling: Some(Box::new(MockElement::new("li"))),
-            ..MockElement::new("li")
-        };
-        assert!(!matches_selector(&el_with_prev, &sels[0]));
-    }
-
-    #[test]
-    fn match_not() {
-        let el = MockElement::new("div").with_class("visible");
-        let sels = parse_selector_list(":not(.hidden)").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-
-        let hidden_el = MockElement::new("div").with_class("hidden");
-        assert!(!matches_selector(&hidden_el, &sels[0]));
-    }
-
-    #[test]
-    fn match_is() {
-        let el = MockElement::new("h2");
-        let sels = parse_selector_list(":is(h1, h2, h3)").unwrap();
-        assert!(matches_selector(&el, &sels[0]));
-
-        let p = MockElement::new("p");
-        assert!(!matches_selector(&p, &sels[0]));
-    }
-
-    #[test]
-    fn query_selector_first() {
-        let root = MockElement {
-            children: vec![
-                MockElement::new("div").with_class("a"),
-                MockElement::new("div").with_class("b"),
-            ],
-            ..MockElement::new("body")
-        };
-
-        let result = query_selector(&root, "div").unwrap();
-        assert!(result.is_some());
-        assert_eq!(result.unwrap().local_name(), "div");
-    }
-
-    #[test]
-    fn query_selector_all_multiple() {
-        let root = MockElement {
-            children: vec![
-                MockElement::new("div").with_class("a"),
-                MockElement::new("span"),
-                MockElement::new("div").with_class("b"),
-            ],
-            ..MockElement::new("body")
-        };
-
-        let results = query_selector_all(&root, "div").unwrap();
-        // The mock child_elements() returns self.children which is correct.
-        // All 3 children are checked, 2 are divs.
-        assert_eq!(results.len(), 2);
-    }
-
-    #[test]
-    fn match_scope_pseudo_class() {
-        // Default document-root behavior: :scope matches :root
-        let html = MockElement::new("html").as_root();
-        let sels = parse_selector_list(":scope").unwrap();
-        assert!(matches_selector(&html, &sels[0]));
-        assert_eq!(sels[0].specificity(), Specificity::new(0, 1, 0));
-
-        // Explicit scoping element: :scope > [data-sticky-height="..."] matches only direct child
-        let scope_el = MockElement::new("div").with_scope_flag(true);
-        let direct_child = MockElement {
-            parent: Some(Box::new(scope_el.clone())),
-            ..MockElement::new("div").with_attr("data-sticky-height", "--sticky-header-height")
-        };
-        let nested_parent = MockElement {
-            parent: Some(Box::new(scope_el)),
-            ..MockElement::new("section").with_scope_flag(false)
-        };
-        let grandchild = MockElement {
-            parent: Some(Box::new(nested_parent)),
-            ..MockElement::new("div").with_attr("data-sticky-height", "--sticky-header-height")
-        };
-
-        let sticky =
-            parse_selector_list(r#":scope > [data-sticky-height="--sticky-header-height"]"#)
-                .unwrap();
-        assert!(matches_selector(&direct_child, &sticky[0]));
-        assert!(!matches_selector(&grandchild, &sticky[0]));
-    }
 }
