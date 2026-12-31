@@ -30,10 +30,10 @@ pub(crate) struct ElementLayoutMetrics {
     pub y: f64,
     pub width: f64,
     pub height: f64,
-    pub offset_width: i32,
-    pub offset_height: i32,
     pub client_width: i32,
     pub client_height: i32,
+    pub in_fixed_subtree: bool,
+    pub is_main_doc: bool,
 }
 
 fn active_profile_viewport(scope: &v8::PinScope) -> Option<Viewport> {
@@ -66,11 +66,12 @@ fn active_profile_viewport(scope: &v8::PinScope) -> Option<Viewport> {
 
 /// Ensure Taffy layout is computed for `node_id`'s owning `NodeData::Document`
 /// (`NodeId::DOCUMENT` or an iframe/secondary document) with that document's
-/// scoped CSS rules (including dynamic `<style>` and `@media`), then invoke `f`.
-pub(crate) fn with_computed_layout_for_node<T>(
+/// scoped CSS rules (including dynamic `<style>` and `@media`), then invoke `f`
+/// with both the `Dom` and `LayoutEngine` (zero redundant `DomState` borrows).
+fn with_computed_layout_and_dom<T>(
     scope: &v8::PinScope,
     node_id: u32,
-    f: impl FnOnce(&crate::layout::LayoutEngine) -> T,
+    f: impl FnOnce(&crate::dom::Dom, NodeId, &crate::layout::LayoutEngine) -> T,
 ) -> Option<T> {
     let vp = active_profile_viewport(scope);
     let media_env = {
@@ -104,8 +105,48 @@ pub(crate) fn with_computed_layout_for_node<T>(
             ds.layout_engine
                 .compute_for_root_with_rules(&ds.dom, root_doc, &rules);
         }
-        f(&ds.layout_engine)
+        f(&ds.dom, root_doc, &ds.layout_engine)
     })
+}
+
+/// Ensure Taffy layout is computed for `node_id`'s owning `NodeData::Document`
+/// (`NodeId::DOCUMENT` or an iframe/secondary document) with that document's
+/// scoped CSS rules (including dynamic `<style>` and `@media`), then invoke `f`.
+pub(crate) fn with_computed_layout_for_node<T>(
+    scope: &v8::PinScope,
+    node_id: u32,
+    f: impl FnOnce(&crate::layout::LayoutEngine) -> T,
+) -> Option<T> {
+    with_computed_layout_and_dom(scope, node_id, |_dom, _root_doc, eng| f(eng))
+}
+
+/// O(1) Rust check for whether `nid` or any flat-tree ancestor (crossing
+/// `ShadowRoot.host`) has computed `position: fixed`, backed by
+/// [`crate::layout::LayoutEngine::is_in_fixed_subtree`].
+fn is_in_fixed_subtree_dom(
+    dom: &crate::dom::Dom,
+    eng: &crate::layout::LayoutEngine,
+    nid: NodeId,
+) -> bool {
+    if eng.is_in_fixed_subtree(nid) {
+        return true;
+    }
+    if !eng.has_layout_node(nid) {
+        let mut cur = dom.get(nid).and_then(|n| n.parent);
+        for _ in 0..256 {
+            let Some(p) = cur else { break };
+            let Some(node) = dom.get(p) else { break };
+            if let NodeData::ShadowRoot { host, .. } = &node.data {
+                if eng.is_in_fixed_subtree(*host) {
+                    return true;
+                }
+                cur = dom.get(*host).and_then(|h| h.parent);
+            } else {
+                cur = node.parent;
+            }
+        }
+    }
+    false
 }
 
 /// Compute Taffy bounding box and CSSOM View metrics for `node_id` rooted at
@@ -117,7 +158,7 @@ pub(crate) fn compute_element_rect_and_offsets(
     node_id: u32,
 ) -> ElementLayoutMetrics {
     let nid = NodeId::from_raw(node_id);
-    let (base, has_layout) = with_computed_layout_for_node(scope, node_id, |eng| {
+    let (base, has_layout) = with_computed_layout_and_dom(scope, node_id, |dom, root_doc, eng| {
         let rect = eng.computed_bounding_rect(nid);
         (
             ElementLayoutMetrics {
@@ -125,10 +166,10 @@ pub(crate) fn compute_element_rect_and_offsets(
                 y: rect.y,
                 width: rect.width,
                 height: rect.height,
-                offset_width: eng.computed_offset_width(nid).round() as i32,
-                offset_height: eng.computed_offset_height(nid).round() as i32,
                 client_width: eng.computed_client_width(nid).round() as i32,
                 client_height: eng.computed_client_height(nid).round() as i32,
+                in_fixed_subtree: is_in_fixed_subtree_dom(dom, eng, nid),
+                is_main_doc: root_doc == NodeId::DOCUMENT,
             },
             eng.has_layout_node(nid),
         )
@@ -142,90 +183,39 @@ pub(crate) fn compute_element_rect_and_offsets(
     resolve_svg_layout_metrics(scope, node_id, base).unwrap_or(base)
 }
 
-/// Return `true` iff `el` or any flat-tree ancestor (crossing `ShadowRoot.host`)
-/// has computed `position: fixed`.
-fn is_position_fixed(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) -> bool {
-    let global = scope.get_current_context().global(scope);
-    let Some(gcs) = get_prop(scope, global, "getComputedStyle")
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-    else {
-        return false;
-    };
-    let mut cur = Some(el);
-    for _ in 0..10_000 {
-        let Some(node) = cur else { break };
-        let is_fixed = {
-            v8::tc_scope!(let tc, scope);
-            gcs.call(tc, global.into(), &[node.into()])
-                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                .and_then(|style| {
-                    let gpv = get_prop(tc, style, "getPropertyValue")
-                        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())?;
-                    let k = v8_str(tc, "position")?;
-                    gpv.call(tc, style.into(), &[k.into()])
-                        .and_then(|v| to_rust_string(tc, v))
-                })
-                .is_some_and(|p| p.trim().eq_ignore_ascii_case("fixed"))
-        };
-        if is_fixed {
-            return true;
-        }
-        cur = get_prop(scope, node, "parentElement")
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            .or_else(|| {
-                let pn = get_prop(scope, node, "parentNode")
-                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())?;
-                get_prop(scope, pn, "host").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            });
-    }
-    false
-}
-
 fn doc_scroll_max(scope: &v8::PinScope, vw: f64, vh: f64, m: ElementLayoutMetrics) -> (f64, f64) {
-    let (html_id, body_id) = with_dom(scope, |dom| {
-        let html = dom.child_elements(NodeId::DOCUMENT).into_iter().next();
-        let body = html.and_then(|h| {
-            dom.child_elements(h).into_iter().find(|&c| {
-                dom.get(c)
-                    .and_then(|n| n.as_element())
-                    .is_some_and(|e| e.name.local.eq_ignore_ascii_case("body"))
-            })
-        });
-        (html, body)
-    })
-    .unwrap_or((None, None));
-    let (doc_w, doc_h) = with_computed_layout_for_node(scope, NodeId::DOCUMENT.to_raw(), |eng| {
-        let mut w = vw;
-        let mut h = vh;
-        for id in [html_id, body_id].into_iter().flatten() {
-            let r = eng.computed_bounding_rect(id);
-            w = w.max(r.x + r.width);
-            h = h.max(r.y + r.height);
-        }
-        (w.max(m.x + m.width), h.max(m.y + m.height))
-    })
-    .unwrap_or((vw.max(m.x + m.width), vh.max(m.y + m.height)));
+    let (doc_w, doc_h) =
+        with_computed_layout_and_dom(scope, NodeId::DOCUMENT.to_raw(), |dom, _root_doc, eng| {
+            let html_id = dom.child_elements(NodeId::DOCUMENT).into_iter().next();
+            let body_id = html_id.and_then(|h| {
+                dom.child_elements(h).into_iter().find(|&c| {
+                    dom.get(c)
+                        .and_then(|n| n.as_element())
+                        .is_some_and(|e| e.name.local.eq_ignore_ascii_case("body"))
+                })
+            });
+            let (mut w, mut h) = eng.computed_scroll_size(NodeId::DOCUMENT);
+            w = w.max(vw);
+            h = h.max(vh);
+            for id in [html_id, body_id].into_iter().flatten() {
+                let (sw, sh) = eng.computed_scroll_size(id);
+                w = w.max(sw);
+                h = h.max(sh);
+            }
+            (w.max(m.x + m.width), h.max(m.y + m.height))
+        })
+        .unwrap_or((vw.max(m.x + m.width), vh.max(m.y + m.height)));
     ((doc_w - vw).max(0.0), (doc_h - vh).max(0.0))
 }
 
-fn viewport_adjusted_rect(
-    scope: &mut v8::PinScope,
-    el: v8::Local<v8::Object>,
-    node_id: u32,
-) -> (f64, f64, f64, f64) {
+fn viewport_adjusted_rect(scope: &mut v8::PinScope, node_id: u32) -> (f64, f64, f64, f64) {
     let m = compute_element_rect_and_offsets(scope, node_id);
     if m.width <= 0.0 && m.height <= 0.0 {
         return (m.x, m.y, m.width, m.height);
     }
     let (sx, sy) = get_scroll_xy(scope);
-    if (sx != 0.0 || sy != 0.0) && !is_position_fixed(scope, el) {
-        let is_main_doc = with_dom(scope, |dom| {
-            root_document_id(dom, NodeId::from_raw(node_id)) == Some(NodeId::DOCUMENT)
-        })
-        .unwrap_or(true);
-        if is_main_doc {
-            return (m.x - sx, m.y - sy, m.width, m.height);
-        }
+    if (sx != 0.0 || sy != 0.0) && !m.in_fixed_subtree && m.is_main_doc {
+        return (m.x - sx, m.y - sy, m.width, m.height);
     }
     (m.x, m.y, m.width, m.height)
 }
@@ -259,9 +249,8 @@ pub(super) fn el_get_bounding_client_rect<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let this = args.this();
-    let (x, y, w, h) = try_node_id(scope, this.into())
-        .map(|nid| viewport_adjusted_rect(scope, this, nid))
+    let (x, y, w, h) = try_node_id(scope, args.this().into())
+        .map(|nid| viewport_adjusted_rect(scope, nid))
         .unwrap_or((0.0, 0.0, 0.0, 0.0));
     if let Some(rect) = new_dom_rect(scope, x, y, w, h) {
         rv.set(rect.into());
@@ -273,9 +262,8 @@ pub(super) fn el_get_client_rects<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let this = args.this();
-    let (x, y, w, h) = try_node_id(scope, this.into())
-        .map(|nid| viewport_adjusted_rect(scope, this, nid))
+    let (x, y, w, h) = try_node_id(scope, args.this().into())
+        .map(|nid| viewport_adjusted_rect(scope, nid))
         .unwrap_or((0.0, 0.0, 0.0, 0.0));
     let mut rects = Vec::new();
     if let Some(r) = new_dom_rect(scope, x, y, w, h) {
@@ -326,13 +314,33 @@ pub(super) fn el_get_zero_i32<'s>(
     rv.set_int32(0);
 }
 
+fn compute_element_scroll_dims(scope: &v8::PinScope, node_id: u32) -> (i32, i32) {
+    let nid = NodeId::from_raw(node_id);
+    with_computed_layout_and_dom(scope, node_id, |dom, root_doc, eng| {
+        let (mut sw, mut sh) = eng.computed_scroll_size(nid);
+        // For the root `documentElement` (`<html>`), also include any
+        // ICB-attached `position: absolute` descendants under `root_doc`.
+        let is_doc_el = dom
+            .get(nid)
+            .and_then(|n| n.parent)
+            .is_some_and(|p| p == root_doc && dom.child_elements(p).first() == Some(&nid));
+        if is_doc_el {
+            let (rw, rh) = eng.computed_scroll_size(root_doc);
+            sw = sw.max(rw);
+            sh = sh.max(rh);
+        }
+        (sw.round() as i32, sh.round() as i32)
+    })
+    .unwrap_or((0, 0))
+}
+
 pub(super) fn el_get_scroll_width<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
     let w = try_node_id(scope, args.this().into())
-        .map(|nid| compute_element_rect_and_offsets(scope, nid).offset_width)
+        .map(|nid| compute_element_scroll_dims(scope, nid).0)
         .unwrap_or(0);
     rv.set_int32(w);
 }
@@ -343,7 +351,7 @@ pub(super) fn el_get_scroll_height<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let h = try_node_id(scope, args.this().into())
-        .map(|nid| compute_element_rect_and_offsets(scope, nid).offset_height)
+        .map(|nid| compute_element_scroll_dims(scope, nid).1)
         .unwrap_or(0);
     rv.set_int32(h);
 }
@@ -473,21 +481,13 @@ pub(super) fn el_scroll_into_view<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let this = args.this();
-    let Some(nid) = try_node_id(scope, this.into()) else {
+    let Some(nid) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    // Same-origin iframes share the outer V8 context; never scroll the outer
-    // window on behalf of an element belonging to a child document.
-    let is_main_doc = with_dom(scope, |dom| {
-        root_document_id(dom, NodeId::from_raw(nid)) == Some(NodeId::DOCUMENT)
-    })
-    .unwrap_or(false);
-    if !is_main_doc || is_position_fixed(scope, this) {
-        return;
-    }
     let m = compute_element_rect_and_offsets(scope, nid);
-    if m.width <= 0.0 && m.height <= 0.0 {
+    // Same-origin iframes share the outer V8 context; never scroll the outer
+    // window on behalf of an element belonging to a child document or fixed subtree.
+    if !m.is_main_doc || m.in_fixed_subtree || (m.width <= 0.0 && m.height <= 0.0) {
         return;
     }
     let vw = window_inner_dim(scope, "innerWidth", 1440) as f64;

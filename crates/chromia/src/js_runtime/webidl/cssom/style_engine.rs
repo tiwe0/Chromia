@@ -415,30 +415,31 @@ fn stylesheet_value_for_node(
     pseudo: Option<&str>,
 ) -> Option<String> {
     let dom_el = DomElement::new(dom, id)?;
-    let mut best: Option<(u32, u32, &str)> = None;
-    for (source_order, rule) in doc_rules.iter().chain(adopted_rules.iter()).enumerate() {
+    let mut best: Option<(u32, &str)> = None;
+    for rule in doc_rules.iter().chain(adopted_rules.iter()) {
+        let Some(val) = rule.declarations.get(property) else {
+            continue;
+        };
         let mut best_spec: Option<u32> = None;
         for sel in &rule.selectors {
+            let s = crate::css_selectors::compute_specificity(sel);
+            let spec = s.a * 10000 + s.b * 100 + s.c;
+            // Rules are iterated in ascending source order, so an equal
+            // specificity beats `best`, while a strictly lower specificity
+            // (or a selector no stronger than an already-matched selector in
+            // this rule) can never win.
+            if best_spec.is_some_and(|bs| spec <= bs) || best.is_some_and(|(ps, _)| spec < ps) {
+                continue;
+            }
             if selector_matches_target(&dom_el, sel, pseudo) {
-                let s = crate::css_selectors::compute_specificity(sel);
-                let spec = s.a * 10000 + s.b * 100 + s.c;
-                best_spec = Some(best_spec.map_or(spec, |prev| prev.max(spec)));
+                best_spec = Some(spec);
             }
         }
-        if let Some(spec) = best_spec
-            && let Some(val) = rule.declarations.get(property)
-        {
-            let order = source_order as u32;
-            let replace = match best {
-                None => true,
-                Some((ps, po, _)) => spec > ps || (spec == ps && order >= po),
-            };
-            if replace {
-                best = Some((spec, order, val.as_str()));
-            }
+        if let Some(spec) = best_spec {
+            best = Some((spec, val.as_str()));
         }
     }
-    best.map(|(_, _, v)| v.to_string())
+    best.map(|(_, v)| v.to_string())
 }
 
 fn finalize_computed_value(property: &str, raw: &str, ctx: &CalcContext) -> String {

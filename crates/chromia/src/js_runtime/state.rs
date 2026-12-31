@@ -44,6 +44,10 @@ pub struct DomState {
     /// `root_doc_id -> (layout_generation, media_env_key, rules)`.
     /// Keeps main-document and iframe-document stylesheets strictly isolated.
     pub doc_rules_cache: HashMap<u32, (u64, u64, Vec<CachedRule>)>,
+    /// Raw CSS input snapshot `(media_env_key, active_css_texts)` corresponding
+    /// to `doc_rules_cache`, allowing `ensure_doc_rules` to skip re-parsing
+    /// unchanged stylesheets when non-stylesheet DOM mutations dirty layout.
+    doc_rules_sources: HashMap<u32, (u64, Vec<String>)>,
     /// Initial `<style>` element texts present in `NodeId::DOCUMENT` that are
     /// already represented in `self.stylesheets` (`node_id -> initial text`) so
     /// dynamically inserted/edited `<style>` elements layer cleanly on top
@@ -113,6 +117,7 @@ impl DomState {
             stylesheets: Vec::new(),
             cached_rules: Vec::new(),
             doc_rules_cache: HashMap::new(),
+            doc_rules_sources: HashMap::new(),
             initial_style_nodes: HashMap::new(),
             initial_styles_reconciled: false,
             stealth_profile: None,
@@ -151,6 +156,7 @@ impl DomState {
         self.reconcile_initial_style_nodes();
         self.cached_rules.clear();
         self.doc_rules_cache.clear();
+        self.doc_rules_sources.clear();
         let media_env = MediaEnv::from_profile(self.stealth_profile.as_ref());
         for css_text in &self.stylesheets {
             parse_css_rules_into(css_text, &media_env, &mut self.cached_rules);
@@ -163,6 +169,7 @@ impl DomState {
         self.stylesheets.push(css);
         self.cached_rules.clear();
         self.doc_rules_cache.clear();
+        self.doc_rules_sources.clear();
         self.layout_engine.mark_dirty();
     }
 
@@ -199,21 +206,45 @@ impl DomState {
         {
             return;
         }
-        let mut rules = Vec::new();
+        let dyn_styles = self.dynamic_doc_style_elements(root_doc);
+        let mut active_sources: Vec<&str> = Vec::new();
         if root_doc == NodeId::DOCUMENT {
             for css_text in &self.stylesheets {
-                parse_css_rules_into(css_text, media_env, &mut rules);
+                active_sources.push(css_text.as_str());
             }
         }
-        for (_, media_attr, css_text) in self.dynamic_doc_style_elements(root_doc) {
+        for (_, media_attr, css_text) in &dyn_styles {
             if let Some(m) = media_attr.as_deref()
                 && !m.trim().is_empty()
                 && !eval_media_query_with_env(media_env, m)
             {
                 continue;
             }
-            parse_css_rules_into(&css_text, media_env, &mut rules);
+            active_sources.push(css_text.as_str());
         }
+        let sources_unchanged = self
+            .doc_rules_sources
+            .get(&key)
+            .is_some_and(|(src_sig, prev)| {
+                *src_sig == media_sig
+                    && prev.len() == active_sources.len()
+                    && prev
+                        .iter()
+                        .zip(active_sources.iter())
+                        .all(|(a, b)| a.as_str() == *b)
+            });
+        if sources_unchanged && let Some(entry) = self.doc_rules_cache.get_mut(&key) {
+            entry.0 = generation;
+            entry.1 = media_sig;
+            return;
+        }
+        let mut rules = Vec::new();
+        for css_text in &active_sources {
+            parse_css_rules_into(css_text, media_env, &mut rules);
+        }
+        let owned_sources: Vec<String> = active_sources.into_iter().map(str::to_string).collect();
+        self.doc_rules_sources
+            .insert(key, (media_sig, owned_sources));
         self.doc_rules_cache
             .insert(key, (generation, media_sig, rules));
     }

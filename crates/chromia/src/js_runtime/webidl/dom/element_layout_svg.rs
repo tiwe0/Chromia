@@ -259,9 +259,9 @@ pub(super) fn resolve_svg_layout_metrics(
         y,
         width,
         height,
-        offset_width: width.round() as i32,
-        offset_height: height.round() as i32,
         client_width: width.round() as i32,
         client_height: height.round() as i32,
+        in_fixed_subtree: base.in_fixed_subtree,
+        is_main_doc: base.is_main_doc,
     })
 }

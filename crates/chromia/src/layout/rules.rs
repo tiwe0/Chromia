@@ -278,7 +278,8 @@ fn classify_subject_bucket(selector: &Selector) -> Bucket {
 /// shorthands from the same specificity bucket.
 fn is_longhand_priority(name: &str) -> u8 {
     match name {
-        "margin" | "padding" | "inset" | "border" | "border-width" | "border-style" => 0,
+        "margin" | "padding" | "inset" | "border" | "border-width" | "border-style"
+        | "overflow" => 0,
         "border-top" | "border-right" | "border-bottom" | "border-left" => 1,
         _ => 2,
     }
@@ -341,6 +342,9 @@ fn is_layout_property(name: &str) -> bool {
             | "row-gap"
             | "column-gap"
             | "font-size"
+            | "overflow"
+            | "overflow-x"
+            | "overflow-y"
     )
 }
 

@@ -1,5 +1,8 @@
+use crate::layout::budget_tree::BudgetedLayoutTree;
 use crate::layout::layout_unit::LayoutUnit;
 use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use taffy::TraversePartialTree;
 
 /// A DOMRect returned by getBoundingClientRect().
 ///
@@ -46,6 +49,64 @@ impl DOMRect {
         let h = LayoutUnit::from_taffy_f32(layout.size.height).to_f64_px();
         Self::new(x, y, w, h)
     }
+}
+
+/// Compute CSSOM View `(scrollWidth, scrollHeight)` for `taffy_id` by folding
+/// its own border-box size with unclipped descendant extents.
+///
+/// Direct children always start with `(contrib_x = true, contrib_y = true)` so
+/// a clipped/scrollable container's own `scrollWidth`/`scrollHeight` reports
+/// its full overflowing content, while any intermediate descendant carrying
+/// X/Y overflow clipping (`hidden | clip | scroll | auto`) caps propagation
+/// along the clipped axis to that descendant's own box.
+pub(crate) fn compute_scroll_size(
+    tree: &BudgetedLayoutTree,
+    taffy_id: taffy::NodeId,
+    is_doc_root: bool,
+    fixed_taffy_nodes: &HashSet<taffy::NodeId>,
+    scroll_clip_axes: &HashMap<taffy::NodeId, u8>,
+    step_limit: usize,
+) -> (f64, f64) {
+    let Some(layout) = tree.layout(taffy_id) else {
+        return (0.0, 0.0);
+    };
+    let mut max_w = layout.size.width;
+    let mut max_h = layout.size.height;
+    let mut stack: Vec<(taffy::NodeId, f32, f32, bool, bool)> = tree
+        .child_ids(taffy_id)
+        .filter(|cid| !(is_doc_root && fixed_taffy_nodes.contains(cid)))
+        .map(|c| (c, 0.0f32, 0.0f32, true, true))
+        .collect();
+    let mut steps = 0usize;
+    while let Some((cid, ox, oy, contrib_x, contrib_y)) = stack.pop() {
+        steps += 1;
+        if steps > step_limit {
+            break;
+        }
+        let Some(cl) = tree.layout(cid) else {
+            continue;
+        };
+        let rx = ox + cl.location.x;
+        let ry = oy + cl.location.y;
+        if contrib_x {
+            max_w = max_w.max(rx + cl.size.width);
+        }
+        if contrib_y {
+            max_h = max_h.max(ry + cl.size.height);
+        }
+        let clip_mask = scroll_clip_axes.get(&cid).copied().unwrap_or(0);
+        let next_x = contrib_x && (clip_mask & 1) == 0;
+        let next_y = contrib_y && (clip_mask & 2) == 0;
+        if next_x || next_y {
+            for grand in tree.child_ids(cid) {
+                stack.push((grand, rx, ry, next_x, next_y));
+            }
+        }
+    }
+    (
+        LayoutUnit::from_taffy_f32(max_w).to_f64_px(),
+        LayoutUnit::from_taffy_f32(max_h).to_f64_px(),
+    )
 }
 
 #[cfg(test)]

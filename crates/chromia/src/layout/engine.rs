@@ -1,10 +1,10 @@
 use crate::css_cascade::ComputedStyle;
 use crate::css_values::property::{CssValue, PropertyId};
-use crate::css_values::types::display::{Display, Position};
+use crate::css_values::types::display::{Display, Overflow, Position};
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
 use crate::layout::budget_tree::BudgetedLayoutTree;
-use crate::layout::query::DOMRect;
+use crate::layout::query::{DOMRect, compute_scroll_size};
 use crate::layout::resolve::ResolveContext;
 use crate::layout::rules::{LayoutRule, LayoutRuleIndex, is_non_rendered_tag};
 use crate::layout::style_map::computed_to_taffy_with_extras;
@@ -23,6 +23,11 @@ const LAYOUT_BUILD_LIMIT: usize = 100_000;
 pub struct LayoutEngine {
     tree: BudgetedLayoutTree,
     dom_to_taffy: HashMap<u32, taffy::NodeId>,
+    fixed_subtree_nodes: HashSet<u32>,
+    fixed_taffy_nodes: HashSet<taffy::NodeId>,
+    /// Per-taffy-node overflow clipping mask (`bit 0` = X clips, `bit 1` = Y clips)
+    /// for CSSOM View `scrollWidth`/`scrollHeight` propagation.
+    scroll_clip_axes: HashMap<taffy::NodeId, u8>,
     viewport: Viewport,
     dirty: bool,
     last_rules_len: usize,
@@ -36,6 +41,9 @@ impl LayoutEngine {
         Self {
             tree: BudgetedLayoutTree::new(),
             dom_to_taffy: HashMap::new(),
+            fixed_subtree_nodes: HashSet::new(),
+            fixed_taffy_nodes: HashSet::new(),
+            scroll_clip_axes: HashMap::new(),
             viewport,
             dirty: true,
             last_rules_len: 0,
@@ -111,6 +119,9 @@ impl LayoutEngine {
         // Clear previous tree
         self.tree = BudgetedLayoutTree::new();
         self.dom_to_taffy.clear();
+        self.fixed_subtree_nodes.clear();
+        self.fixed_taffy_nodes.clear();
+        self.scroll_clip_axes.clear();
 
         let ctx = ResolveContext {
             font_size: 16.0,
@@ -162,6 +173,30 @@ impl LayoutEngine {
     /// (i.e. connected and not skipped by `display: none` or non-rendered tags).
     pub fn has_layout_node(&self, node_id: NodeId) -> bool {
         self.dom_to_taffy.contains_key(&node_id.to_raw())
+    }
+
+    /// Return `true` iff `node_id` or any ancestor in the most recent layout
+    /// tree has computed `position: fixed` (O(1) lookup, zero CSS/JS scans).
+    pub fn is_in_fixed_subtree(&self, node_id: NodeId) -> bool {
+        self.fixed_subtree_nodes.contains(&node_id.to_raw())
+    }
+
+    /// Read CSSOM View scrollable `(scrollWidth, scrollHeight)` for `node_id`
+    /// from an already-computed layout tree, incorporating unclipped overflowing
+    /// descendants while respecting `overflow: hidden | clip | scroll | auto`
+    /// on intermediate containers.
+    pub fn computed_scroll_size(&self, node_id: NodeId) -> (f64, f64) {
+        let Some(&taffy_id) = self.dom_to_taffy.get(&node_id.to_raw()) else {
+            return (0.0, 0.0);
+        };
+        compute_scroll_size(
+            &self.tree,
+            taffy_id,
+            Some(taffy_id) == self.root_taffy,
+            &self.fixed_taffy_nodes,
+            &self.scroll_clip_axes,
+            LAYOUT_BUILD_LIMIT,
+        )
     }
 
     /// Read the bounding rect from an already-computed layout tree.
@@ -358,18 +393,22 @@ impl LayoutEngine {
                 node_id: NodeId,
                 dom_parent: Option<NodeId>,
                 containing_block: NodeId,
+                in_fixed_subtree: bool,
             },
             Finish {
                 node_id: NodeId,
                 attach_parent: Option<NodeId>,
                 style: Box<taffy::Style>,
                 is_leaf: bool,
+                in_fixed_subtree: bool,
+                scroll_clip_mask: u8,
             },
         }
         let mut stack: Vec<Work> = vec![Work::Visit {
             node_id: root,
             dom_parent: None,
             containing_block: root,
+            in_fixed_subtree: false,
         }];
         let mut visited: HashSet<NodeId> = HashSet::with_capacity(64);
         let mut taffy_children: HashMap<NodeId, Vec<taffy::NodeId>> = HashMap::new();
@@ -381,6 +420,7 @@ impl LayoutEngine {
                     node_id,
                     dom_parent,
                     containing_block,
+                    in_fixed_subtree,
                 } => {
                     if !visited.insert(node_id) {
                         continue;
@@ -418,6 +458,8 @@ impl LayoutEngine {
                                 attach_parent: dom_parent,
                                 style: Box::new(style),
                                 is_leaf: false,
+                                in_fixed_subtree,
+                                scroll_clip_mask: 0,
                             });
                             let kids = dom.children(node_id);
                             for c in kids.into_iter().rev() {
@@ -425,6 +467,7 @@ impl LayoutEngine {
                                     node_id: c,
                                     dom_parent: Some(node_id),
                                     containing_block: node_id,
+                                    in_fixed_subtree,
                                 });
                             }
                         }
@@ -464,6 +507,11 @@ impl LayoutEngine {
                                 Some(CssValue::Position(p)) => *p,
                                 _ => Position::Static,
                             };
+                            let is_fixed_subtree =
+                                in_fixed_subtree || matches!(pos, Position::Fixed);
+                            if is_fixed_subtree {
+                                self.fixed_subtree_nodes.insert(node_id.to_raw());
+                            }
                             let attach_parent = match pos {
                                 Position::Fixed => Some(root),
                                 Position::Absolute => Some(containing_block),
@@ -477,11 +525,33 @@ impl LayoutEngine {
                                 Position::Static => containing_block,
                             };
 
+                            let clips_axis = |prop: PropertyId| {
+                                matches!(
+                                    computed.get(&prop),
+                                    Some(CssValue::Overflow(
+                                        Overflow::Hidden
+                                            | Overflow::Scroll
+                                            | Overflow::Auto
+                                            | Overflow::Clip
+                                    ))
+                                )
+                            };
+                            // CSS Overflow §3: `<body>` overflow propagates to the viewport
+                            // (`<html>`), so never trap scroll extent inside `<body>`.
+                            let scroll_clip_mask = if elem.name.local.eq_ignore_ascii_case("body") {
+                                0
+                            } else {
+                                u8::from(clips_axis(PropertyId::OverflowX))
+                                    | (u8::from(clips_axis(PropertyId::OverflowY)) << 1)
+                            };
+
                             stack.push(Work::Finish {
                                 node_id,
                                 attach_parent,
                                 style: Box::new(taffy_style),
                                 is_leaf: false,
+                                in_fixed_subtree: is_fixed_subtree,
+                                scroll_clip_mask,
                             });
                             let kids = dom.children(node_id);
                             for c in kids.into_iter().rev() {
@@ -489,6 +559,7 @@ impl LayoutEngine {
                                     node_id: c,
                                     dom_parent: Some(node_id),
                                     containing_block: child_cb,
+                                    in_fixed_subtree: is_fixed_subtree,
                                 });
                             }
                         }
@@ -508,6 +579,8 @@ impl LayoutEngine {
                                 attach_parent: dom_parent,
                                 style: Box::new(style),
                                 is_leaf: true,
+                                in_fixed_subtree,
+                                scroll_clip_mask: 0,
                             });
                         }
                         _ => {}
@@ -518,6 +591,8 @@ impl LayoutEngine {
                     attach_parent,
                     style,
                     is_leaf,
+                    in_fixed_subtree,
+                    scroll_clip_mask,
                 } => {
                     let taffy_id = if is_leaf {
                         self.tree.new_leaf(*style)
@@ -526,6 +601,12 @@ impl LayoutEngine {
                         self.tree.new_with_children(*style, &children)
                     };
                     self.dom_to_taffy.insert(node_id.to_raw(), taffy_id);
+                    if in_fixed_subtree {
+                        self.fixed_taffy_nodes.insert(taffy_id);
+                    }
+                    if scroll_clip_mask != 0 {
+                        self.scroll_clip_axes.insert(taffy_id, scroll_clip_mask);
+                    }
                     if let Some(parent_id) = attach_parent {
                         taffy_children.entry(parent_id).or_default().push(taffy_id);
                     }
