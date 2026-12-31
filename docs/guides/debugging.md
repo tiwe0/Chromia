@@ -85,15 +85,18 @@ println!("ready   : {}", page.evaluate("document.readyState")?);
 
 ## 6. Typed Error Codes (`HostError`, REST, Python & Node SDKs)
 
-| Rust `HostError` | REST Status & `code` | Python Exception | Meaning |
-|---|---|---|---|
-| `Timeout` | `504` `navigation_timeout` | `NavigationTimeoutError` | Page navigation or SPA readiness wait exceeded deadline |
-| `EvaluateTimeout` | `504` `evaluate_timeout` | `EvaluateTimeoutError` | `evaluate` / `await_promise` exceeded deadline (`V8DeadlineWatcher`) |
-| `WaitTimeout` | `504` `wait_timeout` | `WaitTimeoutError` | `wait_for`, `wait_for_response`, `wait_for_ws_frame`, or `wait_for_download` timed out |
-| `ElementNotFound` | `404` `element_not_found` | `ElementNotFoundError` | Selector did not match any visible/targetable element |
-| `FrameNotFound` | `404` `frame_not_found` | `FrameNotFoundError` | `FrameTarget` matched zero or ambiguous `<iframe>` targets |
-| `TabNotFound` | `404` `tab_not_found` | `TabNotFoundError` | Tab ID does not exist or was closed |
-| `GeoProbe` | `502` `geo_probe_failed` | `ChromiaError` | Exit-IP geolocation probe failed during launch calibration |
+| Rust `HostError` | REST Status & `code` | Python Exception | Node.js `err.code` | Meaning |
+|---|---|---|---|---|
+| `Timeout` | `504` `navigation_timeout` | `NavigationTimeoutError` | `ERR_CHROMIA_NAVIGATION_TIMEOUT` | Page navigation or SPA readiness wait exceeded deadline |
+| `EvaluateTimeout` | `504` `evaluate_timeout` | `EvaluateTimeoutError` | `ERR_CHROMIA_EVALUATE_TIMEOUT` | `evaluate` / `evaluate_json` / `await_promise` exceeded deadline (`V8DeadlineWatcher`) |
+| `WaitTimeout` | `504` `wait_timeout` | `WaitTimeoutError` | `ERR_CHROMIA_WAIT_TIMEOUT` | `wait_for`, `locator_wait_for`, `wait_for_response`, `wait_for_ws_frame`, or `wait_for_download` timed out |
+| `ElementNotFound` / `Locator(NotFound)` | `404` `element_not_found` | `ElementNotFoundError` | `ERR_CHROMIA_ELEMENT_NOT_FOUND` | Selector or locator did not match any visible/targetable element |
+| `Locator(StrictModeViolation)` | `409` `strict_mode_violation` | `StrictModeError` | `ERR_CHROMIA_STRICT_MODE_VIOLATION` | Strict-mode `LocatorQuery` matched more than one element |
+| `Locator(StaleElement)` | `409` `stale_element` | `StaleElementError` | `ERR_CHROMIA_STALE_ELEMENT` | `ElementHandle` was detached, recycled (ABA), or invalidated by reload/navigation |
+| `FrameNotFound` | `404` `frame_not_found` | `FrameNotFoundError` | `ERR_CHROMIA_FRAME_NOT_FOUND` | `FrameTarget` matched zero or ambiguous `<iframe>` targets |
+| `TabNotFound` | `404` `tab_not_found` | `TabNotFoundError` | `ERR_CHROMIA_TAB_NOT_FOUND` | Tab ID does not exist or was closed |
+| `InvalidConfig` / `Locator(Invalid*)` / `Extract(Invalid*\|LimitExceeded\|MissingAttribute)` | `400` `invalid_config` | `ValueError` (`Locator`/`Extract`) / `ChromiaError` (`InvalidConfig`) | `ERR_CHROMIA_INVALID_CONFIG` | Invalid selector, extract spec, locator query/options, or limit cap exceeded |
+| `GeoProbe` | `502` `geo_probe_failed` | `ChromiaError` | `ERR_CHROMIA_ENGINE` | Exit-IP geolocation probe failed during launch calibration |
 
 See [guides/challenges.md](challenges.md) for interpreting `ChallengeVerdict` tags
 and [reference/benchmark.md](../reference/benchmark.md) for strict (`≥ 15 KB`) vs loose scoring.

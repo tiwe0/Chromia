@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/getting-started/node.md)
 
-Official native Node.js addon (`chromia-browser` `v0.2.1`, `napi-rs`, Node.js
+Official native Node.js addon (`chromia-browser` `v0.2.2`, `napi-rs`, Node.js
 `>=18`) for the Chromia stealth headless browser engine — real HTML5/CSS/DOM,
 BoringSSL TLS/HTTP2, V8 158 (100% native WebIDL), multi-tab
 `SharedBrowserContext`, pure-Rust HTTP/WS/download capture, Σ-Λ interactions,
@@ -54,6 +54,7 @@ const page = await browser.navigate('https://example.com', {
 });
 
 if (page.verdict === Verdict.PASS) {
+  // Native V8 C++ v8::json::stringify (zero JS wrapper, immune to tampered JSON.stringify)
   const data = await page.evalJson<{ title: string; h1: string | null }>(`({
     title: document.title,
     h1: document.querySelector('h1')?.textContent ?? null,
@@ -83,7 +84,7 @@ const snapshotJson = await browser.exportState();
 // Persist automatically when launched with { profileId, dataDir } via browser.saveState()
 ```
 
-## 4. Native Σ-Λ Interactions & Unified `iframe` Targeting
+## 4. Native Σ-Λ Interactions, Fluent `Locator` / `ElementHandle`, Batch `extract` & `iframe` Targeting
 
 ```ts
 // Trusted Σ-Λ interactions (isTrusted === true)
@@ -93,14 +94,38 @@ await page.selectOption('#country', { label: 'Japan' });
 await page.press('Control+Enter');
 await page.waitFor({ selector: '#saved', timeoutMs: 5_000 });
 
+// Stateless chainable Locator & short-lived ABA/navigation-proof ElementHandle
+const buyLink = page.locator('.card').filter({ hasText: 'Pro', visibleOnly: true }).last().locator('a.buy').strict();
+const count = await buyLink.count();
+if (count === 1) {
+  const handle = await buyLink.elementHandle();
+  if (await handle.isValid()) {
+    await handle.scrollIntoView();
+    await handle.click();
+  }
+}
+
+// Single-shot zero-eval batch extraction with nested lists & pagination
+const catalog = await page.extract<{ sku: string | null; title: string; tags: { label: string }[] }[]>({
+  baseSelector: '.card',
+  limit: 20,
+  fields: {
+    sku: { kind: 'attr', attribute: 'data-sku' },
+    title: { selector: '.title', kind: 'text' },
+    tags: { selector: '.tag', kind: 'list', fields: { label: { kind: 'text' } } },
+  },
+});
+console.log(catalog.matched_count, catalog.items);
+
 // Same-origin, srcdoc, nested & cross-origin <iframe> targeting
 const list = await page.frames();
 const pay = page.frame({ selectorChain: ['iframe#outer', 'iframe#checkout'] });
 const total = await pay.evalJson<string>('document.querySelector(".total")?.textContent ?? ""');
-await pay.click('button.pay');
+await pay.locator('button.pay').strict().click();
 ```
 
-`Frame` implements all 12 DOM/action methods (`evaluate`, `evalJson`,
+`Frame` implements full DOM, structured evaluation, extraction, locator, and
+action parity (`evaluate`, `evaluateJson`, `evalJson`, `extract`, `locator`,
 `queryText`, `queryHtml`, `click`, `typeText`, `scroll`, `waitFor`, `hover`,
 `press`, `selectOption`, `setInputFiles`) across both active-tab and tab-scoped
 handles.
@@ -156,12 +181,13 @@ proxy credentials):
 | --- | --- |
 | `ERR_CHROMIA_NAVIGATION_TIMEOUT` / `ERR_CHROMIA_EVALUATE_TIMEOUT` / `ERR_CHROMIA_WAIT_TIMEOUT` | Navigation, JS eval, or wait condition timed out |
 | `ERR_CHROMIA_ELEMENT_NOT_FOUND` / `ERR_CHROMIA_FRAME_NOT_FOUND` / `ERR_CHROMIA_TAB_NOT_FOUND` | Selector, target iframe, or tab ID did not resolve |
+| `ERR_CHROMIA_STRICT_MODE_VIOLATION` / `ERR_CHROMIA_STALE_ELEMENT` | Strict-mode `Locator` matched `> 1` elements, or `ElementHandle` was detached/recycled/navigated |
 | `ERR_CHROMIA_INVALID_CONFIG` / `ERR_CHROMIA_NO_PAGE` / `ERR_CHROMIA_CLOSED` / `ERR_CHROMIA_CANCELLED` | Invalid options, missing page, closed browser, or cancelled call |
 | `ERR_CHROMIA_NATIVE_LOAD` / `ERR_CHROMIA_ENGINE` | Native `.node` binary load failure or upstream engine error |
 
 ## Next Steps
 
-- [`node/README.md`](../../node/README.md) & [`node/index.d.ts`](../../node/index.d.ts) — complete TypeScript definitions
+- [`node/README.md`](../../node/README.md), [`node/index.d.ts`](../../node/index.d.ts), & [`node/locator.d.ts`](../../node/locator.d.ts) — complete TypeScript definitions
 - [guides/network-and-files.md](../guides/network-and-files.md) — HTTP/WS capture, mocking, `SubresourceCache`, uploads & downloads
 - [guides/interactions-and-iframes.md](../guides/interactions-and-iframes.md) — multi-tab, Σ-Λ actions & unified `iframe` targeting
 - [guides/profiles.md](../guides/profiles.md) · [guides/stealth-faq.md](../guides/stealth-faq.md)

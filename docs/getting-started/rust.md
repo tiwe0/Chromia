@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/getting-started/rust.md)
 
-**Chromia** (`v0.2.1`) is a from-scratch stealth headless browser engine in Rust
+**Chromia** (`v0.2.2`) is a from-scratch stealth headless browser engine in Rust
 (2024 edition, MSRV 1.91): real HTML5/CSS/DOM/Layout, V8 158.1.0 (`deno_core
 0.415`) with 100% native Rust/V8 WebIDL (`0` JS polyfill files), BoringSSL
 (`boring2 4.15`) TLS/HTTP2 impersonation, multi-tab `SharedBrowserContext`,
@@ -89,6 +89,9 @@ cargo run --release -p chromia --example getting_started -- https://example.com
 | `page.url()` / `page.title()` / `page.content()` / `page.text_content()` | Current URL, `document.title`, `outerHTML`, and script/style-stripped visible text. |
 | `page.text_of(selector)` / `page.has_element(selector)` | CSS selector text lookup (`Option<String>`) and existence check. |
 | `page.evaluate(js)` / `page.evaluate_with_options(js, await_promise, timeout)` | Sync or Promise-awaiting JS execution in the page realm. |
+| `page.evaluate_json(js)` / `page.evaluate_json_with_options(...)` / `evaluate_json_in_frame(...)` | Native V8 C++ `v8::json::stringify` evaluation returning `serde_json::Value` (zero JS wrapper, immune to tampered `window.JSON.stringify`). |
+| `page.extract(&ExtractSpec)` | Single-shot zero-eval batch structured DOM extraction (`base_selector`, `offset`/`limit`, 13 field kinds, nested `nested`/`list`, iframe support). |
+| `page.locator_*(&LocatorQuery, ...)` / `page.handle_*(&ElementHandle, ...)` | Stateless Playwright-style chained locators (`count`, `inspect`, `text`, `get_attribute`, `bounding_box`, `is_visible`, `scroll_into_view`, `strict` mode, Σ-Λ actions, `wait_for`) and ABA/navigation-proof `ElementHandle`s. |
 | `page.challenge_verdict()` | Honest render outcome: `Pass`, `ThinShell`, `RenderIncomplete`, `EdgeBlock`, `SensorFail`, `ChallengeIncomplete`. |
 
 For high-throughput benign pages (no JS interstitials), `chromia::PagePool::new(n)`
@@ -170,6 +173,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .frame_click(id, FrameTarget::by_frame_id(&first.frame_id), ClickOptions::new("button"))
             .await;
     }
+
+    // Native V8 evaluate_json, stateless Locator/ElementHandle & zero-eval batch extract
+    let meta = mgr
+        .evaluate_json_with_options(id, "({ title: document.title })", false, None)
+        .await?;
+    let link_q = chromia::host::LocatorQuery::new("a").first().strict(true);
+    let _count = mgr.locator_count(id, link_q.clone()).await?;
+    let _handle = mgr.locator_resolve_handle(id, link_q).await;
+    let spec = chromia::host::ExtractSpec {
+        base_selector: None,
+        offset: 0,
+        limit: None,
+        frame: None,
+        fields: [(
+            "heading".to_string(),
+            chromia::host::ExtractField::text(Some("h1")),
+        )]
+        .into_iter()
+        .collect(),
+    };
+    let extracted = mgr.extract(id, spec).await?;
+    println!("meta={meta} extracted={}", extracted.items);
 
     // V8-free HTTP request sharing TLS/H2, proxy & CookieJar
     let api = mgr.api_request(id, ApiRequestOptions::get("https://example.com")).await?;

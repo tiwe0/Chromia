@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/getting-started/python.md)
 
-Official Python bindings (`chromia` `v0.2.1`, Python 3.8+) for the Chromia
+Official Python bindings (`chromia` `v0.2.2`, Python 3.8+) for the Chromia
 stealth headless browser engine — built from scratch in Rust with BoringSSL
 TLS/HTTP2, V8 158 (100% native WebIDL), multi-tab `SharedBrowserContext`,
 pure-Rust HTTP/WS/download capture, Σ-Λ humanized interactions, and unified
@@ -47,8 +47,8 @@ with Browser(
     print(page.title, page.verdict)
 
     if page.verdict == Verdict.PASS:
-        # Automatic V8 JSON serialization with zero globalThis leakage
-        meta = page.eval_json("{ ua: navigator.userAgent, h1: document.querySelector('h1')?.textContent }")
+        # Native V8 C++ v8::json::stringify (zero JS IIFE wrapper, immune to tampered JSON.stringify)
+        meta = page.eval_json("({ ua: navigator.userAgent, h1: document.querySelector('h1')?.textContent })")
         print(meta)
 
     # Multi-tab sharing: CookieJar, localStorage, IndexedDB & SubresourceCache
@@ -82,12 +82,28 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-## 4. Ergonomic Sugar: `eval_json`, `capture()`, and `capture_ws()`
+## 4. Native `eval_json`, Fluent `Locator` / `ElementHandle`, Batch `extract` & Capture Sugar
 
-- **`eval_json(js, *, await_promise=False, timeout_ms=None)`**: Available on
-  `Browser`, `Tab`, `Page`, `Frame`, and all `Async*` counterparts. Wraps `js`
-  in a scope-isolated IIFE (never touching `globalThis`) and decodes JSON into
-  native Python types (`undefined` / `null` → `None`).
+- **`eval_json(js, *, await_promise=False, timeout_ms=None)`** (alias for native
+  `evaluate_json`): Available on `Browser`, `Tab`, `Page`, `Frame`, and all
+  `Async*` counterparts. Executes directly in V8 and serializes via native C++
+  `v8::json::stringify` (zero JS IIFE wrapping, immune to page-side
+  `window.JSON.stringify` tampering, zero `globalThis` leakage; `undefined` /
+  `null` → `None`; wrap JS object literals in parentheses like `"({ ok: 1 })"`).
+- **Fluent `Locator` / `AsyncLocator` & ABA-proof `ElementHandle` / `AsyncElementHandle`**:
+  Call `.locator(selector, *, nth=None, has_text=None, visible_only=False, strict=False)`
+  on `Browser`, `Tab`, `Page`, or `Frame` (and async equivalents). Chain
+  `.locator(sub)`, `.nth(i)` (including `-1`), `.first`, `.last`,
+  `.filter(has_text=..., visible_only=...)`, and `.strict(True)`; inspect with
+  `.count()`, `.inspect()`, `.text()`, `.get_attribute(name)`, `.bounding_box()`,
+  `.is_visible()`, `.scroll_into_view()`, or pin an ABA/navigation-proof handle
+  via `.element_handle()`; interact with native Σ-Λ `.click()`, `.hover()`,
+  `.type_text()`, `.press()`, `.select_option()`, and `.wait_for(...)`.
+- **Single-shot zero-eval `extract(spec)`**: Available on `Browser`, `Tab`,
+  `Page`, `Frame`, and `Async*` counterparts (accepts a spec `dict` or keyword
+  shorthand `extract(fields=..., base_selector=..., offset=0, limit=None)`),
+  returning `{"items", "matched_count", "returned_count", "truncated"}` with 13
+  field kinds and contextual `nested` / `list` extraction.
 - **`with browser.capture(url_pattern, ...) as cap:`** (and `async with`):
   Installs a temporary HTTP `CaptureRule` without disturbing existing rules or
   policies, exposes `cap.responses()`, `cap.json_responses()`, and `cap.wait()`,
@@ -130,6 +146,26 @@ with Browser(profile=Profile.chrome()) as browser:
     dl = browser.wait_for_download(filename_pattern="*.csv", timeout_ms=10_000)
     print(dl["suggested_filename"], dl["size_bytes"])
 
+    # Fluent Locator, ABA-proof ElementHandle & zero-eval batch extract
+    card = page.locator(".card").filter(has_text="Pro", visible_only=True).last
+    if card.count() > 0:
+        buy_btn = card.locator("a.buy").strict()
+        handle = buy_btn.element_handle()
+        if handle.is_valid():
+            handle.scroll_into_view()
+            handle.click()
+
+    catalog = page.extract(
+        base_selector=".card",
+        limit=20,
+        fields={
+            "sku": {"kind": "attr", "attribute": "data-sku"},
+            "title": {"selector": ".title", "kind": "text"},
+            "tags": {"selector": ".tag", "kind": "list", "fields": {"label": {"kind": "text"}}},
+        },
+    )
+    print(catalog["matched_count"], catalog["items"])
+
     # Same-origin, srcdoc, nested & cross-origin <iframe> targeting
     for f in page.frames():
         print(f.frame_id, f.name, f.same_origin, f.url)
@@ -161,7 +197,8 @@ Profile.from_file("my_profile.yaml")     # custom YAML or JSON profile
 All engine errors inherit from `ChromiaError(RuntimeError)` with proxy
 credentials automatically redacted: `NavigationTimeoutError`,
 `EvaluateTimeoutError`, `WaitTimeoutError`, `ElementNotFoundError`,
-`FrameNotFoundError`, and `TabNotFoundError`.
+`FrameNotFoundError`, `TabNotFoundError`, `StrictModeError`, and
+`StaleElementError`.
 
 ## Next Steps
 

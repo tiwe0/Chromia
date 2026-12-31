@@ -71,9 +71,9 @@ flowchart TB
 | --- | --- | --- | --- |
 | `chromia` | `crates/chromia` | 库（`rlib`） | 核心浏览器引擎：DOM、CSS、布局、V8 WebIDL、BoringSSL 网络栈、指纹与拟人隐匿、多标签页托管及 CDP 服务。 |
 | `chromia_server` | `crates/chromia_server` | `chromia-server` | 版本化 HTTP REST（`/api/v1`）+ WebSocket（`/ws`）多实例控制平面，以及按需编译的嵌入式调试检查器（`/ui`）。 |
-| `chromia_mcp` | `crates/chromia_mcp` | `chromia-mcp` | 基于 stdio JSON-RPC 2.0 的 Model Context Protocol 服务，为 AI Agent 提供 7 个网页浏览与交互工具。 |
-| `chromia_py` | `crates/chromia_py` | `chromia._native`（`cdylib`） | 独立的 PyO3 Workspace（`abi3-py38`，默认排除在根 Workspace 之外），提供 `Browser`、`AsyncBrowser`、`Tab`、`Page`、`Frame`、`Profile`、`Verdict`、`eval_json` 及作用域 `capture()` / `capture_ws()`。 |
-| `chromia_node` | `crates/chromia_node` | `chromia-browser`（`.node`） | 独立的 `napi-rs` Node.js / TypeScript 原生扩展（`node/`，默认排除在根 Workspace 之外），提供异步 `Browser`、`Tab`、`Page`、`Frame`、`evalJson`、`withCapture`、`withWsCapture`、文件上传与下载捕获。 |
+| `chromia_mcp` | `crates/chromia_mcp` | `chromia-mcp` | 基于 stdio JSON-RPC 2.0 的 Model Context Protocol 服务，为 AI Agent 提供 16 个网页导航、结构化提取、定位器与交互工具。 |
+| `chromia_py` | `crates/chromia_py` | `chromia._native`（`cdylib`） | 独立的 PyO3 Workspace（`abi3-py38`，默认排除在根 Workspace 之外），提供 `Browser`、`AsyncBrowser`、`Tab`、`Page`、`Frame`、`Locator`、`ElementHandle`、`Profile`、`Verdict`、原生 V8 `eval_json` / `evaluate_json`、批量 `extract` 及作用域 `capture()` / `capture_ws()`。 |
+| `chromia_node` | `crates/chromia_node` | `chromia-browser`（`.node`） | 独立的 `napi-rs` Node.js / TypeScript 原生扩展（`node/`，默认排除在根 Workspace 之外），提供异步 `Browser`、`Tab`、`Page`、`Frame`、`Locator`、`ElementHandle`、原生 V8 `evalJson` / `evaluateJson`、批量 `extract`、`withCapture`、`withWsCapture`、文件上传与下载捕获。 |
 
 ### 可选 Cargo 特性
 
@@ -91,6 +91,7 @@ flowchart TB
 - **零全局污染内部状态**：页面诊断日志、待执行导航、脚本异常历史、`document.cookie` 写入记录与 CSP 违规事件均存储于 `OpState` 中的纯 Rust `InternalPageState`（`globalThis`/`window` 上无任何非标准属性残留）。
 - **受预算保护的布局树**：自研 CSS 词法/选择器/值/级联模块配合基于 `taffy` 0.12 的 `BudgetedLayoutTree`——为每个节点提供 64 项关联测量缓存以消除深层嵌套 Flex 的指数级回溯，并强制执行 `120,000` 次缓存未命中步数、`120 ms` 时长与 `96` 层递归深度硬上限。
 - **可见文本提取、诚实判定与 SPA 就绪等待**：原生 DOM 可见文本提取（`dom_text`）自动跳过 `<script>`、`<style>`、`<noscript>`、`<template>` 与隐藏节点；`Page::challenge_verdict()` 结合实时 DOM 信号输出准确的 `Pass`、`ThinShell`、`RenderIncomplete`、`EdgeBlock`、`SensorFail` 或 `ChallengeIncomplete`；`Page::evaluate_with_options()` 使用 `v8::Private` 私有槽位和 `V8DeadlineWatcher` 安全等待异步 `Promise`；`Page::wait_for_spa()` 支持 `wait_for_selector`、`wait_for_function` 与 `wait_for_network_idle_ms`（支持 `network_idle_max_inflight`，且自动豁免 SSE 与 ≥ 5 s 的长轮询请求）。
+- **原生 V8 `evaluate_json`、无状态 `Locator` / `ElementHandle` 与零求值批量 `extract`**：`Page::evaluate_json_with_options()` / `evaluate_json_in_frame()` 直接在 V8 C++ 层调用 `v8::json::stringify` 完成结构化序列化（零 JS IIFE 字符串包装、免疫页面篡改 `window.JSON.stringify`，支持 `await_promise` 与 `iframe` 作用域）；无状态 Playwright 风格 `Locator`（`LocatorQuery`：支持链式 CSS 步骤、负下标 `nth` / `.first` / `.last`、`has_text`、`visible_only`、`strict` 严格模式、`count`/`inspect`/`text`/`get_attribute`/`bounding_box`/`is_visible`/`scroll_into_view`、原生 Σ-Λ 交互及同源/跨域 `iframe` 定位）配合短生命周期防 ABA 且防导航陈旧的 `ElementHandle`（`v8::Private` 私有身份标记、`is_valid`、`stale_element`）；`Page::extract()` 在零 JS `eval` 下单次完成批量结构化 DOM 提取（`base_selector`、`offset`/`limit`、13 种 `ExtractFieldKind`、上下文嵌套 `nested`/`list`、`all: true`、`8`/`128`/`10,000` 深度/字段/条目硬上限及 `iframe` 支持）。
 
 ### 隐匿网络协议栈、拦截与混合 HTTP
 - **BoringSSL TLS/JA4 与 HTTP/2 线级仿真**：基于 `boring2` 4.15（开启 `pq-experimental` X25519+MLKEM768 与证书压缩）和 `http2` 0.5，精确还原 Chrome 147–160、Firefox 135 与 Safari iOS 18 的 TLS ClientHello、HTTP/2 `SETTINGS`、连接窗口增量、伪头部顺序与请求头排列。内置 QUIC/HTTP/3（`quinn` + `h3`）实现，并在内置预设中默认关闭（`allow_http3: false`）。
@@ -242,10 +243,13 @@ cargo build --release -p chromia_mcp
 | Playwright（Python） | Chromia（Python） |
 | --- | --- |
 | `page.goto(url, wait_until="networkidle")` | `browser.navigate(url, wait_for_network_idle_ms=500)` |
-| `page.evaluate(...)` / `eval_on_selector(...)` | `page.eval_json("{ title: document.title }")` *（支持 `await_promise=True`）* |
+| `page.evaluate(...)` / `eval_on_selector(...)` | `page.eval_json("({ title: document.title })")` *（原生 V8 `v8::json::stringify`，免疫被篡改的 `JSON.stringify`，支持 `await_promise=True`）* |
+| `page.locator(".card").nth(-1).locator("a")` | `page.locator(".card").last.locator("a")` *（可链式调用 `.nth()`、`.first`、`.filter(has_text=..., visible_only=True)`、`.strict()`）* |
+| `loc.count()` / `loc.is_visible()` / `loc.bounding_box()` | `loc.count()` / `loc.is_visible()` / `loc.bounding_box()` / `loc.inspect()` / `loc.element_handle()` *（防 ABA/防导航陈旧的 `ElementHandle`）* |
+| 多卡片 DOM 循环抓取 | `page.extract(base_selector=".card", fields={...})` *（单次零 `eval` 批量提取，支持嵌套列表与分页）* |
 | `page.expect_response("**/api/*")` | `browser.wait_for_response(url_pattern="*/api/*")` 或 `with browser.capture("*/api/*") as cap:` |
 | `context.request.get(url)` | `browser.request(url)` *（免 V8，共享 TLS/H2、代理与 `HttpOnly` Cookie）* |
-| `click` / `fill` / `hover` / `press` / `select_option` | `page.click` / `type_text(..., clear=True)` / `hover` / `press` / `select_option` |
+| `click` / `fill` / `hover` / `press` / `select_option` | `loc.click` / `loc.type_text(..., clear=True)` / `loc.hover` / `loc.press` / `loc.select_option` *（或 `page.*`）* |
 | `page.set_input_files("#up", files)` | `page.set_input_files("#up", files)` *（SDK 支持本地路径/字节，REST/WS 仅限 base64）* |
 | `page.expect_download()` | `browser.wait_for_download(filename_pattern="*.csv")` / `browser.downloads()` |
 | `page.frame_locator("iframe#pay")` | `page.frame(selector="iframe#pay")` *（统一支持同源、`srcdoc`、嵌套与跨域 iframe）* |
@@ -269,7 +273,7 @@ cargo build --release -p chromia_mcp
 
 ### REST API 路由（`/api/v1`）
 
-完整的机器可读协议规范见 [`docs/api/openapi.yaml`](docs/api/openapi.yaml)（OpenAPI 3.1.0，拆分于 `docs/api/openapi-paths-tabs.yaml` 与 `docs/api/openapi-schemas*.yaml`）及 [`docs/api/ws-schema.json`](docs/api/ws-schema.json)（JSON Schema Draft 2020-12）。启用 `--api-token` 后，全部 `/api/v1/*` 与 `/ws*` 路由均执行常量时间 Bearer 鉴权（`GET /health` 与静态 `/ui` 资源保持公开）。所有错误均返回统一的脱敏信封 `{"error":{"code":"...","message":"..."}}`（常见错误码：`unauthorized`、`not_found`、`already_exists`、`capacity_exceeded`、`too_many_tabs`、`profile_in_use`、`no_page`、`element_not_found`、`frame_not_found`、`filesystem_path_forbidden`、`navigation_timeout`、`evaluate_timeout`、`wait_timeout`、`invalid_proxy`）。
+完整的机器可读协议规范见 [`docs/api/openapi.yaml`](docs/api/openapi.yaml)（OpenAPI 3.1.0 — **85 条路径 / 95 个操作**，拆分于 `docs/api/openapi-paths-tabs.yaml`、`docs/api/openapi-paths-locator.yaml` 与 `docs/api/openapi-schemas*.yaml`）及 [`docs/api/ws-schema.json`](docs/api/ws-schema.json)（JSON Schema Draft 2020-12 — **68 个方法**，拆分于 `docs/api/ws-schema-defs.json` 与 `docs/api/ws-schema-locator.json`）。启用 `--api-token` 后，全部 `/api/v1/*` 与 `/ws*` 路由均执行常量时间 Bearer 鉴权（`GET /health` 与静态 `/ui` 资源保持公开）。所有错误均返回统一的脱敏信封 `{"error":{"code":"...","message":"..."}}`（常见错误码：`unauthorized`、`not_found`、`already_exists`、`capacity_exceeded`、`too_many_tabs`、`profile_in_use`、`no_page`、`element_not_found`、`frame_not_found`、`strict_mode_violation`（`409`）、`stale_element`（`409`）、`filesystem_path_forbidden`、`navigation_timeout`、`evaluate_timeout`、`wait_timeout`、`invalid_proxy`）。
 
 | 模块 | 方法与路径 | 用途 |
 | --- | --- | --- |
@@ -279,6 +283,7 @@ cargo build --release -p chromia_mcp
 | 档案状态 | `GET\|PUT /api/v1/profiles/{id}/state` | 导出或覆写已存储的 Cookies、`localStorage` 与 `IndexedDB`。 |
 | 实例管理 | `POST\|GET /api/v1/instances`、`GET\|DELETE /api/v1/instances/{id}` | 创建、枚举、查看与销毁隔离浏览器实例。 |
 | 页面与 iframe | `GET .../frames`、`POST .../{navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files}` | 导航、枚举 iframe、执行 JS/拟人交互（均支持可选 `frame` 目标）及注入 base64 文件上传。 |
+| 结构化求值、提取与定位器 | `POST .../{evaluate_json,extract,locator/{count,inspect,scroll_into_view,click,hover,type,press,select_option,wait_for,handle},handle/{valid,inspect,scroll_into_view,click,hover}}` *（含 `/tabs/{tab_id}/...`）* | 原生 V8 `v8::json::stringify` 求值、零 `eval` 批量结构化提取、无状态链式 `LocatorQuery` 查询与 Σ-Λ 交互，以及防 ABA `ElementHandle` 操作（`409 strict_mode_violation` / `stale_element`）。 |
 | 多标签页 | `GET\|POST .../tabs`、`GET\|DELETE .../tabs/{tab_id}`、`GET .../tabs/{tab_id}/frames`、`POST .../tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files}` | 在共享 `SharedBrowserContext` 中打开、切换、关闭并操作指定标签页及 iframe。 |
 | 网络、WS 与下载 | `GET\|PUT .../network/rules`、`GET .../network/{captured,ws/captured,stats}`、`POST .../{wait_for_response,wait_for_ws_frame,request,wait_for_download}`、`GET\|DELETE .../downloads`、`DELETE .../network/cache` | 下发 HTTP/WS 捕获与策略规则、等待响应/WS 帧/下载、查询统计、发送免 V8 请求。 |
 | 会话状态 | `GET .../state`、`POST .../state/save`、`POST .../state/import` | 导出当前会话状态、持久化到绑定档案或导入外部状态。 |
@@ -286,34 +291,44 @@ cargo build --release -p chromia_mcp
 
 ### WebSocket RPC（`/ws` 与 `/ws/instances/{id}`）
 
-消息帧格式为 `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}`（失败时返回 `"ok":false,"error":{...}`）；形式化 Schema 见 [`docs/api/ws-schema.json`](docs/api/ws-schema.json)。连接 `/ws/instances/{id}` 时会自动绑定 `instance_id`。
+消息帧格式为 `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}`（失败时返回 `"ok":false,"error":{...}`）；形式化 Schema 见 [`docs/api/ws-schema.json`](docs/api/ws-schema.json)（**68 个方法**）。连接 `/ws/instances/{id}` 时会自动绑定 `instance_id`。
 
 | 命名空间 | 方法列表 |
 | --- | --- |
 | 系统 | `ping` |
 | 实例 | `instance.create`、`instance.list`、`instance.info`、`instance.destroy` |
 | 活跃页面 | `page.{navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files,frames}` |
+| 结构化求值、提取、定位器与句柄 | `evaluate_json`、`extract`、`locator_{count,inspect,scroll_into_view,click,hover,type,press,select_option,wait_for,resolve_handle}`、`handle_{is_valid,inspect,scroll_into_view,click,hover}` *（均支持可选 `tab_id`）* |
 | 标签页 | `tab.{list,create,info,activate,close,navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files,frames}` |
 | 状态与下载 | `state.{export,save,import}`、`downloads.{list,clear,wait}` |
 | 网络与请求 | `network.{set_rules,get_rules,captured,wait_for_response,ws_captured,wait_for_ws_frame,stats,clear_cache}`、`http.request` |
 | 调试（`--features debug`） | `debug.diagnostics`、`tab.diagnostics` |
 
-### MCP 工具列表（`chromia-mcp`）
+### MCP 工具列表（`chromia-mcp` — 16 个工具）
 
 | 工具名 | 必填参数 | 主要可选参数 | 功能说明 |
 | --- | --- | --- | --- |
 | `fetch_page` | `url` | `profile`、`format`（`text` \| `html`） | 渲染目标 URL，返回可见文本或 HTML 以及 `ChallengeVerdict`。 |
-| `evaluate` | `js` | `url`、`profile`、`await_promise`、`timeout_ms` | 在当前页面执行 JS（支持先导航及等待 Promise 解析）。 |
+| `evaluate` | `js` | `url`、`profile`、`await_promise`、`timeout_ms`、`frame` | 在当前页面或指定 iframe 执行 JS（支持先导航及等待 Promise 解析）。 |
+| `evaluate_json` | `script` | `url`、`profile`、`await_promise`、`timeout_ms`、`frame` | 原生 V8 C++ `v8::json::stringify` 求值并直接返回结构化 JSON（免疫篡改 `window.JSON.stringify`）。 |
+| `extract` | `fields` | `url`、`profile`、`base_selector`、`offset`、`limit`、`frame` | 单次零 `eval` 批量结构化 DOM 提取，支持嵌套对象/列表、属性与分页。 |
+| `locator_query` | `query`、`op` | `url`、`profile`、`attribute`、`frame` | 对扁平或链式 `LocatorQuery` 执行 `count`、`inspect`、`text`、`attribute`、`bounding_box`、`is_visible` 或 `resolve_handle`（支持 `strict` 模式）。 |
+| `locator_action` | `query`、`action` | `url`、`profile`、`frame`、动作参数（`button`、`click_count`、`text`、`clear`、`press_enter`、`wpm`、`key`、`modifiers`、`repeat`、`values`、`labels`、`indices`、`state`、`humanize`、`timeout_ms`） | 对定位器执行原生 Σ-Λ `click`、`hover`、`type`、`press`、`select_option`、`scroll_into_view` 或 `wait_for`。 |
+| `handle_op` | `handle`、`op` | `button`、`click_count`、`humanize`、`timeout_ms` | 对防 ABA 的 `ElementHandle` 执行 `is_valid`、`inspect`、`scroll_into_view`、`click` 或 `hover`（陈旧时清晰返回 `stale_element`）。 |
+| `list_frames` | *（无）* | `url`、`profile` | 枚举全部活跃 iframe（同源、`srcdoc`、嵌套与跨域）及确定性 `frame_id`。 |
 | `check_protection` | `url` | `profile` | 返回页面 `verdict`、`is_challenge`、`rendered_bytes` 与 `title`。 |
-| `click` | `selector` | `url`、`profile`、`button`、`click_count`、`humanize`、`timeout_ms` | 使用原生 Σ-Λ 鼠标轨迹点击元素（`isTrusted === true`）。 |
-| `type` | `selector`、`text` | `url`、`profile`、`clear`、`press_enter`、`humanize`、`wpm`、`timeout_ms` | 按原生击键节奏向可编辑元素输入文本（上限 `64 KiB`）。 |
-| `scroll` | *（无）* | `url`、`profile`、`selector`、`delta_x`、`delta_y`、`to_top`、`to_bottom`、`humanize` | 使用惯性曲线滚轮/滚动事件滚动窗口或容器。 |
-| `wait_for` | *（至少指定一项条件）* | `url`、`profile`、`selector`、`function`、`network_idle_ms`、`network_idle_max_inflight`、`timeout_ms` | 等待 CSS 选择器、JS 断言或网络静默窗口达成。 |
+| `click` | `selector` | `url`、`profile`、`button`、`click_count`、`humanize`、`timeout_ms`、`frame` | 使用原生 Σ-Λ 鼠标轨迹点击元素（`isTrusted === true`）。 |
+| `type` | `selector`、`text` | `url`、`profile`、`clear`、`press_enter`、`humanize`、`wpm`、`timeout_ms`、`frame` | 按原生击键节奏向可编辑元素输入文本（上限 `64 KiB`）。 |
+| `scroll` | *（无）* | `url`、`profile`、`selector`、`delta_x`、`delta_y`、`to_top`、`to_bottom`、`humanize`、`frame` | 使用惯性曲线滚轮/滚动事件滚动窗口或容器。 |
+| `wait_for` | *（至少指定一项条件）* | `url`、`profile`、`selector`、`function`、`network_idle_ms`、`network_idle_max_inflight`、`timeout_ms`、`frame` | 等待 CSS 选择器、JS 断言或网络静默窗口达成。 |
+| `hover` | `selector` | `url`、`profile`、`humanize`、`timeout_ms`、`frame` | 按 Σ-Λ 轨迹悬停元素并实时更新 CSS `:hover` 状态。 |
+| `press` | `key` | `url`、`profile`、`selector`、`modifiers`、`repeat`、`humanize`、`timeout_ms`、`frame` | 按下 DOM 键名或组合键（如 `Control+A`、`Enter`）并派发可信 `KeyboardEvent`。 |
+| `select_option` | `selector` | `url`、`profile`、`values`、`labels`、`indices`、`timeout_ms`、`frame` | 按值、可见标签或下标选择 `<select>` 中的 `<option>`。 |
 
 ### Python 与 Node.js SDK 接口概览
 
-- **Python（`chromia`）**：同步封装 `Browser`、`Tab`、`TabInfo`、`Page`、`Frame`、`FrameInfo`、`Profile`、`Verdict`，异步封装 `AsyncBrowser`、`AsyncTab`、`AsyncPage`、`AsyncFrame`，以及语法糖 `eval_json(...)`、`CaptureSession`（`with browser.capture(...)`）与 `WsCaptureSession`（`with browser.capture_ws(...)`）。类型化异常：`ChromiaError`（`NavigationTimeoutError`、`EvaluateTimeoutError`、`WaitTimeoutError`、`ElementNotFoundError`、`FrameNotFoundError`、`TabNotFoundError`）。
-- **Node.js（`chromia-browser`）**：位于 `crates/chromia_node` / `node/` 的原生 `napi-rs` 扩展，暴露异步 `Browser`、`Tab`、`Page`、`Frame`、`evalJson`、`withCapture`、`withWsCapture`、`setInputFiles`、`downloads` 及完整 TypeScript 类型定义（`node/index.d.ts`，CJS + ESM）。
+- **Python（`chromia`）**：同步封装 `Browser`、`Tab`、`TabInfo`、`Page`、`Frame`、`FrameInfo`、`Locator`、`ElementHandle`、`Profile`、`Verdict`，异步封装 `AsyncBrowser`、`AsyncTab`、`AsyncPage`、`AsyncFrame`、`AsyncLocator`、`AsyncElementHandle`，原生 V8 `evaluate_json(...)` / `eval_json(...)`、批量 `extract(...)` 以及作用域 `CaptureSession`（`with browser.capture(...)`）与 `WsCaptureSession`（`with browser.capture_ws(...)`）。类型化异常：`ChromiaError`（`NavigationTimeoutError`、`EvaluateTimeoutError`、`WaitTimeoutError`、`ElementNotFoundError`、`FrameNotFoundError`、`TabNotFoundError`、`StrictModeError`、`StaleElementError`）。
+- **Node.js（`chromia-browser`）**：位于 `crates/chromia_node` / `node/` 的原生 `napi-rs` 扩展，暴露异步 `Browser`、`Tab`、`Page`、`Frame`、流式 `Locator`、防 ABA `ElementHandle`、原生 V8 `evaluateJson` / `evalJson`、批量 `extract`、`withCapture`、`withWsCapture`、`setInputFiles`、`downloads`、类型化 `ChromiaError` 错误码（含 `ERR_CHROMIA_STRICT_MODE_VIOLATION` 与 `ERR_CHROMIA_STALE_ELEMENT`）及完整 TypeScript 类型定义（`node/index.d.ts` 与 `node/locator.d.ts`，CJS + ESM）。
 
 ## 构建前置条件与测试
 

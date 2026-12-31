@@ -43,7 +43,7 @@ docs/
 | Guide | Topics Covered |
 |---|---|
 | [guides/profiles.md](guides/profiles.md) | Chrome 160 / Firefox 135 / Safari 18 presets, Bayesian generator, `FsProfileStore`, multi-tab browser contexts, proxies & `NO_PROXY`, GeoIP alignment |
-| [guides/interactions-and-iframes.md](guides/interactions-and-iframes.md) | Multi-tab `BrowserContext`, Σ-Λ humanized `click`/`type`/`scroll`/`wait_for`/`hover`/`press`/`select_option`, unified same-origin & cross-origin `<iframe>` targeting |
+| [guides/interactions-and-iframes.md](guides/interactions-and-iframes.md) | Multi-tab `BrowserContext`, native V8 `evaluate_json`, fluent `Locator` & ABA-proof `ElementHandle`, zero-eval batch `extract`, Σ-Λ interactions, and unified same-origin & cross-origin `<iframe>` targeting |
 | [guides/network-and-files.md](guides/network-and-files.md) | HTTP capture/blocking/mocking/`APIRequestContext`, per-instance cross-tab `SubresourceCache`, WebSocket bypass capture, `<input type="file">` uploads & `DownloadInterceptor` |
 | [guides/challenges.md](guides/challenges.md) | `ChallengeVerdict`, live-DOM thin-shell calibration, honest scope, pluggable `ChallengeSolver` trait |
 | [guides/cdp.md](guides/cdp.md) | Drop-in `CdpServer` for Puppeteer/Playwright and choosing between CDP, native SDKs, and `chromia-server` |
@@ -62,12 +62,12 @@ docs/
 
 ## Machine-Readable API Specifications
 
-- **OpenAPI 3.1.0 (REST Control Plane):**
+- **OpenAPI 3.1.0 (REST Control Plane — 85 paths / 95 operations):**
   - Entrypoint: [api/openapi.yaml](api/openapi.yaml)
-  - Split path & schema files: [api/openapi-paths-tabs.yaml](api/openapi-paths-tabs.yaml), [api/openapi-schemas.yaml](api/openapi-schemas.yaml), [api/openapi-schemas-extended.yaml](api/openapi-schemas-extended.yaml)
-- **WebSocket JSON-RPC 2.0 Schema (Draft 2020-12):**
+  - Split path & schema files: [api/openapi-paths-tabs.yaml](api/openapi-paths-tabs.yaml), [api/openapi-paths-locator.yaml](api/openapi-paths-locator.yaml), [api/openapi-schemas.yaml](api/openapi-schemas.yaml), [api/openapi-schemas-extended.yaml](api/openapi-schemas-extended.yaml), [api/openapi-schemas-locator.yaml](api/openapi-schemas-locator.yaml)
+- **WebSocket JSON-RPC 2.0 Schema (Draft 2020-12 — 68 methods):**
   - Entrypoint: [api/ws-schema.json](api/ws-schema.json)
-  - Shared definitions: [api/ws-schema-defs.json](api/ws-schema-defs.json)
+  - Shared definitions & locator/extract specs: [api/ws-schema-defs.json](api/ws-schema-defs.json), [api/ws-schema-locator.json](api/ws-schema-locator.json)
 - **Protocol Reference:** [reference/protocol.md](reference/protocol.md) (CDP + Chromia Control Plane)
 
 ---

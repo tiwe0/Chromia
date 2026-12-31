@@ -2,7 +2,7 @@
 
 > **语言**：[English](../../getting-started/python.md) | 简体中文
 
-**Chromia** 官方 Python 绑定（`chromia` `v0.2.1`，支持 Python 3.8+）——底层由 Rust 从零实现的隐匿无头浏览器引擎驱动，内置 BoringSSL TLS/HTTP2、V8 158（100% 原生 WebIDL）、多标签页 `SharedBrowserContext`、纯 Rust HTTP/WS/下载捕获、Σ-Λ 拟人交互以及统一 `iframe` 定位。无需 Chromium 进程，也不依赖 CDP 驱动。
+**Chromia** 官方 Python 绑定（`chromia` `v0.2.2`，支持 Python 3.8+）——底层由 Rust 从零实现的隐匿无头浏览器引擎驱动，内置 BoringSSL TLS/HTTP2、V8 158（100% 原生 WebIDL）、多标签页 `SharedBrowserContext`、纯 Rust HTTP/WS/下载捕获、Σ-Λ 拟人交互以及统一 `iframe` 定位。无需 Chromium 进程，也不依赖 CDP 驱动。
 
 ## 1. 安装
 
@@ -39,8 +39,8 @@ with Browser(
     print(page.title, page.verdict)
 
     if page.verdict == Verdict.PASS:
-        # 自动在 V8 内序列化为 JSON 并解码为 Python 对象（零 globalThis 泄漏）
-        meta = page.eval_json("{ ua: navigator.userAgent, h1: document.querySelector('h1')?.textContent }")
+        # 原生 V8 C++ v8::json::stringify 序列化（零 JS IIFE 包装，免疫被篡改的 JSON.stringify）
+        meta = page.eval_json("({ ua: navigator.userAgent, h1: document.querySelector('h1')?.textContent })")
         print(meta)
 
     # 多标签页共享：CookieJar、localStorage、IndexedDB 与 SubresourceCache
@@ -71,9 +71,11 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-## 4. 语法糖：`eval_json`、`capture()` 与 `capture_ws()`
+## 4. 原生 `eval_json`、流式 `Locator` / `ElementHandle`、批量 `extract` 与捕获语法糖
 
-- **`eval_json(js, *, await_promise=False, timeout_ms=None)`**：同步的 `Browser`、`Tab`、`Page`、`Frame` 及全部 `Async*` 对应类均已提供。通过作用域隔离的 IIFE 在 V8 内执行 `JSON.stringify`（不污染 `globalThis`），并自动解码为 Python 原生类型（`undefined` / `null` → `None`）。
+- **`eval_json(js, *, await_promise=False, timeout_ms=None)`**（原生 `evaluate_json` 别名）：同步的 `Browser`、`Tab`、`Page`、`Frame` 及全部 `Async*` 对应类均已提供。直接在 V8 C++ 层通过 `v8::json::stringify` 序列化结果（零 JS IIFE 包装、免疫页面篡改 `window.JSON.stringify`、零 `globalThis` 泄漏；`undefined` / `null` → `None`；JS 对象字面量请用括号包裹，如 `"({ ok: 1 })"`）。
+- **流式 `Locator` / `AsyncLocator` 与防 ABA `ElementHandle` / `AsyncElementHandle`**：在 `Browser`、`Tab`、`Page`、`Frame`（及异步类）上调用 `.locator(selector, *, nth=None, has_text=None, visible_only=False, strict=False)`。支持链式 `.locator(sub)`、`.nth(i)`（支持 `-1`）、`.first`、`.last`、`.filter(has_text=..., visible_only=...)`、`.strict(True)`；支持 `.count()`、`.inspect()`、`.text()`、`.get_attribute(name)`、`.bounding_box()`、`.is_visible()`、`.scroll_into_view()` 与 `.element_handle()`；以及原生 Σ-Λ `.click()`、`.hover()`、`.type_text()`、`.press()`、`.select_option()`、`.wait_for(...)`。
+- **单次零 `eval` 批量提取 `extract(spec)`**：在 `Browser`、`Tab`、`Page`、`Frame` 及 `Async*` 类上均可用（支持完整规格字典或关键字简写 `extract(fields=..., base_selector=..., offset=0, limit=None)`），支持 13 种字段类型与上下文 `nested` / `list`，返回 `{"items", "matched_count", "returned_count", "truncated"}`。
 - **`with browser.capture(url_pattern, ...) as cap:`**（及 `async with`）：无损注入临时 HTTP `CaptureRule`（保留现有规则与策略），提供 `cap.responses()`、`cap.json_responses()` 与 `cap.wait()`，退出作用域时必定清理且不掩盖业务异常。
 - **`with browser.capture_ws(url_pattern, *, direction=None, payload_pattern=None, include_binary=False, max_payload_bytes=None) as ws:`**（及 `async with`）：为 WebSocket 旁路捕获提供同样的无损、异常安全上下文管理（`ws.frames()`、`ws.json_frames()`、`ws.wait()`）。
 - **通配符 Glob 自动归一化**：在 `capture`、`capture_ws`、`wait_for_response`、`wait_for_ws_frame`、`downloads` 与 `wait_for_download` 中，含 `*` 的字符串（如 `"*/api/*"`、`"*.csv"`）会自动转换为 `{"glob": ...}`；不含 `*` 的普通字符串转换为 `{"substring": ...}`；显式带标签字典（`{"substring"|"glob"|"regex": ...}`）则原样透传。
@@ -106,6 +108,26 @@ with Browser(profile=Profile.chrome()) as browser:
     dl = browser.wait_for_download(filename_pattern="*.csv", timeout_ms=10_000)
     print(dl["suggested_filename"], dl["size_bytes"])
 
+    # 流式 Locator、防 ABA ElementHandle 与零 eval 批量 extract
+    card = page.locator(".card").filter(has_text="Pro", visible_only=True).last
+    if card.count() > 0:
+        buy_btn = card.locator("a.buy").strict()
+        handle = buy_btn.element_handle()
+        if handle.is_valid():
+            handle.scroll_into_view()
+            handle.click()
+
+    catalog = page.extract(
+        base_selector=".card",
+        limit=20,
+        fields={
+            "sku": {"kind": "attr", "attribute": "data-sku"},
+            "title": {"selector": ".title", "kind": "text"},
+            "tags": {"selector": ".tag", "kind": "list", "fields": {"label": {"kind": "text"}}},
+        },
+    )
+    print(catalog["matched_count"], catalog["items"])
+
     # 统一操控同源、srcdoc、嵌套与跨域 <iframe>
     for f in page.frames():
         print(f.frame_id, f.name, f.same_origin, f.url)
@@ -133,7 +155,7 @@ Profile.from_file("my_profile.yaml")     # 加载自定义 YAML 或 JSON 档案
 
 `Page.verdict` 可直接与 `Verdict.PASS`、`THIN_SHELL`、`RENDER_INCOMPLETE`、`EDGE_BLOCK`、`SENSOR_FAIL` 及 `CHALLENGE_INCOMPLETE` 比较。
 
-所有引擎异常均继承自 `ChromiaError(RuntimeError)` 并自动脱敏代理凭据：`NavigationTimeoutError`、`EvaluateTimeoutError`、`WaitTimeoutError`、`ElementNotFoundError`、`FrameNotFoundError` 与 `TabNotFoundError`。
+所有引擎异常均继承自 `ChromiaError(RuntimeError)` 并自动脱敏代理凭据：`NavigationTimeoutError`、`EvaluateTimeoutError`、`WaitTimeoutError`、`ElementNotFoundError`、`FrameNotFoundError`、`TabNotFoundError`、`StrictModeError` 与 `StaleElementError`。
 
 ## 下一步阅读
 

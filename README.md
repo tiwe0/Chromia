@@ -71,9 +71,9 @@ flowchart TB
 | --- | --- | --- | --- |
 | `chromia` | `crates/chromia` | Library (`rlib`) | Core browser engine: DOM, CSS, layout, V8 WebIDL, BoringSSL networking, stealth, multi-tab host, and CDP server. |
 | `chromia_server` | `crates/chromia_server` | `chromia-server` | Versioned HTTP REST (`/api/v1`) + WebSocket (`/ws`) multi-instance control plane and opt-in Debug Web Inspector (`/ui`). |
-| `chromia_mcp` | `crates/chromia_mcp` | `chromia-mcp` | Stdio JSON-RPC 2.0 Model Context Protocol server exposing 7 browser navigation and interaction tools for AI agents. |
-| `chromia_py` | `crates/chromia_py` | `chromia._native` (`cdylib`) | Standalone PyO3 workspace (`abi3-py38`, excluded from root workspace) providing `Browser`, `AsyncBrowser`, `Tab`, `Page`, `Frame`, `Profile`, `Verdict`, `eval_json`, and scoped `capture()` / `capture_ws()`. |
-| `chromia_node` | `crates/chromia_node` | `chromia-browser` (`.node`) | Standalone `napi-rs` Node.js / TypeScript native addon (`node/`, excluded from root workspace) exposing async `Browser`, `Tab`, `Page`, `Frame`, `evalJson`, `withCapture`, `withWsCapture`, file uploads & downloads. |
+| `chromia_mcp` | `crates/chromia_mcp` | `chromia-mcp` | Stdio JSON-RPC 2.0 Model Context Protocol server exposing 16 browser navigation, structured extraction, locator, and interaction tools for AI agents. |
+| `chromia_py` | `crates/chromia_py` | `chromia._native` (`cdylib`) | Standalone PyO3 workspace (`abi3-py38`, excluded from root workspace) providing `Browser`, `AsyncBrowser`, `Tab`, `Page`, `Frame`, `Locator`, `ElementHandle`, `Profile`, `Verdict`, native V8 `eval_json` / `evaluate_json`, batch `extract`, and scoped `capture()` / `capture_ws()`. |
+| `chromia_node` | `crates/chromia_node` | `chromia-browser` (`.node`) | Standalone `napi-rs` Node.js / TypeScript native addon (`node/`, excluded from root workspace) exposing async `Browser`, `Tab`, `Page`, `Frame`, `Locator`, `ElementHandle`, native V8 `evalJson` / `evaluateJson`, batch `extract`, `withCapture`, `withWsCapture`, file uploads & downloads. |
 
 ### Optional Cargo Features
 
@@ -91,6 +91,7 @@ flowchart TB
 - **Zero-Footprint Internal State**: Per-page telemetry, pending navigations, script error history, `document.cookie` writes, and CSP violations live in pure-Rust `InternalPageState` inside `OpState` (`0` non-standard globals on `globalThis`/`window`).
 - **Budgeted Layout Engine**: Custom CSS parser/selector/value/cascade modules paired with `BudgetedLayoutTree` over `taffy` 0.12 — adds a 64-entry per-node associative measurement cache (preventing exponential nested-flex blowups) and hard guards (`120,000` cache-miss steps, `120 ms` duration, `96` recursion depth).
 - **Visible Text, Honest Verdicts & SPA Readiness**: Native Rust DOM visible-text extraction (`dom_text`) strips `<script>`, `<style>`, `<noscript>`, `<template>`, and hidden nodes; `Page::challenge_verdict()` refines structural classification with live DOM signals into `Pass`, `ThinShell`, `RenderIncomplete`, `EdgeBlock`, `SensorFail`, or `ChallengeIncomplete`; `Page::evaluate_with_options()` awaits `Promise`s via a private `v8::Private` slot bounded by `V8DeadlineWatcher`; `Page::wait_for_spa()` supports `wait_for_selector`, `wait_for_function`, and `wait_for_network_idle_ms` (with configurable `network_idle_max_inflight`, exempting SSE and long-poll fetches ≥ 5 s).
+- **Native V8 `evaluate_json`, Stateless `Locator` / `ElementHandle`, & Zero-Eval Batch `extract`**: `Page::evaluate_json_with_options()` / `evaluate_json_in_frame()` serializes completion values natively in V8 C++ (`v8::json::stringify`, zero JS IIFE wrapping, immune to page-side `window.JSON.stringify` tampering, with `await_promise` and iframe targeting); stateless Playwright-style `Locator` (`LocatorQuery`: chained CSS steps, negative `nth` / `.first` / `.last`, `has_text`, `visible_only`, `strict` mode, `count`/`inspect`/`text`/`get_attribute`/`bounding_box`/`is_visible`/`scroll_into_view`, native Σ-Λ actions, same-origin & cross-origin iframe targeting) pairs with short-lived ABA-proof & navigation-proof `ElementHandle` (`v8::Private` stamps, `is_valid`, `stale_element`); `Page::extract()` performs single-shot zero-eval structured DOM extraction (`base_selector`, `offset`/`limit`, 13 `ExtractFieldKind`s, contextual `nested`/`list`, `all: true`, hard depth/field/item caps `8`/`128`/`10,000`, iframe support).
 
 ### Stealth Networking, Interception & Hybrid HTTP
 - **BoringSSL TLS/JA4 & HTTP/2 Fidelity**: Built on `boring2` 4.15 (with `pq-experimental` X25519+MLKEM768 and certificate compression) and `http2` 0.5 with wire-exact Chrome 147–160, Firefox 135, and Safari iOS 18 `SETTINGS`, connection window updates, pseudo-header ordering, and browser-specific HTTP header ordering. QUIC/HTTP/3 (`quinn` + `h3`) is compiled in and kept off by default on presets (`allow_http3: false`).
@@ -242,10 +243,13 @@ Register in any MCP client (Claude Desktop, Claude Code, Cursor):
 | Playwright (Python) | Chromia (Python) |
 | --- | --- |
 | `page.goto(url, wait_until="networkidle")` | `browser.navigate(url, wait_for_network_idle_ms=500)` |
-| `page.evaluate(...)` / `eval_on_selector(...)` | `page.eval_json("{ title: document.title }")` *(supports `await_promise=True`)* |
+| `page.evaluate(...)` / `eval_on_selector(...)` | `page.eval_json("({ title: document.title })")` *(native V8 `v8::json::stringify`, immune to tampered `JSON.stringify`, `await_promise=True`)* |
+| `page.locator(".card").nth(-1).locator("a")` | `page.locator(".card").last.locator("a")` *(chainable `.nth()`, `.first`, `.filter(has_text=..., visible_only=True)`, `.strict()`)* |
+| `loc.count()` / `loc.is_visible()` / `loc.bounding_box()` | `loc.count()` / `loc.is_visible()` / `loc.bounding_box()` / `loc.inspect()` / `loc.element_handle()` *(ABA/navigation-proof `ElementHandle`)* |
+| Multi-card DOM scraping loops | `page.extract(base_selector=".card", fields={...})` *(single-shot zero-eval batch extraction with nested lists & pagination)* |
 | `page.expect_response("**/api/*")` | `browser.wait_for_response(url_pattern="*/api/*")` or `with browser.capture("*/api/*") as cap:` |
 | `context.request.get(url)` | `browser.request(url)` *(V8-free; shares TLS/H2, proxy & `HttpOnly` cookies)* |
-| `click` / `fill` / `hover` / `press` / `select_option` | `page.click` / `type_text(..., clear=True)` / `hover` / `press` / `select_option` |
+| `click` / `fill` / `hover` / `press` / `select_option` | `loc.click` / `loc.type_text(..., clear=True)` / `loc.hover` / `loc.press` / `loc.select_option` *(or `page.*`)* |
 | `page.set_input_files("#up", files)` | `page.set_input_files("#up", files)` *(paths/bytes in SDK; base64 over REST/WS)* |
 | `page.expect_download()` | `browser.wait_for_download(filename_pattern="*.csv")` / `browser.downloads()` |
 | `page.frame_locator("iframe#pay")` | `page.frame(selector="iframe#pay")` *(same-origin, `srcdoc`, nested & cross-origin)* |
@@ -269,7 +273,7 @@ Register in any MCP client (Claude Desktop, Claude Code, Cursor):
 
 ### REST API Endpoints (`/api/v1`)
 
-Formal machine-readable schemas ship in [`docs/api/openapi.yaml`](docs/api/openapi.yaml) (OpenAPI 3.1.0, modularized with `docs/api/openapi-paths-tabs.yaml` & `docs/api/openapi-schemas*.yaml`) and [`docs/api/ws-schema.json`](docs/api/ws-schema.json) (JSON Schema Draft 2020-12). When `--api-token` is set, all `/api/v1/*` and `/ws*` routes require constant-time verified Bearer auth (`GET /health` and static `/ui` assets remain public). Every error returns `{"error":{"code":"...","message":"..."}}` with credential redaction (codes include `unauthorized`, `not_found`, `already_exists`, `capacity_exceeded`, `too_many_tabs`, `profile_in_use`, `no_page`, `element_not_found`, `frame_not_found`, `filesystem_path_forbidden`, `navigation_timeout`, `evaluate_timeout`, `wait_timeout`, `invalid_proxy`).
+Formal machine-readable schemas ship in [`docs/api/openapi.yaml`](docs/api/openapi.yaml) (OpenAPI 3.1.0 — **85 paths / 95 operations**, modularized with `docs/api/openapi-paths-tabs.yaml`, `docs/api/openapi-paths-locator.yaml`, and `docs/api/openapi-schemas*.yaml`) and [`docs/api/ws-schema.json`](docs/api/ws-schema.json) (JSON Schema Draft 2020-12 — **68 methods**, modularized with `docs/api/ws-schema-defs.json` and `docs/api/ws-schema-locator.json`). When `--api-token` is set, all `/api/v1/*` and `/ws*` routes require constant-time verified Bearer auth (`GET /health` and static `/ui` assets remain public). Every error returns `{"error":{"code":"...","message":"..."}}` with credential redaction (codes include `unauthorized`, `not_found`, `already_exists`, `capacity_exceeded`, `too_many_tabs`, `profile_in_use`, `no_page`, `element_not_found`, `frame_not_found`, `strict_mode_violation` (`409`), `stale_element` (`409`), `filesystem_path_forbidden`, `navigation_timeout`, `evaluate_timeout`, `wait_timeout`, `invalid_proxy`).
 
 | Area | Method & Path | Purpose |
 | --- | --- | --- |
@@ -279,6 +283,7 @@ Formal machine-readable schemas ship in [`docs/api/openapi.yaml`](docs/api/opena
 | Profile State | `GET\|PUT /api/v1/profiles/{id}/state` | Export or replace stored cookies, `localStorage`, and `IndexedDB`. |
 | Instances | `POST\|GET /api/v1/instances`, `GET\|DELETE /api/v1/instances/{id}` | Launch, list, inspect, and destroy isolated browser instances. |
 | Page & Frames | `GET .../frames`, `POST .../{navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files}` | Navigate, enumerate iframes, run JS/interactions (all supporting optional `frame` target), and inject base64 file uploads. |
+| Structured Eval, Extract & Locators | `POST .../{evaluate_json,extract,locator/{count,inspect,scroll_into_view,click,hover,type,press,select_option,wait_for,handle},handle/{valid,inspect,scroll_into_view,click,hover}}` *(and `/tabs/{tab_id}/...`)* | Native V8 `v8::json::stringify` evaluation, zero-eval batch structured DOM extraction, stateless chained `LocatorQuery` inspection & Σ-Λ actions, and ABA-proof `ElementHandle` operations (`409 strict_mode_violation` / `stale_element`). |
 | Multi-Tab | `GET\|POST .../tabs`, `GET\|DELETE .../tabs/{tab_id}`, `GET .../tabs/{tab_id}/frames`, `POST .../tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files}` | Open, switch, close, and control individual tabs & iframes in a shared `SharedBrowserContext`. |
 | Network, WS & Files | `GET\|PUT .../network/rules`, `GET .../network/{captured,ws/captured,stats}`, `POST .../{wait_for_response,wait_for_ws_frame,request,wait_for_download}`, `GET\|DELETE .../downloads`, `DELETE .../network/cache` | Configure HTTP/WS capture & policy rules, await responses/WS frames/downloads, read stats, and send V8-free HTTP requests. |
 | Session State | `GET .../state`, `POST .../state/save`, `POST .../state/import` | Export, persist to bound profile, or import live cookies/storage/IndexedDB. |
@@ -286,34 +291,44 @@ Formal machine-readable schemas ship in [`docs/api/openapi.yaml`](docs/api/opena
 
 ### WebSocket RPC (`/ws` & `/ws/instances/{id}`)
 
-Frames use `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}` (or `"ok":false,"error":{...}`); formally defined in [`docs/api/ws-schema.json`](docs/api/ws-schema.json). Connecting to `/ws/instances/{id}` binds `instance_id` automatically.
+Frames use `{"id":"req-1","method":"...","params":{...}}` → `{"id":"req-1","ok":true,"result":{...}}` (or `"ok":false,"error":{...}`); formally defined in [`docs/api/ws-schema.json`](docs/api/ws-schema.json) (**68 methods**). Connecting to `/ws/instances/{id}` binds `instance_id` automatically.
 
 | Namespace | Methods |
 | --- | --- |
 | System | `ping` |
 | Instances | `instance.create`, `instance.list`, `instance.info`, `instance.destroy` |
 | Active Page | `page.{navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files,frames}` |
+| Structured Eval, Extract, Locators & Handles | `evaluate_json`, `extract`, `locator_{count,inspect,scroll_into_view,click,hover,type,press,select_option,wait_for,resolve_handle}`, `handle_{is_valid,inspect,scroll_into_view,click,hover}` *(each accepts optional `tab_id`)* |
 | Tabs | `tab.{list,create,info,activate,close,navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files,frames}` |
 | State & Downloads | `state.{export,save,import}`, `downloads.{list,clear,wait}` |
 | Network & HTTP | `network.{set_rules,get_rules,captured,wait_for_response,ws_captured,wait_for_ws_frame,stats,clear_cache}`, `http.request` |
 | Debug (`--features debug`) | `debug.diagnostics`, `tab.diagnostics` |
 
-### MCP Tools (`chromia-mcp`)
+### MCP Tools (`chromia-mcp` — 16 Tools)
 
 | Tool | Required Args | Key Optional Args | Summary |
 | --- | --- | --- | --- |
 | `fetch_page` | `url` | `profile`, `format` (`text` \| `html`) | Render URL and return visible text or HTML plus `ChallengeVerdict`. |
-| `evaluate` | `js` | `url`, `profile`, `await_promise`, `timeout_ms` | Evaluate JS in the active page (optionally navigating first and awaiting Promises). |
+| `evaluate` | `js` | `url`, `profile`, `await_promise`, `timeout_ms`, `frame` | Evaluate JS in the active page or iframe (optionally navigating first and awaiting Promises). |
+| `evaluate_json` | `script` | `url`, `profile`, `await_promise`, `timeout_ms`, `frame` | Native V8 C++ `v8::json::stringify` evaluation returning structured JSON (immune to tampered `window.JSON.stringify`). |
+| `extract` | `fields` | `url`, `profile`, `base_selector`, `offset`, `limit`, `frame` | Single-shot zero-eval batch structured DOM extraction with nested objects/lists, attributes, and pagination. |
+| `locator_query` | `query`, `op` | `url`, `profile`, `attribute`, `frame` | Run `count`, `inspect`, `text`, `attribute`, `bounding_box`, `is_visible`, or `resolve_handle` on a flat or chained `LocatorQuery` (supports `strict` mode). |
+| `locator_action` | `query`, `action` | `url`, `profile`, `frame`, action params (`button`, `click_count`, `text`, `clear`, `press_enter`, `wpm`, `key`, `modifiers`, `repeat`, `values`, `labels`, `indices`, `state`, `humanize`, `timeout_ms`) | Execute native Σ-Λ `click`, `hover`, `type`, `press`, `select_option`, `scroll_into_view`, or `wait_for` on a locator. |
+| `handle_op` | `handle`, `op` | `button`, `click_count`, `humanize`, `timeout_ms` | Validate (`is_valid`), `inspect`, `scroll_into_view`, `click`, or `hover` an ABA-proof `ElementHandle` (surfaces `stale_element` cleanly). |
+| `list_frames` | *(none)* | `url`, `profile` | Enumerate all active iframes (same-origin, `srcdoc`, nested, cross-origin) with deterministic `frame_id`s. |
 | `check_protection` | `url` | `profile` | Report `verdict`, `is_challenge`, `rendered_bytes`, and `title`. |
-| `click` | `selector` | `url`, `profile`, `button`, `click_count`, `humanize`, `timeout_ms` | Click element with native Σ-Λ mouse motion (`isTrusted === true`). |
-| `type` | `selector`, `text` | `url`, `profile`, `clear`, `press_enter`, `humanize`, `wpm`, `timeout_ms` | Type text with native keystroke timings (`≤ 64 KiB`). |
-| `scroll` | *(none)* | `url`, `profile`, `selector`, `delta_x`, `delta_y`, `to_top`, `to_bottom`, `humanize` | Scroll window or container with inertia-curved wheel/scroll events. |
-| `wait_for` | *(at least one condition)* | `url`, `profile`, `selector`, `function`, `network_idle_ms`, `network_idle_max_inflight`, `timeout_ms` | Wait for DOM selector, JS predicate, and/or network idle. |
+| `click` | `selector` | `url`, `profile`, `button`, `click_count`, `humanize`, `timeout_ms`, `frame` | Click element with native Σ-Λ mouse motion (`isTrusted === true`). |
+| `type` | `selector`, `text` | `url`, `profile`, `clear`, `press_enter`, `humanize`, `wpm`, `timeout_ms`, `frame` | Type text with native keystroke timings (`≤ 64 KiB`). |
+| `scroll` | *(none)* | `url`, `profile`, `selector`, `delta_x`, `delta_y`, `to_top`, `to_bottom`, `humanize`, `frame` | Scroll window or container with inertia-curved wheel/scroll events. |
+| `wait_for` | *(at least one condition)* | `url`, `profile`, `selector`, `function`, `network_idle_ms`, `network_idle_max_inflight`, `timeout_ms`, `frame` | Wait for DOM selector, JS predicate, and/or network idle. |
+| `hover` | `selector` | `url`, `profile`, `humanize`, `timeout_ms`, `frame` | Move pointer over element with Σ-Λ motion and update live CSS `:hover` state. |
+| `press` | `key` | `url`, `profile`, `selector`, `modifiers`, `repeat`, `humanize`, `timeout_ms`, `frame` | Press a DOM key or shortcut chord (e.g. `Control+A`, `Enter`) with trusted `KeyboardEvent`s. |
+| `select_option` | `selector` | `url`, `profile`, `values`, `labels`, `indices`, `timeout_ms`, `frame` | Select `<option>`(s) inside a `<select>` by value, visible label, or index. |
 
 ### Python & Node.js SDK Surface
 
-- **Python (`chromia`)**: Sync facades `Browser`, `Tab`, `TabInfo`, `Page`, `Frame`, `FrameInfo`, `Profile`, `Verdict`, async wrappers `AsyncBrowser`, `AsyncTab`, `AsyncPage`, `AsyncFrame`, and ergonomic sugar `eval_json(...)`, `CaptureSession` (`with browser.capture(...)`), and `WsCaptureSession` (`with browser.capture_ws(...)`). Typed exceptions: `ChromiaError` (`NavigationTimeoutError`, `EvaluateTimeoutError`, `WaitTimeoutError`, `ElementNotFoundError`, `FrameNotFoundError`, `TabNotFoundError`).
-- **Node.js (`chromia-browser`)**: Native `napi-rs` addon in `crates/chromia_node` / `node/` exposing async `Browser`, `Tab`, `Page`, `Frame`, `evalJson`, `withCapture`, `withWsCapture`, `setInputFiles`, `downloads`, and full TypeScript definitions (`node/index.d.ts`, CJS + ESM).
+- **Python (`chromia`)**: Sync facades `Browser`, `Tab`, `TabInfo`, `Page`, `Frame`, `FrameInfo`, `Locator`, `ElementHandle`, `Profile`, `Verdict`, async wrappers `AsyncBrowser`, `AsyncTab`, `AsyncPage`, `AsyncFrame`, `AsyncLocator`, `AsyncElementHandle`, native V8 `evaluate_json(...)` / `eval_json(...)`, batch `extract(...)`, and scoped `CaptureSession` (`with browser.capture(...)`) / `WsCaptureSession` (`with browser.capture_ws(...)`). Typed exceptions: `ChromiaError` (`NavigationTimeoutError`, `EvaluateTimeoutError`, `WaitTimeoutError`, `ElementNotFoundError`, `FrameNotFoundError`, `TabNotFoundError`, `StrictModeError`, `StaleElementError`).
+- **Node.js (`chromia-browser`)**: Native `napi-rs` addon in `crates/chromia_node` / `node/` exposing async `Browser`, `Tab`, `Page`, `Frame`, fluent `Locator`, ABA-proof `ElementHandle`, native V8 `evaluateJson` / `evalJson`, batch `extract`, `withCapture`, `withWsCapture`, `setInputFiles`, `downloads`, typed `ChromiaError` codes (including `ERR_CHROMIA_STRICT_MODE_VIOLATION` & `ERR_CHROMIA_STALE_ELEMENT`), and full TypeScript definitions (`node/index.d.ts` & `node/locator.d.ts`, CJS + ESM).
 
 ## Build Prerequisites & Testing
 

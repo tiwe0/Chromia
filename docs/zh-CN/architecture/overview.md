@@ -1,4 +1,4 @@
-# Chromia 架构设计（`0.2.1`）
+# Chromia 架构设计（`0.2.2`）
 
 > **语言**：[English](../../architecture/overview.md) | 简体中文
 
@@ -6,7 +6,7 @@ Chromia 是基于 **Rust 2024 Edition**（MSRV `1.91`）从零构建的无头浏
 
 - **代码仓库**：`https://github.com/tiwe0/Chromia`
 - **许可证**：**MITNC-1.1**（`LicenseRef-MITNC-1.1`，见根目录 [`LICENSE`](../../../LICENSE)）；上游 `browser_oxide` 的 MIT / Apache-2.0 声明完整保留在 [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)。所有第三方依赖均保持宽松许可（由 [`deny.toml`](../../../deny.toml) 强制校验）。
-- **发行包**：Rust 引擎 crate `chromia`、REST/WS 控制面服务 `chromia-server`、MCP 服务 `chromia-mcp`、Python SDK（`pip install chromia`，PyPI `0.2.1`）以及 Node.js N-API SDK（`npm install chromia-browser`，npm `0.2.1`）。
+- **发行包**：Rust 引擎 crate `chromia`、REST/WS 控制面服务 `chromia-server`、MCP 服务 `chromia-mcp`、Python SDK（`pip install chromia`，PyPI `0.2.2`）以及 Node.js N-API SDK（`npm install chromia-browser`，npm `0.2.2`）。
 
 Chromia 通过自研 TLS + 指纹 + V8 引擎原生渲染受现代反爬系统保护的页面，代码库中**不包含任何针对特定反爬厂商的绕过代码**（实测通过率与 Kasada 等已知差距见 [`SCOPE.md`](../../../SCOPE.md) 与 [`reference/benchmark.md`](../reference/benchmark.md)）。
 
@@ -33,7 +33,9 @@ Chromia/
 │   │   └── src/
 │   │       ├── page.rs            # Page 生命周期与导航入口
 │   │       ├── page_spa.rs        # SpaWaitOptions、V8DeadlineWatcher、V8ActionGuard
-│   │       ├── page_eval.rs       # 支持 Promise 等待的 JS 求值（v8::Private 槽）
+│   │       ├── page_eval.rs       # 支持 Promise 等待与原生 V8 JSON 序列化的 JS 求值（v8::Private）
+│   │       ├── page_locator/      # 无状态 Locator、防 ABA ElementHandle 与 Σ-Λ 交互
+│   │       ├── page_extract/      # 零 eval 单次批量结构化 DOM 提取
 │   │       ├── page_interact*.rs  # Σ-Λ 拟人交互：click/type/scroll/wait_for/hover/press/select_option
 │   │       ├── page_files.rs      # 原生 <input type="file"> FileList 注入
 │   │       ├── page_frames*.rs    # 统一同源与跨源 iframe 定位与操作
@@ -55,15 +57,15 @@ Chromia/
 │   │       ├── protocol/          # CDP 协议适配器
 │   │       └── pool.rs            # 单线程预热 PagePool（`reset_for_reuse`）
 │   ├── chromia_server/            # HTTP REST + WebSocket JSON-RPC 控制面服务（`chromia-server`）
-│   ├── chromia_mcp/               # Model Context Protocol 服务（`chromia-mcp`，11 个工具）
+│   ├── chromia_mcp/               # Model Context Protocol 服务（`chromia-mcp`，16 个工具）
 │   ├── chromia_py/                # 独立 PyO3 abi3-py38 原生扩展工作区
 │   └── chromia_node/              # 独立 napi-rs 原生插件工作区
-├── python/                        # 纯 Python 包（`chromia` 0.2.1）：同步/异步/语法糖/Scrapy
-├── node/                          # Node.js/TypeScript 包（`chromia-browser` 0.2.1）与 npm/
+├── python/                        # 纯 Python 包（`chromia` 0.2.2）：同步/异步/定位器/语法糖/Scrapy
+├── node/                          # Node.js/TypeScript 包（`chromia-browser` 0.2.2）与 npm/
 └── docs/
-    ├── openapi.yaml               # 正式 OpenAPI 3.1.0 规范（含拆分的外部 $ref 文件）
-    ├── ws-schema.json             # 正式 WebSocket JSON-RPC Draft 2020-12 Schema（含 defs）
-    └── *.md, guides/*.md, zh-CN/  # 中英双语子系统文档与指南
+    ├── api/openapi.yaml           # 正式 OpenAPI 3.1.0 规范（85 条路径 / 95 个操作）
+    ├── api/ws-schema.json         # 正式 WebSocket JSON-RPC Draft 2020-12 Schema（68 个方法）
+    └── getting-started/, guides/, architecture/, reference/, zh-CN/
 ```
 
 `crates/chromia_py` 与 `crates/chromia_node` 作为独立工作区被根 `Cargo.toml` 排除，因为它们将 V8 编译为独立的 `cdylib` 产物（在 macOS、Windows 与 Linux `x86_64`/`aarch64` 上均直接链接预编译 V8 158），并由各自独立的 CI/发布工作流构建。
@@ -95,7 +97,7 @@ Chromia/
 
 ## 外部依赖清单（`crates/chromia/Cargo.toml`）
 
-下表每一项均直接核对自 `crates/chromia/Cargo.toml`（`0.2.1`）：
+下表每一项均直接核对自 `crates/chromia/Cargo.toml`（`0.2.2`）：
 
 | Crate | 版本 | 许可证 | 职责 |
 |---|---:|---|---|

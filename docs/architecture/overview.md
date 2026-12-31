@@ -1,4 +1,4 @@
-# Chromia Architecture (`0.2.1`)
+# Chromia Architecture (`0.2.2`)
 
 > **Language**: English | [简体中文](../zh-CN/architecture/overview.md)
 
@@ -6,7 +6,7 @@ Chromia is a from-scratch headless browser engine written in **Rust 2024 Edition
 
 - **Repository**: `https://github.com/tiwe0/Chromia`
 - **License**: **MITNC-1.1** (`LicenseRef-MITNC-1.1`, root [`LICENSE`](../../LICENSE)); upstream `browser_oxide` MIT / Apache-2.0 notices are preserved verbatim in [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md). Third-party dependencies remain strictly permissive (mechanically enforced by [`deny.toml`](../../deny.toml)).
-- **Packages**: Rust engine `chromia`, REST/WS control plane `chromia-server`, MCP server `chromia-mcp`, Python SDK (`pip install chromia`, PyPI `0.2.1`), and Node.js N-API SDK (`npm install chromia-browser`, npm `0.2.1`).
+- **Packages**: Rust engine `chromia`, REST/WS control plane `chromia-server`, MCP server `chromia-mcp`, Python SDK (`pip install chromia`, PyPI `0.2.2`), and Node.js N-API SDK (`npm install chromia-browser`, npm `0.2.2`).
 
 Chromia renders through modern anti-bot stacks from a clean-room TLS + fingerprint + V8 engine with **no per-vendor bypass code** in the tree (see [`SCOPE.md`](../../SCOPE.md) and [`reference/benchmark.md`](../reference/benchmark.md) for measured corpus pass rates and standing gaps such as Kasada).
 
@@ -33,7 +33,9 @@ Chromia/
 │   │   └── src/
 │   │       ├── page.rs            # Page lifecycle & navigation entrypoints
 │   │       ├── page_spa.rs        # SpaWaitOptions, V8DeadlineWatcher, V8ActionGuard
-│   │       ├── page_eval.rs       # Promise-awaiting JS evaluation (v8::Private slot)
+│   │       ├── page_eval.rs       # Promise-awaiting JS & native V8 JSON evaluation (v8::Private)
+│   │       ├── page_locator/      # Stateless Locator, ABA-proof ElementHandle & Σ-Λ actions
+│   │       ├── page_extract/      # Zero-eval single-shot batch structured DOM extraction
 │   │       ├── page_interact*.rs  # Σ-Λ click/type/scroll/wait_for/hover/press/select_option
 │   │       ├── page_files.rs      # Native <input type="file"> FileList injection
 │   │       ├── page_frames*.rs    # Unified same-origin & cross-origin iframe targeting
@@ -55,15 +57,15 @@ Chromia/
 │   │       ├── protocol/          # CDP protocol adapter
 │   │       └── pool.rs            # Warm single-thread PagePool (`reset_for_reuse`)
 │   ├── chromia_server/            # HTTP REST + WebSocket JSON-RPC control plane (`chromia-server`)
-│   ├── chromia_mcp/               # Model Context Protocol server (`chromia-mcp`, 11 tools)
+│   ├── chromia_mcp/               # Model Context Protocol server (`chromia-mcp`, 16 tools)
 │   ├── chromia_py/                # Standalone PyO3 abi3-py38 native extension workspace
 │   └── chromia_node/              # Standalone napi-rs native addon workspace
-├── python/                        # Pure-Python package (`chromia` 0.2.1): sync/async/sugar/Scrapy
-├── node/                          # Node.js/TypeScript package (`chromia-browser` 0.2.1) + npm/
+├── python/                        # Pure-Python package (`chromia` 0.2.2): sync/async/locator/sugar/Scrapy
+├── node/                          # Node.js/TypeScript package (`chromia-browser` 0.2.2) + npm/
 └── docs/
-    ├── openapi.yaml               # Formal OpenAPI 3.1.0 spec (+ paths/schemas external $refs)
-    ├── ws-schema.json             # Formal WebSocket JSON-RPC Draft 2020-12 schema (+ defs)
-    └── *.md, guides/*.md          # Subsystem references & guides
+    ├── api/openapi.yaml           # Formal OpenAPI 3.1.0 spec (85 paths / 95 operations)
+    ├── api/ws-schema.json         # Formal WebSocket JSON-RPC Draft 2020-12 schema (68 methods)
+    └── getting-started/, guides/, architecture/, reference/, zh-CN/
 ```
 
 `crates/chromia_py` and `crates/chromia_node` are excluded from the root Cargo workspace because they compile V8 into standalone `cdylib` artifacts (linking prebuilt V8 158 across macOS, Windows, and Linux `x86_64`/`aarch64`) on their own CI/release workflows.
@@ -95,7 +97,7 @@ Chromia/
 
 ## External Dependencies (`crates/chromia/Cargo.toml`)
 
-Every crate below is verified directly against `crates/chromia/Cargo.toml` (`0.2.1`):
+Every crate below is verified directly against `crates/chromia/Cargo.toml` (`0.2.2`):
 
 | Crate | Version | License | Role |
 |---|---:|---|---|

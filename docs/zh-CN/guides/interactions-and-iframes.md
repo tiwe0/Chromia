@@ -71,13 +71,48 @@ Chromia 底层同时运行两套 `iframe` 执行模型，并由同一套定位 A
 
 ### 框架内全量动作对等
 
-全部 DOM、求值与交互操作均支持在目标 `iframe` 内直接执行：
-- **支持动作**：`evaluate`、`eval_json`/`evalJson`、`query_text`/`queryText`、`queryHtml`（Node）、`click`、`type_text`/`type`、`scroll`、`wait_for`、`hover`、`press`、`select_option` 与 `set_input_files`。
-- **Rust**：`mgr.list_frames(id)` 以及 `mgr.frame_*` / `mgr.tab_frame_*`（如 `frame_click(id, FrameTarget::by_name("pay"), ClickOptions::new("#ok"))`）。
-- **Python**：`f = page.frame(name="pay")` → `f.hover(...)`、`f.eval_json(...)`、`f.set_input_files(...)`（异步为 `af = await page.frame(...)` 返回 `AsyncFrame`）。
-- **Node.js**：`const f = page.frame({ selectorChain: ['iframe#a', 'iframe#b'] })` → `await f.click('#ok')`、`await f.evalJson(...)`。
-- **REST 与 WebSocket**：`GET .../frames`、`GET .../tabs/{tab_id}/frames`、WS `page.frames` / `tab.frames`，且全部 10 组页面与标签页动作/求值/查询路由与 WS 方法均支持可选 `"frame": { ... }` 字段。
-- **MCP**：`list_frames` 工具，以及在 `evaluate`、`click`、`type`、`scroll`、`wait_for`、`hover`、`press`、`select_option` 上支持可选 `frame` 参数。
+全部 DOM、结构化求值、批量提取、定位器与交互操作均支持在目标 `iframe` 内直接执行：
+- **支持操作**：`evaluate`、`evaluate_json` / `eval_json` / `evalJson`、`extract`、`locator_*`（`count`、`inspect`、`text`、`get_attribute`、`bounding_box`、`is_visible`、`scroll_into_view`、`click`、`hover`、`type`、`press`、`select_option`、`wait_for`、`resolve_handle`）、`handle_*`、`query_text`/`queryText`、`queryHtml`（Node）、`click`、`type_text`/`type`、`scroll`、`wait_for`、`hover`、`press`、`select_option` 与 `set_input_files`。
+- **Rust**：`mgr.list_frames(id)`、`mgr.frame_*` / `mgr.tab_frame_*`（如 `frame_click(id, FrameTarget::by_name("pay"), ClickOptions::new("#ok"))`）、`evaluate_json_in_frame`、`LocatorQuery::in_frame(...)` 以及 `ExtractSpec { frame: Some(...), .. }`。
+- **Python**：`f = page.frame(name="pay")` → `f.eval_json(...)`、`f.locator("button.pay").click()`、`f.extract(...)`、`f.hover(...)`、`f.set_input_files(...)`（异步为 `af = await page.frame(...)` 返回 `AsyncFrame`）。
+- **Node.js**：`const f = page.frame({ selectorChain: ['iframe#a', 'iframe#b'] })` → `await f.evalJson(...)`、`await f.locator('button.pay').click()`、`await f.extract(...)`。
+- **REST 与 WebSocket**：`GET .../frames`、`GET .../tabs/{tab_id}/frames`、WS `page.frames` / `tab.frames`，且页面、标签页、`evaluate_json`、`extract`、`locator/*` 与 `handle/*` 路由和 WS 方法均支持可选 `"frame": { ... }` 字段。
+- **MCP**：`list_frames` 工具，以及在 `evaluate`、`evaluate_json`、`extract`、`locator_query`、`locator_action`、`click`、`type`、`scroll`、`wait_for`、`hover`、`press`、`select_option` 上支持可选 `frame` 参数。
+
+## 4. 原生 V8 `evaluate_json`
+
+`Page::evaluate_json_with_options()` 与 `Page::evaluate_json_in_frame()` 直接在 V8 C++ 层调用 `v8::json::stringify` 序列化脚本结果，**零** JS IIFE 字符串包装、**零** `globalThis` 非标准属性：
+
+- **防篡改**：完全绕过页面侧对 `window.JSON.stringify` 的猴子补丁或反爬 getter 陷阱。
+- **一致语义**：顶层 `undefined`、函数与 Symbol 映射为 JSON `null`（Python 为 `None`、JS 为 `null`）；`BigInt`、循环引用或脚本抛出异常则返回类型化错误。对象字面量请使用括号包裹（如 `"({ title: document.title })"`）。
+- **异步与跨帧对等**：支持 `await_promise` 与 `timeout_ms`（`V8DeadlineWatcher` / `evaluate_timeout`），并原生支持主文档及同源/跨域 `<iframe>`。Python 的 `eval_json` 与 Node.js 的 `evalJson` 均直接路由到原生 `evaluate_json`。
+
+## 5. Playwright 风格无状态 `Locator` 与防 ABA `ElementHandle`
+
+### 无状态 `Locator`（`LocatorQuery`）
+
+`Locator` 是不可变、可链式组合的查询描述符（最多 `16` 步），每次调用都在实时 DOM/CSSOM 上原生重解析（零 JS `eval`）：
+
+- **链式作用域与过滤**：`.locator(sub)` 在上级每个匹配元素内部向下限定作用域；`.nth(i)` 支持负下标（`-1` 表示最后一个，提供 `.first` / `.last`）；`.filter(has_text=..., visible_only=True)` 按可见文本与计算样式可见性过滤（综合 `display`、`visibility`、`opacity`、`hidden`、跨 `ShadowRoot.host` 祖先链与正面积包围盒）。
+- **严格模式（`strict`）**：开启 `.strict(True)` 后强制单元素匹配语义；命中超过 1 个元素时返回 `LocatorError::StrictModeViolation` → HTTP `409`（`strict_mode_violation`）、Python `StrictModeError`、Node.js `ERR_CHROMIA_STRICT_MODE_VIOLATION` 或 MCP `strict_mode_violation`。
+- **检查与原生 Σ-Λ 交互**：
+  - 读取/检视：`count`、`inspect`（`ElementInfo`：含 `tag_name`、`text`、`raw_text`、`html`、`outer_html`、`value`、`attributes`、`visible`、`attached`、`enabled`、`checked`、`bounding_box`）、`text`、`get_attribute`、`bounding_box`、`is_visible`、`scroll_into_view`。
+  - 原生 Σ-Λ 动作：`click`、`hover`、`type_text`/`type`、`press`、`select_option` 以及 `wait_for(state="attached"|"detached"|"visible"|"hidden")`。
+
+### 短生命周期防 ABA / 防导航陈旧的 `ElementHandle`
+
+调用 `resolve_handle` / `element_handle()` / `elementHandle()` 可将单个已解析元素固定为短生命周期 `ElementHandle`（`{ id, node_id, doc_epoch, frame? }`），底层完全基于 V8 私有槽（`v8::Private` + 有界 `v8::Map`，零 `v8::Global`、零 JS 可见属性）：
+
+- **4 项存活不变量校验**：同时核验文档纪元 `doc_epoch`（捕获导航、刷新与 DOM 替换）、缓存包装器一致性、防 ABA 句柄 ID 与标签名（捕获 DOM Arena `free_list` 节点复用）以及 `isConnected`。
+- **支持操作**：`is_valid`（安全返回 `false` 而不抛错）、`inspect`、`scroll_into_view`、`click`、`hover`（Python/Node 另提供便捷方法 `text`、`get_attribute`、`bounding_box`、`is_visible`）。对已卸载、替换或跨导航失效的句柄执行操作将返回 `LocatorError::StaleElement` → HTTP `409`（`stale_element`）、Python `StaleElementError`、Node.js `ERR_CHROMIA_STALE_ELEMENT` 或 MCP `stale_element`。
+
+## 6. 单次零 `eval` 批量结构化提取（`extract`）
+
+`Page::extract(&ExtractSpec)` 在单次原生 Rust/V8 遍历中直接提取单对象或多卡片数组——**零** JS `eval`、**零**多轮选择器往返、**零**全局泄漏：
+
+- **顶层规格**：`base_selector?`（指定时在 `items` 中返回卡片对象数组；省略时以文档根为作用域返回单个对象）、`offset`（默认 `0`）、`limit?`、`frame?` 与 `fields`。
+- **13 种 `ExtractFieldKind`**：`text`（默认，可见文本并跳过 `<script>`/`<style>`/`<noscript>`/`<template>` 与隐藏节点）、`raw_text`、`html`、`outer_html`、`attr`（需指定 `attribute`）、`attrs`、`value`、`exists`、`count`、`visible`、`bounding_box`、`nested`（上下文嵌套子对象）以及 `list`（上下文嵌套对象数组）。标量类型同时支持 `all: true` 与 `limit`。
+- **硬性安全上限**：执行前预先校验 `MAX_EXTRACT_DEPTH = 8`、`MAX_EXTRACT_FIELDS = 128` 与 `MAX_EXTRACT_ITEMS = 10,000`，并结合 `10 s` `V8ActionGuard` 截止时间与逐项 `HandleScope` 回收。返回 `{ items, matched_count, returned_count, truncated }`。
 
 ## 相关文档
 

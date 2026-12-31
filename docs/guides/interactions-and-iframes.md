@@ -98,21 +98,113 @@ If no active iframe matches, Chromia returns `HostError::FrameNotFound` → HTTP
 
 ### Full Action Parity Inside Frames
 
-Every DOM/eval/interaction operation supports targeting a frame:
-- **Actions supported**: `evaluate`, `eval_json`/`evalJson`, `query_text`/`queryText`,
-  `queryHtml` (Node), `click`, `type_text`/`type`, `scroll`, `wait_for`,
-  `hover`, `press`, `select_option`, and `set_input_files`.
-- **Rust**: `mgr.list_frames(id)` and `mgr.frame_*` / `mgr.tab_frame_*` (e.g.,
-  `frame_click(id, FrameTarget::by_name("pay"), ClickOptions::new("#ok"))`).
-- **Python**: `f = page.frame(name="pay")` → `f.hover(...)`, `f.eval_json(...)`,
+Every DOM, structured-evaluation, extraction, locator, and interaction
+operation supports targeting a frame:
+- **Operations supported**: `evaluate`, `evaluate_json` / `eval_json` / `evalJson`,
+  `extract`, `locator_*` (`count`, `inspect`, `text`, `get_attribute`,
+  `bounding_box`, `is_visible`, `scroll_into_view`, `click`, `hover`, `type`,
+  `press`, `select_option`, `wait_for`, `resolve_handle`), `handle_*`,
+  `query_text`/`queryText`, `queryHtml` (Node), `click`, `type_text`/`type`,
+  `scroll`, `wait_for`, `hover`, `press`, `select_option`, and
+  `set_input_files`.
+- **Rust**: `mgr.list_frames(id)`, `mgr.frame_*` / `mgr.tab_frame_*` (e.g.,
+  `frame_click(id, FrameTarget::by_name("pay"), ClickOptions::new("#ok"))`),
+  `evaluate_json_in_frame`, `LocatorQuery::in_frame(...)`, and
+  `ExtractSpec { frame: Some(...), .. }`.
+- **Python**: `f = page.frame(name="pay")` → `f.eval_json(...)`,
+  `f.locator("button.pay").click()`, `f.extract(...)`, `f.hover(...)`,
   `f.set_input_files(...)` (and `af = await page.frame(...)` for `AsyncFrame`).
 - **Node.js**: `const f = page.frame({ selectorChain: ['iframe#a', 'iframe#b'] })`
-  → `await f.click('#ok')`, `await f.evalJson(...)`.
+  → `await f.evalJson(...)`, `await f.locator('button.pay').click()`,
+  `await f.extract(...)`.
 - **REST & WebSocket**: `GET .../frames`, `GET .../tabs/{tab_id}/frames`, WS
-  `page.frames` / `tab.frames`, plus optional `"frame": { ... }` on all 10 page
-  and tab action/eval/query routes and WS methods.
+  `page.frames` / `tab.frames`, plus optional `"frame": { ... }` across page,
+  tab, `evaluate_json`, `extract`, `locator/*`, and `handle/*` routes and WS
+  methods.
 - **MCP**: `list_frames` tool plus optional `frame` object on `evaluate`,
-  `click`, `type`, `scroll`, `wait_for`, `hover`, `press`, and `select_option`.
+  `evaluate_json`, `extract`, `locator_query`, `locator_action`, `click`,
+  `type`, `scroll`, `wait_for`, `hover`, `press`, and `select_option`.
+
+## 4. Native V8 `evaluate_json`
+
+`Page::evaluate_json_with_options()` and `Page::evaluate_json_in_frame()`
+serialize JavaScript completion values natively inside V8 C++ using
+`v8::json::stringify` — with **zero** JS IIFE string wrappers and **zero**
+non-standard globals on `globalThis`:
+
+- **Tamper-Proof**: Completely bypasses page-side `window.JSON.stringify`
+  monkey-patching or anti-bot getters on `JSON`.
+- **Predictable Semantics**: Top-level `undefined`, functions, and symbols map
+  to JSON `null` (`None` in Python / `null` in JS); `BigInt`, circular
+  references, and thrown exceptions return a typed error. Wrap object literals
+  in parentheses (`"({ title: document.title })"`).
+- **Async & Frame Parity**: Supports `await_promise` + `timeout_ms`
+  (`V8DeadlineWatcher` / `evaluate_timeout`) and seamless main-frame or
+  same-origin/cross-origin `<iframe>` execution. Both Python `eval_json` and
+  Node.js `evalJson` route directly to native `evaluate_json`.
+
+## 5. Playwright-Style Stateless `Locator` & ABA-Proof `ElementHandle`
+
+### Stateless `Locator` (`LocatorQuery`)
+
+A `Locator` is an immutable, chainable query (`max 16 steps`) re-resolved
+natively against the live DOM/CSSOM on every call (zero JS `eval`):
+
+- **Chaining & Filtering**: `.locator(sub)` scopes descendants inside each
+  parent match; `.nth(i)` supports negative indexing (`-1` = last, `.first` /
+  `.last`); `.filter(has_text=..., visible_only=True)` narrows matches by
+  visible text and computed visibility (`display`, `visibility`, `opacity`,
+  `hidden`, ancestor chains across `ShadowRoot.host`, and positive bounding box).
+- **Strict Mode**: `.strict(True)` enforces Playwright-style single-match
+  semantics, returning `LocatorError::StrictModeViolation` → HTTP `409`
+  (`strict_mode_violation`), Python `StrictModeError`, Node.js
+  `ERR_CHROMIA_STRICT_MODE_VIOLATION`, or MCP `strict_mode_violation` if more
+  than one element matches.
+- **Inspection & Actions**:
+  - Read/inspect: `count`, `inspect` (`ElementInfo`: `tag_name`, `text`,
+    `raw_text`, `html`, `outer_html`, `value`, `attributes`, `visible`,
+    `attached`, `enabled`, `checked`, `bounding_box`), `text`, `get_attribute`,
+    `bounding_box`, `is_visible`, `scroll_into_view`.
+  - Native Σ-Λ actions: `click`, `hover`, `type_text`/`type`, `press`,
+    `select_option`, and `wait_for(state="attached"|"detached"|"visible"|"hidden")`.
+
+### Short-Lived ABA-Proof & Navigation-Proof `ElementHandle`
+
+Calling `resolve_handle` / `element_handle()` / `elementHandle()` pins a single
+resolved element into a short-lived `ElementHandle` (`{ id, node_id, doc_epoch,
+frame? }`) backed purely by private V8 identity slots (`v8::Private` + bounded
+`v8::Map`, zero `v8::Global`, zero JS-visible properties):
+
+- **4-Invariant Liveness**: Validates document epoch (detects navigation,
+  reload, and DOM replacement), cached wrapper identity, ABA handle ID & tag
+  name (detects arena `free_list` reuse), and `isConnected`.
+- **Operations**: `is_valid` (returns `false` safely without throwing),
+  `inspect`, `scroll_into_view`, `click`, and `hover` (plus Python/Node
+  convenience getters `text`, `get_attribute`, `bounding_box`, `is_visible`).
+  Operating on a detached, replaced, or navigated handle returns
+  `LocatorError::StaleElement` → HTTP `409` (`stale_element`), Python
+  `StaleElementError`, Node.js `ERR_CHROMIA_STALE_ELEMENT`, or MCP
+  `stale_element`.
+
+## 6. Single-Shot Zero-Eval Batch Extraction (`extract`)
+
+`Page::extract(&ExtractSpec)` extracts structured JSON objects or multi-card
+arrays in a single native Rust/V8 pass — **zero** JS `eval`, **zero** round-trip
+selector loops, and **zero** leaked globals:
+
+- **Top-Level Spec**: `base_selector?` (when set, returns an array of card
+  objects in `items`; when omitted, returns a single object at document root),
+  `offset` (default `0`), `limit?`, `frame?`, and `fields`.
+- **13 `ExtractFieldKind` Variants**: `text` (default, visible text stripping
+  `<script>`/`<style>`/`<noscript>`/`<template>`/hidden), `raw_text`, `html`,
+  `outer_html`, `attr` (requires `attribute`), `attrs`, `value`, `exists`,
+  `count`, `visible`, `bounding_box`, `nested` (scoped child object), and
+  `list` (scoped child object array). Scalar kinds also accept `all: true` +
+  `limit`.
+- **Hard Safety Caps**: Upfront validation enforces `MAX_EXTRACT_DEPTH = 8`,
+  `MAX_EXTRACT_FIELDS = 128`, and `MAX_EXTRACT_ITEMS = 10,000`, plus a `10 s`
+  `V8ActionGuard` deadline and per-item `HandleScope` cleanup. Output returns
+  `{ items, matched_count, returned_count, truncated }`.
 
 ## See Also
 

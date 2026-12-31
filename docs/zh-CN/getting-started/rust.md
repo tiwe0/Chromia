@@ -2,7 +2,7 @@
 
 > **语言**：[English](../../getting-started/rust.md) | 简体中文
 
-**Chromia**（`v0.2.1`）是一款使用 Rust（2024 edition，MSRV 1.91）从零构建的隐匿无头浏览器引擎：内置真实 HTML5/CSS/DOM/布局管线、V8 158.1.0（`deno_core 0.415`）100% 原生 Rust/V8 WebIDL（`crates/chromia/src/` 下 `0` 个 JS 补丁文件）、BoringSSL（`boring2 4.15`）TLS/HTTP2 线级仿真、多标签页 `SharedBrowserContext`、原生 Σ-Λ 拟人交互以及纯 Rust HTTP/WebSocket/下载捕获——底层无需 Chromium，也不依赖 CDP 驱动。
+**Chromia**（`v0.2.2`）是一款使用 Rust（2024 edition，MSRV 1.91）从零构建的隐匿无头浏览器引擎：内置真实 HTML5/CSS/DOM/布局管线、V8 158.1.0（`deno_core 0.415`）100% 原生 Rust/V8 WebIDL（`crates/chromia/src/` 下 `0` 个 JS 补丁文件）、BoringSSL（`boring2 4.15`）TLS/HTTP2 线级仿真、多标签页 `SharedBrowserContext`、原生 Σ-Λ 拟人交互以及纯 Rust HTTP/WebSocket/下载捕获——底层无需 Chromium，也不依赖 CDP 驱动。
 
 ## 1. 添加依赖
 
@@ -79,6 +79,9 @@ cargo run --release -p chromia --example getting_started -- https://example.com
 | `page.url()` / `page.title()` / `page.content()` / `page.text_content()` | 获取当前 URL、`document.title`、`outerHTML` 与已剔除脚本/样式的可见文本。 |
 | `page.text_of(selector)` / `page.has_element(selector)` | CSS 选择器文本查询（`Option<String>`）与元素存在性检查。 |
 | `page.evaluate(js)` / `page.evaluate_with_options(js, await_promise, timeout)` | 同步或等待 Promise 解析的页面 JS 执行。 |
+| `page.evaluate_json(js)` / `page.evaluate_json_with_options(...)` / `evaluate_json_in_frame(...)` | 原生 V8 C++ `v8::json::stringify` 求值并返回 `serde_json::Value`（零 JS 包装、免疫被篡改的 `window.JSON.stringify`）。 |
+| `page.extract(&ExtractSpec)` | 单次零 `eval` 批量结构化 DOM 提取（`base_selector`、`offset`/`limit`、13 种字段类型、上下文嵌套 `nested`/`list` 与 `iframe` 支持）。 |
+| `page.locator_*(&LocatorQuery, ...)` / `page.handle_*(&ElementHandle, ...)` | 无状态 Playwright 风格链式定位器（`count`、`inspect`、`text`、`get_attribute`、`bounding_box`、`is_visible`、`scroll_into_view`、`strict` 模式、Σ-Λ 交互与 `wait_for`）及防 ABA/防导航陈旧的 `ElementHandle`。 |
 | `page.challenge_verdict()` | 诚实渲染判定：`Pass`、`ThinShell`、`RenderIncomplete`、`EdgeBlock`、`SensorFail`、`ChallengeIncomplete`。 |
 
 针对高吞吐常规网页（无 JS 挑战页），可使用 `chromia::PagePool::new(n)` 复用热启动 V8 Isolate；面对反爬挑战页请使用冷启动 `Page::navigate`。自定义挑战扩展点 `ChallengeSolver`（`Page::navigate_with_solvers`）见 [guides/challenges.md](../guides/challenges.md)。
@@ -151,6 +154,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .frame_click(id, FrameTarget::by_frame_id(&first.frame_id), ClickOptions::new("button"))
             .await;
     }
+
+    // 原生 V8 evaluate_json、无状态 Locator/ElementHandle 与零 eval 批量 extract
+    let meta = mgr
+        .evaluate_json_with_options(id, "({ title: document.title })", false, None)
+        .await?;
+    let link_q = chromia::host::LocatorQuery::new("a").first().strict(true);
+    let _count = mgr.locator_count(id, link_q.clone()).await?;
+    let _handle = mgr.locator_resolve_handle(id, link_q).await;
+    let spec = chromia::host::ExtractSpec {
+        base_selector: None,
+        offset: 0,
+        limit: None,
+        frame: None,
+        fields: [(
+            "heading".to_string(),
+            chromia::host::ExtractField::text(Some("h1")),
+        )]
+        .into_iter()
+        .collect(),
+    };
+    let extracted = mgr.extract(id, spec).await?;
+    println!("meta={meta} extracted={}", extracted.items);
 
     // 免 V8 直连 HTTP 请求（共享 TLS/H2、代理与 CookieJar）
     let api = mgr.api_request(id, ApiRequestOptions::get("https://example.com")).await?;

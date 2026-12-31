@@ -2,9 +2,9 @@
 
 > **Language**: English | [简体中文](../zh-CN/reference/protocol.md)
 
-Chromia (`0.2.1`, **MITNC-1.1**, root [`LICENSE`](../../LICENSE)) exposes two distinct automation protocols:
+Chromia (`0.2.2`, **MITNC-1.1**, root [`LICENSE`](../../LICENSE)) exposes two distinct automation protocols:
 
-1. **Chromia Control Plane (`chromia-server`)** — the primary production API: versioned HTTP REST (`/api/v1`) and WebSocket JSON-RPC (`/ws`, `/ws/instances/{id}`) with full multi-tab, Σ-Λ humanization, network capture/mocking, WebSocket capture, file upload/download, and unified `iframe` targeting.
+1. **Chromia Control Plane (`chromia-server`)** — the primary production API: versioned HTTP REST (`/api/v1`) and WebSocket JSON-RPC (`/ws`, `/ws/instances/{id}`) with full multi-tab, native V8 `evaluate_json`, zero-eval batch `extract`, Playwright-style `Locator` & ABA-proof `ElementHandle`, Σ-Λ humanization, network capture/mocking, WebSocket capture, file upload/download, and unified `iframe` targeting.
 2. **Embedded CDP Compatibility Server (`chromia::protocol::CdpServer`)** — an in-process Chrome DevTools Protocol WebSocket server for lightweight Puppeteer/Playwright compatibility without Chromium's `Runtime.enable` leak.
 
 > For native zero-network embedded usage without any protocol hop, use the Rust crate (`chromia`), Python SDK (`pip install chromia`), or Node.js N-API SDK (`npm install chromia-browser`).
@@ -13,14 +13,15 @@ Chromia (`0.2.1`, **MITNC-1.1**, root [`LICENSE`](../../LICENSE)) exposes two di
 
 The control plane is formally specified by machine-validated schemas in this directory:
 
-- **OpenAPI 3.1.0 REST specification** (**51 paths / 61 operations**):
+- **OpenAPI 3.1.0 REST specification** (**85 paths / 95 operations**):
   - [`api/openapi.yaml`](../api/openapi.yaml) — core routes, profiles, instances, network, files, and frame endpoints
   - [`api/openapi-paths-tabs.yaml`](../api/openapi-paths-tabs.yaml) — multi-tab routes (`/api/v1/instances/{id}/tabs/...`)
-  - [`api/openapi-schemas.yaml`](../api/openapi-schemas.yaml) & [`api/openapi-schemas-extended.yaml`](../api/openapi-schemas-extended.yaml) — request/response DTOs
-- **WebSocket JSON-RPC Draft 2020-12 specification** (**51 methods**):
-  - [`api/ws-schema.json`](../api/ws-schema.json) & [`api/ws-schema-defs.json`](../api/ws-schema-defs.json)
+  - [`api/openapi-paths-locator.yaml`](../api/openapi-paths-locator.yaml) — active-tab & tab-scoped `evaluate_json`, `extract`, `locator/*`, and `handle/*` routes (34 endpoints)
+  - [`api/openapi-schemas.yaml`](../api/openapi-schemas.yaml), [`api/openapi-schemas-extended.yaml`](../api/openapi-schemas-extended.yaml), & [`api/openapi-schemas-locator.yaml`](../api/openapi-schemas-locator.yaml) — request/response DTOs
+- **WebSocket JSON-RPC Draft 2020-12 specification** (**68 methods**):
+  - [`api/ws-schema.json`](../api/ws-schema.json), [`api/ws-schema-defs.json`](../api/ws-schema-defs.json), & [`api/ws-schema-locator.json`](../api/ws-schema-locator.json)
 
-### Control Plane Capability Surface (`0.2.1`)
+### Control Plane Capability Surface (`0.2.2`)
 
 | Area | REST Routes (`/api/v1/...`) | WS JSON-RPC (`/ws`, `/ws/instances/{id}`) |
 |---|---|---|
@@ -28,10 +29,11 @@ The control plane is formally specified by machine-validated schemas in this dir
 | **Persistent Profiles** | `GET\|POST /profiles`, `GET\|PUT\|DELETE /profiles/{id}`, `GET\|PUT /profiles/{id}/state` | `state.{export, import, save}` (profile-bound instances) |
 | **Instances & Multi-Tab** | `GET\|POST /instances`, `GET\|DELETE /instances/{id}`, `GET\|POST /tabs`, `GET\|DELETE /tabs/{tab_id}`, `POST /tabs/{tab_id}/activate` | `instance.{create, list, info, destroy}`, `tab.{create, list, info, activate, close}` |
 | **Navigation, Eval & Σ-Λ** | `POST /navigate`, `/evaluate`, `/query`, `/click`, `/type`, `/scroll`, `/wait_for`, `/hover`, `/press`, `/select_option` (page & tab scoped) | `page.{navigate, evaluate, query, click, type, scroll, wait_for, hover, press, select_option}` and `tab.*` equivalents |
+| **Structured Eval, Batch Extract, Locators & Handles** | `POST /evaluate_json`, `/extract`, `/locator/{count, inspect, scroll_into_view, click, hover, type, press, select_option, wait_for, handle}`, `/handle/{valid, inspect, scroll_into_view, click, hover}` (page & `/tabs/{tab_id}/...`; `409 strict_mode_violation` & `409 stale_element`) | `evaluate_json`, `extract`, `locator_{count, inspect, scroll_into_view, click, hover, type, press, select_option, wait_for, resolve_handle}`, `handle_{is_valid, inspect, scroll_into_view, click, hover}` (all support optional `tab_id`) |
 | **HTTP Interception, Capture & Cache** | `GET\|PUT /network/rules`, `GET /network/captured`, `POST /wait_for_response`, `POST /request`, `GET /network/stats`, `DELETE /network/cache` | `network.{get_rules, set_rules, captured, wait_for_response, stats, clear_cache}`, `http.request` |
 | **WebSocket Bypass Capture** | `ws_capture_rules` in `/network/rules`, `GET /network/ws/captured`, `POST /wait_for_ws_frame` | `network.ws_captured`, `network.wait_for_ws_frame` |
 | **Native File Upload & Downloads** | `POST /set_input_files` (page & tab; strictly base64-only, 48 MiB body limit, `400 filesystem_path_forbidden` on path fields), `GET\|DELETE /downloads`, `POST /wait_for_download` | `page.set_input_files`, `tab.set_input_files`, `downloads.{list, clear, wait}` |
-| **Unified `iframe` Targeting** | `GET /frames` (page & tab), optional `frame?: FrameTarget` on all 10 page & tab eval/query/action routes (`404 frame_not_found`) | `page.frames`, `tab.frames`, plus optional `frame` target on frame-capable methods |
+| **Unified `iframe` Targeting** | `GET /frames` (page & tab), optional `frame?: FrameTarget` across page, tab, `evaluate_json`, `extract`, `locator/*`, and `handle/*` routes (`404 frame_not_found`) | `page.frames`, `tab.frames`, plus optional `frame` target on frame-capable methods |
 | **Optional Debug (`--features debug`)** | `GET /ui`, `GET /ui/assets/{file}`, `GET /diagnostics`, `GET /preview` (page & tab) | `debug.diagnostics`, `tab.diagnostics` |
 
 Security & middleware (`crates/chromia_server/src/lib.rs`, `auth.rs`): optional Bearer token auth (`--api-token` / `CHROMIA_API_TOKEN`) protecting all `/api/v1/*` and `/ws*` endpoints while keeping `GET /health` public, CORS headers, request tracing, and uniform JSON error envelopes.

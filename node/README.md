@@ -33,12 +33,38 @@ const page = await browser.navigate('https://example.com', {
 });
 
 if (page.verdict === Verdict.PASS) {
+  // Native V8 C++ v8::json::stringify (zero JS wrapper, immune to tampered JSON.stringify)
   const data = await page.evalJson(`({
     title: document.title,
     heading: document.querySelector('h1')?.textContent,
   })`);
   console.log(data);
 }
+```
+
+## Fluent `Locator`, ABA-Proof `ElementHandle` & Zero-Eval Batch `extract`
+
+```js
+// Stateless chainable Locator (CSS scoping, negative nth, hasText, visibleOnly, strict mode)
+const buyLink = page.locator('.card').filter({ hasText: 'Pro', visibleOnly: true }).last().locator('a.buy').strict();
+console.log(await buyLink.count(), await buyLink.isVisible(), await buyLink.boundingBox());
+const handle = await buyLink.elementHandle(); // short-lived ABA- & navigation-proof ElementHandle
+if (await handle.isValid()) {
+  await handle.scrollIntoView();
+  await handle.click(); // native Σ-Λ click; throws ERR_CHROMIA_STALE_ELEMENT after nav/detach
+}
+
+// Single-shot zero-eval batch extraction with nested lists & pagination
+const catalog = await page.extract({
+  baseSelector: '.card',
+  limit: 25,
+  fields: {
+    sku: { kind: 'attr', attribute: 'data-sku' },
+    title: { selector: '.title', kind: 'text' },
+    tags: { selector: '.tag', kind: 'list', fields: { label: { kind: 'text' } } },
+  },
+});
+console.log(catalog.matched_count, catalog.items);
 ```
 
 ## Multi-Tab & Native Σ-Λ Interactions

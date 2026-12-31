@@ -39,7 +39,7 @@ docs/
 | 指南 | 涵盖主题 |
 |---|---|
 | [guides/profiles.md](guides/profiles.md) | Chrome 160 / Firefox 135 / Safari 18 预设、贝叶斯指纹生成器、`FsProfileStore` 持久化、多标签浏览器上下文、代理与 `NO_PROXY`、GeoIP 对齐 |
-| [guides/interactions-and-iframes.md](guides/interactions-and-iframes.md) | 多标签 `BrowserContext`、Σ-Λ 拟人化 `click`/`type`/`scroll`/`wait_for`/`hover`/`press`/`select_option`、同源与跨源 `<iframe>` 统一操作 |
+| [guides/interactions-and-iframes.md](guides/interactions-and-iframes.md) | 多标签 `BrowserContext`、原生 V8 `evaluate_json`、流式 `Locator` 与防 ABA `ElementHandle`、零 `eval` 批量 `extract`、Σ-Λ 拟人交互以及同源/跨域 `<iframe>` 统一操作 |
 | [guides/network-and-files.md](guides/network-and-files.md) | HTTP 捕获/拦截/Mock/`APIRequestContext`、单实例跨标签 `SubresourceCache`、WebSocket 旁路捕获、`<input type="file">` 上传与 `DownloadInterceptor` |
 | [guides/challenges.md](guides/challenges.md) | `ChallengeVerdict`、实时 DOM 薄壳校准、诚实边界说明、可插拔 `ChallengeSolver` Trait |
 | [guides/cdp.md](guides/cdp.md) | 兼容 Puppeteer/Playwright 的 `CdpServer`，以及 CDP、原生 SDK 与 `chromia-server` 的选型建议 |
@@ -58,12 +58,12 @@ docs/
 
 ## 机器可读 API 规范
 
-- **OpenAPI 3.1.0（REST 控制面）：**
+- **OpenAPI 3.1.0（REST 控制面 — 85 条路径 / 95 个操作）：**
   - 主入口：[api/openapi.yaml](../api/openapi.yaml)
-  - 拆分路径与 Schema 文件：[api/openapi-paths-tabs.yaml](../api/openapi-paths-tabs.yaml)、[api/openapi-schemas.yaml](../api/openapi-schemas.yaml)、[api/openapi-schemas-extended.yaml](../api/openapi-schemas-extended.yaml)
-- **WebSocket JSON-RPC 2.0 Schema（Draft 2020-12）：**
+  - 拆分路径与 Schema 文件：[api/openapi-paths-tabs.yaml](../api/openapi-paths-tabs.yaml)、[api/openapi-paths-locator.yaml](../api/openapi-paths-locator.yaml)、[api/openapi-schemas.yaml](../api/openapi-schemas.yaml)、[api/openapi-schemas-extended.yaml](../api/openapi-schemas-extended.yaml)、[api/openapi-schemas-locator.yaml](../api/openapi-schemas-locator.yaml)
+- **WebSocket JSON-RPC 2.0 Schema（Draft 2020-12 — 68 个方法）：**
   - 主入口：[api/ws-schema.json](../api/ws-schema.json)
-  - 共享定义：[api/ws-schema-defs.json](../api/ws-schema-defs.json)
+  - 共享定义与定位器/提取规范：[api/ws-schema-defs.json](../api/ws-schema-defs.json)、[api/ws-schema-locator.json](../api/ws-schema-locator.json)
 - **协议参考**：[reference/protocol.md](reference/protocol.md)（CDP 与 Chromia 控制面协议）
 
 ---

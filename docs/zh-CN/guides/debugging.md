@@ -74,14 +74,17 @@ println!("ready   : {}", page.evaluate("document.readyState")?);
 
 ## 6. 结构化错误码（`HostError`、REST、Python 与 Node SDK）
 
-| Rust `HostError` | REST 状态码与 `code` | Python 异常 | 含义 |
-|---|---|---|---|
-| `Timeout` | `504` `navigation_timeout` | `NavigationTimeoutError` | 页面导航或 SPA 就绪等待超时 |
-| `EvaluateTimeout` | `504` `evaluate_timeout` | `EvaluateTimeoutError` | `evaluate` / `await_promise` 超过截止时间（`V8DeadlineWatcher`） |
-| `WaitTimeout` | `504` `wait_timeout` | `WaitTimeoutError` | `wait_for`、`wait_for_response`、`wait_for_ws_frame` 或 `wait_for_download` 超时 |
-| `ElementNotFound` | `404` `element_not_found` | `ElementNotFoundError` | 选择器未匹配到任何可见/可操作元素 |
-| `FrameNotFound` | `404` `frame_not_found` | `FrameNotFoundError` | `FrameTarget` 未匹配或匹配歧义的 `<iframe>` |
-| `TabNotFound` | `404` `tab_not_found` | `TabNotFoundError` | 标签 ID 不存在或已关闭 |
-| `GeoProbe` | `502` `geo_probe_failed` | `ChromiaError` | 启动 GeoIP 出口地址校准探测失败 |
+| Rust `HostError` | REST 状态码与 `code` | Python 异常 | Node.js `err.code` | 含义 |
+|---|---|---|---|---|
+| `Timeout` | `504` `navigation_timeout` | `NavigationTimeoutError` | `ERR_CHROMIA_NAVIGATION_TIMEOUT` | 页面导航或 SPA 就绪等待超时 |
+| `EvaluateTimeout` | `504` `evaluate_timeout` | `EvaluateTimeoutError` | `ERR_CHROMIA_EVALUATE_TIMEOUT` | `evaluate` / `evaluate_json` / `await_promise` 超过截止时间（`V8DeadlineWatcher`） |
+| `WaitTimeout` | `504` `wait_timeout` | `WaitTimeoutError` | `ERR_CHROMIA_WAIT_TIMEOUT` | `wait_for`、`locator_wait_for`、`wait_for_response`、`wait_for_ws_frame` 或 `wait_for_download` 超时 |
+| `ElementNotFound` / `Locator(NotFound)` | `404` `element_not_found` | `ElementNotFoundError` | `ERR_CHROMIA_ELEMENT_NOT_FOUND` | 选择器或定位器未匹配到任何可见/可操作元素 |
+| `Locator(StrictModeViolation)` | `409` `strict_mode_violation` | `StrictModeError` | `ERR_CHROMIA_STRICT_MODE_VIOLATION` | 严格模式 `LocatorQuery` 命中了多个元素 |
+| `Locator(StaleElement)` | `409` `stale_element` | `StaleElementError` | `ERR_CHROMIA_STALE_ELEMENT` | `ElementHandle` 已卸载、节点复用（ABA）或因刷新/导航失效 |
+| `FrameNotFound` | `404` `frame_not_found` | `FrameNotFoundError` | `ERR_CHROMIA_FRAME_NOT_FOUND` | `FrameTarget` 未匹配或匹配歧义的 `<iframe>` |
+| `TabNotFound` | `404` `tab_not_found` | `TabNotFoundError` | `ERR_CHROMIA_TAB_NOT_FOUND` | 标签 ID 不存在或已关闭 |
+| `InvalidConfig` / `Locator(Invalid*)` / `Extract(Invalid*\|LimitExceeded\|MissingAttribute)` | `400` `invalid_config` | `ValueError`（`Locator`/`Extract`）/ `ChromiaError`（`InvalidConfig`） | `ERR_CHROMIA_INVALID_CONFIG` | 非法选择器、提取规格、定位器查询/参数或超出深度/数量上限 |
+| `GeoProbe` | `502` `geo_probe_failed` | `ChromiaError` | `ERR_CHROMIA_ENGINE` | 启动 GeoIP 出口地址校准探测失败 |
 
 判定标签解读见 [guides/challenges.md](challenges.md)，严格（`≥ 15 KB`）与宽松口径差异见 [reference/benchmark.md](../reference/benchmark.md)。
