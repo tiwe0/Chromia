@@ -14,9 +14,13 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use deno_core::{JsRuntime, OpState, v8};
 use serde::{Deserialize, Serialize};
+
+/// WHATWG HTML §7.2.5.1 transient user activation validity window (`5` seconds).
+pub const USER_ACTIVATION_TRANSIENT_WINDOW: Duration = Duration::from_secs(5);
 
 /// Maximum retained script error strings per page.
 pub const MAX_INTERNAL_SCRIPT_ERRORS: usize = 512;
@@ -144,6 +148,11 @@ pub struct InternalPageState {
     /// `terminate_execution()` on this isolate so callers avoid resuming
     /// corrupted mid-render React/JS execution contexts.
     pub js_terminated: bool,
+    /// Sticky HTML5 user activation (`navigator.userActivation.hasBeenActive`).
+    pub has_been_user_active: bool,
+    /// Timestamp of the most recent trusted user gesture for the 5-second
+    /// transient activation window (`navigator.userActivation.isActive`).
+    pub last_user_activation: Option<Instant>,
 }
 
 impl Default for InternalPageState {
@@ -167,6 +176,8 @@ impl InternalPageState {
             keep_long_timers_refed: false,
             base_url,
             js_terminated: false,
+            has_been_user_active: false,
+            last_user_activation: None,
         }
     }
 
@@ -184,6 +195,26 @@ impl InternalPageState {
         self.keep_long_timers_refed = false;
         self.base_url = None;
         self.js_terminated = false;
+        self.has_been_user_active = false;
+        self.last_user_activation = None;
+    }
+
+    /// Record a trusted user gesture (sets sticky + refreshes 5s transient activation).
+    pub fn record_user_activation(&mut self) {
+        self.has_been_user_active = true;
+        self.last_user_activation = Some(Instant::now());
+    }
+
+    /// Returns `true` if a trusted user gesture occurred within the 5-second
+    /// HTML5 transient activation window.
+    pub fn is_user_activation_active(&self) -> bool {
+        self.last_user_activation
+            .is_some_and(|t| t.elapsed() < USER_ACTIVATION_TRANSIENT_WINDOW)
+    }
+
+    /// Returns `true` if the document has ever received a trusted user gesture.
+    pub fn has_been_user_active(&self) -> bool {
+        self.has_been_user_active
     }
 
     pub fn push_script_error(&mut self, msg: String) {
@@ -447,6 +478,21 @@ pub fn set_js_terminated(scope: &v8::PinScope, terminated: bool) {
     with_internal_state_mut(scope, |s| s.js_terminated = terminated);
 }
 
+/// Record a trusted user activation gesture on the active page's `InternalPageState`.
+pub fn record_user_activation(scope: &v8::PinScope) {
+    with_internal_state_mut(scope, InternalPageState::record_user_activation);
+}
+
+/// Returns `true` when HTML5 transient user activation is active (< 5s since gesture).
+pub fn is_user_activation_active(scope: &v8::PinScope) -> bool {
+    with_internal_state(scope, InternalPageState::is_user_activation_active).unwrap_or(false)
+}
+
+/// Returns `true` when HTML5 sticky user activation has been triggered on this document.
+pub fn has_been_user_active(scope: &v8::PinScope) -> bool {
+    with_internal_state(scope, InternalPageState::has_been_user_active).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,6 +520,11 @@ mod tests {
         st.keep_long_timers_refed = true;
         st.document_ready_state = "complete".to_string();
         st.pending_navigation = Some(PendingNavigation::assign("https://example.com/2", "assign"));
+        assert!(!st.has_been_user_active());
+        assert!(!st.is_user_activation_active());
+        st.record_user_activation();
+        assert!(st.has_been_user_active());
+        assert!(st.is_user_activation_active());
 
         st.reset_for_reuse();
         assert!(st.script_errors.is_empty());
@@ -484,6 +535,8 @@ mod tests {
         assert_eq!(st.pending_scripts, 0);
         assert!(!st.keep_long_timers_refed);
         assert!(!st.js_terminated);
+        assert!(!st.has_been_user_active());
+        assert!(!st.is_user_activation_active());
         assert!(st.base_url.is_none());
     }
 }

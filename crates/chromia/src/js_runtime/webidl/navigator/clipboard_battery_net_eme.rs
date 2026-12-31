@@ -320,6 +320,24 @@ fn net_get_downlink<'s>(
     rv.set_double((raw * 40.0).round() / 40.0);
 }
 
+fn ua_get_has_been_active<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    rv.set_bool(crate::js_runtime::internal_state::has_been_user_active(
+        scope,
+    ));
+}
+
+fn ua_get_is_active<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    rv.set_bool(crate::js_runtime::internal_state::is_user_activation_active(scope));
+}
+
 fn false_cb<'s>(
     _scope: &mut v8::PinScope<'s, '_>,
     _args: v8::FunctionCallbackArguments<'s>,
@@ -557,8 +575,8 @@ pub(super) fn install(scope: &mut v8::PinScope, is_worker: bool) {
         .finish();
 
     InterfaceBuilder::illegal_constructor(scope, InterfaceId::UserActivation)
-        .getter("hasBeenActive", false_cb)
-        .getter("isActive", false_cb)
+        .getter("hasBeenActive", ua_get_has_been_active)
+        .getter("isActive", ua_get_is_active)
         .finish();
 
     if is_worker {

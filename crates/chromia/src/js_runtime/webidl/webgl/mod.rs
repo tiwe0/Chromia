@@ -24,6 +24,7 @@ mod ops_shaders;
 mod ops_state_queries;
 mod ops_webgl2;
 mod state;
+mod webgl2_params;
 
 use std::cell::RefCell;
 use std::rc::Rc;

@@ -18,6 +18,7 @@ mod payments;
 mod screen_viewport;
 mod trusted_types;
 mod window_apis;
+mod window_chrome;
 mod window_props;
 mod window_proxy;
 
@@ -311,21 +312,37 @@ pub(super) fn wire_window_prototype_chain(scope: &mut v8::PinScope) {
             .is_some_and(|v| v.to_rust_string_lossy(scope) == "WindowProperties")
     });
     if !already_wired {
-        let win_props = v8::Object::with_prototype_and_properties(scope, et_proto.into(), &[], &[]);
-        let tag_sym = v8::Symbol::get_to_string_tag(scope);
-        if let Some(tag_val) = v8_str(scope, "WindowProperties") {
-            let _ = win_props.define_own_property(
-                scope,
-                tag_sym.into(),
-                tag_val.into(),
-                v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
-            );
+        if let Some(win_props) = window_chrome::create_window_properties_object(scope, et_proto) {
+            let _ = win_proto.set_prototype(scope, win_props.into());
+        } else {
+            let win_props =
+                v8::Object::with_prototype_and_properties(scope, et_proto.into(), &[], &[]);
+            let tag_sym = v8::Symbol::get_to_string_tag(scope);
+            if let Some(tag_val) = v8_str(scope, "WindowProperties") {
+                let _ = win_props.define_own_property(
+                    scope,
+                    tag_sym.into(),
+                    tag_val.into(),
+                    v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
+                );
+            }
+            let _ = win_proto.set_prototype(scope, win_props.into());
         }
-        let _ = win_proto.set_prototype(scope, win_props.into());
     }
 
     let global = scope.get_current_context().global(scope);
     let _ = global.set_prototype(scope, win_proto.into());
+
+    // Chrome exposes `addEventListener`, `removeEventListener`, and
+    // `dispatchEvent` via `EventTarget.prototype` inheritance rather than as
+    // own properties on `window`.
+    for method in ["addEventListener", "removeEventListener", "dispatchEvent"] {
+        if let Some(k) = v8_str(scope, method)
+            && global.has_own_property(scope, k.into()) == Some(true)
+        {
+            let _ = global.delete(scope, k.into());
+        }
+    }
 }
 
 fn install_window_interface(scope: &mut v8::PinScope) {
@@ -441,6 +458,7 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     trusted_types::reset_for_reuse(scope);
     screen_viewport::reset_for_reuse(scope);
     window_proxy::reset_for_reuse(scope);
+    window_chrome::reset_for_reuse(scope);
 
     let flags = read_stealth_flags(scope);
     apply_secure_context(scope, flags.is_secure);

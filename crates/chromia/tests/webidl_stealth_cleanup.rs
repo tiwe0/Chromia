@@ -121,16 +121,6 @@ async fn eval_async_json(rt: &mut JsRuntime, body: &str) -> Value {
 #[tokio::test]
 async fn stealth_slots_fp_tostring_and_internal_purge_window_worker_and_iframe() {
     let mut win = make_runtime(Some(presets::chrome_160_windows()), false, true);
-    let _child_ctx = {
-        let ctx = win.main_context();
-        v8::scope_with_context!(scope, win.v8_isolate(), &ctx);
-        let (cctx, cglob) = create_child_realm(scope).expect("child realm");
-        let cw = v8::Local::new(scope, &cglob);
-        let g = scope.get_current_context().global(scope);
-        let k = v8::String::new(scope, "__cw").unwrap();
-        let _ = g.set(scope, k.into(), cw.into());
-        cctx
-    };
 
     // Define customWrapped in JS, then tag it natively via v8::Private (zero own symbols!)
     win.execute_script(
@@ -149,6 +139,17 @@ async fn stealth_slots_fp_tostring_and_internal_purge_window_worker_and_iframe()
             .unwrap();
         tag_native_function(scope, f_obj, "customWrapped");
     }
+
+    let _child_ctx = {
+        let ctx = win.main_context();
+        v8::scope_with_context!(scope, win.v8_isolate(), &ctx);
+        let (cctx, cglob) = create_child_realm(scope).expect("child realm");
+        let cw = v8::Local::new(scope, &cglob);
+        let g = scope.get_current_context().global(scope);
+        let k = v8::String::new(scope, "__cw").unwrap();
+        let _ = g.set(scope, k.into(), cw.into());
+        cctx
+    };
 
     let (r1, r2, r3) = {
         let ctx = win.main_context();

@@ -20,6 +20,7 @@ mod parent_pump;
 mod parent_workers;
 mod service_worker;
 mod worker_location;
+mod worker_parity;
 mod worker_scope;
 
 use crate::js_runtime::webidl::builder::{

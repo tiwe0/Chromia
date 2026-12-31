@@ -233,7 +233,7 @@ fn ss_get_voices_cb<'s>(
     ];
     const MACOS_VOICES: &[(&str, &str, &str, bool, bool)] = &[
         (
-            "com.apple.voice.compact.en-US.Samantha",
+            "com.apple.speech.synthesis.voice.Alex",
             "Alex",
             "en-US",
             true,

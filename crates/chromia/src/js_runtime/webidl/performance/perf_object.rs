@@ -9,6 +9,11 @@
 //!   `v8::Private` slots / private `v8::Map` on the `Performance` instance.
 //! - ZERO `RefCell` borrows held across V8/JS execution.
 
+use super::legacy_objects::{
+    get_or_create_memory_info, get_or_create_navigation_object, get_or_create_timing_object,
+    install_legacy_perf_interfaces, reset_legacy_objects,
+};
+use super::nav_metrics::NavMetrics;
 use super::timeline::{
     perf_clear_resource_timings_cb, perf_get_entries_by_name_cb, perf_get_entries_by_type_cb,
     perf_get_entries_cb, perf_set_resource_buffer_size_cb,
@@ -16,7 +21,7 @@ use super::timeline::{
 use super::user_timing::{
     perf_clear_marks_cb, perf_clear_measures_cb, perf_mark_cb, perf_measure_cb,
 };
-use super::{anchor_time_origin_ms, is_worker_isolate, read_now_ms, system_unix_ms};
+use super::{anchor_time_origin_ms, is_worker_isolate, read_now_ms};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
 };
@@ -99,6 +104,8 @@ pub(crate) struct PerformanceState {
     pub cleared_rust_timings: usize,
     /// Cached per-realm Chrome 100 KB quantized `(limit, total, used)`.
     pub mem_cache: Option<(u64, u64, u64)>,
+    /// Per-navigation dynamic timing & transfer metrics (lazily computed per page).
+    pub nav_metrics: Option<NavMetrics>,
 }
 
 impl PerformanceState {
@@ -114,6 +121,7 @@ impl PerformanceState {
             resources_cleared: false,
             cleared_rust_timings: 0,
             mem_cache: None,
+            nav_metrics: None,
         }
     }
 
@@ -188,6 +196,9 @@ pub(crate) fn get_canonical_performance<'s>(
 /// singleton with zero own properties (matching Chrome).
 pub(crate) fn install_performance_singleton(scope: &mut v8::PinScope) {
     let is_worker = is_worker_isolate(scope);
+    if !is_worker {
+        install_legacy_perf_interfaces(scope);
+    }
     let origin_unix_ms = anchor_time_origin_ms(scope);
     let state = Rc::new(RefCell::new(PerformanceState::new(
         is_worker,
@@ -215,16 +226,19 @@ pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
     let Some(perf_obj) = get_canonical_performance(scope) else {
         return;
     };
+    let fresh_origin = anchor_time_origin_ms(scope);
     if let Some(rc) =
         WebIdlStore::clone_rc::<PerformanceState>(scope, perf_obj.into(), InterfaceId::Performance)
     {
         let mut st = rc.borrow_mut();
+        st.origin_unix_ms = fresh_origin;
         st.marks.clear();
         st.measures.clear();
         st.resource_buffer_size = 250;
         st.resources_cleared = false;
         st.cleared_rust_timings = 0;
         st.mem_cache = None;
+        st.nav_metrics = None;
     }
     if let Some(val) = get_private(scope, perf_obj, PRIV_DETAIL_MAP)
         && let Ok(map) = v8::Local::<v8::Map>::try_from(val)
@@ -233,6 +247,10 @@ pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
     }
     delete_private(scope, perf_obj, PRIV_ON_RTBF);
     delete_private(scope, perf_obj, PRIV_EVENT_COUNTS);
+    reset_legacy_objects(scope, perf_obj);
+    if !is_worker_isolate(scope) {
+        install_legacy_perf_interfaces(scope);
+    }
     clear_js_perf_resource_entries(scope);
 
     // Restore globalThis.performance in case page scripts shadowed or deleted it.
@@ -399,34 +417,7 @@ fn perf_memory_get<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let Some(rc) = WebIdlStore::clone_rc::<PerformanceState>(
-        scope,
-        args.this().into(),
-        InterfaceId::Performance,
-    ) else {
-        return;
-    };
-    let (limit, total, used) = {
-        let mut st = rc.borrow_mut();
-        if let Some(cached) = st.mem_cache {
-            cached
-        } else {
-            const Q: f64 = 100_000.0;
-            const BASE: f64 = 10_485_760.0; // 10 MiB
-            let seed = (system_unix_ms() as u64).wrapping_mul(0x9e37_79b9) as u32;
-            let jitter = f64::from(seed % 5_000_000);
-            let total = ((BASE + jitter) / Q).round() * Q;
-            let used = ((total * 0.85) / Q).round() * Q;
-            let triple = (4_294_705_152u64, total as u64, used as u64);
-            st.mem_cache = Some(triple);
-            triple
-        }
-    };
-    let obj = v8::Object::new(scope);
-    set_obj_f64(scope, obj, "jsHeapSizeLimit", limit as f64);
-    set_obj_f64(scope, obj, "totalJSHeapSize", total as f64);
-    set_obj_f64(scope, obj, "usedJSHeapSize", used as f64);
-    rv.set(obj.into());
+    rv.set(get_or_create_memory_info(scope, args.this()).into());
 }
 
 fn perf_interaction_count_get<'s>(
@@ -485,97 +476,20 @@ fn perf_event_counts_get<'s>(
     rv.set(ec_val);
 }
 
-fn build_timing_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    perf_obj: v8::Local<v8::Object>,
-) -> v8::Local<'s, v8::Object> {
-    let start = time_origin_for_perf(scope, perf_obj) - 516.0;
-    let rs = read_document_ready_state(scope);
-    let is_complete = rs.as_deref() != Some("loading") && rs.as_deref() != Some("interactive");
-    let is_loading = rs.as_deref() == Some("loading");
-
-    let obj = v8::Object::new(scope);
-    set_obj_f64(scope, obj, "navigationStart", start);
-    set_obj_f64(scope, obj, "unloadEventStart", 0.0);
-    set_obj_f64(scope, obj, "unloadEventEnd", 0.0);
-    set_obj_f64(scope, obj, "redirectStart", 0.0);
-    set_obj_f64(scope, obj, "redirectEnd", 0.0);
-    set_obj_f64(scope, obj, "fetchStart", start);
-    set_obj_f64(scope, obj, "domainLookupStart", start + 2.0);
-    set_obj_f64(scope, obj, "domainLookupEnd", start + 15.0);
-    set_obj_f64(scope, obj, "connectStart", start + 15.0);
-    set_obj_f64(scope, obj, "connectEnd", start + 78.0);
-    set_obj_f64(scope, obj, "secureConnectionStart", start + 29.0);
-    set_obj_f64(scope, obj, "requestStart", start + 78.0);
-    set_obj_f64(scope, obj, "responseStart", start + 146.0);
-    set_obj_f64(scope, obj, "responseEnd", start + 189.0);
-    set_obj_f64(scope, obj, "domLoading", start + 146.0);
-    set_obj_f64(
-        scope,
-        obj,
-        "domInteractive",
-        if is_loading { 0.0 } else { start + 321.0 },
-    );
-    set_obj_f64(
-        scope,
-        obj,
-        "domContentLoadedEventStart",
-        if is_loading { 0.0 } else { start + 325.0 },
-    );
-    set_obj_f64(
-        scope,
-        obj,
-        "domContentLoadedEventEnd",
-        if is_loading { 0.0 } else { start + 329.0 },
-    );
-    set_obj_f64(
-        scope,
-        obj,
-        "domComplete",
-        if is_complete { start + 512.0 } else { 0.0 },
-    );
-    set_obj_f64(
-        scope,
-        obj,
-        "loadEventStart",
-        if is_complete { start + 512.0 } else { 0.0 },
-    );
-    set_obj_f64(
-        scope,
-        obj,
-        "loadEventEnd",
-        if is_complete { start + 516.0 } else { 0.0 },
-    );
-    obj
-}
-
-fn build_navigation_legacy_object<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::Object> {
-    let obj = v8::Object::new(scope);
-    set_obj_f64(scope, obj, "type", 0.0);
-    set_obj_f64(scope, obj, "redirectCount", 0.0);
-    set_obj_f64(scope, obj, "TYPE_NAVIGATE", 0.0);
-    set_obj_f64(scope, obj, "TYPE_RELOAD", 1.0);
-    set_obj_f64(scope, obj, "TYPE_BACK_FORWARD", 2.0);
-    set_obj_f64(scope, obj, "TYPE_RESERVED", 255.0);
-    obj
-}
-
 fn perf_timing_get<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    rv.set(build_timing_object(scope, args.this()).into());
+    rv.set(get_or_create_timing_object(scope, args.this()).into());
 }
 
 fn perf_navigation_get<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    rv.set(build_navigation_legacy_object(scope).into());
+    rv.set(get_or_create_navigation_object(scope, args.this()).into());
 }
 
 fn perf_to_json_cb<'s>(
@@ -592,8 +506,8 @@ fn perf_to_json_cb<'s>(
     let to = time_origin_for_perf(scope, this);
     set_obj_f64(scope, obj, "timeOrigin", to);
     if !is_worker {
-        let timing = build_timing_object(scope, this);
-        let nav = build_navigation_legacy_object(scope);
+        let timing = get_or_create_timing_object(scope, this);
+        let nav = get_or_create_navigation_object(scope, this);
         if let Some(k) = v8_str(scope, "timing") {
             obj.set(scope, k.into(), timing.into());
         }

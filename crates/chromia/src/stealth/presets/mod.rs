@@ -112,6 +112,15 @@ mod tests {
             assert_eq!(profile.tls_impersonate, "chrome_160");
         }
 
+        // macOS viewport coherence: availHeight < screen.height,
+        // outerHeight <= availHeight, innerHeight < outerHeight, innerWidth <= outerWidth.
+        for mac in [chrome_160_macos(), chrome_148_macos(), firefox_135_macos()] {
+            assert!(mac.screen_avail_height < mac.screen_height);
+            assert!(mac.outer_height <= mac.screen_avail_height);
+            assert!(mac.inner_height < mac.outer_height);
+            assert!(mac.inner_width <= mac.outer_width);
+        }
+
         let pixel = pixel_9_pro_chrome_160();
         assert!(pixel.validate().is_ok(), "{:?}", pixel.validate());
         assert!(pixel.user_agent.contains("Chrome/160.0.0.0"));
@@ -226,6 +235,15 @@ mod tests {
             assert_eq!(profile.browser_version, CHROME_DESKTOP_FULL_VERSION);
             assert_eq!(profile.tls_impersonate, "chrome_160");
         }
+
+        // macOS viewport coherence: availHeight < screen.height,
+        // outerHeight <= availHeight, innerHeight < outerHeight, innerWidth <= outerWidth.
+        for mac in [chrome_160_macos(), chrome_148_macos(), firefox_135_macos()] {
+            assert!(mac.screen_avail_height < mac.screen_height);
+            assert!(mac.outer_height <= mac.screen_avail_height);
+            assert!(mac.inner_height < mac.outer_height);
+            assert!(mac.inner_width <= mac.outer_width);
+        }
     }
 
     #[test]
@@ -307,8 +325,13 @@ mod tests {
             assert_eq!(p.audio_sample_rate, 48000);
             assert_eq!(p.cpu_architecture, "arm");
             assert_eq!(p.platform, "MacIntel");
-            // Arithmetic consistency: inner_height = screen_height - 111 (Chrome chrome).
-            assert_eq!(p.inner_height + 111, p.screen_height);
+            // Viewport & arithmetic consistency on macOS:
+            // inner_height < outer_height <= screen_avail_height < screen_height.
+            assert!(p.screen_avail_height < p.screen_height);
+            assert!(p.outer_height <= p.screen_avail_height);
+            assert_eq!(p.inner_height + 111, p.outer_height);
+            assert!(p.inner_height < p.outer_height);
+            assert!(p.inner_width <= p.outer_width);
         }
 
         // Legacy Chrome 148 sampler stays backwards-compatible and valid.

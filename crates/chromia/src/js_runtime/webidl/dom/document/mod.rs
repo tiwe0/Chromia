@@ -9,6 +9,7 @@ pub(crate) mod iframe_doc;
 mod props;
 mod queries;
 mod stream;
+pub(crate) mod timeline_html;
 mod traversal;
 
 use super::arena_ops::{
@@ -696,6 +697,8 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .getter("webkitHidden", props::doc_get_false)
         .getter("webkitVisibilityState", props::doc_get_visible)
         .getter("fullscreenEnabled", props::doc_get_true)
+        .getter("pictureInPictureEnabled", props::doc_get_true)
+        .getter("timeline", timeline_html::doc_get_timeline)
         .getter("webkitFullscreenEnabled", props::doc_get_true)
         .getter("webkitIsFullScreen", props::doc_get_false)
         .getter("fullscreenElement", props::doc_get_null)
@@ -735,6 +738,8 @@ pub(super) fn install(scope: &mut v8::PinScope) {
     InterfaceBuilder::illegal_constructor(scope, InterfaceId::HtmlDocument)
         .inherit(InterfaceId::Document)
         .finish();
+
+    timeline_html::install(scope);
 
     // Install canonical `[LegacyUnforgeable]` `window.document` on the main
     // Window context (not in `context_hook`, so child iframe realms can mount

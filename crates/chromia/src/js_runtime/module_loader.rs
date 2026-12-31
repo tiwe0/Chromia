@@ -1,9 +1,11 @@
-//! ES-module loader for document scripts and dynamic `import(...)`.
+//! ES-module loader for document scripts and dynamic `import(...)`, with
+//! WHATWG HTML `<script type="importmap">` (`imports` and `scopes`) resolution.
 //!
-//! Resolves relative specifiers (`/_app/...`, `./chunk.js`, `../shared.js`,
-//! `//cdn/...`) against the module referrer or — when V8 reports an anonymous,
-//! empty, or internal `ext:` referrer from classic scripts / `eval()` — against
-//! the thread-local active document URL set via [`set_document_url`].
+//! Resolves import-map bare/prefix/scoped specifiers first, then relative
+//! specifiers (`/_app/...`, `./chunk.js`, `../shared.js`, `//cdn/...`) against
+//! the module referrer or — when V8 reports an anonymous, empty, or internal
+//! `ext:` referrer from classic scripts / `eval()` — against the thread-local
+//! active document URL set via [`set_document_url`].
 //!
 //! Fetches HTTP(S) modules through the page's isolated [`HttpClient`] (with
 //! CSP `script-src-elem` enforcement, 30 s fetch timeout, and RAII
@@ -18,33 +20,341 @@ use deno_core::{
     ModuleSourceCode, ModuleSpecifier, ModuleType, ResolutionKind, resolve_import,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
+const MAX_IMPORT_MAP_DOCS: usize = 16;
+
+/// Normalized specifier-prefix map (`specifier_key -> resolved_target_url_or_null`)
+/// sorted by descending key length so longest prefix matches first per HTML
+/// Import Maps §8.1.6.
+#[derive(Debug, Clone, Default)]
+struct SpecifierMap {
+    /// `(key, Option<target_url>)` sorted longest key first (ties lexicographically).
+    entries: Vec<(String, Option<String>)>,
+}
+
+/// Parsed & URL-normalized WHATWG HTML Import Map for one document URL.
+#[derive(Debug, Clone, Default)]
+struct ParsedImportMap {
+    imports: SpecifierMap,
+    /// `(normalized_scope_prefix_url, SpecifierMap)` sorted longest scope prefix first.
+    scopes: Vec<(String, SpecifierMap)>,
+}
+
+#[derive(Default)]
+struct ImportMapSlot {
+    /// Raw inline `<script type="importmap">` JSON payloads owned by one
+    /// `BrowserJsRuntime` DOM (updated atomically by `replace_dom`).
+    raw_maps: Vec<String>,
+    /// Document base URL against which `cached_map` was parsed.
+    cached_base: Option<String>,
+    cached_map: Option<ParsedImportMap>,
+}
+
+/// Per-runtime shared handle connecting `BrowserJsRuntime` (`OpState`) to its
+/// `BrowserModuleLoader`, completely eliminating thread-local staging races
+/// across iframes and concurrent pages.
+#[derive(Clone, Default)]
+pub(crate) struct ImportMapHandle {
+    inner: Rc<RefCell<ImportMapSlot>>,
+}
+
+impl ImportMapHandle {
+    pub(crate) fn from_dom(raw_maps: Vec<String>) -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(ImportMapSlot {
+                raw_maps,
+                cached_base: None,
+                cached_map: None,
+            })),
+        }
+    }
+
+    /// Replace the active DOM's raw `<script type="importmap">` payloads on
+    /// `replace_dom` / warm page reuse, invalidating any previously parsed map.
+    pub(crate) fn replace_raw(&self, raw_maps: Vec<String>) {
+        let mut slot = self.inner.borrow_mut();
+        slot.raw_maps = raw_maps;
+        slot.cached_base = None;
+        slot.cached_map = None;
+    }
+
+    fn resolve(
+        &self,
+        specifier: &str,
+        effective_referrer: &str,
+        doc_base: Option<&str>,
+    ) -> Result<Option<url::Url>, ModuleLoaderError> {
+        let mut slot = self.inner.borrow_mut();
+        if slot.raw_maps.is_empty() {
+            return Ok(None);
+        }
+        let base_str = doc_base
+            .filter(|u| is_http_url(u))
+            .unwrap_or(effective_referrer);
+        if slot.cached_base.as_deref() != Some(base_str) || slot.cached_map.is_none() {
+            let Ok(base_url) = url::Url::parse(base_str) else {
+                return Ok(None);
+            };
+            let mut parsed = ParsedImportMap::default();
+            for raw in &slot.raw_maps {
+                parse_and_merge_import_map(&mut parsed, raw, &base_url);
+            }
+            slot.cached_base = Some(base_str.to_string());
+            slot.cached_map = Some(parsed);
+        }
+        match slot.cached_map.as_ref() {
+            Some(map) => map.resolve(specifier, effective_referrer),
+            None => Ok(None),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ImportMapThreadState {
+    active_doc_url: Option<String>,
+    /// Explicitly registered import maps for standalone `BrowserModuleLoader`
+    /// callers using [`register_import_map_json`] (bounded).
+    by_doc_url: HashMap<String, ParsedImportMap>,
+}
+
 thread_local! {
-    /// Active document URL for the V8 isolate running on the current OS thread.
-    /// Used as the fallback base URL when V8 invokes `ModuleLoader::resolve`
-    /// with `<anonymous>`, empty, or non-HTTP(S) referrers (e.g. dynamic
-    /// `import("/_app/...")` from classic inline scripts or `evaluate()`).
-    static ACTIVE_DOCUMENT_URL: RefCell<Option<String>> = const { RefCell::new(None) };
+    static MODULE_STATE: RefCell<ImportMapThreadState> = RefCell::new(ImportMapThreadState::default());
+}
+
+fn parse_url_like_specifier(specifier: &str, base: &url::Url) -> Option<url::Url> {
+    if specifier.starts_with('/') || specifier.starts_with("./") || specifier.starts_with("../") {
+        return base.join(specifier).ok();
+    }
+    url::Url::parse(specifier).ok()
+}
+
+fn normalize_specifier_key(raw_key: &str, base: &url::Url) -> Option<String> {
+    if raw_key.is_empty() {
+        return None;
+    }
+    if let Some(u) = parse_url_like_specifier(raw_key, base) {
+        Some(u.into())
+    } else {
+        Some(raw_key.to_string())
+    }
+}
+
+fn parse_specifier_map_object(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    base: &url::Url,
+) -> SpecifierMap {
+    let mut map: HashMap<String, Option<String>> = HashMap::new();
+    for (raw_key, raw_val) in obj {
+        let Some(norm_key) = normalize_specifier_key(raw_key, base) else {
+            continue;
+        };
+        let Some(val_str) = raw_val.as_str() else {
+            map.insert(norm_key, None);
+            continue;
+        };
+        let Some(resolved) = parse_url_like_specifier(val_str, base) else {
+            map.insert(norm_key, None);
+            continue;
+        };
+        let target_str = resolved.to_string();
+        if norm_key.ends_with('/') && !target_str.ends_with('/') {
+            tracing::warn!(
+                key = %norm_key,
+                target = %target_str,
+                "importmap trailing-slash key mapped to non-trailing-slash target; ignoring"
+            );
+            map.insert(norm_key, None);
+            continue;
+        }
+        map.insert(norm_key, Some(target_str));
+    }
+    let mut entries: Vec<(String, Option<String>)> = map.into_iter().collect();
+    entries.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    SpecifierMap { entries }
+}
+
+fn merge_specifier_maps(dst: &mut SpecifierMap, src: SpecifierMap) {
+    let mut merged: HashMap<String, Option<String>> = dst.entries.drain(..).collect();
+    for (k, v) in src.entries {
+        merged.entry(k).or_insert(v);
+    }
+    let mut entries: Vec<(String, Option<String>)> = merged.into_iter().collect();
+    entries.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+    dst.entries = entries;
+}
+
+fn parse_and_merge_import_map(dst: &mut ParsedImportMap, raw_json: &str, base: &url::Url) {
+    let parsed: serde_json::Value = match serde_json::from_str(raw_json) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(error = %e, "Ignoring malformed <script type=\"importmap\"> JSON");
+            return;
+        }
+    };
+    let Some(root) = parsed.as_object() else {
+        tracing::warn!("Ignoring non-object <script type=\"importmap\"> JSON");
+        return;
+    };
+    if let Some(imports_val) = root.get("imports") {
+        if let Some(imports_obj) = imports_val.as_object() {
+            merge_specifier_maps(
+                &mut dst.imports,
+                parse_specifier_map_object(imports_obj, base),
+            );
+        } else {
+            tracing::warn!("Ignoring non-object importmap \"imports\" field");
+        }
+    }
+    if let Some(scopes_val) = root.get("scopes") {
+        if let Some(scopes_obj) = scopes_val.as_object() {
+            let mut scope_map: HashMap<String, SpecifierMap> = dst.scopes.drain(..).collect();
+            for (raw_prefix, raw_sub) in scopes_obj {
+                let Some(sub_obj) = raw_sub.as_object() else {
+                    continue;
+                };
+                let Ok(prefix_url) = base.join(raw_prefix) else {
+                    continue;
+                };
+                let sub_map = parse_specifier_map_object(sub_obj, base);
+                let entry = scope_map.entry(prefix_url.into()).or_default();
+                merge_specifier_maps(entry, sub_map);
+            }
+            let mut scopes: Vec<(String, SpecifierMap)> = scope_map.into_iter().collect();
+            scopes.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
+            dst.scopes = scopes;
+        } else {
+            tracing::warn!("Ignoring non-object importmap \"scopes\" field");
+        }
+    }
+}
+
+fn resolve_in_specifier_map(
+    normalized_specifier: &str,
+    as_url: Option<&url::Url>,
+    map: &SpecifierMap,
+) -> Result<Option<url::Url>, ModuleLoaderError> {
+    let as_url_str = as_url.map(url::Url::as_str);
+    for (key, target_opt) in &map.entries {
+        if key == normalized_specifier || as_url_str == Some(key.as_str()) {
+            let Some(target) = target_opt else {
+                return Err(ModuleLoaderError::generic(format!(
+                    "importmap explicitly mapped '{normalized_specifier}' to null"
+                )));
+            };
+            return url::Url::parse(target)
+                .map(Some)
+                .map_err(|e| ModuleLoaderError::generic(format!("invalid importmap target: {e}")));
+        }
+        if key.ends_with('/') {
+            let matched_suffix = normalized_specifier
+                .strip_prefix(key.as_str())
+                .or_else(|| as_url_str.and_then(|u| u.strip_prefix(key.as_str())));
+            if let Some(after_prefix) = matched_suffix {
+                let Some(target) = target_opt else {
+                    return Err(ModuleLoaderError::generic(format!(
+                        "importmap prefix '{key}' explicitly mapped to null"
+                    )));
+                };
+                let target_base = url::Url::parse(target).map_err(|e| {
+                    ModuleLoaderError::generic(format!("invalid importmap target '{target}': {e}"))
+                })?;
+                let joined = target_base.join(after_prefix).map_err(|e| {
+                    ModuleLoaderError::generic(format!("importmap prefix join error: {e}"))
+                })?;
+                // WHATWG Import Maps §8.1.6.7 backtracking guard: resolved URL
+                // must remain within the target prefix.
+                if !joined.as_str().starts_with(target.as_str()) {
+                    return Err(ModuleLoaderError::generic(format!(
+                        "importmap resolution for '{normalized_specifier}' backtracked above '{target}'"
+                    )));
+                }
+                return Ok(Some(joined));
+            }
+        }
+    }
+    Ok(None)
+}
+
+impl ParsedImportMap {
+    fn resolve(
+        &self,
+        specifier: &str,
+        referrer: &str,
+    ) -> Result<Option<url::Url>, ModuleLoaderError> {
+        let as_url = url::Url::parse(referrer)
+            .ok()
+            .and_then(|base| parse_url_like_specifier(specifier, &base));
+
+        for (scope_prefix, scope_imports) in &self.scopes {
+            let scope_matches = referrer == scope_prefix.as_str()
+                || (scope_prefix.ends_with('/') && referrer.starts_with(scope_prefix.as_str()));
+            if scope_matches
+                && let Some(hit) =
+                    resolve_in_specifier_map(specifier, as_url.as_ref(), scope_imports)?
+            {
+                return Ok(Some(hit));
+            }
+        }
+        resolve_in_specifier_map(specifier, as_url.as_ref(), &self.imports)
+    }
+}
+
+/// Parse and register an import map JSON string directly for `doc_url`
+/// (used by standalone `BrowserModuleLoader` callers without a bound DOM).
+pub fn register_import_map_json(doc_url: &str, raw_json: &str) {
+    let trimmed = doc_url.trim();
+    let Ok(base) = url::Url::parse(trimmed) else {
+        return;
+    };
+    MODULE_STATE.with(|cell| {
+        let mut st = cell.borrow_mut();
+        if st.by_doc_url.len() >= MAX_IMPORT_MAP_DOCS && !st.by_doc_url.contains_key(trimmed) {
+            st.by_doc_url.clear();
+        }
+        let entry = st.by_doc_url.entry(trimmed.to_string()).or_default();
+        parse_and_merge_import_map(entry, raw_json, &base);
+    });
 }
 
 /// Update the active document URL on the current V8 thread for relative
-/// dynamic `import(...)` resolution.
+/// dynamic `import(...)` and `<script type="importmap">` resolution.
 pub fn set_document_url(url: &str) {
     let trimmed = url.trim();
-    ACTIVE_DOCUMENT_URL.with(|cell| {
-        let mut slot = cell.borrow_mut();
+    MODULE_STATE.with(|cell| {
+        let mut st = cell.borrow_mut();
         if trimmed.is_empty() {
-            *slot = None;
-        } else if slot.as_deref() != Some(trimmed) {
-            *slot = Some(trimmed.to_string());
+            st.active_doc_url = None;
+            return;
+        }
+        if st.active_doc_url.as_deref() != Some(trimmed) {
+            st.active_doc_url = Some(trimmed.to_string());
         }
     });
 }
 
 /// Return the active document URL recorded on the current V8 thread, if any.
 pub fn current_document_url() -> Option<String> {
-    ACTIVE_DOCUMENT_URL.with(|cell| cell.borrow().clone())
+    MODULE_STATE.with(|cell| cell.borrow().active_doc_url.clone())
+}
+
+fn resolve_via_registered_import_map(
+    specifier: &str,
+    effective_referrer: &str,
+) -> Result<Option<url::Url>, ModuleLoaderError> {
+    MODULE_STATE.with(|cell| {
+        let st = cell.borrow();
+        let doc_key = st.active_doc_url.as_deref();
+        let map_opt = doc_key
+            .and_then(|k| st.by_doc_url.get(k))
+            .or_else(|| st.by_doc_url.get(effective_referrer));
+        match map_opt {
+            Some(map) => map.resolve(specifier, effective_referrer),
+            None => Ok(None),
+        }
+    })
 }
 
 fn is_http_url(candidate: &str) -> bool {
@@ -59,12 +369,18 @@ pub struct BrowserModuleLoader {
     /// Cached client on the active session jar (cookie- and proxy-consistent
     /// with the page nav). `None` only if the connector failed to build.
     client: Option<HttpClient>,
+    /// Per-runtime DOM import-map handle when bound to a `BrowserJsRuntime`.
+    import_maps: Option<ImportMapHandle>,
 }
 
 impl BrowserModuleLoader {
     pub fn new(profile: StealthProfile) -> Self {
         let client = HttpClient::shared(&profile).ok();
-        Self { profile, client }
+        Self {
+            profile,
+            client,
+            import_maps: None,
+        }
     }
 
     /// Construct a module loader bound to a caller-provided [`HttpClient`]
@@ -73,7 +389,14 @@ impl BrowserModuleLoader {
         Self {
             profile,
             client: Some(client),
+            import_maps: None,
         }
+    }
+
+    /// Bind this module loader to a runtime-owned [`ImportMapHandle`].
+    pub(crate) fn with_import_maps(mut self, import_maps: ImportMapHandle) -> Self {
+        self.import_maps = Some(import_maps);
+        self
     }
 }
 
@@ -94,13 +417,32 @@ impl ModuleLoader for BrowserModuleLoader {
 
         // Prefer a valid HTTP(S) referrer; fall back to the active document URL
         // when V8 supplies `<anonymous>`, `""`, `ext:...`, or an opaque base.
+        let doc_url = current_document_url();
         let effective_referrer = if is_http_url(referrer) {
             referrer.to_string()
-        } else if let Some(doc_url) = current_document_url().filter(|u| is_http_url(u)) {
-            doc_url
+        } else if let Some(u) = doc_url.as_deref().filter(|u| is_http_url(u)) {
+            u.to_string()
         } else {
             referrer.to_string()
         };
+
+        // Check active document `<script type="importmap">` before falling back
+        // to standard URL / relative resolution. When bound to a runtime DOM,
+        // consult ONLY this runtime's `ImportMapHandle` (immune to iframe or
+        // sibling-page `find_scripts` calls).
+        let mapped = if let Some(ref handle) = self.import_maps {
+            handle.resolve(trimmed, &effective_referrer, doc_url.as_deref())?
+        } else {
+            resolve_via_registered_import_map(trimmed, &effective_referrer)?
+        };
+        if let Some(mapped) = mapped {
+            return match mapped.scheme() {
+                "http" | "https" | "data" | "blob" => Ok(mapped),
+                other => Err(ModuleLoaderError::generic(format!(
+                    "unsupported ES module scheme '{other}:' for importmap target '{trimmed}'"
+                ))),
+            };
+        }
 
         let resolved = if trimmed.starts_with("//") {
             let base = url::Url::parse(&effective_referrer).map_err(|e| {
@@ -315,6 +657,95 @@ mod tests {
                 )
                 .is_err(),
             "javascript: module import must be rejected"
+        );
+    }
+
+    #[test]
+    fn resolve_supports_importmap_bare_prefix_scopes_and_malformed_json() {
+        let handle = ImportMapHandle::from_dom(vec![
+            "{ not valid json !!!".to_string(),
+            r##"{
+                "imports": {
+                    "#entry": "/dist/entry.123.js",
+                    "pkg/": "/vendor/pkg/",
+                    "blocked": null
+                },
+                "scopes": {
+                    "/admin/": {
+                        "#entry": "/dist/admin-entry.js"
+                    }
+                }
+            }"##
+            .to_string(),
+        ]);
+        let loader = BrowserModuleLoader::new(crate::stealth::presets::chrome_160_macos())
+            .with_import_maps(handle.clone());
+        set_document_url("https://www.browserscan.net/");
+
+        assert_eq!(
+            loader
+                .resolve(
+                    "#entry",
+                    "https://www.browserscan.net/",
+                    ResolutionKind::Import
+                )
+                .unwrap()
+                .as_str(),
+            "https://www.browserscan.net/dist/entry.123.js"
+        );
+        assert_eq!(
+            loader
+                .resolve(
+                    "pkg/sub/mod.js",
+                    "https://www.browserscan.net/",
+                    ResolutionKind::Import
+                )
+                .unwrap()
+                .as_str(),
+            "https://www.browserscan.net/vendor/pkg/sub/mod.js"
+        );
+        assert_eq!(
+            loader
+                .resolve(
+                    "#entry",
+                    "https://www.browserscan.net/admin/app.js",
+                    ResolutionKind::Import
+                )
+                .unwrap()
+                .as_str(),
+            "https://www.browserscan.net/dist/admin-entry.js"
+        );
+        assert!(
+            loader
+                .resolve(
+                    "pkg/../../secret.js",
+                    "https://www.browserscan.net/",
+                    ResolutionKind::Import
+                )
+                .is_err(),
+            "backtracking above importmap prefix target must be rejected"
+        );
+        assert!(
+            loader
+                .resolve(
+                    "blocked",
+                    "https://www.browserscan.net/",
+                    ResolutionKind::Import
+                )
+                .is_err(),
+            "null importmap target must fail resolution"
+        );
+
+        handle.replace_raw(Vec::new());
+        assert!(
+            loader
+                .resolve(
+                    "#entry",
+                    "https://www.browserscan.net/",
+                    ResolutionKind::Import
+                )
+                .is_err(),
+            "replace_raw(vec![]) must clear previous document importmap"
         );
     }
 }

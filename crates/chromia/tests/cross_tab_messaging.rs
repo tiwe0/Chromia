@@ -8,12 +8,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chromia::Page;
+use chromia::host::ClickOptions;
 use chromia::net::HttpClient;
 use chromia::stealth::presets::chrome_160_windows;
 use chromia::tab_context::{
     CrossTabEvent, SharedBrowserContext, TabContextBinding, TabHostCallbacks, WindowOpenRequest,
 };
 use serde_json::Value;
+
+async fn activate(page: &mut Page) {
+    let mut opts = ClickOptions::new("#act");
+    opts.humanize = false;
+    page.click(&opts).await.unwrap();
+}
 
 #[derive(Debug, Default)]
 struct RecordingCallbacks {
@@ -256,7 +263,7 @@ async fn window_open_opener_window_proxy_bidirectional_post_message_and_lifecycl
     let client = HttpClient::new(&profile).unwrap();
 
     let mut opener = Page::from_html_with_tab_context(
-        r#"<!doctype html><html><body><script>
+        r#"<!doctype html><html><body><button id="act">Go</button><script>
         globalThis.__inbox = [];
         window.addEventListener('message', (e) => {
             __inbox.push({
@@ -275,8 +282,9 @@ async fn window_open_opener_window_proxy_bidirectional_post_message_and_lifecycl
     .await
     .unwrap();
 
-    // Open named popup with relative URL, immediately send buffered postMessage,
-    // verify WindowProxy identity, properties, and `_self` behavior.
+    // Open named popup with relative URL (after trusted click user activation),
+    // immediately send buffered postMessage, verify WindowProxy & `_self`.
+    activate(&mut opener).await;
     let open_info: Value = serde_json::from_str(
         &opener
             .evaluate(
@@ -421,6 +429,7 @@ async fn window_open_opener_window_proxy_bidirectional_post_message_and_lifecycl
     );
 
     // Test `noopener`, `noreferrer`, and `max_tabs` (3: tab-1 + np + nr)
+    activate(&mut opener).await;
     let flags_res: Value = serde_json::from_str(
         &opener
             .evaluate(
@@ -503,7 +512,7 @@ async fn window_proxy_post_message_security_target_origin_transfer_and_brand_che
     let client = HttpClient::new(&profile).unwrap();
 
     let mut app = Page::from_html_with_tab_context(
-        "<!doctype html><html><body></body></html>",
+        "<!doctype html><html><body><button id=\"act\">Go</button></body></html>",
         "https://app.test/main",
         Some(profile.clone()),
         Some(client.clone()),
@@ -557,7 +566,8 @@ async fn window_proxy_post_message_security_target_origin_transfer_and_brand_che
     .await
     .unwrap();
 
-    // Acquire WindowProxies for existing named tabs & exercise all validation/transfer paths
+    // Acquire WindowProxies for existing named tabs (after user activation)
+    activate(&mut app).await;
     let checks: Value = serde_json::from_str(
         &app.evaluate(
             r#"(() => {
@@ -710,7 +720,7 @@ async fn window_proxy_warm_reuse_gc_reclamation_and_standalone_compat() {
         .register_tab("root".into(), None, "https://gc.test/", "")
         .unwrap();
     let mut page = Page::from_html_with_tab_context(
-        "<!doctype html><html><body></body></html>",
+        "<!doctype html><html><body><button id=\"act\">Go</button></body></html>",
         "https://gc.test/",
         Some(chrome_160_windows()),
         None,
@@ -718,8 +728,8 @@ async fn window_proxy_warm_reuse_gc_reclamation_and_standalone_compat() {
     )
     .await
     .unwrap();
-
     // Open 40 popups with cyclic JS back-references, then close them & reset.
+    activate(&mut page).await;
     page.evaluate(
         r#"(() => {
             const arr = [];
@@ -745,6 +755,7 @@ async fn window_proxy_warm_reuse_gc_reclamation_and_standalone_compat() {
     let heap_after_first_gc = page.event_loop().runtime_mut().v8_heap_used_bytes();
 
     // Repeat a second 40-popup cyclic wave + reset + GC: heap must stay bounded
+    activate(&mut page).await;
     page.evaluate(
         r#"(() => {
             const arr = [];
@@ -774,6 +785,7 @@ async fn window_proxy_warm_reuse_gc_reclamation_and_standalone_compat() {
         "reset_for_reuse must clear opener override"
     );
     // Re-opening a fresh popup after reset works cleanly
+    activate(&mut page).await;
     let after_reset = page
         .evaluate(
             r#"(() => {

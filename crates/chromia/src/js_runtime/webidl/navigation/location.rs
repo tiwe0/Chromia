@@ -250,9 +250,14 @@ pub(crate) fn set_context_location_url(scope: &mut v8::PinScope, raw: &str) {
     let Some(inst) = get_or_create_location(scope) else {
         return;
     };
-    if let Some(rc) = loc_state(scope, inst.into()) {
-        rc.borrow_mut().parse_url(raw);
-    }
+    let href = if let Some(rc) = loc_state(scope, inst.into()) {
+        let mut st = rc.borrow_mut();
+        st.parse_url(raw);
+        st.href.clone()
+    } else {
+        return;
+    };
+    super::sync_initial_history_url(scope, &href);
 }
 
 /// Reset the current context's `Location` URL to `about:blank` without raising

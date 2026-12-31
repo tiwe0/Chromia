@@ -1,5 +1,5 @@
-//! Full Chrome 148 WebIDL Surface Differential Scorecard (Waves 1–4):
-//! audits ALL 119 native V8 WebIDL interfaces (+ 4 aliases = 123 native globals)
+//! Full Chrome 148–160 WebIDL Surface Differential Scorecard (Waves 1–4):
+//! audits ALL 119 native V8 WebIDL interfaces (+ 2 aliases = 121 native globals)
 //! across both Secure Window and DedicatedWorker against local Chrome 148, and
 //! prints a domain-categorized coverage report over Chrome 148's complete global
 //! interface surface.
@@ -12,9 +12,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-/// All 123 cumulative native V8 WebIDL globals installed across Waves 1–4
+/// All 121 cumulative native V8 WebIDL globals installed across Waves 1–4
 /// (`(name, wave, exposed_in_worker, is_alias)`).
-const ALL_123_NATIVE_GLOBALS: &[(&str, &str, bool, bool)] = &[
+const ALL_121_NATIVE_GLOBALS: &[(&str, &str, bool, bool)] = &[
     // Wave 1 (20 — all [Exposed=(Window,Worker)])
     ("DOMException", "Wave1", true, false),
     ("EventTarget", "Wave1", true, false),
@@ -67,7 +67,7 @@ const ALL_123_NATIVE_GLOBALS: &[(&str, &str, bool, bool)] = &[
     ("PerformanceNavigationTiming", "Wave2", false, false),
     ("PerformanceObserver", "Wave2", true, false),
     ("PerformanceObserverEntryList", "Wave2", true, false),
-    // Wave 3A (36 standard + 2 Window-only webkit Audio aliases)
+    // Wave 3A (36 standard interfaces; deprecated webkitAudio* aliases removed in Chrome 148–160)
     ("DOMTokenList", "Wave3A", false, false),
     ("NodeList", "Wave3A", false, false),
     ("HTMLCollection", "Wave3A", false, false),
@@ -100,8 +100,6 @@ const ALL_123_NATIVE_GLOBALS: &[(&str, &str, bool, bool)] = &[
     ("AudioContext", "Wave3A", false, false),
     ("OfflineAudioContext", "Wave3A", false, false),
     ("OfflineAudioCompletionEvent", "Wave3A", false, false),
-    ("webkitAudioContext", "Wave3A", false, true),
-    ("webkitOfflineAudioContext", "Wave3A", false, true),
     ("SpeechSynthesis", "Wave3A", false, false),
     ("SpeechSynthesisUtterance", "Wave3A", false, false),
     ("SpeechSynthesisVoice", "Wave3A", false, false),
@@ -256,16 +254,16 @@ async fn chrome_full_webidl_surface_scorecard() {
         return;
     }
 
-    let std_count = ALL_123_NATIVE_GLOBALS.iter().filter(|x| !x.3).count();
+    let std_count = ALL_121_NATIVE_GLOBALS.iter().filter(|x| !x.3).count();
     assert_eq!(std_count, 119, "expected 119 standard native interfaces");
     assert_eq!(
-        ALL_123_NATIVE_GLOBALS.len(),
-        123,
-        "expected 123 native globals"
+        ALL_121_NATIVE_GLOBALS.len(),
+        121,
+        "expected 121 native globals"
     );
 
     let list_json = serde_json::to_string(
-        &ALL_123_NATIVE_GLOBALS
+        &ALL_121_NATIVE_GLOBALS
             .iter()
             .map(|(n, _, _, _)| *n)
             .collect::<Vec<_>>(),
@@ -302,7 +300,7 @@ async fn chrome_full_webidl_surface_scorecard() {
     let chrome_dom = dump_chrome_dom(&chrome, &url, "scorecard", Some(5000)).await;
     let chrome_val = extract_parity_json(&chrome_dom, "scorecard");
 
-    // 1. Assert 100% parity on ALL 123 native V8 WebIDL globals (Waves 1–4)
+    // 1. Assert 100% parity on ALL 121 native V8 WebIDL globals (Waves 1–4)
     let oxide_worker: BTreeSet<String> = oxide["workerCtors"]
         .as_array()
         .unwrap()
@@ -317,18 +315,10 @@ async fn chrome_full_webidl_surface_scorecard() {
         .collect();
 
     let mut mismatches = Vec::new();
-    for &(name, wave, in_worker, is_alias) in ALL_123_NATIVE_GLOBALS {
+    for &(name, wave, in_worker, is_alias) in ALL_121_NATIVE_GLOBALS {
         let ox = &oxide["nativeAudit"][name];
         let ch = &chrome_val["nativeAudit"][name];
-        if is_alias && ch.is_null() {
-            // Safari/WebKit-compat aliases (webkitAudioContext / webkitOfflineAudioContext)
-            // removed in Chrome 148 Linux: assert they remain native Window-only aliases here.
-            if ox["ctorNative"] != Value::Bool(true) {
-                mismatches.push(format!(
-                    "[{wave}] {name} WebKit alias not native: oxide={ox}"
-                ));
-            }
-        } else if ox != ch {
+        if ox != ch {
             mismatches.push(format!(
                 "[{wave}] {name} Window mismatch: oxide={ox} chrome={ch}"
             ));
@@ -361,7 +351,7 @@ async fn chrome_full_webidl_surface_scorecard() {
         .iter()
         .filter_map(|v| v.as_str().map(String::from))
         .collect();
-    let native_set: BTreeSet<&str> = ALL_123_NATIVE_GLOBALS
+    let native_set: BTreeSet<&str> = ALL_121_NATIVE_GLOBALS
         .iter()
         .map(|(n, _, _, _)| *n)
         .collect();
@@ -390,7 +380,7 @@ async fn chrome_full_webidl_surface_scorecard() {
 
     eprintln!("\n=== FULL CHROME 148 WEBIDL SURFACE DIFFERENTIAL SCORECARD (WAVES 1–4) ===");
     eprintln!(
-        "Cumulative Native V8 WebIDL Globals: 119 standard + 4 aliases = 123 (100% parity vs Chrome 148)"
+        "Cumulative Native V8 WebIDL Globals: 119 standard + 2 aliases = 121 (100% parity vs Chrome 148–160)"
     );
     eprintln!(
         "Window Surface : Chrome={} | Chromia Covered={} ({:.1}%) [Native V8={}, JS/V8-Builtin={}] | Missing={}",

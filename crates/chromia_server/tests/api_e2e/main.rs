@@ -35,6 +35,7 @@ mod proxy_tests;
 mod rest_tests;
 mod spa_tests;
 mod subresource_cache_tests;
+mod tab_cross_tests;
 mod tab_tests;
 mod timeout_tests;
 mod wave3_tests;

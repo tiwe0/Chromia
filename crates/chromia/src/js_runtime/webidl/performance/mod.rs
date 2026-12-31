@@ -12,6 +12,8 @@
 //! - `PerformanceObserverEntryList`
 
 pub(crate) mod entries;
+pub(crate) mod legacy_objects;
+pub(crate) mod nav_metrics;
 pub(crate) mod observer;
 pub(crate) mod perf_object;
 pub(crate) mod timeline;
@@ -68,26 +70,36 @@ pub(crate) fn is_worker_isolate(scope: &v8::PinScope) -> bool {
         .unwrap_or(false)
 }
 
+/// Coarsen a high-resolution millisecond timestamp to 0.1 ms (100 µs),
+/// matching Chrome's non-COI timer coarsening (`TimeClamper`).
+/// Uses `floor` so monotonic non-decreasing inputs remain monotonic.
+pub(crate) fn coarsen_ms(raw_ms: f64) -> f64 {
+    if !raw_ms.is_finite() || raw_ms <= 0.0 {
+        return 0.0;
+    }
+    (raw_ms * 10.0).floor() / 10.0
+}
+
 /// Read the current monotonic high-resolution timestamp in milliseconds from
-/// `PerfState` in `OpState` (humanized Chrome-shaped clock), falling back to
-/// `fallback_ms` in bare unit-test isolates that omit `PerfState`.
+/// `PerfState` in `OpState`, coarsened to 0.1 ms (100 µs) to match Chrome,
+/// falling back to `fallback_ms` in bare unit-test isolates without `PerfState`.
 pub(crate) fn read_now_ms(scope: &mut v8::PinScope, fallback_ms: f64) -> f64 {
     let op_state_rc = JsRuntime::op_state_from(scope);
     let mut op_state = op_state_rc.borrow_mut();
     if let Some(perf) = op_state.try_borrow_mut::<PerfState>() {
-        return perf.now_ms();
+        return coarsen_ms(perf.now_ms());
     }
-    fallback_ms
+    coarsen_ms(fallback_ms)
 }
 
 /// Compute the UNIX-epoch millisecond `timeOrigin` anchored to `PerfState`'s
-/// monotonic clock (`system_unix_ms() - perf.now_ms()`) so the Web Platform
-/// invariant `performance.timeOrigin + performance.now() ≈ Date.now()` holds
+/// monotonic clock (`system_unix_ms() - perf.now_ms()`) and quantized to 0.1 ms
+/// so `performance.timeOrigin + performance.now() ≈ Date.now()` holds
 /// identically in non-snapshot, snapshot-restore, worker, and bare isolates.
 pub(crate) fn anchor_time_origin_ms(scope: &mut v8::PinScope) -> f64 {
     let wall = system_unix_ms();
     let elapsed = read_now_ms(scope, 0.0);
-    wall - elapsed
+    coarsen_ms(wall - elapsed)
 }
 
 /// Current wall-clock UNIX epoch time in milliseconds.

@@ -12,7 +12,16 @@
 //! - Zero per-call / per-child-realm `v8::FunctionTemplate` leaks: per-context
 //!   window globals and MediaList helpers use GC-collectable `v8::Function::builder`.
 
+mod adopted;
+mod at_rules;
+mod at_rules_proto;
+mod blink_props;
+mod computed_enum;
+mod css_highlights;
+mod css_namespace;
 mod css_props;
+mod css_supports;
+mod css_supports_values;
 mod media_list;
 pub(crate) mod media_query;
 mod rules;
@@ -20,6 +29,9 @@ mod style_decl;
 mod style_engine;
 mod stylesheet_list;
 mod stylesheets;
+
+pub(crate) use adopted::install_document_adopted_stylesheets;
+pub(crate) use css_namespace::install_css_namespace;
 
 /// Construct a native mutable inline `CSSStyleDeclaration` bound to `node_id`.
 pub(crate) fn new_inline_style<'s>(
@@ -119,6 +131,43 @@ fn weakmap_set(
     }
 }
 
+fn is_recognized_pseudo_element(name: &str) -> bool {
+    name.starts_with("-webkit-")
+        || matches!(
+            name,
+            "before"
+                | "after"
+                | "first-line"
+                | "first-letter"
+                | "marker"
+                | "placeholder"
+                | "selection"
+                | "backdrop"
+                | "file-selector-button"
+                | "cue"
+                | "cue-region"
+                | "target-text"
+                | "spelling-error"
+                | "grammar-error"
+                | "details-content"
+                | "checkmark"
+                | "picker-icon"
+                | "scroll-marker"
+                | "scroll-marker-group"
+                | "view-transition"
+                | "view-transition-group"
+                | "view-transition-image-pair"
+                | "view-transition-old"
+                | "view-transition-new"
+                | "slotted"
+                | "part"
+                | "highlight"
+                | "picker"
+                | "scroll-button"
+                | "column"
+        )
+}
+
 /// Native `window.getComputedStyle(elt, pseudoElt?)` callback (length 1).
 fn get_computed_style_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -155,8 +204,10 @@ fn get_computed_style_cb<'s>(
             style_engine::ComputedPseudo::None
         } else {
             match crate::css_selectors::normalize_pseudo_element_name(&ps) {
-                Some(name) => style_engine::ComputedPseudo::Valid(name),
-                None => style_engine::ComputedPseudo::Invalid,
+                Some(name) if is_recognized_pseudo_element(&name) => {
+                    style_engine::ComputedPseudo::Valid(name)
+                }
+                _ => style_engine::ComputedPseudo::Invalid,
             }
         }
     } else {
@@ -212,6 +263,7 @@ fn define_window_method(
 fn install_window_cssom_methods(scope: &mut v8::PinScope) {
     define_window_method(scope, "getComputedStyle", 1, get_computed_style_cb);
     define_window_method(scope, "matchMedia", 1, media_query::match_media_cb);
+    adopted::install_document_adopted_stylesheets(scope);
 }
 
 /// Install all 9 Wave 3A CSSOM interfaces and `getComputedStyle`/`matchMedia`
@@ -239,5 +291,8 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
     delete_private(scope, global, PRIV_COMP_STYLE_CACHE);
     stylesheet_list::reset_document_stylesheets(scope);
+    css_namespace::reset_css_namespace(scope);
+    adopted::reset_adopted_stylesheets(scope);
     install_window_cssom_methods(scope);
+    css_namespace::install_css_namespace(scope);
 }

@@ -11,6 +11,7 @@ mod date;
 mod date_ctor;
 mod date_setters;
 mod intl;
+mod locale_protos;
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{get_private, set_private, try_get_prop, v8_str};
@@ -176,8 +177,9 @@ pub(super) fn is_valid_iana_tz(
         && !tc.has_caught()
 }
 
-/// Check whether `locale` is accepted by the realm's pristine `Intl` constructor
-/// (without touching any caller-supplied options).
+/// Check whether `locale` is accepted by the realm's pristine `Intl.DateTimeFormat`
+/// (works uniformly for constructors like `Intl.DisplayNames` that require an
+/// options object on direct construction).
 pub(super) fn is_valid_locale(
     scope: &mut v8::PinScope,
     orig_ctor: v8::Local<v8::Function>,
@@ -186,11 +188,12 @@ pub(super) fn is_valid_locale(
     if locale.is_empty() {
         return false;
     }
+    let validator = get_realm_orig_fn(scope, PRIV_ORIG_DTF).unwrap_or(orig_ctor);
     v8::tc_scope!(let tc, scope);
     let Some(loc) = v8_str(tc, locale) else {
         return false;
     };
-    orig_ctor.new_instance(tc, &[loc.into()]).is_some() && !tc.has_caught()
+    validator.new_instance(tc, &[loc.into()]).is_some() && !tc.has_caught()
 }
 
 /// Idempotently install native `Intl` and `Date.prototype` timezone/locale
@@ -207,6 +210,7 @@ pub fn install_in_context(scope: &mut v8::PinScope) {
     date::install_in_context(scope);
     date_ctor::install_in_context(scope);
     date_setters::install_in_context(scope);
+    locale_protos::install_in_context(scope);
 }
 
 /// Install native `Intl` and `Date.prototype` timezone/locale wrappers in the

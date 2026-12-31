@@ -130,6 +130,14 @@ fn ensure_sheet_rule_list<'s>(
     Some(list)
 }
 
+fn mark_layout_dirty(scope: &mut v8::PinScope) {
+    let op_state_rc = JsRuntime::op_state_from(scope);
+    let mut op_state = op_state_rc.borrow_mut();
+    if let Some(ds) = op_state.try_borrow_mut::<DomState>() {
+        ds.layout_engine.mark_dirty();
+    }
+}
+
 fn sync_back_if_doc_sheet(
     scope: &mut v8::PinScope,
     list: v8::Local<v8::Object>,
@@ -140,7 +148,47 @@ fn sync_back_if_doc_sheet(
         let serialized = serialize_rule_list(scope, list);
         rc.borrow_mut().synced_source = Some(serialized.clone());
         write_dom_stylesheet(scope, idx, serialized);
+    } else {
+        mark_layout_dirty(scope);
     }
+}
+
+/// Sync a `CSSStyleSheet` back to `DomState.stylesheets` if it is doc-backed
+/// (or mark layout dirty for constructable sheets) after nested rule mutations.
+pub(super) fn sync_sheet_if_doc_backed(scope: &mut v8::PinScope, sheet_obj: v8::Local<v8::Object>) {
+    let Some(rc) = WebIdlStore::clone_rc::<StyleSheetState>(
+        scope,
+        sheet_obj.into(),
+        InterfaceId::CssStyleSheet,
+    ) else {
+        return;
+    };
+    if let Some(list_val) = get_private(scope, sheet_obj, PRIV_SHEET_RULES)
+        && let Ok(list) = v8::Local::<v8::Object>::try_from(list_val)
+    {
+        sync_back_if_doc_sheet(scope, list, &rc);
+    } else {
+        mark_layout_dirty(scope);
+    }
+}
+
+/// Read the live serialized CSS text of a `CSSStyleSheet` (used by
+/// `document.adoptedStyleSheets` cascade evaluation).
+pub(super) fn read_sheet_live_css(
+    scope: &mut v8::PinScope,
+    sheet_obj: v8::Local<v8::Object>,
+    rc: &Rc<RefCell<StyleSheetState>>,
+) -> String {
+    if let Some(list_val) = get_private(scope, sheet_obj, PRIV_SHEET_RULES)
+        && let Ok(list) = v8::Local::<v8::Object>::try_from(list_val)
+    {
+        return serialize_rule_list(scope, list);
+    }
+    let doc_idx = rc.borrow().doc_index;
+    if let Some(idx) = doc_idx {
+        return read_dom_stylesheet(scope, idx).unwrap_or_default();
+    }
+    String::new()
 }
 
 // ---------------------------------------------------------------------------
@@ -282,6 +330,7 @@ fn ss_set_disabled<'s>(
         return;
     };
     rc.borrow_mut().disabled = args.get(0).boolean_value(scope);
+    mark_layout_dirty(scope);
 }
 
 // ---------------------------------------------------------------------------

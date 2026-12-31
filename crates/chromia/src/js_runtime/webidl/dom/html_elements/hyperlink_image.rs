@@ -518,10 +518,13 @@ fn img_get_natural_width<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let Some(id) = try_node_id(scope, args.this().into()) else {
+    let this = args.this();
+    let Some(id) = try_node_id(scope, this.into()) else {
         return;
     };
-    rv.set_uint32(img_dim_from_attr(scope, id, "width"));
+    let w = super::image_load::natural_width_override(scope, this)
+        .unwrap_or_else(|| img_dim_from_attr(scope, id, "width"));
+    rv.set_uint32(w);
 }
 
 fn img_get_natural_height<'s>(
@@ -529,10 +532,13 @@ fn img_get_natural_height<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let Some(id) = try_node_id(scope, args.this().into()) else {
+    let this = args.this();
+    let Some(id) = try_node_id(scope, this.into()) else {
         return;
     };
-    rv.set_uint32(img_dim_from_attr(scope, id, "height"));
+    let h = super::image_load::natural_height_override(scope, this)
+        .unwrap_or_else(|| img_dim_from_attr(scope, id, "height"));
+    rv.set_uint32(h);
 }
 
 fn img_get_complete<'s>(
@@ -540,10 +546,12 @@ fn img_get_complete<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if try_node_id(scope, args.this().into()).is_none() {
+    let this = args.this();
+    if try_node_id(scope, this.into()).is_none() {
         return;
     }
-    rv.set_bool(true);
+    let complete = super::image_load::complete_override(scope, this).unwrap_or(true);
+    rv.set_bool(complete);
 }
 
 fn img_get_current_src<'s>(
@@ -592,7 +600,27 @@ fn img_decode<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if try_node_id(scope, args.this().into()).is_none() {
+    let this = args.this();
+    if try_node_id(scope, this.into()).is_none() {
+        return;
+    }
+    if super::image_load::is_failed(scope, this) {
+        let exc = WebIdlStore::get_constructor(scope, InterfaceId::DomException)
+            .and_then(|ctor| {
+                let msg = v8_str(scope, "The source image cannot be decoded.")?;
+                let name = v8_str(scope, "EncodingError")?;
+                ctor.new_instance(scope, &[msg.into(), name.into()])
+                    .map(Into::into)
+            })
+            .or_else(|| {
+                v8_str(scope, "The source image cannot be decoded.")
+                    .map(|m| v8::Exception::error(scope, m))
+            });
+        if let Some(exc) = exc
+            && let Some(p) = crate::js_runtime::webidl::builder::make_rejected_promise(scope, exc)
+        {
+            rv.set(p.into());
+        }
         return;
     }
     let undef = v8::undefined(scope);
@@ -754,6 +782,7 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .method("decode", img_decode, 0)
         .finish();
 
+    super::image_load::install(scope);
     install_image_named_ctor(scope);
     WebIdlStore::register_context_hook(scope, install_image_named_ctor);
 }

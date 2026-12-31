@@ -14,6 +14,9 @@ use super::state::{
     PRIV_BIND_TEX_2D, PRIV_BIND_TEX_CUBE, PRIV_BIND_TFO, PRIV_BIND_VAO, WebGlContextState,
     clone_ctx_state, new_f32_array, new_i32_array,
 };
+use super::webgl2_params::{
+    get_webgl1_default_param_v8, get_webgl2_param_v8, is_webgl2_only_param,
+};
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{get_private, v8_str};
 
@@ -63,7 +66,6 @@ const DEFAULT_WEBGL1_EXTENSIONS: &[&str] = &[
     "WEBGL_compressed_texture_astc",
     "WEBGL_compressed_texture_etc",
     "WEBGL_compressed_texture_etc1",
-    "WEBGL_compressed_texture_pvrtc",
     "WEBGL_compressed_texture_s3tc",
     "WEBGL_compressed_texture_s3tc_srgb",
     "WEBGL_debug_renderer_info",
@@ -102,7 +104,6 @@ const DEFAULT_WEBGL2_EXTENSIONS: &[&str] = &[
     "WEBGL_compressed_texture_astc",
     "WEBGL_compressed_texture_etc",
     "WEBGL_compressed_texture_etc1",
-    "WEBGL_compressed_texture_pvrtc",
     "WEBGL_compressed_texture_s3tc",
     "WEBGL_compressed_texture_s3tc_srgb",
     "WEBGL_debug_renderer_info",
@@ -124,17 +125,17 @@ fn default_params_map() -> HashMap<u32, serde_json::Value> {
         (0x8073, json!(2048)),           // MAX_3D_TEXTURE_SIZE
         (0x8869, json!(16)),             // MAX_VERTEX_ATTRIBS
         (0x8DFB, json!(1024)),           // MAX_VERTEX_UNIFORM_VECTORS
-        (0x8DFD, json!(15)),             // MAX_VARYING_VECTORS
-        (0x8DFC, json!(1024)),           // MAX_FRAGMENT_UNIFORM_VECTORS
+        (0x8DFC, json!(31)),             // MAX_VARYING_VECTORS
+        (0x8DFD, json!(1024)),           // MAX_FRAGMENT_UNIFORM_VECTORS
         (0x8872, json!(16)),             // MAX_TEXTURE_IMAGE_UNITS
-        (0x8B4D, json!(16)),             // MAX_VERTEX_TEXTURE_IMAGE_UNITS
-        (0x8B4C, json!(32)),             // MAX_COMBINED_TEXTURE_IMAGE_UNITS
+        (0x8B4C, json!(16)),             // MAX_VERTEX_TEXTURE_IMAGE_UNITS
+        (0x8B4D, json!(32)),             // MAX_COMBINED_TEXTURE_IMAGE_UNITS
         (0x846D, json!([1.0, 511.0])),   // ALIASED_POINT_SIZE_RANGE
         (0x846E, json!([1.0, 1.0])),     // ALIASED_LINE_WIDTH_RANGE
         (0x0D3A, json!([16384, 16384])), // MAX_VIEWPORT_DIMS
-        (0x0D56, json!(8)),              // DEPTH_BITS
-        (0x0D57, json!(8)),              // STENCIL_BITS
-        (0x80AA, json!(2)),              // SAMPLE_BUFFERS
+        (0x0D56, json!(24)),             // DEPTH_BITS
+        (0x0D57, json!(0)),              // STENCIL_BITS
+        (0x80A8, json!(1)),              // SAMPLE_BUFFERS
         (0x80A9, json!(4)),              // SAMPLES
         (0x0D50, json!(4)),              // SUBPIXEL_BITS
         (0x0D52, json!(8)),              // RED_BITS
@@ -386,6 +387,16 @@ pub(super) fn get_parameter_v8<'s>(
             return v8::Integer::new_from_unsigned(scope, ctx.unpack_colorspace_conversion).into();
         }
         0x0B72 => return v8::Boolean::new(scope, ctx.depth_mask).into(), // DEPTH_WRITEMASK
+        // Drawing-buffer bit depths & MSAA (live from WebGLContextAttributes)
+        0x0D50 => return v8::Integer::new(scope, 4).into(), // SUBPIXEL_BITS
+        0x0D52..=0x0D54 => return v8::Integer::new(scope, 8).into(), // RED/GREEN/BLUE_BITS
+        0x0D55 => return v8::Integer::new(scope, if ctx.attrs.alpha { 8 } else { 0 }).into(), // ALPHA_BITS
+        0x0D56 => return v8::Integer::new(scope, if ctx.attrs.depth { 24 } else { 0 }).into(), // DEPTH_BITS
+        0x0D57 => return v8::Integer::new(scope, if ctx.attrs.stencil { 8 } else { 0 }).into(), // STENCIL_BITS
+        0x80A8 => return v8::Integer::new(scope, if ctx.attrs.antialias { 1 } else { 0 }).into(), // SAMPLE_BUFFERS
+        0x80A9 => return v8::Integer::new(scope, if ctx.attrs.antialias { 4 } else { 0 }).into(), // SAMPLES
+        0x80AA => return v8::Number::new(scope, 1.0).into(), // SAMPLE_COVERAGE_VALUE
+        0x80AB => return v8::Boolean::new(scope, false).into(), // SAMPLE_COVERAGE_INVERT
         0x0C23 => {
             // COLOR_WRITEMASK -> Array[4] of bool
             let arr = v8::Array::new(scope, 4);
@@ -469,11 +480,19 @@ pub(super) fn get_parameter_v8<'s>(
         0x9246 => v8_str(scope, &gpu.unmasked_renderer)
             .map(Into::into)
             .unwrap_or_else(|| v8::null(scope).into()),
-        _ => gpu
-            .params
-            .get(&pname)
-            .map(|v| catalog_param_to_v8(scope, pname, v))
-            .unwrap_or_else(|| v8::null(scope).into()),
+        _ => {
+            if ctx.is_webgl2 {
+                if let Some(val) = get_webgl2_param_v8(scope, &gpu.params, pname) {
+                    return val;
+                }
+            } else if is_webgl2_only_param(pname) {
+                return v8::null(scope).into();
+            }
+            if let Some(v) = gpu.params.get(&pname) {
+                return catalog_param_to_v8(scope, pname, v);
+            }
+            get_webgl1_default_param_v8(scope, pname).unwrap_or_else(|| v8::null(scope).into())
+        }
     }
 }
 

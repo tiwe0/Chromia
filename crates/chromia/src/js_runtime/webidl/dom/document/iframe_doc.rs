@@ -273,7 +273,7 @@ pub(crate) fn notify_iframe_tree_inserted(scope: &mut v8::PinScope, inserted_ids
 
 /// Replace all children of arena document `doc_id` with the parsed HTML
 /// document tree for `html`, guaranteeing `<html><head></head><body>...</body></html>`.
-fn populate_document_from_html(dom: &mut Dom, doc_id: u32, html: &str) {
+pub(super) fn populate_document_from_html(dom: &mut Dom, doc_id: u32, html: &str) {
     let target = NodeId::from_raw(doc_id);
     for old_child in dom.children(target) {
         dom.detach(old_child);

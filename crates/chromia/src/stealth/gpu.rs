@@ -209,7 +209,6 @@ fn apple_m3_family_profile(chip_name: &str) -> GpuProfile {
             "WEBGL_compressed_texture_astc".into(),
             "WEBGL_compressed_texture_etc".into(),
             "WEBGL_compressed_texture_etc1".into(),
-            "WEBGL_compressed_texture_pvrtc".into(),
             "WEBGL_compressed_texture_s3tc".into(),
             "WEBGL_compressed_texture_s3tc_srgb".into(),
             "WEBGL_debug_renderer_info".into(),
@@ -239,7 +238,8 @@ fn apple_m3_family_profile(chip_name: &str) -> GpuProfile {
 /// counterpart to WebGL 2's `EXT_color_buffer_float`. The delta set was
 /// cross-checked against a reference capture's Apple row of WebGL 1 vs
 /// WebGL 2 supportedExtensions. Alphabetically ordered to match
-/// the WebGL 2 list's convention. 39 extensions.
+/// `apple_m3_webgl1_surface`. Alphabetically ordered to match the WebGL 2
+/// list's convention. 38 desktop macOS extensions (excludes iOS PowerVR PVRTC).
 fn apple_m3_webgl1_surface() -> WebGL1Surface {
     WebGL1Surface {
         version: "WebGL 1.0 (OpenGL ES 2.0 Chromium)".into(),
@@ -274,7 +274,6 @@ fn apple_m3_webgl1_surface() -> WebGL1Surface {
             "WEBGL_compressed_texture_astc".into(),
             "WEBGL_compressed_texture_etc".into(),
             "WEBGL_compressed_texture_etc1".into(),
-            "WEBGL_compressed_texture_pvrtc".into(),
             "WEBGL_compressed_texture_s3tc".into(),
             "WEBGL_compressed_texture_s3tc_srgb".into(),
             "WEBGL_debug_renderer_info".into(),
@@ -291,8 +290,9 @@ fn apple_m3_webgl1_surface() -> WebGL1Surface {
 /// `getParameter()` overrides specific to Apple M3.
 ///
 /// Diverges from `common_params_desktop()` on:
-/// - `MAX_VIEWPORT_DIMS`  = `[16384, 16384]` (common says `[32767, 32767]`)
+/// - `MAX_VIEWPORT_DIMS`        = `[16384, 16384]` (common says `[32767, 32767]`)
 /// - `ALIASED_POINT_SIZE_RANGE` = `[1, 511]` (common says `[1, 8190]`)
+/// - `MAX_VARYING_VECTORS`      = `31` (ANGLE Metal Apple Silicon reports 31 / 124 components)
 ///
 /// Source: `tests/fixtures/chrome147/captured_macos_arm64.json`.
 fn apple_m3_params() -> Vec<(u32, serde_json::Value)> {
@@ -303,6 +303,7 @@ fn apple_m3_params() -> Vec<(u32, serde_json::Value)> {
         match *pname {
             0x0D3A => *value = json!([16384, 16384]), // MAX_VIEWPORT_DIMS
             0x846D => *value = json!([1.0, 511.0]),   // ALIASED_POINT_SIZE_RANGE
+            0x8DFC => *value = json!(31),             // MAX_VARYING_VECTORS
             _ => {}
         }
     }
@@ -434,19 +435,25 @@ fn common_params_desktop() -> Vec<(u32, serde_json::Value)> {
         (0x8073, json!(2048)),           // MAX_3D_TEXTURE_SIZE (WebGL2)
         (0x8869, json!(16)),             // MAX_VERTEX_ATTRIBS
         (0x8DFB, json!(1024)),           // MAX_VERTEX_UNIFORM_VECTORS
-        (0x8DFD, json!(15)),             // MAX_VARYING_VECTORS
-        (0x8DFC, json!(1024)),           // MAX_FRAGMENT_UNIFORM_VECTORS
+        (0x8DFC, json!(30)),             // MAX_VARYING_VECTORS
+        (0x8DFD, json!(1024)),           // MAX_FRAGMENT_UNIFORM_VECTORS
         (0x8872, json!(16)),             // MAX_TEXTURE_IMAGE_UNITS
-        (0x8B4D, json!(16)),             // MAX_VERTEX_TEXTURE_IMAGE_UNITS
-        (0x8B4C, json!(32)),             // MAX_COMBINED_TEXTURE_IMAGE_UNITS
+        (0x8B4C, json!(16)),             // MAX_VERTEX_TEXTURE_IMAGE_UNITS
+        (0x8B4D, json!(32)),             // MAX_COMBINED_TEXTURE_IMAGE_UNITS
         (0x846D, json!([1.0, 8190.0])),  // ALIASED_POINT_SIZE_RANGE
         (0x846E, json!([1.0, 1.0])),     // ALIASED_LINE_WIDTH_RANGE
         (0x0D3A, json!([32767, 32767])), // MAX_VIEWPORT_DIMS
-        // Depth/stencil
-        (0x0D56, json!(8)), // DEPTH_BITS
-        (0x0D57, json!(8)), // STENCIL_BITS
-        // sRGB support
-        (0x80AA, json!(2)), // SAMPLE_BUFFERS
+        (0x84FF, json!(16)),             // MAX_TEXTURE_MAX_ANISOTROPY_EXT
+        // Color / depth / stencil bit depths (default attrs: depth=true, stencil=false)
+        (0x0D50, json!(4)),  // SUBPIXEL_BITS
+        (0x0D52, json!(8)),  // RED_BITS
+        (0x0D53, json!(8)),  // GREEN_BITS
+        (0x0D54, json!(8)),  // BLUE_BITS
+        (0x0D55, json!(8)),  // ALPHA_BITS
+        (0x0D56, json!(24)), // DEPTH_BITS
+        (0x0D57, json!(0)),  // STENCIL_BITS
+        // Multisampling defaults (antialias=true)
+        (0x80A8, json!(1)), // SAMPLE_BUFFERS
         (0x80A9, json!(4)), // SAMPLES (MSAA)
     ]
 }
@@ -634,13 +641,41 @@ mod tests {
             gpu.unmasked_renderer,
             "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)"
         );
-        // Extension count exactly matches the fixture
+        // Extension count matches desktop macOS ANGLE Metal (35; no iOS PowerVR PVRTC)
         assert_eq!(
             gpu.extensions.len(),
-            36,
-            "Apple M3 WebGL 2 extension list must be exactly 36 (captured fixture). \
-             Add to or remove from the preset only with an updated capture."
+            35,
+            "Apple M3 WebGL 2 extension list must be 35 desktop macOS extensions (without iOS PVRTC)"
         );
+        assert!(
+            !gpu.extensions
+                .iter()
+                .any(|e| e == "WEBGL_compressed_texture_pvrtc"),
+            "desktop macOS WebGL 2 must not expose iOS PowerVR PVRTC"
+        );
+        let w1 = gpu.webgl1.as_ref().expect("webgl1 surface present");
+        assert!(
+            !w1.extensions
+                .iter()
+                .any(|e| e == "WEBGL_compressed_texture_pvrtc"),
+            "desktop macOS WebGL 1 must not expose iOS PowerVR PVRTC"
+        );
+        let max_varying = gpu
+            .params
+            .iter()
+            .find(|(k, _)| *k == 0x8DFC)
+            .expect("MAX_VARYING_VECTORS present")
+            .1
+            .clone();
+        assert_eq!(max_varying, serde_json::json!(31));
+        let max_frag_uniform = gpu
+            .params
+            .iter()
+            .find(|(k, _)| *k == 0x8DFD)
+            .expect("MAX_FRAGMENT_UNIFORM_VECTORS present")
+            .1
+            .clone();
+        assert_eq!(max_frag_uniform, serde_json::json!(1024));
         // Spot-check a couple of WebGL 2-specific entries that
         // distinguish the surface from WebGL 1
         for required in &[

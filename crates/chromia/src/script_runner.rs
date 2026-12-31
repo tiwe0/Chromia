@@ -30,8 +30,9 @@ pub struct ScriptInfo {
     pub node_id: u32,
 }
 
-/// Find all <script> elements in the DOM and extract their content.
+/// Find all `<script>` elements in the DOM and extract their content.
 /// Returns both inline scripts (code) and external scripts (src URL).
+/// Pure traversal with zero thread-local or global side effects.
 pub fn find_scripts(dom: &Dom) -> Vec<ScriptInfo> {
     let mut scripts = Vec::new();
     collect_scripts(dom, NodeId::DOCUMENT, &mut scripts);
@@ -43,6 +44,38 @@ pub fn find_scripts(dom: &Dom) -> Vec<ScriptInfo> {
         }
     }
     scripts
+}
+
+/// Purely extract all inline `<script type="importmap">` JSON payloads in
+/// document order (skipping external `src` import maps per WHATWG HTML).
+pub(crate) fn find_import_maps(dom: &Dom) -> Vec<String> {
+    let mut import_maps = Vec::new();
+    collect_import_maps(dom, NodeId::DOCUMENT, &mut import_maps);
+    import_maps
+}
+
+fn collect_import_maps(dom: &Dom, node_id: NodeId, import_maps: &mut Vec<String>) {
+    for child_id in dom.children(node_id) {
+        if let Some(node) = dom.get(child_id) {
+            if let NodeData::Element(elem) = &node.data
+                && elem.name.local.eq_ignore_ascii_case("script")
+            {
+                let is_importmap = elem
+                    .attrs
+                    .iter()
+                    .find(|a| a.name.local == "type")
+                    .is_some_and(|a| a.value.eq_ignore_ascii_case("importmap"));
+                let has_src = elem.attrs.iter().any(|a| a.name.local == "src");
+                if is_importmap && !has_src {
+                    let raw_json = dom.text_content(child_id);
+                    if !raw_json.trim().is_empty() {
+                        import_maps.push(raw_json);
+                    }
+                }
+            }
+            collect_import_maps(dom, child_id, import_maps);
+        }
+    }
 }
 
 fn collect_scripts(dom: &Dom, node_id: NodeId, scripts: &mut Vec<ScriptInfo>) {
@@ -84,8 +117,9 @@ fn collect_scripts(dom: &Dom, node_id: NodeId, scripts: &mut Vec<ScriptInfo>) {
                     .filter(|n| !n.is_empty());
 
                 // `type="module"` routes to the ES-module path (ASCII case-
-                // insensitive per HTML spec). `type="importmap"` and
-                // `type="speculationrules"` are skipped here.
+                // insensitive per HTML spec). `type="importmap"` is extracted
+                // purely via `find_import_maps(&dom)` during runtime setup;
+                // both `importmap` and `speculationrules` are non-executable.
                 let is_module = script_type.is_some_and(|t| t.eq_ignore_ascii_case("module"));
                 if script_type.is_some_and(|t| {
                     t.eq_ignore_ascii_case("importmap")
@@ -175,7 +209,10 @@ pub enum DataScriptResolution {
 /// with the `data:` URI scheme (case-insensitive).
 pub fn is_data_uri(src: &str) -> bool {
     let trimmed = src.trim();
-    trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:")
+    trimmed
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"data:"))
 }
 
 /// Returns `true` if `mime` is either empty (RFC 2397 default) or a WHATWG
@@ -226,7 +263,11 @@ fn decode_data_uri_bounded(
     require_js_mime: bool,
 ) -> Option<DecodedDataUri> {
     let trimmed = src.trim();
-    if trimmed.len() < 5 || !trimmed[..5].eq_ignore_ascii_case("data:") {
+    if !trimmed
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"data:"))
+    {
         return None;
     }
     let rest = &trimmed[5..];
@@ -473,9 +514,12 @@ fn leading_scheme(input: &str) -> Option<&str> {
 /// Returns `true` if `segment` starts (case-insensitively) with any special
 /// non-HTTP(S) scheme literal (`data:`, `about:`, `javascript:`, etc.).
 fn starts_with_special_scheme(segment: &str) -> bool {
-    SPECIAL_PATH_SCHEMES
-        .iter()
-        .any(|sch| segment.len() >= sch.len() && segment[..sch.len()].eq_ignore_ascii_case(sch))
+    let seg_bytes = segment.as_bytes();
+    SPECIAL_PATH_SCHEMES.iter().any(|sch| {
+        seg_bytes
+            .get(..sch.len())
+            .is_some_and(|b| b.eq_ignore_ascii_case(sch.as_bytes()))
+    })
 }
 
 /// Resolve a potentially-relative URL against `base`, returning `Some(url)`
@@ -708,5 +752,20 @@ mod tests {
         assert!(!found[2].is_nomodule && found[2].is_module);
         assert!(!found[3].is_nomodule && found[3].is_module);
         assert!(!found[4].is_nomodule && !found[4].is_module);
+    }
+
+    #[test]
+    fn non_ascii_urls_never_panic_on_utf8_boundaries() {
+        assert!(!is_data_uri("a中文"));
+        assert!(!is_data_uri("图片.png"));
+        assert_eq!(decode_data_script_uri("a中文"), None);
+        assert_eq!(
+            resolve_http_url("https://example.com/", "a中文"),
+            Some("https://example.com/a%E4%B8%AD%E6%96%87".to_string())
+        );
+        assert_eq!(
+            resolve_http_url("https://example.com/", "图片.png"),
+            Some("https://example.com/%E5%9B%BE%E7%89%87.png".to_string())
+        );
     }
 }

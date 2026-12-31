@@ -233,12 +233,34 @@ pub(super) fn sync_last_pos(scope: &mut v8::PinScope, x: f64, y: f64) {
     }
 }
 
+fn is_user_activation_event_type(ev_type: &str) -> bool {
+    matches!(
+        ev_type,
+        "click"
+            | "pointerdown"
+            | "pointerup"
+            | "mousedown"
+            | "mouseup"
+            | "keydown"
+            | "keyup"
+            | "touchstart"
+            | "touchend"
+    )
+}
+
 pub(crate) fn dispatch_trusted(
     scope: &mut v8::PinScope,
     target: v8::Local<v8::Object>,
     ev: v8::Local<v8::Object>,
 ) {
     let _ = mark_event_trusted(scope, ev.into());
+    if let Some(ev_type) = get_prop(scope, ev, "type")
+        .filter(|v| v.is_string())
+        .map(|v| v.to_rust_string_lossy(scope))
+        && is_user_activation_event_type(&ev_type)
+    {
+        crate::js_runtime::internal_state::record_user_activation(scope);
+    }
     v8::tc_scope!(let tc, scope);
     let _ = dispatch_event_on(tc, target, ev);
 }

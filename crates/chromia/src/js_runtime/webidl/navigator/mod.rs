@@ -65,6 +65,7 @@ const PRIV_NAV_USB: &str = "__bo_nav_usb__";
 const PRIV_NAV_HID: &str = "__bo_nav_hid__";
 const PRIV_NAV_SERIAL: &str = "__bo_nav_serial__";
 const PRIV_NAV_XR: &str = "__bo_nav_xr__";
+pub(super) const PRIV_NAV_STORAGE_BUCKETS: &str = "__bo_nav_storage_buckets__";
 
 const ALL_NAV_SUB_SLOTS: &[&str] = &[
     PRIV_NAV_LANGUAGES_TAG,
@@ -94,6 +95,7 @@ const ALL_NAV_SUB_SLOTS: &[&str] = &[
     PRIV_NAV_HID,
     PRIV_NAV_SERIAL,
     PRIV_NAV_XR,
+    PRIV_NAV_STORAGE_BUCKETS,
 ];
 
 struct NavigatorState;

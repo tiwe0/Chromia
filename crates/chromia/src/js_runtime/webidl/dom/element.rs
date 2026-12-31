@@ -11,6 +11,7 @@
 use deno_core::v8;
 
 use super::arena_ops::{HTML_NS, SVG_NS, child_element_ids, is_svg_tag, with_dom, with_dom_mut};
+use super::document::timeline_html::{PRIV_SR_SERIALIZABLE, el_get_html, el_set_html_unsafe};
 use super::element_manip::wrap_ids_values;
 use super::fragment_shadow::{PRIV_SR_DELEGATES_FOCUS, PRIV_SR_SLOT_ASSIGNMENT};
 use super::node_mutations::{
@@ -325,6 +326,11 @@ fn el_attach_shadow<'s>(
     };
     let delegates_focus = delegates_focus_opt.unwrap_or(false);
 
+    let Ok(serializable_opt) = try_get_opt_bool(scope, init, "serializable") else {
+        return;
+    };
+    let serializable = serializable_opt.unwrap_or(false);
+
     let Ok(mode_opt) = try_get_opt_string(scope, init, "mode") else {
         return;
     };
@@ -391,6 +397,10 @@ fn el_attach_shadow<'s>(
     if let Some(sr_obj) = wrap_node(scope, sr_id) {
         let df_v = v8::Boolean::new(scope, delegates_focus);
         set_private(scope, sr_obj, PRIV_SR_DELEGATES_FOCUS, df_v.into());
+        if serializable {
+            let ser_v = v8::Boolean::new(scope, true);
+            set_private(scope, sr_obj, PRIV_SR_SERIALIZABLE, ser_v.into());
+        }
         if let Some(sa_v) = v8_str(scope, slot_assignment) {
             set_private(scope, sr_obj, PRIV_SR_SLOT_ASSIGNMENT, sa_v.into());
         }
@@ -546,7 +556,9 @@ pub(super) fn install_element(scope: &mut v8::PinScope) {
         )
         .method("querySelector", element_manip::el_query_selector, 1)
         .method("querySelectorAll", element_manip::el_query_selector_all, 1)
-        // Adjacent insertion
+        // Adjacent & safe/unsafe HTML methods
+        .method("setHTMLUnsafe", el_set_html_unsafe, 1)
+        .method("getHTML", el_get_html, 0)
         .method(
             "insertAdjacentElement",
             element_manip::el_insert_adjacent_element,

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use chromia::host::{CreateInstanceRequest, CreateTabRequest, InstanceManager};
+use chromia::host::{ClickOptions, CreateInstanceRequest, CreateTabRequest, InstanceManager};
 use chromia::profile_store::{FsProfileStore, PersistedCookie, PersistedState, ProfileConfig};
 use chromia::stealth::presets;
 
@@ -16,7 +16,7 @@ use crate::{MockResp, poll_eval_eq, poll_tab_count, spawn_http_server};
 async fn multi_tab_broadcast_channel_window_open_opener_post_message_and_noopener() {
     let (port, srv) = spawn_http_server(|path, _| match path {
         "/opener" => MockResp::html(
-            r#"<html><head><title>Opener</title></head><body><script>
+            r#"<html><head><title>Opener</title></head><body><button id="open-btn">Open</button><script>
             window.__bcMsgs = [];
             window.__pmReplies = [];
             window.__bc = new BroadcastChannel('sync-bus');
@@ -119,7 +119,18 @@ async fn multi_tab_broadcast_channel_window_open_opener_post_message_and_noopene
         "0"
     );
 
-    // 3b. window.open('/popup') + immediate buffered postMessage -> popup replies via opener.postMessage!
+    // 3b. window.open('/popup') (after user activation click) + buffered postMessage -> popup replies!
+    manager
+        .tab_click(
+            "mt-msg",
+            "tab-1",
+            ClickOptions {
+                humanize: false,
+                ..ClickOptions::new("#open-btn")
+            },
+        )
+        .await
+        .unwrap();
     manager
         .tab_evaluate(
             "mt-msg",
@@ -193,6 +204,17 @@ async fn multi_tab_broadcast_channel_window_open_opener_post_message_and_noopene
     );
 
     // 3c. noopener returns null while still opening a real tab with window.opener === null!
+    manager
+        .tab_click(
+            "mt-msg",
+            "tab-1",
+            ClickOptions {
+                humanize: false,
+                ..ClickOptions::new("#open-btn")
+            },
+        )
+        .await
+        .unwrap();
     let noopener_ret = manager
         .tab_evaluate(
             "mt-msg",

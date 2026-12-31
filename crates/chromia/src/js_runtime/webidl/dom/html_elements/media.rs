@@ -15,7 +15,7 @@ use crate::js_runtime::webidl::dom::arena_ops::{
 };
 use crate::js_runtime::webidl::dom::try_node_id;
 use crate::js_runtime::webidl::media_rtc::{
-    attach_media_source_to_element, attached_media_source_duration,
+    attach_media_source_to_element, attached_media_source_duration, can_play_media_type,
     detach_media_source_from_element, is_media_type_supported, lookup_media_source_url,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -92,46 +92,6 @@ pub(super) fn reset_for_reuse(scope: &mut v8::PinScope) {
         st.next_rvfc_id = 0;
     }
 }
-
-/// Chrome-faithful codec-qualified & self-describing MIME types returning `"probably"`.
-const SUPPORTED_MEDIA_PROBABLY: &[&str] = &[
-    "video/mp4; codecs=\"avc1.42E01E\"",
-    "video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"",
-    "video/mp4; codecs=\"avc1.4D401E\"",
-    "video/mp4; codecs=\"avc1.64001E\"",
-    "video/webm; codecs=\"vp8\"",
-    "video/webm; codecs=\"vp8, vorbis\"",
-    "video/webm; codecs=\"vp9\"",
-    "video/webm; codecs=\"vp09.00.10.08\"",
-    "audio/mp4; codecs=\"mp4a.40.2\"",
-    "audio/webm; codecs=\"opus\"",
-    "audio/webm; codecs=\"vorbis\"",
-    "audio/mpeg",
-    "audio/ogg; codecs=\"vorbis\"",
-    "audio/ogg; codecs=\"opus\"",
-    "audio/wav; codecs=\"1\"",
-    "audio/flac",
-    "audio/aac",
-    "audio/acc",
-    "audio/mp3",
-];
-
-/// Chrome-faithful container MIME types returning `"maybe"` without explicit codecs.
-const SUPPORTED_MEDIA_MAYBE: &[&str] = &[
-    "video/mp4",
-    "video/webm",
-    "audio/mp4",
-    "audio/webm",
-    "audio/mpeg",
-    "audio/ogg",
-    "audio/wav",
-    "audio/flac",
-    "audio/x-m4a",
-    "audio/aac",
-    "audio/acc",
-    "audio/mp3",
-    "audio/x-wav",
-];
 
 // ---------------------------------------------------------------------------
 // Empty TimeRanges helper inheriting native `TimeRanges.prototype`
@@ -219,16 +179,7 @@ fn media_can_play_type<'s>(
     let Some(mime) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let verdict = if SUPPORTED_MEDIA_PROBABLY.contains(&mime.as_str()) {
-        "probably"
-    } else {
-        let base = mime.split(';').next().unwrap_or("").trim();
-        if SUPPORTED_MEDIA_MAYBE.contains(&base) {
-            "maybe"
-        } else {
-            ""
-        }
-    };
+    let verdict = can_play_media_type(&mime);
     if let Some(s) = v8_str(scope, verdict) {
         rv.set(s.into());
     }

@@ -7,13 +7,15 @@ use super::super::arena_ops::{
 };
 use super::super::iframe_realm;
 use super::super::spa_loader;
-use super::super::wrapper::wrap_node;
+use super::super::wrapper::{try_node_id, wrap_node};
+use super::iframe_doc::root_document_id;
 use super::props::current_location_href;
 use super::{find_first_tag_id, require_doc_id};
-use crate::dom::NodeId;
 use crate::dom::node::QualName;
+use crate::dom::{Dom, NodeId};
 use crate::js_runtime::webidl::builder::{
-    get_prop, make_resolved_promise, throw_type_error, to_rust_string, v8_str,
+    get_private, get_prop, make_resolved_promise, set_private, throw_type_error, to_rust_string,
+    v8_str,
 };
 use crate::js_runtime::webidl::observers::{
     DirectMutation, has_active_mutation_observers, notify_mutation_direct,
@@ -113,6 +115,49 @@ pub(super) fn doc_noop<'s>(
     let _ = require_doc_id(scope, args.this());
 }
 
+const PRIV_DOC_WRITE_LAST_ID: &str = "__chromia_doc_write_last_id__";
+
+/// Parse an HTML fragment inside the context of `parent_tag` so table cells
+/// (`<td>`/`<tr>`) and `<option>` elements written via `document.write()` are
+/// not stripped by the HTML5 body-context tree builder.
+fn parse_write_fragment_for_parent(
+    dom: &mut Dom,
+    parent_tag: Option<&str>,
+    html: &str,
+) -> Vec<u32> {
+    let wrapped = match parent_tag {
+        Some("tr") => Some((
+            format!("<table><tbody><tr>{html}</tr></tbody></table>"),
+            "tr",
+        )),
+        Some("tbody" | "thead" | "tfoot") => {
+            Some((format!("<table><tbody>{html}</tbody></table>"), "tbody"))
+        }
+        Some("table") => Some((format!("<table>{html}</table>"), "table")),
+        Some("colgroup") => Some((
+            format!("<table><colgroup>{html}</colgroup></table>"),
+            "colgroup",
+        )),
+        Some("select") => Some((format!("<select>{html}</select>"), "select")),
+        _ => None,
+    };
+    if let Some((markup, ctx_tag)) = wrapped {
+        let frag_dom = crate::html_parser::parse_html(&markup);
+        if let Some(ctx_id) = frag_dom
+            .get_elements_by_tag_name(NodeId::DOCUMENT, ctx_tag)
+            .into_iter()
+            .next()
+        {
+            let mut out = Vec::new();
+            for cid in frag_dom.children(ctx_id) {
+                out.push(dom.merge_subtree(&frag_dom, cid).to_raw());
+            }
+            return out;
+        }
+    }
+    parse_html_fragment_nodes(dom, html)
+}
+
 fn doc_write_impl(
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
@@ -131,7 +176,53 @@ fn doc_write_impl(
     if append_newline {
         html.push('\n');
     }
-    let (target_body_id, new_ids) = with_dom_mut(scope, |dom| {
+
+    // Per HTML §8.4.5, when `document.currentScript` is connected to this
+    // document, insert parsed nodes immediately after `currentScript` (or the
+    // tail of any prior `document.write()` from the same script) so inline
+    // table/cell scripts (e.g. `<td><script>document.write(...)</script></td>`)
+    // render in place instead of being dumped at the end of `<body>`.
+    let active_script = if doc_id == NodeId::DOCUMENT.to_raw() {
+        spa_loader::get_current_script(scope)
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            .and_then(|obj| {
+                let sid = try_node_id(scope, obj.into())?;
+                let prev_last = get_private(scope, obj, PRIV_DOC_WRITE_LAST_ID)
+                    .and_then(|v| v.uint32_value(scope));
+                Some((obj, sid, prev_last))
+            })
+    } else {
+        None
+    };
+
+    let (target_parent_id, new_ids) = with_dom_mut(scope, |dom| {
+        if let Some((_, script_id, prev_last)) = &active_script
+            && root_document_id(dom, *script_id) == Some(doc_id)
+            && let Some(parent_id) = dom.get(NodeId::from_raw(*script_id)).and_then(|n| n.parent)
+        {
+            let parent_tag = dom
+                .get(parent_id)
+                .and_then(|n| n.as_element())
+                .map(|e| e.name.local.to_ascii_lowercase());
+            let parsed = parse_write_fragment_for_parent(dom, parent_tag.as_deref(), &html);
+            let after_id = prev_last
+                .filter(|&lid| {
+                    dom.get(NodeId::from_raw(lid))
+                        .is_some_and(|n| n.parent == Some(parent_id))
+                })
+                .unwrap_or(*script_id);
+            let next_sib = dom
+                .get(NodeId::from_raw(after_id))
+                .and_then(|n| n.next_sibling);
+            for &cid in &parsed {
+                match next_sib {
+                    Some(ref_id) => dom.insert_before(parent_id, NodeId::from_raw(cid), ref_id),
+                    None => dom.append_child(parent_id, NodeId::from_raw(cid)),
+                }
+            }
+            return (parent_id.to_raw(), parsed);
+        }
+
         let body_id = if let Some(b) = find_first_tag_id(dom, doc_id, "body") {
             NodeId::from_raw(b)
         } else {
@@ -155,6 +246,11 @@ fn doc_write_impl(
     .unwrap_or((0, Vec::new()));
     mark_layout_dirty(scope);
 
+    if let (Some((script_obj, _, _)), Some(&last_id)) = (&active_script, new_ids.last()) {
+        let lid_v = v8::Integer::new_from_unsigned(scope, last_id);
+        set_private(scope, *script_obj, PRIV_DOC_WRITE_LAST_ID, lid_v.into());
+    }
+
     if new_ids.is_empty() {
         return;
     }
@@ -176,14 +272,14 @@ fn doc_write_impl(
         }
     }
     if has_active_mutation_observers(scope)
-        && let Some(body_obj) = wrap_node(scope, target_body_id)
+        && let Some(parent_obj) = wrap_node(scope, target_parent_id)
     {
         notify_mutation_direct(
             scope,
             DirectMutation {
                 record_type: "childList",
-                target_node_id: target_body_id as i32,
-                target: body_obj.into(),
+                target_node_id: target_parent_id as i32,
+                target: parent_obj.into(),
                 added_nodes: added_vals,
                 removed_nodes: Vec::new(),
                 previous_sibling: None,

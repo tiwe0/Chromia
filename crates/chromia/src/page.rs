@@ -942,10 +942,9 @@ impl Page {
         self.evaluate("document.title").unwrap_or_default()
     }
 
-    /// Get the full HTML content of the page.
+    /// Get the full HTML content of the page directly from the Rust DOM arena.
     pub fn content(&mut self) -> String {
-        self.evaluate("document.documentElement.outerHTML")
-            .unwrap_or_default()
+        crate::dom_text::serialize_page_html(self)
     }
 
     /// Get human-visible text content of the body (excluding `<script>`,

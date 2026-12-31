@@ -174,11 +174,14 @@ pub fn chrome_160_macos() -> StealthProfile {
         pointer_type: "fine".into(),
         hover_capability: "hover".into(),
 
-        // Phase 7 — match Chrome macOS arm64 viewport.
+        // Phase 7 / macOS Chrome viewport geometry:
+        // availHeight (949) < screen.height (982) for macOS menu bar;
+        // outerHeight (949) <= availHeight (not fullscreen 982, avoiding
+        // CreepJS hasVvpScreenRes); innerHeight = outerHeight - 111 (838).
         inner_width: 1512,
-        inner_height: 871,
+        inner_height: 838,
         outer_width: 1512,
-        outer_height: 982,
+        outer_height: 949,
 
         proxy: None,
         media_devices: default_media_devices("macos"),

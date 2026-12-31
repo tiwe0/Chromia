@@ -215,9 +215,11 @@ async fn wave7_canvas_webgl_fonts_media_rtc_smoke() {
         const cgl2 = document.createElement('canvas');
         const gl2 = cgl2.getContext('webgl2');
 
-        // 3. Fonts
+        // 3. Fonts (blank document starts with size === 0 like Chrome; add() increments size)
+        const blankFontsSize = document.fonts.size;
         const ff = new FontFace('TestFont', 'local("Arial")');
         await ff.load();
+        document.fonts.add(ff);
         const fontCheckOk = document.fonts.check('14px Arial');
 
         // 4. Media & WebRTC
@@ -242,7 +244,7 @@ async fn wave7_canvas_webgl_fonts_media_rtc_smoke() {
             webglOk: gl1 instanceof WebGLRenderingContext && gl2 instanceof WebGL2RenderingContext
                 && typeof gl1.getParameter(gl1.VENDOR) === 'string',
             fontsOk: ff instanceof FontFace && ff.status === 'loaded' && fontCheckOk
-                && document.fonts.size > 0,
+                && blankFontsSize === 0 && document.fonts.size === 1,
             mediaRtcOk: msSupported && Array.isArray(devices)
                 && capInfo && capInfo.supported === true
                 && navigator.mediaSession.metadata instanceof MediaMetadata

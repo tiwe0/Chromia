@@ -662,6 +662,13 @@ pub(super) fn win_open_cb<'s>(
         return;
     }
 
+    // Chrome's default popup blocker: reject programmatic popup opens unless
+    // transient HTML5 user activation is active (within 5s of a trusted input).
+    if !crate::js_runtime::internal_state::is_user_activation_active(scope) {
+        rv.set_null();
+        return;
+    }
+
     let opener_origin = current_window_origin(scope);
     let Some(target_tab_id) = binding.context.request_open_tab(
         &binding.tab_id,

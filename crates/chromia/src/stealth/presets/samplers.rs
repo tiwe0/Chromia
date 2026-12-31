@@ -27,10 +27,11 @@ use crate::stealth::profile::StealthProfile;
 /// - **canvas_seed / audio_seed** — fully random per call so canvas
 ///   and AudioContext fingerprints differ across instances.
 ///
-/// `inner_width / outer_width` track `screen_width`. `inner_height`
-/// is `screen_height - 111` (the Chrome toolbar+tab-bar height
-/// observed on Chrome macOS with bookmarks bar visible);
-/// `outer_height = screen_height`.
+/// `inner_width / outer_width` track `screen_width`. `outer_height` tracks
+/// `screen_avail_height` (`< screen_height` for macOS menu bar/dock), and
+/// `inner_height` is `outer_height - 111` (Chrome macOS toolbar+tab-bar+
+/// bookmarks-bar height), preserving `inner_height < outer_height <=
+/// screen_avail_height < screen_height`.
 ///
 /// Profile validation is asserted before return; a panic here means a
 /// new sampled value violated a `validate()` invariant introduced
@@ -139,10 +140,10 @@ fn sample_apple_silicon_macos(
     p.screen_avail_width = w;
     p.screen_avail_height = ah;
     p.inner_width = w;
-    // 111 px = Chrome macOS toolbar + tab bar + bookmarks bar.
-    p.inner_height = h.saturating_sub(111);
+    // 111 px = Chrome macOS toolbar + tab bar + bookmarks bar below availHeight.
     p.outer_width = w;
-    p.outer_height = h;
+    p.outer_height = ah;
+    p.inner_height = ah.saturating_sub(111);
 
     // Per-chip GPU profile so navigator.hardwareConcurrency,
     // WEBGL_UNMASKED_RENDERER, and RAM all describe one real device.

@@ -28,17 +28,30 @@ const PRIV_FFS_ONLOADINGERROR: &str = "__bo_ffs_onloadingerror__";
 pub(super) const PRIV_REALM_FONTS: &str = "__bo_realm_font_face_set__";
 
 const WINDOWS_FONTS: &[&str] = &[
+    "Aldhabi",
     "Arial",
     "Arial Black",
+    "Bahnschrift",
     "Calibri",
     "Cambria",
+    "Cambria Math",
     "Comic Sans MS",
     "Consolas",
     "Courier New",
+    "Gadugi",
     "Georgia",
+    "HoloLens MDL2 Assets",
     "Impact",
+    "Ink Free",
+    "Javanese Text",
+    "Leelawadee UI",
     "Lucida Console",
+    "Myanmar Text",
+    "Nirmala UI",
+    "Segoe Fluent Icons",
+    "Segoe MDL2 Assets",
     "Segoe UI",
+    "Segoe UI Emoji",
     "Tahoma",
     "Times New Roman",
     "Trebuchet MS",
@@ -46,16 +59,36 @@ const WINDOWS_FONTS: &[&str] = &[
 ];
 
 const MACOS_FONTS: &[&str] = &[
+    "American Typewriter",
+    "American Typewriter Semibold",
+    "Apple SD Gothic Neo",
+    "Apple SD Gothic Neo ExtraBold",
     "Arial",
     "Arial Black",
     "Courier New",
+    "Futura",
+    "Futura Bold",
+    "Galvji",
+    "Geneva",
     "Georgia",
     "Helvetica",
     "Helvetica Neue",
+    "InaiMathi",
+    "InaiMathi Bold",
+    "Kohinoor Devanagari",
+    "Kohinoor Devanagari Medium",
     "Lucida Grande",
+    "Luminari",
     "Menlo",
     "Monaco",
+    "MuktaMahee Regular",
+    "PingFang HK",
+    "PingFang HK Light",
+    "PingFang SC",
     "SF Pro",
+    "STIX Two Math Regular",
+    "STIX Two Text Regular",
+    "SignPainter-HouseScript Semibold",
     "Times New Roman",
     "Trebuchet MS",
     "Verdana",
@@ -70,6 +103,7 @@ const LINUX_FONTS: &[&str] = &[
     "Liberation Mono",
     "Liberation Sans",
     "Liberation Serif",
+    "Noto Color Emoji",
     "Noto Sans",
     "Times New Roman",
     "Ubuntu",
@@ -86,6 +120,19 @@ fn system_fonts_for_os(os_name: &str) -> &'static [&'static str] {
         "macOS" => MACOS_FONTS,
         _ => LINUX_FONTS,
     }
+}
+
+/// Returns `true` when `family` is installed in the OS-coherent system font
+/// allowlist for `os_name` (used by both `document.fonts.check` and
+/// `FontFace.prototype.load()` for `local(...)` descriptors).
+pub(super) fn is_system_font_installed(os_name: &str, family: &str) -> bool {
+    let clean = family.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if clean.is_empty() {
+        return false;
+    }
+    system_fonts_for_os(os_name)
+        .iter()
+        .any(|f| f.eq_ignore_ascii_case(clean))
 }
 
 fn ffs_faces_array<'s>(
@@ -149,8 +196,11 @@ fn ffs_check_matches(
             continue;
         };
         if let Some(rc) = WebIdlStore::clone_rc::<FontFaceState>(scope, el, InterfaceId::FontFace) {
-            let fam = rc
-                .borrow()
+            let st = rc.borrow();
+            if st.status != "loaded" {
+                continue;
+            }
+            let fam = st
                 .family
                 .trim_matches(|c| c == '"' || c == '\'')
                 .to_ascii_lowercase();
@@ -159,7 +209,10 @@ fn ffs_check_matches(
             }
         }
     }
-    false
+    let os_name = read_os_name(scope);
+    families
+        .iter()
+        .any(|q| is_system_font_installed(&os_name, q))
 }
 
 fn ffs_get_size<'s>(
@@ -511,8 +564,12 @@ fn ffs_set_onloadingerror<'s>(
     set_event_handler(scope, args.this(), PRIV_FFS_ONLOADINGERROR, args.get(0));
 }
 
-/// Get or lazily construct the realm's canonical native `FontFaceSet` pre-seeded
-/// with OS-coherent system `FontFace` instances.
+/// Get or lazily construct the realm's canonical native `FontFaceSet`.
+///
+/// Per CSS Font Loading and Chrome behavior, a blank document with zero
+/// `@font-face` rules starts with `document.fonts.size === 0` (system fonts are
+/// still queried accurately by `document.fonts.check(...)` and
+/// `FontFace.prototype.load()`).
 pub(super) fn get_or_create_font_face_set<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
@@ -528,18 +585,7 @@ pub(super) fn get_or_create_font_face_set<'s>(
         InterfaceId::FontFaceSet,
         Rc::new(RefCell::new(FontFaceSetState { status: "loaded" })),
     )?;
-    let os_name = read_os_name(scope);
-    let families = system_fonts_for_os(&os_name);
-    let arr = v8::Array::new(scope, families.len() as i32);
-    for (i, fam) in families.iter().enumerate() {
-        let st = Rc::new(RefCell::new(FontFaceState::new(
-            (*fam).to_string(),
-            "loaded",
-        )));
-        if let Some(face) = WebIdlStore::new_instance(scope, InterfaceId::FontFace, st) {
-            arr.set_index(scope, i as u32, face.into());
-        }
-    }
+    let arr = v8::Array::new(scope, 0);
     set_private(scope, ffs, PRIV_FFS_FACES, arr.into());
     set_private(scope, global, PRIV_REALM_FONTS, ffs.into());
     Some(ffs)

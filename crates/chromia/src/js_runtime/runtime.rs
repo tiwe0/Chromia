@@ -237,6 +237,9 @@ pub fn create_runtime_with_signals(
     dom: Dom,
     options: BrowserRuntimeOptions,
 ) -> (JsRuntime, NavSignal) {
+    let import_map_handle = crate::js_runtime::module_loader::ImportMapHandle::from_dom(
+        crate::script_runner::find_import_maps(&dom),
+    );
     let mut state = DomState::new(dom);
     state.stylesheets = options.stylesheets;
     if let Some(storage) = options.storage {
@@ -261,7 +264,8 @@ pub fn create_runtime_with_signals(
                     client,
                 ),
                 None => crate::js_runtime::module_loader::BrowserModuleLoader::new(p.clone()),
-            };
+            }
+            .with_import_maps(import_map_handle.clone());
             std::rc::Rc::new(loader) as std::rc::Rc<dyn deno_core::ModuleLoader>
         });
 
@@ -338,6 +342,7 @@ pub fn create_runtime_with_signals(
     // Insert states into OpState
     let initial_base_url = options.base_url.as_ref().map(|u| u.as_str().to_string());
     runtime.op_state().borrow_mut().put(state);
+    runtime.op_state().borrow_mut().put(import_map_handle);
     runtime
         .op_state()
         .borrow_mut()

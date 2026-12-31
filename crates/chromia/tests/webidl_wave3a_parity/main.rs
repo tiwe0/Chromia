@@ -143,12 +143,12 @@ async fn wave3a_all_36_constructors_and_methods_are_native_code() {
                 }}
             }}
         }}
-        // Verify webkit Audio aliases on secure Window contexts
-        if (globalThis.webkitAudioContext !== globalThis.AudioContext) {{
-            problems.push('webkitAudioContext!==AudioContext');
+        // Deprecated webkit Audio aliases are absent on Window (matching Chrome 148–160)
+        if (typeof globalThis.webkitAudioContext !== 'undefined') {{
+            problems.push('webkitAudioContext-unexpected');
         }}
-        if (globalThis.webkitOfflineAudioContext !== globalThis.OfflineAudioContext) {{
-            problems.push('webkitOfflineAudioContext!==OfflineAudioContext');
+        if (typeof globalThis.webkitOfflineAudioContext !== 'undefined') {{
+            problems.push('webkitOfflineAudioContext-unexpected');
         }}
         // Verify native Window methods / accessors
         for (const fnName of ['getSelection', 'getComputedStyle', 'matchMedia']) {{
@@ -383,7 +383,7 @@ async fn wave3a_child_realms_expose_all_36_distinct_native_constructors() {
     let child_ctx = v8::Local::new(scope, &child_ctx_g);
     let child_global = v8::Local::new(scope, &child_global_g);
 
-    const ALL_38: &[&str] = &[
+    const ALL_36: &[&str] = &[
         "DOMTokenList",
         "NodeList",
         "HTMLCollection",
@@ -416,14 +416,12 @@ async fn wave3a_child_realms_expose_all_36_distinct_native_constructors() {
         "AudioContext",
         "OfflineAudioContext",
         "OfflineAudioCompletionEvent",
-        "webkitAudioContext",
-        "webkitOfflineAudioContext",
         "SpeechSynthesis",
         "SpeechSynthesisUtterance",
         "SpeechSynthesisVoice",
         "SpeechSynthesisEvent",
     ];
-    for &name in ALL_38 {
+    for &name in ALL_36 {
         let k = v8::String::new(scope, name).unwrap();
         let p_ctor = parent_global.get(scope, k.into()).unwrap();
         let c_ctor = child_global.get(scope, k.into()).unwrap();
@@ -441,8 +439,8 @@ async fn wave3a_child_realms_expose_all_36_distinct_native_constructors() {
             const utt = new SpeechSynthesisUtterance('child');
             const mql = matchMedia('(min-width: 1px)');
             const sel = getSelection();
-            return (webkitAudioContext === AudioContext)
-                && (webkitOfflineAudioContext === OfflineAudioContext)
+            return (typeof webkitAudioContext === 'undefined')
+                && (typeof webkitOfflineAudioContext === 'undefined')
                 && (ac instanceof BaseAudioContext)
                 && (ab instanceof AudioBuffer)
                 && (g instanceof GainNode)

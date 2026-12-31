@@ -1,6 +1,6 @@
-//! Native V8 WebIDL Web Audio API interfaces (15 interfaces + Window-only
-//! `webkitAudioContext` and `webkitOfflineAudioContext` aliases, all
-//! `[Exposed=Window]` only).
+//! Native V8 WebIDL Web Audio API interfaces (15 standard interfaces, all
+//! `[Exposed=Window]` only; deprecated `webkitAudioContext` /
+//! `webkitOfflineAudioContext` aliases are omitted to match Chrome 148–160).
 //!
 //! Preserves bit-identical Blink/Chrome audio fingerprint calibration
 //! (`seed=0` baseline `124.04347527516074`, per-seed stealth jitter,
@@ -17,12 +17,9 @@ pub(crate) mod param;
 pub(crate) mod sources;
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
-use crate::js_runtime::webidl::builder::define_alias_on_global;
-use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::{JsRuntime, v8};
 
-/// Register and install all 15 native Web Audio interfaces and Window aliases
-/// (`webkitAudioContext`, `webkitOfflineAudioContext`) on Window realms.
+/// Register and install all 15 native Web Audio interfaces on Window realms.
 /// No-op when `is_worker == true`.
 pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
     if is_worker {
@@ -37,18 +34,6 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
     analyser::install(scope);
     context::install(scope);
     offline::install(scope);
-
-    install_webkit_aliases(scope);
-    WebIdlStore::register_context_hook(scope, install_webkit_aliases);
-}
-
-fn install_webkit_aliases(scope: &mut v8::PinScope) {
-    define_alias_on_global(scope, "webkitAudioContext", InterfaceId::AudioContext);
-    define_alias_on_global(
-        scope,
-        "webkitOfflineAudioContext",
-        InterfaceId::OfflineAudioContext,
-    );
 }
 
 /// Read `(sample_rate, audio_seed_u64, base_latency, output_latency)` directly

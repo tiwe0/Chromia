@@ -1,12 +1,12 @@
 //! `WebAssembly.{instantiate,compile}Streaming`, `reportError`,
-//! `Error.prepareStackTrace`, `SharedArrayBuffer` COI gate, `CSS` namespace
-//! (`CSS.supports`), and `Document.prototype` Storage-Access / Trust-Tokens /
-//! ViewTransition extensions.
+//! `SharedArrayBuffer` COI gate, `CSS` namespace delegation, and
+//! `Document.prototype` Storage-Access / Trust-Tokens / ViewTransition /
+//! `adoptedStyleSheets` extensions.
 
 use super::window_apis::new_view_transition;
 use super::{define_global_fn, make_rejected_dom_error, make_resolved, set_method};
 use crate::js_runtime::webidl::builder::{
-    define_on_global, get_private, get_prop, set_private, to_rust_string, try_get_prop, v8_str,
+    get_private, get_prop, set_private, to_rust_string, try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::events;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -196,114 +196,6 @@ fn report_error_cb<'s>(
     }
 }
 
-fn call_site_str(scope: &mut v8::PinScope, site: v8::Local<v8::Object>, method: &str) -> String {
-    let Some(fn_val) =
-        get_prop(scope, site, method).and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-    else {
-        return String::new();
-    };
-    v8::tc_scope!(let tc, scope);
-    fn_val
-        .call(tc, site.into(), &[])
-        .filter(|v| v.is_string())
-        .map(|v| v.to_rust_string_lossy(tc))
-        .unwrap_or_default()
-}
-
-fn call_site_i32(scope: &mut v8::PinScope, site: v8::Local<v8::Object>, method: &str) -> i32 {
-    let Some(fn_val) =
-        get_prop(scope, site, method).and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-    else {
-        return 0;
-    };
-    v8::tc_scope!(let tc, scope);
-    fn_val
-        .call(tc, site.into(), &[])
-        .and_then(|v| v.int32_value(tc))
-        .unwrap_or(0)
-}
-
-fn prepare_stack_trace_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let header = {
-        v8::tc_scope!(let tc, scope);
-        args.get(0)
-            .to_string(tc)
-            .map(|s| s.to_rust_string_lossy(tc))
-            .unwrap_or_else(|| "Error".to_string())
-    };
-    let mut lines = Vec::new();
-    if let Ok(frames) = v8::Local::<v8::Array>::try_from(args.get(1)) {
-        for i in 0..frames.length() {
-            let Some(site) = frames
-                .get_index(scope, i)
-                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            else {
-                continue;
-            };
-            let file = call_site_str(scope, site, "getFileName");
-            if file.starts_with("ext:") || file.starts_with("deno:") || file.contains("core/") {
-                continue;
-            }
-            if file.starts_with('<') && file.ends_with('>') && file != "<anonymous>" {
-                continue;
-            }
-            let fn_name = {
-                let f = call_site_str(scope, site, "getFunctionName");
-                if !f.is_empty() {
-                    f
-                } else {
-                    let m = call_site_str(scope, site, "getMethodName");
-                    if !m.is_empty() {
-                        m
-                    } else {
-                        "<anonymous>".to_string()
-                    }
-                }
-            };
-            let file_disp = if file.is_empty() {
-                "<anonymous>"
-            } else {
-                file.as_str()
-            };
-            let line = call_site_i32(scope, site, "getLineNumber");
-            let col = call_site_i32(scope, site, "getColumnNumber");
-            if fn_name == "<anonymous>" {
-                lines.push(format!("    at {file_disp}:{line}:{col}"));
-            } else {
-                lines.push(format!("    at {fn_name} ({file_disp}:{line}:{col})"));
-            }
-        }
-    }
-    let out = if lines.is_empty() {
-        format!("{header}\n    at <anonymous>:1:1")
-    } else {
-        format!("{header}\n{}", lines.join("\n"))
-    };
-    if let Some(s) = v8_str(scope, &out) {
-        rv.set(s.into());
-    }
-}
-
-fn install_prepare_stack_trace(scope: &mut v8::PinScope) {
-    let global = scope.get_current_context().global(scope);
-    let Some(err_ctor) =
-        get_prop(scope, global, "Error").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        return;
-    };
-    set_method(
-        scope,
-        err_ctor,
-        "prepareStackTrace",
-        2,
-        prepare_stack_trace_cb,
-    );
-}
-
 const PRIV_ORIG_SAB: &str = "__chromia_orig_sab__";
 
 fn sab_undefined_getter<'s>(
@@ -364,34 +256,11 @@ pub(super) fn install_shared_context(scope: &mut v8::PinScope) {
     save_orig_sab(scope, global);
     install_wasm_streaming(scope);
     define_global_fn(scope, "reportError", 1, report_error_cb);
-    install_prepare_stack_trace(scope);
 }
 
 // ---------------------------------------------------------------------------
-// `CSS` namespace (`CSS.supports`) & `Document.prototype` extensions
+// `CSS` namespace & `Document.prototype` extensions
 // ---------------------------------------------------------------------------
-
-fn css_supports_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    if args.length() < 1 {
-        rv.set_bool(false);
-        return;
-    }
-    let Some(first) = to_rust_string(scope, args.get(0)) else {
-        return;
-    };
-    if args.length() >= 2 && !args.get(1).is_undefined() {
-        let Some(second) = to_rust_string(scope, args.get(1)) else {
-            return;
-        };
-        rv.set_bool(!first.trim().is_empty() && !second.trim().is_empty());
-    } else {
-        rv.set_bool(!first.trim().is_empty());
-    }
-}
 
 fn doc_start_view_transition_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -444,18 +313,8 @@ fn doc_trust_token_unsupported_cb<'s>(
 }
 
 pub(super) fn install_window_context(scope: &mut v8::PinScope) {
-    let css = v8::Object::new(scope);
-    let tag_sym = v8::Symbol::get_to_string_tag(scope);
-    if let Some(tag) = v8_str(scope, "CSS") {
-        let _ = css.define_own_property(
-            scope,
-            tag_sym.into(),
-            tag.into(),
-            v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
-        );
-    }
-    set_method(scope, css, "supports", 1, css_supports_cb);
-    define_on_global(scope, "CSS", css.into());
+    crate::js_runtime::webidl::cssom::install_css_namespace(scope);
+    crate::js_runtime::webidl::cssom::install_document_adopted_stylesheets(scope);
 
     if let Some(doc_proto) = WebIdlStore::get_prototype(scope, InterfaceId::Document) {
         set_method(

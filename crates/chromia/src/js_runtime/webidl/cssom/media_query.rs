@@ -199,18 +199,7 @@ impl MediaEnv {
 
 fn parse_media_number(raw: &str) -> Option<f64> {
     let s = raw.trim();
-    if let Some(n) = s.strip_suffix("px") {
-        return n.trim().parse::<f64>().ok().filter(|v| v.is_finite());
-    }
-    if let Some(n) = s.strip_suffix("rem").or_else(|| s.strip_suffix("em")) {
-        return n
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .map(|v| v * 16.0);
-    }
-    if let Some(n) = s.strip_suffix("dppx").or_else(|| s.strip_suffix('x')) {
+    if let Some(n) = s.strip_suffix("dppx") {
         return n.trim().parse::<f64>().ok().filter(|v| v.is_finite());
     }
     if let Some(n) = s.strip_suffix("dpi") {
@@ -229,6 +218,20 @@ fn parse_media_number(raw: &str) -> Option<f64> {
             .filter(|v| v.is_finite())
             .map(|v| v / (96.0 / 2.54));
     }
+    if let Some(n) = s.strip_suffix("px") {
+        return n.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+    }
+    if let Some(n) = s.strip_suffix("rem").or_else(|| s.strip_suffix("em")) {
+        return n
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .map(|v| v * 16.0);
+    }
+    if let Some(n) = s.strip_suffix('x') {
+        return n.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+    }
     if let Some(slash) = s.find('/') {
         let a = s[..slash].trim().parse::<f64>().ok()?;
         let b = s[slash + 1..].trim().parse::<f64>().ok()?;
@@ -238,6 +241,15 @@ fn parse_media_number(raw: &str) -> Option<f64> {
         return None;
     }
     s.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn color_gamut_rank(gamut: &str) -> Option<u8> {
+    match gamut {
+        "srgb" => Some(1),
+        "p3" => Some(2),
+        "rec2020" => Some(3),
+        _ => None,
+    }
 }
 
 fn eval_range_predicate(env: &MediaEnv, feat: &str) -> Option<bool> {
@@ -321,6 +333,18 @@ fn eval_single_feature(env: &MediaEnv, raw: &str) -> bool {
             "min" => num >= target,
             "max" => num <= target,
             _ => (num - target).abs() < 1e-6,
+        };
+    }
+    if name == "color-gamut" {
+        if cmp != "eq" {
+            return false;
+        }
+        return match (
+            color_gamut_rank(env.color_gamut.as_str()),
+            color_gamut_rank(value_str),
+        ) {
+            (Some(actual), Some(required)) => actual >= required,
+            _ => false,
         };
     }
     if let Some(enum_val) = env.enum_feature(name) {

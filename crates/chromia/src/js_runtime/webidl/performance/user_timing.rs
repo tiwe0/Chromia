@@ -2,6 +2,7 @@
 //! `clearMarks`, and `clearMeasures`.
 
 use super::entries::{new_mark_entry, new_measure_entry};
+use super::nav_metrics::{ensure_nav_metrics, lookup_nav_timing_offset};
 use super::observer::notify_observers;
 use super::perf_object::{
     MarkRecord, MeasureRecord, PerformanceState, delete_detail, now_for_perf, store_detail,
@@ -91,6 +92,7 @@ pub(crate) fn perf_mark_cb<'s>(
 
 fn resolve_mark_or_time(
     scope: &mut v8::PinScope,
+    perf_obj: v8::Local<v8::Object>,
     rc: &Rc<RefCell<PerformanceState>>,
     val: v8::Local<v8::Value>,
 ) -> Option<f64> {
@@ -117,7 +119,8 @@ fn resolve_mark_or_time(
     if let Some(t) = found {
         return Some(t);
     }
-    if let Some(rel) = lookup_nav_timing_attr_offset(&name) {
+    let m = ensure_nav_metrics(scope, perf_obj);
+    if let Some(rel) = lookup_nav_timing_offset(&m, &name) {
         return Some(rel);
     }
     throw_dom_exception(
@@ -126,27 +129,6 @@ fn resolve_mark_or_time(
         "SyntaxError",
     );
     None
-}
-
-fn lookup_nav_timing_attr_offset(attr: &str) -> Option<f64> {
-    match attr {
-        "navigationStart" | "unloadEventStart" | "unloadEventEnd" | "redirectStart"
-        | "redirectEnd" => Some(0.0),
-        "fetchStart" => Some(0.1),
-        "domainLookupStart" => Some(2.1),
-        "domainLookupEnd" | "connectStart" => Some(15.2),
-        "secureConnectionStart" => Some(28.5),
-        "connectEnd" => Some(78.3),
-        "requestStart" => Some(78.4),
-        "responseStart" | "domLoading" => Some(145.6),
-        "responseEnd" => Some(189.2),
-        "domInteractive" => Some(320.5),
-        "domContentLoadedEventStart" => Some(325.1),
-        "domContentLoadedEventEnd" => Some(328.7),
-        "domComplete" | "loadEventStart" => Some(512.3),
-        "loadEventEnd" => Some(515.9),
-        _ => None,
-    }
 }
 
 pub(crate) fn perf_measure_cb<'s>(
@@ -222,7 +204,7 @@ pub(crate) fn perf_measure_cb<'s>(
         }
         let s = match start_v {
             Some(sv) => {
-                let Some(t) = resolve_mark_or_time(scope, &rc, sv) else {
+                let Some(t) = resolve_mark_or_time(scope, this, &rc, sv) else {
                     return;
                 };
                 Some(t)
@@ -231,13 +213,13 @@ pub(crate) fn perf_measure_cb<'s>(
         };
         let e = match end_v {
             Some(ev) => {
-                let Some(t) = resolve_mark_or_time(scope, &rc, ev) else {
+                let Some(t) = resolve_mark_or_time(scope, this, &rc, ev) else {
                     return;
                 };
                 Some(t)
             }
             None if !arg2.is_undefined() => {
-                let Some(t) = resolve_mark_or_time(scope, &rc, arg2) else {
+                let Some(t) = resolve_mark_or_time(scope, this, &rc, arg2) else {
                     return;
                 };
                 Some(t)
@@ -263,7 +245,7 @@ pub(crate) fn perf_measure_cb<'s>(
         let s = if arg1.is_null_or_undefined() {
             0.0
         } else {
-            let Some(t) = resolve_mark_or_time(scope, &rc, arg1) else {
+            let Some(t) = resolve_mark_or_time(scope, this, &rc, arg1) else {
                 return;
             };
             t
@@ -271,7 +253,7 @@ pub(crate) fn perf_measure_cb<'s>(
         let e = if arg2.is_null_or_undefined() {
             now_for_perf(scope, this)
         } else {
-            let Some(t) = resolve_mark_or_time(scope, &rc, arg2) else {
+            let Some(t) = resolve_mark_or_time(scope, this, &rc, arg2) else {
                 return;
             };
             t

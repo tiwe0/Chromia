@@ -4,6 +4,7 @@
 //! `Image` and `Audio`.
 
 mod hyperlink_image;
+mod image_load;
 mod media;
 mod script_link_dialog;
 mod simple;
@@ -16,7 +17,14 @@ use crate::dom::NodeId;
 use crate::js_runtime::webidl::canvas;
 use deno_core::v8;
 
-pub(crate) use media::notify_media_src_changed;
+pub(crate) fn notify_media_src_changed(
+    scope: &mut v8::PinScope,
+    el: v8::Local<v8::Object>,
+    node_id: u32,
+) {
+    media::notify_media_src_changed(scope, el, node_id);
+    image_load::notify_image_src_changed(scope, el, node_id);
+}
 pub(crate) use script_link_dialog::{
     clear_script_force_async, is_script_async, mark_script_force_async,
 };

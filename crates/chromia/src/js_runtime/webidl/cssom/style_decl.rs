@@ -10,9 +10,10 @@
 //!    `PRIV_STYLE_PARENT_RULE` linking back to its owning `CSSStyleRule` (zero
 //!    `v8::Global` GC cycles).
 
+use super::computed_enum::{computed_style_length, computed_style_name_at, computed_style_names};
 use super::style_engine::{
-    ComputedPseudo, DeclList, compute_all_styles, compute_single_style, js_prop_to_css_name,
-    read_inline_decls, write_inline_decls,
+    ComputedPseudo, DeclList, compute_single_style, js_prop_to_css_name, read_inline_decls,
+    write_inline_decls,
 };
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, make_array_iterator, set_private, throw_dom_exception,
@@ -121,11 +122,34 @@ fn decl_names_for(scope: &mut v8::PinScope, kind: &StyleDeclKind) -> Vec<String>
             .into_iter()
             .map(|d| d.name)
             .collect(),
-        StyleDeclKind::Computed { node_id, pseudo } => compute_all_styles(scope, *node_id, pseudo)
-            .into_iter()
-            .map(|(k, _)| k)
-            .collect(),
+        StyleDeclKind::Computed { node_id, pseudo } => {
+            computed_style_names(scope, *node_id, pseudo)
+        }
         StyleDeclKind::Rule(rc) => rc.borrow().decls.iter().map(|d| d.name.clone()).collect(),
+    }
+}
+
+fn decl_len_for(scope: &mut v8::PinScope, kind: &StyleDeclKind) -> usize {
+    match kind {
+        StyleDeclKind::Inline { node_id } => read_inline_decls(scope, *node_id).len(),
+        StyleDeclKind::Computed { node_id, pseudo } => {
+            computed_style_length(scope, *node_id, pseudo)
+        }
+        StyleDeclKind::Rule(rc) => rc.borrow().len(),
+    }
+}
+
+fn decl_name_at(scope: &mut v8::PinScope, kind: &StyleDeclKind, idx: usize) -> Option<String> {
+    match kind {
+        StyleDeclKind::Inline { node_id } => read_inline_decls(scope, *node_id)
+            .decls
+            .into_iter()
+            .nth(idx)
+            .map(|d| d.name),
+        StyleDeclKind::Computed { node_id, pseudo } => {
+            computed_style_name_at(scope, *node_id, pseudo, idx)
+        }
+        StyleDeclKind::Rule(rc) => rc.borrow().decls.get(idx).map(|d| d.name.clone()),
     }
 }
 
@@ -229,14 +253,7 @@ fn style_get_length<'s>(
     let Some(kind) = require_kind(scope, args.this()) else {
         return;
     };
-    let len = match kind {
-        StyleDeclKind::Inline { node_id } => read_inline_decls(scope, node_id).len(),
-        StyleDeclKind::Computed { node_id, pseudo } => {
-            compute_all_styles(scope, node_id, &pseudo).len()
-        }
-        StyleDeclKind::Rule(rc) => rc.borrow().len(),
-    };
-    rv.set_uint32(len as u32);
+    rv.set_uint32(decl_len_for(scope, &kind) as u32);
 }
 
 fn style_get_parent_rule<'s>(
@@ -425,9 +442,8 @@ fn style_item<'s>(
     let Some(idx) = args.get(0).uint32_value(scope) else {
         return;
     };
-    let names = decl_names_for(scope, &kind);
-    let name = names.get(idx as usize).map(String::as_str).unwrap_or("");
-    if let Some(s) = v8_str(scope, name) {
+    let name = decl_name_at(scope, &kind, idx as usize).unwrap_or_default();
+    if let Some(s) = v8_str(scope, &name) {
         rv.set(s.into());
     }
 }
@@ -561,9 +577,8 @@ fn style_indexed_getter<'s>(
     let Some(kind) = kind_of(scope, args.holder()) else {
         return v8::Intercepted::kNo;
     };
-    let names = decl_names_for(scope, &kind);
-    if let Some(name) = names.get(index as usize) {
-        if let Some(s) = v8_str(scope, name) {
+    if let Some(name) = decl_name_at(scope, &kind, index as usize) {
+        if let Some(s) = v8_str(scope, &name) {
             rv.set(s.into());
         }
         return v8::Intercepted::kYes;
@@ -580,7 +595,7 @@ fn style_indexed_query<'s>(
     let Some(kind) = kind_of(scope, args.holder()) else {
         return v8::Intercepted::kNo;
     };
-    let len = decl_names_for(scope, &kind).len();
+    let len = decl_len_for(scope, &kind);
     if (index as usize) < len {
         rv.set_int32(0);
         return v8::Intercepted::kYes;
@@ -596,7 +611,7 @@ fn style_indexed_enumerator<'s>(
     let Some(kind) = kind_of(scope, args.holder()) else {
         return;
     };
-    let len = decl_names_for(scope, &kind).len();
+    let len = decl_len_for(scope, &kind);
     let arr = v8::Array::new(scope, len as i32);
     for i in 0..len {
         let idx = v8::Integer::new_from_unsigned(scope, i as u32);

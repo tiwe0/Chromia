@@ -326,6 +326,7 @@ async fn media_query_list_and_event_profile_driven_semantics() {
             matches: mql.matches,
             p3: q('(color-gamut: p3)'),
             srgb: q('(color-gamut: srgb)'),
+            rec2020: q('(color-gamut: rec2020)'),
             hover: q('(hover: hover)'),
             landscape: q('(orientation: landscape)'),
             rangeGt: q('(width >= 800px)'),
@@ -341,7 +342,8 @@ async fn media_query_list_and_event_profile_driven_semantics() {
     assert_eq!(mac["isMQL"], true);
     assert_eq!(mac["matches"], true);
     assert_eq!(mac["p3"], true);
-    assert_eq!(mac["srgb"], false);
+    assert_eq!(mac["srgb"], true);
+    assert_eq!(mac["rec2020"], false);
     assert_eq!(mac["hover"], true);
     assert_eq!(mac["landscape"], true);
     assert_eq!(mac["rangeGt"], true);

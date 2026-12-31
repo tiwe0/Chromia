@@ -32,6 +32,16 @@ const SAFARI_PERMISSIONS: &[&str] = &[
     "persistent-storage",
 ];
 
+fn normalize_permission_status_name(name: &str) -> String {
+    match name {
+        "camera" => "video_capture".to_string(),
+        "microphone" => "audio_capture".to_string(),
+        "clipboard-read" => "clipboard_read".to_string(),
+        "clipboard-write" => "clipboard_write".to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn lookup_chrome_permission(name: &str) -> Option<(&'static str, bool)> {
     match name {
         "geolocation"
@@ -155,7 +165,7 @@ fn perm_query<'s>(
         scope,
         InterfaceId::PermissionStatus,
         PermissionStatusState {
-            name,
+            name: normalize_permission_status_name(&name),
             default_state,
             sc_gated,
         },

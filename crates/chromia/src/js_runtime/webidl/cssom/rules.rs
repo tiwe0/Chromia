@@ -4,6 +4,7 @@
 //! `[SameObject]` `style`, nested `cssRules`, and `CSSRuleList` items all live
 //! in `v8::Private` slots on the JS wrappers.
 
+use super::at_rules_proto::format_rule_css_text;
 use super::style_decl::{new_rule_style, set_style_css_text};
 use super::style_engine::DeclList;
 use crate::css_parser::ast::Rule;
@@ -17,21 +18,45 @@ use deno_core::v8;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const PRIV_RULE_PARENT_RULE: &str = "__bo_rule_parent_rule__";
-const PRIV_RULE_PARENT_SHEET: &str = "__bo_rule_parent_sheet__";
+pub(super) const PRIV_RULE_PARENT_RULE: &str = "__bo_rule_parent_rule__";
+pub(super) const PRIV_RULE_PARENT_SHEET: &str = "__bo_rule_parent_sheet__";
 const PRIV_RULE_STYLE: &str = "__bo_rule_style__";
-const PRIV_RULE_NESTED_RULES: &str = "__bo_rule_nested_rules__";
+pub(super) const PRIV_RULE_NESTED_RULES: &str = "__bo_rule_nested_rules__";
 pub(super) const PRIV_RULELIST_ITEMS: &str = "__bo_rulelist_items__";
 
-/// Shared POD backing state for `CSSRule` and `CSSStyleRule`.
+/// Discriminant for native `CSSRule` subclasses sharing `CssRuleState`.
+pub(super) enum CssRuleKind {
+    Style,
+    LayerBlock {
+        name: String,
+    },
+    LayerStatement {
+        name_list: Vec<String>,
+    },
+    Property {
+        name: String,
+        syntax: String,
+        inherits: bool,
+        initial_value: Option<String>,
+    },
+    Media {
+        condition: String,
+    },
+    Supports {
+        condition: String,
+    },
+}
+
+/// Shared POD backing state for `CSSRule`, `CSSStyleRule`, and CSSOM at-rules.
 pub(super) struct CssRuleState {
     pub rule_type: u32,
     pub selector_text: String,
     pub decls: Rc<RefCell<DeclList>>,
+    pub kind: CssRuleKind,
 }
 
 impl CssRuleState {
-    pub fn format_css_text(&self) -> String {
+    pub fn format_style_css_text(&self) -> String {
         let body = self.decls.borrow().serialize();
         if body.is_empty() {
             format!("{} {{ }}", self.selector_text)
@@ -94,6 +119,7 @@ pub(super) fn new_css_style_rule<'s>(
         rule_type: 1,
         selector_text,
         decls: Rc::new(RefCell::new(decls)),
+        kind: CssRuleKind::Style,
     }));
     let obj = WebIdlStore::new_instance(scope, InterfaceId::CssStyleRule, state)?;
     if let Some(sheet) = parent_sheet {
@@ -105,7 +131,55 @@ pub(super) fn new_css_style_rule<'s>(
     Some(obj)
 }
 
-/// Parse a CSS stylesheet string into a `Vec` of native `CSSStyleRule` objects.
+/// Convert a parsed AST rule slice into native CSSOM JS rule wrappers
+/// (`CSSStyleRule`, `CSSLayerBlockRule`, `CSSLayerStatementRule`,
+/// `CSSPropertyRule`, `CSSMediaRule`, `CSSSupportsRule`).
+pub(super) fn parse_rule_slice<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rules: &[Rule<'_>],
+    parent_sheet: Option<v8::Local<v8::Object>>,
+    parent_rule: Option<v8::Local<v8::Object>>,
+    depth: usize,
+) -> Vec<v8::Local<'s, v8::Value>> {
+    let mut out = Vec::new();
+    for rule in rules {
+        match rule {
+            Rule::Qualified(qr) => {
+                let selector = super::at_rules::component_values_to_css(&qr.prelude)
+                    .trim()
+                    .to_string();
+                if selector.is_empty() {
+                    continue;
+                }
+                let mut decls = DeclList::default();
+                for d in &qr.declarations {
+                    let val = tokens_to_string(&d.value).trim().to_string();
+                    let prio = if d.important { "important" } else { "" };
+                    decls.set_property(d.name, &val, prio);
+                }
+                if let Some(rule_obj) =
+                    new_css_style_rule(scope, selector, decls, parent_sheet, parent_rule)
+                {
+                    out.push(rule_obj.into());
+                }
+            }
+            Rule::At(at) => {
+                if let Some(at_obj) = super::at_rules::parse_at_rule_to_js(
+                    scope,
+                    at,
+                    parent_sheet,
+                    parent_rule,
+                    depth,
+                ) {
+                    out.push(at_obj.into());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Parse a CSS stylesheet string into a `Vec` of native CSSOM `CSSRule` objects.
 pub(super) fn parse_rules_from_css<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     css_text: &str,
@@ -113,27 +187,7 @@ pub(super) fn parse_rules_from_css<'s>(
     parent_rule: Option<v8::Local<v8::Object>>,
 ) -> Vec<v8::Local<'s, v8::Value>> {
     let (sheet, _errors) = crate::css_parser::parse_stylesheet(css_text);
-    let mut out = Vec::new();
-    for rule in &sheet.rules {
-        if let Rule::Qualified(qr) = rule {
-            let selector = tokens_to_string(&qr.prelude).trim().to_string();
-            if selector.is_empty() {
-                continue;
-            }
-            let mut decls = DeclList::default();
-            for d in &qr.declarations {
-                let val = tokens_to_string(&d.value).trim().to_string();
-                let prio = if d.important { "important" } else { "" };
-                decls.set_property(d.name, &val, prio);
-            }
-            if let Some(rule_obj) =
-                new_css_style_rule(scope, selector, decls, parent_sheet, parent_rule)
-            {
-                out.push(rule_obj.into());
-            }
-        }
-    }
-    out
+    parse_rule_slice(scope, &sheet.rules, parent_sheet, parent_rule, 0)
 }
 
 /// Serialize all rules currently inside a `CSSRuleList` back to CSS text.
@@ -143,10 +197,12 @@ pub(super) fn serialize_rule_list(scope: &mut v8::PinScope, list: v8::Local<v8::
     let mut parts = Vec::with_capacity(len as usize);
     for i in 0..len {
         if let Some(val) = arr.get_index(scope, i)
-            && let Some(rc) =
-                WebIdlStore::clone_rc::<CssRuleState>(scope, val, InterfaceId::CssRule)
+            && let Ok(rule_obj) = v8::Local::<v8::Object>::try_from(val)
         {
-            parts.push(rc.borrow().format_css_text());
+            let text = format_rule_css_text(scope, rule_obj);
+            if !text.is_empty() {
+                parts.push(text);
+            }
         }
     }
     parts.join("\n")
@@ -258,10 +314,11 @@ fn rule_get_css_text<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let Some(rc) = require_rule_rc(scope, args.this()) else {
+    let this = args.this();
+    if require_rule_rc(scope, this).is_none() {
         return;
-    };
-    let text = rc.borrow().format_css_text();
+    }
+    let text = format_rule_css_text(scope, this);
     if let Some(s) = v8_str(scope, &text) {
         rv.set(s.into());
     }

@@ -34,7 +34,8 @@ const PRIV_FP_TOSTRING_INSTALLED: &str = "__bo_native_fp_tostring_installed__";
 
 /// Attach a private native-function display name tag onto `target` via
 /// `v8::Private` (completely invisible to `Object.getOwnPropertySymbols`,
-/// `Reflect.ownKeys`, and `Symbol.for`).
+/// `Reflect.ownKeys`, and `Symbol.for`), and lazily opt this isolate into the
+/// native `Function.prototype.toString` tag-lookup wrapper.
 pub fn tag_native_function(scope: &mut v8::PinScope, target: v8::Local<v8::Object>, name: &str) {
     if let (Some(pk), Some(val)) = (
         v8::String::new(scope, PRIV_NATIVE_TAG),
@@ -43,14 +44,101 @@ pub fn tag_native_function(scope: &mut v8::PinScope, target: v8::Local<v8::Objec
         let priv_key = v8::Private::for_api(scope, Some(pk));
         let _ = target.set_private(scope, priv_key, val.into());
     }
+    if scope.get_slot::<FpToStringSlot>().is_none() {
+        scope.set_slot(FpToStringSlot::default());
+    }
+    if let Some(slot) = scope.get_slot_mut::<FpToStringSlot>() {
+        slot.tagged_mode = true;
+    }
+    let _ = install_fp_tostring_wrapper_in_context(scope);
 }
 
-/// Isolate-level cache for the shared `Function.prototype.toString` template
-/// and re-entrancy guard (zero JS instance `v8::Global` roots).
+/// Isolate-level cache for the shared `Function.prototype.toString` template,
+/// Chrome stack-trace callback state, and re-entrancy guard (zero JS instance
+/// `v8::Global` roots).
 #[derive(Default)]
 struct FpToStringSlot {
     tmpl: Option<v8::Global<v8::FunctionTemplate>>,
     in_fp_tostring: bool,
+    stack_trace_installed: bool,
+    /// Only `true` after `tag_native_function` is explicitly invoked. Production
+    /// pages, iframes, and workers leave this `false` so V8's pristine built-in
+    /// `Function.prototype.toString` remains untouched (exact native V8
+    /// `TypeError` stack frames on `Object.create(fn).toString()`).
+    tagged_mode: bool,
+}
+
+/// Chrome-authentic `v8::Isolate::set_prepare_stack_trace_callback` handler.
+///
+/// Replaces `deno_core`'s default formatter (which emits `:0:0` and drops
+/// `typeName` on native built-ins, triggering CreepJS `55e9b959`) with V8's
+/// native `CallSite.prototype.toString()` output (`at Object.toString (<anonymous>)`,
+/// `at Function.toString (<anonymous>)`), while filtering internal `ext:`/`deno:`/
+/// `<bootstrap>` frames and honoring user-defined `Error.prepareStackTrace`.
+fn chrome_prepare_stack_trace_callback<'s, 'i>(
+    scope: &mut v8::PinScope<'s, 'i>,
+    error: v8::Local<'s, v8::Value>,
+    callsites: v8::Local<'s, v8::Array>,
+) -> v8::Local<'s, v8::Value> {
+    let global = scope.get_current_context().global(scope);
+    if let Some(err_k) = v8::String::new(scope, "Error")
+        && let Some(err_v) = global.get(scope, err_k.into())
+        && let Ok(err_ctor) = v8::Local::<v8::Object>::try_from(err_v)
+        && let Some(pst_k) = v8::String::new(scope, "prepareStackTrace")
+        && let Some(pst_v) = err_ctor.get(scope, pst_k.into())
+        && let Ok(prepare_fn) = v8::Local::<v8::Function>::try_from(pst_v)
+    {
+        return prepare_fn
+            .call(scope, err_ctor.into(), &[error, callsites.into()])
+            .unwrap_or_else(|| v8::undefined(scope).into());
+    }
+
+    let header = {
+        v8::tc_scope!(let tc, scope);
+        error
+            .to_string(tc)
+            .map(|s| s.to_rust_string_lossy(tc))
+            .unwrap_or_else(|| "Error".to_string())
+    };
+
+    let mut out = header;
+    let get_file_key = v8::String::new(scope, "getFileName");
+    for i in 0..callsites.length() {
+        let Some(cs_val) = callsites.get_index(scope, i) else {
+            continue;
+        };
+        if let Ok(cs_obj) = v8::Local::<v8::Object>::try_from(cs_val)
+            && let Some(ref gk) = get_file_key
+        {
+            v8::tc_scope!(let tc, scope);
+            if let Some(gv) = cs_obj.get(tc, (*gk).into())
+                && let Ok(gfn) = v8::Local::<v8::Function>::try_from(gv)
+                && let Some(fv) = gfn.call(tc, cs_obj.into(), &[])
+                && fv.is_string()
+            {
+                let file = fv.to_rust_string_lossy(tc);
+                if file.starts_with("ext:")
+                    || file.starts_with("deno:")
+                    || file == "<bootstrap>"
+                    || file.contains("_bootstrap.js")
+                {
+                    continue;
+                }
+            }
+        }
+        v8::tc_scope!(let tc, scope);
+        if let Some(frame_s) = cs_val.to_string(tc) {
+            let frame = frame_s.to_rust_string_lossy(tc);
+            if !frame.is_empty() {
+                out.push_str("\n    at ");
+                out.push_str(&frame);
+            }
+        }
+    }
+
+    v8::String::new(scope, &out)
+        .map(Into::into)
+        .unwrap_or_else(|| v8::undefined(scope).into())
 }
 
 /// Per-runtime storage for child iframe realms (genuine v8::Context instances).
@@ -255,35 +343,10 @@ fn fp_to_string_cb<'s>(
         }
     }
 
-    // Some scripts wrap DOM functions in Proxies and call
-    // Function.prototype.toString on them. V8's original FP.toString throws
-    // "requires that 'this' be a Function" for Proxy objects even when the
-    // Proxy wraps a function (V8 checks the JSReceiver type directly, not
-    // [[Call]]). Real Chrome returns a native string here; pre-detect
-    // callable Proxies and do the same.
-    if this.is_proxy()
-        && let Ok(proxy) = v8::Local::<v8::Proxy>::try_from(this)
-    {
-        let target = proxy.get_target(scope);
-        if target.is_function() {
-            let name = v8::Local::<v8::Object>::try_from(target)
-                .ok()
-                .and_then(|to| {
-                    v8::String::new(scope, "name")
-                        .and_then(|k| to.get(scope, k.into()))
-                        .map(|nv| nv.to_rust_string_lossy(scope))
-                })
-                .unwrap_or_default();
-            let s = format!("function {name}() {{ [native code] }}");
-            if let Some(out) = v8::String::new(scope, &s) {
-                rv.set(out.into());
-            }
-            return;
-        }
-    }
-
-    // Delegate to the GENUINE original Function.prototype.toString
-    // (captured pre-bootstrap, stored at index 0 of the data Array).
+    // Delegate directly to the GENUINE original Function.prototype.toString
+    // (captured pre-bootstrap, stored at index 0 of the data Array). V8's
+    // builtin already implements ECMA-262 §20.2.3.5 for both callable Proxies
+    // and non-callable receivers.
     if let Some(orig) = orig_fn {
         if let Some(res) = orig.call(scope, this, &[]) {
             rv.set(res);
@@ -311,6 +374,12 @@ pub fn install_native_fp_tostring(
     original: &v8::Global<v8::Function>,
     native_tag_sym: Option<&v8::Global<v8::Symbol>>,
 ) -> bool {
+    if !scope
+        .get_slot::<FpToStringSlot>()
+        .is_some_and(|s| s.tagged_mode)
+    {
+        return true;
+    }
     let orig_local = v8::Local::new(scope, original);
 
     // Pack [orig, sym] into an Array so the callback can access both.
@@ -383,11 +452,36 @@ pub fn install_native_fp_tostring(
     true
 }
 
-/// Idempotently install the genuine-native `Function.prototype.toString` in the
-/// current realm (Window, Dedicated/Shared Worker, or child iframe) with zero
-/// JS `eval`, zero instance `v8::Global` GC-cycle roots, and zero per-realm
-/// `v8::FunctionTemplate` leaks.
+/// Ensure `Function.prototype.toString` in the current realm is authentic.
+///
+/// Because every Chromia WebIDL surface is a genuine native V8 API function,
+/// production realms leave V8's pristine built-in `Function.prototype.toString`
+/// untouched (preserving exact native `TypeError` stack frames on
+/// `Object.create(fn).toString()`). The tag-lookup wrapper is installed ONLY
+/// if [`tag_native_function`] was explicitly called on this isolate.
 pub fn install_native_fp_tostring_in_current_context(scope: &mut v8::PinScope) -> bool {
+    if scope.get_slot::<FpToStringSlot>().is_none() {
+        scope.set_slot(FpToStringSlot::default());
+    }
+    let need_stack_cb = scope
+        .get_slot::<FpToStringSlot>()
+        .is_some_and(|s| !s.stack_trace_installed);
+    if need_stack_cb {
+        scope.set_prepare_stack_trace_callback(chrome_prepare_stack_trace_callback);
+        if let Some(slot) = scope.get_slot_mut::<FpToStringSlot>() {
+            slot.stack_trace_installed = true;
+        }
+    }
+    if !scope
+        .get_slot::<FpToStringSlot>()
+        .is_some_and(|s| s.tagged_mode)
+    {
+        return true;
+    }
+    install_fp_tostring_wrapper_in_context(scope)
+}
+
+fn install_fp_tostring_wrapper_in_context(scope: &mut v8::PinScope) -> bool {
     let global = scope.get_current_context().global(scope);
     if let Some(pk) = v8::String::new(scope, PRIV_FP_TOSTRING_INSTALLED) {
         let p = v8::Private::for_api(scope, Some(pk));
@@ -485,289 +579,5 @@ pub fn install_native_fp_tostring_in_current_context(scope: &mut v8::PinScope) -
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use deno_core::{JsRuntime, RuntimeOptions};
-
-    /// Verifies that `proxy.get_prototype()` returns the inner global (not
-    /// Window.prototype), and that `create_data_property` on the inner global
-    /// creates properties visible from INSIDE the child realm via script eval.
-    /// Also tests that calling `set_prototype()` on the proxy (as done by
-    /// `op_create_child_realm`) doesn't change what `get_prototype()` returns.
-    #[test]
-    fn verify_inner_global_property_visibility() {
-        let _tokio_guard = crate::js_runtime::runtime::ensure_tokio_context();
-        let mut rt = JsRuntime::new(RuntimeOptions::default());
-        let main_ctx = rt.main_context();
-        v8::scope_with_context!(let scope, rt.v8_isolate(), &main_ctx);
-
-        let child_ctx = v8::Context::new(scope, v8::ContextOptions::default());
-        {
-            let cs = &mut v8::ContextScope::new(scope, child_ctx);
-
-            // Simulate what op_create_child_realm does: set a Window prototype
-            let window_proto_src = v8::String::new(cs, "(function Window(){}).prototype").unwrap();
-            let window_proto_script = v8::Script::compile(cs, window_proto_src, None).unwrap();
-            let window_proto_val = window_proto_script.run(cs).unwrap();
-
-            let proxy = child_ctx.global(cs);
-            proxy.set_prototype(cs, window_proto_val); // mimic op_create_child_realm
-
-            // Now get inner global via get_prototype (must still be inner global, not window_proto)
-            let proto_after = proxy
-                .get_prototype(cs)
-                .expect("proxy must have a prototype");
-            let inner = v8::Local::<v8::Object>::try_from(proto_after)
-                .expect("prototype after set_prototype must still be an Object (inner global)");
-
-            // The inner global must NOT be the window_proto we set
-            // (set_prototype sets inner_global's [[Prototype]], not the proxy's)
-            let inner_hash = inner.get_identity_hash();
-            let proxy_hash = proxy.get_identity_hash();
-            assert_ne!(
-                inner_hash, proxy_hash,
-                "inner global must differ from proxy"
-            );
-
-            let key = v8::String::new(cs, "__testProp__").unwrap();
-            let val = v8::Integer::new(cs, 42);
-            inner.create_data_property(cs, key.into(), val.into());
-
-            // Property must be readable from inside the realm via eval
-            let src = v8::String::new(cs, "typeof __testProp__ + ':' + __testProp__").unwrap();
-            let script = v8::Script::compile(cs, src, None).unwrap();
-            let res = script.run(cs).unwrap().to_rust_string_lossy(cs);
-            assert_eq!(
-                res, "number:42",
-                "inner-global property must be visible inside realm after set_prototype; got: {res}"
-            );
-        }
-    }
-
-    /// Proves the child-realm PRIMITIVE: a raw `v8::Context::new` child
-    /// in the same isolate has its OWN genuine native intrinsics
-    /// (`[native code]`, correct ctor names) and a global object
-    /// distinct from the parent — i.e. exactly what real Chrome exposes
-    /// for `iframe.contentWindow` (real realm, NOT a Proxy, NOT
-    /// parent-aliased). Foundation for the _getIframeWindow wiring.
-    #[test]
-    fn child_realm_has_genuine_native_intrinsics() {
-        let _tokio_guard = crate::js_runtime::runtime::ensure_tokio_context();
-        let mut rt = JsRuntime::new(RuntimeOptions::default());
-        let main_ctx = rt.main_context();
-        v8::scope_with_context!(let scope, rt.v8_isolate(), &main_ctx);
-
-        // Parent realm Object identity (for distinctness check).
-        let parent_obj_hash = {
-            let g = scope.get_current_context().global(scope);
-            let k = v8::String::new(scope, "Object").unwrap();
-            let o = g.get(scope, k.into()).unwrap();
-            v8::Local::<v8::Object>::try_from(o)
-                .unwrap()
-                .get_identity_hash()
-        };
-
-        let (ctx_g, _glob_g) = create_child_realm(scope).expect("child realm created");
-
-        let ctx = v8::Local::new(scope, &ctx_g);
-        let cs = &mut v8::ContextScope::new(scope, ctx);
-
-        // Run a probe IN the child realm.
-        let src = v8::String::new(
-            cs,
-            "JSON.stringify({\
-               objTS: Function.prototype.toString.call(Object),\
-               fnName: Function.name,\
-               objName: Object.name,\
-               arrTS: Array.prototype.slice.toString(),\
-               typeofWin: typeof globalThis,\
-               isProxyish: (function(){try{return String(globalThis).indexOf('Proxy')>=0}catch(e){return 'err'}})()\
-             })",
-        )
-        .unwrap();
-        let script = v8::Script::compile(cs, src, None).unwrap();
-        let res = script.run(cs).unwrap();
-        let json = res.to_rust_string_lossy(cs);
-
-        // Child intrinsics must be GENUINE natives.
-        assert!(
-            json.contains("function Object() { [native code] }"),
-            "child Object must be a real native, got: {json}"
-        );
-        assert!(
-            json.contains("function slice() { [native code] }"),
-            "child Array.prototype.slice must be native, got: {json}"
-        );
-        assert!(
-            json.contains("\"objName\":\"Object\""),
-            "child Object.name must be 'Object', got: {json}"
-        );
-
-        // Child global Object must be a DISTINCT object from parent's.
-        let child_obj_hash = {
-            let g = ctx.global(cs);
-            let k = v8::String::new(cs, "Object").unwrap();
-            let o = g.get(cs, k.into()).unwrap();
-            v8::Local::<v8::Object>::try_from(o)
-                .unwrap()
-                .get_identity_hash()
-        };
-        assert_ne!(
-            parent_obj_hash, child_obj_hash,
-            "child realm Object must be realm-distinct from parent \
-             (real per-frame realm, not parent-aliased)"
-        );
-    }
-
-    /// Verifies Fix A (Symbol registry): `install_native_fp_tostring` with the
-    /// JS-global-registry Symbol returns `function <tag>() { [native code] }`
-    /// for tagged functions, instead of falling through to the wrong registry.
-    ///
-    /// This is the regression test for the v8::Symbol::for_global vs
-    /// Verifies native `v8::Private` tagging renders `[native code]` while
-    /// keeping `Object.getOwnPropertySymbols` empty and blocking `Symbol.for` spoofing.
-    #[test]
-    fn native_fp_tostring_uses_private_tag_without_symbol_leak() {
-        use deno_core::JsRuntime;
-
-        let _tokio_guard = crate::js_runtime::runtime::ensure_tokio_context();
-        let mut rt = JsRuntime::new(RuntimeOptions::default());
-
-        let orig_g = {
-            let main_ctx = rt.main_context();
-            v8::scope_with_context!(let scope, rt.v8_isolate(), &main_ctx);
-            capture_original_fp_tostring(scope).expect("capture original")
-        };
-
-        rt.execute_script(
-            "<test>",
-            r#"
-                function myTaggedFn() { return 1; }
-                globalThis.__testFn = myTaggedFn;
-            "#,
-        )
-        .expect("setup script");
-
-        {
-            let main_ctx = rt.main_context();
-            v8::scope_with_context!(let scope, rt.v8_isolate(), &main_ctx);
-            let global = scope.get_current_context().global(scope);
-            let k = v8::String::new(scope, "__testFn").unwrap();
-            let fn_obj = global
-                .get(scope, k.into())
-                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                .unwrap();
-            tag_native_function(scope, fn_obj, "myTaggedFn");
-            install_native_fp_tostring(scope, &orig_g, None);
-        }
-
-        let s = rt
-            .execute_script(
-                "<test>",
-                "Function.prototype.toString.call(globalThis.__testFn)",
-            )
-            .map(|v| {
-                let main_ctx = rt.main_context();
-                v8::scope_with_context!(let scope, rt.v8_isolate(), &main_ctx);
-                v8::Local::new(scope, &v).to_rust_string_lossy(scope)
-            })
-            .expect("eval");
-        assert_eq!(
-            s, "function myTaggedFn() { [native code] }",
-            "private-tagged function should return native-code string; got: {s}"
-        );
-
-        let sym_count = rt
-            .execute_script(
-                "<test>",
-                "String(Object.getOwnPropertySymbols(globalThis.__testFn).length)",
-            )
-            .map(|v| {
-                let main_ctx = rt.main_context();
-                v8::scope_with_context!(let scope, rt.v8_isolate(), &main_ctx);
-                v8::Local::new(scope, &v).to_rust_string_lossy(scope)
-            })
-            .expect("sym count");
-        assert_eq!(sym_count, "0", "v8::Private tag must not expose JS symbols");
-
-        let s2 = rt
-            .execute_script(
-                "<test>",
-                "Function.prototype.toString.call(Array.prototype.slice)",
-            )
-            .map(|v| {
-                let main_ctx = rt.main_context();
-                v8::scope_with_context!(let scope, rt.v8_isolate(), &main_ctx);
-                v8::Local::new(scope, &v).to_rust_string_lossy(scope)
-            })
-            .expect("eval2");
-        assert!(
-            s2.contains("[native code]"),
-            "real native should return [native code]; got: {s2}"
-        );
-    }
-
-    #[test]
-    fn native_fp_tostring_in_current_context_zero_eval_and_reentrant_safe() {
-        let _tokio_guard = crate::js_runtime::runtime::ensure_tokio_context();
-        let mut rt = JsRuntime::new(RuntimeOptions::default());
-        {
-            let main_ctx = rt.main_context();
-            v8::scope_with_context!(let scope, rt.v8_isolate(), &main_ctx);
-            assert!(install_native_fp_tostring_in_current_context(scope));
-            assert!(install_native_fp_tostring_in_current_context(scope));
-        }
-        rt.execute_script(
-            "<test>",
-            "function taggedFn() { return 8; } globalThis.__privTagged = taggedFn;",
-        )
-        .expect("setup");
-        {
-            let main_ctx = rt.main_context();
-            v8::scope_with_context!(let scope, rt.v8_isolate(), &main_ctx);
-            let global = scope.get_current_context().global(scope);
-            let k = v8::String::new(scope, "__privTagged").unwrap();
-            let obj = global
-                .get(scope, k.into())
-                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                .unwrap();
-            tag_native_function(scope, obj, "taggedFn");
-        }
-        let out = rt
-            .execute_script(
-                "<test>",
-                r#"(() => {
-                    function userFn() { return 7; }
-                    const p = new Proxy(function prox() {}, {
-                        get(t, k, r) {
-                            return Reflect.get(t, k, r);
-                        }
-                    });
-                    return JSON.stringify({
-                        selfStr: Function.prototype.toString.call(Function.prototype.toString),
-                        userStr: Function.prototype.toString.call(userFn),
-                        tagStr: Function.prototype.toString.call(globalThis.__privTagged),
-                        symLen: Object.getOwnPropertySymbols(globalThis.__privTagged).length,
-                        proxyOk: typeof Function.prototype.toString.call(p) === 'string',
-                    });
-                })()"#,
-            )
-            .map(|v| {
-                let main_ctx = rt.main_context();
-                v8::scope_with_context!(let scope, rt.v8_isolate(), &main_ctx);
-                v8::Local::new(scope, &v).to_rust_string_lossy(scope)
-            })
-            .expect("eval");
-        assert!(
-            out.contains("\"selfStr\":\"function toString() { [native code] }\""),
-            "got: {out}"
-        );
-        assert!(out.contains("return 7;"), "user source lost: {out}");
-        assert!(
-            out.contains("\"tagStr\":\"function taggedFn() { [native code] }\""),
-            "tag broken: {out}"
-        );
-        assert!(out.contains("\"symLen\":0"), "symbol leaked: {out}");
-        assert!(out.contains("\"proxyOk\":true"), "reentrant proxy: {out}");
-    }
-}
+#[path = "native_fns_tests.rs"]
+mod tests;

@@ -1,6 +1,7 @@
 //! Native V8 wrappers for `Intl.{DateTimeFormat, NumberFormat, Collator,
-//! PluralRules, RelativeTimeFormat}`, their `.supportedLocalesOf` static
-//! methods, and their `.prototype.resolvedOptions` methods.
+//! PluralRules, RelativeTimeFormat, DisplayNames, ListFormat, Segmenter,
+//! DurationFormat}`, their `.supportedLocalesOf` static methods, and their
+//! `.prototype.resolvedOptions` methods.
 //!
 //! Matches Chrome 148 descriptors, `Function.prototype.toString`, construct-only
 //! enforcement (`PluralRules` / `RelativeTimeFormat`), subclassing (`extends`),
@@ -67,6 +68,38 @@ const INTL_SPECS: &[IntlSpec] = &[
         orig_ctor_key: "__chromia_orig_intl_rtf__",
         orig_ro_key: "__chromia_orig_intl_ro_rtf__",
         orig_sl_key: "__chromia_orig_intl_sl_rtf__",
+    },
+    IntlSpec {
+        name: "DisplayNames",
+        requires_new: true,
+        has_tz: false,
+        orig_ctor_key: "__chromia_orig_intl_dn__",
+        orig_ro_key: "__chromia_orig_intl_ro_dn__",
+        orig_sl_key: "__chromia_orig_intl_sl_dn__",
+    },
+    IntlSpec {
+        name: "ListFormat",
+        requires_new: true,
+        has_tz: false,
+        orig_ctor_key: "__chromia_orig_intl_lf__",
+        orig_ro_key: "__chromia_orig_intl_ro_lf__",
+        orig_sl_key: "__chromia_orig_intl_sl_lf__",
+    },
+    IntlSpec {
+        name: "Segmenter",
+        requires_new: true,
+        has_tz: false,
+        orig_ctor_key: "__chromia_orig_intl_seg__",
+        orig_ro_key: "__chromia_orig_intl_ro_seg__",
+        orig_sl_key: "__chromia_orig_intl_sl_seg__",
+    },
+    IntlSpec {
+        name: "DurationFormat",
+        requires_new: true,
+        has_tz: false,
+        orig_ctor_key: "__chromia_orig_intl_dur__",
+        orig_ro_key: "__chromia_orig_intl_ro_dur__",
+        orig_sl_key: "__chromia_orig_intl_sl_dur__",
     },
 ];
 
@@ -337,12 +370,15 @@ pub(super) fn install_in_context(scope: &mut v8::PinScope) {
             }
         }
 
-        // 2. Build native wrapper constructor `Intl.<K>` with exact
-        //    `prototype` (`{ writable: false, enumerable: false, configurable: false }`),
+        // 2. Build native wrapper constructor `Intl.<K>` preserving V8's exact
+        //    `.length` (e.g. `DisplayNames.length === 2`), `prototype` descriptor,
         //    `orig_proto.constructor === patched_ctor`, and `supportedLocalesOf`.
+        let ctor_len = get_prop(scope, orig_ctor.into(), "length")
+            .and_then(|v| v.int32_value(scope))
+            .unwrap_or(0);
         let Some(patched_ctor) = v8::Function::builder(intl_ctor_cb)
             .data(tag.into())
-            .length(0)
+            .length(ctor_len)
             .constructor_behavior(v8::ConstructorBehavior::Allow)
             .build(scope)
         else {

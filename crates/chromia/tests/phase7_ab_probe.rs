@@ -255,7 +255,7 @@ async fn phase7_d4_screen_webgl_tostringtag() {
         assert_eq!(got.trim_matches('"'), v, "{k} mismatch");
     }
 
-    // WebGL renderer says Apple M3, extension count is 39
+    // WebGL renderer says Apple M3, desktop macOS WebGL1 extension count is 38 (no iOS PVRTC)
     let renderer = p
         .evaluate(
             r#"(() => {
@@ -275,7 +275,7 @@ async fn phase7_d4_screen_webgl_tostringtag() {
             r#"String(document.getElementById('c').getContext('webgl').getSupportedExtensions().length)"#,
         )
         .unwrap();
-    assert_eq!(ext_count.trim_matches('"'), "39", "extension count");
+    assert_eq!(ext_count.trim_matches('"'), "38", "extension count");
 
     // Symbol.toStringTag on each navigator object
     let tags = [

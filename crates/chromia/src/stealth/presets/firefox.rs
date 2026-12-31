@@ -98,9 +98,9 @@ pub fn firefox_135_macos() -> StealthProfile {
         hover_capability: "hover".into(),
 
         inner_width: 1440,
-        inner_height: 789,
+        inner_height: 764,
         outer_width: 1440,
-        outer_height: 900,
+        outer_height: 875,
 
         proxy: None,
         media_devices: default_media_devices("macos"),

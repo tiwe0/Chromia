@@ -12,11 +12,14 @@ use std::rc::Rc;
 
 use deno_core::v8;
 
-use super::shared::make_rejected_type_error;
+use super::font_face_set::is_system_font_installed;
+use super::shared::{make_rejected_dom_error, make_rejected_type_error, read_os_name};
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, get_private, make_resolved_promise, require_construct_call, set_private,
-    throw_type_error, to_rust_string, try_get_opt_bool, try_get_opt_string, try_get_prop, v8_str,
+    InterfaceBuilder, delete_private, get_private, get_prop, make_resolved_promise,
+    require_construct_call, set_private, throw_type_error, to_rust_string, try_get_opt_bool,
+    try_get_opt_string, try_get_prop, v8_str,
 };
+use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::events::{EventExtra, EventState, current_timestamp};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -24,11 +27,15 @@ const MAX_FONT_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const MAX_FONT_FACES: usize = 4_096;
 
 const PRIV_FF_LOADED_PROM: &str = "__bo_ff_loaded_prom__";
+const PRIV_FF_LOADED_RESOLVER: &str = "__bo_ff_loaded_resolver__";
 const PRIV_FFSLE_FACES: &str = "__bo_ffsle_faces__";
 
 /// Internal mutable state backing a native `FontFace` instance.
 pub(super) struct FontFaceState {
     pub(super) family: String,
+    /// CSS font `src` descriptor string (`None` when constructed from binary
+    /// `ArrayBuffer` / `ArrayBufferView`).
+    pub(super) source: Option<String>,
     pub(super) style: String,
     pub(super) weight: String,
     pub(super) stretch: String,
@@ -45,9 +52,10 @@ pub(super) struct FontFaceState {
 }
 
 impl FontFaceState {
-    pub(super) fn new(family: String, status: &'static str) -> Self {
+    pub(super) fn new(family: String, source: Option<String>, status: &'static str) -> Self {
         Self {
             family,
+            source,
             style: "normal".to_string(),
             weight: "normal".to_string(),
             stretch: "normal".to_string(),
@@ -62,6 +70,102 @@ impl FontFaceState {
             size_adjust: "100%".to_string(),
             status,
         }
+    }
+}
+
+enum FontSourceKind {
+    UrlOrBinary,
+    LocalOnly(Vec<String>),
+    Invalid,
+}
+
+fn parse_font_source(raw: &str) -> FontSourceKind {
+    let mut locals = Vec::new();
+    let mut has_url = false;
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i..i + 2) == Some(b"/*") {
+            i += 2;
+            while i < bytes.len() {
+                if bytes.get(i..i + 2) == Some(b"*/") {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        let (is_local, fn_len) = if bytes
+            .get(i..i + 6)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"local("))
+        {
+            (true, 6)
+        } else if bytes
+            .get(i..i + 4)
+            .is_some_and(|b| b.eq_ignore_ascii_case(b"url("))
+        {
+            (false, 4)
+        } else {
+            i += 1;
+            continue;
+        };
+        if i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'-') {
+            i += 1;
+            continue;
+        }
+        // `start` immediately follows ASCII `'('` and `bytes[j] == b')'`, so
+        // both indices are guaranteed UTF-8 char boundaries.
+        let start = i + fn_len;
+        let mut j = start;
+        let mut quote: Option<u8> = None;
+        let mut escaped = false;
+        while j < bytes.len() {
+            let b = bytes[j];
+            if escaped {
+                escaped = false;
+                j += 1;
+                continue;
+            }
+            if b == b'\\' && quote.is_some() {
+                escaped = true;
+                j += 1;
+                continue;
+            }
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = Some(b);
+            } else if b == b')' {
+                break;
+            }
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b')' {
+            let inner = raw[start..j]
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'')
+                .trim();
+            if is_local {
+                if !inner.is_empty() {
+                    locals.push(inner.to_string());
+                }
+            } else if !inner.is_empty() {
+                has_url = true;
+            }
+            i = j + 1;
+        } else {
+            i += fn_len;
+        }
+    }
+    if has_url {
+        FontSourceKind::UrlOrBinary
+    } else if !locals.is_empty() {
+        FontSourceKind::LocalOnly(locals)
+    } else {
+        FontSourceKind::Invalid
     }
 }
 
@@ -88,6 +192,7 @@ fn ff_ctor<'s>(
     };
     let source = args.get(1);
     let mut is_binary = false;
+    let mut source_str: Option<String> = None;
     if let Ok(ab) = v8::Local::<v8::ArrayBuffer>::try_from(source) {
         if ab.byte_length() > MAX_FONT_BUFFER_BYTES {
             throw_type_error(
@@ -106,11 +211,18 @@ fn ff_ctor<'s>(
             return;
         }
         is_binary = true;
-    } else if to_rust_string(scope, source).is_none() {
-        return;
+    } else {
+        let Some(s) = to_rust_string(scope, source) else {
+            return;
+        };
+        source_str = Some(s);
     }
 
-    let mut st = FontFaceState::new(family, if is_binary { "loaded" } else { "unloaded" });
+    let mut st = FontFaceState::new(
+        family,
+        source_str,
+        if is_binary { "loaded" } else { "unloaded" },
+    );
     let desc_val = args.get(2);
     if !desc_val.is_undefined() && !desc_val.is_null() {
         let Ok(dict) = v8::Local::<v8::Object>::try_from(desc_val) else {
@@ -237,16 +349,74 @@ fn ff_get_status<'s>(
     }
 }
 
-fn ff_get_or_create_loaded_promise<'s>(
+fn ff_capture_resolvers_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    if let Ok(tuple) = v8::Local::<v8::Array>::try_from(args.data()) {
+        let _ = tuple.set_index(scope, 1, args.get(0));
+        let _ = tuple.set_index(scope, 2, args.get(1));
+    }
+}
+
+fn ff_make_deferred<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Array>> {
+    let global = scope.get_current_context().global(scope);
+    let p_ctor = v8::Local::<v8::Function>::try_from(get_prop(scope, global, "Promise")?).ok()?;
+    let tuple = v8::Array::new(scope, 3);
+    let exec = v8::Function::builder(ff_capture_resolvers_cb)
+        .data(tuple.into())
+        .build(scope)?;
+    let prom_obj = p_ctor.new_instance(scope, &[exec.into()])?;
+    let _ = tuple.set_index(scope, 0, prom_obj.into());
+    Some(tuple)
+}
+
+fn ff_settle_loaded_promise<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     this: v8::Local<'s, v8::Object>,
+    ok: bool,
 ) -> Option<v8::Local<'s, v8::Value>> {
+    if let Some(res_val) = get_private(scope, this, PRIV_FF_LOADED_RESOLVER)
+        && let Ok(tuple) = v8::Local::<v8::Array>::try_from(res_val)
+    {
+        delete_private(scope, this, PRIV_FF_LOADED_RESOLVER);
+        let undef = v8::undefined(scope).into();
+        if ok {
+            if let Some(fval) = tuple.get_index(scope, 1)
+                && let Ok(resolve_fn) = v8::Local::<v8::Function>::try_from(fval)
+            {
+                let _ = resolve_fn.call(scope, undef, &[this.into()]);
+            }
+        } else {
+            let reason: v8::Local<v8::Value> =
+                new_dom_exception(scope, "A network error occurred.", "NetworkError")
+                    .map(Into::into)
+                    .or_else(|| {
+                        v8_str(scope, "A network error occurred.")
+                            .map(|s| v8::Exception::error(scope, s))
+                    })?;
+            if let Some(fval) = tuple.get_index(scope, 2)
+                && let Ok(reject_fn) = v8::Local::<v8::Function>::try_from(fval)
+            {
+                let _ = reject_fn.call(scope, undef, &[reason]);
+            }
+        }
+        if let Some(prom) = tuple.get_index(scope, 0) {
+            set_private(scope, this, PRIV_FF_LOADED_PROM, prom);
+            return Some(prom);
+        }
+    }
     if let Some(existing) = get_private(scope, this, PRIV_FF_LOADED_PROM)
         && existing.is_promise()
     {
         return Some(existing);
     }
-    let p = make_resolved_promise(scope, this.into())?;
+    let p = if ok {
+        make_resolved_promise(scope, this.into())?
+    } else {
+        make_rejected_dom_error(scope, "A network error occurred.", "NetworkError")?
+    };
     set_private(scope, this, PRIV_FF_LOADED_PROM, p.into());
     Some(p.into())
 }
@@ -256,8 +426,36 @@ fn ff_get_loaded<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(p) = ff_get_or_create_loaded_promise(scope, args.this()) {
-        rv.set(p);
+    let this = args.this();
+    if let Some(existing) = get_private(scope, this, PRIV_FF_LOADED_PROM)
+        && existing.is_promise()
+    {
+        rv.set(existing);
+        return;
+    }
+    let status = WebIdlStore::clone_rc::<FontFaceState>(scope, this.into(), InterfaceId::FontFace)
+        .map(|rc| rc.borrow().status)
+        .unwrap_or("unloaded");
+    match status {
+        "loaded" => {
+            if let Some(p) = ff_settle_loaded_promise(scope, this, true) {
+                rv.set(p);
+            }
+        }
+        "error" => {
+            if let Some(p) = ff_settle_loaded_promise(scope, this, false) {
+                rv.set(p);
+            }
+        }
+        _ => {
+            if let Some(tuple) = ff_make_deferred(scope)
+                && let Some(prom) = tuple.get_index(scope, 0)
+            {
+                set_private(scope, this, PRIV_FF_LOADED_RESOLVER, tuple.into());
+                set_private(scope, this, PRIV_FF_LOADED_PROM, prom);
+                rv.set(prom);
+            }
+        }
     }
 }
 
@@ -273,12 +471,34 @@ fn ff_load<'s>(
         }
         return;
     }
-    if let Some(rc) =
+    let Some(rc) =
         WebIdlStore::clone_rc::<FontFaceState>(scope, this.into(), InterfaceId::FontFace)
-    {
-        rc.borrow_mut().status = "loaded";
-    }
-    if let Some(p) = ff_get_or_create_loaded_promise(scope, this) {
+    else {
+        return;
+    };
+    let (status, source) = {
+        let st = rc.borrow();
+        (st.status, st.source.clone())
+    };
+    let ok = match status {
+        "loaded" => true,
+        "error" => false,
+        _ => match source {
+            None => true,
+            Some(ref src) => match parse_font_source(src) {
+                FontSourceKind::UrlOrBinary => true,
+                FontSourceKind::LocalOnly(names) => {
+                    let os_name = read_os_name(scope);
+                    names
+                        .iter()
+                        .any(|name| is_system_font_installed(&os_name, name))
+                }
+                FontSourceKind::Invalid => false,
+            },
+        },
+    };
+    rc.borrow_mut().status = if ok { "loaded" } else { "error" };
+    if let Some(p) = ff_settle_loaded_promise(scope, this, ok) {
         rv.set(p);
     }
 }

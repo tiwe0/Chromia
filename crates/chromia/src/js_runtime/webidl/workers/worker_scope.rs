@@ -563,6 +563,7 @@ pub(super) fn install_worker_realm(scope: &mut v8::PinScope, worker_name: &str, 
 
     let global = scope.get_current_context().global(scope);
     let _ = ensure_worker_location(scope);
+    super::worker_parity::normalize_worker_global_properties(scope);
 
     if is_shared {
         if let Some(k) = v8_str(scope, "DedicatedWorkerGlobalScope") {

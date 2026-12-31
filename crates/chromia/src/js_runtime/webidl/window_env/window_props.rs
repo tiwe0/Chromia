@@ -4,12 +4,12 @@
 //! macOS `ApplePaySession`).
 
 use super::payments::install_apple_pay_session;
-use super::window_proxy;
 use super::{
     PRIV_WIN_FRAME_ELEMENT, PRIV_WIN_NAME, PRIV_WIN_PARENT, PRIV_WIN_STATUS, PRIV_WIN_TOP,
     StealthFlags, define_global_accessor, define_global_fn, define_global_getter, get_scroll_xy,
-    read_profile_f64, read_profile_i32, read_stealth_flags, set_method, set_scroll_xy,
+    read_profile_f64, read_profile_i32, read_stealth_flags, set_scroll_xy,
 };
+use super::{window_chrome, window_proxy};
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, set_private, to_rust_string, try_get_prop, v8_str,
 };
@@ -487,162 +487,6 @@ fn win_post_message_cb<'s>(
     }
 }
 
-// ---------------------------------------------------------------------------
-// `window.chrome` (Desktop & Android Chrome ONLY; absent on Firefox/MobileIOS)
-// ---------------------------------------------------------------------------
-
-fn now_unix_ms() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs_f64() * 1000.0)
-        .unwrap_or(1_700_000_000_000.0)
-}
-
-fn set_num(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>, k: &str, v: f64) {
-    if let Some(key) = v8_str(scope, k) {
-        let num = v8::Number::new(scope, v);
-        let _ = obj.set(scope, key.into(), num.into());
-    }
-}
-
-fn set_str(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>, k: &str, v: &str) {
-    if let (Some(key), Some(val)) = (v8_str(scope, k), v8_str(scope, v)) {
-        let _ = obj.set(scope, key.into(), val.into());
-    }
-}
-
-fn set_bool(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>, k: &str, v: bool) {
-    if let Some(key) = v8_str(scope, k) {
-        let val = v8::Boolean::new(scope, v);
-        let _ = obj.set(scope, key.into(), val.into());
-    }
-}
-
-fn chrome_csi_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _a: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let now = now_unix_ms();
-    let obj = v8::Object::new(scope);
-    set_num(scope, obj, "startE", now);
-    set_num(scope, obj, "onloadT", now);
-    set_num(scope, obj, "pageT", now);
-    set_num(scope, obj, "tran", 15.0);
-    rv.set(obj.into());
-}
-
-fn chrome_load_times_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _a: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let global = scope.get_current_context().global(scope);
-    let is_http = get_prop(scope, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|l| get_prop(scope, l, "protocol"))
-        .and_then(|v| to_rust_string(scope, v))
-        .is_some_and(|p| p.eq_ignore_ascii_case("http:") || p.eq_ignore_ascii_case("https:"));
-    let now_s = now_unix_ms() / 1000.0;
-    let proto = if is_http { "h2" } else { "" };
-    let obj = v8::Object::new(scope);
-    set_num(scope, obj, "commitLoadTime", now_s);
-    set_str(scope, obj, "connectionInfo", proto);
-    set_num(scope, obj, "finishDocumentLoadTime", now_s);
-    set_num(scope, obj, "finishLoadTime", now_s);
-    set_num(scope, obj, "firstPaintAfterLoadTime", 0.0);
-    set_num(scope, obj, "firstPaintTime", now_s);
-    set_str(scope, obj, "navigationType", "Other");
-    set_str(scope, obj, "npnNegotiatedProtocol", proto);
-    set_num(scope, obj, "requestTime", now_s);
-    set_num(scope, obj, "startLoadTime", now_s);
-    set_bool(scope, obj, "wasAlternateProtocolAvailable", is_http);
-    set_bool(scope, obj, "wasFetchedViaSpdy", is_http);
-    set_bool(scope, obj, "wasNpnNegotiated", is_http);
-    rv.set(obj.into());
-}
-
-fn chrome_running_state_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _a: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    if let Some(s) = v8_str(scope, "cannot_run") {
-        rv.set(s.into());
-    }
-}
-
-fn chrome_install_state_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(cb) = v8::Local::<v8::Function>::try_from(args.get(0)) else {
-        return;
-    };
-    fn invoke<'s>(
-        scope: &mut v8::PinScope<'s, '_>,
-        args: v8::FunctionCallbackArguments<'s>,
-        _rv: v8::ReturnValue,
-    ) {
-        if let (Ok(f), Some(arg)) = (
-            v8::Local::<v8::Function>::try_from(args.data()),
-            v8_str(scope, "not_installed"),
-        ) {
-            let u = v8::undefined(scope);
-            v8::tc_scope!(let tc, scope);
-            let _ = f.call(tc, u.into(), &[arg.into()]);
-        }
-    }
-    if let Some(task) = v8::Function::builder(invoke)
-        .length(0)
-        .data(cb.into())
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    {
-        scope.enqueue_microtask(task);
-    }
-}
-
-fn install_chrome_object(scope: &mut v8::PinScope) {
-    let global = scope.get_current_context().global(scope);
-    let chrome = v8::Object::new(scope);
-    let app = v8::Object::new(scope);
-    set_bool(scope, app, "isInstalled", false);
-
-    let install_state = v8::Object::new(scope);
-    set_str(scope, install_state, "DISABLED", "disabled");
-    set_str(scope, install_state, "INSTALLED", "installed");
-    set_str(scope, install_state, "NOT_INSTALLED", "not_installed");
-    if let Some(k) = v8_str(scope, "InstallState") {
-        let _ = app.set(scope, k.into(), install_state.into());
-    }
-
-    let running_state = v8::Object::new(scope);
-    set_str(scope, running_state, "CANNOT_RUN", "cannot_run");
-    set_str(scope, running_state, "READY_TO_RUN", "ready_to_run");
-    set_str(scope, running_state, "RUNNING", "running");
-    if let Some(k) = v8_str(scope, "RunningState") {
-        let _ = app.set(scope, k.into(), running_state.into());
-    }
-
-    set_method(scope, app, "getDetails", 0, win_null);
-    set_method(scope, app, "getIsInstalled", 0, win_false);
-    set_method(scope, app, "installState", 1, chrome_install_state_cb);
-    set_method(scope, app, "runningState", 0, chrome_running_state_cb);
-
-    if let Some(k) = v8_str(scope, "app") {
-        let _ = chrome.set(scope, k.into(), app.into());
-    }
-    set_method(scope, chrome, "csi", 0, chrome_csi_cb);
-    set_method(scope, chrome, "loadTimes", 0, chrome_load_times_cb);
-
-    if let Some(k) = v8_str(scope, "chrome") {
-        let _ =
-            global.define_own_property(scope, k.into(), chrome.into(), v8::PropertyAttribute::NONE);
-    }
-}
-
 pub(super) fn install_window_context(scope: &mut v8::PinScope) {
     define_global_getter(scope, "window", win_self_get, false);
     define_global_getter(scope, "top", win_top_get, false);
@@ -669,13 +513,7 @@ pub(super) fn install_window_context(scope: &mut v8::PinScope) {
     define_global_accessor(scope, "name", win_name_get, win_name_set, true);
     define_global_accessor(scope, "status", win_status_get, win_status_set, true);
 
-    let global = scope.get_current_context().global(scope);
-    if let Some(k) = v8_str(scope, "length")
-        && global.has_own_property(scope, k.into()) != Some(true)
-    {
-        let z = v8::Integer::new(scope, 0);
-        let _ = global.define_own_property(scope, k.into(), z.into(), v8::PropertyAttribute::NONE);
-    }
+    window_chrome::install_window_length(scope);
 
     define_global_accessor(scope, "innerWidth", win_inner_width, win_noop, true);
     define_global_accessor(scope, "innerHeight", win_inner_height, win_noop, true);
@@ -704,6 +542,8 @@ pub(super) fn install_window_context(scope: &mut v8::PinScope) {
     define_global_fn(scope, "stop", 0, win_noop);
     define_global_fn(scope, "find", 0, win_false);
     define_global_fn(scope, "postMessage", 1, win_post_message_cb);
+
+    window_chrome::install_modern_window_apis(scope);
 }
 
 pub(super) fn apply_profile_globals(
@@ -714,7 +554,7 @@ pub(super) fn apply_profile_globals(
     let global = scope.get_current_context().global(scope);
     if !flags.is_ios && !flags.is_firefox {
         if get_prop(scope, global, "chrome").is_none_or(|v| v.is_undefined()) {
-            install_chrome_object(scope);
+            window_chrome::install_chrome_object(scope);
         }
     } else if let Some(k) = v8_str(scope, "chrome") {
         let _ = global.delete(scope, k.into());

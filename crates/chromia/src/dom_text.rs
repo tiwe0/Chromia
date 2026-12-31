@@ -237,6 +237,34 @@ pub(crate) fn extract_page_visible_text(page: &mut Page) -> String {
         .unwrap_or_default()
 }
 
+/// Serialize the document element (`<html>`, matching
+/// `document.documentElement.outerHTML`) directly from the Rust DOM arena
+/// without executing any JavaScript in V8's main world.
+pub(crate) fn serialize_document_element_html(dom: &Dom) -> String {
+    let mut child = dom.get(NodeId::DOCUMENT).and_then(|n| n.first_child);
+    while let Some(cid) = child {
+        let Some(node) = dom.get(cid) else {
+            break;
+        };
+        if matches!(node.data, NodeData::Element(_)) {
+            return dom.serialize_html(cid);
+        }
+        child = node.next_sibling;
+    }
+    dom.serialize_inner_html(NodeId::DOCUMENT)
+}
+
+/// Serialize `page`'s full HTML directly from the Rust DOM arena (zero V8
+/// main-world execution, preventing `mainWorldExecution` detector triggers).
+pub(crate) fn serialize_page_html(page: &mut Page) -> String {
+    let op_state = page.event_loop().runtime_mut().op_state();
+    let state = op_state.borrow();
+    state
+        .try_borrow::<crate::js_runtime::state::DomState>()
+        .map(|ds| serialize_document_element_html(&ds.dom))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

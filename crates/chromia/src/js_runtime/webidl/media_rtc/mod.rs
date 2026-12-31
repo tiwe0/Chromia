@@ -46,7 +46,7 @@ pub use media_source_registry::{
     MediaSourceUrlRegistry, lookup_media_source_url, register_media_source_url,
     revoke_media_source_url,
 };
-pub(crate) use shared::is_media_type_supported;
+pub(crate) use shared::{can_play_media_type, is_media_type_supported};
 
 use deno_core::v8;
 

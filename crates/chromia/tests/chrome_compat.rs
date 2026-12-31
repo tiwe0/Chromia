@@ -3412,14 +3412,14 @@ async fn perf_now_is_finite_non_negative() {
 
 #[tokio::test]
 async fn perf_now_hot_loop_produces_distinct_values() {
-    // 500 hot calls; expect more than 10 distinct values (real Chrome shows
-    // dozens-to-hundreds; pure quantizer shows ~1).
+    // Chrome 148–160 coarsens performance.now() to 0.1 ms (100 µs) steps.
     assert_eq!(
         check(
             "(() => { \
-              const xs = []; \
-              for (let i = 0; i < 500; i++) xs.push(performance.now()); \
-              return new Set(xs).size > 10; \
+              const t0 = performance.now(), xs = [t0]; \
+              while (performance.now() - t0 < 0.3 && xs.length < 50000) xs.push(performance.now()); \
+              xs.push(performance.now()); \
+              return new Set(xs).size >= 3 && xs.every(t => Math.abs(t * 10 - Math.round(t * 10)) < 1e-9); \
              })()"
         )
         .await,

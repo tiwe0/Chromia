@@ -6,11 +6,12 @@ use super::entries::{
     NavTimingData, ResourceTimingData, new_basic_entry, new_mark_entry, new_measure_entry,
     new_navigation_entry, new_resource_entry, read_entry_meta, read_entry_start_time,
 };
+use super::nav_metrics::{ensure_nav_metrics, protocol_for_url};
 use super::perf_object::{
     MarkRecord, MeasureRecord, PerformanceState, clear_js_perf_resource_entries, load_detail,
     now_for_perf, read_document_ready_state, read_location_href_and_origin,
 };
-use super::{is_worker_isolate, system_unix_ms};
+use super::{coarsen_ms, is_worker_isolate, system_unix_ms};
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
     get_opt_f64, get_prop, throw_type_error, to_rust_string, v8_str,
@@ -100,7 +101,7 @@ pub(crate) fn perf_get_entries_by_type_cb<'s>(
     let items = match etype.as_str() {
         "navigation" if !is_worker => build_nav_entry(scope, this).into_iter().collect(),
         "resource" => collect_resource_entries(scope, this),
-        "paint" => collect_paint_entries(scope, is_worker),
+        "paint" => collect_paint_entries(scope, this, is_worker),
         "mark" => collect_mark_entries(scope, this),
         "measure" => collect_measure_entries(scope, this),
         _ => Vec::new(),
@@ -147,45 +148,58 @@ fn build_nav_entry<'s>(
     perf_obj: v8::Local<v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let (href, _) = read_location_href_and_origin(scope);
-    let dur = now_for_perf(scope, perf_obj);
+    let m = ensure_nav_metrics(scope, perf_obj);
     let rs = read_document_ready_state(scope);
     let is_complete = rs.as_deref() != Some("loading") && rs.as_deref() != Some("interactive");
     let is_loading = rs.as_deref() == Some("loading");
+    let dur = if is_complete {
+        m.load_event_end
+    } else {
+        now_for_perf(scope, perf_obj)
+    };
 
     let res = ResourceTimingData {
         initiator_type: "navigation".to_string(),
         delivery_type: String::new(),
-        next_hop_protocol: "h2".to_string(),
+        next_hop_protocol: m.next_hop_protocol,
         render_blocking_status: "non-blocking".to_string(),
         content_type: "text/html".to_string(),
         worker_start: 0.0,
         redirect_start: 0.0,
         redirect_end: 0.0,
-        fetch_start: 0.1,
-        domain_lookup_start: 2.1,
-        domain_lookup_end: 15.2,
-        connect_start: 15.2,
-        secure_connection_start: 28.5,
-        connect_end: 78.3,
-        request_start: 78.4,
-        final_response_headers_start: 145.6,
+        fetch_start: m.fetch_start,
+        domain_lookup_start: m.domain_lookup_start,
+        domain_lookup_end: m.domain_lookup_end,
+        connect_start: m.connect_start,
+        secure_connection_start: m.secure_connection_start,
+        connect_end: m.connect_end,
+        request_start: m.request_start,
+        final_response_headers_start: m.response_start,
         first_interim_response_start: 0.0,
-        response_start: 145.6,
-        response_end: 189.2,
-        transfer_size: 45_678,
-        encoded_body_size: 45_000,
-        decoded_body_size: 156_789,
-        response_status: 200,
+        response_start: m.response_start,
+        response_end: m.response_end,
+        transfer_size: m.transfer_size,
+        encoded_body_size: m.encoded_body_size,
+        decoded_body_size: m.decoded_body_size,
+        response_status: m.response_status,
     };
     let nav = NavTimingData {
         unload_event_start: 0.0,
         unload_event_end: 0.0,
-        dom_interactive: if is_loading { 0.0 } else { 320.5 },
-        dom_content_loaded_event_start: if is_loading { 0.0 } else { 325.1 },
-        dom_content_loaded_event_end: if is_loading { 0.0 } else { 328.7 },
-        dom_complete: if is_complete { 512.3 } else { 0.0 },
-        load_event_start: if is_complete { 512.3 } else { 0.0 },
-        load_event_end: if is_complete { 515.9 } else { 0.0 },
+        dom_interactive: if is_loading { 0.0 } else { m.dom_interactive },
+        dom_content_loaded_event_start: if is_loading {
+            0.0
+        } else {
+            m.dom_content_loaded_event_start
+        },
+        dom_content_loaded_event_end: if is_loading {
+            0.0
+        } else {
+            m.dom_content_loaded_event_end
+        },
+        dom_complete: if is_complete { m.dom_complete } else { 0.0 },
+        load_event_start: if is_complete { m.load_event_start } else { 0.0 },
+        load_event_end: if is_complete { m.load_event_end } else { 0.0 },
         nav_type: "navigate".to_string(),
         redirect_count: 0,
         activation_start: 0.0,
@@ -194,27 +208,38 @@ fn build_nav_entry<'s>(
     new_navigation_entry(scope, href, dur, res, nav)
 }
 
-fn mk_resource_data(start: f64, duration: f64, initiator: &str, size: u64) -> ResourceTimingData {
+fn mk_resource_data(
+    url: &str,
+    start: f64,
+    duration: f64,
+    initiator: &str,
+    size: u64,
+) -> ResourceTimingData {
+    let proto = protocol_for_url(url);
+    let is_https = proto == "h2";
+    let start_q = coarsen_ms(start);
+    let dur_q = coarsen_ms(duration);
+    let resp_start = coarsen_ms((start_q + dur_q - 15.0).max(start_q));
     ResourceTimingData {
         initiator_type: initiator.to_string(),
         delivery_type: String::new(),
-        next_hop_protocol: "h2".to_string(),
+        next_hop_protocol: proto.to_string(),
         render_blocking_status: "non-blocking".to_string(),
         content_type: String::new(),
         worker_start: 0.0,
         redirect_start: 0.0,
         redirect_end: 0.0,
-        fetch_start: start,
-        domain_lookup_start: start,
-        domain_lookup_end: start,
-        connect_start: start,
-        secure_connection_start: start,
-        connect_end: start,
-        request_start: start + 5.0,
-        final_response_headers_start: (start + duration - 15.0).max(start),
+        fetch_start: start_q,
+        domain_lookup_start: start_q,
+        domain_lookup_end: start_q,
+        connect_start: start_q,
+        secure_connection_start: if is_https { start_q } else { 0.0 },
+        connect_end: start_q,
+        request_start: coarsen_ms(start_q + 5.0),
+        final_response_headers_start: resp_start,
         first_interim_response_start: 0.0,
-        response_start: (start + duration - 15.0).max(start),
-        response_end: start + duration,
+        response_start: resp_start,
+        response_end: coarsen_ms(start_q + dur_q),
         transfer_size: size.saturating_add(300),
         encoded_body_size: size,
         decoded_body_size: size.saturating_mul(3),
@@ -253,13 +278,8 @@ fn collect_dom_resource_entries<'s>(
                         .filter(|s| !s.is_empty())
                 {
                     let st = base + *offset;
-                    if let Some(obj) = new_resource_entry(
-                        scope,
-                        src,
-                        st,
-                        dur,
-                        mk_resource_data(st, dur, init, size),
-                    ) {
+                    let rdata = mk_resource_data(&src, st, dur, init, size);
+                    if let Some(obj) = new_resource_entry(scope, src, st, dur, rdata) {
                         out.push(obj);
                         *offset += step;
                     }
@@ -288,13 +308,8 @@ fn collect_dom_resource_entries<'s>(
                     .unwrap_or_default();
                 if rel == "stylesheet" && !href.is_empty() {
                     let st = base + *offset;
-                    if let Some(obj) = new_resource_entry(
-                        scope,
-                        href,
-                        st,
-                        30.0,
-                        mk_resource_data(st, 30.0, "link", 12_500),
-                    ) {
+                    let rdata = mk_resource_data(&href, st, 30.0, "link", 12_500);
+                    if let Some(obj) = new_resource_entry(scope, href, st, 30.0, rdata) {
                         out.push(obj);
                         *offset += 10.0;
                     }
@@ -353,13 +368,8 @@ fn collect_resource_entries<'s>(
         } else {
             1024
         };
-        if let Some(obj) = new_resource_entry(
-            scope,
-            item.url,
-            st,
-            dur,
-            mk_resource_data(st, dur, itype, size),
-        ) {
+        let rdata = mk_resource_data(&item.url, st, dur, itype, size);
+        if let Some(obj) = new_resource_entry(scope, item.url, st, dur, rdata) {
             entries.push(obj);
             offset += (dur * 0.1).max(10.0);
         }
@@ -380,28 +390,33 @@ fn collect_resource_entries<'s>(
             })
             .unwrap_or_default()
     };
+    let page_proto = protocol_for_url(&origin);
     for rt in rust_timings {
-        let dur = (rt.response_end_ms - rt.request_start_ms).max(0.0);
+        let dur = coarsen_ms((rt.response_end_ms - rt.request_start_ms).max(0.0));
         let res = ResourceTimingData {
             initiator_type: "other".to_string(),
             delivery_type: String::new(),
-            next_hop_protocol: "h2".to_string(),
+            next_hop_protocol: page_proto.to_string(),
             render_blocking_status: "non-blocking".to_string(),
             content_type: String::new(),
             worker_start: 0.0,
             redirect_start: 0.0,
             redirect_end: 0.0,
-            fetch_start: rt.request_start_ms,
-            domain_lookup_start: rt.dns_start_ms,
-            domain_lookup_end: rt.dns_end_ms,
-            connect_start: rt.connect_start_ms,
-            secure_connection_start: rt.tls_start_ms,
-            connect_end: rt.connect_end_ms,
-            request_start: rt.request_start_ms,
-            final_response_headers_start: rt.response_start_ms,
+            fetch_start: coarsen_ms(rt.request_start_ms),
+            domain_lookup_start: coarsen_ms(rt.dns_start_ms),
+            domain_lookup_end: coarsen_ms(rt.dns_end_ms),
+            connect_start: coarsen_ms(rt.connect_start_ms),
+            secure_connection_start: if page_proto == "h2" {
+                coarsen_ms(rt.tls_start_ms)
+            } else {
+                0.0
+            },
+            connect_end: coarsen_ms(rt.connect_end_ms),
+            request_start: coarsen_ms(rt.request_start_ms),
+            final_response_headers_start: coarsen_ms(rt.response_start_ms),
             first_interim_response_start: 0.0,
-            response_start: rt.response_start_ms,
-            response_end: rt.response_end_ms,
+            response_start: coarsen_ms(rt.response_start_ms),
+            response_end: coarsen_ms(rt.response_end_ms),
             transfer_size: 0,
             encoded_body_size: 0,
             decoded_body_size: 0,
@@ -409,8 +424,8 @@ fn collect_resource_entries<'s>(
         };
         if let Some(obj) = new_resource_entry(
             scope,
-            "https://example.com/placeholder".to_string(),
-            rt.request_start_ms,
+            format!("{origin}/resource"),
+            coarsen_ms(rt.request_start_ms),
             dur,
             res,
         ) {
@@ -436,9 +451,8 @@ fn collect_resource_entries<'s>(
         ];
         for (name, start_off, dur, init, size) in synth {
             let st = base + start_off;
-            if let Some(obj) =
-                new_resource_entry(scope, name, st, dur, mk_resource_data(st, dur, init, size))
-            {
+            let rdata = mk_resource_data(&name, st, dur, init, size);
+            if let Some(obj) = new_resource_entry(scope, name, st, dur, rdata) {
                 entries.push(obj);
             }
         }
@@ -488,17 +502,19 @@ fn collect_measure_entries<'s>(
 
 fn collect_paint_entries<'s>(
     scope: &mut v8::PinScope<'s, '_>,
+    perf_obj: v8::Local<v8::Object>,
     is_worker: bool,
 ) -> Vec<v8::Local<'s, v8::Object>> {
     if is_worker {
         return Vec::new();
     }
+    let m = ensure_nav_metrics(scope, perf_obj);
     let mut out = Vec::with_capacity(2);
     if let Some(fp) = new_basic_entry(
         scope,
         "first-paint".to_string(),
         "paint".to_string(),
-        156.3,
+        m.first_paint,
         0.0,
     ) {
         out.push(fp);
@@ -507,7 +523,7 @@ fn collect_paint_entries<'s>(
         scope,
         "first-contentful-paint".to_string(),
         "paint".to_string(),
-        189.7,
+        m.first_contentful_paint,
         0.0,
     ) {
         out.push(fcp);
@@ -528,7 +544,7 @@ fn collect_all_entries<'s>(
         all.push(nav);
     }
     all.extend(collect_resource_entries(scope, perf_obj));
-    all.extend(collect_paint_entries(scope, is_worker));
+    all.extend(collect_paint_entries(scope, perf_obj, is_worker));
     all.extend(collect_mark_entries(scope, perf_obj));
     all.extend(collect_measure_entries(scope, perf_obj));
     all.sort_by(|a, b| {

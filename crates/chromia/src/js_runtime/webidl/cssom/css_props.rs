@@ -9,6 +9,9 @@
 /// Returns `true` iff `kebab` is a recognized lowercase kebab-case CSS property
 /// name (including vendor-prefixed aliases like `-webkit-transform`).
 pub(super) fn is_known_css_property(kebab: &str) -> bool {
+    if super::blink_props::is_blink_computed_property(kebab) {
+        return true;
+    }
     if let Some(rest) = kebab
         .strip_prefix("-webkit-")
         .or_else(|| kebab.strip_prefix("-moz-"))

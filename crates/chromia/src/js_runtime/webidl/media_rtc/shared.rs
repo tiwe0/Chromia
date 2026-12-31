@@ -224,6 +224,67 @@ pub(crate) fn is_media_type_supported(raw: &str) -> bool {
     EXACT_OR_BASE.contains(&base.as_str())
 }
 
+/// Chrome 160 `HTMLMediaElement.prototype.canPlayType` classifier supporting
+/// H.264/AVC, VP8, VP9, AV1 (`av01.*`), Opus, Vorbis, AAC/MP4A, FLAC, MP3, WAV.
+pub(crate) fn can_play_media_type(raw: &str) -> &'static str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "";
+    }
+    let mut parts = trimmed.split(';');
+    let base = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    let mut codecs_param: Option<String> = None;
+    for param in parts {
+        let p = param.trim();
+        if let Some((k, v)) = p.split_once('=')
+            && k.trim().eq_ignore_ascii_case("codecs")
+        {
+            let clean = v.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+            codecs_param = Some(clean.to_string());
+        }
+    }
+
+    if let Some(codecs_str) = codecs_param {
+        let codecs: Vec<String> = codecs_str
+            .split(',')
+            .map(|c| c.trim().to_ascii_lowercase())
+            .filter(|c| !c.is_empty())
+            .collect();
+        if codecs.is_empty() {
+            return "";
+        }
+        let all_supported = codecs.iter().all(|c| match base.as_str() {
+            "video/mp4" => {
+                c.starts_with("avc1.")
+                    || c.starts_with("avc3.")
+                    || c.starts_with("av01.")
+                    || c.starts_with("vp09.")
+                    || c.starts_with("mp4v.")
+                    || c.starts_with("mp4a.")
+                    || matches!(c.as_str(), "opus" | "flac" | "ac-3" | "ec-3")
+            }
+            "video/webm" => {
+                matches!(c.as_str(), "vp8" | "vp9" | "vorbis" | "opus")
+                    || c.starts_with("vp09.")
+                    || c.starts_with("av01.")
+            }
+            "audio/mp4" => c.starts_with("mp4a.") || matches!(c.as_str(), "opus" | "flac"),
+            "audio/webm" => matches!(c.as_str(), "opus" | "vorbis"),
+            "audio/ogg" => matches!(c.as_str(), "vorbis" | "opus" | "flac"),
+            "audio/wav" | "audio/x-wav" => c == "1",
+            _ => false,
+        });
+        return if all_supported { "probably" } else { "" };
+    }
+
+    match base.as_str() {
+        "audio/mpeg" | "audio/flac" | "audio/aac" | "audio/acc" | "audio/mp3" => "probably",
+        "video/mp4" | "video/webm" | "audio/mp4" | "audio/webm" | "audio/ogg" | "audio/wav"
+        | "audio/x-m4a" | "audio/x-wav" => "maybe",
+        _ => "",
+    }
+}
+
 /// Build Chrome 148 `RTCRtpCapabilities` for `RTCRtpSender.getCapabilities` and
 /// `RTCRtpReceiver.getCapabilities`. Returns `null` for kinds other than
 /// `"audio"` or `"video"` per W3C WebRTC §5.2.

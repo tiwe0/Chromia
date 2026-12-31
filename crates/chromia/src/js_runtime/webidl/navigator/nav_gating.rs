@@ -10,17 +10,19 @@
 use super::nav_methods;
 use super::shared::{
     NavPropTemplate, NavigatorGatingStore, is_firefox, is_mobile_ios, is_worker_realm,
-    sync_gated_proto_prop,
+    reject_type_error, resolve_val, sync_gated_proto_prop,
 };
 use super::{
-    nav_get_battery, nav_get_bluetooth, nav_get_build_id, nav_get_clipboard, nav_get_connection,
-    nav_get_credentials, nav_get_device_memory, nav_get_gpu, nav_get_hid, nav_get_keyboard,
-    nav_get_locks, nav_get_login, nav_get_managed, nav_get_media_capabilities,
-    nav_get_media_devices, nav_get_oscpu, nav_get_posture, nav_get_scheduling, nav_get_serial,
-    nav_get_service_worker, nav_get_storage, nav_get_uadata, nav_get_usb, nav_get_user_act,
-    nav_get_vkb, nav_get_wakelock, nav_get_xr,
+    PRIV_NAV_STORAGE_BUCKETS, nav_get_battery, nav_get_bluetooth, nav_get_build_id,
+    nav_get_clipboard, nav_get_connection, nav_get_credentials, nav_get_device_memory, nav_get_gpu,
+    nav_get_hid, nav_get_keyboard, nav_get_locks, nav_get_login, nav_get_managed,
+    nav_get_media_capabilities, nav_get_media_devices, nav_get_oscpu, nav_get_posture,
+    nav_get_scheduling, nav_get_serial, nav_get_service_worker, nav_get_storage, nav_get_uadata,
+    nav_get_usb, nav_get_user_act, nav_get_vkb, nav_get_wakelock, nav_get_xr,
 };
-use crate::js_runtime::webidl::builder::{install_template_on_global, v8_str};
+use crate::js_runtime::webidl::builder::{
+    get_private, get_prop, install_template_on_global, set_private, v8_str,
+};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
@@ -106,6 +108,7 @@ pub(super) fn init_window_gated_templates(scope: &mut v8::PinScope) {
     );
     register_gated_getter(scope, sig, false, "serviceWorker", nav_get_service_worker);
     register_gated_getter(scope, sig, false, "storage", nav_get_storage);
+    register_gated_getter(scope, sig, false, "storageBuckets", nav_get_storage_buckets);
     register_gated_getter(scope, sig, false, "virtualKeyboard", nav_get_vkb);
     register_gated_getter(scope, sig, false, "wakeLock", nav_get_wakelock);
     register_gated_getter(scope, sig, false, "devicePosture", nav_get_posture);
@@ -205,6 +208,7 @@ pub(super) fn init_worker_gated_templates(scope: &mut v8::PinScope) {
     let sig = v8::Signature::new(scope, wrk_tmpl);
     register_gated_getter(scope, sig, true, "locks", nav_get_locks);
     register_gated_getter(scope, sig, true, "storage", nav_get_storage);
+    register_gated_getter(scope, sig, true, "storageBuckets", nav_get_storage_buckets);
     register_gated_getter(scope, sig, true, "usb", nav_get_usb);
     register_gated_getter(scope, sig, true, "hid", nav_get_hid);
     register_gated_getter(scope, sig, true, "serial", nav_get_serial);
@@ -257,8 +261,11 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
             for prop in ["usb", "hid", "serial", "gpu"] {
                 sync_gated_proto_prop(scope, proto, true, prop, is_secure && !is_ios);
             }
-            for prop in ["deviceMemory", "userAgentData"] {
+            for prop in ["deviceMemory", "userAgentData", "storageBuckets"] {
                 sync_gated_proto_prop(scope, proto, true, prop, is_secure && !is_ff && !is_ios);
+            }
+            if is_secure && !is_ff && !is_ios {
+                ensure_storage_bucket_manager_proto(scope);
             }
             sync_gated_proto_prop(scope, proto, true, "connection", !is_ff && !is_ios);
             sync_gated_proto_prop(scope, proto, true, "mediaCapabilities", !is_ff);
@@ -335,8 +342,11 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
         ] {
             sync_gated_proto_prop(scope, proto, false, prop, is_secure && !is_ios);
         }
-        for prop in ["deviceMemory", "userAgentData"] {
+        for prop in ["deviceMemory", "userAgentData", "storageBuckets"] {
             sync_gated_proto_prop(scope, proto, false, prop, is_secure && !is_ff && !is_ios);
+        }
+        if is_secure && !is_ff && !is_ios {
+            ensure_storage_bucket_manager_proto(scope);
         }
         sync_gated_proto_prop(scope, proto, false, "connection", !is_ff && !is_ios);
         for prop in ["scheduling", "userActivation"] {
@@ -347,4 +357,148 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
             sync_gated_proto_prop(scope, proto, false, prop, is_ff);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// `[SameObject]` `navigator.storageBuckets` (`StorageBucketManager`)
+// ---------------------------------------------------------------------------
+
+fn convert_sbm_name_or_reject<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    method: &str,
+    args: &v8::FunctionCallbackArguments<'s>,
+    rv: &mut v8::ReturnValue,
+) -> Option<String> {
+    if args.length() < 1 || args.get(0).is_undefined() {
+        if let Some(p) = reject_type_error(
+            scope,
+            &format!(
+                "Failed to execute '{method}' on 'StorageBucketManager': 1 argument required, but only 0 present."
+            ),
+        ) {
+            rv.set(p.into());
+        }
+        return None;
+    }
+    v8::tc_scope!(let tc, scope);
+    let Some(str_val) = args.get(0).to_string(tc) else {
+        let err = tc.exception().or_else(|| {
+            v8_str(tc, "Cannot convert bucket name to string")
+                .map(|msg| v8::Exception::type_error(tc, msg))
+        });
+        if let (Some(err), Some(resolver)) = (err, v8::PromiseResolver::new(tc)) {
+            let _ = resolver.reject(tc, err);
+            rv.set(resolver.get_promise(tc).into());
+        }
+        return None;
+    };
+    Some(str_val.to_rust_string_lossy(tc))
+}
+
+fn sbm_open_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let Some(name_s) = convert_sbm_name_or_reject(scope, "open", &args, &mut rv) else {
+        return;
+    };
+    let bucket = v8::Object::new(scope);
+    let global = scope.get_current_context().global(scope);
+    if let Some(sb_proto) = get_prop(scope, global, "StorageBucket")
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+        .and_then(|c| get_prop(scope, c, "prototype"))
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    {
+        let _ = bucket.set_prototype(scope, sb_proto.into());
+    }
+    if let (Some(k), Some(v)) = (v8_str(scope, "name"), v8_str(scope, &name_s)) {
+        let _ = bucket.set(scope, k.into(), v.into());
+    }
+    if let Some(p) = resolve_val(scope, bucket.into()) {
+        rv.set(p.into());
+    }
+}
+
+fn sbm_keys_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let empty = v8::Array::new(scope, 0);
+    if let Some(p) = resolve_val(scope, empty.into()) {
+        rv.set(p.into());
+    }
+}
+
+fn sbm_delete_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    if convert_sbm_name_or_reject(scope, "delete", &args, &mut rv).is_none() {
+        return;
+    }
+    let undef = v8::undefined(scope);
+    if let Some(p) = resolve_val(scope, undef.into()) {
+        rv.set(p.into());
+    }
+}
+
+fn define_sbm_method(
+    scope: &mut v8::PinScope,
+    proto: v8::Local<v8::Object>,
+    name: &str,
+    len: i32,
+    cb: impl v8::MapFnTo<v8::FunctionCallback>,
+) {
+    if let Some(k) = v8_str(scope, name)
+        && proto.has_own_property(scope, k.into()) != Some(true)
+        && let Some(f) = v8::Function::builder(cb)
+            .length(len)
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(scope)
+    {
+        f.set_name(k);
+        let _ = proto.define_own_property(scope, k.into(), f.into(), v8::PropertyAttribute::NONE);
+    }
+}
+
+fn ensure_storage_bucket_manager_proto(scope: &mut v8::PinScope) {
+    let global = scope.get_current_context().global(scope);
+    if let Some(sbm_proto) = get_prop(scope, global, "StorageBucketManager")
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+        .and_then(|c| get_prop(scope, c, "prototype"))
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    {
+        define_sbm_method(scope, sbm_proto, "open", 1, sbm_open_cb);
+        define_sbm_method(scope, sbm_proto, "keys", 0, sbm_keys_cb);
+        define_sbm_method(scope, sbm_proto, "delete", 1, sbm_delete_cb);
+    }
+}
+
+fn nav_get_storage_buckets<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let this = args.this();
+    if let Some(existing) = get_private(scope, this, PRIV_NAV_STORAGE_BUCKETS)
+        && existing.is_object()
+    {
+        rv.set(existing);
+        return;
+    }
+    ensure_storage_bucket_manager_proto(scope);
+    let mgr = v8::Object::new(scope);
+    let global = scope.get_current_context().global(scope);
+    if let Some(sbm_proto) = get_prop(scope, global, "StorageBucketManager")
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+        .and_then(|c| get_prop(scope, c, "prototype"))
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    {
+        let _ = mgr.set_prototype(scope, sbm_proto.into());
+    }
+    set_private(scope, this, PRIV_NAV_STORAGE_BUCKETS, mgr.into());
+    rv.set(mgr.into());
 }
