@@ -7,40 +7,18 @@
 
 use crate::dom::Dom;
 use crate::dom::node::{ElementData, NodeData, NodeId};
+use crate::dom::walk::Edge;
 use crate::page::Page;
-use std::collections::HashSet;
 
 pub(crate) const MAX_DOM_WALK_STEPS: usize = 500_000;
 
 fn find_body_or_root(dom: &Dom) -> NodeId {
-    let mut stack = vec![NodeId::DOCUMENT];
-    let mut visited = HashSet::with_capacity(64);
-    let mut steps = 0usize;
-    while let Some(id) = stack.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        steps += 1;
-        if steps > MAX_DOM_WALK_STEPS {
-            break;
-        }
-        let Some(node) = dom.get(id) else { continue };
-        if let NodeData::Element(el) = &node.data
-            && el.name.local.eq_ignore_ascii_case("body")
-        {
-            return id;
-        }
-        let mut kids = Vec::new();
-        let mut child = node.first_child;
-        while let Some(c) = child {
-            kids.push(c);
-            child = dom.get(c).and_then(|n| n.next_sibling);
-        }
-        for c in kids.into_iter().rev() {
-            stack.push(c);
-        }
-    }
-    NodeId::DOCUMENT
+    dom.preorder(NodeId::DOCUMENT)
+        .find(|node| {
+            node.as_element()
+                .is_some_and(|el| el.name.local.eq_ignore_ascii_case("body"))
+        })
+        .map_or(NodeId::DOCUMENT, |node| node.id)
 }
 
 pub(crate) fn is_skipped_tag(tag: &str) -> bool {
@@ -152,19 +130,37 @@ fn push_inline_text(out: &mut String, text: &str, preserve_ws: bool) {
 /// document root), excluding non-visible subtrees (`<script>`, `<style>`,
 /// `<noscript>`, `<template>`, `hidden`, inline `display: none`).
 pub(crate) fn extract_visible_text(dom: &Dom) -> String {
-    let root = find_body_or_root(dom);
     let mut out = String::new();
-    let mut stack: Vec<(NodeId, bool)> = vec![(root, false)];
-    let mut visited = HashSet::with_capacity(128);
     let mut pre_depth = 0usize;
-    let mut steps = 0usize;
+    let mut edges = dom.edges(find_body_or_root(dom));
 
-    while let Some((id, is_exit)) = stack.pop() {
-        let Some(node) = dom.get(id) else { continue };
-        if is_exit {
-            if let NodeData::Element(el) = &node.data {
+    while let Some(edge) = edges.next() {
+        match edge {
+            Edge::Open(node) => match &node.data {
+                NodeData::Text(t) => push_inline_text(&mut out, t, pre_depth > 0),
+                NodeData::Element(el) => {
+                    if is_skipped_tag(&el.name.local) || has_hidden_or_display_none(el) {
+                        edges.skip_children();
+                        continue;
+                    }
+                    if is_block_tag(&el.name.local) || el.name.local.eq_ignore_ascii_case("br") {
+                        push_newline(&mut out);
+                    }
+                    if el.name.local.eq_ignore_ascii_case("pre") {
+                        pre_depth += 1;
+                    }
+                }
+                _ => {}
+            },
+            Edge::Close(node) => {
+                let Some(el) = node.as_element() else {
+                    continue;
+                };
+                if is_skipped_tag(&el.name.local) || has_hidden_or_display_none(el) {
+                    continue;
+                }
                 if el.name.local.eq_ignore_ascii_case("pre") {
-                    pre_depth = pre_depth.saturating_sub(1);
+                    pre_depth -= 1;
                 }
                 if is_block_tag(&el.name.local) {
                     push_newline(&mut out);
@@ -175,56 +171,10 @@ pub(crate) fn extract_visible_text(dom: &Dom) -> String {
                     out.push(' ');
                 }
             }
-            continue;
-        }
-        if !visited.insert(id) {
-            continue;
-        }
-        steps += 1;
-        if steps > MAX_DOM_WALK_STEPS {
-            break;
-        }
-        match &node.data {
-            NodeData::Text(t) => push_inline_text(&mut out, t, pre_depth > 0),
-            NodeData::Element(el) => {
-                if is_skipped_tag(&el.name.local) || has_hidden_or_display_none(el) {
-                    continue;
-                }
-                if el.name.local.eq_ignore_ascii_case("br") {
-                    push_newline(&mut out);
-                    continue;
-                }
-                if is_block_tag(&el.name.local) {
-                    push_newline(&mut out);
-                }
-                if el.name.local.eq_ignore_ascii_case("pre") {
-                    pre_depth += 1;
-                }
-                stack.push((id, true));
-                push_children_rev(dom, node.first_child, &mut stack);
-            }
-            NodeData::Document | NodeData::DocumentFragment | NodeData::ShadowRoot { .. } => {
-                push_children_rev(dom, node.first_child, &mut stack);
-            }
-            NodeData::Comment(_)
-            | NodeData::DocumentType { .. }
-            | NodeData::ProcessingInstruction { .. } => {}
         }
     }
 
     out.trim().to_string()
-}
-
-fn push_children_rev(dom: &Dom, first: Option<NodeId>, stack: &mut Vec<(NodeId, bool)>) {
-    let mut kids = Vec::new();
-    let mut child = first;
-    while let Some(c) = child {
-        kids.push(c);
-        child = dom.get(c).and_then(|n| n.next_sibling);
-    }
-    for c in kids.into_iter().rev() {
-        stack.push((c, false));
-    }
 }
 
 /// Read visible text directly from `page`'s Rust DOM arena (zero JS eval).
@@ -263,6 +213,23 @@ pub(crate) fn serialize_page_html(page: &mut Page) -> String {
         .try_borrow::<crate::js_runtime::state::DomState>()
         .map(|ds| serialize_document_element_html(&ds.dom))
         .unwrap_or_default()
+}
+
+/// `document.body.outerHTML.length`, without building the string in V8. `0`
+/// without a body, which may also be a `<frameset>`.
+pub(crate) fn body_html_len(page: &mut Page) -> usize {
+    let op_state = page.event_loop().runtime_mut().op_state();
+    let state = op_state.borrow();
+    let Some(ds) = state.try_borrow::<crate::js_runtime::state::DomState>() else {
+        return 0;
+    };
+    let body = ds.dom.preorder(NodeId::DOCUMENT).find(|node| {
+        node.as_element()
+            .is_some_and(|el| matches!(el.name.local.as_str(), "body" | "frameset"))
+    });
+    body.map_or(0, |body| {
+        ds.dom.serialize_html(body.id).encode_utf16().count()
+    })
 }
 
 #[cfg(test)]

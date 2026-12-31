@@ -1543,16 +1543,17 @@ impl Page {
         drop(resp);
         wmark!("fetch done");
 
+        let dom = crate::html_parser::parse_html(&html);
+
         // Install CSP for this navigation (same logic as the cold build).
         {
-            let _p_csp = crate::perf_profile::PhaseGuard::start("csp_parse_html");
-            let csp_dom = crate::html_parser::parse_html(&html);
+            let _p_csp = crate::perf_profile::PhaseGuard::start("collect_csp");
             let header_refs: Vec<&str> = csp_headers.iter().map(|s| s.as_str()).collect();
             let report_refs: Vec<&str> = csp_headers_ro.iter().map(|s| s.as_str()).collect();
             let policy_set = crate::csp_collector::collect_csp_with_report_only(
                 &header_refs,
                 &report_refs,
-                &csp_dom,
+                &dom,
             );
             let env_bypass = std::env::var("CHROMIA_CSP_BYPASS").is_ok();
             let enforce = profile.enforce_csp && !env_bypass;
@@ -1572,10 +1573,6 @@ impl Page {
         }
         wmark!("CSP set");
 
-        // Parse + find subresources. Parsing the same DOM twice (once
-        // for CSP, once here) is cheap (~µs for typical pages) and keeps
-        // the CSP block lifted from the cold path without a refactor.
-        let dom = crate::html_parser::parse_html(&html);
         let scripts_meta = script_runner::find_scripts(&dom);
         let (stylesheet_entries, resource_hints) =
             stylesheet_collector::collect_head_resources(&dom);
@@ -1852,15 +1849,19 @@ impl Page {
         // `enforce_csp` controls whether matches actually block; off
         // means CSP is parsed and reported but doesn't gate fetches —
         // useful for A/B comparison on the holistic sweep.
+        //
+        // The first iteration builds its page from this same tree.
+        let dom = {
+            let _p_parse = crate::perf_profile::PhaseGuard::start("parse_html");
+            crate::html_parser::parse_html(&html)
+        };
         {
-            let _p_csp = crate::perf_profile::PhaseGuard::start("csp_parse_html");
-            let csp_dom = crate::html_parser::parse_html(&html);
             let header_refs: Vec<&str> = csp_headers.iter().map(|s| s.as_str()).collect();
             let report_refs: Vec<&str> = csp_headers_ro.iter().map(|s| s.as_str()).collect();
             let policy_set = crate::csp_collector::collect_csp_with_report_only(
                 &header_refs,
                 &report_refs,
-                &csp_dom,
+                &dom,
             );
             // Bypass switch — useful to compare engine behaviour with
             // and without enforcement on the same site without rebuild.
@@ -1966,6 +1967,7 @@ impl Page {
         // site ⇒ zero regression.
         let started_as_awswaf_challenge = is_awswaf_challenge(&html);
         let mut current_html = html;
+        let mut parsed_html = Some(dom);
         let mut current_url = resp_url;
         let mut origin_carry = crate::page_persistence::NavOriginCarry::new(initial_state);
         let mut last_accept_ch_upgrade = accept_ch_upgrade;
@@ -2103,7 +2105,11 @@ impl Page {
             let (iter_origin, storage_for_iter, idb_for_iter) =
                 origin_carry.prepare_iteration(&current_url);
 
+            let dom = parsed_html
+                .take()
+                .unwrap_or_else(|| crate::html_parser::parse_html(&current_html));
             let mut page = Box::pin(Self::build_page_with_scripts_init_and_storage(
+                dom,
                 &current_html,
                 &current_url,
                 &profile,
@@ -2196,14 +2202,9 @@ impl Page {
             // CHL markers always continue iterating (cookie-delta retry path
             // below kicks in). Tiny-body responses also continue (challenges
             // often start as <50 KB stubs).
+            let mut is_chl = page.is_anti_bot_challenge();
             if iter == start_iter {
-                let body_len: usize = page
-                    .event_loop()
-                    .execute_script("document.body ? document.body.outerHTML.length : 0")
-                    .unwrap_or_default()
-                    .parse()
-                    .unwrap_or(0);
-                let is_chl = page.is_anti_bot_challenge();
+                let body_len = crate::dom_text::body_html_len(&mut page);
 
                 // SSR-preservation. Client hydration can CLEAR the server-
                 // rendered DOM and then fail to rebuild it headless, collapsing
@@ -2227,12 +2228,7 @@ impl Page {
                         .event_loop()
                         .run_until_idle(Duration::from_millis(200))
                         .await;
-                    let restored: usize = page
-                        .event_loop()
-                        .execute_script("document.body ? document.body.outerHTML.length : 0")
-                        .unwrap_or_default()
-                        .parse()
-                        .unwrap_or(0);
+                    let restored = crate::dom_text::body_html_len(&mut page);
                     if restored >= 15_000 {
                         tracing::debug!(
                             body_len,
@@ -2241,6 +2237,7 @@ impl Page {
                         );
                         return Ok(NavigateTabOutcome::ok(page));
                     }
+                    is_chl = page.is_anti_bot_challenge();
                 }
 
                 if !is_chl && body_len > 50 * 1024 {
@@ -2330,7 +2327,7 @@ impl Page {
             // on first hit.
             if pending_nav.is_none()
                 && !page.event_loop().runtime_mut().is_js_terminated()
-                && (page.is_anti_bot_challenge()
+                && (is_chl
                     || started_as_interstitial_challenge
                     || started_as_seccpt_challenge
                     || started_as_managed_challenge
@@ -2553,13 +2550,13 @@ impl Page {
                 //
                 // Also retry if the origin just upgraded to Accept-CH.
                 // Only retry ONCE for the upgrade.
-                if (page.is_anti_bot_challenge()
-                    || started_as_interstitial_challenge
-                    || started_as_seccpt_challenge
-                    || started_as_managed_challenge
-                    || started_as_awswaf_challenge
-                    || (last_accept_ch_upgrade && !accept_ch_retry_done))
-                    && iter + 1 < iterations
+                if iter + 1 < iterations
+                    && (page.is_anti_bot_challenge()
+                        || started_as_interstitial_challenge
+                        || started_as_seccpt_challenge
+                        || started_as_managed_challenge
+                        || started_as_awswaf_challenge
+                        || (last_accept_ch_upgrade && !accept_ch_retry_done))
                 {
                     let cookies_after: String = if let Some(p) = parsed_current.as_ref() {
                         client.cookies_for_url(p).await.unwrap_or_default()
@@ -3132,6 +3129,7 @@ impl Page {
         init_cfg: &crate::page_persistence::NavInitConfig,
     ) -> Result<Self, deno_core::error::AnyError> {
         Self::build_page_with_scripts_init_and_storage(
+            crate::html_parser::parse_html(html),
             html,
             url,
             profile,
@@ -3150,6 +3148,7 @@ impl Page {
         reason = "internal page builder threads persisted IndexedDB, multi-origin state, and optional nav budget alongside existing build options"
     )]
     async fn build_page_with_scripts_init_and_storage(
+        dom: Dom,
         html: &str,
         url: &str,
         profile: &crate::stealth::StealthProfile,
@@ -3171,13 +3170,12 @@ impl Page {
                 }
             };
         }
-        let (dom, scripts, stylesheet_entries, resource_hints) = {
-            let mut _p_parse = crate::perf_profile::PhaseGuard::start("build_parse_html_collect");
-            let dom = crate::html_parser::parse_html(html);
+        let (scripts, stylesheet_entries, resource_hints) = {
+            let mut _p_collect = crate::perf_profile::PhaseGuard::start("build_collect_resources");
             let scripts = script_runner::find_scripts(&dom);
             let (stylesheet_entries, resource_hints) =
                 stylesheet_collector::collect_head_resources(&dom);
-            _p_parse.set_detail_with(|| {
+            _p_collect.set_detail_with(|| {
                 format!(
                     "html_bytes={} scripts={} stylesheets={} hints={}/{}/{}",
                     html.len(),
@@ -3188,9 +3186,9 @@ impl Page {
                     resource_hints.script_preloads.len() + resource_hints.style_preloads.len()
                 )
             });
-            (dom, scripts, stylesheet_entries, resource_hints)
+            (scripts, stylesheet_entries, resource_hints)
         };
-        mark!("parse_html + find_scripts + find_stylesheets");
+        mark!("find_scripts + find_stylesheets");
 
         // Fetch ALL external stylesheets in parallel
         let mut inline_css = Vec::new();
