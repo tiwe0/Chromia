@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/getting-started/python.md)
 
-Official Python bindings (`chromia` `v0.3.0`, Python 3.8+) for the Chromia
+Official Python bindings (`chromia` `v0.3.1`, Python 3.8+) for the Chromia
 stealth headless browser engine — built from scratch in Rust with BoringSSL
 TLS/HTTP2, V8 158 (100% native WebIDL), multi-tab `SharedBrowserContext`,
 pure-Rust HTTP/WS/download capture, Σ-Λ humanized interactions, and unified

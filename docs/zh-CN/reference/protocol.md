@@ -2,7 +2,7 @@
 
 > **语言**：[English](../../reference/protocol.md) | 简体中文
 
-Chromia（`0.3.0`，**MITNC-1.1**，见根目录 [`LICENSE`](../../../LICENSE)）提供两套清晰的自动化协议：
+Chromia（`0.3.1`，**MITNC-1.1**，见根目录 [`LICENSE`](../../../LICENSE)）提供两套清晰的自动化协议：
 
 1. **Chromia 控制平面（`chromia-server`）**——主力生产协议：版本化 HTTP REST（`/api/v1`）与 WebSocket JSON-RPC（`/ws`、`/ws/instances/{id}`），完整覆盖多标签页、原生 V8 `evaluate_json`、零 `eval` 批量 `extract`、Playwright 风格 `Locator` 与防 ABA `ElementHandle`、Σ-Λ 拟人化交互、网络抓包/拦截/Mock、WebSocket 抓包、文件上传/下载与统一 `iframe` 定位。
 2. **内置 CDP 兼容服务（`chromia::protocol::CdpServer`）**——进程内 Chrome DevTools Protocol WebSocket 服务，提供轻量级 Puppeteer/Playwright 兼容能力，且规避 Chromium 的 `Runtime.enable` 检测泄漏。
@@ -21,7 +21,7 @@ Chromia（`0.3.0`，**MITNC-1.1**，见根目录 [`LICENSE`](../../../LICENSE)�
 - **WebSocket JSON-RPC Draft 2020-12 规范**（**68 个方法**）：
   - [`api/ws-schema.json`](../../api/ws-schema.json)、[`api/ws-schema-defs.json`](../../api/ws-schema-defs.json) 与 [`api/ws-schema-locator.json`](../../api/ws-schema-locator.json)
 
-### 控制平面能力矩阵（`0.3.0`）
+### 控制平面能力矩阵（`0.3.1`）
 
 | 能力域 | REST 路由（`/api/v1/...`） | WS JSON-RPC（`/ws`, `/ws/instances/{id}`） |
 |---|---|---|

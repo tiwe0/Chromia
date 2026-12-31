@@ -6,6 +6,19 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
+> Scroll & layout hotfix eliminating the post-scroll `getBoundingClientRect()` / CSSOM stall on heavy SPAs, adding clip-aware CSSOM View `scrollHeight` / `scrollWidth` overflow computation, and fixing warm-reuse `window.onerror` restoration and cross-OS test server stability.
+
+### Performance
+- **O(1) `position: fixed` Subtree Tracking (`LayoutEngine`)**: Tracked `fixed_subtree_nodes` and `fixed_taffy_nodes` directly inside `LayoutEngine` during tree construction and returned fixed-subtree membership alongside element geometry, eliminating V8 `getComputedStyle` ancestor walks on every `getBoundingClientRect()`, `getClientRects()`, and `scrollIntoView()` call when `scrollY > 0` (cutting post-scroll `getBoundingClientRect()` on heavy SPAs such as X.com from `323 ms` to `< 0.1 ms` per call and turning humanized multi-step scrolls from 10 s timeouts into `516–804 ms`).
+- **Property-First CSSOM Rule Filtering & Stylesheet Source Caching**: Checked `rule.declarations.get(property)` ahead of selector matching with specificity pruning in `style_engine`, and cached parsed stylesheet rule sets in `DomState` keyed by stylesheet sources and `MediaEnv` so non-stylesheet DOM mutations during scrolling no longer re-parse multi-thousand-rule stylesheets.
+
+### Fixed
+- **Clip-Aware CSSOM View `scrollHeight` / `scrollWidth`**: Computed full overflowing descendant bounds for `scrollHeight`, `scrollWidth`, and `max_scroll_y` while honoring per-axis `overflow: hidden | clip | scroll | auto` clipping on descendants and preserving `<body>` viewport scroll propagation, ensuring `scroll(to_bottom=True)` and scrollable bounds work accurately on `height: 100%` SPAs.
+- **Warm-Reuse `window.onerror` Handler Restoration**: Fixed `stealth_cleanup` global reset so engine-installed baseline `on*` handlers (such as `window.onerror`) are restored cleanly across `Page::reset_for_reuse()` even when cleared to `null` by prior page cleanup.
+- **Toolchain & Cross-OS CI Stability**: Resolved new Rust 1.101 Clippy lints (`needless_bool`, `collapsible_match`) and configured accepted local test-server sockets to blocking mode with explicit write shutdowns for macOS and Windows reliability.
+
 ## [0.3.0] - 2026-12-31
 
 > Native V8 `evaluate_json`, fluent `Locator` & ABA-proof `ElementHandle`, zero-eval batch structured `extract`, strict V8 `OwnedIsolate` LIFO teardown, Tailwind CSS v4 & DOM layout fixes, and full Chrome 160 WebIDL / CSSOM / WebGL 2.0 / anti-bot detector parity across Rust, REST/WS, MCP, Python, and Node.js.
@@ -332,7 +345,8 @@ resolved.
   sidecar (engine binary + thin Python client). The Rust crate and the MCP server
   are unaffected and support Linux, macOS, and Windows.
 
-[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.1
 [0.3.0]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.0
 [0.2.2]: https://github.com/tiwe0/Chromia/releases/tag/v0.2.2
 [0.2.1]: https://github.com/tiwe0/Chromia/releases/tag/v0.2.1
