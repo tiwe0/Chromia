@@ -1,21 +1,17 @@
 use crate::dom::Dom;
-use crate::js_runtime::extensions::audio_ext::audio_extension;
-use crate::js_runtime::extensions::canvas_ext::{CanvasState, canvas_extension};
-use crate::js_runtime::extensions::console_ext::console_extension;
-use crate::js_runtime::extensions::crypto_ext::crypto_extension;
-use crate::js_runtime::extensions::dom_ext::dom_extension;
-use crate::js_runtime::extensions::fetch_ext::{FetchState, fetch_extension};
-use crate::js_runtime::extensions::input_ext::{BehaviorRngState, input_extension};
-use crate::js_runtime::extensions::layout_ext::layout_extension;
-use crate::js_runtime::extensions::nav_ext::{NavSignal, nav_extension};
-use crate::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
-use crate::js_runtime::extensions::sse_ext::{SseState, sse_extension};
-use crate::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
-use crate::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
-use crate::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
-use crate::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_extension};
-use crate::js_runtime::extensions::worker_ext::{WorkerOwnership, worker_extension};
+use crate::js_runtime::extensions::canvas_ext::CanvasState;
+use crate::js_runtime::extensions::fetch_ext::FetchState;
+use crate::js_runtime::extensions::input_ext::BehaviorRngState;
+use crate::js_runtime::extensions::nav_ext::NavSignal;
+use crate::js_runtime::extensions::perf_ext::PerfState;
+use crate::js_runtime::extensions::sse_ext::SseState;
+use crate::js_runtime::extensions::stealth_ext::StealthState;
+use crate::js_runtime::extensions::timer_ext::TimerState;
+use crate::js_runtime::extensions::webgl_ext::WebGLState;
+use crate::js_runtime::extensions::websocket_ext::WebSocketState;
+use crate::js_runtime::extensions::worker_ext::WorkerOwnership;
 use crate::js_runtime::internal_state::InternalPageState;
+use crate::js_runtime::runtime::extensions;
 use crate::js_runtime::state::DomState;
 use deno_core::{JsRuntime, JsRuntimeForSnapshot, RuntimeOptions};
 use std::path::PathBuf;
@@ -48,6 +44,18 @@ pub fn should_use_snapshot_with_lookup(lookup: impl Fn(&str) -> Option<String>) 
 /// Returns `true` when V8 startup snapshot restore is enabled for this process.
 pub fn should_use_snapshot() -> bool {
     should_use_snapshot_with_lookup(|k| std::env::var(k).ok())
+}
+
+/// The snapshot that the isolates of this process start from, `None` if it is
+/// switched off.
+///
+/// V8 keeps one read-only heap for all isolates of a process, and the first one
+/// brings it. If that one is made without the snapshot, a later one with it
+/// aborts the process. So the choice is made once, and pages and workers all ask
+/// here.
+pub(crate) fn startup_snapshot() -> Option<&'static [u8]> {
+    static IS_USED: OnceLock<bool> = OnceLock::new();
+    IS_USED.get_or_init(should_use_snapshot).then(get_snapshot)
 }
 
 /// Path to the on-disk snapshot cache, keyed by the **current executable's**
@@ -116,26 +124,7 @@ pub fn get_snapshot() -> &'static [u8] {
         let _tokio_guard = crate::js_runtime::runtime::ensure_tokio_context();
 
         let runtime = JsRuntimeForSnapshot::new(RuntimeOptions {
-            extensions: vec![
-                console_extension::init(),
-                crypto_extension::init(),
-                dom_extension::init(),
-                timer_extension::init(),
-                stealth_extension::init(),
-                fetch_extension::init(),
-                canvas_extension::init(),
-                layout_extension::init(),
-                websocket_extension::init(),
-                webgl_extension::init(),
-                sse_extension::init(),
-                input_extension::init(),
-                worker_extension::init(),
-                audio_extension::init(),
-                // Must match runtime.rs's extension list EXACTLY (same set + order)
-                // so V8 op external-references align cleanly on restore.
-                perf_extension::init(),
-                nav_extension::init(),
-            ],
+            extensions: extensions(),
             // Match runtime.rs's resolved heap limits so the snapshot
             // deserializes into an identically-configured V8 heap.
             create_params: Some(

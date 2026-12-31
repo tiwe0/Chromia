@@ -101,10 +101,7 @@ impl BrowserJsRuntime {
     /// Uses the cached V8 startup snapshot by default unless disabled via
     /// `CHROMIA_NO_SNAPSHOT=1` or `CHROMIA_USE_SNAPSHOT=0` (see
     /// [`snapshot::should_use_snapshot`]).
-    pub fn with_options(dom: Dom, mut options: BrowserRuntimeOptions) -> Self {
-        if options.startup_snapshot.is_none() && snapshot::should_use_snapshot() {
-            options.startup_snapshot = Some(snapshot::get_snapshot());
-        }
+    pub fn with_options(dom: Dom, options: BrowserRuntimeOptions) -> Self {
         let (mut inner, nav_signal) = create_runtime_with_signals(dom, options);
         Self {
             cpu_profiler: crate::perf_profile_cpu::V8CpuProfilerHandle::start(&mut inner),

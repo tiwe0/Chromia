@@ -15,6 +15,7 @@ use crate::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
 use crate::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
 use crate::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_extension};
 use crate::js_runtime::extensions::worker_ext::worker_extension;
+use crate::js_runtime::snapshot::startup_snapshot;
 use crate::js_runtime::state::DomState;
 use crate::stealth::StealthProfile;
 use deno_core::{JsRuntime, RuntimeOptions, SharedArrayBufferStore, v8};
@@ -85,7 +86,10 @@ pub struct BrowserRuntimeOptions {
     /// installed as the thread-local JS `fetch()` / `document.cookie` client instead
     /// of creating a fresh `HttpClient::new(profile)` that would lose cookies/proxy.
     pub http_client: Option<crate::net::HttpClient>,
-    /// Optional V8 snapshot to speed up startup.
+    /// V8 snapshot to start from, by default the one of the engine (see
+    /// [`get_snapshot`](crate::js_runtime::snapshot::get_snapshot)). All isolates
+    /// that live at the same time need the same one, those of workers included,
+    /// and these always take the default.
     pub startup_snapshot: Option<&'static [u8]>,
     /// Whether the document satisfies cross-origin isolation requirements
     /// (COOP=same-origin AND COEP=require-corp|credentialless). Drives
@@ -226,6 +230,31 @@ pub fn ensure_tokio_context() -> Option<tokio::runtime::EnterGuard<'static>> {
     Some(rt.enter())
 }
 
+/// The extensions of every runtime.
+///
+/// A snapshot refers to native functions by their position in this list, so
+/// pages, workers and the snapshot itself need the same one.
+pub(crate) fn extensions() -> Vec<deno_core::Extension> {
+    vec![
+        console_extension::init(),
+        crypto_extension::init(),
+        dom_extension::init(),
+        timer_extension::init(),
+        stealth_extension::init(),
+        fetch_extension::init(),
+        canvas_extension::init(),
+        layout_extension::init(),
+        websocket_extension::init(),
+        webgl_extension::init(),
+        sse_extension::init(),
+        input_extension::init(),
+        worker_extension::init(),
+        audio_extension::init(),
+        perf_extension::init(),
+        nav_extension::init(),
+    ]
+}
+
 pub fn create_runtime(dom: Dom, options: BrowserRuntimeOptions) -> JsRuntime {
     create_runtime_with_signals(dom, options).0
 }
@@ -307,25 +336,8 @@ pub fn create_runtime_with_signals(
     let _tokio_guard = ensure_tokio_context();
 
     let mut runtime = JsRuntime::new(RuntimeOptions {
-        extensions: vec![
-            console_extension::init(),
-            crypto_extension::init(),
-            dom_extension::init(),
-            timer_extension::init(),
-            stealth_extension::init(),
-            fetch_extension::init(),
-            canvas_extension::init(),
-            layout_extension::init(),
-            websocket_extension::init(),
-            webgl_extension::init(),
-            sse_extension::init(),
-            input_extension::init(),
-            worker_extension::init(),
-            audio_extension::init(),
-            perf_extension::init(),
-            nav_extension::init(),
-        ],
-        startup_snapshot: options.startup_snapshot,
+        extensions: extensions(),
+        startup_snapshot: options.startup_snapshot.or_else(startup_snapshot),
         create_params: Some(create_params),
         // Enables postMessage transfer of SharedArrayBuffer between isolates.
         // The SAB *constructor* is always exposed by V8; we gate transfer
@@ -459,10 +471,9 @@ pub fn create_runtime_with_signals(
 
 /// Create a minimal JsRuntime suitable for a Web Worker.
 ///
-/// Workers do not get DOM, layout, SSE, WebSocket, or input APIs. They
-/// DO get canvas (for `OffscreenCanvas`, which sites use inside
-/// workers per the WHATWG spec), console, crypto, timers, fetch,
-/// and the worker-side ops.
+/// Its global scope has no DOM, layout or input APIs. It DOES have canvas
+/// (for `OffscreenCanvas`, which sites use inside workers per the WHATWG
+/// spec), console, crypto, timers, fetch, and the worker-side ops.
 /// `is_secure_context` is inherited from the spawning document: a Worker is a
 /// secure context iff its owner is (HTML spec §"secure context"). Without this,
 /// the worker realm defaulted to insecure and `cleanup_bootstrap.js` stripped
@@ -478,20 +489,12 @@ pub fn create_worker_runtime(
     let _tokio_guard = ensure_tokio_context();
 
     let mut runtime = JsRuntime::new(RuntimeOptions {
-        extensions: vec![
-            console_extension::init(),
-            crypto_extension::init(),
-            timer_extension::init(),
-            fetch_extension::init(),
-            worker_extension::init(),
-            canvas_extension::init(),
-            stealth_extension::init(),
-            perf_extension::init(),
-        ],
+        extensions: extensions(),
+        startup_snapshot: startup_snapshot(),
         ..Default::default()
     });
 
-    // Populate minimum states required by the enabled extensions.
+    // The state that the ops of the extensions expect.
     runtime
         .op_state()
         .borrow_mut()
@@ -503,6 +506,14 @@ pub fn create_worker_runtime(
     // worker code that calls `performance.now()` or similar panics
     // inside gotham_state with "required type ... is not present".
     runtime.op_state().borrow_mut().put(PerfState::default());
+    runtime.op_state().borrow_mut().put(WebSocketState::new());
+    runtime.op_state().borrow_mut().put(WebGLState::new());
+    runtime.op_state().borrow_mut().put(SseState::new());
+    runtime.op_state().borrow_mut().put(NavSignal::new());
+    runtime
+        .op_state()
+        .borrow_mut()
+        .put(crate::js_runtime::extensions::input_ext::BehaviorRngState::from_env_or_random());
     // Inject DomState even in workers (stubbed) to hold the stealth profile
     // so op_has_stealth_profile() works in the worker isolate.
     let mut dom_state = DomState::new(crate::dom::Dom::new());
