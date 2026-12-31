@@ -102,6 +102,36 @@ pub(crate) struct TabNavOptions<'a> {
 }
 
 impl Page {
+    /// Internal variant of [`Page::navigate`] that accepts a one-shot
+    /// [`BeforeCommitHook`] invoked strictly after pre-commit HTTP/subresource
+    /// fetches succeed and strictly before V8 creates the new `OwnedIsolate`.
+    ///
+    /// Used by single-page host workers (such as [`crate::host::EngineHandle`])
+    /// to drop any previously loaded [`Page`] in strict V8 LIFO isolate order
+    /// while preserving it intact when navigation fails before commit.
+    pub(crate) async fn navigate_with_before_commit(
+        url: &str,
+        profile: StealthProfile,
+        max_iterations: u8,
+        before_commit: BeforeCommitHook,
+    ) -> Result<Self, deno_core::error::AnyError> {
+        let client = HttpClient::shared(&profile)
+            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
+        let init_cfg = NavInitConfig::humanized().with_before_commit(before_commit);
+        Box::pin(Self::navigate_with_client_internal(
+            url,
+            profile,
+            client,
+            None,
+            max_iterations,
+            init_cfg,
+            Self::default_solvers(),
+            None,
+        ))
+        .await?
+        .into_page()
+    }
+
     /// Navigate using an isolated [`HttpClient`] bound to a shared multi-tab
     /// [`TabContextBinding`], returning [`NavigateTabOutcome`] so the loaded
     /// [`Page`] is preserved even if a post-navigation [`SpaWaitOptions`]

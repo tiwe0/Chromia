@@ -19,7 +19,51 @@ use crate::js_runtime::state::DomState;
 use crate::stealth::StealthProfile;
 use deno_core::{JsRuntime, RuntimeOptions, SharedArrayBufferStore, v8};
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_ISOLATE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static THREAD_ISOLATE_STACK: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Allocate a strictly monotonic isolate creation sequence ID and push it onto
+/// this OS thread's live V8 isolate stack.
+pub(crate) fn register_thread_isolate() -> u64 {
+    let seq = NEXT_ISOLATE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let _ = THREAD_ISOLATE_STACK.try_with(|stack| stack.borrow_mut().push(seq));
+    seq
+}
+
+/// Remove `seq` from this OS thread's live V8 isolate stack when the runtime
+/// drops. Uses `try_with` so drops occurring during thread-local teardown never
+/// panic with `AccessError`.
+pub(crate) fn unregister_thread_isolate(seq: u64) {
+    let _ = THREAD_ISOLATE_STACK.try_with(|stack| {
+        let mut s = stack.borrow_mut();
+        if let Some(pos) = s.iter().rposition(|&id| id == seq) {
+            s.remove(pos);
+        }
+    });
+}
+
+/// Returns `true` iff `seq` is currently at the top of this OS thread's live V8
+/// isolate stack.
+pub(crate) fn is_thread_isolate_top(seq: u64) -> bool {
+    THREAD_ISOLATE_STACK
+        .try_with(|stack| stack.borrow().last().copied() == Some(seq))
+        .unwrap_or(false)
+}
+
+/// Returns `true` iff `tail` (ordered oldest-to-newest) matches the exact top
+/// suffix of this OS thread's live V8 isolate stack.
+pub(crate) fn is_thread_isolate_suffix(tail: &[u64]) -> bool {
+    THREAD_ISOLATE_STACK
+        .try_with(|stack| stack.borrow().ends_with(tail))
+        .unwrap_or(false)
+}
 
 /// Options for creating a BrowserJsRuntime.
 #[derive(Default)]

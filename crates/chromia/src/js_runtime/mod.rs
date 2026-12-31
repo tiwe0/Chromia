@@ -28,11 +28,15 @@ pub struct BrowserJsRuntime {
     /// event loop polls it to short-circuit `run_until_idle` for fast nav
     /// handoff (some sites expect a navigation to begin within a few seconds).
     nav_signal: NavSignal,
+    /// Monotonic creation sequence tracked on the current OS thread's V8
+    /// isolate stack so containers like [`crate::PagePool`] preserve LIFO drop.
+    isolate_seq: u64,
 }
 
 impl Drop for BrowserJsRuntime {
     fn drop(&mut self) {
         webidl::dispose_isolate_weak_slots(self.inner.v8_isolate());
+        runtime::unregister_thread_isolate(self.isolate_seq);
     }
 }
 
@@ -99,7 +103,17 @@ impl BrowserJsRuntime {
             options.startup_snapshot = Some(snapshot::get_snapshot());
         }
         let (inner, nav_signal) = create_runtime_with_signals(dom, options);
-        Self { inner, nav_signal }
+        let isolate_seq = runtime::register_thread_isolate();
+        Self {
+            inner,
+            nav_signal,
+            isolate_seq,
+        }
+    }
+
+    /// Monotonic creation sequence ID of this runtime's `v8::OwnedIsolate`.
+    pub(crate) fn isolate_seq(&self) -> u64 {
+        self.isolate_seq
     }
 
     /// Returns true iff JS has set a pending navigation since the last

@@ -16,11 +16,15 @@
 //! let ua = engine.evaluate("navigator.userAgent").unwrap();
 //! ```
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
+
+use crate::page_persistence::BeforeCommitHook;
 
 mod frames;
 pub mod manager;
@@ -508,30 +512,66 @@ fn engine_loop(rx: Receiver<Cmd>) {
             // own tasks. Commands are processed strictly one at a time.
             while let Ok(cmd) = rx.recv() {
                 match cmd {
-                    Cmd::Shutdown => break,
+                    Cmd::Shutdown => {
+                        drop(current.take());
+                        break;
+                    }
                     Cmd::Navigate {
                         url,
                         profile,
                         max_iter,
                         reply,
                     } => {
-                        let res =
-                            match Box::pin(crate::Page::navigate(&url, *profile, max_iter)).await {
-                                Ok(mut page) => {
-                                    let verdict = page.challenge_verdict();
-                                    let snap = PageSnapshot {
-                                        url: page.url().to_string(),
-                                        title: page.title(),
-                                        html: page.content(),
-                                        text: page.text_content(),
-                                        verdict: verdict.as_str().to_string(),
-                                        is_challenge: verdict.is_challenge(),
-                                    };
-                                    current = Some(page);
-                                    Ok(snap)
+                        // Move any previously loaded `Page` into a pre-commit
+                        // holder instead of overwriting `current` after the new
+                        // `Page` is constructed: V8 requires `OwnedIsolate`s on
+                        // the same OS thread to drop in strict LIFO order.
+                        // `before_commit` drops `prev` strictly right before V8
+                        // creates the new isolate, while pre-commit failures
+                        // leave `prev` intact so it can be restored into
+                        // `current`.
+                        let pending_prev: Rc<RefCell<Option<crate::Page>>> =
+                            Rc::new(RefCell::new(current.take()));
+                        let prev_for_commit = Rc::clone(&pending_prev);
+                        let before_commit: BeforeCommitHook =
+                            Rc::new(RefCell::new(Some(Box::new(move || {
+                                if let Some(prev) = prev_for_commit.borrow_mut().take() {
+                                    drop(prev);
                                 }
-                                Err(e) => Err(HostError::Engine(e.to_string())),
-                            };
+                            }))));
+
+                        let res = match Box::pin(crate::Page::navigate_with_before_commit(
+                            &url,
+                            *profile,
+                            max_iter,
+                            before_commit,
+                        ))
+                        .await
+                        {
+                            Ok(mut page) => {
+                                debug_assert!(
+                                    pending_prev.borrow().is_none(),
+                                    "before_commit must drop prior Page before creating a new V8 isolate"
+                                );
+                                let verdict = page.challenge_verdict();
+                                let snap = PageSnapshot {
+                                    url: page.url().to_string(),
+                                    title: page.title(),
+                                    html: page.content(),
+                                    text: page.text_content(),
+                                    verdict: verdict.as_str().to_string(),
+                                    is_challenge: verdict.is_challenge(),
+                                };
+                                current = Some(page);
+                                Ok(snap)
+                            }
+                            Err(e) => {
+                                // Pre-commit failure: restore the prior Page intact.
+                                // Post-commit failure: `before_commit` already dropped it.
+                                current = pending_prev.borrow_mut().take();
+                                Err(HostError::Engine(e.to_string()))
+                            }
+                        };
                         let _ = reply.send(res);
                     }
                     Cmd::Evaluate {
@@ -639,6 +679,7 @@ fn engine_loop(rx: Receiver<Cmd>) {
                     }
                 }
             }
+            drop(current.take());
         }),
     );
 }

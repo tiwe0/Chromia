@@ -444,6 +444,11 @@ impl BrowserEventLoop {
         &self.runtime
     }
 
+    /// Monotonic creation sequence ID of this event loop's `v8::OwnedIsolate`.
+    pub(crate) fn isolate_seq(&self) -> u64 {
+        self.runtime.isolate_seq()
+    }
+
     /// Reset the runtime's pending-navigation signal. Called by callers
     /// that legitimately set `location.href` for URL-state setup (not as
     /// a real navigation trigger) — without this, subsequent

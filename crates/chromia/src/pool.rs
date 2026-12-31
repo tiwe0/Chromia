@@ -1,74 +1,137 @@
 use crate::Page;
+use crate::js_runtime::runtime::{is_thread_isolate_suffix, is_thread_isolate_top};
 use crate::stealth::StealthProfile;
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+
+impl Page {
+    pub(crate) fn isolate_seq(&self) -> u64 {
+        self.event_loop.isolate_seq()
+    }
+
+    /// Returns `true` iff this page and all of its materialized child iframes
+    /// occupy the exact top suffix of this OS thread's V8 isolate LIFO stack,
+    /// meaning dropping `self` right now strictly preserves V8 LIFO order.
+    pub(crate) fn is_top_of_isolate_stack(&self) -> bool {
+        let mut seqs = Vec::with_capacity(1 + self.children.len());
+        seqs.push(self.isolate_seq());
+        for child in &self.children {
+            seqs.push(child.isolate_seq());
+        }
+        is_thread_isolate_suffix(&seqs)
+    }
+
+    /// Pop and drop the newest child iframe if it is currently at the very top
+    /// of this OS thread's V8 isolate stack.
+    pub(crate) fn pop_top_child_if_stack_top(&mut self) -> bool {
+        if self
+            .children
+            .last()
+            .is_some_and(|c| is_thread_isolate_top(c.isolate_seq()))
+        {
+            self.children.pop();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Peel any top-of-stack `ChildIframe` isolates across `pages` and evict excess
+/// newest idle pages (`pages.len() > max_size`) that occupy the top of this OS
+/// thread's V8 isolate stack, iterating to a fixed point so interleaved child
+/// isolates exposed by an eviction are also drained immediately.
+fn drain_top_isolates(pages: &mut Vec<Page>, max_size: usize) {
+    loop {
+        let mut progress = false;
+        for page in pages.iter_mut().rev() {
+            while page.pop_top_child_if_stack_top() {
+                progress = true;
+            }
+        }
+        if pages.len() > max_size && pages.last().is_some_and(Page::is_top_of_isolate_stack) {
+            pages.pop();
+            progress = true;
+        }
+        if !progress {
+            break;
+        }
+    }
+}
 
 /// A pool of warm Page instances.
 /// Reusing pages skips V8 isolate creation and bootstrap JS execution.
+///
+/// V8 requires `OwnedIsolate` instances created on the same OS thread to be
+/// dropped in strict reverse creation order (LIFO). `PagePool` keeps idle pages
+/// sorted ascending by isolate creation sequence, pops newest-first on
+/// [`Self::acquire`], evicts excess capacity only from the top of the thread's
+/// isolate stack, and tears down remaining pages in strict reverse order on
+/// `Drop`.
 pub struct PagePool {
-    idle_pages: Arc<Mutex<VecDeque<Page>>>,
+    idle_pages: Mutex<Vec<Page>>,
     max_size: usize,
 }
 
 impl PagePool {
-    // arc_with_non_send_sync: Page holds a V8 isolate (intrinsically
-    // !Send/!Sync — the engine is single-threaded by design). The Arc
-    // here only shares the idle-page queue within one thread; it never
-    // crosses a thread boundary.
-    #[allow(
-        clippy::arc_with_non_send_sync,
-        reason = "single-threaded page pool; Arc shares the idle queue within one thread, never across threads"
-    )]
+    /// Create a new warm page pool retaining up to `max_size` idle pages.
     pub fn new(max_size: usize) -> Self {
         Self {
-            idle_pages: Arc::new(Mutex::new(VecDeque::with_capacity(max_size))),
+            idle_pages: Mutex::new(Vec::with_capacity(max_size)),
             max_size,
         }
     }
 
     /// Acquire a page from the pool or create a new one.
     /// The page is sanitized (swapped to empty DOM) before being returned.
-    // await_holding_lock: the std Mutex guard is dropped at the end of
-    // the short synchronous pop block before any await; the engine is
-    // single-threaded so there is no cross-thread contention regardless.
-    #[allow(
-        clippy::await_holding_lock,
-        reason = "std Mutex guard dropped before any await; single-threaded executor, no contention"
-    )]
     pub async fn acquire(
         &self,
         profile: Option<StealthProfile>,
     ) -> Result<Page, deno_core::error::AnyError> {
-        let mut pages = self.idle_pages.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(mut page) = pages.pop_front() {
-            // Re-use existing page.
-            // Note: In a real implementation, we might want to check if the
-            // page's profile matches the requested one. For now, we'll
-            // just reload it with a blank state.
-            //
+        let idle = {
+            let mut pages = self.idle_pages.lock().unwrap_or_else(|e| e.into_inner());
+            drain_top_isolates(&mut pages, self.max_size);
+            if self.max_size == 0 {
+                None
+            } else {
+                // Pick the newest idle page that has NO buried `ChildIframe`s
+                // left (any top-of-stack children were just drained above). A
+                // page still holding children buried underneath a live sibling
+                // isolate stays parked in `idle_pages` so `reset_for_reuse()`
+                // never drops a buried child isolate out of LIFO order.
+                pages
+                    .iter()
+                    .rposition(|p| p.child_iframe_count() == 0)
+                    .map(|idx| pages.remove(idx))
+            }
+        };
+
+        if let Some(mut page) = idle {
             // `reset_for_reuse` FIRST: the reapers it runs (timers,
             // listeners, DOM registries, custom elements, page globals,
-            // orphan Workers) are all keyed to the outgoing document, and
-            // every one of them was previously wired only to `Page::drop` —
-            // which a pool, by definition, never reaches. Without this the
-            // isolate's live heap grows ~10 MB per acquire, without ceiling.
-            // Callers that reach `acquire` directly get the same treatment
-            // as the `navigate` path.
+            // orphan Workers, child iframes) are all keyed to the outgoing
+            // document, and every one of them was previously wired only to
+            // `Page::drop` — which a pool, by definition, never reaches.
             page.reset_for_reuse();
             page.reload_html("<html><head></head><body></body></html>", "about:blank");
             return Ok(page);
         }
 
-        // Create a new one if pool is empty
+        // Create a new one if no reusable idle page is available
         Page::from_html("<html><head></head><body></body></html>", profile).await
     }
 
     /// Return a page to the pool.
+    ///
+    /// Maintains ascending isolate creation order and drains exposed
+    /// top-of-stack child iframes and excess newest pages to a fixed point,
+    /// deferring eviction while newer sibling isolates remain live.
     pub fn release(&self, page: Page) {
         let mut pages = self.idle_pages.lock().unwrap_or_else(|e| e.into_inner());
-        if pages.len() < self.max_size {
-            pages.push_back(page);
-        }
+        let pos = pages
+            .binary_search_by_key(&page.isolate_seq(), Page::isolate_seq)
+            .unwrap_or_else(|i| i);
+        pages.insert(pos, page);
+        drain_top_isolates(&mut pages, self.max_size);
     }
 
     /// Acquire a warm Page and navigate it to `url`. Saves the V8-isolate +
@@ -97,22 +160,33 @@ impl PagePool {
         profile: StealthProfile,
     ) -> Result<Page, deno_core::error::AnyError> {
         let mut page = self.acquire(Some(profile.clone())).await?;
-        page.navigate_warm(url).await?;
+        if let Err(err) = page.navigate_warm(url).await {
+            // Return `page` via `release` instead of dropping it inline: if a
+            // newer `Page` is still checked out on this thread, dropping an
+            // older acquired page here would violate V8 LIFO drop order.
+            self.release(page);
+            return Err(err);
+        }
 
-        // Warm-path challenge caveat. The warm path skips the cold iteration
-        // loop (pending-nav follow + cookie-diff retry), so a JS interstitial —
-        // e.g. reddit's "Please wait for verification" inline-script form-submit
-        // challenge — warm-renders an 8 KB shell while the cold path follows the
-        // submit to the real 676 KB app. We deliberately do NOT cold-fall-back
-        // by building a fresh `Page::navigate` here: that constructs a new V8
-        // OwnedIsolate while the pool's isolates are still alive, and V8 requires
-        // isolates be dropped in reverse creation order — injecting one
-        // mid-stream aborts the process ("OwnedIsolate instances must be dropped
-        // in the reverse order of creation"). Challenge-protected origins should
-        // be navigated with the cold `Page::navigate(url, profile, max_iter)`
-        // path directly (the challenge VM dominates runtime there anyway, so
-        // warm reuse offers little benefit). In-place warm challenge-follow on
-        // the same isolate is a tracked follow-up.
+        // Warm-path challenge caveat: we deliberately do NOT cold-fall-back
+        // by building a fresh `Page::navigate` here while the pool's isolates
+        // are alive, because V8 requires isolates be dropped in reverse
+        // creation order (LIFO). Challenge-protected origins should be
+        // navigated with `Page::navigate(url, profile, max_iter)` directly.
         Ok(page)
+    }
+}
+
+impl Drop for PagePool {
+    fn drop(&mut self) {
+        let mut pages = self.idle_pages.lock().unwrap_or_else(|e| e.into_inner());
+        while !pages.is_empty() {
+            let before = pages.len();
+            drain_top_isolates(&mut pages, 0);
+            if pages.len() == before {
+                // Fallback when an external isolate still sits above the pool.
+                pages.pop();
+            }
+        }
     }
 }

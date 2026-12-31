@@ -265,6 +265,47 @@ impl ChildIframe {
             selector.replace('"', "\\\"")
         )).ok().filter(|s| !s.is_empty())
     }
+
+    /// Monotonic creation sequence ID of this iframe's `v8::OwnedIsolate`.
+    pub(crate) fn isolate_seq(&self) -> u64 {
+        self.event_loop.isolate_seq()
+    }
+}
+
+/// Drop a list of [`ChildIframe`]s in strict reverse creation order (LIFO).
+///
+/// Rust's `Vec::clear()` and `Vec::drop()` destroy elements front-to-back
+/// (FIFO), which aborts V8 whenever 2 or more child isolates are present.
+pub(crate) fn drop_children_lifo(children: &mut Vec<ChildIframe>) {
+    while children.pop().is_some() {}
+}
+
+/// RAII LIFO-dropping accumulator for [`ChildIframe`]s built across `.await`
+/// points. Guarantees strict reverse creation-order destruction if the owning
+/// async future is cancelled or returns early with `Err`.
+#[derive(Default)]
+pub(crate) struct ChildIframeStack {
+    inner: Vec<ChildIframe>,
+}
+
+impl ChildIframeStack {
+    pub(crate) fn new() -> Self {
+        Self { inner: Vec::new() }
+    }
+
+    pub(crate) fn push(&mut self, child: ChildIframe) {
+        self.inner.push(child);
+    }
+
+    pub(crate) fn into_vec(mut self) -> Vec<ChildIframe> {
+        std::mem::take(&mut self.inner)
+    }
+}
+
+impl Drop for ChildIframeStack {
+    fn drop(&mut self) {
+        drop_children_lifo(&mut self.inner);
+    }
 }
 
 /// Find all `<iframe>` elements in the DOM.

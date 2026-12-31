@@ -590,8 +590,8 @@ impl Page {
         // Swap DOM in existing runtime (no new V8 isolate needed)
         self.event_loop.runtime_mut().replace_dom(dom, stylesheets);
 
-        // Drop old iframe children
-        self.children.clear();
+        // Drop old iframe children in strict LIFO order
+        iframe::drop_children_lifo(&mut self.children);
 
         // Update URL (URL-state setup, not a real navigation).
         self.url = url.to_string();
@@ -781,8 +781,8 @@ impl Page {
             }
         }
 
-        // Create child Pages for iframes with srcdoc
-        let mut children = Vec::new();
+        // Create child Pages for iframes with srcdoc (LIFO-safe on cancel)
+        let mut children = iframe::ChildIframeStack::new();
         let iframes = {
             let dom_ref = event_loop.runtime_mut().inner();
             let state = dom_ref.op_state();
@@ -802,7 +802,7 @@ impl Page {
         Ok(Self {
             event_loop,
             url: url.to_string(),
-            children,
+            children: children.into_vec(),
             solvers: std::sync::Arc::from(Vec::<std::sync::Arc<dyn crate::ChallengeSolver>>::new()),
             persisted_origins: crate::profile_store::PersistedState::default(),
         })
@@ -1523,9 +1523,9 @@ impl Page {
             }
         }
         // Drop the previous document's iframe isolates. Children are newer
-        // isolates than this Page's, so clearing here keeps V8's
+        // isolates than this Page's, so popping in reverse keeps V8's
         // reverse-creation-order drop requirement satisfied.
-        self.children.clear();
+        iframe::drop_children_lifo(&mut self.children);
     }
 
     /// Navigate this *warm* Page to a new URL by reusing its V8 isolate
@@ -1783,7 +1783,7 @@ impl Page {
 
         // Swap DOM (also resets `TimerState` Rust-side).
         self.event_loop.runtime_mut().replace_dom(dom, stylesheets);
-        self.children.clear();
+        iframe::drop_children_lifo(&mut self.children);
         self.url = resp_url.clone();
         for t in all_timings {
             self.event_loop.runtime_mut().record_resource_timing(t);
@@ -3693,8 +3693,8 @@ impl Page {
             }
         }
 
-        // Process iframes (srcdoc and src)
-        let mut children = Vec::new();
+        // Process iframes (srcdoc and src; LIFO-safe on cancel/early return)
+        let mut children = iframe::ChildIframeStack::new();
         let iframes = {
             let dom_ref = event_loop.runtime_mut().inner();
             let state = dom_ref.op_state();
@@ -3761,7 +3761,7 @@ impl Page {
         Ok(Self {
             event_loop,
             url: url.to_string(),
-            children,
+            children: children.into_vec(),
             solvers: std::sync::Arc::from(Vec::<std::sync::Arc<dyn crate::ChallengeSolver>>::new()),
             persisted_origins,
         })
@@ -3770,7 +3770,7 @@ impl Page {
     /// Consume the page and return the DOM.
     pub fn take_dom(mut self) -> Dom {
         // Drop children first (V8 reverse order requirement)
-        self.children.clear();
+        iframe::drop_children_lifo(&mut self.children);
         self.persisted_origins = crate::profile_store::PersistedState::default();
         // Use ManuallyDrop to prevent the Drop impl from running
         let page = std::mem::ManuallyDrop::new(self);
