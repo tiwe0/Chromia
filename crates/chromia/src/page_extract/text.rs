@@ -140,6 +140,30 @@ pub(super) fn extract_node_visible_text(dom: &Dom, root: NodeId) -> String {
                 if el.name.local.eq_ignore_ascii_case("pre") {
                     pre_depth += 1;
                 }
+                if el.name.local.eq_ignore_ascii_case("details")
+                    && !el
+                        .attrs
+                        .iter()
+                        .any(|a| a.name.local.eq_ignore_ascii_case("open"))
+                {
+                    stack.push((id, true));
+                    let mut child = node.first_child;
+                    while let Some(c) = child {
+                        if let Some(cn) = dom.get(c) {
+                            if cn
+                                .as_element()
+                                .is_some_and(|e| e.name.local.eq_ignore_ascii_case("summary"))
+                            {
+                                stack.push((c, false));
+                                break;
+                            }
+                            child = cn.next_sibling;
+                        } else {
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 stack.push((id, true));
                 push_children_rev(dom, node.first_child, &mut stack);
             }

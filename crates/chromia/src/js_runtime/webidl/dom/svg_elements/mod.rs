@@ -8,7 +8,7 @@
 //!   reflected/animated properties (`table.rs`).
 
 mod constants;
-mod graphics;
+pub(crate) mod graphics;
 mod svg_root;
 mod table;
 

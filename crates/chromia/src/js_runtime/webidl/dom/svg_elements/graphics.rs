@@ -160,7 +160,11 @@ fn parse_coord_list_bbox(raw: &str) -> Option<(f64, f64, f64, f64)> {
     ))
 }
 
-fn compute_svg_bbox_dom(dom: &Dom, id: u32, depth: usize) -> Option<(f64, f64, f64, f64)> {
+pub(crate) fn compute_svg_bbox_dom(
+    dom: &Dom,
+    id: u32,
+    depth: usize,
+) -> Option<(f64, f64, f64, f64)> {
     if depth > 64 {
         return None;
     }

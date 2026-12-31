@@ -18,6 +18,7 @@ pub(crate) mod document;
 pub(crate) mod element;
 pub(crate) mod element_attrs;
 pub(crate) mod element_layout;
+pub(crate) mod element_layout_svg;
 pub(crate) mod element_manip;
 pub(crate) mod forms;
 pub(crate) mod fragment_shadow;

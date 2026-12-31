@@ -326,10 +326,42 @@ fn parent_or_shadow_host<'s>(
     Ok(None)
 }
 
+fn is_hidden_by_closed_details<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    child: v8::Local<'s, v8::Object>,
+    parent: v8::Local<'s, v8::Object>,
+) -> Result<bool, ExtractError> {
+    let tag = read_opt_string_prop(scope, parent, "tagName")?.unwrap_or_default();
+    if !tag.eq_ignore_ascii_case("DETAILS") {
+        return Ok(false);
+    }
+    let is_open = safe_get_prop(scope, parent, "open")?.is_some_and(|v| v.boolean_value(scope))
+        || read_attribute(scope, parent, "open")?.is_some();
+    if is_open {
+        return Ok(false);
+    }
+    let mut cur = safe_get_prop(scope, parent, "firstElementChild")?
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
+    let mut steps = 0usize;
+    while let Some(sib) = cur {
+        steps += 1;
+        if steps > MAX_ANCESTOR_STEPS {
+            break;
+        }
+        let sib_tag = read_opt_string_prop(scope, sib, "tagName")?.unwrap_or_default();
+        if sib_tag.eq_ignore_ascii_case("SUMMARY") {
+            return Ok(!sib.strict_equals(child.into()));
+        }
+        cur = safe_get_prop(scope, sib, "nextElementSibling")?
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
+    }
+    Ok(true)
+}
+
 fn is_hidden_by_style_or_ancestor<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     el: v8::Local<'s, v8::Object>,
-    include_paint_invisibility: bool,
+    include_opacity_zero: bool,
 ) -> Result<bool, ExtractError> {
     let mut cur = Some(el);
     let mut is_self = true;
@@ -347,12 +379,11 @@ fn is_hidden_by_style_or_ancestor<'s>(
             } else if let Some(style) = get_computed_style(step_scope, node)? {
                 let display_none = style_prop(step_scope, style, "display")?
                     .is_some_and(|d| d.trim().eq_ignore_ascii_case("none"));
-                let opacity_zero = include_paint_invisibility
+                let opacity_zero = include_opacity_zero
                     && style_prop(step_scope, style, "opacity")?
                         .and_then(|o| o.trim().parse::<f64>().ok())
                         .is_some_and(|op| op <= 0.0);
-                let vis_hidden = include_paint_invisibility
-                    && is_self
+                let vis_hidden = is_self
                     && style_prop(step_scope, style, "visibility")?.is_some_and(|v| {
                         matches!(
                             v.trim().to_ascii_lowercase().as_str(),
@@ -368,7 +399,13 @@ fn is_hidden_by_style_or_ancestor<'s>(
             return Ok(true);
         }
         is_self = false;
-        cur = parent_or_shadow_host(scope, node)?;
+        let next = parent_or_shadow_host(scope, node)?;
+        if let Some(parent) = next
+            && is_hidden_by_closed_details(scope, node, parent)?
+        {
+            return Ok(true);
+        }
+        cur = next;
     }
     Ok(false)
 }
@@ -440,7 +477,7 @@ pub(super) fn read_visible_bounding_box<'s>(
     let Some((x, y, w, h)) = read_raw_bounding_rect(scope, el)? else {
         return Ok(None);
     };
-    if w <= 0.0 && h <= 0.0 {
+    if w <= 0.0 || h <= 0.0 {
         return Ok(None);
     }
     Ok(Some((x, y, w, h)))

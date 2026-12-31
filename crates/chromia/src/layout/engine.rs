@@ -158,6 +158,12 @@ impl LayoutEngine {
         }
     }
 
+    /// Return `true` iff `node_id` has a live node in the most recent layout tree
+    /// (i.e. connected and not skipped by `display: none` or non-rendered tags).
+    pub fn has_layout_node(&self, node_id: NodeId) -> bool {
+        self.dom_to_taffy.contains_key(&node_id.to_raw())
+    }
+
     /// Read the bounding rect from an already-computed layout tree.
     pub fn computed_bounding_rect(&self, node_id: NodeId) -> DOMRect {
         // Accumulate absolute position by walking up the taffy tree

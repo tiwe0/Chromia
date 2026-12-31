@@ -269,7 +269,7 @@ pub(super) fn set_handler_slot(
     }
 }
 
-pub(super) fn get_scroll_xy(scope: &mut v8::PinScope) -> (f64, f64) {
+pub(crate) fn get_scroll_xy(scope: &mut v8::PinScope) -> (f64, f64) {
     let global = scope.get_current_context().global(scope);
     let x = get_private(scope, global, PRIV_WIN_SCROLL_X)
         .filter(|v| v.is_number())
@@ -284,7 +284,7 @@ pub(super) fn get_scroll_xy(scope: &mut v8::PinScope) -> (f64, f64) {
     (x, y)
 }
 
-pub(super) fn set_scroll_xy(scope: &mut v8::PinScope, x: f64, y: f64) {
+pub(crate) fn set_scroll_xy(scope: &mut v8::PinScope, x: f64, y: f64) {
     let global = scope.get_current_context().global(scope);
     let vx = v8::Number::new(scope, if x.is_finite() { x.max(0.0) } else { 0.0 });
     let vy = v8::Number::new(scope, if y.is_finite() { y.max(0.0) } else { 0.0 });

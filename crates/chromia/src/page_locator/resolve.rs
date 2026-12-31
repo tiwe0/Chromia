@@ -251,9 +251,41 @@ fn has_hidden_attr(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) -> bool 
     safe_get_prop(scope, el, "hidden").is_some_and(|v| v.boolean_value(scope))
 }
 
-/// Check computed display/hidden/opacity chain for `el` and its ancestors
-/// (crossing `ShadowRoot.host` boundaries).
-/// Returns `(display_or_hidden_blocked, opacity_or_visibility_blocked)`.
+fn is_hidden_by_closed_details(
+    scope: &mut v8::PinScope,
+    child: v8::Local<v8::Object>,
+    parent: v8::Local<v8::Object>,
+) -> bool {
+    let parent_tag = safe_get_prop(scope, parent, "tagName")
+        .and_then(|v| to_rust_string(scope, v))
+        .unwrap_or_default();
+    if !parent_tag.eq_ignore_ascii_case("DETAILS") {
+        return false;
+    }
+    let is_open = safe_get_prop(scope, parent, "open").is_some_and(|v| v.boolean_value(scope))
+        || read_element_attribute(scope, parent, "open").is_some();
+    if is_open {
+        return false;
+    }
+    let mut cur = safe_get_prop(scope, parent, "firstElementChild")
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
+    for _ in 0..10_000 {
+        let Some(sib) = cur else { break };
+        let sib_tag = safe_get_prop(scope, sib, "tagName")
+            .and_then(|v| to_rust_string(scope, v))
+            .unwrap_or_default();
+        if sib_tag.eq_ignore_ascii_case("SUMMARY") {
+            return !sib.strict_equals(child.into());
+        }
+        cur = safe_get_prop(scope, sib, "nextElementSibling")
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
+    }
+    true
+}
+
+/// Check computed display/hidden/details/visibility/opacity chain for `el` and
+/// its ancestors (crossing `ShadowRoot.host` boundaries).
+/// Returns `(box_or_visibility_hidden, opacity_zero)`.
 fn check_style_visibility_chain(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
@@ -264,7 +296,7 @@ fn check_style_visibility_chain(
 
     let mut cur = Some(el);
     let mut is_self = true;
-    let mut style_hidden = false;
+    let mut opacity_zero = false;
 
     for _ in 0..10_000 {
         let Some(node) = cur else { break };
@@ -280,19 +312,19 @@ fn check_style_visibility_chain(
             if let Some(op) = get_computed_style_prop(scope, gcs, global, node, "opacity")
                 && op.trim().parse::<f64>().is_ok_and(|v| v <= 0.0)
             {
-                style_hidden = true;
+                opacity_zero = true;
             }
             if is_self
                 && let Some(vis) = get_computed_style_prop(scope, gcs, global, node, "visibility")
             {
                 let v = vis.trim();
                 if v.eq_ignore_ascii_case("hidden") || v.eq_ignore_ascii_case("collapse") {
-                    style_hidden = true;
+                    return (true, true);
                 }
             }
         }
         is_self = false;
-        cur = safe_get_prop(scope, node, "parentElement")
+        let next = safe_get_prop(scope, node, "parentElement")
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
             .or_else(|| {
                 let pn = safe_get_prop(scope, node, "parentNode")
@@ -300,8 +332,14 @@ fn check_style_visibility_chain(
                 safe_get_prop(scope, pn, "host")
                     .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
             });
+        if let Some(parent) = next
+            && is_hidden_by_closed_details(scope, node, parent)
+        {
+            return (true, true);
+        }
+        cur = next;
     }
-    (false, style_hidden)
+    (false, opacity_zero)
 }
 
 /// Returns `true` iff `el` is connected, not hidden by HTML `hidden` or CSS
@@ -412,6 +450,29 @@ fn extract_subtree_visible_text(dom: &Dom, root: NodeId) -> String {
                     && !out.ends_with(' ')
                 {
                     out.push(' ');
+                }
+                if el.name.local.eq_ignore_ascii_case("details")
+                    && !el
+                        .attrs
+                        .iter()
+                        .any(|a| a.name.local.eq_ignore_ascii_case("open"))
+                {
+                    let mut child = node.first_child;
+                    while let Some(c) = child {
+                        if let Some(cn) = dom.get(c) {
+                            if cn
+                                .as_element()
+                                .is_some_and(|e| e.name.local.eq_ignore_ascii_case("summary"))
+                            {
+                                stack.push(c);
+                                break;
+                            }
+                            child = cn.next_sibling;
+                        } else {
+                            break;
+                        }
+                    }
+                    continue;
                 }
                 let mut kids = Vec::new();
                 let mut child = node.first_child;

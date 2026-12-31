@@ -259,8 +259,74 @@ pub(super) fn focus_if_focusable(
     }
 }
 
-pub(super) fn is_control_disabled(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) -> bool {
+fn is_fieldset_disableable_tag(tag_name: &str) -> bool {
+    matches!(
+        tag_name.to_ascii_uppercase().as_str(),
+        "BUTTON" | "INPUT" | "SELECT" | "TEXTAREA" | "FIELDSET" | "OPTGROUP" | "OPTION"
+    )
+}
+
+fn has_disabled_state(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) -> bool {
     get_prop(scope, el, "disabled").is_some_and(|v| v.boolean_value(scope))
+        || get_attr_string(scope, el, "disabled").is_some()
+}
+
+fn is_first_legend_child(
+    scope: &mut v8::PinScope,
+    fieldset: v8::Local<v8::Object>,
+    child: v8::Local<v8::Object>,
+) -> bool {
+    let mut cur = get_prop(scope, fieldset, "firstElementChild")
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
+    for _ in 0..10_000 {
+        let Some(sib) = cur else { break };
+        let tag = get_prop(scope, sib, "tagName")
+            .and_then(|v| to_rust_string(scope, v))
+            .unwrap_or_default();
+        if tag.eq_ignore_ascii_case("LEGEND") {
+            return sib.strict_equals(child.into());
+        }
+        cur = get_prop(scope, sib, "nextElementSibling")
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
+    }
+    false
+}
+
+/// Return `true` iff form control `el` is disabled directly or via an enclosing
+/// `<fieldset disabled>` ancestor (respecting HTML5's first-`<legend>` child
+/// exemption).
+pub(super) fn is_control_disabled(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) -> bool {
+    if get_prop(scope, el, "disabled").is_some_and(|v| v.boolean_value(scope)) {
+        return true;
+    }
+    let tag = get_prop(scope, el, "tagName")
+        .and_then(|v| to_rust_string(scope, v))
+        .unwrap_or_default();
+    if !is_fieldset_disableable_tag(&tag) {
+        return false;
+    }
+    if get_attr_string(scope, el, "disabled").is_some() {
+        return true;
+    }
+    let mut child = el;
+    for _ in 0..10_000 {
+        let Some(parent) = get_prop(scope, child, "parentElement")
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+        else {
+            break;
+        };
+        let parent_tag = get_prop(scope, parent, "tagName")
+            .and_then(|v| to_rust_string(scope, v))
+            .unwrap_or_default();
+        if parent_tag.eq_ignore_ascii_case("FIELDSET")
+            && has_disabled_state(scope, parent)
+            && !is_first_legend_child(scope, parent, child)
+        {
+            return true;
+        }
+        child = parent;
+    }
+    false
 }
 
 pub(super) fn is_control_readonly(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) -> bool {

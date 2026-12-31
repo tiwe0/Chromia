@@ -7,17 +7,19 @@
 use deno_core::{JsRuntime, v8};
 
 use super::arena_ops::{with_dom, with_dom_state_mut};
+use super::element_layout_svg::resolve_svg_layout_metrics;
 use super::wrapper::{get_scroll, set_scroll, try_node_id};
 use crate::dom::NodeId;
 use crate::dom::node::NodeData;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::state::{DomState, root_document_id};
 use crate::js_runtime::webidl::builder::{
-    get_prop, make_resolved_promise, try_get_opt_f64, v8_str,
+    get_prop, make_resolved_promise, to_rust_string, try_get_opt_f64, v8_str,
 };
 use crate::js_runtime::webidl::cssom::media_query::MediaEnv;
 use crate::js_runtime::webidl::geometry::new_dom_rect;
 use crate::js_runtime::webidl::range::new_dom_rect_list;
+use crate::js_runtime::webidl::window_env::{get_scroll_xy, set_scroll_xy};
 use crate::layout::{LayoutRule, Viewport};
 
 /// Computed layout metrics snapshot for an element (borrowed and dropped
@@ -108,26 +110,124 @@ pub(crate) fn with_computed_layout_for_node<T>(
 
 /// Compute Taffy bounding box and CSSOM View metrics for `node_id` rooted at
 /// its owning `NodeData::Document` (`NodeId::DOCUMENT` or an iframe document).
+/// Delegates rendered SVG nodes to [`resolve_svg_layout_metrics`].
 /// Exported for `HTMLElement` (`offset*`) and `SVGElement` (`getBBox`).
 pub(crate) fn compute_element_rect_and_offsets(
     scope: &v8::PinScope,
     node_id: u32,
 ) -> ElementLayoutMetrics {
     let nid = NodeId::from_raw(node_id);
-    with_computed_layout_for_node(scope, node_id, |eng| {
+    let (base, has_layout) = with_computed_layout_for_node(scope, node_id, |eng| {
         let rect = eng.computed_bounding_rect(nid);
-        ElementLayoutMetrics {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-            offset_width: eng.computed_offset_width(nid).round() as i32,
-            offset_height: eng.computed_offset_height(nid).round() as i32,
-            client_width: eng.computed_client_width(nid).round() as i32,
-            client_height: eng.computed_client_height(nid).round() as i32,
-        }
+        (
+            ElementLayoutMetrics {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+                offset_width: eng.computed_offset_width(nid).round() as i32,
+                offset_height: eng.computed_offset_height(nid).round() as i32,
+                client_width: eng.computed_client_width(nid).round() as i32,
+                client_height: eng.computed_client_height(nid).round() as i32,
+            },
+            eng.has_layout_node(nid),
+        )
     })
-    .unwrap_or_default()
+    .unwrap_or_default();
+
+    if !has_layout {
+        return base;
+    }
+
+    resolve_svg_layout_metrics(scope, node_id, base).unwrap_or(base)
+}
+
+/// Return `true` iff `el` or any flat-tree ancestor (crossing `ShadowRoot.host`)
+/// has computed `position: fixed`.
+fn is_position_fixed(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) -> bool {
+    let global = scope.get_current_context().global(scope);
+    let Some(gcs) = get_prop(scope, global, "getComputedStyle")
+        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+    else {
+        return false;
+    };
+    let mut cur = Some(el);
+    for _ in 0..10_000 {
+        let Some(node) = cur else { break };
+        let is_fixed = {
+            v8::tc_scope!(let tc, scope);
+            gcs.call(tc, global.into(), &[node.into()])
+                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+                .and_then(|style| {
+                    let gpv = get_prop(tc, style, "getPropertyValue")
+                        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())?;
+                    let k = v8_str(tc, "position")?;
+                    gpv.call(tc, style.into(), &[k.into()])
+                        .and_then(|v| to_rust_string(tc, v))
+                })
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case("fixed"))
+        };
+        if is_fixed {
+            return true;
+        }
+        cur = get_prop(scope, node, "parentElement")
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            .or_else(|| {
+                let pn = get_prop(scope, node, "parentNode")
+                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())?;
+                get_prop(scope, pn, "host").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            });
+    }
+    false
+}
+
+fn doc_scroll_max(scope: &v8::PinScope, vw: f64, vh: f64, m: ElementLayoutMetrics) -> (f64, f64) {
+    let (html_id, body_id) = with_dom(scope, |dom| {
+        let html = dom.child_elements(NodeId::DOCUMENT).into_iter().next();
+        let body = html.and_then(|h| {
+            dom.child_elements(h).into_iter().find(|&c| {
+                dom.get(c)
+                    .and_then(|n| n.as_element())
+                    .is_some_and(|e| e.name.local.eq_ignore_ascii_case("body"))
+            })
+        });
+        (html, body)
+    })
+    .unwrap_or((None, None));
+    let (doc_w, doc_h) = with_computed_layout_for_node(scope, NodeId::DOCUMENT.to_raw(), |eng| {
+        let mut w = vw;
+        let mut h = vh;
+        for id in [html_id, body_id].into_iter().flatten() {
+            let r = eng.computed_bounding_rect(id);
+            w = w.max(r.x + r.width);
+            h = h.max(r.y + r.height);
+        }
+        (w.max(m.x + m.width), h.max(m.y + m.height))
+    })
+    .unwrap_or((vw.max(m.x + m.width), vh.max(m.y + m.height)));
+    ((doc_w - vw).max(0.0), (doc_h - vh).max(0.0))
+}
+
+fn viewport_adjusted_rect(
+    scope: &mut v8::PinScope,
+    el: v8::Local<v8::Object>,
+    node_id: u32,
+) -> (f64, f64, f64, f64) {
+    let m = compute_element_rect_and_offsets(scope, node_id);
+    if m.width <= 0.0 && m.height <= 0.0 {
+        return (m.x, m.y, m.width, m.height);
+    }
+    let (sx, sy) = get_scroll_xy(scope);
+    if (sx != 0.0 || sy != 0.0) && !is_position_fixed(scope, el) {
+        let is_main_doc = with_dom(scope, |dom| {
+            root_document_id(dom, NodeId::from_raw(node_id)) == Some(NodeId::DOCUMENT)
+        })
+        .unwrap_or(true);
+        if is_main_doc {
+            return (m.x - sx, m.y - sy, m.width, m.height);
+        }
+    }
+    (m.x, m.y, m.width, m.height)
 }
 
 fn is_document_element(scope: &v8::PinScope, node_id: u32) -> bool {
@@ -159,10 +259,11 @@ pub(super) fn el_get_bounding_client_rect<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let m = try_node_id(scope, args.this().into())
-        .map(|nid| compute_element_rect_and_offsets(scope, nid))
-        .unwrap_or_default();
-    if let Some(rect) = new_dom_rect(scope, m.x, m.y, m.width, m.height) {
+    let this = args.this();
+    let (x, y, w, h) = try_node_id(scope, this.into())
+        .map(|nid| viewport_adjusted_rect(scope, this, nid))
+        .unwrap_or((0.0, 0.0, 0.0, 0.0));
+    if let Some(rect) = new_dom_rect(scope, x, y, w, h) {
         rv.set(rect.into());
     }
 }
@@ -172,11 +273,12 @@ pub(super) fn el_get_client_rects<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let m = try_node_id(scope, args.this().into())
-        .map(|nid| compute_element_rect_and_offsets(scope, nid))
-        .unwrap_or_default();
+    let this = args.this();
+    let (x, y, w, h) = try_node_id(scope, this.into())
+        .map(|nid| viewport_adjusted_rect(scope, this, nid))
+        .unwrap_or((0.0, 0.0, 0.0, 0.0));
     let mut rects = Vec::new();
-    if let Some(r) = new_dom_rect(scope, m.x, m.y, m.width, m.height) {
+    if let Some(r) = new_dom_rect(scope, x, y, w, h) {
         rects.push(r);
     }
     if let Some(list) = new_dom_rect_list(scope, &rects) {
@@ -367,11 +469,73 @@ pub(super) fn el_scroll_by<'s>(
 }
 
 pub(super) fn el_scroll_into_view<'s>(
-    _scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    // Spec no-op when there is no scrollable viewport ancestor.
+    let this = args.this();
+    let Some(nid) = try_node_id(scope, this.into()) else {
+        return;
+    };
+    // Same-origin iframes share the outer V8 context; never scroll the outer
+    // window on behalf of an element belonging to a child document.
+    let is_main_doc = with_dom(scope, |dom| {
+        root_document_id(dom, NodeId::from_raw(nid)) == Some(NodeId::DOCUMENT)
+    })
+    .unwrap_or(false);
+    if !is_main_doc || is_position_fixed(scope, this) {
+        return;
+    }
+    let m = compute_element_rect_and_offsets(scope, nid);
+    if m.width <= 0.0 && m.height <= 0.0 {
+        return;
+    }
+    let vw = window_inner_dim(scope, "innerWidth", 1440) as f64;
+    let vh = window_inner_dim(scope, "innerHeight", 789) as f64;
+    let (max_x, max_y) = doc_scroll_max(scope, vw, vh, m);
+    let (sx, sy) = get_scroll_xy(scope);
+
+    // Parse optional `alignToTop: boolean` or `{ block: "start"|"center"|"end"|"nearest" }`.
+    let mut block = "start".to_string();
+    if args.length() >= 1 {
+        let arg = args.get(0);
+        if arg.is_boolean() {
+            if !arg.boolean_value(scope) {
+                block = "end".to_string();
+            }
+        } else if let Ok(obj) = v8::Local::<v8::Object>::try_from(arg)
+            && let Some(b) = get_prop(scope, obj, "block").and_then(|v| to_rust_string(scope, v))
+        {
+            block = b.to_ascii_lowercase();
+        }
+    }
+
+    let raw_next_y = if m.y < sy || m.y + m.height > sy + vh {
+        match block.as_str() {
+            "center" => m.y + m.height * 0.5 - vh * 0.5,
+            "end" => m.y + m.height - vh,
+            "nearest" => {
+                if m.y < sy {
+                    m.y
+                } else {
+                    m.y + m.height - vh
+                }
+            }
+            _ => m.y,
+        }
+    } else {
+        sy
+    };
+    let raw_next_x = if m.x < sx || m.x + m.width > sx + vw {
+        m.x
+    } else {
+        sx
+    };
+    let next_x = raw_next_x.clamp(0.0, max_x);
+    let next_y = raw_next_y.clamp(0.0, max_y);
+    if (next_x - sx).abs() > 0.01 || (next_y - sy).abs() > 0.01 {
+        set_scroll_xy(scope, next_x, next_y);
+    }
 }
 
 pub(super) fn el_check_visibility<'s>(
