@@ -270,3 +270,267 @@ async fn native_humanize_tap_trusted_events_focusin_and_reset_buffer() {
         .unwrap();
     assert_eq!(warm_ok, "ok");
 }
+
+async fn spawn_http_html(body: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        for _ in 0..8 {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+    (format!("http://127.0.0.1:{}/", addr.port()), handle)
+}
+
+/// Normal non-challenge pages (cold `navigate` + `wait_for_spa` AND warm
+/// `navigate_warm`) must emit ZERO spurious ambient `mousemove`/`pointermove`/
+/// `wheel`/`scrollBy` events during load, while explicit `click()` afterward
+/// still emits trusted Σ-Λ pointer trajectories with 1:1 `document`/`window`
+/// delivery (no duplicate `document` dispatch).
+#[tokio::test]
+async fn normal_navigation_and_spa_wait_emit_zero_spurious_ambient_mouse_events() {
+    const NORMAL_HTML: &str = r#"<!doctype html><html><head><title>Normal SPA</title></head>
+<body style="height:2400px;margin:0">
+<div id="root"></div>
+<script>
+  window.__counts = { docMm: 0, winMm: 0, docPm: 0, winPm: 0, wheel: 0, untrusted: 0, docTargetMm: 0 };
+  document.addEventListener('mousemove', e => {
+    window.__counts.docMm++;
+    if (e.isTrusted !== true) window.__counts.untrusted++;
+    if (e.target === document) window.__counts.docTargetMm++;
+  });
+  window.addEventListener('mousemove', e => {
+    window.__counts.winMm++;
+    if (e.isTrusted !== true) window.__counts.untrusted++;
+  });
+  document.addEventListener('pointermove', e => {
+    window.__counts.docPm++;
+    if (e.isTrusted !== true) window.__counts.untrusted++;
+  });
+  window.addEventListener('pointermove', e => {
+    window.__counts.winPm++;
+    if (e.isTrusted !== true) window.__counts.untrusted++;
+  });
+  window.addEventListener('wheel', () => { window.__counts.wheel++; }, { passive: true });
+  setTimeout(() => {
+    const btn = document.createElement('button');
+    btn.id = 'hydrated';
+    btn.style.cssText = 'width:120px;height:36px;display:block';
+    btn.textContent = 'Ready';
+    document.getElementById('root').appendChild(btn);
+  }, 280);
+</script>
+</body></html>"#;
+
+    let (url, server) = spawn_http_html(NORMAL_HTML).await;
+    let profile = chrome_148_macos();
+    let client = chromia::net::HttpClient::new_isolated(&profile, None).unwrap();
+    let wait_opts = chromia::SpaWaitOptions {
+        wait_for_selector: Some("#hydrated".to_string()),
+        ..Default::default()
+    };
+
+    let mut page = Box::pin(Page::navigate_with_client_state_budget_and_wait(
+        &url,
+        profile,
+        client,
+        None,
+        1,
+        Some(std::time::Duration::from_secs(10)),
+        Some(&wait_opts),
+    ))
+    .await
+    .expect("normal SPA navigate");
+
+    let snap: serde_json::Value = serde_json::from_str(
+        &page
+            .evaluate("JSON.stringify({ c: window.__counts, sy: window.scrollY })")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        snap["c"]["docMm"], 0,
+        "cold nav fired spurious mousemove: {snap}"
+    );
+    assert_eq!(
+        snap["c"]["winMm"], 0,
+        "cold nav fired spurious win mousemove: {snap}"
+    );
+    assert_eq!(
+        snap["c"]["docPm"], 0,
+        "cold nav fired spurious pointermove: {snap}"
+    );
+    assert_eq!(
+        snap["c"]["winPm"], 0,
+        "cold nav fired spurious win pointermove: {snap}"
+    );
+    assert_eq!(
+        snap["c"]["wheel"], 0,
+        "cold nav fired spurious wheel: {snap}"
+    );
+    assert_eq!(snap["sy"], 0, "cold nav drifted window.scrollY: {snap}");
+
+    // Explicit humanized click still delivers trusted Σ-Λ mouse/pointer moves
+    // with exact 1:1 document vs window counts (zero duplicate document delivery).
+    let click_res = page
+        .click(&chromia::ClickOptions::new("#hydrated"))
+        .await
+        .expect("humanized click");
+    assert!(click_res.clicked && click_res.trajectory_points > 1);
+    let after_click: serde_json::Value =
+        serde_json::from_str(&page.evaluate("JSON.stringify(window.__counts)").unwrap()).unwrap();
+    let doc_mm = after_click["docMm"].as_u64().unwrap();
+    let win_mm = after_click["winMm"].as_u64().unwrap();
+    let doc_pm = after_click["docPm"].as_u64().unwrap();
+    let win_pm = after_click["winPm"].as_u64().unwrap();
+    assert!(
+        doc_mm >= 2 && doc_pm >= 2,
+        "expected humanized click moves: {after_click}"
+    );
+    assert_eq!(
+        doc_mm, win_mm,
+        "document must not receive duplicate mousemove: {after_click}"
+    );
+    assert_eq!(
+        doc_pm, win_pm,
+        "document must not receive duplicate pointermove: {after_click}"
+    );
+    assert_eq!(
+        after_click["docTargetMm"], 0,
+        "mousemove target must bubble from DOM, not document: {after_click}"
+    );
+    assert_eq!(
+        after_click["untrusted"], 0,
+        "all moves must be trusted: {after_click}"
+    );
+
+    // Warm navigation to a normal page also emits zero spurious ambient events.
+    page.navigate_warm(&url).await.expect("warm navigate");
+    let warm_snap: serde_json::Value = serde_json::from_str(
+        &page
+            .evaluate("JSON.stringify({ c: window.__counts, sy: window.scrollY })")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        warm_snap["c"]["docMm"], 0,
+        "warm nav fired spurious mousemove: {warm_snap}"
+    );
+    assert_eq!(
+        warm_snap["c"]["docPm"], 0,
+        "warm nav fired spurious pointermove: {warm_snap}"
+    );
+    assert_eq!(
+        warm_snap["c"]["wheel"], 0,
+        "warm nav fired spurious wheel: {warm_snap}"
+    );
+    assert_eq!(warm_snap["sy"], 0, "warm nav drifted scrollY: {warm_snap}");
+
+    server.abort();
+}
+
+/// Anti-bot challenge documents (`doc_is_challenge == true` ->
+/// `keep_long_timers_refed == true`) must still automatically activate ambient
+/// Sigma-Lognormal mouse/pointer telemetry at realistic frame-coalesced cadence
+/// (<= 60 Hz) with exact 1:1 `document`/`window` delivery.
+#[tokio::test]
+async fn challenge_navigation_activates_rate_limited_ambient_humanize() {
+    const CHALLENGE_HTML: &str = r#"<!doctype html><html><head><title>Just a moment...</title></head>
+<body>
+<div id="challenge-stage">_cf_chl_opt</div>
+<script>
+  window.__chl = { docMm: 0, winMm: 0, docPm: 0, winPm: 0, focus: 0, vis: 0, untrusted: 0, done: false };
+  document.addEventListener('mousemove', e => {
+    window.__chl.docMm++;
+    if (e.isTrusted !== true) window.__chl.untrusted++;
+  });
+  window.addEventListener('mousemove', e => {
+    window.__chl.winMm++;
+    if (e.isTrusted !== true) window.__chl.untrusted++;
+  });
+  document.addEventListener('pointermove', e => {
+    window.__chl.docPm++;
+    if (e.isTrusted !== true) window.__chl.untrusted++;
+  });
+  window.addEventListener('pointermove', e => {
+    window.__chl.winPm++;
+    if (e.isTrusted !== true) window.__chl.untrusted++;
+  });
+  window.addEventListener('focus', () => { window.__chl.focus++; });
+  document.addEventListener('visibilitychange', () => { window.__chl.vis++; });
+  // Challenge wait window (~850ms) kept ref'd by doc_is_challenge, then resolves
+  // via reload just like a real managed challenge completing iteration 0.
+  setTimeout(() => { window.__chl.done = true; location.reload(); }, 850);
+</script>
+</body></html>"#;
+
+    let (url, server) = spawn_http_html(CHALLENGE_HTML).await;
+    let profile = chrome_148_macos();
+    let client = chromia::net::HttpClient::new_isolated(&profile, None).unwrap();
+    let mut page = Box::pin(Page::navigate_with_client_state_and_budget(
+        &url,
+        profile,
+        client,
+        None,
+        1,
+        Some(std::time::Duration::from_secs(6)),
+    ))
+    .await
+    .expect("challenge navigate");
+
+    let snap: serde_json::Value =
+        serde_json::from_str(&page.evaluate("JSON.stringify(window.__chl)").unwrap()).unwrap();
+    let doc_mm = snap["docMm"].as_u64().unwrap();
+    let win_mm = snap["winMm"].as_u64().unwrap();
+    let doc_pm = snap["docPm"].as_u64().unwrap();
+    let win_pm = snap["winPm"].as_u64().unwrap();
+
+    assert_eq!(snap["done"], true, "challenge timer must complete: {snap}");
+    assert_eq!(
+        snap["untrusted"], 0,
+        "all challenge telemetry must be trusted: {snap}"
+    );
+    assert!(
+        doc_mm >= 5,
+        "challenge page must receive ambient mousemove: {snap}"
+    );
+    assert!(
+        doc_pm >= 5,
+        "challenge page must receive ambient pointermove: {snap}"
+    );
+    assert!(
+        snap["focus"].as_u64().unwrap() >= 1,
+        "challenge page must receive focus: {snap}"
+    );
+    assert!(
+        snap["vis"].as_u64().unwrap() >= 1,
+        "challenge page must receive visibilitychange: {snap}"
+    );
+    assert_eq!(
+        doc_mm, win_mm,
+        "1:1 document/window mousemove delivery: {snap}"
+    );
+    assert_eq!(
+        doc_pm, win_pm,
+        "1:1 document/window pointermove delivery: {snap}"
+    );
+    // ~850ms window @ <= 60 Hz frame-coalesced cadence must stay well below old 300Hz storm.
+    assert!(
+        doc_mm <= 65,
+        "challenge ambient mousemove exceeded realistic <=60Hz cadence: {snap}"
+    );
+
+    server.abort();
+}

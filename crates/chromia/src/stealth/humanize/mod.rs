@@ -23,6 +23,7 @@ mod actions_dom;
 pub(crate) mod actions_keys;
 pub(crate) mod events;
 
+use crate::js_runtime::internal_state;
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
 };
@@ -37,9 +38,32 @@ use events::{
 };
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
+use std::collections::VecDeque;
 
 const PRIV_FOCUSIN_BOUND: &str = "__chromia_humanize_focusin_bound__";
 const PRIV_ELEMENT_TYPED: &str = "__chromia_humanize_typed__";
+/// Sample stride over raw 8 ms (125 Hz) Sigma-Lognormal trajectories (3 × 8 ms
+/// = 24 ms ≈ 42 Hz), matching realistic display-frame coalescing while ensuring
+/// every intra-stroke step stays strictly under 25 ms even on long strokes.
+const AMBIENT_SAMPLE_STRIDE: usize = 3;
+/// Delay (ms) before the single unref'd navigation probe checks whether the
+/// document flipped into challenge mode (`keep_long_timers_refed`).
+const CHALLENGE_PROBE_DELAY_MS: f64 = 60.0;
+/// Idle pause (ms) after scrolls before starting the next ambient cycle.
+const AMBIENT_CYCLE_PAUSE_MS: u64 = 2_000;
+
+#[derive(Clone, Copy)]
+enum AmbientStepKind {
+    Move { px: f64, py: f64, mx: i32, my: i32 },
+    Scroll { dy: f64 },
+    NextCycle,
+}
+
+#[derive(Clone, Copy)]
+struct AmbientStep {
+    delay_ms: u64,
+    kind: AmbientStepKind,
+}
 
 /// Pure-POD per-isolate humanizer state stored in [`WebIdlStore`] (zero `v8::Global`).
 pub(super) struct HumanizeState {
@@ -49,6 +73,7 @@ pub(super) struct HumanizeState {
     pub(super) hovered_node_id: Option<u32>,
     pub(super) hovered_chain: Vec<u32>,
     pub(super) generation: u64,
+    ambient_queue: VecDeque<AmbientStep>,
 }
 
 impl HumanizeState {
@@ -64,6 +89,7 @@ impl HumanizeState {
             hovered_node_id: None,
             hovered_chain: Vec::new(),
             generation: 0,
+            ambient_queue: VecDeque::new(),
         }
     }
 
@@ -100,67 +126,62 @@ fn extract_generation(scope: &v8::PinScope, val: v8::Local<v8::Value>) -> Option
     Some(n as u64)
 }
 
-fn move_tick_cb<'s>(
+fn schedule_next_ambient_step(scope: &mut v8::PinScope, generation: u64) {
+    let next_delay = WebIdlStore::try_clone_module_rc::<HumanizeState>(scope).and_then(|rc| {
+        let st = rc.borrow();
+        (st.generation == generation)
+            .then(|| st.ambient_queue.front().map(|s| s.delay_ms))
+            .flatten()
+    });
+    let Some(delay_ms) = next_delay else {
+        return;
+    };
+    let gen_v = v8::Number::new(scope, generation as f64);
+    if let Some(cb) = v8::Function::builder(ambient_step_cb)
+        .data(gen_v.into())
+        .length(0)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)
+    {
+        schedule_bg_timeout(scope, cb, delay_ms as f64);
+    }
+}
+
+fn ambient_step_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Ok(payload) = v8::Local::<v8::Array>::try_from(args.data()) else {
+    let Some(generation) = extract_generation(scope, args.data()) else {
         return;
     };
-    let Some(generation) = payload
-        .get_index(scope, 0)
-        .and_then(|v| extract_generation(scope, v))
-    else {
+    let step = WebIdlStore::try_clone_module_rc::<HumanizeState>(scope).and_then(|rc| {
+        let mut st = rc.borrow_mut();
+        if st.generation != generation {
+            return None;
+        }
+        st.ambient_queue.pop_front()
+    });
+    let Some(step) = step else {
         return;
     };
-    if generation != current_generation(scope) {
-        return;
+    match step.kind {
+        AmbientStepKind::Move { px, py, mx, my } => {
+            fire_move_pair(scope, px, py, mx, my, true);
+            sync_last_pos(scope, px, py);
+        }
+        AmbientStepKind::Scroll { dy } => {
+            fire_scroll_step(scope, dy);
+        }
+        AmbientStepKind::NextCycle => {
+            run_cycle(scope, generation);
+            return;
+        }
     }
-    let px = payload
-        .get_index(scope, 1)
-        .and_then(|v| v.number_value(scope))
-        .unwrap_or(0.0);
-    let py = payload
-        .get_index(scope, 2)
-        .and_then(|v| v.number_value(scope))
-        .unwrap_or(0.0);
-    let mx = payload
-        .get_index(scope, 3)
-        .and_then(|v| v.int32_value(scope))
-        .unwrap_or(0);
-    let my = payload
-        .get_index(scope, 4)
-        .and_then(|v| v.int32_value(scope))
-        .unwrap_or(0);
-    fire_move_pair(scope, px, py, mx, my, true);
+    schedule_next_ambient_step(scope, generation);
 }
 
-fn scroll_tick_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(payload) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    let Some(generation) = payload
-        .get_index(scope, 0)
-        .and_then(|v| extract_generation(scope, v))
-    else {
-        return;
-    };
-    if generation != current_generation(scope) {
-        return;
-    }
-    let dy = payload
-        .get_index(scope, 1)
-        .and_then(|v| v.number_value(scope))
-        .unwrap_or(0.0);
-    fire_scroll_step(scope, dy);
-}
-
-fn cycle_tick_cb<'s>(
+fn challenge_probe_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
@@ -170,6 +191,17 @@ fn cycle_tick_cb<'s>(
     };
     if generation != current_generation(scope) {
         return;
+    }
+    // Normal non-challenge pages do not emit synthetic ambient mouse/scroll
+    // events during navigation or SPA hydration; only anti-bot challenge pages
+    // (`keep_long_timers_refed`) activate the background Sigma-Lognormal cycle.
+    if !internal_state::keep_long_timers_refed(scope) {
+        return;
+    }
+    if let Some((lx, ly)) =
+        WebIdlStore::try_clone_module_rc::<HumanizeState>(scope).and_then(|rc| rc.borrow().last_pos)
+    {
+        fire_move_pair(scope, lx, ly, 1, 0, false);
     }
     run_cycle(scope, generation);
 }
@@ -287,7 +319,7 @@ fn focusin_listener_cb<'s>(
     }
 }
 
-fn seed_historical_coords(scope: &mut v8::PinScope) {
+fn seed_historical_coords(scope: &mut v8::PinScope, emit_dom_pair: bool) {
     let (vw, vh) = viewport_size(scope);
     let Some(rc) = WebIdlStore::try_clone_module_rc::<HumanizeState>(scope) else {
         return;
@@ -326,7 +358,9 @@ fn seed_historical_coords(scope: &mut v8::PinScope) {
         i += stride;
     }
 
-    fire_move_pair(scope, last_x, last_y, 1, 0, false);
+    if emit_dom_pair {
+        fire_move_pair(scope, last_x, last_y, 1, 0, false);
+    }
     sync_last_pos(scope, last_x, last_y);
 }
 
@@ -347,14 +381,20 @@ fn run_cycle(scope: &mut v8::PinScope, generation: u64) {
         return;
     };
 
-    // Precompute all strokes & scroll steps in pure Rust with zero borrows held across V8.
-    let (moves, scrolls, final_pos) = {
+    // Plan frame-coalesced (~30–60 Hz) strokes & scroll steps in pure Rust and
+    // store relative step delays in `HumanizeState::ambient_queue` so at most
+    // ONE unref'd timer is ever live (zero upfront timer storms or post-jank
+    // catch-up floods).
+    {
         let mut st = rc.borrow_mut();
+        if st.generation != generation {
+            return;
+        }
         let mut from = st.last_pos.unwrap_or((vw * 0.5, vh * 0.45));
         let n_anchors = if st.next_unit() < 0.5 { 2 } else { 3 };
-        let mut mouse_t = 40.0 + st.next_unit() * 40.0;
+        let mut lead_delay_ms = (40.0 + st.next_unit() * 40.0).round() as u64;
         let mut prev: Option<(f64, f64)> = None;
-        let mut move_plan: Vec<(f64, f64, i32, i32, f64)> = Vec::new();
+        let mut steps = VecDeque::with_capacity(n_anchors * 48 + 4);
 
         for _ in 0..n_anchors {
             let to_x = 60.0 + st.next_unit() * (vw - 120.0);
@@ -367,82 +407,54 @@ fn run_cycle(scope: &mut v8::PinScope, generation: u64) {
                 tw,
                 &profile,
             );
-            let base = mouse_t;
-            let mut stroke_end = 700.0_f64;
-            for p in &traj {
+            let mut prev_t_ms = 0.0_f64;
+            let mut first_in_stroke = true;
+            for (idx, p) in traj.iter().enumerate() {
+                let is_last = idx + 1 == traj.len();
+                if idx % AMBIENT_SAMPLE_STRIDE != 0 && !is_last {
+                    continue;
+                }
                 let px = p.x as f64;
                 let py = p.y as f64;
                 let (mx, my) = prev
                     .map(|(ox, oy)| ((px - ox).round() as i32, (py - oy).round() as i32))
                     .unwrap_or((0, 0));
-                let at = base + (p.t_ms as f64).round();
-                move_plan.push((px, py, mx, my, at));
+                let cur_t_ms = p.t_ms as f64;
+                let delay_ms = if first_in_stroke {
+                    first_in_stroke = false;
+                    lead_delay_ms
+                } else {
+                    (cur_t_ms - prev_t_ms).round().max(16.0) as u64
+                };
+                steps.push_back(AmbientStep {
+                    delay_ms,
+                    kind: AmbientStepKind::Move { px, py, mx, my },
+                });
                 prev = Some((px, py));
-                stroke_end = p.t_ms as f64;
+                prev_t_ms = cur_t_ms;
             }
-            mouse_t = base + stroke_end.round() + (50.0 + st.next_unit() * 120.0);
+            // Realistic human visual-fixation dwell (180–340 ms) between strokes.
+            lead_delay_ms = (180.0 + st.next_unit() * 160.0).round() as u64;
             from = (to_x, to_y);
         }
 
-        let mut sc_t = mouse_t + 100.0;
-        let mut scroll_plan = Vec::with_capacity(2);
         for (base_dy, span_dy) in [(80.0, 40.0), (60.0, 30.0)] {
             let dy = base_dy + st.next_unit() * span_dy;
-            scroll_plan.push((dy, sc_t));
-            sc_t += 100.0 + st.next_unit() * 100.0;
+            let delay_ms = (120.0 + st.next_unit() * 100.0).round() as u64;
+            steps.push_back(AmbientStep {
+                delay_ms,
+                kind: AmbientStepKind::Scroll { dy },
+            });
         }
-        (move_plan, scroll_plan, from)
-    };
 
-    sync_last_pos(scope, final_pos.0, final_pos.1);
-
-    for (px, py, mx, my, at_ms) in moves {
-        let payload = v8::Array::new(scope, 5);
-        let v0 = v8::Number::new(scope, generation as f64);
-        let v1 = v8::Number::new(scope, px);
-        let v2 = v8::Number::new(scope, py);
-        let v3 = v8::Integer::new(scope, mx);
-        let v4 = v8::Integer::new(scope, my);
-        let _ = payload.set_index(scope, 0, v0.into());
-        let _ = payload.set_index(scope, 1, v1.into());
-        let _ = payload.set_index(scope, 2, v2.into());
-        let _ = payload.set_index(scope, 3, v3.into());
-        let _ = payload.set_index(scope, 4, v4.into());
-        if let Some(cb) = v8::Function::builder(move_tick_cb)
-            .data(payload.into())
-            .length(0)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope)
-        {
-            schedule_bg_timeout(scope, cb, at_ms);
-        }
+        steps.push_back(AmbientStep {
+            delay_ms: AMBIENT_CYCLE_PAUSE_MS,
+            kind: AmbientStepKind::NextCycle,
+        });
+        st.ambient_queue = steps;
     }
 
-    for (dy, at_ms) in scrolls {
-        let payload = v8::Array::new(scope, 2);
-        let v0 = v8::Number::new(scope, generation as f64);
-        let v1 = v8::Number::new(scope, dy);
-        let _ = payload.set_index(scope, 0, v0.into());
-        let _ = payload.set_index(scope, 1, v1.into());
-        if let Some(cb) = v8::Function::builder(scroll_tick_cb)
-            .data(payload.into())
-            .length(0)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope)
-        {
-            schedule_bg_timeout(scope, cb, at_ms);
-        }
-    }
-
-    let gen_v = v8::Number::new(scope, generation as f64);
-    if let Some(cycle_cb) = v8::Function::builder(cycle_tick_cb)
-        .data(gen_v.into())
-        .length(0)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    {
-        schedule_bg_timeout(scope, cycle_cb, 4000.0);
-    }
+    schedule_next_ambient_step(scope, generation);
 }
 
 fn bind_focusin_listener(scope: &mut v8::PinScope, doc: v8::Local<v8::Object>) {
@@ -471,16 +483,8 @@ fn bind_focusin_listener(scope: &mut v8::PinScope, doc: v8::Local<v8::Object>) {
     set_private(tc, doc, PRIV_FOCUSIN_BOUND, yes.into());
 }
 
-/// Install the native behavioral input humanizer on the current Window context.
-///
-/// Seeds the non-enumerable `globalThis.__bo_input_events` tap synchronously,
-/// binds the single-shot `focusin` keystroke burst listener on `document`,
-/// dispatches an initial trusted `mousemove`+`pointermove` pair, and launches
-/// the unref'd background Sigma-Lognormal mouse + wheel/scroll cycle.
-pub fn install(scope: &mut v8::PinScope) {
-    let Some((doc, _body)) = get_doc_and_body(scope) else {
-        return;
-    };
+fn init_humanize_base(scope: &mut v8::PinScope) -> Option<u64> {
+    let (doc, _body) = get_doc_and_body(scope)?;
     let global = scope.get_current_context().global(scope);
     if let Some(k) = v8_str(scope, "__bo_mark_trusted") {
         let _ = global.delete(scope, k.into());
@@ -492,24 +496,72 @@ pub fn install(scope: &mut v8::PinScope) {
             let mut st = rc.borrow_mut();
             st.generation = st.generation.wrapping_add(1);
             st.t0_ms = now;
+            st.ambient_queue.clear();
             st.generation
         })
         .unwrap_or(1);
 
     let _ = get_or_create_tap(scope);
     bind_focusin_listener(scope, doc);
-    seed_historical_coords(scope);
+    Some(generation)
+}
+
+/// Passive navigation-time humanizer setup used during initial page load.
+///
+/// Seeds the private historical `__bo_input_events` tap + `last_pos` and binds
+/// the `focusin` keystroke listener synchronously with **zero** DOM
+/// `mousemove`/`pointermove`/`wheel` dispatches, then schedules a single
+/// lightweight unref'd probe that starts the ~60 Hz Sigma-Lognormal ambient
+/// cycle **only** if the page enters anti-bot challenge mode
+/// (`keep_long_timers_refed`).
+pub(crate) fn install_for_navigation(scope: &mut v8::PinScope) {
+    let Some(generation) = init_humanize_base(scope) else {
+        return;
+    };
+    seed_historical_coords(scope, false);
+    let gen_v = v8::Number::new(scope, generation as f64);
+    if let Some(cb) = v8::Function::builder(challenge_probe_cb)
+        .data(gen_v.into())
+        .length(0)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)
+    {
+        schedule_bg_timeout(scope, cb, CHALLENGE_PROBE_DELAY_MS);
+    }
+}
+
+/// Install the native behavioral input humanizer on the current Window context.
+///
+/// When called while a normal document is still loading (`readyState ===
+/// "loading"` and not in anti-bot challenge mode — e.g. warm navigation),
+/// delegates to `install_for_navigation` so initial page load never suffers
+/// spurious ambient mouse/scroll bursts. On loaded documents (explicit
+/// `Page::install_humanize` / `humanize::install`) or challenge documents,
+/// dispatches an initial trusted `mousemove`+`pointermove` pair and starts the
+/// single-chained ~60 Hz Sigma-Lognormal background cycle immediately.
+pub fn install(scope: &mut v8::PinScope) {
+    if internal_state::document_ready_state(scope) == "loading"
+        && !internal_state::keep_long_timers_refed(scope)
+    {
+        install_for_navigation(scope);
+        return;
+    }
+    let Some(generation) = init_humanize_base(scope) else {
+        return;
+    };
+    seed_historical_coords(scope, true);
     run_cycle(scope, generation);
 }
 
-/// Quiesce pending ambient background humanizer timers (`move_tick_cb`,
-/// `scroll_tick_cb`, `cycle_tick_cb`, `key_tick_cb`) by advancing the
-/// monotonic cycle generation in O(1), while preserving `last_pos`, `t0_ms`,
-/// the recorded behavioral tap, and the `focusin` binding.
+/// Quiesce pending ambient background humanizer timers (`ambient_step_cb`,
+/// `challenge_probe_cb`, `key_tick_cb`) by advancing the monotonic cycle
+/// generation and clearing the queued steps in O(1), while preserving
+/// `last_pos`, `t0_ms`, the recorded behavioral tap, and the `focusin` binding.
 pub(crate) fn pause_ambient_cycle(scope: &mut v8::PinScope) {
     if let Some(rc) = WebIdlStore::try_clone_module_rc::<HumanizeState>(scope) {
         let mut st = rc.borrow_mut();
         st.generation = st.generation.wrapping_add(1);
+        st.ambient_queue.clear();
     }
 }
 
@@ -526,6 +578,7 @@ pub fn reset_buffer(scope: &mut v8::PinScope) {
         st.last_pos = None;
         st.hovered_node_id = None;
         st.hovered_chain.clear();
+        st.ambient_queue.clear();
     }
 
     let global = scope.get_current_context().global(scope);

@@ -10,19 +10,69 @@ pub enum StylesheetEntry {
     External(String),
 }
 
+/// Parser-discovered `<link>` resource hints (`preconnect`, `modulepreload`,
+/// `preload`) collected alongside stylesheets during initial HTML parsing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResourceHints {
+    /// `<link rel="preconnect" href="...">` origins/URLs in document order.
+    pub preconnects: Vec<String>,
+    /// `<link rel="modulepreload" href="...">` `(href, optional_nonce)` pairs.
+    pub modulepreloads: Vec<(String, Option<String>)>,
+    /// `<link rel="preload" as="script" href="...">` `(href, optional_nonce)` pairs.
+    pub script_preloads: Vec<(String, Option<String>)>,
+    /// `<link rel="preload" as="style" href="...">` `(href, optional_nonce)` pairs.
+    pub style_preloads: Vec<(String, Option<String>)>,
+}
+
+impl ResourceHints {
+    /// Returns `true` when no resource hints were discovered in the document.
+    pub fn is_empty(&self) -> bool {
+        self.preconnects.is_empty()
+            && self.modulepreloads.is_empty()
+            && self.script_preloads.is_empty()
+            && self.style_preloads.is_empty()
+    }
+}
+
 /// Find all stylesheets in the DOM: `<style>` blocks and `<link rel="stylesheet">` tags.
 /// Returns entries in document order. Mirrors the `script_runner::find_scripts` pattern.
 pub fn find_stylesheets(dom: &Dom) -> Vec<StylesheetEntry> {
     let mut entries = Vec::new();
-    collect_stylesheets(dom, NodeId::DOCUMENT, &mut entries);
+    collect_resources(dom, NodeId::DOCUMENT, &mut entries, None);
     entries
 }
 
-fn collect_stylesheets(dom: &Dom, node_id: NodeId, entries: &mut Vec<StylesheetEntry>) {
+/// Collect both stylesheets and `<link>` resource hints (`preconnect`,
+/// `modulepreload`, `preload` for `script`/`style`) in a single DOM traversal.
+pub fn collect_head_resources(dom: &Dom) -> (Vec<StylesheetEntry>, ResourceHints) {
+    let mut entries = Vec::new();
+    let mut hints = ResourceHints::default();
+    collect_resources(dom, NodeId::DOCUMENT, &mut entries, Some(&mut hints));
+    (entries, hints)
+}
+
+fn attr_ci<'a>(attrs: &'a [crate::dom::node::Attribute], name: &str) -> Option<&'a str> {
+    attrs
+        .iter()
+        .find(|a| a.name.local.eq_ignore_ascii_case(name))
+        .map(|a| a.value.as_str())
+}
+
+fn collect_resources(
+    dom: &Dom,
+    node_id: NodeId,
+    entries: &mut Vec<StylesheetEntry>,
+    mut hints: Option<&mut ResourceHints>,
+) {
     let children = dom.children(node_id);
     for child_id in children {
         if let Some(node) = dom.get(child_id) {
+            let mut is_template = false;
             if let NodeData::Element(elem) = &node.data {
+                if elem.name.local.eq_ignore_ascii_case("template") {
+                    is_template = true;
+                }
+
                 // <style> blocks
                 if elem.name.local.eq_ignore_ascii_case("style") {
                     let type_attr = elem
@@ -41,25 +91,54 @@ fn collect_stylesheets(dom: &Dom, node_id: NodeId, entries: &mut Vec<StylesheetE
                     }
                 }
 
-                // <link rel="stylesheet" href="...">
-                if elem.name.local.eq_ignore_ascii_case("link") {
-                    let is_stylesheet = elem.attrs.iter().any(|a| {
-                        a.name.local.eq_ignore_ascii_case("rel")
-                            && a.value.to_lowercase().contains("stylesheet")
-                    });
-                    if is_stylesheet
-                        && let Some(href) = elem
-                            .attrs
-                            .iter()
-                            .find(|a| a.name.local.eq_ignore_ascii_case("href"))
-                            .map(|a| a.value.clone())
-                        && !href.trim().is_empty()
-                    {
-                        entries.push(StylesheetEntry::External(href));
+                // <link ... href="...">
+                if elem.name.local.eq_ignore_ascii_case("link")
+                    && let Some(rel_raw) = attr_ci(&elem.attrs, "rel")
+                    && let Some(href_raw) = attr_ci(&elem.attrs, "href")
+                {
+                    let href = href_raw.trim();
+                    if !href.is_empty() {
+                        if rel_raw.to_ascii_lowercase().contains("stylesheet") {
+                            entries.push(StylesheetEntry::External(href_raw.to_string()));
+                        }
+                        if let Some(ref mut h) = hints {
+                            let nonce = attr_ci(&elem.attrs, "nonce")
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToString::to_string);
+                            let mut has_preconnect = false;
+                            let mut has_modulepreload = false;
+                            let mut has_preload = false;
+                            for tok in rel_raw.split_ascii_whitespace() {
+                                if tok.eq_ignore_ascii_case("preconnect") {
+                                    has_preconnect = true;
+                                } else if tok.eq_ignore_ascii_case("modulepreload") {
+                                    has_modulepreload = true;
+                                } else if tok.eq_ignore_ascii_case("preload") {
+                                    has_preload = true;
+                                }
+                            }
+                            if has_preconnect {
+                                h.preconnects.push(href.to_string());
+                            }
+                            if has_modulepreload {
+                                h.modulepreloads.push((href.to_string(), nonce.clone()));
+                            }
+                            if has_preload && let Some(as_raw) = attr_ci(&elem.attrs, "as") {
+                                let as_val = as_raw.trim();
+                                if as_val.eq_ignore_ascii_case("script") {
+                                    h.script_preloads.push((href.to_string(), nonce));
+                                } else if as_val.eq_ignore_ascii_case("style") {
+                                    h.style_preloads.push((href.to_string(), nonce));
+                                }
+                            }
+                        }
                     }
                 }
             }
-            collect_stylesheets(dom, child_id, entries);
+            if !is_template {
+                collect_resources(dom, child_id, entries, hints.as_deref_mut());
+            }
         }
     }
 }
@@ -135,5 +214,39 @@ mod tests {
         let resolved = resolve_inline_only(&entries);
         assert_eq!(resolved.len(), 1);
         assert!(resolved[0].contains("color: blue"));
+    }
+
+    #[test]
+    fn collects_preconnect_modulepreload_and_script_style_preloads() {
+        let dom = crate::html_parser::parse_html(
+            r#"<html><head>
+                <link rel="preconnect" href="https://api.example.com" crossorigin>
+                <link rel="dns-prefetch preconnect" href="https://cdn.example.com">
+                <link rel="modulepreload" href="/chunks/a.mjs" nonce="n1">
+                <link rel="preload" as="script" href="/bundles/main.js" nonce="n2">
+                <link rel="preload" as="style" href="/styles/theme.css">
+                <link rel="preload" as="image" href="/hero.png">
+                <link rel="stylesheet" href="/styles/base.css">
+                <template><link rel="modulepreload" href="/inert.mjs"></template>
+            </head><body></body></html>"#,
+        );
+        let (styles, hints) = collect_head_resources(&dom);
+        assert_eq!(styles.len(), 1);
+        assert_eq!(
+            hints.preconnects,
+            vec!["https://api.example.com", "https://cdn.example.com"]
+        );
+        assert_eq!(
+            hints.modulepreloads,
+            vec![("/chunks/a.mjs".to_string(), Some("n1".to_string()))]
+        );
+        assert_eq!(
+            hints.script_preloads,
+            vec![("/bundles/main.js".to_string(), Some("n2".to_string()))]
+        );
+        assert_eq!(
+            hints.style_preloads,
+            vec![("/styles/theme.css".to_string(), None)]
+        );
     }
 }

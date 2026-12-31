@@ -31,7 +31,9 @@ pub(crate) struct CachedNodeMeta {
     pub(crate) has_explicit_height: bool,
     pub(crate) has_non_direct_taffy_children: bool,
     pub(crate) has_escaped_out_of_flow_descendant: bool,
+    pub(crate) was_dom_empty: bool,
     pub(crate) direct_dom_children: Vec<NodeId>,
+    pub(crate) direct_element_children: Vec<NodeId>,
 }
 
 /// Intermediate post-order node metadata passed from `Visit` to `Finish`.
@@ -47,6 +49,34 @@ pub(crate) struct FinishMeta {
     pub(crate) has_explicit_height: bool,
     pub(crate) in_fixed_subtree: bool,
     pub(crate) scroll_clip_mask: u8,
+    pub(crate) was_dom_empty: bool,
+    pub(crate) direct_element_children: Vec<NodeId>,
+}
+
+impl FinishMeta {
+    fn non_element(
+        dom_parent: Option<NodeId>,
+        containing_block: NodeId,
+        ancestor_mask: AncestorMask,
+        in_fixed_subtree: bool,
+        was_dom_empty: bool,
+    ) -> Self {
+        Self {
+            dom_parent,
+            attach_parent: dom_parent,
+            containing_block,
+            position: Position::Static,
+            ancestor_mask,
+            self_mask: AncestorMask::EMPTY,
+            child_parent_cands: Vec::new(),
+            has_explicit_display: false,
+            has_explicit_height: false,
+            in_fixed_subtree,
+            scroll_clip_mask: 0,
+            was_dom_empty,
+            direct_element_children: Vec::new(),
+        }
+    }
 }
 
 /// Shared read-only context threaded through an incremental layout pass.
@@ -91,6 +121,33 @@ pub(crate) fn text_taffy_style(text: &str, ctx: &ResolveContext) -> taffy::Style
 #[inline]
 pub(crate) fn is_html_or_body(tag: &str) -> bool {
     tag.eq_ignore_ascii_case("html") || tag.eq_ignore_ascii_case("body")
+}
+
+/// Scan `node_id`'s direct DOM children once to collect all children, all
+/// direct element children (in DOM order, including `display: none` and
+/// non-rendered tags), and CSS `:empty` status.
+pub(crate) fn scan_dom_children_meta(
+    dom: &Dom,
+    node_id: NodeId,
+) -> (Vec<NodeId>, Vec<NodeId>, bool) {
+    let kids = dom.children(node_id);
+    let mut elems = Vec::new();
+    let mut is_empty = true;
+    for &c in &kids {
+        if let Some(cn) = dom.get(c) {
+            match &cn.data {
+                NodeData::Element(_) => {
+                    is_empty = false;
+                    elems.push(c);
+                }
+                NodeData::Text(t) if !t.is_empty() => {
+                    is_empty = false;
+                }
+                _ => {}
+            }
+        }
+    }
+    (kids, elems, is_empty)
 }
 
 impl LayoutEngine {
@@ -187,19 +244,13 @@ impl LayoutEngine {
                                 style: Box::new(style),
                                 is_leaf: false,
                                 truncate_parent_cands: trunc,
-                                meta: Box::new(FinishMeta {
+                                meta: Box::new(FinishMeta::non_element(
                                     dom_parent,
-                                    attach_parent: dom_parent,
                                     containing_block,
-                                    position: Position::Static,
                                     ancestor_mask,
-                                    self_mask: AncestorMask::EMPTY,
-                                    child_parent_cands: Vec::new(),
-                                    has_explicit_display: false,
-                                    has_explicit_height: false,
                                     in_fixed_subtree,
-                                    scroll_clip_mask: 0,
-                                }),
+                                    false,
+                                )),
                             });
                             for c in dom.children(node_id).into_iter().rev() {
                                 stack.push(Work::Visit {
@@ -272,6 +323,11 @@ impl LayoutEngine {
                             } else {
                                 Vec::new()
                             };
+                            let (kids, direct_element_children, was_dom_empty) = if has_children {
+                                scan_dom_children_meta(dom, node_id)
+                            } else {
+                                (Vec::new(), Vec::new(), true)
+                            };
                             stack.push(Work::Finish {
                                 node_id,
                                 style: Box::new(taffy_style),
@@ -289,11 +345,13 @@ impl LayoutEngine {
                                     has_explicit_height: resolved.has_explicit_height,
                                     in_fixed_subtree: is_fixed_subtree,
                                     scroll_clip_mask,
+                                    was_dom_empty,
+                                    direct_element_children,
                                 }),
                             });
                             if has_children {
                                 let child_mask = ancestor_mask.union(elem_mask);
-                                for c in dom.children(node_id).into_iter().rev() {
+                                for c in kids.into_iter().rev() {
                                     stack.push(Work::Visit {
                                         node_id: c,
                                         dom_parent: Some(node_id),
@@ -313,19 +371,13 @@ impl LayoutEngine {
                                 style: Box::new(text_taffy_style(text, ctx)),
                                 is_leaf: true,
                                 truncate_parent_cands: trunc,
-                                meta: Box::new(FinishMeta {
+                                meta: Box::new(FinishMeta::non_element(
                                     dom_parent,
-                                    attach_parent: dom_parent,
                                     containing_block,
-                                    position: Position::Static,
                                     ancestor_mask,
-                                    self_mask: AncestorMask::EMPTY,
-                                    child_parent_cands: Vec::new(),
-                                    has_explicit_display: false,
-                                    has_explicit_height: false,
                                     in_fixed_subtree,
-                                    scroll_clip_mask: 0,
-                                }),
+                                    true,
+                                )),
                             });
                         }
                         _ => {}
@@ -499,6 +551,11 @@ impl LayoutEngine {
                             };
                             let child_cand_len = (cand_buf.len() - child_cand_start) as u32;
                             let saved_cands = cand_buf[child_cand_start..].to_vec();
+                            let (kids, direct_element_children, was_dom_empty) = if has_children {
+                                scan_dom_children_meta(pass.dom, node_id)
+                            } else {
+                                (Vec::new(), Vec::new(), true)
+                            };
                             local_built.insert(node_id.to_raw());
                             stack.push(Work::Finish {
                                 node_id,
@@ -517,11 +574,13 @@ impl LayoutEngine {
                                     has_explicit_height: resolved.has_explicit_height,
                                     in_fixed_subtree: is_fix,
                                     scroll_clip_mask,
+                                    was_dom_empty,
+                                    direct_element_children,
                                 }),
                             });
                             if has_children {
                                 let child_mask = anc_mask.union(elem_mask);
-                                for c in pass.dom.children(node_id).into_iter().rev() {
+                                for c in kids.into_iter().rev() {
                                     stack.push(Work::Visit {
                                         node_id: c,
                                         dom_parent: node_id,
@@ -542,19 +601,13 @@ impl LayoutEngine {
                                 style: Box::new(text_taffy_style(text, pass.ctx)),
                                 is_leaf: true,
                                 truncate_parent_cands: trunc,
-                                meta: Box::new(FinishMeta {
-                                    dom_parent: Some(dp),
-                                    attach_parent: Some(dp),
-                                    containing_block: cb,
-                                    position: Position::Static,
-                                    ancestor_mask: anc_mask,
-                                    self_mask: AncestorMask::EMPTY,
-                                    child_parent_cands: Vec::new(),
-                                    has_explicit_display: false,
-                                    has_explicit_height: false,
-                                    in_fixed_subtree: in_fix,
-                                    scroll_clip_mask: 0,
-                                }),
+                                meta: Box::new(FinishMeta::non_element(
+                                    Some(dp),
+                                    cb,
+                                    anc_mask,
+                                    in_fix,
+                                    true,
+                                )),
                             });
                         }
                         _ => {}
@@ -660,7 +713,9 @@ impl LayoutEngine {
                 has_explicit_height: meta.has_explicit_height,
                 has_non_direct_taffy_children: non_direct_cb.contains(raw),
                 has_escaped_out_of_flow_descendant: has_escaped,
+                was_dom_empty: meta.was_dom_empty,
                 direct_dom_children: direct_kids,
+                direct_element_children: meta.direct_element_children,
             },
         );
     }
@@ -676,72 +731,6 @@ impl LayoutEngine {
         } else if tidx < self.scroll_clip_axes.len() {
             self.scroll_clip_axes[tidx] = 0;
         }
-    }
-
-    pub(crate) fn free_cached_subtree(&mut self, root_node: NodeId) {
-        let mut stack = vec![root_node];
-        let mut root_taffy = None;
-        while let Some(nid) = stack.pop() {
-            let raw = nid.to_raw() as usize;
-            if let Some(meta) = self.node_meta.get_mut(raw).and_then(Option::take) {
-                if root_taffy.is_none() {
-                    root_taffy = Some(meta.taffy_id);
-                }
-                if raw < self.dom_to_taffy.len() {
-                    self.dom_to_taffy[raw] = None;
-                }
-                self.fixed_subtree_nodes.remove(raw);
-                let tidx = usize::from(meta.taffy_id);
-                self.fixed_taffy_nodes.remove(tidx);
-                if tidx < self.scroll_clip_axes.len() {
-                    self.scroll_clip_axes[tidx] = 0;
-                }
-                stack.extend(meta.direct_dom_children);
-            }
-        }
-        if let Some(tid) = root_taffy {
-            self.tree.remove_subtree_slots(tid);
-        }
-    }
-
-    pub(crate) fn record_new_text_meta(
-        &mut self,
-        node_id: NodeId,
-        taffy_id: taffy::NodeId,
-        dom_parent: NodeId,
-        containing_block: NodeId,
-        in_fixed_subtree: bool,
-        ancestor_mask: AncestorMask,
-    ) {
-        let raw = node_id.to_raw() as usize;
-        if self.dom_to_taffy.len() <= raw {
-            self.dom_to_taffy.resize(raw + 1, None);
-        }
-        self.dom_to_taffy[raw] = Some(taffy_id);
-        if in_fixed_subtree {
-            self.fixed_subtree_nodes.insert(raw);
-            self.fixed_taffy_nodes.insert(usize::from(taffy_id));
-        }
-        self.store_meta(
-            node_id,
-            CachedNodeMeta {
-                taffy_id,
-                dom_parent: Some(dom_parent),
-                attach_parent: Some(dom_parent),
-                containing_block,
-                in_fixed_subtree,
-                position: Position::Static,
-                ancestor_mask,
-                self_mask: AncestorMask::EMPTY,
-                child_parent_cands: Vec::new(),
-                scroll_clip_mask: 0,
-                has_explicit_display: false,
-                has_explicit_height: false,
-                has_non_direct_taffy_children: false,
-                has_escaped_out_of_flow_descendant: false,
-                direct_dom_children: Vec::new(),
-            },
-        );
     }
 
     #[inline]

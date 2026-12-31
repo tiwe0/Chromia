@@ -146,21 +146,23 @@ impl FontDatabase {
         italic: bool,
         os_name: &str,
     ) -> Option<ID> {
-        for fam in families {
-            if let Some(id) = self.query_strict(fam, weight, italic, os_name) {
-                return Some(id);
+        super::cache::cached_query_chain(families, weight, italic, os_name, || {
+            for fam in families {
+                if let Some(id) = self.query_strict(fam, weight, italic, os_name) {
+                    return Some(id);
+                }
             }
-        }
-        // Whole chain unresolvable → final fallback to sans-serif so
-        // shaping still renders something plausible (e.g. all-emoji
-        // strings on a build without an emoji face).
-        let style = if italic { Style::Italic } else { Style::Normal };
-        let fallback = [Family::SansSerif];
-        self.inner.query(&Query {
-            families: &fallback,
-            weight: Weight(weight),
-            stretch: Stretch::Normal,
-            style,
+            // Whole chain unresolvable → final fallback to sans-serif so
+            // shaping still renders something plausible (e.g. all-emoji
+            // strings on a build without an emoji face).
+            let style = if italic { Style::Italic } else { Style::Normal };
+            let fallback = [Family::SansSerif];
+            self.inner.query(&Query {
+                families: &fallback,
+                weight: Weight(weight),
+                stretch: Stretch::Normal,
+                style,
+            })
         })
     }
 

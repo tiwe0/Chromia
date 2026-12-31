@@ -27,7 +27,7 @@ use crate::layout::direct_style::{
     ResolvedTaffyStyle, apply_compiled_action_direct, finalize_direct_borders,
 };
 use crate::layout::fast_hash::{FastMap, FastSet, split_ascii_whitespace};
-use crate::layout::invalidation::{StyleInvalidationFlags, analyze_selector_invalidation};
+use crate::layout::invalidation::{InvalidationBuilder, StyleInvalidationFlags};
 use crate::layout::resolve::ResolveContext;
 use crate::layout::rules::{
     CascadeRank, CompiledDeclAction, ElementLayoutStyle, LayoutProp, LayoutRule,
@@ -248,7 +248,7 @@ impl CompiledLayoutRuleIndex {
         let mut index = Self::default();
         let mut staging = StagingBuckets::default();
         let mut pending_anc_keys: Vec<(u32, u8, Vec<AncestorKey>)> = Vec::new();
-        let mut pending_has_keys: Vec<Vec<AncestorKey>> = Vec::new();
+        let mut inv_builder = InvalidationBuilder::default();
 
         for (i, (selectors, declarations)) in rules.enumerate() {
             let mut compiled_decls: Vec<CompiledDecl> = Vec::new();
@@ -276,23 +276,7 @@ impl CompiledLayoutRuleIndex {
                     continue;
                 }
                 collect_referenced_attrs(selector, &mut index.referenced_attrs);
-                let inv = analyze_selector_invalidation(selector);
-                index.invalidation_flags.has_sibling_rules |= inv.has_sibling_comb;
-                index.invalidation_flags.has_structural_child_pseudos |= inv.has_structural_child;
-                index.invalidation_flags.has_nth_of_selector |= inv.has_nth_of;
-                index.invalidation_flags.has_empty_pseudo |= inv.has_empty;
-                index
-                    .invalidation_flags
-                    .has_ancestor_structural_or_sibling_pseudos |=
-                    inv.has_ancestor_structural_or_sibling;
-                index.invalidation_flags.has_unscoped_has_rule |= inv.has_unscoped_has;
-                for has_keys in inv.has_key_sets {
-                    if has_keys.is_empty() {
-                        index.invalidation_flags.has_unscoped_has_rule = true;
-                    } else {
-                        pending_has_keys.push(has_keys);
-                    }
-                }
+                inv_builder.add_selector(selector);
                 let s = compute_specificity(selector);
                 let classification = classify_selector(selector);
                 let trivial_bucket_match =
@@ -346,24 +330,13 @@ impl CompiledLayoutRuleIndex {
             }
         }
 
-        for keys in &pending_has_keys {
-            for k in keys {
-                index.ancestor_filter.register_key(k);
-            }
-        }
+        inv_builder.register_has_keys(&mut index.ancestor_filter);
         index
             .ancestor_filter
             .finalize_entries(pending_anc_keys, |entry_idx, mask| {
                 index.entries[entry_idx as usize].required_ancestor_mask = mask;
             });
-        for keys in pending_has_keys {
-            let mask = index.ancestor_filter.mask_for_keys(&keys);
-            if mask.is_empty() {
-                index.invalidation_flags.has_unscoped_has_rule = true;
-            } else if !index.invalidation_flags.has_rule_masks.contains(&mask) {
-                index.invalidation_flags.has_rule_masks.push(mask);
-            }
-        }
+        index.invalidation_flags = inv_builder.finish(&mut index.ancestor_filter);
 
         index.has_parent_buckets = staging.has_parent_buckets;
         index.by_id = flatten_bucket_map(staging.by_id, &mut index.bucket_entries);

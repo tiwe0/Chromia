@@ -5,6 +5,7 @@
 //! same information canvas `measureText` reports (widths + bounding
 //! box) and what `fillText` needs to position individual glyphs.
 
+use super::cache;
 use rustybuzz::{Face as RustybuzzFace, UnicodeBuffer};
 
 /// A single glyph emitted by the shaper, pre-scaled to pixel units.
@@ -54,7 +55,7 @@ impl ShapedRun {
     }
 }
 
-/// Shape `text` using the given font face at `size_px`. Panics never —
+/// Shape `text` using the given font face bytes at `size_px`. Panics never —
 /// an invalid face or empty text yields an empty `ShapedRun`.
 pub fn shape(text: &str, face_data: &[u8], face_index: u32, size_px: f32) -> ShapedRun {
     if text.is_empty() {
@@ -63,6 +64,31 @@ pub fn shape(text: &str, face_data: &[u8], face_index: u32, size_px: f32) -> Sha
     let Some(face) = RustybuzzFace::from_slice(face_data, face_index) else {
         return ShapedRun::empty();
     };
+    shape_with_face(text, &face, size_px)
+}
+
+/// Fast path for static bundled font faces: reuses a thread-local parsed
+/// [`RustybuzzFace`] instead of reparsing OpenType tables on every call.
+pub fn shape_static(
+    text: &str,
+    face_data: &'static [u8],
+    face_index: u32,
+    size_px: f32,
+) -> ShapedRun {
+    if text.is_empty() {
+        return ShapedRun::empty();
+    }
+    cache::with_rustybuzz_face(face_data, face_index, |face| {
+        shape_with_face(text, face, size_px)
+    })
+    .unwrap_or_else(ShapedRun::empty)
+}
+
+/// Core shaping routine shared by both [`shape`] and [`shape_static`].
+pub(super) fn shape_with_face(text: &str, face: &RustybuzzFace<'_>, size_px: f32) -> ShapedRun {
+    if text.is_empty() {
+        return ShapedRun::empty();
+    }
     let upem = face.units_per_em() as f32;
     if upem <= 0.0 {
         return ShapedRun::empty();
@@ -73,7 +99,7 @@ pub fn shape(text: &str, face_data: &[u8], face_index: u32, size_px: f32) -> Sha
     buffer.push_str(text);
     buffer.guess_segment_properties();
 
-    let glyph_buffer = rustybuzz::shape(&face, &[], buffer);
+    let glyph_buffer = rustybuzz::shape(face, &[], buffer);
     let infos = glyph_buffer.glyph_infos();
     let positions = glyph_buffer.glyph_positions();
 

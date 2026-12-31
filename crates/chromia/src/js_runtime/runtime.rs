@@ -429,10 +429,13 @@ pub fn create_runtime_with_signals(
     }
 
     // Install native Rust/V8 behavioral input humanizer when requested.
+    // During initial navigation load (`readyState === "loading"`), only seeds
+    // the private historical tap + `focusin` binding and defers ambient mouse
+    // cycles unless the document is flagged as an anti-bot challenge.
     if options.enable_humanize {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
-        crate::stealth::humanize::install(scope);
+        crate::stealth::humanize::install_for_navigation(scope);
     }
 
     // Run caller-provided init scripts after built-in cleanup.

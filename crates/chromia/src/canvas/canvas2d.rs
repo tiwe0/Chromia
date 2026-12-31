@@ -24,8 +24,7 @@ use crate::canvas::text::{self, ParsedFont, TextMetrics};
 use skia_safe::gradient_shader;
 use skia_safe::{
     AlphaType, BlendMode, Canvas as SkCanvas, Color4f, ColorFilter, ColorType, Font, FontHinting,
-    FontMgr, ImageInfo, Matrix, Paint, PaintStyle, Point, Rect as SkRect, TileMode, image_filters,
-    surfaces,
+    ImageInfo, Matrix, Paint, PaintStyle, Point, Rect as SkRect, TileMode, image_filters, surfaces,
 };
 
 /// Simple 0-255 RGBA color. This is the public color type exposed to
@@ -996,7 +995,7 @@ impl Canvas2D {
             return;
         };
         let size_px = self.state.font.size_px;
-        let Some(typeface) = FontMgr::new().new_from_data(data, Some(idx as usize)) else {
+        let Some(typeface) = text::cache::skia_typeface(data, idx) else {
             // Robustness fallback: legacy swash raster + manual composite.
             let color = self.state.fill_style.color();
             let glyphs = text::rasterize_text(

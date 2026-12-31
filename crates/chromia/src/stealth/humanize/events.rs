@@ -291,7 +291,7 @@ pub(super) fn fire_move_pair(
     my: i32,
     record_tap: bool,
 ) {
-    let Some((doc, body)) = get_doc_and_body(scope) else {
+    let Some((_doc, body)) = get_doc_and_body(scope) else {
         return;
     };
     let global = scope.get_current_context().global(scope);
@@ -311,10 +311,12 @@ pub(super) fn fire_move_pair(
     set_i32(scope, mouse_init, "button", 0);
     set_i32(scope, mouse_init, "buttons", 0);
 
+    // `body` already bubbles `body -> html -> document` in `dispatch_event_on`;
+    // dispatch once on `body` and once on `window` (`global`) so `document`
+    // listeners fire exactly once per move step instead of twice.
     if let Some(mev) = construct_event(scope, "MouseEvent", "mousemove", mouse_init) {
-        dispatch_trusted(scope, global, mev);
-        dispatch_trusted(scope, doc, mev);
         dispatch_trusted(scope, body, mev);
+        dispatch_trusted(scope, global, mev);
     }
 
     let ptr_init = v8::Object::new(scope);
@@ -337,9 +339,8 @@ pub(super) fn fire_move_pair(
     set_i32(scope, ptr_init, "height", 1);
 
     if let Some(pev) = construct_event(scope, "PointerEvent", "pointermove", ptr_init) {
-        dispatch_trusted(scope, global, pev);
-        dispatch_trusted(scope, doc, pev);
         dispatch_trusted(scope, body, pev);
+        dispatch_trusted(scope, global, pev);
     }
 
     if record_tap {

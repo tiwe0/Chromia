@@ -12,6 +12,9 @@
 //! `active_fetch_count` tracking for `wait_for_network_idle_ms`) and decodes
 //! `data:` modules inline via `script_runner` with the 16 MiB pre-allocation cap.
 
+#[path = "module_prefetch.rs"]
+pub(crate) mod prefetch;
+
 use crate::net::HttpClient;
 use crate::stealth::StealthProfile;
 use deno_core::error::ModuleLoaderError;
@@ -542,6 +545,13 @@ impl ModuleLoader for BrowserModuleLoader {
             ))));
         }
 
+        // Fast-path check against per-client prefetched ES modules (strictly
+        // AFTER `resolve_http_url` and CSP `script-src-elem` validation above).
+        let pending_waiter = match prefetch::try_sync_response(client.as_ref(), &clean_url, &spec) {
+            Ok(sync_resp) => return sync_resp,
+            Err(waiter) => waiter,
+        };
+
         // Acquire the RAII active-resource guard immediately so `wait_for_network_idle_ms`
         // sees the in-flight ES module load until it completes or is cancelled.
         let active_guard = crate::js_runtime::extensions::fetch_ext::track_active_resource();
@@ -549,6 +559,9 @@ impl ModuleLoader for BrowserModuleLoader {
         let fut = async move {
             let _active_guard = active_guard;
             let _hp_mod = crate::perf_profile::scope(crate::perf_profile::OpKind::EsModuleFetch);
+            if let Some(src) = prefetch::await_pending(pending_waiter, &spec).await {
+                return Ok(src);
+            }
             let client = client.ok_or_else(|| {
                 ModuleLoaderError::generic("module loader: HTTP client unavailable")
             })?;

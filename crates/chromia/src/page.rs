@@ -1577,7 +1577,8 @@ impl Page {
         // the CSP block lifted from the cold path without a refactor.
         let dom = crate::html_parser::parse_html(&html);
         let scripts_meta = script_runner::find_scripts(&dom);
-        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
+        let (stylesheet_entries, resource_hints) =
+            stylesheet_collector::collect_head_resources(&dom);
 
         // Parallel fetch external CSS + external scripts. Mirrors the
         // cold build path; we only inline the bits we actually need
@@ -1695,6 +1696,15 @@ impl Page {
                 })
             })
             .collect();
+        crate::page_build_helpers::spawn_resource_hint_prefetches(
+            &client,
+            &profile,
+            &resp_url,
+            &resource_hints,
+            &stylesheet_entries,
+            &scripts_meta,
+            None,
+        );
         let (fetched_css, fetched_scripts) = futures_util::future::join(
             futures_util::future::join_all(css_futures),
             futures_util::future::join_all(script_futures),
@@ -1712,6 +1722,12 @@ impl Page {
             prefetched.insert(r.0, r.1);
             all_timings.push(r.2);
         }
+        crate::page_build_helpers::seed_prefetched_module_scripts(
+            &client,
+            &resp_url,
+            &scripts_meta,
+            &prefetched,
+        );
 
         // Cancel all in-flight timers from the previous page and clear
         // cross-nav JS buffers BEFORE swapping the DOM, so any straggler
@@ -1754,53 +1770,16 @@ impl Page {
         )
         .await;
 
-        // Run inline + external scripts in document order, draining
-        // between each so microtasks land before the next script reads
-        // them. Mirrors the cold path's script loop.
-        for (i, script) in scripts_meta.iter().enumerate() {
-            if script.is_nomodule {
-                continue;
-            }
-            let code = if script.src.is_some() {
-                match prefetched.get(&i) {
-                    Some(c) => c.clone(),
-                    None => continue,
-                }
-            } else {
-                script.code.clone()
-            };
-            if code.trim().is_empty() {
-                continue;
-            }
-            let name = script.src.clone().unwrap_or_else(|| resp_url.clone());
-            if script.is_module {
-                // Mirror the cold path: route `<script type="module">` through
-                // side-module loading (supporting multiple modules per page)
-                // bounded at 10s/module.
-                crate::page_spa::eval_module_script(
-                    &mut self.event_loop,
-                    &resp_url,
-                    script,
-                    i,
-                    code,
-                    Duration::from_secs(10),
-                    "warm",
-                )
-                .await;
-            } else {
-                crate::page_spa::set_current_script(&mut self.event_loop, Some(script.node_id));
-                if let Err(e) = self.event_loop.execute_script_with_name(&code, &name) {
-                    tracing::warn!(script = %name, error = %e, "warm script error");
-                    #[cfg(feature = "debug")]
-                    crate::page_diagnostics::record_script_error(&mut self.event_loop, &name, &e);
-                }
-                crate::page_spa::set_current_script(&mut self.event_loop, None);
-            }
-            let _ = self
-                .event_loop
-                .run_until_idle(Duration::from_millis(50))
-                .await;
-        }
+        // Run inline + external scripts in document order using the shared
+        // build-script runner (zero-sleep microtask checkpoints).
+        crate::page_build_helpers::execute_build_scripts(
+            &mut self.event_loop,
+            &resp_url,
+            &scripts_meta,
+            &prefetched,
+            None,
+        )
+        .await;
         wmark!("scripts executed");
 
         // Re-install native behavioral humanizer on the fresh DOM.
@@ -3192,20 +3171,24 @@ impl Page {
                 }
             };
         }
-        let (dom, scripts, stylesheet_entries) = {
+        let (dom, scripts, stylesheet_entries, resource_hints) = {
             let mut _p_parse = crate::perf_profile::PhaseGuard::start("build_parse_html_collect");
             let dom = crate::html_parser::parse_html(html);
             let scripts = script_runner::find_scripts(&dom);
-            let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
+            let (stylesheet_entries, resource_hints) =
+                stylesheet_collector::collect_head_resources(&dom);
             _p_parse.set_detail_with(|| {
                 format!(
-                    "html_bytes={} scripts={} stylesheets={}",
+                    "html_bytes={} scripts={} stylesheets={} hints={}/{}/{}",
                     html.len(),
                     scripts.len(),
-                    stylesheet_entries.len()
+                    stylesheet_entries.len(),
+                    resource_hints.preconnects.len(),
+                    resource_hints.modulepreloads.len(),
+                    resource_hints.script_preloads.len() + resource_hints.style_preloads.len()
                 )
             });
-            (dom, scripts, stylesheet_entries)
+            (dom, scripts, stylesheet_entries, resource_hints)
         };
         mark!("parse_html + find_scripts + find_stylesheets");
 
@@ -3365,6 +3348,18 @@ impl Page {
             })
             .collect();
 
+        // Overlap `<link rel="preconnect|modulepreload|preload">` hints with
+        // CSS & external script downloads (non-blocking, CSP-checked, bounded).
+        crate::page_build_helpers::spawn_resource_hint_prefetches(
+            client,
+            profile,
+            url,
+            &resource_hints,
+            &stylesheet_entries,
+            &scripts,
+            explicit_budget,
+        );
+
         // Await all fetches in parallel (strictly bounded when explicit budget is set)
         let mut _p_subres = crate::perf_profile::PhaseGuard::start("build_subresource_fetch");
         let (fetched_css_results, fetched_scripts_results) =
@@ -3375,22 +3370,9 @@ impl Page {
             ))
             .await?;
         _p_subres.set_detail_with(|| {
-            let fetched_css_n = fetched_css_results.iter().flatten().count();
-            let fetched_css_b: usize = fetched_css_results
-                .iter()
-                .flatten()
-                .map(|(c, _)| c.len())
-                .sum();
-            let fetched_js_n = fetched_scripts_results.iter().flatten().count();
-            let fetched_js_b: usize = fetched_scripts_results
-                .iter()
-                .flatten()
-                .map(|(_, t, _)| t.len())
-                .sum();
-            format!(
-                "css={fetched_css_n} ({}KB) js={fetched_js_n} ({}KB)",
-                fetched_css_b / 1024,
-                fetched_js_b / 1024
+            crate::page_build_helpers::format_subresource_profile_detail(
+                &fetched_css_results,
+                &fetched_scripts_results,
             )
         });
         drop(_p_subres);
@@ -3414,6 +3396,12 @@ impl Page {
             prefetched.insert(i, text);
             all_timings.push(timings);
         }
+        crate::page_build_helpers::seed_prefetched_module_scripts(
+            client,
+            url,
+            &scripts,
+            &prefetched,
+        );
 
         let mut event_loop = {
             let mut _p_rt = crate::perf_profile::PhaseGuard::start("build_runtime_new");

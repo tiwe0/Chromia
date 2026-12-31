@@ -13,6 +13,7 @@
 //! Chrome-compatible enough that `measureText("...")` responses on
 //! fingerprint-sensitive sites fall within the expected range.
 
+pub(crate) mod cache;
 pub mod font_database;
 pub mod font_shorthand;
 pub mod raster;
@@ -81,7 +82,7 @@ pub fn measure_text_metrics(text: &str, font: &ParsedFont, os_name: &str) -> Tex
     let Some((data, idx)) = resolve_face(font, os_name) else {
         return TextMetrics::zero();
     };
-    let run = shaper::shape(text, data, idx, font.size_px);
+    let run = shaper::shape_static(text, data, idx, font.size_px);
 
     // em-height approximations: CSS spec says em_height_ascent ≈ 0.8 *
     // size and em_height_descent ≈ 0.2 * size for most Latin fonts.
@@ -147,7 +148,11 @@ pub fn shape_run(
         return None;
     }
     let (data, idx) = resolve_face(font, os_name)?;
-    Some((data, idx, shaper::shape(text, data, idx, font.size_px)))
+    Some((
+        data,
+        idx,
+        shaper::shape_static(text, data, idx, font.size_px),
+    ))
 }
 
 /// Shape + rasterize `text` at the given origin, producing a list of
@@ -171,7 +176,7 @@ pub fn rasterize_text(
     let Some((data, idx)) = resolve_face(font, os_name) else {
         return Vec::new();
     };
-    let run = shaper::shape(text, data, idx, font.size_px);
+    let run = shaper::shape_static(text, data, idx, font.size_px);
 
     let mut out = Vec::with_capacity(run.glyphs.len());
     let mut cursor_x = x;
@@ -271,47 +276,43 @@ pub fn append_text_outline_to_path(
     let Some((data, idx)) = resolve_face(font, os_name) else {
         return false;
     };
-    // Parse a fresh ttf_parser::Face for outline access. rustybuzz's
-    // Face wraps this internally but doesn't expose outline_glyph
-    // directly — re-parsing is cheap (header-only, no glyph data
-    // copied).
-    let Ok(ttf_face) = rustybuzz::ttf_parser::Face::parse(data, idx) else {
-        return false;
-    };
-    let upem = ttf_face.units_per_em() as f32;
-    if upem <= 0.0 {
-        return false;
-    }
-    let scale = font.size_px / upem;
-    let run = shaper::shape(text, data, idx, font.size_px);
-
-    let mut any_outline = false;
-    let mut cursor_x = x;
-    for glyph in &run.glyphs {
-        // Per-glyph origin: the cursor + the shaper's per-glyph offset.
-        // y_offset is in pixels (already-scaled), which matches our
-        // origin-in-canvas-space convention; subtract because canvas
-        // y grows downward.
-        let glyph_origin_x = cursor_x + glyph.x_offset;
-        let glyph_origin_y = y - glyph.y_offset;
-        let mut builder = Path2DOutlineBuilder {
-            path,
-            origin_x: glyph_origin_x,
-            origin_y: glyph_origin_y,
-            scale,
-        };
-        if ttf_face
-            .outline_glyph(
-                rustybuzz::ttf_parser::GlyphId(glyph.glyph_id as u16),
-                &mut builder,
-            )
-            .is_some()
-        {
-            any_outline = true;
+    cache::with_rustybuzz_face(data, idx, |face| {
+        let upem = face.units_per_em() as f32;
+        if upem <= 0.0 {
+            return false;
         }
-        cursor_x += glyph.x_advance;
-    }
-    any_outline
+        let scale = font.size_px / upem;
+        let run = shaper::shape_with_face(text, face, font.size_px);
+
+        let mut any_outline = false;
+        let mut cursor_x = x;
+        for glyph in &run.glyphs {
+            // Per-glyph origin: the cursor + the shaper's per-glyph offset.
+            // y_offset is in pixels (already-scaled), which matches our
+            // origin-in-canvas-space convention; subtract because canvas
+            // y grows downward.
+            let glyph_origin_x = cursor_x + glyph.x_offset;
+            let glyph_origin_y = y - glyph.y_offset;
+            let mut builder = Path2DOutlineBuilder {
+                path,
+                origin_x: glyph_origin_x,
+                origin_y: glyph_origin_y,
+                scale,
+            };
+            if face
+                .outline_glyph(
+                    rustybuzz::ttf_parser::GlyphId(glyph.glyph_id as u16),
+                    &mut builder,
+                )
+                .is_some()
+            {
+                any_outline = true;
+            }
+            cursor_x += glyph.x_advance;
+        }
+        any_outline
+    })
+    .unwrap_or(false)
 }
 
 /// Composite a single PlacedGlyph onto a premultiplied-RGBA pixel
