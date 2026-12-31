@@ -317,6 +317,7 @@ impl InterfaceId {
             | Self::WebGlTransformFeedback
             | Self::WebGlVertexArrayObject => Some(Self::WebGlObject),
             Self::InputDeviceInfo => Some(Self::MediaDeviceInfo),
+            Self::DocumentTimeline => Some(Self::AnimationTimeline),
             Self::RtcError | Self::GpuPipelineError => Some(Self::DomException),
             Self::GpuValidationError | Self::GpuOutOfMemoryError | Self::GpuInternalError => {
                 Some(Self::GpuError)
@@ -346,6 +347,7 @@ impl InterfaceId {
                 | 496..=500
                 | 502
                 | 507..=508
+                | 511..=512
         ) || matches!(
             self,
             Self::History

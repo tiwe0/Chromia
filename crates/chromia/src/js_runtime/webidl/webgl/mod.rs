@@ -36,18 +36,11 @@ use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{get_private, set_private};
 use crate::js_runtime::webidl::canvas::{canvas_dimensions, ensure_canvas_id};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use constants::install_timeout_ignored;
 use handles::install_handles;
 use install_ctx::install_contexts;
 use state::{
     MAX_WEBGL_DIM, PRIV_WEBGL_CANVAS, WebGlContextState, WebGlModuleState, parse_context_attrs,
 };
-
-/// Context hook run in every child iframe realm so `WebGL2RenderingContext.TIMEOUT_IGNORED`
-/// (`-1`) is present on both constructor and prototype in child realms too.
-fn webgl_context_hook(scope: &mut v8::PinScope) {
-    install_timeout_ignored(scope);
-}
 
 /// Install all 18 native WebGL 1.0 & 2.0 interfaces into the current realm
 /// (identical in Window and DedicatedWorker realms per Chrome 148).
@@ -55,7 +48,6 @@ pub fn install(scope: &mut v8::PinScope, _is_worker: bool) {
     WebIdlStore::ensure(scope);
     install_handles(scope);
     install_contexts(scope);
-    WebIdlStore::register_context_hook(scope, webgl_context_hook);
 }
 
 /// Reset per-isolate WebGL module state on warm runtime reuse between pages.

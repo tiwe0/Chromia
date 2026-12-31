@@ -225,6 +225,13 @@ pub fn install_wave10(scope: &mut v8::PinScope, is_worker: bool) {
 /// + full WebGPU surface, Wave 9 Window/Navigator/Worker secure surfaces, and
 /// Wave 10 table-driven surface stubs).
 pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
+    apply_secure_context_to_new_realm(scope, is_secure);
+    surface_stubs::apply_secure_context(scope, is_secure);
+}
+
+/// Like [`apply_secure_context`], for a realm with new interfaces. Those of
+/// `surface_stubs` come with the security of the page.
+pub(crate) fn apply_secure_context_to_new_realm(scope: &mut v8::PinScope, is_secure: bool) {
     crypto::apply_secure_context(scope, is_secure);
     events_ui::apply_secure_context(scope, is_secure);
     stealth_cleanup::apply_ios_device_event_permissions(scope);
@@ -234,7 +241,6 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     window_env::apply_secure_context(scope, is_secure);
     navigator::apply_secure_context(scope, is_secure);
     workers::apply_secure_context(scope, is_secure);
-    surface_stubs::apply_secure_context(scope, is_secure);
 }
 
 /// Install all already-registered Wave 1 native WebIDL constructors into the
@@ -310,7 +316,7 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
 
     canvas::install_post_bootstrap(scope);
     media_rtc::install_post_bootstrap(scope);
-    if WebIdlStore::get_template(scope, store::InterfaceId::Document).is_some() {
+    if WebIdlStore::is_registered(scope, store::InterfaceId::Document) {
         dom::spa_loader::install_post_bootstrap(scope);
     }
 
@@ -324,7 +330,7 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
             .map(|s| s.is_secure_context)
             .unwrap_or(true)
     };
-    apply_secure_context(scope, is_secure);
+    apply_secure_context_to_new_realm(scope, is_secure);
 }
 
 /// Clear transient per-document native WebIDL state (event listeners,
@@ -332,6 +338,7 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
 /// user marks/measures/observers, `Selection`, CSSOM computed-style cache, and
 /// `SpeechSynthesis`) when a pooled `Page` is reset for warm reuse.
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
+    stealth_cleanup::restore_interfaces(scope);
     events::reset_for_reuse(scope);
     console::reset_for_reuse(scope);
     timers::reset_for_reuse(scope);

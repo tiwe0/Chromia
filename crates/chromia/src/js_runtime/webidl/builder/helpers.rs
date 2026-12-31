@@ -221,18 +221,86 @@ pub fn clear_global_private_map(scope: &mut v8::PinScope, priv_key: &str) {
     }
 }
 
-/// Expose a legacy Window alias (e.g. `WebKitCSSMatrix === DOMMatrix`,
-/// `WebKitMutationObserver === MutationObserver`, `webkitAudioContext === AudioContext`)
-/// non-enumerably on `globalThis` in the current context.
+/// Expose the constructor of `target` non-enumerably on `globalThis` in the
+/// current context, under `alias_name` (e.g. `WebKitCSSMatrix === DOMMatrix`,
+/// `WebKitMutationObserver === MutationObserver`, `webkitAudioContext === AudioContext`).
 pub fn define_alias_on_global(
     scope: &mut v8::PinScope,
-    alias_name: &str,
+    alias_name: &'static str,
     target: InterfaceId,
 ) -> bool {
-    let Some(ctor) = WebIdlStore::get_constructor(scope, target) else {
+    WebIdlStore::register_alias(scope, alias_name, target);
+    define_interface_on_global(scope, alias_name, target)
+}
+
+/// Expose the constructor of `id` as `name`, lazily.
+pub(crate) fn define_interface_on_global(
+    scope: &mut v8::PinScope,
+    name: &str,
+    id: InterfaceId,
+) -> bool {
+    if !WebIdlStore::is_registered(scope, id) {
+        return false;
+    }
+    let data = v8::Integer::new(scope, id as i32);
+    define_lazy_on_global(scope, name, interface_object_getter, data.into())
+}
+
+fn interface_object_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _name: v8::Local<'s, v8::Name>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<v8::Value>,
+) {
+    let Some(id) = args
+        .data()
+        .int32_value(scope)
+        .and_then(InterfaceId::from_i32)
+    else {
+        return;
+    };
+    let Some(realm) = args.holder().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    if let Some(ctor) = WebIdlStore::get_constructor(scope, id) {
+        rv.set(ctor.into());
+    }
+}
+
+/// Define `name` non-enumerably on `globalThis` in the current context, with a
+/// value that `getter` creates when something first reads it.
+///
+/// Creating a constructor creates its prototype object and a function for each
+/// of its methods. There are about 900 interfaces and a page uses a few dozen
+/// of them. Creating all of them doubled the memory of an empty page.
+/// To a script it is the plain data property that it turns into. Chrome installs
+/// its interfaces the same way.
+///
+/// V8 calls `getter` in the context of the reader, which may be another realm,
+/// as in `frame.contentWindow.Event`. A getter therefore has to enter the
+/// creation context of `args.holder()`.
+pub fn define_lazy_on_global(
+    scope: &mut v8::PinScope,
+    name: &str,
+    getter: impl v8::MapFnTo<v8::AccessorNameGetterCallback>,
+    data: v8::Local<v8::Value>,
+) -> bool {
+    let Some(key) = v8::String::new(scope, name) else {
         return false;
     };
-    define_on_global(scope, alias_name, ctor.into())
+    let global = scope.get_current_context().global(scope);
+    global
+        .set_lazy_data_property_with_data(
+            scope,
+            key.into(),
+            getter,
+            data,
+            v8::PropertyAttribute::DONT_ENUM,
+            v8::SideEffectType::HasNoSideEffect,
+            v8::SideEffectType::HasSideEffect,
+        )
+        .unwrap_or(false)
 }
 
 /// Install a transient bootstrap factory/notify hook supporting BOTH
@@ -319,31 +387,10 @@ pub fn define_on_global(scope: &mut v8::PinScope, name: &str, value: v8::Local<v
         .unwrap_or(false)
 }
 
-/// Instantiate a previously registered [`InterfaceId`]'s `FunctionTemplate` in
-/// the current context and expose it non-enumerably on `globalThis`.
-pub fn install_template_on_global<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    id: InterfaceId,
-) -> Option<v8::Local<'s, v8::Function>> {
-    let tmpl = WebIdlStore::get_template(scope, id)?;
-    let func = tmpl.get_function(scope)?;
-    if let Some(name) = v8::String::new(scope, id.name()) {
-        func.set_name(name);
-    }
-    // WebIDL §3.7.1: an interface inheriting from another WebIDL interface
-    // sets `Object.getPrototypeOf(SubCtor) === SuperCtor` (matching Chrome
-    // for `CustomEvent -> Event`, `AbortSignal -> EventTarget`, `File -> Blob`,
-    // `Range -> AbstractRange`, `AudioContext -> BaseAudioContext`, etc.,
-    // while `DOMException.parent() == None` stays `Function.prototype`).
-    if let Some(parent_id) = id.parent()
-        && let Some(parent_ctor) = WebIdlStore::get_constructor(scope, parent_id)
-    {
-        func.set_prototype(scope, parent_ctor.into());
-    }
-    if !id.is_no_interface_object() {
-        define_on_global(scope, id.name(), func.into());
-    }
-    Some(func)
+/// Expose a previously registered [`InterfaceId`] non-enumerably on
+/// `globalThis` in the current context.
+pub fn install_template_on_global(scope: &mut v8::PinScope, id: InterfaceId) -> bool {
+    !id.is_no_interface_object() && define_interface_on_global(scope, id.name(), id)
 }
 
 /// Alias `Ctor.prototype[Symbol.iterator] = Ctor.prototype[method_name]` in the

@@ -17,7 +17,7 @@ use super::{
     is_dom_node, set_objects, try_dom_node_id,
 };
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, define_on_global, get_private, require_construct_call, set_private,
+    InterfaceBuilder, define_alias_on_global, get_private, require_construct_call, set_private,
     throw_type_error, to_rust_string,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -458,9 +458,11 @@ pub(super) fn mo_deliver_microtask_cb<'s>(
 /// Expose `globalThis.WebKitMutationObserver === globalThis.MutationObserver`
 /// non-enumerably (matching Chrome 148 in main window & child iframe realms).
 fn alias_webkit_mutation_observer(scope: &mut v8::PinScope) {
-    if let Some(mo_ctor) = WebIdlStore::get_constructor(scope, InterfaceId::MutationObserver) {
-        define_on_global(scope, "WebKitMutationObserver", mo_ctor.into());
-    }
+    define_alias_on_global(
+        scope,
+        "WebKitMutationObserver",
+        InterfaceId::MutationObserver,
+    );
 }
 
 pub(super) fn install(scope: &mut v8::PinScope) {

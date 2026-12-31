@@ -576,4 +576,8 @@ pub enum InterfaceId {
 
     // === Wave III: File Transfer (`FileList`, `[Exposed=(Window,Worker)]`) ===
     FileList = 510,
+
+    // === Web Animations (`document.timeline`) ===
+    AnimationTimeline = 511,
+    DocumentTimeline = 512,
 }

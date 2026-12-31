@@ -17,7 +17,7 @@ mod rect;
 
 use deno_core::v8;
 
-use super::builder::define_on_global;
+use super::builder::define_alias_on_global;
 use super::store::{InterfaceId, WebIdlStore};
 
 pub use matrix_init::{new_dom_matrix, new_dom_matrix_readonly};
@@ -26,9 +26,7 @@ pub use point_quad::{DomPointState, new_dom_point, new_dom_point_readonly, new_d
 pub use rect::{DomRectState, new_dom_rect, new_dom_rect_readonly};
 
 fn install_webkit_css_matrix_alias(scope: &mut v8::PinScope) {
-    if let Some(ctor) = WebIdlStore::get_constructor(scope, InterfaceId::DomMatrix) {
-        define_on_global(scope, "WebKitCSSMatrix", ctor.into());
-    }
+    define_alias_on_global(scope, "WebKitCSSMatrix", InterfaceId::DomMatrix);
 }
 
 /// Install the native Geometry interfaces into the current context.

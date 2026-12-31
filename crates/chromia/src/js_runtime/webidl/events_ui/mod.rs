@@ -62,7 +62,7 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
 /// interfaces (`DeviceMotionEvent`, `DeviceMotionEventAcceleration`,
 /// `DeviceMotionEventRotationRate`, `DeviceOrientationEvent`) per Chrome 148.
 pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
-    if WebIdlStore::get_template(scope, InterfaceId::DeviceMotionEvent).is_none() {
+    if !WebIdlStore::is_registered(scope, InterfaceId::DeviceMotionEvent) {
         return;
     }
     if is_secure {

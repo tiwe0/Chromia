@@ -70,8 +70,8 @@ pub(super) fn is_mobile_android(scope: &v8::PinScope) -> bool {
 
 /// Returns `true` when the current isolate is a Worker realm.
 pub(super) fn is_worker_realm(scope: &v8::PinScope) -> bool {
-    WebIdlStore::get_template(scope, InterfaceId::WorkerNavigator).is_some()
-        && WebIdlStore::get_template(scope, InterfaceId::Navigator).is_none()
+    WebIdlStore::is_registered(scope, InterfaceId::WorkerNavigator)
+        && !WebIdlStore::is_registered(scope, InterfaceId::Navigator)
 }
 
 /// Derive Firefox's `navigator.oscpu` from its User-Agent parenthetical:

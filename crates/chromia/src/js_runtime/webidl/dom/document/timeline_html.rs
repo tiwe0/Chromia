@@ -16,7 +16,7 @@ use super::require_doc_id;
 use crate::dom::node::{NodeData, ShadowRootMode};
 use crate::dom::{Dom, NodeId, ShadowTemplates};
 use crate::js_runtime::webidl::builder::{
-    define_on_global, get_private, set_private, throw_type_error, to_rust_string, try_get_opt_bool,
+    InterfaceBuilder, get_private, set_private, throw_type_error, to_rust_string, try_get_opt_bool,
     try_get_prop, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -27,27 +27,11 @@ const PRIV_TL_START_MS: &str = "__chromia_tl_start_ms__";
 const PRIV_TL_ORIGIN_TIME: &str = "__chromia_tl_origin_time__";
 pub(crate) const PRIV_SR_SERIALIZABLE: &str = "__chromia_sr_serializable__";
 
-struct TimelineTemplates {
-    anim_timeline: v8::Global<v8::FunctionTemplate>,
-    doc_timeline: v8::Global<v8::FunctionTemplate>,
-}
-
 fn now_ms() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
         .unwrap_or(0.0)
-}
-
-fn anim_timeline_ctor<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    throw_type_error(
-        scope,
-        "Failed to construct 'AnimationTimeline': Illegal constructor",
-    );
 }
 
 fn doc_timeline_ctor<'s>(
@@ -111,85 +95,8 @@ fn tl_get_current_time<'s>(
     rv.set_double(coarsened);
 }
 
-fn ensure_timeline_templates(scope: &mut v8::PinScope) {
-    if scope.get_slot::<TimelineTemplates>().is_some() {
-        return;
-    }
-    let tag_sym = v8::Symbol::get_to_string_tag(scope);
-
-    let anim_t = v8::FunctionTemplate::builder(anim_timeline_ctor)
-        .length(0)
-        .build(scope);
-    if let Some(name) = v8_str(scope, "AnimationTimeline") {
-        anim_t.set_class_name(name);
-        anim_t.prototype_template(scope).set_with_attr(
-            tag_sym.into(),
-            name.into(),
-            v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
-        );
-    }
-    anim_t.read_only_prototype();
-    let anim_sig = v8::Signature::new(scope, anim_t);
-    let ct_fn = v8::FunctionTemplate::builder(tl_get_current_time)
-        .length(0)
-        .signature(anim_sig)
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope);
-    if let Some(gn) = v8_str(scope, "get currentTime") {
-        ct_fn.set_class_name(gn);
-    }
-    if let Some(k) = v8_str(scope, "currentTime") {
-        anim_t.prototype_template(scope).set_accessor_property(
-            k.into(),
-            Some(ct_fn),
-            None,
-            v8::PropertyAttribute::NONE,
-        );
-    }
-
-    let doc_t = v8::FunctionTemplate::builder(doc_timeline_ctor)
-        .length(0)
-        .build(scope);
-    if let Some(name) = v8_str(scope, "DocumentTimeline") {
-        doc_t.set_class_name(name);
-        doc_t.prototype_template(scope).set_with_attr(
-            tag_sym.into(),
-            name.into(),
-            v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
-        );
-    }
-    doc_t.read_only_prototype();
-    doc_t.inherit(anim_t);
-
-    let cache = TimelineTemplates {
-        anim_timeline: v8::Global::new(scope, anim_t),
-        doc_timeline: v8::Global::new(scope, doc_t),
-    };
-    scope.set_slot(cache);
-}
-
-fn install_timelines_and_doc_statics_in_context(scope: &mut v8::PinScope) {
-    if let Some((anim_t, doc_t)) = scope.get_slot::<TimelineTemplates>().map(|c| {
-        (
-            v8::Local::new(scope, &c.anim_timeline),
-            v8::Local::new(scope, &c.doc_timeline),
-        )
-    }) && let Some(anim_fn) = anim_t.get_function(scope)
-    {
-        if let Some(n) = v8_str(scope, "AnimationTimeline") {
-            anim_fn.set_name(n);
-        }
-        define_on_global(scope, "AnimationTimeline", anim_fn.into());
-        if let Some(doc_fn) = doc_t.get_function(scope) {
-            if let Some(n) = v8_str(scope, "DocumentTimeline") {
-                doc_fn.set_name(n);
-            }
-            let _ = doc_fn.set_prototype(scope, anim_fn.into());
-            define_on_global(scope, "DocumentTimeline", doc_fn.into());
-        }
-    }
-
-    // Install static `Document.parseHTMLUnsafe(html)` on `Document` constructor.
+/// Install static `Document.parseHTMLUnsafe(html)` on the `Document` constructor.
+fn install_doc_statics_in_context(scope: &mut v8::PinScope) {
     if let Some(doc_ctor) = WebIdlStore::get_constructor(scope, InterfaceId::Document)
         && let (Some(key), Some(func)) = (
             v8_str(scope, "parseHTMLUnsafe"),
@@ -210,9 +117,14 @@ fn install_timelines_and_doc_statics_in_context(scope: &mut v8::PinScope) {
 }
 
 pub(super) fn install(scope: &mut v8::PinScope) {
-    ensure_timeline_templates(scope);
-    install_timelines_and_doc_statics_in_context(scope);
-    WebIdlStore::register_context_hook(scope, install_timelines_and_doc_statics_in_context);
+    InterfaceBuilder::illegal_constructor(scope, InterfaceId::AnimationTimeline)
+        .getter("currentTime", tl_get_current_time)
+        .finish();
+    InterfaceBuilder::new(scope, InterfaceId::DocumentTimeline, doc_timeline_ctor, 0)
+        .inherit(InterfaceId::AnimationTimeline)
+        .finish();
+    install_doc_statics_in_context(scope);
+    WebIdlStore::register_context_hook(scope, install_doc_statics_in_context);
 }
 
 /// `Document.prototype.timeline` getter (`[SameObject]` `DocumentTimeline`).
@@ -231,13 +143,7 @@ pub(super) fn doc_get_timeline<'s>(
         rv.set(existing);
         return;
     }
-    let Some(doc_t) = scope
-        .get_slot::<TimelineTemplates>()
-        .map(|c| v8::Local::new(scope, &c.doc_timeline))
-    else {
-        return;
-    };
-    let Some(ctor) = doc_t.get_function(scope) else {
+    let Some(ctor) = WebIdlStore::get_constructor(scope, InterfaceId::DocumentTimeline) else {
         return;
     };
     v8::tc_scope!(let tc, scope);

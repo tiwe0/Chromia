@@ -408,8 +408,8 @@ pub fn create_runtime_with_signals(
     }
 
     // Unified Zero-JS native WebIDL installation (Waves 1..10) + post-install
-    // hooks + native stealth/SC/profile cleanup & baseline marking. Identical
-    // for both cold start and zero-BOOTSTRAP_JS V8 snapshot restore.
+    // hooks + native stealth/SC/profile cleanup. Identical for both cold start
+    // and zero-BOOTSTRAP_JS V8 snapshot restore.
     {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
@@ -464,6 +464,11 @@ pub fn create_runtime_with_signals(
         if let Err(e) = runtime.execute_script("<anonymous>", code.clone()) {
             tracing::warn!(error = %e, "init script failed");
         }
+    }
+    if !options.init_scripts.is_empty() {
+        let context = runtime.main_context();
+        v8::scope_with_context!(scope, runtime.v8_isolate(), context);
+        crate::js_runtime::webidl::stealth_cleanup::keep_interfaces(scope);
     }
 
     (runtime, nav_signal)

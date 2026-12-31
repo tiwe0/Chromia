@@ -112,7 +112,7 @@ pub(super) fn read_profile_f64(
 }
 
 pub(super) fn is_worker_realm(scope: &v8::PinScope) -> bool {
-    WebIdlStore::get_template(scope, InterfaceId::Window).is_none()
+    !WebIdlStore::is_registered(scope, InterfaceId::Window)
 }
 
 pub(super) fn define_global_fn(

@@ -228,6 +228,7 @@ pub(crate) fn install_legacy_perf_interfaces(scope: &mut v8::PinScope) {
             if let Some(n) = v8_str(scope, name) {
                 func.set_name(n);
             }
+            WebIdlStore::link_constructor(scope, func, None, WebIdlStore::get_constructor);
             define_on_global(scope, name, func.into());
         }
     }

@@ -143,7 +143,7 @@ pub(crate) fn get_or_create_animated_string<'s>(
 
 /// Register native `SVGAnimatedString` (`354`, illegal ctor).
 pub(crate) fn install_animated_string(scope: &mut v8::PinScope) {
-    if WebIdlStore::get_template(scope, InterfaceId::SvgAnimatedString).is_some() {
+    if WebIdlStore::is_registered(scope, InterfaceId::SvgAnimatedString) {
         return;
     }
     InterfaceBuilder::illegal_constructor(scope, InterfaceId::SvgAnimatedString)

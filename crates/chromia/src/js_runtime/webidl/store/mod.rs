@@ -16,11 +16,13 @@ mod interface_id;
 
 pub use interface_id::InterfaceId;
 
+use super::builder::InterfaceSpec;
 use deno_core::v8;
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Number of V8 internal fields reserved on every native WebIDL instance.
 pub const INTERNAL_FIELD_COUNT: usize = 2;
@@ -78,15 +80,23 @@ pub type NativeResponseCreateHook =
 pub type NativeResponseInspectHook =
     fn(&mut v8::PinScope, v8::Local<v8::Value>) -> Option<NativeResponseSnapshot>;
 
+/// A registered interface.
+enum RegisteredTemplate {
+    /// Described by its builder. Nothing in this isolate has used it yet.
+    Recorded(Arc<InterfaceSpec>),
+    Built(v8::Global<v8::FunctionTemplate>),
+}
+
 /// Per-isolate storage for native WebIDL `FunctionTemplate`s, GC-managed
 /// instance state, per-context setup hooks, and shared event-listener tables.
 pub struct WebIdlStore {
     next_id: u32,
     entries: HashMap<u32, NativeEntry>,
-    /// Templates in registration order (parents before children) so child
-    /// realms can instantiate constructors in deterministic inheritance order.
+    /// Registration order (parents before children), in which the interfaces
+    /// become properties of the global object of a child realm.
     template_order: Vec<InterfaceId>,
-    templates: HashMap<InterfaceId, v8::Global<v8::FunctionTemplate>>,
+    /// By `InterfaceId as usize`.
+    templates: RefCell<Vec<Option<RegisteredTemplate>>>,
     /// Per-context post-install hooks (e.g. `DOMException.prototype` ->
     /// `Error.prototype`, `Symbol.iterator` aliases) executed in both main
     /// and child iframe contexts.
@@ -94,6 +104,14 @@ pub struct WebIdlStore {
     /// Private V8 key stamping host-created `EventTarget` singletons (such as
     /// `visualViewport`) that cannot carry internal fields. Unreachable from JS.
     host_et_key: Option<v8::Global<v8::Private>>,
+    /// Private V8 key marking constructors that already inherit from the
+    /// constructor of their parent interface. Unreachable from JS.
+    linked_key: Option<v8::Global<v8::Private>>,
+    /// Counts the pages of this isolate. A mark of an earlier page is void,
+    /// because its scripts may have changed the prototype of the constructor.
+    page: i32,
+    /// Legacy names of interfaces, such as `webkitURL` for `URL`.
+    aliases: Vec<(&'static str, InterfaceId)>,
     /// Shared per-isolate event listener storage owned by `webidl::events`.
     pub(crate) event_tables: Option<Box<dyn Any>>,
     /// Callback registered by `webidl::events` to prune per-handle listeners
@@ -128,9 +146,12 @@ impl WebIdlStore {
             next_id: 1,
             entries: HashMap::new(),
             template_order: Vec::new(),
-            templates: HashMap::new(),
+            templates: RefCell::new(Vec::new()),
             context_hooks: Vec::new(),
             host_et_key: None,
+            linked_key: None,
+            page: 0,
+            aliases: Vec::new(),
             event_tables: None,
             on_free_event_target: None,
             module_states: HashMap::new(),
@@ -153,8 +174,11 @@ impl WebIdlStore {
             let name = v8::String::new(scope, "__bo_host_event_target__");
             let key = v8::Private::new(scope, name);
             let global_key = v8::Global::new(scope, key);
+            let linked = v8::Private::new(scope, None);
+            let linked = v8::Global::new(scope, linked);
             if let Some(store) = scope.get_slot_mut::<Self>() {
                 store.host_et_key = Some(global_key);
+                store.linked_key = Some(linked);
             }
         }
     }
@@ -165,14 +189,40 @@ impl WebIdlStore {
         id: InterfaceId,
         tmpl: v8::Local<v8::FunctionTemplate>,
     ) {
+        let tmpl = v8::Global::new(scope, tmpl);
+        Self::register(scope, id, RegisteredTemplate::Built(tmpl));
+    }
+
+    /// Register the description of `id`, from which its template is made when
+    /// something first needs it.
+    pub(crate) fn register_spec(
+        scope: &mut v8::PinScope,
+        id: InterfaceId,
+        spec: Arc<InterfaceSpec>,
+    ) {
+        Self::register(scope, id, RegisteredTemplate::Recorded(spec));
+    }
+
+    fn register(scope: &mut v8::PinScope, id: InterfaceId, template: RegisteredTemplate) {
         Self::ensure(scope);
-        let global_tmpl = v8::Global::new(scope, tmpl);
         if let Some(store) = scope.get_slot_mut::<Self>() {
-            if !store.templates.contains_key(&id) {
+            let templates = store.templates.get_mut();
+            let index = id as usize;
+            if templates.len() <= index {
+                templates.resize_with(index + 1, || None);
+            }
+            if templates[index].replace(template).is_none() {
                 store.template_order.push(id);
             }
-            store.templates.insert(id, global_tmpl);
         }
+    }
+
+    /// Whether `id` exists in this isolate. Unlike [`Self::get_template`], this
+    /// does not make its template.
+    pub fn is_registered(scope: &v8::PinScope, id: InterfaceId) -> bool {
+        scope
+            .get_slot::<Self>()
+            .is_some_and(|s| matches!(s.templates.borrow().get(id as usize), Some(Some(_))))
     }
 
     /// Register an idempotent per-context hook to run whenever registered
@@ -187,6 +237,24 @@ impl WebIdlStore {
         {
             store.context_hooks.push(hook);
         }
+    }
+
+    /// Remember `alias` as another name of `id`.
+    pub(crate) fn register_alias(scope: &mut v8::PinScope, alias: &'static str, id: InterfaceId) {
+        if let Some(store) = scope.get_slot_mut::<Self>()
+            && !store.aliases.contains(&(alias, id))
+        {
+            store.aliases.push((alias, id));
+        }
+    }
+
+    /// The names of all registered interfaces, legacy ones included.
+    pub(crate) fn interface_names(scope: &v8::PinScope) -> Vec<(&'static str, InterfaceId)> {
+        let Some(store) = scope.get_slot::<Self>() else {
+            return Vec::new();
+        };
+        let own = store.template_order.iter().map(|&id| (id.name(), id));
+        own.chain(store.aliases.iter().copied()).collect()
     }
 
     /// Return the list of registered [`InterfaceId`]s in registration order.
@@ -205,22 +273,93 @@ impl WebIdlStore {
             .unwrap_or_default()
     }
 
-    /// Look up the registered `v8::FunctionTemplate` for `id`.
+    /// Look up the registered `v8::FunctionTemplate` for `id`, making it on
+    /// first use.
     pub fn get_template<'s>(
         scope: &v8::PinScope<'s, '_>,
         id: InterfaceId,
     ) -> Option<v8::Local<'s, v8::FunctionTemplate>> {
-        let global = scope.get_slot::<Self>()?.templates.get(&id)?;
-        Some(v8::Local::new(scope, global))
+        let index = id as usize;
+        let store = scope.get_slot::<Self>()?;
+        let spec = match store.templates.borrow().get(index)?.as_ref()? {
+            RegisteredTemplate::Built(tmpl) => return Some(v8::Local::new(scope, tmpl)),
+            RegisteredTemplate::Recorded(spec) => Arc::clone(spec),
+        };
+        // Makes the templates of the parent interfaces too, by calling this.
+        // It may collect garbage, which takes the store to free instances, so
+        // the store is not held over it.
+        let tmpl = spec.build(scope).tmpl;
+        let built = RegisteredTemplate::Built(v8::Global::new(scope, tmpl));
+        let store = scope.get_slot::<Self>()?;
+        store.templates.borrow_mut()[index] = Some(built);
+        Some(tmpl)
     }
 
-    /// Return the constructor `v8::Function` for `id` in the current context.
+    /// Return the constructor `v8::Function` for `id` in the current context,
+    /// creating it, its prototype object and their methods on first use.
     pub fn get_constructor<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         id: InterfaceId,
     ) -> Option<v8::Local<'s, v8::Function>> {
         let tmpl = Self::get_template(scope, id)?;
-        tmpl.get_function(scope)
+        let ctor = tmpl.get_function(scope)?;
+        Self::link_constructor(scope, ctor, id.parent(), Self::get_constructor);
+        Some(ctor)
+    }
+
+    /// Make a constructor inherit from the constructor of its parent interface,
+    /// or from `Function.prototype` if it has none.
+    ///
+    /// WebIDL §3.7.1: an interface inheriting from another WebIDL interface
+    /// sets `Object.getPrototypeOf(SubCtor) === SuperCtor` (matching Chrome
+    /// for `CustomEvent -> Event`, `AbortSignal -> EventTarget`, `File -> Blob`,
+    /// `Range -> AbstractRange`, `AudioContext -> BaseAudioContext`, etc.,
+    /// while `DOMException.parent() == None` stays `Function.prototype`).
+    /// Templates cannot express this. Later calls for the same `ctor` do
+    /// nothing until the next page begins, so that a page may change the
+    /// prototype.
+    pub fn link_constructor<'s, P>(
+        scope: &mut v8::PinScope<'s, '_>,
+        ctor: v8::Local<'s, v8::Function>,
+        parent: Option<P>,
+        constructor_of: impl FnOnce(&mut v8::PinScope<'s, '_>, P) -> Option<v8::Local<'s, v8::Function>>,
+    ) {
+        let Some(store) = scope.get_slot::<Self>() else {
+            return;
+        };
+        let page = store.page;
+        if page == 0 && parent.is_none() {
+            return; // It is new.
+        }
+        let Some(linked) = store
+            .linked_key
+            .as_ref()
+            .map(|key| v8::Local::new(scope, key))
+        else {
+            return;
+        };
+        let mark = v8::Integer::new(scope, page);
+        let is_linked = ctor
+            .get_private(scope, linked)
+            .is_some_and(|found| found.strict_equals(mark.into()));
+        if is_linked {
+            return;
+        }
+        let prototype = match parent {
+            Some(parent) => constructor_of(scope, parent).map(Into::into),
+            None => function_prototype(scope),
+        };
+        if let Some(prototype) = prototype {
+            ctor.set_prototype(scope, prototype);
+            ctor.set_private(scope, linked, mark.into());
+        }
+    }
+
+    /// Another page starts in this isolate.
+    pub(crate) fn begin_page(scope: &mut v8::PinScope) {
+        if let Some(store) = scope.get_slot_mut::<Self>() {
+            store.page = store.page.wrapping_add(1);
+        }
     }
 
     /// Return `Ctor.prototype` for `id` in the current context.
@@ -611,4 +750,11 @@ impl WebIdlStore {
         let _ = global.set_private(scope, pkey, cached.into());
         Some(cached)
     }
+}
+
+/// `Function.prototype` of the current realm, whatever its scripts have done
+/// to `Function`.
+fn function_prototype<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+    fn nothing(_: &mut v8::PinScope, _: v8::FunctionCallbackArguments, _: v8::ReturnValue) {}
+    v8::Function::new(scope, nothing)?.get_prototype(scope)
 }

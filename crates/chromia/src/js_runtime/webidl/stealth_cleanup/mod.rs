@@ -15,7 +15,8 @@
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::native_fns::install_native_fp_tostring_in_current_context;
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, make_resolved_promise, set_private, to_rust_string, v8_str,
+    define_interface_on_global, get_private, get_prop, make_resolved_promise, set_private,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::stealth::{BehaviorProfile, DeviceClass};
@@ -30,6 +31,8 @@ const PRIV_OP_BEHAVIOR_RANDOM: &str = "__bo_op_behavior_random__";
 const PRIV_BASELINE_KEYS: &str = "__bo_globals_baseline_keys__";
 const PRIV_BASELINE_WIN_ON: &str = "__bo_globals_baseline_win_on__";
 const PRIV_BASELINE_DOC_ON: &str = "__bo_globals_baseline_doc_on__";
+/// Marks the global object if interfaces are not to be restored.
+const PRIV_KEEP_INTERFACES: &str = "__bo_keep_interfaces__";
 
 const INTERNAL_GLOBALS_TO_PURGE: &[&str] = &[
     "Deno",
@@ -109,8 +112,8 @@ fn read_stealth_flags(scope: &v8::PinScope) -> (bool, bool) {
 }
 
 fn is_worker_realm(scope: &v8::PinScope) -> bool {
-    WebIdlStore::get_template(scope, InterfaceId::WorkerNavigator).is_some()
-        && WebIdlStore::get_template(scope, InterfaceId::Navigator).is_none()
+    WebIdlStore::is_registered(scope, InterfaceId::WorkerNavigator)
+        && !WebIdlStore::is_registered(scope, InterfaceId::Navigator)
 }
 
 fn get_or_build_tmpl<'s>(
@@ -311,6 +314,11 @@ pub fn apply_ios_device_event_permissions(scope: &mut v8::PinScope) {
         return;
     }
     let (_, is_ios) = read_stealth_flags(scope);
+    let was_ios = WebIdlStore::try_clone_module_rc::<StealthCleanupState>(scope)
+        .is_some_and(|state| state.borrow().ios_request_perm_tmpl.is_some());
+    if !is_ios && !was_ios {
+        return; // nothing to remove, and looking would create the interfaces
+    }
     let global = scope.get_current_context().global(scope);
     let Some(req_k) = v8_str(scope, "requestPermission") else {
         return;
@@ -438,16 +446,16 @@ fn restore_on_handlers(
     }
 }
 
-/// Snapshot all current own string + symbol keys on `globalThis` (plus engine
-/// instrumentation allowlist) and `on*` handler values on `globalThis` and
-/// `document` into cycle-free `v8::Private` slots on `globalThis`.
+/// Snapshot all current own string + symbol keys on `globalThis` and `on*`
+/// handler values on `globalThis` and `document` into cycle-free `v8::Private`
+/// slots on `globalThis`.
 pub fn mark_globals_baseline(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
     let Some(keys) = own_keys(scope, global) else {
         return;
     };
     // Kept as the plain list: most pages are never reset, so that building a
-    // set of 1,200 names is left to `reset_page_globals`.
+    // set of 1,200 names is left to `baseline_keys`.
     set_private(scope, global, PRIV_BASELINE_KEYS, keys.into());
 
     let win_on = snapshot_on_handlers(scope, global, keys);
@@ -462,22 +470,56 @@ pub fn mark_globals_baseline(scope: &mut v8::PinScope) {
     }
 }
 
+/// The keys that `globalThis` had when the first page started.
+fn baseline_keys<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Set>> {
+    let global = scope.get_current_context().global(scope);
+    let keys = get_private(scope, global, PRIV_BASELINE_KEYS)?;
+    let keys = v8::Local::<v8::Array>::try_from(keys).ok()?;
+    let set = v8::Set::new(scope);
+    for i in 0..keys.length() {
+        if let Some(key) = keys.get_index(scope, i) {
+            let _ = set.add(scope, key);
+        }
+    }
+    Some(set)
+}
+
+/// Leave the interfaces alone when the page is reset. An init script may have
+/// replaced some, and it does not run again.
+pub(crate) fn keep_interfaces(scope: &mut v8::PinScope) {
+    let global = scope.get_current_context().global(scope);
+    let keep = v8::Boolean::new(scope, true);
+    set_private(scope, global, PRIV_KEEP_INTERFACES, keep.into());
+}
+
+/// Put the interfaces back that the last page has replaced or deleted. What
+/// depends on the address of the page, `[SecureContext]`, is left to the modules.
+pub(super) fn restore_interfaces(scope: &mut v8::PinScope) {
+    let global = scope.get_current_context().global(scope);
+    if get_private(scope, global, PRIV_KEEP_INTERFACES).is_some_and(|keep| keep.is_true()) {
+        return;
+    }
+    WebIdlStore::begin_page(scope);
+    let Some(baseline) = baseline_keys(scope) else {
+        return;
+    };
+    for (name, id) in WebIdlStore::interface_names(scope) {
+        if let Some(key) = v8_str(scope, name)
+            && baseline.has(scope, key.into()) == Some(true)
+        {
+            define_interface_on_global(scope, name, id);
+        }
+    }
+}
+
 /// Delete all page-added string + symbol properties on `globalThis` not in the
 /// marked baseline and restore mutated `on*` handlers on `globalThis` and
 /// `document`. Returns the number of deleted properties.
 pub fn reset_page_globals(scope: &mut v8::PinScope) -> u32 {
     let global = scope.get_current_context().global(scope);
-    let Some(baseline) = get_private(scope, global, PRIV_BASELINE_KEYS)
-        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-    else {
+    let Some(seen) = baseline_keys(scope) else {
         return 0;
     };
-    let seen = v8::Set::new(scope);
-    for i in 0..baseline.length() {
-        if let Some(k) = baseline.get_index(scope, i) {
-            let _ = seen.add(scope, k);
-        }
-    }
     let mut removed = 0u32;
     if let Some(keys) = own_keys(scope, global) {
         for i in 0..keys.length() {
@@ -545,7 +587,7 @@ pub fn purge_internal_globals(scope: &mut v8::PinScope) {
 pub fn run_cleanup(scope: &mut v8::PinScope, is_worker: bool) {
     install_stealth_slots(scope);
     let (is_secure, _) = read_stealth_flags(scope);
-    crate::js_runtime::webidl::apply_secure_context(scope, is_secure);
+    crate::js_runtime::webidl::apply_secure_context_to_new_realm(scope, is_secure);
     if !is_worker {
         apply_ios_device_event_permissions(scope);
     }

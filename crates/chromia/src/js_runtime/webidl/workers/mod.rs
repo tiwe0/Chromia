@@ -56,9 +56,7 @@ pub(super) struct WorkerPumpState {
 fn is_worker_realm(scope: &v8::PinScope) -> bool {
     WebIdlStore::try_clone_module_rc::<WorkerPumpState>(scope)
         .map(|rc| rc.borrow().is_worker)
-        .unwrap_or_else(|| {
-            WebIdlStore::get_template(scope, InterfaceId::WorkerGlobalScope).is_some()
-        })
+        .unwrap_or_else(|| WebIdlStore::is_registered(scope, InterfaceId::WorkerGlobalScope))
 }
 
 fn read_is_secure_context(scope: &v8::PinScope) -> bool {

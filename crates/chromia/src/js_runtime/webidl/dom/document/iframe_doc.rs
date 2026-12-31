@@ -329,7 +329,7 @@ pub(crate) fn create_iframe_document_in_current_context<'s>(
     })?;
 
     register_iframe_doc(scope, doc_id);
-    let iface = if WebIdlStore::get_template(scope, InterfaceId::HtmlDocument).is_some() {
+    let iface = if WebIdlStore::is_registered(scope, InterfaceId::HtmlDocument) {
         InterfaceId::HtmlDocument
     } else {
         InterfaceId::Document

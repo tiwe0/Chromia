@@ -3,9 +3,10 @@
 //! `on*` event handler slots (retiring `interfaces_bootstrap.js`).
 //!
 //! Architecture & GC safety:
-//! - Zero `InterfaceId` enum bloat: all ~401 remaining Chrome 148 constructors
+//! - Zero `InterfaceId` enum bloat: all remaining Chrome 148 constructors
 //!   live in a single compact static table (`table::STUB_SPECS`) and share ONE
-//!   isolate-cached `SurfaceStubCache` (`HashMap<&'static str, v8::Global<v8::FunctionTemplate>>`).
+//!   isolate-cached `SurfaceStubCache` (`HashMap<&'static str, v8::Global<v8::FunctionTemplate>>`),
+//!   which a constructor enters when a page first reads it.
 //! - Zero `unsafe`, zero `#[allow(`, zero instance-held `v8::Global` GC-cycle
 //!   roots, zero per-child-realm `FunctionTemplate` allocations.
 //! - Every constructor is a genuine V8 API `FunctionTemplate` (`[native code]`),
@@ -19,7 +20,7 @@ mod table;
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
-    define_on_global, get_prop, throw_dom_exception, throw_type_error, v8_str,
+    define_lazy_on_global, get_prop, throw_dom_exception, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -73,12 +74,13 @@ fn is_worker_isolate(scope: &v8::PinScope) -> bool {
         .is_some_and(|c| c.is_worker)
 }
 
-/// Map the 16 native Wave 1–9 `WebIdlStore` parent names referenced by
-/// [`STUB_SPECS`] directly to their [`InterfaceId`].
+/// Map the native `WebIdlStore` parent names referenced by [`STUB_SPECS`]
+/// directly to their [`InterfaceId`].
 fn parent_interface_id(name: &str) -> Option<InterfaceId> {
     match name {
         "AbortController" => Some(InterfaceId::AbortController),
         "AbortSignal" => Some(InterfaceId::AbortSignal),
+        "AnimationTimeline" => Some(InterfaceId::AnimationTimeline),
         "AudioNode" => Some(InterfaceId::AudioNode),
         "AudioScheduledSourceNode" => Some(InterfaceId::AudioScheduledSourceNode),
         "CSSRule" => Some(InterfaceId::CssRule),
@@ -254,56 +256,51 @@ fn build_non_ctor_template<'s>(
     tmpl
 }
 
-fn get_stub_template<'s>(
-    scope: &v8::PinScope<'s, '_>,
-    name: &str,
+/// The template of a table interface, built together with those of its parents
+/// when it is first needed.
+fn stub_template<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    spec: &StubSpec,
 ) -> Option<v8::Local<'s, v8::FunctionTemplate>> {
-    let global_tmpl = scope.get_slot::<SurfaceStubCache>()?.templates.get(name)?;
-    Some(v8::Local::new(scope, global_tmpl))
+    let cache = scope.get_slot::<SurfaceStubCache>()?;
+    if let Some(built) = cache.templates.get(spec.name) {
+        return Some(v8::Local::new(scope, built));
+    }
+
+    let name = v8_str(scope, spec.name)?;
+    let tmpl = v8::FunctionTemplate::builder(illegal_stub_ctor)
+        .length(spec.length)
+        .data(name.into())
+        .build(scope);
+    tmpl.set_class_name(name);
+    let tag = v8::Symbol::get_to_string_tag(scope);
+    tmpl.prototype_template(scope).set_with_attr(
+        tag.into(),
+        name.into(),
+        v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
+    );
+    tmpl.read_only_prototype();
+    let parent = match parent_interface_id(spec.parent) {
+        Some(id) => WebIdlStore::get_template(scope, id),
+        None => stub_spec(spec.parent).and_then(|parent| stub_template(scope, parent)),
+    };
+    if let Some(parent) = parent {
+        tmpl.inherit(parent);
+    }
+
+    let built = v8::Global::new(scope, tmpl);
+    let cache = scope.get_slot_mut::<SurfaceStubCache>()?;
+    cache.templates.insert(spec.name, built);
+    Some(tmpl)
+}
+
+fn stub_spec(name: &str) -> Option<&'static StubSpec> {
+    STUB_SPECS.iter().find(|spec| spec.name == name)
 }
 
 fn ensure_templates(scope: &mut v8::PinScope, is_worker: bool) -> bool {
     if scope.get_slot::<SurfaceStubCache>().is_some() {
         return false;
-    }
-
-    // Build all table templates once per isolate in topological order so every
-    // parent template (both native `WebIdlStore` parents and table-internal
-    // parents, including `CSSTransformComponent` for Worker `CSSSkewX/Y`) is
-    // wired via `tmpl.inherit(parent_tmpl)` before its children.
-    let mut local_map: HashMap<&'static str, v8::Local<v8::FunctionTemplate>> =
-        HashMap::with_capacity(STUB_SPECS.len());
-    let mut global_map: HashMap<&'static str, v8::Global<v8::FunctionTemplate>> =
-        HashMap::with_capacity(STUB_SPECS.len());
-    let tag_sym = v8::Symbol::get_to_string_tag(scope);
-
-    for spec in STUB_SPECS {
-        let Some(name_v8) = v8_str(scope, spec.name) else {
-            continue;
-        };
-        let tmpl = v8::FunctionTemplate::builder(illegal_stub_ctor)
-            .length(spec.length)
-            .data(name_v8.into())
-            .build(scope);
-        tmpl.set_class_name(name_v8);
-        tmpl.prototype_template(scope).set_with_attr(
-            tag_sym.into(),
-            name_v8.into(),
-            v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_ENUM,
-        );
-        tmpl.read_only_prototype();
-
-        if !spec.parent.is_empty() {
-            let parent_tmpl = parent_interface_id(spec.parent)
-                .and_then(|id| WebIdlStore::get_template(scope, id))
-                .or_else(|| local_map.get(spec.parent).copied());
-            if let Some(pt) = parent_tmpl {
-                tmpl.inherit(pt);
-            }
-        }
-
-        local_map.insert(spec.name, tmpl);
-        global_map.insert(spec.name, v8::Global::new(scope, tmpl));
     }
 
     let nf = build_node_filter_template(scope);
@@ -321,7 +318,7 @@ fn ensure_templates(scope: &mut v8::PinScope, is_worker: bool) -> bool {
 
     let cache = SurfaceStubCache {
         is_worker,
-        templates: global_map,
+        templates: HashMap::new(),
         node_filter: Some(v8::Global::new(scope, nf)),
         wk_req_fs: Some(v8::Global::new(scope, req_fs)),
         wk_res_url: Some(v8::Global::new(scope, res_url)),
@@ -332,31 +329,44 @@ fn ensure_templates(scope: &mut v8::PinScope, is_worker: bool) -> bool {
     true
 }
 
-fn install_single_stub(scope: &mut v8::PinScope, spec: &StubSpec) {
-    let global = scope.get_current_context().global(scope);
-    if get_prop(scope, global, spec.name).is_some_and(|v| !v.is_undefined()) {
-        return;
-    }
-    let Some(tmpl) = get_stub_template(scope, spec.name) else {
-        return;
-    };
-    let Some(func) = tmpl.get_function(scope) else {
-        return;
-    };
-    if let Some(name_v8) = v8_str(scope, spec.name) {
-        func.set_name(name_v8);
-    }
-    if !spec.parent.is_empty() {
-        let parent_ctor = parent_interface_id(spec.parent)
+/// The constructor of a table interface in the current context.
+fn stub_constructor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    name: &str,
+) -> Option<v8::Local<'s, v8::Function>> {
+    let spec = stub_spec(name)?;
+    let ctor = stub_template(scope, spec)?.get_function(scope)?;
+    let parent = Some(spec.parent).filter(|name| !name.is_empty());
+    WebIdlStore::link_constructor(scope, ctor, parent, |scope, name| {
+        parent_interface_id(name)
             .and_then(|id| WebIdlStore::get_constructor(scope, id))
-            .or_else(|| {
-                get_stub_template(scope, spec.parent).and_then(|pt| pt.get_function(scope))
-            });
-        if let Some(pctor) = parent_ctor {
-            let _ = func.set_prototype(scope, pctor.into());
-        }
+            .or_else(|| stub_constructor(scope, name))
+    });
+    Some(ctor)
+}
+
+fn stub_constructor_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _name: v8::Local<'s, v8::Name>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<v8::Value>,
+) {
+    let name = args.data().to_rust_string_lossy(scope);
+    let Some(realm) = args.holder().get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    if let Some(ctor) = stub_constructor(scope, &name) {
+        rv.set(ctor.into());
     }
-    define_on_global(scope, spec.name, func.into());
+}
+
+/// Expose a table interface as `name`. On a page that is reused, this puts back
+/// what the last page has done to it.
+fn install_stub(scope: &mut v8::PinScope, name: &str, spec: &StubSpec) {
+    if let Some(target) = v8_str(scope, spec.name) {
+        define_lazy_on_global(scope, name, stub_constructor_getter, target.into());
+    }
 }
 
 fn install_cached_fn(
@@ -408,6 +418,9 @@ fn apply_gating_impl(scope: &mut v8::PinScope, is_secure: bool, is_ios: bool) {
     let is_worker = is_worker_isolate(scope);
     let global = scope.get_current_context().global(scope);
 
+    let is_exposed =
+        |spec: &StubSpec| (!spec.is_secure() || is_secure) && !(spec.is_ios_hidden() && is_ios);
+
     for spec in STUB_SPECS {
         let in_realm = if is_worker {
             spec.is_worker()
@@ -417,9 +430,8 @@ fn apply_gating_impl(scope: &mut v8::PinScope, is_secure: bool, is_ios: bool) {
         if !in_realm {
             continue;
         }
-        let expose = (!spec.is_secure() || is_secure) && !(spec.is_ios_hidden() && is_ios);
-        if expose {
-            install_single_stub(scope, spec);
+        if is_exposed(spec) {
+            install_stub(scope, spec.name, spec);
         } else if let Some(k) = v8_str(scope, spec.name) {
             let _ = global.delete(scope, k.into());
         }
@@ -427,16 +439,15 @@ fn apply_gating_impl(scope: &mut v8::PinScope, is_secure: bool, is_ios: bool) {
 
     if !is_worker {
         for alias in ALIAS_SPECS {
-            let expose = !(alias.ios_hidden && is_ios);
-            if expose {
-                if get_prop(scope, global, alias.alias).is_none_or(|v| v.is_undefined())
-                    && let Some(target_v) =
-                        get_prop(scope, global, alias.target).filter(|v| v.is_function())
-                {
-                    define_on_global(scope, alias.alias, target_v);
+            match stub_spec(alias.target) {
+                Some(spec) if is_exposed(spec) && !(alias.ios_hidden && is_ios) => {
+                    install_stub(scope, alias.alias, spec);
                 }
-            } else if let Some(k) = v8_str(scope, alias.alias) {
-                let _ = global.delete(scope, k.into());
+                _ => {
+                    if let Some(k) = v8_str(scope, alias.alias) {
+                        let _ = global.delete(scope, k.into());
+                    }
+                }
             }
         }
     }
@@ -480,9 +491,9 @@ fn surface_stubs_context_hook(scope: &mut v8::PinScope) {
     }
 }
 
-/// Build isolate-cached surface stub templates and install all matching Chrome
-/// 148 constructors, aliases, `NodeFilter`, `webkit*FileSystem*` helpers, and
-/// Window `on*` slots into the current realm (and future child iframe realms).
+/// Install all matching Chrome 148 constructors, aliases, `NodeFilter`,
+/// `webkit*FileSystem*` helpers, and Window `on*` slots into the current realm
+/// (and future child iframe realms).
 pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
     WebIdlStore::ensure(scope);
     let created = ensure_templates(scope, is_worker);
@@ -492,25 +503,13 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
     }
 }
 
-/// Apply `[SecureContext]` gating (and current profile pruning) across all
-/// table-driven surface stubs, cleanly deleting on HTTP and restoring on HTTPS
-/// warm reuse.
+/// Give a realm the interfaces of a secure context, or take them away.
 pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     if scope.get_slot::<SurfaceStubCache>().is_none() {
         return;
     }
     let flags = read_realm_flags(scope);
     apply_gating_impl(scope, is_secure, flags.is_ios);
-}
-
-/// Re-apply profile-conditional pruning (`MobileIOS` declined APIs & aliases)
-/// using the current `StealthState`.
-pub fn apply_profile_gating(scope: &mut v8::PinScope) {
-    if scope.get_slot::<SurfaceStubCache>().is_none() {
-        return;
-    }
-    let flags = read_realm_flags(scope);
-    apply_gating_impl(scope, flags.is_secure, flags.is_ios);
 }
 
 /// Re-synchronize `[SecureContext]` & profile-gated surface stubs on warm page

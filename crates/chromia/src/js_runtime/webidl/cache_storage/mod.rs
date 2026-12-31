@@ -40,7 +40,7 @@ pub(super) fn read_is_secure_context(scope: &v8::PinScope) -> bool {
 }
 
 pub(super) fn is_worker_realm(scope: &v8::PinScope) -> bool {
-    WebIdlStore::get_template(scope, InterfaceId::CookieStore).is_none()
+    !WebIdlStore::is_registered(scope, InterfaceId::CookieStore)
 }
 
 pub(super) fn make_rejected_with<'s>(

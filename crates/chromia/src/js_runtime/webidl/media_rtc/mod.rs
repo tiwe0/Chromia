@@ -50,7 +50,9 @@ pub(crate) use shared::{can_play_media_type, is_media_type_supported};
 
 use deno_core::v8;
 
-use crate::js_runtime::webidl::builder::{define_on_global, delete_private, get_prop, v8_str};
+use crate::js_runtime::webidl::builder::{
+    delete_private, get_prop, install_template_on_global, v8_str,
+};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use shared::{define_getter_prop, is_gecko_ua, is_worker_realm, read_is_secure_context};
 
@@ -232,9 +234,7 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     let global = scope.get_current_context().global(scope);
     if is_secure {
         for id in [InterfaceId::MediaDevices, InterfaceId::MediaDeviceInfo] {
-            if let Some(ctor) = WebIdlStore::get_constructor(scope, id) {
-                define_on_global(scope, id.name(), ctor.into());
-            }
+            install_template_on_global(scope, id);
         }
         if let Some(nav_proto) = find_navigator_proto(scope, "Navigator") {
             clear_own_navigator_prop(scope, "mediaDevices");

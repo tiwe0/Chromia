@@ -14,6 +14,9 @@
 //! that still resolves, is a listener/global that is still retained.
 
 use chromia::Page;
+use chromia::dom::Dom;
+use chromia::js_runtime::BrowserJsRuntime;
+use chromia::js_runtime::runtime::BrowserRuntimeOptions;
 use chromia::stealth::StealthProfile;
 
 const BLANK: &str = "<html><head></head><body></body></html>";
@@ -344,4 +347,24 @@ async fn reset_is_idempotent_across_many_reuses() {
             "listener from reuse #{i} survived"
         );
     }
+}
+
+/// An init script runs once, when the page is created. What it has made of an
+/// interface stays for all the documents of the page.
+#[tokio::test]
+async fn interfaces_changed_by_an_init_script_survive_a_reset() {
+    let init = "window.WebSocket = class extends WebSocket { static patched = 1 };
+                window.RTCPeerConnection = undefined;";
+    let options = BrowserRuntimeOptions {
+        init_scripts: vec![init.into()],
+        ..Default::default()
+    };
+    let mut runtime = BrowserJsRuntime::with_options(Dom::new(), options);
+    runtime.mark_globals_baseline();
+    runtime.reset_webidl_for_reuse();
+    runtime.reset_page_globals();
+    let found = runtime
+        .execute_script("[WebSocket.patched, typeof RTCPeerConnection].join()", None)
+        .unwrap();
+    assert_eq!(found, "1,undefined");
 }

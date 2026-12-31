@@ -573,15 +573,11 @@ fn install_ctor_from_slot(
     if let Some(n) = v8_str(scope, name) {
         func.set_name(n);
     }
-    if let Some(pid) = parent
-        && let Some(pctor) = WebIdlStore::get_constructor(scope, pid)
-    {
-        let _ = func.set_prototype(scope, pctor.into());
-    }
+    WebIdlStore::link_constructor(scope, func, parent, WebIdlStore::get_constructor);
     define_on_global(scope, name, func.into());
 }
 
-fn install_navigation_in_context(scope: &mut v8::PinScope) {
+fn install_constructors(scope: &mut v8::PinScope) {
     install_ctor_from_slot(scope, "Navigation", Some(InterfaceId::EventTarget), |c| {
         &c.navigation
     });
@@ -599,6 +595,10 @@ fn install_navigation_in_context(scope: &mut v8::PinScope) {
     );
     install_ctor_from_slot(scope, "NavigationTransition", None, |c| &c.transition);
     install_ctor_from_slot(scope, "NavigationDestination", None, |c| &c.destination);
+}
+
+fn install_navigation_in_context(scope: &mut v8::PinScope) {
+    install_constructors(scope);
 
     let global = scope.get_current_context().global(scope);
     let Some(gfn) = v8::Function::builder(win_get_navigation)
@@ -629,6 +629,7 @@ pub(super) fn install(scope: &mut v8::PinScope) {
 }
 
 pub(super) fn reset_for_reuse(scope: &mut v8::PinScope) {
+    install_constructors(scope);
     clear_global_private_map(scope, PRIV_NAV_STATES_MAP);
     clear_global_private_map(scope, PRIV_NAV_ENTRY_CACHE);
     let global = scope.get_current_context().global(scope);

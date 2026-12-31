@@ -516,6 +516,8 @@ impl InterfaceId {
             508 => Some(Self::ServiceWorkerContainer),
             509 => Some(Self::ServiceWorkerRegistration),
             510 => Some(Self::FileList),
+            511 => Some(Self::AnimationTimeline),
+            512 => Some(Self::DocumentTimeline),
             _ => None,
         }
     }

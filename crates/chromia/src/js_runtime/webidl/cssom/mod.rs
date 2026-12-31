@@ -86,7 +86,7 @@ fn is_dom_element(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>) -> bool 
         return obj.instance_of(scope, ctor_obj).unwrap_or(false);
     }
     // Minimal non-DOM runtime without Element template or globalThis.Element: accept any object.
-    WebIdlStore::get_template(scope, InterfaceId::Element).is_none()
+    !WebIdlStore::is_registered(scope, InterfaceId::Element)
 }
 
 /// Lazily allocate a JS `WeakMap` stored in `PRIV_COMP_STYLE_CACHE` on

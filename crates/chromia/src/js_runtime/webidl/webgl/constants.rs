@@ -3,14 +3,8 @@
 //!
 //! Every `u32` constant is registered on BOTH constructor and prototype as
 //! `{ writable: false, enumerable: true, configurable: false }` via
-//! `InterfaceBuilder::constant_u32`. The single signed constant
-//! `WebGL2RenderingContext.TIMEOUT_IGNORED = -1` is installed identically on
-//! constructor and prototype in every realm via [`install_timeout_ignored`].
-
-use deno_core::v8;
-
-use crate::js_runtime::webidl::builder::v8_str;
-use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+//! `InterfaceBuilder::constant_u32`. The single signed constant,
+//! `WebGL2RenderingContext.TIMEOUT_IGNORED = -1`, uses `constant_i32`.
 
 /// All 298 `WebGLRenderingContext` constants (also exposed on `WebGL2RenderingContext`).
 pub(super) const WEBGL1_CONSTANTS: &[(&str, u32)] = &[
@@ -314,7 +308,7 @@ pub(super) const WEBGL1_CONSTANTS: &[(&str, u32)] = &[
     ("RGBA8", 0x8058),
 ];
 
-/// All 260 `u32` WebGL 2.0-only constants (plus `TIMEOUT_IGNORED = -1` installed separately).
+/// All 260 `u32` WebGL 2.0-only constants (plus `TIMEOUT_IGNORED = -1`, see `install_ctx`).
 pub(super) const WEBGL2_EXTRA_CONSTANTS: &[(&str, u32)] = &[
     ("READ_BUFFER", 0x0C02),
     ("UNPACK_ROW_LENGTH", 0x0CF2),
@@ -577,34 +571,3 @@ pub(super) const WEBGL2_EXTRA_CONSTANTS: &[(&str, u32)] = &[
     ("TEXTURE_IMMUTABLE_LEVELS", 0x82DF),
     ("MAX_CLIENT_WAIT_TIMEOUT_WEBGL", 0x9247),
 ];
-
-/// Install `TIMEOUT_IGNORED = -1` (read-only, non-configurable, enumerable) on
-/// both `WebGL2RenderingContext` and `WebGL2RenderingContext.prototype` in the
-/// active context (called on initial install and from the child-realm hook).
-pub(super) fn install_timeout_ignored(scope: &mut v8::PinScope) {
-    let Some(ctor) = WebIdlStore::get_constructor(scope, InterfaceId::WebGl2RenderingContext)
-    else {
-        return;
-    };
-    let Some(key) = v8_str(scope, "TIMEOUT_IGNORED") else {
-        return;
-    };
-    let val = v8::Integer::new(scope, -1);
-    let _ = ctor.define_own_property(
-        scope,
-        key.into(),
-        val.into(),
-        v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE,
-    );
-    if let Some(proto_key) = v8_str(scope, "prototype")
-        && let Some(proto_val) = ctor.get(scope, proto_key.into())
-        && let Ok(proto) = v8::Local::<v8::Object>::try_from(proto_val)
-    {
-        let _ = proto.define_own_property(
-            scope,
-            key.into(),
-            val.into(),
-            v8::PropertyAttribute::READ_ONLY | v8::PropertyAttribute::DONT_DELETE,
-        );
-    }
-}

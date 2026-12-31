@@ -518,6 +518,8 @@ impl InterfaceId {
             Self::ServiceWorkerContainer => "ServiceWorkerContainer",
             Self::ServiceWorkerRegistration => "ServiceWorkerRegistration",
             Self::FileList => "FileList",
+            Self::AnimationTimeline => "AnimationTimeline",
+            Self::DocumentTimeline => "DocumentTimeline",
         }
     }
 }

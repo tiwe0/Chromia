@@ -52,7 +52,8 @@ const fn s(name: &'static str, parent: &'static str, length: i32, flags: u8) -> 
     }
 }
 
-/// All 401 remaining Chrome 148 WebIDL constructors (topologically ordered).
+/// The Chrome 148 WebIDL constructors that no module implements (topologically
+/// ordered).
 pub(super) const STUB_SPECS: &[StubSpec] = &[
     s("Sensor", "EventTarget", 0, WIN | SC | IOS_HIDE),
     s("OrientationSensor", "Sensor", 0, WIN | SC | IOS_HIDE),
@@ -66,7 +67,6 @@ pub(super) const STUB_SPECS: &[StubSpec] = &[
     s("Animation", "EventTarget", 0, WIN),
     s("AnimationEffect", "", 0, WIN),
     s("AnimationPlaybackEvent", "Event", 1, WIN),
-    s("AnimationTimeline", "", 0, WIN),
     s("AnimationTrigger", "", 0, WIN),
     s("AudioData", "", 1, WIN | WRK),
     s("AudioDecoder", "EventTarget", 1, WIN | WRK | SC),
@@ -171,7 +171,6 @@ pub(super) const STUB_SPECS: &[StubSpec] = &[
     s("DelegatedInkTrailPresenter", "", 0, WIN),
     s("DigitalCredential", "Credential", 0, WIN | SC),
     s("DocumentPictureInPictureEvent", "Event", 2, WIN),
-    s("DocumentTimeline", "AnimationTimeline", 0, WIN),
     s("EditContext", "EventTarget", 0, WIN),
     s("ElementInternals", "", 0, WIN),
     s("EncodedAudioChunk", "", 1, WIN | WRK),
@@ -260,14 +259,9 @@ pub(super) const STUB_SPECS: &[StubSpec] = &[
     s("MediaStreamTrackProcessor", "", 1, WIN),
     s("MediaStreamTrackVideoStats", "", 0, WIN),
     s("NavigateEvent", "Event", 2, WIN),
-    s("Navigation", "EventTarget", 0, WIN),
     s("NavigationActivation", "", 0, WIN),
-    s("NavigationCurrentEntryChangeEvent", "Event", 2, WIN),
-    s("NavigationDestination", "", 0, WIN),
-    s("NavigationHistoryEntry", "EventTarget", 0, WIN),
     s("NavigationPrecommitController", "", 0, WIN),
     s("NavigationPreloadManager", "", 0, WIN | WRK | SC),
-    s("NavigationTransition", "", 0, WIN),
     s("NodeIterator", "", 0, WIN),
     s("NotRestoredReasonDetails", "", 0, WIN),
     s("NotRestoredReasons", "", 0, WIN),
@@ -290,11 +284,9 @@ pub(super) const STUB_SPECS: &[StubSpec] = &[
         WIN,
     ),
     s("PerformanceLongTaskTiming", "PerformanceEntry", 0, WIN),
-    s("PerformanceNavigation", "", 0, WIN),
     s("PerformancePaintTiming", "PerformanceEntry", 0, WIN),
     s("PerformanceScriptTiming", "PerformanceEntry", 0, WIN),
     s("PerformanceServerTiming", "", 0, WIN | WRK),
-    s("PerformanceTiming", "", 0, WIN),
     s("PerformanceTimingConfidence", "", 0, WIN),
     s("PeriodicSyncManager", "", 0, WIN | WRK),
     s("PeriodicWave", "", 1, WIN),

@@ -273,7 +273,7 @@ pub(super) fn create_same_origin_realm_with_html<'s>(
         //    Intl/Date TZ wrappers, DOM, CSSOM, Canvas, WebGL, WebGPU,
         //    surface stubs, and native Function.prototype.toString).
         webidl::install_in_current_context(cs);
-        webidl::apply_secure_context(cs, snap.is_secure);
+        webidl::apply_secure_context_to_new_realm(cs, snap.is_secure);
         webidl::stealth_cleanup::apply_ios_device_event_permissions(cs);
         webidl::stealth_cleanup::purge_internal_globals(cs);
 

@@ -209,9 +209,9 @@ pub fn get_or_create_document<'s>(
     {
         return Some(obj);
     }
-    let iface = if WebIdlStore::get_template(scope, InterfaceId::HtmlDocument).is_some() {
+    let iface = if WebIdlStore::is_registered(scope, InterfaceId::HtmlDocument) {
         InterfaceId::HtmlDocument
-    } else if WebIdlStore::get_template(scope, InterfaceId::Document).is_some() {
+    } else if WebIdlStore::is_registered(scope, InterfaceId::Document) {
         InterfaceId::Document
     } else {
         InterfaceId::Node
@@ -265,7 +265,7 @@ fn resolve_node_kind(scope: &v8::PinScope, node_id: u32) -> Option<ResolvedNodeK
 /// template has not been registered yet.
 fn pick_registered_iface(scope: &v8::PinScope, mut desired: InterfaceId) -> InterfaceId {
     loop {
-        if WebIdlStore::get_template(scope, desired).is_some() {
+        if WebIdlStore::is_registered(scope, desired) {
             return desired;
         }
         match desired.parent() {

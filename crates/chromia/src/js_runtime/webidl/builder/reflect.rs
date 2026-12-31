@@ -5,6 +5,7 @@
 //! `data` (`v8::String`), preserving genuine V8 `[native code]`, `v8::Signature`
 //! receiver brand checks (`Illegal invocation`), and zero `v8::Global` roots.
 
+use super::spec::{Callback, Member};
 use super::{
     InterfaceBuilder, get_private, get_prop, set_private, throw_type_error, to_rust_string, v8_str,
 };
@@ -15,9 +16,10 @@ use crate::js_runtime::webidl::dom::element_attrs::{
 };
 use crate::js_runtime::webidl::dom::try_node_id;
 use deno_core::v8;
+use std::borrow::Cow;
 
 /// Reflection semantics for a reflected HTML/SVG IDL attribute (WHATWG HTML §2.6.10).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ReflectKind {
     /// String reflection: `getAttribute(attr) ?? ""`.
     Str,
@@ -42,7 +44,7 @@ pub enum ReflectKind {
 }
 
 /// Declarative entry describing one reflected IDL attribute on a native DOM element.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ReflectAttr {
     pub prop: &'static str,
     pub attr: &'static str,
@@ -552,128 +554,50 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
     /// Register a slice of declarative reflected HTML/SVG IDL attributes onto
     /// this interface's prototype with genuine V8 `FunctionTemplate` +
     /// `v8::Signature` receiver brand checks and Chrome-exact `get`/`set` names.
-    pub fn reflect_attrs(mut self, specs: &[ReflectAttr]) -> Self {
-        for spec in specs {
-            self = match spec.kind {
-                ReflectKind::Str => self.getter_setter_with_data(
-                    spec.prop,
-                    spec.attr,
-                    reflect_get_str,
-                    reflect_set_str,
-                ),
-                ReflectKind::StrDefault(d) => {
-                    let enc = format!("{}\0{d}", spec.attr);
-                    self.getter_setter_with_data(
-                        spec.prop,
-                        &enc,
-                        reflect_get_str_default,
-                        reflect_set_str_encoded,
-                    )
-                }
-                ReflectKind::Url => self.getter_setter_with_data(
-                    spec.prop,
-                    spec.attr,
-                    reflect_get_url,
-                    reflect_set_str,
-                ),
-                ReflectKind::Bool => self.getter_setter_with_data(
-                    spec.prop,
-                    spec.attr,
-                    reflect_get_bool,
-                    reflect_set_bool,
-                ),
-                ReflectKind::NullableStr => self.getter_setter_with_data(
-                    spec.prop,
-                    spec.attr,
-                    reflect_get_nullable_str,
-                    reflect_set_nullable_str,
-                ),
-                ReflectKind::Long(d) => {
-                    let enc = format!("{}\0{d}", spec.attr);
-                    self.getter_setter_with_data(
-                        spec.prop,
-                        &enc,
-                        reflect_get_long,
-                        reflect_set_long,
-                    )
-                }
-                ReflectKind::ULong(d) => {
-                    let enc = format!("{}\0{d}", spec.attr);
-                    self.getter_setter_with_data(
-                        spec.prop,
-                        &enc,
-                        reflect_get_ulong,
-                        reflect_set_ulong,
-                    )
-                }
-                ReflectKind::PosULong(d) => {
-                    let enc = format!("{}\0{d}", spec.attr);
-                    self.getter_setter_with_data(
-                        spec.prop,
-                        &enc,
-                        reflect_get_pos_ulong,
-                        reflect_set_pos_ulong,
-                    )
-                }
-                ReflectKind::Double(d) => {
-                    let enc = format!("{}\0{d}", spec.attr);
-                    self.getter_setter_with_data(
-                        spec.prop,
-                        &enc,
-                        reflect_get_double,
-                        reflect_set_double,
-                    )
-                }
-                ReflectKind::TokenList => self.getter_setter_with_data(
-                    spec.prop,
-                    spec.attr,
-                    reflect_get_token_list,
-                    reflect_set_str,
-                ),
-            };
-        }
-        self
+    pub fn reflect_attrs(self, specs: &[ReflectAttr]) -> Self {
+        specs.iter().fold(self, |builder, &attribute| {
+            builder.add(Member::Reflected(attribute))
+        })
     }
+}
 
-    fn getter_setter_with_data(
-        self,
-        name: &str,
-        data_text: &str,
-        get_cb: impl v8::MapFnTo<v8::FunctionCallback>,
-        set_cb: impl v8::MapFnTo<v8::FunctionCallback>,
-    ) -> Self {
-        let Some(data_v) = v8::String::new(self.scope, data_text) else {
-            return self;
+impl ReflectAttr {
+    /// The getter, the setter, and the data that both read the attribute's
+    /// name and default value from.
+    pub(super) fn callbacks(&self) -> (Callback, Callback, Cow<'static, str>) {
+        fn pair(
+            get: impl v8::MapFnTo<v8::FunctionCallback>,
+            set: impl v8::MapFnTo<v8::FunctionCallback>,
+        ) -> (Callback, Callback) {
+            (Callback::new(get), Callback::new(set))
+        }
+        let (get, set) = match self.kind {
+            ReflectKind::Str => pair(reflect_get_str, reflect_set_str),
+            ReflectKind::StrDefault(_) => pair(reflect_get_str_default, reflect_set_str_encoded),
+            ReflectKind::Url => pair(reflect_get_url, reflect_set_str),
+            ReflectKind::Bool => pair(reflect_get_bool, reflect_set_bool),
+            ReflectKind::NullableStr => pair(reflect_get_nullable_str, reflect_set_nullable_str),
+            ReflectKind::Long(_) => pair(reflect_get_long, reflect_set_long),
+            ReflectKind::ULong(_) => pair(reflect_get_ulong, reflect_set_ulong),
+            ReflectKind::PosULong(_) => pair(reflect_get_pos_ulong, reflect_set_pos_ulong),
+            ReflectKind::Double(_) => pair(reflect_get_double, reflect_set_double),
+            ReflectKind::TokenList => pair(reflect_get_token_list, reflect_set_str),
         };
-        let getter = v8::FunctionTemplate::builder(get_cb)
-            .length(0)
-            .data(data_v.into())
-            .signature(self.sig)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
-        if let Some(gname) = v8::String::new(self.scope, &format!("get {name}")) {
-            getter.set_class_name(gname);
-        }
-        let setter = v8::FunctionTemplate::builder(set_cb)
-            .length(1)
-            .data(data_v.into())
-            .signature(self.sig)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(self.scope);
-        if let Some(sname) = v8::String::new(self.scope, &format!("set {name}")) {
-            setter.set_class_name(sname);
-        }
-        if let Some(key) = v8::String::new(self.scope, name) {
-            self.tmpl
-                .prototype_template(self.scope)
-                .set_accessor_property(
-                    key.into(),
-                    Some(getter),
-                    Some(setter),
-                    v8::PropertyAttribute::NONE,
-                );
-        }
-        self
+        let attr = self.attr;
+        let data = match self.kind {
+            ReflectKind::StrDefault(default) => format!("{attr}\0{default}").into(),
+            ReflectKind::Long(default) => format!("{attr}\0{default}").into(),
+            ReflectKind::ULong(default) | ReflectKind::PosULong(default) => {
+                format!("{attr}\0{default}").into()
+            }
+            ReflectKind::Double(default) => format!("{attr}\0{default}").into(),
+            ReflectKind::Str
+            | ReflectKind::Url
+            | ReflectKind::Bool
+            | ReflectKind::NullableStr
+            | ReflectKind::TokenList => attr.into(),
+        };
+        (get, set, data)
     }
 }
 
