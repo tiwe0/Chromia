@@ -1,10 +1,12 @@
-//! Event-driven `<style>` stylesheet epoch invalidation helpers for DOM tree
-//! mutations.
+//! Event-driven `<style>` stylesheet epoch & granular layout invalidation
+//! helpers for DOM tree mutations.
 //!
 //! Keeps [`crate::js_runtime::state::DomState::style_epoch`] untouched during
 //! ordinary non-stylesheet DOM mutations (so `ensure_doc_rules` stays O(1) with
-//! zero DOM walk) while bumping `style_epoch` whenever any `<style>` element or
-//! descendant inside a `<style>` element is inserted, removed, moved, or edited.
+//! zero DOM walk) and routes localized non-`<style>` mutations to
+//! `LayoutEngine::mark_children_dirty` / `mark_node_style_dirty` so persistent
+//! Taffy subtrees are reused incrementally. Any mutation touching `<style>` or
+//! a `ShadowRoot` escalates cleanly to full `LayoutEngine::mark_dirty`.
 
 use super::arena_ops::{subtree_contains_tag, with_dom_state_mut};
 use crate::dom::node::NodeData;
@@ -40,9 +42,31 @@ pub(crate) fn node_or_ancestor_is_style(dom: &Dom, id: u32) -> bool {
     false
 }
 
-/// Mark the Taffy layout engine dirty and, if any node in `parents` is inside
-/// a `<style>` element OR any subtree in `removed`/`added` contains a `<style>`
-/// element, also bump `DomState::style_epoch` in the same borrow.
+fn is_shadow_root(dom: &Dom, id: u32) -> bool {
+    matches!(
+        dom.get(NodeId::from_raw(id)).map(|n| &n.data),
+        Some(NodeData::ShadowRoot { .. })
+    )
+}
+
+fn mutation_affects_style(dom: &Dom, parents: &[u32], removed: &[u32], added: &[u32]) -> bool {
+    parents
+        .iter()
+        .any(|&pid| node_or_ancestor_is_style(dom, pid))
+        || removed
+            .iter()
+            .any(|&nid| subtree_contains_tag(dom, nid, "style"))
+        || added
+            .iter()
+            .any(|&nid| subtree_contains_tag(dom, nid, "style"))
+}
+
+/// Mark the Taffy layout engine for a **full rebuild** and, if any node in
+/// `parents` is inside a `<style>` element OR any subtree in `removed`/`added`
+/// contains a `<style>` element, also bump `DomState::style_epoch`.
+///
+/// Use for whole-document / `ShadowRoot` / `document.write` / `iframe`
+/// mutations that must not take the incremental path.
 pub(crate) fn mark_layout_and_maybe_style_dirty(
     scope: &v8::PinScope,
     parents: &[u32],
@@ -51,43 +75,83 @@ pub(crate) fn mark_layout_and_maybe_style_dirty(
 ) {
     let _ = with_dom_state_mut(scope, |ds| {
         ds.layout_engine.mark_dirty();
-        let affects_style = parents
-            .iter()
-            .any(|&pid| node_or_ancestor_is_style(&ds.dom, pid))
-            || removed
-                .iter()
-                .any(|&nid| subtree_contains_tag(&ds.dom, nid, "style"))
-            || added
-                .iter()
-                .any(|&nid| subtree_contains_tag(&ds.dom, nid, "style"));
-        if affects_style {
+        if mutation_affects_style(&ds.dom, parents, removed, added) {
             ds.bump_style_epoch();
         }
     });
 }
 
-/// Convenience wrapper around [`mark_layout_and_maybe_style_dirty`] for node
-/// moves/replacements that have a target `new_parent` and an optional previous
-/// `old_parent`.
-pub(crate) fn mark_move_dirty(
+/// Granular child-list mutation dirty hook:
+/// - If any parent is inside `<style>` or any `removed`/`added` subtree
+///   contains `<style>`, bumps `style_epoch` and forces full `mark_dirty()`.
+/// - If `parents` is empty or includes a `ShadowRoot`, forces full
+///   `mark_dirty()`.
+/// - Otherwise queues `LayoutEngine::mark_children_dirty(parent)` for every
+///   parent in `parents` (preserving the persistent Taffy tree).
+pub(crate) fn mark_children_and_maybe_style_dirty(
     scope: &v8::PinScope,
-    new_parent: u32,
-    old_parent: Option<u32>,
+    parents: &[u32],
     removed: &[u32],
     added: &[u32],
 ) {
-    let parents = [new_parent, old_parent.unwrap_or(new_parent)];
-    let parent_slice = if old_parent.is_some() {
-        &parents[..]
-    } else {
-        &parents[..1]
-    };
-    mark_layout_and_maybe_style_dirty(scope, parent_slice, removed, added);
+    let _ = with_dom_state_mut(scope, |ds| {
+        if mutation_affects_style(&ds.dom, parents, removed, added) {
+            ds.bump_style_epoch();
+            ds.layout_engine.mark_dirty();
+            return;
+        }
+        if parents.is_empty() || parents.iter().any(|&pid| is_shadow_root(&ds.dom, pid)) {
+            ds.layout_engine.mark_dirty();
+            return;
+        }
+        for &pid in parents {
+            ds.layout_engine.mark_children_dirty(NodeId::from_raw(pid));
+        }
+    });
+}
+
+/// Granular dirty hook for node moves/replacements that may detach a node from
+/// `old_parent` before inserting under `new_parent`.
+///
+/// Marks `old_parent` **before** `new_parent` when `old_parent != Some(new_parent)`
+/// so `LayoutEngine`'s incremental pass frees the moved node's old cache slots
+/// first and builds it cleanly under `new_parent` without escalating.
+pub(crate) fn mark_move_children_dirty(
+    scope: &v8::PinScope,
+    old_parent: Option<u32>,
+    new_parent: u32,
+    removed: &[u32],
+    added: &[u32],
+) {
+    match old_parent {
+        Some(op) if op != new_parent => {
+            mark_children_and_maybe_style_dirty(scope, &[op, new_parent], removed, added);
+        }
+        _ => {
+            mark_children_and_maybe_style_dirty(scope, &[new_parent], removed, added);
+        }
+    }
+}
+
+/// Granular style/character-data dirty hook for a single `node_id` (e.g.
+/// in-place `Text` mutation): bumps `style_epoch` + full `mark_dirty()` when
+/// inside `<style>`, otherwise calls `LayoutEngine::mark_node_style_dirty`.
+pub(crate) fn mark_node_style_and_maybe_style_epoch_dirty(scope: &v8::PinScope, node_id: u32) {
+    let _ = with_dom_state_mut(scope, |ds| {
+        if node_or_ancestor_is_style(&ds.dom, node_id) {
+            ds.bump_style_epoch();
+            ds.layout_engine.mark_dirty();
+        } else {
+            ds.layout_engine
+                .mark_node_style_dirty(NodeId::from_raw(node_id));
+        }
+    });
 }
 
 /// Replace all direct children of `id` with a single optional `Text` node,
-/// marking layout dirty and bumping `style_epoch` if any removed child subtree
-/// contained `<style>` or `id` is/inside `<style>`.
+/// marking `id`'s children dirty incrementally (or bumping `style_epoch` +
+/// full `mark_dirty()` if any removed child subtree contained `<style>` or `id`
+/// is/inside `<style>` or a `ShadowRoot`).
 pub(crate) fn replace_children_with_text(scope: &v8::PinScope, id: u32, text: String) {
     let _ = with_dom_state_mut(scope, |ds| {
         let nid = NodeId::from_raw(id);
@@ -102,9 +166,13 @@ pub(crate) fn replace_children_with_text(scope: &v8::PinScope, id: u32, text: St
             let t = ds.dom.create_text(text);
             ds.dom.append_child(nid, t);
         }
-        ds.layout_engine.mark_dirty();
         if affects_style {
             ds.bump_style_epoch();
+            ds.layout_engine.mark_dirty();
+        } else if is_shadow_root(&ds.dom, id) {
+            ds.layout_engine.mark_dirty();
+        } else {
+            ds.layout_engine.mark_children_dirty(nid);
         }
     });
 }

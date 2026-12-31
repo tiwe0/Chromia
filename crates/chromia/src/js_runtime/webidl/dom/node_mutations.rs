@@ -11,7 +11,7 @@
 
 use super::arena_ops::{
     child_node_ids, clone_node_in_dom, collect_custom_elements, is_ancestor_or_self,
-    is_in_active_document, mark_layout_and_maybe_style_dirty, mark_move_dirty,
+    is_in_active_document, mark_children_and_maybe_style_dirty, mark_move_children_dirty,
     subtree_contains_tag, with_dom, with_dom_mut,
 };
 use super::custom_elements;
@@ -269,7 +269,7 @@ pub(crate) fn insert_node_before<'s>(
                 set_subtree_owner_doc(scope, kid, target_doc);
             }
         }
-        mark_layout_and_maybe_style_dirty(scope, &[parent_id], &[], &frag_kids);
+        mark_children_and_maybe_style_dirty(scope, &[parent_id], &[], &frag_kids);
 
         emit_child_list_mo(scope, child_id, &[], &frag_kids, None, None);
         emit_child_list_mo(scope, parent_id, &frag_kids, &[], prev_sib, next_sib);
@@ -337,7 +337,7 @@ pub(crate) fn insert_node_before<'s>(
     if let Some(td) = target_doc {
         set_subtree_owner_doc(scope, child_id, td);
     }
-    mark_move_dirty(scope, parent_id, old_parent, &[], &[child_id]);
+    mark_move_children_dirty(scope, old_parent, parent_id, &[], &[child_id]);
 
     if let Some(old_pid) = old_parent {
         emit_child_list_mo(scope, old_pid, &[], &[child_id], old_prev, old_next);
@@ -391,7 +391,7 @@ pub(crate) fn remove_child_node<'s>(
 
     let _ = with_dom_mut(scope, |dom| dom.detach(NodeId::from_raw(child_id)));
     on_detached_from_doc(scope, child_id, prev_doc);
-    mark_layout_and_maybe_style_dirty(scope, &[parent_id], &[child_id], &[]);
+    mark_children_and_maybe_style_dirty(scope, &[parent_id], &[child_id], &[]);
 
     notify_subtree_disconnected(scope, child_id, was_connected);
     emit_child_list_mo(scope, parent_id, &[], &[child_id], prev_sib, next_sib);
@@ -507,7 +507,7 @@ pub(crate) fn replace_child_node<'s>(
         }
     }
     let old_new_pid = prev_parent_info.and_then(|(p, _, _, _)| p);
-    mark_move_dirty(scope, parent_id, old_new_pid, &[old_id], &added_ids);
+    mark_move_children_dirty(scope, old_new_pid, parent_id, &[old_id], &added_ids);
 
     notify_subtree_disconnected(scope, old_id, old_connected);
     let new_was_connected = prev_parent_info.is_some_and(|(_, _, _, c)| c);

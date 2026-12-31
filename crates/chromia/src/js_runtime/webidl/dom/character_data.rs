@@ -6,7 +6,7 @@
 //! and direct Rust `"characterData"` `MutationObserver` dispatch — completely
 //! retiring JS `_swapLeafNode` and `_commentDataMap` hacks.
 
-use super::arena_ops::{mark_layout_dirty, with_dom, with_dom_mut};
+use super::arena_ops::{mark_node_style_and_maybe_style_epoch_dirty, with_dom, with_dom_mut};
 use super::node::{legacy_null_to_empty_string, set_char_data_in_place};
 use super::node_mutations::{
     child_node_after, child_node_before, child_node_remove, child_node_replace_with,
@@ -510,7 +510,7 @@ fn text_split_text<'s>(
         let ref_val = next_sib.and_then(|nid| wrap_node(scope, nid).map(Into::into));
         let _ = insert_node_before(scope, parent_id, new_obj.into(), ref_val, "splitText");
     } else {
-        mark_layout_dirty(scope);
+        mark_node_style_and_maybe_style_epoch_dirty(scope, id);
     }
     rv.set(new_obj.into());
 }

@@ -345,7 +345,7 @@ pub(super) fn write_inline_decls(scope: &mut v8::PinScope, node_id: i32, decls: 
     if let Some(root_doc) = root_document_id(&ds.dom, id)
         && (layout_changed || ds.attr_affects_layout(root_doc, "style"))
     {
-        ds.layout_engine.mark_dirty();
+        ds.layout_engine.mark_node_style_dirty(id);
     }
 }
 

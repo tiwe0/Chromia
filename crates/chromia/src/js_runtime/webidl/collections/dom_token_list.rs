@@ -144,7 +144,7 @@ fn write_raw_attr(scope: &v8::PinScope, st: &DomTokenListState, value: String) {
         dom.attr_affects_layout(root_doc, &attr_lower)
     };
     if dirty {
-        dom.layout_engine.mark_dirty();
+        dom.layout_engine.mark_node_style_dirty(nid);
     }
 }
 

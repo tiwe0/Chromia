@@ -139,7 +139,6 @@ impl DenseBitSet {
     }
 
     /// Clear bit `idx` if present.
-    #[cfg(test)]
     #[inline]
     pub(crate) fn remove(&mut self, idx: usize) {
         let word = idx >> 6;

@@ -37,7 +37,13 @@ const MAX_MEASURE_CACHE_ENTRIES: usize = 64;
 pub(crate) const DEFAULT_MAX_LAYOUT_STEPS: usize = 120_000;
 
 /// Default maximum wall-clock duration allowed for a single layout pass.
-pub(crate) const DEFAULT_MAX_LAYOUT_DURATION: Duration = Duration::from_millis(120);
+/// Scaled 10× in unoptimized debug builds so large-DOM tests (`20,000+` nodes)
+/// do not falsely trip the production `120ms` release-build deadline.
+pub(crate) const DEFAULT_MAX_LAYOUT_DURATION: Duration = if cfg!(debug_assertions) {
+    Duration::from_millis(1_200)
+} else {
+    Duration::from_millis(120)
+};
 
 /// Maximum recursive layout nesting depth before returning a bounded fallback.
 const MAX_LAYOUT_DEPTH: usize = 96;
@@ -101,6 +107,7 @@ struct MeasureCacheKey {
     parent_w: Option<u32>,
     axis: u8,
     sizing_mode: u8,
+    collapsible_margins: u8,
 }
 
 impl MeasureCacheKey {
@@ -114,6 +121,8 @@ impl MeasureCacheKey {
             parent_w: opt_f32_key(input.parent_size.width),
             axis: axis_key(input.axis),
             sizing_mode: sizing_mode_key(input.sizing_mode),
+            collapsible_margins: u8::from(input.vertical_margins_are_collapsible.start)
+                | (u8::from(input.vertical_margins_are_collapsible.end) << 1),
         }
     }
 }
@@ -144,6 +153,7 @@ struct LayoutNode {
     final_cache: Option<(FinalCacheKey, LayoutOutput)>,
     measure_cache: Vec<(MeasureCacheKey, Size<f32>)>,
     measure_cache_cursor: usize,
+    alive: bool,
 }
 
 impl LayoutNode {
@@ -157,6 +167,7 @@ impl LayoutNode {
             final_cache: None,
             measure_cache: Vec::new(),
             measure_cache_cursor: 0,
+            alive: true,
         }
     }
 
@@ -221,34 +232,53 @@ impl LayoutNode {
 /// deterministic step/wall-clock/depth budgets.
 pub(crate) struct BudgetedLayoutTree {
     nodes: Vec<LayoutNode>,
+    free_slots: Vec<usize>,
     steps: usize,
     max_steps: usize,
     deadline: Instant,
     depth: usize,
     budget_exceeded: bool,
+    last_budget_exceeded: bool,
 }
 
 impl BudgetedLayoutTree {
     pub(crate) fn new() -> Self {
         Self {
             nodes: Vec::with_capacity(64),
+            free_slots: Vec::new(),
             steps: 0,
             max_steps: DEFAULT_MAX_LAYOUT_STEPS,
             deadline: Instant::now() + DEFAULT_MAX_LAYOUT_DURATION,
             depth: 0,
             budget_exceeded: false,
+            last_budget_exceeded: false,
+        }
+    }
+
+    fn alloc_slot(&mut self, style: Style, children: Vec<NodeId>) -> NodeId {
+        if let Some(slot) = self.free_slots.pop() {
+            let node = &mut self.nodes[slot];
+            node.style = style;
+            node.children = children;
+            node.parent = None;
+            node.unrounded_layout = Layout::new();
+            node.final_layout = Layout::new();
+            node.cache_clear();
+            node.alive = true;
+            NodeId::from(slot)
+        } else {
+            let id = NodeId::from(self.nodes.len());
+            self.nodes.push(LayoutNode::new(style, children));
+            id
         }
     }
 
     pub(crate) fn new_leaf(&mut self, style: Style) -> NodeId {
-        let id = NodeId::from(self.nodes.len());
-        self.nodes.push(LayoutNode::new(style, Vec::new()));
-        id
+        self.alloc_slot(style, Vec::new())
     }
 
     pub(crate) fn new_with_children(&mut self, style: Style, children: &[NodeId]) -> NodeId {
-        let id = NodeId::from(self.nodes.len());
-        self.nodes.push(LayoutNode::new(style, children.to_vec()));
+        let id = self.alloc_slot(style, children.to_vec());
         for &child in children {
             let child_idx = usize::from(child);
             if let Some(node) = self.nodes.get_mut(child_idx) {
@@ -256,6 +286,81 @@ impl BudgetedLayoutTree {
             }
         }
         id
+    }
+
+    /// Clear `final_cache` and `measure_cache` ONLY along the ancestor chain
+    /// from `node_id` up to the layout root, leaving untouched subtrees cached.
+    pub(crate) fn mark_dirty_ancestors(&mut self, node_id: NodeId) {
+        let mut cur = Some(node_id);
+        let limit = self.nodes.len().saturating_add(1);
+        let mut guard = 0usize;
+        while let Some(id) = cur {
+            let Some(node) = self.nodes.get_mut(usize::from(id)) else {
+                break;
+            };
+            node.cache_clear();
+            cur = node.parent;
+            guard += 1;
+            if guard > limit {
+                break;
+            }
+        }
+    }
+
+    /// Update `node_id`'s Taffy style in place. Returns `true` and invalidates
+    /// ancestor caches iff `new_style != current_style`.
+    pub(crate) fn set_style(&mut self, node_id: NodeId, new_style: Style) -> bool {
+        let idx = usize::from(node_id);
+        if self.nodes[idx].style == new_style {
+            return false;
+        }
+        self.nodes[idx].style = new_style;
+        self.mark_dirty_ancestors(node_id);
+        true
+    }
+
+    /// Replace `parent_id`'s child list, updating `parent` links on detached
+    /// and newly attached children and invalidating `parent_id`'s ancestor caches.
+    pub(crate) fn set_children(&mut self, parent_id: NodeId, new_children: &[NodeId]) {
+        let pidx = usize::from(parent_id);
+        let old_children = std::mem::take(&mut self.nodes[pidx].children);
+        for old_c in old_children {
+            if let Some(node) = self.nodes.get_mut(usize::from(old_c))
+                && node.parent == Some(parent_id)
+            {
+                node.parent = None;
+            }
+        }
+        self.nodes[pidx].children.extend_from_slice(new_children);
+        for &child in new_children {
+            if let Some(node) = self.nodes.get_mut(usize::from(child)) {
+                node.parent = Some(parent_id);
+            }
+        }
+        self.mark_dirty_ancestors(parent_id);
+    }
+
+    /// Iteratively detach and recycle `root_taffy` and all of its Taffy
+    /// descendants into `self.free_slots` so infinite scrolling never leaks slots.
+    pub(crate) fn remove_subtree_slots(&mut self, root_taffy: NodeId) {
+        let mut stack = vec![root_taffy];
+        while let Some(id) = stack.pop() {
+            let idx = usize::from(id);
+            let Some(node) = self.nodes.get_mut(idx) else {
+                continue;
+            };
+            if !node.alive {
+                continue;
+            }
+            node.alive = false;
+            node.parent = None;
+            node.cache_clear();
+            node.unrounded_layout = Layout::new();
+            node.final_layout = Layout::new();
+            let kids = std::mem::take(&mut node.children);
+            self.free_slots.push(idx);
+            stack.extend(kids);
+        }
     }
 
     #[inline]
@@ -276,8 +381,15 @@ impl BudgetedLayoutTree {
         self.budget_exceeded
     }
 
+    /// Whether the previous completed layout pass hit its step or time guard
+    /// (forces full cache invalidation before the next incremental pass).
+    #[inline]
+    pub(crate) fn last_budget_exceeded(&self) -> bool {
+        self.last_budget_exceeded
+    }
+
     /// Number of uncached node layout evaluations performed in the most recent pass.
-    #[cfg(test)]
+    #[inline]
     pub(crate) fn layout_steps(&self) -> usize {
         self.steps
     }
@@ -295,6 +407,37 @@ impl BudgetedLayoutTree {
             DEFAULT_MAX_LAYOUT_STEPS,
             DEFAULT_MAX_LAYOUT_DURATION,
         );
+    }
+
+    /// Run incremental Taffy layout preserving cached untouched subtrees unless
+    /// the previous layout pass hit the step/time budget guard.
+    pub(crate) fn compute_layout_incremental(
+        &mut self,
+        root_id: NodeId,
+        available_space: Size<AvailableSpace>,
+    ) {
+        if self.last_budget_exceeded {
+            for node in &mut self.nodes {
+                node.cache_clear();
+            }
+        }
+        self.steps = 0;
+        self.max_steps = DEFAULT_MAX_LAYOUT_STEPS;
+        self.deadline = Instant::now() + DEFAULT_MAX_LAYOUT_DURATION;
+        self.depth = 0;
+        self.budget_exceeded = false;
+
+        compute_root_layout(self, root_id, available_space);
+        round_layout(self, root_id);
+        self.last_budget_exceeded = self.budget_exceeded;
+
+        if self.budget_exceeded {
+            tracing::warn!(
+                steps = self.steps,
+                nodes = self.nodes.len(),
+                "incremental layout budget reached; returned bounded fallback boxes"
+            );
+        }
     }
 
     /// Run Taffy layout with explicit step and wall-clock budgets.
@@ -318,6 +461,7 @@ impl BudgetedLayoutTree {
 
         compute_root_layout(self, root_id, available_space);
         round_layout(self, root_id);
+        self.last_budget_exceeded = self.budget_exceeded;
 
         if self.budget_exceeded {
             tracing::warn!(
@@ -580,200 +724,5 @@ impl RoundTree for BudgetedLayoutTree {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nested_30_level_alternating_flexbox_runs_in_linear_time() {
-        let mut tree = BudgetedLayoutTree::new();
-        let leaf = tree.new_leaf(Style {
-            size: Size {
-                width: Dimension::length(120.0),
-                height: Dimension::length(24.0),
-            },
-            ..Default::default()
-        });
-        let mut child = leaf;
-        for depth in 0..30 {
-            let dir = if depth % 2 == 0 {
-                FlexDirection::Column
-            } else {
-                FlexDirection::Row
-            };
-            let sibling = tree.new_leaf(Style {
-                size: Size {
-                    width: Dimension::length(16.0),
-                    height: Dimension::length(16.0),
-                },
-                ..Default::default()
-            });
-            let style = Style {
-                display: Display::Flex,
-                flex_direction: dir,
-                flex_wrap: if depth % 5 == 0 {
-                    FlexWrap::Wrap
-                } else {
-                    FlexWrap::NoWrap
-                },
-                flex_shrink: 1.0,
-                padding: Rect {
-                    left: LengthPercentage::length(2.0),
-                    right: LengthPercentage::length(2.0),
-                    top: LengthPercentage::length(1.0),
-                    bottom: LengthPercentage::length(1.0),
-                },
-                ..Default::default()
-            };
-            child = tree.new_with_children(style, &[child, sibling]);
-        }
-
-        let root = tree.new_with_children(
-            Style {
-                display: Display::Block,
-                size: Size {
-                    width: Dimension::length(1280.0),
-                    height: Dimension::length(900.0),
-                },
-                ..Default::default()
-            },
-            &[child],
-        );
-
-        let t0 = Instant::now();
-        tree.compute_layout(
-            root,
-            Size {
-                width: AvailableSpace::Definite(1280.0),
-                height: AvailableSpace::Definite(900.0),
-            },
-        );
-        let elapsed = t0.elapsed();
-
-        let limit = if cfg!(debug_assertions) {
-            Duration::from_millis(1_500)
-        } else {
-            Duration::from_millis(100)
-        };
-        assert!(
-            elapsed < limit,
-            "30-level nested flex tree took {elapsed:?} (limit {limit:?}, steps={})",
-            tree.layout_steps()
-        );
-        assert!(
-            !tree.budget_exceeded(),
-            "associative cache should keep 30-level nested flex well within step budget (steps={})",
-            tree.layout_steps()
-        );
-        let leaf_layout = tree.layout(leaf).expect("leaf layout");
-        assert!(leaf_layout.size.width > 0.0 && leaf_layout.size.height > 0.0);
-        let outer_layout = tree.layout(child).expect("outer flex layout");
-        assert!(outer_layout.size.width > 0.0 && outer_layout.size.height > 0.0);
-    }
-
-    #[test]
-    fn hard_step_budget_bounds_adversarial_layout_cleanly() {
-        let mut tree = BudgetedLayoutTree::new();
-        let mut child = tree.new_leaf(Style {
-            size: Size {
-                width: Dimension::length(80.0),
-                height: Dimension::length(20.0),
-            },
-            ..Default::default()
-        });
-        for depth in 0..40 {
-            child = tree.new_with_children(
-                Style {
-                    display: Display::Flex,
-                    flex_direction: if depth % 2 == 0 {
-                        FlexDirection::Column
-                    } else {
-                        FlexDirection::Row
-                    },
-                    ..Default::default()
-                },
-                &[child],
-            );
-        }
-
-        // Enforce a tight 15-step budget to verify immediate bounded termination.
-        tree.compute_layout_with_budget(
-            child,
-            Size {
-                width: AvailableSpace::Definite(800.0),
-                height: AvailableSpace::Definite(600.0),
-            },
-            15,
-            Duration::from_secs(1),
-        );
-
-        assert!(tree.budget_exceeded(), "expected tight step budget to trip");
-        assert!(tree.layout_steps() <= 16);
-        let root_layout = tree.layout(child).expect("root layout");
-        assert!(root_layout.size.width.is_finite() && root_layout.size.height.is_finite());
-    }
-
-    #[test]
-    fn matches_taffy_tree_pixel_for_pixel_on_mixed_layout() {
-        let styles = [
-            Style {
-                display: Display::Flex,
-                flex_direction: FlexDirection::Row,
-                gap: Size {
-                    width: LengthPercentage::length(12.0),
-                    height: LengthPercentage::length(8.0),
-                },
-                padding: Rect {
-                    left: LengthPercentage::length(10.0),
-                    right: LengthPercentage::length(10.0),
-                    top: LengthPercentage::length(6.0),
-                    bottom: LengthPercentage::length(6.0),
-                },
-                size: Size {
-                    width: Dimension::length(600.0),
-                    height: Dimension::auto(),
-                },
-                ..Default::default()
-            },
-            Style {
-                flex_grow: 1.0,
-                size: Size {
-                    width: Dimension::auto(),
-                    height: Dimension::length(40.0),
-                },
-                ..Default::default()
-            },
-            Style {
-                size: Size {
-                    width: Dimension::length(150.0),
-                    height: Dimension::length(60.0),
-                },
-                ..Default::default()
-            },
-        ];
-
-        let mut budgeted = BudgetedLayoutTree::new();
-        let bc1 = budgeted.new_leaf(styles[1].clone());
-        let bc2 = budgeted.new_leaf(styles[2].clone());
-        let broot = budgeted.new_with_children(styles[0].clone(), &[bc1, bc2]);
-        let avail = Size {
-            width: AvailableSpace::Definite(800.0),
-            height: AvailableSpace::Definite(600.0),
-        };
-        budgeted.compute_layout(broot, avail);
-
-        let mut raw: TaffyTree<()> = TaffyTree::new();
-        let rc1 = raw.new_leaf(styles[1].clone()).unwrap();
-        let rc2 = raw.new_leaf(styles[2].clone()).unwrap();
-        let rroot = raw
-            .new_with_children(styles[0].clone(), &[rc1, rc2])
-            .unwrap();
-        raw.compute_layout(rroot, avail).unwrap();
-
-        for (bid, rid) in [(broot, rroot), (bc1, rc1), (bc2, rc2)] {
-            let bl = budgeted.layout(bid).unwrap();
-            let rl = raw.layout(rid).unwrap();
-            assert_eq!(bl.location, rl.location);
-            assert_eq!(bl.size, rl.size);
-        }
-    }
-}
+#[path = "budget_tree_tests.rs"]
+mod tests;

@@ -27,6 +27,7 @@ use crate::layout::direct_style::{
     ResolvedTaffyStyle, apply_compiled_action_direct, finalize_direct_borders,
 };
 use crate::layout::fast_hash::{FastMap, FastSet, split_ascii_whitespace};
+use crate::layout::invalidation::{StyleInvalidationFlags, analyze_selector_invalidation};
 use crate::layout::resolve::ResolveContext;
 use crate::layout::rules::{
     CascadeRank, CompiledDeclAction, ElementLayoutStyle, LayoutProp, LayoutRule,
@@ -105,14 +106,12 @@ pub(crate) struct TreeResolveInput<'a> {
     pub elem: &'a ElementData,
     pub ctx: &'a ResolveContext,
     pub ancestor_mask: AncestorMask,
-    pub has_children: bool,
     pub parent_cand_range: (usize, usize),
 }
 
 /// Optional tree-walk scratch state enabling single-probe subject + ancestor
 /// mask + child parent-candidate collection in one pass over `elem.attrs`.
 struct TreeProbeCtx<'a> {
-    has_children: bool,
     parent_cand_range: (usize, usize),
     parent_cand_buf: &'a mut Vec<u32>,
     elem_mask: &'a mut AncestorMask,
@@ -130,6 +129,7 @@ pub struct CompiledLayoutRuleIndex {
     by_attr: FastMap<Box<str>, KeySlot>,
     has_parent_buckets: bool,
     ancestor_filter: AncestorFilterTable,
+    invalidation_flags: StyleInvalidationFlags,
     root_only: Vec<u32>,
     universal: Vec<u32>,
     referenced_attrs: FastSet<Box<str>>,
@@ -248,6 +248,7 @@ impl CompiledLayoutRuleIndex {
         let mut index = Self::default();
         let mut staging = StagingBuckets::default();
         let mut pending_anc_keys: Vec<(u32, u8, Vec<AncestorKey>)> = Vec::new();
+        let mut pending_has_keys: Vec<Vec<AncestorKey>> = Vec::new();
 
         for (i, (selectors, declarations)) in rules.enumerate() {
             let mut compiled_decls: Vec<CompiledDecl> = Vec::new();
@@ -275,6 +276,23 @@ impl CompiledLayoutRuleIndex {
                     continue;
                 }
                 collect_referenced_attrs(selector, &mut index.referenced_attrs);
+                let inv = analyze_selector_invalidation(selector);
+                index.invalidation_flags.has_sibling_rules |= inv.has_sibling_comb;
+                index.invalidation_flags.has_structural_child_pseudos |= inv.has_structural_child;
+                index.invalidation_flags.has_nth_of_selector |= inv.has_nth_of;
+                index.invalidation_flags.has_empty_pseudo |= inv.has_empty;
+                index
+                    .invalidation_flags
+                    .has_ancestor_structural_or_sibling_pseudos |=
+                    inv.has_ancestor_structural_or_sibling;
+                index.invalidation_flags.has_unscoped_has_rule |= inv.has_unscoped_has;
+                for has_keys in inv.has_key_sets {
+                    if has_keys.is_empty() {
+                        index.invalidation_flags.has_unscoped_has_rule = true;
+                    } else {
+                        pending_has_keys.push(has_keys);
+                    }
+                }
                 let s = compute_specificity(selector);
                 let classification = classify_selector(selector);
                 let trivial_bucket_match =
@@ -328,11 +346,24 @@ impl CompiledLayoutRuleIndex {
             }
         }
 
+        for keys in &pending_has_keys {
+            for k in keys {
+                index.ancestor_filter.register_key(k);
+            }
+        }
         index
             .ancestor_filter
             .finalize_entries(pending_anc_keys, |entry_idx, mask| {
                 index.entries[entry_idx as usize].required_ancestor_mask = mask;
             });
+        for keys in pending_has_keys {
+            let mask = index.ancestor_filter.mask_for_keys(&keys);
+            if mask.is_empty() {
+                index.invalidation_flags.has_unscoped_has_rule = true;
+            } else if !index.invalidation_flags.has_rule_masks.contains(&mask) {
+                index.invalidation_flags.has_rule_masks.push(mask);
+            }
+        }
 
         index.has_parent_buckets = staging.has_parent_buckets;
         index.by_id = flatten_bucket_map(staging.by_id, &mut index.bucket_entries);
@@ -371,6 +402,12 @@ impl CompiledLayoutRuleIndex {
     #[cfg(test)]
     pub(crate) fn universal_len(&self) -> usize {
         self.universal.len()
+    }
+
+    /// Precomputed Blink-style stylesheet invalidation flags for incremental layout.
+    #[inline]
+    pub(crate) fn invalidation_flags(&self) -> &StyleInvalidationFlags {
+        &self.invalidation_flags
     }
 
     /// Compute the exact ancestor mask contribution of `elem` against the
@@ -455,7 +492,8 @@ impl CompiledLayoutRuleIndex {
     /// parent candidate entries (`input.parent_cand_range` inside
     /// `parent_cand_buf`) while simultaneously accumulating `input.elem`'s own
     /// [`AncestorMask`] contribution and appending its direct-parent child
-    /// candidates to `parent_cand_buf` when `input.has_children` is `true`.
+    /// candidates to `parent_cand_buf` (even on currently-empty leaves so
+    /// incremental child appends inherit exact ancestor masks and parent rules).
     pub(crate) fn resolve_element_for_tree(
         &self,
         input: TreeResolveInput<'_>,
@@ -471,7 +509,6 @@ impl CompiledLayoutRuleIndex {
             input.elem,
             input.ancestor_mask,
             Some(TreeProbeCtx {
-                has_children: input.has_children,
                 parent_cand_range: input.parent_cand_range,
                 parent_cand_buf,
                 elem_mask: &mut elem_mask,
@@ -538,7 +575,7 @@ impl CompiledLayoutRuleIndex {
                 }
             };
 
-            let collect_children = tree_ctx.as_ref().is_some_and(|tc| tc.has_children);
+            let collect_children = tree_ctx.is_some();
             let has_id = !self.by_id.is_empty();
             let has_cls = !self.by_class.is_empty();
             let has_attr = !self.by_attr.is_empty();

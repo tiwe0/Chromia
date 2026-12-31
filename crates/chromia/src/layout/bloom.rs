@@ -467,6 +467,45 @@ pub(crate) fn extract_required_ancestor_keys(selector: &Selector) -> Vec<Ancesto
     extract_keys_inner(selector, false, 0)
 }
 
+/// Collect every unconditionally-required ancestor/anchor key contributed by a
+/// single non-negated simple selector (including set intersection across
+/// multi-branch `:is(...)` / `:where(...)`).
+pub(crate) fn collect_simple_required_keys(
+    simple: &SimpleSelector,
+    depth: usize,
+    out: &mut Vec<AncestorKey>,
+) {
+    if depth > 4 {
+        return;
+    }
+    match simple {
+        SimpleSelector::PseudoClass(PseudoClass::Is(list) | PseudoClass::Where(list))
+            if !list.is_empty() =>
+        {
+            let mut common = extract_keys_inner(&list[0], true, depth + 1);
+            for branch in &list[1..] {
+                if common.is_empty() {
+                    break;
+                }
+                let bkeys = extract_keys_inner(branch, true, depth + 1);
+                common.retain(|k| bkeys.contains(k));
+            }
+            for k in common {
+                if !out.contains(&k) {
+                    out.push(k);
+                }
+            }
+        }
+        _ => {
+            if let Some(k) = simple_ancestor_key(simple)
+                && !out.contains(&k)
+            {
+                out.push(k);
+            }
+        }
+    }
+}
+
 fn extract_keys_inner(
     selector: &Selector,
     subject_is_ancestor: bool,

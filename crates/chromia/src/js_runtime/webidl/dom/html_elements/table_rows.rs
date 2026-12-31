@@ -11,7 +11,7 @@ use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, ReflectAttr, throw_dom_exception, throw_type_error,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, mark_layout_and_maybe_style_dirty, mark_layout_dirty, with_dom, with_dom_mut,
+    HTML_NS, mark_children_and_maybe_style_dirty, with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::try_node_id;
 use crate::js_runtime::webidl::store::InterfaceId;
@@ -66,7 +66,7 @@ fn sec_insert_row<'s>(
     });
     match res {
         Some(Ok(tr_id)) => {
-            mark_layout_dirty(scope);
+            mark_children_and_maybe_style_dirty(scope, &[id], &[], &[tr_id]);
             if let Some(obj) = wrap_table_el(scope, tr_id, InterfaceId::HtmlTableRowElement) {
                 rv.set(obj.into());
             }
@@ -111,7 +111,7 @@ fn sec_delete_row<'s>(
         Ok(target)
     });
     match res {
-        Some(Ok(target)) => mark_layout_and_maybe_style_dirty(scope, &[], &[target], &[]),
+        Some(Ok(target)) => mark_children_and_maybe_style_dirty(scope, &[id], &[target], &[]),
         Some(Err(msg)) => throw_dom_exception(scope, &msg, "IndexSizeError"),
         None => {}
     }
@@ -225,7 +225,7 @@ fn row_insert_cell<'s>(
     });
     match res {
         Some(Ok(td_id)) => {
-            mark_layout_dirty(scope);
+            mark_children_and_maybe_style_dirty(scope, &[id], &[], &[td_id]);
             if let Some(obj) = wrap_table_el(scope, td_id, InterfaceId::HtmlTableCellElement) {
                 rv.set(obj.into());
             }
@@ -270,7 +270,7 @@ fn row_delete_cell<'s>(
         Ok(target)
     });
     match res {
-        Some(Ok(target)) => mark_layout_and_maybe_style_dirty(scope, &[], &[target], &[]),
+        Some(Ok(target)) => mark_children_and_maybe_style_dirty(scope, &[id], &[target], &[]),
         Some(Err(msg)) => throw_dom_exception(scope, &msg, "IndexSizeError"),
         None => {}
     }

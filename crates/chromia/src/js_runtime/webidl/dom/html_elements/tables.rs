@@ -9,8 +9,8 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::collections::new_html_collection;
 use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, child_element_ids, is_ancestor_or_self, mark_layout_and_maybe_style_dirty,
-    mark_layout_dirty, with_dom, with_dom_mut,
+    HTML_NS, child_element_ids, is_ancestor_or_self, mark_children_and_maybe_style_dirty,
+    mark_move_children_dirty, with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::wrapper::{cache_wrapper, get_cached_wrapper};
 use crate::js_runtime::webidl::dom::{DomNodeState, try_node_id, wrap_node};
@@ -113,9 +113,8 @@ fn replace_single_section(
             old
         })
         .flatten();
-        match removed {
-            Some(old_id) => mark_layout_and_maybe_style_dirty(scope, &[], &[old_id], &[]),
-            None => mark_layout_dirty(scope),
+        if let Some(old_id) = removed {
+            mark_children_and_maybe_style_dirty(scope, &[table_id], &[old_id], &[]);
         }
         return;
     }
@@ -155,11 +154,15 @@ fn replace_single_section(
         );
         return;
     }
-    let replaced = with_dom_mut(scope, |dom| {
+    let moved = with_dom_mut(scope, |dom| {
         let old = direct_children_with_tags(dom, table_id, &[tag])
             .first()
             .copied()
             .filter(|&o| o != new_id);
+        let new_old_parent = dom
+            .get(NodeId::from_raw(new_id))
+            .and_then(|n| n.parent)
+            .map(NodeId::to_raw);
         if let Some(old_id) = old {
             dom.detach(NodeId::from_raw(old_id));
         }
@@ -175,12 +178,17 @@ fn replace_single_section(
         } else {
             dom.append_child(tbl, new_nid);
         }
-        old
-    })
-    .flatten();
-    match replaced {
-        Some(old_id) => mark_layout_and_maybe_style_dirty(scope, &[], &[old_id], &[new_id]),
-        None => mark_layout_and_maybe_style_dirty(scope, &[], &[], &[new_id]),
+        (old, new_old_parent)
+    });
+    if let Some((old, new_old_parent)) = moved {
+        match old {
+            Some(old_id) => {
+                mark_move_children_dirty(scope, new_old_parent, table_id, &[old_id], &[new_id]);
+            }
+            None => {
+                mark_move_children_dirty(scope, new_old_parent, table_id, &[], &[new_id]);
+            }
+        }
     }
 }
 
@@ -214,9 +222,9 @@ fn table_create_section<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let sec_id = with_dom_mut(scope, |dom| {
+    let created = with_dom_mut(scope, |dom| {
         if let Some(&existing) = direct_children_with_tags(dom, id, &[tag]).first() {
-            return existing;
+            return (existing, false);
         }
         let nid = dom.create_element(QualName::with_ns(HTML_NS, tag), Vec::new());
         let tbl = NodeId::from_raw(id);
@@ -229,18 +237,20 @@ fn table_create_section<'s>(
         } else {
             dom.append_child(tbl, nid);
         }
-        nid.to_raw()
+        (nid.to_raw(), true)
     });
-    mark_layout_dirty(scope);
-    if let Some(obj) = sec_id.and_then(|sid| {
+    if let Some((sid, inserted)) = created {
+        if inserted {
+            mark_children_and_maybe_style_dirty(scope, &[id], &[], &[sid]);
+        }
         let iface = if tag == "caption" {
             InterfaceId::HtmlTableCaptionElement
         } else {
             InterfaceId::HtmlTableSectionElement
         };
-        wrap_table_el(scope, sid, iface)
-    }) {
-        rv.set(obj.into());
+        if let Some(obj) = wrap_table_el(scope, sid, iface) {
+            rv.set(obj.into());
+        }
     }
 }
 
@@ -256,9 +266,8 @@ fn table_delete_section(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArg
         existing
     })
     .flatten();
-    match removed {
-        Some(eid) => mark_layout_and_maybe_style_dirty(scope, &[], &[eid], &[]),
-        None => mark_layout_dirty(scope),
+    if let Some(eid) = removed {
+        mark_children_and_maybe_style_dirty(scope, &[id], &[eid], &[]);
     }
 }
 
@@ -407,11 +416,11 @@ fn tbl_create_tbody<'s>(
         dom.append_child(NodeId::from_raw(id), tb);
         tb.to_raw()
     });
-    mark_layout_dirty(scope);
-    if let Some(obj) =
-        new_id.and_then(|nid| wrap_table_el(scope, nid, InterfaceId::HtmlTableSectionElement))
-    {
-        rv.set(obj.into());
+    if let Some(nid) = new_id {
+        mark_children_and_maybe_style_dirty(scope, &[id], &[], &[nid]);
+        if let Some(obj) = wrap_table_el(scope, nid, InterfaceId::HtmlTableSectionElement) {
+            rv.set(obj.into());
+        }
     }
 }
 
@@ -440,7 +449,7 @@ fn tbl_insert_row<'s>(
     let Some(index) = parse_optional_index(scope, &args) else {
         return;
     };
-    let res = with_dom_mut(scope, |dom| -> Result<u32, String> {
+    let res = with_dom_mut(scope, |dom| -> Result<(u32, u32), String> {
         let rows = collect_table_rows(dom, id);
         let len = rows.len() as i32;
         if index < -1 || index > len {
@@ -449,16 +458,17 @@ fn tbl_insert_row<'s>(
             ));
         }
         let tr = dom.create_element(QualName::with_ns(HTML_NS, "tr"), Vec::new());
-        if rows.is_empty() {
+        let dirty_parent = if rows.is_empty() {
             let tbodies = direct_children_with_tags(dom, id, &["tbody"]);
-            let parent = if let Some(&tb) = tbodies.last() {
-                NodeId::from_raw(tb)
+            let (parent, dirty) = if let Some(&tb) = tbodies.last() {
+                (NodeId::from_raw(tb), tb)
             } else {
                 let tb = dom.create_element(QualName::with_ns(HTML_NS, "tbody"), Vec::new());
                 dom.append_child(NodeId::from_raw(id), tb);
-                tb
+                (tb, id)
             };
             dom.append_child(parent, tr);
+            dirty
         } else if index == -1 || index == len {
             let last_row = NodeId::from_raw(*rows.last().unwrap_or(&id));
             let parent = dom
@@ -466,6 +476,7 @@ fn tbl_insert_row<'s>(
                 .and_then(|n| n.parent)
                 .unwrap_or(NodeId::from_raw(id));
             dom.append_child(parent, tr);
+            parent.to_raw()
         } else {
             let ref_row = NodeId::from_raw(rows[index as usize]);
             let parent = dom
@@ -473,12 +484,13 @@ fn tbl_insert_row<'s>(
                 .and_then(|n| n.parent)
                 .unwrap_or(NodeId::from_raw(id));
             dom.insert_before(parent, tr, ref_row);
-        }
-        Ok(tr.to_raw())
+            parent.to_raw()
+        };
+        Ok((tr.to_raw(), dirty_parent))
     });
     match res {
-        Some(Ok(tr_id)) => {
-            mark_layout_dirty(scope);
+        Some(Ok((tr_id, dirty_parent))) => {
+            mark_children_and_maybe_style_dirty(scope, &[dirty_parent], &[], &[tr_id]);
             if let Some(obj) = wrap_table_el(scope, tr_id, InterfaceId::HtmlTableRowElement) {
                 rv.set(obj.into());
             }
@@ -506,7 +518,7 @@ fn tbl_delete_row<'s>(
     let Some(index) = args.get(0).int32_value(scope) else {
         return;
     };
-    let res = with_dom_mut(scope, |dom| -> Result<u32, String> {
+    let res = with_dom_mut(scope, |dom| -> Result<(u32, u32), String> {
         let rows = collect_table_rows(dom, id);
         let len = rows.len() as i32;
         if index < -1 || index >= len || (index == -1 && rows.is_empty()) {
@@ -519,11 +531,17 @@ fn tbl_delete_row<'s>(
         } else {
             rows[index as usize]
         };
+        let parent_id = dom
+            .get(NodeId::from_raw(target))
+            .and_then(|n| n.parent)
+            .map_or(id, NodeId::to_raw);
         dom.detach(NodeId::from_raw(target));
-        Ok(target)
+        Ok((parent_id, target))
     });
     match res {
-        Some(Ok(target)) => mark_layout_and_maybe_style_dirty(scope, &[], &[target], &[]),
+        Some(Ok((parent_id, target))) => {
+            mark_children_and_maybe_style_dirty(scope, &[parent_id], &[target], &[]);
+        }
         Some(Err(msg)) => throw_dom_exception(scope, &msg, "IndexSizeError"),
         None => {}
     }

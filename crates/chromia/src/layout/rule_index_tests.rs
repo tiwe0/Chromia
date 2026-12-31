@@ -381,7 +381,6 @@ fn single_probe_resolve_element_for_tree_matches_standalone_to_taffy_exactly() {
             elem: outer_el,
             ctx: &ctx,
             ancestor_mask: AncestorMask::EMPTY,
-            has_children: true,
             parent_cand_range: (0, 0),
         },
         &mut cand_buf,
@@ -400,7 +399,6 @@ fn single_probe_resolve_element_for_tree_matches_standalone_to_taffy_exactly() {
             elem: parent_el,
             ctx: &ctx,
             ancestor_mask: outer_mask,
-            has_children: true,
             parent_cand_range: outer_range,
         },
         &mut cand_buf,
@@ -411,7 +409,7 @@ fn single_probe_resolve_element_for_tree_matches_standalone_to_taffy_exactly() {
     let parent_range = (parent_start, cand_buf.len() - parent_start);
     let child_anc_mask = outer_mask.union(parent_mask);
 
-    for (nid, has_kids) in [(abs_child, true), (hidden_child, false)] {
+    for nid in [abs_child, hidden_child] {
         let el = dom.get(nid).unwrap().as_element().unwrap();
         let (tree_res, _) = idx.resolve_element_for_tree(
             TreeResolveInput {
@@ -420,7 +418,6 @@ fn single_probe_resolve_element_for_tree_matches_standalone_to_taffy_exactly() {
                 elem: el,
                 ctx: &ctx,
                 ancestor_mask: child_anc_mask,
-                has_children: has_kids,
                 parent_cand_range: parent_range,
             },
             &mut cand_buf,
@@ -441,7 +438,6 @@ fn single_probe_resolve_element_for_tree_matches_standalone_to_taffy_exactly() {
             elem: abs_el,
             ctx: &ctx,
             ancestor_mask: child_anc_mask,
-            has_children: false,
             parent_cand_range: parent_range,
         },
         &mut cand_buf,

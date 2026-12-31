@@ -13,7 +13,7 @@ pub(crate) mod timeline_html;
 mod traversal;
 
 use super::arena_ops::{
-    HTML_NS, SVG_NS, clone_node_in_dom, is_svg_tag, mark_layout_and_maybe_style_dirty, with_dom,
+    HTML_NS, SVG_NS, clone_node_in_dom, is_svg_tag, mark_children_and_maybe_style_dirty, with_dom,
     with_dom_mut,
 };
 use super::custom_elements;
@@ -562,7 +562,7 @@ fn doc_adopt_node<'s>(
     })
     .flatten();
     if let Some(pid) = old_parent {
-        mark_layout_and_maybe_style_dirty(scope, &[pid], &[nid], &[]);
+        mark_children_and_maybe_style_dirty(scope, &[pid], &[nid], &[]);
         if has_active_mutation_observers(scope)
             && let Some(p_obj) = wrap_node(scope, pid)
         {

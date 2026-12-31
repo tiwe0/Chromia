@@ -225,8 +225,12 @@ pub(crate) fn maybe_mark_layout_dirty_for_attr(
     let Some(root_doc) = root_document_id(&ds.dom, id) else {
         return;
     };
-    let dirty = if attr_lower == "style" {
-        style_attr_affects_layout(old_val, new_val) || ds.attr_affects_layout(root_doc, "style")
+    let (dirty, style_sheet_meta) = if attr_lower == "style" {
+        (
+            style_attr_affects_layout(old_val, new_val)
+                || ds.attr_affects_layout(root_doc, "style"),
+            false,
+        )
     } else {
         let tag_lower = ds
             .dom
@@ -234,14 +238,21 @@ pub(crate) fn maybe_mark_layout_dirty_for_attr(
             .and_then(|n| n.as_element())
             .map(|e| e.name.local.to_ascii_lowercase())
             .unwrap_or_default();
-        if tag_lower == "style" && matches!(attr_lower, "media" | "disabled" | "type") {
+        let is_style_meta =
+            tag_lower == "style" && matches!(attr_lower, "media" | "disabled" | "type");
+        if is_style_meta {
             ds.bump_style_epoch();
         }
-        is_intrinsic_layout_attr(attr_lower, &tag_lower)
-            || ds.attr_affects_layout(root_doc, attr_lower)
+        (
+            is_intrinsic_layout_attr(attr_lower, &tag_lower)
+                || ds.attr_affects_layout(root_doc, attr_lower),
+            is_style_meta,
+        )
     };
-    if dirty {
+    if style_sheet_meta {
         ds.layout_engine.mark_dirty();
+    } else if dirty {
+        ds.layout_engine.mark_node_style_dirty(id);
     }
 }
 

@@ -17,7 +17,8 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::collections::{new_html_collection, new_options_collection};
 use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, get_attr, has_attr, mark_layout_and_maybe_style_dirty, with_dom, with_dom_mut,
+    HTML_NS, get_attr, has_attr, mark_children_and_maybe_style_dirty, mark_move_children_dirty,
+    with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
 use crate::js_runtime::webidl::store::InterfaceId;
@@ -41,12 +42,21 @@ pub(crate) fn select_set_length(scope: &mut v8::PinScope, select_id: u32, new_le
     let opts = collect_select_option_ids(scope, select_id);
     if capped < opts.len() {
         let removed = &opts[capped..];
-        let _ = with_dom_mut(scope, |dom| {
+        let dirty_parents = with_dom_mut(scope, |dom| {
+            let mut parents = Vec::new();
             for &oid in removed {
-                dom.detach(NodeId::from_raw(oid));
+                let nid = NodeId::from_raw(oid);
+                if let Some(pid) = dom.get(nid).and_then(|n| n.parent).map(NodeId::to_raw)
+                    && !parents.contains(&pid)
+                {
+                    parents.push(pid);
+                }
+                dom.detach(nid);
             }
-        });
-        mark_layout_and_maybe_style_dirty(scope, &[], removed, &[]);
+            parents
+        })
+        .unwrap_or_default();
+        mark_children_and_maybe_style_dirty(scope, &dirty_parents, removed, &[]);
     } else if capped > opts.len() {
         let add_count = capped - opts.len();
         let _ = with_dom_mut(scope, |dom| {
@@ -56,6 +66,7 @@ pub(crate) fn select_set_length(scope: &mut v8::PinScope, select_id: u32, new_le
                 dom.append_child(sel, opt);
             }
         });
+        mark_children_and_maybe_style_dirty(scope, &[select_id], &[], &[]);
     }
 }
 
@@ -123,21 +134,29 @@ pub(crate) fn select_add_option(
         }
     };
 
-    let _ = with_dom_mut(scope, |dom| {
+    let moved = with_dom_mut(scope, |dom| {
         let sel = NodeId::from_raw(select_id);
         let child = NodeId::from_raw(el_id);
-        match ref_node {
+        let old_parent = dom.get(child).and_then(|n| n.parent).map(NodeId::to_raw);
+        let target_parent = match ref_node {
             Some(rid) => {
                 let parent = dom
                     .get(NodeId::from_raw(rid))
                     .and_then(|n| n.parent)
                     .unwrap_or(sel);
                 dom.insert_before(parent, child, NodeId::from_raw(rid));
+                parent.to_raw()
             }
-            None => dom.append_child(sel, child),
-        }
+            None => {
+                dom.append_child(sel, child);
+                select_id
+            }
+        };
+        (old_parent, target_parent)
     });
-    mark_layout_and_maybe_style_dirty(scope, &[select_id], &[], &[el_id]);
+    if let Some((old_parent, target_parent)) = moved {
+        mark_move_children_dirty(scope, old_parent, target_parent, &[], &[el_id]);
+    }
     if is_option_selected(scope, el_id) {
         super::state::set_option_selected(scope, el_id, true);
     }
@@ -148,8 +167,16 @@ pub(crate) fn select_remove_option(scope: &mut v8::PinScope, select_id: u32, ind
         return;
     }
     if let Some(&oid) = collect_select_option_ids(scope, select_id).get(index as usize) {
-        let _ = with_dom_mut(scope, |dom| dom.detach(NodeId::from_raw(oid)));
-        mark_layout_and_maybe_style_dirty(scope, &[], &[oid], &[]);
+        let old_parent = with_dom_mut(scope, |dom| {
+            let nid = NodeId::from_raw(oid);
+            let p = dom.get(nid).and_then(|n| n.parent).map(NodeId::to_raw);
+            dom.detach(nid);
+            p
+        })
+        .flatten();
+        if let Some(pid) = old_parent {
+            mark_children_and_maybe_style_dirty(scope, &[pid], &[oid], &[]);
+        }
     }
 }
 
@@ -177,6 +204,10 @@ pub(crate) fn select_set_index_item(
     let idx = index as usize;
     let replaced = with_dom_mut(scope, |dom| {
         let sel = NodeId::from_raw(select_id);
+        let opt_old_parent = dom
+            .get(NodeId::from_raw(opt_id))
+            .and_then(|n| n.parent)
+            .map(NodeId::to_raw);
         if idx < opts.len() {
             let old = NodeId::from_raw(opts[idx]);
             if old.to_raw() == opt_id {
@@ -185,7 +216,7 @@ pub(crate) fn select_set_index_item(
             let parent = dom.get(old).and_then(|n| n.parent).unwrap_or(sel);
             dom.insert_before(parent, NodeId::from_raw(opt_id), old);
             dom.detach(old);
-            Some(Some(old.to_raw()))
+            Some((opt_old_parent, parent.to_raw(), Some(old.to_raw())))
         } else {
             let pad = (idx - opts.len()).min(10_000);
             for _ in 0..pad {
@@ -193,14 +224,25 @@ pub(crate) fn select_set_index_item(
                 dom.append_child(sel, blank);
             }
             dom.append_child(sel, NodeId::from_raw(opt_id));
-            Some(None)
+            Some((opt_old_parent, select_id, None))
         }
     })
     .flatten();
-    match replaced {
-        Some(Some(old_id)) => mark_layout_and_maybe_style_dirty(scope, &[], &[old_id], &[opt_id]),
-        Some(None) => mark_layout_and_maybe_style_dirty(scope, &[], &[], &[opt_id]),
-        None => {}
+    if let Some((opt_old_parent, target_parent, old_opt)) = replaced {
+        match old_opt {
+            Some(old_id) => {
+                mark_move_children_dirty(
+                    scope,
+                    opt_old_parent,
+                    target_parent,
+                    &[old_id],
+                    &[opt_id],
+                );
+            }
+            None => {
+                mark_move_children_dirty(scope, opt_old_parent, target_parent, &[], &[opt_id]);
+            }
+        }
     }
 }
 
@@ -383,8 +425,16 @@ fn sel_remove<'s>(
         return;
     };
     if args.length() == 0 {
-        let _ = with_dom_mut(scope, |dom| dom.detach(NodeId::from_raw(id)));
-        mark_layout_and_maybe_style_dirty(scope, &[], &[id], &[]);
+        let old_parent = with_dom_mut(scope, |dom| {
+            let nid = NodeId::from_raw(id);
+            let p = dom.get(nid).and_then(|n| n.parent).map(NodeId::to_raw);
+            dom.detach(nid);
+            p
+        })
+        .flatten();
+        if let Some(pid) = old_parent {
+            mark_children_and_maybe_style_dirty(scope, &[pid], &[id], &[]);
+        }
     } else if let Some(idx) = args.get(0).int32_value(scope) {
         select_remove_option(scope, id, idx);
     }

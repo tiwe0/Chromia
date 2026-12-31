@@ -1,15 +1,14 @@
-use crate::css_values::types::display::Position;
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
-use crate::layout::bloom::AncestorMask;
 use crate::layout::budget_tree::BudgetedLayoutTree;
-use crate::layout::fast_hash::{DenseBitSet, FastMap};
+use crate::layout::engine_subtree::CachedNodeMeta;
+use crate::layout::fast_hash::DenseBitSet;
 use crate::layout::query::{
     DOMRect, compute_scroll_size, taffy_node_client_size, taffy_node_position, taffy_node_size,
 };
 use crate::layout::resolve::ResolveContext;
-use crate::layout::rule_index::{CompiledLayoutRuleIndex, TreeResolveInput};
-use crate::layout::rules::{LayoutRule, is_non_rendered_tag};
+use crate::layout::rule_index::CompiledLayoutRuleIndex;
+use crate::layout::rules::LayoutRule;
 use crate::layout::viewport::Viewport;
 use taffy::prelude::*;
 
@@ -18,32 +17,40 @@ use taffy::prelude::*;
 /// it is iterating a cycle and we panic with a clear message rather than
 /// running until OS abort. 100K is several orders of magnitude beyond any
 /// real document.
-const LAYOUT_BUILD_LIMIT: usize = 100_000;
+pub(crate) const LAYOUT_BUILD_LIMIT: usize = 100_000;
 
 /// The layout engine. Converts a DOM + styles into positioned elements.
 pub struct LayoutEngine {
-    tree: BudgetedLayoutTree,
+    pub(crate) tree: BudgetedLayoutTree,
     /// Dense table indexed by `node_id.to_raw() as usize` (O(1) slice lookup).
-    dom_to_taffy: Vec<Option<taffy::NodeId>>,
+    pub(crate) dom_to_taffy: Vec<Option<taffy::NodeId>>,
+    /// Per-DOM-node layout metadata cache for incremental restyle & subtree reuse.
+    pub(crate) node_meta: Vec<Option<CachedNodeMeta>>,
     /// Dense bitset indexed by `node_id.to_raw() as usize`.
-    fixed_subtree_nodes: DenseBitSet,
+    pub(crate) fixed_subtree_nodes: DenseBitSet,
     /// Dense bitset indexed by `usize::from(taffy_id)`.
-    fixed_taffy_nodes: DenseBitSet,
+    pub(crate) fixed_taffy_nodes: DenseBitSet,
     /// Dense byte table indexed by `usize::from(taffy_id)` storing overflow
     /// clipping masks (`bit 0` = X clips, `bit 1` = Y clips) for CSSOM View
     /// `scrollWidth`/`scrollHeight` propagation.
-    scroll_clip_axes: Vec<u8>,
+    pub(crate) scroll_clip_axes: Vec<u8>,
     /// Reusable DFS visited bitset (avoids per-rebuild allocation).
-    visited: DenseBitSet,
+    pub(crate) visited: DenseBitSet,
     /// Reusable LIFO scratch buffer for pre-collected parent child-rule indices.
-    parent_cand_buf: Vec<u32>,
+    pub(crate) parent_cand_buf: Vec<u32>,
     viewport: Viewport,
     dirty: bool,
+    dirty_full: bool,
+    pub(crate) dirty_style: Vec<NodeId>,
+    pub(crate) dirty_children: Vec<NodeId>,
     last_rules_len: usize,
     last_rules_version: u64,
     last_root_doc: NodeId,
+    last_quirks_mode: bool,
     generation: u64,
     root_taffy: Option<taffy::NodeId>,
+    incremental_passes: u64,
+    full_rebuilds: u64,
 }
 
 impl LayoutEngine {
@@ -51,6 +58,7 @@ impl LayoutEngine {
         Self {
             tree: BudgetedLayoutTree::new(),
             dom_to_taffy: Vec::new(),
+            node_meta: Vec::new(),
             fixed_subtree_nodes: DenseBitSet::default(),
             fixed_taffy_nodes: DenseBitSet::default(),
             scroll_clip_axes: Vec::new(),
@@ -58,11 +66,17 @@ impl LayoutEngine {
             parent_cand_buf: Vec::new(),
             viewport,
             dirty: true,
+            dirty_full: true,
+            dirty_style: Vec::new(),
+            dirty_children: Vec::new(),
             last_rules_len: 0,
             last_rules_version: 0,
             last_root_doc: NodeId::DOCUMENT,
+            last_quirks_mode: false,
             generation: 0,
             root_taffy: None,
+            incremental_passes: 0,
+            full_rebuilds: 0,
         }
     }
 
@@ -80,14 +94,51 @@ impl LayoutEngine {
         {
             self.viewport = viewport;
             self.dirty = true;
+            self.dirty_full = true;
             self.generation = self.generation.wrapping_add(1);
         }
     }
 
-    /// Mark layout as dirty (needs recomputation).
+    /// Mark layout as dirty (forces a full rebuild on the next layout pass).
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+        self.dirty_full = true;
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Queue a localized style, class, attribute, or text-content mutation on
+    /// `node_id` for incremental restyle without forcing a full-tree rebuild.
+    pub fn mark_node_style_dirty(&mut self, node_id: NodeId) {
+        self.dirty = true;
+        self.generation = self.generation.wrapping_add(1);
+        if !self.dirty_full {
+            self.dirty_style.push(node_id);
+        }
+    }
+
+    /// Queue a localized child-list structural mutation on `parent_id` for
+    /// incremental dirty-subtree update without forcing a full-tree rebuild.
+    pub fn mark_children_dirty(&mut self, parent_id: NodeId) {
+        self.dirty = true;
+        self.generation = self.generation.wrapping_add(1);
+        if !self.dirty_full {
+            self.dirty_children.push(parent_id);
+        }
+    }
+
+    /// Number of incremental layout passes completed by this engine.
+    pub fn incremental_pass_count(&self) -> u64 {
+        self.incremental_passes
+    }
+
+    /// Number of full layout rebuilds completed by this engine.
+    pub fn full_rebuild_count(&self) -> u64 {
+        self.full_rebuilds
+    }
+
+    /// Number of uncached Taffy layout evaluations executed in the last pass.
+    pub fn last_layout_steps(&self) -> usize {
+        self.tree.layout_steps()
     }
 
     /// Monotonic counter incremented on every DOM, stylesheet, or viewport
@@ -136,6 +187,7 @@ impl LayoutEngine {
         rules: &[LayoutRule<'_>],
     ) {
         let rule_index = CompiledLayoutRuleIndex::from_layout_rules(rules);
+        self.dirty_full = true;
         // Use sentinel version `0` (never emitted by `DomState::rules_version_seq`
         // which starts at `1`) so slice-based and index-based cache namespaces
         // can never alias.
@@ -152,14 +204,6 @@ impl LayoutEngine {
         rule_index: &CompiledLayoutRuleIndex,
         rules_version: u64,
     ) {
-        // Clear previous tree while reusing dense buffer capacities.
-        self.tree = BudgetedLayoutTree::new();
-        let prev_len = self.dom_to_taffy.len();
-        self.dom_to_taffy.fill(None);
-        self.fixed_subtree_nodes.clear_zeroed(prev_len);
-        self.fixed_taffy_nodes.clear_zeroed(prev_len);
-        self.scroll_clip_axes.clear();
-
         let ctx = ResolveContext {
             font_size: 16.0,
             root_font_size: 16.0,
@@ -175,23 +219,62 @@ impl LayoutEngine {
             )
         });
 
+        let avail = taffy::Size {
+            width: AvailableSpace::Definite(self.viewport.width),
+            height: AvailableSpace::Definite(self.viewport.height),
+        };
+
+        if !self.dirty_full
+            && self.last_rules_version == rules_version
+            && self.last_root_doc == root_doc
+            && self.last_quirks_mode == quirks_mode
+            && !self.tree.last_budget_exceeded()
+            && self.root_taffy.is_some()
+            && self
+                .dirty_style
+                .len()
+                .saturating_add(self.dirty_children.len())
+                <= 256
+            && self.apply_incremental_updates(dom, root_doc, &ctx, rule_index, quirks_mode)
+        {
+            if let Some(root_id) = self.root_taffy {
+                self.tree.compute_layout_incremental(root_id, avail);
+            }
+            self.dirty = false;
+            self.dirty_full = false;
+            self.dirty_style.clear();
+            self.dirty_children.clear();
+            self.incremental_passes = self.incremental_passes.saturating_add(1);
+            return;
+        }
+
+        // Clear previous tree while reusing dense buffer capacities.
+        self.tree = BudgetedLayoutTree::new();
+        let prev_len = self.dom_to_taffy.len();
+        self.dom_to_taffy.fill(None);
+        self.node_meta.fill(None);
+        self.fixed_subtree_nodes.clear_zeroed(prev_len);
+        self.fixed_taffy_nodes.clear_zeroed(prev_len);
+        self.scroll_clip_axes.clear();
+
         // Build taffy tree from DOM rooted at `root_doc`
         let root = self.build_node(dom, root_doc, &ctx, rule_index, quirks_mode);
         self.root_taffy = root;
 
         // Run layout
         if let Some(root_id) = self.root_taffy {
-            let avail = taffy::Size {
-                width: AvailableSpace::Definite(self.viewport.width),
-                height: AvailableSpace::Definite(self.viewport.height),
-            };
             self.tree.compute_layout(root_id, avail);
         }
 
         self.dirty = false;
+        self.dirty_full = false;
+        self.dirty_style.clear();
+        self.dirty_children.clear();
         self.last_rules_len = usize::MAX;
         self.last_rules_version = rules_version;
         self.last_root_doc = root_doc;
+        self.last_quirks_mode = quirks_mode;
+        self.full_rebuilds = self.full_rebuilds.saturating_add(1);
     }
 
     /// Ensure layout is computed (lazy, inline styles only).
@@ -418,289 +501,6 @@ impl LayoutEngine {
     }
 
     // --- Internal ---
-
-    /// Build a taffy subtree rooted at `root`. Iterative pre-order Visit +
-    /// post-order Finish:
-    /// - `Visit` resolves styles, skips `display: none` subtrees, and tracks
-    ///   each element's CSS containing block (CSS 2.2 §10.1: `position: fixed`
-    ///   uses the Initial Containing Block `NodeId::DOCUMENT`; `position:
-    ///   absolute` uses the nearest positioned ancestor, or `NodeId::DOCUMENT`
-    ///   if none exists).
-    /// - `Finish` constructs the taffy node from its collected children and
-    ///   attaches it to its containing block's child list.
-    /// `visited` + step counter guard against arena cycles (impossible given
-    /// the cycle assertions in `Dom::append_child`/`insert_before`, but
-    /// provides a clear panic if state ever becomes corrupt).
-    fn build_node(
-        &mut self,
-        dom: &Dom,
-        root: NodeId,
-        ctx: &ResolveContext,
-        rule_index: &CompiledLayoutRuleIndex,
-        quirks_mode: bool,
-    ) -> Option<taffy::NodeId> {
-        enum Work {
-            Visit {
-                node_id: NodeId,
-                dom_parent: Option<NodeId>,
-                containing_block: NodeId,
-                in_fixed_subtree: bool,
-                ancestor_mask: AncestorMask,
-                parent_cand_start: u32,
-                parent_cand_len: u32,
-            },
-            Finish {
-                node_id: NodeId,
-                attach_parent: Option<NodeId>,
-                style: Box<taffy::Style>,
-                is_leaf: bool,
-                in_fixed_subtree: bool,
-                scroll_clip_mask: u8,
-                truncate_parent_cands: u32,
-            },
-        }
-        let mut stack: Vec<Work> = vec![Work::Visit {
-            node_id: root,
-            dom_parent: None,
-            containing_block: root,
-            in_fixed_subtree: false,
-            ancestor_mask: AncestorMask::EMPTY,
-            parent_cand_start: 0,
-            parent_cand_len: 0,
-        }];
-        self.visited.clear_zeroed(self.dom_to_taffy.len());
-        self.parent_cand_buf.clear();
-        let mut taffy_children: FastMap<u32, Vec<taffy::NodeId>> = FastMap::default();
-        let mut steps: usize = 0;
-
-        while let Some(work) = stack.pop() {
-            match work {
-                Work::Visit {
-                    node_id,
-                    dom_parent,
-                    containing_block,
-                    in_fixed_subtree,
-                    ancestor_mask,
-                    parent_cand_start,
-                    parent_cand_len,
-                } => {
-                    if !self.visited.insert(node_id.to_raw() as usize) {
-                        continue;
-                    }
-                    steps += 1;
-                    if steps > LAYOUT_BUILD_LIMIT {
-                        panic!(
-                            "Layout build cycle from {:?} — exceeded {} steps",
-                            root, LAYOUT_BUILD_LIMIT
-                        );
-                    }
-                    let Some(node) = dom.get(node_id) else {
-                        continue;
-                    };
-
-                    match &node.data {
-                        NodeData::Document | NodeData::DocumentFragment => {
-                            // Initial Containing Block (CSS 2.2 §10.1):
-                            // definite viewport width × viewport height so
-                            // `height: 100%` and ICB-attached `position:
-                            // absolute/fixed` elements resolve to the layout
-                            // viewport while normal-flow block children can
-                            // still grow taller than the viewport.
-                            let style = taffy::Style {
-                                display: taffy::Display::Block,
-                                size: taffy::Size {
-                                    width: Dimension::length(ctx.viewport_w),
-                                    height: Dimension::length(ctx.viewport_h),
-                                },
-                                ..Default::default()
-                            };
-                            let trunc = self.parent_cand_buf.len() as u32;
-                            stack.push(Work::Finish {
-                                node_id,
-                                attach_parent: dom_parent,
-                                style: Box::new(style),
-                                is_leaf: false,
-                                in_fixed_subtree,
-                                scroll_clip_mask: 0,
-                                truncate_parent_cands: trunc,
-                            });
-                            let kids = dom.children(node_id);
-                            for c in kids.into_iter().rev() {
-                                stack.push(Work::Visit {
-                                    node_id: c,
-                                    dom_parent: Some(node_id),
-                                    containing_block: node_id,
-                                    in_fixed_subtree,
-                                    ancestor_mask,
-                                    parent_cand_start: 0,
-                                    parent_cand_len: 0,
-                                });
-                            }
-                        }
-                        NodeData::Element(elem) => {
-                            let has_children = node.first_child.is_some();
-                            let child_cand_start = self.parent_cand_buf.len();
-                            let (resolved, elem_mask) = rule_index.resolve_element_for_tree(
-                                TreeResolveInput {
-                                    dom,
-                                    node_id,
-                                    elem,
-                                    ctx,
-                                    ancestor_mask,
-                                    has_children,
-                                    parent_cand_range: (
-                                        parent_cand_start as usize,
-                                        parent_cand_len as usize,
-                                    ),
-                                },
-                                &mut self.parent_cand_buf,
-                            );
-                            if (!resolved.has_explicit_display
-                                && is_non_rendered_tag(&elem.name.local))
-                                || resolved.is_display_none
-                            {
-                                self.parent_cand_buf.truncate(child_cand_start);
-                                continue;
-                            }
-
-                            let mut taffy_style = resolved.taffy;
-
-                            // Quirks Mode: an unstyled `<html>`/`<body>`
-                            // stretches to the viewport height (CSS Quirks
-                            // Mode §3.3).
-                            if quirks_mode
-                                && !resolved.has_explicit_height
-                                && (elem.name.local.eq_ignore_ascii_case("html")
-                                    || elem.name.local.eq_ignore_ascii_case("body"))
-                            {
-                                taffy_style.min_size.height = Dimension::length(ctx.viewport_h);
-                            }
-
-                            let pos = resolved.position;
-                            let is_fixed_subtree =
-                                in_fixed_subtree || matches!(pos, Position::Fixed);
-                            if is_fixed_subtree {
-                                self.fixed_subtree_nodes.insert(node_id.to_raw() as usize);
-                            }
-                            let attach_parent = match pos {
-                                Position::Fixed => Some(root),
-                                Position::Absolute => Some(containing_block),
-                                _ => dom_parent,
-                            };
-                            let child_cb = match pos {
-                                Position::Relative
-                                | Position::Absolute
-                                | Position::Fixed
-                                | Position::Sticky => node_id,
-                                Position::Static => containing_block,
-                            };
-
-                            // CSS Overflow §3: `<body>` overflow propagates to the viewport
-                            // (`<html>`), so never trap scroll extent inside `<body>`.
-                            let scroll_clip_mask = if elem.name.local.eq_ignore_ascii_case("body") {
-                                0
-                            } else {
-                                resolved.scroll_clip_mask
-                            };
-
-                            let child_cand_len =
-                                (self.parent_cand_buf.len() - child_cand_start) as u32;
-                            stack.push(Work::Finish {
-                                node_id,
-                                attach_parent,
-                                style: Box::new(taffy_style),
-                                is_leaf: !has_children,
-                                in_fixed_subtree: is_fixed_subtree,
-                                scroll_clip_mask,
-                                truncate_parent_cands: child_cand_start as u32,
-                            });
-                            if has_children {
-                                let child_mask = ancestor_mask.union(elem_mask);
-                                let kids = dom.children(node_id);
-                                for c in kids.into_iter().rev() {
-                                    stack.push(Work::Visit {
-                                        node_id: c,
-                                        dom_parent: Some(node_id),
-                                        containing_block: child_cb,
-                                        in_fixed_subtree: is_fixed_subtree,
-                                        ancestor_mask: child_mask,
-                                        parent_cand_start: child_cand_start as u32,
-                                        parent_cand_len: child_cand_len,
-                                    });
-                                }
-                            }
-                        }
-                        NodeData::Text(text) => {
-                            let char_count = text.chars().count() as f32;
-                            let width = char_count * ctx.font_size * 0.6;
-                            let height = ctx.font_size * 1.2;
-                            let style = taffy::Style {
-                                size: taffy::Size {
-                                    width: Dimension::length(width),
-                                    height: Dimension::length(height),
-                                },
-                                ..Default::default()
-                            };
-                            let trunc = self.parent_cand_buf.len() as u32;
-                            stack.push(Work::Finish {
-                                node_id,
-                                attach_parent: dom_parent,
-                                style: Box::new(style),
-                                is_leaf: true,
-                                in_fixed_subtree,
-                                scroll_clip_mask: 0,
-                                truncate_parent_cands: trunc,
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-                Work::Finish {
-                    node_id,
-                    attach_parent,
-                    style,
-                    is_leaf,
-                    in_fixed_subtree,
-                    scroll_clip_mask,
-                    truncate_parent_cands,
-                } => {
-                    self.parent_cand_buf
-                        .truncate(truncate_parent_cands as usize);
-                    let taffy_id = if is_leaf {
-                        self.tree.new_leaf(*style)
-                    } else {
-                        let children = taffy_children.remove(&node_id.to_raw()).unwrap_or_default();
-                        self.tree.new_with_children(*style, &children)
-                    };
-                    let raw = node_id.to_raw() as usize;
-                    if self.dom_to_taffy.len() <= raw {
-                        self.dom_to_taffy.resize(raw + 1, None);
-                    }
-                    self.dom_to_taffy[raw] = Some(taffy_id);
-                    let tidx = usize::from(taffy_id);
-                    if in_fixed_subtree {
-                        self.fixed_taffy_nodes.insert(tidx);
-                    }
-                    if scroll_clip_mask != 0 {
-                        if self.scroll_clip_axes.len() <= tidx {
-                            self.scroll_clip_axes.resize(tidx + 1, 0);
-                        }
-                        self.scroll_clip_axes[tidx] = scroll_clip_mask;
-                    }
-                    if let Some(parent_id) = attach_parent {
-                        taffy_children
-                            .entry(parent_id.to_raw())
-                            .or_default()
-                            .push(taffy_id);
-                    }
-                }
-            }
-        }
-        self.dom_to_taffy
-            .get(root.to_raw() as usize)
-            .copied()
-            .flatten()
-    }
 
     fn absolute_position(&self, taffy_id: taffy::NodeId) -> (f32, f32) {
         let mut x = 0.0f32;
