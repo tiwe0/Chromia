@@ -7,13 +7,14 @@
 //! - `performance.{memory, timing, navigation}` `[SameObject]`, `Symbol.toStringTag`,
 //!   integer `navigationStart`, dynamic non-hardcoded navigation timings, real
 //!   `http/1.1` vs `h2` `nextHopProtocol`, and `0.1 ms` `performance.now()` coarsening.
-//! - macOS `chrome_160_macos` viewport/outerHeight coherence (`innerHeight <
-//!   outerHeight <= availHeight < screen.height`).
+//! - macOS (`chrome_160_macos`) & Linux (`chrome_160_linux` / `chrome_148_linux`)
+//!   viewport/outerHeight coherence (`innerHeight < outerHeight <= availHeight <
+//!   screen.height` and `innerWidth <= outerWidth <= availWidth`).
 
 use chromia::Page;
 use chromia::stealth::presets::{
-    chrome_148_macos, chrome_160_macos, chrome_160_macos_sampled, chrome_160_windows,
-    firefox_135_macos,
+    chrome_148_linux, chrome_148_macos, chrome_160_linux, chrome_160_macos,
+    chrome_160_macos_sampled, chrome_160_windows, firefox_135_macos,
 };
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -193,6 +194,8 @@ async fn webgl2_get_parameter_completeness_and_desktop_macos_no_pvrtc() {
 
         const ext1 = gl1.getSupportedExtensions();
         const ext2 = gl2.getSupportedExtensions();
+        const drawBufs1 = gl1.getExtension('WEBGL_draw_buffers');
+        const drawBufs2 = gl2.getExtension('WEBGL_draw_buffers');
         return {
             checked: webgl2ParamNames.length,
             missing,
@@ -205,11 +208,27 @@ async fn webgl2_get_parameter_completeness_and_desktop_macos_no_pvrtc() {
             pvrtcInWebgl2: ext2.includes('WEBGL_compressed_texture_pvrtc'),
             pvrtcGetExt1: gl1.getExtension('WEBGL_compressed_texture_pvrtc') === null,
             pvrtcGetExt2: gl2.getExtension('WEBGL_compressed_texture_pvrtc') === null,
+            drawBufs1Present: drawBufs1 !== null,
+            drawBufs2Null: drawBufs2 === null && !ext2.includes('WEBGL_draw_buffers'),
+            drawBufs1MaxDraw: drawBufs1 ? gl1.getParameter(drawBufs1.MAX_DRAW_BUFFERS_WEBGL) : null,
+            drawBufs1MaxColor: drawBufs1 ? gl1.getParameter(drawBufs1.MAX_COLOR_ATTACHMENTS_WEBGL) : null,
+            drawBufs1Draw0: drawBufs1 ? gl1.getParameter(drawBufs1.DRAW_BUFFER0_WEBGL) : null,
+            drawBufs1Draw1: drawBufs1 ? gl1.getParameter(drawBufs1.DRAW_BUFFER1_WEBGL) : null,
+            drawBufs1Has15: drawBufs1
+                ? drawBufs1.COLOR_ATTACHMENT15_WEBGL === 0x8CEF
+                    && drawBufs1.DRAW_BUFFER15_WEBGL === 0x8834
+                : false,
+            drawBufs1FnOk: drawBufs1
+                ? typeof drawBufs1.drawBuffersWEBGL === 'function'
+                    && drawBufs1.drawBuffersWEBGL.length === 1
+                : false,
         };
     "#;
 
     for (label, profile) in [
         ("chrome_160_macos", Some(chrome_160_macos())),
+        ("chrome_160_linux", Some(chrome_160_linux())),
+        ("chrome_160_windows", Some(chrome_160_windows())),
         ("default_fallback", None),
     ] {
         let r = eval_page_json(
@@ -245,6 +264,14 @@ async fn webgl2_get_parameter_completeness_and_desktop_macos_no_pvrtc() {
         assert_eq!(r["pvrtcInWebgl2"], false, "{label}");
         assert_eq!(r["pvrtcGetExt1"], true, "{label}");
         assert_eq!(r["pvrtcGetExt2"], true, "{label}");
+        assert_eq!(r["drawBufs1Present"], true, "{label}");
+        assert_eq!(r["drawBufs2Null"], true, "{label}");
+        assert_eq!(r["drawBufs1MaxDraw"], 8, "{label}");
+        assert_eq!(r["drawBufs1MaxColor"], 8, "{label}");
+        assert_eq!(r["drawBufs1Draw0"], 0x0405, "{label}");
+        assert_eq!(r["drawBufs1Draw1"], 0, "{label}");
+        assert_eq!(r["drawBufs1Has15"], true, "{label}");
+        assert_eq!(r["drawBufs1FnOk"], true, "{label}");
     }
 }
 
@@ -500,13 +527,20 @@ async fn performance_same_object_tags_dynamic_timings_and_now_coarsening() {
 
 #[tokio::test]
 async fn macos_chrome_160_viewport_and_outer_height_coherence() {
-    for p in [chrome_160_macos(), chrome_148_macos(), firefox_135_macos()] {
+    for p in [
+        chrome_160_macos(),
+        chrome_148_macos(),
+        firefox_135_macos(),
+        chrome_160_linux(),
+        chrome_148_linux(),
+    ] {
         p.validate().unwrap();
         assert!(p.screen_avail_height < p.screen_height);
         assert!(p.outer_height <= p.screen_avail_height);
         assert!(p.outer_height < p.screen_height);
         assert!(p.inner_height < p.outer_height);
         assert!(p.inner_width <= p.outer_width);
+        assert!(p.outer_width <= p.screen_avail_width);
     }
     for _ in 0..30 {
         let p = chrome_160_macos_sampled();
@@ -549,4 +583,41 @@ async fn macos_chrome_160_viewport_and_outer_height_coherence() {
     assert!(outer_h < screen_h, "outerH={outer_h} screenH={screen_h}");
     assert!(inner_h < outer_h, "innerH={inner_h} outerH={outer_h}");
     assert!(inner_w <= outer_w, "innerW={inner_w} outerW={outer_w}");
+
+    // Verify Linux Chrome 160 & 148 presets in-page (`innerHeight < outerHeight <= availHeight < screen.height`).
+    for (label, profile) in [
+        ("chrome_160_linux", chrome_160_linux()),
+        ("chrome_148_linux", chrome_148_linux()),
+    ] {
+        let lr = eval_page_json(
+            "<!doctype html><html><body></body></html>",
+            Some("https://example.com/"),
+            Some(profile),
+            r#"
+            return {
+                screenH: screen.height,
+                availH: screen.availHeight,
+                availW: screen.availWidth,
+                outerH: window.outerHeight,
+                innerH: window.innerHeight,
+                outerW: window.outerWidth,
+                innerW: window.innerWidth,
+            };
+            "#,
+        )
+        .await;
+        let l_screen_h = lr["screenH"].as_u64().unwrap();
+        let l_avail_h = lr["availH"].as_u64().unwrap();
+        let l_avail_w = lr["availW"].as_u64().unwrap();
+        let l_outer_h = lr["outerH"].as_u64().unwrap();
+        let l_inner_h = lr["innerH"].as_u64().unwrap();
+        let l_outer_w = lr["outerW"].as_u64().unwrap();
+        let l_inner_w = lr["innerW"].as_u64().unwrap();
+        assert_eq!(l_screen_h, 1080, "{label}");
+        assert!(l_avail_h < l_screen_h, "{label}: {lr}");
+        assert!(l_outer_h <= l_avail_h, "{label}: {lr}");
+        assert!(l_inner_h < l_outer_h, "{label}: {lr}");
+        assert!(l_inner_w <= l_outer_w, "{label}: {lr}");
+        assert!(l_outer_w <= l_avail_w, "{label}: {lr}");
+    }
 }

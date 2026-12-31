@@ -362,15 +362,11 @@ fn mutate_state_entry<'s>(
         None
     };
 
-    // Enforce Chrome's sliding-window IPC flood throttle (200 calls / 10s).
+    // Enforce Chrome/Blink's sliding-window IPC flood throttle (200 calls / 10s).
+    // Real Blink silently ignores the 201st+ rapid `pushState`/`replaceState`
+    // call without throwing or mutating `history.state`, `location`, or
+    // `window.navigation`.
     if !rc.borrow_mut().check_and_record_throttle() {
-        throw_dom_exception(
-            scope,
-            &format!(
-                "Failed to execute '{method_name}' on 'History': Throttling history state changes to prevent the browser from hanging."
-            ),
-            "SecurityError",
-        );
         return;
     }
 

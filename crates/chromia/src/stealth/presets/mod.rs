@@ -112,13 +112,20 @@ mod tests {
             assert_eq!(profile.tls_impersonate, "chrome_160");
         }
 
-        // macOS viewport coherence: availHeight < screen.height,
+        // macOS & Linux Chrome viewport coherence: availHeight < screen.height,
         // outerHeight <= availHeight, innerHeight < outerHeight, innerWidth <= outerWidth.
-        for mac in [chrome_160_macos(), chrome_148_macos(), firefox_135_macos()] {
-            assert!(mac.screen_avail_height < mac.screen_height);
-            assert!(mac.outer_height <= mac.screen_avail_height);
-            assert!(mac.inner_height < mac.outer_height);
-            assert!(mac.inner_width <= mac.outer_width);
+        for desktop in [
+            chrome_160_macos(),
+            chrome_148_macos(),
+            firefox_135_macos(),
+            chrome_160_linux(),
+            chrome_148_linux(),
+        ] {
+            assert!(desktop.screen_avail_height < desktop.screen_height);
+            assert!(desktop.outer_height <= desktop.screen_avail_height);
+            assert!(desktop.inner_height < desktop.outer_height);
+            assert!(desktop.inner_width <= desktop.outer_width);
+            assert!(desktop.outer_width <= desktop.screen_avail_width);
         }
 
         let pixel = pixel_9_pro_chrome_160();
@@ -181,6 +188,11 @@ mod tests {
     fn chrome_148_linux_validates() {
         let profile = chrome_148_linux();
         assert!(profile.validate().is_ok(), "{:?}", profile.validate());
+        assert!(profile.screen_avail_height < profile.screen_height);
+        assert!(profile.outer_height <= profile.screen_avail_height);
+        assert!(profile.inner_height < profile.outer_height);
+        assert!(profile.inner_width <= profile.outer_width);
+        assert!(profile.outer_width <= profile.screen_avail_width);
     }
 
     #[test]
@@ -236,13 +248,20 @@ mod tests {
             assert_eq!(profile.tls_impersonate, "chrome_160");
         }
 
-        // macOS viewport coherence: availHeight < screen.height,
+        // macOS & Linux Chrome viewport coherence: availHeight < screen.height,
         // outerHeight <= availHeight, innerHeight < outerHeight, innerWidth <= outerWidth.
-        for mac in [chrome_160_macos(), chrome_148_macos(), firefox_135_macos()] {
-            assert!(mac.screen_avail_height < mac.screen_height);
-            assert!(mac.outer_height <= mac.screen_avail_height);
-            assert!(mac.inner_height < mac.outer_height);
-            assert!(mac.inner_width <= mac.outer_width);
+        for desktop in [
+            chrome_160_macos(),
+            chrome_148_macos(),
+            firefox_135_macos(),
+            chrome_160_linux(),
+            chrome_148_linux(),
+        ] {
+            assert!(desktop.screen_avail_height < desktop.screen_height);
+            assert!(desktop.outer_height <= desktop.screen_avail_height);
+            assert!(desktop.inner_height < desktop.outer_height);
+            assert!(desktop.inner_width <= desktop.outer_width);
+            assert!(desktop.outer_width <= desktop.screen_avail_width);
         }
     }
 

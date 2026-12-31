@@ -267,6 +267,13 @@ pub(super) fn resolve_gpu_surface(scope: &mut v8::PinScope, is_webgl2: bool) -> 
         }
     }
 
+    if is_webgl2 {
+        // `WEBGL_draw_buffers` is a WebGL 1.0-only extension (promoted to core
+        // `drawBuffers` / `MAX_DRAW_BUFFERS` in WebGL 2.0); real Chrome returns
+        // `null` for `gl2.getExtension("WEBGL_draw_buffers")`.
+        extensions.retain(|e| !e.eq_ignore_ascii_case("WEBGL_draw_buffers"));
+    }
+
     if extensions.is_empty() {
         let fallback = if is_webgl2 {
             DEFAULT_WEBGL2_EXTENSIONS
@@ -589,7 +596,7 @@ pub(super) fn build_extension_object<'s>(
         "webgl_draw_buffers" => {
             set_const(scope, obj, "MAX_COLOR_ATTACHMENTS_WEBGL", 0x8CDF);
             set_const(scope, obj, "MAX_DRAW_BUFFERS_WEBGL", 0x8824);
-            for i in 0..8u32 {
+            for i in 0..16u32 {
                 set_const(
                     scope,
                     obj,
@@ -597,6 +604,14 @@ pub(super) fn build_extension_object<'s>(
                     0x8CE0 + i,
                 );
                 set_const(scope, obj, &format!("DRAW_BUFFER{i}_WEBGL"), 0x8825 + i);
+            }
+            if let Some(k) = v8_str(scope, "drawBuffersWEBGL")
+                && let Some(f) = v8::Function::builder(ext_draw_buffers_webgl_cb)
+                    .length(1)
+                    .constructor_behavior(v8::ConstructorBehavior::Throw)
+                    .build(scope)
+            {
+                let _ = obj.set(scope, k.into(), f.into());
             }
         }
         "webgl_lose_context" => {
@@ -623,6 +638,14 @@ pub(super) fn build_extension_object<'s>(
     }
 
     obj.into()
+}
+
+fn ext_draw_buffers_webgl_cb<'s>(
+    _scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    // Spec no-op stub for `WEBGL_draw_buffers.prototype.drawBuffersWEBGL(buffers)`.
 }
 
 fn ext_lose_context_cb<'s>(

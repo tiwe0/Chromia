@@ -252,10 +252,14 @@ pub fn chrome_160_linux() -> StealthProfile {
         pointer_type: "fine".into(),
         hover_capability: "hover".into(),
 
+        // Linux desktop Chrome viewport geometry (27px top panel):
+        // availHeight (1053) < screen.height (1080);
+        // outerHeight (1053) <= availHeight (not fullscreen 1080);
+        // innerHeight = outerHeight - 87 (966) for Chrome Linux tab/toolbar chrome.
         inner_width: 1920,
-        inner_height: 969,
+        inner_height: 966,
         outer_width: 1920,
-        outer_height: 1080,
+        outer_height: 1053,
 
         proxy: None,
         media_devices: default_media_devices("linux"),

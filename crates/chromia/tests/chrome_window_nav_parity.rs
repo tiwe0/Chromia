@@ -3,9 +3,9 @@
 //!    `NavigationCurrentEntryChangeEvent`, `navigate`/`reload`/`traverseTo`/
 //!    `back`/`forward`/`updateCurrentEntry`, `history` sync) + 200/10s
 //!    `history.{pushState,replaceState}` IPC flood throttle.
-//! 2. `window.chrome` non-configurable descriptor, realistic `chrome.csi()`,
-//!    and monotonic transport-accurate `chrome.loadTimes()` (`https` vs `http`
-//!    vs `about:blank`).
+//! 2. `window.chrome` configurable data descriptor (`writable/enumerable/configurable`),
+//!    realistic `chrome.csi()`, and monotonic transport-accurate `chrome.loadTimes()`
+//!    (`https` vs `http` vs `about:blank`).
 //! 3. Iframe `location.ancestorOrigins`, live `window.length` & `window[0..N]`
 //!    for static and removed iframes, and `EventTarget.prototype` inheritance
 //!    for `addEventListener`/`removeEventListener`/`dispatchEvent`.
@@ -145,17 +145,43 @@ async fn navigation_singleton_history_sync_and_ipc_flood_throttle() {
 
                 // IPC flood protection: 200 pushState/replaceState calls max per 10s
                 // (2 calls already used above, so at most 198 more should apply).
+                // Real Chrome/Blink silently ignores call 201+ without throwing or
+                // mutating `location` / `history.state` / `navigation.currentEntry`.
                 let applied = 0;
                 let throttledErr = '';
+                let entryIdAtCap = '';
                 for (let i = 0; i < 250; i++) {
                     try {
-                        history.replaceState(null, '', '#flood-' + i);
-                        if (location.hash === '#flood-' + i) applied++;
+                        history.replaceState({ floodIdx: i }, '', '#flood-' + i);
+                        if (location.hash === '#flood-' + i) {
+                            applied++;
+                            entryIdAtCap = navigation.currentEntry.id;
+                        }
                     } catch (err) {
                         throttledErr = err.name;
                         break;
                     }
                 }
+                const finalHash = location.hash;
+                const finalStateIdx = history.state ? history.state.floodIdx : -1;
+                const navUnchangedAfterCap = navigation.currentEntry.id === entryIdAtCap;
+
+                // Rebrowser `ipcFloodingProtection` probe shape in a fresh iframe:
+                // 300 rapid `replaceState({ i }, '')` calls must NOT throw and must
+                // stop applying at `i === 200`.
+                const iframe = document.createElement('iframe');
+                document.body.appendChild(iframe);
+                const fw = iframe.contentWindow;
+                let rebrowserErr = '';
+                for (let i = 1; i <= 300; i++) {
+                    try {
+                        fw.history.replaceState({ i }, '');
+                    } catch (err) {
+                        rebrowserErr = err.name;
+                        break;
+                    }
+                }
+                const rebrowserApplied = fw.history.state ? fw.history.state.i : 0;
 
                 return {
                     initOk,
@@ -175,6 +201,11 @@ async fn navigation_singleton_history_sync_and_ipc_flood_throttle() {
                     firstEvent: events[0],
                     applied,
                     throttledErr,
+                    finalHash,
+                    finalStateIdx,
+                    navUnchangedAfterCap,
+                    rebrowserErr,
+                    rebrowserApplied,
                 };
             })()"#,
             true,
@@ -199,7 +230,15 @@ async fn navigation_singleton_history_sync_and_ipc_flood_throttle() {
     assert_eq!(res["firstEvent"]["isChangeEvent"], true);
     assert!(res["onChangeHits"].as_u64().unwrap() >= 6);
     assert_eq!(res["applied"], 198, "throttle cap: {res}");
-    assert_eq!(res["throttledErr"], "SecurityError");
+    assert_eq!(
+        res["throttledErr"], "",
+        "Blink silently ignores call 201+: {res}"
+    );
+    assert_eq!(res["finalHash"], "#flood-197");
+    assert_eq!(res["finalStateIdx"], 197);
+    assert_eq!(res["navUnchangedAfterCap"], true);
+    assert_eq!(res["rebrowserErr"], "");
+    assert_eq!(res["rebrowserApplied"], 200);
 }
 
 #[tokio::test]
@@ -218,6 +257,8 @@ async fn chrome_descriptor_csi_and_transport_accurate_load_times() {
                 const csi = chrome.csi();
                 const lt = chrome.loadTimes();
                 return {
+                    writable: desc.writable,
+                    enumerable: desc.enumerable,
                     configurable: desc.configurable,
                     startEInt: Number.isInteger(csi.startE),
                     onloadTInt: Number.isInteger(csi.onloadT),
@@ -235,7 +276,9 @@ async fn chrome_descriptor_csi_and_transport_accurate_load_times() {
             })()"#,
         )
         .unwrap();
-    assert_eq!(https_res["configurable"], false);
+    assert_eq!(https_res["writable"], true);
+    assert_eq!(https_res["enumerable"], true);
+    assert_eq!(https_res["configurable"], true);
     assert_eq!(https_res["startEInt"], true);
     assert_eq!(https_res["onloadTInt"], true);
     assert_eq!(https_res["onloadGeStart"], true);

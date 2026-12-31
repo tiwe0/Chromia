@@ -344,7 +344,8 @@ fn chrome_install_state_cb<'s>(
     }
 }
 
-/// Install `window.chrome` with `configurable: false` (matching real Chrome).
+/// Install `window.chrome` as a writable, enumerable, configurable own data
+/// property (matching real Chrome 159+).
 pub(super) fn install_chrome_object(scope: &mut v8::PinScope) {
     let _ = nav_start_ms(scope);
     let global = scope.get_current_context().global(scope);
@@ -380,12 +381,8 @@ pub(super) fn install_chrome_object(scope: &mut v8::PinScope) {
     set_method(scope, chrome, "loadTimes", 0, chrome_load_times_cb);
 
     if let Some(k) = v8_str(scope, "chrome") {
-        let _ = global.define_own_property(
-            scope,
-            k.into(),
-            chrome.into(),
-            v8::PropertyAttribute::DONT_DELETE,
-        );
+        let _ =
+            global.define_own_property(scope, k.into(), chrome.into(), v8::PropertyAttribute::NONE);
     }
 }
 

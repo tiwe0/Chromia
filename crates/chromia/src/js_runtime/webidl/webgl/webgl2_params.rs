@@ -68,8 +68,6 @@ pub(super) fn is_webgl2_only_param(pname: u32) -> bool {
             | 0x8B4A // MAX_VERTEX_UNIFORM_COMPONENTS
             | 0x8A34 // UNIFORM_BUFFER_OFFSET_ALIGNMENT
             | 0x0C02 // READ_BUFFER
-            | 0x8825
-            ..=0x8834 // DRAW_BUFFER0..=DRAW_BUFFER15
             | 0x8B8B // FRAGMENT_SHADER_DERIVATIVE_HINT
             | 0x0D02 // PACK_ROW_LENGTH
             | 0x0D03 // PACK_SKIP_ROWS
@@ -194,6 +192,10 @@ pub(super) fn get_webgl1_default_param_v8<'s>(
             v8::Integer::new_from_unsigned(scope, 0x7FFF_FFFF).into() // STENCIL[_BACK]_{VALUE_MASK,WRITEMASK}
         }
         0x86A3 => new_u32_array(scope, &[]).unwrap_or_else(|| v8::null(scope).into()), // COMPRESSED_TEXTURE_FORMATS
+        // WEBGL_draw_buffers (WebGL 1.0 extension) defaults
+        0x8824 | 0x8CDF => v8::Integer::new(scope, 8).into(), // MAX_DRAW_BUFFERS_WEBGL / MAX_COLOR_ATTACHMENTS_WEBGL
+        0x8825 => v8::Integer::new_from_unsigned(scope, 0x0405).into(), // DRAW_BUFFER0_WEBGL = BACK
+        0x8826..=0x8834 => v8::Integer::new(scope, 0).into(), // DRAW_BUFFER1..=15_WEBGL = NONE
         _ => return None,
     };
     Some(val)
