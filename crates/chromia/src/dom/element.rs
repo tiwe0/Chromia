@@ -292,6 +292,11 @@ impl<'a> Element for DomElement<'a> {
         }
     }
 
+    #[inline]
+    fn same_element(&self, other: &Self) -> bool {
+        self.id == other.id && std::ptr::eq(self.dom, other.dom)
+    }
+
     fn is_root(&self) -> bool {
         // Root element is an element whose parent is the Document node
         match self.node().parent {

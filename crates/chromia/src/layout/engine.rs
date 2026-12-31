@@ -1,12 +1,16 @@
-use crate::css_cascade::ComputedStyle;
 use crate::css_values::property::{CssValue, PropertyId};
 use crate::css_values::types::display::{Display, Overflow, Position};
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
+use crate::layout::bloom::AncestorMask;
 use crate::layout::budget_tree::BudgetedLayoutTree;
-use crate::layout::query::{DOMRect, compute_scroll_size};
+use crate::layout::query::{
+    DOMRect, compute_scroll_size, resolve_layout_computed, taffy_node_client_size,
+    taffy_node_position, taffy_node_size,
+};
 use crate::layout::resolve::ResolveContext;
-use crate::layout::rules::{LayoutRule, LayoutRuleIndex, is_non_rendered_tag};
+use crate::layout::rule_index::CompiledLayoutRuleIndex;
+use crate::layout::rules::{LayoutRule, is_non_rendered_tag};
 use crate::layout::style_map::computed_to_taffy_with_extras;
 use crate::layout::viewport::Viewport;
 use std::collections::{HashMap, HashSet};
@@ -31,6 +35,7 @@ pub struct LayoutEngine {
     viewport: Viewport,
     dirty: bool,
     last_rules_len: usize,
+    last_rules_version: u64,
     last_root_doc: NodeId,
     generation: u64,
     root_taffy: Option<taffy::NodeId>,
@@ -47,6 +52,7 @@ impl LayoutEngine {
             viewport,
             dirty: true,
             last_rules_len: 0,
+            last_rules_version: 0,
             last_root_doc: NodeId::DOCUMENT,
             generation: 0,
             root_taffy: None,
@@ -96,6 +102,12 @@ impl LayoutEngine {
         self.dirty || self.last_rules_len != rules_len || self.last_root_doc != root_doc
     }
 
+    /// Returns true if layout needs to be (re)computed for `root_doc` using a
+    /// pre-compiled [`CompiledLayoutRuleIndex`] stamped with `rules_version`.
+    pub fn needs_layout_for_index(&self, root_doc: NodeId, rules_version: u64) -> bool {
+        self.dirty || self.last_rules_version != rules_version || self.last_root_doc != root_doc
+    }
+
     /// Compute layout for the entire DOM tree (inline styles only).
     pub fn compute(&mut self, dom: &Dom) {
         self.compute_with_rules(dom, &[]);
@@ -116,6 +128,23 @@ impl LayoutEngine {
         root_doc: NodeId,
         rules: &[LayoutRule<'_>],
     ) {
+        let rule_index = CompiledLayoutRuleIndex::from_layout_rules(rules);
+        // Use sentinel version `0` (never emitted by `DomState::rules_version_seq`
+        // which starts at `1`) so slice-based and index-based cache namespaces
+        // can never alias.
+        self.compute_for_root_with_index(dom, root_doc, &rule_index, 0);
+        self.last_rules_len = rules.len();
+    }
+
+    /// Compute layout for `root_doc` using a cached [`CompiledLayoutRuleIndex`]
+    /// (avoids rebuilding selector buckets and re-parsing static CSS rules).
+    pub fn compute_for_root_with_index(
+        &mut self,
+        dom: &Dom,
+        root_doc: NodeId,
+        rule_index: &CompiledLayoutRuleIndex,
+        rules_version: u64,
+    ) {
         // Clear previous tree
         self.tree = BudgetedLayoutTree::new();
         self.dom_to_taffy.clear();
@@ -130,7 +159,6 @@ impl LayoutEngine {
             viewport_h: self.viewport.height,
         };
 
-        let rule_index = LayoutRuleIndex::new(rules);
         // Quirks mode applies when the document has no `<!DOCTYPE ...>` node.
         let quirks_mode = !dom.children(root_doc).into_iter().any(|cid| {
             matches!(
@@ -140,7 +168,7 @@ impl LayoutEngine {
         });
 
         // Build taffy tree from DOM rooted at `root_doc`
-        let root = self.build_node(dom, root_doc, &ctx, &rule_index, quirks_mode);
+        let root = self.build_node(dom, root_doc, &ctx, rule_index, quirks_mode);
         self.root_taffy = root;
 
         // Run layout
@@ -153,7 +181,8 @@ impl LayoutEngine {
         }
 
         self.dirty = false;
-        self.last_rules_len = rules.len();
+        self.last_rules_len = usize::MAX;
+        self.last_rules_version = rules_version;
         self.last_root_doc = root_doc;
     }
 
@@ -385,7 +414,7 @@ impl LayoutEngine {
         dom: &Dom,
         root: NodeId,
         ctx: &ResolveContext,
-        rule_index: &LayoutRuleIndex<'_>,
+        rule_index: &CompiledLayoutRuleIndex,
         quirks_mode: bool,
     ) -> Option<taffy::NodeId> {
         enum Work {
@@ -394,6 +423,7 @@ impl LayoutEngine {
                 dom_parent: Option<NodeId>,
                 containing_block: NodeId,
                 in_fixed_subtree: bool,
+                ancestor_mask: AncestorMask,
             },
             Finish {
                 node_id: NodeId,
@@ -409,6 +439,7 @@ impl LayoutEngine {
             dom_parent: None,
             containing_block: root,
             in_fixed_subtree: false,
+            ancestor_mask: AncestorMask::EMPTY,
         }];
         let mut visited: HashSet<NodeId> = HashSet::with_capacity(64);
         let mut taffy_children: HashMap<NodeId, Vec<taffy::NodeId>> = HashMap::new();
@@ -421,6 +452,7 @@ impl LayoutEngine {
                     dom_parent,
                     containing_block,
                     in_fixed_subtree,
+                    ancestor_mask,
                 } => {
                     if !visited.insert(node_id) {
                         continue;
@@ -468,17 +500,24 @@ impl LayoutEngine {
                                     dom_parent: Some(node_id),
                                     containing_block: node_id,
                                     in_fixed_subtree,
+                                    ancestor_mask,
                                 });
                             }
                         }
                         NodeData::Element(elem) => {
-                            let resolved = rule_index.resolve_element(dom, node_id, elem, ctx);
+                            let resolved = rule_index.resolve_element_with_mask(
+                                dom,
+                                node_id,
+                                elem,
+                                ctx,
+                                ancestor_mask,
+                            );
                             if !resolved.has_explicit_display
                                 && is_non_rendered_tag(&elem.name.local)
                             {
                                 continue;
                             }
-                            let computed = ComputedStyle::resolve(&resolved.cascaded, None);
+                            let computed = resolve_layout_computed(resolved.cascaded);
                             if let Some(CssValue::Display(Display::None)) =
                                 computed.get(&PropertyId::Display)
                             {
@@ -554,13 +593,18 @@ impl LayoutEngine {
                                 scroll_clip_mask,
                             });
                             let kids = dom.children(node_id);
-                            for c in kids.into_iter().rev() {
-                                stack.push(Work::Visit {
-                                    node_id: c,
-                                    dom_parent: Some(node_id),
-                                    containing_block: child_cb,
-                                    in_fixed_subtree: is_fixed_subtree,
-                                });
+                            if !kids.is_empty() {
+                                let child_mask =
+                                    ancestor_mask.union(rule_index.element_ancestor_mask(elem));
+                                for c in kids.into_iter().rev() {
+                                    stack.push(Work::Visit {
+                                        node_id: c,
+                                        dom_parent: Some(node_id),
+                                        containing_block: child_cb,
+                                        in_fixed_subtree: is_fixed_subtree,
+                                        ancestor_mask: child_mask,
+                                    });
+                                }
                             }
                         }
                         NodeData::Text(text) => {
@@ -634,155 +678,18 @@ impl LayoutEngine {
     }
 
     fn taffy_size(&self, node_id: NodeId) -> (f64, f64) {
-        match self.dom_to_taffy.get(&node_id.to_raw()) {
-            Some(taffy_id) => match self.tree.layout(*taffy_id) {
-                Some(layout) => (
-                    crate::layout::layout_unit::LayoutUnit::from_taffy_f32(layout.size.width)
-                        .to_f64_px(),
-                    crate::layout::layout_unit::LayoutUnit::from_taffy_f32(layout.size.height)
-                        .to_f64_px(),
-                ),
-                None => (0.0, 0.0),
-            },
-            None => (0.0, 0.0),
-        }
+        taffy_node_size(&self.tree, &self.dom_to_taffy, node_id.to_raw())
     }
 
     fn taffy_client_size(&self, node_id: NodeId) -> (f64, f64) {
-        match self.dom_to_taffy.get(&node_id.to_raw()) {
-            Some(taffy_id) => match self.tree.layout(*taffy_id) {
-                Some(layout) => {
-                    let w = (layout.size.width - layout.border.left - layout.border.right).max(0.0);
-                    let h =
-                        (layout.size.height - layout.border.top - layout.border.bottom).max(0.0);
-                    (
-                        crate::layout::layout_unit::LayoutUnit::from_taffy_f32(w).to_f64_px(),
-                        crate::layout::layout_unit::LayoutUnit::from_taffy_f32(h).to_f64_px(),
-                    )
-                }
-                None => (0.0, 0.0),
-            },
-            None => (0.0, 0.0),
-        }
+        taffy_node_client_size(&self.tree, &self.dom_to_taffy, node_id.to_raw())
     }
 
     fn taffy_position(&self, node_id: NodeId) -> (f64, f64) {
-        match self.dom_to_taffy.get(&node_id.to_raw()) {
-            Some(taffy_id) => match self.tree.layout(*taffy_id) {
-                Some(layout) => (
-                    crate::layout::layout_unit::LayoutUnit::from_taffy_f32(layout.location.x)
-                        .to_f64_px(),
-                    crate::layout::layout_unit::LayoutUnit::from_taffy_f32(layout.location.y)
-                        .to_f64_px(),
-                ),
-                None => (0.0, 0.0),
-            },
-            None => (0.0, 0.0),
-        }
+        taffy_node_position(&self.tree, &self.dom_to_taffy, node_id.to_raw())
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::dom::node::{Attribute, QualName};
-
-    fn make_dom_with_styled_div(style: &str) -> Dom {
-        let mut dom = Dom::new();
-        let html = dom.create_element(QualName::new("html"), vec![]);
-        dom.append_child(NodeId::DOCUMENT, html);
-        let body = dom.create_element(QualName::new("body"), vec![]);
-        dom.append_child(html, body);
-        let div = dom.create_element(
-            QualName::new("div"),
-            vec![Attribute {
-                name: QualName::new("style"),
-                value: style.to_string(),
-            }],
-        );
-        dom.append_child(body, div);
-        dom
-    }
-
-    #[test]
-    fn layout_basic_div() {
-        let dom = make_dom_with_styled_div("width: 200px; height: 100px");
-        let viewport = Viewport::new(1920.0, 1080.0);
-        let mut engine = LayoutEngine::new(viewport);
-        engine.compute(&dom);
-
-        // Find the div (it's the child of body, which is child of html, which is child of document)
-        let html = dom.child_elements(NodeId::DOCUMENT)[0];
-        let body = dom.child_elements(html)[0];
-        let div = dom.child_elements(body)[0];
-
-        let rect = engine.get_bounding_rect(&dom, div);
-        // Width includes border (default 3px medium border on each side)
-        // Content: 200px + border: 3+3 = 206px (content-box)
-        assert!(
-            rect.width >= 200.0,
-            "width should be >= 200, got {}",
-            rect.width
-        );
-        assert!(
-            rect.height >= 100.0,
-            "height should be >= 100, got {}",
-            rect.height
-        );
-    }
-
-    #[test]
-    fn layout_text_node_has_size() {
-        let mut dom = Dom::new();
-        let html = dom.create_element(QualName::new("html"), vec![]);
-        dom.append_child(NodeId::DOCUMENT, html);
-        let body = dom.create_element(QualName::new("body"), vec![]);
-        dom.append_child(html, body);
-        let text = dom.create_text("Hello world".to_string());
-        dom.append_child(body, text);
-
-        let viewport = Viewport::new(1920.0, 1080.0);
-        let mut engine = LayoutEngine::new(viewport);
-        engine.compute(&dom);
-
-        let (w, h) = engine.taffy_size(text);
-        assert!(w > 0.0, "text width should be > 0, got {}", w);
-        assert!(h > 0.0, "text height should be > 0, got {}", h);
-    }
-
-    #[test]
-    fn layout_offset_width() {
-        let dom = make_dom_with_styled_div("width: 300px; height: 150px");
-        let viewport = Viewport::new(1920.0, 1080.0);
-        let mut engine = LayoutEngine::new(viewport);
-
-        let html = dom.child_elements(NodeId::DOCUMENT)[0];
-        let body = dom.child_elements(html)[0];
-        let div = dom.child_elements(body)[0];
-
-        let w = engine.get_offset_width(&dom, div);
-        assert!(w >= 300.0, "offsetWidth should be >= 300, got {}", w);
-        let h = engine.get_offset_height(&dom, div);
-        assert!(h >= 150.0, "offsetHeight should be >= 150, got {}", h);
-    }
-
-    #[test]
-    fn dirty_tracking() {
-        let dom = make_dom_with_styled_div("width: 100px");
-        let viewport = Viewport::new(1920.0, 1080.0);
-        let mut engine = LayoutEngine::new(viewport);
-
-        assert!(engine.dirty);
-        engine.compute(&dom);
-        assert!(!engine.dirty);
-        engine.mark_dirty();
-        assert!(engine.dirty);
-    }
-
-    #[test]
-    fn dom_rect_from_layout() {
-        let layout = taffy::Layout::new();
-        let rect = DOMRect::from_taffy_layout(&layout);
-        assert_eq!(rect.width, 0.0);
-    }
-}
+#[path = "engine_tests.rs"]
+mod tests;

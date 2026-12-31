@@ -22,6 +22,7 @@ mod css_namespace;
 mod css_props;
 mod css_supports;
 mod css_supports_values;
+pub(crate) mod layout_invalidation;
 mod media_list;
 pub(crate) mod media_query;
 mod rules;

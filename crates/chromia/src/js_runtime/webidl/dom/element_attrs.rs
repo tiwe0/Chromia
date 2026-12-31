@@ -11,8 +11,8 @@
 use deno_core::v8;
 
 use super::arena_ops::{
-    get_attr, get_attr_ns, has_attr, has_attr_ns, list_attrs, mark_layout_dirty, remove_attr,
-    remove_attr_ns, set_attr, with_dom, with_dom_mut,
+    get_attr, get_attr_ns, has_attr, has_attr_ns, list_attrs, remove_attr, remove_attr_ns,
+    set_attr, with_dom, with_dom_mut,
 };
 use super::custom_elements;
 use super::named_node_map::{
@@ -24,22 +24,12 @@ use crate::js_runtime::webidl::builder::{
     get_private, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::collections::new_dom_token_list;
+use crate::js_runtime::webidl::cssom::layout_invalidation::maybe_mark_layout_dirty_for_attr;
 use crate::js_runtime::webidl::observers::{
     DirectMutation, has_active_mutation_observers, notify_mutation_direct,
 };
 
 const PRIV_EL_CLASS_LIST: &str = "__bo_el_class_list__";
-
-fn is_layout_attr(name: &str) -> bool {
-    name.eq_ignore_ascii_case("style")
-        || name.eq_ignore_ascii_case("class")
-        || name.eq_ignore_ascii_case("width")
-        || name.eq_ignore_ascii_case("height")
-        || name.eq_ignore_ascii_case("hidden")
-        || name.eq_ignore_ascii_case("media")
-        || name.eq_ignore_ascii_case("popover")
-        || name.eq_ignore_ascii_case("open")
-}
 
 /// Validate an HTML/XML attribute name per WHATWG DOM relaxed attribute names.
 fn validate_attr_name(scope: &mut v8::PinScope, name: &str, caller: &str) -> bool {
@@ -97,9 +87,13 @@ pub(crate) fn set_attribute_internal(
     if norm == "async" {
         super::html_elements::clear_script_force_async(scope, node_id);
     }
-    if is_layout_attr(&norm) {
-        mark_layout_dirty(scope);
-    }
+    maybe_mark_layout_dirty_for_attr(
+        scope,
+        node_id,
+        &norm,
+        old_val.as_deref(),
+        Some(value.as_str()),
+    );
     if has_active_mutation_observers(scope) {
         notify_mutation_direct(
             scope,
@@ -149,9 +143,14 @@ pub(crate) fn set_attribute_ns_internal(
     let Some(old_val) = old else {
         return;
     };
-    if is_layout_attr(local_name) {
-        mark_layout_dirty(scope);
-    }
+    let local_lower = local_name.to_ascii_lowercase();
+    maybe_mark_layout_dirty_for_attr(
+        scope,
+        node_id,
+        &local_lower,
+        old_val.as_deref(),
+        Some(value.as_str()),
+    );
     if has_active_mutation_observers(scope) {
         notify_mutation_direct(
             scope,
@@ -199,9 +198,7 @@ pub(crate) fn remove_attribute_internal(
         old
     })
     .flatten()?;
-    if is_layout_attr(&norm) {
-        mark_layout_dirty(scope);
-    }
+    maybe_mark_layout_dirty_for_attr(scope, node_id, &norm, Some(&old_val), None);
     evict_cached_attr(scope, el, None, &norm, &old_val);
     if has_active_mutation_observers(scope) {
         notify_mutation_direct(
@@ -240,9 +237,8 @@ pub(crate) fn remove_attribute_ns_internal(
     }
     let old_val =
         with_dom_mut(scope, |dom| remove_attr_ns(dom, node_id, ns, local_name)).flatten()?;
-    if is_layout_attr(local_name) {
-        mark_layout_dirty(scope);
-    }
+    let local_lower = local_name.to_ascii_lowercase();
+    maybe_mark_layout_dirty_for_attr(scope, node_id, &local_lower, Some(&old_val), None);
     evict_cached_attr(scope, el, ns, local_name, &old_val);
     if has_active_mutation_observers(scope) {
         notify_mutation_direct(

@@ -7,10 +7,11 @@
 
 use crate::dom::NodeId;
 use crate::dom::node::{Attribute, QualName};
-use crate::js_runtime::state::DomState;
+use crate::js_runtime::state::{DomState, root_document_id};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
+use crate::js_runtime::webidl::cssom::layout_invalidation::style_attr_affects_layout;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::{JsRuntime, v8};
 
@@ -90,14 +91,18 @@ fn read_raw_attr(scope: &v8::PinScope, st: &DomTokenListState) -> Option<String>
 }
 
 /// Write `value` to the element's associated attribute in `DomState` and mark
-/// layout dirty for style-affecting attributes (`class`, `style`).
+/// layout dirty ONLY when the attribute actually changed on a connected element
+/// and can affect layout (skipping no-op `classList` ops and disconnected nodes).
 fn write_raw_attr(scope: &v8::PinScope, st: &DomTokenListState, value: String) {
     let op_state = JsRuntime::op_state_from(scope);
     let mut borrowed = op_state.borrow_mut();
     let Some(dom) = borrowed.try_borrow_mut::<DomState>() else {
         return;
     };
-    if let Some(node) = dom.dom.get_mut(NodeId::from_raw(st.node_id))
+    let nid = NodeId::from_raw(st.node_id);
+    let mut old_val: Option<String> = None;
+    let mut attr_changed = false;
+    if let Some(node) = dom.dom.get_mut(nid)
         && let Some(elem) = node.as_element_mut()
     {
         if let Some(attr) = elem
@@ -105,15 +110,40 @@ fn write_raw_attr(scope: &v8::PinScope, st: &DomTokenListState, value: String) {
             .iter_mut()
             .find(|a| a.name.local.eq_ignore_ascii_case(&st.attr_name))
         {
-            attr.value = value;
+            if attr.value == value {
+                return;
+            }
+            old_val = Some(std::mem::replace(&mut attr.value, value.clone()));
+            attr_changed = true;
         } else {
             elem.attrs.push(Attribute {
                 name: QualName::new(&st.attr_name),
-                value,
+                value: value.clone(),
             });
+            attr_changed = true;
         }
     }
-    if st.attr_name.eq_ignore_ascii_case("class") || st.attr_name.eq_ignore_ascii_case("style") {
+    if !attr_changed {
+        return;
+    }
+    let Some(root_doc) = root_document_id(&dom.dom, nid) else {
+        return;
+    };
+    let attr_lower = st.attr_name.to_ascii_lowercase();
+    let dirty = if attr_lower == "class" {
+        let old_tokens = old_val
+            .as_deref()
+            .map(parse_ordered_set)
+            .unwrap_or_default();
+        let new_tokens = parse_ordered_set(&value);
+        old_tokens != new_tokens || dom.attr_affects_layout(root_doc, "class")
+    } else if attr_lower == "style" {
+        style_attr_affects_layout(old_val.as_deref(), Some(value.as_str()))
+            || dom.attr_affects_layout(root_doc, "style")
+    } else {
+        dom.attr_affects_layout(root_doc, &attr_lower)
+    };
+    if dirty {
         dom.layout_engine.mark_dirty();
     }
 }

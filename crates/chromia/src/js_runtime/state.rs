@@ -3,7 +3,7 @@ use crate::css_parser::token::TokenKind;
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
 use crate::js_runtime::webidl::cssom::media_query::{MediaEnv, eval_media_query_with_env};
-use crate::layout::{LayoutEngine, Viewport};
+use crate::layout::{CompiledLayoutRuleIndex, LayoutEngine, Viewport};
 use std::collections::HashMap;
 #[cfg(feature = "debug")]
 use std::collections::VecDeque;
@@ -48,6 +48,12 @@ pub struct DomState {
     /// to `doc_rules_cache`, allowing `ensure_doc_rules` to skip re-parsing
     /// unchanged stylesheets when non-stylesheet DOM mutations dirty layout.
     doc_rules_sources: HashMap<u32, (u64, Vec<String>)>,
+    /// Pre-compiled layout selector/declaration index per root document
+    /// `(rules_version, Arc<CompiledLayoutRuleIndex>)`, rebuilt only when
+    /// `doc_rules_sources` changes.
+    doc_layout_index: HashMap<u32, (u64, Arc<CompiledLayoutRuleIndex>)>,
+    /// Monotonic version counter bumped whenever `doc_layout_index` is rebuilt.
+    rules_version_seq: u64,
     /// Initial `<style>` element texts present in `NodeId::DOCUMENT` that are
     /// already represented in `self.stylesheets` (`node_id -> initial text`) so
     /// dynamically inserted/edited `<style>` elements layer cleanly on top
@@ -118,6 +124,8 @@ impl DomState {
             cached_rules: Vec::new(),
             doc_rules_cache: HashMap::new(),
             doc_rules_sources: HashMap::new(),
+            doc_layout_index: HashMap::new(),
+            rules_version_seq: 0,
             initial_style_nodes: HashMap::new(),
             initial_styles_reconciled: false,
             stealth_profile: None,
@@ -157,6 +165,7 @@ impl DomState {
         self.cached_rules.clear();
         self.doc_rules_cache.clear();
         self.doc_rules_sources.clear();
+        self.doc_layout_index.clear();
         let media_env = MediaEnv::from_profile(self.stealth_profile.as_ref());
         for css_text in &self.stylesheets {
             parse_css_rules_into(css_text, &media_env, &mut self.cached_rules);
@@ -170,6 +179,7 @@ impl DomState {
         self.cached_rules.clear();
         self.doc_rules_cache.clear();
         self.doc_rules_sources.clear();
+        self.doc_layout_index.clear();
         self.layout_engine.mark_dirty();
     }
 
@@ -242,11 +252,38 @@ impl DomState {
         for css_text in &active_sources {
             parse_css_rules_into(css_text, media_env, &mut rules);
         }
+        let compiled_index = Arc::new(CompiledLayoutRuleIndex::from_cached_rules(&rules));
+        self.rules_version_seq = self.rules_version_seq.wrapping_add(1).max(1);
+        let ver = self.rules_version_seq;
         let owned_sources: Vec<String> = active_sources.into_iter().map(str::to_string).collect();
         self.doc_rules_sources
             .insert(key, (media_sig, owned_sources));
+        self.doc_layout_index.insert(key, (ver, compiled_index));
         self.doc_rules_cache
             .insert(key, (generation, media_sig, rules));
+    }
+
+    /// Return the cached `(rules_version, Arc<CompiledLayoutRuleIndex>)` for
+    /// `root_doc` (call after [`Self::ensure_doc_rules`]).
+    pub(crate) fn layout_index_for(
+        &self,
+        root_doc: NodeId,
+    ) -> Option<(u64, Arc<CompiledLayoutRuleIndex>)> {
+        self.doc_layout_index
+            .get(&root_doc.to_raw())
+            .map(|(v, idx)| (*v, Arc::clone(idx)))
+    }
+
+    /// Return `true` if mutating attribute `attr_lower` (already ASCII-lowercased)
+    /// could match any layout-affecting CSS selector in `root_doc`.
+    ///
+    /// Conservatively returns `true` when `root_doc`'s compiled index has not
+    /// yet been built so early DOM mutations never miss layout invalidation.
+    pub(crate) fn attr_affects_layout(&self, root_doc: NodeId, attr_lower: &str) -> bool {
+        match self.doc_layout_index.get(&root_doc.to_raw()) {
+            Some((_, idx)) => idx.references_attr(attr_lower),
+            None => true,
+        }
     }
 
     pub fn with_base_url(mut self, url: url::Url) -> Self {

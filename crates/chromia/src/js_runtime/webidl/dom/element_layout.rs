@@ -20,7 +20,7 @@ use crate::js_runtime::webidl::cssom::media_query::MediaEnv;
 use crate::js_runtime::webidl::geometry::new_dom_rect;
 use crate::js_runtime::webidl::range::new_dom_rect_list;
 use crate::js_runtime::webidl::window_env::{get_scroll_xy, set_scroll_xy};
-use crate::layout::{LayoutRule, Viewport};
+use crate::layout::Viewport;
 
 /// Computed layout metrics snapshot for an element (borrowed and dropped
 /// cleanly before any V8 allocation).
@@ -86,24 +86,17 @@ fn with_computed_layout_and_dom<T>(
         }
         let root_doc = root_document_id(&ds.dom, nid).unwrap_or(NodeId::DOCUMENT);
         ds.ensure_doc_rules(root_doc, &media_env);
-        let rules_slice = ds
-            .doc_rules_cache
-            .get(&root_doc.to_raw())
-            .map(|e| e.2.as_slice())
-            .unwrap_or(&[]);
-        if ds
-            .layout_engine
-            .needs_layout_for(root_doc, rules_slice.len())
+        if let Some((rules_version, compiled_index)) = ds.layout_index_for(root_doc)
+            && ds
+                .layout_engine
+                .needs_layout_for_index(root_doc, rules_version)
         {
-            let rules: Vec<LayoutRule<'_>> = rules_slice
-                .iter()
-                .map(|r| LayoutRule {
-                    selectors: &r.selectors,
-                    declarations: &r.declarations,
-                })
-                .collect();
-            ds.layout_engine
-                .compute_for_root_with_rules(&ds.dom, root_doc, &rules);
+            ds.layout_engine.compute_for_root_with_index(
+                &ds.dom,
+                root_doc,
+                &compiled_index,
+                rules_version,
+            );
         }
         f(&ds.dom, root_doc, &ds.layout_engine)
     })

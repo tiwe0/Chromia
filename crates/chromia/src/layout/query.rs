@@ -1,3 +1,6 @@
+use crate::css_cascade::ComputedStyle;
+use crate::css_values::property::{CssValue, PropertyId};
+use crate::css_values::types::display::{BoxSizing, Display};
 use crate::layout::budget_tree::BudgetedLayoutTree;
 use crate::layout::layout_unit::LayoutUnit;
 use serde::Serialize;
@@ -107,6 +110,78 @@ pub(crate) fn compute_scroll_size(
         LayoutUnit::from_taffy_f32(max_w).to_f64_px(),
         LayoutUnit::from_taffy_f32(max_h).to_f64_px(),
     )
+}
+
+/// Build a minimal [`ComputedStyle`] containing only cascaded layout values
+/// plus the two CSS initial values that differ from `taffy::Style::default()`
+/// (`display: inline` -> `Block`, `box-sizing: content-box`). Avoids inserting
+/// all ~95 paint/typography CSS initial values per element during layout.
+pub(crate) fn resolve_layout_computed(cascaded: HashMap<PropertyId, CssValue>) -> ComputedStyle {
+    let mut style = ComputedStyle::new();
+    style.set(PropertyId::Display, CssValue::Display(Display::Inline));
+    style.set(
+        PropertyId::BoxSizing,
+        CssValue::BoxSizing(BoxSizing::ContentBox),
+    );
+    for (prop, val) in cascaded {
+        if !matches!(
+            val,
+            CssValue::Initial
+                | CssValue::Inherit
+                | CssValue::Unset
+                | CssValue::Revert
+                | CssValue::RevertLayer
+        ) {
+            style.set(prop, val);
+        }
+    }
+    style
+}
+
+pub(crate) fn taffy_node_size(
+    tree: &BudgetedLayoutTree,
+    dom_to_taffy: &HashMap<u32, taffy::NodeId>,
+    node_id: u32,
+) -> (f64, f64) {
+    match dom_to_taffy.get(&node_id).and_then(|id| tree.layout(*id)) {
+        Some(layout) => (
+            LayoutUnit::from_taffy_f32(layout.size.width).to_f64_px(),
+            LayoutUnit::from_taffy_f32(layout.size.height).to_f64_px(),
+        ),
+        None => (0.0, 0.0),
+    }
+}
+
+pub(crate) fn taffy_node_client_size(
+    tree: &BudgetedLayoutTree,
+    dom_to_taffy: &HashMap<u32, taffy::NodeId>,
+    node_id: u32,
+) -> (f64, f64) {
+    match dom_to_taffy.get(&node_id).and_then(|id| tree.layout(*id)) {
+        Some(layout) => {
+            let w = (layout.size.width - layout.border.left - layout.border.right).max(0.0);
+            let h = (layout.size.height - layout.border.top - layout.border.bottom).max(0.0);
+            (
+                LayoutUnit::from_taffy_f32(w).to_f64_px(),
+                LayoutUnit::from_taffy_f32(h).to_f64_px(),
+            )
+        }
+        None => (0.0, 0.0),
+    }
+}
+
+pub(crate) fn taffy_node_position(
+    tree: &BudgetedLayoutTree,
+    dom_to_taffy: &HashMap<u32, taffy::NodeId>,
+    node_id: u32,
+) -> (f64, f64) {
+    match dom_to_taffy.get(&node_id).and_then(|id| tree.layout(*id)) {
+        Some(layout) => (
+            LayoutUnit::from_taffy_f32(layout.location.x).to_f64_px(),
+            LayoutUnit::from_taffy_f32(layout.location.y).to_f64_px(),
+        ),
+        None => (0.0, 0.0),
+    }
 }
 
 #[cfg(test)]

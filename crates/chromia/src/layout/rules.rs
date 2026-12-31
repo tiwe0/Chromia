@@ -1,21 +1,24 @@
+//! Layout stylesheet rule types, `LayoutProp` table, pre-parsed declaration
+//! compilation (`CompiledDeclAction`), and CSS parsing helpers shared with
+//! [`crate::layout::rule_index`].
+
+use std::collections::HashMap;
+
 use crate::css_parser::parse_declaration_list;
-use crate::css_selectors::ast::{Component, Selector, SimpleSelector};
-use crate::css_selectors::{compute_specificity, matches_selector, selector_has_pseudo_element};
+use crate::css_selectors::ast::Selector;
 use crate::css_values::parse_property;
 use crate::css_values::property::{CssValue, PropertyId};
 use crate::css_values::types::length::{Length, LengthPercentageAuto};
 use crate::dom::Dom;
-use crate::dom::element::DomElement;
 use crate::dom::node::{ElementData, NodeId};
 use crate::layout::resolve::{ResolveContext, resolve_length};
+use crate::layout::rule_index::CompiledLayoutRuleIndex;
 use crate::layout::style_map::EdgeInsets;
-use std::borrow::Cow;
-use std::collections::HashMap;
 
 /// CSS cascade key `(important, is_inline, spec_id, spec_class, spec_tag, order)`.
 /// Natural tuple ordering matches CSS Cascading Level 4:
 /// normal author < normal inline < `!important` author < `!important` inline.
-type CascadeRank = (bool, bool, u32, u32, u32, u32);
+pub(crate) type CascadeRank = (bool, bool, u32, u32, u32, u32);
 
 /// Borrowed CSS rule passed from the runtime's parsed stylesheets into layout.
 #[derive(Debug, Clone, Copy)]
@@ -49,57 +52,159 @@ pub fn is_non_rendered_tag(tag: &str) -> bool {
     )
 }
 
-/// Bucketed selector index over layout-affecting stylesheet rules so matching
-/// stays fast on large real-world pages with thousands of nodes and rules.
-pub struct LayoutRuleIndex<'a> {
-    by_id: HashMap<String, Vec<IndexedSelector<'a>>>,
-    by_class: HashMap<String, Vec<IndexedSelector<'a>>>,
-    by_tag: HashMap<String, Vec<IndexedSelector<'a>>>,
-    universal: Vec<IndexedSelector<'a>>,
-}
+macro_rules! define_layout_props {
+    ($( $variant:ident => $css:literal ),* $(,)?) => {
+        /// Compact index of all CSS properties that participate in Taffy layout,
+        /// `position: fixed` tracking, or `scrollWidth`/`scrollHeight` clipping.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[repr(u8)]
+        pub(crate) enum LayoutProp {
+            $( $variant ),*
+        }
 
-#[derive(Clone, Copy)]
-struct IndexedSelector<'a> {
-    selector: &'a Selector,
-    declarations: &'a HashMap<String, String>,
-    source_order: u32,
-}
+        impl LayoutProp {
+            pub(crate) const ALL: &'static [Self] = &[ $( Self::$variant ),* ];
+            pub(crate) const COUNT: usize = Self::ALL.len();
 
-impl<'a> LayoutRuleIndex<'a> {
-    /// Build a bucketed index over all rules that declare at least one
-    /// layout-affecting CSS property.
-    pub fn new(rules: &'a [LayoutRule<'a>]) -> Self {
-        let mut index = Self {
-            by_id: HashMap::new(),
-            by_class: HashMap::new(),
-            by_tag: HashMap::new(),
-            universal: Vec::new(),
-        };
-
-        for (i, rule) in rules.iter().enumerate() {
-            if !rule.declarations.keys().any(|k| is_layout_property(k)) {
-                continue;
+            pub(crate) fn from_name(name: &str) -> Option<Self> {
+                let lower: std::borrow::Cow<'_, str> =
+                    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+                        std::borrow::Cow::Owned(name.to_ascii_lowercase())
+                    } else {
+                        std::borrow::Cow::Borrowed(name)
+                    };
+                Some(match lower.as_ref() {
+                    $( $css => Self::$variant, )*
+                    _ => return None,
+                })
             }
-            let source_order = i as u32;
-            for selector in rule.selectors {
-                if selector_has_pseudo_element(selector) {
-                    continue;
-                }
-                let entry = IndexedSelector {
-                    selector,
-                    declarations: rule.declarations,
-                    source_order,
-                };
-                match classify_subject_bucket(selector) {
-                    Bucket::Id(id) => index.by_id.entry(id).or_default().push(entry),
-                    Bucket::Class(cls) => index.by_class.entry(cls).or_default().push(entry),
-                    Bucket::Tag(tag) => index.by_tag.entry(tag).or_default().push(entry),
-                    Bucket::Universal => index.universal.push(entry),
+
+            pub(crate) fn canonical_name(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $css, )*
                 }
             }
         }
+    };
+}
 
-        index
+define_layout_props! {
+    Display => "display",
+    Position => "position",
+    Width => "width",
+    Height => "height",
+    MinWidth => "min-width",
+    MinHeight => "min-height",
+    MaxWidth => "max-width",
+    MaxHeight => "max-height",
+    Margin => "margin",
+    MarginTop => "margin-top",
+    MarginRight => "margin-right",
+    MarginBottom => "margin-bottom",
+    MarginLeft => "margin-left",
+    Padding => "padding",
+    PaddingTop => "padding-top",
+    PaddingRight => "padding-right",
+    PaddingBottom => "padding-bottom",
+    PaddingLeft => "padding-left",
+    Border => "border",
+    BorderWidth => "border-width",
+    BorderStyle => "border-style",
+    BorderTop => "border-top",
+    BorderRight => "border-right",
+    BorderBottom => "border-bottom",
+    BorderLeft => "border-left",
+    BorderTopWidth => "border-top-width",
+    BorderRightWidth => "border-right-width",
+    BorderBottomWidth => "border-bottom-width",
+    BorderLeftWidth => "border-left-width",
+    BorderTopStyle => "border-top-style",
+    BorderRightStyle => "border-right-style",
+    BorderBottomStyle => "border-bottom-style",
+    BorderLeftStyle => "border-left-style",
+    Top => "top",
+    Right => "right",
+    Bottom => "bottom",
+    Left => "left",
+    Inset => "inset",
+    BoxSizing => "box-sizing",
+    FlexDirection => "flex-direction",
+    FlexWrap => "flex-wrap",
+    FlexGrow => "flex-grow",
+    FlexShrink => "flex-shrink",
+    FlexBasis => "flex-basis",
+    AlignItems => "align-items",
+    AlignSelf => "align-self",
+    AlignContent => "align-content",
+    JustifyContent => "justify-content",
+    JustifyItems => "justify-items",
+    JustifySelf => "justify-self",
+    Gap => "gap",
+    RowGap => "row-gap",
+    ColumnGap => "column-gap",
+    FontSize => "font-size",
+    Overflow => "overflow",
+    OverflowX => "overflow-x",
+    OverflowY => "overflow-y",
+}
+
+impl LayoutProp {
+    /// Shorthand-before-longhand tie-breaker within the same specificity bucket.
+    #[inline]
+    pub(crate) fn longhand_priority(self) -> u8 {
+        match self {
+            Self::Margin
+            | Self::Padding
+            | Self::Inset
+            | Self::Border
+            | Self::BorderWidth
+            | Self::BorderStyle
+            | Self::Gap
+            | Self::Overflow => 0,
+            Self::BorderTop | Self::BorderRight | Self::BorderBottom | Self::BorderLeft => 1,
+            _ => 2,
+        }
+    }
+}
+
+/// Returns `true` if `name` (case-insensitive) is a CSS property that affects
+/// Taffy layout geometry, `position: fixed` tracking, or scroll clipping.
+pub fn is_layout_property(name: &str) -> bool {
+    LayoutProp::from_name(name).is_some()
+}
+
+/// Pre-parsed layout declaration payload (compiled once when indexing rules).
+#[derive(Debug, Clone)]
+pub(crate) enum CompiledDeclAction {
+    Standard {
+        props: Vec<(PropertyId, CssValue)>,
+        has_explicit_display: bool,
+        has_explicit_height: bool,
+        border_width_side: Option<(usize, Length)>,
+    },
+    Insets([Option<LengthPercentageAuto>; 4]),
+    BorderStyles([Option<bool>; 4]),
+    BorderWidths([Option<Length>; 4]),
+    BorderShorthand {
+        sides_mask: u8,
+        visible: bool,
+        width: Option<Length>,
+    },
+}
+
+/// Backwards-compatible wrapper over [`CompiledLayoutRuleIndex`] for callers
+/// passing borrowed [`LayoutRule`] slices directly.
+pub struct LayoutRuleIndex {
+    inner: CompiledLayoutRuleIndex,
+}
+
+impl LayoutRuleIndex {
+    /// Build a bucketed index over all rules that declare at least one
+    /// layout-affecting CSS property.
+    pub fn new(rules: &[LayoutRule<'_>]) -> Self {
+        Self {
+            inner: CompiledLayoutRuleIndex::from_layout_rules(rules),
+        }
     }
 
     /// Resolve layout declarations for `node_id` by combining matching
@@ -112,243 +217,15 @@ impl<'a> LayoutRuleIndex<'a> {
         elem: &ElementData,
         ctx: &ResolveContext,
     ) -> ElementLayoutStyle {
-        let mut winning: HashMap<String, (CascadeRank, Cow<'a, str>)> = HashMap::new();
-
-        if !self.is_empty()
-            && let Some(dom_el) = DomElement::new(dom, node_id)
-        {
-            let mut consider = |bucket: &[IndexedSelector<'a>]| {
-                for entry in bucket {
-                    if matches_selector(&dom_el, entry.selector) {
-                        let s = compute_specificity(entry.selector);
-                        for (name, val) in entry.declarations {
-                            if !is_layout_property(name) {
-                                continue;
-                            }
-                            let (clean_val, is_important) = strip_important_flag(val.as_str());
-                            let rank: CascadeRank =
-                                (is_important, false, s.a, s.b, s.c, entry.source_order);
-                            let key = name.to_ascii_lowercase();
-                            match winning.get_mut(&key) {
-                                Some((best_rank, best_val)) if rank >= *best_rank => {
-                                    *best_rank = rank;
-                                    *best_val = Cow::Borrowed(clean_val);
-                                }
-                                None => {
-                                    winning.insert(key, (rank, Cow::Borrowed(clean_val)));
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-            };
-
-            if let Some(id_attr) = elem
-                .attrs
-                .iter()
-                .find(|a| a.name.local.eq_ignore_ascii_case("id"))
-                && let Some(bucket) = self.by_id.get(id_attr.value.as_str())
-            {
-                consider(bucket);
-            }
-            if let Some(cls_attr) = elem
-                .attrs
-                .iter()
-                .find(|a| a.name.local.eq_ignore_ascii_case("class"))
-            {
-                for cls in cls_attr.value.split_whitespace() {
-                    if let Some(bucket) = self.by_class.get(cls) {
-                        consider(bucket);
-                    }
-                }
-            }
-            let tag_lower = elem.name.local.to_ascii_lowercase();
-            if let Some(bucket) = self.by_tag.get(&tag_lower) {
-                consider(bucket);
-            }
-            if !self.universal.is_empty() {
-                consider(&self.universal);
-            }
-        }
-
-        // Merge inline `style="..."` declarations into the unified cascade so
-        // normal inline beats normal author rules, author `!important` beats
-        // normal inline, and inline `!important` beats author `!important`.
-        if let Some(attr) = elem
-            .attrs
-            .iter()
-            .find(|a| a.name.local.eq_ignore_ascii_case("style"))
-        {
-            let (decls, _) = parse_declaration_list(&attr.value);
-            for (idx, decl) in decls.iter().enumerate() {
-                if !is_layout_property(decl.name) {
-                    continue;
-                }
-                let raw = format_component_values(&decl.value);
-                let (clean, trailing_imp) = strip_important_flag(&raw);
-                let is_important = decl.important || trailing_imp;
-                let rank: CascadeRank = (is_important, true, 0, 0, 0, idx as u32);
-                let key = decl.name.to_ascii_lowercase();
-                let owned = clean.to_string();
-                match winning.get_mut(&key) {
-                    Some((best_rank, best_val)) if rank >= *best_rank => {
-                        *best_rank = rank;
-                        *best_val = Cow::Owned(owned);
-                    }
-                    None => {
-                        winning.insert(key, (rank, Cow::Owned(owned)));
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        let mut out = ElementLayoutStyle::default();
-        let mut border_visible: [Option<bool>; 4] = [None; 4];
-
-        // Apply all winning declarations in CSS cascade order (lowest rank
-        // first; within the same rank, shorthands run before longhands so
-        // longhands override shorthands).
-        let mut ordered: Vec<(CascadeRank, &str, &str)> = winning
-            .iter()
-            .map(|(k, (rank, v))| (*rank, k.as_str(), v.as_ref()))
-            .collect();
-        ordered.sort_by_key(|(rank, name, _)| (*rank, is_longhand_priority(name), *name));
-        for (_, name, raw_val) in ordered {
-            apply_declaration_str(name, raw_val, ctx, &mut out, &mut border_visible);
-        }
-
-        // CSS Backgrounds & Borders Level 3 §3.3: initial `border-style` is
-        // `none`, so computed border-width is `0px` unless a visible border
-        // style is active; a visible style with no explicit width uses `3px`
-        // (`medium`).
-        for (visible, border) in border_visible.iter().zip(out.explicit_borders.iter_mut()) {
-            match visible {
-                Some(true) if border.is_none() => *border = Some(3.0),
-                Some(true) => {}
-                Some(false) | None => *border = Some(0.0),
-            }
-        }
-
-        out
+        self.inner.resolve_element(dom, node_id, elem, ctx)
     }
 
-    fn is_empty(&self) -> bool {
-        self.by_id.is_empty()
-            && self.by_class.is_empty()
-            && self.by_tag.is_empty()
-            && self.universal.is_empty()
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
     }
 }
 
-enum Bucket {
-    Id(String),
-    Class(String),
-    Tag(String),
-    Universal,
-}
-
-fn classify_subject_bucket(selector: &Selector) -> Bucket {
-    let mut class_key: Option<String> = None;
-    let mut tag_key: Option<String> = None;
-    for comp in selector.components() {
-        match comp {
-            Component::Combinator(_) => break,
-            Component::Simple(SimpleSelector::Id(id)) => return Bucket::Id(id.clone()),
-            Component::Simple(SimpleSelector::Class(cls)) if class_key.is_none() => {
-                class_key = Some(cls.clone());
-            }
-            Component::Simple(SimpleSelector::Type(tag)) if tag_key.is_none() => {
-                tag_key = Some(tag.to_ascii_lowercase());
-            }
-            Component::Simple(_) => {}
-        }
-    }
-    if let Some(cls) = class_key {
-        Bucket::Class(cls)
-    } else if let Some(tag) = tag_key {
-        Bucket::Tag(tag)
-    } else {
-        Bucket::Universal
-    }
-}
-
-/// Returns 0 for shorthands and 1 for longhands so longhands always override
-/// shorthands from the same specificity bucket.
-fn is_longhand_priority(name: &str) -> u8 {
-    match name {
-        "margin" | "padding" | "inset" | "border" | "border-width" | "border-style"
-        | "overflow" => 0,
-        "border-top" | "border-right" | "border-bottom" | "border-left" => 1,
-        _ => 2,
-    }
-}
-
-fn is_layout_property(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "display"
-            | "position"
-            | "width"
-            | "height"
-            | "min-width"
-            | "min-height"
-            | "max-width"
-            | "max-height"
-            | "margin"
-            | "margin-top"
-            | "margin-right"
-            | "margin-bottom"
-            | "margin-left"
-            | "padding"
-            | "padding-top"
-            | "padding-right"
-            | "padding-bottom"
-            | "padding-left"
-            | "border"
-            | "border-width"
-            | "border-style"
-            | "border-top"
-            | "border-right"
-            | "border-bottom"
-            | "border-left"
-            | "border-top-width"
-            | "border-right-width"
-            | "border-bottom-width"
-            | "border-left-width"
-            | "border-top-style"
-            | "border-right-style"
-            | "border-bottom-style"
-            | "border-left-style"
-            | "top"
-            | "right"
-            | "bottom"
-            | "left"
-            | "inset"
-            | "box-sizing"
-            | "flex-direction"
-            | "flex-wrap"
-            | "flex-grow"
-            | "flex-shrink"
-            | "flex-basis"
-            | "align-items"
-            | "align-self"
-            | "align-content"
-            | "justify-content"
-            | "justify-items"
-            | "justify-self"
-            | "gap"
-            | "row-gap"
-            | "column-gap"
-            | "font-size"
-            | "overflow"
-            | "overflow-x"
-            | "overflow-y"
-    )
-}
-
-fn strip_important_flag(raw: &str) -> (&str, bool) {
+pub(crate) fn strip_important_flag(raw: &str) -> (&str, bool) {
     let trimmed = raw.trim();
     if let Some(idx) = trimmed.rfind('!')
         && trimmed[idx + 1..].trim().eq_ignore_ascii_case("important")
@@ -358,191 +235,259 @@ fn strip_important_flag(raw: &str) -> (&str, bool) {
     (trimmed, false)
 }
 
-fn apply_declaration_str(
-    name: &str,
-    raw_value: &str,
-    ctx: &ResolveContext,
-    out: &mut ElementLayoutStyle,
-    border_visible: &mut [Option<bool>; 4],
-) {
-    let (val, _) = strip_important_flag(raw_value);
+pub(crate) fn compile_declaration(prop: LayoutProp, val: &str) -> Option<CompiledDeclAction> {
     if val.is_empty() {
-        return;
+        return None;
     }
-
-    // Handle inset properties (`top`, `right`, `bottom`, `left`, `inset`) by
-    // reusing `css_values`'s `LengthPercentageAuto` parser via `margin*`.
-    match name {
-        "top" => {
-            if let Some(lpa) = parse_lpa_value(val) {
-                out.insets.top = Some(lpa);
-            }
-            return;
+    match prop {
+        LayoutProp::Top | LayoutProp::Right | LayoutProp::Bottom | LayoutProp::Left => {
+            let side = match prop {
+                LayoutProp::Top => 0,
+                LayoutProp::Right => 1,
+                LayoutProp::Bottom => 2,
+                _ => 3,
+            };
+            let mut arr = [None, None, None, None];
+            arr[side] = Some(parse_lpa_value(val)?);
+            return Some(CompiledDeclAction::Insets(arr));
         }
-        "right" => {
-            if let Some(lpa) = parse_lpa_value(val) {
-                out.insets.right = Some(lpa);
-            }
-            return;
-        }
-        "bottom" => {
-            if let Some(lpa) = parse_lpa_value(val) {
-                out.insets.bottom = Some(lpa);
-            }
-            return;
-        }
-        "left" => {
-            if let Some(lpa) = parse_lpa_value(val) {
-                out.insets.left = Some(lpa);
-            }
-            return;
-        }
-        "inset" => {
+        LayoutProp::Inset => {
             let synth = format!("margin: {val}");
             let (decls, _) = parse_declaration_list(&synth);
-            if let Some(d) = decls.first()
-                && let Ok(props) = parse_property("margin", &d.value, false)
-            {
-                for p in props {
-                    if let CssValue::LengthPercentageAuto(lpa) = p.value {
-                        match p.property {
-                            PropertyId::MarginTop => out.insets.top = Some(lpa),
-                            PropertyId::MarginRight => out.insets.right = Some(lpa),
-                            PropertyId::MarginBottom => out.insets.bottom = Some(lpa),
-                            PropertyId::MarginLeft => out.insets.left = Some(lpa),
-                            _ => {}
-                        }
+            let d = decls.first()?;
+            let props = parse_property("margin", &d.value, false).ok()?;
+            let mut arr = [None, None, None, None];
+            let mut any = false;
+            for p in props {
+                if let CssValue::LengthPercentageAuto(lpa) = p.value {
+                    let idx = match p.property {
+                        PropertyId::MarginTop => Some(0),
+                        PropertyId::MarginRight => Some(1),
+                        PropertyId::MarginBottom => Some(2),
+                        PropertyId::MarginLeft => Some(3),
+                        _ => None,
+                    };
+                    if let Some(i) = idx {
+                        arr[i] = Some(lpa);
+                        any = true;
                     }
                 }
             }
-            return;
+            return any.then_some(CompiledDeclAction::Insets(arr));
         }
-        _ => {}
-    }
-
-    // Handle border shorthands and styles explicitly so unstyled elements
-    // remain borderless (`0px`) while real borders resolve accurately.
-    match name {
-        "border" => {
-            apply_border_shorthand(val, ctx, [0, 1, 2, 3].as_slice(), out, border_visible);
-            return;
-        }
-        "border-top" => {
-            apply_border_shorthand(val, ctx, &[0], out, border_visible);
-            return;
-        }
-        "border-right" => {
-            apply_border_shorthand(val, ctx, &[1], out, border_visible);
-            return;
-        }
-        "border-bottom" => {
-            apply_border_shorthand(val, ctx, &[2], out, border_visible);
-            return;
-        }
-        "border-left" => {
-            apply_border_shorthand(val, ctx, &[3], out, border_visible);
-            return;
-        }
-        "border-width" => {
-            let parts: Vec<&str> = val.split_whitespace().collect();
-            let widths: Vec<f32> = parts
-                .iter()
-                .filter_map(|p| parse_border_width_token(p, ctx))
+        LayoutProp::Border => return Some(compile_border_shorthand(val, 0b1111)),
+        LayoutProp::BorderTop => return Some(compile_border_shorthand(val, 0b0001)),
+        LayoutProp::BorderRight => return Some(compile_border_shorthand(val, 0b0010)),
+        LayoutProp::BorderBottom => return Some(compile_border_shorthand(val, 0b0100)),
+        LayoutProp::BorderLeft => return Some(compile_border_shorthand(val, 0b1000)),
+        LayoutProp::BorderWidth => {
+            let widths: Vec<Length> = val
+                .split_whitespace()
+                .filter_map(parse_border_width_length)
                 .collect();
             let expanded = match widths.as_slice() {
-                [a] => Some([*a, *a, *a, *a]),
-                [v, h] => Some([*v, *h, *v, *h]),
-                [t, h, b] => Some([*t, *h, *b, *h]),
-                [t, r, b, l] => Some([*t, *r, *b, *l]),
-                _ => None,
+                [a] => [
+                    Some(a.clone()),
+                    Some(a.clone()),
+                    Some(a.clone()),
+                    Some(a.clone()),
+                ],
+                [v, h] => [
+                    Some(v.clone()),
+                    Some(h.clone()),
+                    Some(v.clone()),
+                    Some(h.clone()),
+                ],
+                [t, h, b] => [
+                    Some(t.clone()),
+                    Some(h.clone()),
+                    Some(b.clone()),
+                    Some(h.clone()),
+                ],
+                [t, r, b, l] => [
+                    Some(t.clone()),
+                    Some(r.clone()),
+                    Some(b.clone()),
+                    Some(l.clone()),
+                ],
+                _ => return None,
             };
-            if let Some(w) = expanded {
-                for (slot, width) in out.explicit_borders.iter_mut().zip(w) {
-                    *slot = Some(width);
-                }
-            }
-            return;
+            return Some(CompiledDeclAction::BorderWidths(expanded));
         }
-        "border-style" => {
-            let parts: Vec<&str> = val.split_whitespace().collect();
-            let flags: Vec<bool> = parts.iter().filter_map(|p| parse_border_style(p)).collect();
+        LayoutProp::BorderStyle => {
+            let flags: Vec<bool> = val
+                .split_whitespace()
+                .filter_map(parse_border_style)
+                .collect();
             let expanded = match flags.as_slice() {
-                [a] => Some([*a, *a, *a, *a]),
-                [v, h] => Some([*v, *h, *v, *h]),
-                [t, h, b] => Some([*t, *h, *b, *h]),
-                [t, r, b, l] => Some([*t, *r, *b, *l]),
-                _ => None,
+                [a] => [Some(*a); 4],
+                [v, h] => [Some(*v), Some(*h), Some(*v), Some(*h)],
+                [t, h, b] => [Some(*t), Some(*h), Some(*b), Some(*h)],
+                [t, r, b, l] => [Some(*t), Some(*r), Some(*b), Some(*l)],
+                _ => return None,
             };
-            if let Some(f) = expanded {
-                for (slot, flag) in border_visible.iter_mut().zip(f) {
-                    *slot = Some(flag);
-                }
-            }
-            return;
+            return Some(CompiledDeclAction::BorderStyles(expanded));
         }
-        "border-top-style" => {
-            if let Some(vis) = parse_border_style(val) {
-                border_visible[0] = Some(vis);
-            }
-            return;
-        }
-        "border-right-style" => {
-            if let Some(vis) = parse_border_style(val) {
-                border_visible[1] = Some(vis);
-            }
-            return;
-        }
-        "border-bottom-style" => {
-            if let Some(vis) = parse_border_style(val) {
-                border_visible[2] = Some(vis);
-            }
-            return;
-        }
-        "border-left-style" => {
-            if let Some(vis) = parse_border_style(val) {
-                border_visible[3] = Some(vis);
-            }
-            return;
+        LayoutProp::BorderTopStyle
+        | LayoutProp::BorderRightStyle
+        | LayoutProp::BorderBottomStyle
+        | LayoutProp::BorderLeftStyle => {
+            let side = match prop {
+                LayoutProp::BorderTopStyle => 0,
+                LayoutProp::BorderRightStyle => 1,
+                LayoutProp::BorderBottomStyle => 2,
+                _ => 3,
+            };
+            let mut arr = [None; 4];
+            arr[side] = Some(parse_border_style(val)?);
+            return Some(CompiledDeclAction::BorderStyles(arr));
         }
         _ => {}
     }
 
-    // Standard CSS layout properties via `css_values::parse_property`.
-    let synth = format!("{name}: {val}");
+    let synth = format!("{}: {val}", prop.canonical_name());
     let (decls, _) = parse_declaration_list(&synth);
-    let Some(decl) = decls.first() else {
-        return;
-    };
-    let Ok(props) = parse_property(decl.name, &decl.value, decl.important) else {
-        return;
-    };
-    for prop in props {
-        match prop.property {
-            PropertyId::Display => out.has_explicit_display = true,
-            PropertyId::Height | PropertyId::MinHeight => out.has_explicit_height = true,
-            PropertyId::BorderTopWidth => {
-                if let CssValue::Length(ref l) = prop.value {
-                    out.explicit_borders[0] = Some(resolve_length(l, ctx));
-                }
-            }
-            PropertyId::BorderRightWidth => {
-                if let CssValue::Length(ref l) = prop.value {
-                    out.explicit_borders[1] = Some(resolve_length(l, ctx));
-                }
-            }
-            PropertyId::BorderBottomWidth => {
-                if let CssValue::Length(ref l) = prop.value {
-                    out.explicit_borders[2] = Some(resolve_length(l, ctx));
-                }
-            }
-            PropertyId::BorderLeftWidth => {
-                if let CssValue::Length(ref l) = prop.value {
-                    out.explicit_borders[3] = Some(resolve_length(l, ctx));
+    let decl = decls.first()?;
+    let parsed = parse_property(decl.name, &decl.value, decl.important).ok()?;
+    if parsed.is_empty() {
+        return None;
+    }
+
+    let mut has_explicit_display = false;
+    let mut has_explicit_height = false;
+    let mut border_width_side = None;
+    let mut props = Vec::with_capacity(parsed.len());
+    for p in parsed {
+        match p.property {
+            PropertyId::Display => has_explicit_display = true,
+            PropertyId::Height | PropertyId::MinHeight => has_explicit_height = true,
+            PropertyId::BorderTopWidth
+            | PropertyId::BorderRightWidth
+            | PropertyId::BorderBottomWidth
+            | PropertyId::BorderLeftWidth => {
+                if let CssValue::Length(ref l) = p.value {
+                    let side = match p.property {
+                        PropertyId::BorderTopWidth => 0,
+                        PropertyId::BorderRightWidth => 1,
+                        PropertyId::BorderBottomWidth => 2,
+                        _ => 3,
+                    };
+                    border_width_side = Some((side, l.clone()));
                 }
             }
             _ => {}
         }
-        out.cascaded.insert(prop.property, prop.value);
+        props.push((p.property, p.value));
+    }
+    Some(CompiledDeclAction::Standard {
+        props,
+        has_explicit_display,
+        has_explicit_height,
+        border_width_side,
+    })
+}
+
+pub(crate) fn apply_compiled_action(
+    action: &CompiledDeclAction,
+    ctx: &ResolveContext,
+    out: &mut ElementLayoutStyle,
+    border_visible: &mut [Option<bool>; 4],
+) {
+    match action {
+        CompiledDeclAction::Standard {
+            props,
+            has_explicit_display,
+            has_explicit_height,
+            border_width_side,
+        } => {
+            if *has_explicit_display {
+                out.has_explicit_display = true;
+            }
+            if *has_explicit_height {
+                out.has_explicit_height = true;
+            }
+            if let Some((side, l)) = border_width_side {
+                out.explicit_borders[*side] = Some(resolve_length(l, ctx));
+            }
+            for (pid, val) in props {
+                out.cascaded.insert(pid.clone(), val.clone());
+            }
+        }
+        CompiledDeclAction::Insets(arr) => {
+            if let Some(v) = &arr[0] {
+                out.insets.top = Some(v.clone());
+            }
+            if let Some(v) = &arr[1] {
+                out.insets.right = Some(v.clone());
+            }
+            if let Some(v) = &arr[2] {
+                out.insets.bottom = Some(v.clone());
+            }
+            if let Some(v) = &arr[3] {
+                out.insets.left = Some(v.clone());
+            }
+        }
+        CompiledDeclAction::BorderStyles(arr) => {
+            for (slot, flag) in border_visible.iter_mut().zip(arr.iter()) {
+                if let Some(f) = flag {
+                    *slot = Some(*f);
+                }
+            }
+        }
+        CompiledDeclAction::BorderWidths(arr) => {
+            for (slot, len_opt) in out.explicit_borders.iter_mut().zip(arr.iter()) {
+                if let Some(l) = len_opt {
+                    *slot = Some(resolve_border_len(l, ctx));
+                }
+            }
+        }
+        CompiledDeclAction::BorderShorthand {
+            sides_mask,
+            visible,
+            width,
+        } => {
+            let resolved_w = if *visible {
+                width.as_ref().map_or(3.0, |l| resolve_border_len(l, ctx))
+            } else {
+                0.0
+            };
+            for (side, (vis, exp)) in border_visible
+                .iter_mut()
+                .zip(out.explicit_borders.iter_mut())
+                .enumerate()
+            {
+                if (sides_mask & (1 << side)) != 0 {
+                    *vis = Some(*visible);
+                    *exp = Some(resolved_w);
+                }
+            }
+        }
+    }
+}
+
+fn compile_border_shorthand(raw: &str, sides_mask: u8) -> CompiledDeclAction {
+    let mut found_style: Option<bool> = None;
+    let mut found_width: Option<Length> = None;
+    for tok in raw.split_whitespace() {
+        if let Some(vis) = parse_border_style(tok) {
+            found_style = Some(vis);
+        } else if found_width.is_none()
+            && let Some(l) = parse_border_width_length(tok)
+        {
+            found_width = Some(l);
+        }
+    }
+    CompiledDeclAction::BorderShorthand {
+        sides_mask,
+        visible: found_style == Some(true),
+        width: found_width,
+    }
+}
+
+fn resolve_border_len(l: &Length, ctx: &ResolveContext) -> f32 {
+    match l {
+        Length::Zero => 0.0,
+        _ => resolve_length(l, ctx).max(0.0),
     }
 }
 
@@ -567,56 +512,18 @@ fn parse_border_style(token: &str) -> Option<bool> {
     }
 }
 
-fn parse_border_width_token(token: &str, ctx: &ResolveContext) -> Option<f32> {
+fn parse_border_width_length(token: &str) -> Option<Length> {
     let synth = format!("border-top-width: {token}");
     let (decls, _) = parse_declaration_list(&synth);
     let decl = decls.first()?;
     let props = parse_property("border-top-width", &decl.value, false).ok()?;
     match props.into_iter().next()?.value {
-        CssValue::Length(Length::Zero) => Some(0.0),
-        CssValue::Length(l) => Some(resolve_length(&l, ctx).max(0.0)),
+        CssValue::Length(l) => Some(l),
         _ => None,
     }
 }
 
-fn apply_border_shorthand(
-    raw: &str,
-    ctx: &ResolveContext,
-    sides: &[usize],
-    out: &mut ElementLayoutStyle,
-    border_visible: &mut [Option<bool>; 4],
-) {
-    let mut found_style: Option<bool> = None;
-    let mut found_width: Option<f32> = None;
-    for tok in raw.split_whitespace() {
-        if let Some(vis) = parse_border_style(tok) {
-            found_style = Some(vis);
-        } else if found_width.is_none()
-            && let Some(w) = parse_border_width_token(tok, ctx)
-        {
-            found_width = Some(w);
-        }
-    }
-    match found_style {
-        Some(true) => {
-            let w = found_width.unwrap_or(3.0);
-            for &side in sides {
-                border_visible[side] = Some(true);
-                out.explicit_borders[side] = Some(w);
-            }
-        }
-        Some(false) | None => {
-            // CSS Borders L3 §3.4: omitted border-style in `border*` shorthand
-            // resets `border-style` to `none`, so computed border width is 0px.
-            for &side in sides {
-                border_visible[side] = Some(false);
-                out.explicit_borders[side] = Some(0.0);
-            }
-        }
-    }
-}
-
-fn format_component_values(values: &[crate::css_parser::ComponentValue<'_>]) -> String {
+pub(crate) fn format_component_values(values: &[crate::css_parser::ComponentValue<'_>]) -> String {
     use crate::css_parser::{ComponentValue, TokenKind};
     let mut out = String::new();
     for cv in values {

@@ -5,6 +5,7 @@ use super::adopted::collect_adopted_rules_for_doc;
 use super::at_rules::{AtPropertyDef, extract_at_property_rules};
 use super::blink_props::{is_color_property, resolve_system_color};
 use super::css_namespace::lookup_registered_property;
+use super::layout_invalidation::inline_layout_decls_changed;
 use super::media_query::MediaEnv;
 use crate::css_values::calc::resolve_computed_value;
 use crate::css_values::types::length::CalcContext;
@@ -294,7 +295,9 @@ pub(super) fn read_inline_decls(scope: &mut v8::PinScope, node_id: i32) -> DeclL
 }
 
 /// Write a [`DeclList`] back to an element's `style` attribute in `DomState`
-/// and invalidate layout so subsequent layout reads see the updated styles.
+/// and invalidate layout ONLY if a layout-affecting declaration (or `--*`
+/// custom property, or a CSS `[style]` selector) actually changed on a
+/// connected element.
 pub(super) fn write_inline_decls(scope: &mut v8::PinScope, node_id: i32, decls: &DeclList) {
     if node_id < 0 {
         return;
@@ -306,6 +309,22 @@ pub(super) fn write_inline_decls(scope: &mut v8::PinScope, node_id: i32, decls: 
         return;
     };
     let id = NodeId::from_raw(node_id as u32);
+    let Some(old_raw) = ds.dom.get(id).and_then(|n| n.as_element()).map(|e| {
+        e.attrs
+            .iter()
+            .find(|a| a.name.local.eq_ignore_ascii_case("style"))
+            .map(|a| a.value.clone())
+    }) else {
+        return;
+    };
+    let unchanged = match old_raw.as_deref() {
+        None => css_text.is_empty(),
+        Some(prev) => !css_text.is_empty() && prev == css_text,
+    };
+    if unchanged {
+        return;
+    }
+    let layout_changed = inline_layout_decls_changed(old_raw.as_deref(), decls);
     if let Some(elem) = ds.dom.get_mut(id).and_then(|n| n.as_element_mut()) {
         if css_text.is_empty() {
             elem.attrs
@@ -323,7 +342,11 @@ pub(super) fn write_inline_decls(scope: &mut v8::PinScope, node_id: i32, decls: 
             });
         }
     }
-    ds.layout_engine.mark_dirty();
+    if let Some(root_doc) = root_document_id(&ds.dom, id)
+        && (layout_changed || ds.attr_affects_layout(root_doc, "style"))
+    {
+        ds.layout_engine.mark_dirty();
+    }
 }
 
 fn build_calc_context(op_state: &deno_core::OpState) -> CalcContext {

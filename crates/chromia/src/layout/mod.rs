@@ -3,11 +3,13 @@
 //! Uses taffy for CSS Block, Flexbox, and Grid layout computation.
 //! Provides getBoundingClientRect(), offsetWidth, getComputedStyle, etc.
 
+pub(crate) mod bloom;
 mod budget_tree;
 pub mod engine;
 pub mod layout_unit;
 pub mod query;
 pub mod resolve;
+pub mod rule_index;
 pub mod rules;
 pub mod style_map;
 pub mod viewport;
@@ -15,5 +17,6 @@ pub mod viewport;
 pub use engine::LayoutEngine;
 pub use layout_unit::LayoutUnit;
 pub use query::DOMRect;
+pub use rule_index::CompiledLayoutRuleIndex;
 pub use rules::LayoutRule;
 pub use viewport::Viewport;

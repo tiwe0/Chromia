@@ -179,13 +179,35 @@ pub fn matches_any<E: Element>(element: &E, selectors: &SelectorList) -> bool {
 
 /// Core matching: walk the components array (right-to-left order).
 fn match_components<E: Element>(element: &E, components: &[Component], pos: usize) -> bool {
-    // Collect the compound selector at current position
-    let mut i = pos;
+    match_components_with_anchor(element, components, pos, None)
+}
 
-    // Match all simple selectors in the current compound
+/// Core right-to-left matcher with optional `:has()` relative-selector anchor
+/// boundary `(rel_combinator, anchor)`.
+///
+/// Within each compound, cheap local simple selectors are evaluated first,
+/// followed by ancestor/sibling combinators (or the `:has()` anchor boundary),
+/// and only then expensive compound pseudo-classes (`:has(...)`, or
+/// `:not(...)`/`:is(...)`/`:where(...)` containing combinators or `:has(...)`).
+/// Because compound matching is a pure conjunction, deferring expensive
+/// pseudo-classes preserves exact CSS semantics while short-circuiting whenever
+/// a parent or ancestor combinator fails.
+fn match_components_with_anchor<E: Element>(
+    element: &E,
+    components: &[Component],
+    pos: usize,
+    anchor_req: Option<(Combinator, &E)>,
+) -> bool {
+    let mut i = pos;
+    let mut has_deferred = false;
+
     while i < components.len() {
         match &components[i] {
             Component::Combinator(_) => break,
+            Component::Simple(simple) if is_deferred_simple(simple) => {
+                has_deferred = true;
+                i += 1;
+            }
             Component::Simple(simple) => {
                 if !matches_simple(element, simple) {
                     return false;
@@ -195,26 +217,84 @@ fn match_components<E: Element>(element: &E, components: &[Component], pos: usiz
         }
     }
 
-    // If we consumed all components, it's a match
-    if i >= components.len() {
-        return true;
+    let rest_ok = if i < components.len() {
+        match_combinator_with_anchor(element, components, i, anchor_req)
+    } else if let Some((rel_comb, anchor)) = anchor_req {
+        matches_anchor_boundary(element, rel_comb, anchor)
+    } else {
+        true
+    };
+    if !rest_ok {
+        return false;
     }
 
-    match_combinator(element, components, i)
+    if has_deferred {
+        for comp in &components[pos..i] {
+            if let Component::Simple(simple) = comp
+                && is_deferred_simple(simple)
+                && !matches_simple(element, simple)
+            {
+                return false;
+            }
+        }
+    }
+
+    true
+}
+
+fn is_deferred_simple(simple: &SimpleSelector) -> bool {
+    let SimpleSelector::PseudoClass(pc) = simple else {
+        return false;
+    };
+    match pc {
+        PseudoClass::Has(_) => true,
+        PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => {
+            list.iter().any(selector_is_expensive)
+        }
+        _ => false,
+    }
+}
+
+fn selector_is_expensive(sel: &Selector) -> bool {
+    sel.components().iter().any(|c| match c {
+        Component::Combinator(_) => true,
+        Component::Simple(SimpleSelector::PseudoClass(pc)) => match pc {
+            PseudoClass::Has(_) => true,
+            PseudoClass::Not(l) | PseudoClass::Is(l) | PseudoClass::Where(l) => {
+                l.iter().any(selector_is_expensive)
+            }
+            _ => false,
+        },
+        _ => false,
+    })
 }
 
 fn match_combinator<E: Element>(element: &E, components: &[Component], pos: usize) -> bool {
+    match_combinator_with_anchor(element, components, pos, None)
+}
+
+fn match_combinator_with_anchor<E: Element>(
+    element: &E,
+    components: &[Component],
+    pos: usize,
+    anchor_req: Option<(Combinator, &E)>,
+) -> bool {
     let combinator = match &components[pos] {
         Component::Combinator(c) => *c,
         _ => return false,
     };
     let next = pos + 1;
 
-    // Match the rest against the appropriate relative element
+    // Match the rest against the appropriate relative element.
     match combinator {
         Combinator::Child => {
             if let Some(parent) = element.parent_element() {
-                match_components(&parent, components, next)
+                if let Some((Combinator::Child | Combinator::Descendant, anchor)) = anchor_req
+                    && parent.same_element(anchor)
+                {
+                    return false;
+                }
+                match_components_with_anchor(&parent, components, next, anchor_req)
             } else {
                 false
             }
@@ -222,7 +302,12 @@ fn match_combinator<E: Element>(element: &E, components: &[Component], pos: usiz
         Combinator::Descendant => {
             let mut ancestor = element.parent_element();
             while let Some(anc) = ancestor {
-                if match_components(&anc, components, next) {
+                if let Some((Combinator::Child | Combinator::Descendant, anchor)) = anchor_req
+                    && anc.same_element(anchor)
+                {
+                    break;
+                }
+                if match_components_with_anchor(&anc, components, next, anchor_req) {
                     return true;
                 }
                 ancestor = anc.parent_element();
@@ -231,7 +316,13 @@ fn match_combinator<E: Element>(element: &E, components: &[Component], pos: usiz
         }
         Combinator::NextSibling => {
             if let Some(prev) = element.prev_sibling_element() {
-                match_components(&prev, components, next)
+                if let Some((Combinator::NextSibling | Combinator::SubsequentSibling, anchor)) =
+                    anchor_req
+                    && prev.same_element(anchor)
+                {
+                    return false;
+                }
+                match_components_with_anchor(&prev, components, next, anchor_req)
             } else {
                 false
             }
@@ -239,10 +330,47 @@ fn match_combinator<E: Element>(element: &E, components: &[Component], pos: usiz
         Combinator::SubsequentSibling => {
             let mut prev = element.prev_sibling_element();
             while let Some(sib) = prev {
-                if match_components(&sib, components, next) {
+                if let Some((Combinator::NextSibling | Combinator::SubsequentSibling, anchor)) =
+                    anchor_req
+                    && sib.same_element(anchor)
+                {
+                    break;
+                }
+                if match_components_with_anchor(&sib, components, next, anchor_req) {
                     return true;
                 }
                 prev = sib.prev_sibling_element();
+            }
+            false
+        }
+    }
+}
+
+fn matches_anchor_boundary<E: Element>(element: &E, rel_comb: Combinator, anchor: &E) -> bool {
+    match rel_comb {
+        Combinator::Child => element
+            .parent_element()
+            .is_some_and(|p| p.same_element(anchor)),
+        Combinator::Descendant => {
+            let mut anc = element.parent_element();
+            while let Some(p) = anc {
+                if p.same_element(anchor) {
+                    return true;
+                }
+                anc = p.parent_element();
+            }
+            false
+        }
+        Combinator::NextSibling => element
+            .prev_sibling_element()
+            .is_some_and(|s| s.same_element(anchor)),
+        Combinator::SubsequentSibling => {
+            let mut sib = element.prev_sibling_element();
+            while let Some(s) = sib {
+                if s.same_element(anchor) {
+                    return true;
+                }
+                sib = s.prev_sibling_element();
             }
             false
         }
@@ -392,15 +520,17 @@ fn matches_pseudo_class<E: Element>(element: &E, pc: &PseudoClass) -> bool {
         PseudoClass::Scope => element.is_scope(),
         PseudoClass::Empty => element.is_empty(),
 
-        PseudoClass::FirstChild => element.sibling_index() == 1,
-        PseudoClass::LastChild => element.sibling_index_from_end() == 1,
+        PseudoClass::FirstChild => element.prev_sibling_element().is_none(),
+        PseudoClass::LastChild => element.next_sibling_element().is_none(),
         PseudoClass::OnlyChild => {
-            element.sibling_index() == 1 && element.sibling_index_from_end() == 1
+            element.prev_sibling_element().is_none() && element.next_sibling_element().is_none()
         }
 
-        PseudoClass::FirstOfType => element.sibling_type_index() == 1,
-        PseudoClass::LastOfType => element.sibling_type_index_from_end() == 1,
-        PseudoClass::OnlyOfType => element.sibling_type_count() == 1,
+        PseudoClass::FirstOfType => !has_sibling_of_same_type(element, false),
+        PseudoClass::LastOfType => !has_sibling_of_same_type(element, true),
+        PseudoClass::OnlyOfType => {
+            !has_sibling_of_same_type(element, false) && !has_sibling_of_same_type(element, true)
+        }
 
         PseudoClass::NthChild(nth, of_sel) => {
             let index = match of_sel {
@@ -435,16 +565,28 @@ fn matches_pseudo_class<E: Element>(element: &E, pc: &PseudoClass) -> bool {
         PseudoClass::Is(list) | PseudoClass::Where(list) => matches_any(element, list),
         PseudoClass::Not(list) => !matches_any(element, list),
 
-        PseudoClass::Has(relatives) => {
-            for rel in relatives {
-                // Check descendants
-                if has_matching_descendant(element, &rel.selector) {
-                    return true;
-                }
-            }
-            false
-        }
+        PseudoClass::Has(relatives) => matches_has(element, relatives),
     }
+}
+
+fn has_sibling_of_same_type<E: Element>(element: &E, forward: bool) -> bool {
+    let name = element.local_name();
+    let mut sib = if forward {
+        element.next_sibling_element()
+    } else {
+        element.prev_sibling_element()
+    };
+    while let Some(s) = sib {
+        if s.local_name().eq_ignore_ascii_case(name) {
+            return true;
+        }
+        sib = if forward {
+            s.next_sibling_element()
+        } else {
+            s.prev_sibling_element()
+        };
+    }
+    false
 }
 
 fn nth_of_index<E: Element>(element: &E, sel_list: &SelectorList, from_end: bool) -> i32 {
@@ -464,14 +606,161 @@ fn nth_of_index<E: Element>(element: &E, sel_list: &SelectorList, from_end: bool
     index
 }
 
-fn has_matching_descendant<E: Element>(element: &E, selector: &Selector) -> bool {
-    for child in element.child_elements() {
-        if matches_selector(&child, selector) {
-            return true;
-        }
-        if has_matching_descendant(&child, selector) {
-            return true;
+fn matches_has<E: Element>(anchor: &E, relatives: &[RelativeSelector]) -> bool {
+    relatives
+        .iter()
+        .any(|rel| matches_relative_selector(anchor, rel))
+}
+
+/// Evaluate a CSS Selectors Level 4 relative selector inside `:has(...)`
+/// without heap-allocating intermediate child vectors.
+fn matches_relative_selector<E: Element>(anchor: &E, rel: &RelativeSelector) -> bool {
+    let comps = rel.selector.components();
+    if comps.is_empty() {
+        return false;
+    }
+    let mut has_vertical = false;
+    let mut has_sibling = false;
+    for c in comps {
+        match c {
+            Component::Combinator(Combinator::Child | Combinator::Descendant) => {
+                has_vertical = true;
+            }
+            Component::Combinator(Combinator::NextSibling | Combinator::SubsequentSibling) => {
+                has_sibling = true;
+            }
+            _ => {}
         }
     }
-    false
+    let has_combinators = has_vertical || has_sibling;
+    let rel_comb = rel.combinator.unwrap_or(Combinator::Descendant);
+
+    match rel_comb {
+        Combinator::Child => {
+            if !has_vertical {
+                let req = has_combinators.then_some((Combinator::Child, anchor));
+                let mut cur = anchor.first_child_element();
+                while let Some(child) = cur {
+                    if match_components_with_anchor(&child, comps, 0, req) {
+                        return true;
+                    }
+                    cur = child.next_sibling_element();
+                }
+                false
+            } else {
+                visit_descendants(anchor, |desc| {
+                    match_components_with_anchor(desc, comps, 0, Some((Combinator::Child, anchor)))
+                })
+            }
+        }
+        Combinator::NextSibling => {
+            if !has_combinators {
+                anchor
+                    .next_sibling_element()
+                    .is_some_and(|sib| match_components_with_anchor(&sib, comps, 0, None))
+            } else if !has_vertical {
+                let mut cur = anchor.next_sibling_element();
+                while let Some(sib) = cur {
+                    if match_components_with_anchor(
+                        &sib,
+                        comps,
+                        0,
+                        Some((Combinator::NextSibling, anchor)),
+                    ) {
+                        return true;
+                    }
+                    cur = sib.next_sibling_element();
+                }
+                false
+            } else if !has_sibling {
+                anchor.next_sibling_element().is_some_and(|sib| {
+                    visit_descendants(&sib, |desc| {
+                        match_components_with_anchor(
+                            desc,
+                            comps,
+                            0,
+                            Some((Combinator::NextSibling, anchor)),
+                        )
+                    })
+                })
+            } else {
+                let mut cur = anchor.next_sibling_element();
+                while let Some(sib) = cur {
+                    if visit_descendants(&sib, |desc| {
+                        match_components_with_anchor(
+                            desc,
+                            comps,
+                            0,
+                            Some((Combinator::NextSibling, anchor)),
+                        )
+                    }) {
+                        return true;
+                    }
+                    cur = sib.next_sibling_element();
+                }
+                false
+            }
+        }
+        Combinator::SubsequentSibling => {
+            let req = has_combinators.then_some((Combinator::SubsequentSibling, anchor));
+            let mut cur = anchor.next_sibling_element();
+            while let Some(sib) = cur {
+                if !has_vertical {
+                    if match_components_with_anchor(&sib, comps, 0, req) {
+                        return true;
+                    }
+                } else if visit_descendants(&sib, |desc| {
+                    match_components_with_anchor(
+                        desc,
+                        comps,
+                        0,
+                        Some((Combinator::SubsequentSibling, anchor)),
+                    )
+                }) {
+                    return true;
+                }
+                cur = sib.next_sibling_element();
+            }
+            false
+        }
+        Combinator::Descendant => {
+            let req = has_combinators.then_some((Combinator::Descendant, anchor));
+            visit_descendants(anchor, |desc| {
+                match_components_with_anchor(desc, comps, 0, req)
+            })
+        }
+    }
+}
+
+/// Zero-allocation iterative pre-order traversal over all descendant elements
+/// of `root`, short-circuiting as soon as `f` returns `true`.
+fn visit_descendants<E: Element>(root: &E, mut f: impl FnMut(&E) -> bool) -> bool {
+    let Some(mut cur) = root.first_child_element() else {
+        return false;
+    };
+    let mut depth: usize = 1;
+    loop {
+        if f(&cur) {
+            return true;
+        }
+        if let Some(child) = cur.first_child_element() {
+            cur = child;
+            depth += 1;
+            continue;
+        }
+        loop {
+            if let Some(next) = cur.next_sibling_element() {
+                cur = next;
+                break;
+            }
+            depth -= 1;
+            if depth == 0 {
+                return false;
+            }
+            match cur.parent_element() {
+                Some(parent) => cur = parent,
+                None => return false,
+            }
+        }
+    }
 }

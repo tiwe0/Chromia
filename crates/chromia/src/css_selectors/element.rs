@@ -38,6 +38,13 @@ pub trait Element: Sized + Clone {
     /// The last child element.
     fn last_child_element(&self) -> Option<Self>;
 
+    /// Return `true` iff `self` and `other` represent the exact same element
+    /// node in the tree (used for `:has()` relative-selector anchor checks).
+    fn same_element(&self, other: &Self) -> bool {
+        let _ = other;
+        false
+    }
+
     /// Whether this is the root element of the document.
     fn is_root(&self) -> bool {
         self.parent_element().is_none()
