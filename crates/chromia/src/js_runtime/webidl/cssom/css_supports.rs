@@ -204,10 +204,7 @@ pub(super) fn validate_property_initial_value(syntax: &str, initial_value: &str)
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("var(") || lower.contains("env(") {
-        return false;
-    }
-    true
+    !lower.contains("var(") && !lower.contains("env(")
 }
 
 /// Strip a trailing top-level unquoted `!important` priority from a standard

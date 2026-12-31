@@ -418,21 +418,20 @@ fn restore_on_handlers(
         let Some(cur) = target.get(inner, k) else {
             continue;
         };
-        if !cur.is_function() {
-            continue;
-        }
         let orig = baseline.get(inner, k);
         if let Some(orig_v) = orig {
             if orig_v.strict_equals(cur) {
                 continue;
             }
-            let replacement: v8::Local<v8::Value> = if orig_v.is_function() {
-                orig_v
-            } else {
-                v8::null(inner).into()
-            };
-            let _ = target.set(inner, k, replacement);
-        } else {
+            if orig_v.is_function() {
+                // Restore engine-installed baseline `on*` handlers even if a
+                // page (or an earlier subsystem reset) nulled or replaced them.
+                let _ = target.set(inner, k, orig_v);
+            } else if cur.is_function() {
+                let null_v: v8::Local<v8::Value> = v8::null(inner).into();
+                let _ = target.set(inner, k, null_v);
+            }
+        } else if cur.is_function() {
             let null_v: v8::Local<v8::Value> = v8::null(inner).into();
             let _ = target.set(inner, k, null_v);
         }

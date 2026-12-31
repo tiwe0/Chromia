@@ -385,59 +385,17 @@ fn timing_field_value(scope: &mut v8::PinScope, perf_obj: v8::Local<v8::Object>,
         7 => at(m.domain_lookup_end),
         8 => at(m.connect_start),
         9 => at(m.connect_end),
-        10 => {
-            if m.is_https {
-                at(m.secure_connection_start)
-            } else {
-                0.0
-            }
-        }
+        10 if m.is_https => at(m.secure_connection_start),
         11 => at(m.request_start),
         12 => at(m.response_start),
         13 => at(m.response_end),
         14 => at(m.dom_loading),
-        15 => {
-            if is_loading {
-                0.0
-            } else {
-                at(m.dom_interactive)
-            }
-        }
-        16 => {
-            if is_loading {
-                0.0
-            } else {
-                at(m.dom_content_loaded_event_start)
-            }
-        }
-        17 => {
-            if is_loading {
-                0.0
-            } else {
-                at(m.dom_content_loaded_event_end)
-            }
-        }
-        18 => {
-            if is_complete {
-                at(m.dom_complete)
-            } else {
-                0.0
-            }
-        }
-        19 => {
-            if is_complete {
-                at(m.load_event_start)
-            } else {
-                0.0
-            }
-        }
-        20 => {
-            if is_complete {
-                at(m.load_event_end)
-            } else {
-                0.0
-            }
-        }
+        15 if !is_loading => at(m.dom_interactive),
+        16 if !is_loading => at(m.dom_content_loaded_event_start),
+        17 if !is_loading => at(m.dom_content_loaded_event_end),
+        18 if is_complete => at(m.dom_complete),
+        19 if is_complete => at(m.load_event_start),
+        20 if is_complete => at(m.load_event_end),
         _ => 0.0,
     }
 }

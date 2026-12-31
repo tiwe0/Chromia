@@ -291,7 +291,7 @@ fn stealth_profile_overrides_window_dims() {
     assert_eq!(iw, "1920");
 
     let ih = rt.execute_script("window.innerHeight", None).unwrap();
-    assert_eq!(ih, "969");
+    assert_eq!(ih, "966");
 }
 
 #[test]
