@@ -58,7 +58,7 @@ crates/chromia/src/js_runtime/
 
 - 在 V8 `158.1.0` / `deno_core 0.415` 上**默认开启（`true`）**（`should_use_snapshot()`）。
 - 如需关闭，可设置 `CHROMIA_NO_SNAPSHOT=1`（或 `CHROMIA_USE_SNAPSHOT=0`）。
-- 快照默认缓存在系统临时目录（可通过 `CHROMIA_SNAPSHOT_CACHE` 指定目录，或通过 `CHROMIA_NO_SNAPSHOT_CACHE` 禁用落盘），缓存键同时绑定当前可执行文件的大小与修改时间以及生效的 `(CHROMIA_HEAP_INITIAL_MB, CHROMIA_HEAP_MAX_MB)` 堆配置，二进制重建或堆配置变化时自动失效重建。
+- 快照默认缓存在系统临时目录下当前用户专属的 `chromia-<uid>` 目录（可通过 `CHROMIA_SNAPSHOT_CACHE` 指定目录，或通过 `CHROMIA_NO_SNAPSHOT_CACHE` 禁用落盘），缓存键绑定当前可执行文件的大小与修改时间、Chromia 与 V8 版本、op 表以及生效的 `(CHROMIA_HEAP_INITIAL_MB, CHROMIA_HEAP_MAX_MB)` 堆配置，二进制重建、包升级或堆配置变化时自动失效重建。文件损坏时校验和不通过，会重新生成（`js_runtime/snapshot_cache.rs`）。
 
 ### V8 158.1.0 弱引用槽释放规范（`webidl::dispose_isolate_weak_slots`）
 

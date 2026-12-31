@@ -37,7 +37,7 @@ Across the 126-site anti-bot corpus, Chromia's **median per-page RSS is ~79 MB**
 ### V8 158 Startup Snapshots (`js_runtime/snapshot.rs`)
 
 - **Enabled by default** (`should_use_snapshot() == true`), restoring pre-initialized runtime state instead of re-bootstrapping from scratch.
-- Cached on disk keyed by executable size + mtime + `(heap_initial, heap_max)` (`CHROMIA_SNAPSHOT_CACHE`, disable disk cache via `CHROMIA_NO_SNAPSHOT_CACHE`, opt out of snapshots via `CHROMIA_NO_SNAPSHOT=1` or `CHROMIA_USE_SNAPSHOT=0`).
+- Cached on disk keyed by executable size + mtime, Chromia and V8 versions, op table and `(heap_initial, heap_max)` (`CHROMIA_SNAPSHOT_CACHE`, disable disk cache via `CHROMIA_NO_SNAPSHOT_CACHE`, opt out of snapshots via `CHROMIA_NO_SNAPSHOT=1` or `CHROMIA_USE_SNAPSHOT=0`).
 
 ---
 

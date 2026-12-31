@@ -8,6 +8,7 @@ pub mod module_loader;
 pub mod native_fns;
 pub mod runtime;
 pub mod snapshot;
+mod snapshot_cache;
 pub mod state;
 pub mod utils;
 pub mod webidl;

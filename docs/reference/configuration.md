@@ -76,7 +76,7 @@ clamped down to it, because V8 rejects that combination outright.
 |----------|---------|--------|
 | `CHROMIA_NO_SNAPSHOT` / `CHROMIA_USE_SNAPSHOT` | snapshots **on** by default | V8 158 startup snapshots are **enabled by default** (`OnceLock` in-process + atomic on-disk cache). Disable with `CHROMIA_NO_SNAPSHOT=1` (`true`/`yes`) or `CHROMIA_USE_SNAPSHOT=0` (`false`/`no`). |
 | `CHROMIA_NO_SNAPSHOT_CACHE` | unset | Disable the on-disk snapshot cache (forces an in-memory build per process). |
-| `CHROMIA_SNAPSHOT_CACHE` | system temp dir | Override the snapshot cache directory. |
+| `CHROMIA_SNAPSHOT_CACHE` | `chromia-<uid>` in the system temp dir | Override the snapshot cache directory. Whoever can write there can run code in the process. |
 
 > **Note on embedding:** as of `deno_core` 0.408+ (currently `0.415` / V8 158) a V8 isolate must be created
 > inside an entered tokio runtime — deno_core captures

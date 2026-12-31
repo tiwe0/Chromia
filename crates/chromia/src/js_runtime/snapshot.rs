@@ -12,12 +12,12 @@ use crate::js_runtime::extensions::websocket_ext::WebSocketState;
 use crate::js_runtime::extensions::worker_ext::WorkerOwnership;
 use crate::js_runtime::internal_state::InternalPageState;
 use crate::js_runtime::runtime::extensions;
+use crate::js_runtime::snapshot_cache;
 use crate::js_runtime::state::DomState;
 use deno_core::{JsRuntime, JsRuntimeForSnapshot, RuntimeOptions};
-use std::path::PathBuf;
 use std::sync::OnceLock;
 
-static RUNTIME_SNAPSHOT: OnceLock<Box<[u8]>> = OnceLock::new();
+static RUNTIME_SNAPSHOT: OnceLock<Vec<u8>> = OnceLock::new();
 
 /// Resolve whether V8 startup snapshots should be used by default, using an
 /// injected environment lookup closure (pure and race-free for tests).
@@ -58,57 +58,19 @@ pub(crate) fn startup_snapshot() -> Option<&'static [u8]> {
     IS_USED.get_or_init(should_use_snapshot).then(get_snapshot)
 }
 
-/// Path to the on-disk snapshot cache, keyed by the **current executable's**
-/// size + mtime AND the active `(heap_initial, heap_max)` limits so it
-/// auto-invalidates whenever the binary is rebuilt or heap limits change.
-///
-/// Returns `None` (→ in-memory build, no caching) when
-/// `CHROMIA_NO_SNAPSHOT_CACHE` is set or the exe metadata is unavailable.
-/// Override the cache directory with `CHROMIA_SNAPSHOT_CACHE` (defaults to
-/// the system temp dir).
-fn snapshot_cache_path(heap_initial: usize, heap_max: usize) -> Option<PathBuf> {
-    if std::env::var_os("CHROMIA_NO_SNAPSHOT_CACHE").is_some() {
-        return None;
-    }
-    let exe = std::env::current_exe().ok()?;
-    let meta = std::fs::metadata(&exe).ok()?;
-    let len = meta.len();
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = std::env::var_os("CHROMIA_SNAPSHOT_CACHE")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    Some(dir.join(format!(
-        "chromia_v8_snapshot_{len}_{mtime}_{heap_initial}_{heap_max}.bin"
-    )))
-}
-
 /// Get or create the V8 snapshot. Within a process the result is cached in a
 /// `OnceLock`; across sibling processes it is cached on disk (see
-/// `snapshot_cache_path`) so per-site gate processes and production worker
+/// `snapshot_cache`) so per-site gate processes and production worker
 /// pools pay the snapshot build cost once instead of every spawn.
 pub fn get_snapshot() -> &'static [u8] {
     RUNTIME_SNAPSHOT.get_or_init(|| {
         let (heap_initial, heap_max) = crate::js_runtime::runtime::heap_limits();
-        let cache_path = snapshot_cache_path(heap_initial, heap_max);
-
-        // Fast path: restore a previously-built blob from the disk cache.
-        // The cache file only ever appears via an atomic rename (below), so a
-        // concurrent build in a sibling process can never expose a partial read.
-        if let Some(ref path) = cache_path
-            && let Ok(bytes) = std::fs::read(path)
-            && !bytes.is_empty()
+        let cached = snapshot_cache::path(&extensions(), (heap_initial, heap_max));
+        if let Some(path) = &cached
+            && let Some(snapshot) = snapshot_cache::load(path)
         {
-            tracing::info!(
-                "Restored V8 snapshot from cache ({} bytes): {}",
-                bytes.len(),
-                path.display()
-            );
-            return bytes.into_boxed_slice();
+            tracing::info!(bytes = snapshot.len(), path = %path.display(), "V8 snapshot restored");
+            return snapshot;
         }
 
         tracing::info!("Creating cold V8 snapshot");
@@ -157,22 +119,16 @@ pub fn get_snapshot() -> &'static [u8] {
 
         let snapshot = runtime.snapshot();
 
-        // Persist for sibling processes. Write to a per-PID temp file then
-        // atomically rename into place, so concurrent builders never expose a
-        // half-written blob and last-writer-wins is harmless.
-        if let Some(ref path) = cache_path {
-            let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-            if std::fs::write(&tmp, &snapshot).is_ok() {
-                if let Err(e) = std::fs::rename(&tmp, path) {
-                    tracing::debug!("snapshot cache rename failed: {e}");
-                    let _ = std::fs::remove_file(&tmp);
-                } else {
-                    tracing::info!("Cached V8 snapshot to {}", path.display());
+        if let Some(path) = &cached {
+            match snapshot_cache::store(path, &snapshot) {
+                Ok(()) => tracing::info!(path = %path.display(), "V8 snapshot cached"),
+                Err(error) => {
+                    tracing::debug!(%error, path = %path.display(), "V8 snapshot not cached")
                 }
             }
         }
 
-        snapshot
+        snapshot.into_vec()
     })
 }
 

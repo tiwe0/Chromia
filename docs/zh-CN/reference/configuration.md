@@ -60,7 +60,7 @@ Chromia 支持通过环境变量调节导航预算、隐身身份、网络代理
 |---|---|---|
 | `CHROMIA_NO_SNAPSHOT` / `CHROMIA_USE_SNAPSHOT` | 默认**开启** | V8 158 启动快照**默认开启**（进程内 `OnceLock` + 原子落盘缓存）。设为 `CHROMIA_NO_SNAPSHOT=1`（`true`/`yes`）或 `CHROMIA_USE_SNAPSHOT=0`（`false`/`no`）可关闭快照回退冷启动。 |
 | `CHROMIA_NO_SNAPSHOT_CACHE` | 未设置 | 禁用磁盘快照缓存（强制每进程在内存中构建）。 |
-| `CHROMIA_SNAPSHOT_CACHE` | 系统临时目录 | 覆盖磁盘快照缓存目录。 |
+| `CHROMIA_SNAPSHOT_CACHE` | 系统临时目录下的 `chromia-<uid>` | 覆盖磁盘快照缓存目录。能写入该目录的人即可在进程内执行代码。 |
 
 > **嵌入提示**：从 `deno_core 0.408+`（当前为 `0.415` / V8 158）起，V8 Isolate 必须在已进入的 Tokio 运行时上下文中构造，否则延迟前台 GC 任务会触发 `std::process::abort()`。`chromia` 的同步构造函数在调用方缺少运行时会自动进入进程级兜底运行时，因此在普通 `fn main` 或 `#[test]` 中直接构造 `BrowserJsRuntime::new` 依然安全。
 

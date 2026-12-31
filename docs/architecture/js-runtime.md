@@ -58,7 +58,7 @@ crates/chromia/src/js_runtime/
 
 - **Enabled by default (`true`)** on V8 `158.1.0` / `deno_core 0.415` (`should_use_snapshot()`).
 - Opt out with `CHROMIA_NO_SNAPSHOT=1` (or `CHROMIA_USE_SNAPSHOT=0`).
-- Cached on disk in the system temp directory (override via `CHROMIA_SNAPSHOT_CACHE`, disable via `CHROMIA_NO_SNAPSHOT_CACHE`), keyed by the current executable's size + mtime and the active `(CHROMIA_HEAP_INITIAL_MB, CHROMIA_HEAP_MAX_MB)` limits so snapshots auto-invalidate on rebuild or heap reconfiguration.
+- Cached on disk in a directory of the current user, `chromia-<uid>` in the system temp directory (override via `CHROMIA_SNAPSHOT_CACHE`, disable via `CHROMIA_NO_SNAPSHOT_CACHE`), keyed by the current executable's size + mtime, the Chromia and V8 versions, the op table, and the active `(CHROMIA_HEAP_INITIAL_MB, CHROMIA_HEAP_MAX_MB)` limits so snapshots auto-invalidate on rebuild, package update, or heap reconfiguration. A damaged file fails its checksum and is replaced (`js_runtime/snapshot_cache.rs`).
 
 ### V8 158.1.0 Weak-Slot Disposal Rule (`webidl::dispose_isolate_weak_slots`)
 

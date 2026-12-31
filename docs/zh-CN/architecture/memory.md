@@ -37,7 +37,7 @@ Chromia 在单个 Rust 进程内以**数十 MB** 级别内存完成页面渲染�
 ### V8 158 启动快照（`js_runtime/snapshot.rs`）
 
 - **默认开启**（`should_use_snapshot() == true`），直接从预初始化快照恢复运行时状态，大幅降低冷启动开销。
-- 磁盘缓存以当前可执行文件大小 + 修改时间 + `(heap_initial, heap_max)` 为键自动失效（可用 `CHROMIA_SNAPSHOT_CACHE` 指定目录、`CHROMIA_NO_SNAPSHOT_CACHE` 关闭磁盘缓存，或用 `CHROMIA_NO_SNAPSHOT=1` / `CHROMIA_USE_SNAPSHOT=0` 关闭快照）。
+- 磁盘缓存以当前可执行文件大小 + 修改时间、Chromia 与 V8 版本、op 表和 `(heap_initial, heap_max)` 为键自动失效（可用 `CHROMIA_SNAPSHOT_CACHE` 指定目录、`CHROMIA_NO_SNAPSHOT_CACHE` 关闭磁盘缓存，或用 `CHROMIA_NO_SNAPSHOT=1` / `CHROMIA_USE_SNAPSHOT=0` 关闭快照）。
 
 ---
 
