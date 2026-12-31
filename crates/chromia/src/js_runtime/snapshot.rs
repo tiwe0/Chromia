@@ -17,7 +17,7 @@ use crate::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_ext
 use crate::js_runtime::extensions::worker_ext::{WorkerOwnership, worker_extension};
 use crate::js_runtime::internal_state::InternalPageState;
 use crate::js_runtime::state::DomState;
-use deno_core::{JsRuntimeForSnapshot, RuntimeOptions};
+use deno_core::{JsRuntime, JsRuntimeForSnapshot, RuntimeOptions};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -104,6 +104,14 @@ pub fn get_snapshot() -> &'static [u8] {
         }
 
         tracing::info!("Creating cold V8 snapshot");
+
+        // V8 starts once per process, with the flags of the first runtime. For
+        // `JsRuntimeForSnapshot` those are `--predictable --random-seed=42`,
+        // which would stay in force for every page this process serves:
+        // `Math.random()` would return the same sequence on every machine, and
+        // garbage collection would run on a single thread. So start V8 with
+        // the flags for serving pages first.
+        JsRuntime::init_platform(None);
 
         let _tokio_guard = crate::js_runtime::runtime::ensure_tokio_context();
 
