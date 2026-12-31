@@ -2,7 +2,7 @@
   <img src="../../assets/logo.png" alt="Chromia" width="96" />
 </p>
 
-# `chromia_server` (`v0.2.1`)
+# `chromia_server` (`v0.3.0`)
 
 Versioned HTTP REST (`/api/v1`) + WebSocket JSON-RPC (`/ws` & `/ws/instances/{id}`)
 multi-instance control plane for **Chromia**, covering persistent profiles,

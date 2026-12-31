@@ -1,4 +1,4 @@
-# Chromia Documentation (`0.2.2`)
+# Chromia Documentation (`0.3.0`)
 
 > **Language**: English | [简体中文](zh-CN/README.md)
 
@@ -29,8 +29,8 @@ docs/
 
 | Target | Install / Entry | Guide |
 |---|---|---|
-| **Python (`chromia`)** | `pip install chromia` (`0.2.2` on PyPI, Python 3.8+) | [getting-started/python.md](getting-started/python.md) · [python/README.md](../python/README.md) |
-| **Node.js (`chromia-browser`)** | `npm install chromia-browser` (`0.2.2` on npm, Node ≥ 18) | [getting-started/node.md](getting-started/node.md) · [node/README.md](../node/README.md) |
+| **Python (`chromia`)** | `pip install chromia` (`0.3.0` on PyPI, Python 3.8+) | [getting-started/python.md](getting-started/python.md) · [python/README.md](../python/README.md) |
+| **Node.js (`chromia-browser`)** | `npm install chromia-browser` (`0.3.0` on npm, Node ≥ 18) | [getting-started/node.md](getting-started/node.md) · [node/README.md](../node/README.md) |
 | **Rust (`chromia`)** | Single engine crate (`crates/chromia`) | [getting-started/rust.md](getting-started/rust.md) |
 | **Control Plane (`chromia-server`)** | Multi-tenant REST + WebSocket JSON-RPC + `--features debug` `/ui` | [crates/chromia_server/README.md](../crates/chromia_server/README.md) |
 | **MCP Server (`chromia-mcp`)** | AI agent / LLM tool server | [crates/chromia_mcp/README.md](../crates/chromia_mcp/README.md) |
@@ -92,7 +92,7 @@ docs/
 ## Project Governance & Releases
 
 - [README.md](../README.md) · [README.zh-CN.md](../README.zh-CN.md) — Project overview (English & Simplified Chinese)
-- [CHANGELOG.md](../CHANGELOG.md) — Release history (`0.2.2`, `0.2.1`, `0.2.0`, `0.1.x`)
+- [CHANGELOG.md](../CHANGELOG.md) — Release history (`0.3.0`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.x`)
 - [SCOPE.md](../SCOPE.md) — Intended use and explicit non-goals
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — Contributor workflow, DCO sign-off, and local verification
 - [SECURITY.md](../SECURITY.md) — Vulnerability reporting policy

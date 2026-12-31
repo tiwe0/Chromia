@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/getting-started/node.md)
 
-Official native Node.js addon (`chromia-browser` `v0.2.2`, `napi-rs`, Node.js
+Official native Node.js addon (`chromia-browser` `v0.3.0`, `napi-rs`, Node.js
 `>=18`) for the Chromia stealth headless browser engine — real HTML5/CSS/DOM,
 BoringSSL TLS/HTTP2, V8 158 (100% native WebIDL), multi-tab
 `SharedBrowserContext`, pure-Rust HTTP/WS/download capture, Σ-Λ interactions,

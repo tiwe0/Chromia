@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/getting-started/rust.md)
 
-**Chromia** (`v0.2.2`) is a from-scratch stealth headless browser engine in Rust
+**Chromia** (`v0.3.0`) is a from-scratch stealth headless browser engine in Rust
 (2024 edition, MSRV 1.91): real HTML5/CSS/DOM/Layout, V8 158.1.0 (`deno_core
 0.415`) with 100% native Rust/V8 WebIDL (`0` JS polyfill files), BoringSSL
 (`boring2 4.15`) TLS/HTTP2 impersonation, multi-tab `SharedBrowserContext`,

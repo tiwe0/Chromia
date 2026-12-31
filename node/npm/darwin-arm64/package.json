@@ -1,6 +1,6 @@
 {
   "name": "chromia-browser-darwin-arm64",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Prebuilt macOS arm64 native binary for chromia-browser",
   "license": "SEE LICENSE IN LICENSE",
   "author": "Ivory <contact@ivory.cafe>",

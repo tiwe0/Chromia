@@ -1,4 +1,4 @@
-# `chromia-mcp` (`v0.2.1`)
+# `chromia-mcp` (`v0.3.0`)
 
 A **Model Context Protocol (MCP)** stdio JSON-RPC 2.0 server (`2024-11-05`) that
 gives AI agents a real stealth headless browser backed by **Chromia** —

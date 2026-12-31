@@ -14,7 +14,7 @@ const {
   normalizeFrameTarget,
 } = require('./sugar.cjs');
 
-const VERSION = '0.2.2';
+const VERSION = '0.3.0';
 
 const PRESETS = Object.freeze([
   'chrome',

@@ -6,6 +6,34 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
+> Native V8 `evaluate_json`, fluent `Locator` & ABA-proof `ElementHandle`, zero-eval batch structured `extract`, strict V8 `OwnedIsolate` LIFO teardown, Tailwind CSS v4 & DOM layout fixes, and full Chrome 160 WebIDL / CSSOM / WebGL 2.0 / anti-bot detector parity across Rust, REST/WS, MCP, Python, and Node.js.
+
+### Added
+- **Native V8 `evaluate_json`**: In-memory V8 JSON evaluation using `v8::Private` slots with zero global or `Symbol.for` footprint, full Promise awaiting, and deadline-watcher preemption across Rust, REST/WS, MCP, Python, and Node.js.
+- **Fluent `Locator` & ABA-Proof `ElementHandle`**: Stateless CSS/nth/filter locators (`count`, `inspect`, `scroll_into_view`, `click`, `hover`, `type`, `press`, `select_option`, `wait_for`, `resolve_handle`) and DOM-generation-validated `ElementHandle`s with strict-mode (`409 strict_mode_violation`) and stale-element (`409 stale_element`) enforcement across all surfaces.
+- **Zero-Eval Batch Structured `extract`**: Single-shot declarative extraction of text, HTML, attributes, properties, and nested item lists directly from the Arena DOM without V8 evaluation overhead.
+- **Cross-Surface Control Plane & SDK Parity**: Expanded REST `/api/v1` (85 paths / 95 operations, OpenAPI 3.1.0), WebSocket JSON-RPC (68 methods, Draft 2020-12 schema), MCP server (`chromia-mcp`, 16 tools), Python SDK (`chromia`), and Node.js N-API SDK (`chromia-browser`) to expose `evaluate_json`, `extract`, `Locator`, and `ElementHandle`.
+- **Chrome 160 CSS, CSSOM & ES Module Support**:
+  - Full 69-key `CSS` namespace (`CSS.registerProperty`, `CSS.escape`, spec-compliant 1-arg/2-arg `CSS.supports` with `selector()`/`font-tech()`/`font-format()`, Typed OM unit factories returning `CSSUnitValue`, `[SameObject]` `CSS.highlights`, and `CSS.paintWorklet`).
+  - CSSOM `@layer` (`CSSLayerBlockRule` / `CSSLayerStatementRule`) and `@property` (`CSSPropertyRule`) rules, live `document.adoptedStyleSheets`, 456 Chrome Blink computed-style properties with 42 resolved CSS System Colors, and per-runtime `<script type="importmap">` (`imports` and `scopes`) ES module resolution.
+- **Chrome 160 Window, Navigation, Document & Navigator APIs**:
+  - Native `[SameObject]` `window.navigation` singleton (`Navigation`, `NavigationHistoryEntry`, `NavigationCurrentEntryChangeEvent`, `NavigationTransition`, `NavigationDestination`) synchronized with `history` and `location`, plus iframe `location.ancestorOrigins`.
+  - Live DOM-ordered `window.length` & `window[0..N]` via `WindowProperties`, `EventTarget.prototype` inheritance on `window`, `window.onerror`/`ondevicemotion`/`ondeviceorientation`, HTML5 transient/sticky `UserActivation` (`navigator.userActivation.{isActive, hasBeenActive}`), `document.timeline` (`DocumentTimeline`), `document.pictureInPictureEnabled`, `Document.parseHTMLUnsafe`, `Element.prototype.{setHTMLUnsafe, getHTML}`, `[SameObject]` `navigator.storageBuckets`, and AV1 codec support in `HTMLMediaElement.prototype.canPlayType`.
+
+### Fixed
+- **Strict V8 `OwnedIsolate` LIFO Teardown**: Enforced strict Last-In-First-Out V8 isolate teardown across `chromia-mcp`, `PagePool`, and `ChildIframe` trees, preventing V8 isolate-stack unwinding crashes during concurrent multi-page and multi-frame lifecycles.
+- **Tailwind CSS v4 & DOM Layout Fidelity**: Isolated pseudo-element selectors (`::before`, `::after`, `::placeholder`, `::backdrop`), added `lh` / `rlh` font-relative length units, fixed `<details>` / `<summary>` disclosure and `<fieldset disabled>` form semantics, improved SVG presentation attribute handling, and corrected `Element.prototype.scrollIntoView` geometry.
+- **Anti-Bot & Chrome 160 Engine Parity**:
+  - Kept V8's built-in `Function.prototype.toString` pristine across Window, iframe, and Worker realms and moved Chrome stack formatting onto `v8::Isolate::set_prepare_stack_trace_callback` (removing `Error.prepareStackTrace` leaks).
+  - Isolated `Intl` (`DisplayNames`, `ListFormat`, `Segmenter`, `DurationFormat`) and prototype (`toLocaleString`, `localeCompare`) formatting to the active `StealthProfile` locale across Window, child iframe, and Dedicated/Shared Worker realms under non-English host locales.
+  - Added OS-coherent local font validation to `FontFace.prototype.load()`, initialized `document.fonts.size === 0` on blank documents, and switched `Page::content()` to direct zero-V8 Arena DOM serialization.
+  - Corrected WebGL 1.0 & 2.0 `getParameter()` enum mappings (`MAX_VARYING_VECTORS`, `MAX_FRAGMENT_UNIFORM_VECTORS`, `DEPTH_BITS`, `STENCIL_BITS`), populated all WebGL 2.0 limits, implemented full WebGL 1.0 `WEBGL_draw_buffers` (returning `null` on WebGL 2.0), and removed desktop iOS `WEBGL_compressed_texture_pvrtc` and deprecated `webkitAudioContext` / `webkitOfflineAudioContext` aliases.
+  - Added dynamic `[SameObject]` `performance.{memory, timing, navigation}` with monotonic `0.1 ms` `performance.now()` coarsening, aligned macOS and Linux desktop `outerHeight <= availHeight < screen.height` viewports, and aligned `window.chrome` (`configurable: true`), `chrome.csi()`, and `chrome.loadTimes()` with real Chrome.
+  - Implemented Chrome-accurate `history.{pushState, replaceState}` sliding-window flood throttling (200 calls / 10 s silent no-op), `UserActivation`-gated `window.open()` popup blocking, `matchMedia` `dppx` and cumulative `color-gamut` evaluation, and in-place `document.write()` / `writeln()` insertion relative to `document.currentScript`.
+  - Fixed detached `<iframe>` returning `null` for `contentWindow`/`contentDocument`, async `load` dispatch for dynamic `<iframe srcdoc>` / `about:blank`, broken/valid `<img>` `error`/`load` lifecycle + `EncodingError` `decode()` rejection, Dedicated/Shared Worker `WorkerGlobalScope.prototype` property placement, and Chrome `PermissionStatus.name` normalization in `navigator.permissions.query()`.
+
 ## [0.2.2] - 2026-12-31
 
 > Full 5-platform distribution across Linux `x86_64`/`aarch64`, macOS `arm64`/`x64`, and Windows `x64` for PyPI (`chromia`), npm (`chromia-browser`), and GitHub Release binaries (`chromia-server` + `chromia-mcp`), plus a complete bilingual EN/zh-CN documentation overhaul.
@@ -304,7 +332,8 @@ resolved.
   sidecar (engine binary + thin Python client). The Rust crate and the MCP server
   are unaffected and support Linux, macOS, and Windows.
 
-[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.0
 [0.2.2]: https://github.com/tiwe0/Chromia/releases/tag/v0.2.2
 [0.2.1]: https://github.com/tiwe0/Chromia/releases/tag/v0.2.1
 [0.2.0]: https://github.com/tiwe0/Chromia/releases/tag/v0.2.0
