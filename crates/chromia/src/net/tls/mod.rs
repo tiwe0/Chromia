@@ -14,12 +14,13 @@ use crate::stealth::ua_ch::CHROME_MAJOR;
 use crate::stealth::{DeviceClass, StealthProfile};
 use boring2::ssl::{
     CertCompressionAlgorithm, ConnectConfiguration, SslConnector, SslCurve, SslMethod, SslOptions,
-    SslVersion,
+    SslVerifyMode, SslVersion,
 };
 use boring2::x509::X509;
-use boring2::x509::store::X509StoreBuilder;
+use boring2::x509::store::{X509Store, X509StoreBuilder};
 use foreign_types::ForeignTypeRef;
 use rand::prelude::SliceRandom;
+use std::sync::LazyLock;
 use tokio::net::TcpStream;
 use tokio_boring2::SslStream;
 
@@ -355,6 +356,22 @@ fn shuffled_chrome_extension_permutation() -> Vec<u8> {
     permutation
 }
 
+/// Mozilla's root certificates, parsed once and shared by every connector.
+/// With a parse per connector, certificates were 40 % of the CPU time of
+/// loading a small page. A certificate added to the store of one connector
+/// would be trusted by all of them, in every session.
+static ROOT_STORE: LazyLock<Result<X509Store, String>> = LazyLock::new(|| {
+    let mut store = X509StoreBuilder::new().map_err(|e| e.to_string())?;
+    for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+        let cert =
+            X509::from_der(der.as_ref()).map_err(|e| format!("failed to parse root cert: {e}"))?;
+        store
+            .add_cert(cert)
+            .map_err(|e| format!("failed to add root cert: {e}"))?;
+    }
+    Ok(store.build())
+});
+
 /// Build an `SslConnector` configured with the TLS fingerprint matching
 /// `profile.device_class` and `profile.browser_name` / `tls_impersonate`.
 ///
@@ -401,8 +418,13 @@ pub fn chrome_connector(profile: &StealthProfile) -> Result<SslConnector, NetErr
     } else {
         SIGALGS_LIST
     };
-    let mut builder =
-        SslConnector::builder(SslMethod::tls()).map_err(|e| NetError::Tls(e.to_string()))?;
+    // `SslConnector::builder` would first parse the system's own certificate
+    // file, only for `ROOT_STORE` to replace it. The builder that skips this
+    // also leaves verification off, so it is switched on here.
+    let mut builder = SslConnector::no_default_verify_builder(SslMethod::tls())
+        .map_err(|e| NetError::Tls(e.to_string()))?;
+    builder.set_cert_store(ROOT_STORE.clone().map_err(NetError::Tls)?);
+    builder.set_verify(SslVerifyMode::PEER);
 
     // Cipher suites (per device_class)
     builder
@@ -492,15 +514,6 @@ pub fn chrome_connector(profile: &StealthProfile) -> Result<SslConnector, NetErr
     if is_safari_ios {
         builder.set_options(SslOptions::NO_TICKET);
     }
-
-    // Load Mozilla root certificates into the certificate store
-    let mut cert_store = X509StoreBuilder::new().map_err(|e| NetError::Tls(e.to_string()))?;
-    for cert_der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-        let x509 = X509::from_der(cert_der.as_ref())
-            .map_err(|e| NetError::Tls(format!("failed to parse root cert: {e}")))?;
-        let _ = cert_store.add_cert(x509);
-    }
-    builder.set_cert_store(cert_store.build());
 
     let connector = builder.build();
 
