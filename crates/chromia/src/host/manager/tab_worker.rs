@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 use crate::host::manager::tab_handle::{ShutdownChannel, TabCmd, TabMetaSnapshot};
 use crate::host::manager::tab_worker_frames::handle_frame_cmd;
 use crate::host::manager::tab_worker_interact::{InteractCtx, handle_interact_cmd};
+use crate::host::manager::tab_worker_locator::handle_tab_locator_or_extract_cmd;
 use crate::host::{HostError, PageSnapshot};
 use crate::net::HttpClient;
 use crate::net::proxy::redact_raw_proxy_url;
@@ -399,6 +400,14 @@ pub(super) fn tab_thread_loop(
                     | TabCmd::FrameSetInputFiles { .. }) => {
                         let ctx = InteractCtx::new(&client, &meta, &binding, &inbox, &shutdown);
                         if handle_frame_cmd(&mut current, &ctx, cmd).await {
+                            break 'outer;
+                        }
+                    }
+                    cmd @ (TabCmd::EvaluateJson { .. }
+                    | TabCmd::Extract { .. }
+                    | TabCmd::Locator(_)) => {
+                        let ctx = InteractCtx::new(&client, &meta, &binding, &inbox, &shutdown);
+                        if handle_tab_locator_or_extract_cmd(&mut current, &ctx, cmd).await {
                             break 'outer;
                         }
                     }

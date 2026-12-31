@@ -5,6 +5,8 @@ export const {
   Tab,
   Page,
   Frame,
+  Locator,
+  ElementHandle,
   Profile,
   Verdict,
   ChromiaError,

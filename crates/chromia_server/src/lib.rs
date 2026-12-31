@@ -12,10 +12,12 @@ pub mod error;
 pub mod presets;
 pub mod routes;
 pub mod types;
+pub mod types_locator;
 pub mod ws;
 mod ws_files;
 mod ws_frames;
 mod ws_interact;
+mod ws_locator;
 mod ws_network;
 
 use crate::auth::{AuthConfig, require_bearer_auth};
@@ -295,6 +297,8 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/instances/{id}/tabs/{tab_id}/frames",
             get(routes::list_frames_tab),
         );
+
+    let protected_routes = routes::locator::mount_locator_routes(protected_routes);
 
     #[cfg(feature = "debug")]
     let protected_routes = protected_routes

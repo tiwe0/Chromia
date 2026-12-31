@@ -13,12 +13,11 @@ from types import TracebackType
 from typing import Any, Dict, List, Optional, Sequence, Type, Union
 
 from . import _native
+from .locator import Locator, normalize_extract_spec
 from .sugar import (
     CaptureSession,
     WsCaptureSession,
-    decode_eval_json_result,
     normalize_url_pattern,
-    wrap_eval_json_js,
 )
 
 InputFileSpec = Union[str, os.PathLike, Dict[str, Any]]
@@ -39,13 +38,61 @@ class _SyncDomMixin:
     ) -> str:
         return self._native.evaluate(js, await_promise=await_promise, timeout_ms=timeout_ms)
 
+    def evaluate_json(
+        self, js: str, *, await_promise: bool = False, timeout_ms: Optional[int] = None
+    ) -> Any:
+        """Evaluate `js` and serialize natively in V8 C++ (`v8::json::stringify`)."""
+        if not isinstance(js, str) or not js.strip():
+            raise ValueError("js expression must be a non-empty string")
+        return self._native.evaluate_json(
+            js, await_promise=await_promise, timeout_ms=timeout_ms
+        )
+
     def eval_json(
         self, js: str, *, await_promise: bool = False, timeout_ms: Optional[int] = None
     ) -> Any:
-        """Evaluate `js`, serialize to JSON in V8 without leaking globals, and decode."""
-        wrapped = wrap_eval_json_js(js, await_promise=await_promise)
-        raw = self._native.evaluate(wrapped, await_promise=await_promise, timeout_ms=timeout_ms)
-        return decode_eval_json_result(raw)
+        """Evaluate `js` natively via V8 `v8::json::stringify` (immune to tampered `JSON`)."""
+        return self.evaluate_json(js, await_promise=await_promise, timeout_ms=timeout_ms)
+
+    def locator(
+        self,
+        selector: str,
+        *,
+        nth: Optional[int] = None,
+        has_text: Optional[str] = None,
+        visible_only: bool = False,
+        strict: bool = False,
+    ) -> Locator:
+        """Return a stateless, chainable Playwright-style `Locator` for `selector`."""
+        return Locator.from_selector(
+            self._native,
+            selector,
+            nth=nth,
+            has_text=has_text,
+            visible_only=visible_only,
+            strict=strict,
+        )
+
+    def extract(
+        self,
+        spec: Optional[Dict[str, Any]] = None,
+        *,
+        fields: Optional[Dict[str, Any]] = None,
+        base_selector: Optional[str] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        frame: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Run a native zero-eval batch structured DOM extraction."""
+        payload = normalize_extract_spec(
+            spec,
+            fields=fields,
+            base_selector=base_selector,
+            offset=offset,
+            limit=limit,
+            frame=frame,
+        )
+        return self._native.extract(payload)
 
     def query_text(self, selector: str) -> Optional[str]:
         return self._native.query_text(selector)

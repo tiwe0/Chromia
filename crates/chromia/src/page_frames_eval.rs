@@ -15,6 +15,10 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::dom::iframe_realm::frame_bridge;
 use crate::page::Page;
+use crate::page_eval::{
+    InitialEvalJsonOutcome, PollPromiseJsonOutcome, is_eval_timeout_error,
+    poll_stashed_promise_json, resolve_eval_timeout, run_initial_eval_json,
+};
 use crate::page_frames::{DocUrlGuard, FrameError, FrameTarget, ResolvedFrame};
 use crate::page_spa::V8ActionGuard;
 use crate::stealth::humanize::actions::{self, ActionError};
@@ -24,7 +28,7 @@ use crate::stealth::humanize::actions::{self, ActionError};
 const ASYNC_POLL_WATCHER_GRACE: Duration = Duration::from_millis(100);
 /// Constant API-private `v8::Private` slot holding an in-flight frame eval
 /// `v8::Promise` on `globalThis` (zero `v8::Global`, zero JS visibility).
-const PENDING_FRAME_EVAL_PROMISE_KEY: &str = "chromia::frame_eval_pending_promise";
+pub(crate) const PENDING_FRAME_EVAL_PROMISE_KEY: &str = "chromia::frame_eval_pending_promise";
 
 fn stringify_v8_value(scope: &mut v8::PinScope<'_, '_>, val: v8::Local<'_, v8::Value>) -> String {
     v8::tc_scope!(let tc, scope);
@@ -299,6 +303,156 @@ impl Page {
             None => Err(FrameError::EvaluateTimeout(format!(
                 "frame evaluate timed out awaiting Promise after {}ms",
                 timeout.as_millis()
+            ))),
+        }
+    }
+
+    /// Evaluate JavaScript inside the target `<iframe>` (same-origin or
+    /// cross-origin) with optional Promise awaiting and timeout, serializing
+    /// the completion value natively in V8 C++ (`v8::json::stringify`) without
+    /// calling JS `window.JSON.stringify` or leaking globals.
+    pub async fn evaluate_json_in_frame(
+        &mut self,
+        target: &FrameTarget,
+        js: &str,
+        await_promise: bool,
+        timeout: Option<Duration>,
+    ) -> Result<serde_json::Value, FrameError> {
+        let resolved = self.resolve_frame_async(target).await?;
+
+        if let ResolvedFrame::CrossOrigin { child_idx, .. } = &resolved {
+            return self.children[*child_idx]
+                .evaluate_json_with_options(js, await_promise, timeout)
+                .await
+                .map_err(|msg| {
+                    if is_eval_timeout_error(&msg) {
+                        FrameError::EvaluateTimeout(msg)
+                    } else {
+                        FrameError::Engine(msg)
+                    }
+                });
+        }
+
+        let effective_timeout = resolve_eval_timeout(await_promise, timeout);
+        let url_guard = DocUrlGuard::push(resolved.url());
+        let t0 = Instant::now();
+        let sync_guard = (!effective_timeout.is_zero())
+            .then(|| V8ActionGuard::new(self.frame_isolate_handle(&resolved), effective_timeout));
+
+        let ResolvedFrame::SameOrigin { iframe_chain, .. } = &resolved else {
+            unreachable!("cross-origin branch returned early");
+        };
+        let initial = self
+            .event_loop
+            .runtime_mut()
+            .with_scope(|scope| {
+                let main_global = scope.get_current_context().global(scope);
+                frame_bridge::with_same_origin_chain(scope, iframe_chain, |cs| {
+                    run_initial_eval_json(
+                        cs,
+                        main_global,
+                        PENDING_FRAME_EVAL_PROMISE_KEY,
+                        js,
+                        await_promise,
+                    )
+                })
+            })
+            .ok_or_else(|| {
+                FrameError::FrameNotFound(format!("same-origin frame {:?} detached", iframe_chain))
+            })?;
+
+        let _sync_fired = sync_guard.is_some_and(V8ActionGuard::finish);
+        self.cancel_frame_terminate(&resolved);
+        drop(url_guard);
+
+        match initial {
+            InitialEvalJsonOutcome::Settled(Ok(val)) => return Ok(val),
+            InitialEvalJsonOutcome::Settled(Err(msg)) => return Err(FrameError::Engine(msg)),
+            InitialEvalJsonOutcome::Terminated => {
+                return Err(FrameError::EvaluateTimeout(format!(
+                    "frame evaluate timed out after {}ms",
+                    effective_timeout.as_millis()
+                )));
+            }
+            InitialEvalJsonOutcome::Pending => {}
+        }
+
+        let rem0 = effective_timeout.saturating_sub(t0.elapsed());
+        let mut async_guard = (!rem0.is_zero()).then(|| {
+            V8ActionGuard::new(
+                self.frame_isolate_handle(&resolved),
+                rem0.saturating_add(ASYNC_POLL_WATCHER_GRACE),
+            )
+        });
+        let mut settled: Option<Result<serde_json::Value, String>> = None;
+        let mut terminated = false;
+
+        loop {
+            let rem = effective_timeout.saturating_sub(t0.elapsed());
+            if rem.is_zero() || async_guard.as_ref().is_some_and(V8ActionGuard::was_fired) {
+                break;
+            }
+            let tick_t0 = Instant::now();
+            let step = Duration::from_millis(50).min(rem);
+            self.pump_frame_event_loop(&resolved, step).await;
+
+            match self.event_loop.runtime_mut().with_scope(|scope| {
+                poll_stashed_promise_json(scope, PENDING_FRAME_EVAL_PROMISE_KEY)
+            }) {
+                PollPromiseJsonOutcome::Fulfilled(v) => {
+                    settled = Some(Ok(v));
+                    break;
+                }
+                PollPromiseJsonOutcome::Failed(r) => {
+                    settled = Some(Err(r));
+                    break;
+                }
+                PollPromiseJsonOutcome::Terminated => {
+                    terminated = true;
+                    break;
+                }
+                PollPromiseJsonOutcome::Pending => {}
+            }
+
+            let tick_elapsed = tick_t0.elapsed();
+            let rem_after = effective_timeout.saturating_sub(t0.elapsed());
+            if tick_elapsed < Duration::from_millis(15) && !rem_after.is_zero() {
+                tokio::time::sleep(
+                    Duration::from_millis(15)
+                        .saturating_sub(tick_elapsed)
+                        .min(rem_after),
+                )
+                .await;
+            } else {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        let async_fired = async_guard.take().is_some_and(V8ActionGuard::finish);
+        self.cancel_frame_terminate(&resolved);
+
+        let final_outcome = self.event_loop.runtime_mut().with_scope(|scope| {
+            let res = if let Some(res) = settled {
+                Some(res)
+            } else if terminated || async_fired {
+                None
+            } else {
+                match poll_stashed_promise_json(scope, PENDING_FRAME_EVAL_PROMISE_KEY) {
+                    PollPromiseJsonOutcome::Fulfilled(v) => Some(Ok(v)),
+                    PollPromiseJsonOutcome::Failed(r) => Some(Err(r)),
+                    PollPromiseJsonOutcome::Terminated | PollPromiseJsonOutcome::Pending => None,
+                }
+            };
+            clear_pending_frame_promise_on_global(scope);
+            res
+        });
+
+        match final_outcome {
+            Some(Ok(val)) => Ok(val),
+            Some(Err(reason)) => Err(FrameError::Engine(reason)),
+            None => Err(FrameError::EvaluateTimeout(format!(
+                "frame evaluate timed out awaiting Promise after {}ms",
+                effective_timeout.as_millis()
             ))),
         }
     }

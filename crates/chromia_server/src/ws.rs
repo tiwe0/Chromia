@@ -462,6 +462,15 @@ async fn execute_method(
             .await
             {
                 return res;
+            } else if let Some(res) = crate::ws_locator::dispatch_locator_method(
+                state,
+                bound_instance_id,
+                other,
+                params.clone(),
+            )
+            .await
+            {
+                return res;
             } else if let Some(res) = crate::ws_interact::dispatch_interact_method(
                 state,
                 bound_instance_id,

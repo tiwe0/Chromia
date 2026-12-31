@@ -11,6 +11,9 @@ mod convert;
 mod errors;
 mod files;
 mod frame;
+mod locator;
+mod locator_exec;
+mod locator_types;
 mod network;
 mod page;
 mod runtime;
@@ -29,6 +32,7 @@ pub use convert::{
     WsCapturedQueryOptions,
 };
 pub use frame::NativeFrame;
+pub use locator_types::{LocatorPressOpts, LocatorWaitOpts};
 pub use page::NativePage;
 pub use tab::NativeTab;
 

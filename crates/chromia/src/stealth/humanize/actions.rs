@@ -100,14 +100,37 @@ pub(crate) fn query_selector<'s>(
         .map_err(|_| ActionError::NotFound(format!("element not found for selector '{selector}'")))
 }
 
-/// Resolve `selector`, scroll it into viewport if off-screen, and return its
-/// center target coordinates (with subtle Σ-Λ jitter when `humanize` is true).
-pub(crate) fn resolve_target_geometry(
+/// Scroll `el` into the viewport when any edge lies outside the visible
+/// viewport, returning `(scrolled, final_rect)`.
+pub(crate) fn scroll_element_into_view_if_needed(
     scope: &mut v8::PinScope,
-    selector: &str,
+    el: v8::Local<v8::Object>,
+) -> (bool, (f64, f64, f64, f64)) {
+    let (vw, vh) = viewport_size(scope);
+    let rect = read_bounding_rect(scope, el);
+    let offscreen = rect.1 < 0.0 || rect.1 + rect.3 > vh || rect.0 < 0.0 || rect.0 + rect.2 > vw;
+    if offscreen {
+        call_method_noargs(scope, el, "scrollIntoView");
+        let after = read_bounding_rect(scope, el);
+        let moved = (after.0 - rect.0).abs() > 0.5 || (after.1 - rect.1).abs() > 0.5;
+        return (moved || offscreen, after);
+    }
+    (false, rect)
+}
+
+/// Return `true` iff form control `el` is disabled (direct attribute or
+/// disabled ancestor `<fieldset>`).
+pub(crate) fn is_element_disabled(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) -> bool {
+    super::actions_dom::is_control_disabled(scope, el)
+}
+
+/// Resolve `el` directly (already queried), scroll it into viewport if
+/// off-screen, and return its center target coordinates.
+pub(crate) fn resolve_target_geometry_on_element(
+    scope: &mut v8::PinScope,
+    el: v8::Local<v8::Object>,
     humanize: bool,
-) -> Result<TargetGeometry, ActionError> {
-    let el = query_selector(scope, selector)?;
+) -> TargetGeometry {
     let (vw, vh) = viewport_size(scope);
     let mut rect = read_bounding_rect(scope, el);
 
@@ -134,12 +157,23 @@ pub(crate) fn resolve_target_geometry(
         (0.0, 0.0)
     };
 
-    Ok(TargetGeometry {
+    TargetGeometry {
         x: (rx + width * 0.5 + jx).clamp(0.0, vw),
         y: (ry + height * 0.5 + jy).clamp(0.0, vh),
         width,
         already_focused: is_active_element(scope, el),
-    })
+    }
+}
+
+/// Resolve `selector`, scroll it into viewport if off-screen, and return its
+/// center target coordinates (with subtle Σ-Λ jitter when `humanize` is true).
+pub(crate) fn resolve_target_geometry(
+    scope: &mut v8::PinScope,
+    selector: &str,
+    humanize: bool,
+) -> Result<TargetGeometry, ActionError> {
+    let el = query_selector(scope, selector)?;
+    Ok(resolve_target_geometry_on_element(scope, el, humanize))
 }
 
 /// Plan a Sigma-Lognormal mouse trajectory from `HumanizeState.last_pos` to
@@ -214,16 +248,16 @@ pub(crate) fn dispatch_move_step(scope: &mut v8::PinScope, x: f64, y: f64, mx: i
 }
 
 /// Dispatch the trusted hover → pointer/mouse press → focus → release → click
-/// (+ `dblclick` / `contextmenu` / default activation) sequence on `selector`.
-pub(crate) fn dispatch_click_sequence(
-    scope: &mut v8::PinScope,
-    selector: &str,
+/// (+ `dblclick` / `contextmenu` / default activation) sequence on an already
+/// resolved `el`.
+pub(crate) fn dispatch_click_sequence_on_element<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    el: v8::Local<'s, v8::Object>,
     x: f64,
     y: f64,
     button: i32,
     click_count: u8,
-) -> Result<String, ActionError> {
-    let el = query_selector(scope, selector)?;
+) -> String {
     let tag_name = get_prop(scope, el, "tagName")
         .and_then(|v| to_rust_string(scope, v))
         .unwrap_or_default();
@@ -293,17 +327,36 @@ pub(crate) fn dispatch_click_sequence(
     }
 
     sync_last_pos(scope, x, y);
-    Ok(tag_name)
+    tag_name
 }
 
-/// Focus target element (suppressing the passive humanizer `focusin` demo burst)
-/// and optionally clear its current value / content.
-pub(crate) fn prepare_type_target(
+/// Dispatch the trusted hover → pointer/mouse press → focus → release → click
+/// (+ `dblclick` / `contextmenu` / default activation) sequence on `selector`.
+pub(crate) fn dispatch_click_sequence(
     scope: &mut v8::PinScope,
     selector: &str,
-    clear: bool,
-) -> Result<usize, ActionError> {
+    x: f64,
+    y: f64,
+    button: i32,
+    click_count: u8,
+) -> Result<String, ActionError> {
     let el = query_selector(scope, selector)?;
+    Ok(dispatch_click_sequence_on_element(
+        scope,
+        el,
+        x,
+        y,
+        button,
+        click_count,
+    ))
+}
+
+/// Focus an already-resolved element and optionally clear its editable value.
+pub(crate) fn prepare_type_target_on_element(
+    scope: &mut v8::PinScope,
+    el: v8::Local<v8::Object>,
+    clear: bool,
+) -> usize {
     let yes = v8::Boolean::new(scope, true);
     set_private(scope, el, PRIV_ELEMENT_TYPED, yes.into());
     call_method_noargs(scope, el, "focus");
@@ -316,7 +369,18 @@ pub(crate) fn prepare_type_target(
             dispatch_input_event(scope, el, "input", "deleteContentBackward", None, false);
         }
     }
-    Ok(read_editable_value(scope, el).chars().count())
+    read_editable_value(scope, el).chars().count()
+}
+
+/// Focus target element (suppressing the passive humanizer `focusin` demo burst)
+/// and optionally clear its current value / content.
+pub(crate) fn prepare_type_target(
+    scope: &mut v8::PinScope,
+    selector: &str,
+    clear: bool,
+) -> Result<usize, ActionError> {
+    let el = query_selector(scope, selector)?;
+    Ok(prepare_type_target_on_element(scope, el, clear))
 }
 
 /// Plan CMU+Buffalo bigram-modulated keystroke timings for `text`, scaled so
@@ -366,15 +430,12 @@ pub(crate) fn plan_keystrokes(
     out
 }
 
-/// Dispatch one bulk chunk (`beforeinput` → native React-compatible value
-/// append → trusted `InputEvent('input')`) for large text payloads without
-/// per-character quadratic string thrashing.
-pub(crate) fn dispatch_type_chunk(
+/// Dispatch one bulk chunk on an already-resolved editable element.
+pub(crate) fn dispatch_type_chunk_on_element(
     scope: &mut v8::PinScope,
-    selector: &str,
+    el: v8::Local<v8::Object>,
     chunk: &str,
-) -> Result<usize, ActionError> {
-    let el = query_selector(scope, selector)?;
+) -> usize {
     let bi_prevented =
         dispatch_input_event(scope, el, "beforeinput", "insertText", Some(chunk), true);
     if !bi_prevented {
@@ -389,18 +450,28 @@ pub(crate) fn dispatch_type_chunk(
         record_key_entry(scope, &code, 0);
         record_key_entry(scope, &code, 1);
     }
-    Ok(read_editable_value(scope, el).chars().count())
+    read_editable_value(scope, el).chars().count()
 }
 
-/// Dispatch trusted `keydown` → `beforeinput` → `keypress` → value update
-/// (React controlled-input compatible) → `input` (`InputEvent`) → `keyup` for
-/// one character.
-pub(crate) fn dispatch_type_char(
+/// Dispatch one bulk chunk (`beforeinput` → native React-compatible value
+/// append → trusted `InputEvent('input')`) for large text payloads without
+/// per-character quadratic string thrashing.
+pub(crate) fn dispatch_type_chunk(
     scope: &mut v8::PinScope,
     selector: &str,
-    ch: char,
+    chunk: &str,
 ) -> Result<usize, ActionError> {
     let el = query_selector(scope, selector)?;
+    Ok(dispatch_type_chunk_on_element(scope, el, chunk))
+}
+
+/// Dispatch trusted keystroke + editable value update for one character on an
+/// already-resolved element.
+pub(crate) fn dispatch_type_char_on_element(
+    scope: &mut v8::PinScope,
+    el: v8::Local<v8::Object>,
+    ch: char,
+) -> usize {
     let key_str = if ch == '\n' {
         "Enter".to_string()
     } else if ch == '\t' {
@@ -434,16 +505,27 @@ pub(crate) fn dispatch_type_char(
     let _ = dispatch_keyboard_event(scope, el, "keyup", &key_str, &code_str, key_code);
     record_key_entry(scope, &code_str, 1);
 
-    Ok(read_editable_value(scope, el).chars().count())
+    read_editable_value(scope, el).chars().count()
 }
 
-/// Dispatch trusted `Enter` keydown/keypress/keyup and submit enclosing `<form>`
-/// when applicable (respecting `preventDefault()`).
-pub(crate) fn dispatch_enter_and_submit(
+/// Dispatch trusted `keydown` → `beforeinput` → `keypress` → value update
+/// (React controlled-input compatible) → `input` (`InputEvent`) → `keyup` for
+/// one character.
+pub(crate) fn dispatch_type_char(
     scope: &mut v8::PinScope,
     selector: &str,
-) -> Result<bool, ActionError> {
+    ch: char,
+) -> Result<usize, ActionError> {
     let el = query_selector(scope, selector)?;
+    Ok(dispatch_type_char_on_element(scope, el, ch))
+}
+
+/// Dispatch trusted `Enter` + optional enclosing form submit on an already
+/// resolved element.
+pub(crate) fn dispatch_enter_and_submit_on_element<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    el: v8::Local<'s, v8::Object>,
+) -> bool {
     let kd_prevented = dispatch_keyboard_event(scope, el, "keydown", "Enter", "Enter", 13);
     record_key_entry(scope, "Enter", 0);
     if !kd_prevented {
@@ -453,15 +535,25 @@ pub(crate) fn dispatch_enter_and_submit(
     record_key_entry(scope, "Enter", 1);
 
     if kd_prevented {
-        return Ok(false);
+        return false;
     }
     let tag = get_prop(scope, el, "tagName")
         .and_then(|v| to_rust_string(scope, v))
         .unwrap_or_default();
     if tag.eq_ignore_ascii_case("input") {
-        return Ok(submit_enclosing_form(scope, el, None));
+        return submit_enclosing_form(scope, el, None);
     }
-    Ok(false)
+    false
+}
+
+/// Dispatch trusted `Enter` keydown/keypress/keyup and submit enclosing `<form>`
+/// when applicable (respecting `preventDefault()`).
+pub(crate) fn dispatch_enter_and_submit(
+    scope: &mut v8::PinScope,
+    selector: &str,
+) -> Result<bool, ActionError> {
+    let el = query_selector(scope, selector)?;
+    Ok(dispatch_enter_and_submit_on_element(scope, el))
 }
 
 /// Read current scroll metrics for either the window (`selector: None`) or a

@@ -8,10 +8,12 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc, oneshot};
 
+use crate::host::manager::tab_worker_locator::TabLocatorCmd;
 use crate::host::manager::types::TabInfo;
 use crate::host::{HostError, PageSnapshot};
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
+use crate::page_extract::{ExtractResult, ExtractSpec};
 use crate::page_files::{SetInputFilesOptions, SetInputFilesResult};
 use crate::page_frames::{FrameInfo, FrameTarget};
 use crate::page_interact::{
@@ -90,6 +92,18 @@ pub(super) enum TabCmd {
         timeout: Option<Duration>,
         reply: oneshot::Sender<Result<String, HostError>>,
     },
+    EvaluateJson {
+        frame: Option<FrameTarget>,
+        js: String,
+        await_promise: bool,
+        timeout: Option<Duration>,
+        reply: oneshot::Sender<Result<serde_json::Value, HostError>>,
+    },
+    Extract {
+        spec: ExtractSpec,
+        reply: oneshot::Sender<Result<ExtractResult, HostError>>,
+    },
+    Locator(TabLocatorCmd),
     Click {
         opts: ClickOptions,
         reply: oneshot::Sender<Result<ClickResult, HostError>>,

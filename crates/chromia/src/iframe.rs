@@ -8,8 +8,18 @@ use crate::dom::node::{NodeData, NodeId};
 use crate::event_loop::BrowserEventLoop;
 use crate::js_runtime::BrowserJsRuntime;
 use crate::js_runtime::runtime::BrowserRuntimeOptions;
-use std::time::Duration;
+use crate::js_runtime::webidl::builder::delete_private;
+use crate::page_eval::{
+    InitialEvalJsonOutcome, PollPromiseJsonOutcome, poll_stashed_promise_json,
+    resolve_eval_timeout, run_initial_eval_json,
+};
+use crate::page_frames::DocUrlGuard;
+use crate::page_frames_eval::PENDING_FRAME_EVAL_PROMISE_KEY;
+use crate::page_spa::V8ActionGuard;
+use std::time::{Duration, Instant};
 use tracing;
+
+const CHILD_ASYNC_POLL_WATCHER_GRACE: Duration = Duration::from_millis(100);
 
 /// Info about an iframe found in the DOM.
 pub struct IframeInfo {
@@ -256,6 +266,151 @@ impl ChildIframe {
     /// Evaluate JS in the child's V8 context.
     pub fn evaluate(&mut self, js: &str) -> Result<String, deno_core::error::AnyError> {
         self.event_loop.execute_script(js)
+    }
+
+    /// Evaluate JS synchronously in the child's V8 context and serialize the
+    /// result natively via `v8::json::stringify` (zero JS wrapper strings).
+    pub fn evaluate_json(&mut self, js: &str) -> Result<serde_json::Value, String> {
+        let _url_guard = DocUrlGuard::push(&self.url);
+        match self.event_loop.runtime_mut().with_scope(|scope| {
+            let global = scope.get_current_context().global(scope);
+            run_initial_eval_json(scope, global, PENDING_FRAME_EVAL_PROMISE_KEY, js, false)
+        }) {
+            InitialEvalJsonOutcome::Settled(res) => res,
+            InitialEvalJsonOutcome::Terminated => Err("evaluate timed out".to_string()),
+            InitialEvalJsonOutcome::Pending => {
+                Err("unexpected pending Promise in synchronous evaluate_json".to_string())
+            }
+        }
+    }
+
+    /// Evaluate JS inside the child iframe's isolated V8 runtime with optional
+    /// Promise awaiting and timeout, serializing the result natively in C++
+    /// via `v8::json::stringify`.
+    pub async fn evaluate_json_with_options(
+        &mut self,
+        js: &str,
+        await_promise: bool,
+        timeout: Option<Duration>,
+    ) -> Result<serde_json::Value, String> {
+        let effective_timeout = resolve_eval_timeout(await_promise, timeout);
+        let url_guard = DocUrlGuard::push(&self.url);
+
+        let t0 = Instant::now();
+        let sync_guard = (!effective_timeout.is_zero()).then(|| {
+            V8ActionGuard::new(
+                self.event_loop.runtime_mut().isolate_handle(),
+                effective_timeout,
+            )
+        });
+
+        let initial = self.event_loop.runtime_mut().with_scope(|scope| {
+            let global = scope.get_current_context().global(scope);
+            run_initial_eval_json(
+                scope,
+                global,
+                PENDING_FRAME_EVAL_PROMISE_KEY,
+                js,
+                await_promise,
+            )
+        });
+
+        let _sync_fired = sync_guard.is_some_and(V8ActionGuard::finish);
+        self.event_loop.runtime_mut().cancel_terminate_execution();
+        drop(url_guard);
+
+        match initial {
+            InitialEvalJsonOutcome::Settled(res) => return res,
+            InitialEvalJsonOutcome::Terminated => {
+                return Err(format!(
+                    "frame evaluate timed out after {}ms",
+                    effective_timeout.as_millis()
+                ));
+            }
+            InitialEvalJsonOutcome::Pending => {}
+        }
+
+        let rem0 = effective_timeout.saturating_sub(t0.elapsed());
+        let mut async_guard = (!rem0.is_zero()).then(|| {
+            V8ActionGuard::new(
+                self.event_loop.runtime_mut().isolate_handle(),
+                rem0.saturating_add(CHILD_ASYNC_POLL_WATCHER_GRACE),
+            )
+        });
+        let mut settled: Option<Result<serde_json::Value, String>> = None;
+        let mut terminated = false;
+
+        loop {
+            let rem = effective_timeout.saturating_sub(t0.elapsed());
+            if rem.is_zero() || async_guard.as_ref().is_some_and(V8ActionGuard::was_fired) {
+                break;
+            }
+            let tick_t0 = Instant::now();
+            let step = Duration::from_millis(50).min(rem);
+            let _tick_url = DocUrlGuard::push(&self.url);
+            let _ = self.event_loop.run_until_idle(step).await;
+            drop(_tick_url);
+
+            match self.event_loop.runtime_mut().with_scope(|scope| {
+                poll_stashed_promise_json(scope, PENDING_FRAME_EVAL_PROMISE_KEY)
+            }) {
+                PollPromiseJsonOutcome::Fulfilled(val) => {
+                    settled = Some(Ok(val));
+                    break;
+                }
+                PollPromiseJsonOutcome::Failed(reason) => {
+                    settled = Some(Err(reason));
+                    break;
+                }
+                PollPromiseJsonOutcome::Terminated => {
+                    terminated = true;
+                    break;
+                }
+                PollPromiseJsonOutcome::Pending => {}
+            }
+
+            let tick_elapsed = tick_t0.elapsed();
+            let rem_after = effective_timeout.saturating_sub(t0.elapsed());
+            if tick_elapsed < Duration::from_millis(15) && !rem_after.is_zero() {
+                tokio::time::sleep(
+                    Duration::from_millis(15)
+                        .saturating_sub(tick_elapsed)
+                        .min(rem_after),
+                )
+                .await;
+            } else {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        let async_fired = async_guard.take().is_some_and(V8ActionGuard::finish);
+        self.event_loop.runtime_mut().cancel_terminate_execution();
+
+        let final_outcome = self.event_loop.runtime_mut().with_scope(|scope| {
+            let outcome = if let Some(res) = settled {
+                Some(res)
+            } else if terminated || async_fired {
+                None
+            } else {
+                match poll_stashed_promise_json(scope, PENDING_FRAME_EVAL_PROMISE_KEY) {
+                    PollPromiseJsonOutcome::Fulfilled(val) => Some(Ok(val)),
+                    PollPromiseJsonOutcome::Failed(reason) => Some(Err(reason)),
+                    PollPromiseJsonOutcome::Terminated | PollPromiseJsonOutcome::Pending => None,
+                }
+            };
+            let global = scope.get_current_context().global(scope);
+            delete_private(scope, global, PENDING_FRAME_EVAL_PROMISE_KEY);
+            outcome
+        });
+
+        match final_outcome {
+            Some(Ok(val)) => Ok(val),
+            Some(Err(reason)) => Err(reason),
+            None => Err(format!(
+                "frame evaluate timed out awaiting Promise after {}ms",
+                effective_timeout.as_millis()
+            )),
+        }
     }
 
     /// Query the child's DOM for text content of a selector match.

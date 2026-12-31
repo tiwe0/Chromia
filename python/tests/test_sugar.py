@@ -37,6 +37,11 @@ class _MockFrame:
     ) -> str:
         return self._page.evaluate(js, await_promise=await_promise, timeout_ms=timeout_ms)
 
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith(("locator_", "handle_")) or name in ("evaluate_json", "extract"):
+            return getattr(self._page, name)
+        raise AttributeError(name)
+
     def query_text(self, selector: str) -> Optional[str]:
         return f"frame:{selector}"
 
@@ -71,11 +76,14 @@ class _MockFrame:
 
 
 class _MockPage(_MockFrame):
-    def __init__(self, tab_id: str = "tab-1", eval_map: Optional[Dict[str, str]] = None) -> None:
+    def __init__(self, tab_id: str = "tab-1", eval_map: Optional[Dict[str, Any]] = None) -> None:
         self.url, self.title, self.html, self.text = "https://example.test/", "Example", "<html/>", "ok"
         self.verdict, self.is_challenge, self.tab_id = "pass", False, tab_id
         self.eval_calls: List[Tuple[str, bool, Optional[int]]] = []
-        self._eval_map: Dict[str, str] = dict(eval_map or {})
+        self.eval_json_calls: List[Tuple[str, bool, Optional[int]]] = []
+        self.extract_calls: List[Dict[str, Any]] = []
+        self.locator_calls: List[Tuple[str, Any, Any]] = []
+        self._eval_map: Dict[str, Any] = dict(eval_map or {})
         self.actions: List[Tuple[str, Any]] = []
 
     def evaluate(
@@ -84,8 +92,102 @@ class _MockPage(_MockFrame):
         self.eval_calls.append((js, await_promise, timeout_ms))
         for needle, result in self._eval_map.items():
             if needle in js:
-                return result
+                return str(result)
         raise AssertionError(f"unexpected evaluate payload: {js!r}")
+
+    def evaluate_json(
+        self, js: str, *, await_promise: bool = False, timeout_ms: Optional[int] = None
+    ) -> Any:
+        self.eval_json_calls.append((js, await_promise, timeout_ms))
+        if js in self._eval_map:
+            return self._eval_map[js]
+        raise AssertionError(f"unexpected evaluate_json payload: {js!r}")
+
+    def extract(self, spec: Dict[str, Any]) -> Dict[str, Any]:
+        self.extract_calls.append(copy.deepcopy(spec))
+        return {"items": [{"ok": True}], "matched_count": 1, "returned_count": 1, "truncated": False}
+
+    def locator_count(self, query: Any) -> int:
+        self.locator_calls.append(("count", query, None))
+        return 2
+
+    def locator_inspect(self, query: Any) -> Dict[str, Any]:
+        self.locator_calls.append(("inspect", query, None))
+        return {
+            "tag_name": "BUTTON", "text": "Go", "raw_text": "Go", "html": "Go",
+            "outer_html": "<button data-id='42'>Go</button>", "value": None,
+            "attributes": {"data-id": "42"}, "visible": True, "attached": True,
+            "enabled": True, "checked": None,
+            "bounding_box": {"x": 10.0, "y": 20.0, "width": 80.0, "height": 30.0},
+        }
+
+    def locator_text(self, query: Any) -> str:
+        self.locator_calls.append(("text", query, None))
+        return "Go"
+
+    def locator_get_attribute(self, query: Any, name: str) -> Optional[str]:
+        self.locator_calls.append(("attr", query, name))
+        return "42" if name == "data-id" else None
+
+    def locator_bounding_box(self, query: Any) -> Optional[Dict[str, float]]:
+        self.locator_calls.append(("bbox", query, None))
+        return {"x": 10.0, "y": 20.0, "width": 80.0, "height": 30.0}
+
+    def locator_is_visible(self, query: Any) -> bool:
+        self.locator_calls.append(("visible", query, None))
+        return True
+
+    def locator_scroll_into_view(self, query: Any) -> Dict[str, Any]:
+        self.locator_calls.append(("scroll", query, None))
+        return {"scrolled": True, "bounding_box": {"x": 10.0, "y": 20.0, "width": 80.0, "height": 30.0}}
+
+    def locator_click(self, query: Any, opts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        self.locator_calls.append(("click", query, opts))
+        return {"clicked": True, "selector": "mock", "x": 50.0, "y": 35.0, "tag_name": "BUTTON"}
+
+    def locator_hover(self, query: Any, opts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        self.locator_calls.append(("hover", query, opts))
+        return {"hovered": True, "selector": "mock", "x": 50.0, "y": 35.0, "tag_name": "BUTTON"}
+
+    def locator_type(self, query: Any, opts: Dict[str, Any]) -> Dict[str, Any]:
+        self.locator_calls.append(("type", query, opts))
+        return {"typed_chars": len(opts["text"]), "value_length": len(opts["text"]), "submitted": False}
+
+    def locator_press(self, query: Any, opts: Dict[str, Any]) -> Dict[str, Any]:
+        self.locator_calls.append(("press", query, opts))
+        return {"key": opts["key"], "code": opts["key"], "repeat": opts.get("repeat", 1)}
+
+    def locator_select_option(self, query: Any, opts: Dict[str, Any]) -> Dict[str, Any]:
+        self.locator_calls.append(("select", query, opts))
+        return {"selected_values": opts.get("values") or opts.get("labels") or ["opt"]}
+
+    def locator_wait_for(self, query: Any, opts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        self.locator_calls.append(("wait_for", query, opts))
+        return {"matched": True, "elapsed_ms": 1, "reason": "satisfied"}
+
+    def locator_resolve_handle(self, query: Any) -> Dict[str, Any]:
+        self.locator_calls.append(("resolve_handle", query, None))
+        return {"id": 7, "node_id": 11, "doc_epoch": 1, "frame": None}
+
+    def handle_is_valid(self, handle: Dict[str, Any]) -> bool:
+        self.locator_calls.append(("handle_valid", handle, None))
+        return True
+
+    def handle_inspect(self, handle: Dict[str, Any]) -> Dict[str, Any]:
+        self.locator_calls.append(("handle_inspect", handle, None))
+        return self.locator_inspect(handle)
+
+    def handle_scroll_into_view(self, handle: Dict[str, Any]) -> Dict[str, Any]:
+        self.locator_calls.append(("handle_scroll", handle, None))
+        return self.locator_scroll_into_view(handle)
+
+    def handle_click(self, handle: Dict[str, Any], opts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        self.locator_calls.append(("handle_click", handle, opts))
+        return self.locator_click(handle, opts)
+
+    def handle_hover(self, handle: Dict[str, Any], opts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        self.locator_calls.append(("handle_hover", handle, opts))
+        return self.locator_hover(handle, opts)
 
     def query_text(self, selector: str) -> Optional[str]:
         return f"text:{selector}"
@@ -249,6 +351,7 @@ def _make_mock_native_module() -> types.ModuleType:
     for name in (
         "NavigationTimeoutError", "EvaluateTimeoutError", "WaitTimeoutError",
         "ElementNotFoundError", "FrameNotFoundError", "TabNotFoundError",
+        "StrictModeError", "StaleElementError",
     ):
         setattr(mod, name, type(name, (_MockChromiaError,), {}))
     mod.Profile = type("Profile", (), {"chrome": staticmethod(lambda: object())})  # type: ignore[attr-defined]
@@ -288,6 +391,8 @@ class SugarTestCase(unittest.TestCase):
         expected = {
             "Browser", "Tab", "Page", "Frame", "FrameInfo", "FrameNotFoundError",
             "AsyncBrowser", "AsyncTab", "AsyncPage", "AsyncFrame",
+            "Locator", "AsyncLocator", "ElementHandle", "AsyncElementHandle",
+            "StrictModeError", "StaleElementError",
             "CaptureSession", "AsyncCaptureSession", "WsCaptureSession", "AsyncWsCaptureSession",
             "Profile", "Verdict",
         }
@@ -314,13 +419,12 @@ class SugarTestCase(unittest.TestCase):
     def test_eval_json_on_browser_page_tab_and_frame(self) -> None:
         raw_browser = _MockBrowser(
             _eval_map={
-                "OBJ_EXPR": '{"a": 1, "b": [true, null, "hi"]}',
-                "UNDEF_EXPR": "__CHROMIA_UNDEFINED__",
-                "LITERAL_SENTINEL": '"__CHROMIA_UNDEFINED__"',
-                "NULL_EXPR": "null",
-                "ASYNC_EXPR": "[10, 20, 30]",
-                "FRAME_EXPR": '{"in_frame": true}',
-                "BAD_JSON": "{not-valid-json",
+                "OBJ_EXPR": {"a": 1, "b": [True, None, "hi"]},
+                "UNDEF_EXPR": None,
+                "LITERAL_SENTINEL": "__CHROMIA_UNDEFINED__",
+                "NULL_EXPR": None,
+                "ASYNC_EXPR": [10, 20, 30],
+                "FRAME_EXPR": {"in_frame": True},
             }
         )
         browser = self.chromia.Browser._from_native(raw_browser)
@@ -328,6 +432,7 @@ class SugarTestCase(unittest.TestCase):
         tab = browser.new_tab("https://example.test/tab2")
         frame = page.frame(selector="iframe#child")
 
+        # Native V8 evaluate_json is called directly (no JS IIFE wrapper!).
         self.assertEqual(browser.eval_json("OBJ_EXPR"), {"a": 1, "b": [True, None, "hi"]})
         self.assertIsNone(page.eval_json("UNDEF_EXPR"))
         self.assertEqual(page.eval_json("LITERAL_SENTINEL"), "__CHROMIA_UNDEFINED__")
@@ -337,15 +442,77 @@ class SugarTestCase(unittest.TestCase):
             frame.eval_json("ASYNC_EXPR", await_promise=True, timeout_ms=4500), [10, 20, 30]
         )
 
-        js_sent, await_flag, timeout = raw_browser._page.eval_calls[-1]
-        self.assertTrue(js_sent.startswith("(async () =>"))
-        self.assertNotIn("globalThis", js_sent)
+        js_sent, await_flag, timeout = raw_browser._page.eval_json_calls[-1]
+        self.assertEqual(js_sent, "ASYNC_EXPR")
+        self.assertEqual(raw_browser._page.eval_calls, [])
         self.assertTrue(await_flag)
         self.assertEqual(timeout, 4500)
-        with self.assertRaises(json.JSONDecodeError):
-            page.eval_json("BAD_JSON")
         with self.assertRaises(ValueError):
             frame.eval_json("   ")
+
+        # Backwards-compat sugar helpers remain intact.
+        wrapped = self.sugar.wrap_eval_json_js("1 + 2", await_promise=True)
+        self.assertTrue(wrapped.startswith("(async () =>"))
+        self.assertNotIn("globalThis", wrapped)
+        self.assertIsNone(self.sugar.decode_eval_json_result("__CHROMIA_UNDEFINED__"))
+        self.assertEqual(self.sugar.decode_eval_json_result('{"x":1}'), {"x": 1})
+
+        # Fluent Locator + ElementHandle + extract smoke checks on mock target.
+        loc = page.locator(".card").filter(has_text="Pro", visible_only=True).last.locator("button").strict()
+        self.assertEqual(
+            loc.to_dict(),
+            {
+                "steps": [
+                    {"selector": ".card", "has_text": "Pro", "visible_only": True, "nth": -1},
+                    {"selector": "button"},
+                ],
+                "strict": True,
+            },
+        )
+        self.assertEqual(loc.count(), 2)
+        self.assertEqual(loc.text(), "Go")
+        self.assertEqual(loc.get_attribute("data-id"), "42")
+        self.assertTrue(loc.is_visible())
+        h = loc.element_handle()
+        self.assertIsInstance(h, self.chromia.ElementHandle)
+        self.assertEqual(h.id, 7)
+        self.assertTrue(h.is_valid())
+        self.assertEqual(h.get_attribute("DATA-ID"), "42")
+        self.assertEqual(h.get_attribute(" data-id "), "42")
+        self.assertEqual(h.click(button=" RIGHT ", humanize=False)["clicked"], True)
+        self.assertEqual(raw_browser._page.locator_calls[-1][2]["button"], "right")
+
+        # Round 1 P2 validation guards: bare str sequences, nth(None/bool),
+        # upfront attribute validation before handle_inspect, button validation.
+        with self.assertRaises(TypeError):
+            loc.select_option(values="us")  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            loc.select_option(labels="Option")  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            loc.select_option(indices="01")  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            loc.press("a", modifiers="ctrl")  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            loc.nth(None)  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            loc.nth(True)
+        with self.assertRaises(ValueError):
+            loc.click(button="sideways")
+        with self.assertRaises(TypeError):
+            loc.click(button=1)  # type: ignore[arg-type]
+        calls_before = len(raw_browser._page.locator_calls)
+        with self.assertRaises(ValueError):
+            h.get_attribute("   ")
+        self.assertEqual(len(raw_browser._page.locator_calls), calls_before)
+
+        self.assertEqual(
+            page.extract(fields={"title": {"selector": "h1"}}, base_selector=".card", limit=5)["returned_count"],
+            1,
+        )
+        self.assertEqual(
+            raw_browser._page.extract_calls[-1],
+            {"base_selector": ".card", "offset": 0, "limit": 5, "fields": {"title": {"selector": "h1"}}},
+        )
 
     def test_url_pattern_normalization(self) -> None:
         norm = self.sugar.normalize_url_pattern
@@ -432,9 +599,9 @@ class SugarTestCase(unittest.TestCase):
             async with self.chromia.AsyncBrowser() as browser:
                 browser._native._page._eval_map.update(
                     {
-                        "USER_DATA": '{"user":"ada"}',
-                        "NONE_VAL": "__CHROMIA_UNDEFINED__",
-                        "ASYNC_FRAME": '{"ok":1}',
+                        "USER_DATA": {"user": "ada"},
+                        "NONE_VAL": None,
+                        "ASYNC_FRAME": {"ok": 1},
                     }
                 )
                 self.assertEqual(await browser.eval_json("USER_DATA", await_promise=True), {"user": "ada"})
@@ -443,6 +610,16 @@ class SugarTestCase(unittest.TestCase):
                 af = await page.frame(name="child")
                 self.assertIsInstance(af, self.chromia.AsyncFrame)
                 self.assertEqual(await af.eval_json("ASYNC_FRAME"), {"ok": 1})
+                aloc = af.locator(".item").first
+                self.assertIsInstance(aloc, self.chromia.AsyncLocator)
+                self.assertEqual(await aloc.count(), 2)
+                ah = await aloc.element_handle()
+                self.assertIsInstance(ah, self.chromia.AsyncElementHandle)
+                self.assertEqual(await ah.text(), "Go")
+                self.assertEqual(
+                    (await af.extract({"fields": {"t": {"selector": "h1"}}}))["returned_count"],
+                    1,
+                )
 
                 async with browser.capture("*/graphql*", methods=["POST"]) as cap:
                     browser._native.push_exchange(
@@ -555,7 +732,9 @@ class SugarTestCase(unittest.TestCase):
         classes = (
             self.chromia.Browser, self.chromia.Tab, self.chromia.Page, self.chromia.Frame,
             self.chromia.AsyncBrowser, self.chromia.AsyncTab, self.chromia.AsyncPage,
-            self.chromia.AsyncFrame, self.chromia.CaptureSession, self.chromia.AsyncCaptureSession,
+            self.chromia.AsyncFrame, self.chromia.Locator, self.chromia.AsyncLocator,
+            self.chromia.ElementHandle, self.chromia.AsyncElementHandle,
+            self.chromia.CaptureSession, self.chromia.AsyncCaptureSession,
             self.chromia.WsCaptureSession, self.chromia.AsyncWsCaptureSession,
         )
         for cls in classes:

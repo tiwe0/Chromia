@@ -1,6 +1,6 @@
 //! Typed Python exception hierarchy and credential-redacted `HostError` mapping.
 
-use chromia::host::HostError;
+use chromia::host::{ExtractError, FrameError, HostError, LocatorError};
 use chromia::profile_store::ProfileStoreError;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -48,6 +48,18 @@ create_exception!(
     ChromiaError,
     "Raised when a target iframe cannot be found on the page."
 );
+create_exception!(
+    chromia._native,
+    StrictModeError,
+    ChromiaError,
+    "Raised when a strict-mode locator matches more than one element."
+);
+create_exception!(
+    chromia._native,
+    StaleElementError,
+    ChromiaError,
+    "Raised when an ElementHandle no longer refers to its original live DOM element."
+);
 
 /// Register all typed Chromia exception classes onto `_native`.
 pub(crate) fn register_exceptions(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -67,6 +79,8 @@ pub(crate) fn register_exceptions(py: Python<'_>, m: &Bound<'_, PyModule>) -> Py
     )?;
     m.add("TabNotFoundError", py.get_type::<TabNotFoundError>())?;
     m.add("FrameNotFoundError", py.get_type::<FrameNotFoundError>())?;
+    m.add("StrictModeError", py.get_type::<StrictModeError>())?;
+    m.add("StaleElementError", py.get_type::<StaleElementError>())?;
     Ok(())
 }
 
@@ -94,7 +108,55 @@ pub(crate) fn host_err_to_py(err: HostError) -> PyErr {
         HostError::Cancelled => ChromiaError::new_err(
             "operation cancelled because the browser was closed or the request was aborted",
         ),
+        HostError::Locator(err) => locator_err_to_py(err),
+        HostError::Extract(err) => extract_err_to_py(err),
         other => ChromiaError::new_err(redact_proxy_urls_in_text(&other.to_string())),
+    }
+}
+
+fn frame_err_to_py(err: FrameError) -> PyErr {
+    match err {
+        FrameError::InvalidTarget(msg) | FrameError::InvalidOptions(msg) => {
+            PyValueError::new_err(redact_proxy_urls_in_text(&msg))
+        }
+        other => host_err_to_py(HostError::from(other)),
+    }
+}
+
+fn locator_err_to_py(err: LocatorError) -> PyErr {
+    match err {
+        LocatorError::InvalidQuery(msg) | LocatorError::InvalidOptions(msg) => {
+            PyValueError::new_err(redact_proxy_urls_in_text(&msg))
+        }
+        LocatorError::NotFound(msg) => {
+            ElementNotFoundError::new_err(redact_proxy_urls_in_text(&msg))
+        }
+        err @ LocatorError::StrictModeViolation { .. } => {
+            StrictModeError::new_err(redact_proxy_urls_in_text(&err.to_string()))
+        }
+        LocatorError::StaleElement(msg) => {
+            StaleElementError::new_err(redact_proxy_urls_in_text(&msg))
+        }
+        LocatorError::WaitTimeout(msg) => {
+            WaitTimeoutError::new_err(redact_proxy_urls_in_text(&msg))
+        }
+        LocatorError::Frame(frame_err) => frame_err_to_py(frame_err),
+        LocatorError::Engine(msg) => ChromiaError::new_err(redact_proxy_urls_in_text(&msg)),
+    }
+}
+
+fn extract_err_to_py(err: ExtractError) -> PyErr {
+    match err {
+        ExtractError::InvalidSelector(msg)
+        | ExtractError::InvalidSpec(msg)
+        | ExtractError::LimitExceeded(msg) => {
+            PyValueError::new_err(redact_proxy_urls_in_text(&msg))
+        }
+        err @ ExtractError::MissingAttribute { .. } => {
+            PyValueError::new_err(redact_proxy_urls_in_text(&err.to_string()))
+        }
+        ExtractError::Frame(frame_err) => frame_err_to_py(frame_err),
+        ExtractError::Engine(msg) => ChromiaError::new_err(redact_proxy_urls_in_text(&msg)),
     }
 }
 

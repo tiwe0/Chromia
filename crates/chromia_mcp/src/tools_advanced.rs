@@ -319,7 +319,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(names.len(), 11, "expected 11 tools, got {names:?}");
+        assert_eq!(names.len(), 16, "expected 16 tools, got {names:?}");
         for req in ["list_frames", "hover", "press", "select_option"] {
             assert!(names.contains(&req), "missing '{req}' in {names:?}");
         }

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://chromia.dev/schemas/ws-rpc-v1.schema.json",
   "title": "Chromia WebSocket JSON-RPC Protocol",
-  "description": "Formal wire schema for chromia-server WebSocket endpoints (`/ws` multiplexed and `/ws/instances/{id}` instance-scoped) covering multi-tab lifecycle, humanized interactions, HTTP/WebSocket capture, base64 file uploads, downloads, and unified iframe targeting. Auth accepts `Authorization: Bearer <token>` or `?token=<percent-encoded-token>`. Shared parameter definitions live in `docs/api/ws-schema-defs.json`.",
+  "description": "Formal wire schema for chromia-server WebSocket endpoints (`/ws` multiplexed and `/ws/instances/{id}` instance-scoped) covering multi-tab lifecycle, native evaluate_json/extract/locator/handle RPCs, humanized interactions, HTTP/WebSocket capture, base64 file uploads, downloads, and unified iframe targeting. Auth accepts `Authorization: Bearer <token>` or `?token=<percent-encoded-token>`. Shared parameter definitions live in `docs/api/ws-schema-defs.json` and `docs/api/ws-schema-locator.json`.",
   "x-protocol": {
     "version": "0.2.2",
     "license": "LicenseRef-MITNC-1.1",
@@ -122,7 +122,24 @@
         { "$ref": "#/$defs/ReqDownloadsClear" },
         { "$ref": "#/$defs/ReqDownloadsWait" },
         { "$ref": "#/$defs/ReqDebugDiagnostics" },
-        { "$ref": "#/$defs/ReqTabDiagnostics" }
+        { "$ref": "#/$defs/ReqTabDiagnostics" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqEvaluateJson" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqExtract" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqLocatorCount" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqLocatorInspect" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqLocatorScrollIntoView" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqLocatorClick" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqLocatorHover" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqLocatorType" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqLocatorPress" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqLocatorSelectOption" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqLocatorWaitFor" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqLocatorResolveHandle" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqHandleIsValid" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqHandleInspect" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqHandleScrollIntoView" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqHandleClick" },
+        { "$ref": "./ws-schema-locator.json#/$defs/ReqHandleHover" }
       ]
     },
 

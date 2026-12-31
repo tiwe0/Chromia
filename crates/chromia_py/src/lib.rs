@@ -1,10 +1,11 @@
 //! Python bindings for Chromia (PyO3, `abi3-py38`).
 //!
-//! Exposes `Profile`, `Browser`, `Tab`, `TabInfo`, `Page`, and typed Chromia
-//! exceptions (`ChromiaError`, `NavigationTimeoutError`, `EvaluateTimeoutError`,
-//! `WaitTimeoutError`, `ElementNotFoundError`, `TabNotFoundError`) under
-//! `chromia._native`. Every blocking/async engine call releases the Python GIL
-//! via `py.detach(...)`.
+//! Exposes `Profile`, `Browser`, `Tab`, `TabInfo`, `Page`, `Frame`, `FrameInfo`,
+//! and typed Chromia exceptions (`ChromiaError`, `NavigationTimeoutError`,
+//! `EvaluateTimeoutError`, `WaitTimeoutError`, `ElementNotFoundError`,
+//! `TabNotFoundError`, `FrameNotFoundError`, `StrictModeError`,
+//! `StaleElementError`) under `chromia._native`. Every blocking/async engine
+//! call releases the Python GIL via `py.detach(...)`.
 
 mod browser;
 mod browser_files;
@@ -13,6 +14,8 @@ mod browser_network;
 mod convert;
 mod errors;
 mod frame;
+mod locator;
+mod locator_pymethods;
 mod page;
 mod profile;
 mod runtime;

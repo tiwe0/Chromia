@@ -39,7 +39,7 @@ use crate::tab::NativeTab;
 /// requests, and per-instance immutable subresource caching.
 #[napi]
 pub struct NativeBrowser {
-    session: Arc<BrowserSession>,
+    pub(crate) session: Arc<BrowserSession>,
 }
 
 #[napi]

@@ -9,6 +9,8 @@ use crate::browser_files::exec_tab_set_input_files;
 use crate::convert::{build_spa_wait, parse_timeout_ms, serialize_to_py};
 use crate::errors::host_err_to_py;
 use crate::frame::{Frame, FrameInfo, build_frame_target, exec_list_frames};
+use crate::locator::LocatorCtx;
+use crate::locator_pymethods::impl_pymethods_with_locator;
 use crate::page::Page;
 use crate::runtime::{
     BrowserSession, exec_tab_click, exec_tab_evaluate, exec_tab_hover, exec_tab_navigate,
@@ -97,8 +99,17 @@ pub(crate) struct Tab {
     pub(crate) tab_id: String,
 }
 
-#[pymethods]
 impl Tab {
+    fn locator_ctx(&self) -> LocatorCtx<'_> {
+        LocatorCtx {
+            session: &self.session,
+            tab_id: Some(&self.tab_id),
+            frame: None,
+        }
+    }
+}
+
+impl_pymethods_with_locator!(Tab {
     #[getter]
     fn tab_id(&self) -> &str {
         &self.tab_id
@@ -456,4 +467,4 @@ impl Tab {
     fn __repr__(&self) -> String {
         format!("Tab(tab_id={:?})", self.tab_id)
     }
-}
+});

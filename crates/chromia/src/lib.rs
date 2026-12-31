@@ -30,14 +30,17 @@ mod page;
 #[cfg(feature = "debug")]
 pub mod page_diagnostics;
 pub mod page_eval;
+pub mod page_extract;
 pub mod page_files;
 pub mod page_frames;
 mod page_frames_actions;
 mod page_frames_advanced;
 mod page_frames_eval;
+mod page_frames_locator;
 mod page_frames_tree;
 pub mod page_interact;
 pub mod page_interact_advanced;
+pub mod page_locator;
 mod page_persistence;
 pub mod page_spa;
 mod page_verdict;
@@ -77,6 +80,10 @@ pub use page_diagnostics::{
     ViewportDiagnostics,
 };
 pub use page_eval::{DEFAULT_EVAL_TIMEOUT, is_eval_timeout_error};
+pub use page_extract::{
+    ExtractError, ExtractField, ExtractFieldKind, ExtractResult, ExtractSpec, MAX_EXTRACT_DEPTH,
+    MAX_EXTRACT_FIELDS, MAX_EXTRACT_ITEMS,
+};
 pub use page_files::{
     DecodedInputFile, InputFilePayload, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_FILES,
     MAX_UPLOAD_TOTAL_BYTES, SetInputFilesOptions, SetInputFilesResult, infer_mime_from_filename,
@@ -88,6 +95,12 @@ pub use page_interact::{
     InteractError, KeyModifier, MAX_INTERACT_TIMEOUT_MS, MAX_PRESS_REPEAT, MAX_TYPE_TEXT_LEN,
     MouseButton, PressOptions, PressResult, ScrollOptions, ScrollResult, SelectOptionOptions,
     SelectOptionResult, TypeOptions, TypeResult, WaitForOptions, WaitForResult,
+};
+pub use page_locator::{
+    BoundingBox, ElementHandle, ElementInfo, LocatorClickOptions, LocatorError,
+    LocatorHoverOptions, LocatorPressOptions, LocatorQuery, LocatorSelectOptions, LocatorStep,
+    LocatorTypeOptions, LocatorWaitOptions, LocatorWaitState, MAX_LOCATOR_STEPS,
+    ScrollIntoViewResult,
 };
 pub use page_spa::SpaWaitOptions;
 pub use parallel::{NavigateResult, ParallelPager};

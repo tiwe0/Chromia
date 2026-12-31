@@ -1,0 +1,385 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chromia.dev/schemas/ws-rpc-v1-locator.schema.json",
+  "title": "Chromia WebSocket JSON-RPC Native evaluate_json, extract, Locator & ElementHandle Methods",
+  "$defs": {
+    "OptionalTabTargetParams": {
+      "allOf": [
+        { "$ref": "./ws-schema-defs.json#/$defs/InstanceTargetParams" },
+        {
+          "type": "object",
+          "properties": {
+            "tab_id": { "type": ["string", "null"], "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "LocatorStep": {
+      "type": "object",
+      "required": ["selector"],
+      "properties": {
+        "selector": { "type": "string", "minLength": 1 },
+        "nth": { "type": ["integer", "null"] },
+        "has_text": { "type": ["string", "null"] },
+        "visible_only": { "type": "boolean", "default": false }
+      }
+    },
+    "LocatorQuery": {
+      "type": "object",
+      "properties": {
+        "steps": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/$defs/LocatorStep" } },
+        "selector": { "type": ["string", "null"], "minLength": 1 },
+        "nth": { "type": ["integer", "null"] },
+        "has_text": { "type": ["string", "null"] },
+        "visible_only": { "type": "boolean", "default": false },
+        "strict": { "type": "boolean", "default": false },
+        "frame": { "anyOf": [{ "$ref": "./ws-schema-defs.json#/$defs/FrameTarget" }, { "type": "null" }] }
+      }
+    },
+    "ElementHandle": {
+      "type": "object",
+      "required": ["id", "node_id", "doc_epoch"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "node_id": { "type": "integer", "minimum": 0 },
+        "doc_epoch": { "type": "integer", "minimum": 0 },
+        "frame": { "anyOf": [{ "$ref": "./ws-schema-defs.json#/$defs/FrameTarget" }, { "type": "null" }] }
+      }
+    },
+    "ExtractField": {
+      "type": "object",
+      "properties": {
+        "selector": { "type": ["string", "null"] },
+        "kind": {
+          "type": "string",
+          "enum": ["text", "raw_text", "html", "outer_html", "attr", "attrs", "value", "exists", "count", "visible", "bounding_box", "nested", "list"],
+          "default": "text"
+        },
+        "attribute": { "type": ["string", "null"] },
+        "all": { "type": "boolean", "default": false },
+        "limit": { "type": ["integer", "null"], "minimum": 0, "maximum": 10000 },
+        "fields": { "anyOf": [{ "type": "object", "additionalProperties": { "$ref": "#/$defs/ExtractField" } }, { "type": "null" }] }
+      }
+    },
+    "ExtractSpec": {
+      "type": "object",
+      "required": ["fields"],
+      "properties": {
+        "base_selector": { "type": ["string", "null"] },
+        "offset": { "type": "integer", "minimum": 0, "default": 0 },
+        "limit": { "type": ["integer", "null"], "minimum": 0, "maximum": 10000 },
+        "frame": { "anyOf": [{ "$ref": "./ws-schema-defs.json#/$defs/FrameTarget" }, { "type": "null" }] },
+        "fields": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/ExtractField" } }
+      }
+    },
+    "EvaluateJsonParams": {
+      "allOf": [
+        { "$ref": "#/$defs/OptionalTabTargetParams" },
+        {
+          "type": "object",
+          "anyOf": [{ "required": ["script"] }, { "required": ["expression"] }],
+          "properties": {
+            "script": { "type": "string" },
+            "expression": { "type": "string" },
+            "await_promise": { "type": "boolean", "default": false },
+            "awaitPromise": { "type": "boolean", "default": false },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 },
+            "frame": { "anyOf": [{ "$ref": "./ws-schema-defs.json#/$defs/FrameTarget" }, { "type": "null" }] }
+          }
+        }
+      ]
+    },
+    "ExtractParams": {
+      "allOf": [
+        { "$ref": "#/$defs/OptionalTabTargetParams" },
+        {
+          "type": "object",
+          "anyOf": [{ "required": ["spec"] }, { "required": ["fields"] }],
+          "properties": {
+            "spec": { "$ref": "#/$defs/ExtractSpec" },
+            "base_selector": { "type": ["string", "null"] },
+            "offset": { "type": "integer", "minimum": 0, "default": 0 },
+            "limit": { "type": ["integer", "null"], "minimum": 0, "maximum": 10000 },
+            "frame": { "anyOf": [{ "$ref": "./ws-schema-defs.json#/$defs/FrameTarget" }, { "type": "null" }] },
+            "fields": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/ExtractField" } }
+          }
+        }
+      ]
+    },
+    "LocatorQueryParams": {
+      "allOf": [
+        { "$ref": "#/$defs/OptionalTabTargetParams" },
+        {
+          "type": "object",
+          "properties": {
+            "query": { "$ref": "#/$defs/LocatorQuery" },
+            "steps": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/$defs/LocatorStep" } },
+            "selector": { "type": ["string", "null"], "minLength": 1 },
+            "nth": { "type": ["integer", "null"] },
+            "has_text": { "type": ["string", "null"] },
+            "visible_only": { "type": "boolean", "default": false },
+            "strict": { "type": "boolean", "default": false },
+            "frame": { "anyOf": [{ "$ref": "./ws-schema-defs.json#/$defs/FrameTarget" }, { "type": "null" }] }
+          }
+        }
+      ]
+    },
+    "LocatorClickParams": {
+      "allOf": [
+        { "$ref": "#/$defs/OptionalTabTargetParams" },
+        {
+          "type": "object",
+          "required": ["query"],
+          "properties": {
+            "query": { "$ref": "#/$defs/LocatorQuery" },
+            "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
+            "click_count": { "type": "integer", "minimum": 1, "maximum": 3, "default": 1 },
+            "humanize": { "type": "boolean", "default": true },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 }
+          }
+        }
+      ]
+    },
+    "LocatorHoverParams": {
+      "allOf": [
+        { "$ref": "#/$defs/OptionalTabTargetParams" },
+        {
+          "type": "object",
+          "required": ["query"],
+          "properties": {
+            "query": { "$ref": "#/$defs/LocatorQuery" },
+            "humanize": { "type": "boolean", "default": true },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 }
+          }
+        }
+      ]
+    },
+    "LocatorTypeParams": {
+      "allOf": [
+        { "$ref": "#/$defs/OptionalTabTargetParams" },
+        {
+          "type": "object",
+          "required": ["query", "text"],
+          "properties": {
+            "query": { "$ref": "#/$defs/LocatorQuery" },
+            "text": { "type": "string", "maxLength": 65536 },
+            "clear": { "type": "boolean", "default": false },
+            "press_enter": { "type": "boolean", "default": false },
+            "humanize": { "type": "boolean", "default": true },
+            "wpm": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 }
+          }
+        }
+      ]
+    },
+    "LocatorPressParams": {
+      "allOf": [
+        { "$ref": "#/$defs/OptionalTabTargetParams" },
+        {
+          "type": "object",
+          "required": ["query", "key"],
+          "properties": {
+            "query": { "$ref": "#/$defs/LocatorQuery" },
+            "key": { "type": "string", "minLength": 1 },
+            "modifiers": { "type": "array", "items": { "$ref": "./ws-schema-defs.json#/$defs/KeyModifier" } },
+            "repeat": { "type": "integer", "minimum": 1, "maximum": 20, "default": 1 },
+            "humanize": { "type": "boolean", "default": true },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 }
+          }
+        }
+      ]
+    },
+    "LocatorSelectOptionParams": {
+      "allOf": [
+        { "$ref": "#/$defs/OptionalTabTargetParams" },
+        {
+          "type": "object",
+          "required": ["query"],
+          "properties": {
+            "query": { "$ref": "#/$defs/LocatorQuery" },
+            "value": { "type": ["string", "null"] },
+            "label": { "type": ["string", "null"] },
+            "index": { "type": ["integer", "null"], "minimum": 0 },
+            "values": { "type": "array", "items": { "type": "string" } },
+            "labels": { "type": "array", "items": { "type": "string" } },
+            "indices": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+            "humanize": { "type": ["boolean", "null"] },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 }
+          }
+        }
+      ]
+    },
+    "LocatorWaitForParams": {
+      "allOf": [
+        { "$ref": "#/$defs/OptionalTabTargetParams" },
+        {
+          "type": "object",
+          "required": ["query"],
+          "properties": {
+            "query": { "$ref": "#/$defs/LocatorQuery" },
+            "state": { "type": "string", "enum": ["attached", "detached", "visible", "hidden"], "default": "attached" },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 }
+          }
+        }
+      ]
+    },
+    "HandleParams": {
+      "allOf": [
+        { "$ref": "#/$defs/OptionalTabTargetParams" },
+        {
+          "type": "object",
+          "required": ["handle"],
+          "properties": {
+            "handle": { "$ref": "#/$defs/ElementHandle" }
+          }
+        }
+      ]
+    },
+    "HandleClickParams": {
+      "allOf": [
+        { "$ref": "#/$defs/HandleParams" },
+        {
+          "type": "object",
+          "properties": {
+            "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
+            "click_count": { "type": "integer", "minimum": 1, "maximum": 3, "default": 1 },
+            "humanize": { "type": "boolean", "default": true },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 }
+          }
+        }
+      ]
+    },
+    "HandleHoverParams": {
+      "allOf": [
+        { "$ref": "#/$defs/HandleParams" },
+        {
+          "type": "object",
+          "properties": {
+            "humanize": { "type": "boolean", "default": true },
+            "timeout_ms": { "type": ["integer", "null"], "minimum": 1, "maximum": 120000 }
+          }
+        }
+      ]
+    },
+
+    "ReqEvaluateJson": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "evaluate_json" }, "params": { "$ref": "#/$defs/EvaluateJsonParams" } },
+      "x-result-schema": "openapi-schemas-locator.yaml#/components/schemas/EvaluateJsonResponse"
+    },
+    "ReqExtract": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "extract" }, "params": { "$ref": "#/$defs/ExtractParams" } },
+      "x-result-schema": "openapi-schemas-locator.yaml#/components/schemas/ExtractResult"
+    },
+    "ReqLocatorCount": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "locator_count" }, "params": { "$ref": "#/$defs/LocatorQueryParams" } },
+      "x-result-schema": "openapi-schemas-locator.yaml#/components/schemas/LocatorCountResponse"
+    },
+    "ReqLocatorInspect": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "locator_inspect" }, "params": { "$ref": "#/$defs/LocatorQueryParams" } },
+      "x-result-schema": "openapi-schemas-locator.yaml#/components/schemas/ElementInfo"
+    },
+    "ReqLocatorScrollIntoView": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "locator_scroll_into_view" }, "params": { "$ref": "#/$defs/LocatorQueryParams" } },
+      "x-result-schema": "openapi-schemas-locator.yaml#/components/schemas/ScrollIntoViewResult"
+    },
+    "ReqLocatorClick": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "locator_click" }, "params": { "$ref": "#/$defs/LocatorClickParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/ClickResult"
+    },
+    "ReqLocatorHover": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "locator_hover" }, "params": { "$ref": "#/$defs/LocatorHoverParams" } },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/HoverResult"
+    },
+    "ReqLocatorType": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "locator_type" }, "params": { "$ref": "#/$defs/LocatorTypeParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/TypeResult"
+    },
+    "ReqLocatorPress": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "locator_press" }, "params": { "$ref": "#/$defs/LocatorPressParams" } },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/PressResult"
+    },
+    "ReqLocatorSelectOption": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "locator_select_option" }, "params": { "$ref": "#/$defs/LocatorSelectOptionParams" } },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/SelectOptionResult"
+    },
+    "ReqLocatorWaitFor": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "locator_wait_for" }, "params": { "$ref": "#/$defs/LocatorWaitForParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/WaitForResult"
+    },
+    "ReqLocatorResolveHandle": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "locator_resolve_handle" }, "params": { "$ref": "#/$defs/LocatorQueryParams" } },
+      "x-result-schema": "openapi-schemas-locator.yaml#/components/schemas/ElementHandle"
+    },
+    "ReqHandleIsValid": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "handle_is_valid" }, "params": { "$ref": "#/$defs/HandleParams" } },
+      "x-result-schema": "openapi-schemas-locator.yaml#/components/schemas/HandleValidResponse"
+    },
+    "ReqHandleInspect": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "handle_inspect" }, "params": { "$ref": "#/$defs/HandleParams" } },
+      "x-result-schema": "openapi-schemas-locator.yaml#/components/schemas/ElementInfo"
+    },
+    "ReqHandleScrollIntoView": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "handle_scroll_into_view" }, "params": { "$ref": "#/$defs/HandleParams" } },
+      "x-result-schema": "openapi-schemas-locator.yaml#/components/schemas/ScrollIntoViewResult"
+    },
+    "ReqHandleClick": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "handle_click" }, "params": { "$ref": "#/$defs/HandleClickParams" } },
+      "x-result-schema": "openapi-schemas.yaml#/components/schemas/ClickResult"
+    },
+    "ReqHandleHover": {
+      "type": "object",
+      "required": ["method", "params"],
+      "additionalProperties": false,
+      "properties": { "id": { "$ref": "./ws-schema.json#/$defs/RequestId" }, "method": { "const": "handle_hover" }, "params": { "$ref": "#/$defs/HandleHoverParams" } },
+      "x-result-schema": "openapi-schemas-extended.yaml#/components/schemas/HoverResult"
+    }
+  }
+}

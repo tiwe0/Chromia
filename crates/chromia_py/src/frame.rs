@@ -18,6 +18,8 @@ use crate::convert::{
     parse_input_files, parse_mouse_button, parse_timeout_ms, resolve_input_files, serialize_to_py,
 };
 use crate::errors::host_err_to_py;
+use crate::locator::LocatorCtx;
+use crate::locator_pymethods::impl_pymethods_with_locator;
 use crate::runtime::{
     BrowserSession, build_select_option_options, parse_key_modifiers, parse_press_repeat, tokio_rt,
     validate_press_key,
@@ -151,8 +153,17 @@ pub(crate) struct Frame {
     pub(crate) target: FrameTarget,
 }
 
-#[pymethods]
 impl Frame {
+    fn locator_ctx(&self) -> LocatorCtx<'_> {
+        LocatorCtx {
+            session: &self.session,
+            tab_id: self.tab_id.as_deref(),
+            frame: Some(&self.target),
+        }
+    }
+}
+
+impl_pymethods_with_locator!(Frame {
     /// Evaluate JavaScript inside this targeted iframe.
     #[pyo3(signature = (js, *, await_promise=false, timeout_ms=None))]
     fn evaluate(
@@ -501,4 +512,4 @@ impl Frame {
     fn __repr__(&self) -> String {
         format!("Frame(tab_id={:?}, target={:?})", self.tab_id, self.target)
     }
-}
+});

@@ -43,6 +43,8 @@
     "index.cjs",
     "index.mjs",
     "index.d.ts",
+    "locator.cjs",
+    "locator.d.ts",
     "native.cjs",
     "sugar.cjs",
     "LICENSE",

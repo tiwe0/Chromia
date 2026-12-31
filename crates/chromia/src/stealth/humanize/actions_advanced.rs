@@ -243,14 +243,14 @@ pub(super) fn apply_hover_transition<'s>(
     }
 }
 
-/// Complete hover dispatch on `selector` after any humanized trajectory completes.
-pub(crate) fn dispatch_hover_sequence(
-    scope: &mut v8::PinScope,
-    selector: &str,
+/// Complete hover dispatch on an already-resolved `el` after any humanized
+/// trajectory completes.
+pub(crate) fn dispatch_hover_sequence_on_element<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    el: v8::Local<'s, v8::Object>,
     x: f64,
     y: f64,
-) -> Result<String, ActionError> {
-    let el = query_selector(scope, selector)?;
+) -> String {
     let tag_name = get_prop(scope, el, "tagName")
         .and_then(|v| to_rust_string(scope, v))
         .unwrap_or_default();
@@ -261,7 +261,68 @@ pub(crate) fn dispatch_hover_sequence(
     let t_now = elapsed_rel_ms(scope);
     record_mouse_entry(scope, cx, cy, t_now, 0, 0);
     sync_last_pos(scope, x, y);
-    Ok(tag_name)
+    tag_name
+}
+
+/// Complete hover dispatch on `selector` after any humanized trajectory completes.
+pub(crate) fn dispatch_hover_sequence(
+    scope: &mut v8::PinScope,
+    selector: &str,
+    x: f64,
+    y: f64,
+) -> Result<String, ActionError> {
+    let el = query_selector(scope, selector)?;
+    Ok(dispatch_hover_sequence_on_element(scope, el, x, y))
+}
+
+/// Focus an already-resolved element for a keyboard shortcut press, returning
+/// its `tagName`.
+pub(crate) fn prepare_press_target_on_element(
+    scope: &mut v8::PinScope,
+    el: v8::Local<v8::Object>,
+) -> String {
+    let yes = v8::Boolean::new(scope, true);
+    crate::js_runtime::webidl::builder::set_private(
+        scope,
+        el,
+        super::PRIV_ELEMENT_TYPED,
+        yes.into(),
+    );
+    super::actions_dom::call_method_noargs(scope, el, "focus");
+    get_prop(scope, el, "tagName")
+        .and_then(|v| to_rust_string(scope, v))
+        .unwrap_or_default()
+}
+
+/// Execute closure `f` with `el` temporarily pinned as `active_element` when
+/// `el` is not natively focusable (so `actions_keys` dispatches directly on `el`
+/// without mutating focus on focusable controls or clobbering `Tab` transitions).
+pub(crate) fn with_press_target_active<R>(
+    scope: &mut v8::PinScope,
+    el: v8::Local<v8::Object>,
+    preserve_new_active: bool,
+    f: impl FnOnce(&mut v8::PinScope) -> R,
+) -> R {
+    let already_active = super::actions_dom::is_active_element(scope, el);
+    let el_id = try_node_id(scope, el.into());
+    if already_active || el_id.is_none() {
+        return f(scope);
+    }
+    let prev = scope
+        .get_slot_mut::<crate::js_runtime::webidl::dom::DomWrapperCache>()
+        .map(|c| {
+            let old = c.active_element;
+            c.active_element = el_id;
+            old
+        });
+    let res = f(scope);
+    if !preserve_new_active
+        && let Some(old) = prev
+        && let Some(c) = scope.get_slot_mut::<crate::js_runtime::webidl::dom::DomWrapperCache>()
+    {
+        c.active_element = old;
+    }
+    res
 }
 
 fn is_option_effectively_disabled(scope: &mut v8::PinScope, opt: v8::Local<v8::Object>) -> bool {
@@ -281,27 +342,27 @@ fn is_option_effectively_disabled(scope: &mut v8::PinScope, opt: v8::Local<v8::O
     false
 }
 
-/// Select one or more `<option>` elements inside a `<select>` matching `opts`,
-/// updating native `.selected` / `.selectedIndex` / `.value` (React controlled
-/// `<select>` compatible) and firing trusted `input` + `change` events.
-pub(crate) fn dispatch_select_option(
+/// Select one or more `<option>` elements inside an already-resolved `<select>`
+/// `el`, updating native `.selected` / `.selectedIndex` / `.value` and firing
+/// trusted `input` + `change` events.
+pub(crate) fn dispatch_select_option_on_element(
     scope: &mut v8::PinScope,
-    selector: &str,
+    el: v8::Local<v8::Object>,
+    selector_label: &str,
     opts: &SelectOptionOptions,
 ) -> Result<SelectOptionResult, ActionError> {
-    let el = query_selector(scope, selector)?;
     let tag = get_prop(scope, el, "tagName")
         .and_then(|v| to_rust_string(scope, v))
         .unwrap_or_default();
     if !tag.eq_ignore_ascii_case("SELECT") {
         return Err(ActionError::InvalidSelector(format!(
-            "element matching '{selector}' is <{}>, expected <select>",
+            "element matching '{selector_label}' is <{}>, expected <select>",
             tag.to_ascii_lowercase()
         )));
     }
     if is_control_disabled(scope, el) {
         return Err(ActionError::InvalidSelector(format!(
-            "target <select> '{selector}' is disabled"
+            "target <select> '{selector_label}' is disabled"
         )));
     }
 
@@ -363,11 +424,11 @@ pub(crate) fn dispatch_select_option(
     if matched_enabled.is_empty() {
         if matched_disabled {
             return Err(ActionError::InvalidSelector(format!(
-                "matched <option> in '{selector}' is disabled"
+                "matched <option> in '{selector_label}' is disabled"
             )));
         }
         return Err(ActionError::NotFound(format!(
-            "no matching <option> found in '{selector}'"
+            "no matching <option> found in '{selector_label}'"
         )));
     }
 
@@ -411,9 +472,21 @@ pub(crate) fn dispatch_select_option(
     }
 
     Ok(SelectOptionResult {
-        selector: selector.to_string(),
+        selector: selector_label.to_string(),
         selected_values,
         selected_labels,
         selected_indices,
     })
+}
+
+/// Select one or more `<option>` elements inside a `<select>` matching `opts`,
+/// updating native `.selected` / `.selectedIndex` / `.value` (React controlled
+/// `<select>` compatible) and firing trusted `input` + `change` events.
+pub(crate) fn dispatch_select_option(
+    scope: &mut v8::PinScope,
+    selector: &str,
+    opts: &SelectOptionOptions,
+) -> Result<SelectOptionResult, ActionError> {
+    let el = query_selector(scope, selector)?;
+    dispatch_select_option_on_element(scope, el, selector, opts)
 }

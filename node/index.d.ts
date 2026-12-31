@@ -1,8 +1,13 @@
+import type { ExtractResult, ExtractSpec, Locator, LocatorOptions } from './locator';
+export * from './locator';
+
 export type ChromiaErrorCode =
   | 'ERR_CHROMIA_NAVIGATION_TIMEOUT'
   | 'ERR_CHROMIA_EVALUATE_TIMEOUT'
   | 'ERR_CHROMIA_WAIT_TIMEOUT'
   | 'ERR_CHROMIA_ELEMENT_NOT_FOUND'
+  | 'ERR_CHROMIA_STRICT_MODE_VIOLATION'
+  | 'ERR_CHROMIA_STALE_ELEMENT'
   | 'ERR_CHROMIA_FRAME_NOT_FOUND'
   | 'ERR_CHROMIA_TAB_NOT_FOUND'
   | 'ERR_CHROMIA_INVALID_CONFIG'
@@ -571,11 +576,15 @@ export interface PlatformTarget {
 
 export interface EvaluateTarget {
   evaluate(js: string, options?: EvaluateOptions): Promise<string>;
+  evaluateJson?<T = unknown>(js: string, options?: EvaluateOptions): Promise<T>;
 }
 
 export class Frame implements EvaluateTarget {
   evaluate(js: string, options?: EvaluateOptions): Promise<string>;
+  evaluateJson<T = unknown>(js: string, options?: EvaluateOptions): Promise<T>;
   evalJson<T = unknown>(js: string, options?: EvaluateOptions): Promise<T>;
+  locator(selector: string, options?: LocatorOptions): Locator;
+  extract<T = unknown>(spec: ExtractSpec): Promise<ExtractResult<T>>;
   queryText(selector: string): Promise<string | null>;
   queryHtml(selector: string): Promise<string | null>;
   click(selector: string, options?: ClickOptions): Promise<ClickResult>;
@@ -603,7 +612,10 @@ export class Page implements EvaluateTarget {
 
   content(): Promise<string>;
   evaluate(js: string, options?: EvaluateOptions): Promise<string>;
+  evaluateJson<T = unknown>(js: string, options?: EvaluateOptions): Promise<T>;
   evalJson<T = unknown>(js: string, options?: EvaluateOptions): Promise<T>;
+  locator(selector: string, options?: LocatorOptions): Locator;
+  extract<T = unknown>(spec: ExtractSpec): Promise<ExtractResult<T>>;
   queryText(selector: string): Promise<string | null>;
   queryHtml(selector: string): Promise<string | null>;
   click(selector: string, options?: ClickOptions): Promise<ClickResult>;
@@ -631,7 +643,10 @@ export class Tab implements EvaluateTarget, AsyncDisposable {
   snapshot(): Promise<Page>;
   content(): Promise<string>;
   evaluate(js: string, options?: EvaluateOptions): Promise<string>;
+  evaluateJson<T = unknown>(js: string, options?: EvaluateOptions): Promise<T>;
   evalJson<T = unknown>(js: string, options?: EvaluateOptions): Promise<T>;
+  locator(selector: string, options?: LocatorOptions): Locator;
+  extract<T = unknown>(spec: ExtractSpec): Promise<ExtractResult<T>>;
   queryText(selector: string): Promise<string | null>;
   queryHtml(selector: string): Promise<string | null>;
   click(selector: string, options?: ClickOptions): Promise<ClickResult>;
@@ -665,7 +680,10 @@ export class Browser implements EvaluateTarget, AsyncDisposable {
   page(): Promise<Page>;
   content(): Promise<string>;
   evaluate(js: string, options?: EvaluateOptions): Promise<string>;
+  evaluateJson<T = unknown>(js: string, options?: EvaluateOptions): Promise<T>;
   evalJson<T = unknown>(js: string, options?: EvaluateOptions): Promise<T>;
+  locator(selector: string, options?: LocatorOptions): Locator;
+  extract<T = unknown>(spec: ExtractSpec): Promise<ExtractResult<T>>;
   queryText(selector: string): Promise<string | null>;
   queryHtml(selector: string): Promise<string | null>;
   click(selector: string, options?: ClickOptions): Promise<ClickResult>;

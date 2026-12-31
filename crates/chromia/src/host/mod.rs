@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::page_persistence::BeforeCommitHook;
 
 mod frames;
+mod locator;
 pub mod manager;
 
 pub use crate::net::{
@@ -52,6 +53,10 @@ pub use crate::net::{
 };
 #[cfg(feature = "debug")]
 pub use crate::page_diagnostics::DiagnosticsSnapshot;
+pub use crate::page_extract::{
+    ExtractError, ExtractField, ExtractFieldKind, ExtractResult, ExtractSpec, MAX_EXTRACT_DEPTH,
+    MAX_EXTRACT_FIELDS, MAX_EXTRACT_ITEMS,
+};
 pub use crate::page_files::{
     DecodedInputFile, InputFilePayload, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_FILES,
     MAX_UPLOAD_TOTAL_BYTES, SetInputFilesOptions, SetInputFilesResult, infer_mime_from_filename,
@@ -63,6 +68,12 @@ pub use crate::page_interact::{
     InteractError, KeyModifier, MAX_INTERACT_TIMEOUT_MS, MAX_PRESS_REPEAT, MAX_TYPE_TEXT_LEN,
     MouseButton, PressOptions, PressResult, ScrollOptions, ScrollResult, SelectOptionOptions,
     SelectOptionResult, TypeOptions, TypeResult, WaitForOptions, WaitForResult,
+};
+pub use crate::page_locator::{
+    BoundingBox, ElementHandle, ElementInfo, LocatorClickOptions, LocatorError,
+    LocatorHoverOptions, LocatorPressOptions, LocatorQuery, LocatorSelectOptions, LocatorStep,
+    LocatorTypeOptions, LocatorWaitOptions, LocatorWaitState, MAX_LOCATOR_STEPS,
+    ScrollIntoViewResult,
 };
 pub use crate::page_spa::SpaWaitOptions;
 pub use crate::stealth::{self, StealthProfile};
@@ -131,6 +142,10 @@ pub enum HostError {
     TabNotFound(String),
     #[error("max concurrent tabs reached ({0})")]
     TooManyTabs(usize),
+    #[error("{0}")]
+    Locator(#[from] LocatorError),
+    #[error("{0}")]
+    Extract(#[from] ExtractError),
 }
 
 impl From<InteractError> for HostError {
@@ -196,6 +211,12 @@ enum Cmd {
         await_promise: bool,
         timeout: Option<std::time::Duration>,
         reply: Sender<Result<String, HostError>>,
+    },
+    EvaluateJson {
+        js: String,
+        await_promise: bool,
+        timeout: Option<std::time::Duration>,
+        reply: Sender<Result<serde_json::Value, HostError>>,
     },
     QueryText {
         selector: String,
@@ -288,6 +309,11 @@ enum Cmd {
         opts: SetInputFilesOptions,
         reply: Sender<Result<SetInputFilesResult, HostError>>,
     },
+    Locator(locator::EngineLocatorCmd),
+    Extract {
+        spec: ExtractSpec,
+        reply: Sender<Result<ExtractResult, HostError>>,
+    },
     Shutdown,
 }
 
@@ -363,6 +389,40 @@ impl EngineHandle {
             .lock()
             .map_err(|_| HostError::Disconnected)?
             .send(Cmd::Evaluate {
+                js: js.to_string(),
+                await_promise,
+                timeout,
+                reply,
+            })
+            .map_err(|_| HostError::Disconnected)?;
+        rx.recv().map_err(|_| HostError::Disconnected)?
+    }
+
+    /// Evaluate JS against the current page and serialize the result natively
+    /// in V8 C++ (`v8::json::stringify`) into [`serde_json::Value`].
+    pub fn evaluate_json(&self, js: &str) -> Result<serde_json::Value, HostError> {
+        self.evaluate_json_with_options(js, false, None)
+    }
+
+    /// Evaluate JS with optional Promise awaiting and timeout against the
+    /// current page, serializing the completion value natively in V8 C++
+    /// (`v8::json::stringify`).
+    pub fn evaluate_json_with_options(
+        &self,
+        js: &str,
+        await_promise: bool,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<serde_json::Value, HostError> {
+        if timeout == Some(std::time::Duration::ZERO) {
+            return Err(HostError::InvalidConfig(
+                "evaluate timeout must be greater than 0".to_string(),
+            ));
+        }
+        let (reply, rx) = channel();
+        self.tx
+            .lock()
+            .map_err(|_| HostError::Disconnected)?
+            .send(Cmd::EvaluateJson {
                 js: js.to_string(),
                 await_promise,
                 timeout,
@@ -601,6 +661,30 @@ fn engine_loop(rx: Receiver<Cmd>) {
                         };
                         let _ = reply.send(res);
                     }
+                    Cmd::EvaluateJson {
+                        js,
+                        await_promise,
+                        timeout,
+                        reply,
+                    } => {
+                        let res = match current.as_mut() {
+                            Some(p) if !await_promise && timeout.is_none() => {
+                                p.evaluate_json(&js).map_err(HostError::Engine)
+                            }
+                            Some(p) => p
+                                .evaluate_json_with_options(&js, await_promise, timeout)
+                                .await
+                                .map_err(|msg| {
+                                    if crate::is_eval_timeout_error(&msg) {
+                                        HostError::EvaluateTimeout(msg)
+                                    } else {
+                                        HostError::Engine(msg)
+                                    }
+                                }),
+                            None => Err(HostError::NoPage),
+                        };
+                        let _ = reply.send(res);
+                    }
                     Cmd::QueryText { selector, reply } => {
                         let res = match current.as_mut() {
                             Some(p) => Ok(p.text_of(&selector)),
@@ -676,6 +760,12 @@ fn engine_loop(rx: Receiver<Cmd>) {
                     | Cmd::FrameSelectOption { .. }
                     | Cmd::FrameSetInputFiles { .. }) => {
                         frames::handle_engine_frame_cmd(&mut current, cmd).await;
+                    }
+                    Cmd::Locator(lcmd) => {
+                        locator::handle_engine_locator_cmd(&mut current, lcmd).await;
+                    }
+                    Cmd::Extract { spec, reply } => {
+                        locator::handle_engine_extract_cmd(&mut current, spec, reply).await;
                     }
                 }
             }

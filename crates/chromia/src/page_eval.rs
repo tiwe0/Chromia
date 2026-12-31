@@ -29,9 +29,180 @@ const ASYNC_POLL_WATCHER_GRACE: Duration = Duration::from_millis(100);
 const PENDING_EVAL_PROMISE_KEY: &str = "chromia::eval_pending_promise";
 
 /// Returns `true` when an error message from [`Page::evaluate_with_options`]
-/// represents a wall-clock timeout while executing JS or awaiting a Promise.
+/// or [`Page::evaluate_json_with_options`] represents a wall-clock timeout
+/// while executing JS or awaiting a Promise.
 pub fn is_eval_timeout_error(err: &str) -> bool {
     err.contains("evaluate timed out")
+}
+
+/// Resolve an optional evaluation timeout: explicit durations are preserved,
+/// Promise-awaiting calls default to [`DEFAULT_EVAL_TIMEOUT`], and sync calls
+/// without an explicit timeout use `Duration::ZERO` (no deadline watcher).
+pub(crate) fn resolve_eval_timeout(await_promise: bool, timeout: Option<Duration>) -> Duration {
+    match timeout {
+        Some(d) => d,
+        None if await_promise => DEFAULT_EVAL_TIMEOUT,
+        None => Duration::ZERO,
+    }
+}
+
+pub(crate) enum JsonConvertOutcome {
+    Ok(serde_json::Value),
+    Err(String),
+    Terminated,
+}
+
+pub(crate) enum InitialEvalJsonOutcome {
+    Settled(Result<serde_json::Value, String>),
+    Pending,
+    Terminated,
+}
+
+pub(crate) enum PollPromiseJsonOutcome {
+    Pending,
+    Fulfilled(serde_json::Value),
+    Failed(String),
+    Terminated,
+}
+
+/// Serialize a V8 value natively in C++ via `v8::json::stringify`, completely
+/// bypassing any page-side `window.JSON.stringify` monkey-patching.
+///
+/// - `undefined` and non-JSON top-level values where `v8::json::stringify`
+///   returns `None` without throwing (e.g., functions, symbols) map to
+///   `serde_json::Value::Null`.
+/// - Exceptions thrown during serialization (e.g., `BigInt`, circular
+///   references, throwing getters or `.toJSON()`) return `Err(message)`.
+/// - Execution termination (deadline watcher) returns `Terminated`.
+pub(crate) fn v8_value_to_json(
+    scope: &mut v8::PinScope<'_, '_>,
+    val: v8::Local<'_, v8::Value>,
+) -> JsonConvertOutcome {
+    if val.is_undefined() {
+        return JsonConvertOutcome::Ok(serde_json::Value::Null);
+    }
+
+    v8::tc_scope!(let tc, scope);
+    match v8::json::stringify(tc, val) {
+        Some(json_str) => {
+            let raw = json_str.to_rust_string_lossy(tc);
+            // V8's `v8::JSON::Stringify` returns the unquoted string `"undefined"`
+            // for non-JSON top-level values (functions, symbols, or objects whose
+            // `.toJSON()` returns `undefined`), whereas an actual JS string
+            // `"undefined"` is serialized quoted as `"\"undefined\""`.
+            if raw == "undefined" {
+                return JsonConvertOutcome::Ok(serde_json::Value::Null);
+            }
+            match serde_json::from_str::<serde_json::Value>(&raw) {
+                Ok(parsed) => JsonConvertOutcome::Ok(parsed),
+                Err(e) => {
+                    JsonConvertOutcome::Err(format!("failed to parse native V8 JSON output: {e}"))
+                }
+            }
+        }
+        None => {
+            if tc.has_terminated() {
+                return JsonConvertOutcome::Terminated;
+            }
+            if let Some(exc) = tc.exception() {
+                return JsonConvertOutcome::Err(stringify_v8_value(tc, exc));
+            }
+            // Top-level function / symbol / undefined -> null per JSON semantics.
+            JsonConvertOutcome::Ok(serde_json::Value::Null)
+        }
+    }
+}
+
+pub(crate) fn run_initial_eval_json(
+    scope: &mut v8::PinScope<'_, '_>,
+    stash_global: v8::Local<'_, v8::Object>,
+    slot_key: &str,
+    js: &str,
+    await_promise: bool,
+) -> InitialEvalJsonOutcome {
+    delete_private(scope, stash_global, slot_key);
+
+    let Some(source) = v8::String::new(scope, js) else {
+        return InitialEvalJsonOutcome::Settled(Err("failed to create V8 string".to_string()));
+    };
+
+    v8::tc_scope!(let tc, scope);
+    let Some(script) = v8::Script::compile(tc, source, None) else {
+        if tc.has_terminated() {
+            return InitialEvalJsonOutcome::Terminated;
+        }
+        let msg = tc
+            .exception()
+            .map(|exc| stringify_v8_value(tc, exc))
+            .unwrap_or_else(|| "script compilation failed".to_string());
+        return InitialEvalJsonOutcome::Settled(Err(msg));
+    };
+
+    let Some(val) = script.run(tc) else {
+        if tc.has_terminated() {
+            return InitialEvalJsonOutcome::Terminated;
+        }
+        let msg = tc
+            .exception()
+            .map(|exc| stringify_v8_value(tc, exc))
+            .unwrap_or_else(|| "script execution failed".to_string());
+        return InitialEvalJsonOutcome::Settled(Err(msg));
+    };
+
+    let value_to_serialize = if !await_promise {
+        val
+    } else if let Ok(promise) = v8::Local::<v8::Promise>::try_from(val) {
+        match promise.state() {
+            v8::PromiseState::Fulfilled => promise.result(tc),
+            v8::PromiseState::Rejected => {
+                promise.mark_as_handled();
+                let reason = promise.result(tc);
+                return InitialEvalJsonOutcome::Settled(Err(stringify_v8_value(tc, reason)));
+            }
+            v8::PromiseState::Pending => {
+                promise.mark_as_handled();
+                set_private(tc, stash_global, slot_key, promise.into());
+                return InitialEvalJsonOutcome::Pending;
+            }
+        }
+    } else {
+        val
+    };
+
+    match v8_value_to_json(tc, value_to_serialize) {
+        JsonConvertOutcome::Ok(json_val) => InitialEvalJsonOutcome::Settled(Ok(json_val)),
+        JsonConvertOutcome::Err(msg) => InitialEvalJsonOutcome::Settled(Err(msg)),
+        JsonConvertOutcome::Terminated => InitialEvalJsonOutcome::Terminated,
+    }
+}
+
+pub(crate) fn poll_stashed_promise_json(
+    scope: &mut v8::PinScope<'_, '_>,
+    slot_key: &str,
+) -> PollPromiseJsonOutcome {
+    let global = scope.get_current_context().global(scope);
+    let Some(val) = get_private(scope, global, slot_key) else {
+        return PollPromiseJsonOutcome::Failed("pending evaluation promise missing".to_string());
+    };
+    let Ok(promise) = v8::Local::<v8::Promise>::try_from(val) else {
+        return PollPromiseJsonOutcome::Failed("pending evaluation slot invalid".to_string());
+    };
+    match promise.state() {
+        v8::PromiseState::Pending => PollPromiseJsonOutcome::Pending,
+        v8::PromiseState::Fulfilled => {
+            let res = promise.result(scope);
+            match v8_value_to_json(scope, res) {
+                JsonConvertOutcome::Ok(json_val) => PollPromiseJsonOutcome::Fulfilled(json_val),
+                JsonConvertOutcome::Err(msg) => PollPromiseJsonOutcome::Failed(msg),
+                JsonConvertOutcome::Terminated => PollPromiseJsonOutcome::Terminated,
+            }
+        }
+        v8::PromiseState::Rejected => {
+            promise.mark_as_handled();
+            let reason = promise.result(scope);
+            PollPromiseJsonOutcome::Failed(stringify_v8_value(scope, reason))
+        }
+    }
 }
 
 enum InitialEvalOutcome {
@@ -309,6 +480,157 @@ impl Page {
                 "evaluate timed out awaiting Promise after {}ms",
                 timeout.as_millis()
             ))),
+        }
+    }
+
+    /// Evaluate JavaScript synchronously and serialize the result natively in
+    /// V8 C++ (`v8::json::stringify`) into [`serde_json::Value`], bypassing any
+    /// JS-side `window.JSON.stringify` monkey-patching and leaving zero leaked
+    /// globals.
+    pub fn evaluate_json(&mut self, js: &str) -> Result<serde_json::Value, String> {
+        crate::js_runtime::module_loader::set_document_url(&self.url);
+        self.event_loop.runtime_mut().drain_cross_tab_events();
+
+        match self.event_loop.runtime_mut().with_scope(|scope| {
+            let global = scope.get_current_context().global(scope);
+            run_initial_eval_json(scope, global, PENDING_EVAL_PROMISE_KEY, js, false)
+        }) {
+            InitialEvalJsonOutcome::Settled(res) => res,
+            InitialEvalJsonOutcome::Terminated => Err("evaluate timed out".to_string()),
+            InitialEvalJsonOutcome::Pending => {
+                Err("unexpected pending Promise in synchronous evaluate_json".to_string())
+            }
+        }
+    }
+
+    /// Evaluate JavaScript with optional Promise awaiting and wall-clock
+    /// timeout, serializing the completion value natively in V8 C++
+    /// (`v8::json::stringify`) with zero JS wrapper strings or global leakage.
+    pub async fn evaluate_json_with_options(
+        &mut self,
+        js: &str,
+        await_promise: bool,
+        timeout: Option<Duration>,
+    ) -> Result<serde_json::Value, String> {
+        let effective_timeout = resolve_eval_timeout(await_promise, timeout);
+        crate::js_runtime::module_loader::set_document_url(&self.url);
+        self.event_loop.runtime_mut().drain_cross_tab_events();
+
+        let t0 = Instant::now();
+        let sync_watcher = (!effective_timeout.is_zero()).then(|| {
+            V8DeadlineWatcher::new(
+                self.event_loop.runtime_mut().isolate_handle(),
+                effective_timeout,
+            )
+        });
+
+        let initial = self.event_loop.runtime_mut().with_scope(|scope| {
+            let global = scope.get_current_context().global(scope);
+            run_initial_eval_json(scope, global, PENDING_EVAL_PROMISE_KEY, js, await_promise)
+        });
+
+        let _sync_fired = sync_watcher.is_some_and(V8DeadlineWatcher::stop_and_was_fired);
+        self.event_loop.runtime_mut().cancel_terminate_execution();
+
+        match initial {
+            InitialEvalJsonOutcome::Settled(res) => return res,
+            InitialEvalJsonOutcome::Terminated => {
+                return Err(format!(
+                    "evaluate timed out after {}ms",
+                    effective_timeout.as_millis()
+                ));
+            }
+            InitialEvalJsonOutcome::Pending => {}
+        }
+
+        let rem0 = effective_timeout.saturating_sub(t0.elapsed());
+        let mut async_watcher = (!rem0.is_zero()).then(|| {
+            V8DeadlineWatcher::new(
+                self.event_loop.runtime_mut().isolate_handle(),
+                rem0.saturating_add(ASYNC_POLL_WATCHER_GRACE),
+            )
+        });
+
+        let mut settled: Option<Result<serde_json::Value, String>> = None;
+        let mut terminated = false;
+
+        loop {
+            let rem = effective_timeout.saturating_sub(t0.elapsed());
+            let watcher_fired = async_watcher
+                .as_ref()
+                .is_some_and(V8DeadlineWatcher::was_fired);
+            if rem.is_zero() || watcher_fired {
+                break;
+            }
+
+            let tick_t0 = Instant::now();
+            let step = Duration::from_millis(50).min(rem);
+            crate::js_runtime::module_loader::set_document_url(&self.url);
+            if let Err(e) = self.event_loop.run_until_idle(step).await {
+                tracing::debug!(error = %e, "evaluate_json_with_options event loop error");
+            }
+            self.event_loop.runtime_mut().drain_cross_tab_events();
+
+            match self
+                .event_loop
+                .runtime_mut()
+                .with_scope(|scope| poll_stashed_promise_json(scope, PENDING_EVAL_PROMISE_KEY))
+            {
+                PollPromiseJsonOutcome::Fulfilled(val) => {
+                    settled = Some(Ok(val));
+                    break;
+                }
+                PollPromiseJsonOutcome::Failed(reason) => {
+                    settled = Some(Err(reason));
+                    break;
+                }
+                PollPromiseJsonOutcome::Terminated => {
+                    terminated = true;
+                    break;
+                }
+                PollPromiseJsonOutcome::Pending => {}
+            }
+
+            let tick_elapsed = tick_t0.elapsed();
+            let rem_after = effective_timeout.saturating_sub(t0.elapsed());
+            if tick_elapsed < Duration::from_millis(15) && !rem_after.is_zero() {
+                let pause = Duration::from_millis(15)
+                    .saturating_sub(tick_elapsed)
+                    .min(rem_after);
+                tokio::time::sleep(pause).await;
+            } else {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        let async_fired = async_watcher
+            .take()
+            .is_some_and(V8DeadlineWatcher::stop_and_was_fired);
+        self.event_loop.runtime_mut().cancel_terminate_execution();
+
+        let final_outcome = self.event_loop.runtime_mut().with_scope(|scope| {
+            let outcome = if let Some(res) = settled {
+                Some(res)
+            } else if terminated || async_fired {
+                None
+            } else {
+                match poll_stashed_promise_json(scope, PENDING_EVAL_PROMISE_KEY) {
+                    PollPromiseJsonOutcome::Fulfilled(val) => Some(Ok(val)),
+                    PollPromiseJsonOutcome::Failed(reason) => Some(Err(reason)),
+                    PollPromiseJsonOutcome::Terminated | PollPromiseJsonOutcome::Pending => None,
+                }
+            };
+            clear_pending_promise(scope);
+            outcome
+        });
+
+        match final_outcome {
+            Some(Ok(val)) => Ok(val),
+            Some(Err(reason)) => Err(reason),
+            None => Err(format!(
+                "evaluate timed out awaiting Promise after {}ms",
+                effective_timeout.as_millis()
+            )),
         }
     }
 }

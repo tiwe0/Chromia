@@ -14,6 +14,12 @@
 //!   - `hover`            — hover an element with Σ-Λ motion and CSS `:hover` state
 //!   - `press`            — press a key or shortcut chord with trusted KeyboardEvents
 //!   - `select_option`    — select `<option>`(s) in a `<select>` by value, label, or index
+//!   - `list_frames`      — enumerate active iframes (same-origin, nested, srcdoc, cross-origin)
+//!   - `evaluate_json`    — evaluate JS and serialize natively via V8 C++ `v8::json::stringify`
+//!   - `extract`          — single-shot zero-eval batch structured DOM extraction
+//!   - `locator_query`    — query, inspect, or resolve handles with a Playwright-style locator
+//!   - `locator_action`   — execute native Σ-Λ actions or waits on a locator
+//!   - `handle_op`        — validate, inspect, or act on an ABA-proof `ElementHandle`
 //!
 //! Wire it into an MCP client (Claude Desktop / Code / Cursor):
 //! ```json
@@ -23,6 +29,9 @@
 mod tools_advanced;
 mod tools_frames;
 mod tools_interact;
+mod tools_locator;
+mod tools_locator_parse;
+mod tools_locator_schema;
 
 use chromia::host::{EngineHandle, HostError, MAX_INTERACT_TIMEOUT_MS, StealthProfile};
 use serde_json::{Value, json};
@@ -149,6 +158,7 @@ pub(crate) fn tools_list() -> Value {
     ];
     tools.extend(tools_interact::interact_tool_schemas(&url, &profile));
     tools.extend(tools_advanced::advanced_tool_schemas(&url, &profile));
+    tools.extend(tools_locator::locator_tool_schemas(&url, &profile));
     json!({ "tools": tools })
 }
 
@@ -218,6 +228,9 @@ pub(crate) fn handle_tool_call(engine: &EngineHandle, id: Value, params: &Value)
         return resp;
     }
     if let Some(resp) = tools_advanced::handle_advanced_tool(engine, id.clone(), name, &args) {
+        return resp;
+    }
+    if let Some(resp) = tools_locator::handle_locator_tool(engine, id.clone(), name, &args) {
         return resp;
     }
 

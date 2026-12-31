@@ -17,12 +17,15 @@ mod files_ctx;
 mod handle;
 mod handle_frames;
 mod handle_interact;
+mod handle_locator;
 mod request_ctx;
 mod state_ops;
 mod tab_handle;
+mod tab_handle_locator;
 mod tab_worker;
 mod tab_worker_frames;
 mod tab_worker_interact;
+mod tab_worker_locator;
 mod types;
 
 use std::collections::{HashMap, HashSet};

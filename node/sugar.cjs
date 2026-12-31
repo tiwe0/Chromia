@@ -72,13 +72,31 @@ function buildEvalJsonScript(js, options = {}) {
 
 /**
  * Evaluate a JavaScript expression on a `Browser`, `Tab`, `Page`, or `Frame`
- * and parse the JSON result without polluting `globalThis`.
+ * and return the structured JSON value without polluting `globalThis`.
+ *
+ * Uses Chromia's native V8 `v8::json::stringify` path (`evaluateJson`) when
+ * available (immune to tampered `window.JSON.stringify`), falling back to the
+ * legacy IIFE wrapper only for custom mock targets without `evaluateJson`.
  */
 async function evalJson(target, js, options = {}) {
+  if (typeof js !== 'string' || js.trim().length === 0) {
+    throw new ChromiaError('ERR_CHROMIA_INVALID_CONFIG', 'js expression must be a non-empty string');
+  }
+  const hasNativeEvalJson =
+    target &&
+    typeof target.evaluateJson === 'function' &&
+    (!target._native || typeof target._native.evaluateJson === 'function');
+  if (hasNativeEvalJson) {
+    try {
+      return await target.evaluateJson(js, options);
+    } catch (err) {
+      throw toChromiaError(err);
+    }
+  }
   if (!target || typeof target.evaluate !== 'function') {
     throw new ChromiaError(
       'ERR_CHROMIA_INVALID_CONFIG',
-      'evalJson target must expose an async evaluate(js, options) method',
+      'evalJson target must expose an async evaluateJson(js, options) or evaluate(js, options) method',
     );
   }
   const script = buildEvalJsonScript(js, options);

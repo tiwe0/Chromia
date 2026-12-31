@@ -9,18 +9,188 @@
 use std::sync::Arc;
 
 use chromia::host::{
-    ClickOptions, CreateTabRequest, HostError, ScrollOptions, SpaWaitOptions, TypeOptions,
-    WaitForOptions,
+    ClickOptions, CreateTabRequest, HostError, NetworkRulesConfig, ScrollOptions, TypeOptions,
+    WaitForOptions, stealth::presets,
 };
 use chromia::profile_store::PersistedState;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::convert::{parse_mouse_button, parse_timeout_ms, serialize_to_py};
-use crate::errors::{display_to_chromia_err, host_err_to_py};
+use crate::convert::{
+    build_spa_wait, deserialize_from_py, parse_mouse_button, parse_resource_types,
+    parse_timeout_ms, serialize_to_py,
+};
+use crate::errors::{TabNotFoundError, display_to_chromia_err, host_err_to_py};
 use crate::page::Page;
-use crate::runtime::{BrowserSession, tokio_rt};
-use crate::tab::Tab;
+use crate::profile::Profile;
+use crate::runtime::{BrowserSession, LaunchOptions, tokio_rt};
+use crate::tab::{Tab, TabInfo};
+
+/// Construct and launch a new [`BrowserSession`] from `Browser.__init__` args.
+pub(crate) fn exec_browser_new(
+    py: Python<'_>,
+    profile: Option<Profile>,
+    proxy: Option<String>,
+    align_geo: bool,
+    profile_id: Option<String>,
+    data_dir: Option<String>,
+    max_tabs: usize,
+    block_resource_types: Option<Vec<String>>,
+    network_rules: Option<&Bound<'_, PyAny>>,
+    disable_subresource_cache: bool,
+) -> PyResult<Arc<BrowserSession>> {
+    let stealth = profile
+        .map(|p| p.inner)
+        .unwrap_or_else(presets::chrome_160_macos);
+    let block_types = match block_resource_types {
+        Some(items) => parse_resource_types(items)?,
+        None => Vec::new(),
+    };
+    let rules = match network_rules {
+        Some(obj) => Some(deserialize_from_py::<NetworkRulesConfig>(obj)?),
+        None => None,
+    };
+    BrowserSession::launch(
+        py,
+        LaunchOptions {
+            profile: stealth,
+            proxy,
+            align_geo,
+            profile_id,
+            data_dir,
+            max_tabs,
+            block_resource_types: block_types,
+            network_rules: rules,
+            disable_subresource_cache,
+        },
+    )
+}
+
+/// Active-tab `evaluate` runner releasing the GIL.
+pub(crate) fn exec_active_evaluate(
+    py: Python<'_>,
+    session: &Arc<BrowserSession>,
+    js: &str,
+    await_promise: bool,
+    timeout_ms: Option<u64>,
+) -> PyResult<String> {
+    session.ensure_open()?;
+    let timeout = parse_timeout_ms(timeout_ms, "evaluate")?;
+    let rt = tokio_rt()?;
+    let handle = Arc::clone(&session.handle);
+    let js = js.to_string();
+    py.detach(move || rt.block_on(handle.evaluate_with_options(&js, await_promise, timeout)))
+        .map_err(host_err_to_py)
+}
+
+/// Active-tab `query_text` runner releasing the GIL.
+pub(crate) fn exec_active_query_text(
+    py: Python<'_>,
+    session: &Arc<BrowserSession>,
+    selector: &str,
+) -> PyResult<Option<String>> {
+    session.ensure_open()?;
+    let rt = tokio_rt()?;
+    let handle = Arc::clone(&session.handle);
+    let selector = selector.to_string();
+    py.detach(move || rt.block_on(handle.query_text(&selector)))
+        .map_err(host_err_to_py)
+}
+
+/// Active-tab `new_tab` runner accepting raw keyword arguments.
+pub(crate) fn exec_new_tab_args(
+    py: Python<'_>,
+    session: &Arc<BrowserSession>,
+    url: Option<String>,
+    name: Option<String>,
+    activate: bool,
+    max_iterations: u8,
+    timeout_ms: Option<u64>,
+    wait_for_selector: Option<String>,
+    wait_for_function: Option<String>,
+    wait_for_network_idle_ms: Option<u64>,
+    network_idle_max_inflight: Option<usize>,
+) -> PyResult<Tab> {
+    session.ensure_open()?;
+    let timeout = parse_timeout_ms(timeout_ms, "navigation")?;
+    let wait = build_spa_wait(
+        wait_for_selector,
+        wait_for_function,
+        wait_for_network_idle_ms,
+        network_idle_max_inflight,
+    );
+    exec_new_tab(
+        py,
+        session,
+        CreateTabRequest {
+            url,
+            name,
+            activate,
+            max_iterations: Some(max_iterations),
+            timeout,
+            wait,
+        },
+    )
+}
+
+/// List all open tabs in creation order.
+pub(crate) fn exec_tabs(session: &Arc<BrowserSession>) -> PyResult<Vec<TabInfo>> {
+    session.ensure_open()?;
+    Ok(session
+        .handle
+        .list_tabs()
+        .into_iter()
+        .map(TabInfo::from_host)
+        .collect())
+}
+
+/// Look up an open tab by `tab_id`.
+pub(crate) fn exec_tab_lookup(session: &Arc<BrowserSession>, tab_id: &str) -> PyResult<Tab> {
+    session.ensure_open()?;
+    let _ = session.handle.tab_info(tab_id).map_err(host_err_to_py)?;
+    Ok(Tab {
+        session: Arc::clone(session),
+        tab_id: tab_id.to_string(),
+    })
+}
+
+/// Return a [`Tab`] handle for the active tab.
+pub(crate) fn exec_active_tab(session: &Arc<BrowserSession>) -> PyResult<Tab> {
+    session.ensure_open()?;
+    let tab_id = session
+        .handle
+        .info()
+        .active_tab_id
+        .ok_or_else(|| TabNotFoundError::new_err("no active tab open"))?;
+    Ok(Tab {
+        session: Arc::clone(session),
+        tab_id,
+    })
+}
+
+/// Activate `tab_id` and return its [`TabInfo`].
+pub(crate) fn exec_activate_tab(session: &Arc<BrowserSession>, tab_id: &str) -> PyResult<TabInfo> {
+    session.ensure_open()?;
+    session
+        .handle
+        .activate_tab(tab_id)
+        .map(TabInfo::from_host)
+        .map_err(host_err_to_py)
+}
+
+/// Close `tab_id` and join its V8 worker thread.
+pub(crate) fn exec_close_tab(
+    py: Python<'_>,
+    session: &Arc<BrowserSession>,
+    tab_id: &str,
+) -> PyResult<()> {
+    session.ensure_open()?;
+    let rt = tokio_rt()?;
+    let handle = Arc::clone(&session.handle);
+    let tid = tab_id.to_string();
+    py.detach(move || rt.block_on(handle.close_tab(&tid)))
+        .map_err(host_err_to_py)
+}
 
 /// Active-tab `navigate` runner for [`crate::browser::Browser`].
 pub(crate) fn exec_active_navigate(
@@ -29,8 +199,17 @@ pub(crate) fn exec_active_navigate(
     url: &str,
     max_iterations: u8,
     timeout_ms: Option<u64>,
-    wait: Option<SpaWaitOptions>,
+    wait_for_selector: Option<String>,
+    wait_for_function: Option<String>,
+    wait_for_network_idle_ms: Option<u64>,
+    network_idle_max_inflight: Option<usize>,
 ) -> PyResult<Page> {
+    let wait = build_spa_wait(
+        wait_for_selector,
+        wait_for_function,
+        wait_for_network_idle_ms,
+        network_idle_max_inflight,
+    );
     session.ensure_open()?;
     let timeout = parse_timeout_ms(timeout_ms, "navigation")?;
     let rt = tokio_rt()?;

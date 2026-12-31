@@ -5,28 +5,25 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chromia::host::{
-    CreateTabRequest, NetworkRulesConfig, ScrollOptions, TypeOptions, WaitForOptions,
-    stealth::presets,
-};
+use chromia::host::{ScrollOptions, TypeOptions, WaitForOptions};
 use pyo3::prelude::*;
 
 use crate::browser_files::{exec_active_set_input_files, exec_downloads, exec_wait_for_download};
 use crate::browser_interact::{
-    exec_active_click, exec_active_navigate, exec_active_scroll, exec_active_type_text,
-    exec_active_wait_for, exec_export_state, exec_import_state, exec_new_tab, exec_save_state,
+    exec_activate_tab, exec_active_click, exec_active_evaluate, exec_active_navigate,
+    exec_active_query_text, exec_active_scroll, exec_active_tab, exec_active_type_text,
+    exec_active_wait_for, exec_browser_new, exec_close_tab, exec_export_state, exec_import_state,
+    exec_new_tab_args, exec_save_state, exec_tab_lookup, exec_tabs,
 };
 use crate::browser_network;
-use crate::convert::{
-    build_spa_wait, deserialize_from_py, parse_resource_types, parse_timeout_ms, serialize_to_py,
-};
-use crate::errors::{TabNotFoundError, host_err_to_py};
+use crate::convert::serialize_to_py;
 use crate::frame::{Frame, FrameInfo, build_frame_target, exec_list_frames};
+use crate::locator::LocatorCtx;
+use crate::locator_pymethods::impl_pymethods_with_locator;
 use crate::page::Page;
 use crate::profile::Profile;
 use crate::runtime::{
-    BrowserSession, LaunchOptions, exec_active_hover, exec_active_press, exec_active_select_option,
-    tokio_rt,
+    BrowserSession, exec_active_hover, exec_active_press, exec_active_select_option,
 };
 use crate::tab::{Tab, TabInfo};
 
@@ -38,8 +35,17 @@ pub(crate) struct Browser {
     session: Arc<BrowserSession>,
 }
 
-#[pymethods]
 impl Browser {
+    fn locator_ctx(&self) -> LocatorCtx<'_> {
+        LocatorCtx {
+            session: &self.session,
+            tab_id: None,
+            frame: None,
+        }
+    }
+}
+
+impl_pymethods_with_locator!(Browser {
     #[new]
     #[pyo3(signature = (
         profile=None,
@@ -65,30 +71,17 @@ impl Browser {
         network_rules: Option<&Bound<'_, PyAny>>,
         disable_subresource_cache: bool,
     ) -> PyResult<Self> {
-        let stealth = profile
-            .map(|p| p.inner)
-            .unwrap_or_else(presets::chrome_160_macos);
-        let block_types = match block_resource_types {
-            Some(items) => parse_resource_types(items)?,
-            None => Vec::new(),
-        };
-        let rules = match network_rules {
-            Some(obj) => Some(deserialize_from_py::<NetworkRulesConfig>(obj)?),
-            None => None,
-        };
-        let session = BrowserSession::launch(
+        let session = exec_browser_new(
             py,
-            LaunchOptions {
-                profile: stealth,
-                proxy,
-                align_geo,
-                profile_id,
-                data_dir,
-                max_tabs,
-                block_resource_types: block_types,
-                network_rules: rules,
-                disable_subresource_cache,
-            },
+            profile,
+            proxy,
+            align_geo,
+            profile_id,
+            data_dir,
+            max_tabs,
+            block_resource_types,
+            network_rules,
+            disable_subresource_cache,
         )?;
         Ok(Self { session })
     }
@@ -106,13 +99,17 @@ impl Browser {
         wait_for_network_idle_ms: Option<u64>,
         network_idle_max_inflight: Option<usize>,
     ) -> PyResult<Page> {
-        let wait = build_spa_wait(
+        exec_active_navigate(
+            py,
+            &self.session,
+            url,
+            max_iterations,
+            timeout_ms,
             wait_for_selector,
             wait_for_function,
             wait_for_network_idle_ms,
             network_idle_max_inflight,
-        );
-        exec_active_navigate(py, &self.session, url, max_iterations, timeout_ms, wait)
+        )
     }
 
     /// Evaluate JavaScript in the active tab.
@@ -124,23 +121,12 @@ impl Browser {
         await_promise: bool,
         timeout_ms: Option<u64>,
     ) -> PyResult<String> {
-        self.session.ensure_open()?;
-        let timeout = parse_timeout_ms(timeout_ms, "evaluate")?;
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let js = js.to_string();
-        py.detach(move || rt.block_on(handle.evaluate_with_options(&js, await_promise, timeout)))
-            .map_err(host_err_to_py)
+        exec_active_evaluate(py, &self.session, js, await_promise, timeout_ms)
     }
 
     /// Return `document.querySelector(selector)?.textContent` on the active tab.
     fn query_text(&self, py: Python<'_>, selector: &str) -> PyResult<Option<String>> {
-        self.session.ensure_open()?;
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let selector = selector.to_string();
-        py.detach(move || rt.block_on(handle.query_text(&selector)))
-            .map_err(host_err_to_py)
+        exec_active_query_text(py, &self.session, selector)
     }
 
     /// Click an element matching `selector` on the active tab.
@@ -402,84 +388,44 @@ impl Browser {
         wait_for_network_idle_ms: Option<u64>,
         network_idle_max_inflight: Option<usize>,
     ) -> PyResult<Tab> {
-        self.session.ensure_open()?;
-        let timeout = parse_timeout_ms(timeout_ms, "navigation")?;
-        let wait = build_spa_wait(
+        exec_new_tab_args(
+            py,
+            &self.session,
+            url,
+            name,
+            activate,
+            max_iterations,
+            timeout_ms,
             wait_for_selector,
             wait_for_function,
             wait_for_network_idle_ms,
             network_idle_max_inflight,
-        );
-        let req = CreateTabRequest {
-            url,
-            name,
-            activate,
-            max_iterations: Some(max_iterations),
-            timeout,
-            wait,
-        };
-        exec_new_tab(py, &self.session, req)
+        )
     }
 
     /// List all currently open tabs in creation order.
     fn tabs(&self) -> PyResult<Vec<TabInfo>> {
-        self.session.ensure_open()?;
-        Ok(self
-            .session
-            .handle
-            .list_tabs()
-            .into_iter()
-            .map(TabInfo::from_host)
-            .collect())
+        exec_tabs(&self.session)
     }
 
     /// Look up an open [`Tab`] handle by `tab_id`.
     fn tab(&self, tab_id: &str) -> PyResult<Tab> {
-        self.session.ensure_open()?;
-        let _ = self
-            .session
-            .handle
-            .tab_info(tab_id)
-            .map_err(host_err_to_py)?;
-        Ok(Tab {
-            session: Arc::clone(&self.session),
-            tab_id: tab_id.to_string(),
-        })
+        exec_tab_lookup(&self.session, tab_id)
     }
 
     /// Return a [`Tab`] handle for the currently active tab.
     fn active_tab(&self) -> PyResult<Tab> {
-        self.session.ensure_open()?;
-        let tab_id = self
-            .session
-            .handle
-            .info()
-            .active_tab_id
-            .ok_or_else(|| TabNotFoundError::new_err("no active tab open"))?;
-        Ok(Tab {
-            session: Arc::clone(&self.session),
-            tab_id,
-        })
+        exec_active_tab(&self.session)
     }
 
     /// Switch the active tab to `tab_id` and return its [`TabInfo`].
     fn activate_tab(&self, tab_id: &str) -> PyResult<TabInfo> {
-        self.session.ensure_open()?;
-        self.session
-            .handle
-            .activate_tab(tab_id)
-            .map(TabInfo::from_host)
-            .map_err(host_err_to_py)
+        exec_activate_tab(&self.session, tab_id)
     }
 
     /// Close `tab_id` and join its V8 worker thread.
     fn close_tab(&self, py: Python<'_>, tab_id: &str) -> PyResult<()> {
-        self.session.ensure_open()?;
-        let rt = tokio_rt()?;
-        let handle = Arc::clone(&self.session.handle);
-        let tid = tab_id.to_string();
-        py.detach(move || rt.block_on(handle.close_tab(&tid)))
-            .map_err(host_err_to_py)
+        exec_close_tab(py, &self.session, tab_id)
     }
 
     // -----------------------------------------------------------------------
@@ -749,4 +695,4 @@ impl Browser {
     fn __repr__(&self) -> String {
         format!("Browser(instance_id={:?})", self.session.instance_id)
     }
-}
+});

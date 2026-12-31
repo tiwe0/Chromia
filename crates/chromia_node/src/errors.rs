@@ -1,7 +1,7 @@
 //! Typed, credential-redacted error mapping from Chromia engine errors into
 //! N-API [`napi::Error`] values with machine-readable `[ERR_CHROMIA_*]` codes.
 
-use chromia::host::HostError;
+use chromia::host::{ExtractError, HostError, LocatorError};
 use chromia::profile_store::ProfileStoreError;
 use napi::{Error, Status};
 
@@ -9,6 +9,8 @@ pub(crate) const CODE_NAVIGATION_TIMEOUT: &str = "ERR_CHROMIA_NAVIGATION_TIMEOUT
 pub(crate) const CODE_EVALUATE_TIMEOUT: &str = "ERR_CHROMIA_EVALUATE_TIMEOUT";
 pub(crate) const CODE_WAIT_TIMEOUT: &str = "ERR_CHROMIA_WAIT_TIMEOUT";
 pub(crate) const CODE_ELEMENT_NOT_FOUND: &str = "ERR_CHROMIA_ELEMENT_NOT_FOUND";
+pub(crate) const CODE_STRICT_MODE_VIOLATION: &str = "ERR_CHROMIA_STRICT_MODE_VIOLATION";
+pub(crate) const CODE_STALE_ELEMENT: &str = "ERR_CHROMIA_STALE_ELEMENT";
 pub(crate) const CODE_FRAME_NOT_FOUND: &str = "ERR_CHROMIA_FRAME_NOT_FOUND";
 pub(crate) const CODE_TAB_NOT_FOUND: &str = "ERR_CHROMIA_TAB_NOT_FOUND";
 pub(crate) const CODE_INVALID_CONFIG: &str = "ERR_CHROMIA_INVALID_CONFIG";
@@ -74,6 +76,41 @@ pub(crate) fn host_err_to_napi(err: HostError) -> Error {
             CODE_ENGINE,
             "browser engine thread disconnected",
         ),
+        HostError::Locator(err) => match err {
+            LocatorError::InvalidQuery(msg) | LocatorError::InvalidOptions(msg) => {
+                coded_err(Status::InvalidArg, CODE_INVALID_CONFIG, &msg)
+            }
+            LocatorError::NotFound(msg) => {
+                coded_err(Status::GenericFailure, CODE_ELEMENT_NOT_FOUND, &msg)
+            }
+            LocatorError::StrictModeViolation { .. } => coded_err(
+                Status::GenericFailure,
+                CODE_STRICT_MODE_VIOLATION,
+                &format!("strict_mode_violation: {err}"),
+            ),
+            LocatorError::StaleElement(msg) => coded_err(
+                Status::GenericFailure,
+                CODE_STALE_ELEMENT,
+                &format!("stale_element: {msg}"),
+            ),
+            LocatorError::WaitTimeout(msg) => {
+                coded_err(Status::GenericFailure, CODE_WAIT_TIMEOUT, &msg)
+            }
+            LocatorError::Frame(fe) => host_err_to_napi(HostError::from(fe)),
+            LocatorError::Engine(msg) => coded_err(Status::GenericFailure, CODE_ENGINE, &msg),
+        },
+        HostError::Extract(err) => match err {
+            ExtractError::InvalidSelector(msg)
+            | ExtractError::InvalidSpec(msg)
+            | ExtractError::LimitExceeded(msg) => {
+                coded_err(Status::InvalidArg, CODE_INVALID_CONFIG, &msg)
+            }
+            ExtractError::MissingAttribute { .. } => {
+                coded_err(Status::InvalidArg, CODE_INVALID_CONFIG, &err.to_string())
+            }
+            ExtractError::Frame(fe) => host_err_to_napi(HostError::from(fe)),
+            ExtractError::Engine(msg) => coded_err(Status::GenericFailure, CODE_ENGINE, &msg),
+        },
         other => coded_err(Status::GenericFailure, CODE_ENGINE, &other.to_string()),
     }
 }
@@ -176,6 +213,51 @@ mod tests {
             err.reason.starts_with("[ERR_CHROMIA_FRAME_NOT_FOUND]"),
             "unexpected reason: {}",
             err.reason
+        );
+    }
+
+    #[test]
+    fn maps_locator_and_extract_errors_to_typed_codes() {
+        let strict = host_err_to_napi(HostError::Locator(LocatorError::StrictModeViolation {
+            count: 3,
+            selector: ".card".to_string(),
+        }));
+        assert!(
+            strict
+                .reason
+                .starts_with("[ERR_CHROMIA_STRICT_MODE_VIOLATION]"),
+            "unexpected reason: {}",
+            strict.reason
+        );
+        assert!(strict.reason.contains("strict_mode_violation"));
+
+        let stale = host_err_to_napi(HostError::Locator(LocatorError::StaleElement(
+            "document navigated".to_string(),
+        )));
+        assert!(
+            stale.reason.starts_with("[ERR_CHROMIA_STALE_ELEMENT]"),
+            "unexpected reason: {}",
+            stale.reason
+        );
+        assert!(stale.reason.contains("stale_element"));
+
+        let missing = host_err_to_napi(HostError::Locator(LocatorError::NotFound(
+            "no match".to_string(),
+        )));
+        assert!(
+            missing
+                .reason
+                .starts_with("[ERR_CHROMIA_ELEMENT_NOT_FOUND]")
+        );
+
+        let extract_attr = host_err_to_napi(HostError::Extract(ExtractError::MissingAttribute {
+            field: "href".to_string(),
+        }));
+        assert_eq!(extract_attr.status, Status::InvalidArg);
+        assert!(
+            extract_attr
+                .reason
+                .starts_with("[ERR_CHROMIA_INVALID_CONFIG]")
         );
     }
 }

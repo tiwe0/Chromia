@@ -1,0 +1,562 @@
+# Modular OpenAPI 3.1.0 pathItems for native `evaluate_json`, `extract`, `locator/*`,
+# and `handle/*` endpoints (both active-tab and tab-scoped), referenced by `docs/api/openapi.yaml`.
+components:
+  requestBodies:
+    EvaluateJsonBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/EvaluateJsonRequest' } } } }
+    ExtractBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/ExtractSpec' } } } }
+    LocatorQueryBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/LocatorQuery' } } } }
+    LocatorClickBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/LocatorClickRequest' } } } }
+    LocatorHoverBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/LocatorHoverRequest' } } } }
+    LocatorTypeBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/LocatorTypeRequest' } } } }
+    LocatorPressBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/LocatorPressRequest' } } } }
+    LocatorSelectOptionBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/LocatorSelectOptionRequest' } } } }
+    LocatorWaitForBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/LocatorWaitForRequest' } } } }
+    ElementHandleBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/ElementHandle' } } } }
+    HandleClickBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/HandleClickRequest' } } } }
+    HandleHoverBody: { required: true, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/HandleHoverRequest' } } } }
+
+  responses:
+    EvaluateJsonOk: { description: Native V8-serialized JSON value, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/EvaluateJsonResponse' } } } }
+    ExtractOk: { description: Batch structured DOM extraction result, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/ExtractResult' } } } }
+    LocatorCountOk: { description: Count of matching elements, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/LocatorCountResponse' } } } }
+    ElementInfoOk: { description: Element DOM/CSSOM/layout inspection metadata, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/ElementInfo' } } } }
+    ScrollIntoViewOk: { description: Scroll-into-view outcome and viewport bounding box, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/ScrollIntoViewResult' } } } }
+    ElementHandleOk: { description: Live ABA-proof element handle, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/ElementHandle' } } } }
+    HandleValidOk: { description: Handle liveness check result, content: { application/json: { schema: { $ref: './openapi-schemas-locator.yaml#/components/schemas/HandleValidResponse' } } } }
+
+  pathItems:
+    # ========================================================================
+    # Active-tab (instance-scoped) paths
+    # ========================================================================
+    InstanceEvaluateJson:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: evaluateJsonInstance
+        tags: [Page, Frames]
+        summary: Evaluate JavaScript and return native V8-serialized JSON (bypassing tampered window.JSON.stringify)
+        requestBody: { $ref: '#/components/requestBodies/EvaluateJsonBody' }
+        responses:
+          '200': { $ref: '#/components/responses/EvaluateJsonOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '422': { $ref: './openapi.yaml#/components/responses/UnprocessableEntity' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    InstanceExtract:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: extractInstance
+        tags: [Extract, Frames]
+        summary: Native zero-eval batch structured DOM extraction on the active tab (optionally inside an iframe)
+        requestBody: { $ref: '#/components/requestBodies/ExtractBody' }
+        responses:
+          '200': { $ref: '#/components/responses/ExtractOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '422': { $ref: './openapi.yaml#/components/responses/UnprocessableEntity' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    InstanceLocatorCount:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: locatorCountInstance
+        tags: [Locator, Frames]
+        summary: Count elements matching a stateless LocatorQuery on the active tab
+        requestBody: { $ref: '#/components/requestBodies/LocatorQueryBody' }
+        responses:
+          '200': { $ref: '#/components/responses/LocatorCountOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    InstanceLocatorInspect:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: locatorInspectInstance
+        tags: [Locator, Frames]
+        summary: Inspect DOM/CSSOM/layout metadata for a LocatorQuery (`409 strict_mode_violation` if strict and >1 match)
+        requestBody: { $ref: '#/components/requestBodies/LocatorQueryBody' }
+        responses:
+          '200': { $ref: '#/components/responses/ElementInfoOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    InstanceLocatorScrollIntoView:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: locatorScrollIntoViewInstance
+        tags: [Locator, Frames]
+        summary: Scroll the element matching a LocatorQuery into the viewport on the active tab
+        requestBody: { $ref: '#/components/requestBodies/LocatorQueryBody' }
+        responses:
+          '200': { $ref: '#/components/responses/ScrollIntoViewOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    InstanceLocatorClick:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: locatorClickInstance
+        tags: [Locator, Frames]
+        summary: Click the element matching a LocatorQuery via the native humanized driver
+        requestBody: { $ref: '#/components/requestBodies/LocatorClickBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/ClickOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    InstanceLocatorHover:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: locatorHoverInstance
+        tags: [Locator, Frames]
+        summary: Hover over the element matching a LocatorQuery via the native humanized driver
+        requestBody: { $ref: '#/components/requestBodies/LocatorHoverBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/HoverOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    InstanceLocatorType:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: locatorTypeInstance
+        tags: [Locator, Frames]
+        summary: Type text into the editable element matching a LocatorQuery
+        requestBody: { $ref: '#/components/requestBodies/LocatorTypeBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/TypeOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    InstanceLocatorPress:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: locatorPressInstance
+        tags: [Locator, Frames]
+        summary: Press a key or shortcut chord targeting the element matching a LocatorQuery
+        requestBody: { $ref: '#/components/requestBodies/LocatorPressBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/PressOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    InstanceLocatorSelectOption:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: locatorSelectOptionInstance
+        tags: [Locator, Frames]
+        summary: Select `<option>` entries inside the `<select>` matching a LocatorQuery
+        requestBody: { $ref: '#/components/requestBodies/LocatorSelectOptionBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/SelectOptionOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    InstanceLocatorWaitFor:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: locatorWaitForInstance
+        tags: [Locator, Frames]
+        summary: Wait until a LocatorQuery reaches attached, detached, visible, or hidden state
+        requestBody: { $ref: '#/components/requestBodies/LocatorWaitForBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/WaitForOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    InstanceLocatorHandle:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: locatorHandleInstance
+        tags: [Locator, Frames]
+        summary: Resolve a LocatorQuery to a short-lived ABA-proof ElementHandle
+        requestBody: { $ref: '#/components/requestBodies/LocatorQueryBody' }
+        responses:
+          '200': { $ref: '#/components/responses/ElementHandleOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    InstanceHandleValid:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: handleValidInstance
+        tags: [Locator, Frames]
+        summary: Check whether an ElementHandle is still live (epoch, cached wrapper, ABA ID, connected)
+        requestBody: { $ref: '#/components/requestBodies/ElementHandleBody' }
+        responses:
+          '200': { $ref: '#/components/responses/HandleValidOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+
+    InstanceHandleInspect:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: handleInspectInstance
+        tags: [Locator, Frames]
+        summary: Inspect DOM/CSSOM/layout metadata of a live ElementHandle (`409 stale_element` when invalidated)
+        requestBody: { $ref: '#/components/requestBodies/ElementHandleBody' }
+        responses:
+          '200': { $ref: '#/components/responses/ElementInfoOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    InstanceHandleScrollIntoView:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: handleScrollIntoViewInstance
+        tags: [Locator, Frames]
+        summary: Scroll a live ElementHandle into the viewport (`409 stale_element` when invalidated)
+        requestBody: { $ref: '#/components/requestBodies/ElementHandleBody' }
+        responses:
+          '200': { $ref: '#/components/responses/ScrollIntoViewOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    InstanceHandleClick:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: handleClickInstance
+        tags: [Locator, Frames]
+        summary: Click a live ElementHandle via the native humanized driver (`409 stale_element` when invalidated)
+        requestBody: { $ref: '#/components/requestBodies/HandleClickBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/ClickOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    InstanceHandleHover:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId' ]
+      post:
+        operationId: handleHoverInstance
+        tags: [Locator, Frames]
+        summary: Hover a live ElementHandle via the native humanized driver (`409 stale_element` when invalidated)
+        requestBody: { $ref: '#/components/requestBodies/HandleHoverBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/HoverOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    # ========================================================================
+    # Tab-scoped paths (`/api/v1/instances/{id}/tabs/{tab_id}/...`)
+    # ========================================================================
+    TabEvaluateJson:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: evaluateJsonTab
+        tags: [Tabs, Frames]
+        summary: Evaluate JavaScript inside a specific tab and return native V8-serialized JSON
+        requestBody: { $ref: '#/components/requestBodies/EvaluateJsonBody' }
+        responses:
+          '200': { $ref: '#/components/responses/EvaluateJsonOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '422': { $ref: './openapi.yaml#/components/responses/UnprocessableEntity' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabExtract:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: extractTab
+        tags: [Tabs, Extract, Frames]
+        summary: Native zero-eval batch structured DOM extraction inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/ExtractBody' }
+        responses:
+          '200': { $ref: '#/components/responses/ExtractOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '422': { $ref: './openapi.yaml#/components/responses/UnprocessableEntity' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    TabLocatorCount:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: locatorCountTab
+        tags: [Tabs, Locator, Frames]
+        summary: Count elements matching a stateless LocatorQuery inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/LocatorQueryBody' }
+        responses:
+          '200': { $ref: '#/components/responses/LocatorCountOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    TabLocatorInspect:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: locatorInspectTab
+        tags: [Tabs, Locator, Frames]
+        summary: Inspect DOM/CSSOM/layout metadata for a LocatorQuery inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/LocatorQueryBody' }
+        responses:
+          '200': { $ref: '#/components/responses/ElementInfoOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    TabLocatorScrollIntoView:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: locatorScrollIntoViewTab
+        tags: [Tabs, Locator, Frames]
+        summary: Scroll the element matching a LocatorQuery into the viewport inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/LocatorQueryBody' }
+        responses:
+          '200': { $ref: '#/components/responses/ScrollIntoViewOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    TabLocatorClick:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: locatorClickTab
+        tags: [Tabs, Locator, Frames]
+        summary: Click the element matching a LocatorQuery inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/LocatorClickBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/ClickOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabLocatorHover:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: locatorHoverTab
+        tags: [Tabs, Locator, Frames]
+        summary: Hover over the element matching a LocatorQuery inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/LocatorHoverBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/HoverOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabLocatorType:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: locatorTypeTab
+        tags: [Tabs, Locator, Frames]
+        summary: Type text into the editable element matching a LocatorQuery inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/LocatorTypeBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/TypeOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabLocatorPress:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: locatorPressTab
+        tags: [Tabs, Locator, Frames]
+        summary: Press a key or shortcut chord targeting a LocatorQuery inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/LocatorPressBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/PressOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabLocatorSelectOption:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: locatorSelectOptionTab
+        tags: [Tabs, Locator, Frames]
+        summary: Select `<option>` entries inside the `<select>` matching a LocatorQuery inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/LocatorSelectOptionBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/SelectOptionOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabLocatorWaitFor:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: locatorWaitForTab
+        tags: [Tabs, Locator, Frames]
+        summary: Wait until a LocatorQuery reaches target state inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/LocatorWaitForBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/WaitForOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabLocatorHandle:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: locatorHandleTab
+        tags: [Tabs, Locator, Frames]
+        summary: Resolve a LocatorQuery to a short-lived ABA-proof ElementHandle inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/LocatorQueryBody' }
+        responses:
+          '200': { $ref: '#/components/responses/ElementHandleOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    TabHandleValid:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: handleValidTab
+        tags: [Tabs, Locator, Frames]
+        summary: Check whether an ElementHandle is still live inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/ElementHandleBody' }
+        responses:
+          '200': { $ref: '#/components/responses/HandleValidOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+
+    TabHandleInspect:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: handleInspectTab
+        tags: [Tabs, Locator, Frames]
+        summary: Inspect DOM/CSSOM/layout metadata of a live ElementHandle inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/ElementHandleBody' }
+        responses:
+          '200': { $ref: '#/components/responses/ElementInfoOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    TabHandleScrollIntoView:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: handleScrollIntoViewTab
+        tags: [Tabs, Locator, Frames]
+        summary: Scroll a live ElementHandle into the viewport inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/ElementHandleBody' }
+        responses:
+          '200': { $ref: '#/components/responses/ScrollIntoViewOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+
+    TabHandleClick:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: handleClickTab
+        tags: [Tabs, Locator, Frames]
+        summary: Click a live ElementHandle inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/HandleClickBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/ClickOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }
+
+    TabHandleHover:
+      parameters: [ $ref: './openapi.yaml#/components/parameters/InstanceId', $ref: './openapi.yaml#/components/parameters/TabId' ]
+      post:
+        operationId: handleHoverTab
+        tags: [Tabs, Locator, Frames]
+        summary: Hover a live ElementHandle inside a specific tab
+        requestBody: { $ref: '#/components/requestBodies/HandleHoverBody' }
+        responses:
+          '200': { $ref: './openapi.yaml#/components/responses/HoverOk' }
+          '400': { $ref: './openapi.yaml#/components/responses/BadRequest' }
+          '401': { $ref: './openapi.yaml#/components/responses/Unauthorized' }
+          '404': { $ref: './openapi.yaml#/components/responses/NotFound' }
+          '409': { $ref: './openapi.yaml#/components/responses/Conflict' }
+          '502': { $ref: './openapi.yaml#/components/responses/BadGateway' }
+          '504': { $ref: './openapi.yaml#/components/responses/GatewayTimeout' }

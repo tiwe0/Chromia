@@ -208,6 +208,44 @@ impl From<HostError> for ApiError {
                 "navigation_cancelled",
                 "navigation cancelled because the instance was destroyed or the request was aborted",
             ),
+            HostError::Locator(err) => match err {
+                chromia::LocatorError::InvalidQuery(msg)
+                | chromia::LocatorError::InvalidOptions(msg) => {
+                    Self::bad_request("invalid_config", redact_proxy_urls_in_text(&msg))
+                }
+                chromia::LocatorError::NotFound(msg) => {
+                    Self::not_found("element_not_found", redact_proxy_urls_in_text(&msg))
+                }
+                chromia::LocatorError::StrictModeViolation { .. } => Self::conflict(
+                    "strict_mode_violation",
+                    redact_proxy_urls_in_text(&err.to_string()),
+                ),
+                chromia::LocatorError::StaleElement(msg) => {
+                    Self::conflict("stale_element", redact_proxy_urls_in_text(&msg))
+                }
+                chromia::LocatorError::WaitTimeout(msg) => {
+                    Self::gateway_timeout("wait_timeout", redact_proxy_urls_in_text(&msg))
+                }
+                chromia::LocatorError::Frame(fe) => Self::from(HostError::from(fe)),
+                chromia::LocatorError::Engine(msg) => {
+                    Self::bad_gateway("engine_error", redact_proxy_urls_in_text(&msg))
+                }
+            },
+            HostError::Extract(err) => match err {
+                chromia::ExtractError::InvalidSelector(msg)
+                | chromia::ExtractError::InvalidSpec(msg)
+                | chromia::ExtractError::LimitExceeded(msg) => {
+                    Self::bad_request("invalid_config", redact_proxy_urls_in_text(&msg))
+                }
+                chromia::ExtractError::MissingAttribute { .. } => Self::bad_request(
+                    "invalid_config",
+                    redact_proxy_urls_in_text(&err.to_string()),
+                ),
+                chromia::ExtractError::Frame(fe) => Self::from(HostError::from(fe)),
+                chromia::ExtractError::Engine(msg) => {
+                    Self::bad_gateway("engine_error", redact_proxy_urls_in_text(&msg))
+                }
+            },
         }
     }
 }
@@ -439,5 +477,26 @@ mod tests {
         ));
         assert_eq!(wait_err.status(), StatusCode::GATEWAY_TIMEOUT);
         assert_eq!(wait_err.code(), "wait_timeout");
+
+        let strict_err = ApiError::from(HostError::Locator(
+            chromia::LocatorError::StrictModeViolation {
+                count: 3,
+                selector: ".item".to_string(),
+            },
+        ));
+        assert_eq!(strict_err.status(), StatusCode::CONFLICT);
+        assert_eq!(strict_err.code(), "strict_mode_violation");
+
+        let stale_err = ApiError::from(HostError::Locator(chromia::LocatorError::StaleElement(
+            "document navigated".to_string(),
+        )));
+        assert_eq!(stale_err.status(), StatusCode::CONFLICT);
+        assert_eq!(stale_err.code(), "stale_element");
+
+        let extract_err = ApiError::from(HostError::Extract(chromia::ExtractError::InvalidSpec(
+            "empty fields".to_string(),
+        )));
+        assert_eq!(extract_err.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(extract_err.code(), "invalid_config");
     }
 }

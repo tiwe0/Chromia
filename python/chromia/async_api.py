@@ -16,12 +16,11 @@ from types import TracebackType
 from typing import Any, Callable, Dict, List, Optional, Sequence, Type, TypeVar, Union
 
 from . import _native
+from .locator import AsyncLocator, normalize_extract_spec
 from .sugar import (
     AsyncCaptureSession,
     AsyncWsCaptureSession,
-    decode_eval_json_result,
     normalize_url_pattern,
-    wrap_eval_json_js,
 )
 
 InputFileSpec = Union[str, os.PathLike, Dict[str, Any]]
@@ -51,16 +50,63 @@ class _AsyncDomMixin:
         target = await self._dom_target()
         return await _run(target.evaluate, js, await_promise=await_promise, timeout_ms=timeout_ms)
 
+    async def evaluate_json(
+        self, js: str, *, await_promise: bool = False, timeout_ms: Optional[int] = None
+    ) -> Any:
+        """Evaluate `js` and serialize natively in V8 C++ (`v8::json::stringify`)."""
+        if not isinstance(js, str) or not js.strip():
+            raise ValueError("js expression must be a non-empty string")
+        target = await self._dom_target()
+        return await _run(
+            target.evaluate_json, js, await_promise=await_promise, timeout_ms=timeout_ms
+        )
+
     async def eval_json(
         self, js: str, *, await_promise: bool = False, timeout_ms: Optional[int] = None
     ) -> Any:
-        """Evaluate `js`, serialize to JSON in V8 without leaking globals, and decode."""
-        wrapped = wrap_eval_json_js(js, await_promise=await_promise)
-        target = await self._dom_target()
-        raw = await _run(
-            target.evaluate, wrapped, await_promise=await_promise, timeout_ms=timeout_ms
+        """Evaluate `js` natively via V8 `v8::json::stringify` (immune to tampered `JSON`)."""
+        return await self.evaluate_json(js, await_promise=await_promise, timeout_ms=timeout_ms)
+
+    def locator(
+        self,
+        selector: str,
+        *,
+        nth: Optional[int] = None,
+        has_text: Optional[str] = None,
+        visible_only: bool = False,
+        strict: bool = False,
+    ) -> AsyncLocator:
+        """Return a stateless, chainable asynchronous `AsyncLocator` for `selector`."""
+        return AsyncLocator.from_selector(
+            self,
+            selector,
+            nth=nth,
+            has_text=has_text,
+            visible_only=visible_only,
+            strict=strict,
         )
-        return decode_eval_json_result(raw)
+
+    async def extract(
+        self,
+        spec: Optional[Dict[str, Any]] = None,
+        *,
+        fields: Optional[Dict[str, Any]] = None,
+        base_selector: Optional[str] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+        frame: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Run a native zero-eval batch structured DOM extraction."""
+        payload = normalize_extract_spec(
+            spec,
+            fields=fields,
+            base_selector=base_selector,
+            offset=offset,
+            limit=limit,
+            frame=frame,
+        )
+        target = await self._dom_target()
+        return await _run(target.extract, payload)
 
     async def query_text(self, selector: str) -> Optional[str]:
         return await _run((await self._dom_target()).query_text, selector)

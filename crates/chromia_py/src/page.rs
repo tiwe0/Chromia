@@ -12,6 +12,8 @@ use pyo3::prelude::*;
 
 use crate::browser_files::exec_tab_set_input_files;
 use crate::frame::{Frame, FrameInfo, build_frame_target, exec_list_frames};
+use crate::locator::LocatorCtx;
+use crate::locator_pymethods::impl_pymethods_with_locator;
 use crate::runtime::{
     BrowserSession, exec_tab_click, exec_tab_evaluate, exec_tab_hover, exec_tab_press,
     exec_tab_query_text, exec_tab_scroll, exec_tab_select_option, exec_tab_type, exec_tab_wait_for,
@@ -25,8 +27,17 @@ pub(crate) struct Page {
     pub(crate) snap: PageSnapshot,
 }
 
-#[pymethods]
 impl Page {
+    fn locator_ctx(&self) -> LocatorCtx<'_> {
+        LocatorCtx {
+            session: &self.session,
+            tab_id: Some(&self.tab_id),
+            frame: None,
+        }
+    }
+}
+
+impl_pymethods_with_locator!(Page {
     #[getter]
     fn url(&self) -> &str {
         &self.snap.url
@@ -341,4 +352,4 @@ impl Page {
             self.snap.html.len()
         )
     }
-}
+});

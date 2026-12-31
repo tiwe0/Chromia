@@ -1,0 +1,248 @@
+# Modular OpenAPI 3.1.0 schemas for native `evaluate_json`, batch structured `extract`,
+# stateless `Locator` queries/actions, and ABA-proof `ElementHandle` operations.
+# Referenced by `docs/api/openapi-paths-locator.yaml` and `docs/api/ws-schema-locator.json`.
+components:
+  schemas:
+    EvaluateJsonRequest:
+      type: object
+      description: Provide either `script` or alias `expression` to evaluate in V8 and serialize natively via `v8::json::stringify` (immune to tampered `window.JSON.stringify`).
+      anyOf:
+        - required: [script]
+        - required: [expression]
+      properties:
+        script: { type: string }
+        expression: { type: string }
+        await_promise: { type: boolean, default: false }
+        awaitPromise: { type: boolean, default: false }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+        frame: { anyOf: [{ $ref: './openapi-schemas-extended.yaml#/components/schemas/FrameTarget' }, { type: "null" }] }
+
+    EvaluateJsonResponse:
+      type: object
+      required: [result]
+      properties:
+        result:
+          description: Any JSON value produced natively by V8 serialization (`object`, `array`, `string`, `number`, `boolean`, or `null`).
+
+    ExtractFieldKind:
+      type: string
+      enum:
+        - text
+        - raw_text
+        - html
+        - outer_html
+        - attr
+        - attrs
+        - value
+        - exists
+        - count
+        - visible
+        - bounding_box
+        - nested
+        - list
+
+    ExtractField:
+      type: object
+      properties:
+        selector: { type: [string, "null"] }
+        kind: { $ref: '#/components/schemas/ExtractFieldKind', default: text }
+        attribute: { type: [string, "null"], description: "Required non-empty attribute name when `kind == \"attr\"`." }
+        all: { type: boolean, default: false }
+        limit: { type: [integer, "null"], minimum: 0, maximum: 10000 }
+        fields:
+          anyOf:
+            - type: object
+              additionalProperties: { $ref: '#/components/schemas/ExtractField' }
+            - type: "null"
+
+    ExtractSpec:
+      type: object
+      required: [fields]
+      description: Declarative native batch DOM extraction specification (max nesting depth 8, max 128 total fields, max 10,000 items).
+      properties:
+        base_selector: { type: [string, "null"] }
+        offset: { type: integer, minimum: 0, default: 0 }
+        limit: { type: [integer, "null"], minimum: 0, maximum: 10000 }
+        frame: { anyOf: [{ $ref: './openapi-schemas-extended.yaml#/components/schemas/FrameTarget' }, { type: "null" }] }
+        fields:
+          type: object
+          minProperties: 1
+          additionalProperties: { $ref: '#/components/schemas/ExtractField' }
+
+    ExtractResult:
+      type: object
+      required: [items, matched_count, returned_count, truncated]
+      properties:
+        items:
+          description: JSON array of extracted objects when `base_selector` is set, or a single JSON object at document root when `base_selector` is null/omitted.
+        matched_count: { type: integer, minimum: 0 }
+        returned_count: { type: integer, minimum: 0 }
+        truncated: { type: boolean }
+
+    LocatorStep:
+      type: object
+      required: [selector]
+      properties:
+        selector: { type: string, minLength: 1 }
+        nth: { type: [integer, "null"], description: "Zero-based index; negative values count from the end (`-1` = last)." }
+        has_text: { type: [string, "null"] }
+        visible_only: { type: boolean, default: false }
+
+    LocatorQuery:
+      type: object
+      description: Stateless chained locator query accepting either `steps` (`1..=16`) or flat `selector` (with optional `nth`, `has_text`, `visible_only`), plus optional `strict` mode and `frame` target.
+      properties:
+        steps:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: { $ref: '#/components/schemas/LocatorStep' }
+        selector: { type: [string, "null"], minLength: 1 }
+        nth: { type: [integer, "null"] }
+        has_text: { type: [string, "null"] }
+        visible_only: { type: boolean, default: false }
+        strict: { type: boolean, default: false, description: "When `true`, returns `409 strict_mode_violation` if more than one element matches." }
+        frame: { anyOf: [{ $ref: './openapi-schemas-extended.yaml#/components/schemas/FrameTarget' }, { type: "null" }] }
+
+    LocatorCountResponse:
+      type: object
+      required: [count]
+      properties:
+        count: { type: integer, minimum: 0 }
+
+    BoundingBox:
+      type: object
+      required: [x, y, width, height]
+      properties:
+        x: { type: number }
+        y: { type: number }
+        width: { type: number }
+        height: { type: number }
+
+    ElementInfo:
+      type: object
+      required: [tag_name, text, raw_text, html, outer_html, value, attributes, visible, attached, enabled, checked, bounding_box]
+      properties:
+        tag_name: { type: string }
+        text: { type: string }
+        raw_text: { type: string }
+        html: { type: string }
+        outer_html: { type: string }
+        value: { type: [string, "null"] }
+        attributes:
+          type: object
+          additionalProperties: { type: string }
+        visible: { type: boolean }
+        attached: { type: boolean }
+        enabled: { type: boolean }
+        checked: { type: [boolean, "null"] }
+        bounding_box: { anyOf: [{ $ref: '#/components/schemas/BoundingBox' }, { type: "null" }] }
+
+    ScrollIntoViewResult:
+      type: object
+      required: [scrolled, bounding_box]
+      properties:
+        scrolled: { type: boolean }
+        bounding_box: { anyOf: [{ $ref: '#/components/schemas/BoundingBox' }, { type: "null" }] }
+
+    ElementHandle:
+      type: object
+      required: [id, node_id, doc_epoch]
+      description: Short-lived ABA-proof and navigation-proof reference to a live DOM element. Invalidated on detachment, DOM replacement, or navigation (`409 stale_element`).
+      properties:
+        id: { type: integer, minimum: 0 }
+        node_id: { type: integer, minimum: 0 }
+        doc_epoch: { type: integer, minimum: 0 }
+        frame: { anyOf: [{ $ref: './openapi-schemas-extended.yaml#/components/schemas/FrameTarget' }, { type: "null" }] }
+
+    HandleValidResponse:
+      type: object
+      required: [valid]
+      properties:
+        valid: { type: boolean }
+
+    LocatorClickRequest:
+      type: object
+      required: [query]
+      properties:
+        query: { $ref: '#/components/schemas/LocatorQuery' }
+        button: { $ref: './openapi-schemas.yaml#/components/schemas/MouseButton', default: left }
+        click_count: { type: integer, minimum: 1, maximum: 3, default: 1 }
+        humanize: { type: boolean, default: true }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+
+    LocatorHoverRequest:
+      type: object
+      required: [query]
+      properties:
+        query: { $ref: '#/components/schemas/LocatorQuery' }
+        humanize: { type: boolean, default: true }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+
+    LocatorTypeRequest:
+      type: object
+      required: [query, text]
+      properties:
+        query: { $ref: '#/components/schemas/LocatorQuery' }
+        text: { type: string, maxLength: 65536 }
+        clear: { type: boolean, default: false }
+        press_enter: { type: boolean, default: false }
+        humanize: { type: boolean, default: true }
+        wpm: { type: [number, "null"], exclusiveMinimum: 0 }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+
+    LocatorPressRequest:
+      type: object
+      required: [query, key]
+      properties:
+        query: { $ref: '#/components/schemas/LocatorQuery' }
+        key: { type: string, minLength: 1 }
+        modifiers: { type: array, items: { $ref: './openapi-schemas-extended.yaml#/components/schemas/KeyModifier' } }
+        repeat: { type: integer, minimum: 1, maximum: 20, default: 1 }
+        humanize: { type: boolean, default: true }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+
+    LocatorSelectOptionRequest:
+      type: object
+      required: [query]
+      description: Provide at least one of `value`/`values`, `label`/`labels`, or `index`/`indices`.
+      properties:
+        query: { $ref: '#/components/schemas/LocatorQuery' }
+        value: { type: [string, "null"] }
+        label: { type: [string, "null"] }
+        index: { type: [integer, "null"], minimum: 0 }
+        values: { type: array, items: { type: string } }
+        labels: { type: array, items: { type: string } }
+        indices: { type: array, items: { type: integer, minimum: 0 } }
+        humanize: { type: [boolean, "null"] }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+
+    LocatorWaitState:
+      type: string
+      enum: [attached, detached, visible, hidden]
+
+    LocatorWaitForRequest:
+      type: object
+      required: [query]
+      properties:
+        query: { $ref: '#/components/schemas/LocatorQuery' }
+        state: { $ref: '#/components/schemas/LocatorWaitState', default: attached }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+
+    HandleClickRequest:
+      type: object
+      required: [handle]
+      properties:
+        handle: { $ref: '#/components/schemas/ElementHandle' }
+        button: { $ref: './openapi-schemas.yaml#/components/schemas/MouseButton', default: left }
+        click_count: { type: integer, minimum: 1, maximum: 3, default: 1 }
+        humanize: { type: boolean, default: true }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }
+
+    HandleHoverRequest:
+      type: object
+      required: [handle]
+      properties:
+        handle: { $ref: '#/components/schemas/ElementHandle' }
+        humanize: { type: boolean, default: true }
+        timeout_ms: { type: [integer, "null"], minimum: 1, maximum: 120000 }

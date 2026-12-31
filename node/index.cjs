@@ -1,6 +1,7 @@
 'use strict';
 
 const { getNativeBinding, loadNativeBinding, resolvePlatformTarget } = require('./native.cjs');
+const { Locator, ElementHandle, createLocator } = require('./locator.cjs');
 const {
   ChromiaError,
   toChromiaError,
@@ -113,8 +114,23 @@ class Frame {
     return wrapAsync(() => this._native.evaluate(js, options));
   }
 
+  evaluateJson(js, options) {
+    return wrapAsync(() => this._native.evaluateJson(js, options));
+  }
+
   evalJson(js, options) {
+    if (typeof this._native.evaluateJson === 'function') {
+      return this.evaluateJson(js, options);
+    }
     return wrapAsync(() => evalJson(this, js, options));
+  }
+
+  locator(selector, options) {
+    return createLocator(this, selector, options);
+  }
+
+  extract(spec) {
+    return wrapAsync(() => this._native.extract(spec));
   }
 
   queryText(selector) {
@@ -199,8 +215,23 @@ class Page {
     return wrapAsync(() => this._native.evaluate(js, options));
   }
 
+  evaluateJson(js, options) {
+    return wrapAsync(() => this._native.evaluateJson(js, options));
+  }
+
   evalJson(js, options) {
+    if (typeof this._native.evaluateJson === 'function') {
+      return this.evaluateJson(js, options);
+    }
     return wrapAsync(() => evalJson(this, js, options));
+  }
+
+  locator(selector, options) {
+    return createLocator(this, selector, options);
+  }
+
+  extract(spec) {
+    return wrapAsync(() => this._native.extract(spec));
   }
 
   queryText(selector) {
@@ -288,8 +319,23 @@ class Tab {
     return wrapAsync(() => this._native.evaluate(js, options));
   }
 
+  evaluateJson(js, options) {
+    return wrapAsync(() => this._native.evaluateJson(js, options));
+  }
+
   evalJson(js, options) {
+    if (typeof this._native.evaluateJson === 'function') {
+      return this.evaluateJson(js, options);
+    }
     return wrapAsync(() => evalJson(this, js, options));
+  }
+
+  locator(selector, options) {
+    return createLocator(this, selector, options);
+  }
+
+  extract(spec) {
+    return wrapAsync(() => this._native.extract(spec));
   }
 
   queryText(selector) {
@@ -396,8 +442,23 @@ class Browser {
     return wrapAsync(() => this._native.evaluate(js, options));
   }
 
+  evaluateJson(js, options) {
+    return wrapAsync(() => this._native.evaluateJson(js, options));
+  }
+
   evalJson(js, options) {
+    if (typeof this._native.evaluateJson === 'function') {
+      return this.evaluateJson(js, options);
+    }
     return wrapAsync(() => evalJson(this, js, options));
+  }
+
+  locator(selector, options) {
+    return createLocator(this, selector, options);
+  }
+
+  extract(spec) {
+    return wrapAsync(() => this._native.extract(spec));
   }
 
   queryText(selector) {
@@ -592,6 +653,8 @@ module.exports = {
   Tab,
   Page,
   Frame,
+  Locator,
+  ElementHandle,
   Profile,
   Verdict,
   ChromiaError,

@@ -5,15 +5,17 @@ info:
   summary: HTTP REST and WebSocket JSON-RPC control plane for Chromia stealth browser instances.
   description: >
     Versioned `/api/v1` REST control plane backed by `FsProfileStore`, Bayesian `FingerprintGenerator`,
-    and isolated multi-tab `InstanceManager`. Covers native hover/press/select_option interactions,
+    and isolated multi-tab `InstanceManager`. Covers native `evaluate_json`, batch structured `extract`,
+    stateless `Locator` & ABA-proof `ElementHandle` operations, hover/press/select_option interactions,
     WebSocket bypass capture, base64 file uploads & download capture, and unified same-origin +
     cross-origin iframe targeting. Optional Bearer auth (`--api-token` / `CHROMIA_API_TOKEN`)
     protects all `/api/v1/*` and `/ws*` routes (`GET /health` is always public). Proxy credentials
     are always redacted (`scheme://***@host:port`) in responses and errors. Modular paths and DTO
-    schemas live in `docs/api/openapi-paths-tabs.yaml`, `docs/api/openapi-schemas.yaml`, and
-    `docs/api/openapi-schemas-extended.yaml`; WebSocket JSON-RPC frames (`/ws`, `/ws/instances/{id}`) are
-    specified in `docs/api/ws-schema.json`. `Debug` endpoints (`x-feature-gate: debug`) plus `/ui`
-    require `--features debug`.
+    schemas live in `docs/api/openapi-paths-tabs.yaml`, `docs/api/openapi-paths-locator.yaml`,
+    `docs/api/openapi-schemas.yaml`, `docs/api/openapi-schemas-extended.yaml`, and
+    `docs/api/openapi-schemas-locator.yaml`; WebSocket JSON-RPC frames (`/ws`, `/ws/instances/{id}`)
+    are specified in `docs/api/ws-schema.json`. `Debug` endpoints (`x-feature-gate: debug`) plus
+    `/ui` require `--features debug`.
   license:
     name: LicenseRef-MITNC-1.1
     url: https://github.com/tiwe0/Chromia/blob/main/LICENSE
@@ -28,6 +30,8 @@ tags:
   - { name: Profiles }
   - { name: Instances }
   - { name: Page }
+  - { name: Locator }
+  - { name: Extract }
   - { name: Tabs }
   - { name: Network }
   - { name: Files }
@@ -672,6 +676,42 @@ paths:
   /api/v1/instances/{id}/tabs/{tab_id}/diagnostics: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabDiagnostics' }
   /api/v1/instances/{id}/tabs/{tab_id}/preview: { $ref: './openapi-paths-tabs.yaml#/components/pathItems/TabPreview' }
 
+  # Native evaluate_json, batch extract, Locator, and ElementHandle paths (modularized into docs/api/openapi-paths-locator.yaml)
+  /api/v1/instances/{id}/evaluate_json: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceEvaluateJson' }
+  /api/v1/instances/{id}/extract: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceExtract' }
+  /api/v1/instances/{id}/locator/count: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceLocatorCount' }
+  /api/v1/instances/{id}/locator/inspect: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceLocatorInspect' }
+  /api/v1/instances/{id}/locator/scroll_into_view: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceLocatorScrollIntoView' }
+  /api/v1/instances/{id}/locator/click: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceLocatorClick' }
+  /api/v1/instances/{id}/locator/hover: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceLocatorHover' }
+  /api/v1/instances/{id}/locator/type: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceLocatorType' }
+  /api/v1/instances/{id}/locator/press: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceLocatorPress' }
+  /api/v1/instances/{id}/locator/select_option: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceLocatorSelectOption' }
+  /api/v1/instances/{id}/locator/wait_for: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceLocatorWaitFor' }
+  /api/v1/instances/{id}/locator/handle: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceLocatorHandle' }
+  /api/v1/instances/{id}/handle/valid: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceHandleValid' }
+  /api/v1/instances/{id}/handle/inspect: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceHandleInspect' }
+  /api/v1/instances/{id}/handle/scroll_into_view: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceHandleScrollIntoView' }
+  /api/v1/instances/{id}/handle/click: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceHandleClick' }
+  /api/v1/instances/{id}/handle/hover: { $ref: './openapi-paths-locator.yaml#/components/pathItems/InstanceHandleHover' }
+  /api/v1/instances/{id}/tabs/{tab_id}/evaluate_json: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabEvaluateJson' }
+  /api/v1/instances/{id}/tabs/{tab_id}/extract: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabExtract' }
+  /api/v1/instances/{id}/tabs/{tab_id}/locator/count: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabLocatorCount' }
+  /api/v1/instances/{id}/tabs/{tab_id}/locator/inspect: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabLocatorInspect' }
+  /api/v1/instances/{id}/tabs/{tab_id}/locator/scroll_into_view: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabLocatorScrollIntoView' }
+  /api/v1/instances/{id}/tabs/{tab_id}/locator/click: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabLocatorClick' }
+  /api/v1/instances/{id}/tabs/{tab_id}/locator/hover: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabLocatorHover' }
+  /api/v1/instances/{id}/tabs/{tab_id}/locator/type: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabLocatorType' }
+  /api/v1/instances/{id}/tabs/{tab_id}/locator/press: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabLocatorPress' }
+  /api/v1/instances/{id}/tabs/{tab_id}/locator/select_option: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabLocatorSelectOption' }
+  /api/v1/instances/{id}/tabs/{tab_id}/locator/wait_for: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabLocatorWaitFor' }
+  /api/v1/instances/{id}/tabs/{tab_id}/locator/handle: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabLocatorHandle' }
+  /api/v1/instances/{id}/tabs/{tab_id}/handle/valid: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabHandleValid' }
+  /api/v1/instances/{id}/tabs/{tab_id}/handle/inspect: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabHandleInspect' }
+  /api/v1/instances/{id}/tabs/{tab_id}/handle/scroll_into_view: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabHandleScrollIntoView' }
+  /api/v1/instances/{id}/tabs/{tab_id}/handle/click: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabHandleClick' }
+  /api/v1/instances/{id}/tabs/{tab_id}/handle/hover: { $ref: './openapi-paths-locator.yaml#/components/pathItems/TabHandleHover' }
+
 components:
   securitySchemes:
     BearerAuth:
@@ -728,7 +768,7 @@ components:
       headers: { WWW-Authenticate: { schema: { type: string, const: Bearer } } }
       content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } }
     NotFound: { description: Profile, instance, tab, element (`element_not_found`), iframe (`frame_not_found`), or endpoint not found, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }
-    Conflict: { description: Resource already exists, profile in use, no active page, or cancelled, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }
+    Conflict: { description: Resource already exists (`already_exists`), profile in use (`profile_in_use`), no active page (`no_page`), strict locator ambiguity (`strict_mode_violation`), invalidated handle (`stale_element`), or cancelled (`navigation_cancelled`), content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }
     UnprocessableEntity: { description: JSON schema mismatch or fingerprint cross-layer validation failed, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }
     TooManyRequests: { description: Max instances (`capacity_exceeded`) or tabs (`too_many_tabs`) reached, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }
     InternalServerError: { description: Unexpected server or storage I/O error, content: { application/json: { schema: { $ref: './openapi-schemas.yaml#/components/schemas/ErrorEnvelope' } } } }
