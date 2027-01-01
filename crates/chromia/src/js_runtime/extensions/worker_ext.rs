@@ -10,6 +10,7 @@
 //! blob: URL via `URL.createObjectURL`). What a page registers leaves it again
 //! together with the page.
 
+use super::fetch_ext::blocking;
 use super::worker_thread::{NewWorker, Scripts};
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::state::DomState;
@@ -18,6 +19,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 // ============================================================================
@@ -169,7 +171,7 @@ pub fn op_blob_revoke(state: &mut OpState, #[string] url: String) {
 #[string]
 pub fn op_worker_sync_fetch(#[string] url: String) -> String {
     // Build a fresh connection pool from the page/worker fetch client so
-    // blocking the calling Tokio runtime inside `rx.recv_timeout` never
+    // blocking the calling Tokio runtime inside `blocking::wait_for` never
     // self-deadlocks on an HTTP/2 connection driven by the blocked runtime
     // (mirroring `fetch_ext::op_net_fetch_sync`). Cookies & stealth profile
     // are still shared with the parent page.
@@ -184,28 +186,14 @@ pub fn op_worker_sync_fetch(#[string] url: String) -> String {
         },
     };
 
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
-    std::thread::spawn(move || {
-        let rt = match crate::event_loop::runtime_of_thread() {
-            Ok(rt) => rt,
-            Err(_) => {
-                let _ = tx.send(String::new());
-                return;
-            }
-        };
-        let body = rt.block_on(async move {
-            match client.get(&url).await {
-                Ok(resp) if resp.ok() => resp.text(),
-                _ => String::new(),
-            }
-        });
-        let _ = tx.send(body);
-    });
-
-    // Block the worker thread until the helper returns. Max wait
-    // 30 seconds to match the page event-loop timeout.
-    rx.recv_timeout(std::time::Duration::from_secs(30))
-        .unwrap_or_default()
+    // At most 30 seconds, to match the page event-loop timeout.
+    blocking::wait_for(Duration::from_secs(30), async move || {
+        match client.get(&url).await {
+            Ok(resp) if resp.ok() => resp.text(),
+            _ => String::new(),
+        }
+    })
+    .unwrap_or_default()
 }
 
 // ============================================================================

@@ -291,7 +291,7 @@ pub(crate) fn is_over() -> bool {
 
 /// Whether native code that a script of this thread has called should stop, as
 /// the script may not go on anyway.
-fn must_stop() -> bool {
+pub(crate) fn must_stop() -> bool {
     let thread = std::thread::current().id();
     let armed = WATCHDOG.lock();
     let is_ended = |limited: &Limited| limited.is_ended || limited.running.was_too_long();

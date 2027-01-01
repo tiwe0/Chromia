@@ -518,7 +518,9 @@ fn hist_go<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let delta = args.get(0).int32_value(scope).unwrap_or(0);
+    let Some(delta) = args.get(0).int32_value(scope) else {
+        return;
+    };
     if hist_state(scope, args.this().into()).is_none() {
         return;
     }

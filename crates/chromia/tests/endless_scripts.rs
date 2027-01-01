@@ -65,6 +65,42 @@ async fn all_that_a_script_calls_ends_with_it() {
     }
 }
 
+/// Requests for which a script blocks its page. The server never answers.
+const BLOCKED: &[&str] = &[
+    "const request = new XMLHttpRequest();
+     request.open('GET', '/never', false);
+     request.send()",
+    "for (;;) {
+         const request = new XMLHttpRequest();
+         request.open('GET', '/never', false);
+         try { request.send(); } catch {}
+     }",
+    "for (;;) document.write('<script src=\"/never\"></' + 'script>')",
+    "for (;;) new Worker('/never')",
+];
+
+#[tokio::test]
+async fn nobody_waits_for_a_server_longer_than_for_the_script() {
+    let server = common::serve(|path| {
+        if path == "/never" {
+            std::thread::sleep(Duration::from_secs(20));
+        }
+        "<p>text</p>".into()
+    });
+    for script in BLOCKED {
+        let page = Page::navigate(&server, chrome_160_macos(), 1).await;
+        let mut page = page.unwrap();
+        let started = Instant::now();
+        let limit = Duration::from_millis(500);
+        let result = page.evaluate_with_options(script, false, limit).await;
+        let took = started.elapsed();
+        let error = result.expect_err(script).to_string();
+        assert!(chromia::is_eval_timeout_error(&error), "{script}: {error}");
+        assert!(took < Duration::from_secs(3), "{script}: {took:?}");
+        assert_eq!(page.evaluate("1 + 1").unwrap(), "2", "{script}");
+    }
+}
+
 /// The page goes on with this after the script that starts it.
 const TIMER: &str = "setTimeout(() => { while (true); }, 0); 1";
 

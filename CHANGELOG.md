@@ -25,7 +25,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A selector with many parts kept a core busy for ever, and neither a timeout nor the end of the session stopped it. Matching takes linear time now.
 
 ### Fixed
-- **One page no longer ends or blocks the others**: scripts that never end or that use up their memory are stopped wherever they run, and so are workers and connections whose page is gone. A listener that is ended no longer silences its worker or socket for good. Pages with 100,000 nested elements, a list of 150,000 items or a rejected promise in a frame no longer end the process.
+- **One page no longer ends or blocks the others**: scripts that never end or that use up their memory are stopped wherever they run, and so are workers and connections whose page is gone. A listener that is ended no longer silences its worker or socket for good, and synchronous requests end with their script. Pages with 100,000 nested elements, a list of 150,000 items or a rejected promise in a frame no longer end the process.
 - **Challenge look-alikes**: a plain "403 Forbidden" page kept a core busy until the timeout. It is returned after 0.24 s.
 - **Changes of a document as in Chrome**: markup is parsed for the element that it is written into, declared shadow trees and XML are supported, and every way to change a tree informs observers, custom elements and waiting scripts, in the order of the standard. `TreeWalker` and `NodeIterator` follow the standard, which sanitizers such as DOMPurify rely on.
 - **State that scripts attach to elements** (properties, `on…` handlers, fields of custom elements) survives a garbage collection.

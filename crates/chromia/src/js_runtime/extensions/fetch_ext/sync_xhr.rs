@@ -1,10 +1,15 @@
 //! Synchronous XMLHttpRequest op (`op_net_xhr_sync`), split out of
 //! `fetch_ext` to keep each submodule compact and focused.
 
-use super::tab_id_from_op_state;
+use std::time::Duration;
+
+use super::{blocking, tab_id_from_op_state};
 use crate::net::intercept_hooks::{self, HookMeta};
 use crate::net::{PolicyDecision, ResourceType};
 use deno_core::{OpState, op2};
+
+/// How long a page stands still for such a request.
+const PATIENCE: Duration = Duration::from_secs(15);
 
 /// Synchronous XHR op: makes a network request (GET or POST) synchronously,
 /// returning a JSON string `{status, headers, body, url}`.
@@ -67,7 +72,6 @@ pub fn op_net_xhr_sync(
     };
 
     let _active_fetch_guard = super::track_active_resource();
-    let url_clone = url.clone();
     let method_upper = method.to_uppercase();
     let origin_str = if origin.is_empty() {
         None
@@ -117,102 +121,69 @@ pub fn op_net_xhr_sync(
         }
     }
 
-    std::thread::spawn(move || {
-        let rt = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(rt) => rt,
-            Err(_) => return "{}".to_string(),
-        };
-        rt.block_on(async move {
-            // Fresh client for sync execution (avoids H2 deadlock on FETCH_CLIENT).
-            // Shares cookies/caches AND preserves proxy + isolation settings.
-            let client = match main_client.as_ref() {
-                Some(main) => match main.clone_with_fresh_pool() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        return serde_json::json!({
-                            "status": 0, "url": url_clone, "headers": [], "body": "", "error": e.to_string()
-                        })
-                        .to_string();
-                    }
-                },
-                None => {
-                    let p = crate::stealth::presets::chrome_160_ru();
-                    match crate::net::HttpClient::new(&p) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            return serde_json::json!({
-                                "status": 0, "url": url_clone, "headers": [], "body": "", "error": e.to_string()
-                            })
-                            .to_string();
-                        }
-                    }
-                }
-            };
-
-            let timed = tokio::time::timeout(std::time::Duration::from_secs(15), async {
-                let body_opt = if matches!(method_upper.as_str(), "GET" | "HEAD") {
-                    None
-                } else {
-                    Some(body_bytes.as_slice())
-                };
-                client
-                    .send_fetch_with_meta(
-                        &method_upper,
-                        &url_clone,
-                        body_opt,
-                        &extra_headers,
-                        origin_str.as_deref(),
-                        HookMeta {
-                            resource_type: Some(ResourceType::Xhr),
-                            tab_id: tab_id.as_deref(),
-                            skip_policy: true,
-                            skip_capture: false,
-                            skip_download_capture: true,
-                        },
-                    )
-                    .await
-            })
-            .await;
-
-            match timed {
-                Ok(Ok(resp)) => {
-                    // Write response cookies back to the main client (whose
-                    // jar is shared with the cookies-Arc above, so the write
-                    // is observable from the V8 thread).
-                    if let Some(main) = main_client.as_ref()
-                        && let Ok(parsed) = url::Url::parse(&url_clone) {
-                            for ck in &resp.set_cookies {
-                                main.set_cookie_str(&parsed, ck).await;
-                            }
-                        }
-                    let status = resp.status;
-                    let resp_url = resp.url.clone();
-                    let body_text = resp.text();
-                    // Serialize headers as [[k,v],...] for JS.
-                    let headers_arr: Vec<[String; 2]> =
-                        resp.headers.into_iter().map(|(k, v)| [k, v]).collect();
-                    serde_json::json!({
-                        "status": status,
-                        "url": resp_url,
-                        "headers": headers_arr,
-                        "body": body_text,
-                    })
-                    .to_string()
-                }
-                Ok(Err(e)) => {
-                    tracing::debug!(url = %url_clone, error = %e, "[op_net_xhr_sync] error");
-                    serde_json::json!({"status": 0, "url": url_clone, "headers": [], "body": "", "error": e.to_string()}).to_string()
-                }
-                Err(_) => {
-                    tracing::debug!(url = %url_clone, "[op_net_xhr_sync] timeout");
-                    serde_json::json!({"status": 0, "url": url_clone, "headers": [], "body": "", "error": "timeout"}).to_string()
-                }
-            }
+    let failed_url = url.clone();
+    let nothing = move |error: &str| {
+        serde_json::json!({
+            "status": 0, "url": failed_url, "headers": [], "body": "", "error": error
         })
-    })
-    .join()
-    .unwrap_or_else(|_| "{}".to_string())
+        .to_string()
+    };
+    let no_answer = nothing.clone();
+    let answer = blocking::wait_for(PATIENCE, async move || {
+        // Fresh client for sync execution (avoids H2 deadlock on FETCH_CLIENT).
+        // Shares cookies/caches AND preserves proxy + isolation settings.
+        let client = match main_client.as_ref() {
+            Some(main) => main.clone_with_fresh_pool(),
+            None => crate::net::HttpClient::new(&crate::stealth::presets::chrome_160_ru()),
+        };
+        let client = match client {
+            Ok(client) => client,
+            Err(error) => return nothing(&error.to_string()),
+        };
+        let has_body = !matches!(method_upper.as_str(), "GET" | "HEAD");
+        let answer = client
+            .send_fetch_with_meta(
+                &method_upper,
+                &url,
+                has_body.then_some(body_bytes.as_slice()),
+                &extra_headers,
+                origin_str.as_deref(),
+                HookMeta {
+                    resource_type: Some(ResourceType::Xhr),
+                    tab_id: tab_id.as_deref(),
+                    skip_policy: true,
+                    skip_capture: false,
+                    skip_download_capture: true,
+                },
+            )
+            .await;
+        let resp = match answer {
+            Ok(resp) => resp,
+            Err(error) => {
+                tracing::debug!(%url, %error, "[op_net_xhr_sync] error");
+                return nothing(&error.to_string());
+            }
+        };
+        // Write response cookies back to the main client (whose jar is shared
+        // with the cookies-Arc above, so the write is observable from the V8
+        // thread).
+        if let Some(main) = main_client.as_ref()
+            && let Ok(parsed) = url::Url::parse(&url)
+        {
+            for ck in &resp.set_cookies {
+                main.set_cookie_str(&parsed, ck).await;
+            }
+        }
+        let body_text = resp.text();
+        // Serialize headers as [[k,v],...] for JS.
+        let headers: Vec<[String; 2]> = resp.headers.into_iter().map(|(k, v)| [k, v]).collect();
+        serde_json::json!({
+            "status": resp.status,
+            "url": resp.url,
+            "headers": headers,
+            "body": body_text,
+        })
+        .to_string()
+    });
+    answer.unwrap_or_else(|| no_answer("timeout"))
 }

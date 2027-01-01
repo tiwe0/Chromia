@@ -18,7 +18,7 @@ use super::xhr::{
     XHR_HEADERS_RECEIVED, XHR_LOADING, XHR_OPENED, XhrState, stop_waiting,
 };
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_prop, set_private, throw_dom_exception, v8_str,
+    delete_private, get_prop, set_private, throw_dom_exception, v8_str, was_ended,
 };
 use crate::js_runtime::webidl::navigation;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -503,14 +503,18 @@ fn execute_sync_xhr(
     let global = scope.get_current_context().global(scope);
     let raw_json = {
         v8::tc_scope!(let tc, scope);
-        sync_op
+        let answer = sync_op
             .call(
                 tc,
                 global.into(),
                 &[u_v.into(), m_v.into(), h_v.into(), b_v.into(), o_v.into()],
             )
             .and_then(|v| v.to_string(tc))
-            .map(|s| s.to_rust_string_lossy(tc))
+            .map(|s| s.to_rust_string_lossy(tc));
+        if was_ended(tc) {
+            return;
+        }
+        answer
     };
     let Some(json_str) = raw_json else {
         finish_xhr_error(scope, xhr_obj, expected_seq, "error");

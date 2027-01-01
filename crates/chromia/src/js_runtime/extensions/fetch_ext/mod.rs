@@ -1,4 +1,5 @@
 mod active_tracker;
+pub(crate) mod blocking;
 mod resource_async;
 mod sync_xhr;
 
@@ -22,6 +23,7 @@ use serde::Serialize;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 use url::Url;
 
 pub(super) fn tab_id_from_op_state(state: &OpState) -> Option<String> {
@@ -721,54 +723,24 @@ pub fn op_net_fetch_sync(
     }
 
     let _active_fetch_guard = track_active_resource();
-    let url_clone = url.clone();
-    let result = std::thread::spawn(move || {
-        let rt = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
-            Ok(rt) => rt,
-            Err(e) => {
-                tracing::debug!(error = %e, "[op_net_fetch_sync] runtime build error");
-                return String::new();
-            }
+    let address = url.clone();
+    let result = blocking::wait_for(Duration::from_secs(30), async move || {
+        let meta = HookMeta {
+            resource_type: Some(ResourceType::Script),
+            tab_id: tab_id.as_deref(),
+            skip_policy: true,
+            skip_capture: false,
+            skip_download_capture: true,
         };
-        rt.block_on(async move {
-            match tokio::time::timeout(
-                std::time::Duration::from_secs(30),
-                client.get_with_headers_meta(
-                    &url_clone,
-                    &extra_headers,
-                    HookMeta {
-                        resource_type: Some(ResourceType::Script),
-                        tab_id: tab_id.as_deref(),
-                        skip_policy: true,
-                        skip_capture: false,
-                        skip_download_capture: true,
-                    },
-                ),
-            )
-            .await
-            {
-                Ok(Ok(resp)) => {
-                    let body = resp.text();
-                    if body.is_empty() {
-                        tracing::debug!(url = %url_clone, status = resp.status, "[op_net_fetch_sync] empty body");
-                    }
-                    body
-                }
-                Ok(Err(e)) => {
-                    tracing::debug!(url = %url_clone, error = %e, "[op_net_fetch_sync] failed fetch");
-                    String::new()
-                }
-                Err(_) => {
-                    tracing::debug!(url = %url_clone, "[op_net_fetch_sync] timeout fetching");
-                    String::new()
-                }
+        let answer = client.get_with_headers_meta(&address, &extra_headers, meta);
+        match answer.await {
+            Ok(resp) => resp.text(),
+            Err(error) => {
+                tracing::debug!(url = %address, %error, "[op_net_fetch_sync] failed fetch");
+                String::new()
             }
-        })
+        }
     })
-    .join()
     .unwrap_or_default();
 
     tracing::debug!(bytes = result.len(), url = %url, "[op_net_fetch_sync] fetched");
