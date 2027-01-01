@@ -171,3 +171,90 @@ fn css_keeps_its_meaning() {
         format!("<style>{}</style>", css.replace("<svg", "\\3C svg"))
     );
 }
+
+/// What is left of `html`, as a browser without scripts reads it.
+fn active_content(html: &str) -> Vec<String> {
+    let clean = sanitize_preview_html(html, None);
+    // Without scripts, the content of `<noscript>` is markup like any other.
+    let dom = chromia::html_parser::parse_html(&clean.replace("noscript", "section"));
+    let mut found = Vec::new();
+    for node in dom.preorder(chromia::dom::NodeId::DOCUMENT) {
+        let Some(element) = node.as_element() else {
+            continue;
+        };
+        if matches!(&*element.name.local, "script" | "base") {
+            found.push(element.name.local.to_string());
+        }
+        let names = element.attrs.iter().map(|attr| attr.name.local.to_string());
+        found.extend(names.filter(|name| name.starts_with("on") || name == "srcdoc"));
+    }
+    found
+}
+
+#[test]
+fn nothing_hides_from_a_tokenizer() {
+    for html in [
+        r#"<noscript></ a="><script>alert(1)</script>"></noscript>"#,
+        r#"<noscript></!a="><img src=x onerror=alert(1)>"></noscript>"#,
+        r#"<a=">x</a="><script>alert(1)</script><p title="y">z</p>"#,
+        r#"<svg><![CDATA[><p title="]]><img src=x onerror=alert(1)>"></svg>"#,
+        r#"<?x a="><img src=x onerror=alert(1)>">"#,
+        r#"<img =="  x="><a title=" src=x onerror=alert(1) ">"#,
+    ] {
+        assert_eq!(active_content(html), [""; 0], "{html}");
+    }
+}
+
+#[test]
+fn nothing_hides_in_random_markup() {
+    const PIECES: [&str; 22] = [
+        "<",
+        "</",
+        "<!",
+        "<!--",
+        "-->",
+        "<a",
+        " a=\"",
+        " =",
+        " src=x onerror=alert(1) ",
+        "\"",
+        ">",
+        "<script>",
+        "</script>",
+        "<style>",
+        "</style>",
+        "<title>",
+        "<svg>",
+        "<![CDATA[",
+        "]]>",
+        "<noscript>",
+        "<iframe srcdoc=x>",
+        "<img src=x onerror=alert(1)>",
+    ];
+    let mut random = 1u64;
+    for _ in 0..30_000 {
+        let pieces = (0..14).map(|_| {
+            random = random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            PIECES[(random >> 33) as usize % PIECES.len()]
+        });
+        let html: String = pieces.collect();
+        assert_eq!(active_content(&html), [""; 0], "{html}");
+    }
+}
+
+/// These took minutes when every tag was compared with all that follows.
+#[test]
+fn large_pages_take_no_longer_per_tag() {
+    let start = std::time::Instant::now();
+    for html in [
+        "<br>x".repeat(200_000),
+        format!("<noscript>{}</noscript>", "<".repeat(1_000_000)),
+        "<a b=\"".repeat(150_000),
+    ] {
+        sanitize_preview_html(&html, None);
+        extract_html_title(&html);
+    }
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}

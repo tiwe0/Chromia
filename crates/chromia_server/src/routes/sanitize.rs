@@ -50,9 +50,8 @@ pub fn extract_html_title(html: &str) -> Option<String> {
     let bytes = html.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'<'
-            && let Some(tag_end) = find_tag_end(bytes, i)
-        {
+        if begins_tag(bytes, i) {
+            let tag_end = find_tag_end(bytes, i)?;
             let inner = &html[i + 1..tag_end];
             let trimmed = inner.trim_start();
             if let Some((name, _rest)) = split_tag_name(trimmed)
@@ -106,23 +105,29 @@ pub fn sanitize_preview_html(html: &str, base_url: Option<&str>) -> String {
             continue;
         }
 
-        // Preserve DOCTYPE and CDATA/processing instructions (`<!...>` / `<?...>`).
-        if bytes.get(i + 1).is_some_and(|&b| b == b'!' || b == b'?') {
-            let end = bytes[i + 1..]
-                .iter()
-                .position(|&b| b == b'>')
-                .map(|rel| i + 1 + rel + 1)
-                .unwrap_or(bytes.len());
-            out.push_str(&html[i..end]);
+        if !begins_tag(bytes, i) {
+            if !matches!(bytes.get(i + 1), Some(b'!' | b'?' | b'/')) {
+                // Bare `<` followed by non-tag character (e.g. `< 5`).
+                out.push_str("&lt;");
+                i += 1;
+                continue;
+            }
+            // A DOCTYPE, or what browsers take for a comment up to the next `>`, such as `</ x>`.
+            // Inside of `<svg>` a CDATA section would go on after that, so nothing of it is kept.
+            let end = bytes[i..].iter().position(|&b| b == b'>');
+            let end = end.map_or(bytes.len(), |rel| i + rel + 1);
+            let is_doctype = bytes[i + 2..end]
+                .get(..7)
+                .is_some_and(|word| word.eq_ignore_ascii_case(b"doctype"));
+            if is_doctype {
+                out.push_str(&html[i..end]);
+            }
             i = end;
             continue;
         }
 
         let Some(tag_end) = find_tag_end(bytes, i) else {
-            // Unclosed `<` at EOF — escape as literal text rather than leaving broken markup.
-            out.push_str("&lt;");
-            i += 1;
-            continue;
+            break; // Browsers drop a tag that does not end, and all that follows.
         };
 
         let raw_inside = &html[i + 1..tag_end];
@@ -142,7 +147,7 @@ pub fn sanitize_preview_html(html: &str, base_url: Option<&str>) -> String {
         }
 
         let Some((tag_name, attr_slice)) = split_tag_name(trimmed) else {
-            // Bare `<` followed by non-tag character (e.g. `< 5`).
+            // An element with a strange name, such as `<a"b>`.
             out.push_str("&lt;");
             i += 1;
             continue;
@@ -209,9 +214,10 @@ pub fn sanitize_preview_html(html: &str, base_url: Option<&str>) -> String {
         //    in a form value must not truncate the rest of the document.
         //    (`<noscript>` is intentionally NOT one of them here: when scripts are disabled in
         //    the sandboxed preview, browsers parse `<noscript>` children as live HTML.)
-        let (text_end, close_end) =
-            find_closing_tag(html, tag_end + 1, tag_name).unwrap_or((bytes.len(), bytes.len()));
-        if let Some(text) = text_without_tags(tag_name, &html[tag_end + 1..text_end]) {
+        if let Some(without_tags) = text_writer(tag_name) {
+            let (text_end, close_end) =
+                find_closing_tag(html, tag_end + 1, tag_name).unwrap_or((bytes.len(), bytes.len()));
+            let text = without_tags(&html[tag_end + 1..text_end]);
             out.push_str(&format!("{text}</{shown_name}>"));
             i = close_end;
             continue;
@@ -231,15 +237,15 @@ pub fn sanitize_preview_html(html: &str, base_url: Option<&str>) -> String {
     out
 }
 
-/// How to write `raw`, the content of an element that holds text instead of markup, or `None`
-/// for all other elements. Inside of `<svg>` and `<math>` browsers read the same content as
-/// markup, so that nothing in the result may look like a tag.
-fn text_without_tags(tag_name: &str, raw: &str) -> Option<String> {
+/// How to write the content of an element that holds text instead of markup, or `None` for all
+/// other elements. Inside of `<svg>` and `<math>` browsers read the same content as markup, so
+/// that nothing in the result may look like a tag.
+fn text_writer(tag_name: &str) -> Option<fn(&str) -> String> {
     Some(match tag_name.to_ascii_lowercase().as_str() {
-        "title" | "textarea" => raw.replace('<', "&lt;"),
-        "xmp" | "plaintext" => escape_html_attr(raw),
-        "iframe" | "noembed" | "noframes" => String::new(), // never shown
-        "style" => css_without_tags(raw),
+        "title" | "textarea" => |raw| raw.replace('<', "&lt;"),
+        "xmp" | "plaintext" => escape_html_attr,
+        "iframe" | "noembed" | "noframes" => |_| String::new(), // never shown
+        "style" => css_without_tags,
         _ => return None,
     })
 }
@@ -297,10 +303,19 @@ enum TagScanState {
     UnquotedAttrValue,
 }
 
-/// Finds the index of the closing `>` for an HTML tag starting at `start` (`bytes[start] == b'<'`),
+/// Whether a start tag or an end tag begins at `start`: only before a letter per HTML5 §13.2.5.6–7.
+fn begins_tag(bytes: &[u8], start: usize) -> bool {
+    let name = match bytes.get(start..start + 2) {
+        Some(b"</") => start + 2,
+        _ => start + 1,
+    };
+    bytes[start] == b'<' && bytes.get(name).is_some_and(u8::is_ascii_alphabetic)
+}
+
+/// Finds the index of the closing `>` for the tag that [begins](begins_tag) at `start`,
 /// entering quoted mode ONLY immediately after `=` (plus optional whitespace) per HTML5 §13.2.5.35.
 fn find_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut i = start + 1;
+    let mut i = start + 2; // The `/` of an end tag is no part of its name.
     let mut state = TagScanState::TagName;
 
     while i < bytes.len() {
@@ -447,6 +462,9 @@ fn parse_attributes(slice: &str) -> Vec<ParsedAttr<'_>> {
         }
 
         let attr_start = i;
+        if bytes[i] == b'=' {
+            i += 1; // It is a part of the name there.
+        }
         while i < bytes.len()
             && !bytes[i].is_ascii_whitespace()
             && !matches!(bytes[i], b'=' | b'/' | b'>')
