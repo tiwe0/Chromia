@@ -213,9 +213,14 @@ async fn a_frame_survives_the_errors_of_its_scripts() {
     let profile = chromia::stealth::presets::chrome_160_linux();
     let mut page = Page::navigate(&base, profile, 1).await.unwrap();
     assert_eq!(page.child_iframe_count(), 2);
+    let fired_at = "new Promise((done) => {
+        const look = () => globalThis.firedAt ? done(firedAt) : setTimeout(look, 5);
+        look();
+    })";
     for (index, address) in [(0, format!("{base}/frame")), (1, "about:blank".into())] {
         let frame = page.child_iframe(index).unwrap();
-        assert_eq!(frame.evaluate("firedAt").unwrap(), address);
+        let answer = frame.evaluate_json_with_options(fired_at, true, None).await;
+        assert_eq!(answer.unwrap(), address);
     }
 }
 
