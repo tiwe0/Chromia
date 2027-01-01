@@ -447,7 +447,7 @@ impl BrowserEventLoop {
                     if uncaught_errors > MAX_UNCAUGHT_ERRORS {
                         break Err(error);
                     }
-                    tracing::debug!(%error, "uncaught error in a page");
+                    self.note_uncaught(&error, uncaught_errors == 1);
                 }
                 Err(_timeout) => {
                     // Tick timed out — event loop still has pending work.
@@ -504,7 +504,7 @@ impl BrowserEventLoop {
                     }
                     return Ok(!self.runtime.has_pending_cross_tab_events());
                 }
-                Some(Err(e)) => return Err(e),
+                Some(Err(error)) => self.note_uncaught(&error, round == 0),
                 None => {
                     if round == 0 {
                         tokio::task::yield_now().await;
@@ -516,6 +516,22 @@ impl BrowserEventLoop {
             }
         }
         Ok(false)
+    }
+
+    /// An error that no script of the page has caught. The first of a run goes
+    /// to the log, all go to `Page::diagnostics`.
+    fn note_uncaught(&mut self, error: &deno_core::error::AnyError, is_first: bool) {
+        if is_first {
+            tracing::warn!(%error, "Uncaught error in a page");
+        } else {
+            tracing::debug!(%error, "Uncaught error in a page");
+        }
+        #[cfg(feature = "debug")]
+        {
+            let url = crate::js_runtime::module_loader::current_document_url();
+            let url = url.as_deref().unwrap_or("page");
+            crate::page_diagnostics::record_script_error(self, url, error);
+        }
     }
 
     /// Execute a script in the runtime.
