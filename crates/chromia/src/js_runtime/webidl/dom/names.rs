@@ -10,7 +10,7 @@ use crate::dom::node::{NodeData, QualName};
 use crate::js_runtime::webidl::builder::throw_dom_exception;
 
 /// The `nodeName` of the node `id`, which is the `tagName` of an element.
-pub(super) fn node_name(scope: &v8::PinScope, id: u32) -> Option<String> {
+pub(crate) fn node_name(scope: &v8::PinScope, id: u32) -> Option<String> {
     let is_xml = in_xml_document(scope, id);
     with_dom(scope, |dom| {
         Some(match &dom.get(NodeId::from_raw(id))?.data {

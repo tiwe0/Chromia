@@ -1,9 +1,9 @@
-"""Zero-dependency browser controllers for Chromia Server and Headless Chrome.
+"""Zero-dependency browser controllers for Chromia Manager and Headless Chrome.
 
 Provides:
   - ``SimpleWs`` & ``CdpSession``: minimal RFC 6455 localhost CDP client
   - ``ChromeInstance``: isolated headless Chrome process tree (``setsid``)
-  - ``ChromiaServerClient``: isolated ``chromia-server`` process tree with
+  - ``ChromiaManagerClient``: isolated ``chromia-manager`` process tree with
     optional ``CHROMIA_PROFILE=full`` capture
 """
 
@@ -318,11 +318,11 @@ class ChromeInstance:
 
 
 # =============================================================================
-# Chromia Server Controller
+# Chromia Manager Controller
 # =============================================================================
 
-class ChromiaServerClient:
-    """Manages an isolated ``chromia-server`` process tree + REST control."""
+class ChromiaManagerClient:
+    """Manages an isolated ``chromia-manager`` process tree + REST control."""
 
     def __init__(
         self,
@@ -396,7 +396,7 @@ class ChromiaServerClient:
             except Exception:
                 time.sleep(0.01)
         else:
-            raise RuntimeError("chromia-server did not become healthy within 20s")
+            raise RuntimeError("chromia-manager did not become healthy within 20s")
         self.launch_ready_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return self.launch_ready_ms
 

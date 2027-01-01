@@ -8,7 +8,7 @@ hydration, script exceptions, or anti-bot scoring.
 
 ## 1. Zero-Stderr Production Policy
 
-Default production builds of `chromia` and `chromia-server` are designed for
+Default production builds of `chromia` and `chromia-manager` are designed for
 **zero noisy stderr output** and **zero leaked JS globals**:
 
 - Script errors, `fetch()` / `XMLHttpRequest` traces, and `document.cookie`
@@ -20,16 +20,16 @@ Default production builds of `chromia` and `chromia-server` are designed for
 
 ## 2. Embedded Debug Web Inspector (`--features debug` `/ui`)
 
-Compile `chromia-server` with `--features debug` to enable the embedded Debug
+Compile `chromia-manager` with `--features debug` to enable the embedded Debug
 Web Inspector UI and structured diagnostics endpoints (compiled out of default
 production binaries with zero overhead):
 
 ```bash
-cargo run --release -p chromia_server --features debug -- --bind 127.0.0.1:8787
+cargo run --release -p chromia_manager --features debug -- --bind 127.0.0.1:8787
 # Open http://127.0.0.1:8787/ui in your local browser
 ```
 
-Debug-gated routes (`crates/chromia_server/src/routes/debug.rs` and `debug_ui/`):
+Debug-gated routes (`crates/chromia_manager/src/routes/debug.rs` and `debug_ui/`):
 
 - `GET /ui` (and `/ui/assets/{file}`): embedded static Web Inspector UI (CSP-hardened, zero disk reads).
 - `GET /api/v1/instances/{id}/diagnostics?max_boxes=250` (and `/tabs/{tab_id}/diagnostics`): returns `DiagnosticsSnapshot` containing `url`, `title`, `ready_state`, `verdict`, `is_challenge`, `console_logs`, `script_errors`, `fetch_log`, `cookie_writes`, `dom_stats`, `viewport`, and bounded `layout_boxes` (capped at `MAX_LAYOUT_BOXES = 500`; proxy credentials are scrubbed automatically).

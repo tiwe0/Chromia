@@ -6,7 +6,7 @@ Chromia's CSS tokenizer and syntax parser live inside the `chromia` crate at `cr
 
 ## Licensing & Dependency Rationale
 
-Chromia itself is source-available under **MITNC-1.1** (root [`LICENSE`](../../../LICENSE), with upstream `browser_oxide` MIT/Apache-2.0 notices in [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)), while `deny.toml` restricts all third-party crates to permissive licenses (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0). Implementing CSS syntax parsing in pure safe Rust avoids copyleft/weak-copyleft dependencies such as Servo's `cssparser` (MPL-2.0).
+Chromia itself is dual-licensed under **GNU AGPL v3.0 or later** (`AGPL-3.0-or-later`, root [`LICENSE`](../../../LICENSE)) and a **Commercial / OEM License** ([`COMMERCIAL_LICENSE.md`](../../../COMMERCIAL_LICENSE.md)), with upstream `browser_oxide` MIT/Apache-2.0 notices preserved in [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md), while `deny.toml` restricts all third-party crates to permissive licenses (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0). Implementing CSS syntax parsing in pure safe Rust avoids copyleft/weak-copyleft third-party dependencies such as Servo's `cssparser` (MPL-2.0), keeping commercial dual-licensing clean.
 
 ## Scope
 

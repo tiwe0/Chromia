@@ -225,6 +225,17 @@ impl DomState {
         self.computed_style_epoch
     }
 
+    /// The page shows another document now: forget the style sheets that came
+    /// with the first one.
+    pub(crate) fn forget_first_sheets(&mut self) {
+        self.stylesheets.clear();
+        self.initial_style_nodes.clear();
+        self.initial_sheet_owners.clear();
+        self.initial_node_to_sheet_idx.clear();
+        self.initial_styles_reconciled = true;
+        self.stylesheets_changed();
+    }
+
     /// Forget everything that was read from the style sheets. Nothing is parsed
     /// before something asks for it, as many pages are only read.
     pub fn stylesheets_changed(&mut self) {

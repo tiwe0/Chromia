@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/architecture/canvas.md)
 
-Chromia's graphics, typography, WebGL, and audio fingerprint engines live inside the `chromia` crate at `crates/chromia/src/canvas/` (licensed under **MITNC-1.1**, root [`LICENSE`](../../LICENSE); upstream `browser_oxide` MIT/Apache-2.0 notices in [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md); all third-party rendering/shaping dependencies are permissive per `deny.toml`).
+Chromia's graphics, typography, WebGL, and audio fingerprint engines live inside the `chromia` crate at `crates/chromia/src/canvas/` (dual-licensed under **AGPL-3.0-or-later** / Commercial OEM, root [`LICENSE`](../../LICENSE) and [`COMMERCIAL_LICENSE.md`](../../COMMERCIAL_LICENSE.md); upstream `browser_oxide` MIT/Apache-2.0 notices in [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md); all third-party rendering/shaping dependencies are permissive per `deny.toml`).
 
 Modern anti-bot systems (Cloudflare Turnstile, DataDome, Akamai, CreepJS) render real Canvas 2D geometry and text, verify pixel values via `getImageData()` / `toDataURL()`, compare repeated renders for consistency, probe WebGL parameters/shaders, and hash `OfflineAudioContext` output. Chromia executes real CPU rendering and DSP rather than returning fake static hashes.
 

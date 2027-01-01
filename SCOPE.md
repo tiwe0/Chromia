@@ -69,16 +69,16 @@ asked them?* If yes, you're fine. If no, this is the wrong tool.
 - **Honesty over marketing.** Measured numbers, named residuals, and
   explicit caveats live in the README. Aspirational marketing does
   not.
-- **MITNC-1.1 project license, permissive third-party dependencies.**
-  Chromia is licensed under `MITNC-1.1` (`LicenseRef-MITNC-1.1`,
-  source-available; see `LICENSE`), while upstream `browser_oxide` MIT
-  and Apache-2.0 notices are preserved verbatim in
-  `THIRD_PARTY_NOTICES.md`. Third-party dependencies remain permissive
-  (no GPL/LGPL/AGPL): one MPL-2.0 transitive (`cooked-waker`, via
-  `deno_core` → `v8`) which we link but do not modify, and an optional
-  `blocker` Cargo feature (off by default) that adds Brave's MPL-2.0
-  `adblock` crate. Both are tracked as explicit per-crate exceptions in
-  `deny.toml`.
+- **AGPL-3.0-or-later + Commercial OEM dual license, permissive third-party dependencies.**
+  Chromia is dual-licensed under `AGPL-3.0-or-later` (see `LICENSE`) and
+  a Commercial / OEM License (see `COMMERCIAL_LICENSE.md`), while upstream
+  `browser_oxide` MIT and Apache-2.0 notices are preserved verbatim in
+  `THIRD_PARTY_NOTICES.md`. Third-party dependencies remain strictly permissive
+  (no third-party GPL/LGPL/AGPL) so commercial dual-licensing stays clean: one
+  MPL-2.0 transitive (`cooked-waker`, via `deno_core` → `v8`) which we link but
+  do not modify, and an optional `blocker` Cargo feature (off by default) that
+  adds Brave's MPL-2.0 `adblock` crate. Both are tracked as explicit per-crate
+  exceptions in `deny.toml`.
 - **Reproducible measurement.** Every claim in `README.md` traces to
   a test in `crates/chromia/tests/` or a benchmark in `crates/chromia/benches/`. If
   it doesn't, it doesn't go in the README.
@@ -93,7 +93,8 @@ will publicly disassociate from clear violations.
 
 ## Legal
 
-This document is not a license. The license is in `LICENSE` (`MITNC-1.1`,
-`LicenseRef-MITNC-1.1`); upstream `browser_oxide` MIT and Apache-2.0
+This document is not a license. The open-source license is in `LICENSE`
+(`AGPL-3.0-or-later`) and commercial / OEM licensing terms are outlined in
+`COMMERCIAL_LICENSE.md`; upstream `browser_oxide` MIT and Apache-2.0
 notices are preserved in `THIRD_PARTY_NOTICES.md`. Nothing here grants
 permission to do anything that the law of your jurisdiction prohibits.

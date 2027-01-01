@@ -66,17 +66,17 @@ def _resolve_chromia_bin(explicit: Optional[str]) -> Path:
     if explicit:
         p = Path(explicit).expanduser().resolve()
         if not p.is_file():
-            raise FileNotFoundError(f"chromia-server binary not found: {p}")
+            raise FileNotFoundError(f"chromia-manager binary not found: {p}")
         return p
-    default_bin = _REPO_ROOT / "target" / "release" / "chromia-server"
+    default_bin = _REPO_ROOT / "target" / "release" / "chromia-manager"
     if default_bin.is_file():
         return default_bin
-    on_path = shutil.which("chromia-server")
+    on_path = shutil.which("chromia-manager")
     if on_path:
         return Path(on_path).resolve()
     raise FileNotFoundError(
-        "Release chromia-server binary not found. Build it with "
-        "`cargo build --release -p chromia_server` or pass --chromia-bin <path>."
+        "Release chromia-manager binary not found. Build it with "
+        "`cargo build --release -p chromia_manager` or pass --chromia-bin <path>."
     )
 
 
@@ -125,7 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--chromia-bin",
         type=str,
         default=None,
-        help="Path to release chromia-server binary (default: target/release/chromia-server or PATH).",
+        help="Path to release chromia-manager binary (default: target/release/chromia-manager or PATH).",
     )
     parser.add_argument(
         "--chrome-bin",
@@ -161,7 +161,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--profile",
         action="store_true",
-        help="Set CHROMIA_PROFILE=full on spawned chromia-server processes.",
+        help="Set CHROMIA_PROFILE=full on spawned chromia-manager processes.",
     )
     parser.add_argument(
         "--diff-only",

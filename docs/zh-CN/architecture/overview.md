@@ -5,8 +5,8 @@
 Chromia 是基于 **Rust 2024 Edition**（MSRV `1.91`）从零构建的无头浏览器引擎，内置 V8 `158.1.0`（`deno_core 0.415`）、自研 BoringSSL TLS + HTTP/1.1/2/3 网络栈，以及 100% 原生零 JS WebIDL 接口层（`crates/chromia/src/` 下 `0` 个 `.js` 引导文件）。
 
 - **代码仓库**：`https://github.com/tiwe0/Chromia`
-- **许可证**：**MITNC-1.1**（`LicenseRef-MITNC-1.1`，见根目录 [`LICENSE`](../../../LICENSE)）；上游 `browser_oxide` 的 MIT / Apache-2.0 声明完整保留在 [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)。所有第三方依赖均保持宽松许可（由 [`deny.toml`](../../../deny.toml) 强制校验）。
-- **发行包**：Rust 引擎 crate `chromia`、REST/WS 控制面服务 `chromia-server`、MCP 服务 `chromia-mcp`、Python SDK（`pip install chromia`，PyPI `0.3.4`）以及 Node.js N-API SDK（`npm install chromia-browser`，npm `0.3.4`）。
+- **许可证**：采用 **GNU AGPL v3.0 或更高版本**（`AGPL-3.0-or-later`，见根目录 [`LICENSE`](../../../LICENSE)）与 **商业 / OEM 许可**（见 [`COMMERCIAL_LICENSE.md`](../../../COMMERCIAL_LICENSE.md)）双重许可；上游 `browser_oxide` 的 MIT / Apache-2.0 声明完整保留在 [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)。所有第三方依赖均保持宽松许可（由 [`deny.toml`](../../../deny.toml) 强制校验）。
+- **发行包**：Rust 引擎 crate `chromia`、REST/WS 控制面服务 `chromia-manager`、MCP 服务 `chromia-mcp`、Python SDK（`pip install chromia`，PyPI `0.3.4`）以及 Node.js N-API SDK（`npm install chromia-browser`，npm `0.3.4`）。
 
 Chromia 通过自研 TLS + 指纹 + V8 引擎原生渲染受现代反爬系统保护的页面，代码库中**不包含任何针对特定反爬厂商的绕过代码**（实测通过率与 Kasada 等已知差距见 [`SCOPE.md`](../../../SCOPE.md) 与 [`reference/benchmark.md`](../reference/benchmark.md)）。
 
@@ -26,7 +26,7 @@ Chromia 通过自研 TLS + 指纹 + V8 引擎原生渲染受现代反爬系统�
 
 ```text
 Chromia/
-├── Cargo.toml                     # 根工作区（chromia、chromia_server、chromia_mcp）
+├── Cargo.toml                     # 根工作区（chromia、chromia_manager、chromia_mcp）
 ├── deny.toml                      # 许可证、安全公告与依赖源策略
 ├── crates/
 │   ├── chromia/                   # 核心浏览器引擎 crate
@@ -58,7 +58,7 @@ Chromia/
 │   │       ├── stealth/           # Chrome 160 主预设、贝叶斯生成器、Σ-Λ 行为引擎
 │   │       ├── protocol/          # CDP 协议适配器
 │   │       └── pool.rs            # 单线程预热 PagePool（`reset_for_reuse`）
-│   ├── chromia_server/            # HTTP REST + WebSocket JSON-RPC 控制面服务（`chromia-server`）
+│   ├── chromia_manager/           # HTTP REST + WebSocket JSON-RPC 控制面服务（`chromia-manager`）
 │   ├── chromia_mcp/               # Model Context Protocol 服务（`chromia-mcp`，16 个工具）
 │   ├── chromia_py/                # 独立 PyO3 abi3-py38 原生扩展工作区
 │   └── chromia_node/              # 独立 napi-rs 原生插件工作区
@@ -77,7 +77,7 @@ Chromia/
 ## 高层数据流
 
 ```text
-  调用方（Rust API / Python SDK / Node.js SDK / chromia-server REST & WS / chromia-mcp）
+  调用方（Rust API / Python SDK / Node.js SDK / chromia-manager REST & WS / chromia-mcp）
                                       │
                                       ▼
                 host::InstanceManager / InstanceHandle / TabHandle
@@ -126,7 +126,7 @@ Chromia/
 
 ## 可选 Cargo 特性（`crates/chromia`）
 
-- `debug`（默认关闭）：启用 `Page::diagnostics` 与有界控制台/错误历史；在 `chromia_server` 中同时开启内置调试检查器 `/ui` 及诊断/预览接口。
+- `debug`（默认关闭）：启用 `Page::diagnostics` 与有界控制台/错误历史；在 `chromia_manager` 中同时开启内置调试检查器 `/ui` 及诊断/预览接口。
 - `blocker`（默认关闭）：启用基于 `adblock` 的内置过滤引擎（`net/blocker.rs`）。
 - `webgl-render`（默认关闭）：链接 `glow` 软件 GL 后端以支持完整 WebGL 像素回读。
 

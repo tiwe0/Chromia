@@ -15,7 +15,7 @@ Prebuilt native `.node` binaries are distributed automatically via `optionalDepe
 - **Linux x86_64 glibc** (`chromia-browser-linux-x64-gnu`)
 - **Linux ARM64 glibc** (`chromia-browser-linux-arm64-gnu`)
 
-> **Linux note**: Prebuilt Linux binaries target GNU glibc (`x86_64` glibc 2.35+, `aarch64` glibc 2.39+). On Alpine Linux (musl), use a glibc container or connect to the `chromia-server` HTTP/WebSocket daemon. You can also override the addon path via `CHROMIA_NODE_NATIVE_PATH`.
+> **Linux note**: Prebuilt Linux binaries target GNU glibc (`x86_64` glibc 2.35+, `aarch64` glibc 2.39+). On Alpine Linux (musl), use a glibc container or connect to the `chromia-manager` HTTP/WebSocket daemon. You can also override the addon path via `CHROMIA_NODE_NATIVE_PATH`.
 
 ## Quickstart
 
@@ -128,5 +128,5 @@ await checkout.click('button.pay');
 
 ## License & Third-Party Notices
 
-Licensed under the **MIT Non-Commercial License 1.1 (MITNC-1.1)** — see [`LICENSE`](./LICENSE).
-Third-party attribution and dependency licenses are documented in [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
+Dual-licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** — see [`LICENSE`](./LICENSE) — and a **Commercial / OEM License** — see [`COMMERCIAL_LICENSE.md`](./COMMERCIAL_LICENSE.md).
+Third-party attribution and upstream `browser_oxide` MIT / Apache-2.0 notices are documented in [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).

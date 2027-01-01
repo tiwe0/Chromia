@@ -2,14 +2,14 @@
 
 > **Language**: English | [简体中文](../zh-CN/reference/protocol.md)
 
-Chromia (`0.3.4`, **MITNC-1.1**, root [`LICENSE`](../../LICENSE)) exposes two distinct automation protocols:
+Chromia (`0.3.4`, **AGPL-3.0-or-later** / [Commercial OEM](../../COMMERCIAL_LICENSE.md), root [`LICENSE`](../../LICENSE)) exposes two distinct automation protocols:
 
-1. **Chromia Control Plane (`chromia-server`)** — the primary production API: versioned HTTP REST (`/api/v1`) and WebSocket JSON-RPC (`/ws`, `/ws/instances/{id}`) with full multi-tab, native V8 `evaluate_json`, zero-eval batch `extract`, Playwright-style `Locator` & ABA-proof `ElementHandle`, Σ-Λ humanization, network capture/mocking, WebSocket capture, file upload/download, and unified `iframe` targeting.
+1. **Chromia Control Plane (`chromia-manager`)** — the primary production API: versioned HTTP REST (`/api/v1`) and WebSocket JSON-RPC (`/ws`, `/ws/instances/{id}`) with full multi-tab, native V8 `evaluate_json`, zero-eval batch `extract`, Playwright-style `Locator` & ABA-proof `ElementHandle`, Σ-Λ humanization, network capture/mocking, WebSocket capture, file upload/download, and unified `iframe` targeting.
 2. **Embedded CDP Compatibility Server (`chromia::protocol::CdpServer`)** — an in-process Chrome DevTools Protocol WebSocket server for lightweight Puppeteer/Playwright compatibility without Chromium's `Runtime.enable` leak.
 
 > For native zero-network embedded usage without any protocol hop, use the Rust crate (`chromia`), Python SDK (`pip install chromia`), or Node.js N-API SDK (`npm install chromia-browser`).
 
-## 1. Chromia Control Plane (`crates/chromia_server/`)
+## 1. Chromia Control Plane (`crates/chromia_manager/`)
 
 The control plane is formally specified by machine-validated schemas in this directory:
 
@@ -36,11 +36,11 @@ The control plane is formally specified by machine-validated schemas in this dir
 | **Unified `iframe` Targeting** | `GET /frames` (page & tab), optional `frame?: FrameTarget` across page, tab, `evaluate_json`, `extract`, `locator/*`, and `handle/*` routes (`404 frame_not_found`) | `page.frames`, `tab.frames`, plus optional `frame` target on frame-capable methods |
 | **Optional Debug (`--features debug`)** | `GET /ui`, `GET /ui/assets/{file}`, `GET /diagnostics`, `GET /preview` (page & tab) | `debug.diagnostics`, `tab.diagnostics` |
 
-Security & middleware (`crates/chromia_server/src/lib.rs`, `auth.rs`): optional Bearer token auth (`--api-token` / `CHROMIA_API_TOKEN`) protecting all `/api/v1/*` and `/ws*` endpoints while keeping `GET /health` public, CORS headers, request tracing, and uniform JSON error envelopes.
+Security & middleware (`crates/chromia_manager/src/lib.rs`, `auth.rs`): optional Bearer token auth (`--api-token` / `CHROMIA_API_TOKEN`) protecting all `/api/v1/*` and `/ws*` endpoints while keeping `GET /health` public, CORS headers, request tracing, and uniform JSON error envelopes.
 
 ### Optional `--features debug` Embedded Web Inspector (`/ui`)
 
-Building `chromia_server` with `--features debug` enables the embedded developer inspector (`crates/chromia_server/src/debug_ui/mod.rs` and `routes/debug.rs`):
+Building `chromia_manager` with `--features debug` enables the embedded developer inspector (`crates/chromia_manager/src/debug_ui/mod.rs` and `routes/debug.rs`):
 
 - `GET /ui`, `GET /ui/`, and allow-listed `GET /ui/assets/{file}` (`styles.css`, `app.js`, `tabs.js`, `inspector.js`, `preview.js`, `logo.png`, `favicon.png`) are compiled into the binary (`include_str!`/`include_bytes!`, zero filesystem access) and served with strict CSP (`default-src 'self'; script-src 'self'; ...`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`.
 - Protected diagnostics APIs remain behind Bearer authentication. In default production builds (`debug` feature off), `/ui` and diagnostics routes are completely compiled out. See [`guides/debugging.md`](../guides/debugging.md).

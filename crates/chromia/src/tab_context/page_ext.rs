@@ -131,6 +131,8 @@ pub(crate) struct TabNavOptions<'a> {
     pub(crate) nav_budget: Option<Duration>,
     pub(crate) wait_opts: Option<&'a SpaWaitOptions>,
     pub(crate) before_commit: Option<BeforeCommitHook>,
+    /// Run in each new document before its own scripts.
+    pub(crate) init_scripts: Vec<String>,
 }
 
 impl Page {
@@ -191,6 +193,7 @@ impl Page {
                 nav_budget,
                 wait_opts,
                 before_commit: None,
+                init_scripts: Vec::new(),
             },
         ))
         .await
@@ -214,6 +217,7 @@ impl Page {
             nav_budget,
             wait_opts,
             before_commit,
+            init_scripts,
         } = opts;
         let started_at = Instant::now();
         if before_commit.is_none() {
@@ -223,6 +227,7 @@ impl Page {
         let mut init_cfg = NavInitConfig::humanized()
             .with_tab_binding(binding.clone())
             .with_wait(wait_opts);
+        init_cfg.init_scripts = init_scripts;
         if let Some(hook) = before_commit {
             init_cfg = init_cfg.with_before_commit(hook);
         }
@@ -298,6 +303,18 @@ impl Page {
         client: Option<HttpClient>,
         binding: TabContextBinding,
     ) -> Result<Self, deno_core::error::AnyError> {
+        Self::from_html_in_tab(html, url, profile, client, binding, Vec::new()).await
+    }
+
+    /// The same with `init_scripts`, which run before those of the page.
+    pub(crate) async fn from_html_in_tab(
+        html: &str,
+        url: &str,
+        profile: Option<StealthProfile>,
+        client: Option<HttpClient>,
+        binding: TabContextBinding,
+        init_scripts: Vec<String>,
+    ) -> Result<Self, deno_core::error::AnyError> {
         binding.context.update_tab_location(&binding.tab_id, url);
 
         let mut dom = crate::html_parser::parse_html(html);
@@ -332,6 +349,7 @@ impl Page {
                 base_url: url::Url::parse(url).ok(),
                 stealth_profile: profile,
                 stylesheets,
+                init_scripts,
                 http_client: Some(effective_client.clone()),
                 is_secure_context: is_secure_url(url),
                 tab_binding: Some(binding.clone()),

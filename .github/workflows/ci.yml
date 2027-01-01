@@ -54,7 +54,7 @@ jobs:
             fi
           done
       - run: cargo clippy --all-targets --workspace -- -D warnings
-      - run: cargo clippy --all-targets -p chromia -p chromia_server --features chromia/debug,chromia_server/debug -- -D warnings
+      - run: cargo clippy --all-targets -p chromia -p chromia_manager --features chromia/debug,chromia_manager/debug -- -D warnings
 
   test:
     name: Test (${{ matrix.os }}, ${{ matrix.rust }})
@@ -168,7 +168,7 @@ jobs:
     name: cargo-deny (licenses + advisories + sources)
     runs-on: ubuntu-latest
     # Mechanical enforcement of the workspace policy at deny.toml:
-    # permissive-only third-party licenses (workspace crates MITNC-1.1),
+    # permissive-only third-party licenses (workspace crates AGPL-3.0-or-later),
     # crates.io-only sources, fail on advisories.
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v4

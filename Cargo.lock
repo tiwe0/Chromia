@@ -519,15 +519,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "chromia_mcp"
-version = "0.3.4"
-dependencies = [
- "chromia",
- "serde_json",
-]
-
-[[package]]
-name = "chromia_server"
+name = "chromia_manager"
 version = "0.3.4"
 dependencies = [
  "axum",
@@ -546,6 +538,14 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "chromia_mcp"
+version = "0.3.4"
+dependencies = [
+ "chromia",
+ "serde_json",
 ]
 
 [[package]]

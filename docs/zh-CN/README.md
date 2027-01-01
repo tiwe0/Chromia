@@ -5,7 +5,7 @@
 欢迎来到 Chromia 文档中心——一款基于 Rust 编写的原生隐身无头浏览器引擎（Rust 2024 Edition、MSRV 1.91、V8 158 / `deno_core` 0.415、BoringSSL 4.15、零 JS 100% 原生 WebIDL），提供 Python、Node.js、REST/WebSocket、MCP 与 CDP 多端接口。
 
 > **代码仓库**：[`tiwe0/Chromia`](https://github.com/tiwe0/Chromia) ·
-> **许可证**：[MITNC-1.1](../../LICENSE)（`LicenseRef-MITNC-1.1`，源码可用；上游 `browser_oxide` 声明完整保留于 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)）
+> **许可证**：[AGPL-3.0-or-later](../../LICENSE) / [商业 OEM 许可](../../COMMERCIAL_LICENSE.md)（上游 `browser_oxide` 声明完整保留于 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)）
 
 ## 目录结构
 
@@ -28,7 +28,7 @@ docs/
 | **Python（`chromia`）** | `pip install chromia`（PyPI `0.3.4`，Python 3.8+） | [getting-started/python.md](getting-started/python.md) · [python/README.md](../../python/README.md) |
 | **Node.js（`chromia-browser`）** | `npm install chromia-browser`（npm `0.3.4`，Node ≥ 18） | [getting-started/node.md](getting-started/node.md) · [node/README.md](../../node/README.md) |
 | **Rust（`chromia`）** | 单一引擎 crate（`crates/chromia`） | [getting-started/rust.md](getting-started/rust.md) |
-| **控制面服务（`chromia-server`）** | 多租户 REST + WebSocket JSON-RPC + `--features debug` `/ui` | [crates/chromia_server/README.md](../../crates/chromia_server/README.md) |
+| **控制面服务（`chromia-manager`）** | 多租户 REST + WebSocket JSON-RPC + `--features debug` `/ui` | [crates/chromia_manager/README.md](../../crates/chromia_manager/README.md) |
 | **MCP 服务（`chromia-mcp`）** | AI Agent / LLM 工具服务 | [crates/chromia_mcp/README.md](../../crates/chromia_mcp/README.md) |
 | **LLM 上下文索引** | 精简的机器可读项目索引 | [llms.txt](../../llms.txt) |
 
@@ -42,7 +42,7 @@ docs/
 | [guides/interactions-and-iframes.md](guides/interactions-and-iframes.md) | 多标签 `BrowserContext`、原生 V8 `evaluate_json`、流式 `Locator` 与防 ABA `ElementHandle`、零 `eval` 批量 `extract`、Σ-Λ 拟人交互以及同源/跨域 `<iframe>` 统一操作 |
 | [guides/network-and-files.md](guides/network-and-files.md) | HTTP 捕获/拦截/Mock/`APIRequestContext`、单实例跨标签 `SubresourceCache`、WebSocket 旁路捕获、`<input type="file">` 上传与 `DownloadInterceptor` |
 | [guides/challenges.md](guides/challenges.md) | `ChallengeVerdict`、实时 DOM 薄壳校准、诚实边界说明、可插拔 `ChallengeSolver` Trait |
-| [guides/cdp.md](guides/cdp.md) | 兼容 Puppeteer/Playwright 的 `CdpServer`，以及 CDP、原生 SDK 与 `chromia-server` 的选型建议 |
+| [guides/cdp.md](guides/cdp.md) | 兼容 Puppeteer/Playwright 的 `CdpServer`，以及 CDP、原生 SDK 与 `chromia-manager` 的选型建议 |
 | [guides/debugging.md](guides/debugging.md) | `--features debug` 内置 Web 检查器 `/ui`、`/diagnostics` 与 `/preview`、`CHROMIA_DEBUG_NAV`、CLI 探针与结构化错误码 |
 | [guides/stealth-faq.md](guides/stealth-faq.md) | 零 JS 原生 WebIDL 对比魔改 Chromium 的优势、真实能力与诚实边界 |
 

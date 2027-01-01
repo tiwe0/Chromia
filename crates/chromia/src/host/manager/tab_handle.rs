@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc, oneshot};
 
+use crate::host::manager::tab_handle_cdp::TabCdpCmd;
 use crate::host::manager::tab_worker_locator::TabLocatorCmd;
 use crate::host::manager::types::TabInfo;
 use crate::host::thread::PageThread;
@@ -104,6 +105,7 @@ pub(super) enum TabCmd {
         reply: oneshot::Sender<Result<ExtractResult, HostError>>,
     },
     Locator(TabLocatorCmd),
+    Cdp(TabCdpCmd),
     Click {
         opts: ClickOptions,
         reply: oneshot::Sender<Result<ClickResult, HostError>>,

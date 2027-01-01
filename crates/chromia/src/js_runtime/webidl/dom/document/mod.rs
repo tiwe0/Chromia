@@ -9,6 +9,7 @@ pub(crate) mod iframe_doc;
 mod implementation;
 mod props;
 mod queries;
+pub(crate) mod rewrite;
 pub(super) mod stream;
 pub(crate) mod timeline_html;
 

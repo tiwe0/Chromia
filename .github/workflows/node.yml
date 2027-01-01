@@ -52,9 +52,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cp LICENSE THIRD_PARTY_NOTICES.md node/
+          cp LICENSE COMMERCIAL_LICENSE.md THIRD_PARTY_NOTICES.md node/
           (cd node && npm pack --dry-run)
-          rm -f node/LICENSE node/THIRD_PARTY_NOTICES.md
+          rm -f node/LICENSE node/COMMERCIAL_LICENSE.md node/THIRD_PARTY_NOTICES.md
 
   build:
     name: native addon (${{ matrix.platform.triple }})
@@ -127,8 +127,8 @@ jobs:
           node_name="chromia-browser.${TRIPLE}.node"
           cp "$src" "node/npm/${TRIPLE}/${node_name}"
           cp "$src" "node/${node_name}"
-          cp LICENSE THIRD_PARTY_NOTICES.md "node/npm/${TRIPLE}/"
-          cp LICENSE THIRD_PARTY_NOTICES.md node/
+          cp LICENSE COMMERCIAL_LICENSE.md THIRD_PARTY_NOTICES.md "node/npm/${TRIPLE}/"
+          cp LICENSE COMMERCIAL_LICENSE.md THIRD_PARTY_NOTICES.md node/
       - name: Run Node.js unit tests
         shell: bash
         run: node --test node/tests/sdk.test.mjs

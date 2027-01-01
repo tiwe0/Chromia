@@ -13,11 +13,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/the-shop/mitnc/blob/v1.1/LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red.svg" alt="License: MITNC-1.1" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-blue.svg" alt="License: AGPL-3.0-or-later" /></a>
+  <a href="COMMERCIAL_LICENSE.md"><img src="https://img.shields.io/badge/Commercial-OEM%20License-green.svg" alt="Commercial / OEM License" /></a>
 </p>
 
 <p align="center">
-  Rust 2024 · MSRV 1.91 · V8 158 (<code>deno_core</code> 0.415) · BoringSSL (<code>boring2</code> 4.15) · MITNC-1.1 (Source-Available)
+  Rust 2024 · MSRV 1.91 · V8 158 (<code>deno_core</code> 0.415) · BoringSSL (<code>boring2</code> 4.15) · AGPL-3.0-or-later / Commercial OEM Dual-License
 </p>
 
 ---
@@ -32,7 +33,7 @@ Chromia implements a full headless browser pipeline directly in Rust for AI agen
 flowchart TB
     subgraph Clients["Control Planes & SDKs"]
         RS["Rust Library (chromia)"]
-        SRV["Control Server (chromia-server: REST + WS + /ui)"]
+        SRV["Control Plane Manager (chromia-manager: REST + WS + /ui)"]
         MCP["MCP Server (chromia-mcp: stdio JSON-RPC 2.0)"]
         PY["Python SDK (chromia: PyO3 Sync + AsyncBrowser)"]
         NODE["Node.js SDK (chromia-browser: napi-rs)"]
@@ -70,7 +71,7 @@ flowchart TB
 | Crate | Path | Binary / Artifact | Role |
 | --- | --- | --- | --- |
 | `chromia` | `crates/chromia` | Library (`rlib`) | Core browser engine: DOM, CSS, layout, V8 WebIDL, BoringSSL networking, stealth, multi-tab host, and CDP server. |
-| `chromia_server` | `crates/chromia_server` | `chromia-server` | Versioned HTTP REST (`/api/v1`) + WebSocket (`/ws`) multi-instance control plane and opt-in Debug Web Inspector (`/ui`). |
+| `chromia_manager` | `crates/chromia_manager` | `chromia-manager` | Versioned HTTP REST (`/api/v1`) + WebSocket (`/ws`) multi-instance control plane and opt-in Debug Web Inspector (`/ui`). |
 | `chromia_mcp` | `crates/chromia_mcp` | `chromia-mcp` | Stdio JSON-RPC 2.0 Model Context Protocol server exposing 16 browser navigation, structured extraction, locator, and interaction tools for AI agents. |
 | `chromia_py` | `crates/chromia_py` | `chromia._native` (`cdylib`) | Standalone PyO3 workspace (`abi3-py38`, excluded from root workspace) providing `Browser`, `AsyncBrowser`, `Tab`, `Page`, `Frame`, `Locator`, `ElementHandle`, `Profile`, `Verdict`, native V8 `eval_json` / `evaluate_json`, batch `extract`, and scoped `capture()` / `capture_ws()`. |
 | `chromia_node` | `crates/chromia_node` | `chromia-browser` (`.node`) | Standalone `napi-rs` Node.js / TypeScript native addon (`node/`, excluded from root workspace) exposing async `Browser`, `Tab`, `Page`, `Frame`, `Locator`, `ElementHandle`, native V8 `evalJson` / `evaluateJson`, batch `extract`, `withCapture`, `withWsCapture`, file uploads & downloads. |
@@ -79,7 +80,7 @@ flowchart TB
 
 | Feature | Crate(s) | Default | Description |
 | --- | --- | --- | --- |
-| `debug` | `chromia`, `chromia_server` | Off | Enables `Page::diagnostics`, bounded console/fetch/error telemetry, `/diagnostics` & `/preview` endpoints, and the embedded Web Inspector UI at `/ui`. |
+| `debug` | `chromia`, `chromia_manager` | Off | Enables `Page::diagnostics`, bounded console/fetch/error telemetry, `/diagnostics` & `/preview` endpoints, and the embedded Web Inspector UI at `/ui`. |
 | `webgl-render` | `chromia` | Off | Links `glow` + system `OSMesa` software OpenGL for full WebGL pixel rendering. |
 | `blocker` | `chromia` | Off | Enables optional in-engine ad/tracker filtering via Brave's `adblock` crate (MPL-2.0). |
 
@@ -161,14 +162,14 @@ Run the bundled example:
 cargo run --release -p chromia --example getting_started -- https://example.com
 ```
 
-### 2. Control Plane Server (`chromia-server`)
+### 2. Control Plane Manager (`chromia-manager`)
 
 ```bash
 # Production build (default bind: 127.0.0.1:8787)
-cargo run --release -p chromia_server -- --bind 127.0.0.1:8787 --data-dir ./.chromia_data
+cargo run --release -p chromia_manager -- --bind 127.0.0.1:8787 --data-dir ./.chromia_data
 
 # Optional: enable the embedded Debug Web Inspector UI at http://127.0.0.1:8787/ui
-cargo run --release -p chromia_server --features debug -- --bind 127.0.0.1:8787
+cargo run --release -p chromia_manager --features debug -- --bind 127.0.0.1:8787
 ```
 
 ```bash
@@ -258,7 +259,7 @@ Register in any MCP client (Claude Desktop, Claude Code, Cursor):
 
 ## API Reference
 
-### `chromia-server` CLI Flags & Environment Variables
+### `chromia-manager` CLI Flags & Environment Variables
 
 | CLI Flag | Environment Variable | Default | Description |
 | --- | --- | --- | --- |
@@ -375,9 +376,10 @@ Chromia builds upon and extends the upstream [`browser_oxide`](https://github.co
 
 ## License
 
-Chromia is licensed under the **MIT + No Capture License (`MITNC-1.1`, `LicenseRef-MITNC-1.1`)** ([`LICENSE`](LICENSE)) — a source-available license (not OSI Open Source):
+Chromia is dual-licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** and a **Commercial / OEM License**:
 
-- **Chromia (`MITNC-1.1`)**: [`LICENSE`](LICENSE)
-- **Upstream `browser_oxide` notices (MIT / Apache-2.0)**: preserved verbatim in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
+- **Open Source (`AGPL-3.0-or-later`)**: [`LICENSE`](LICENSE) — free for open-source projects, research, personal use, and AGPL-compliant deployments.
+- **Commercial / OEM License**: [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) — available for embedding Chromia into proprietary SaaS, cloud browser platforms (BaaS), AI agent / scraping platforms, or closed-source enterprise distributions without AGPL source-disclosure obligations.
+- **Upstream `browser_oxide` notices (MIT / Apache-2.0)**: preserved verbatim in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 Enabling the optional `blocker` feature adds Brave's `adblock` crate (MPL-2.0, file-scope copyleft, disabled by default).

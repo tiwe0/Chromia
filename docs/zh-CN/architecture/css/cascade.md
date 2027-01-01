@@ -2,7 +2,7 @@
 
 > **语言**：[English](../../../architecture/css/cascade.md) | 简体中文
 
-Chromia 的 CSS 层叠、继承与媒体查询原语位于 `chromia` crate 内部的 `crates/chromia/src/css_cascade/`（采用 **MITNC-1.1** 许可证，见根目录 [`LICENSE`](../../../../LICENSE)；上游 `browser_oxide` 的 MIT/Apache-2.0 声明保留在 [`THIRD_PARTY_NOTICES.md`](../../../../THIRD_PARTY_NOTICES.md)；依据 `deny.toml` 零 MPL/GPL 第三方依赖）。
+Chromia 的 CSS 层叠、继承与媒体查询原语位于 `chromia` crate 内部的 `crates/chromia/src/css_cascade/`（采用 **AGPL-3.0-or-later** / 商业 OEM 双重许可，见根目录 [`LICENSE`](../../../../LICENSE) 与 [`COMMERCIAL_LICENSE.md`](../../../../COMMERCIAL_LICENSE.md)；上游 `browser_oxide` 的 MIT/Apache-2.0 声明保留在 [`THIRD_PARTY_NOTICES.md`](../../../../THIRD_PARTY_NOTICES.md)；依据 `deny.toml` 零 MPL/GPL 第三方依赖）。
 
 `css_cascade` 实现了 [CSS Cascading and Inheritance Level 4](https://www.w3.org/TR/css-cascade-4/) 的核心层叠原语，而 `crates/chromia/src/layout/{rules.rs, resolve.rs, engine.rs}` 负责在 DOM 树上索引样式表规则并计算最终样式。
 

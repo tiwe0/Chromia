@@ -8,8 +8,8 @@ Zero-JS 100% native WebIDL) with Python, Node.js, REST/WebSocket, MCP, and CDP
 interfaces.
 
 > **Repository:** [`tiwe0/Chromia`](https://github.com/tiwe0/Chromia) ·
-> **License:** [MITNC-1.1](../LICENSE) (`LicenseRef-MITNC-1.1`, source-available;
-> upstream notices in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md))
+> **License:** [AGPL-3.0-or-later](../LICENSE) / [Commercial OEM License](../COMMERCIAL_LICENSE.md)
+> (upstream notices in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md))
 
 ## Directory Structure
 
@@ -32,7 +32,7 @@ docs/
 | **Python (`chromia`)** | `pip install chromia` (`0.3.4` on PyPI, Python 3.8+) | [getting-started/python.md](getting-started/python.md) · [python/README.md](../python/README.md) |
 | **Node.js (`chromia-browser`)** | `npm install chromia-browser` (`0.3.4` on npm, Node ≥ 18) | [getting-started/node.md](getting-started/node.md) · [node/README.md](../node/README.md) |
 | **Rust (`chromia`)** | Single engine crate (`crates/chromia`) | [getting-started/rust.md](getting-started/rust.md) |
-| **Control Plane (`chromia-server`)** | Multi-tenant REST + WebSocket JSON-RPC + `--features debug` `/ui` | [crates/chromia_server/README.md](../crates/chromia_server/README.md) |
+| **Control Plane (`chromia-manager`)** | Multi-tenant REST + WebSocket JSON-RPC + `--features debug` `/ui` | [crates/chromia_manager/README.md](../crates/chromia_manager/README.md) |
 | **MCP Server (`chromia-mcp`)** | AI agent / LLM tool server | [crates/chromia_mcp/README.md](../crates/chromia_mcp/README.md) |
 | **LLM Context Index** | Concise machine-readable project index | [llms.txt](../llms.txt) |
 
@@ -46,7 +46,7 @@ docs/
 | [guides/interactions-and-iframes.md](guides/interactions-and-iframes.md) | Multi-tab `BrowserContext`, native V8 `evaluate_json`, fluent `Locator` & ABA-proof `ElementHandle`, zero-eval batch `extract`, Σ-Λ interactions, and unified same-origin & cross-origin `<iframe>` targeting |
 | [guides/network-and-files.md](guides/network-and-files.md) | HTTP capture/blocking/mocking/`APIRequestContext`, per-instance cross-tab `SubresourceCache`, WebSocket bypass capture, `<input type="file">` uploads & `DownloadInterceptor` |
 | [guides/challenges.md](guides/challenges.md) | `ChallengeVerdict`, live-DOM thin-shell calibration, honest scope, pluggable `ChallengeSolver` trait |
-| [guides/cdp.md](guides/cdp.md) | Drop-in `CdpServer` for Puppeteer/Playwright and choosing between CDP, native SDKs, and `chromia-server` |
+| [guides/cdp.md](guides/cdp.md) | Drop-in `CdpServer` for Puppeteer/Playwright and choosing between CDP, native SDKs, and `chromia-manager` |
 | [guides/debugging.md](guides/debugging.md) | `--features debug` Web Inspector `/ui`, `/diagnostics` & `/preview`, `CHROMIA_DEBUG_NAV`, CLI probes, typed error codes |
 | [guides/stealth-faq.md](guides/stealth-faq.md) | Zero-JS native WebIDL vs patched Chromium, honest capabilities & boundaries |
 

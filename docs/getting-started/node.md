@@ -27,7 +27,7 @@ Platform-specific prebuilt `.node` binaries are installed automatically via
 
 > **Linux note**: Prebuilt Linux binaries target GNU glibc (`x86_64` glibc 2.35+,
 > `aarch64` glibc 2.39+). On Alpine Linux (musl), use a glibc container or connect to
-> [`chromia-server`](../../crates/chromia_server/README.md) over REST/WebSocket.
+> [`chromia-manager`](../../crates/chromia_manager/README.md) over REST/WebSocket.
 > To load a custom locally built binary, set `CHROMIA_NODE_NATIVE_PATH`.
 
 ## 2. ESM, CommonJS & TypeScript Quickstart

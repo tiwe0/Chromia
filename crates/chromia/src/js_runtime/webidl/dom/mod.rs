@@ -27,7 +27,7 @@ pub(crate) mod iframe_realm;
 pub(crate) mod markup;
 pub(crate) mod mathml_xml;
 pub(crate) mod named_node_map;
-mod names;
+pub(crate) mod names;
 pub(crate) mod node;
 pub(crate) mod node_mutations;
 pub(crate) mod node_queries;

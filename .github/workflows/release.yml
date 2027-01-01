@@ -1,10 +1,11 @@
 name: Release binaries (GitHub Release)
 
-# Builds slim default-feature production binaries (`chromia-server` and
+# Builds slim default-feature production binaries (`chromia-manager` and
 # `chromia-mcp` — without `--features debug`) across all 5 target platforms,
-# packages MITNC-1.1 compliant `.tar.gz` archives (`LICENSE` +
-# `THIRD_PARTY_NOTICES.md`), generates `SHA256SUMS.txt`, and publishes a
-# GitHub Release on `v*` tags (or dry-run builds via `workflow_dispatch`).
+# packages AGPL-3.0-or-later / Commercial dual-license `.tar.gz` archives
+# (`LICENSE` + `COMMERCIAL_LICENSE.md` + `THIRD_PARTY_NOTICES.md`), generates
+# `SHA256SUMS.txt`, and publishes a GitHub Release on `v*` tags (or dry-run
+# builds via `workflow_dispatch`).
 on:
   push:
     tags: ["v*"]
@@ -54,14 +55,14 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libfreetype6-dev cmake clang libclang-dev
-      - name: Build slim production binaries (chromia-server + chromia-mcp)
+      - name: Build slim production binaries (chromia-manager + chromia-mcp)
         env:
           TARGET: ${{ matrix.target }}
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release -p chromia_server -p chromia_mcp --target "$TARGET"
-      - name: Package MITNC-1.1 archives
+          cargo build --release -p chromia_manager -p chromia_mcp --target "$TARGET"
+      - name: Package release archives
         env:
           TARGET: ${{ matrix.target }}
           EXT: ${{ matrix.ext }}
@@ -69,14 +70,14 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          for bin in chromia-server chromia-mcp; do
+          for bin in chromia-manager chromia-mcp; do
             stage="stage-${bin}-${TARGET}"
             rm -rf "$stage"
             mkdir -p "$stage"
             cp "target/${TARGET}/release/${bin}${EXT}" "$stage/"
-            cp LICENSE THIRD_PARTY_NOTICES.md "$stage/"
+            cp LICENSE COMMERCIAL_LICENSE.md THIRD_PARTY_NOTICES.md "$stage/"
             archive="dist/${bin}-${TARGET}.tar.gz"
-            tar -czf "$archive" -C "$stage" "${bin}${EXT}" LICENSE THIRD_PARTY_NOTICES.md
+            tar -czf "$archive" -C "$stage" "${bin}${EXT}" LICENSE COMMERCIAL_LICENSE.md THIRD_PARTY_NOTICES.md
             echo "=== ${archive} ==="
             tar -tzf "$archive"
             rm -rf "$stage"

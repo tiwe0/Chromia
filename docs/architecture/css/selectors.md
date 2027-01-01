@@ -6,7 +6,7 @@ Chromia's CSS selector parser, matcher, and specificity calculator live inside t
 
 ## Licensing & Dependency Rationale
 
-Part of Chromia (**MITNC-1.1**, root [`LICENSE`](../../../LICENSE); upstream `browser_oxide` MIT/Apache-2.0 notices in [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)). Built from scratch in pure safe Rust over [`css_parser`](parser.md) so Chromia avoids MPL-2.0 crates such as Servo's `selectors` (`deny.toml` allows only permissive third-party dependencies).
+Part of Chromia (dual-licensed under **AGPL-3.0-or-later** / Commercial OEM, root [`LICENSE`](../../../LICENSE) and [`COMMERCIAL_LICENSE.md`](../../../COMMERCIAL_LICENSE.md); upstream `browser_oxide` MIT/Apache-2.0 notices in [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)). Built from scratch in pure safe Rust over [`css_parser`](parser.md) so Chromia avoids MPL-2.0 crates such as Servo's `selectors` (`deny.toml` allows only permissive third-party dependencies).
 
 ## Scope
 

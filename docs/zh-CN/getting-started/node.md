@@ -20,7 +20,7 @@ npm install chromia-browser
 | `chromia-browser-linux-x64-gnu` | Linux x86_64（glibc） |
 | `chromia-browser-linux-arm64-gnu` | Linux ARM64（glibc） |
 
-> **Linux 说明**：预编译 Linux 原生扩展面向 GNU glibc（`x86_64` 需 glibc 2.35+，`aarch64` 需 glibc 2.39+）。在 Alpine Linux（musl）环境下请使用基于 glibc 的容器，或通过 REST/WebSocket 连接 [`chromia-server`](../../../crates/chromia_server/README.md)。也可通过 `CHROMIA_NODE_NATIVE_PATH` 指定本地构建的 `.node` 文件。
+> **Linux 说明**：预编译 Linux 原生扩展面向 GNU glibc（`x86_64` 需 glibc 2.35+，`aarch64` 需 glibc 2.39+）。在 Alpine Linux（musl）环境下请使用基于 glibc 的容器，或通过 REST/WebSocket 连接 [`chromia-manager`](../../../crates/chromia_manager/README.md)。也可通过 `CHROMIA_NODE_NATIVE_PATH` 指定本地构建的 `.node` 文件。
 
 ## 2. ESM、CommonJS 与 TypeScript 快速上手
 

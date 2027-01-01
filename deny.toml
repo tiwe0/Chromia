@@ -7,13 +7,14 @@
 # CI enforces this via the `deny` job in .github/workflows/ci.yml.
 #
 # Policy summary:
-#   - Licenses: workspace crates (`chromia`, `chromia_mcp`, `chromia_server`)
-#     use `MITNC-1.1` (`LicenseRef-MITNC-1.1`, clarified & excepted per-crate
-#     below); third-party dependencies remain strictly permissive (MIT,
-#     Apache-2.0, BSD-3, ISC, Zlib, Unicode, CDLA-Permissive-2.0). NO AGPL,
-#     NO GPL/LGPL. MPL-2.0 is denied EXCEPT two cited transitive/optional
-#     exceptions (`cooked-waker`, `adblock`) carved out in [licenses.exceptions].
-#     Mechanically enforced here.
+#   - Licenses: workspace crates (`chromia`, `chromia_mcp`, `chromia_manager`)
+#     use `AGPL-3.0-or-later` (dual-licensed with Commercial / OEM License;
+#     excepted per-crate below); third-party dependencies remain strictly
+#     permissive (MIT, Apache-2.0, BSD-3, ISC, Zlib, Unicode,
+#     CDLA-Permissive-2.0) so commercial dual-licensing stays 100% clean. NO
+#     third-party AGPL, NO GPL/LGPL. MPL-2.0 is denied EXCEPT two cited
+#     transitive/optional exceptions (`cooked-waker`, `adblock`) carved out in
+#     [licenses.exceptions]. Mechanically enforced here.
 #   - Sources: crates.io only. Reject git/path/registry alternatives.
 #   - Advisories: fail on any known security vulnerability.
 
@@ -78,43 +79,38 @@ allow = [
   "CC0-1.0",
 ]
 
-# Per-crate exceptions. Workspace crates (`chromia`, `chromia_mcp`,
-# `chromia_server`) are licensed under `MITNC-1.1` (`LicenseRef-MITNC-1.1`,
-# clarified below) while third-party deps stay strictly permissive-only.
+# Per-crate exceptions. First-party workspace crates (`chromia`, `chromia_mcp`,
+# `chromia_manager`) are licensed under `AGPL-3.0-or-later` (dual-licensed with
+# Commercial / OEM License, see `COMMERCIAL_LICENSE.md`) while third-party deps
+# stay strictly permissive-only so commercial dual-licensing remains clean.
 # MPL-2.0 is *file-scope* copyleft: only modified MPL-licensed source files
 # need to stay MPL. Each entry MUST cite its reason.
 exceptions = [
-  # First-party workspace crates licensed under MITNC-1.1 (root `LICENSE`).
-  { name = "chromia", allow = ["LicenseRef-MITNC-1.1"] },
-  { name = "chromia_mcp", allow = ["LicenseRef-MITNC-1.1"] },
-  { name = "chromia_server", allow = ["LicenseRef-MITNC-1.1"] },
+  # First-party workspace crates licensed under AGPL-3.0-or-later (root `LICENSE`).
+  { name = "chromia", allow = [
+    "AGPL-3.0-or-later",
+  ] },
+  { name = "chromia_mcp", allow = [
+    "AGPL-3.0-or-later",
+  ] },
+  { name = "chromia_manager", allow = [
+    "AGPL-3.0-or-later",
+  ] },
   # cooked-waker is pulled in by deno_core 0.415. We do not vendor
   # or modify it, just link against it. Removing requires forking the
   # V8 stack. Re-evaluate on every deno_core bump.
-  { name = "cooked-waker", allow = ["MPL-2.0"] },
+  { name = "cooked-waker", allow = [
+    "MPL-2.0",
+  ] },
   # adblock is the engine behind the optional `blocker` feature in the
   # `net` crate (off by default). Default builds do not pull it.
-  { name = "adblock", allow = ["MPL-2.0"] },
+  { name = "adblock", allow = [
+    "MPL-2.0",
+  ] },
 ]
 
 # Explicit clarifications for crates whose license metadata is non-SPDX or
-# ambiguous. First-party workspace crates pin the exact hash of root `LICENSE`
-# (`MITNC-1.1`) so any unintended edit fails CI immediately.
-[[licenses.clarify]]
-name = "chromia"
-expression = "LicenseRef-MITNC-1.1"
-license-files = [{ path = "../../LICENSE", hash = 0xdd7644ce }]
-
-[[licenses.clarify]]
-name = "chromia_mcp"
-expression = "LicenseRef-MITNC-1.1"
-license-files = [{ path = "../../LICENSE", hash = 0xdd7644ce }]
-
-[[licenses.clarify]]
-name = "chromia_server"
-expression = "LicenseRef-MITNC-1.1"
-license-files = [{ path = "../../LICENSE", hash = 0xdd7644ce }]
-
+# ambiguous.
 [[licenses.clarify]]
 name = "ring"
 expression = "MIT AND ISC AND OpenSSL"

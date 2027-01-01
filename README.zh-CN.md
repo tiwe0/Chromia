@@ -13,11 +13,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/the-shop/mitnc/blob/v1.1/LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red.svg" alt="License: MITNC-1.1" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-blue.svg" alt="License: AGPL-3.0-or-later" /></a>
+  <a href="COMMERCIAL_LICENSE.md"><img src="https://img.shields.io/badge/Commercial-OEM%20License-green.svg" alt="Commercial / OEM License" /></a>
 </p>
 
 <p align="center">
-  Rust 2024 · MSRV 1.91 · V8 158（<code>deno_core</code> 0.415）· BoringSSL（<code>boring2</code> 4.15）· MITNC-1.1（源码可用）
+  Rust 2024 · MSRV 1.91 · V8 158（<code>deno_core</code> 0.415）· BoringSSL（<code>boring2</code> 4.15）· AGPL-3.0-or-later / 商业 OEM 双重许可
 </p>
 
 ---
@@ -32,7 +33,7 @@ Chromia 直接在 Rust 中实现了完整的无头浏览器管线，面向 AI Ag
 flowchart TB
     subgraph Clients["控制平面与多语言 SDK"]
         RS["Rust 核心库 (chromia)"]
-        SRV["控制平面服务 (chromia-server: REST + WS + /ui)"]
+        SRV["控制平面管理器 (chromia-manager: REST + WS + /ui)"]
         MCP["MCP 服务 (chromia-mcp: stdio JSON-RPC 2.0)"]
         PY["Python SDK (chromia: PyO3 同步 + AsyncBrowser)"]
         NODE["Node.js SDK (chromia-browser: napi-rs)"]
@@ -70,7 +71,7 @@ flowchart TB
 | Crate | 路径 | 产物 | 职责说明 |
 | --- | --- | --- | --- |
 | `chromia` | `crates/chromia` | 库（`rlib`） | 核心浏览器引擎：DOM、CSS、布局、V8 WebIDL、BoringSSL 网络栈、指纹与拟人隐匿、多标签页托管及 CDP 服务。 |
-| `chromia_server` | `crates/chromia_server` | `chromia-server` | 版本化 HTTP REST（`/api/v1`）+ WebSocket（`/ws`）多实例控制平面，以及按需编译的嵌入式调试检查器（`/ui`）。 |
+| `chromia_manager` | `crates/chromia_manager` | `chromia-manager` | 版本化 HTTP REST（`/api/v1`）+ WebSocket（`/ws`）多实例控制平面，以及按需编译的嵌入式调试检查器（`/ui`）。 |
 | `chromia_mcp` | `crates/chromia_mcp` | `chromia-mcp` | 基于 stdio JSON-RPC 2.0 的 Model Context Protocol 服务，为 AI Agent 提供 16 个网页导航、结构化提取、定位器与交互工具。 |
 | `chromia_py` | `crates/chromia_py` | `chromia._native`（`cdylib`） | 独立的 PyO3 Workspace（`abi3-py38`，默认排除在根 Workspace 之外），提供 `Browser`、`AsyncBrowser`、`Tab`、`Page`、`Frame`、`Locator`、`ElementHandle`、`Profile`、`Verdict`、原生 V8 `eval_json` / `evaluate_json`、批量 `extract` 及作用域 `capture()` / `capture_ws()`。 |
 | `chromia_node` | `crates/chromia_node` | `chromia-browser`（`.node`） | 独立的 `napi-rs` Node.js / TypeScript 原生扩展（`node/`，默认排除在根 Workspace 之外），提供异步 `Browser`、`Tab`、`Page`、`Frame`、`Locator`、`ElementHandle`、原生 V8 `evalJson` / `evaluateJson`、批量 `extract`、`withCapture`、`withWsCapture`、文件上传与下载捕获。 |
@@ -79,7 +80,7 @@ flowchart TB
 
 | Feature | 所属 Crate | 默认状态 | 说明 |
 | --- | --- | --- | --- |
-| `debug` | `chromia`、`chromia_server` | 关闭 | 启用 `Page::diagnostics`、有界控制台/请求/错误诊断采集、`/diagnostics` 与 `/preview` 接口，以及 `/ui` 嵌入式 Web Inspector。 |
+| `debug` | `chromia`、`chromia_manager` | 关闭 | 启用 `Page::diagnostics`、有界控制台/请求/错误诊断采集、`/diagnostics` 与 `/preview` 接口，以及 `/ui` 嵌入式 Web Inspector。 |
 | `webgl-render` | `chromia` | 关闭 | 链接 `glow` 与系统 `OSMesa` 软件 OpenGL 后端，启用完整 WebGL 像素渲染。 |
 | `blocker` | `chromia` | 关闭 | 通过 Brave 的 `adblock` crate（MPL-2.0）启用可选引擎内广告与追踪器拦截。 |
 
@@ -161,14 +162,14 @@ fn main() {
 cargo run --release -p chromia --example getting_started -- https://example.com
 ```
 
-### 2. 控制平面服务（`chromia-server`）
+### 2. 控制平面服务（`chromia-manager`）
 
 ```bash
 # 生产模式启动（默认监听 127.0.0.1:8787）
-cargo run --release -p chromia_server -- --bind 127.0.0.1:8787 --data-dir ./.chromia_data
+cargo run --release -p chromia_manager -- --bind 127.0.0.1:8787 --data-dir ./.chromia_data
 
 # 可选：启用嵌入式 Debug Web Inspector（访问 http://127.0.0.1:8787/ui）
-cargo run --release -p chromia_server --features debug -- --bind 127.0.0.1:8787
+cargo run --release -p chromia_manager --features debug -- --bind 127.0.0.1:8787
 ```
 
 ```bash
@@ -258,7 +259,7 @@ cargo build --release -p chromia_mcp
 
 ## API 参考
 
-### `chromia-server` 命令行参数与环境变量
+### `chromia-manager` 命令行参数与环境变量
 
 | CLI 参数 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -375,9 +376,10 @@ Chromia 在上游 [`browser_oxide`](https://github.com/yfedoseev/browser_oxide) 
 
 ## 许可证
 
-Chromia 采用 **MIT + No Capture License（`MITNC-1.1`，`LicenseRef-MITNC-1.1`）**（[`LICENSE`](LICENSE)）—— 源码可用许可（非 OSI 开源许可）：
+Chromia 采用 **GNU Affero General Public License v3.0 或更高版本（`AGPL-3.0-or-later`）** 与 **商业 / OEM 许可（Commercial / OEM License）** 双重许可模式：
 
-- **Chromia（`MITNC-1.1`）**：[`LICENSE`](LICENSE)
-- **上游 `browser_oxide` 许可声明（MIT / Apache-2.0）**：完整原文保留于 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
+- **开源许可（`AGPL-3.0-or-later`）**：[`LICENSE`](LICENSE) — 适用于开源项目、科研、个人使用以及遵循 AGPL 条款的部署。
+- **商业 / OEM 许可**：[`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) — 面向希望将 Chromia 嵌入专有 SaaS、云浏览器平台（BaaS）、商业 AI Agent / 抓取平台或闭源企业发行的组织，豁免 AGPL 源码公开义务。
+- **上游 `browser_oxide` 许可声明（MIT / Apache-2.0）**：完整原文保留于 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 启用可选的 `blocker` 特性后会引入 Brave 的 `adblock` crate（MPL-2.0 文件级著佐权协议，默认关闭）。

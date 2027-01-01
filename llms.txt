@@ -14,12 +14,12 @@
 
 - Repository: https://github.com/tiwe0/Chromia (builds upon and attributes upstream `yfedoseev/browser_oxide`)
 - Rust engine crate: `chromia = { git = "https://github.com/tiwe0/Chromia" }` (`crates/chromia`)
-- Control plane server: `chromia-server` (`crates/chromia_server`) — 85 REST paths / 95 ops + 68 WS JSON-RPC methods + opt-in `--features debug` `/ui`
+- Control plane manager: `chromia-manager` (`crates/chromia_manager`) — 85 REST paths / 95 ops + 68 WS JSON-RPC methods + opt-in `--features debug` `/ui`
 - MCP server (AI agents): `cargo install --git https://github.com/tiwe0/Chromia chromia_mcp` → `chromia-mcp` (16 stdio JSON-RPC tools)
 - Python SDK (PyPI `0.3.4`, Python 3.8+): `pip install chromia`
 - Node.js / TypeScript SDK (npm `0.3.4`, Node 18+): `npm install chromia-browser`
-- License: **MITNC-1.1** (`LicenseRef-MITNC-1.1`, source-available; see `LICENSE`; upstream `browser_oxide` MIT/Apache-2.0 notices preserved in `THIRD_PARTY_NOTICES.md`); third-party dependencies remain strictly permissive (`deny.toml`, with two cited MPL-2.0 exceptions: transitive `cooked-waker` and optional `adblock` behind `--features blocker`).
-- Workspace layout: root workspace (`crates/chromia`, `crates/chromia_server`, `crates/chromia_mcp`) plus standalone binding workspaces (`crates/chromia_py` / `python/`, `crates/chromia_node` / `node/`).
+- License: Dual-licensed under **GNU AGPL v3.0 or later (`AGPL-3.0-or-later`)** (`LICENSE`) and a **Commercial / OEM License** (`COMMERCIAL_LICENSE.md`); upstream `browser_oxide` MIT/Apache-2.0 notices preserved in `THIRD_PARTY_NOTICES.md`; third-party dependencies remain strictly permissive (`deny.toml`, with two cited MPL-2.0 exceptions: transitive `cooked-waker` and optional `adblock` behind `--features blocker`).
+- Workspace layout: root workspace (`crates/chromia`, `crates/chromia_manager`, `crates/chromia_mcp`) plus standalone binding workspaces (`crates/chromia_py` / `python/`, `crates/chromia_node` / `node/`).
 
 ## Keywords
 
@@ -44,7 +44,7 @@ napi-rs browser, OpenAPI browser control plane.
 - [Guide: CDP Compatibility](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/guides/cdp.md)
 - [OpenAPI 3.1.0 Spec](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/api/openapi.yaml)
 - [WebSocket JSON-RPC Schema (Draft 2020-12)](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/api/ws-schema.json)
-- [Server README](https://raw.githubusercontent.com/tiwe0/Chromia/main/crates/chromia_server/README.md)
+- [Manager README](https://raw.githubusercontent.com/tiwe0/Chromia/main/crates/chromia_manager/README.md)
 - [MCP README](https://raw.githubusercontent.com/tiwe0/Chromia/main/crates/chromia_mcp/README.md)
 - [Architecture](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/architecture/overview.md)
 - [Configuration](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/reference/configuration.md)
@@ -77,9 +77,9 @@ napi-rs browser, OpenAPI browser control plane.
 - Sugar: `evalJson<T>(...)`, `withCapture(pattern, fn, opts?)`, `withWsCapture(pattern, fn, opts?)`.
 - Full automation, network & frame methods: `newTab`/`tabs`/`switchTab`/`closeTab`, `hover`/`press`/`selectOption`/`click`/`typeText`/`scroll`/`waitFor`, `setInputFiles`/`downloads`/`clearDownloads`/`waitForDownload`, `frames`/`frame`, `capturedResponses`/`waitForResponse`/`capturedWsFrames`/`waitForWsFrame`, `request`, `cookies`/`setCookie`/`deleteCookies`, `bandwidthStats`, `cacheStats`/`clearCache`.
 
-## Control Plane (`chromia-server`) & MCP (`chromia-mcp`)
+## Control Plane (`chromia-manager`) & MCP (`chromia-mcp`)
 
-- `chromia-server`: 85 REST paths / 95 ops (`/api/v1/*`, `/health`, opt-in `--features debug` `/ui`) and 68 WS JSON-RPC methods (`/ws`, `/ws/instances/{id}`), constant-time Bearer auth, proxy credential redaction, base64-only remote uploads (`400 filesystem_path_forbidden`, `48 MiB` body cap).
+- `chromia-manager`: 85 REST paths / 95 ops (`/api/v1/*`, `/health`, opt-in `--features debug` `/ui`) and 68 WS JSON-RPC methods (`/ws`, `/ws/instances/{id}`), constant-time Bearer auth, proxy credential redaction, base64-only remote uploads (`400 filesystem_path_forbidden`, `48 MiB` body cap).
 - `chromia-mcp` (16 stdio JSON-RPC tools): `fetch_page`, `check_protection`, `evaluate`, `evaluate_json`, `extract`, `list_frames`, `locator_query`, `locator_action`, `handle_op`, `click`, `type`, `scroll`, `wait_for`, `hover`, `press`, `select_option` (eval/action tools accept optional `frame` target).
 
 ## Stealth Profiles

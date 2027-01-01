@@ -76,23 +76,34 @@ def _get(obj: Any, *keys: str) -> Optional[float]:
     return None
 
 
+def _chromia_section(container: Dict[str, Any], kind: str = "") -> Dict[str, Any]:
+    """Return the Chromia section from a result dict, falling back to legacy pre-rename baseline keys."""
+    suffix = f"_{kind}" if kind else ""
+    primary = container.get(f"chromia_manager{suffix}")
+    if isinstance(primary, dict):
+        return primary
+    # Backward compatibility for historical baseline_v0.3.3.json snapshots.
+    legacy = container.get(f"chromia_server{suffix}")
+    return legacy if isinstance(legacy, dict) else {}
+
+
 def extract_chromia_metrics(results: Dict[str, Any]) -> Dict[str, float]:
-    """Flatten ``chromia_server`` metrics from a benchmark result dict."""
+    """Flatten ``chromia_manager`` (or legacy baseline) metrics from a benchmark result dict."""
     m: Dict[str, Optional[float]] = {}
 
-    a = results.get("scenario_a_cold_start", {}).get("chromia_server", {}).get("summary", {})
+    a = _chromia_section(results.get("scenario_a_cold_start", {})).get("summary", {})
     m["A.launch_ready_ms"] = _get(a, "launch_ready_ms")
     m["A.cold_to_first_page_ms"] = _get(a, "cold_to_first_page_ms")
     m["A.idle_pss_mb"] = _get(a, "idle_pss_mb")
     m["A.startup_cpu_ms"] = _get(a, "startup_cpu_ms")
 
     b = results.get("scenario_b_local_http", {})
-    b1 = b.get("B1", {}).get("chromia_server", {}).get("summary", {})
+    b1 = _chromia_section(b.get("B1", {})).get("summary", {})
     m["B1.nav_ms"] = _get(b1, "nav_ms")
     m["B1.extract_ms"] = _get(b1, "extract_ms")
     m["B1.peak_pss_mb"] = _get(b1, "peak_pss_mb")
 
-    b2 = b.get("B2", {}).get("chromia_server", {}).get("summary", {})
+    b2 = _chromia_section(b.get("B2", {})).get("summary", {})
     m["B2.nav_ms"] = _get(b2, "nav_ms")
     m["B2.loop_20x_ms"] = _get(b2, "loop_20x_ms")
     m["B2.total_ms"] = _get(b2, "total_ms")
@@ -101,16 +112,16 @@ def extract_chromia_metrics(results: Dict[str, Any]) -> Dict[str, float]:
     m["B2.cpu_ms"] = _get(b2, "cpu_ms")
     m["B2.peak_pss_mb"] = _get(b2, "peak_pss_mb")
 
-    b3 = b.get("B3", {}).get("chromia_server", {}).get("summary", {})
+    b3 = _chromia_section(b.get("B3", {})).get("summary", {})
     m["B3.nav_ms"] = _get(b3, "nav_ms")
     m["B3.extract_js_ms"] = _get(b3, "extract_js_ms")
     m["B3.extract_native_ms"] = _get(b3, "extract_native_ms")
     m["B3.peak_pss_mb"] = _get(b3, "peak_pss_mb")
 
     c = results.get("scenario_c_public_web", {})
-    c1 = c.get("C1_example", {}).get("chromia_server", {}).get("summary", {})
-    c2 = c.get("C2_hn", {}).get("chromia_server", {}).get("summary", {})
-    c3 = c.get("C3_wikipedia_rust", {}).get("chromia_server", {}).get("summary", {})
+    c1 = _chromia_section(c.get("C1_example", {})).get("summary", {})
+    c2 = _chromia_section(c.get("C2_hn", {})).get("summary", {})
+    c3 = _chromia_section(c.get("C3_wikipedia_rust", {})).get("summary", {})
     m["C1.wall_ms"] = _get(c1, "wall_ms")
     m["C2.wall_ms"] = _get(c2, "wall_ms")
     m["C3.wall_ms"] = _get(c3, "wall_ms")
@@ -118,9 +129,9 @@ def extract_chromia_metrics(results: Dict[str, Any]) -> Dict[str, float]:
     m["C3.peak_pss_mb"] = _get(c3, "peak_pss_mb")
 
     d = results.get("scenario_d_multitab", {})
-    dt10 = d.get("chromia_server_tabs", {}).get("10", {})
-    dt20 = d.get("chromia_server_tabs", {}).get("20", {})
-    di20 = d.get("chromia_server_instances", {}).get("20", {})
+    dt10 = _chromia_section(d, "tabs").get("10", {})
+    dt20 = _chromia_section(d, "tabs").get("20", {})
+    di20 = _chromia_section(d, "instances").get("20", {})
     m["D.tabs_N10.wall_ms"] = _get(dt10, "wall_ms")
     m["D.tabs_N10.pages_per_sec"] = _get(dt10, "pages_per_sec")
     m["D.tabs_N10.peak_pss_mb"] = _get(dt10, "peak_pss_mb")
@@ -131,7 +142,7 @@ def extract_chromia_metrics(results: Dict[str, Any]) -> Dict[str, float]:
     m["D.insts_N20.pages_per_sec"] = _get(di20, "pages_per_sec")
     m["D.insts_N20.peak_pss_mb"] = _get(di20, "peak_pss_mb")
 
-    e = results.get("scenario_e_x_home", {}).get("chromia_server", {})
+    e = _chromia_section(results.get("scenario_e_x_home", {}))
     if e.get("status") == "ok":
         m["E.nav_wall_ms"] = _get(e, "navigate_hydrate", "wall_ms")
         m["E.nav_pss_mb"] = _get(e, "navigate_hydrate", "proc", "peak_sampled_pss_mb")
@@ -221,8 +232,9 @@ def render_chrome_comparison(results: Dict[str, Any]) -> Optional[str]:
     rows: List[str] = []
 
     a = results.get("scenario_a_cold_start", {})
-    if "chrome159" in a and "chromia_server" in a:
-        ca, xa = a["chrome159"]["summary"], a["chromia_server"]["summary"]
+    a_cm = _chromia_section(a)
+    if "chrome159" in a and "summary" in a_cm:
+        ca, xa = a["chrome159"]["summary"], a_cm["summary"]
         rows.append(
             f"| A: Cold -> 1st Page | {ca['cold_to_first_page_ms']:.2f} ms | {xa['cold_to_first_page_ms']:.2f} ms "
             f"| {ca['cold_to_first_page_ms'] / max(0.01, xa['cold_to_first_page_ms']):.2f}x |"
@@ -234,16 +246,18 @@ def render_chrome_comparison(results: Dict[str, Any]) -> Optional[str]:
             )
 
     b2 = results.get("scenario_b_local_http", {}).get("B2", {})
-    if "chrome159" in b2 and "chromia_server" in b2:
-        cb, xb = b2["chrome159"]["summary"], b2["chromia_server"]["summary"]
+    b2_cm = _chromia_section(b2)
+    if "chrome159" in b2 and "summary" in b2_cm:
+        cb, xb = b2["chrome159"]["summary"], b2_cm["summary"]
         rows.append(
             f"| B2: Total (Nav+20x) | {cb['total_ms']:.2f} ms | {xb['total_ms']:.2f} ms "
             f"| {cb['total_ms'] / max(0.01, xb['total_ms']):.2f}x |"
         )
 
     d = results.get("scenario_d_multitab", {})
-    if "chrome159" in d and "20" in d["chrome159"] and "20" in d.get("chromia_server_tabs", {}):
-        cd, xd = d["chrome159"]["20"], d["chromia_server_tabs"]["20"]
+    d_tabs = _chromia_section(d, "tabs")
+    if "chrome159" in d and "20" in d["chrome159"] and "20" in d_tabs:
+        cd, xd = d["chrome159"]["20"], d_tabs["20"]
         rows.append(
             f"| D: 20 Tabs Wall | {cd['wall_ms']:.2f} ms | {xd['wall_ms']:.2f} ms "
             f"| {cd['wall_ms'] / max(0.01, xd['wall_ms']):.2f}x |"

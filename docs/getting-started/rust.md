@@ -214,8 +214,11 @@ aliases retained. Load custom YAML/JSON via `StealthProfile::load_from_file`
 (example: [`crates/chromia/profiles/chrome_160_macos.yaml`](../../crates/chromia/profiles/chrome_160_macos.yaml))
 or sample coherent profiles with `chromia::stealth::generator::FingerprintGenerator`.
 
-Chromia is licensed under **MITNC-1.1** (`LicenseRef-MITNC-1.1`; see
-[`LICENSE`](../../LICENSE) and [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)).
+Chromia is dual-licensed under **GNU AGPL v3.0 or later** (`AGPL-3.0-or-later`;
+see [`LICENSE`](../../LICENSE)) and a **Commercial / OEM License** (see
+[`COMMERCIAL_LICENSE.md`](../../COMMERCIAL_LICENSE.md)); upstream
+`browser_oxide` MIT and Apache-2.0 notices are preserved in
+[`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md).
 
 ## Next Steps
 

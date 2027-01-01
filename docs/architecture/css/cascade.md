@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../../zh-CN/architecture/css/cascade.md)
 
-Chromia's cascade, inheritance, and media-query primitives live inside the `chromia` crate at `crates/chromia/src/css_cascade/` (licensed under **MITNC-1.1**, root [`LICENSE`](../../../LICENSE); upstream `browser_oxide` MIT/Apache-2.0 notices in [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md); zero MPL/GPL third-party dependencies per `deny.toml`).
+Chromia's cascade, inheritance, and media-query primitives live inside the `chromia` crate at `crates/chromia/src/css_cascade/` (dual-licensed under **AGPL-3.0-or-later** / Commercial OEM, root [`LICENSE`](../../../LICENSE) and [`COMMERCIAL_LICENSE.md`](../../../COMMERCIAL_LICENSE.md); upstream `browser_oxide` MIT/Apache-2.0 notices in [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md); zero MPL/GPL third-party dependencies per `deny.toml`).
 
 `css_cascade` implements the core [CSS Cascading and Inheritance Level 4](https://www.w3.org/TR/css-cascade-4/) resolution primitives, while `crates/chromia/src/layout/{rules.rs, resolve.rs, engine.rs}` indexes stylesheet rules and computes styles across the DOM tree.
 

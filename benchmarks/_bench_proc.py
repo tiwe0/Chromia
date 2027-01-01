@@ -402,8 +402,8 @@ def collect_env_info(
         pass
 
     env_info: Dict[str, Any] = {
-        "chromia_server_bin": chromia_bin.name,
-        "chromia_server_size_mb": round(chromia_bin.stat().st_size / (1024 * 1024), 2)
+        "chromia_manager_bin": chromia_bin.name,
+        "chromia_manager_size_mb": round(chromia_bin.stat().st_size / (1024 * 1024), 2)
         if chromia_bin.is_file()
         else None,
         "chromia_git_sha": cmd_out(["git", "-C", str(repo_root), "rev-parse", "--short", "HEAD"]),

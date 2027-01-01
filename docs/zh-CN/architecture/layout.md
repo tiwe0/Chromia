@@ -2,7 +2,7 @@
 
 > **语言**：[English](../../architecture/layout.md) | 简体中文
 
-Chromia 的布局引擎位于 `chromia` crate 内部的 `crates/chromia/src/layout/`（采用 **MITNC-1.1** 许可证，见根目录 [`LICENSE`](../../../LICENSE)）。引擎基于 MIT 许可的 **`taffy 0.12`** 计算 CSS Block、Flexbox 与 Grid 盒模型几何尺寸，使 `getBoundingClientRect()`、`offset*`、`client*`、`scroll*`、`ResizeObserver`、`IntersectionObserver` 以及 Σ-Λ 点击/悬停坐标解析无需 GPU 合成器即可返回真实几何信息。
+Chromia 的布局引擎位于 `chromia` crate 内部的 `crates/chromia/src/layout/`（采用 **AGPL-3.0-or-later** / 商业 OEM 双重许可，见根目录 [`LICENSE`](../../../LICENSE) 与 [`COMMERCIAL_LICENSE.md`](../../../COMMERCIAL_LICENSE.md)）。引擎基于 MIT 许可的 **`taffy 0.12`** 计算 CSS Block、Flexbox 与 Grid 盒模型几何尺寸，使 `getBoundingClientRect()`、`offset*`、`client*`、`scroll*`、`ResizeObserver`、`IntersectionObserver` 以及 Σ-Λ 点击/悬停坐标解析无需 GPU 合成器即可返回真实几何信息。
 
 ## 模块结构（`0.2.1`）
 
