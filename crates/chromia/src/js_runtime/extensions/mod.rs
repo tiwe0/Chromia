@@ -13,4 +13,5 @@ pub mod timer_ext;
 pub mod webgl_ext;
 pub mod websocket_ext;
 pub mod worker_ext;
+mod worker_mail;
 mod worker_thread;

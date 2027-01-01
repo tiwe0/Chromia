@@ -4,10 +4,12 @@ use crate::net::{
 };
 use base64::Engine as _;
 use deno_core::{OpState, op2};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::task::JoinSet;
 
 /// The code of a page that closes without one. It is never sent.
 pub(crate) const NO_CODE: u16 = 1005;
@@ -22,6 +24,22 @@ const CLOSE_PATIENCE: Duration = Duration::from_secs(60);
 /// How many bytes of messages may wait for a page, which stands still between the
 /// commands of its host. Then the server has to wait.
 const MAX_WAITING: usize = 16 << 20;
+
+/// How long a thread that ends may take to tell its servers.
+const GOODBYE: Duration = Duration::from_millis(100);
+
+thread_local! {
+    /// The tasks that send what the pages and workers of this thread say.
+    static WRITERS: RefCell<JoinSet<()>> = RefCell::default();
+}
+
+/// To be called before the Tokio runtime of a thread ends and after its pages
+/// and workers, whose servers hear now that they are gone.
+pub(crate) async fn say_goodbye() {
+    let mut writers = WRITERS.take();
+    let all = async { while writers.join_next().await.is_some() {} };
+    let _ = tokio::time::timeout(GOODBYE, all).await;
+}
 
 // Global WS connection store keyed by positive connection IDs so synchronous
 // send/close ops and the tasks of a connection share its handle without holding
@@ -250,7 +268,7 @@ pub(crate) async fn connect(hooks: WsHooks, url: String) -> Option<Connection> {
     };
 
     // Outgoing frame writer task (JS -> server).
-    tokio::spawn(async move {
+    let write = async move {
         while let Some(msg) = out_rx.recv().await {
             match msg {
                 WsOutgoing::Text(text) => {
@@ -275,6 +293,10 @@ pub(crate) async fn connect(hooks: WsHooks, url: String) -> Option<Connection> {
         }
         // If the server has closed the connection, this is our answer.
         let _ = sink.close().await;
+    };
+    WRITERS.with_borrow_mut(|writers| {
+        while writers.try_join_next().is_some() {}
+        writers.spawn(write);
     });
 
     // Incoming frame reader task (server -> JS).

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use chromia::host::{CreateInstanceRequest, CreateTabRequest, InstanceManager};
 use chromia::stealth::presets::chrome_160_macos;
 use chromia::{Page, WaitForOptions};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -192,6 +193,43 @@ async fn messages_come_as_long_as_the_page_is_there() {
     drop(page);
     let code = tokio::task::spawn_blocking(move || closed.recv_timeout(Duration::from_secs(5)));
     assert_eq!(code.await.unwrap().unwrap(), 1001_u16.to_be_bytes());
+}
+
+/// Nothing runs in a tab that is closed, but it still says goodbye.
+#[tokio::test]
+async fn servers_hear_that_a_tab_is_closed() {
+    let (of_page, page_closed) = chatter();
+    let (of_worker, worker_closed) = chatter();
+    let content = format!(
+        "<script>
+            const code = `new WebSocket('{of_worker}').onmessage = () => postMessage(0)`;
+            const worker = new Worker(URL.createObjectURL(new Blob([code])));
+            const first = (target) => new Promise((done) => {{ target.onmessage = done; }});
+            const both = [first(new WebSocket('{of_page}')), first(worker)];
+            Promise.all(both).then(() => {{ document.title = 'both'; }});
+        </script>"
+    );
+    let server = common::serve(move |_| content.clone());
+
+    let hosts = InstanceManager::new(1);
+    let request = CreateInstanceRequest::default();
+    let info = hosts.create_instance(request).await.unwrap();
+    let host = hosts.get_instance(&info.instance_id).await.unwrap();
+    let tab = host.create_tab(CreateTabRequest::default()).await.unwrap();
+    host.tab_navigate(&tab.tab_id, &server, 1).await.unwrap();
+    let wait = WaitForOptions {
+        function: Some("document.title === 'both'".into()),
+        timeout_ms: Some(5_000),
+        ..Default::default()
+    };
+    let met = host.tab_wait_for(&tab.tab_id, wait).await;
+    assert!(met.unwrap().matched);
+
+    host.close_tab(&tab.tab_id).await.unwrap();
+    for closed in [page_closed, worker_closed] {
+        let code = tokio::task::spawn_blocking(move || closed.recv_timeout(Duration::from_secs(5)));
+        assert_eq!(code.await.unwrap().unwrap(), 1001_u16.to_be_bytes());
+    }
 }
 
 /// A page stands still until its host wants something from it. What a server sends

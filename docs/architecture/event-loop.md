@@ -65,8 +65,8 @@ Several subsystems deliver through `timers::schedule_macrotask` (and through mic
 What workers, WebSockets and event streams send reaches the page in tasks of its own, and not through a chain of promises:
 
 - **No message depends on the one before.** A listener that had to be ended, because it ran for too long, does not silence those after it.
-- **They belong to a window.** When the page navigates or the frame leaves, its workers are stopped and its servers hear that the page has gone away (close code 1001), as from Chrome.
-- **A page that stands still gets no flood.** Up to 32 messages of a sender are on their way to the scripts. Up to 16 MB of what a socket receives wait behind them, then the server has to wait.
+- **They belong to a window.** When the page navigates, the frame leaves or the tab closes, its workers are stopped and its servers hear that the page has gone away (close code 1001), as from Chrome.
+- **A page that stands still gets no flood.** Up to 32 messages of a sender are on their way to the scripts, and up to 16 MB wait behind them. Then the server of a socket has to wait, and a worker stands still at its next `postMessage()`.
 
 ---
 

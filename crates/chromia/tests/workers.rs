@@ -174,6 +174,41 @@ async fn modules_import_and_wait() {
     );
 }
 
+/// What a worker posts while its page stands still must not fill the memory. So
+/// it stands still too.
+#[tokio::test]
+async fn a_worker_waits_for_a_page_that_stands_still() {
+    const MESSAGES: usize = 64;
+    const CODE: &str = "for (let i = 0; i < 64; i++) {
+        postMessage('x'.repeat(1 << 20));
+        importScripts('/posted.js');
+    }";
+    let posted = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&posted);
+    let server = common::serve(move |path| match path {
+        "/worker.js" => CODE.into(),
+        "/posted.js" => {
+            count.fetch_add(1, Ordering::Relaxed);
+            "// nothing".into()
+        }
+        _ => "<script>window.heard = 0;</script>".into(),
+    });
+    let page = Page::navigate(&server, chrome_160_macos(), 1).await;
+    let mut page = page.unwrap();
+    page.evaluate("new Worker('/worker.js').onmessage = () => { heard++; }")
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let posted = posted.load(Ordering::Relaxed);
+    assert!((8..40).contains(&posted), "{posted}");
+
+    let wait = WaitForOptions {
+        function: Some(format!("heard === {MESSAGES}")),
+        timeout_ms: Some(20_000),
+        ..Default::default()
+    };
+    assert!(page.wait_for(&wait).await.unwrap().matched);
+}
+
 /// What the script of a worker leaves to do comes before the first message.
 #[tokio::test]
 async fn a_worker_is_ready_for_its_first_message() {

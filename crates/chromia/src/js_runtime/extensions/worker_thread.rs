@@ -121,6 +121,8 @@ impl NewWorker {
             worker.receive(&message);
         }
         worker.serve(&mut self.messages).await;
+        drop(worker);
+        super::websocket_ext::say_goodbye().await;
     }
 }
 

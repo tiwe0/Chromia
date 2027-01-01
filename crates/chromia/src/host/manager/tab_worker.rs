@@ -503,6 +503,7 @@ pub(super) fn tab_thread_loop(
             // Explicitly cancel pending CDP evals and drop the Page inside the V8 thread.
             cdp_state.abort_pending_evals(current.as_mut(), HostError::Cancelled);
             drop(current.take());
+            crate::js_runtime::extensions::websocket_ext::say_goodbye().await;
         }),
     );
 }

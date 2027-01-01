@@ -11,6 +11,8 @@
 //! together with the page.
 
 use super::fetch_ext::blocking;
+pub(crate) use super::worker_mail::Letter;
+use super::worker_mail::{self, Mailbox};
 use super::worker_thread::{NewWorker, Scripts};
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::heap;
@@ -206,7 +208,8 @@ struct WorkerSlot {
     /// The worker ends when this is dropped.
     to_worker: UnboundedSender<String>,
     /// `None` as soon as somebody has asked for the [`Messages`].
-    from_worker: Option<UnboundedReceiver<String>>,
+    from_worker: Option<UnboundedReceiver<Letter>>,
+    mailbox: Arc<Mailbox>,
     scripts: Arc<Scripts>,
 }
 
@@ -223,7 +226,7 @@ static NEXT_WORKER_ID: AtomicU32 = AtomicU32::new(1);
 // ============================================================================
 
 struct WorkerSelf {
-    to_parent: UnboundedSender<String>,
+    to_parent: worker_mail::Sender,
     /// URL the worker was constructed with (`new Worker(url)`). Drives
     /// `self.location.href` in the worker realm via `op_worker_self_url`.
     /// Some workers read `self.location.origin` to verify they were
@@ -290,7 +293,7 @@ pub fn op_worker_spawn(
     // mismatch — real Chrome's worker shares the document's network identity.
     let parent_fetch_client = crate::js_runtime::extensions::fetch_ext::fetch_client();
     let (to_worker, messages) = unbounded_channel();
-    let (to_parent, from_worker) = unbounded_channel();
+    let (to_parent, from_worker, mailbox) = worker_mail::open();
     let scripts = Arc::new(Scripts::default());
     let worker_id = NEXT_WORKER_ID.fetch_add(1, Ordering::Relaxed);
     if let Err(error) = heap::check_room() {
@@ -315,6 +318,7 @@ pub fn op_worker_spawn(
     let slot = WorkerSlot {
         to_worker,
         from_worker: Some(from_worker),
+        mailbox,
         scripts: Arc::clone(&scripts),
     };
     worker_registry().insert(worker_id, slot);
@@ -378,11 +382,15 @@ pub fn op_worker_terminate(#[smi] worker_id: i32) {
 fn terminate_worker_inner(worker_id: u32) {
     let slot = worker_registry().remove(&worker_id);
     if let Some(WorkerSlot {
-        to_worker, scripts, ..
+        to_worker,
+        mailbox,
+        scripts,
+        ..
     }) = slot
     {
         drop(to_worker);
         scripts.end();
+        mailbox.close();
     }
 }
 
@@ -409,12 +417,12 @@ pub(crate) fn end_own_workers(state: &mut OpState) {
 /// What a worker posts. It ends when nobody is interested in that any more.
 pub(crate) struct Messages {
     worker_id: u32,
-    from_worker: UnboundedReceiver<String>,
+    from_worker: UnboundedReceiver<Letter>,
 }
 
 impl Messages {
     /// `None` once the worker has ended and all of its messages have been received.
-    pub(crate) async fn next(&mut self) -> Option<String> {
+    pub(crate) async fn next(&mut self) -> Option<Letter> {
         self.from_worker.recv().await
     }
 }
@@ -442,7 +450,7 @@ pub(crate) fn messages_of(worker_id: u32) -> Option<Messages> {
 pub fn op_worker_self_post(#[string] data: String) {
     WORKER_SELF.with_borrow(|worker| {
         if let Some(worker) = worker {
-            let _ = worker.to_parent.send(data);
+            worker.to_parent.send(data);
         }
     });
 }

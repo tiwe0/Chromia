@@ -205,11 +205,11 @@ pub(super) fn listen(scope: &mut v8::PinScope, worker_obj: v8::Local<v8::Object>
                 page.give(message).await;
             }
         },
-        move |scope, message: String| {
+        move |scope, letter: worker_ext::Letter| {
             let worker_obj = v8::Local::new(scope, &worker_obj);
             // Nothing comes after `terminate()`.
             if read_worker_id(scope, worker_obj, is_shared) > 0 {
-                receive(scope, worker_obj, is_shared, &message);
+                receive(scope, worker_obj, is_shared, &letter.text);
             }
         },
     );

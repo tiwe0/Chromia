@@ -779,6 +779,7 @@ fn engine_loop(rx: Receiver<Cmd>) {
                 close_without_memory(&mut current);
             }
             drop(current.take());
+            crate::js_runtime::extensions::websocket_ext::say_goodbye().await;
         }),
     );
 }
