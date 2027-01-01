@@ -1,0 +1,424 @@
+{
+  "schema_version": 1,
+  "metadata": {
+    "version": "0.3.3",
+    "release_tag": "v0.3.3",
+    "release_commit": "938c8fb",
+    "notes": "Sanitized v0.3.3 reference baseline (zero PII, zero host paths). Scenarios A, B1, B3, C1-C3, D, and Chrome 159 reference captured at 4fcafaf; Scenario B2 and Scenario E Chromia metrics updated to post-#1389 RPC-fix verification (23e9f4a / v0.3.3) on the identical host."
+  },
+  "env": {
+    "chrome_bin": "google-chrome",
+    "chrome_version": "Google Chrome 159.0.8154.112",
+    "chromia_server_bin": "chromia-server",
+    "chromia_server_size_mb": 111.48,
+    "chromia_git_sha": "938c8fb",
+    "cpu_model": "AMD Ryzen 7 7800X3D 8-Core Processor",
+    "cpu_cores": 16,
+    "mem_total_gb": 23.47,
+    "os": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+    "python": "3.12.3"
+  },
+  "scenario_a_cold_start": {
+    "chrome159": {
+      "summary": {
+        "launch_ready_ms": 149.62,
+        "cold_to_first_page_ms": 267.3,
+        "idle_rss_mb": 1155.65,
+        "idle_pss_mb": 347.6,
+        "idle_procs": 14,
+        "idle_threads": 152,
+        "startup_cpu_ms": 620.0
+      }
+    },
+    "chromia_server": {
+      "summary": {
+        "launch_ready_ms": 12.3,
+        "cold_to_first_page_ms": 80.86,
+        "idle_rss_mb": 46.75,
+        "idle_pss_mb": 43.32,
+        "idle_procs": 1,
+        "idle_threads": 22,
+        "startup_cpu_ms": 20.0
+      }
+    }
+  },
+  "scenario_b_local_http": {
+    "B1": {
+      "chrome159": {
+        "summary": {
+          "nav_ms": 17.43,
+          "extract_ms": 3.83,
+          "cpu_ms": 70.0,
+          "peak_rss_mb": 1289.85,
+          "peak_pss_mb": 373.58,
+          "nodes": 221,
+          "text_len": 6516
+        }
+      },
+      "chromia_server": {
+        "summary": {
+          "nav_ms": 30.96,
+          "extract_ms": 1.54,
+          "cpu_ms": 10.0,
+          "peak_rss_mb": 51.19,
+          "peak_pss_mb": 47.9,
+          "nodes": 221,
+          "text_len": 6516
+        }
+      }
+    },
+    "B2": {
+      "chrome159": {
+        "summary": {
+          "nav_ms": 39.64,
+          "loop_20x_ms": 640.59,
+          "total_ms": 680.95,
+          "step_p50_ms": 33.38,
+          "step_p95_ms": 33.67,
+          "cpu_ms": 490.0,
+          "peak_rss_mb": 1357.2,
+          "peak_pss_mb": 411.45,
+          "meta": {
+            "nodes": 3151,
+            "rules": 3008,
+            "cards": 68
+          }
+        }
+      },
+      "chromia_server": {
+        "summary": {
+          "nav_ms": 29.72,
+          "loop_20x_ms": 111.58,
+          "total_ms": 142.38,
+          "step_p50_ms": 4.56,
+          "step_p95_ms": 5.26,
+          "cpu_ms": 110.0,
+          "peak_pss_mb": 68.14,
+          "meta": {
+            "nodes": 3151,
+            "rules": 3009,
+            "cards": 68
+          }
+        }
+      }
+    },
+    "B3": {
+      "chrome159": {
+        "summary": {
+          "nav_ms": 24.67,
+          "extract_js_ms": 15.96,
+          "total_ms": 40.5,
+          "cpu_ms": 80.0,
+          "peak_rss_mb": 1295.88,
+          "peak_pss_mb": 378.76,
+          "count": 500
+        }
+      },
+      "chromia_server": {
+        "summary": {
+          "nav_ms": 42.39,
+          "extract_js_ms": 6.25,
+          "extract_native_ms": 22.66,
+          "total_js_ms": 48.43,
+          "total_native_ms": 63.82,
+          "cpu_js_ms": 20.0,
+          "cpu_native_ms": 20.0,
+          "peak_rss_mb": 58.19,
+          "peak_pss_mb": 54.67,
+          "count": 500
+        }
+      }
+    }
+  },
+  "scenario_c_public_web": {
+    "C1_example": {
+      "url": "https://example.com",
+      "chrome159": {
+        "summary": {
+          "wall_ms": 448.88,
+          "cpu_ms": 120.0,
+          "peak_rss_mb": 1308.89,
+          "peak_pss_mb": 378.84,
+          "nodes": 22,
+          "text_len": 917
+        }
+      },
+      "chromia_server": {
+        "summary": {
+          "wall_ms": 1108.14,
+          "cpu_ms": 20.0,
+          "peak_rss_mb": 52.66,
+          "peak_pss_mb": 49.14,
+          "nodes": 22,
+          "text_len": 917
+        }
+      }
+    },
+    "C2_hn": {
+      "url": "https://news.ycombinator.com",
+      "chrome159": {
+        "summary": {
+          "wall_ms": 758.08,
+          "cpu_ms": 240.0,
+          "peak_rss_mb": 1319.74,
+          "peak_pss_mb": 388.55,
+          "nodes": 785,
+          "text_len": 3808
+        }
+      },
+      "chromia_server": {
+        "summary": {
+          "wall_ms": 1196.29,
+          "cpu_ms": 20.0,
+          "peak_rss_mb": 52.97,
+          "peak_pss_mb": 49.59,
+          "nodes": 785,
+          "text_len": 3771
+        }
+      }
+    },
+    "C3_wikipedia_rust": {
+      "url": "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+      "chrome159": {
+        "summary": {
+          "wall_ms": 1148.51,
+          "cpu_ms": 630.0,
+          "peak_rss_mb": 1451.44,
+          "peak_pss_mb": 501.21,
+          "nodes": 10469,
+          "text_len": 77193
+        }
+      },
+      "chromia_server": {
+        "summary": {
+          "wall_ms": 4470.59,
+          "cpu_ms": 950.0,
+          "peak_rss_mb": 192.37,
+          "peak_pss_mb": 188.99,
+          "nodes": 9993,
+          "text_len": 77260
+        }
+      }
+    }
+  },
+  "scenario_d_multitab": {
+    "chrome159": {
+      "1": {
+        "n": 1,
+        "wall_ms": 116.13,
+        "pages_per_sec": 8.61,
+        "total_nodes": 221,
+        "steady_rss_mb": 1292.55,
+        "steady_pss_mb": 372.92,
+        "peak_rss_mb": 1292.55,
+        "peak_pss_mb": 372.92,
+        "proc_count": 15,
+        "thread_count": 168,
+        "cpu_total_ms": 360.0
+      },
+      "5": {
+        "n": 5,
+        "wall_ms": 150.17,
+        "pages_per_sec": 33.3,
+        "total_nodes": 6965,
+        "steady_rss_mb": 1772.51,
+        "steady_pss_mb": 432.46,
+        "peak_rss_mb": 1772.51,
+        "peak_pss_mb": 432.46,
+        "proc_count": 19,
+        "thread_count": 213,
+        "cpu_total_ms": 790.0
+      },
+      "10": {
+        "n": 10,
+        "wall_ms": 244.62,
+        "pages_per_sec": 40.88,
+        "total_nodes": 16860,
+        "steady_rss_mb": 2367.74,
+        "steady_pss_mb": 504.31,
+        "peak_rss_mb": 2367.95,
+        "peak_pss_mb": 504.69,
+        "proc_count": 24,
+        "thread_count": 269,
+        "cpu_total_ms": 1170.0
+      },
+      "20": {
+        "n": 20,
+        "wall_ms": 432.5,
+        "pages_per_sec": 46.24,
+        "total_nodes": 33720,
+        "steady_rss_mb": 3553.34,
+        "steady_pss_mb": 645.74,
+        "peak_rss_mb": 3553.34,
+        "peak_pss_mb": 645.74,
+        "proc_count": 34,
+        "thread_count": 375,
+        "cpu_total_ms": 2130.0
+      }
+    },
+    "chromia_server_tabs": {
+      "1": {
+        "n": 1,
+        "wall_ms": 47.13,
+        "pages_per_sec": 21.22,
+        "total_nodes": 221,
+        "steady_rss_mb": 47.88,
+        "steady_pss_mb": 44.44,
+        "peak_rss_mb": 47.88,
+        "peak_pss_mb": 44.44,
+        "proc_count": 1,
+        "thread_count": 22,
+        "cpu_total_ms": 20.0
+      },
+      "5": {
+        "n": 5,
+        "wall_ms": 69.74,
+        "pages_per_sec": 71.69,
+        "total_nodes": 6965,
+        "steady_rss_mb": 100.89,
+        "steady_pss_mb": 93.42,
+        "peak_rss_mb": 100.89,
+        "peak_pss_mb": 93.42,
+        "proc_count": 1,
+        "thread_count": 26,
+        "cpu_total_ms": 140.0
+      },
+      "10": {
+        "n": 10,
+        "wall_ms": 94.48,
+        "pages_per_sec": 105.84,
+        "total_nodes": 16860,
+        "steady_rss_mb": 171.44,
+        "steady_pss_mb": 158.22,
+        "peak_rss_mb": 171.44,
+        "peak_pss_mb": 158.22,
+        "proc_count": 1,
+        "thread_count": 31,
+        "cpu_total_ms": 360.0
+      },
+      "20": {
+        "n": 20,
+        "wall_ms": 252.54,
+        "pages_per_sec": 79.2,
+        "total_nodes": 33720,
+        "steady_rss_mb": 308.63,
+        "steady_pss_mb": 283.31,
+        "peak_rss_mb": 308.63,
+        "peak_pss_mb": 283.31,
+        "proc_count": 1,
+        "thread_count": 41,
+        "cpu_total_ms": 780.0
+      }
+    },
+    "chromia_server_instances": {
+      "1": {
+        "n": 1,
+        "wall_ms": 69.58,
+        "pages_per_sec": 14.37,
+        "total_nodes": 221,
+        "steady_rss_mb": 47.5,
+        "steady_pss_mb": 44.17,
+        "peak_rss_mb": 47.5,
+        "peak_pss_mb": 44.17,
+        "proc_count": 1,
+        "thread_count": 22,
+        "cpu_total_ms": 20.0
+      },
+      "5": {
+        "n": 5,
+        "wall_ms": 200.94,
+        "pages_per_sec": 24.88,
+        "total_nodes": 6965,
+        "steady_rss_mb": 105.2,
+        "steady_pss_mb": 97.27,
+        "peak_rss_mb": 105.2,
+        "peak_pss_mb": 97.27,
+        "proc_count": 1,
+        "thread_count": 26,
+        "cpu_total_ms": 140.0
+      },
+      "10": {
+        "n": 10,
+        "wall_ms": 374.29,
+        "pages_per_sec": 26.72,
+        "total_nodes": 16860,
+        "steady_rss_mb": 182.32,
+        "steady_pss_mb": 168.89,
+        "peak_rss_mb": 182.32,
+        "peak_pss_mb": 168.89,
+        "proc_count": 1,
+        "thread_count": 31,
+        "cpu_total_ms": 310.0
+      },
+      "20": {
+        "n": 20,
+        "wall_ms": 661.41,
+        "pages_per_sec": 30.24,
+        "total_nodes": 33720,
+        "steady_rss_mb": 326.8,
+        "steady_pss_mb": 301.69,
+        "peak_rss_mb": 326.8,
+        "peak_pss_mb": 301.69,
+        "proc_count": 1,
+        "thread_count": 41,
+        "cpu_total_ms": 640.0
+      }
+    }
+  },
+  "scenario_e_x_home": {
+    "chrome159": {
+      "status": "ok",
+      "navigate_hydrate": {
+        "wall_ms": 7792.5,
+        "proc": {
+          "peak_sampled_pss_mb": 704.13,
+          "cpu_total_ms": 4090.0
+        }
+      },
+      "single_scroll_700": {
+        "wall_ms": 48.4
+      },
+      "paced_scrolls_900": [
+        {
+          "scroll_num": 1,
+          "action_ms": 685.57
+        },
+        {
+          "scroll_num": 2,
+          "action_ms": 602.94
+        }
+      ],
+      "mut_gbcr_probe": {
+        "median_js_ms": 0.3,
+        "median_rpc_ms": 1.22
+      }
+    },
+    "chromia_server": {
+      "status": "ok",
+      "navigate_hydrate": {
+        "wall_ms": 22331.0,
+        "proc": {
+          "peak_sampled_pss_mb": 288.82,
+          "cpu_total_ms": 16680.0
+        }
+      },
+      "single_scroll_700": {
+        "wall_ms": 141.39
+      },
+      "paced_scrolls_900": [
+        {
+          "scroll_num": 1,
+          "action_ms": 670.27
+        },
+        {
+          "scroll_num": 2,
+          "action_ms": 451.15
+        }
+      ],
+      "mut_gbcr_probe": {
+        "median_js_ms": 0.25,
+        "median_rpc_ms": 1.89
+      }
+    }
+  }
+}
