@@ -7,7 +7,7 @@
 //!
 //! RFC 8446 §4.6.1 single-use semantics:
 //! - Each key `(host, port, alpn_sig, proxy_sig, tls_profile_sig)` stores a
-//!   bounded queue (`MAX_TICKETS_PER_KEY = 4`) of DER-serialized `SSL_SESSION`
+//!   bounded queue ([`MAX_TICKETS_PER_KEY`]) of DER-serialized `SSL_SESSION`
 //!   tickets alongside their expiration timestamp.
 //! - Taking a ticket pops it (LIFO — freshest ticket first) so TLS 1.3 tickets
 //!   are consumed single-use rather than replayed across concurrent connections
@@ -26,8 +26,9 @@ use std::time::{Duration, Instant};
 
 /// Default maximum number of distinct `(host, port, ...)` keys per client cache.
 pub const DEFAULT_MAX_KEYS: usize = 256;
-/// Maximum number of tickets retained per key (RFC 8446 servers typically issue 2).
-pub const MAX_TICKETS_PER_KEY: usize = 4;
+/// Maximum number of tickets retained per key: as many as Chrome keeps, and as most servers
+/// issue at once. Each holds the certificates of the server, usually a few kilobytes.
+pub const MAX_TICKETS_PER_KEY: usize = 2;
 /// Maximum lifetime honored for any cached session ticket (24 hours).
 const MAX_TICKET_TTL_SECS: u64 = 86_400;
 /// Maximum serialized DER size for a single session ticket (64 KiB guard).
@@ -342,14 +343,12 @@ mod tests {
         assert_eq!(st.keys, 1);
         assert_eq!(st.tickets, MAX_TICKETS_PER_KEY);
 
-        // LIFO single-use pops: 6, 5, 4, 3 then None.
+        // LIFO single-use pops: 6, 5 then None.
         assert_eq!(cache.take_ticket(&key), Some(vec![6, 16]));
         assert_eq!(cache.take_ticket(&key), Some(vec![5, 15]));
-        assert_eq!(cache.take_ticket(&key), Some(vec![4, 14]));
-        assert_eq!(cache.take_ticket(&key), Some(vec![3, 13]));
         assert_eq!(cache.take_ticket(&key), None);
         assert_eq!(cache.stats().keys, 0);
-        assert_eq!(cache.stats().hits, 4);
+        assert_eq!(cache.stats().hits, 2);
         assert_eq!(cache.stats().misses, 1);
     }
 
