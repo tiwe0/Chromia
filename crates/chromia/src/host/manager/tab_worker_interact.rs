@@ -15,7 +15,7 @@ use tokio::sync::oneshot;
 use crate::host::HostError;
 use crate::host::manager::tab_handle::{ShutdownChannel, TabCmd, TabMetaSnapshot};
 use crate::host::manager::tab_worker::{
-    CROSS_TAB_PUMP_BUDGET, pump_cross_tab_events, refresh_live_meta, sync_http_cookies,
+    flush_post_command, pump_cross_tab_events, refresh_live_meta, sync_http_cookies,
 };
 use crate::net::HttpClient;
 use crate::page_files::{SetInputFilesOptions, SetInputFilesResult};
@@ -108,13 +108,10 @@ async fn finish_interact<T>(
         }
         InteractSelect::Done(res) => {
             if res.is_ok() && !ctx.shutdown.is_signaled() && !ctx.inbox.is_closed() {
-                let _ = page
-                    .event_loop()
-                    .run_until_idle(CROSS_TAB_PUMP_BUDGET)
-                    .await;
-                pump_cross_tab_events(page, ctx.meta, ctx.binding).await;
+                flush_post_command(page, ctx.meta, ctx.binding).await;
+            } else {
+                refresh_live_meta(page, ctx.meta, ctx.binding);
             }
-            refresh_live_meta(page, ctx.meta, ctx.binding);
             let _ = reply.send(res);
             false
         }

@@ -51,6 +51,7 @@ pub mod parallel;
 pub mod pool;
 mod script_runner;
 pub mod stylesheet_collector;
+mod v8_deadline;
 
 pub use challenge::{ChallengeKind, ChallengeSolver, SolveOutcome};
 pub use classify::{EngineClass, engine_classify};

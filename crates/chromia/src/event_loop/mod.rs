@@ -413,6 +413,50 @@ impl BrowserEventLoop {
         outcome
     }
 
+    /// Flush already-ready V8 microtasks, queued cross-tab events, and
+    /// immediately-ready local Tokio tasks WITHOUT sleeping on in-flight
+    /// network fetches, open sockets, or future timers.
+    ///
+    /// Returns `Ok(true)` if the event loop drained completely to idle, or
+    /// `Ok(false)` if pending async work remains in flight.
+    pub async fn drain_ready(&mut self) -> Result<bool, deno_core::error::AnyError> {
+        if self.runtime.has_pending_cross_tab_events() {
+            self.runtime.drain_cross_tab_events();
+        }
+        for round in 0..2 {
+            let poll_res = {
+                let fut = self.runtime.run_event_loop();
+                tokio::pin!(fut);
+                std::future::poll_fn(|cx| match fut.as_mut().poll(cx) {
+                    std::task::Poll::Ready(res) => std::task::Poll::Ready(Some(res)),
+                    std::task::Poll::Pending => std::task::Poll::Ready(None),
+                })
+                .await
+            };
+            match poll_res {
+                Some(Ok(())) => {
+                    if round == 0
+                        && self.runtime.has_pending_cross_tab_events()
+                        && self.runtime.drain_cross_tab_events() > 0
+                    {
+                        continue;
+                    }
+                    return Ok(!self.runtime.has_pending_cross_tab_events());
+                }
+                Some(Err(e)) => return Err(e),
+                None => {
+                    if round == 0 {
+                        tokio::task::yield_now().await;
+                        if self.runtime.has_pending_cross_tab_events() {
+                            self.runtime.drain_cross_tab_events();
+                        }
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Execute a script in the runtime.
     pub fn execute_script(&mut self, code: &str) -> Result<String, deno_core::error::AnyError> {
         self.runtime.execute_script(code, None)

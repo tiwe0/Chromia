@@ -25,10 +25,11 @@ use crate::page_spa::SpaWaitOptions;
 use crate::stealth::StealthProfile;
 use crate::tab_context::{NavigateTabOutcome, TabContextBinding, TabInbox, TabNavOptions};
 
-/// Short bounded pump duration after draining cross-tab events on an idle tab
-/// so async microtasks or `event.source.postMessage(...)` replies flush
-/// promptly without pinning idle tabs.
-pub(super) const CROSS_TAB_PUMP_BUDGET: Duration = Duration::from_millis(50);
+/// Maximum zero-sleep microtask + cross-tab flush rounds after a completed
+/// host command or incoming cross-tab wake. Bounds self-ping-pong loops while
+/// flushing microtasks (`Promise.resolve().then(...)`) and immediate cross-tab
+/// replies without sleeping on unrelated in-flight network fetches or timers.
+const MAX_POST_CMD_FLUSH_ROUNDS: usize = 8;
 
 /// Bounded wind-down grace granted ONLY after a navigation has already
 /// committed (`BeforeCommitHook` fired) and the outer timeout elapsed, allowing
@@ -310,12 +311,7 @@ pub(super) fn tab_thread_loop(
                                 .evaluate(&js)
                                 .map_err(|e| HostError::Engine(e.to_string()));
                             if out.is_ok() && !shutdown.is_signaled() && !inbox.is_closed() {
-                                let _ = page
-                                    .event_loop()
-                                    .run_until_idle(CROSS_TAB_PUMP_BUDGET)
-                                    .await;
-                                pump_cross_tab_events(page, &meta, &binding).await;
-                                refresh_live_meta(page, &meta, &binding);
+                                flush_post_command(page, &meta, &binding).await;
                             }
                             let _ = reply.send(out);
                         } else {
@@ -362,13 +358,10 @@ pub(super) fn tab_thread_loop(
                                 EvalSelect::Done(res) => {
                                     if res.is_ok() && !shutdown.is_signaled() && !inbox.is_closed()
                                     {
-                                        let _ = page
-                                            .event_loop()
-                                            .run_until_idle(CROSS_TAB_PUMP_BUDGET)
-                                            .await;
-                                        pump_cross_tab_events(page, &meta, &binding).await;
+                                        flush_post_command(page, &meta, &binding).await;
+                                    } else {
+                                        refresh_live_meta(page, &meta, &binding);
                                     }
-                                    refresh_live_meta(page, &meta, &binding);
                                     let _ = reply.send(res);
                                 }
                             }
@@ -540,16 +533,42 @@ pub(super) async fn sync_http_cookies(page: &mut crate::Page, client: &HttpClien
     }
 }
 
+/// Flush ready microtasks and any queued cross-tab events after a completed
+/// host command without sleeping on unrelated in-flight network fetches or
+/// future timers, then refresh live tab metadata once.
+pub(super) async fn flush_post_command(
+    page: &mut crate::Page,
+    meta: &RwLock<TabMetaSnapshot>,
+    binding: &TabContextBinding,
+) {
+    let mut delivered_cross_tab = false;
+    for _ in 0..MAX_POST_CMD_FLUSH_ROUNDS {
+        let _ = page.event_loop().drain_ready().await;
+        if page.drain_cross_tab_events() == 0 {
+            break;
+        }
+        delivered_cross_tab = true;
+    }
+    if delivered_cross_tab {
+        let _ = page.event_loop().drain_ready().await;
+    }
+    refresh_live_meta(page, meta, binding);
+}
+
 pub(super) async fn pump_cross_tab_events(
     page: &mut crate::Page,
     meta: &RwLock<TabMetaSnapshot>,
     binding: &TabContextBinding,
 ) {
-    if page.drain_cross_tab_events() > 0 {
-        let _ = page
-            .event_loop()
-            .run_until_idle(CROSS_TAB_PUMP_BUDGET)
-            .await;
+    let mut delivered = false;
+    for _ in 0..MAX_POST_CMD_FLUSH_ROUNDS {
+        if page.drain_cross_tab_events() == 0 {
+            break;
+        }
+        delivered = true;
+        let _ = page.event_loop().drain_ready().await;
+    }
+    if delivered {
         refresh_live_meta(page, meta, binding);
     }
 }
@@ -720,70 +739,5 @@ fn is_budget_timeout_error(err_msg: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{format_nav_timeout_message, is_budget_timeout_error};
-    use std::time::Duration;
-
-    #[test]
-    fn budget_timeout_error_matcher_distinguishes_budget_and_transport_errors() {
-        assert!(is_budget_timeout_error(
-            "navigation timed out after 400ms (initial fetch)"
-        ));
-        assert!(is_budget_timeout_error(
-            "navigation timed out after 15000ms (SPA wait condition not met: selector '#missing')"
-        ));
-        assert!(is_budget_timeout_error(
-            "Navigation Budget Exhausted before iter=1"
-        ));
-        assert!(!is_budget_timeout_error("connection refused"));
-        assert!(!is_budget_timeout_error(
-            "DNS lookup failed for example.invalid"
-        ));
-    }
-
-    #[test]
-    fn nav_timeout_message_never_double_nests_timed_out() {
-        let msg = format_nav_timeout_message(
-            "https://example.com",
-            Some(Duration::from_secs(15)),
-            "navigation timed out after 14650ms (SPA wait condition not met: selector '#missing')",
-        );
-        assert_eq!(
-            msg,
-            "navigation to https://example.com timed out after 15000ms: SPA wait condition not met: selector '#missing'"
-        );
-        assert_eq!(msg.matches("timed out").count(), 1);
-
-        let build_msg = format_nav_timeout_message(
-            "http://127.0.0.1/spin",
-            Some(Duration::from_millis(700)),
-            "navigation timed out after 700ms (during page build)",
-        );
-        assert_eq!(
-            build_msg,
-            "navigation to http://127.0.0.1/spin timed out after 700ms: during page build"
-        );
-        assert_eq!(build_msg.matches("timed out").count(), 1);
-
-        let fetch_msg = format_nav_timeout_message(
-            "http://127.0.0.1/hang",
-            Some(Duration::from_millis(250)),
-            "navigation timed out after 250ms during initial fetch",
-        );
-        assert_eq!(
-            fetch_msg,
-            "navigation to http://127.0.0.1/hang timed out after 250ms: during initial fetch"
-        );
-        assert_eq!(fetch_msg.matches("timed out").count(), 1);
-
-        let exhausted_msg = format_nav_timeout_message(
-            "http://127.0.0.1/zero",
-            Some(Duration::ZERO),
-            "navigation budget exhausted (0ms)",
-        );
-        assert_eq!(
-            exhausted_msg,
-            "navigation to http://127.0.0.1/zero timed out after 0ms"
-        );
-    }
-}
+#[path = "tab_worker_tests.rs"]
+mod tests;
