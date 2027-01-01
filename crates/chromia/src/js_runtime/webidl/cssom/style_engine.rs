@@ -7,6 +7,7 @@ use super::computed_value::{finish, used_margin};
 use super::css_namespace::lookup_registered_property;
 use super::layout_invalidation::inline_layout_decls_changed;
 use super::media_query::MediaEnv;
+use crate::css_selectors::completely;
 use crate::css_values::types::length::CalcContext;
 use crate::dom::node::{NodeId, QualName};
 use crate::js_runtime::extensions::layout_ext::css_default;
@@ -441,11 +442,12 @@ fn get_or_resolve_node_decls(
     } else {
         crate::layout::bloom::AncestorMask::EMPTY
     };
-    let resolved = Arc::new(
+    let (resolved, is_complete) = completely(|| {
         env.cssom_index
-            .resolve_node_own_decls(&ds.dom, node_id, pseudo, anc_mask),
-    );
-    if env.use_cache {
+            .resolve_node_own_decls(&ds.dom, node_id, pseudo, anc_mask)
+    });
+    let resolved = Arc::new(resolved);
+    if env.use_cache && is_complete {
         ds.computed_style_cache.insert_node_decls(
             root_raw,
             node_raw,

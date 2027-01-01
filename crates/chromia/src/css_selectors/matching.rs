@@ -168,9 +168,6 @@ fn compound_at(components: &[Component], place: usize) -> &[Component] {
 
 /// Whether a selector with these `components`, which go from right to left,
 /// describes `element`. With an `anchor`, it must be to the left of all.
-///
-/// What is costly in the compound selector for `element` itself comes last:
-/// mostly one of the others does not fit, which is known sooner.
 pub(super) fn matches_components<E: Element>(
     element: &E,
     components: &[Component],
@@ -181,20 +178,24 @@ pub(super) fn matches_components<E: Element>(
         return false;
     }
     let subject = compound_at(components, 0);
-    let mut is_costly = false;
-    for simple in subject {
-        if is_costly_simple(simple) {
-            is_costly = true;
-        } else if !matches_simple(element, simple, effort) {
-            return false;
-        }
-    }
-    matches_rest(element, components, subject.len(), anchor, effort)
-        && (!is_costly
-            || subject
-                .iter()
-                .filter(|simple| is_costly_simple(simple))
-                .all(|simple| matches_simple(element, simple, effort)))
+    matches_itself(element, subject, effort)
+        && matches_rest(element, components, subject.len(), anchor, effort)
+        && matches_others(element, subject, effort)
+}
+
+/// Whether `element` is as `compound` says, without what that says about other
+/// elements, such as `:has()`. To look for those takes longer, and mostly it is
+/// known before that the element is another one.
+fn matches_itself<E: Element>(element: &E, compound: &[Component], effort: &Effort) -> bool {
+    let of_itself = |simple: &&Component| !is_costly_simple(simple);
+    let mut simple = compound.iter().filter(of_itself);
+    simple.all(|simple| matches_simple(element, simple, effort))
+}
+
+/// Whether the other elements are as `compound` says.
+fn matches_others<E: Element>(element: &E, compound: &[Component], effort: &Effort) -> bool {
+    let mut costly = compound.iter().filter(|simple| is_costly_simple(simple));
+    costly.all(|simple| matches_simple(element, simple, effort))
 }
 
 /// Whether `simple` looks at other elements than one.
@@ -284,9 +285,8 @@ fn matches_rest<E: Element>(
                 let end = match (components.get(place..), anchor) {
                     (Some(_), _) => {
                         let compound = compound_at(components, place);
-                        let fits = compound
-                            .iter()
-                            .all(|simple| matches_simple(&found, simple, effort));
+                        let fits = matches_itself(&found, compound, effort)
+                            && matches_others(&found, compound, effort);
                         fits.then_some(place + compound.len())
                     }
                     (None, Some((_, anchor))) => anchor.same_element(&found).then_some(place),

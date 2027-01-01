@@ -34,6 +34,7 @@ mod relative;
 pub mod specificity;
 
 pub use ast::*;
+pub(crate) use effort::completely;
 pub use element::Element;
 pub use error::SelectorParseError;
 pub use matching::{

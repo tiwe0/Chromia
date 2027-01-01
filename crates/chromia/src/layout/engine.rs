@@ -1,3 +1,4 @@
+use crate::css_selectors::completely;
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
 use crate::layout::budget_tree::BudgetedLayoutTree;
@@ -195,7 +196,24 @@ impl LayoutEngine {
 
     /// Compute layout for `root_doc` using a cached [`CompiledLayoutRuleIndex`]
     /// (avoids rebuilding selector buckets and re-parsing static CSS rules).
+    ///
+    /// If the script that asks has to end meanwhile, rules may be missing in the
+    /// result, so the next one who asks gets another.
     pub fn compute_for_root_with_index(
+        &mut self,
+        dom: &Dom,
+        root_doc: NodeId,
+        rule_index: &CompiledLayoutRuleIndex,
+        rules_version: u64,
+    ) {
+        let ((), is_complete) =
+            completely(|| self.lay_out(dom, root_doc, rule_index, rules_version));
+        if !is_complete {
+            self.mark_dirty();
+        }
+    }
+
+    fn lay_out(
         &mut self,
         dom: &Dom,
         root_doc: NodeId,

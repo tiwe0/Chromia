@@ -24,6 +24,19 @@ pub(super) struct Effort {
 
 type Known = HashMap<(u32, *const PseudoClass), bool>;
 
+thread_local! {
+    /// How many searches of this thread have been given up.
+    static GIVEN_UP: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Do `work`, and tell whether all searches in it have come to their end. If not,
+/// something may be missing in what it brings, which must not be kept then.
+pub(crate) fn completely<T>(work: impl FnOnce() -> T) -> (T, bool) {
+    let before = GIVEN_UP.get();
+    let result = work();
+    (result, GIVEN_UP.get() == before)
+}
+
 impl Effort {
     /// Steps from one look at the time to the next, as each takes a lock.
     const PAUSE: u64 = 1 << 10;
@@ -36,8 +49,8 @@ impl Effort {
     pub(super) fn is_over(&self) -> bool {
         let steps = self.steps.get() + 1;
         self.steps.set(steps);
-        if steps.is_multiple_of(Self::PAUSE) && must_stop() {
-            self.is_over.set(true);
+        if steps.is_multiple_of(Self::PAUSE) && must_stop() && !self.is_over.replace(true) {
+            GIVEN_UP.set(GIVEN_UP.get().wrapping_add(1));
         }
         self.is_over.get()
     }

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::css_parser::MAX_NESTING;
 use crate::css_parser::ast::*;
 use crate::css_parser::error::ParseError;
@@ -12,6 +14,8 @@ pub struct Parser<'a> {
     pos: usize,
     /// How many brackets around the current token are open.
     nesting: usize,
+    /// Where the blocks that begin with `{` end, once somebody has asked.
+    ends_of_blocks: Option<HashMap<usize, usize>>,
     errors: Vec<ParseError>,
 }
 
@@ -36,6 +40,7 @@ impl<'a> Parser<'a> {
             tokens,
             pos: 0,
             nesting: 0,
+            ends_of_blocks: None,
             errors: Vec::new(),
         }
     }
@@ -129,6 +134,22 @@ impl<'a> Parser<'a> {
             }
             self.advance();
         }
+    }
+
+    /// Whether the block that begins here is the last thing in a declaration.
+    /// To read each block for that would take long if they lie in each other.
+    fn ends_with_block(&mut self) -> bool {
+        let tokens = &self.tokens;
+        let ends = self
+            .ends_of_blocks
+            .get_or_insert_with(|| ends_of_blocks(tokens));
+        let end = ends.get(&self.pos).copied().unwrap_or(self.pos);
+        let mut behind = tokens.iter().skip(end + 1).map(|token| &token.kind);
+        let next = behind.find(|kind| !kind.is_whitespace());
+        matches!(
+            next,
+            None | Some(TokenKind::Semicolon | TokenKind::CloseCurly | TokenKind::Eof)
+        )
     }
 
     // --- Parsing algorithms (§5.4) ---
@@ -327,8 +348,15 @@ impl<'a> Parser<'a> {
         // Consume value tokens until `;`, `}`, or EOF
         let mut value = Vec::new();
         let is_custom = name.starts_with("--");
-        let (mut blocks, mut parts) = (0, 0);
         loop {
+            // With a block beside something else this is no value, but a rule such
+            // as `a:hover {…}`.
+            if *self.current_kind() == TokenKind::OpenCurly
+                && !is_custom
+                && !(value.is_empty() && self.ends_with_block())
+            {
+                return None;
+            }
             match self.current_kind() {
                 TokenKind::Semicolon => {
                     self.advance();
@@ -337,16 +365,7 @@ impl<'a> Parser<'a> {
                 TokenKind::CloseCurly | TokenKind::Eof => {
                     break;
                 }
-                kind => {
-                    blocks += usize::from(*kind == TokenKind::OpenCurly);
-                    parts += usize::from(*kind != TokenKind::Whitespace);
-                    // With a block beside something else this is no value, but a
-                    // rule such as `a:hover {…}`.
-                    if blocks > 0 && parts > 1 && !is_custom {
-                        return None;
-                    }
-                    value.push(self.consume_component_value());
-                }
+                _ => value.push(self.consume_component_value()),
             }
         }
 
@@ -424,6 +443,23 @@ enum Around {
     Rules,
     /// A block of declarations.
     Declarations,
+}
+
+/// For each `{` in `tokens` the place of the `}` that closes it, or of the last
+/// token if there is none.
+fn ends_of_blocks(tokens: &[Token<'_>]) -> HashMap<usize, usize> {
+    let mut ends = HashMap::new();
+    let mut open = Vec::new();
+    for (place, token) in tokens.iter().enumerate() {
+        if let Some(closing) = closing_bracket(&token.kind) {
+            open.push((place, closing));
+        } else if let Some((start, _)) = open.pop_if(|(_, closing)| *closing == token.kind) {
+            ends.insert(start, place);
+        }
+    }
+    let last = tokens.len().saturating_sub(1);
+    ends.extend(open.into_iter().map(|(start, _)| (start, last)));
+    ends
 }
 
 /// The bracket that closes `opening`, if that opens one.

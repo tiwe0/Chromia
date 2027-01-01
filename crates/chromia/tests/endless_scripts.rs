@@ -65,6 +65,34 @@ async fn all_that_a_script_calls_ends_with_it() {
     }
 }
 
+/// A style for which not everything has been looked at is not kept.
+#[tokio::test]
+async fn nothing_remains_of_a_search_that_was_given_up() {
+    let html = format!(
+        "<style>
+            #menu {{ height: 50px }} body:has(.open) #menu {{ display: none }}
+            #side {{ width: 100px }} body:has(.open) #side {{ width: 300px }}
+        </style>
+        <div id=menu>menu</div><div id=side>side</div><i id=other></i>
+        {}<p class=open>open</p>",
+        "<p><b>x</b></p>".repeat(4_000)
+    );
+    let page = Page::from_html(&html, Some(chrome_160_macos())).await;
+    let mut page = page.unwrap();
+    let look = "[getComputedStyle(menu).display, menu.offsetHeight, side.offsetWidth].join()"
+        .replace("menu", "document.getElementById('menu')")
+        .replace("side", "document.getElementById('side')");
+    assert_eq!(page.evaluate(&look).unwrap(), "none,0,300");
+    let endless = "for (let i = 0;; i++) {
+        document.getElementById('other').className = 'c' + i;
+        document.getElementById('side').offsetWidth;
+    }";
+    let limit = Duration::from_millis(500);
+    let ended = page.evaluate_with_options(endless, false, limit).await;
+    assert!(ended.is_err());
+    assert_eq!(page.evaluate(&look).unwrap(), "none,0,300");
+}
+
 /// Requests for which a script blocks its page. The server never answers.
 const BLOCKED: &[&str] = &[
     "const request = new XMLHttpRequest();
