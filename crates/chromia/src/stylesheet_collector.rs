@@ -1,3 +1,6 @@
+#[path = "html_preload_scanner.rs"]
+pub mod html_preload_scanner;
+
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
 
@@ -67,10 +70,12 @@ fn collect_resources(
     let children = dom.children(node_id);
     for child_id in children {
         if let Some(node) = dom.get(child_id) {
-            let mut is_template = false;
+            let mut skip_children = false;
             if let NodeData::Element(elem) = &node.data {
-                if elem.name.local.eq_ignore_ascii_case("template") {
-                    is_template = true;
+                if elem.name.local.eq_ignore_ascii_case("template")
+                    || elem.name.local.eq_ignore_ascii_case("noscript")
+                {
+                    skip_children = true;
                 }
 
                 // <style> blocks
@@ -136,7 +141,7 @@ fn collect_resources(
                     }
                 }
             }
-            if !is_template {
+            if !skip_children {
                 collect_resources(dom, child_id, entries, hints.as_deref_mut());
             }
         }
@@ -153,6 +158,303 @@ pub fn resolve_inline_only(entries: &[StylesheetEntry]) -> Vec<String> {
             StylesheetEntry::External(_) => None,
         })
         .collect()
+}
+
+// Cap speculative streaming prefetches per resource class:
+// [preconnect, modulepreload/module, preload-script, preload-style, stylesheet, classic-script]
+const STREAM_PRELOAD_CAPS: [usize; 6] = [4, 16, 12, 8, 12, 12];
+
+fn origin_key(url_str: &str) -> Option<(String, u16)> {
+    let parsed = url::Url::parse(url_str).ok()?;
+    Some((
+        parsed.host_str()?.to_ascii_lowercase(),
+        parsed.port_or_known_default()?,
+    ))
+}
+
+/// Wave-2-ready chunk-streaming preload dispatcher built on
+/// [`html_preload_scanner::HtmlPreloadScanner`].
+///
+/// Enforces a strict `<head>`-complete CSP barrier (headers + all `<meta>` CSPs
+/// in `<head>`, before or after `<link>`/`<script>`) and deduplicates fetches
+/// via `SubresourceCache`, `ConnectionPool::preconnect`, and
+/// `module_loader::prefetch`.
+pub struct StreamingPreloadController {
+    scanner: html_preload_scanner::HtmlPreloadScanner,
+    client: crate::net::HttpClient,
+    profile: crate::stealth::StealthProfile,
+    doc_url: String,
+    doc_origin: Option<url::Url>,
+    csp_headers: Vec<String>,
+    csp_headers_ro: Vec<String>,
+    enforce_csp: bool,
+    fetch_cap: std::time::Duration,
+    preconnect_cap: std::time::Duration,
+    dispatched_urls: std::collections::HashSet<String>,
+    dispatched_origins: std::collections::HashSet<(String, u16)>,
+    cached_policy: Option<crate::net::csp::PolicySet>,
+    inflight: Vec<tokio::task::JoinHandle<()>>,
+    counts: [usize; 6],
+}
+
+impl StreamingPreloadController {
+    /// Construct a new streaming controller for an incoming HTML navigation.
+    pub fn new(
+        doc_url: &str,
+        client: crate::net::HttpClient,
+        profile: crate::stealth::StealthProfile,
+        csp_headers: Vec<String>,
+        csp_headers_ro: Vec<String>,
+        enforce_csp: bool,
+        fetch_cap: std::time::Duration,
+    ) -> Self {
+        let mut dispatched_origins = std::collections::HashSet::new();
+        if let Some(orig) = origin_key(doc_url) {
+            dispatched_origins.insert(orig);
+        }
+        Self {
+            scanner: html_preload_scanner::HtmlPreloadScanner::new(doc_url),
+            client,
+            profile,
+            doc_url: doc_url.to_string(),
+            doc_origin: url::Url::parse(doc_url).ok(),
+            csp_headers,
+            csp_headers_ro,
+            enforce_csp,
+            fetch_cap,
+            preconnect_cap: fetch_cap.min(std::time::Duration::from_secs(3)),
+            dispatched_urls: std::collections::HashSet::new(),
+            dispatched_origins,
+            cached_policy: None,
+            inflight: Vec::new(),
+            counts: [0; 6],
+        }
+    }
+
+    /// Feed an incoming HTML response chunk; dispatches once `<head>` closes.
+    pub fn on_html_chunk(&mut self, chunk: &[u8]) {
+        self.scanner.push_bytes(chunk);
+        if self.scanner.head_ended() {
+            self.flush_dispatches();
+        }
+    }
+
+    /// Flush EOF and dispatch remaining head resources (when no explicit `</head>`).
+    pub fn finish(&mut self) {
+        self.scanner.finish();
+        self.flush_dispatches();
+    }
+
+    /// Await all dispatched speculative prefetch tasks up to `timeout`.
+    pub async fn join_inflight(&mut self, timeout: std::time::Duration) {
+        let handles = std::mem::take(&mut self.inflight);
+        let _ = tokio::time::timeout(timeout, async move {
+            for h in handles {
+                let _ = h.await;
+            }
+        })
+        .await;
+    }
+
+    /// Access the underlying [`html_preload_scanner::HtmlPreloadScanner`] state.
+    pub fn scanner(&self) -> &html_preload_scanner::HtmlPreloadScanner {
+        &self.scanner
+    }
+
+    /// Number of unique speculative resource URLs dispatched so far.
+    pub fn dispatched_url_count(&self) -> usize {
+        self.dispatched_urls.len()
+    }
+
+    fn admit_url(
+        &mut self,
+        directive: crate::net::csp::Directive,
+        full_url: &str,
+        nonce: Option<&str>,
+    ) -> bool {
+        if self.enforce_csp
+            && let Some(origin) = self.doc_origin.clone()
+        {
+            let Ok(parsed) = url::Url::parse(full_url) else {
+                return false;
+            };
+            if self.cached_policy.is_none() {
+                let enf: Vec<&str> = self.csp_headers.iter().map(String::as_str).collect();
+                let ro: Vec<&str> = self.csp_headers_ro.iter().map(String::as_str).collect();
+                self.cached_policy = Some(crate::csp_collector::collect_csp_from_meta_strings(
+                    &enf,
+                    &ro,
+                    self.scanner.meta_csp_policies(),
+                ));
+            }
+            let allowed = self
+                .cached_policy
+                .as_ref()
+                .expect("cached_policy populated")
+                .allows(&crate::net::csp::CheckCtx {
+                    directive,
+                    url: &parsed,
+                    page_origin: &origin,
+                    nonce,
+                    parser_inserted: true,
+                })
+                .allowed;
+            if !allowed {
+                return false;
+            }
+        }
+        if !self.dispatched_urls.insert(full_url.to_string()) {
+            return false;
+        }
+        if let Some(orig) = origin_key(full_url) {
+            self.dispatched_origins.insert(orig);
+        }
+        true
+    }
+
+    fn spawn_script_fetch(
+        &mut self,
+        full_url: String,
+        cors: bool,
+        guard: Option<crate::js_runtime::module_loader::prefetch::PrefetchSlotGuard>,
+    ) {
+        let client_c = self.client.clone();
+        let mut hdrs =
+            crate::net::headers::nav_headers_for_url(&self.profile, &self.doc_url, false);
+        hdrs.push(("referer".to_string(), self.doc_url.clone()));
+        hdrs.push(("accept".to_string(), "*/*".to_string()));
+        hdrs.push(("sec-fetch-dest".to_string(), "script".to_string()));
+        hdrs.push((
+            "sec-fetch-mode".to_string(),
+            if cors { "cors" } else { "no-cors" }.to_string(),
+        ));
+        let cap = self.fetch_cap;
+        self.inflight.push(tokio::spawn(async move {
+            let r =
+                tokio::time::timeout(cap, client_c.get_follow_with_headers(&full_url, &hdrs, 5))
+                    .await;
+            if let Ok(Ok(resp)) = r
+                && resp.ok()
+                && let Some(g) = guard
+            {
+                let text = resp.text();
+                let t = text.trim_start();
+                if !t.is_empty() && !t.starts_with("<!") && !t.starts_with("<html") {
+                    g.finish_ready(text);
+                }
+            }
+        }));
+    }
+
+    fn dispatch_preconnect(&mut self, full_url: &str) {
+        if self.counts[0] >= STREAM_PRELOAD_CAPS[0] || self.preconnect_cap.is_zero() {
+            return;
+        }
+        let Ok(parsed) = url::Url::parse(full_url) else {
+            return;
+        };
+        if parsed.scheme() != "https" {
+            return;
+        }
+        let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+            return;
+        };
+        let port = parsed.port_or_known_default().unwrap_or(443);
+        if !self.dispatched_origins.insert((host.clone(), port)) {
+            return;
+        }
+        self.counts[0] += 1;
+        let client_c = self.client.clone();
+        let cap = self.preconnect_cap;
+        self.inflight.push(tokio::spawn(async move {
+            let _ = tokio::time::timeout(cap, client_c.preconnect(&host, port)).await;
+        }));
+    }
+
+    fn flush_dispatches(&mut self) {
+        use crate::net::csp::Directive;
+        use crate::net::policy::ResourceType;
+        use html_preload_scanner::ScannedResourceKind as Kind;
+
+        if self.fetch_cap.is_zero() {
+            return;
+        }
+        let batch = self.scanner.take_post_head_resources();
+        let has_cache = self.client.subresource_cache().is_some();
+        for res in batch {
+            let Some(full_url) = res.resolved_url else {
+                continue;
+            };
+            match res.kind {
+                Kind::Preconnect => self.dispatch_preconnect(&full_url),
+                Kind::ModulePreload => {
+                    if self.counts[1] >= STREAM_PRELOAD_CAPS[1]
+                        || !self.admit_url(
+                            Directive::ScriptSrcElem,
+                            &full_url,
+                            res.nonce.as_deref(),
+                        )
+                    {
+                        continue;
+                    }
+                    let Some(guard) = crate::js_runtime::module_loader::prefetch::reserve_pending(
+                        &self.client,
+                        &full_url,
+                    ) else {
+                        continue;
+                    };
+                    self.counts[1] += 1;
+                    self.spawn_script_fetch(full_url, true, Some(guard));
+                }
+                Kind::ModuleScript | Kind::PreloadScript | Kind::ClassicScript => {
+                    let (slot, cors, reserve_mod) = match res.kind {
+                        Kind::ModuleScript => (1, true, true),
+                        Kind::PreloadScript => (2, false, true),
+                        _ => (5, false, false),
+                    };
+                    if !has_cache
+                        || self.counts[slot] >= STREAM_PRELOAD_CAPS[slot]
+                        || !self.admit_url(
+                            Directive::ScriptSrcElem,
+                            &full_url,
+                            res.nonce.as_deref(),
+                        )
+                    {
+                        continue;
+                    }
+                    let guard = reserve_mod
+                        .then(|| {
+                            crate::js_runtime::module_loader::prefetch::reserve_pending(
+                                &self.client,
+                                &full_url,
+                            )
+                        })
+                        .flatten();
+                    self.counts[slot] += 1;
+                    self.spawn_script_fetch(full_url, cors, guard);
+                }
+                Kind::PreloadStyle | Kind::Stylesheet => {
+                    let slot = if res.kind == Kind::PreloadStyle { 3 } else { 4 };
+                    if !has_cache
+                        || self.counts[slot] >= STREAM_PRELOAD_CAPS[slot]
+                        || !self.admit_url(Directive::StyleSrcElem, &full_url, res.nonce.as_deref())
+                    {
+                        continue;
+                    }
+                    self.counts[slot] += 1;
+                    let client_c = self.client.clone();
+                    let cap = self.fetch_cap;
+                    self.inflight.push(tokio::spawn(async move {
+                        let _ = tokio::time::timeout(
+                            cap,
+                            client_c.get_as(&full_url, ResourceType::Stylesheet),
+                        )
+                        .await;
+                    }));
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

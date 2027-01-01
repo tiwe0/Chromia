@@ -49,6 +49,27 @@ pub fn collect_csp_with_report_only(
     set
 }
 
+/// Build a complete `PolicySet` from response-header CSP value(s) plus raw
+/// `<meta http-equiv="Content-Security-Policy" content="...">` policy strings
+/// extracted by a streaming `<head>` scanner (without requiring a full DOM).
+pub fn collect_csp_from_meta_strings(
+    enforce_headers: &[&str],
+    report_only_headers: &[&str],
+    meta_csps: &[String],
+) -> PolicySet {
+    let mut set = PolicySet::default();
+    for header in enforce_headers {
+        set.push_header(header, false);
+    }
+    for header in report_only_headers {
+        set.push_header(header, true);
+    }
+    for content in meta_csps {
+        set.push_meta(content.as_str());
+    }
+    set
+}
+
 fn walk_head_for_meta_csp(dom: &Dom, set: &mut PolicySet) {
     // Find <head> by walking children of <html>. If absent, fall back
     // to walking the whole document — some quirks-mode pages leave
@@ -97,9 +118,12 @@ fn visit_for_meta_csp(dom: &Dom, node_id: NodeId, set: &mut PolicySet) {
                         set.push_meta(content.value.as_str());
                     }
                 }
-                // Don't recurse into <body>; meta tags inside body are
-                // ignored per spec, and recursing wastes work.
-                if e.name.local.eq_ignore_ascii_case("body") {
+                // Don't recurse into <body>, <template>, or <noscript>; meta
+                // tags inside body or inert containers are ignored per spec.
+                if e.name.local.eq_ignore_ascii_case("body")
+                    || e.name.local.eq_ignore_ascii_case("template")
+                    || e.name.local.eq_ignore_ascii_case("noscript")
+                {
                     continue;
                 }
             }
@@ -170,5 +194,34 @@ mod tests {
         let dom = parse_html("<html><head></head><body></body></html>");
         let set = collect_csp(&[], &dom);
         assert!(set.is_empty());
+    }
+
+    #[test]
+    fn collect_csp_from_meta_strings_matches_dom_collector() {
+        let html = concat!(
+            "<html><head>",
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'self' 'nonce-x'\">",
+            "<template><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'\"></template>",
+            "<noscript><meta http-equiv=\"Content-Security-Policy\" content=\"style-src 'none'\"></noscript>",
+            "</head><body>",
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'\">",
+            "</body></html>"
+        );
+        let dom = parse_html(html);
+        let from_dom =
+            collect_csp_with_report_only(&["img-src 'self'"], &["connect-src 'self'"], &dom);
+        let mut scanner =
+            crate::stylesheet_collector::html_preload_scanner::HtmlPreloadScanner::new(
+                "https://example.test/",
+            );
+        scanner.push_str(html);
+        scanner.finish();
+        let from_meta = collect_csp_from_meta_strings(
+            &["img-src 'self'"],
+            &["connect-src 'self'"],
+            scanner.meta_csp_policies(),
+        );
+        assert_eq!(from_dom.policies.len(), from_meta.policies.len());
+        assert_eq!(from_dom.policies.len(), 3);
     }
 }
