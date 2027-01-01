@@ -6,6 +6,24 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.4] - 2027-01-01
+
+> Deep engine fast-boot, incremental CSS/DOM/layout, and streaming network overhaul delivering `3.27×` faster local navigation, `3.02×` faster 20-tab concurrency (`238.9 pages/sec`, `5.17×` faster than Chrome 159), `6.65×` faster heavy SPA scroll loops than Chrome 159, `3.17×` lower Wikipedia CPU, and a permanent zero-dependency benchmark regression harness.
+
+### Added
+- **Permanent In-Repo Benchmark Regression Harness (`benchmarks/`) & Nightly CI Guard**: Added zero-dependency Python stdlib benchmark suite (`benchmarks/chromia_bench.py`) supporting `chromia-only` and `compare-chrome` modes, Scenarios A–E, hardware-annotated `benchmarks/baseline_v0.3.3.json`, Markdown delta reporting with `--fail-on-regression <pct>`, and `nightly` branch CI gating in `.github/workflows/ci.yml`.
+
+### Performance
+- **Deep V8 Fast-Boot via Lazy WebIDL Installation**: Deferred 347 rarely-touched WebIDL interface groups (353 entries) behind spec-compliant V8 lazy data properties (`SetLazyDataProperty`) with full descriptor, prototype, `[SecureContext]`, Worker, and stealth parity, dropping release `BrowserJsRuntime` cold-boot to `3.30 ms` median (`1.81 ms` lazy install + `1.62 ms` `JsRuntime::new`) and cutting cold-to-first-page latency by `32.4%` (`80.86 ms → 54.66 ms`).
+- **Per-Stylesheet LRU CSS Cache & Compiled `getComputedStyle` Fast-Path**: Added bounded content-hashed `SheetCache` (eliminating repeated whole-document CSS reparsing across mutations and navigations) and a lazy full-property bucketed `CompiledCssomIndex` + epoch-validated `ComputedStyleCache` with unified CSS Cascade Level 5 `@layer` ordering across document and `adoptedStyleSheets`.
+- **Single-Pass HTML CSP Parse & Live Chunk-Streaming `<head>` Preload**: Eliminated duplicate `csp_parse_html` full-document parses on cold and warm navigation, added chunk-boundary-safe `HtmlPreloadScanner`, and wired live HTTP/1.1 & HTTP/2 decompressed chunk streaming (`StreamingPreloadController`) so `<link rel="preconnect">`, stylesheets, scripts, and `modulepreload`s fire with strict `<head>`-complete CSP enforcement and zero duplicate wire hits while HTML is still downloading.
+- **Profile-Scoped BoringSSL TLS Session Tickets & V8 Bytecode Cache**: Wired single-use RFC 5077/8446 TLS session resumption strictly scoped per `HttpClient`/`ConnectionPool` (zero cross-profile/proxy leakage) and a bounded `v8::ScriptCompiler::CachedData` LRU cache for classic scripts and ES modules (`CHROMIA_NO_CODE_CACHE=1` opt-out).
+- **Direct OOF Incremental Layout & Indexed DOM/Selector Queries**: Added lazy rank-ordered `DomQueryIndex` (`#id`, tag, class, and fast-path selector narrowing), direct out-of-flow (`position: absolute|fixed`) incremental attach/detach in `LayoutEngine`, granular `Node.normalize()` / `BecameHidden` invalidation, and O(depth) detached-element `getBoundingClientRect()`/`getClientRects()` short-circuits.
+
+### Verified Impact
+- **Local Benchmarks (`chromia-server` vs `v0.3.3` / Chrome 159)**: Static nav (`B1`) `30.96 ms → 9.47 ms` (`3.27×` vs `v0.3.3`, `1.84×` faster than Chrome 159); heavy SPA nav + 20× scroll/mutation/`gBCR` (`B2`) `142.38 ms → 102.44 ms` (`6.65×` faster than Chrome 159, step p50 `3.27 ms` = `10.21×` faster); 500-card native `/extract` (`B3`) `22.66 ms → 5.71 ms` (`3.97×` faster); 20 concurrent tabs (`D`, `33,720` live nodes) `252.54 ms → 83.71 ms` (`238.92 p/s`, `3.02×` faster than `v0.3.3`, `5.17×` faster than Chrome 159 at `200.90 MB` Peak PSS = `3.21×` less memory).
+- **Real Web & Heavy SPA**: Wikipedia (`C3`) CPU dropped `950 ms → 300 ms` (`3.17×` less than `v0.3.3`, `2.10×` less than Chrome 159) and Peak PSS `188.99 MB → 158.40 MB`; live logged-in SPA (`E`) nav dropped `22.33 s → 9.74 s` (`1,640 ms` CPU = `2.49×` less than Chrome 159) and single `700 px` scroll dropped `141.39 ms → 22.68 ms` (`6.23×` faster than `v0.3.3`, `2.13×` faster than Chrome 159).
+
 ## [0.3.3] - 2027-01-01
 
 > Major native page-load, layout, Canvas 2D, and RPC latency release delivering `29×` faster live `POST /evaluate_json` RPC on logged-in `x.com/home` (`55.16 ms → 1.89 ms`), `26.6×` faster Canvas 2D `fillText`, `4.8×` faster heavy SPA scroll loops than Chrome 159, and a permanent zero-overhead opt-in profiler (`CHROMIA_PROFILE`).
@@ -372,7 +390,8 @@ resolved.
   sidecar (engine binary + thin Python client). The Rust crate and the MCP server
   are unaffected and support Linux, macOS, and Windows.
 
-[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.4
 [0.3.3]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.3
 [0.3.2]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.2
 [0.3.1]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.1

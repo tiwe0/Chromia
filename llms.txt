@@ -1,4 +1,4 @@
-# Chromia (v0.3.3) — Stealth Headless Browser Engine in Rust (Python, Node.js, REST/WS, MCP)
+# Chromia (v0.3.4) — Stealth Headless Browser Engine in Rust (Python, Node.js, REST/WS, MCP)
 
 > A from-scratch stealth headless browser engine in Rust (2024 edition, MSRV
 > 1.91) for archival, AI agents, web automation, and authorized security
@@ -16,8 +16,8 @@
 - Rust engine crate: `chromia = { git = "https://github.com/tiwe0/Chromia" }` (`crates/chromia`)
 - Control plane server: `chromia-server` (`crates/chromia_server`) — 85 REST paths / 95 ops + 68 WS JSON-RPC methods + opt-in `--features debug` `/ui`
 - MCP server (AI agents): `cargo install --git https://github.com/tiwe0/Chromia chromia_mcp` → `chromia-mcp` (16 stdio JSON-RPC tools)
-- Python SDK (PyPI `0.3.3`, Python 3.8+): `pip install chromia`
-- Node.js / TypeScript SDK (npm `0.3.3`, Node 18+): `npm install chromia-browser`
+- Python SDK (PyPI `0.3.4`, Python 3.8+): `pip install chromia`
+- Node.js / TypeScript SDK (npm `0.3.4`, Node 18+): `npm install chromia-browser`
 - License: **MITNC-1.1** (`LicenseRef-MITNC-1.1`, source-available; see `LICENSE`; upstream `browser_oxide` MIT/Apache-2.0 notices preserved in `THIRD_PARTY_NOTICES.md`); third-party dependencies remain strictly permissive (`deny.toml`, with two cited MPL-2.0 exceptions: transitive `cooked-waker` and optional `adblock` behind `--features blocker`).
 - Workspace layout: root workspace (`crates/chromia`, `crates/chromia_server`, `crates/chromia_mcp`) plus standalone binding workspaces (`crates/chromia_py` / `python/`, `crates/chromia_node` / `node/`).
 
@@ -62,7 +62,7 @@ napi-rs browser, OpenAPI browser control plane.
 - `Send + Sync` multi-instance scheduler: `chromia::host::InstanceManager` (`create_instance`, `create_tab`, `navigate_with_options`, `evaluate_with_options`, `click`, `type_text`, `scroll`, `wait_for`, `hover`, `press`, `select_option`, `set_input_files`, `get_downloads`, `wait_for_download`, `list_frames`, `frame_*`, `set_network_rules`, `get_captured_responses`, `wait_for_response`, `get_captured_ws_frames`, `wait_for_ws_frame`, `api_request`, `bandwidth_stats`, `subresource_cache_stats`, `export_state`/`save_state`/`import_state`).
 - CDP server: `chromia::protocol::CdpServer`.
 
-## Python API (`pip install chromia`, v0.3.3)
+## Python API (`pip install chromia`, v0.3.4)
 
 - Sync facades: `Browser`, `Tab`, `TabInfo`, `Page`, `Frame`, `FrameInfo`, `Profile`, `Verdict`.
 - Asyncio wrappers (Python 3.8+, GIL released, zero `asyncio.to_thread`): `AsyncBrowser`, `AsyncTab`, `AsyncPage`, `AsyncFrame`.
@@ -70,7 +70,7 @@ napi-rs browser, OpenAPI browser control plane.
 - Full automation, network & frame methods: `hover`, `press`, `select_option`, `set_input_files`, `downloads`/`clear_downloads`/`wait_for_download`, `frames`/`frame`, `captured_responses`/`wait_for_response`, `captured_ws_frames`/`wait_for_ws_frame`, `request`, `bandwidth_stats`, `subresource_cache_stats`.
 - Typed exceptions: `ChromiaError` (`NavigationTimeoutError`, `EvaluateTimeoutError`, `WaitTimeoutError`, `ElementNotFoundError`, `FrameNotFoundError`, `TabNotFoundError`).
 
-## Node.js / TypeScript API (`npm install chromia-browser`, v0.3.3)
+## Node.js / TypeScript API (`npm install chromia-browser`, v0.3.4)
 
 - CJS + ESM + TypeScript (`node/index.d.ts`), `Symbol.asyncDispose` (`await using`).
 - `Browser.launch(...)`, `Tab`, `Page`, `Frame`, `Profile`, `Verdict`, `ChromiaError` (`ERR_CHROMIA_*` codes).

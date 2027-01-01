@@ -2,7 +2,7 @@
 
 > **语言**：[English](../../getting-started/python.md) | 简体中文
 
-**Chromia** 官方 Python 绑定（`chromia` `v0.3.3`，支持 Python 3.8+）——底层由 Rust 从零实现的隐匿无头浏览器引擎驱动，内置 BoringSSL TLS/HTTP2、V8 158（100% 原生 WebIDL）、多标签页 `SharedBrowserContext`、纯 Rust HTTP/WS/下载捕获、Σ-Λ 拟人交互以及统一 `iframe` 定位。无需 Chromium 进程，也不依赖 CDP 驱动。
+**Chromia** 官方 Python 绑定（`chromia` `v0.3.4`，支持 Python 3.8+）——底层由 Rust 从零实现的隐匿无头浏览器引擎驱动，内置 BoringSSL TLS/HTTP2、V8 158（100% 原生 WebIDL）、多标签页 `SharedBrowserContext`、纯 Rust HTTP/WS/下载捕获、Σ-Λ 拟人交互以及统一 `iframe` 定位。无需 Chromium 进程，也不依赖 CDP 驱动。
 
 ## 1. 安装
 

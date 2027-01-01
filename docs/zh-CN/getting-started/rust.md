@@ -2,7 +2,7 @@
 
 > **语言**：[English](../../getting-started/rust.md) | 简体中文
 
-**Chromia**（`v0.3.3`）是一款使用 Rust（2024 edition，MSRV 1.91）从零构建的隐匿无头浏览器引擎：内置真实 HTML5/CSS/DOM/布局管线、V8 158.1.0（`deno_core 0.415`）100% 原生 Rust/V8 WebIDL（`crates/chromia/src/` 下 `0` 个 JS 补丁文件）、BoringSSL（`boring2 4.15`）TLS/HTTP2 线级仿真、多标签页 `SharedBrowserContext`、原生 Σ-Λ 拟人交互以及纯 Rust HTTP/WebSocket/下载捕获——底层无需 Chromium，也不依赖 CDP 驱动。
+**Chromia**（`v0.3.4`）是一款使用 Rust（2024 edition，MSRV 1.91）从零构建的隐匿无头浏览器引擎：内置真实 HTML5/CSS/DOM/布局管线、V8 158.1.0（`deno_core 0.415`）100% 原生 Rust/V8 WebIDL（`crates/chromia/src/` 下 `0` 个 JS 补丁文件）、BoringSSL（`boring2 4.15`）TLS/HTTP2 线级仿真、多标签页 `SharedBrowserContext`、原生 Σ-Λ 拟人交互以及纯 Rust HTTP/WebSocket/下载捕获——底层无需 Chromium，也不依赖 CDP 驱动。
 
 ## 1. 添加依赖
 

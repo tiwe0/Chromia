@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "chromia"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "adblock",
  "async-trait",
@@ -518,7 +518,7 @@ dependencies = [
 
 [[package]]
 name = "chromia_mcp"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "chromia",
  "serde_json",
@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "chromia_server"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "axum",
  "chromia",

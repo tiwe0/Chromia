@@ -36,7 +36,7 @@ pub use locator_types::{LocatorPressOpts, LocatorWaitOpts};
 pub use page::NativePage;
 pub use tab::NativeTab;
 
-/// Return the crate/package version string (`"0.3.3"`).
+/// Return the crate/package version string (`"0.3.4"`).
 #[napi]
 pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
