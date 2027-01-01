@@ -3,6 +3,7 @@
 //! multi-module ES script evaluation, and `document.currentScript` lifecycle
 //! wiring.
 
+use crate::dom_text::body_html_len;
 use crate::event_loop::BrowserEventLoop;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl;
@@ -26,6 +27,10 @@ pub const SPA_WAIT_BUDGET_HEADROOM: Duration = Duration::from_millis(350);
 /// Default build-phase V8 deadline when neither `CHROMIA_BUILD_BUDGET_MS` nor
 /// an explicit caller navigation budget is provided.
 pub(crate) const DEFAULT_BUILD_BUDGET: Duration = Duration::from_millis(25_000);
+
+/// How long the scripts of a page may run when [`Page::restore_html`] shows it
+/// again.
+pub(crate) const RESTORE_BUDGET: Duration = Duration::from_secs(2);
 
 /// Compute the wall-clock budget for [`Page::wait_for_spa`] from an optional
 /// outer `nav_budget` and elapsed time since navigation began.
@@ -351,6 +356,22 @@ impl Page {
             .drain_and_dispatch_csp_violations()
     }
 
+    /// Show `html` again after the scripts of the page have removed its content.
+    /// Scripts run once more, for at most `limit`, as they may have hung the
+    /// first time. Returns the length of the `<body>` after that.
+    pub(crate) async fn restore_html(&mut self, html: &str, url: &str, limit: Duration) -> usize {
+        let isolate = self.event_loop.runtime_mut().isolate_handle();
+        let watcher = V8DeadlineWatcher::new(isolate, limit);
+        self.reload_html(html, url);
+        let settle = Duration::from_millis(200);
+        let _ = self.event_loop.run_until_idle(settle).await;
+        if watcher.stop_and_was_fired() {
+            self.event_loop.runtime_mut().set_js_terminated(true);
+        }
+        self.event_loop.runtime_mut().cancel_terminate_execution();
+        body_html_len(self)
+    }
+
     /// Pump the page's event loop until all conditions configured in `opts`
     /// are satisfied or `budget` expires.
     ///
@@ -611,6 +632,22 @@ mod tests {
             }),
             DEFAULT_BUILD_BUDGET
         );
+    }
+
+    /// Scripts may be why the page lost its content. They must not hold up the
+    /// page for longer than the limit either.
+    #[tokio::test]
+    async fn a_restored_page_does_not_wait_for_endless_scripts() {
+        let mut page = Page::from_html("<body></body>", None).await.unwrap();
+        let html = "<body><p>the content</p><script>for (;;) {}</script></body>";
+        let started = Instant::now();
+        let limit = Duration::from_millis(300);
+        let length = page.restore_html(html, "http://a.test/", limit).await;
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(length > "<p>the content</p>".len());
+        // Scripts work again after that.
+        let text = page.evaluate("document.querySelector('p').textContent");
+        assert_eq!(text.unwrap(), "the content");
     }
 
     #[test]

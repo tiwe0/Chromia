@@ -2197,12 +2197,8 @@ impl Page {
                 // if it actually yields a passing body, so a genuinely-thin page
                 // is never falsely inflated.
                 if !is_chl && body_len < 15_000 && current_html.len() > 50_000 {
-                    page.reload_html(&current_html, &current_url);
-                    let _ = page
-                        .event_loop()
-                        .run_until_idle(Duration::from_millis(200))
-                        .await;
-                    let restored = crate::dom_text::body_html_len(&mut page);
+                    let limit = budget.clamp_timeout(crate::page_spa::RESTORE_BUDGET);
+                    let restored = page.restore_html(&current_html, &current_url, limit).await;
                     if restored >= 15_000 {
                         tracing::debug!(
                             body_len,
