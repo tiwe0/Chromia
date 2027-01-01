@@ -302,7 +302,7 @@ impl BrowserEventLoop {
     ///
     /// An uncaught error ends the callback that throws it, and nothing else.
     /// Errors are logged, and the last one is returned if there are more than
-    /// 100.
+    /// 100. So is the reason if the scripts of the page were stopped for good.
     ///
     /// **Nav short-circuit (gap: challenge-vendor 5-second retry window):** if JS
     /// sets `globalThis.__pendingNavigation` (via `location.href = ...`,
@@ -351,6 +351,9 @@ impl BrowserEventLoop {
             // Check timeout
             if Instant::now() >= deadline {
                 break Ok(IdleReason::Timeout);
+            }
+            if let Some(error) = self.runtime.memory_error() {
+                break Err(error);
             }
 
             // JS-triggered navigation? Drain a short tail and exit.

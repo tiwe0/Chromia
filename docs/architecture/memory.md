@@ -27,12 +27,12 @@ Across the 126-site anti-bot corpus, Chromia's **median per-page RSS is ~79 MB**
 
 ## V8 Heap Limits & Startup Snapshots
 
-### Per-Isolate V8 Heap (`js_runtime/runtime.rs`)
+### Per-Isolate V8 Heap (`js_runtime/heap.rs`)
 
 | Environment Variable | Default | Effect |
 |---|---:|---|
-| `CHROMIA_HEAP_MAX_MB` | `4096` (4 GiB) | Per-isolate V8 heap ceiling (`DEFAULT_HEAP_MAX_MB`). Lower on small containers to fail fast instead of OOM-killing; raise for multi-GB SPAs. |
-| `CHROMIA_HEAP_INITIAL_MB` | `1024` (1 GiB) | Initial V8 virtual-address reservation (`DEFAULT_HEAP_INITIAL_MB`) to avoid early old-space compaction churn on fingerprint-heavy pages. Clamped to `CHROMIA_HEAP_MAX_MB`. |
+| `CHROMIA_HEAP_MAX_MB` | `4096` | Limit of the heap of a page (`DEFAULT_HEAP_MAX_MB`). A page that reaches it is stopped alone, and the other pages go on. |
+| `CHROMIA_HEAP_INITIAL_MB` | `1024` | Size of a heap before its first full garbage collection (`DEFAULT_HEAP_INITIAL_MB`). |
 
 ### V8 158 Startup Snapshots (`js_runtime/snapshot.rs`)
 

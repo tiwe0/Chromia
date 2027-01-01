@@ -11,8 +11,10 @@ Chromia 通过 **`deno_core 0.415`**（MIT）内嵌 **V8 `158.1.0`**，并构建
 ```text
 crates/chromia/src/js_runtime/
 ├── mod.rs                # BrowserJsRuntime 包装器，Drop 时调用 dispose_isolate_weak_slots
-├── runtime.rs            # Isolate 创建、堆上限（初始 1 GiB / 上限 4 GiB）、快照恢复
-├── snapshot.rs           # V8 启动快照构建器 + 按可执行文件/堆限制索引的磁盘缓存（默认开启）
+├── runtime.rs            # Isolate 创建、快照恢复
+├── heap.rs               # 堆上限；停止达到上限的页面
+├── script_cache.rs       # 所有页面共享的脚本及其编译结果
+├── snapshot.rs           # V8 启动快照构建器 + 磁盘缓存（默认开启）
 ├── state.rs              # DomState（DOM arena 句柄、base_url、存储与 IndexedDB 快照）
 ├── internal_state.rs     # 存于 OpState 中的纯 Rust InternalPageState（零 window.* 挂载）
 ├── module_loader.rs      # 基于 net::HttpClient 的 ES 模块加载器

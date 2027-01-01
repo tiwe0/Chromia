@@ -3,6 +3,7 @@
 //! MIT/Apache-2.0 licensed. Part of the chromia project.
 
 pub mod extensions;
+pub(crate) mod heap;
 pub mod internal_state;
 pub mod module_loader;
 pub mod native_fns;
@@ -23,6 +24,7 @@ use state::{ConsoleMessage, DomState};
 /// A V8 JavaScript runtime with browser DOM bindings.
 pub struct BrowserJsRuntime {
     cpu_profiler: Option<crate::perf_profile_cpu::V8CpuProfilerHandle>,
+    heap: heap::Heap,
     inner: JsRuntime,
     /// Per-runtime navigation-pending signal. JS sets it via
     /// `op_set_pending_nav` whenever `__pendingNavigation` is assigned. The
@@ -107,6 +109,7 @@ impl BrowserJsRuntime {
         let (mut inner, nav_signal) = create_runtime_with_signals(dom, options);
         Self {
             cpu_profiler: crate::perf_profile_cpu::V8CpuProfilerHandle::start(&mut inner),
+            heap: heap::Heap::of(&mut inner),
             inner,
             nav_signal,
             isolate_seq: runtime::register_thread_isolate(),
@@ -138,51 +141,6 @@ impl BrowserJsRuntime {
         self.nav_signal.reset();
     }
 
-    /// Get a thread-safe handle to the V8 isolate. Used to call
-    /// `terminate_execution()` from a watcher thread when a wall-clock
-    /// deadline expires — preempts CPU-bound JS spin loops that
-    /// `tokio::time::timeout` cannot interrupt because they never yield
-    /// to the tokio scheduler. The returned handle is `Send + Sync`.
-    pub fn isolate_handle(&mut self) -> deno_core::v8::IsolateHandle {
-        self.inner.v8_isolate().thread_safe_handle()
-    }
-
-    /// Cancel a previously-issued `terminate_execution()`. Required if
-    /// you want the runtime to be usable for further script execution
-    /// after a deadline fired. Without this, the next `execute_script`
-    /// returns "Uncaught Error: execution terminated".
-    pub fn cancel_terminate_execution(&mut self) {
-        self.inner.v8_isolate().cancel_terminate_execution();
-    }
-
-    /// V8's `used_heap_size` for this isolate, in bytes.
-    ///
-    /// Intended for monitoring warm reuse: pair with [`Self::collect_garbage`]
-    /// and sample after each navigation. On a healthy pool the value is flat
-    /// across navigations; a monotonic climb means something is retaining the
-    /// previous page (see `Page::reset_for_reuse`).
-    ///
-    /// Note this is V8 heap only — it excludes external/`ArrayBuffer` backing
-    /// stores and everything Rust-side, so it is not process RSS.
-    pub fn v8_heap_used_bytes(&mut self) -> usize {
-        self.inner
-            .v8_isolate()
-            .get_heap_statistics()
-            .used_heap_size()
-    }
-
-    /// Ask V8 to perform a full garbage collection.
-    ///
-    /// Only meaningful for measurement: call it before
-    /// [`Self::v8_heap_used_bytes`] so the reading reflects *live* (reachable)
-    /// objects rather than not-yet-collected garbage. Without it, heap-growth
-    /// numbers are dominated by GC scheduling noise. Not a correctness tool —
-    /// never call it on a hot path.
-    pub fn collect_garbage(&mut self) {
-        let _guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        self.inner.v8_isolate().low_memory_notification();
-    }
-
     /// Execute a JavaScript script and return the string representation of the result.
     ///
     /// Uses V8 directly in a single HandleScope — avoids the overhead of
@@ -193,6 +151,9 @@ impl BrowserJsRuntime {
         code: &str,
         name: Option<&str>,
     ) -> Result<String, deno_core::error::AnyError> {
+        if let Some(reason) = self.memory_error() {
+            return Err(reason);
+        }
         let __ctx = self.inner.main_context();
         // v8-149 + deno_core 0.403: a V8 isolate is entered (made the
         // thread-current isolate) when its `OwnedIsolate` is constructed and
@@ -227,34 +188,22 @@ impl BrowserJsRuntime {
         }
 
         deno_core::v8::tc_scope!(let tc_scope, scope);
-        let script =
-            script_cache::compile(tc_scope, code, script_origin.as_ref()).ok_or_else(|| {
-                let exception = match tc_scope.exception() {
-                    Some(exc) => exc,
-                    None => return deno_core::error::AnyError::msg("script compilation failed"),
-                };
-                let msg = exception
-                    .to_string(tc_scope)
-                    .map(|s| s.to_rust_string_lossy(tc_scope))
-                    .unwrap_or_default();
-                deno_core::error::AnyError::msg(msg)
-            })?;
-        match script.run(tc_scope) {
-            Some(value) => Ok(value
-                .to_string(tc_scope)
-                .map(|s| s.to_rust_string_lossy(tc_scope))
-                .unwrap_or_default()),
-            None => {
-                let exception = match tc_scope.exception() {
-                    Some(exc) => exc,
-                    None => return Err(deno_core::error::AnyError::msg("script execution failed")),
-                };
-                let msg = exception
-                    .to_string(tc_scope)
-                    .map(|s| s.to_rust_string_lossy(tc_scope))
-                    .unwrap_or_default();
-                Err(deno_core::error::AnyError::msg(msg))
-            }
+        let script = script_cache::compile(tc_scope, code, script_origin.as_ref());
+        let value = script.and_then(|script| script.run(tc_scope));
+        let text_of = |value: v8::Local<v8::Value>| {
+            let text = value.to_string(tc_scope);
+            text.map_or_else(String::new, |text| text.to_rust_string_lossy(tc_scope))
+        };
+        let result = match value {
+            Some(value) => Ok(text_of(value)),
+            None => Err(match tc_scope.exception() {
+                Some(exception) => text_of(exception),
+                None => "script execution failed".to_string(),
+            }),
+        };
+        match self.heap.error() {
+            Some(reason) => Err(reason),
+            None => result.map_err(deno_core::error::AnyError::msg),
         }
     }
 

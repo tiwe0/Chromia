@@ -1,3 +1,6 @@
+pub use super::heap::{
+    DEFAULT_HEAP_INITIAL_MB, DEFAULT_HEAP_MAX_MB, resolve_heap_limits_with_lookup,
+};
 use crate::dom::Dom;
 use crate::js_runtime::extensions::audio_ext::audio_extension;
 use crate::js_runtime::extensions::canvas_ext::{CanvasState, canvas_extension};
@@ -15,6 +18,7 @@ use crate::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
 use crate::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
 use crate::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_extension};
 use crate::js_runtime::extensions::worker_ext::worker_extension;
+use crate::js_runtime::heap;
 use crate::js_runtime::snapshot::startup_snapshot;
 use crate::js_runtime::state::DomState;
 use crate::stealth::StealthProfile;
@@ -114,76 +118,6 @@ pub struct BrowserRuntimeOptions {
     pub tab_binding: Option<crate::tab_context::TabContextBinding>,
 }
 
-/// Create a deno_core JsRuntime configured with browser extensions.
-///
-/// **Backward-compatibility shim.** Prefer [`create_runtime_with_signals`]
-/// in new code — it also returns the per-runtime [`NavSignal`] so the
-/// event loop can short-circuit when JS sets `__pendingNavigation`
-/// (some sites expect a navigation to begin within a few seconds).
-/// Keeps this fn for existing callers
-/// that don't need the signal.
-/// Default V8 heap ceiling, in MiB. Overridable via
-/// `CHROMIA_HEAP_MAX_MB`.
-pub const DEFAULT_HEAP_MAX_MB: usize = 4096;
-
-/// Default initial V8 heap reservation, in MiB. Overridable via
-/// `CHROMIA_HEAP_INITIAL_MB`.
-///
-/// Not 256 MB: that caused early-growth GC pauses on fingerprint-heavy sites,
-/// where a heavy probe allocates well past 256 MB in a single pass and V8 spent
-/// time compacting old space before growing the heap. 1 GB skips those early
-/// compactions.
-pub const DEFAULT_HEAP_INITIAL_MB: usize = 1024;
-
-/// Resolve `(initial, max)` V8 heap limits in bytes.
-///
-/// Both are environment-tunable, which matters because the right ceiling is a
-/// property of the deployment, not of the engine: a 512 MB container and a
-/// 64 GB scraping host want very different numbers, and the previous
-/// hard-coded 4 GB silently over-committed the former.
-///
-/// - `CHROMIA_HEAP_MAX_MB` — ceiling, default
-///   [`DEFAULT_HEAP_MAX_MB`] (4 GB).
-/// - `CHROMIA_HEAP_INITIAL_MB` — initial reservation, default
-///   [`DEFAULT_HEAP_INITIAL_MB`] (1 GB).
-///
-/// Unparseable or zero values fall back to the defaults rather than failing:
-/// a typo in an env var should not take down a scrape. An initial larger than
-/// the max is clamped down to the max, since V8 treats that combination as a
-/// hard error.
-/// Resolve `(initial, max)` V8 heap limits in bytes using an injected
-/// environment lookup closure (pure and race-free for tests).
-pub fn resolve_heap_limits_with_lookup(lookup: impl Fn(&str) -> Option<String>) -> (usize, usize) {
-    let mb_from_env = |key: &str, default_mb: usize| -> usize {
-        match lookup(key) {
-            Some(raw) => match raw.trim().parse::<usize>() {
-                Ok(mb) if mb > 0 => mb,
-                _ => {
-                    tracing::warn!(
-                        env = key,
-                        value = %raw,
-                        default_mb,
-                        "ignoring unparseable/zero heap limit; using default"
-                    );
-                    default_mb
-                }
-            },
-            None => default_mb,
-        }
-    };
-
-    let max_mb = mb_from_env("CHROMIA_HEAP_MAX_MB", DEFAULT_HEAP_MAX_MB);
-    let initial_mb = mb_from_env("CHROMIA_HEAP_INITIAL_MB", DEFAULT_HEAP_INITIAL_MB);
-    let initial_mb = initial_mb.min(max_mb);
-
-    const MIB: usize = 1024 * 1024;
-    (initial_mb * MIB, max_mb * MIB)
-}
-
-pub(crate) fn heap_limits() -> (usize, usize) {
-    resolve_heap_limits_with_lookup(|k| std::env::var(k).ok())
-}
-
 /// Guarantee a tokio runtime is entered for the duration of `JsRuntime`
 /// construction, falling back to a process-lifetime runtime if the caller has
 /// none.
@@ -255,6 +189,14 @@ pub(crate) fn extensions() -> Vec<deno_core::Extension> {
     ]
 }
 
+/// Create a deno_core JsRuntime configured with browser extensions.
+///
+/// **Backward-compatibility shim.** Prefer [`create_runtime_with_signals`]
+/// in new code — it also returns the per-runtime [`NavSignal`] so the
+/// event loop can short-circuit when JS sets `__pendingNavigation`
+/// (some sites expect a navigation to begin within a few seconds).
+/// Keeps this fn for existing callers
+/// that don't need the signal.
 pub fn create_runtime(dom: Dom, options: BrowserRuntimeOptions) -> JsRuntime {
     create_runtime_with_signals(dom, options).0
 }
@@ -320,15 +262,8 @@ pub fn create_runtime_with_signals(
         options.is_secure_context,
     );
 
-    // Match Chrome 147's renderer heap budget. V8's default ~1.5 GB OOMs
-    // on sites that build very large fingerprint payloads (a heavy
-    // fingerprint probe hits `Builtins_ArrayPrototypePush` OOM at ~1.8 GB
-    // on macOS arm64 — the engine is collecting hundreds of thousands of
-    // property descriptors across every WebIDL interface). Real Chrome on
-    // a desktop has 4 GB+ available per renderer; we mirror that.
-    //
-    let (heap_initial, heap_max) = heap_limits();
-    let create_params = deno_core::v8::CreateParams::default().heap_limits(heap_initial, heap_max);
+    let (heap_initial, heap_max) = heap::limits();
+    let create_params = v8::CreateParams::default().heap_limits(heap_initial, heap_max);
 
     // Must outlive the `JsRuntime::new` call below — deno_core captures the
     // current tokio handle during isolate registration. See

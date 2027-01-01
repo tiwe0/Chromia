@@ -11,6 +11,7 @@
 //! blob: URL via `URL.createObjectURL`).
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
+use crate::js_runtime::heap::Heap;
 use crate::js_runtime::script_cache;
 use crate::js_runtime::state::DomState;
 use deno_core::{OpState, op2, v8};
@@ -229,24 +230,27 @@ struct WorkerSelf {
     url: String,
 }
 
-struct WorkerRuntimeGuard(deno_core::JsRuntime);
+struct WorkerRuntimeGuard {
+    heap: Heap,
+    runtime: deno_core::JsRuntime,
+}
 
 impl std::ops::Deref for WorkerRuntimeGuard {
     type Target = deno_core::JsRuntime;
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.runtime
     }
 }
 
 impl std::ops::DerefMut for WorkerRuntimeGuard {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+        &mut self.runtime
     }
 }
 
 impl Drop for WorkerRuntimeGuard {
     fn drop(&mut self) {
-        crate::js_runtime::webidl::dispose_isolate_weak_slots(self.0.v8_isolate());
+        crate::js_runtime::webidl::dispose_isolate_weak_slots(self.runtime.v8_isolate());
     }
 }
 
@@ -370,9 +374,10 @@ pub fn op_worker_spawn(
 
             let local = tokio::task::LocalSet::new();
             local.block_on(&rt, async move {
-                let mut runtime = WorkerRuntimeGuard(
-                    crate::js_runtime::runtime::create_worker_runtime(profile, is_secure_context),
-                );
+                let mut runtime =
+                    crate::js_runtime::runtime::create_worker_runtime(profile, is_secure_context);
+                let heap = Heap::of(&mut runtime);
+                let mut runtime = WorkerRuntimeGuard { heap, runtime };
 
                 // Configure Worker global scope (`DedicatedWorkerGlobalScope` or
                 // `SharedWorkerGlobalScope`), `self.name`, message pump, and
@@ -439,6 +444,10 @@ pub fn op_worker_spawn(
                 // cadence lets us observe both parent messages and terminate
                 // signals.
                 while !terminate.load(Ordering::Acquire) {
+                    if let Some(reason) = runtime.heap.error() {
+                        tracing::warn!(worker_id, %reason, "worker ended");
+                        break;
+                    }
                     let fut = Box::pin(
                         runtime.run_event_loop(deno_core::PollEventLoopOptions::default()),
                     );

@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
+use crate::host::manager::nav_error::classify_nav_error;
 use crate::host::manager::tab_handle::{ShutdownChannel, TabCmd, TabMetaSnapshot};
 use crate::host::manager::tab_worker_frames::handle_frame_cmd;
 use crate::host::manager::tab_worker_interact::{InteractCtx, handle_interact_cmd};
 use crate::host::manager::tab_worker_locator::handle_tab_locator_or_extract_cmd;
-use crate::host::{HostError, PageSnapshot};
+use crate::host::{HostError, PageSnapshot, close_without_memory};
 use crate::net::HttpClient;
 use crate::net::proxy::redact_raw_proxy_url;
 use crate::page_persistence::BeforeCommitHook;
@@ -455,6 +456,10 @@ pub(super) fn tab_thread_loop(
                         let _ = reply.send(res);
                     }
                 }
+
+                if close_without_memory(&mut current) {
+                    clear_tab_meta(&meta, &binding);
+                }
             }
 
             // Explicitly drop the Page inside the V8 thread before exit.
@@ -637,85 +642,6 @@ fn reconcile_preserved_state(
     }
 }
 
-fn classify_nav_error(
-    safe_url: &str,
-    timeout: Option<Duration>,
-    elapsed: Duration,
-    err_msg: String,
-) -> Result<PageSnapshot, HostError> {
-    if let Some(limit) = timeout {
-        if elapsed >= limit || is_budget_timeout_error(&err_msg) {
-            return Err(HostError::Timeout(format_nav_timeout_message(
-                safe_url,
-                Some(limit),
-                &err_msg,
-            )));
-        }
-        return Err(HostError::Engine(err_msg));
-    }
-    if is_budget_timeout_error(&err_msg) {
-        Err(HostError::Timeout(format_nav_timeout_message(
-            safe_url, None, &err_msg,
-        )))
-    } else {
-        Err(HostError::Engine(err_msg))
-    }
-}
-
-/// Format a single-layer, non-nested navigation timeout message so `"timed out"`
-/// never repeats (e.g. `navigation to <url> timed out after 15000ms: <reason>`).
-fn format_nav_timeout_message(safe_url: &str, limit: Option<Duration>, err_msg: &str) -> String {
-    let prefix = match limit {
-        Some(d) => format!(
-            "navigation to {safe_url} timed out after {}ms",
-            d.as_millis()
-        ),
-        None => format!("navigation to {safe_url} timed out"),
-    };
-    match extract_timeout_detail(err_msg) {
-        Some(detail) => format!("{prefix}: {detail}"),
-        None => prefix,
-    }
-}
-
-/// Strip redundant inner `"navigation timed out after <N>ms"` /
-/// `"navigation budget exhausted (<N>ms)"` wrappers from an engine error message,
-/// returning only the concise underlying reason when present.
-fn extract_timeout_detail(err_msg: &str) -> Option<&str> {
-    let trimmed = err_msg.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let rest = if lower.starts_with("navigation timed out after ") {
-        let after = &trimmed["navigation timed out after ".len()..];
-        after.find("ms").map(|idx| &after[idx + 2..]).unwrap_or("")
-    } else if lower.starts_with("navigation budget exhausted") {
-        let after = &trimmed["navigation budget exhausted".len()..];
-        if let Some(s) = after.trim_start().strip_prefix('(') {
-            s.find(')').map(|idx| &s[idx + 1..]).unwrap_or("")
-        } else {
-            after
-        }
-    } else if lower.contains("timed out") {
-        return None;
-    } else {
-        return Some(trimmed);
-    };
-
-    let detail = rest.trim().trim_start_matches(':').trim();
-    let detail = detail
-        .strip_prefix('(')
-        .and_then(|s| s.strip_suffix(')'))
-        .unwrap_or(detail)
-        .trim();
-    if detail.is_empty() || detail.to_ascii_lowercase().contains("timed out") {
-        None
-    } else {
-        Some(detail)
-    }
-}
-
 async fn reply_closed<T>(reply: &mut Option<tokio::sync::oneshot::Sender<T>>) {
     match reply.as_mut() {
         Some(tx) => tx.closed().await,
@@ -729,15 +655,3 @@ async fn sleep_until_timeout(timeout: Option<Duration>) {
         None => std::future::pending::<()>().await,
     }
 }
-
-/// Returns `true` when an inner navigation error originated from an explicit
-/// navigation budget timeout (even if Tokio's 1 ms timer wheel fired slightly
-/// before `started_at.elapsed() >= limit`).
-fn is_budget_timeout_error(err_msg: &str) -> bool {
-    let lower = err_msg.to_ascii_lowercase();
-    lower.contains("navigation timed out") || lower.contains("navigation budget exhausted")
-}
-
-#[cfg(test)]
-#[path = "tab_worker_tests.rs"]
-mod tests;

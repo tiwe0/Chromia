@@ -357,6 +357,9 @@ impl Page {
         await_promise: bool,
         timeout: Duration,
     ) -> Result<String, deno_core::error::AnyError> {
+        if let Some(reason) = self.memory_error() {
+            return Err(reason);
+        }
         crate::js_runtime::module_loader::set_document_url(&self.url);
         self.event_loop.runtime_mut().drain_cross_tab_events();
 
@@ -383,10 +386,10 @@ impl Page {
             }
             InitialEvalOutcome::Terminated => {
                 let _ = sync_fired;
-                return Err(deno_core::error::AnyError::msg(format!(
+                return Err(deno_core::error::AnyError::msg(self.why_stopped(format!(
                     "evaluate timed out after {}ms",
                     timeout.as_millis()
-                )));
+                ))));
             }
             InitialEvalOutcome::Pending => {}
         }
@@ -410,7 +413,7 @@ impl Page {
             let watcher_fired = async_watcher
                 .as_ref()
                 .is_some_and(V8DeadlineWatcher::was_fired);
-            if rem.is_zero() || watcher_fired {
+            if rem.is_zero() || watcher_fired || self.memory_error().is_some() {
                 break;
             }
 
@@ -476,10 +479,10 @@ impl Page {
         match final_outcome {
             Some(Ok(val)) => Ok(val),
             Some(Err(reason)) => Err(deno_core::error::AnyError::msg(reason)),
-            None => Err(deno_core::error::AnyError::msg(format!(
+            None => Err(deno_core::error::AnyError::msg(self.why_stopped(format!(
                 "evaluate timed out awaiting Promise after {}ms",
                 timeout.as_millis()
-            ))),
+            )))),
         }
     }
 
@@ -512,6 +515,9 @@ impl Page {
         await_promise: bool,
         timeout: Option<Duration>,
     ) -> Result<serde_json::Value, String> {
+        if let Some(reason) = self.memory_error() {
+            return Err(reason.to_string());
+        }
         let effective_timeout = resolve_eval_timeout(await_promise, timeout);
         crate::js_runtime::module_loader::set_document_url(&self.url);
         self.event_loop.runtime_mut().drain_cross_tab_events();
@@ -535,10 +541,10 @@ impl Page {
         match initial {
             InitialEvalJsonOutcome::Settled(res) => return res,
             InitialEvalJsonOutcome::Terminated => {
-                return Err(format!(
+                return Err(self.why_stopped(format!(
                     "evaluate timed out after {}ms",
                     effective_timeout.as_millis()
-                ));
+                )));
             }
             InitialEvalJsonOutcome::Pending => {}
         }
@@ -559,7 +565,7 @@ impl Page {
             let watcher_fired = async_watcher
                 .as_ref()
                 .is_some_and(V8DeadlineWatcher::was_fired);
-            if rem.is_zero() || watcher_fired {
+            if rem.is_zero() || watcher_fired || self.memory_error().is_some() {
                 break;
             }
 
@@ -627,11 +633,18 @@ impl Page {
         match final_outcome {
             Some(Ok(val)) => Ok(val),
             Some(Err(reason)) => Err(reason),
-            None => Err(format!(
+            None => Err(self.why_stopped(format!(
                 "evaluate timed out awaiting Promise after {}ms",
                 effective_timeout.as_millis()
-            )),
+            ))),
         }
+    }
+
+    /// Why a script has no result: it needed too much memory, or else too much
+    /// time.
+    fn why_stopped(&mut self, timed_out: String) -> String {
+        let reason = self.memory_error();
+        reason.map_or(timed_out, |reason| reason.to_string())
     }
 }
 

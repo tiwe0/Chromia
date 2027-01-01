@@ -27,12 +27,12 @@ Chromia 在单个 Rust 进程内以**数十 MB** 级别内存完成页面渲染�
 
 ## V8 堆限制与启动快照
 
-### 单 Isolate V8 堆上限（`js_runtime/runtime.rs`）
+### 单 Isolate V8 堆上限（`js_runtime/heap.rs`）
 
 | 环境变量 | 默认值 | 说明 |
 |---|---:|---|
-| `CHROMIA_HEAP_MAX_MB` | `4096`（4 GiB） | 单 Isolate V8 堆天花板（`DEFAULT_HEAP_MAX_MB`）。在小内存容器中可调低以快速失败避免被 OOM-Killer 击杀；重型多 GB SPA 可调高。 |
-| `CHROMIA_HEAP_INITIAL_MB` | `1024`（1 GiB） | 初始 V8 虚拟地址预留（`DEFAULT_HEAP_INITIAL_MB`），减少重指纹脚本早期反复触发老生代压缩。会自动钳制不超过 `CHROMIA_HEAP_MAX_MB`。 |
+| `CHROMIA_HEAP_MAX_MB` | `4096` | 单个页面的堆上限（`DEFAULT_HEAP_MAX_MB`）。达到上限的页面只停止它自己，其他页面不受影响。 |
+| `CHROMIA_HEAP_INITIAL_MB` | `1024` | 第一次完整垃圾回收之前的堆大小（`DEFAULT_HEAP_INITIAL_MB`）。 |
 
 ### V8 158 启动快照（`js_runtime/snapshot.rs`）
 

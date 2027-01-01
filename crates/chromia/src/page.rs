@@ -894,6 +894,12 @@ impl Page {
         self.event_loop.runtime_mut().collect_garbage();
     }
 
+    /// The reason if the scripts of this page were stopped for good, as they
+    /// used up their memory. The document can still be read.
+    pub fn memory_error(&mut self) -> Option<deno_core::error::AnyError> {
+        self.event_loop.runtime_mut().memory_error()
+    }
+
     /// Run scripts and wait for completion.
     pub async fn evaluate_async(
         &mut self,
@@ -3381,7 +3387,7 @@ impl Page {
                     init_cfg,
                 }
                 .into_options(),
-            );
+            )?;
             BrowserEventLoop::new(runtime)
         };
         mark!("BrowserJsRuntime::with_options (V8 isolate + bootstrap)");

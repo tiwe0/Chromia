@@ -11,8 +11,10 @@ Chromia embeds **V8 `158.1.0`** via **`deno_core 0.415`** (MIT) with a **100% na
 ```text
 crates/chromia/src/js_runtime/
 ├── mod.rs                # BrowserJsRuntime wrapper + Drop calling dispose_isolate_weak_slots
-├── runtime.rs            # Isolate creation, heap limits (1 GiB init / 4 GiB max), snapshot restore
-├── snapshot.rs           # V8 startup snapshot builder + exe/heap-keyed disk cache (ON by default)
+├── runtime.rs            # Isolate creation, snapshot restore
+├── heap.rs               # Heap limits; stops a page that reaches its limit
+├── script_cache.rs       # Scripts and their compiled code, shared by all pages
+├── snapshot.rs           # V8 startup snapshot builder + disk cache (ON by default)
 ├── state.rs              # DomState (DOM arena handle, base_url, storage, IndexedDB snapshots)
 ├── internal_state.rs     # Pure-Rust InternalPageState in OpState (zero window.* baggage)
 ├── module_loader.rs      # ES module loader backed by net::HttpClient

@@ -26,16 +26,15 @@ pub struct NavigateTabOutcome {
     /// The loaded page (populated even when `wait_error` is `Some`).
     pub page: Page,
     /// `Some(err)` if post-commit page build/drain/poll or [`Page::wait_for_spa`]
-    /// timed out after the document committed.
+    /// timed out after the document committed, or if the scripts used up their
+    /// memory.
     pub wait_error: Option<deno_core::error::AnyError>,
 }
 
 impl NavigateTabOutcome {
-    pub(crate) fn ok(page: Page) -> Self {
-        Self {
-            page,
-            wait_error: None,
-        }
+    pub(crate) fn ok(mut page: Page) -> Self {
+        let wait_error = page.memory_error();
+        Self { page, wait_error }
     }
 
     pub(crate) fn timed_out(page: Page, err: deno_core::error::AnyError) -> Self {
@@ -318,7 +317,7 @@ impl Page {
                 tab_binding: Some(binding.clone()),
                 ..Default::default()
             },
-        );
+        )?;
         let mut event_loop = BrowserEventLoop::new(runtime);
 
         crate::page_spa::begin_first_document(&mut event_loop, url);

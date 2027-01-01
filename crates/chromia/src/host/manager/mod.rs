@@ -18,6 +18,7 @@ mod handle;
 mod handle_frames;
 mod handle_interact;
 mod handle_locator;
+mod nav_error;
 mod request_ctx;
 mod state_ops;
 mod tab_handle;

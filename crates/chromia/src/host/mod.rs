@@ -24,6 +24,7 @@ use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
 
+use crate::net::proxy::redact_raw_proxy_url;
 use crate::page_persistence::BeforeCommitHook;
 
 mod frames;
@@ -553,6 +554,20 @@ impl Drop for EngineHandle {
     }
 }
 
+/// Close a page whose scripts were stopped as they used up their memory: it is
+/// of no use, and the memory is missing elsewhere.
+fn close_without_memory(current: &mut Option<crate::Page>) -> bool {
+    let Some(page) = current.as_mut() else {
+        return false;
+    };
+    let Some(reason) = page.memory_error() else {
+        return false;
+    };
+    tracing::warn!(url = %redact_raw_proxy_url(page.url()), %reason, "page closed");
+    *current = None;
+    true
+}
+
 /// The engine thread's main loop. Owns the live `Page` and a current-thread
 /// runtime + `LocalSet` (required because the engine spawns `!Send` tasks).
 fn engine_loop(rx: Receiver<Cmd>) {
@@ -768,6 +783,7 @@ fn engine_loop(rx: Receiver<Cmd>) {
                         locator::handle_engine_extract_cmd(&mut current, spec, reply).await;
                     }
                 }
+                close_without_memory(&mut current);
             }
             drop(current.take());
         }),
