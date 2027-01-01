@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Chromia Control Plane API
-  version: 0.3.2
+  version: 0.3.3
   summary: HTTP REST and WebSocket JSON-RPC control plane for Chromia stealth browser instances.
   description: >
     Versioned `/api/v1` REST control plane backed by `FsProfileStore`, Bayesian `FingerprintGenerator`,

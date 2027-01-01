@@ -2,7 +2,7 @@
 
 > **语言**：[English](../../getting-started/node.md) | 简体中文
 
-**Chromia** 官方原生 Node.js 扩展（`chromia-browser` `v0.3.2`，基于 `napi-rs`，要求 Node.js `>=18`）——提供完整 HTML5/CSS/DOM、BoringSSL TLS/HTTP2、V8 158（100% 原生 WebIDL）、多标签页 `SharedBrowserContext`、纯 Rust HTTP/WS/下载捕获、Σ-Λ 拟人交互以及统一 `iframe` 定位。无需 Chromium，也不依赖 CDP 驱动。
+**Chromia** 官方原生 Node.js 扩展（`chromia-browser` `v0.3.3`，基于 `napi-rs`，要求 Node.js `>=18`）——提供完整 HTML5/CSS/DOM、BoringSSL TLS/HTTP2、V8 158（100% 原生 WebIDL）、多标签页 `SharedBrowserContext`、纯 Rust HTTP/WS/下载捕获、Σ-Λ 拟人交互以及统一 `iframe` 定位。无需 Chromium，也不依赖 CDP 驱动。
 
 ## 1. 安装
 

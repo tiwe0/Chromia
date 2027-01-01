@@ -1,4 +1,4 @@
-# Chromia Architecture (`0.3.2`)
+# Chromia Architecture (`0.3.3`)
 
 > **Language**: English | [简体中文](../zh-CN/architecture/overview.md)
 
@@ -6,7 +6,7 @@ Chromia is a from-scratch headless browser engine written in **Rust 2024 Edition
 
 - **Repository**: `https://github.com/tiwe0/Chromia`
 - **License**: **MITNC-1.1** (`LicenseRef-MITNC-1.1`, root [`LICENSE`](../../LICENSE)); upstream `browser_oxide` MIT / Apache-2.0 notices are preserved verbatim in [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md). Third-party dependencies remain strictly permissive (mechanically enforced by [`deny.toml`](../../deny.toml)).
-- **Packages**: Rust engine `chromia`, REST/WS control plane `chromia-server`, MCP server `chromia-mcp`, Python SDK (`pip install chromia`, PyPI `0.3.2`), and Node.js N-API SDK (`npm install chromia-browser`, npm `0.3.2`).
+- **Packages**: Rust engine `chromia`, REST/WS control plane `chromia-server`, MCP server `chromia-mcp`, Python SDK (`pip install chromia`, PyPI `0.3.3`), and Node.js N-API SDK (`npm install chromia-browser`, npm `0.3.3`).
 
 Chromia renders through modern anti-bot stacks from a clean-room TLS + fingerprint + V8 engine with **no per-vendor bypass code** in the tree (see [`SCOPE.md`](../../SCOPE.md) and [`reference/benchmark.md`](../reference/benchmark.md) for measured corpus pass rates and standing gaps such as Kasada).
 
@@ -60,8 +60,8 @@ Chromia/
 │   ├── chromia_mcp/               # Model Context Protocol server (`chromia-mcp`, 16 tools)
 │   ├── chromia_py/                # Standalone PyO3 abi3-py38 native extension workspace
 │   └── chromia_node/              # Standalone napi-rs native addon workspace
-├── python/                        # Pure-Python package (`chromia` 0.3.2): sync/async/locator/sugar/Scrapy
-├── node/                          # Node.js/TypeScript package (`chromia-browser` 0.3.2) + npm/
+├── python/                        # Pure-Python package (`chromia` 0.3.3): sync/async/locator/sugar/Scrapy
+├── node/                          # Node.js/TypeScript package (`chromia-browser` 0.3.3) + npm/
 └── docs/
     ├── api/openapi.yaml           # Formal OpenAPI 3.1.0 spec (85 paths / 95 operations)
     ├── api/ws-schema.json         # Formal WebSocket JSON-RPC Draft 2020-12 schema (68 methods)
@@ -97,7 +97,7 @@ Chromia/
 
 ## External Dependencies (`crates/chromia/Cargo.toml`)
 
-Every crate below is verified directly against `crates/chromia/Cargo.toml` (`0.3.2`):
+Every crate below is verified directly against `crates/chromia/Cargo.toml` (`0.3.3`):
 
 | Crate | Version | License | Role |
 |---|---:|---|---|

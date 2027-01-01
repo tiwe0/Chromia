@@ -6,6 +6,20 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.3] - 2027-01-01
+
+> Major native page-load, layout, Canvas 2D, and RPC latency release delivering `29×` faster live `POST /evaluate_json` RPC on logged-in `x.com/home` (`55.16 ms → 1.89 ms`), `26.6×` faster Canvas 2D `fillText`, `4.8×` faster heavy SPA scroll loops than Chrome 159, and a permanent zero-overhead opt-in profiler (`CHROMIA_PROFILE`).
+
+### Added
+- **Permanent Zero-Overhead `CHROMIA_PROFILE` Profiler**: Opt-in `CHROMIA_PROFILE=1|text|json|cpu|full|json+cpu` instrumentation capturing page-load phases, V8 ops, event-loop ticks, and network timings alongside a built-in V8 1 kHz `CpuProfiler` (zero runtime overhead when disabled).
+
+### Performance
+- **Zero-Sleep Inter-Script Drain & Parallel Resource Prefetch**: Replaced inter-script sleeps with zero-sleep ready-draining and added parallel `<link rel="preconnect">`, `modulepreload`, and `preload` prefetching backed by an ABA-safe per-`HttpClient` cache.
+- **Thread-Local Canvas 2D Text Cache**: Cached Skia/rustybuzz/fontdb text shaping and typeface lookups per thread, accelerating Canvas 2D `fillText` by `26.6×`.
+- **OOF-Aware `<body>` Incremental Layout & Scoped Ancestor Invalidation**: Extended incremental layout reconciliation to handle out-of-flow `<body>` descendants and scoped ancestor structural/sibling invalidations, accelerating live `x.com/home` DOM mutation + `getBoundingClientRect()` by `21.5×` (`8.60 ms → 0.40 ms`, down to `0.25 ms` with RPC fixes).
+- **Lean Pointer Motion & Challenge-Only Ambient Humanize**: Switched pointer movement to 1:1 `fire_move_pair` dispatch and restricted ambient ~42 Hz humanization exclusively to challenge states.
+- **Zero-Sleep `drain_ready()` Post-Command Flush & Condvar `V8DeadlineWatcher`**: Replaced the unconditional `50 ms` post-command/cross-tab `run_until_idle` sleep with zero-sleep `drain_ready()` microtask/cross-tab flushing and replaced the `20 ms` `V8DeadlineWatcher` polling loop with a `Condvar` wakeup (`~10 µs` teardown), cutting live `x.com/home` `POST /evaluate_json` RPC from `55.16 ms` to `1.89 ms` (`29.2×` faster) and heavy SPA 20-step scroll loops from `556.8 ms` to `142.4 ms` (`4.78×` faster than Chrome 159).
+
 ## [0.3.2] - 2026-12-31
 
 > Browser-grade incremental layout and selector engine overhaul delivering `35×` faster single-mutation layout rebuilds and `6.5×–9.3×` faster humanized scrolling on heavy virtualized SPAs (bringing logged-in `x.com/home` humanized scrolls well under 1 second with zero stalls).
@@ -358,7 +372,8 @@ resolved.
   sidecar (engine binary + thin Python client). The Rust crate and the MCP server
   are unaffected and support Linux, macOS, and Windows.
 
-[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.3
 [0.3.2]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.2
 [0.3.1]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.1
 [0.3.0]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.0
