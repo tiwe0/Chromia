@@ -358,16 +358,15 @@ impl Page {
 
     /// Show `html` again after the scripts of the page have removed its content.
     /// Scripts run once more, for at most `limit`, as they may have hung the
-    /// first time. Returns the length of the `<body>` after that.
+    /// first time. Returns the length of the `<body>` after that. Stopping them
+    /// here does not count as `js_terminated`, which ends every later wait.
     pub(crate) async fn restore_html(&mut self, html: &str, url: &str, limit: Duration) -> usize {
         let isolate = self.event_loop.runtime_mut().isolate_handle();
         let watcher = V8DeadlineWatcher::new(isolate, limit);
         self.reload_html(html, url);
         let settle = Duration::from_millis(200);
         let _ = self.event_loop.run_until_idle(settle).await;
-        if watcher.stop_and_was_fired() {
-            self.event_loop.runtime_mut().set_js_terminated(true);
-        }
+        watcher.stop_and_was_fired();
         self.event_loop.runtime_mut().cancel_terminate_execution();
         self.look().body_len
     }
@@ -645,9 +644,15 @@ mod tests {
         let length = page.restore_html(html, "http://a.test/", limit).await;
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(length > "<p>the content</p>".len());
-        // Scripts work again after that.
-        let text = page.evaluate("document.querySelector('p').textContent");
-        assert_eq!(text.unwrap(), "the content");
+        // Scripts work again after that, and so does waiting for them.
+        let add_later = "setTimeout(() => document.querySelector('p').id = 'late', 100)";
+        page.evaluate(add_later).unwrap();
+        let late = SpaWaitOptions {
+            wait_for_selector: Some("#late".into()),
+            ..Default::default()
+        };
+        let waited = page.wait_for_spa(&late, Duration::from_secs(5)).await;
+        waited.unwrap();
     }
 
     #[test]
