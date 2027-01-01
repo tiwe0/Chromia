@@ -463,11 +463,10 @@ impl BrowserJsRuntime {
             v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
             webidl::dom::reset_for_reuse(scope);
         }
-        let raw_import_maps = crate::script_runner::find_import_maps(&dom);
         let state = self.inner.op_state();
         let mut state = state.borrow_mut();
-        if let Some(handle) = state.try_borrow::<module_loader::ImportMapHandle>() {
-            handle.replace_raw(raw_import_maps);
+        if let Some(document) = state.try_borrow::<module_loader::ModuleDocument>() {
+            document.enter(&dom, None);
         }
         // Replace DomState — ops will pick up the new DOM on next call
         let mut dom_state = DomState::new(dom);

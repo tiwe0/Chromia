@@ -871,7 +871,6 @@ impl Page {
 
     /// Evaluate arbitrary JavaScript and return the result as a string.
     pub fn evaluate(&mut self, js: &str) -> Result<String, deno_core::error::AnyError> {
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.event_loop.runtime_mut().drain_cross_tab_events();
         self.event_loop.execute_script(js)
     }
@@ -906,7 +905,6 @@ impl Page {
         js: &str,
         timeout: Duration,
     ) -> Result<IdleReason, deno_core::error::AnyError> {
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.event_loop.execute_and_run(js, timeout).await
     }
 

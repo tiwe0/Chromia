@@ -264,8 +264,8 @@ async fn importmap_resolves_bare_prefix_and_scoped_es_modules() {
         .await
         .expect("navigate importmap page");
 
-    // Creating and dropping a sibling Page (which runs `find_scripts` and
-    // `set_document_url` for another URL) must NEVER clobber `page`'s import map.
+    // Creating and dropping a sibling Page (with scripts at another address)
+    // must NEVER clobber `page`'s import map.
     {
         let sibling = Page::with_profile(
             "<html><body><script>1;</script></body></html>",

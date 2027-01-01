@@ -7,7 +7,7 @@ use crate::event_loop::evaluate::{Answer, NoAnswer};
 use crate::js_runtime::webidl::builder::{get_prop, to_rust_string};
 use crate::page::Page;
 use crate::page_eval::DEFAULT_EVAL_TIMEOUT;
-use crate::page_frames::{DocUrlGuard, FrameError, FrameTarget};
+use crate::page_frames::{FrameError, FrameTarget};
 use crate::stealth::humanize::actions::{self, ActionError};
 
 impl Page {
@@ -19,7 +19,6 @@ impl Page {
         timeout: Duration,
     ) -> Result<T, FrameError> {
         let frame = self.resolve_frame_async(target).await?;
-        let _url_guard = DocUrlGuard::push(frame.url());
         let answer = match self.event_loop_of(Some(&frame)) {
             Some((event_loop, frames)) => {
                 event_loop

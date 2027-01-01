@@ -5,6 +5,8 @@
 
 use crate::event_loop::BrowserEventLoop;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
+use crate::js_runtime::module_loader::ModuleDocument;
+use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl;
 use crate::page::Page;
 use crate::page_frames::FrameError;
@@ -211,8 +213,13 @@ pub(crate) fn begin_first_document(event_loop: &mut BrowserEventLoop, url: &str)
 pub(crate) fn begin_next_document(event_loop: &mut BrowserEventLoop, url: &str) {
     let is_secure = crate::page::is_secure_url(url);
     let runtime = event_loop.runtime_mut();
-    let was_secure = runtime
-        .op_state()
+    let op_state = runtime.op_state();
+    {
+        let state = op_state.borrow();
+        let dom = &state.borrow::<DomState>().dom;
+        state.borrow::<ModuleDocument>().enter(dom, Some(url));
+    }
+    let was_secure = op_state
         .borrow_mut()
         .try_borrow_mut::<StealthState>()
         .map(|state| std::mem::replace(&mut state.is_secure_context, is_secure));
@@ -229,7 +236,6 @@ pub(crate) fn set_location(event_loop: &mut BrowserEventLoop, url: &str) {
         webidl::navigation::set_context_location_url(scope, url);
     });
     event_loop.reset_nav_pending();
-    crate::js_runtime::module_loader::set_document_url(url);
 }
 
 /// Set or clear `document.currentScript` natively on `event_loop` via
@@ -282,7 +288,6 @@ pub(crate) async fn eval_module_script(
     if timeout.is_zero() {
         return;
     }
-    crate::js_runtime::module_loader::set_document_url(doc_url);
     let name = script.src.as_deref().unwrap_or(doc_url);
     let specifier = if let Some(src) = &script.src {
         script_runner::resolve_module_specifier(doc_url, src, index)
@@ -355,7 +360,6 @@ impl Page {
             return Ok(());
         }
         let _phase = crate::perf_profile::PhaseGuard::start("wait_for_spa");
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         let mut conditions = Conditions::after_navigation(opts);
         let isolate = self.event_loop.runtime_mut().isolate_handle();
         let guard = V8ActionGuard::new(isolate, budget);

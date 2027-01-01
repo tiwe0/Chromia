@@ -10,7 +10,6 @@ use crate::event_loop::evaluate::NoAnswer;
 use crate::js_runtime::BrowserJsRuntime;
 use crate::js_runtime::runtime::BrowserRuntimeOptions;
 use crate::page_eval::DEFAULT_EVAL_TIMEOUT;
-use crate::page_frames::DocUrlGuard;
 use std::time::Duration;
 use tracing;
 
@@ -202,7 +201,6 @@ impl ChildIframe {
         let runtime = BrowserJsRuntime::try_with_options(dom, options)?;
         let mut event_loop = BrowserEventLoop::new(runtime);
 
-        let _doc_url = DocUrlGuard::push(url);
         crate::page_spa::set_location(&mut event_loop, url);
 
         // Execute scripts, fetching external ones
@@ -272,7 +270,6 @@ impl ChildIframe {
     /// Evaluate JS synchronously in the child's V8 context and serialize the
     /// result natively via `v8::json::stringify` (zero JS wrapper strings).
     pub fn evaluate_json(&mut self, js: &str) -> Result<serde_json::Value, String> {
-        let _url_guard = DocUrlGuard::push(&self.url);
         let answer = self.event_loop.evaluate_now(&[], js, DEFAULT_EVAL_TIMEOUT);
         answer.map_err(NoAnswer::into_message)
     }
@@ -285,7 +282,6 @@ impl ChildIframe {
         await_promise: bool,
         timeout: Option<Duration>,
     ) -> Result<serde_json::Value, String> {
-        let _url_guard = DocUrlGuard::push(&self.url);
         let limit = timeout.unwrap_or(DEFAULT_EVAL_TIMEOUT);
         let answer = self.event_loop.evaluate(&[], js, await_promise, limit);
         answer.await.map_err(NoAnswer::into_message)

@@ -626,18 +626,18 @@ fn clear_tab_meta(meta: &RwLock<TabMetaSnapshot>, binding: &TabContextBinding) {
     guard.verdict = None;
 }
 
-/// Preserve tab metadata and thread-local document URL if a previously
-/// committed `Page` survived a pre-commit navigation failure/timeout; clear
-/// metadata only when no `Page` is installed.
+/// Preserve tab metadata if a previously committed `Page` survived a
+/// pre-commit navigation failure/timeout; clear it only when no `Page` is
+/// installed.
 fn reconcile_preserved_state(
     current: Option<&crate::Page>,
     meta: &RwLock<TabMetaSnapshot>,
     binding: &TabContextBinding,
 ) {
     if let Some(prev) = current {
-        let url = prev.url();
-        crate::js_runtime::module_loader::set_document_url(&url);
-        binding.context.update_tab_location(&binding.tab_id, &url);
+        binding
+            .context
+            .update_tab_location(&binding.tab_id, &prev.url());
     } else {
         clear_tab_meta(meta, binding);
     }

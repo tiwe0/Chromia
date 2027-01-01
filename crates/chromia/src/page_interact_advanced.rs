@@ -179,7 +179,6 @@ impl Page {
         let timeout = validate_timeout_ms(opts.timeout_ms)?;
 
         let started = Instant::now();
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.pause_ambient_humanize();
         self.event_loop.runtime_mut().drain_cross_tab_events();
         self.await_selector_if_requested(selector, timeout).await?;
@@ -258,7 +257,6 @@ impl Page {
         let timeout = validate_timeout_ms(opts.timeout_ms)?;
 
         let started = Instant::now();
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.pause_ambient_humanize();
         self.event_loop.runtime_mut().drain_cross_tab_events();
         if let Some(sel) = selector {
@@ -361,7 +359,6 @@ impl Page {
             ));
         }
 
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.pause_ambient_humanize();
         self.event_loop.runtime_mut().drain_cross_tab_events();
         self.await_selector_if_requested(selector, timeout).await?;

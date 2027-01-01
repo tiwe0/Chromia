@@ -284,34 +284,12 @@ pub(crate) enum ResolvedFrame {
         iframe_chain: Vec<u32>,
         offset_x: f64,
         offset_y: f64,
-        url: String,
     },
     CrossOrigin {
         child_idx: usize,
         offset_x: f64,
         offset_y: f64,
-        url: String,
     },
-}
-
-/// RAII guard pushing a frame's URL as the thread-local ES module document URL
-/// and restoring the exact prior `DOCUMENT_URL` on drop (nesting-safe).
-pub(crate) struct DocUrlGuard {
-    prev_url: Option<String>,
-}
-
-impl DocUrlGuard {
-    pub(crate) fn push(frame_url: &str) -> Self {
-        let prev_url = crate::js_runtime::module_loader::current_document_url();
-        crate::js_runtime::module_loader::set_document_url(frame_url);
-        Self { prev_url }
-    }
-}
-
-impl Drop for DocUrlGuard {
-    fn drop(&mut self) {
-        crate::js_runtime::module_loader::set_document_url(self.prev_url.as_deref().unwrap_or(""));
-    }
 }
 
 impl ResolvedFrame {
@@ -325,12 +303,6 @@ impl ResolvedFrame {
             } => (*offset_x, *offset_y),
         }
     }
-
-    pub(crate) fn url(&self) -> &str {
-        match self {
-            Self::SameOrigin { url, .. } | Self::CrossOrigin { url, .. } => url,
-        }
-    }
 }
 
 impl Page {
@@ -339,7 +311,6 @@ impl Page {
     /// `http(s)` same-origin frames are reported without sync fetch; prefer
     /// [`Self::list_frames_async`] in async callers to prefetch the full tree).
     pub fn list_frames(&mut self) -> Vec<FrameInfo> {
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.event_loop.runtime_mut().drain_cross_tab_events();
         self.discover_frames_sync()
             .into_iter()
@@ -351,7 +322,6 @@ impl Page {
     /// (honoring `frame-src` CSP via the page's async `HttpClient`) and
     /// enumerate all active same-origin and cross-origin `<iframe>` elements.
     pub async fn list_frames_async(&mut self) -> Vec<FrameInfo> {
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.event_loop.runtime_mut().drain_cross_tab_events();
         self.prefetch_unmaterialized_same_origin_tree().await;
         self.discover_frames_sync()
@@ -375,7 +345,6 @@ impl Page {
         target: &FrameTarget,
     ) -> Result<ResolvedFrame, FrameError> {
         let norm = target.normalized()?;
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.event_loop.runtime_mut().drain_cross_tab_events();
 
         if norm.selector.is_some() || !norm.selector_chain.is_empty() {
@@ -496,51 +465,29 @@ impl Page {
             let _ = self
                 .ensure_same_origin_materialized_async(parent_chain, node_id, cls)
                 .await?;
-            let live_url = self
-                .event_loop
-                .runtime_mut()
-                .with_scope(|scope| {
-                    frame_bridge::with_same_origin_chain(scope, &iframe_chain, |cs| {
-                        frame_bridge::read_live_href(cs)
-                    })
-                })
-                .unwrap_or_else(|| cls.resolved_url().to_string());
             Ok(ResolvedFrame::SameOrigin {
                 iframe_chain,
                 offset_x: offset.0,
                 offset_y: offset.1,
-                url: live_url,
             })
         } else {
             let child_idx = self
                 .ensure_cross_origin_child_idx(node_id, cls.resolved_url())
                 .await?;
-            let live_url = self.children[child_idx]
-                .event_loop
-                .runtime_mut()
-                .with_scope(frame_bridge::read_live_href);
-            let url = if !live_url.is_empty() && live_url != "about:blank" {
-                live_url
-            } else {
-                self.children[child_idx].url.clone()
-            };
             Ok(ResolvedFrame::CrossOrigin {
                 child_idx,
                 offset_x: offset.0,
                 offset_y: offset.1,
-                url,
             })
         }
     }
 
-    /// Execute closure `f` inside `resolved`'s live V8 context with
-    /// thread-local `DOCUMENT_URL` bound to `resolved.url()` for the duration.
+    /// Execute closure `f` inside `resolved`'s live V8 context.
     pub(crate) fn with_frame_scope<R>(
         &mut self,
         resolved: &ResolvedFrame,
         f: impl FnOnce(&mut v8::PinScope<'_, '_>) -> R,
     ) -> Result<R, FrameError> {
-        let _url_guard = DocUrlGuard::push(resolved.url());
         match resolved {
             ResolvedFrame::SameOrigin { iframe_chain, .. } => self
                 .event_loop
@@ -603,7 +550,6 @@ impl Page {
     }
 
     pub(crate) async fn pump_frame_event_loop(&mut self, resolved: &ResolvedFrame, step: Duration) {
-        let _url_guard = DocUrlGuard::push(resolved.url());
         match resolved {
             ResolvedFrame::SameOrigin { .. } => {
                 if let Err(e) = self.event_loop.run_until_idle(step).await {

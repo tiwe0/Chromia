@@ -339,7 +339,6 @@ impl Page {
         let file_count = decoded.len();
         let file_names: Vec<String> = decoded.iter().map(|f| f.name.clone()).collect();
 
-        crate::js_runtime::module_loader::set_document_url(&self.url);
         self.pause_ambient_humanize();
         self.event_loop.runtime_mut().drain_cross_tab_events();
         self.await_selector_if_requested(&selector, timeout).await?;

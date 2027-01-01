@@ -304,7 +304,7 @@ impl BrowserEventLoop {
         }
         #[cfg(feature = "debug")]
         {
-            let url = crate::js_runtime::module_loader::current_document_url();
+            let url = self.runtime.address();
             let url = url.as_deref().unwrap_or("page");
             crate::page_diagnostics::record_script_error(self, url, error);
         }

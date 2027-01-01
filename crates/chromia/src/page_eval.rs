@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use crate::event_loop::evaluate::{self, NoAnswer};
-use crate::js_runtime::module_loader::set_document_url;
 use crate::page::Page;
 
 /// How long a script that is evaluated may take, with the promise that is waited
@@ -43,7 +42,6 @@ impl Page {
         await_promise: bool,
         timeout: Duration,
     ) -> Result<String, deno_core::error::AnyError> {
-        set_document_url(&self.url);
         let answer = self.event_loop.evaluate(&[], js, await_promise, timeout);
         let answer = answer.await.map_err(NoAnswer::into_message);
         answer.map_err(deno_core::error::AnyError::msg)
@@ -53,7 +51,6 @@ impl Page {
     /// natively in V8 C++ (`v8::json::stringify`) without injecting any
     /// JavaScript `JSON.stringify` wrappers into the page.
     pub fn evaluate_json(&mut self, js: &str) -> Result<serde_json::Value, String> {
-        set_document_url(&self.url);
         let answer = self.event_loop.evaluate_now(&[], js, DEFAULT_EVAL_TIMEOUT);
         answer.map_err(NoAnswer::into_message)
     }
@@ -66,7 +63,6 @@ impl Page {
         await_promise: bool,
         timeout: Option<Duration>,
     ) -> Result<serde_json::Value, String> {
-        set_document_url(&self.url);
         let limit = timeout.unwrap_or(DEFAULT_EVAL_TIMEOUT);
         let answer = self.event_loop.evaluate(&[], js, await_promise, limit);
         answer.await.map_err(NoAnswer::into_message)

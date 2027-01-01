@@ -8,7 +8,7 @@ use crate::js_runtime::extensions::fetch_ext;
 use crate::js_runtime::internal_state;
 use crate::js_runtime::webidl::dom::iframe_realm::frame_bridge::with_same_origin_chain;
 use crate::page::Page;
-use crate::page_frames::{DocUrlGuard, FrameError, ResolvedFrame};
+use crate::page_frames::{FrameError, ResolvedFrame};
 use crate::page_frames_actions::{validate_selector, validate_timeout_ms};
 use crate::page_interact::{DEFAULT_WAIT_FOR_TIMEOUT_MS, WaitForOptions, WaitForResult};
 use crate::page_spa::SpaWaitOptions;
@@ -140,7 +140,6 @@ impl Page {
         mut check: impl FnMut(&mut v8::PinScope<'_, '_>) -> Option<T>,
     ) -> Result<Option<T>, FrameError> {
         let gone = || FrameError::FrameNotFound("the frame is no longer attached".to_string());
-        let _url_guard = DocUrlGuard::push(frame.map_or(&self.url, |frame| frame.url()));
         let (event_loop, frames) = self.event_loop_of(frame).ok_or_else(gone)?;
         let found = event_loop.wait_until(limit, |runtime| {
             let found = runtime
