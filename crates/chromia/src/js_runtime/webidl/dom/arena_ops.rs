@@ -160,12 +160,11 @@ pub(crate) fn subtree_contains_tag(dom: &Dom, root: u32, tag: &str) -> bool {
     nodes.any(|node| node.as_element().is_some_and(|el| el.name.local == tag))
 }
 
-/// The elements at and below `root` and in their shadow trees that may be
-/// custom elements.
+/// The elements at and below `root` and in their shadow trees that the page can
+/// still define.
 pub(crate) fn collect_custom_elements(dom: &Dom, root: u32) -> Vec<u32> {
-    let is_custom = |el: &ElementData| el.name.is_html() && el.name.local.contains('-');
     dom.shadow_including(NodeId::from_raw(root))
-        .filter(|node| node.as_element().is_some_and(is_custom))
+        .filter(|node| node.as_element().is_some_and(ElementData::can_be_upgraded))
         .map(|node| node.id.to_raw())
         .collect()
 }

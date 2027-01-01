@@ -664,14 +664,13 @@ async fn round1_review_regressions() {
             && customElements.get('x-ti') === undefined
             && customElements.get('x-si') === undefined;
 
-        // 2. P1: Failed CE upgrade restores prior prototype & rejects constructor returning wrong object
+        // 2. P1: A failed CE upgrade keeps what `super()` has set, but the element is not defined
         const xThrowEl = document.querySelector('x-throw');
         class XThrow extends HTMLElement {
             constructor() { super(); throw new Error('ctor-fail'); }
         }
         customElements.define('x-throw', XThrow);
-        const throwProtoRestored = Object.getPrototypeOf(xThrowEl) === HTMLElement.prototype
-            && !(xThrowEl instanceof XThrow);
+        const throwLeavesUndefined = xThrowEl instanceof XThrow && !xThrowEl.matches(':defined');
         const nextNewStillThrowsUserErr = catchErr(() => new XThrow());
 
         const xDiffEl = document.querySelector('x-diff');
@@ -679,8 +678,7 @@ async fn round1_review_regressions() {
             constructor() { super(); return {}; }
         }
         customElements.define('x-diff', XDiff);
-        const diffProtoRestored = Object.getPrototypeOf(xDiffEl) === HTMLElement.prototype
-            && !(xDiffEl instanceof XDiff);
+        const diffLeavesUndefined = xDiffEl instanceof XDiff && !xDiffEl.matches(':defined');
 
         // 3. P1: <output> reset restores textContent & defaultValue; disabled <fieldset> excluded from submit
         const rf = document.getElementById('rf');
@@ -713,7 +711,7 @@ async fn round1_review_regressions() {
 
         return {
             setLog, nonIterErr, throwIterErr, symItemErr, failedNotRegistered,
-            throwProtoRestored, nextNewStillThrowsUserErr, diffProtoRestored,
+            throwLeavesUndefined, nextNewStillThrowsUserErr, diffLeavesUndefined,
             outMut, outReset,
             rangeSymErr, rangeBadEnumErr, riUnchanged,
             stepAnyUpErr, stepAnyDownErr,
@@ -738,9 +736,9 @@ async fn round1_review_regressions() {
     assert_eq!(res["throwIterErr"], "RangeError");
     assert_eq!(res["symItemErr"], "TypeError");
     assert_eq!(res["failedNotRegistered"], true);
-    assert_eq!(res["throwProtoRestored"], true);
+    assert_eq!(res["throwLeavesUndefined"], true);
     assert_eq!(res["nextNewStillThrowsUserErr"], "Error");
-    assert_eq!(res["diffProtoRestored"], true);
+    assert_eq!(res["diffLeavesUndefined"], true);
     assert_eq!(
         res["outMut"],
         serde_json::json!({ "v": "mutated", "d": "orig-out" })

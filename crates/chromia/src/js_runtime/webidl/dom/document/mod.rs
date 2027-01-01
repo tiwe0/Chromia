@@ -112,26 +112,37 @@ fn doc_create_element<'s>(
         );
         return;
     }
-    let tag_lower = raw.to_ascii_lowercase();
     let name = match xml_content_type(scope, doc_id) {
-        None => QualName::with_ns(HTML_NS, tag_lower.clone()),
+        None => QualName::with_ns(HTML_NS, raw.to_ascii_lowercase()),
         Some("application/xhtml+xml") => QualName::with_ns(HTML_NS, raw),
         Some(_) => QualName::with_ns("", raw),
     };
-    let Some(el_id) = with_dom_mut(scope, |dom| dom.create_element(name, Vec::new()).to_raw())
-    else {
-        return;
-    };
-    set_owner_doc(scope, el_id, doc_id);
-    if tag_lower == "script" {
-        super::html_elements::mark_script_force_async(scope, el_id);
+    if let Some(element) = new_element(scope, doc_id, name, "createElement") {
+        rv.set(element.into());
     }
-    if let Some(obj) = wrap_node(scope, el_id) {
-        if tag_lower.contains('-') && Language::of(scope, doc_id).scripting {
-            custom_elements::lifecycle::upgrade_element(scope, obj);
-        }
-        rv.set(obj.into());
+}
+
+/// The new element that the method `method` of a document returns.
+fn new_element<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    document: u32,
+    name: QualName,
+    method: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if name.is_html()
+        && name.local.contains('-')
+        && Language::of(scope, document).scripting
+        && let Some(element) = custom_elements::create(scope, &name, document, method)
+    {
+        return Some(element);
     }
+    let is_script = name.is_html() && name.local == "script";
+    let id = with_dom_mut(scope, |dom| dom.create_element(name, Vec::new()).to_raw())?;
+    set_owner_doc(scope, id, document);
+    if is_script {
+        super::html_elements::mark_script_force_async(scope, id);
+    }
+    wrap_node(scope, id)
 }
 
 fn doc_create_element_ns<'s>(
@@ -160,21 +171,8 @@ fn doc_create_element_ns<'s>(
     let Some(name) = element_name(scope, ns.as_deref(), &qname, caller) else {
         return;
     };
-    let is_script = name.is_html() && name.local == "script";
-    let may_be_custom = name.is_html() && name.local.contains('-');
-    let Some(el_id) = with_dom_mut(scope, |dom| dom.create_element(name, Vec::new()).to_raw())
-    else {
-        return;
-    };
-    set_owner_doc(scope, el_id, doc_id);
-    if is_script {
-        super::html_elements::mark_script_force_async(scope, el_id);
-    }
-    if let Some(obj) = wrap_node(scope, el_id) {
-        if may_be_custom && Language::of(scope, doc_id).scripting {
-            custom_elements::lifecycle::upgrade_element(scope, obj);
-        }
-        rv.set(obj.into());
+    if let Some(element) = new_element(scope, doc_id, name, "createElementNS") {
+        rv.set(element.into());
     }
 }
 

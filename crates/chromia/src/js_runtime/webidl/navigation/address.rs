@@ -4,7 +4,7 @@ use super::location::href_of_window;
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::get_private;
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom};
-use crate::js_runtime::webidl::dom::{PRIV_WIN_DOCUMENT, try_node_id};
+use crate::js_runtime::webidl::dom::wrapper::document_of_window;
 use crate::js_runtime::webidl::window_env::{PRIV_WIN_PARENT, is_worker_realm};
 use crate::js_runtime::webidl::workers::href_of_worker;
 use deno_core::v8;
@@ -45,10 +45,7 @@ pub(crate) fn base_url(scope: &mut v8::PinScope) -> Url {
     if let Some(window) = window_around(scope, &address) {
         address = base_url(&mut v8::ContextScope::new(scope, window));
     }
-    let window = scope.get_current_context().global(scope);
-    let document = get_private(scope, window, PRIV_WIN_DOCUMENT)
-        .and_then(|document| try_node_id(scope, document))
-        .map_or(NodeId::DOCUMENT, NodeId::from_raw);
+    let document = NodeId::from_raw(document_of_window(scope));
     let base = with_dom(scope, |dom| dom.base_url(document, &address));
     base.flatten().unwrap_or(address)
 }

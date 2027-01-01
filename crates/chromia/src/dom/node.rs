@@ -187,6 +187,19 @@ pub struct ElementData {
     pub hovered: bool,
     /// Whether this is a script that has run or must not run.
     pub(crate) script_started: bool,
+    pub(crate) upgrade: Upgrade,
+}
+
+/// What has become of an element that the page can define.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Upgrade {
+    /// No constructor has run for it.
+    #[default]
+    NotYet,
+    /// Its constructor runs right now, or has failed. There is no second try.
+    Tried,
+    /// It is what the page has defined.
+    Done,
 }
 
 impl ElementData {
@@ -199,6 +212,7 @@ impl ElementData {
             popover_open: false,
             hovered: false,
             script_started: false,
+            upgrade: Upgrade::NotYet,
         }
     }
 
@@ -248,6 +262,8 @@ pub struct ShadowOptions {
     pub manual_slots: bool,
     pub clonable: bool,
     pub serializable: bool,
+    /// It comes from the markup, and no script has taken it over yet.
+    pub declared: bool,
 }
 
 /// A node in the arena.

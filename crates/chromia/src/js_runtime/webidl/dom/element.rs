@@ -260,6 +260,7 @@ fn el_attach_shadow<'s>(
         manual_slots,
         clonable: clonable.unwrap_or_default(),
         serializable: serializable.unwrap_or_default(),
+        declared: false,
     };
     let Some(nid) = try_node_id(scope, args.this().into()) else {
         return;
@@ -269,15 +270,17 @@ fn el_attach_shadow<'s>(
         if !dom.can_be_host(host) {
             return Err("This element does not support attachShadow");
         }
-        if dom.shadow_root_of(host).is_some() {
-            return Err(
-                "Shadow root cannot be created on a host which already hosts a shadow tree.",
-            );
+        match dom.take_declared_shadow_root(host, mode) {
+            None => Ok((dom.create_shadow_root(host, mode, options), false)),
+            Some(Ok(root)) => Ok((root, true)),
+            Some(Err(reason)) => Err(reason),
         }
-        Ok(dom.create_shadow_root(host, mode, options))
     });
     match root {
-        Some(Ok(root)) => {
+        Some(Ok((root, was_declared))) => {
+            if was_declared {
+                super::node_mutations::fill(scope, root.to_raw(), &[]);
+            }
             if let Some(root) = wrap_node(scope, root.to_raw()) {
                 rv.set(root.into());
             }

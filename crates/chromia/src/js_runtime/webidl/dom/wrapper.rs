@@ -243,6 +243,14 @@ pub fn get_or_create_document<'s>(
     Some(doc)
 }
 
+/// The document of the window that `scope` runs in.
+pub(crate) fn document_of_window(scope: &mut v8::PinScope) -> u32 {
+    let window = scope.get_current_context().global(scope);
+    get_private(scope, window, PRIV_WIN_DOCUMENT)
+        .and_then(|document| try_node_id(scope, document))
+        .unwrap_or(NodeId::DOCUMENT.to_raw())
+}
+
 enum ResolvedNodeKind {
     Document,
     Text,

@@ -167,6 +167,7 @@ pub trait Element: Sized + Clone {
     fn is_open(&self) -> bool {
         false
     }
+    /// Whether it is no custom element, or one that the page has defined.
     fn is_defined(&self) -> bool {
         !self.local_name().contains('-')
     }

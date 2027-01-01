@@ -1,6 +1,6 @@
 use crate::css_selectors::Element;
 use crate::dom::arena::Dom;
-use crate::dom::node::{Attribute, NodeData, NodeId};
+use crate::dom::node::{Attribute, NodeData, NodeId, Upgrade};
 
 /// Reset `popover_open = false` and `hovered = false` on `root` and every
 /// descendant (including attached shadow-DOM subtrees) whenever a node is
@@ -388,6 +388,11 @@ impl<'a> Element for DomElement<'a> {
             }
         }
         false
+    }
+
+    fn is_defined(&self) -> bool {
+        let element = self.element_data();
+        !element.can_be_custom() || element.upgrade == Upgrade::Done
     }
 
     fn is_open(&self) -> bool {

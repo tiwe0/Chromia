@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::arena::Dom;
-use super::node::{ElementData, Node, NodeData, NodeId};
+use super::node::{ElementData, Node, NodeData, NodeId, ShadowRootMode, Upgrade};
 
 /// Which fragment is the content of which `<template>`.
 #[derive(Default)]
@@ -60,6 +60,16 @@ pub fn is_custom_element_name(tag: &str) -> bool {
 }
 
 impl ElementData {
+    /// Whether a page can define what this element is.
+    pub(crate) fn can_be_custom(&self) -> bool {
+        self.name.is_html() && is_custom_element_name(&self.name.local)
+    }
+
+    /// Whether it is waiting for that. No constructor has run for it yet.
+    pub(crate) fn can_be_upgraded(&self) -> bool {
+        self.upgrade == Upgrade::NotYet && self.can_be_custom()
+    }
+
     pub(crate) fn is_template(&self) -> bool {
         self.name.is_html() && self.name.local == "template"
     }
@@ -99,6 +109,27 @@ impl Dom {
     /// The root of the shadow tree that hangs on the element `host`.
     pub(crate) fn shadow_root_of(&self, host: NodeId) -> Option<NodeId> {
         self.get(host)?.as_element()?.shadow_root
+    }
+
+    /// The shadow root of `host` for a script that calls `attachShadow()`, if
+    /// there is one: a script can take over the one of the markup, once.
+    pub(crate) fn take_declared_shadow_root(
+        &mut self,
+        host: NodeId,
+        wanted: ShadowRootMode,
+    ) -> Option<Result<NodeId, &'static str>> {
+        let root = self.shadow_root_of(host)?;
+        let NodeData::ShadowRoot { mode, options, .. } = &mut self.get_mut(root)?.data else {
+            return None;
+        };
+        Some(if !options.declared {
+            Err("Shadow root cannot be created on a host which already hosts a shadow tree.")
+        } else if *mode != wanted {
+            Err("The requested mode does not match the existing declarative shadow root's mode")
+        } else {
+            options.declared = false;
+            Ok(root)
+        })
     }
 
     /// Whether the node `id` is in the shadow tree of an element.

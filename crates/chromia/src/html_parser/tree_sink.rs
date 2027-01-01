@@ -273,6 +273,7 @@ impl TreeSink for DomTreeSink<'_> {
             manual_slots: value("shadowrootslotassignment").as_deref() == Some("manual"),
             clonable: value("shadowrootclonable").is_some(),
             serializable: value("shadowrootserializable").is_some(),
+            declared: true,
         };
         let shadow = dom.create_shadow_root(*host, mode, options);
         dom.set_template_content(*template, shadow);

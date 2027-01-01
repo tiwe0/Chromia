@@ -7,10 +7,11 @@
 //! lives in `v8::Private` slots on V8 objects so V8's GC collects cycles cleanly
 //! across navigations, warm reuse, scoped registries, and child iframe realms.
 
+mod construct;
 pub(crate) mod lifecycle;
 pub(crate) mod reactions;
 
-pub(crate) use lifecycle::construct_html_element;
+pub(crate) use construct::{construct_html_element, create};
 
 use super::tag_dispatch::is_potential_custom_element_name;
 use super::wrapper::try_node_id;
@@ -40,7 +41,6 @@ pub(super) const PRIV_DEF_ATTR_CHANGED: &str = "__bo_ce_def_attr_changed__";
 pub(super) const PRIV_DEF_OBSERVED: &str = "__bo_ce_def_observed__";
 pub(super) const PRIV_DEF_STACK: &str = "__bo_ce_def_stack__";
 
-pub(super) const PRIV_CE_UPGRADED: &str = "__bo_ce_upgraded__";
 pub(super) const PRIV_CE_DEF: &str = "__bo_ce_def__";
 const PRIV_PEND_PROMISE: &str = "__bo_ce_pend_promise__";
 const PRIV_PEND_RESOLVE: &str = "__bo_ce_pend_resolve__";

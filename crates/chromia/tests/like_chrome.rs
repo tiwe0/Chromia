@@ -141,6 +141,10 @@ like_chrome! {
         // The content of a template has no document of its own.
         "innerHTML, detached node moved into a template",
     ];
+    element_constructors on PAGE, different: [
+        // Hear of it at once, and in Chrome as a microtask.
+        "elements in a declared tree that is emptied",
+    ];
     scripts_in_markup on include_str!("chrome/scripts_in_markup.html"), different: [
         "image by innerHTML", // `onload` and `onerror` in markup
     ];

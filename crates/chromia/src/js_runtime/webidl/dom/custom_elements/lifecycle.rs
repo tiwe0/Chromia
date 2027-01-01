@@ -1,28 +1,20 @@
-//! The constructor of `HTMLElement` for custom elements
-//! ([`construct_html_element`]), and what custom elements hear: that they are
-//! defined now, came into the page or left it, or that an attribute changed.
+//! What custom elements hear: that they are defined now, came into the page or
+//! left it, or that an attribute changed.
 
+use super::construct::upgrade;
 use super::reactions::{self, Reaction, enqueue, with_reactions};
 use super::{
-    PRIV_CE_DEF, PRIV_CE_UPGRADED, PRIV_CER_BY_CTOR, PRIV_CER_BY_NAME, PRIV_DEF_ADOPTED,
-    PRIV_DEF_ATTR_CHANGED, PRIV_DEF_CONNECTED, PRIV_DEF_CTOR, PRIV_DEF_DISCONNECTED,
-    PRIV_DEF_MOVED, PRIV_DEF_NAME, PRIV_DEF_OBSERVED, PRIV_DEF_PROTO, PRIV_DEF_STACK, get_map,
+    PRIV_CE_DEF, PRIV_CER_BY_NAME, PRIV_DEF_ADOPTED, PRIV_DEF_ATTR_CHANGED, PRIV_DEF_CONNECTED,
+    PRIV_DEF_DISCONNECTED, PRIV_DEF_MOVED, PRIV_DEF_OBSERVED, get_map,
     get_or_create_window_registry,
 };
 use crate::dom::NodeId;
 use crate::dom::node::QualName;
-use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, set_private, throw_dom_exception, throw_type_error, v8_str, was_ended,
-};
-use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, attrs_of, collect_custom_elements, is_in_active_document, with_dom, with_dom_mut,
-};
+use crate::js_runtime::webidl::builder::{get_private, v8_str, was_ended};
+use crate::js_runtime::webidl::dom::arena_ops::{collect_custom_elements, with_dom};
 use crate::js_runtime::webidl::dom::markup::Language;
-use crate::js_runtime::webidl::dom::wrapper::{
-    DomNodeState, cache_wrapper, get_cached_wrapper, try_node_id, wrap_node,
-};
+use crate::js_runtime::webidl::dom::wrapper::{get_cached_wrapper, try_node_id, wrap_node};
 use crate::js_runtime::webidl::events::dispatch::report_listener_exception;
-use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
 fn call_lifecycle_fn(
@@ -47,7 +39,11 @@ fn call_lifecycle_fn(
     }
 }
 
-fn has_callback(scope: &mut v8::PinScope, def: v8::Local<v8::Object>, slot: &str) -> bool {
+pub(super) fn has_callback(
+    scope: &mut v8::PinScope,
+    def: v8::Local<v8::Object>,
+    slot: &str,
+) -> bool {
     get_private(scope, def, slot).is_some_and(|callback| callback.is_function())
 }
 
@@ -56,13 +52,10 @@ fn definition_of<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     el: v8::Local<v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    if !get_private(scope, el, PRIV_CE_UPGRADED)?.is_true() {
-        return None;
-    }
     v8::Local::<v8::Object>::try_from(get_private(scope, el, PRIV_CE_DEF)?).ok()
 }
 
-fn observed_includes(
+pub(super) fn observed_includes(
     scope: &mut v8::PinScope,
     def: v8::Local<v8::Object>,
     attr_name: &str,
@@ -84,243 +77,36 @@ fn observed_includes(
     false
 }
 
-/// Make an element what its definition says.
-fn upgrade(
-    scope: &mut v8::PinScope,
-    el: v8::Local<v8::Object>,
-    node_id: u32,
-    def: v8::Local<v8::Object>,
-) {
-    if get_private(scope, el, PRIV_CE_UPGRADED).is_some_and(|v| v.is_true()) {
-        return;
-    }
-    let Some(ctor_val) = get_private(scope, def, PRIV_DEF_CTOR) else {
-        return;
-    };
-    let Ok(ctor) = v8::Local::<v8::Function>::try_from(ctor_val) else {
-        return;
-    };
-    let Some(proto_val) = get_private(scope, def, PRIV_DEF_PROTO) else {
-        return;
-    };
-    let Some(stack_val) = get_private(scope, def, PRIV_DEF_STACK) else {
-        return;
-    };
-    let Ok(stack) = v8::Local::<v8::Array>::try_from(stack_val) else {
-        return;
-    };
-
-    // It hears of what it is now, and not of what its constructor changes.
-    let (attrs, is_connected) = with_dom(scope, |dom| {
-        let attrs = attrs_of(dom, node_id).to_vec();
-        (attrs, is_in_active_document(dom, node_id))
-    })
-    .unwrap_or_default();
-
-    // Push `el` onto this definition's per-definition construction stack,
-    // saving the prior prototype so any failed upgrade restores it cleanly.
-    let prev_proto = el.get_prototype(scope);
-    let prev_len = stack.length();
-    stack.set_index(scope, prev_len, el.into());
-    let _ = el.set_prototype(scope, proto_val);
-
-    let constructed_ok = {
-        v8::tc_scope!(let tc, scope);
-        let res = ctor.new_instance(tc, &[]);
-        if !was_ended(tc)
-            && let Some(error) = tc.exception()
-        {
-            report_listener_exception(tc, error);
-        }
-        !tc.has_caught() && res.is_some_and(|r| r.strict_equals(el.into()))
-    };
-
-    // Always pop construction stack entry even if the user constructor threw.
-    if let Some(lk) = v8_str(scope, "length") {
-        let len_v = v8::Integer::new_from_unsigned(scope, prev_len);
-        let _ = stack.set(scope, lk.into(), len_v.into());
-    }
-
-    if !constructed_ok {
-        if let Some(pp) = prev_proto {
-            let _ = el.set_prototype(scope, pp);
-        }
-        return;
-    }
-
-    let t = v8::Boolean::new(scope, true);
-    set_private(scope, el, PRIV_CE_UPGRADED, t.into());
-    set_private(scope, el, PRIV_CE_DEF, def.into());
-
-    let mut reactions = Vec::new();
-    if has_callback(scope, def, PRIV_DEF_ATTR_CHANGED) {
-        for attr in attrs {
-            if observed_includes(scope, def, &attr.name.local) {
-                reactions.push(Reaction::AttributeChanged {
-                    name: attr.name,
-                    old: None,
-                    new: Some(attr.value),
-                });
-            }
-        }
-    }
-    if is_connected {
-        reactions.push(Reaction::Connected);
-    }
-    reactions::enqueue_first(scope, node_id, reactions);
-}
-
-/// Native `HTMLElement` constructor implementing the WHATWG HTML §4.13.2
-/// custom element construction stack (supports both `createElement` upgrades
-/// AND direct `new MyCustomElement()` / `super()`).
-pub(crate) fn construct_html_element<'s>(
+/// What the page defines as `tag`.
+pub(super) fn definition_named<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    if !args.is_construct_call() {
-        throw_type_error(
-            scope,
-            "Failed to construct 'HTMLElement': Please use the 'new' operator, this DOM object constructor cannot be called as a function.",
-        );
-        return;
+    tag: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if !reactions::are_possible(scope) || !tag.contains('-') {
+        return None;
     }
-    let new_target = args.new_target();
-    let Ok(new_target_obj) = v8::Local::<v8::Object>::try_from(new_target) else {
-        throw_type_error(
-            scope,
-            "Failed to construct 'HTMLElement': Illegal constructor",
-        );
-        return;
-    };
-    let html_ctor = WebIdlStore::get_template(scope, InterfaceId::HtmlElement)
-        .and_then(|t| t.get_function(scope));
-    if html_ctor.is_some_and(|c| new_target.strict_equals(c.into())) {
-        throw_type_error(
-            scope,
-            "Failed to construct 'HTMLElement': Illegal constructor",
-        );
-        return;
-    }
-
-    let Some(reg) = get_or_create_window_registry(scope) else {
-        throw_type_error(
-            scope,
-            "Failed to construct 'HTMLElement': Illegal constructor",
-        );
-        return;
-    };
-    let Some(by_ctor) = get_map(scope, reg, PRIV_CER_BY_CTOR) else {
-        throw_type_error(
-            scope,
-            "Failed to construct 'HTMLElement': Illegal constructor",
-        );
-        return;
-    };
-    let Some(def) = by_ctor
-        .get(scope, new_target)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        throw_type_error(
-            scope,
-            "Failed to construct 'HTMLElement': Illegal constructor",
-        );
-        return;
-    };
-
-    let target_proto = get_prop(scope, new_target_obj, "prototype")
-        .filter(|v| v.is_object())
-        .or_else(|| get_private(scope, def, PRIV_DEF_PROTO));
-
-    let Some(stack) = get_private(scope, def, PRIV_DEF_STACK)
-        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-    else {
-        return;
-    };
-    let stack_len = stack.length();
-    if stack_len == 0 {
-        let Some(name_v) = get_private(scope, def, PRIV_DEF_NAME) else {
-            return;
-        };
-        let tag_name = name_v.to_rust_string_lossy(scope);
-        let Some(node_id) = with_dom_mut(scope, |dom| {
-            dom.create_element(QualName::with_ns(HTML_NS, &tag_name), Vec::new())
-                .to_raw()
-        }) else {
-            return;
-        };
-        let Some(el) =
-            WebIdlStore::new_instance(scope, InterfaceId::HtmlElement, DomNodeState { node_id })
-        else {
-            return;
-        };
-        if let Some(proto) = target_proto {
-            let _ = el.set_prototype(scope, proto);
-        }
-        cache_wrapper(scope, node_id, el);
-        let t = v8::Boolean::new(scope, true);
-        set_private(scope, el, PRIV_CE_UPGRADED, t.into());
-        set_private(scope, el, PRIV_CE_DEF, def.into());
-        rv.set(el.into());
-        return;
-    }
-
-    let Some(top) = stack.get_index(scope, stack_len - 1) else {
-        return;
-    };
-    if top.is_false() {
-        throw_dom_exception(
-            scope,
-            "Failed to construct 'HTMLElement': Already constructed.",
-            "InvalidStateError",
-        );
-        return;
-    }
-    let Ok(el) = v8::Local::<v8::Object>::try_from(top) else {
-        return;
-    };
-    let marker = v8::Boolean::new(scope, false);
-    stack.set_index(scope, stack_len - 1, marker.into());
-    if let Some(proto) = target_proto {
-        let _ = el.set_prototype(scope, proto);
-    }
-    rv.set(el.into());
+    let registry = get_or_create_window_registry(scope)?;
+    let by_name = get_map(scope, registry, PRIV_CER_BY_NAME)?;
+    let tag = v8_str(scope, tag)?;
+    v8::Local::<v8::Object>::try_from(by_name.get(scope, tag.into())?).ok()
 }
 
-/// Upgrade a single DOM element if its lowercase tag is defined in the current
-/// realm's `window.customElements` registry.
-pub(crate) fn upgrade_element(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) {
-    if !reactions::are_possible(scope)
-        || get_private(scope, el, PRIV_CE_UPGRADED).is_some_and(|v| v.is_true())
-    {
-        return;
-    }
+/// Upgrade the element if the page defines its tag.
+fn upgrade_element(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) {
     let Some(node_id) = try_node_id(scope, el.into()) else {
         return;
     };
-    let Some(tag_lower) = with_dom(scope, |dom| {
-        dom.get(NodeId::from_raw(node_id))?
-            .as_element()
-            .map(|e| e.name.local.to_ascii_lowercase())
-    })
-    .flatten() else {
-        return;
-    };
-    if !tag_lower.contains('-') {
+    if !reactions::are_possible(scope) {
         return;
     }
-    let Some(reg) = get_or_create_window_registry(scope) else {
-        return;
-    };
-    let Some(by_name) = get_map(scope, reg, PRIV_CER_BY_NAME) else {
-        return;
-    };
-    let Some(key) = v8_str(scope, &tag_lower) else {
-        return;
-    };
-    if let Some(def) = by_name
-        .get(scope, key.into())
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+    let tag = with_dom(scope, |dom| {
+        let element = dom.get(NodeId::from_raw(node_id))?.as_element()?;
+        element
+            .can_be_upgraded()
+            .then(|| element.name.local.clone())
+    });
+    if let Some(tag) = tag.flatten()
+        && let Some(def) = definition_named(scope, &tag)
     {
         let def = v8::Global::new(scope, def);
         enqueue(scope, el, Reaction::Upgrade(def));
@@ -472,11 +258,10 @@ pub(super) fn upgrade_subtree(
     let candidates: Vec<(u32, String)> = with_dom(scope, |dom| {
         dom.shadow_including(NodeId::from_raw(root_id))
             .filter_map(|node| {
-                let name = &node.as_element()?.name;
-                let is_wanted = name.is_html()
-                    && name.local.contains('-')
-                    && only_tag.is_none_or(|tag| name.local == tag);
-                is_wanted.then(|| (node.id.to_raw(), name.local.to_string()))
+                let element = node.as_element().filter(|el| el.can_be_upgraded())?;
+                let tag = element.name.local.as_str();
+                let is_wanted = only_tag.is_none_or(|only| tag == only);
+                is_wanted.then(|| (node.id.to_raw(), tag.to_string()))
             })
             .collect()
     })
