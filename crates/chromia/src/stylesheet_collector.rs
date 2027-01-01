@@ -25,6 +25,8 @@ pub struct ResourceHints {
     pub script_preloads: Vec<(String, Option<String>)>,
     /// `<link rel="preload" as="style" href="...">` `(href, optional_nonce)` pairs.
     pub style_preloads: Vec<(String, Option<String>)>,
+    /// The `nonce` of each external stylesheet, in document order.
+    pub stylesheet_nonces: Vec<Option<String>>,
 }
 
 impl ResourceHints {
@@ -113,7 +115,8 @@ fn collect_resources(
                     && !href_raw.trim().is_empty()
                 {
                     let href = absolute(href_raw);
-                    if rel_raw.to_ascii_lowercase().contains("stylesheet") {
+                    let is_stylesheet = rel_raw.to_ascii_lowercase().contains("stylesheet");
+                    if is_stylesheet {
                         entries.push(StylesheetEntry::External(href.clone()));
                     }
                     if let Some(ref mut h) = hints {
@@ -121,6 +124,9 @@ fn collect_resources(
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(ToString::to_string);
+                        if is_stylesheet {
+                            h.stylesheet_nonces.push(nonce.clone());
+                        }
                         let mut has_preconnect = false;
                         let mut has_modulepreload = false;
                         let mut has_preload = false;

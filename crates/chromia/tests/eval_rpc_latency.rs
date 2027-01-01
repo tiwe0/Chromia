@@ -10,6 +10,24 @@ use chromia::host::{CreateInstanceRequest, CreateTabRequest, InstanceManager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+/// Longer than any of these tests: the page has a request in flight all the time.
+const SLOW: Duration = Duration::from_secs(30);
+
+/// How often each call is measured.
+const TRIES: usize = 5;
+
+/// The time of the fastest of [`TRIES`] calls. A busy machine slows some of them down, a sleep
+/// in the way of an answer all of them.
+async fn fastest(mut call: impl AsyncFnMut()) -> Duration {
+    let mut shortest = Duration::MAX;
+    for _ in 0..TRIES {
+        let started = Instant::now();
+        call().await;
+        shortest = shortest.min(started.elapsed());
+    }
+    shortest
+}
+
 async fn spawn_slow_fetch_server() -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -28,7 +46,7 @@ async fn spawn_slow_fetch_server() -> (String, tokio::task::JoinHandle<()>) {
                     .and_then(|l| l.split_whitespace().nth(1))
                     .unwrap_or("/");
                 let (ct, body) = if path.starts_with("/slow") {
-                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    tokio::time::sleep(SLOW).await;
                     ("application/json", r#"{"slow":true}"#)
                 } else {
                     (
@@ -76,7 +94,7 @@ async fn evaluate_and_evaluate_json_skip_50ms_sleep_with_inflight_slow_fetch_and
 
     handle.navigate(&format!("{base}/page"), 2).await.unwrap();
 
-    // Start a 450 ms background fetch so `run_event_loop()` stays `Pending`.
+    // Start a slow background fetch so `run_event_loop()` stays `Pending`.
     let started = handle
         .evaluate("window.__slowDone = false; fetch('/slow').then(() => { window.__slowDone = true; }); 'started'")
         .await
@@ -92,36 +110,39 @@ async fn evaluate_and_evaluate_json_skip_50ms_sleep_with_inflight_slow_fetch_and
         d.remove();
         return { h };
     })()"#;
-    let t1 = Instant::now();
-    let v1 = handle.evaluate_json(probe_js).await.unwrap();
-    let d1 = t1.elapsed();
-    assert_eq!(v1["h"].as_f64(), Some(1.0));
+    let d1 = fastest(async || {
+        let v1 = handle.evaluate_json(probe_js).await.unwrap();
+        assert_eq!(v1["h"].as_f64(), Some(1.0));
+    })
+    .await;
     assert!(
         d1 < Duration::from_millis(20),
         "evaluate_json with inflight fetch must return < 20ms, took {d1:?}"
     );
 
     // 2. `evaluate_json_with_options` with explicit timeout (exercises V8DeadlineWatcher + flush).
-    let t2 = Instant::now();
-    let v2 = handle
-        .evaluate_json_with_options(probe_js, false, Some(Duration::from_secs(5)))
-        .await
-        .unwrap();
-    let d2 = t2.elapsed();
-    assert_eq!(v2["h"].as_f64(), Some(1.0));
+    let d2 = fastest(async || {
+        let v2 = handle
+            .evaluate_json_with_options(probe_js, false, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        assert_eq!(v2["h"].as_f64(), Some(1.0));
+    })
+    .await;
     assert!(
         d2 < Duration::from_millis(20),
         "evaluate_json_with_options(timeout=5s) must return < 20ms, took {d2:?}"
     );
 
     // 3. `evaluate` with microtask must flush `Promise.resolve().then(...)` and return < 20 ms.
-    let t3 = Instant::now();
-    let v3 = handle
-        .evaluate("Promise.resolve().then(() => { window.__micro = 42; }); 'queued'")
-        .await
-        .unwrap();
-    let d3 = t3.elapsed();
-    assert_eq!(v3, "queued");
+    let d3 = fastest(async || {
+        let v3 = handle
+            .evaluate("Promise.resolve().then(() => { window.__micro = 42; }); 'queued'")
+            .await
+            .unwrap();
+        assert_eq!(v3, "queued");
+    })
+    .await;
     assert!(
         d3 < Duration::from_millis(20),
         "evaluate with inflight fetch must return < 20ms, took {d3:?}"
@@ -134,19 +155,21 @@ async fn evaluate_and_evaluate_json_skip_50ms_sleep_with_inflight_slow_fetch_and
 
     // 4. Five consecutive `evaluate_json_with_options` calls must stay well under 50 ms total
     // (old code: 5 x (50ms pump + 20ms watcher) ~= 350ms!).
-    let t_batch = Instant::now();
-    for i in 0..5 {
-        let out = handle
-            .evaluate_json_with_options(
-                &format!("({{ i: {i}, slow: window.__slowDone }})"),
-                false,
-                Some(Duration::from_secs(5)),
-            )
-            .await
-            .unwrap();
-        assert_eq!(out["i"], serde_json::json!(i));
-    }
-    let d_batch = t_batch.elapsed();
+    let d_batch = fastest(async || {
+        for i in 0..5 {
+            let out = handle
+                .evaluate_json_with_options(
+                    &format!("({{ i: {i}, slow: window.__slowDone }})"),
+                    false,
+                    Some(Duration::from_secs(5)),
+                )
+                .await
+                .unwrap();
+            assert_eq!(out["i"], serde_json::json!(i));
+            assert_eq!(out["slow"], false, "the request must still be in flight");
+        }
+    })
+    .await;
     assert!(
         d_batch < Duration::from_millis(50),
         "5 consecutive evaluate_json_with_options calls must take < 50ms total, took {d_batch:?}"
@@ -193,21 +216,24 @@ async fn cross_tab_broadcast_channel_and_storage_event_deliver_with_inflight_slo
         .unwrap();
 
     // Send BroadcastChannel + localStorage update from tab-2 — must return < 20ms.
-    let t_send = Instant::now();
-    handle
-        .tab_evaluate(
-            &tab2.tab_id,
-            "window.__ch.postMessage('ping-xtab'); localStorage.setItem('k', 'v1'); 'sent'",
-        )
-        .await
-        .unwrap();
-    let d_send = t_send.elapsed();
+    let d_send = fastest(async || {
+        handle
+            .tab_evaluate(
+                &tab2.tab_id,
+                "window.__ch.postMessage('ping-xtab'); localStorage.setItem('k', 'v1'); 'sent'",
+            )
+            .await
+            .unwrap();
+    })
+    .await;
     assert!(
         d_send < Duration::from_millis(20),
         "cross-tab broadcast evaluate must return < 20ms, took {d_send:?}"
     );
 
     // Poll tab-1 briefly to observe BOTH BroadcastChannel (incl. its microtask) and StorageEvent.
+    // Every message arrives; storing the same value again is no change.
+    let all_messages = ["ping-xtab"; TRIES].join(",");
     let mut got = serde_json::Value::Null;
     for _ in 0..25 {
         got = handle
@@ -217,12 +243,12 @@ async fn cross_tab_broadcast_channel_and_storage_event_deliver_with_inflight_slo
             )
             .await
             .unwrap();
-        if got["bc"] == "ping-xtab" && got["micro"] == "ping-xtab" && got["st"] == "k=v1" {
+        if got["bc"] == all_messages && got["micro"] == "ping-xtab" && got["st"] == "k=v1" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert_eq!(got["bc"], "ping-xtab");
+    assert_eq!(got["bc"], all_messages);
     assert_eq!(got["micro"], "ping-xtab");
     assert_eq!(got["st"], "k=v1");
 

@@ -1238,17 +1238,31 @@ impl Page {
         let debug_nav = std::env::var("CHROMIA_DEBUG_NAV").is_ok();
 
         tracing::debug!(url = %url, "navigate initial fetch");
-        let resp = {
+        let stream_enforce_csp =
+            profile.enforce_csp && std::env::var("CHROMIA_CSP_BYPASS").is_err();
+        let stream_fetch_cap = nav_budget
+            .map(|b| b.min(Duration::from_secs(5)))
+            .unwrap_or(Duration::from_secs(5));
+        let (resp, streaming_preloads) = {
             let mut _p_fetch = crate::perf_profile::PhaseGuard::start("initial_html_fetch");
-            let r = crate::page_persistence::run_with_optional_budget(
+            let pair = crate::page_persistence::run_with_optional_budget(
                 nav_started_at,
                 nav_budget,
                 "initial fetch",
-                client.get_follow(url, 10),
+                Box::pin(crate::net::streaming_html::get_follow_with_live_preload(
+                    &client,
+                    url,
+                    10,
+                    &profile,
+                    stream_enforce_csp,
+                    stream_fetch_cap,
+                )),
             )
             .await?;
-            _p_fetch.set_detail_with(|| format!("status={} bytes={}", r.status, r.body.len()));
-            r
+            _p_fetch.set_detail_with(|| {
+                format!("status={} bytes={}", pair.0.status, pair.0.body.len())
+            });
+            pair
         };
 
         if debug_nav && (resp.status == 498 || resp.status == 403 || resp.status == 429) {
@@ -1297,6 +1311,7 @@ impl Page {
             initial_state,
             nav_budget,
             nav_started_at,
+            streaming_preloads,
         ))
         .await?;
 
@@ -1348,6 +1363,7 @@ impl Page {
             None,
             None,
             std::time::Instant::now(),
+            None,
         )
         .await?
         .into_page()
@@ -1654,6 +1670,7 @@ impl Page {
             &stylesheet_entries,
             &scripts_meta,
             None,
+            None,
         );
         let (fetched_css, fetched_scripts) = futures_util::future::join(
             futures_util::future::join_all(css_futures),
@@ -1774,6 +1791,7 @@ impl Page {
         initial_state: Option<crate::profile_store::PersistedState>,
         explicit_nav_budget: Option<Duration>,
         nav_started_at: std::time::Instant,
+        mut streaming_preloads: Option<crate::net::streaming_html::LiveHtmlPreloader>,
     ) -> Result<crate::tab_context::NavigateTabOutcome, deno_core::error::AnyError> {
         use crate::tab_context::NavigateTabOutcome;
         macro_rules! bail_with_page {
@@ -2017,6 +2035,7 @@ impl Page {
                 idb_for_iter,
                 origin_carry.snapshot_origins(),
                 budget.explicit_ref(),
+                streaming_preloads.take(),
             ))
             .await?;
 
@@ -3026,6 +3045,7 @@ impl Page {
             None,
             crate::profile_store::PersistedState::default(),
             None,
+            None,
         )
         .await
     }
@@ -3047,6 +3067,7 @@ impl Page {
         indexed_db: Option<serde_json::Value>,
         persisted_origins: crate::profile_store::PersistedState,
         explicit_budget: Option<&crate::page_persistence::NavBudget>,
+        streaming_preloads: Option<crate::net::streaming_html::LiveHtmlPreloader>,
     ) -> Result<Self, deno_core::error::AnyError> {
         let bp_trace = std::env::var("CHROMIA_BUILD_PROFILE").is_ok();
         let bp_t0 = std::time::Instant::now();
@@ -3077,216 +3098,23 @@ impl Page {
         };
         mark!("find_scripts + find_stylesheets");
 
-        // Fetch ALL external stylesheets in parallel
-        let mut inline_css = Vec::new();
-        let css_futures: Vec<_> = stylesheet_entries
-            .iter()
-            .filter_map(|entry| match entry {
-                stylesheet_collector::StylesheetEntry::Inline(css) => {
-                    inline_css.push(css.clone());
-                    None
-                }
-                stylesheet_collector::StylesheetEntry::External(href) => {
-                    let full_url = Self::resolve_url(url, href)?;
-                    let client = client.clone();
-                    Some(async move {
-                        match client.get_as(&full_url, ResourceType::Stylesheet).await {
-                            Ok(resp) if resp.ok() => {
-                                let text = resp.text();
-                                if !text.trim_start().starts_with("<!") {
-                                    Some((text, resp.timings.clone()))
-                                } else {
-                                    None
-                                }
-                            }
-                            _ => {
-                                tracing::warn!(url = %full_url, "Failed to fetch stylesheet");
-                                None
-                            }
-                        }
-                    })
-                }
-            })
-            .collect();
-
-        // Decode inline `data:` scripts directly and pre-fetch HTTP(S) external
-        // scripts in parallel (executed later in document order).
-        let mut prefetched = std::collections::HashMap::new();
-        let script_futures: Vec<_> = scripts
-            .iter()
-            .enumerate()
-            .filter_map(|(i, script)| {
-                if script.is_nomodule {
-                    return None;
-                }
-                let src = script.src.as_ref()?;
-                if script_runner::handle_data_script_prefetch(
-                    i,
-                    src,
-                    script.nonce.as_deref(),
-                    &mut prefetched,
-                    true,
-                ) {
-                    return None;
-                }
-                let full_url = Self::resolve_url(url, src)?;
-                // CSP `script-src-elem` enforcement. Parser-inserted scripts
-                // (everything `find_scripts` produces from the initial HTML
-                // parse) need a matching nonce to load under
-                // `'strict-dynamic'`. Without this gate, chromia
-                // would fetch a `/akam/13/<hash>` bootstrap that real
-                // Chrome blocks under CSP — a fidelity divergence.
-                if let Ok(parsed_url) = url::Url::parse(&full_url)
-                    && let Err(violated) = crate::js_runtime::extensions::fetch_ext::check_csp(
-                        crate::net::csp::Directive::ScriptSrcElem,
-                        &parsed_url,
-                        script.nonce.as_deref(),
-                        true, // parser_inserted: came from HTML parse
-                    ) {
-                        tracing::debug!(url = %full_url, directive = %violated, "[csp] refused script");
-                        return None;
-                    }
-                let client = client.clone();
-                let profile = profile.clone();
-                Some(async move {
-                    // Script fetches inherit parent doc's
-                    // regional accept-language (see lib.rs::get_with_headers).
-                    let mut hdrs = crate::net::headers::nav_headers_for_url(&profile, url, false);
-                    hdrs.push(("referer".to_string(), url.to_string()));
-                    hdrs.push(("accept".to_string(), "*/*".to_string()));
-                    hdrs.push(("sec-fetch-dest".to_string(), "script".to_string()));
-                    hdrs.push(("sec-fetch-mode".to_string(), "no-cors".to_string()));
-                    hdrs.push(("sec-fetch-site".to_string(), "cross-site".to_string()));
-
-                    // Instrumentation: trace the i.js
-                    // external-script fetch to get hard evidence of
-                    // whether the bundle even loads + its size. Env-gated,
-                    // default off ⇒ zero behavioral/perf/log change.
-                    let dd_trace = full_url.contains("captcha-delivery.com")
-                        && std::env::var("CHROMIA_CHALLENGE_TRACE").is_ok();
-                    // Trace EVERY external-script fetch when
-                    // CHROMIA_SECCPT_TRACE is set, so we can see whether
-                    // the obfuscated `/Wjv3…` sec-cpt bundle is actually
-                    // fetched + its size/status. Env-gated, default off ⇒
-                    // zero impact.
-                    let sc_trace = std::env::var("CHROMIA_SECCPT_TRACE").is_ok();
-                    match client.get_follow_with_headers(&full_url, &hdrs, 5).await {
-                        Ok(resp) if resp.ok() => {
-                            let text = resp.text();
-                            if dd_trace {
-                                eprintln!(
-                                    "[challenge-trace] i.js fetch OK {} status={} bytes={}",
-                                    full_url,
-                                    resp.status,
-                                    text.len()
-                                );
-                            }
-                            if sc_trace {
-                                eprintln!(
-                                    "[seccpt-trace] script fetch OK {} status={} bytes={}",
-                                    full_url,
-                                    resp.status,
-                                    text.len()
-                                );
-                            }
-                            if full_url.contains("qauth") || full_url.contains("ips.js") || full_url.contains("antibot") {
-                                let safe_name = full_url.replace("/", "_").replace(":", "_").replace("?", "_");
-                                let _ = std::fs::write(format!("oxide_dump/{}", safe_name), &text);
-                            }
-                            if text.trim_start().starts_with("<!")
-                                || text.trim_start().starts_with("<html")
-                            {
-                                tracing::debug!(script_index = i, url = %full_url, "Script fetch returned HTML, skipping");
-                                None
-                            } else {
-                                Some((i, text, resp.timings.clone()))
-                            }
-                        }
-                        Ok(resp) => {
-                            if dd_trace {
-                                eprintln!(
-                                    "[challenge-trace] i.js fetch NON-OK {} status={}",
-                                    full_url, resp.status
-                                );
-                            }
-                            if sc_trace {
-                                eprintln!(
-                                    "[seccpt-trace] script fetch NON-OK {} status={}",
-                                    full_url, resp.status
-                                );
-                            }
-                            tracing::warn!(script_index = i, url = %full_url, status = resp.status, "Script fetch returned non-OK status");
-                            None
-                        }
-                        Err(e) => {
-                            if dd_trace {
-                                eprintln!(
-                                    "[challenge-trace] i.js fetch ERR {} err={:?}",
-                                    full_url, e
-                                );
-                            }
-                            tracing::warn!(script_index = i, url = %full_url, error = ?e, "Script fetch failed");
-                            None
-                        }
-                    }
-                })
-            })
-            .collect();
-
-        // Overlap `<link rel="preconnect|modulepreload|preload">` hints with
-        // CSS & external script downloads (non-blocking, CSP-checked, bounded).
-        crate::page_build_helpers::spawn_resource_hint_prefetches(
-            client,
-            profile,
-            url,
-            &resource_hints,
-            &stylesheet_entries,
-            &scripts,
-            explicit_budget,
-        );
-
-        // Await all fetches in parallel (strictly bounded when explicit budget is set)
-        let mut _p_subres = crate::perf_profile::PhaseGuard::start("build_subresource_fetch");
-        let (fetched_css_results, fetched_scripts_results) =
-            Box::pin(crate::page_persistence::join_subresources_with_budget(
+        let (stylesheets, prefetched, all_timings) =
+            crate::page_build_helpers::fetch_build_subresources(
+                url,
+                profile,
+                client,
+                &stylesheet_entries,
+                &scripts,
+                &resource_hints,
                 explicit_budget,
-                css_futures,
-                script_futures,
-            ))
-            .await?;
-        _p_subres.set_detail_with(|| {
-            crate::page_build_helpers::format_subresource_profile_detail(
-                &fetched_css_results,
-                &fetched_scripts_results,
+                streaming_preloads,
             )
-        });
-        drop(_p_subres);
+            .await?;
         mark!("subresource fetch join (css + scripts)");
 
         if let Some(b) = explicit_budget {
             b.check_explicit_timeout("after subresource fetch")?;
         }
-
-        let mut all_timings = Vec::new();
-
-        // Build stylesheet list: inline first, then fetched external
-        let mut stylesheets = inline_css;
-        for (css, timings) in fetched_css_results.into_iter().flatten() {
-            stylesheets.push(css);
-            all_timings.push(timings);
-        }
-
-        // Merge fetched HTTP(S) scripts alongside already-decoded data: scripts
-        for (i, text, timings) in fetched_scripts_results.into_iter().flatten() {
-            prefetched.insert(i, text);
-            all_timings.push(timings);
-        }
-        crate::page_build_helpers::seed_prefetched_module_scripts(
-            client,
-            url,
-            &scripts,
-            &prefetched,
-        );
 
         let mut event_loop = {
             let mut _p_rt = crate::perf_profile::PhaseGuard::start("build_runtime_new");

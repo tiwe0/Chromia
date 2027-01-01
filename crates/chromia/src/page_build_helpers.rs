@@ -32,64 +32,49 @@ pub(crate) fn enter_challenge_mode(event_loop: &mut BrowserEventLoop) {
 
 /// Log known anti-bot vendor response markers for post-run observability.
 pub(crate) fn log_challenge_response_markers(resp: &crate::net::Response) {
-    if let Some(waf) = resp.headers.get("x-amzn-waf-action") {
-        tracing::debug!(waf = %waf, url = %resp.url, "[challenge-detect] aws-waf");
+    let h = &resp.headers;
+    for (hdr, tag) in [
+        ("x-amzn-waf-action", "[challenge-detect] aws-waf"),
+        ("cf-mitigated", "[challenge-detect] managed-mitigated"),
+        ("x-iinfo", "[challenge-detect] edge-vendor-a"),
+        ("x-perimeterx-id", "[challenge-detect] behavior-vendor"),
+        ("x-sucuri-id", "[challenge-detect] edge-vendor-b"),
+        ("x-akamai-transformed", "[challenge-detect] sensor-edge"),
+        ("x-armor-shield-zone", "[challenge-detect] edge-vendor-c"),
+    ] {
+        if let Some(v) = h.get(hdr) {
+            tracing::debug!(value = %v, url = %resp.url, "{tag}");
+        }
     }
-    if resp.headers.contains_key("x-datadome") {
+    if h.contains_key("x-datadome") {
         tracing::debug!(url = %resp.url, "[challenge-detect] interstitial-vendor");
     }
-    if resp.headers.contains_key("x-wbaas-token") {
+    if h.contains_key("x-wbaas-token") {
         tracing::debug!(url = %resp.url, "[challenge-detect] token-vendor");
     }
-    if let Some(v) = resp.headers.get("cf-mitigated") {
-        tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] managed-mitigated");
-    }
-    if let Some(v) = resp.headers.get("cf-ray")
+    if let Some(v) = h.get("cf-ray")
         && matches!(resp.status, 403 | 429 | 498 | 503)
     {
         tracing::debug!(cf_ray = %v, status = resp.status, url = %resp.url, "[challenge-detect] managed");
     }
-    if let Some(v) = resp.headers.get("x-iinfo") {
-        tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] edge-vendor-a");
-    }
-    if resp
-        .headers
-        .get("x-cdn")
+    if h.get("x-cdn")
         .is_some_and(|v| v.to_ascii_lowercase().contains("imperva"))
     {
         tracing::debug!(url = %resp.url, "[challenge-detect] edge-vendor-a-cdn");
     }
-    if let Some(v) = resp.headers.get("x-perimeterx-id") {
-        tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] behavior-vendor");
-    }
-    if let Some(v) = resp.headers.get("x-sucuri-id") {
-        tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] edge-vendor-b");
-    }
-    if let Some(v) = resp.headers.get("x-akamai-transformed") {
-        tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] sensor-edge");
-    }
-    if resp
-        .headers
-        .iter()
-        .any(|(k, _)| k.to_ascii_lowercase().starts_with("x-kpsdk"))
+    if h.keys()
+        .any(|k| k.to_ascii_lowercase().starts_with("x-kpsdk"))
     {
         tracing::debug!(url = %resp.url, "[challenge-detect] script-vendor (x-kpsdk-*)");
     }
-    if let Some(v) = resp.headers.get("x-armor-shield-zone") {
-        tracing::debug!(value = %v, url = %resp.url, "[challenge-detect] edge-vendor-c");
-    }
-    if resp
-        .headers
-        .get("server")
+    if h.get("server")
         .is_some_and(|v| v.to_ascii_lowercase().contains("cloudflare"))
-        && !resp.headers.contains_key("cf-mitigated")
-        && !resp.headers.contains_key("cf-ray")
+        && !h.contains_key("cf-mitigated")
+        && !h.contains_key("cf-ray")
     {
         tracing::debug!(url = %resp.url, "[challenge-detect] managed-edge");
     }
-    if resp
-        .headers
-        .get("via")
+    if h.get("via")
         .is_some_and(|v| v.to_ascii_lowercase().contains("varnish"))
     {
         tracing::debug!(url = %resp.url, "[challenge-detect] cdn-edge (via: varnish)");
@@ -137,15 +122,21 @@ pub(crate) fn spawn_resource_hint_prefetches(
     stylesheets: &[StylesheetEntry],
     scripts: &[ScriptInfo],
     explicit_budget: Option<&NavBudget>,
+    already_dispatched: Option<&HashSet<String>>,
 ) {
     if hints.is_empty() || explicit_budget.is_some_and(|b| b.is_exhausted()) {
         return;
     }
 
-    let mut active_urls: HashSet<String> = HashSet::new();
+    let mut active_urls: HashSet<String> = already_dispatched.cloned().unwrap_or_default();
     let mut active_origins: HashSet<(String, u16)> = HashSet::new();
     if let Some(doc_origin) = origin_key(doc_url) {
         active_origins.insert(doc_origin);
+    }
+    for u in &active_urls {
+        if let Some(orig) = origin_key(u) {
+            active_origins.insert(orig);
+        }
     }
 
     for entry in stylesheets {
@@ -435,6 +426,176 @@ pub(crate) fn install_navigation_csp(
         crate::js_runtime::extensions::fetch_ext::clear_csp_policy();
     }
     count
+}
+
+/// Fetch external stylesheets and classic/module scripts for initial page build,
+/// coalescing any in-flight handles already dispatched by
+/// [`crate::net::streaming_html::LiveHtmlPreloader`] during `initial_html_fetch`
+/// so each subresource hits the wire at most once.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "cohesive subresource fetch helper extracted from legacy page.rs"
+)]
+pub(crate) async fn fetch_build_subresources(
+    url: &str,
+    profile: &StealthProfile,
+    client: &HttpClient,
+    stylesheet_entries: &[StylesheetEntry],
+    scripts: &[ScriptInfo],
+    resource_hints: &ResourceHints,
+    explicit_budget: Option<&NavBudget>,
+    mut streaming_preloads: Option<crate::net::streaming_html::LiveHtmlPreloader>,
+) -> Result<
+    (
+        Vec<String>,
+        HashMap<usize, String>,
+        Vec<crate::net::TimingStats>,
+    ),
+    deno_core::error::AnyError,
+> {
+    let mut stylesheet_nonces = resource_hints.stylesheet_nonces.iter();
+    let mut inline_css = Vec::new();
+    let css_futures: Vec<_> = stylesheet_entries
+        .iter()
+        .filter_map(|entry| match entry {
+            StylesheetEntry::Inline(css) => {
+                inline_css.push(css.clone());
+                None
+            }
+            StylesheetEntry::External(href) => {
+                let nonce = stylesheet_nonces.next().and_then(Option::as_deref);
+                let full_url = crate::script_runner::resolve_http_url(url, href)?;
+                let preloaded = streaming_preloads
+                    .as_mut()
+                    .and_then(|p| p.take_stylesheet(&full_url));
+                if preloaded.is_none()
+                    && !crate::net::streaming_html::csp_allows_subresource(
+                        crate::net::csp::Directive::StyleSrcElem,
+                        &full_url,
+                        nonce,
+                    )
+                {
+                    return None;
+                }
+                let client = client.clone();
+                Some(async move {
+                    if let Some(handle) = preloaded {
+                        return handle.await.ok().flatten();
+                    }
+                    match client.get_as(&full_url, ResourceType::Stylesheet).await {
+                        Ok(resp) if resp.ok() => {
+                            let text = resp.text();
+                            (!text.trim_start().starts_with("<!")).then_some((text, resp.timings))
+                        }
+                        _ => {
+                            tracing::warn!(url = %full_url, "Failed to fetch stylesheet");
+                            None
+                        }
+                    }
+                })
+            }
+        })
+        .collect();
+
+    let mut prefetched = HashMap::new();
+    let script_futures: Vec<_> = scripts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, script)| {
+            if script.is_nomodule {
+                return None;
+            }
+            let src = script.src.as_ref()?;
+            if crate::script_runner::handle_data_script_prefetch(
+                i,
+                src,
+                script.nonce.as_deref(),
+                &mut prefetched,
+                true,
+            ) {
+                return None;
+            }
+            let full_url = crate::script_runner::resolve_http_url(url, src)?;
+            if !crate::net::streaming_html::csp_allows_subresource(
+                crate::net::csp::Directive::ScriptSrcElem,
+                &full_url,
+                script.nonce.as_deref(),
+            ) {
+                return None;
+            }
+            let preloaded = streaming_preloads
+                .as_mut()
+                .and_then(|p| p.take_script(&full_url));
+            let (client, profile, doc_url) = (client.clone(), profile.clone(), url.to_string());
+            Some(async move {
+                if let Some(handle) = preloaded {
+                    return handle.await.ok().flatten().map(|(t, tm)| (i, t, tm));
+                }
+                let mut hdrs = crate::net::headers::nav_headers_for_url(&profile, &doc_url, false);
+                hdrs.extend([
+                    ("referer".to_string(), doc_url),
+                    ("accept".to_string(), "*/*".to_string()),
+                    ("sec-fetch-dest".to_string(), "script".to_string()),
+                    ("sec-fetch-mode".to_string(), "no-cors".to_string()),
+                    ("sec-fetch-site".to_string(), "cross-site".to_string()),
+                ]);
+                match client.get_follow_with_headers(&full_url, &hdrs, 5).await {
+                    Ok(resp) if resp.ok() => {
+                        let text = resp.text();
+                        let t = text.trim_start();
+                        (!t.starts_with("<!") && !t.starts_with("<html")).then_some((
+                            i,
+                            text,
+                            resp.timings,
+                        ))
+                    }
+                    _ => None,
+                }
+            })
+        })
+        .collect();
+
+    if let Some(p) = streaming_preloads.as_mut() {
+        p.disarm_drop_abort();
+    }
+    let already = streaming_preloads
+        .as_ref()
+        .map(crate::net::streaming_html::LiveHtmlPreloader::dispatched_urls);
+    spawn_resource_hint_prefetches(
+        client,
+        profile,
+        url,
+        resource_hints,
+        stylesheet_entries,
+        scripts,
+        explicit_budget,
+        already,
+    );
+
+    let mut _p_subres = crate::perf_profile::PhaseGuard::start("build_subresource_fetch");
+    let (fetched_css_results, fetched_scripts_results) =
+        Box::pin(crate::page_persistence::join_subresources_with_budget(
+            explicit_budget,
+            css_futures,
+            script_futures,
+        ))
+        .await?;
+    _p_subres.set_detail_with(|| {
+        format_subresource_profile_detail(&fetched_css_results, &fetched_scripts_results)
+    });
+    drop(_p_subres);
+
+    let (mut all_timings, mut stylesheets) = (Vec::new(), inline_css);
+    for (css, timings) in fetched_css_results.into_iter().flatten() {
+        stylesheets.push(css);
+        all_timings.push(timings);
+    }
+    for (i, text, timings) in fetched_scripts_results.into_iter().flatten() {
+        prefetched.insert(i, text);
+        all_timings.push(timings);
+    }
+    seed_prefetched_module_scripts(client, url, scripts, &prefetched);
+    Ok((stylesheets, prefetched, all_timings))
 }
 
 /// Format subresource fetch telemetry summary for `CHROMIA_PROFILE`.

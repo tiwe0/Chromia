@@ -31,6 +31,7 @@ pub mod pool;
 pub mod proxy;
 pub mod quic;
 mod session;
+pub mod streaming_html;
 pub mod subresource_cache;
 pub mod tcp;
 pub mod tls;
@@ -366,6 +367,11 @@ impl HttpClient {
         self.alt_svc_cache.clone()
     }
 
+    /// Borrow this client's profile-scoped TLS session ticket cache.
+    pub fn tls_sessions(&self) -> Arc<tls::session_cache::TlsSessionCache> {
+        self.pool.tls_sessions()
+    }
+
     /// Borrow the active proxy configuration for this client, if any.
     pub fn proxy_config(&self) -> Option<&proxy::ProxyConfig> {
         self.proxy.as_ref().map(|p| &p.config)
@@ -415,44 +421,24 @@ impl HttpClient {
 
     /// Create a new client with the given stealth profile.
     pub fn new(profile: &StealthProfile) -> Result<Self, NetError> {
-        let connector = tls::chrome_connector(profile)?;
-
-        // Create QUIC client for HTTP/3 (non-fatal if it fails)
+        let proxy = proxy::ProxyConfig::resolve_with_bypass_or_log(profile.proxy.as_deref());
+        let pool = ConnectionPool::new();
+        let connector = build_pool_connector(profile, &pool, proxy.as_ref())?;
         let quic_client = quic::QuicClient::new().ok();
-
-        // Optionally load a persisted cookie jar so per-origin trust
-        // accumulates across runs. Set CHROMIA_COOKIE_JAR to the desired
-        // file path. Without this env var, behavior is the same as before
-        // (fresh in-memory jar each run).
-        let initial_jar = if let Ok(path) = std::env::var("CHROMIA_COOKIE_JAR") {
-            let p = std::path::PathBuf::from(&path);
-            match CookieJar::load_from_file(&p) {
-                Ok(jar) => {
-                    tracing::debug!(path = %path, "[cookies] loaded persisted jar");
-                    jar
-                }
-                Err(e) => {
-                    tracing::warn!(path = %path, error = %e, "[cookies] failed to load (starting fresh)");
-                    CookieJar::new()
-                }
-            }
-        } else {
-            CookieJar::new()
-        };
+        let initial_jar = load_env_cookie_jar();
 
         Ok(Self {
             tls_connector: Arc::new(connector),
             profile: profile.clone(),
             cookies: Arc::new(Mutex::new(initial_jar)),
-            pool: ConnectionPool::new(),
+            pool,
             quic_pool: QuicPool::default(),
             dns_cache: tcp::DnsCache::new(),
             quic_client,
             alt_svc_cache: AltSvcCache::new(),
             accept_ch_origins: Arc::new(Mutex::new(HashSet::new())),
             h1_only_hosts: Arc::new(Mutex::new(HashSet::new())),
-            // Resolve proxy: CHROMIA_PROXY > profile.proxy > ambient HTTP(S)_PROXY > OS proxy.
-            proxy: proxy::ProxyConfig::resolve_with_bypass_or_log(profile.proxy.as_deref()),
+            proxy,
             isolated: false,
             meter: Arc::new(BandwidthMeter::new()),
             interceptor: None,
@@ -497,7 +483,8 @@ impl HttpClient {
         profile: &StealthProfile,
         proxy: Option<proxy::ResolvedProxy>,
     ) -> Result<Self, NetError> {
-        let connector = tls::chrome_connector(profile)?;
+        let pool = ConnectionPool::new();
+        let connector = build_pool_connector(profile, &pool, proxy.as_ref())?;
         let quic_client = if proxy.is_some() {
             None
         } else {
@@ -508,7 +495,7 @@ impl HttpClient {
             tls_connector: Arc::new(connector),
             profile: profile.clone(),
             cookies: Arc::new(Mutex::new(CookieJar::new())),
-            pool: ConnectionPool::new(),
+            pool,
             quic_pool: QuicPool::default(),
             dns_cache: tcp::DnsCache::new(),
             quic_client,
@@ -584,22 +571,24 @@ impl HttpClient {
         dns: tcp::DnsCache,
         alt_svc: AltSvcCache,
     ) -> Result<Self, NetError> {
-        let connector = tls::chrome_connector(profile)?;
+        let proxy =
+            proxy::ProxyConfig::resolve_with_bypass(profile.proxy.as_deref()).unwrap_or_default();
+        let pool = ConnectionPool::new();
+        let connector = build_pool_connector(profile, &pool, proxy.as_ref())?;
         let quic_client = quic::QuicClient::new().ok();
 
         Ok(Self {
             tls_connector: Arc::new(connector),
             profile: profile.clone(),
             cookies,
-            pool: ConnectionPool::new(),
+            pool,
             quic_pool: QuicPool::default(),
             dns_cache: dns,
             quic_client,
             alt_svc_cache: alt_svc,
             accept_ch_origins: accept_ch,
             h1_only_hosts: Arc::new(Mutex::new(HashSet::new())),
-            proxy: proxy::ProxyConfig::resolve_with_bypass(profile.proxy.as_deref())
-                .unwrap_or_default(),
+            proxy,
             isolated: false,
             meter: Arc::new(BandwidthMeter::new()),
             interceptor: None,
@@ -611,7 +600,8 @@ impl HttpClient {
 
     /// Clone this client's session state (cookies, Accept-CH origins, DNS
     /// cache, Alt-Svc cache, profile, proxy configuration, and isolation flag)
-    /// with a brand-new connection pool and `h1_only_hosts` cache.
+    /// with a brand-new connection pool (including a fresh per-pool TLS session
+    /// ticket cache) and `h1_only_hosts` cache.
     ///
     /// Used by synchronous fetch paths (sync `<script src>` and sync XHR) that
     /// drive requests on a helper Tokio runtime without deadlocking on pooled
@@ -619,7 +609,8 @@ impl HttpClient {
     /// isolation (never re-reading `CHROMIA_PROXY`, and keeping QUIC
     /// disabled whenever a proxy is active).
     pub fn clone_with_fresh_pool(&self) -> Result<Self, NetError> {
-        let connector = tls::chrome_connector(&self.profile)?;
+        let pool = ConnectionPool::new();
+        let connector = build_pool_connector(&self.profile, &pool, self.proxy.as_ref())?;
         let quic_client = if self.proxy.is_some() {
             None
         } else {
@@ -630,7 +621,7 @@ impl HttpClient {
             tls_connector: Arc::new(connector),
             profile: self.profile.clone(),
             cookies: self.cookies.clone(),
-            pool: ConnectionPool::new(),
+            pool,
             quic_pool: QuicPool::default(),
             dns_cache: self.dns_cache.clone(),
             quic_client,
@@ -797,7 +788,8 @@ impl HttpClient {
         let tcp_stream = self.connect_tcp(host, port).await?;
 
         let tls_stream =
-            tls::connect_tls(&self.tls_connector, &self.profile, host, tcp_stream).await?;
+            tls::connect_tls_for_target(&self.tls_connector, &self.profile, host, port, tcp_stream)
+                .await?;
 
         // Check ALPN
         let alpn = tls::negotiated_alpn(&tls_stream);
@@ -1353,40 +1345,7 @@ impl HttpClient {
         body: Vec<u8>,
         url: &str,
     ) -> Result<Response, NetError> {
-        let status = parts.status.as_u16();
-        let status_text = parts.status.canonical_reason().unwrap_or("").to_string();
-
-        // Split Set-Cookie out of the regular header map so multi-value
-        // Set-Cookie headers aren't collapsed (HashMap would overwrite).
-        let mut resp_headers = HashMap::new();
-        let mut set_cookies = Vec::new();
-        for (key, value) in &parts.headers {
-            if let Ok(v) = value.to_str() {
-                if key.as_str().eq_ignore_ascii_case("set-cookie") {
-                    set_cookies.push(v.to_string());
-                } else {
-                    intercept_hooks::insert_response_header(&mut resp_headers, key.as_str(), v);
-                }
-            }
-        }
-
-        // Decompress body
-        let encoding = resp_headers
-            .get("content-encoding")
-            .map(|s| s.as_str())
-            .unwrap_or("");
-        let decompressed = compression::decompress(&body, encoding)?;
-
-        Ok(Response {
-            status,
-            status_text,
-            headers: resp_headers,
-            set_cookies,
-            body: decompressed,
-            url: url.to_string(),
-            accept_ch_upgrade: false,
-            timings: TimingStats::default(),
-        })
+        streaming_html::build_response_from_parts(parts, body, url)
     }
 
     /// Build a Response from an HTTP/1.1 raw response.
@@ -1395,32 +1354,33 @@ impl HttpClient {
         raw: h1_client::RawResponse,
         url: &str,
     ) -> Result<Response, NetError> {
-        let mut resp_headers = HashMap::new();
-        let mut set_cookies = Vec::new();
-        for (name, value) in &raw.headers {
-            if name.eq_ignore_ascii_case("set-cookie") {
-                set_cookies.push(value.clone());
-            } else {
-                intercept_hooks::insert_response_header(&mut resp_headers, name, value);
-            }
+        streaming_html::build_response_from_raw(raw, url)
+    }
+}
+
+fn build_pool_connector(
+    profile: &StealthProfile,
+    pool: &ConnectionPool,
+    proxy: Option<&proxy::ResolvedProxy>,
+) -> Result<SslConnector, NetError> {
+    let proxy_sig = tls::session_cache::proxy_signature(proxy.map(|p| &p.config));
+    tls::chrome_connector_with_session_cache(profile, Some(pool.tls_sessions()), Some(proxy_sig))
+}
+
+fn load_env_cookie_jar() -> CookieJar {
+    let Ok(path) = std::env::var("CHROMIA_COOKIE_JAR") else {
+        return CookieJar::new();
+    };
+    let p = std::path::PathBuf::from(&path);
+    match CookieJar::load_from_file(&p) {
+        Ok(jar) => {
+            tracing::debug!(path = %path, "[cookies] loaded persisted jar");
+            jar
         }
-
-        let encoding = resp_headers
-            .get("content-encoding")
-            .map(|s| s.as_str())
-            .unwrap_or("");
-        let decompressed = compression::decompress(&raw.body, encoding)?;
-
-        Ok(Response {
-            status: raw.status,
-            status_text: raw.status_text,
-            headers: resp_headers,
-            set_cookies,
-            body: decompressed,
-            url: url.to_string(),
-            accept_ch_upgrade: false,
-            timings: TimingStats::default(),
-        })
+        Err(e) => {
+            tracing::warn!(path = %path, error = %e, "[cookies] failed to load (starting fresh)");
+            CookieJar::new()
+        }
     }
 }
 

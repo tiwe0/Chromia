@@ -273,39 +273,10 @@ fn connectors_share_one_root_store() {
 /// A server for one connection with a new certificate for `localhost` that
 /// nobody has signed. Returns its address and the certificate.
 async fn self_signed_server() -> (std::net::SocketAddr, X509) {
-    use boring2::asn1::Asn1Time;
-    use boring2::ec::{EcGroup, EcKey};
-    use boring2::hash::MessageDigest;
-    use boring2::nid::Nid;
-    use boring2::pkey::PKey;
     use boring2::ssl::SslAcceptor;
-    use boring2::x509::extension::SubjectAlternativeName;
-    use boring2::x509::{X509Builder, X509NameBuilder};
     use tokio::net::TcpListener;
 
-    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
-    let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
-    let mut name = X509NameBuilder::new().unwrap();
-    name.append_entry_by_text("CN", "localhost").unwrap();
-    let name = name.build();
-
-    let mut cert = X509Builder::new().unwrap();
-    cert.set_version(2).unwrap();
-    cert.set_subject_name(&name).unwrap();
-    cert.set_issuer_name(&name).unwrap();
-    cert.set_pubkey(&key).unwrap();
-    cert.set_not_before(&Asn1Time::days_from_now(0).unwrap())
-        .unwrap();
-    cert.set_not_after(&Asn1Time::days_from_now(1).unwrap())
-        .unwrap();
-    let san = SubjectAlternativeName::new()
-        .dns("localhost")
-        .build(&cert.x509v3_context(None, None))
-        .unwrap();
-    cert.append_extension(san).unwrap();
-    cert.sign(&key, MessageDigest::sha256()).unwrap();
-    let cert = cert.build();
-
+    let (cert, key) = generate_loopback_cert_and_key();
     let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls()).unwrap();
     acceptor.set_private_key(&key).unwrap();
     acceptor.set_certificate(&cert).unwrap();
@@ -367,4 +338,239 @@ async fn public_sites_are_verified() {
         let handshake = connect_tls(&connector, &profile, host, tcp).await;
         assert_eq!(handshake.is_ok(), accepted, "{host}: {:?}", handshake.err());
     }
+}
+
+/// Generate a self-signed loopback ECDSA P-256 certificate valid for `"localhost"`
+/// plus its private key, using only `boring2` (zero extra test crates).
+fn generate_loopback_cert_and_key() -> (
+    boring2::x509::X509,
+    boring2::pkey::PKey<boring2::pkey::Private>,
+) {
+    use boring2::asn1::Asn1Time;
+    use boring2::bn::{BigNum, MsbOption};
+    use boring2::ec::{EcGroup, EcKey};
+    use boring2::hash::MessageDigest;
+    use boring2::nid::Nid;
+    use boring2::pkey::PKey;
+    use boring2::x509::extension::{
+        BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName, SubjectKeyIdentifier,
+    };
+    use boring2::x509::{X509, X509Name};
+
+    let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).expect("P-256 group");
+    let ec_key = EcKey::generate(&group).expect("generate P-256 key");
+    let pkey = PKey::from_ec_key(ec_key).expect("pkey from ec");
+
+    let mut name = X509Name::builder().expect("name builder");
+    name.append_entry_by_nid(Nid::COMMONNAME, "localhost")
+        .expect("CN");
+    let name = name.build();
+
+    let mut builder = X509::builder().expect("x509 builder");
+    builder.set_version(2).expect("v3");
+    builder.set_subject_name(&name).expect("subject");
+    builder.set_issuer_name(&name).expect("issuer");
+    builder
+        .set_not_before(&Asn1Time::from_unix(1_600_000_000).expect("not_before"))
+        .expect("set_not_before");
+    builder
+        .set_not_after(&Asn1Time::days_from_now(365).expect("not_after"))
+        .expect("set_not_after");
+    builder.set_pubkey(&pkey).expect("pubkey");
+
+    let mut serial = BigNum::new().expect("bignum");
+    serial
+        .rand(128, MsbOption::MAYBE_ZERO, false)
+        .expect("serial");
+    builder
+        .set_serial_number(&serial.to_asn1_integer().expect("asn1"))
+        .expect("set_serial");
+
+    builder
+        .append_extension(BasicConstraints::new().critical().ca().build().expect("bc"))
+        .expect("append bc");
+    builder
+        .append_extension(
+            KeyUsage::new()
+                .digital_signature()
+                .key_cert_sign()
+                .build()
+                .expect("ku"),
+        )
+        .expect("append ku");
+    builder
+        .append_extension(ExtendedKeyUsage::new().server_auth().build().expect("eku"))
+        .expect("append eku");
+    let ski = SubjectKeyIdentifier::new()
+        .build(&builder.x509v3_context(None, None))
+        .expect("ski");
+    builder.append_extension(ski).expect("append ski");
+    let san = SubjectAlternativeName::new()
+        .dns("localhost")
+        .build(&builder.x509v3_context(None, None))
+        .expect("san");
+    builder.append_extension(san).expect("append san");
+    builder.sign(&pkey, MessageDigest::sha256()).expect("sign");
+
+    (builder.build(), pkey)
+}
+
+/// A connector with a ticket cache that trusts only `ca`.
+fn connector_trusting(
+    ca: X509,
+    profile: &crate::stealth::StealthProfile,
+    cache: &Arc<TlsSessionCache>,
+) -> SslConnector {
+    let mut roots = X509StoreBuilder::new().expect("store");
+    roots.add_cert(ca).expect("add ca");
+    connector_with_roots(profile, Some(Arc::clone(cache)), None, roots.build()).expect("connector")
+}
+
+/// Real loopback BoringSSL TLS 1.3 session ticket resumption test:
+/// - Proves `ssl.session_reused() == true` on the 2nd connection using our
+///   actual `chrome_connector_with_session_cache` + `connect_tls_for_target`
+/// - Proves TLS 1.3 single-use pop (draining to 1 ticket resumes once and
+///   leaves 0 tickets for a simultaneous follow-up)
+/// - Proves strict profile isolation (second connector/cache never resumes)
+/// - Proves Safari iOS `NO_TICKET` skips ticket caching & resumption
+#[tokio::test]
+async fn loopback_tls13_session_resumption_isolation_single_use_and_safari_no_ticket() {
+    use boring2::ssl::{SslAcceptor, SslMethod, SslSessionCacheMode, SslVersion};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let (cert, pkey) = generate_loopback_cert_and_key();
+    let mut acceptor_builder =
+        SslAcceptor::mozilla_intermediate_v5(SslMethod::tls_server()).expect("acceptor builder");
+    acceptor_builder
+        .set_min_proto_version(Some(SslVersion::TLS1_3))
+        .expect("min tls1.3");
+    acceptor_builder.set_certificate(&cert).expect("set cert");
+    acceptor_builder.set_private_key(&pkey).expect("set key");
+    acceptor_builder
+        .set_session_id_context(b"chromia-tls13-loopback")
+        .expect("sid ctx");
+    acceptor_builder.set_session_cache_mode(SslSessionCacheMode::SERVER);
+    let acceptor = Arc::new(acceptor_builder.build());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server_acceptor = Arc::clone(&acceptor);
+    let server_task = tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let acc = Arc::clone(&server_acceptor);
+            tokio::spawn(async move {
+                if let Ok(mut tls_stream) = tokio_boring2::accept(&acc, tcp).await {
+                    let _ = tls_stream.write_all(b"OK").await;
+                    let _ = tls_stream.flush().await;
+                    let _ = tls_stream.shutdown().await;
+                }
+            });
+        }
+    });
+
+    let chrome = crate::stealth::presets::chrome_160_macos();
+    let cache_a = Arc::new(TlsSessionCache::default());
+    let conn_a = connector_trusting(cert.clone(), &chrome, &cache_a);
+
+    // 1. Cold handshake on profile A -> full handshake, receives TLS 1.3 NewSessionTicket.
+    let tcp1 = TcpStream::connect(addr).await.expect("tcp1");
+    let mut s1 = connect_tls_for_target(&conn_a, &chrome, "localhost", addr.port(), tcp1)
+        .await
+        .expect("tls1");
+    assert!(
+        !s1.ssl().session_reused(),
+        "first connection must be a full handshake"
+    );
+    let mut buf = [0u8; 2];
+    s1.read_exact(&mut buf).await.expect("read s1");
+    assert_eq!(&buf, b"OK");
+    // Drain to EOF so any trailing post-handshake NewSessionTicket records are processed.
+    let mut tail = Vec::new();
+    let _ = s1.read_to_end(&mut tail).await;
+    assert!(
+        cache_a.stats().tickets >= 1,
+        "profile A cache must capture at least one TLS 1.3 NewSessionTicket"
+    );
+
+    // 2. Second handshake on profile A -> resumes via PSK (`session_reused() == true`).
+    let tcp2 = TcpStream::connect(addr).await.expect("tcp2");
+    let mut s2 = connect_tls_for_target(&conn_a, &chrome, "localhost", addr.port(), tcp2)
+        .await
+        .expect("tls2");
+    assert!(
+        s2.ssl().session_reused(),
+        "second connection on same profile/cache must resume TLS 1.3 session"
+    );
+    s2.read_exact(&mut buf).await.expect("read s2");
+    let _ = s2.read_to_end(&mut tail).await;
+
+    // 3. Single-use pop (RFC 8446 §4.6.1): leave exactly 1 ticket in cache A,
+    //    open two connections back-to-back BEFORE reading tickets from the first;
+    //    only the first pops & resumes, the second never replays the same ticket.
+    let key_a = TlsSessionKey::new("localhost", addr.port(), ALPN_SIG_H2_H1, "direct", &chrome);
+    while cache_a.stats().tickets > 1 {
+        let _ = cache_a.take_ticket(&key_a);
+    }
+    assert_eq!(cache_a.stats().tickets, 1);
+    let tcp3 = TcpStream::connect(addr).await.expect("tcp3");
+    let s3 = connect_tls_for_target(&conn_a, &chrome, "localhost", addr.port(), tcp3)
+        .await
+        .expect("tls3");
+    assert!(
+        s3.ssl().session_reused(),
+        "popped single ticket must resume"
+    );
+    assert_eq!(
+        cache_a.stats().tickets,
+        0,
+        "ticket must be popped immediately on use (no replay)"
+    );
+    let tcp4 = TcpStream::connect(addr).await.expect("tcp4");
+    let s4 = connect_tls_for_target(&conn_a, &chrome, "localhost", addr.port(), tcp4)
+        .await
+        .expect("tls4");
+    assert!(
+        !s4.ssl().session_reused(),
+        "concurrent follow-up must NOT replay the already-popped ticket"
+    );
+    drop((s3, s4));
+
+    // 4. Profile isolation: second independent connector/cache connecting to the
+    //    same server MUST NOT see profile A's tickets.
+    let cache_b = Arc::new(TlsSessionCache::default());
+    let conn_b = connector_trusting(cert.clone(), &chrome, &cache_b);
+    let tcp_b = TcpStream::connect(addr).await.expect("tcp_b");
+    let s_b = connect_tls_for_target(&conn_b, &chrome, "localhost", addr.port(), tcp_b)
+        .await
+        .expect("tls_b");
+    assert!(
+        !s_b.ssl().session_reused(),
+        "isolated profile B must never share profile A's TLS tickets"
+    );
+
+    // 5. Safari iOS (`NO_TICKET`): must neither store tickets nor resume.
+    let safari = crate::stealth::presets::iphone_15_pro_safari_18();
+    let cache_safari = Arc::new(TlsSessionCache::default());
+    let conn_safari = connector_trusting(cert, &safari, &cache_safari);
+    for attempt in 0..2 {
+        let tcp_s = TcpStream::connect(addr).await.expect("tcp_s");
+        let mut s_s =
+            connect_tls_for_target(&conn_safari, &safari, "localhost", addr.port(), tcp_s)
+                .await
+                .expect("tls_s");
+        assert!(
+            !s_s.ssl().session_reused(),
+            "Safari iOS (NO_TICKET) must not resume on attempt {attempt}"
+        );
+        s_s.read_exact(&mut buf).await.expect("read safari");
+        let _ = s_s.read_to_end(&mut tail).await;
+    }
+    assert_eq!(
+        cache_safari.stats().tickets,
+        0,
+        "Safari iOS connector must not populate TlsSessionCache"
+    );
+
+    server_task.abort();
 }

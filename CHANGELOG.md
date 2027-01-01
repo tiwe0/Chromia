@@ -11,6 +11,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Compiled scripts are kept**: pages of a session start from the code that V8 compiled for an earlier one. All sessions share it once three of them have brought the script.
 - **Idle pages give back memory** after two seconds and take no CPU time. Workers sleep until a message arrives, all timers of a page wait in one clock, and one thread watches the deadlines of all pages.
 - **Pages are ready sooner**: requests that hang, polling timers and endless animations no longer hold up a navigation for 16 s, and waits end when the condition is met instead of at the next poll.
+- **Fewer round trips**: scripts and style sheets are requested while the HTML is still arriving, and a session resumes its TLS connections with the tickets that it got from a server.
+- **Faster queries**: a page that asks often for ids, classes, tags or simple selectors gets an index of its document.
 
 ### Security
 - Pages could write to the standard output of `chromia-mcp`, and so send answers in the name of the server.

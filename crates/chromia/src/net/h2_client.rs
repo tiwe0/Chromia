@@ -242,6 +242,36 @@ pub async fn send_get(
     send_method(sender, http::Method::GET, uri, host, headers, None).await
 }
 
+/// Incremental event emitted by [`send_get_streaming`].
+pub enum H2StreamEvent<'a> {
+    Headers(&'a http::response::Parts),
+    Chunk(&'a [u8]),
+}
+
+/// Send a GET request over an HTTP/2 connection and deliver response headers
+/// plus raw DATA frame chunks incrementally as they arrive.
+pub async fn send_get_streaming<F>(
+    sender: &mut SendRequest<Bytes>,
+    uri: &str,
+    host: &str,
+    headers: &[(String, String)],
+    mut on_event: F,
+) -> Result<(http::response::Parts, Vec<u8>), NetError>
+where
+    F: FnMut(H2StreamEvent<'_>),
+{
+    send_method_streaming(
+        sender,
+        http::Method::GET,
+        uri,
+        host,
+        headers,
+        None,
+        &mut on_event,
+    )
+    .await
+}
+
 /// Send a POST request over an HTTP/2 connection.
 pub async fn send_post(
     sender: &mut SendRequest<Bytes>,
@@ -258,10 +288,29 @@ pub async fn send_method(
     sender: &mut SendRequest<Bytes>,
     method: http::Method,
     uri: &str,
-    _host: &str,
+    host: &str,
     headers: &[(String, String)],
     body: Option<&[u8]>,
 ) -> Result<(http::response::Parts, Vec<u8>), NetError> {
+    send_method_streaming(sender, method, uri, host, headers, body, &mut |_| {}).await
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal streaming H2 transport passes headers/body alongside zero-alloc streaming callback"
+)]
+async fn send_method_streaming<F>(
+    sender: &mut SendRequest<Bytes>,
+    method: http::Method,
+    uri: &str,
+    _host: &str,
+    headers: &[(String, String)],
+    body: Option<&[u8]>,
+    on_event: &mut F,
+) -> Result<(http::response::Parts, Vec<u8>), NetError>
+where
+    F: FnMut(H2StreamEvent<'_>),
+{
     let mut ready_sender = sender
         .clone()
         .ready()
@@ -302,6 +351,7 @@ pub async fn send_method(
         .map_err(|e| NetError::Http(format!("HTTP/2 response error: {e}")))?;
 
     let (parts, mut resp_body) = response.into_parts();
+    on_event(H2StreamEvent::Headers(&parts));
     if is_head {
         return Ok((parts, Vec::new()));
     }
@@ -310,7 +360,10 @@ pub async fn send_method(
     while let Some(chunk) = resp_body.data().await {
         let chunk = chunk.map_err(|e| NetError::Http(format!("body read error: {e}")))?;
         let _ = resp_body.flow_control().release_capacity(chunk.len());
-        data.extend_from_slice(&chunk);
+        if !chunk.is_empty() {
+            on_event(H2StreamEvent::Chunk(&chunk));
+            data.extend_from_slice(&chunk);
+        }
     }
 
     Ok((parts, data))
