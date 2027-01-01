@@ -17,6 +17,7 @@ mod uncaught;
 pub mod utils;
 pub mod webidl;
 
+use crate::v8_deadline::RunningScripts;
 use crate::{dom::Dom, stealth::StealthProfile};
 use deno_core::{JsRuntime, v8};
 use extensions::nav_ext::NavSignal;
@@ -47,6 +48,13 @@ impl Drop for BrowserJsRuntime {
         webidl::dispose_isolate_weak_slots(self.inner.v8_isolate());
         runtime::unregister_thread_isolate(self.isolate_seq);
     }
+}
+
+/// Scripts of a runtime may run while this exists: its isolate is the current
+/// one, and if nobody has set a deadline for them, they have a limit.
+struct Entered {
+    _scripts: RunningScripts,
+    _isolate: IsolateEnterGuard,
 }
 
 /// RAII guard that enters a V8 isolate on creation and exits it on drop,
@@ -86,6 +94,13 @@ impl Drop for IsolateEnterGuard {
 }
 
 impl BrowserJsRuntime {
+    fn enter(&mut self) -> Entered {
+        Entered {
+            _scripts: self.heap.start_scripts(),
+            _isolate: IsolateEnterGuard::enter(self.inner.v8_isolate()),
+        }
+    }
+
     /// Create a new runtime with the given DOM (no stealth profile).
     pub fn new(dom: Dom) -> Self {
         Self::with_options(dom, BrowserRuntimeOptions::default())
@@ -178,7 +193,7 @@ impl BrowserJsRuntime {
         // `ContextScope::new` panic ("… do not belong to the same Isolate").
         // Re-enter this runtime's own isolate for the duration of the call so
         // the scope/context we build always match the thread-current isolate.
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         deno_core::v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         let mut script_origin = None;
         if let Some(n) = name {
@@ -239,7 +254,7 @@ impl BrowserJsRuntime {
     pub(crate) async fn run_what_is_due(&mut self) -> Result<(), deno_core::error::AnyError> {
         let options = deno_core::PollEventLoopOptions::default();
         let turn = std::future::poll_fn(|cx| {
-            let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+            let _entered = self.enter();
             let turn = self.inner.poll_event_loop(cx, options);
             std::task::Poll::Ready(match turn {
                 std::task::Poll::Ready(result) => result,
@@ -313,7 +328,7 @@ impl BrowserJsRuntime {
     /// marks/measures/observers) for warm page reuse.
     pub fn reset_webidl_for_reuse(&mut self) {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         webidl::reset_for_reuse(scope);
     }
@@ -322,7 +337,7 @@ impl BrowserJsRuntime {
     /// document (retiring `src/js/humanize.js`).
     pub fn install_humanize(&mut self) {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         crate::stealth::humanize::install(scope);
     }
@@ -332,7 +347,7 @@ impl BrowserJsRuntime {
     /// re-installation (which would clobber page-authored polyfills/wrappers).
     pub fn run_stealth_cleanup(&mut self) {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         webidl::stealth_cleanup::purge_internal_globals(scope);
     }
@@ -341,7 +356,7 @@ impl BrowserJsRuntime {
     /// reset baseline purely in Rust/`v8::Private`.
     pub fn mark_globals_baseline(&mut self) {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         webidl::stealth_cleanup::mark_globals_baseline(scope);
     }
@@ -360,7 +375,7 @@ impl BrowserJsRuntime {
     /// bridge on `globalThis`.
     pub fn set_current_script_node(&mut self, node_id: Option<u32>) {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         let val: v8::Local<v8::Value> =
             match node_id.and_then(|id| webidl::dom::wrapper::wrap_node(scope, id)) {
@@ -375,7 +390,7 @@ impl BrowserJsRuntime {
     /// (`readystatechange` + `load`) purely in Rust.
     pub fn fire_document_lifecycle_events(&mut self) {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         fire_document_lifecycle_in_scope(scope);
     }
@@ -385,7 +400,7 @@ impl BrowserJsRuntime {
     /// purely in Rust/V8 (zero `_chromia` JS global).
     pub fn schedule_document_lifecycle_events(&mut self) {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         if let Some(cb) = v8::Function::builder(doc_lifecycle_macrotask_cb)
             .length(0)
@@ -399,7 +414,7 @@ impl BrowserJsRuntime {
     /// Sample one Gaussian RAF cadence delay (ms) natively in Rust.
     pub fn sample_raf_jitter_ms(&mut self) -> f64 {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         webidl::timers::sample_raf_jitter_ms(scope)
     }
@@ -409,7 +424,7 @@ impl BrowserJsRuntime {
     pub fn drain_and_dispatch_csp_violations(&mut self) -> Vec<internal_state::CspViolationEntry> {
         {
             let __ctx = self.inner.main_context();
-            let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+            let _entered = self.enter();
             v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
             webidl::fetch_fn::drain_csp_violations_native(scope);
         }
@@ -419,7 +434,7 @@ impl BrowserJsRuntime {
     /// Sample one behavioral RNG draw `[0.0, 1.0)` natively in Rust.
     pub fn sample_behavior_random(&mut self) -> f64 {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         webidl::stealth_cleanup::sample_behavior_random(scope)
     }
@@ -442,7 +457,7 @@ impl BrowserJsRuntime {
             return 0;
         }
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         webidl::drain_cross_tab_events(scope)
     }
@@ -461,7 +476,7 @@ impl BrowserJsRuntime {
         // mappings from the previous document can never alias new arena NodeIds.
         {
             let __ctx = self.inner.main_context();
-            let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+            let _entered = self.enter();
             v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
             webidl::dom::reset_for_reuse(scope);
         }
@@ -554,7 +569,7 @@ impl BrowserJsRuntime {
     /// crate-internal callers (e.g. `page_eval`) need zero `unsafe`.
     pub(crate) fn with_scope<R>(&mut self, f: impl FnOnce(&mut v8::PinScope<'_, '_>) -> R) -> R {
         let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+        let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
         f(scope)
     }

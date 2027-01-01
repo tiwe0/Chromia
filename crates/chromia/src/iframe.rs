@@ -56,12 +56,13 @@ pub struct ChildIframe {
 impl ChildIframe {
     /// Create a child iframe from srcdoc HTML, reusing the parent's `client`
     /// so its isolated CookieJar and proxy configuration are preserved on the
-    /// thread-local `FETCH_CLIENT`.
+    /// thread-local `FETCH_CLIENT`. Its scripts may take `limit` together.
     pub async fn from_srcdoc(
         node_id: NodeId,
         html: &str,
         profile: &crate::stealth::StealthProfile,
         client: &crate::net::HttpClient,
+        limit: Duration,
     ) -> Result<Self, deno_core::error::AnyError> {
         let mut dom = crate::html_parser::parse_html(html);
         let scripts = crate::script_runner::find_scripts(&mut dom, "about:srcdoc");
@@ -79,6 +80,7 @@ impl ChildIframe {
             },
         )?;
         let mut event_loop = BrowserEventLoop::new(runtime);
+        let guard = event_loop.guard(limit);
 
         // Execute scripts in the child's own V8 context. W2.7 — Chrome
         // reports `about:srcdoc` for srcdoc iframe stack frames.
@@ -95,6 +97,7 @@ impl ChildIframe {
         }
 
         settle(&mut event_loop, Duration::from_secs(5)).await;
+        guard.finish();
 
         Ok(Self {
             node_id,
@@ -104,12 +107,14 @@ impl ChildIframe {
         })
     }
 
-    /// Create a child iframe by fetching src URL via HTTP client.
+    /// Create a child iframe by fetching src URL via HTTP client. Its scripts
+    /// may take `limit` together.
     pub async fn from_url(
         node_id: NodeId,
         url: &str,
         client: &crate::net::HttpClient,
         stealth_profile: Option<&crate::stealth::StealthProfile>,
+        limit: Duration,
     ) -> Result<Self, deno_core::error::AnyError> {
         // CSP `frame-src` enforcement (falls back to child-src then
         // default-src). Real Chrome refuses to navigate iframes whose
@@ -151,6 +156,7 @@ impl ChildIframe {
                 "<html><body></body></html>",
                 effective_profile,
                 client,
+                limit,
             ))
             .await?;
             child.url = url.to_string();
@@ -187,6 +193,7 @@ impl ChildIframe {
 
         let runtime = BrowserJsRuntime::try_with_options(dom, options)?;
         let mut event_loop = BrowserEventLoop::new(runtime);
+        let guard = event_loop.guard(limit);
 
         crate::page_spa::set_location(&mut event_loop, url);
 
@@ -217,6 +224,7 @@ impl ChildIframe {
         }
 
         settle(&mut event_loop, FIRST_TURN).await;
+        guard.finish();
 
         Ok(Self {
             node_id,

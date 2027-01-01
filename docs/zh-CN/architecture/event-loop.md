@@ -88,7 +88,7 @@ Tokio 运行时
 ### `V8DeadlineWatcher` 与 `V8ActionGuard`（`v8_deadline.rs`）
 
 - **`V8DeadlineWatcher`**：整个进程共用一个守卫线程，它休眠到最早的截止时间，因此守卫一段脚本只需一次映射插入和一次移除。截止时间过后，每 10 ms 调用一次 `v8::IsolateHandle::terminate_execution()`，直到守卫被停止：V8 每次只结束一个调用，而下一个监听器或定时器同样可能永不结束。`stop_and_was_fired()` 返回之后，守卫不会再触发。
-- **每段脚本都有时限**：`evaluate` 及其所有变体默认 30 s（调用方可另行指定）；`run_until_idle` 时间用完后仍在运行的脚本最多再跑 10 s。关闭标签页或引擎会结束其中残留的脚本，因此页面里的死循环不会一直占住线程。
+- **每段脚本都有时限**：`evaluate` 及其所有变体默认 30 s（调用方可另行指定）；`run_until_idle` 时间用完后仍在运行的脚本最多再跑 10 s。脚本也会在不起眼的地方运行，例如 `scroll` 读取的页面自定义 getter，或其他标签页消息的监听器。没有单独时限的脚本会在 30–35 s 后被结束（`ScriptLimit`）：运行时在启动脚本时记下时间（无需加锁），守卫线程每 5 s 查看一次。关闭标签页或引擎会结束其中残留的脚本，因此页面里的死循环不会一直占住线程。
 - **`V8ActionGuard`**：面向离散交互（`click`、`type_text`、`scroll`、`hover`、`press`、`select_option`、`set_input_files`）与 iframe 操作的作用域 RAII 守卫，无论正常完成还是异步 Future 被取消/丢弃，都会停止守卫并调用 `cancel_terminate_execution()`，不会污染 `InternalPageState.js_terminated`。
 
 ### 性能分析（`event_loop/profile.rs`）

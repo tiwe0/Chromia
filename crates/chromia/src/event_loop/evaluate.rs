@@ -8,9 +8,7 @@ use deno_core::v8;
 use super::BrowserEventLoop;
 use crate::js_runtime::webidl::builder::{delete_private, get_private, set_private};
 use crate::js_runtime::webidl::dom::iframe_realm::frame_bridge::with_same_origin_chain;
-
-/// For a script that comes without a limit.
-pub(crate) const DEFAULT_LIMIT: Duration = Duration::from_secs(30);
+use crate::v8_deadline::DEFAULT_LIMIT;
 
 /// Where the page keeps the promise that is waited for. No script sees it.
 const PROMISE: &str = "chromia::eval_pending_promise";

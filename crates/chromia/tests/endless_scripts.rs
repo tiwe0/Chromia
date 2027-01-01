@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use chromia::Page;
-use chromia::host::{CreateInstanceRequest, EngineHandle, InstanceManager};
+use chromia::host::{CreateInstanceRequest, CreateTabRequest, EngineHandle, InstanceManager};
 use chromia::stealth::presets::chrome_160_macos;
 
 mod common;
@@ -89,6 +89,39 @@ async fn a_tab_with_an_endless_timer_can_be_closed() {
     hosts.navigate(id, &url, 1).await.unwrap();
     let evaluate = hosts.evaluate(id, TIMER);
     let _ = tokio::time::timeout(Duration::from_secs(1), evaluate).await;
+    let started = Instant::now();
+    hosts.destroy_instance(id, false).await.unwrap();
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+/// It hears from another tab, and nobody has set a deadline for that.
+#[tokio::test]
+async fn a_tab_with_an_endless_listener_can_be_closed() {
+    let hosts = InstanceManager::new(1);
+    let request = CreateInstanceRequest::default();
+    let info = hosts.create_instance(request).await.unwrap();
+    let id = info.instance_id.as_str();
+    let url = common::serve(|path| match path {
+        "/hears" => "<script>
+            const channel = new BroadcastChannel('c');
+            channel.onmessage = () => { while (true); };
+        </script>"
+            .into(),
+        _ => String::new(),
+    });
+    let hears = format!("{url}/hears");
+    hosts.navigate(id, &hears, 1).await.unwrap();
+    let first = hosts.list_tabs(id).await.unwrap().remove(0);
+    let second = CreateTabRequest {
+        url: Some(url),
+        ..CreateTabRequest::default()
+    };
+    let second = hosts.create_tab(id, second).await.unwrap();
+    let say = "new BroadcastChannel('c').postMessage(1); 1";
+    hosts.tab_evaluate(id, &second.tab_id, say).await.unwrap();
+    let hears = hosts.tab_evaluate(id, &first.tab_id, "1");
+    let _ = tokio::time::timeout(Duration::from_secs(1), hears).await;
     let started = Instant::now();
     hosts.destroy_instance(id, false).await.unwrap();
     let took = started.elapsed();

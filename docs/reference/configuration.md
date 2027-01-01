@@ -70,8 +70,14 @@ host then close the page; navigate to go on in the same tab.
 On macOS and on Linux x64 with glibc, V8 uses compressed pointers. Heaps are
 almost half as large, and those of all pages and workers of a process share 4 GB.
 While less than 1.5 GB of them are free, no new page is opened. Start another
-process to open more. Elsewhere there is no such limit, and the defaults are
-twice as high.
+process to open more. When less than 1 GB is left, the scripts of a page that
+takes more than the average are stopped. Elsewhere there is no such limit, and
+the defaults are twice as high.
+
+V8 can stop scripts but not its own functions. A single call that fills gigabytes,
+such as `JSON.parse` of a huge text, can therefore pass a limit and, if it uses
+up the whole room, end the process. Run untrusted pages with a low
+`CHROMIA_HEAP_MAX_MB`, or few sessions per process.
 
 Unparseable or zero values are ignored with a warning and the default is used —
 a typo should not take down a scrape. An initial larger than the ceiling is

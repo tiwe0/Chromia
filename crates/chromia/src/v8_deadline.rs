@@ -7,9 +7,15 @@
 //! V8 ends one call from native code. What called it goes on, for example with
 //! the next listener of an event, and that may never end either. So after its
 //! deadline a page is ended again and again, until its watcher is stopped.
+//!
+//! Scripts run in many places, even when we only read a property that the page
+//! has defined. So each page also has a [`ScriptLimit`], for all scripts that
+//! nobody has set a deadline for. To take note of them costs two writes to
+//! memory, and the thread looks at the notes from time to time.
 
 use std::collections::BTreeMap;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -21,10 +27,66 @@ type Key = (Instant, u64);
 /// How long scripts can go on after their deadline until they are ended again.
 const AGAIN: Duration = Duration::from_millis(10);
 
+/// How long scripts may run if nobody has set a deadline for them.
+pub(crate) const DEFAULT_LIMIT: Duration = Duration::from_secs(30);
+
 struct Script {
     isolate: IsolateHandle,
     /// The thread that runs it.
     thread: ThreadId,
+}
+
+/// Since when the scripts of an isolate run, in milliseconds of [`clock`].
+#[derive(Default)]
+struct Running(AtomicU64);
+
+impl Running {
+    /// No script runs.
+    const NOT: u64 = 0;
+    /// Scripts have run for too long and are ended.
+    const TOO_LONG: u64 = 1;
+
+    /// Returns `false` if there was a script running already.
+    fn start(&self) -> bool {
+        let now = clock();
+        self.0
+            .compare_exchange(Self::NOT, now, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    /// Returns whether the scripts have run for too long.
+    fn stop(&self) -> bool {
+        self.0.swap(Self::NOT, Ordering::AcqRel) == Self::TOO_LONG
+    }
+
+    /// Whether the scripts have run for longer than `limit`. That does not count
+    /// if they have a deadline, which may be later.
+    fn is_too_long(&self, limit: Duration, have_deadline: impl FnOnce() -> bool) -> bool {
+        let since = self.0.load(Ordering::Acquire);
+        if since <= Self::TOO_LONG {
+            return since == Self::TOO_LONG;
+        }
+        clock().saturating_sub(since) >= limit.as_millis() as u64
+            && !have_deadline()
+            && self
+                .0
+                .compare_exchange(since, Self::TOO_LONG, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+    }
+}
+
+/// Milliseconds since the first call, more than [`Running::TOO_LONG`].
+fn clock() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + Running::TOO_LONG + 1
+}
+
+/// The isolate of a [`ScriptLimit`].
+struct Limited {
+    script: Script,
+    running: Arc<Running>,
+    /// None of its scripts may run any more.
+    is_ended: bool,
 }
 
 /// Deadlines that have not been stopped.
@@ -33,6 +95,8 @@ struct Armed {
     scripts: BTreeMap<Key, Script>,
     /// Those that have passed.
     expired: BTreeMap<Key, Script>,
+    /// All isolates with a limit, by their serial number.
+    limited: BTreeMap<u64, Limited>,
     next_serial: u64,
     /// The process that the thread runs in, 0 before the first deadline. One
     /// that was forked from it has a copy of everything here but the thread.
@@ -40,19 +104,23 @@ struct Armed {
 }
 
 struct Watchdog {
+    /// For scripts without a deadline.
+    limit: Duration,
     armed: Mutex<Armed>,
     /// Signalled when a new deadline becomes the earliest one.
     earlier: Condvar,
 }
 
-static WATCHDOG: Watchdog = Watchdog::of_process(0);
+static WATCHDOG: Watchdog = Watchdog::new(DEFAULT_LIMIT, 0);
 
 impl Watchdog {
-    const fn of_process(process: u32) -> Self {
+    const fn new(limit: Duration, process: u32) -> Self {
         Self {
+            limit,
             armed: Mutex::new(Armed {
                 scripts: BTreeMap::new(),
                 expired: BTreeMap::new(),
+                limited: BTreeMap::new(),
                 next_serial: 0,
                 process,
             }),
@@ -64,15 +132,16 @@ impl Watchdog {
         self.armed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `None` if the thread is not there and the system refuses to start it. The
-    /// next call tries again.
-    fn arm(&'static self, expiry: Instant, isolate: IsolateHandle) -> Option<Key> {
+    /// The deadlines and a new serial number. `None` if the thread is not there
+    /// and the system refuses to start it. The next call tries again.
+    fn with_thread(&'static self) -> Option<(MutexGuard<'static, Armed>, u64)> {
         let mut armed = self.lock();
         let process = std::process::id();
         if armed.process != process {
             // The isolates of the other process run there.
             armed.scripts.clear();
             armed.expired.clear();
+            armed.limited.clear();
             let thread = std::thread::Builder::new().name("v8-deadline".to_string());
             if let Err(error) = thread.spawn(|| self.run()) {
                 drop(armed);
@@ -81,15 +150,33 @@ impl Watchdog {
             }
             armed.process = process;
         }
-
-        let key = (expiry, armed.next_serial);
+        let serial = armed.next_serial;
         armed.next_serial += 1;
-        let thread = std::thread::current().id();
-        armed.scripts.insert(key, Script { isolate, thread });
+        Some((armed, serial))
+    }
+
+    fn arm(&'static self, expiry: Instant, isolate: IsolateHandle) -> Option<Key> {
+        let (mut armed, serial) = self.with_thread()?;
+        let key = (expiry, serial);
+        armed.scripts.insert(key, Script::of_this_thread(isolate));
         if armed.scripts.keys().next() == Some(&key) {
             self.earlier.notify_one();
         }
         Some(key)
+    }
+
+    fn add(&'static self, isolate: IsolateHandle, running: Arc<Running>) -> Option<u64> {
+        let (mut armed, serial) = self.with_thread()?;
+        if armed.limited.is_empty() {
+            self.earlier.notify_one();
+        }
+        let limited = Limited {
+            script: Script::of_this_thread(isolate),
+            running,
+            is_ended: false,
+        };
+        armed.limited.insert(serial, limited);
+        Some(serial)
     }
 
     /// Disarm `key`. Returns `true` if it had already fired.
@@ -98,7 +185,8 @@ impl Watchdog {
         armed.scripts.remove(&key).is_none() && armed.expired.remove(&key).is_some()
     }
 
-    /// Let all deadlines of `thread` pass now.
+    /// Let all deadlines of `thread` pass now, and end all its other scripts for
+    /// good.
     fn expire(&self, thread: ThreadId) {
         let mut armed = self.lock();
         let passed = armed
@@ -109,6 +197,11 @@ impl Watchdog {
             script.isolate.terminate_execution();
         }
         armed.expired.extend(passed);
+        for limited in armed.limited.values_mut() {
+            if limited.script.thread == thread {
+                limited.end();
+            }
+        }
         self.earlier.notify_one();
     }
 
@@ -129,9 +222,23 @@ impl Watchdog {
             for script in armed.expired.values() {
                 script.isolate.terminate_execution();
             }
+            let mut again = (!armed.expired.is_empty()).then_some(AGAIN);
+            for Limited {
+                script,
+                running,
+                is_ended,
+            } in armed.limited.values()
+            {
+                let have_deadline = || armed.scripts.values().any(|s| s.thread == script.thread);
+                if *is_ended || running.is_too_long(self.limit, have_deadline) {
+                    script.isolate.terminate_execution();
+                    again = Some(AGAIN);
+                }
+            }
+            let look = (!armed.limited.is_empty()).then(|| self.limit / 6);
 
             let next = armed.scripts.keys().next().map(|&(expiry, _)| expiry);
-            let again = (!armed.expired.is_empty()).then(|| now + AGAIN);
+            let again = again.or(look).map(|pause| now + pause);
             armed = match next.into_iter().chain(again).min() {
                 Some(expiry) => {
                     self.earlier
@@ -148,7 +255,22 @@ impl Watchdog {
     }
 }
 
-/// End the scripts that `thread` runs now, as if their deadlines had passed.
+impl Script {
+    fn of_this_thread(isolate: IsolateHandle) -> Self {
+        let thread = std::thread::current().id();
+        Self { isolate, thread }
+    }
+}
+
+impl Limited {
+    fn end(&mut self) {
+        self.is_ended = true;
+        self.script.isolate.terminate_execution();
+    }
+}
+
+/// End the scripts that `thread` runs now, as if their deadlines had passed, and
+/// all later ones of the isolates that it has now.
 pub(crate) fn end_scripts_of(thread: ThreadId) {
     WATCHDOG.expire(thread);
 }
@@ -215,6 +337,89 @@ impl Drop for V8DeadlineWatcher {
     fn drop(&mut self) {
         if let Some(key) = self.key.take() {
             WATCHDOG.disarm(key);
+        }
+    }
+}
+
+/// Ends the scripts of an isolate when they have run for [`DEFAULT_LIMIT`], unless
+/// they have a deadline of their own. Exists as long as the isolate, and must be
+/// created on the thread that runs it.
+pub(crate) struct ScriptLimit {
+    watchdog: &'static Watchdog,
+    isolate: IsolateHandle,
+    running: Arc<Running>,
+    /// `None` if there is no thread that looks at the limit.
+    serial: Option<u64>,
+}
+
+impl ScriptLimit {
+    pub(crate) fn new(isolate: IsolateHandle) -> Self {
+        Self::of(&WATCHDOG, isolate)
+    }
+
+    fn of(watchdog: &'static Watchdog, isolate: IsolateHandle) -> Self {
+        let running = Arc::new(Running::default());
+        let serial = watchdog.add(isolate.clone(), Arc::clone(&running));
+        Self {
+            watchdog,
+            isolate,
+            running,
+            serial,
+        }
+    }
+
+    /// Scripts may run from now on until the result is dropped. If that has been
+    /// called before, the time counts from then.
+    pub(crate) fn start(&self) -> RunningScripts {
+        let is_first = self.running.start();
+        RunningScripts {
+            _started: is_first.then(|| Started {
+                watchdog: self.watchdog,
+                isolate: self.isolate.clone(),
+                running: Arc::clone(&self.running),
+            }),
+        }
+    }
+
+    /// End the script that runs now and all later ones.
+    pub(crate) fn end_for_good(&self) {
+        let Some(serial) = self.serial else {
+            self.isolate.terminate_execution();
+            return;
+        };
+        if let Some(limited) = self.watchdog.lock().limited.get_mut(&serial) {
+            limited.end();
+        }
+        self.watchdog.earlier.notify_one();
+    }
+}
+
+impl Drop for ScriptLimit {
+    fn drop(&mut self) {
+        if let Some(serial) = self.serial {
+            self.watchdog.lock().limited.remove(&serial);
+        }
+    }
+}
+
+/// See [`ScriptLimit::start`]. Empty within another one.
+pub(crate) struct RunningScripts {
+    _started: Option<Started>,
+}
+
+struct Started {
+    watchdog: &'static Watchdog,
+    isolate: IsolateHandle,
+    running: Arc<Running>,
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if self.running.stop() {
+            tracing::warn!("a script without a deadline ran for too long and was ended");
+            // The thread may be about to end it once more.
+            drop(self.watchdog.lock());
+            self.isolate.cancel_terminate_execution();
         }
     }
 }
@@ -376,7 +581,7 @@ mod tests {
     /// `multiprocessing` in Python.
     #[test]
     fn starts_a_thread_in_each_process() {
-        static COPY: Watchdog = Watchdog::of_process(u32::MAX);
+        static COPY: Watchdog = Watchdog::new(FAR, u32::MAX);
         with_runtime(|runtime, isolate| {
             let in_any_case = V8DeadlineWatcher::new(isolate.clone(), FAR);
             let started = Instant::now();
@@ -385,6 +590,48 @@ mod tests {
             assert!(started.elapsed() < FAR / 2);
             assert!(key.is_some_and(|key| COPY.disarm(key)));
             assert!(!in_any_case.stop_and_was_fired());
+        });
+    }
+
+    #[test]
+    fn scripts_without_a_deadline_have_a_limit() {
+        static STRICT: Watchdog = Watchdog::new(SOON, 0);
+        with_runtime(|runtime, isolate| {
+            let limit = ScriptLimit::of(&STRICT, isolate.clone());
+            for _ in 0..2 {
+                let started = Instant::now();
+                let running = limit.start();
+                drop(limit.start()); // counts as a part of the first one
+                assert!(runtime.execute_script("", "for (;;) {}").is_err());
+                assert!((SOON..FAR / 2).contains(&started.elapsed()));
+                drop(running);
+                assert!(runtime.execute_script("", "1 + 1").is_ok());
+            }
+
+            let for_long = "{ const end = Date.now() + 200; while (Date.now() < end) {} }";
+            let running = limit.start();
+            let key = STRICT.arm(Instant::now() + FAR, isolate).unwrap();
+            assert!(runtime.execute_script("", for_long).is_ok());
+            assert!(!STRICT.disarm(key));
+            drop(running);
+        });
+    }
+
+    #[test]
+    fn scripts_can_be_ended_for_good() {
+        with_runtime(|runtime, isolate| {
+            let limit = ScriptLimit::new(isolate.clone());
+            assert!(runtime.execute_script("", "1 + 1").is_ok());
+            limit.end_for_good();
+            for _ in 0..3 {
+                isolate.cancel_terminate_execution();
+                let started = Instant::now();
+                assert!(runtime.execute_script("", "for (;;) {}").is_err());
+                assert!(started.elapsed() < FAR / 2);
+            }
+            drop(limit);
+            isolate.cancel_terminate_execution();
+            assert!(runtime.execute_script("", "1 + 1").is_ok());
         });
     }
 

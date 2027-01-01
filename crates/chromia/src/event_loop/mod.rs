@@ -2,14 +2,13 @@
 //! timer scheduling, requestAnimationFrame, and idle detection.
 
 use crate::js_runtime::BrowserJsRuntime;
-use crate::v8_deadline::{self, V8ActionGuard};
+use crate::v8_deadline::{self, DEFAULT_LIMIT, V8ActionGuard};
 use std::time::{Duration, Instant};
 
 pub(crate) mod evaluate;
 mod profile;
 mod wait;
 
-use evaluate::DEFAULT_LIMIT;
 use profile::{OP_NAME_TOTALS, TickRow, capture_pending, dump_profile, profile_enabled};
 
 /// How long a script may still run when the time for the event loop is over. One
@@ -100,7 +99,7 @@ impl BrowserEventLoop {
     }
 
     /// Ends the scripts that run after `limit`.
-    fn guard(&mut self, limit: Duration) -> V8ActionGuard {
+    pub(crate) fn guard(&mut self, limit: Duration) -> V8ActionGuard {
         V8ActionGuard::new(self.runtime.isolate_handle(), limit)
     }
 
@@ -215,8 +214,12 @@ impl BrowserEventLoop {
                     {
                         continue;
                     }
-                    // Event loop completed all work
-                    break Ok(IdleReason::AllWorkDone);
+                    // Event loop completed all work, unless its scripts were
+                    // stopped for good.
+                    break match self.runtime.memory_error() {
+                        Some(error) => Err(error),
+                        None => Ok(IdleReason::AllWorkDone),
+                    };
                 }
                 Ok(Err(error)) => {
                     self.note_uncaught(&error, !has_failed);

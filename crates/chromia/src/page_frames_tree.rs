@@ -18,6 +18,7 @@ use crate::js_runtime::webidl::dom::iframe_realm::frame_bridge::{self, FrameSrcC
 use crate::js_runtime::webidl::navigation;
 use crate::net::HttpClient;
 use crate::page::Page;
+use crate::page_eval::DEFAULT_EVAL_TIMEOUT;
 use crate::page_frames::{FrameError, FrameInfo, FrameRect, FrameTarget};
 use crate::stealth::StealthProfile;
 
@@ -475,6 +476,7 @@ impl Page {
             resolved_url,
             &client,
             profile.as_ref(),
+            DEFAULT_EVAL_TIMEOUT,
         ))
         .await
         .map_err(|e| {

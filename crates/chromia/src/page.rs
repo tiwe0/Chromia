@@ -50,6 +50,7 @@ mod is_secure_url_tests {
     }
 }
 
+use crate::page_eval::DEFAULT_EVAL_TIMEOUT;
 use crate::page_persistence::V8DeadlineWatcher;
 
 /// Typed page outcome for measurement hygiene.
@@ -749,7 +750,10 @@ impl Page {
         };
         for info in &iframes {
             if let Some(srcdoc) = &info.srcdoc {
-                match iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, &p, &client).await {
+                let limit = DEFAULT_EVAL_TIMEOUT;
+                let child =
+                    iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, &p, &client, limit);
+                match child.await {
                     Ok(child) => children.push(child),
                     Err(e) => tracing::warn!(error = %e, "iframe srcdoc error"),
                 }
@@ -817,14 +821,16 @@ impl Page {
             iframe::find_iframes(&dom_state.dom, base_url)
         };
         let already: Vec<_> = self.children.iter().map(|c| c.node_id).collect();
+        let limit = DEFAULT_EVAL_TIMEOUT;
         let mut materialized = 0usize;
         for info in &iframes {
             if already.contains(&info.node_id) {
                 continue; // already a real child context — not script-new
             }
             if let Some(srcdoc) = &info.srcdoc {
-                match iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, profile, client).await
-                {
+                let child =
+                    iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, profile, client, limit);
+                match child.await {
                     Ok(child) => {
                         self.children.push(child);
                         materialized += 1;
@@ -841,6 +847,7 @@ impl Page {
                         &full_src,
                         client,
                         Some(profile),
+                        limit,
                     )
                     .await
                     {
@@ -3502,9 +3509,11 @@ impl Page {
             if explicit_budget.is_some_and(|b| b.is_exhausted()) {
                 break;
             }
+            let limit = explicit_budget.map_or(DEFAULT_EVAL_TIMEOUT, |b| b.remaining());
             if let Some(srcdoc) = &info.srcdoc {
-                match iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, profile, client).await
-                {
+                let child =
+                    iframe::ChildIframe::from_srcdoc(info.node_id, srcdoc, profile, client, limit);
+                match child.await {
                     Ok(child) => children.push(child),
                     Err(e) => tracing::warn!(error = %e, "iframe srcdoc error"),
                 }
@@ -3516,6 +3525,7 @@ impl Page {
                             &full_src,
                             client,
                             Some(profile),
+                            limit,
                         ));
                         let iframe_res = if let Some(b) = explicit_budget {
                             b.run_http("iframe fetch", iframe_fut).await
@@ -3536,6 +3546,7 @@ impl Page {
                         "<!DOCTYPE html><html><body></body></html>",
                         profile,
                         client,
+                        limit,
                     )
                     .await
                     {

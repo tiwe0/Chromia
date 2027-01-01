@@ -382,6 +382,7 @@ async fn child_iframe_from_url_empty_html_without_stealth_profile_does_not_panic
         &server.url("/empty-frame"),
         &client,
         None,
+        Duration::from_secs(5),
     )
     .await
     .expect("empty-html iframe with stealth_profile=None must not panic");

@@ -730,7 +730,7 @@ impl Drop for TabHandle {
         self.signal_shutdown();
         let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(thread) = thread {
-            thread.join();
+            thread.join_in_background();
         }
     }
 }

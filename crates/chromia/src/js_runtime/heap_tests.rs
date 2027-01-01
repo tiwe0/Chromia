@@ -54,3 +54,30 @@ async fn no_page_is_created_without_room() {
     IN_USE.fetch_sub(others, Ordering::Relaxed);
     assert!(Page::from_html("", None).await.is_ok());
 }
+
+/// What one page takes is missing in all others of the process.
+#[tokio::test]
+async fn the_largest_page_is_stopped_when_all_together_take_too_much() {
+    if !HAS_COMPRESSED_POINTERS {
+        return;
+    }
+    let mut small = Page::from_html("", None).await.unwrap();
+    let mut large = Page::from_html("", None).await.unwrap();
+    let fill = "window.a = [1, 2, 3, 4].map(() => Array(1e7).fill({})); 1";
+    large.evaluate(fill).unwrap();
+
+    let others = MOST - in_use();
+    IN_USE.fetch_add(others, Ordering::Relaxed);
+    HEAPS.fetch_add(30, Ordering::Relaxed); // 100 MB for each
+    let allocate = "let a; for (let i = 0; i < 3e6; i++) a = { i }; 1";
+    let of_small = small.evaluate(allocate);
+    let of_large = large.evaluate(allocate);
+    IN_USE.fetch_sub(others, Ordering::Relaxed);
+    HEAPS.fetch_sub(30, Ordering::Relaxed);
+
+    assert_eq!(of_small.unwrap(), "1");
+    let error = of_large.unwrap_err().to_string();
+    assert!(error.contains("too much of the 4096 MB"), "{error}");
+    assert!(large.evaluate("1").is_err());
+    assert_eq!(small.evaluate("1").unwrap(), "1");
+}

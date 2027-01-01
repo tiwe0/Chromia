@@ -28,6 +28,15 @@ impl PageThread {
         Ok(Self { handle, ended })
     }
 
+    /// Like [`Self::join`], but without keeping a thread of Tokio from its other
+    /// tasks, of which all users of a server need some.
+    pub(super) fn join_in_background(self) {
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(|| self.join())),
+            Err(_) => self.join(),
+        }
+    }
+
     /// Wait until the thread has ended, which it has been told before. It cannot
     /// do so while a script runs, and one that never ends is stopped here. Does
     /// nothing on the thread itself.

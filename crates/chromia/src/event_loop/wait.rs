@@ -81,7 +81,10 @@ impl BrowserEventLoop {
         let found = self.run_until(limit, &mut check).await;
         if guard.finish() && found.is_none() {
             // V8 has refused to run what the last check needs.
-            return check(&mut self.runtime);
+            let guard = self.guard(GRACE);
+            let found = check(&mut self.runtime);
+            guard.finish();
+            return found;
         }
         found
     }

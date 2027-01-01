@@ -5,10 +5,15 @@
 //! for good. Its document can still be read.
 //!
 //! Compressed pointers almost halve the heap of a page. In return, the heaps of
-//! all isolates of a process have to fit into 4 GB together, so pages are only
-//! created while there is room for them.
+//! all isolates of a process have to fit into 4 GB together. So pages are only
+//! created while there is room for them, and when it gets scarce later, the
+//! scripts are stopped that take more than their share.
+//!
+//! V8 stops scripts, not its own functions. One like `Array.from()` that fills
+//! gigabytes in a single call can still end the process.
 
 use super::{BrowserJsRuntime, IsolateEnterGuard};
+use crate::v8_deadline::{RunningScripts, ScriptLimit};
 use deno_core::error::AnyError;
 use deno_core::{JsRuntime, v8};
 use std::cell::Cell;
@@ -41,6 +46,9 @@ const SPARE: usize = 1024 * MIB;
 
 /// No page is created when less than this is free.
 const MIN_FREE: usize = SPARE + 512 * MIB;
+
+/// What the heaps may take together while scripts run.
+const MOST: usize = ROOM - SPARE;
 
 /// Default limit of a V8 heap, in MiB. Overridable via `CHROMIA_HEAP_MAX_MB`.
 pub const DEFAULT_HEAP_MAX_MB: usize = if HAS_COMPRESSED_POINTERS { 2048 } else { 4096 };
@@ -106,6 +114,9 @@ pub(crate) fn limits_now() -> v8::CreateParams {
 /// What the heaps of all isolates of the process take.
 static IN_USE: AtomicUsize = AtomicUsize::new(0);
 
+/// How many there are.
+static HEAPS: AtomicUsize = AtomicUsize::new(0);
+
 fn free_room() -> usize {
     ROOM.saturating_sub(IN_USE.load(Ordering::Relaxed))
 }
@@ -125,46 +136,125 @@ pub(crate) fn check_room() -> Result<(), AnyError> {
 /// A heap is only cleaned up if it has grown by this and by a quarter.
 const MIN_GROWTH: usize = 512 << 10;
 
+/// What was used up when the scripts of an isolate were stopped for good.
+#[derive(Clone, Copy)]
+enum UsedUp {
+    ItsHeap,
+    /// What all heaps of the process have together.
+    Room,
+}
+
+/// What the callbacks of V8 know of a heap.
+struct Meter {
+    /// The part of [`IN_USE`] that is this heap.
+    counted: Cell<usize>,
+    used_up: Cell<Option<UsedUp>>,
+    scripts: ScriptLimit,
+}
+
+impl Meter {
+    /// Take note of the present size.
+    fn count(&self, isolate: &mut v8::Isolate) -> usize {
+        let size = isolate.get_heap_statistics().total_heap_size();
+        IN_USE.fetch_add(size, Ordering::Relaxed);
+        IN_USE.fetch_sub(self.counted.replace(size), Ordering::Relaxed);
+        size
+    }
+
+    /// Callbacks of a page that are still to come must not go on either: each
+    /// could take as much again.
+    fn stop_scripts(&self, used_up: UsedUp) {
+        if self.used_up.get().is_none() {
+            self.used_up.set(Some(used_up));
+            self.scripts.end_for_good();
+        }
+    }
+}
+
+impl Drop for Meter {
+    fn drop(&mut self) {
+        IN_USE.fetch_sub(self.counted.get(), Ordering::Relaxed);
+        HEAPS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Stop the scripts of `isolate` if the heaps of the process have no room left
+/// and this one is larger than most.
+unsafe extern "C" fn after_gc(
+    isolate: v8::UnsafeRawIsolatePtr,
+    _: v8::GCType,
+    _: v8::GCCallbackFlags,
+    _: *mut std::ffi::c_void,
+) {
+    // SAFETY: V8 calls this on the thread of the isolate, with a pointer that
+    // is valid for the whole call.
+    let mut isolate = unsafe { v8::Isolate::from_raw_isolate_ptr(isolate) };
+    let Some(meter) = isolate.get_slot::<Rc<Meter>>().cloned() else {
+        return;
+    };
+    let size = meter.count(&mut isolate);
+    let all = IN_USE.load(Ordering::Relaxed);
+    if all > MOST && size >= all / HEAPS.load(Ordering::Relaxed).max(1) {
+        meter.stop_scripts(UsedUp::Room);
+    }
+}
+
 /// Watches the heap of an isolate.
 pub(crate) struct Heap {
     limit: usize,
-    is_full: Rc<Cell<bool>>,
     /// Its size after it was cleaned up.
     clean: usize,
-    /// The part of [`IN_USE`] that is this heap.
-    counted: usize,
+    meter: Rc<Meter>,
 }
 
 impl Heap {
     pub(crate) fn of(runtime: &mut JsRuntime) -> Self {
-        let is_full = Rc::new(Cell::new(false));
-        let isolate = runtime.v8_isolate().thread_safe_handle();
+        HEAPS.fetch_add(1, Ordering::Relaxed);
+        let isolate = runtime.v8_isolate();
+        let meter = Rc::new(Meter {
+            counted: Cell::new(0),
+            used_up: Cell::new(None),
+            scripts: ScriptLimit::new(isolate.thread_safe_handle()),
+        });
+        meter.count(isolate);
+        isolate.set_slot(Rc::clone(&meter));
+        isolate.add_gc_epilogue_callback(after_gc, std::ptr::null_mut(), v8::GCType::kGCTypeAll);
+        let limit = isolate.get_heap_statistics().heap_size_limit();
         runtime.add_near_heap_limit_callback({
-            let is_full = Rc::clone(&is_full);
+            let meter = Rc::clone(&meter);
             move |limit, _| {
-                is_full.set(true);
-                isolate.terminate_execution();
+                meter.stop_scripts(UsedUp::ItsHeap);
                 limit + SPARE
             }
         });
-        let mut heap = Self {
-            limit: runtime.v8_isolate().get_heap_statistics().heap_size_limit(),
-            is_full,
+        Self {
+            limit,
             clean: 0,
-            counted: 0,
-        };
-        heap.count(runtime.v8_isolate());
-        heap
+            meter,
+        }
     }
 
     /// The reason if the scripts were stopped for good.
     pub(crate) fn error(&self) -> Option<AnyError> {
-        self.is_full.get().then(|| {
-            AnyError::msg(format!(
-                "the scripts of the page were stopped, as they used up their {} MB of memory (see CHROMIA_HEAP_MAX_MB)",
+        let why = match self.meter.used_up.get()? {
+            UsedUp::ItsHeap => format!(
+                "they used up their {} MB of memory (see CHROMIA_HEAP_MAX_MB)",
                 self.limit / MIB
-            ))
-        })
+            ),
+            UsedUp::Room => format!(
+                "they took too much of the {} MB that all pages of this process have together",
+                ROOM / MIB
+            ),
+        };
+        Some(AnyError::msg(format!(
+            "the scripts of the page were stopped, as {why}"
+        )))
+    }
+
+    /// Scripts may run from now on, for a limited time, until the result is
+    /// dropped.
+    pub(super) fn start_scripts(&self) -> RunningScripts {
+        self.meter.scripts.start()
     }
 
     /// Collect garbage if there may be much since the last time.
@@ -174,15 +264,7 @@ impl Heap {
         }
         collect_garbage(isolate);
         self.clean = physical_size(isolate);
-        self.count(isolate);
-    }
-
-    /// Take note of the present size.
-    pub(crate) fn count(&mut self, isolate: &mut v8::Isolate) {
-        let size = isolate.get_heap_statistics().total_heap_size();
-        IN_USE.fetch_add(size, Ordering::Relaxed);
-        IN_USE.fetch_sub(self.counted, Ordering::Relaxed);
-        self.counted = size;
+        self.meter.count(isolate);
     }
 }
 
@@ -196,12 +278,6 @@ fn collect_garbage(isolate: &mut v8::OwnedIsolate) {
     // No script is running that still wants the target of a `WeakRef`.
     isolate.clear_kept_objects();
     isolate.low_memory_notification();
-}
-
-impl Drop for Heap {
-    fn drop(&mut self) {
-        IN_USE.fetch_sub(self.counted, Ordering::Relaxed);
-    }
 }
 
 impl BrowserJsRuntime {
@@ -221,7 +297,7 @@ impl BrowserJsRuntime {
     ///
     /// Scripts that were stopped because they used up their memory stay stopped.
     pub fn cancel_terminate_execution(&mut self) {
-        if !self.heap.is_full.get() {
+        if self.heap.meter.used_up.get().is_none() {
             self.inner.v8_isolate().cancel_terminate_execution();
         }
     }
@@ -234,7 +310,7 @@ impl BrowserJsRuntime {
 
     /// Take note of how much memory the scripts use now.
     pub(crate) fn count_heap(&mut self) {
-        self.heap.count(self.inner.v8_isolate());
+        self.heap.meter.count(self.inner.v8_isolate());
     }
 
     /// Collect garbage if there may be much since the last time.

@@ -2,12 +2,12 @@
 
 use std::time::Duration;
 
-use crate::event_loop::evaluate::{self, NoAnswer};
+use crate::event_loop::evaluate::NoAnswer;
 use crate::page::Page;
 
 /// How long a script that is evaluated may take, with the promise that is waited
 /// for, when the caller sets no limit.
-pub const DEFAULT_EVAL_TIMEOUT: Duration = evaluate::DEFAULT_LIMIT;
+pub const DEFAULT_EVAL_TIMEOUT: Duration = crate::v8_deadline::DEFAULT_LIMIT;
 
 /// Returns `true` when an error message from [`Page::evaluate_with_options`]
 /// or [`Page::evaluate_json_with_options`] represents a wall-clock timeout
