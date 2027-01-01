@@ -225,7 +225,7 @@ impl ElementData {
     pub fn attribute(&self, name: &str) -> Option<&str> {
         self.attrs
             .iter()
-            .find(|attr| attr.name.ns.is_none() && attr.name.local.eq_ignore_ascii_case(name))
+            .find(|attr| attr.name.ns.is_none() && attr.name.local == name)
             .map(|attr| attr.value.as_str())
     }
 }

@@ -5,7 +5,7 @@
 //! across JS callbacks, MutationObserver delivery, or custom-element hooks.
 
 use super::document::iframe_doc::in_xml_document;
-use crate::css_selectors::{SelectorList, matches_any, parse_selector_list};
+use crate::css_selectors::{matches_any, parse_selector_list};
 use crate::dom::element::{DomElement, ScopeMode};
 use crate::dom::node::{Attribute, ElementData, NodeData, QualName};
 use crate::dom::{Dom, NodeId};
@@ -16,10 +16,6 @@ use deno_core::{JsRuntime, v8};
 pub const SVG_NS: &str = "http://www.w3.org/2000/svg";
 /// HTML namespace URI (WHATWG Infra).
 pub const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
-
-/// Maximum tree depth walked by ancestor/descendant helpers (prevents runaway
-/// loops on pathological trees without panicking across FFI).
-const MAX_WALK: usize = 200_000;
 
 /// Borrow `DomState.dom` immutably inside a short-lived scope.
 pub(crate) fn with_dom<R>(scope: &v8::PinScope, f: impl FnOnce(&Dom) -> R) -> Option<R> {
@@ -253,38 +249,6 @@ pub(crate) fn list_attr_names(dom: &Dom, node_id: u32) -> Vec<String> {
 // Selector & Tree Queries (works uniformly on Document, Element, Fragment, ShadowRoot)
 // ---------------------------------------------------------------------------
 
-fn walk_selector_matches(
-    dom: &Dom,
-    root: NodeId,
-    (scope_mode, in_xml): (ScopeMode, bool),
-    selectors: &SelectorList,
-    first_only: bool,
-    out: &mut Vec<u32>,
-    visited: &mut usize,
-) {
-    let mut cur = dom.get(root).and_then(|n| n.first_child);
-    while let Some(cid) = cur {
-        *visited += 1;
-        if *visited > MAX_WALK {
-            return;
-        }
-        if let Some(el) = DomElement::with_scope_mode(dom, cid, scope_mode) {
-            if matches_any(&el.in_xml(in_xml), selectors) {
-                out.push(cid.to_raw());
-                if first_only {
-                    return;
-                }
-            }
-            let mode = (scope_mode, in_xml);
-            walk_selector_matches(dom, cid, mode, selectors, first_only, out, visited);
-            if first_only && !out.is_empty() {
-                return;
-            }
-        }
-        cur = dom.get(cid).and_then(|n| n.next_sibling);
-    }
-}
-
 /// Run CSS `querySelector` (`first_only = true`) or `querySelectorAll`
 /// (`first_only = false`) under ANY root (`Document`, `Element`,
 /// `DocumentFragment`, or `ShadowRoot`). Returns `Err(msg)` on invalid CSS
@@ -308,18 +272,18 @@ pub(crate) fn query_selector_in_root(
             Some(NodeData::Document) => ScopeMode::DocumentRoot,
             _ => ScopeMode::None,
         };
-        let mut out = Vec::new();
-        let mut visited = 0usize;
-        walk_selector_matches(
-            dom,
-            root_nid,
-            (scope_mode, in_xml),
-            &selectors,
-            first_only,
-            &mut out,
-            &mut visited,
-        );
-        Ok(out)
+        let is_wanted = |id| {
+            DomElement::with_scope_mode(dom, id, scope_mode)
+                .is_some_and(|el| matches_any(&el.in_xml(in_xml), &selectors))
+        };
+        let most = if first_only { 1 } else { usize::MAX };
+        Ok(dom
+            .preorder(root_nid)
+            .skip(1)
+            .filter(|node| is_wanted(node.id))
+            .map(|node| node.id.to_raw())
+            .take(most)
+            .collect())
     })
 }
 

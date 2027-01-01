@@ -177,6 +177,19 @@ impl<'a> DomElement<'a> {
     fn element_data(&self) -> &crate::dom::node::ElementData {
         self.node().as_element().unwrap()
     }
+
+    /// Whether `name` in a selector means `own`, the name of this element or of
+    /// one of its attributes.
+    fn is_meant(&self, own: &str, name: &str) -> bool {
+        if self.in_xml {
+            return own == name;
+        }
+        // HTML has small letters in all names. Those of other elements are in
+        // selectors as the parser wants them, such as `foreignobject`.
+        let is_never_meant =
+            || self.element_data().name.is_html() && own.contains(|c: char| c.is_ascii_uppercase());
+        own.eq_ignore_ascii_case(name) && !is_never_meant()
+    }
 }
 
 impl<'a> std::fmt::Debug for DomElement<'a> {
@@ -196,15 +209,7 @@ impl<'a> Element for DomElement<'a> {
     }
 
     fn is_named(&self, name: &str) -> bool {
-        let own = &self.element_data().name;
-        if self.in_xml {
-            return own.local == name;
-        }
-        // HTML has small letters in all names. Those of other elements are in
-        // selectors as the parser wants them, such as `foreignobject`.
-        let is_never_meant =
-            || own.is_html() && own.local.contains(|c: char| c.is_ascii_uppercase());
-        own.local.eq_ignore_ascii_case(name) && !is_never_meant()
+        self.is_meant(&self.element_data().name.local, name)
     }
 
     fn namespace(&self) -> Option<&str> {
@@ -226,7 +231,10 @@ impl<'a> Element for DomElement<'a> {
     }
 
     fn attribute_value(&self, name: &str) -> Option<&str> {
-        self.element_data().attribute(name)
+        let mut attrs = self.element_data().attrs.iter();
+        let is_wanted =
+            |attr: &&Attribute| attr.name.ns.is_none() && self.is_meant(&attr.name.local, name);
+        attrs.find(is_wanted).map(|attr| attr.value.as_str())
     }
 
     fn parent_element(&self) -> Option<Self> {
