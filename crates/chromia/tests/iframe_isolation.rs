@@ -241,6 +241,27 @@ async fn errors_in_a_realm_of_the_page_are_harmless() {
     }
 }
 
+/// A module would run in the context of the page, and change that instead.
+#[tokio::test]
+async fn modules_of_a_frame_do_not_run_in_the_page() {
+    let html = "<!DOCTYPE html><title>page</title><iframe id=f srcdoc=\"<script>
+            import('data:text/javascript,document.title=1')
+                .catch((e) => { document.title = e.constructor === TypeError })
+        </script>\"></iframe>
+        <script>const frame = document.querySelector('#f').contentDocument</script>";
+    let profile = chromia::stealth::presets::chrome_160_macos();
+    let mut page = Page::from_html(html, Some(profile)).await.unwrap();
+    let titles = page.evaluate("[document.title, frame.title].join()");
+    assert_eq!(titles.unwrap(), "page,true");
+
+    // The page itself has modules.
+    page.evaluate("import('data:text/javascript,document.title=1')")
+        .unwrap();
+    let wait = std::time::Duration::from_secs(5);
+    page.event_loop().run_until_idle(wait).await.unwrap();
+    assert_eq!(page.evaluate("document.title").unwrap(), "1");
+}
+
 #[tokio::test]
 async fn frames_with_nothing_to_do_do_not_hold_up_the_page() {
     let base = serve(|path| match path {

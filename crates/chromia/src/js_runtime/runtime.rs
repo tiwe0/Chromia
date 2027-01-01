@@ -276,6 +276,9 @@ pub fn create_runtime_with_signals(
         // separately on `cross_origin_isolated`.
         shared_array_buffer_store: Some(SharedArrayBufferStore::default()),
         module_loader,
+        validate_import_attributes_cb: Some(Box::new(
+            crate::js_runtime::native_fns::refuse_import_in_frame,
+        )),
         inspector: crate::perf_profile::cpu_enabled(),
         ..Default::default()
     });
