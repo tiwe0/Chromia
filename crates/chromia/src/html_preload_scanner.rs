@@ -32,6 +32,9 @@ const HEAD_ALLOWED_TAGS: &[&[u8]] = &[
     b"template",
 ];
 
+/// The elements whose attributes are read.
+const TAGS_WITH_ATTRS: &[&[u8]] = &[b"base", b"link", b"meta", b"script"];
+
 // Scripting is enabled in Chromia (`html5ever` default): HTML5 §13.2.6.4.4
 // parses `<noscript>` as RAWTEXT in both `<head>` and `<body>`.
 const RAW_TEXT_TAGS: &[&[u8]] = &[
@@ -168,8 +171,37 @@ impl HtmlPreloadScanner {
 
     /// Feed an arbitrary slice of raw HTML bytes into the streaming scanner.
     pub fn push_bytes(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.feed_byte(b);
+        let mut rest = bytes;
+        while let Some((&first, after_first)) = rest.split_first() {
+            let Some(end) = self.end_of_state() else {
+                self.feed_byte(first);
+                rest = after_first;
+                continue;
+            };
+            let length = memchr::memchr(end, rest).unwrap_or(rest.len());
+            let (passed, others) = rest.split_at(length);
+            if let ScanState::AttrValQuoted(_) = self.state {
+                self.extend_attr_value(passed);
+            }
+            rest = match others.split_first() {
+                Some((&end, after_end)) => {
+                    self.feed_byte(end);
+                    after_end
+                }
+                None => others,
+            };
+        }
+    }
+
+    /// The one byte that ends the present state, if there is only one. Text, code, comments and
+    /// values make up most of a page, and can be passed over up to there.
+    fn end_of_state(&self) -> Option<u8> {
+        match self.state {
+            ScanState::Data | ScanState::RawText => Some(b'<'),
+            ScanState::EndTagDrain | ScanState::BogusComment => Some(b'>'),
+            ScanState::Comment => Some(b'-'),
+            ScanState::AttrValQuoted(quote) => Some(quote),
+            _ => None,
         }
     }
 
@@ -387,8 +419,8 @@ impl HtmlPreloadScanner {
                 if b == q {
                     self.push_current_attr();
                     self.state = S::BeforeAttrName;
-                } else if self.attr_val.len() < MAX_ATTR_VAL_BYTES {
-                    self.attr_val.push(b);
+                } else {
+                    self.extend_attr_value(&[b]);
                 }
             }
             S::AttrValUnquoted => {
@@ -463,8 +495,21 @@ impl HtmlPreloadScanner {
         self.state = ScanState::AttrName;
     }
 
+    /// Adds to the value of the current attribute what still fits.
+    fn extend_attr_value(&mut self, bytes: &[u8]) {
+        let room = MAX_ATTR_VAL_BYTES.saturating_sub(self.attr_val.len());
+        self.attr_val
+            .extend_from_slice(&bytes[..bytes.len().min(room)]);
+    }
+
+    /// Keeps the current attribute if its element is one whose attributes matter.
     fn push_current_attr(&mut self) {
         if self.attr_name.is_empty() {
+            return;
+        }
+        if !TAGS_WITH_ATTRS.contains(&self.tag_buf.as_slice()) {
+            self.attr_name.clear();
+            self.attr_val.clear();
             return;
         }
         let name = String::from_utf8_lossy(&self.attr_name).into_owned();

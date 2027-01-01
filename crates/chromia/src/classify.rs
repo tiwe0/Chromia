@@ -229,18 +229,20 @@ fn verdict_for(tag: &str, len: usize) -> ChallengeVerdict {
 pub fn engine_classify(body: &str) -> EngineClass {
     let lower = body.to_lowercase();
     let len = body.len();
+    // Several times faster than `str::contains`, which counts for a large page.
+    let contains = |n: &str| memchr::memmem::find(lower.as_bytes(), n.as_bytes()).is_some();
 
     let tag: &'static str = 'tag: {
         for (n, t) in UNAMBIGUOUS {
-            if lower.contains(n) {
+            if contains(n) {
                 break 'tag t;
             }
         }
         // AWS-WAF: an envelope marker is a live challenge ONLY when co-signed by
         // an active PoW loader. A solved page retains the config vars but
         // drops the loader, so it must NOT be tagged. See AWSWAF_MARKERS doc.
-        if AWSWAF_MARKERS.iter().any(|n| lower.contains(n))
-            && AWSWAF_ACTIVE_LOADER.iter().any(|n| lower.contains(n))
+        if AWSWAF_MARKERS.iter().any(|n| contains(n))
+            && AWSWAF_ACTIVE_LOADER.iter().any(|n| contains(n))
         {
             break 'tag "AWS-WAF-CHL";
         }

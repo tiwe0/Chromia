@@ -48,6 +48,7 @@ markup5ever = "0.39"
 url = "2"
 percent-encoding = "2"
 httparse = "1"
+memchr = "2"
 # --- HTTP / TLS / net ---
 boring2 = { version = "4.15", features = [
   "pq-experimental",
