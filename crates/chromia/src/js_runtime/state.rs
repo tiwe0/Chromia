@@ -38,8 +38,11 @@ pub struct DomState {
     pub storage: HashMap<String, HashMap<String, String>>,
     /// CSS from `<style>` blocks, used by getComputedStyle
     pub stylesheets: Vec<String>,
-    /// Parsed and simplified CSS rules for fast lookup
+    /// Parsed and simplified CSS rules for fast lookup, once something has
+    /// called `ensure_cached_rules`
     pub cached_rules: Vec<CachedRule>,
+    /// Whether `cached_rules` are those of `stylesheets`.
+    has_cached_rules: bool,
     /// Per-document cached CSS rules keyed by root `NodeData::Document` raw id:
     /// `root_doc_id -> (style_epoch, media_env_key, rules)`.
     /// Keeps main-document and iframe-document stylesheets strictly isolated.
@@ -129,6 +132,7 @@ impl DomState {
             storage,
             stylesheets: Vec::new(),
             cached_rules: Vec::new(),
+            has_cached_rules: false,
             doc_rules_cache: HashMap::new(),
             doc_rules_sources: HashMap::new(),
             doc_layout_index: HashMap::new(),
@@ -180,14 +184,30 @@ impl DomState {
         self.style_epoch
     }
 
-    pub fn update_cached_rules(&mut self) {
-        let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::InitUpdateCachedRules);
+    /// Forget everything that was read from the style sheets. Nothing is parsed
+    /// before something asks for it, as many pages are only read.
+    pub fn stylesheets_changed(&mut self) {
         self.reconcile_initial_style_nodes();
+        self.forget_cached_rules();
         self.bump_style_epoch();
-        self.cached_rules.clear();
         self.doc_rules_cache.clear();
         self.doc_rules_sources.clear();
         self.doc_layout_index.clear();
+    }
+
+    pub(crate) fn forget_cached_rules(&mut self) {
+        self.cached_rules.clear();
+        self.has_cached_rules = false;
+    }
+
+    /// Parse the style sheets into `cached_rules`, if that was not done yet.
+    pub(crate) fn ensure_cached_rules(&mut self) {
+        if self.has_cached_rules {
+            return;
+        }
+        let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::InitUpdateCachedRules);
+        self.has_cached_rules = true;
+        self.cached_rules.clear();
         let media_env = MediaEnv::from_profile(self.stealth_profile.as_ref());
         for css_text in &self.stylesheets {
             parse_css_rules_into(css_text, &media_env, &mut self.cached_rules);
@@ -203,11 +223,7 @@ impl DomState {
             css.len() as u64,
         );
         self.stylesheets.push(css);
-        self.bump_style_epoch();
-        self.cached_rules.clear();
-        self.doc_rules_cache.clear();
-        self.doc_rules_sources.clear();
-        self.doc_layout_index.clear();
+        self.stylesheets_changed();
         self.layout_engine.mark_dirty();
     }
 
@@ -695,12 +711,12 @@ mod style_epoch_tests {
             ds.style_epoch()
         );
 
-        // add_stylesheet & update_cached_rules must both advance style_epoch.
+        // add_stylesheet & stylesheets_changed must both advance style_epoch.
         let before_add = ds.style_epoch();
         ds.add_stylesheet("#b { height: 40px; }".to_string());
         assert!(ds.style_epoch() > before_add);
         let before_update = ds.style_epoch();
-        ds.update_cached_rules();
+        ds.stylesheets_changed();
         assert!(ds.style_epoch() > before_update);
     }
 }

@@ -120,9 +120,7 @@ fn element_display_value(ds: &DomState, id: NodeId, style_attr: &str) -> Option<
 /// is `display: none` / `hidden`, or if the element itself has `position: fixed`.
 pub(super) fn is_offset_parent_null_style(scope: &v8::PinScope, id: u32) -> bool {
     with_dom_state_mut(scope, |ds| {
-        if ds.cached_rules.is_empty() && !ds.stylesheets.is_empty() {
-            ds.update_cached_rules();
-        }
+        ds.ensure_cached_rules();
         let mut cur = Some(NodeId::from_raw(id));
         let mut is_self = true;
         for _ in 0..256 {
@@ -288,9 +286,7 @@ fn walk_inner_text(
 fn collect_inner_text(scope: &v8::PinScope, root_id: u32) -> String {
     let mut items = Vec::new();
     let _ = with_dom_state_mut(scope, |ds| {
-        if ds.cached_rules.is_empty() && !ds.stylesheets.is_empty() {
-            ds.update_cached_rules();
-        }
+        ds.ensure_cached_rules();
         let nid = NodeId::from_raw(root_id);
         let root_pre = ds
             .dom

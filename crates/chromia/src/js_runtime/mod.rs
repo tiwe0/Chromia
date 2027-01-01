@@ -498,7 +498,7 @@ impl BrowserJsRuntime {
         // Replace DomState — ops will pick up the new DOM on next call
         let mut dom_state = DomState::new(dom);
         dom_state.stylesheets = stylesheets;
-        dom_state.update_cached_rules();
+        dom_state.stylesheets_changed();
         state.put(dom_state);
         // Reset timer state (clear pending timers from old page)
         state.put(extensions::timer_ext::TimerState::new());

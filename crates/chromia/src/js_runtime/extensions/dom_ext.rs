@@ -765,9 +765,7 @@ pub fn op_dom_get_all_computed_styles(
     #[smi] node_id: i32,
 ) -> HashMap<String, String> {
     let state = state.borrow_mut::<DomState>();
-    if state.cached_rules.is_empty() && !state.stylesheets.is_empty() {
-        state.update_cached_rules();
-    }
+    state.ensure_cached_rules();
     let id = NodeId::from_raw(node_id as u32);
     let dom_el = if let Some(el) = DomElement::new(&state.dom, id) {
         el
@@ -833,9 +831,7 @@ pub fn op_dom_get_computed_style(
     #[string] property: &str,
 ) -> String {
     let state = state.borrow_mut::<DomState>();
-    if state.cached_rules.is_empty() && !state.stylesheets.is_empty() {
-        state.update_cached_rules();
-    }
+    state.ensure_cached_rules();
     let id = NodeId::from_raw(node_id as u32);
     let ctx = calc_context_from(state);
 

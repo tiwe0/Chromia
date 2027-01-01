@@ -277,7 +277,7 @@ pub fn create_runtime_with_signals(
     if let Some(ref url) = options.base_url {
         state = state.with_base_url(url.clone());
     }
-    state.update_cached_rules();
+    state.stylesheets_changed();
 
     // P2 — ES-module loader for document `<script type="module">`. Resolves
     // relative specifiers + fetches the import graph through the active HTTP

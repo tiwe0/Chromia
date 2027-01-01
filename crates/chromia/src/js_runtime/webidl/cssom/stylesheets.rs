@@ -91,7 +91,7 @@ fn write_dom_stylesheet(scope: &mut v8::PinScope, idx: usize, css_text: String) 
         && idx < ds.stylesheets.len()
     {
         ds.stylesheets[idx] = css_text;
-        ds.cached_rules.clear();
+        ds.forget_cached_rules();
         ds.bump_style_epoch();
         ds.layout_engine.mark_dirty();
     }
