@@ -1,7 +1,9 @@
 use crate::dom::cursors::Cursor;
 use crate::dom::hosts::Templates;
+use crate::dom::index::DomQueryIndex;
 use crate::dom::node::*;
 use html5ever::local_name;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Weak;
 
@@ -17,6 +19,8 @@ pub struct Dom {
     pub(super) cursors: Vec<Weak<Cursor>>,
     /// Grows with every change.
     pub(super) version: u64,
+    /// Where the elements of the page are by id, name and class.
+    pub(crate) index: RefCell<DomQueryIndex>,
 }
 
 impl Dom {
@@ -30,6 +34,7 @@ impl Dom {
             bases: Vec::new(),
             cursors: Vec::new(),
             version: 0,
+            index: RefCell::new(DomQueryIndex::new()),
         }
     }
 
@@ -48,10 +53,25 @@ impl Dom {
         self.nodes.get(id.index()).and_then(|n| n.as_ref())
     }
 
-    /// Get a mutable reference to a node by ID.
+    /// Get a mutable reference to a node by ID (marks indexed elements dirty
+    /// so `#id`/`.class` edits outside `Dom` methods stay 100% consistent).
     pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
         self.version += 1;
+        let node = self.nodes.get_mut(id.index())?.as_mut()?;
+        self.index.get_mut().before_change(node);
+        Some(node)
+    }
+
+    /// The same for a change of the links between nodes alone.
+    #[inline]
+    fn node_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.version += 1;
         self.nodes.get_mut(id.index()).and_then(|n| n.as_mut())
+    }
+
+    #[inline]
+    pub(crate) fn raw_node_capacity(&self) -> usize {
+        self.nodes.len()
     }
 
     /// Total number of live nodes.
@@ -152,25 +172,26 @@ impl Dom {
 
         let old_last = self.get(parent).and_then(|n| n.last_child);
 
-        if let Some(node) = self.get_mut(child) {
+        if let Some(node) = self.node_mut(child) {
             node.parent = Some(parent);
             node.prev_sibling = old_last;
             node.next_sibling = None;
         }
 
         if let Some(old_last_id) = old_last {
-            if let Some(node) = self.get_mut(old_last_id) {
+            if let Some(node) = self.node_mut(old_last_id) {
                 node.next_sibling = Some(child);
             }
         } else {
-            if let Some(node) = self.get_mut(parent) {
+            if let Some(node) = self.node_mut(parent) {
                 node.first_child = Some(child);
             }
         }
 
-        if let Some(node) = self.get_mut(parent) {
+        if let Some(node) = self.node_mut(parent) {
             node.last_child = Some(child);
         }
+        self.on_index_attach(parent, child);
     }
 
     /// Insert `child` before `reference` (which must be a child of `parent`).
@@ -199,25 +220,26 @@ impl Dom {
 
         let prev = self.get(reference).and_then(|n| n.prev_sibling);
 
-        if let Some(node) = self.get_mut(child) {
+        if let Some(node) = self.node_mut(child) {
             node.parent = Some(parent);
             node.prev_sibling = prev;
             node.next_sibling = Some(reference);
         }
 
-        if let Some(node) = self.get_mut(reference) {
+        if let Some(node) = self.node_mut(reference) {
             node.prev_sibling = Some(child);
         }
 
         if let Some(prev_id) = prev {
-            if let Some(node) = self.get_mut(prev_id) {
+            if let Some(node) = self.node_mut(prev_id) {
                 node.next_sibling = Some(child);
             }
         } else {
-            if let Some(node) = self.get_mut(parent) {
+            if let Some(node) = self.node_mut(parent) {
                 node.first_child = Some(child);
             }
         }
+        self.on_index_attach(parent, child);
     }
 
     /// Detach a node from its parent (but keep it in the arena).
@@ -228,28 +250,29 @@ impl Dom {
             }
             _ => return,
         };
+        self.on_index_detach(id);
 
         if let Some(prev_id) = prev {
-            if let Some(node) = self.get_mut(prev_id) {
+            if let Some(node) = self.node_mut(prev_id) {
                 node.next_sibling = next;
             }
         } else if let Some(parent_id) = parent
-            && let Some(node) = self.get_mut(parent_id)
+            && let Some(node) = self.node_mut(parent_id)
         {
             node.first_child = next;
         }
 
         if let Some(next_id) = next {
-            if let Some(node) = self.get_mut(next_id) {
+            if let Some(node) = self.node_mut(next_id) {
                 node.prev_sibling = prev;
             }
         } else if let Some(parent_id) = parent
-            && let Some(node) = self.get_mut(parent_id)
+            && let Some(node) = self.node_mut(parent_id)
         {
             node.last_child = prev;
         }
 
-        if let Some(node) = self.get_mut(id) {
+        if let Some(node) = self.node_mut(id) {
             node.parent = None;
             node.prev_sibling = None;
             node.next_sibling = None;
@@ -322,43 +345,6 @@ impl Dom {
             let text_id = self.create_text(text.to_string());
             self.append_child(id, text_id);
         }
-    }
-
-    /// Find an element by ID attribute (tree walk from document root).
-    pub fn get_element_by_id(&self, id_value: &str) -> Option<NodeId> {
-        self.find_element(NodeId::DOCUMENT, &|node| {
-            node.as_element()
-                .is_some_and(|e| e.attribute("id") == Some(id_value))
-        })
-    }
-
-    /// Find elements by tag name (case-insensitive).
-    pub fn get_elements_by_tag_name(&self, root: NodeId, tag: &str) -> Vec<NodeId> {
-        let mut results = Vec::new();
-        self.collect_elements(
-            root,
-            &|node| {
-                node.as_element()
-                    .is_some_and(|e| e.name.local.eq_ignore_ascii_case(tag))
-            },
-            &mut results,
-        );
-        results
-    }
-
-    /// Find elements by class name.
-    pub fn get_elements_by_class_name(&self, root: NodeId, class: &str) -> Vec<NodeId> {
-        let mut results = Vec::new();
-        self.collect_elements(
-            root,
-            &|node| {
-                node.as_element()
-                    .and_then(|e| e.attribute("class"))
-                    .is_some_and(|classes| classes.split_whitespace().any(|c| c == class))
-            },
-            &mut results,
-        );
-        results
     }
 
     /// Copy a subtree from another Dom into this one. Returns the new root NodeId.
@@ -452,22 +438,6 @@ impl Dom {
             .skip(1)
             .find(|node| predicate(node))
             .map(|node| node.id)
-    }
-
-    /// Push every descendant of `root` (excluding `root` itself) matching
-    /// `predicate` into `results`, in document order.
-    fn collect_elements(
-        &self,
-        root: NodeId,
-        predicate: &dyn Fn(&Node) -> bool,
-        results: &mut Vec<NodeId>,
-    ) {
-        results.extend(
-            self.preorder(root)
-                .skip(1)
-                .filter(|node| predicate(node))
-                .map(|node| node.id),
-        );
     }
 }
 
@@ -927,8 +897,7 @@ mod tests {
         let _ = dom.text_content(a);
         let _ = dom.serialize_html(a);
         let _ = dom.serialize_inner_html(a);
-        let mut results = Vec::new();
-        dom.collect_elements(a, &|n| n.is_element(), &mut results);
+        let _ = dom.get_elements_by_tag_name(a, "*");
         assert!(dom.find_element(a, &|_| false).is_none());
     }
 

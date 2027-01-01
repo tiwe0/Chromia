@@ -11,7 +11,7 @@
 use super::arena_ops::{subtree_contains_tag, with_dom_state_mut};
 use crate::dom::node::NodeData;
 use crate::dom::{Dom, NodeId};
-use crate::js_runtime::state::DomState;
+use crate::js_runtime::state::{DomState, root_document_id};
 use deno_core::v8;
 
 /// Maximum ancestor walk depth for [`node_or_ancestor_is_style`].
@@ -83,17 +83,20 @@ pub(crate) fn mark_layout_and_maybe_style_dirty(
 }
 
 /// Style and layout after a change of the children of `parent`. `has_style` tells
-/// whether there is a `<style>` in the trees that came or left.
+/// whether there is a `<style>` in the trees that came or left. Changes outside of
+/// a document concern neither of them.
 pub(super) fn children_changed(state: &mut DomState, parent: u32, has_style: bool) {
+    let parent_id = NodeId::from_raw(parent);
+    if root_document_id(&state.dom, parent_id).is_none() {
+        return;
+    }
     if has_style || node_or_ancestor_is_style(&state.dom, parent) {
         state.bump_style_epoch();
         state.layout_engine.mark_dirty();
     } else if is_shadow_root(&state.dom, parent) {
         state.layout_engine.mark_dirty();
     } else {
-        state
-            .layout_engine
-            .mark_children_dirty(NodeId::from_raw(parent));
+        state.layout_engine.mark_children_dirty(parent_id);
     }
 }
 
@@ -102,12 +105,15 @@ pub(super) fn children_changed(state: &mut DomState, parent: u32, has_style: boo
 /// inside `<style>`, otherwise calls `LayoutEngine::mark_node_style_dirty`.
 pub(crate) fn mark_node_style_and_maybe_style_epoch_dirty(scope: &v8::PinScope, node_id: u32) {
     let _ = with_dom_state_mut(scope, |ds| {
+        let nid = NodeId::from_raw(node_id);
+        if root_document_id(&ds.dom, nid).is_none() {
+            return;
+        }
         if node_or_ancestor_is_style(&ds.dom, node_id) {
             ds.bump_style_epoch();
             ds.layout_engine.mark_dirty();
         } else {
-            ds.layout_engine
-                .mark_node_style_dirty(NodeId::from_raw(node_id));
+            ds.layout_engine.mark_node_style_dirty(nid);
         }
     });
 }

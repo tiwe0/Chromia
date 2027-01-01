@@ -15,6 +15,7 @@ mod copy;
 pub(crate) mod cursors;
 pub mod element;
 mod hosts;
+pub mod index;
 mod name;
 mod namespaces;
 pub mod node;

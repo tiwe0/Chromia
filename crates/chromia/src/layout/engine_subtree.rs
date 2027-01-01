@@ -433,7 +433,7 @@ impl LayoutEngine {
         subtree_root: NodeId,
         anchor: &SubtreeParentAnchor<'_>,
         rebuilt_nodes: &mut FastSet<u32>,
-    ) -> Result<Option<taffy::NodeId>, ()> {
+    ) -> Result<Option<(taffy::NodeId, Option<NodeId>)>, ()> {
         enum Work {
             Visit {
                 node_id: NodeId,
@@ -470,6 +470,7 @@ impl LayoutEngine {
         let mut non_direct_cb = DenseBitSet::default();
         let mut escaped_subtree = DenseBitSet::default();
         let mut root_taffy_out: Option<taffy::NodeId> = None;
+        let mut root_escaped_attach: Option<NodeId> = None;
 
         while let Some(work) = stack.pop() {
             match work {
@@ -526,13 +527,16 @@ impl LayoutEngine {
                                 Position::Absolute => cb,
                                 _ => dp,
                             };
-                            let attaches_outside = if node_id == subtree_root {
-                                attach_parent != anchor.dom_parent
-                            } else {
-                                attach_parent != dp
-                                    && !local_built.contains(&attach_parent.to_raw())
-                            };
-                            if attaches_outside {
+                            if node_id == subtree_root {
+                                if attach_parent != anchor.dom_parent {
+                                    if self.meta_ref(attach_parent).is_none() {
+                                        return Err(());
+                                    }
+                                    root_escaped_attach = Some(attach_parent);
+                                }
+                            } else if attach_parent != dp
+                                && !local_built.contains(&attach_parent.to_raw())
+                            {
                                 return Err(());
                             }
                             let child_cb = if is_positioned(pos) { node_id } else { cb };
@@ -650,7 +654,7 @@ impl LayoutEngine {
             }
         }
 
-        Ok(root_taffy_out)
+        Ok(root_taffy_out.map(|tid| (tid, root_escaped_attach)))
     }
 
     pub(crate) fn commit_finished_node(

@@ -8,6 +8,11 @@
 //! - Re-tokenizing and re-parsing static CSS declaration strings on every element
 //! - Per-element `HashMap<String, ...>` / `String` cascade allocations
 
+#[path = "sheet_cache.rs"]
+pub(crate) mod sheet_cache;
+
+pub use sheet_cache::{SheetCacheStats, global_sheet_cache_stats};
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -38,15 +43,56 @@ use crate::layout::selector_buckets::{
 };
 
 #[derive(Debug, Clone)]
-struct CompiledDecl {
+pub(crate) struct CompiledDecl {
     prop: LayoutProp,
     important: bool,
     action: CompiledDeclAction,
 }
 
+/// Pre-compile one layout-affecting CSS declaration for storage inside a
+/// cached [`sheet_cache::ParsedStyleRule`].
+pub(crate) fn compile_layout_decl(
+    raw_name: &str,
+    raw_val: &str,
+    important: bool,
+) -> Option<CompiledDecl> {
+    let prop = LayoutProp::from_name(raw_name)?;
+    let (clean_val, trailing_imp) = strip_important_flag(raw_val);
+    let action = compile_declaration(prop, clean_val)?;
+    Some(CompiledDecl {
+        prop,
+        important: important || trailing_imp,
+        action,
+    })
+}
+
+/// CSS Cascading Level 5 priority tuple for compiled layout resolution:
+/// `(important, is_inline, eff_layer, CascadeRank)` where `eff_layer` enforces
+/// `@layer` precedence (reversed for `!important` author declarations) before
+/// specificity and source order in [`CascadeRank`].
+type IndexCascadeRank = (bool, bool, u32, CascadeRank);
+
+#[inline]
+fn layout_rank(
+    important: bool,
+    is_inline: bool,
+    layer: u32,
+    spec: (u32, u32, u32),
+    order: u32,
+) -> IndexCascadeRank {
+    let eff = match (is_inline, important) {
+        (true, _) => sheet_cache::UNLAYERED_RANK,
+        (false, true) => u32::MAX - layer,
+        (false, false) => layer,
+    };
+    let base: CascadeRank = (important, is_inline, spec.0, spec.1, spec.2, order);
+    (important, is_inline, eff, base)
+}
+
 #[derive(Debug, Clone)]
 struct CompiledSelectorEntry {
     selector: Selector,
+    layer_rank: u32,
     spec_a: u32,
     spec_b: u32,
     spec_c: u32,
@@ -242,35 +288,47 @@ impl CompiledLayoutRuleIndex {
         )
     }
 
+    /// Compile an index directly from cached [`sheet_cache::ActiveSheetRule`]s,
+    /// reusing pre-compiled `layout_decls` without re-parsing CSS values.
+    pub(crate) fn from_active_rules(rules: &[sheet_cache::ActiveSheetRule]) -> Self {
+        Self::build_prepared(
+            rules
+                .iter()
+                .filter(|r| !r.rule.layout_decls.is_empty())
+                .map(|r| {
+                    let decls = Arc::clone(&r.rule.layout_decls);
+                    (
+                        r.rule.selectors.as_slice(),
+                        decls,
+                        r.layer_rank,
+                        r.source_order,
+                    )
+                }),
+        )
+    }
+
     fn build<'a>(
         rules: impl Iterator<Item = (&'a [Selector], &'a HashMap<String, String>)>,
+    ) -> Self {
+        let unlayered = sheet_cache::UNLAYERED_RANK;
+        Self::build_prepared(rules.enumerate().filter_map(|(i, (selectors, decls))| {
+            let compiled: Vec<CompiledDecl> = decls
+                .iter()
+                .filter_map(|(k, v)| compile_layout_decl(k, v, false))
+                .collect();
+            (!compiled.is_empty()).then(|| (selectors, Arc::from(compiled), unlayered, i as u32))
+        }))
+    }
+
+    fn build_prepared<'a>(
+        rules: impl Iterator<Item = (&'a [Selector], Arc<[CompiledDecl]>, u32, u32)>,
     ) -> Self {
         let mut index = Self::default();
         let mut staging = StagingBuckets::default();
         let mut pending_anc_keys: Vec<(u32, u8, Vec<AncestorKey>)> = Vec::new();
         let mut inv_builder = InvalidationBuilder::default();
 
-        for (i, (selectors, declarations)) in rules.enumerate() {
-            let mut compiled_decls: Vec<CompiledDecl> = Vec::new();
-            for (raw_name, raw_val) in declarations {
-                let Some(prop) = LayoutProp::from_name(raw_name) else {
-                    continue;
-                };
-                let (clean_val, important) = strip_important_flag(raw_val.as_str());
-                if let Some(action) = compile_declaration(prop, clean_val) {
-                    compiled_decls.push(CompiledDecl {
-                        prop,
-                        important,
-                        action,
-                    });
-                }
-            }
-            if compiled_decls.is_empty() {
-                continue;
-            }
-            let decls: Arc<[CompiledDecl]> = compiled_decls.into();
-            let source_order = i as u32;
-
+        for (selectors, decls, layer_rank, source_order) in rules {
             for selector in selectors {
                 if selector_has_pseudo_element(selector) {
                     continue;
@@ -284,6 +342,7 @@ impl CompiledLayoutRuleIndex {
                 let entry_idx = index.entries.len() as u32;
                 index.entries.push(CompiledSelectorEntry {
                     selector: selector.clone(),
+                    layer_rank,
                     spec_a: s.a,
                     spec_b: s.b,
                     spec_c: s.c,
@@ -512,7 +571,7 @@ impl CompiledLayoutRuleIndex {
         mut tree_ctx: Option<TreeProbeCtx<'_>>,
         mut apply: impl FnMut(&CompiledDeclAction),
     ) {
-        let mut winning: [Option<(CascadeRank, CascadeVal<'_>)>; LayoutProp::COUNT] =
+        let mut winning: [Option<(IndexCascadeRank, CascadeVal<'_>)>; LayoutProp::COUNT] =
             [const { None }; LayoutProp::COUNT];
         let mut style_attr: Option<&str> = None;
 
@@ -529,12 +588,11 @@ impl CompiledLayoutRuleIndex {
                         continue;
                     }
                     for decl in entry.decls.iter() {
-                        let rank: CascadeRank = (
+                        let rank = layout_rank(
                             decl.important,
                             false,
-                            entry.spec_a,
-                            entry.spec_b,
-                            entry.spec_c,
+                            entry.layer_rank,
+                            (entry.spec_a, entry.spec_b, entry.spec_c),
                             entry.source_order,
                         );
                         let slot = &mut winning[decl.prop as usize];
@@ -677,7 +735,13 @@ impl CompiledLayoutRuleIndex {
                     continue;
                 };
                 let is_important = decl.important || trailing_imp;
-                let rank: CascadeRank = (is_important, true, 0, 0, 0, idx as u32);
+                let rank = layout_rank(
+                    is_important,
+                    true,
+                    sheet_cache::UNLAYERED_RANK,
+                    (0, 0, 0),
+                    idx as u32,
+                );
                 let slot = &mut winning[prop as usize];
                 if slot
                     .as_ref()
@@ -688,8 +752,8 @@ impl CompiledLayoutRuleIndex {
             }
         }
 
-        let mut active: [(CascadeRank, u8, u8); LayoutProp::COUNT] =
-            [((false, false, 0, 0, 0, 0), 0, 0); LayoutProp::COUNT];
+        let mut active: [(IndexCascadeRank, u8, u8); LayoutProp::COUNT] =
+            [((false, false, 0, (false, false, 0, 0, 0, 0)), 0, 0); LayoutProp::COUNT];
         let mut active_len = 0usize;
         for (idx, slot) in winning.iter().enumerate() {
             if let Some((rank, _)) = slot {

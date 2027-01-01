@@ -1,8 +1,16 @@
-use crate::css_parser::ast::{Block, ComponentValue, Rule};
-use crate::css_parser::token::TokenKind;
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
-use crate::js_runtime::webidl::cssom::media_query::{MediaEnv, eval_media_query_with_env};
+use crate::js_runtime::webidl::cssom::compiled_index::{
+    CompiledCssomIndex, ComputedStyleCache, DocCssomCache,
+};
+use crate::js_runtime::webidl::cssom::doc_sources::{
+    DocSourceInputs, collect_active_sources, reconcile_initial_owners,
+};
+use crate::js_runtime::webidl::cssom::media_query::MediaEnv;
+use crate::layout::rule_index::sheet_cache::{
+    ActiveSheetRule, ParsedAtProperty, ParsedStylesheet, evaluate_document_sheets,
+    flatten_cached_rules_from_sheets, get_or_parse_stylesheet,
+};
 use crate::layout::{CompiledLayoutRuleIndex, LayoutEngine, Viewport};
 use std::collections::HashMap;
 #[cfg(feature = "debug")]
@@ -57,6 +65,17 @@ pub struct DomState {
     /// `(rules_version, Arc<CompiledLayoutRuleIndex>)`, rebuilt only when
     /// `doc_rules_sources` changes.
     doc_layout_index: HashMap<u32, (u64, Arc<CompiledLayoutRuleIndex>)>,
+    /// Lazy per-document full-property CSSOM selector index cache (both
+    /// document-only and unified document + `adoptedStyleSheets`).
+    doc_cssom_cache: DocCssomCache,
+    /// Evaluated active stylesheet rules (shared via `Arc<ParsedStyleRule>`)
+    /// per root document in exact DOM order.
+    doc_active_rules: HashMap<u32, Arc<[ActiveSheetRule]>>,
+    /// Ordered cached `Arc<ParsedStylesheet>`s per root document for unified
+    /// document + `adoptedStyleSheets` `@layer` evaluation.
+    doc_parsed_sheets: HashMap<u32, Arc<[Arc<ParsedStylesheet>]>>,
+    /// Cached `@property` descriptors extracted from active document sheets.
+    doc_at_properties: HashMap<u32, Arc<[ParsedAtProperty]>>,
     /// Monotonic version counter bumped whenever `doc_layout_index` is rebuilt.
     rules_version_seq: u64,
     /// Event-driven stylesheet epoch (starts at `1`), incremented ONLY when
@@ -65,6 +84,13 @@ pub struct DomState {
     /// `ensure_doc_rules` to return in O(1) with zero DOM walk on non-style
     /// DOM mutations.
     style_epoch: u64,
+    /// Event-driven computed-style epoch (starts at `1`), incremented on any
+    /// stylesheet, inline `style`, attribute, or `CSS.registerProperty`
+    /// mutation so per-node cached computed styles never go stale even on
+    /// paint-only edits that skip Taffy layout invalidation.
+    computed_style_epoch: u64,
+    /// Bounded per-node computed-style cascade cache shared by `getComputedStyle`.
+    pub(crate) computed_style_cache: ComputedStyleCache,
     /// Initial `<style>` element texts present in `NodeId::DOCUMENT` that are
     /// already represented in `self.stylesheets` (`node_id -> initial text`) so
     /// dynamically inserted/edited `<style>` elements layer cleanly on top
@@ -72,6 +98,13 @@ pub struct DomState {
     /// `BrowserJsRuntime::new(dom)` without pre-populating `self.stylesheets`
     /// still see all initial `<style>` elements.
     pub initial_style_nodes: HashMap<u32, String>,
+    /// Parallel to `self.stylesheets`: `Some(node_id)` when `stylesheets[idx]`
+    /// was populated from an initial `<style>` DOM element, `None` for external
+    /// `<link rel="stylesheet">` / `add_stylesheet` entries.
+    initial_sheet_owners: Vec<Option<u32>>,
+    /// Reverse lookup `initial <style> node_id -> index in self.stylesheets`
+    /// so moved/removed/mutated initial `<style>` elements honor live DOM order.
+    initial_node_to_sheet_idx: HashMap<u32, usize>,
     /// Tracks whether `initial_style_nodes` has been reconciled once against
     /// the initial `self.stylesheets` vector (so later `insertRule()` mutations
     /// on `self.stylesheets[i]` never misclassify an initial `<style>` node as
@@ -139,9 +172,17 @@ impl DomState {
             doc_rules_cache: HashMap::new(),
             doc_rules_sources: HashMap::new(),
             doc_layout_index: HashMap::new(),
+            doc_cssom_cache: DocCssomCache::default(),
+            doc_active_rules: HashMap::new(),
+            doc_parsed_sheets: HashMap::new(),
+            doc_at_properties: HashMap::new(),
             rules_version_seq: 0,
             style_epoch: 1,
+            computed_style_epoch: 1,
+            computed_style_cache: ComputedStyleCache::default(),
             initial_style_nodes: HashMap::new(),
+            initial_sheet_owners: Vec::new(),
+            initial_node_to_sheet_idx: HashMap::new(),
             initial_styles_reconciled: false,
             stealth_profile: None,
             csp_policy: None,
@@ -151,41 +192,45 @@ impl DomState {
         }
     }
 
-    /// Reconcile initial `<style>` elements in `NodeId::DOCUMENT` against the
-    /// initial `self.stylesheets` vector exactly once so only `<style>` nodes
-    /// actually backed by `self.stylesheets` are deduplicated.
+    /// Reconcile initial `<style>` and `<link rel="stylesheet">` elements in
+    /// `NodeId::DOCUMENT` against `self.stylesheets` once after page load.
     fn reconcile_initial_style_nodes(&mut self) {
         if self.initial_styles_reconciled {
             return;
         }
         self.initial_styles_reconciled = true;
-        if self.stylesheets.is_empty() {
-            return;
-        }
-        let mut used = vec![false; self.stylesheets.len()];
-        for (nid, _, css) in collect_doc_style_elements(&self.dom, NodeId::DOCUMENT) {
-            if let Some(pos) = self
-                .stylesheets
-                .iter()
-                .enumerate()
-                .position(|(i, s)| !used[i] && s == &css)
-            {
-                used[pos] = true;
-                self.initial_style_nodes.insert(nid.to_raw(), css);
-            }
-        }
+        reconcile_initial_owners(
+            &self.dom,
+            &self.stylesheets,
+            &mut self.initial_sheet_owners,
+            &mut self.initial_node_to_sheet_idx,
+            &mut self.initial_style_nodes,
+        );
     }
 
     /// Increment the event-driven stylesheet epoch so the next
     /// [`Self::ensure_doc_rules`] re-checks document `<style>` elements and
-    /// `self.stylesheets`.
+    /// `self.stylesheets`. Also invalidates cached computed styles.
     pub(crate) fn bump_style_epoch(&mut self) {
         self.style_epoch = self.style_epoch.wrapping_add(1).max(1);
+        self.bump_computed_style_epoch();
     }
 
     /// Return the current monotonic stylesheet epoch (starts at `1`).
     pub fn style_epoch(&self) -> u64 {
         self.style_epoch
+    }
+
+    /// Increment the computed-style invalidation epoch (called on
+    /// `CSS.registerProperty` and stylesheet changes; changes of the document
+    /// show in `Dom::version`).
+    pub(crate) fn bump_computed_style_epoch(&mut self) {
+        self.computed_style_epoch = self.computed_style_epoch.wrapping_add(1).max(1);
+    }
+
+    /// Return the current monotonic computed-style epoch (starts at `1`).
+    pub(crate) fn computed_style_epoch(&self) -> u64 {
+        self.computed_style_epoch
     }
 
     /// Forget everything that was read from the style sheets. Nothing is parsed
@@ -197,6 +242,11 @@ impl DomState {
         self.doc_rules_cache.clear();
         self.doc_rules_sources.clear();
         self.doc_layout_index.clear();
+        self.doc_cssom_cache.clear();
+        self.doc_active_rules.clear();
+        self.doc_parsed_sheets.clear();
+        self.doc_at_properties.clear();
+        self.computed_style_cache.clear();
     }
 
     pub(crate) fn forget_cached_rules(&mut self) {
@@ -211,11 +261,13 @@ impl DomState {
         }
         let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::InitUpdateCachedRules);
         self.has_cached_rules = true;
-        self.cached_rules.clear();
         let media_env = MediaEnv::from_profile(self.stealth_profile.as_ref());
-        for css_text in &self.stylesheets {
-            parse_css_rules_into(css_text, &media_env, &mut self.cached_rules);
-        }
+        let parsed_sheets: Vec<_> = self
+            .stylesheets
+            .iter()
+            .map(|css_text| get_or_parse_stylesheet(css_text))
+            .collect();
+        self.cached_rules = flatten_cached_rules_from_sheets(&parsed_sheets, &media_env);
     }
 
     /// Append a dynamically loaded stylesheet (e.g. `<link rel="stylesheet">`)
@@ -251,9 +303,32 @@ impl DomState {
             .collect()
     }
 
-    /// Ensure `self.doc_rules_cache` holds up-to-date flattened CSS rules
-    /// (including matching `@media` blocks and live `<style>` elements) scoped
-    /// strictly to `root_doc`.
+    /// Collect active CSS sources for `root_doc` in exact live DOM tree order.
+    fn collect_active_sources_for_doc(
+        &self,
+        root_doc: NodeId,
+        media_env: &MediaEnv,
+    ) -> Vec<String> {
+        let inp = DocSourceInputs {
+            dom: &self.dom,
+            stylesheets: &self.stylesheets,
+            initial_style_nodes: &self.initial_style_nodes,
+            initial_sheet_owners: &self.initial_sheet_owners,
+            initial_node_to_sheet_idx: &self.initial_node_to_sheet_idx,
+        };
+        collect_active_sources(&inp, root_doc, media_env)
+    }
+
+    /// Ensure per-document parsed stylesheets and [`CompiledLayoutRuleIndex`]
+    /// are up to date for `(root_doc, media_env)`.
+    ///
+    /// - O(1) zero-DOM-walk hit when `style_epoch` and `media_env` are unchanged.
+    /// - Reuses content-addressed `Arc<ParsedStylesheet>` entries from the
+    ///   process-wide bounded LRU cache so unchanged sheets are NEVER re-parsed
+    ///   when one `<style>` block changes or across tabs/navigations.
+    /// - [`CompiledCssomIndex`] is compiled lazily on demand by
+    ///   [`Self::ensure_cssom_index`] so layout-only pages pay zero CSSOM index
+    ///   overhead.
     pub(crate) fn ensure_doc_rules(&mut self, root_doc: NodeId, media_env: &MediaEnv) {
         let epoch = self.style_epoch;
         let media_sig = media_env.cache_key();
@@ -261,68 +336,59 @@ impl DomState {
         if let Some((cached_epoch, cached_sig, _)) = self.doc_rules_cache.get(&key)
             && *cached_epoch == epoch
             && *cached_sig == media_sig
+            && self.doc_layout_index.contains_key(&key)
         {
             crate::perf_profile::record_op_hit(crate::perf_profile::OpKind::EnsureDocRulesHit);
             return;
         }
-        let dyn_styles = self.dynamic_doc_style_elements(root_doc);
-        let mut active_sources: Vec<&str> = Vec::new();
-        if root_doc == NodeId::DOCUMENT {
-            for css_text in &self.stylesheets {
-                active_sources.push(css_text.as_str());
-            }
-        }
-        for (_, media_attr, css_text) in &dyn_styles {
-            if let Some(m) = media_attr.as_deref()
-                && !m.trim().is_empty()
-                && !eval_media_query_with_env(media_env, m)
-            {
-                continue;
-            }
-            active_sources.push(css_text.as_str());
-        }
+        let active_sources = self.collect_active_sources_for_doc(root_doc, media_env);
         let sources_unchanged = self
             .doc_rules_sources
             .get(&key)
-            .is_some_and(|(src_sig, prev)| {
-                *src_sig == media_sig
-                    && prev.len() == active_sources.len()
-                    && prev
-                        .iter()
-                        .zip(active_sources.iter())
-                        .all(|(a, b)| a.as_str() == *b)
-            });
-        if sources_unchanged && let Some(entry) = self.doc_rules_cache.get_mut(&key) {
+            .is_some_and(|(src_sig, prev)| *src_sig == media_sig && *prev == active_sources);
+        if sources_unchanged
+            && self.doc_layout_index.contains_key(&key)
+            && let Some(entry) = self.doc_rules_cache.get_mut(&key)
+        {
             entry.0 = epoch;
             entry.1 = media_sig;
             return;
         }
-        let mut rules = Vec::new();
-        {
+
+        let (parsed_sheets, eval) = {
             let _hp =
                 crate::perf_profile::scope(crate::perf_profile::OpKind::EnsureDocRulesParseCss);
             let mut css_bytes = 0u64;
+            let mut parsed_sheets = Vec::with_capacity(active_sources.len());
             for css_text in &active_sources {
                 css_bytes += css_text.len() as u64;
-                parse_css_rules_into(css_text, media_env, &mut rules);
+                parsed_sheets.push(get_or_parse_stylesheet(css_text));
             }
             crate::perf_profile::record_op_bytes(
                 crate::perf_profile::OpKind::EnsureDocRulesParseCss,
                 css_bytes,
             );
-        }
-        let compiled_index = {
+            let eval = evaluate_document_sheets(&parsed_sheets, media_env);
+            (parsed_sheets, eval)
+        };
+
+        let compiled_layout = {
             let _hp =
                 crate::perf_profile::scope(crate::perf_profile::OpKind::EnsureDocRulesCompileIdx);
-            Arc::new(CompiledLayoutRuleIndex::from_cached_rules(&rules))
+            Arc::new(CompiledLayoutRuleIndex::from_active_rules(&eval.rules))
         };
         self.rules_version_seq = self.rules_version_seq.wrapping_add(1).max(1);
         let ver = self.rules_version_seq;
-        let owned_sources: Vec<String> = active_sources.into_iter().map(str::to_string).collect();
         self.doc_rules_sources
-            .insert(key, (media_sig, owned_sources));
-        self.doc_layout_index.insert(key, (ver, compiled_index));
-        self.doc_rules_cache.insert(key, (epoch, media_sig, rules));
+            .insert(key, (media_sig, active_sources));
+        self.doc_parsed_sheets.insert(key, Arc::from(parsed_sheets));
+        self.doc_active_rules.insert(key, Arc::from(eval.rules));
+        self.doc_at_properties.insert(key, eval.at_properties);
+        self.doc_layout_index.insert(key, (ver, compiled_layout));
+        self.doc_cssom_cache.remove(key);
+        self.doc_rules_cache
+            .insert(key, (epoch, media_sig, Vec::new()));
+        self.computed_style_cache.clear();
     }
 
     /// Return the cached `(rules_version, Arc<CompiledLayoutRuleIndex>)` for
@@ -334,6 +400,51 @@ impl DomState {
         self.doc_layout_index
             .get(&root_doc.to_raw())
             .map(|(v, idx)| (*v, Arc::clone(idx)))
+    }
+
+    /// Ensure document rules and lazily build/return the full-property
+    /// `(Arc<CompiledCssomIndex>, Arc<[ParsedAtProperty]>)` for
+    /// `(root_doc, media_env)`, evaluating document sheets and
+    /// `adopted_sheets` together in a single unified `@layer` tree when
+    /// `adopted_sheets` is non-empty.
+    pub(crate) fn ensure_cssom_index_with_adopted(
+        &mut self,
+        root_doc: NodeId,
+        media_env: &MediaEnv,
+        adopted_sheets: &[Arc<ParsedStylesheet>],
+        adopted_sig: u64,
+    ) -> Option<(Arc<CompiledCssomIndex>, Arc<[ParsedAtProperty]>)> {
+        self.ensure_doc_rules(root_doc, media_env);
+        let key = root_doc.to_raw();
+        let ver = self.doc_layout_index.get(&key)?.0;
+        if adopted_sheets.is_empty() {
+            let rules = self.doc_active_rules.get(&key)?;
+            let idx = self.doc_cssom_cache.get_or_build_doc_only(key, ver, rules);
+            let at_props = self
+                .doc_at_properties
+                .get(&key)
+                .map(Arc::clone)
+                .unwrap_or_else(|| Arc::from([]));
+            return Some((idx, at_props));
+        }
+        let doc_sheets = self.doc_parsed_sheets.get(&key)?;
+        Some(self.doc_cssom_cache.get_or_build_with_adopted(
+            key,
+            ver,
+            doc_sheets,
+            adopted_sheets,
+            adopted_sig,
+            media_env,
+        ))
+    }
+
+    /// Return active evaluated rules for `root_doc` (diagnostics/tests).
+    #[cfg(test)]
+    pub(crate) fn doc_active_rules_for(&self, root_doc: NodeId) -> &[ActiveSheetRule] {
+        self.doc_active_rules
+            .get(&root_doc.to_raw())
+            .map(|r| r.as_ref())
+            .unwrap_or(&[])
     }
 
     /// Return `true` if mutating attribute `attr_lower` (already ASCII-lowercased)
@@ -430,7 +541,6 @@ impl DomState {
 }
 
 const MAX_STYLE_WALK: usize = 200_000;
-const MAX_CSS_RULE_DEPTH: usize = 16;
 
 /// Walk up ancestors (crossing shadow boundaries via `ShadowRoot.host`) to
 /// locate the owning `NodeData::Document` for `node_id`, if connected.
@@ -501,134 +611,18 @@ pub(crate) fn collect_doc_style_elements(
     out
 }
 
-/// Serialize CSS `ComponentValue` slices while preserving `SimpleBlock`
-/// delimiters (`(...)`, `[...]`, `{...}`) required by `@media` preludes and
-/// attribute selectors.
-fn component_values_to_css(values: &[ComponentValue<'_>]) -> String {
-    let mut s = String::new();
-    for v in values {
-        match v {
-            ComponentValue::Token(t) => match &t.kind {
-                TokenKind::Ident(name) => s.push_str(name),
-                TokenKind::String(val) => {
-                    s.push('"');
-                    s.push_str(val);
-                    s.push('"');
-                }
-                TokenKind::Hash { value, .. } => {
-                    s.push('#');
-                    s.push_str(value);
-                }
-                TokenKind::Number { value, .. } => s.push_str(&value.to_string()),
-                TokenKind::Percentage { value, .. } => {
-                    s.push_str(&value.to_string());
-                    s.push('%');
-                }
-                TokenKind::Dimension { value, unit, .. } => {
-                    s.push_str(&value.to_string());
-                    s.push_str(unit);
-                }
-                TokenKind::Whitespace => s.push(' '),
-                TokenKind::Delim(c) => s.push(*c),
-                TokenKind::Colon => s.push(':'),
-                TokenKind::Semicolon => s.push(';'),
-                TokenKind::Comma => s.push(','),
-                TokenKind::OpenParen => s.push('('),
-                TokenKind::CloseParen => s.push(')'),
-                TokenKind::OpenSquare => s.push('['),
-                TokenKind::CloseSquare => s.push(']'),
-                TokenKind::Function(name) => {
-                    s.push_str(name);
-                    s.push('(');
-                }
-                _ => {}
-            },
-            ComponentValue::Function(f) => {
-                s.push_str(f.name);
-                s.push('(');
-                s.push_str(&component_values_to_css(&f.arguments));
-                s.push(')');
-            }
-            ComponentValue::SimpleBlock(b) => {
-                s.push(b.token);
-                s.push_str(&component_values_to_css(&b.value));
-                let close = match b.token {
-                    '(' => ')',
-                    '[' => ']',
-                    '{' => '}',
-                    other => other,
-                };
-                s.push(close);
-            }
-        }
-    }
-    s
-}
-
-fn collect_rules_recursive(
-    rules: &[Rule<'_>],
-    media_env: &MediaEnv,
-    out: &mut Vec<CachedRule>,
-    depth: usize,
-) {
-    if depth > MAX_CSS_RULE_DEPTH {
-        return;
-    }
-    for rule in rules {
-        match rule {
-            Rule::Qualified(qr) => {
-                let selector_str = component_values_to_css(&qr.prelude).trim().to_string();
-                if selector_str.is_empty() {
-                    continue;
-                }
-                let mut declarations = HashMap::new();
-                for d in &qr.declarations {
-                    let name = if d.name.starts_with("--") {
-                        d.name.to_string()
-                    } else {
-                        d.name.to_ascii_lowercase()
-                    };
-                    declarations.insert(name, component_values_to_css(&d.value).trim().to_string());
-                }
-                let selectors =
-                    crate::css_selectors::parse_selector_list(&selector_str).unwrap_or_default();
-                out.push(CachedRule {
-                    selector_str,
-                    selectors,
-                    declarations,
-                });
-            }
-            Rule::At(at) => {
-                if at.name.eq_ignore_ascii_case("media") {
-                    let prelude = component_values_to_css(&at.prelude);
-                    if eval_media_query_with_env(media_env, &prelude)
-                        && let Some(Block::RuleList(inner)) = &at.block
-                    {
-                        collect_rules_recursive(inner, media_env, out, depth + 1);
-                    }
-                } else if at.name.eq_ignore_ascii_case("layer")
-                    && let Some(Block::RuleList(inner)) = &at.block
-                {
-                    collect_rules_recursive(inner, media_env, out, depth + 1);
-                }
-            }
-        }
-    }
-}
-
-fn parse_css_rules_into(css_text: &str, media_env: &MediaEnv, out: &mut Vec<CachedRule>) {
-    if css_text.trim().is_empty() {
-        return;
-    }
-    let (stylesheet, _errors) = crate::css_parser::parse_stylesheet(css_text);
-    collect_rules_recursive(&stylesheet.rules, media_env, out, 0);
-}
-
 #[cfg(test)]
 mod style_epoch_tests {
     use super::*;
     use crate::dom::node::QualName;
     use crate::html_parser::parse_html;
+
+    fn first_rule_decl(ds: &DomState, prop: &str) -> Option<String> {
+        ds.doc_active_rules_for(NodeId::DOCUMENT)
+            .first()
+            .and_then(|r| r.rule.decls.iter().find(|d| d.name.as_ref() == prop))
+            .map(|d| d.value.to_string())
+    }
 
     #[test]
     fn ensure_doc_rules_skips_dom_walk_when_style_epoch_unchanged() {
@@ -670,10 +664,7 @@ mod style_epoch_tests {
         ds.dom.set_text_content(style_id, "#b { width: 250px; }");
         ds.ensure_doc_rules(NodeId::DOCUMENT, &env);
         assert_eq!(
-            ds.doc_rules_cache[&NodeId::DOCUMENT.to_raw()].2[0]
-                .declarations
-                .get("width")
-                .map(String::as_str),
+            first_rule_decl(&ds, "width").as_deref(),
             Some("100px"),
             "ensure_doc_rules must return in O(1) without walking DOM while style_epoch is unchanged"
         );
@@ -685,13 +676,7 @@ mod style_epoch_tests {
         ds.ensure_doc_rules(NodeId::DOCUMENT, &env);
         let (ver_2, _) = ds.layout_index_for(NodeId::DOCUMENT).unwrap();
         assert!(ver_2 > ver_1);
-        assert_eq!(
-            ds.doc_rules_cache[&NodeId::DOCUMENT.to_raw()].2[0]
-                .declarations
-                .get("width")
-                .map(String::as_str),
-            Some("250px")
-        );
+        assert_eq!(first_rule_decl(&ds, "width").as_deref(), Some("250px"));
     }
 
     #[test]

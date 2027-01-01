@@ -13,19 +13,22 @@
 //!   window globals and MediaList helpers use GC-collectable `v8::Function::builder`.
 
 mod adopted;
-mod at_rules;
+pub(crate) mod at_rules;
 mod at_rules_proto;
 mod blink_props;
+pub(crate) mod compiled_index;
 mod computed_enum;
 mod css_highlights;
 mod css_namespace;
 mod css_props;
-mod css_supports;
+pub(crate) mod css_supports;
 mod css_supports_values;
+pub(crate) mod doc_sources;
 pub(crate) mod layout_invalidation;
 mod media_list;
 pub(crate) mod media_query;
 mod rules;
+mod shorthand;
 mod style_decl;
 mod style_engine;
 mod stylesheet_list;

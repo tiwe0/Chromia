@@ -39,7 +39,7 @@ pub(super) fn css_escape_ident(input: &str) -> String {
 
 /// Validate a CSS custom property name (`--*`) for `CSS.registerProperty`,
 /// `@property`, and `CSS.supports("--x", ...)`.
-pub(super) fn validate_custom_property_name(raw: &str) -> bool {
+pub(crate) fn validate_custom_property_name(raw: &str) -> bool {
     let Some(rest) = raw.strip_prefix("--") else {
         return false;
     };
@@ -58,7 +58,7 @@ pub(super) fn validate_custom_property_name(raw: &str) -> bool {
 
 /// Validate a CSS Properties & Values Level 1 `syntax` descriptor string.
 /// Returns the canonical trimmed syntax string on success.
-pub(super) fn validate_property_syntax(raw: &str) -> Result<String, &'static str> {
+pub(crate) fn validate_property_syntax(raw: &str) -> Result<String, &'static str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("The syntax provided is empty.");
@@ -192,7 +192,7 @@ pub(super) fn has_balanced_css_tokens(s: &str, allow_semicolon: bool) -> bool {
 
 /// Validate a registered custom property's `initial-value` (must be balanced,
 /// non-empty for non-universal syntax, and computationally independent).
-pub(super) fn validate_property_initial_value(syntax: &str, initial_value: &str) -> bool {
+pub(crate) fn validate_property_initial_value(syntax: &str, initial_value: &str) -> bool {
     let trimmed = initial_value.trim();
     if !has_balanced_css_tokens(trimmed, false) {
         return false;
@@ -293,7 +293,7 @@ pub(super) fn eval_css_supports_pair(prop: &str, value: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Evaluate a CSS `@supports` / 1-arg `CSS.supports(conditionText)` expression.
-pub(super) fn eval_css_supports_condition(raw: &str) -> bool {
+pub(crate) fn eval_css_supports_condition(raw: &str) -> bool {
     let s = raw.trim();
     if s.is_empty() {
         return false;

@@ -1,23 +1,24 @@
 //! Pure Rust CSS declaration parsing, serialization, property-name mapping,
 //! inline `DomState` synchronization, and computed-style cascade resolution.
 
-use super::adopted::collect_adopted_rules_for_doc;
-use super::at_rules::{AtPropertyDef, extract_at_property_rules};
+use super::adopted::collect_adopted_sheets_for_doc;
 use super::blink_props::{is_color_property, resolve_system_color};
+use super::compiled_index::{CompiledCssomIndex, ComputedCacheEpoch};
 use super::css_namespace::lookup_registered_property;
 use super::layout_invalidation::inline_layout_decls_changed;
 use super::media_query::MediaEnv;
 use crate::css_values::calc::resolve_computed_value;
 use crate::css_values::types::length::CalcContext;
 use crate::dom::node::{NodeId, QualName};
-use crate::dom::{Dom, DomElement};
 use crate::js_runtime::extensions::layout_ext::css_default;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
-use crate::js_runtime::state::{CachedRule, DomState, root_document_id};
+use crate::js_runtime::state::{DomState, root_document_id};
 use crate::js_runtime::webidl::dom::arena_ops::{set_attr, with_dom_mut};
 use crate::js_runtime::webidl::dom::element_attrs::report_attribute_change;
 use crate::js_runtime::webidl::dom::wrapper::wrap_node;
+use crate::layout::fast_hash::FastMap;
 use deno_core::{JsRuntime, v8};
+use std::sync::Arc;
 
 /// Parsed `pseudoElt` target for `window.getComputedStyle(el, pseudoElt)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -383,69 +384,6 @@ const INHERITED_PROPS: &[&str] = &[
     "text-decoration-color",
 ];
 
-fn inline_value_for_node(dom: &crate::dom::Dom, id: NodeId, property: &str) -> Option<String> {
-    let style_attr = dom.get(id).and_then(|n| n.as_element()).and_then(|e| {
-        e.attrs
-            .iter()
-            .find(|a| a.name.local.eq_ignore_ascii_case("style"))
-            .map(|a| a.value.as_str())
-    })?;
-    let decls = DeclList::parse(style_attr);
-    let val = decls.get_value(property);
-    if val.is_empty() {
-        None
-    } else {
-        Some(val.to_string())
-    }
-}
-
-pub(super) fn selector_matches_target(
-    dom_el: &DomElement<'_>,
-    sel: &crate::css_selectors::Selector,
-    pseudo: Option<&str>,
-) -> bool {
-    match pseudo {
-        None => crate::css_selectors::matches_selector(dom_el, sel),
-        Some(target) => crate::css_selectors::matches_pseudo_selector(dom_el, sel, target),
-    }
-}
-
-fn stylesheet_value_for_node(
-    dom: &Dom,
-    doc_rules: &[CachedRule],
-    adopted_rules: &[CachedRule],
-    id: NodeId,
-    property: &str,
-    pseudo: Option<&str>,
-) -> Option<String> {
-    let dom_el = DomElement::new(dom, id)?;
-    let mut best: Option<(u32, &str)> = None;
-    for rule in doc_rules.iter().chain(adopted_rules.iter()) {
-        let Some(val) = rule.declarations.get(property) else {
-            continue;
-        };
-        let mut best_spec: Option<u32> = None;
-        for sel in &rule.selectors {
-            let s = crate::css_selectors::compute_specificity(sel);
-            let spec = s.a * 10000 + s.b * 100 + s.c;
-            // Rules are iterated in ascending source order, so an equal
-            // specificity beats `best`, while a strictly lower specificity
-            // (or a selector no stronger than an already-matched selector in
-            // this rule) can never win.
-            if best_spec.is_some_and(|bs| spec <= bs) || best.is_some_and(|(ps, _)| spec < ps) {
-                continue;
-            }
-            if selector_matches_target(&dom_el, sel, pseudo) {
-                best_spec = Some(spec);
-            }
-        }
-        if let Some(spec) = best_spec {
-            best = Some((spec, val.as_str()));
-        }
-    }
-    best.map(|(_, v)| v.to_string())
-}
-
 fn finalize_computed_value(property: &str, raw: &str, ctx: &CalcContext) -> String {
     if property.starts_with("--") {
         return raw.trim().to_string();
@@ -459,23 +397,10 @@ fn finalize_computed_value(property: &str, raw: &str, ctx: &CalcContext) -> Stri
     resolved
 }
 
-pub(super) fn collect_doc_at_properties(ds: &DomState, root_doc: NodeId) -> Vec<AtPropertyDef> {
-    let mut defs = Vec::new();
-    if root_doc == NodeId::DOCUMENT {
-        for css in &ds.stylesheets {
-            extract_at_property_rules(css, &mut defs);
-        }
-    }
-    for (_, _, css) in ds.dynamic_doc_style_elements(root_doc) {
-        extract_at_property_rules(&css, &mut defs);
-    }
-    defs
-}
-
 pub(super) fn read_element_context(
     scope: &mut v8::PinScope,
     node_id: i32,
-) -> Option<(NodeId, CalcContext, MediaEnv)> {
+) -> Option<(NodeId, bool, CalcContext, MediaEnv)> {
     if node_id < 0 {
         return None;
     }
@@ -484,10 +409,12 @@ pub(super) fn read_element_context(
     let ds = op_state.try_borrow::<DomState>()?;
     let id = NodeId::from_raw(node_id as u32);
     ds.dom.get(id)?.as_element()?;
-    let root_doc = root_document_id(&ds.dom, id).unwrap_or(NodeId::DOCUMENT);
+    let maybe_root = root_document_id(&ds.dom, id);
+    let is_connected = maybe_root.is_some();
+    let root_doc = maybe_root.unwrap_or(NodeId::DOCUMENT);
     let ctx = build_calc_context(&op_state);
     let media_env = MediaEnv::from_op_state(&op_state);
-    Some((root_doc, ctx, media_env))
+    Some((root_doc, is_connected, ctx, media_env))
 }
 
 fn pseudo_css_default(property: &str) -> String {
@@ -498,14 +425,134 @@ fn pseudo_css_default(property: &str) -> String {
     }
 }
 
+fn get_or_resolve_node_decls(
+    ds: &mut DomState,
+    env: &PropResolveCtx<'_>,
+    node_id: NodeId,
+    pseudo: Option<&str>,
+) -> Arc<FastMap<Box<str>, Box<str>>> {
+    let root_raw = env.root_doc.to_raw();
+    let node_raw = node_id.to_raw();
+    if env.use_cache
+        && let Some(hit) = ds
+            .computed_style_cache
+            .get_node_decls(root_raw, node_raw, pseudo)
+    {
+        return hit;
+    }
+    let anc_mask = if pseudo.is_none() {
+        if env.use_cache {
+            ds.computed_style_cache
+                .ancestor_mask_for(&ds.dom, root_raw, node_id, env.cssom_index)
+        } else {
+            env.cssom_index
+                .compute_ancestor_mask_uncached(&ds.dom, node_id)
+        }
+    } else {
+        crate::layout::bloom::AncestorMask::EMPTY
+    };
+    let resolved = Arc::new(
+        env.cssom_index
+            .resolve_node_own_decls(&ds.dom, node_id, pseudo, anc_mask),
+    );
+    if env.use_cache {
+        ds.computed_style_cache.insert_node_decls(
+            root_raw,
+            node_raw,
+            pseudo,
+            Arc::clone(&resolved),
+        );
+    }
+    resolved
+}
+
+fn serialize_box_shorthand(t: &str, r: &str, b: &str, l: &str) -> String {
+    if t == r && r == b && b == l {
+        t.to_string()
+    } else if t == b && r == l {
+        format!("{t} {r}")
+    } else if r == l {
+        format!("{t} {r} {b}")
+    } else {
+        format!("{t} {r} {b} {l}")
+    }
+}
+
+struct PropResolveCtx<'a> {
+    cssom_index: &'a CompiledCssomIndex,
+    root_doc: NodeId,
+    use_cache: bool,
+    ctx: &'a CalcContext,
+}
+
+struct PropQuery<'a> {
+    id: NodeId,
+    target_pseudo: Option<&'a str>,
+    property: &'a str,
+    is_custom: bool,
+    should_inherit: bool,
+    custom_initial: Option<&'a str>,
+}
+
+fn resolve_single_prop(ds: &mut DomState, env: &PropResolveCtx<'_>, q: &PropQuery<'_>) -> String {
+    let default_val = |pseudo: Option<&str>| {
+        if q.is_custom {
+            q.custom_initial.unwrap_or("").to_string()
+        } else if pseudo.is_some() {
+            pseudo_css_default(q.property)
+        } else {
+            css_default(q.property)
+        }
+    };
+
+    let mut cur_pseudo = q.target_pseudo;
+    let mut cur_id = Some(q.id);
+
+    while let Some(nid) = cur_id {
+        let own = get_or_resolve_node_decls(ds, env, nid, cur_pseudo);
+        if let Some(raw) = own.get(q.property) {
+            let trimmed = raw.trim();
+            if trimmed.eq_ignore_ascii_case("initial") {
+                return default_val(cur_pseudo);
+            }
+            if !trimmed.eq_ignore_ascii_case("inherit") {
+                if trimmed.eq_ignore_ascii_case("unset")
+                    || trimmed.eq_ignore_ascii_case("revert")
+                    || trimmed.eq_ignore_ascii_case("revert-layer")
+                {
+                    if !q.should_inherit {
+                        return default_val(cur_pseudo);
+                    }
+                } else {
+                    return finalize_computed_value(q.property, trimmed, env.ctx);
+                }
+            }
+        } else if !q.should_inherit {
+            return default_val(cur_pseudo);
+        }
+
+        if cur_pseudo.is_some() {
+            // Pseudo-elements inherit first from their originating element.
+            cur_pseudo = None;
+        } else {
+            cur_id = ds.dom.get(nid).and_then(|n| n.parent);
+        }
+    }
+
+    default_val(cur_pseudo)
+}
+
 /// Compute the live resolved value of a single CSS property for `node_id`
-/// (and optional pseudo-element):
-/// - Element (`ComputedPseudo::None`): inline -> stylesheet + adopted rules ->
-///   inherited ancestors (respecting `@property`/`CSS.registerProperty`
-///   `inherits`) -> registered `initial-value` / `css_default`.
+/// (and optional pseudo-element) using the compiled bucketed CSSOM index and
+/// epoch-validated per-node cache:
+/// - Element (`ComputedPseudo::None`): inline -> indexed stylesheet + adopted
+///   rules (CSS Cascade Level 5 `!important` + `@layer` + specificity + source
+///   order + shorthand expansion) -> inherited ancestors (respecting
+///   `@property`/`CSS.registerProperty` `inherits`) -> registered
+///   `initial-value` / `css_default`.
 /// - Valid pseudo-element (`ComputedPseudo::Valid`): matching pseudo-element
-///   stylesheet + adopted rules -> inherited from originating element &
-///   ancestors -> registered `initial-value` / `pseudo_css_default`.
+///   rules -> inherited from originating element & ancestors -> registered
+///   `initial-value` / `pseudo_css_default`.
 /// - Invalid pseudo-element (`ComputedPseudo::Invalid`): `""`.
 pub(super) fn compute_single_style(
     scope: &mut v8::PinScope,
@@ -538,15 +585,15 @@ pub(super) fn compute_single_style(
         None
     };
 
-    let Some((root_doc, ctx, media_env)) = read_element_context(scope, node_id) else {
+    let Some((root_doc, is_connected, ctx, media_env)) = read_element_context(scope, node_id)
+    else {
         if is_custom {
             return js_reg.and_then(|r| r.initial_value).unwrap_or_default();
         }
         return default_for(&property);
     };
 
-    let (adopted_rules, adopted_at_props) =
-        collect_adopted_rules_for_doc(scope, root_doc, &media_env);
+    let adopted = collect_adopted_sheets_for_doc(scope, root_doc, &media_env);
 
     let op_state_rc = JsRuntime::op_state_from(scope);
     let mut op_state = op_state_rc.borrow_mut();
@@ -554,108 +601,93 @@ pub(super) fn compute_single_style(
         return default_for(&property);
     };
 
+    let Some((cssom_index, at_properties)) =
+        ds.ensure_cssom_index_with_adopted(root_doc, &media_env, &adopted.sheets, adopted.sig)
+    else {
+        return default_for(&property);
+    };
+    let cache_epoch = ComputedCacheEpoch {
+        style_epoch: ds.style_epoch(),
+        computed_style_epoch: ds.computed_style_epoch(),
+        dom_version: ds.dom.version(),
+        media_sig: media_env.cache_key(),
+        adopted_sig: adopted.sig,
+    };
+    ds.computed_style_cache.ensure_epoch(cache_epoch);
+
+    let env = PropResolveCtx {
+        cssom_index: &cssom_index,
+        root_doc,
+        use_cache: is_connected,
+        ctx: &ctx,
+    };
+
     let (custom_inherits, custom_initial) = if is_custom {
         if let Some(reg) = js_reg {
             (reg.inherits, reg.initial_value)
         } else {
-            let doc_defs = collect_doc_at_properties(ds, root_doc);
-            doc_defs
-                .into_iter()
-                .chain(adopted_at_props)
+            at_properties
+                .iter()
                 .rfind(|d| d.name == property)
-                .map_or((true, None), |d| (d.inherits, d.initial_value))
+                .map_or((true, None), |d| (d.inherits, d.initial_value.clone()))
         }
     } else {
         (false, None)
     };
+
+    let id = NodeId::from_raw(node_id as u32);
+
+    // Synthesize `margin`/`padding` shorthands from resolved side longhands so
+    // longhand overrides (`margin: 10px; margin-top: 20px;`) reflect cleanly.
+    if matches!(property.as_str(), "margin" | "padding") {
+        let sides = if property == "margin" {
+            ["margin-top", "margin-right", "margin-bottom", "margin-left"]
+        } else {
+            [
+                "padding-top",
+                "padding-right",
+                "padding-bottom",
+                "padding-left",
+            ]
+        };
+        let own = get_or_resolve_node_decls(ds, &env, id, target_pseudo);
+        if sides.iter().any(|s| own.contains_key(*s)) {
+            let vals: Vec<String> = sides
+                .iter()
+                .map(|s| {
+                    resolve_single_prop(
+                        ds,
+                        &env,
+                        &PropQuery {
+                            id,
+                            target_pseudo,
+                            property: s,
+                            is_custom: false,
+                            should_inherit: false,
+                            custom_initial: None,
+                        },
+                    )
+                })
+                .collect();
+            return serialize_box_shorthand(&vals[0], &vals[1], &vals[2], &vals[3]);
+        }
+    }
 
     let should_inherit = if is_custom {
         custom_inherits
     } else {
         INHERITED_PROPS.contains(&property.as_str())
     };
-    let resolve_val = |raw: &str| {
-        if is_custom && raw.trim().eq_ignore_ascii_case("initial") {
-            return custom_initial.clone().unwrap_or_default();
-        }
-        finalize_computed_value(&property, raw, &ctx)
-    };
-
-    let id = NodeId::from_raw(node_id as u32);
-    ds.ensure_doc_rules(root_doc, &media_env);
-    let doc_rules = ds
-        .doc_rules_cache
-        .get(&root_doc.to_raw())
-        .map(|entry| entry.2.as_slice())
-        .unwrap_or(&[]);
-
-    if let Some(pseudo_name) = target_pseudo {
-        if let Some(val) = stylesheet_value_for_node(
-            &ds.dom,
-            doc_rules,
-            &adopted_rules,
+    resolve_single_prop(
+        ds,
+        &env,
+        &PropQuery {
             id,
-            &property,
-            Some(pseudo_name),
-        ) {
-            return resolve_val(&val);
-        }
-        if should_inherit {
-            let mut cur = Some(id);
-            while let Some(cur_id) = cur {
-                if let Some(val) = inline_value_for_node(&ds.dom, cur_id, &property) {
-                    return resolve_val(&val);
-                }
-                if let Some(val) = stylesheet_value_for_node(
-                    &ds.dom,
-                    doc_rules,
-                    &adopted_rules,
-                    cur_id,
-                    &property,
-                    None,
-                ) {
-                    return resolve_val(&val);
-                }
-                cur = ds.dom.get(cur_id).and_then(|n| n.parent);
-            }
-        }
-        return if is_custom {
-            custom_initial.unwrap_or_default()
-        } else {
-            pseudo_css_default(&property)
-        };
-    }
-
-    if let Some(val) = inline_value_for_node(&ds.dom, id, &property) {
-        return resolve_val(&val);
-    }
-    if let Some(val) =
-        stylesheet_value_for_node(&ds.dom, doc_rules, &adopted_rules, id, &property, None)
-    {
-        return resolve_val(&val);
-    }
-    if should_inherit {
-        let mut cur = id;
-        while let Some(parent_id) = ds.dom.get(cur).and_then(|n| n.parent) {
-            if let Some(val) = inline_value_for_node(&ds.dom, parent_id, &property) {
-                return resolve_val(&val);
-            }
-            if let Some(val) = stylesheet_value_for_node(
-                &ds.dom,
-                doc_rules,
-                &adopted_rules,
-                parent_id,
-                &property,
-                None,
-            ) {
-                return resolve_val(&val);
-            }
-            cur = parent_id;
-        }
-    }
-    if is_custom {
-        custom_initial.unwrap_or_default()
-    } else {
-        css_default(&property)
-    }
+            target_pseudo,
+            property: &property,
+            is_custom,
+            should_inherit,
+            custom_initial: custom_initial.as_deref(),
+        },
+    )
 }

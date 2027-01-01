@@ -221,6 +221,9 @@ pub(crate) fn maybe_mark_layout_dirty_for_attr(
     let Some(ds) = op_state.try_borrow_mut::<DomState>() else {
         return;
     };
+    // Any attribute mutation (including paint-only `style` or `[data-*]` on
+    // connected or detached elements) invalidates cached computed styles.
+    ds.bump_computed_style_epoch();
     let id = NodeId::from_raw(node_id);
     let Some(root_doc) = root_document_id(&ds.dom, id) else {
         return;

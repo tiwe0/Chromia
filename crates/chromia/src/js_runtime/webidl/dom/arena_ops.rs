@@ -251,7 +251,8 @@ pub(crate) fn list_attr_names(dom: &Dom, node_id: u32) -> Vec<String> {
 
 /// Run CSS `querySelector` (`first_only = true`) or `querySelectorAll`
 /// (`first_only = false`) under ANY root (`Document`, `Element`,
-/// `DocumentFragment`, or `ShadowRoot`). Returns `Err(msg)` on invalid CSS
+/// `DocumentFragment`, or `ShadowRoot`). Uses `DomQueryIndex` fast paths when
+/// `root_id` belongs to `NodeId::DOCUMENT`. Returns `Err(msg)` on invalid CSS
 /// selector syntax.
 pub(crate) fn query_selector_in_root(
     scope: &v8::PinScope,
@@ -260,30 +261,18 @@ pub(crate) fn query_selector_in_root(
     first_only: bool,
 ) -> Option<Result<Vec<u32>, String>> {
     let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::QuerySelector);
+    let root = NodeId::from_raw(root_id);
+    if !in_xml_document(scope, root_id) {
+        return with_dom(scope, |dom| {
+            dom.query_selector_in_root_indexed(root, selector_str, first_only)
+        });
+    }
     let selectors = match parse_selector_list(selector_str) {
         Ok(selectors) => selectors,
         Err(e) => return Some(Err(format!("{e:?}"))),
     };
-    let root_nid = NodeId::from_raw(root_id);
-    let in_xml = in_xml_document(scope, root_id);
     with_dom(scope, |dom| {
-        let scope_mode = match dom.get(root_nid).map(|n| &n.data) {
-            Some(NodeData::Element(_)) => ScopeMode::Element(root_nid),
-            Some(NodeData::Document) => ScopeMode::DocumentRoot,
-            _ => ScopeMode::None,
-        };
-        let is_wanted = |id| {
-            DomElement::with_scope_mode(dom, id, scope_mode)
-                .is_some_and(|el| matches_any(&el.in_xml(in_xml), &selectors))
-        };
-        let most = if first_only { 1 } else { usize::MAX };
-        Ok(dom
-            .preorder(root_nid)
-            .skip(1)
-            .filter(|node| is_wanted(node.id))
-            .map(|node| node.id.to_raw())
-            .take(most)
-            .collect())
+        Ok(dom.select_by_walk(root, &selectors, first_only, true))
     })
 }
 
@@ -322,12 +311,6 @@ pub(crate) fn elements_below(
 
 /// Find the first descendant element of `root_id` with `id == target` in tree order.
 pub(crate) fn find_element_by_id_in_root(dom: &Dom, root_id: u32, target: &str) -> Option<u32> {
-    if target.is_empty() {
-        return None;
-    }
-    let has_id = |el: &ElementData| el.attribute("id") == Some(target);
-    dom.preorder(NodeId::from_raw(root_id))
-        .skip(1)
-        .find(|node| node.as_element().is_some_and(has_id))
-        .map(|node| node.id.to_raw())
+    dom.find_element_by_id_in_root(NodeId::from_raw(root_id), target)
+        .map(NodeId::to_raw)
 }

@@ -7,7 +7,7 @@ use super::super::arena_ops::{
 use super::super::element_manip::{elements_by_tag, is_in_namespace, wrap_ids_values};
 use super::super::wrapper::{try_node_id, wrap_node};
 use super::require_doc_id;
-use crate::dom::Dom;
+use crate::dom::{Dom, NodeId};
 use crate::js_runtime::webidl::builder::{
     get_private, make_array_iterator, set_private, throw_dom_exception, throw_type_error,
     to_rust_string, v8_str,
@@ -146,14 +146,10 @@ pub(crate) fn doc_get_elements_by_class_name<'s>(
         Vec::new()
     } else {
         with_dom(scope, |dom| {
-            elements_below(dom, doc_id, |el| {
-                let Some(cls) = el.attribute("class") else {
-                    return false;
-                };
-                wanted
-                    .iter()
-                    .all(|w| cls.split_ascii_whitespace().any(|t| t == *w))
-            })
+            dom.get_elements_by_class_names(NodeId::from_raw(doc_id), &wanted)
+                .into_iter()
+                .map(NodeId::to_raw)
+                .collect::<Vec<_>>()
         })
         .unwrap_or_default()
     };
@@ -274,7 +270,10 @@ fn doc_tag_collection<'s>(
         return;
     };
     let ids = with_dom(scope, |dom| {
-        elements_below(dom, doc_id, |el| el.name.local.eq_ignore_ascii_case(tag))
+        dom.get_elements_by_tag_name(NodeId::from_raw(doc_id), tag)
+            .into_iter()
+            .map(NodeId::to_raw)
+            .collect::<Vec<_>>()
     })
     .unwrap_or_default();
     if let Some(col) = make_doc_html_collection(scope, &ids) {

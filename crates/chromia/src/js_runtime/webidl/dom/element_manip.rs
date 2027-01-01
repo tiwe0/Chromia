@@ -317,7 +317,8 @@ pub(super) fn el_closest<'s>(
 
 /// The elements below `root` that `getElementsByTagName(tag)` finds.
 pub(super) fn elements_by_tag(scope: &v8::PinScope, root: u32, tag: &str) -> Vec<u32> {
-    let html_tag = match in_xml_document(scope, root) {
+    let in_xml = in_xml_document(scope, root);
+    let html_tag = match in_xml {
         true => tag.to_string(),
         false => tag.to_ascii_lowercase(),
     };
@@ -327,7 +328,17 @@ pub(super) fn elements_by_tag(scope: &v8::PinScope, root: u32, tag: &str) -> Vec
     };
     let elements = with_dom(scope, |dom| match tag {
         "*" => elements_below(dom, root, |_| true),
-        _ => elements_below(dom, root, has_tag),
+        _ if in_xml || tag.contains(':') => elements_below(dom, root, has_tag),
+        _ => dom
+            .get_elements_by_tag_name(NodeId::from_raw(root), tag)
+            .into_iter()
+            .filter(|id| {
+                dom.get(*id)
+                    .and_then(|n| n.as_element())
+                    .is_some_and(has_tag)
+            })
+            .map(NodeId::to_raw)
+            .collect(),
     });
     elements.unwrap_or_default()
 }
@@ -408,15 +419,10 @@ pub(super) fn el_get_elements_by_class_name<'s>(
         try_node_id(scope, args.this().into())
             .and_then(|nid| {
                 with_dom(scope, |dom| {
-                    elements_below(dom, nid, |el| {
-                        let Some(cls) = el.attribute("class") else {
-                            return false;
-                        };
-                        needed.iter().all(|req| {
-                            cls.split(['\t', '\n', '\x0C', '\r', ' '])
-                                .any(|tok| tok == *req)
-                        })
-                    })
+                    dom.get_elements_by_class_names(NodeId::from_raw(nid), &needed)
+                        .into_iter()
+                        .map(NodeId::to_raw)
+                        .collect::<Vec<_>>()
                 })
             })
             .unwrap_or_default()

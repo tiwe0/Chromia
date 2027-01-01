@@ -18,12 +18,13 @@ use super::css_supports::{
     css_escape_ident, eval_css_supports_condition, eval_css_supports_pair,
     validate_custom_property_name, validate_property_initial_value, validate_property_syntax,
 };
+use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl::builder::{
     define_on_global, delete_private, get_or_create_global_private_map, get_private, get_prop,
     set_private, throw_dom_exception, throw_type_error, to_rust_string, try_get_opt_bool,
     try_get_opt_string, v8_str,
 };
-use deno_core::v8;
+use deno_core::{JsRuntime, v8};
 
 const PRIV_CSS_REGISTERED_PROPS: &str = "__bo_css_registered_props__";
 const PRIV_UNIT_VALUE: &str = "__bo_css_unit_value__";
@@ -268,6 +269,11 @@ fn css_register_property_cb<'s>(
         .unwrap_or_else(|| v8::undefined(scope).into());
     let entry = v8::Array::new_with_elements(scope, &[inh_v.into(), iv_v, syn_v]);
     let _ = map.set(scope, name_v8.into(), entry.into());
+    let op_state_rc = JsRuntime::op_state_from(scope);
+    let mut op_state = op_state_rc.borrow_mut();
+    if let Some(ds) = op_state.try_borrow_mut::<DomState>() {
+        ds.bump_computed_style_epoch();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -607,4 +613,9 @@ pub(super) fn reset_css_namespace(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
     delete_private(scope, global, PRIV_CSS_REGISTERED_PROPS);
     reset_highlights_and_worklet(scope);
+    let op_state_rc = JsRuntime::op_state_from(scope);
+    let mut op_state = op_state_rc.borrow_mut();
+    if let Some(ds) = op_state.try_borrow_mut::<DomState>() {
+        ds.bump_computed_style_epoch();
+    }
 }

@@ -1507,35 +1507,24 @@ impl Page {
         drop(resp);
         wmark!("fetch done");
 
-        let mut dom = crate::html_parser::parse_html(&html);
-
-        // Install CSP for this navigation (same logic as the cold build).
-        {
-            let _p_csp = crate::perf_profile::PhaseGuard::start("collect_csp");
-            let header_refs: Vec<&str> = csp_headers.iter().map(|s| s.as_str()).collect();
-            let report_refs: Vec<&str> = csp_headers_ro.iter().map(|s| s.as_str()).collect();
-            let policy_set = crate::csp_collector::collect_csp_with_report_only(
-                &header_refs,
-                &report_refs,
+        // Single-pass HTML parse shared by CSP extraction and DOM/subresource
+        // collection (zero duplicate HTML5ever parses on warm navigation).
+        let mut dom = {
+            let mut _p_parse = crate::perf_profile::PhaseGuard::start("build_parse_html_collect");
+            let dom = crate::html_parser::parse_html(&html);
+            let csp_n = crate::page_build_helpers::install_navigation_csp(
                 &dom,
+                &resp_url,
+                &csp_headers,
+                &csp_headers_ro,
+                profile.enforce_csp,
+                false,
+                false,
             );
-            let env_bypass = std::env::var("CHROMIA_CSP_BYPASS").is_ok();
-            let enforce = profile.enforce_csp && !env_bypass;
-            if let Ok(origin) = url::Url::parse(&resp_url) {
-                if !policy_set.is_empty() {
-                    crate::js_runtime::extensions::fetch_ext::set_csp_policy(
-                        std::sync::Arc::new(policy_set),
-                        origin,
-                        enforce,
-                    );
-                } else {
-                    crate::js_runtime::extensions::fetch_ext::clear_csp_policy();
-                }
-            } else {
-                crate::js_runtime::extensions::fetch_ext::clear_csp_policy();
-            }
-        }
-        wmark!("CSP set");
+            _p_parse.set_detail_with(|| format!("html_bytes={} csp={csp_n}", html.len()));
+            dom
+        };
+        wmark!("parse_html + CSP set");
 
         let scripts_meta = script_runner::find_scripts(&mut dom, &resp_url);
         let (stylesheet_entries, resource_hints) =
@@ -1799,75 +1788,27 @@ impl Page {
         // implementations are out of scope — see `SCOPE.md`); embedders
         // register their own via `Page::navigate_with_solvers`. An empty
         // list makes the dispatch a clean no-op.
-        // Install CSP for this navigation. Headers + meta-tag sources
-        // both contribute. The fetch_ext layer reads from a per-process
-        // RwLock so async ops can enforce without borrowing OpState.
-        // `enforce_csp` controls whether matches actually block; off
-        // means CSP is parsed and reported but doesn't gate fetches —
-        // useful for A/B comparison on the holistic sweep.
-        //
-        // The first iteration builds its page from this same tree.
+        // Single-pass HTML parse for CSP + initial page build (eliminates the
+        // redundant second full `html5ever` parse on iter 0). Headers + meta-tag
+        // CSPs both contribute; interstitial challenges relax origin CSP so the
+        // self-solve bundle can run.
         let dom = {
-            let _p_parse = crate::perf_profile::PhaseGuard::start("parse_html");
-            crate::html_parser::parse_html(&html)
-        };
-        {
-            let header_refs: Vec<&str> = csp_headers.iter().map(|s| s.as_str()).collect();
-            let report_refs: Vec<&str> = csp_headers_ro.iter().map(|s| s.as_str()).collect();
-            let policy_set = crate::csp_collector::collect_csp_with_report_only(
-                &header_refs,
-                &report_refs,
-                &dom,
-            );
-            // Bypass switch — useful to compare engine behaviour with
-            // and without enforcement on the same site without rebuild.
-            let env_bypass = std::env::var("CHROMIA_CSP_BYPASS").is_ok();
-            // A `rt:'i'` interstitial is a vendor-served
-            // challenge document, NOT the origin's page — enforcing the
-            // origin's restrictive 403-response CSP on it refuses
-            // geo.captcha-delivery.com and kills the i.js self-solve
-            // round-trip. Narrowly gated to the <4 KB interstitial shape
-            // (detect_datadome_interstitial), so it cannot affect normal
-            // pages (their bodies don't match). The cookie-diff retry then
-            // re-issues the original URL once i.js lands `datadome=`.
-            // A registered solver may request the origin CSP be
-            // suspended for this nav (e.g. for `rt:'i'` interstitials so
-            // i.js can reach captcha-delivery.com). Empty solver list ⇒
-            // never relaxed.
-            // Relax CSP on any such interstitial,
-            // not just when a registered solver claims it. The interstitial
-            // loads `captcha-delivery.com` scripts that the origin's own
-            // CSP refuses; without relaxation the bundle never runs and
-            // the daily-key WASM never gets a chance to land `datadome=`.
+            let mut _p_parse = crate::perf_profile::PhaseGuard::start("build_parse_html_collect");
+            let dom = crate::html_parser::parse_html(&html);
             let relax_csp = solvers.iter().any(|s| s.relax_response_csp(&html))
                 || is_interstitial_challenge(&html);
-            let enforce = profile.enforce_csp && !env_bypass && !relax_csp;
-            if relax_csp && debug_nav {
-                eprintln!("[solver] origin CSP not enforced for this challenge document");
-            }
-            if let Ok(origin) = url::Url::parse(&resp_url) {
-                if !policy_set.is_empty() {
-                    if debug_nav {
-                        eprintln!(
-                            "[csp] installed {} policies from headers={} meta={} enforce={}",
-                            policy_set.policies.len(),
-                            csp_headers.len(),
-                            policy_set.policies.len() - csp_headers.len(),
-                            enforce
-                        );
-                    }
-                    crate::js_runtime::extensions::fetch_ext::set_csp_policy(
-                        std::sync::Arc::new(policy_set),
-                        origin,
-                        enforce,
-                    );
-                } else {
-                    crate::js_runtime::extensions::fetch_ext::clear_csp_policy();
-                }
-            } else {
-                crate::js_runtime::extensions::fetch_ext::clear_csp_policy();
-            }
-        }
+            let csp_n = crate::page_build_helpers::install_navigation_csp(
+                &dom,
+                &resp_url,
+                &csp_headers,
+                &csp_headers_ro,
+                profile.enforce_csp,
+                relax_csp,
+                debug_nav,
+            );
+            _p_parse.set_detail_with(|| format!("html_bytes={} csp={csp_n}", html.len()));
+            dom
+        };
 
         // Pending navigations are now tracked natively in Rust `InternalPageState`.
 
@@ -3091,7 +3032,7 @@ impl Page {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "internal page builder threads persisted IndexedDB, multi-origin state, and optional nav budget alongside existing build options"
+        reason = "internal page builder threads the parsed document, persisted IndexedDB, multi-origin state, and optional nav budget alongside existing build options"
     )]
     async fn build_page_with_scripts_init_and_storage(
         mut dom: Dom,

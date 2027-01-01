@@ -68,23 +68,32 @@ fn active_profile_viewport(scope: &v8::PinScope) -> Option<Viewport> {
 /// (`NodeId::DOCUMENT` or an iframe/secondary document) with that document's
 /// scoped CSS rules (including dynamic `<style>` and `@media`), then invoke `f`
 /// with both the `Dom` and `LayoutEngine` (zero redundant `DomState` borrows).
+///
+/// Per CSSOM View, disconnected/detached elements have no owning document
+/// layout box and return `None` immediately without triggering `ensure_doc_rules`
+/// or document layout computation.
 fn with_computed_layout_and_dom<T>(
     scope: &v8::PinScope,
     node_id: u32,
     f: impl FnOnce(&crate::dom::Dom, NodeId, &crate::layout::LayoutEngine) -> T,
 ) -> Option<T> {
+    let nid = NodeId::from_raw(node_id);
+    // O(depth) detached fast-path before borrowing MediaEnv/StealthState.
+    let connected = with_dom(scope, |dom| root_document_id(dom, nid).is_some()).unwrap_or(false);
+    if !connected {
+        return None;
+    }
     let vp = active_profile_viewport(scope);
     let media_env = {
         let op_state = JsRuntime::op_state_from(scope);
         let borrowed = op_state.borrow();
         MediaEnv::from_op_state(&borrowed)
     };
-    let nid = NodeId::from_raw(node_id);
     with_dom_state_mut(scope, |ds| {
+        let root_doc = root_document_id(&ds.dom, nid)?;
         if let Some(v) = vp {
             ds.layout_engine.set_viewport(v);
         }
-        let root_doc = root_document_id(&ds.dom, nid).unwrap_or(NodeId::DOCUMENT);
         ds.ensure_doc_rules(root_doc, &media_env);
         if let Some((rules_version, compiled_index)) = ds.layout_index_for(root_doc)
             && ds
@@ -98,8 +107,9 @@ fn with_computed_layout_and_dom<T>(
                 rules_version,
             );
         }
-        f(&ds.dom, root_doc, &ds.layout_engine)
+        Some(f(&ds.dom, root_doc, &ds.layout_engine))
     })
+    .flatten()
 }
 
 /// Ensure Taffy layout is computed for `node_id`'s owning `NodeData::Document`
@@ -143,13 +153,12 @@ fn is_in_fixed_subtree_dom(
 }
 
 /// Compute Taffy bounding box and CSSOM View metrics for `node_id` rooted at
-/// its owning `NodeData::Document` (`NodeId::DOCUMENT` or an iframe document).
-/// Delegates rendered SVG nodes to [`resolve_svg_layout_metrics`].
-/// Exported for `HTMLElement` (`offset*`) and `SVGElement` (`getBBox`).
-pub(crate) fn compute_element_rect_and_offsets(
+/// its owning `NodeData::Document`, alongside whether `node_id` has an active
+/// CSS layout box (`false` for detached, `display: none`, or non-rendered tags).
+fn compute_element_rect_with_layout_flag(
     scope: &v8::PinScope,
     node_id: u32,
-) -> ElementLayoutMetrics {
+) -> (ElementLayoutMetrics, bool) {
     let nid = NodeId::from_raw(node_id);
     let (base, has_layout) = with_computed_layout_and_dom(scope, node_id, |dom, root_doc, eng| {
         let rect = eng.computed_bounding_rect(nid);
@@ -170,10 +179,24 @@ pub(crate) fn compute_element_rect_and_offsets(
     .unwrap_or_default();
 
     if !has_layout {
-        return base;
+        return (base, false);
     }
 
-    resolve_svg_layout_metrics(scope, node_id, base).unwrap_or(base)
+    (
+        resolve_svg_layout_metrics(scope, node_id, base).unwrap_or(base),
+        true,
+    )
+}
+
+/// Compute Taffy bounding box and CSSOM View metrics for `node_id` rooted at
+/// its owning `NodeData::Document` (`NodeId::DOCUMENT` or an iframe document).
+/// Delegates rendered SVG nodes to [`resolve_svg_layout_metrics`].
+/// Exported for `HTMLElement` (`offset*`) and `SVGElement` (`getBBox`).
+pub(crate) fn compute_element_rect_and_offsets(
+    scope: &v8::PinScope,
+    node_id: u32,
+) -> ElementLayoutMetrics {
+    compute_element_rect_with_layout_flag(scope, node_id).0
 }
 
 fn doc_scroll_max(scope: &v8::PinScope, vw: f64, vh: f64, m: ElementLayoutMetrics) -> (f64, f64) {
@@ -201,8 +224,10 @@ fn doc_scroll_max(scope: &v8::PinScope, vw: f64, vh: f64, m: ElementLayoutMetric
     ((doc_w - vw).max(0.0), (doc_h - vh).max(0.0))
 }
 
-fn viewport_adjusted_rect(scope: &mut v8::PinScope, node_id: u32) -> (f64, f64, f64, f64) {
-    let m = compute_element_rect_and_offsets(scope, node_id);
+fn adjust_metrics_for_viewport(
+    scope: &mut v8::PinScope,
+    m: ElementLayoutMetrics,
+) -> (f64, f64, f64, f64) {
     if m.width <= 0.0 && m.height <= 0.0 {
         return (m.x, m.y, m.width, m.height);
     }
@@ -211,6 +236,11 @@ fn viewport_adjusted_rect(scope: &mut v8::PinScope, node_id: u32) -> (f64, f64, 
         return (m.x - sx, m.y - sy, m.width, m.height);
     }
     (m.x, m.y, m.width, m.height)
+}
+
+fn viewport_adjusted_rect(scope: &mut v8::PinScope, node_id: u32) -> (f64, f64, f64, f64) {
+    let m = compute_element_rect_and_offsets(scope, node_id);
+    adjust_metrics_for_viewport(scope, m)
 }
 
 fn is_document_element(scope: &v8::PinScope, node_id: u32) -> bool {
@@ -255,12 +285,15 @@ pub(super) fn el_get_client_rects<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let (x, y, w, h) = try_node_id(scope, args.this().into())
-        .map(|nid| viewport_adjusted_rect(scope, nid))
-        .unwrap_or((0.0, 0.0, 0.0, 0.0));
     let mut rects = Vec::new();
-    if let Some(r) = new_dom_rect(scope, x, y, w, h) {
-        rects.push(r);
+    if let Some(nid) = try_node_id(scope, args.this().into()) {
+        let (m, has_layout) = compute_element_rect_with_layout_flag(scope, nid);
+        if has_layout {
+            let (x, y, w, h) = adjust_metrics_for_viewport(scope, m);
+            if let Some(r) = new_dom_rect(scope, x, y, w, h) {
+                rects.push(r);
+            }
+        }
     }
     if let Some(list) = new_dom_rect_list(scope, &rects) {
         rv.set(list.into());

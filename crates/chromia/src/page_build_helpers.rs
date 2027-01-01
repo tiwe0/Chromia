@@ -390,6 +390,53 @@ pub(crate) fn seed_prefetched_module_scripts(
     }
 }
 
+/// Install navigation CSP from response headers plus `<meta>` CSP tags inside
+/// an already-parsed `Dom` (eliminating duplicate full HTML parsing between
+/// CSP extraction and page build). Returns the number of installed policies.
+pub(crate) fn install_navigation_csp(
+    dom: &crate::dom::Dom,
+    resp_url: &str,
+    csp_headers: &[String],
+    csp_headers_ro: &[String],
+    enforce_csp: bool,
+    relax_csp: bool,
+    debug_nav: bool,
+) -> usize {
+    let header_refs: Vec<&str> = csp_headers.iter().map(String::as_str).collect();
+    let report_refs: Vec<&str> = csp_headers_ro.iter().map(String::as_str).collect();
+    let policy_set =
+        crate::csp_collector::collect_csp_with_report_only(&header_refs, &report_refs, dom);
+    let env_bypass = std::env::var("CHROMIA_CSP_BYPASS").is_ok();
+    let enforce = enforce_csp && !env_bypass && !relax_csp;
+    if relax_csp && debug_nav {
+        tracing::debug!("[solver] origin CSP not enforced for this challenge document");
+    }
+    let count = policy_set.policies.len();
+    if let Ok(origin) = url::Url::parse(resp_url) {
+        if !policy_set.is_empty() {
+            if debug_nav {
+                tracing::debug!(
+                    total = count,
+                    headers = csp_headers.len(),
+                    meta = count.saturating_sub(csp_headers.len()),
+                    enforce,
+                    "[csp] installed navigation policies"
+                );
+            }
+            crate::js_runtime::extensions::fetch_ext::set_csp_policy(
+                std::sync::Arc::new(policy_set),
+                origin,
+                enforce,
+            );
+        } else {
+            crate::js_runtime::extensions::fetch_ext::clear_csp_policy();
+        }
+    } else {
+        crate::js_runtime::extensions::fetch_ext::clear_csp_policy();
+    }
+    count
+}
+
 /// Format subresource fetch telemetry summary for `CHROMIA_PROFILE`.
 pub(crate) fn format_subresource_profile_detail(
     fetched_css: &[Option<(String, crate::net::TimingStats)>],
