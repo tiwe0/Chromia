@@ -966,9 +966,10 @@ impl Page {
         self.type_sync(selector, text)
     }
 
-    /// Get the page URL.
-    pub fn url(&self) -> &str {
-        &self.url
+    /// The address of the page, which its scripts can change.
+    pub fn url(&self) -> String {
+        let address = self.event_loop.runtime().address();
+        address.unwrap_or_else(|| self.url.clone())
     }
 
     /// Replace this page's [`crate::ChallengeSolver`] list. Returns the

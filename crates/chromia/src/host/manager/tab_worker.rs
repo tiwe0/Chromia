@@ -533,7 +533,7 @@ fn spawn_blank_task(
 }
 
 pub(super) async fn sync_http_cookies(page: &mut crate::Page, client: &HttpClient) {
-    let url = page.url().to_string();
+    let url = page.url();
     if url.starts_with("http://") || url.starts_with("https://") {
         crate::page_persistence::sync_js_cookies_from_client(page.event_loop(), client, &url).await;
     }
@@ -586,7 +586,7 @@ fn snapshot_and_record(
 ) -> PageSnapshot {
     let verdict = page.challenge_verdict();
     let snap = PageSnapshot {
-        url: page.url().to_string(),
+        url: page.url(),
         title: page.title(),
         html: page.content(),
         text: page.text_content(),
@@ -610,7 +610,7 @@ pub(super) fn refresh_live_meta(
     meta: &RwLock<TabMetaSnapshot>,
     binding: &TabContextBinding,
 ) {
-    let url = page.url().to_string();
+    let url = page.url();
     let title = page.title();
     binding.context.update_tab_location(&binding.tab_id, &url);
     let mut guard = meta.write().unwrap_or_else(|e| e.into_inner());
@@ -635,7 +635,7 @@ fn reconcile_preserved_state(
     binding: &TabContextBinding,
 ) {
     if let Some(prev) = current {
-        let url = prev.url().to_string();
+        let url = prev.url();
         crate::js_runtime::module_loader::set_document_url(&url);
         binding.context.update_tab_location(&binding.tab_id, &url);
     } else {

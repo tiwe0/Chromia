@@ -713,6 +713,8 @@ async fn history_push_state() {
         .unwrap();
     assert_eq!(page.evaluate("history.length").unwrap(), "3");
     page.evaluate("history.back()").unwrap();
+    let limit = std::time::Duration::from_millis(100);
+    page.event_loop().run_until_idle(limit).await.unwrap();
     assert_eq!(page.evaluate("history.state.page").unwrap(), "1");
 }
 

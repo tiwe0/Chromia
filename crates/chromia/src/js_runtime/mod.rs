@@ -599,6 +599,11 @@ impl BrowserJsRuntime {
         f(scope)
     }
 
+    /// The address of the page, as `location.href` gives it.
+    pub(crate) fn address(&self) -> Option<String> {
+        webidl::navigation::address_of_page(&self.inner.op_state().borrow())
+    }
+
     /// Get the OpState (shared state).
     pub fn op_state(&mut self) -> std::rc::Rc<std::cell::RefCell<deno_core::OpState>> {
         self.inner.op_state()

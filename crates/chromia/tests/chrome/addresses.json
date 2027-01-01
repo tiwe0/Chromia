@@ -1,0 +1,236 @@
+{
+  "hash": {
+    "log": [
+      "popstate true false false PopStateEvent true /#a null",
+      "sync /#a",
+      "hashchange true false false HashChangeEvent true /#a / /#a"
+    ],
+    "at": "/#a",
+    "length": 1,
+    "state": "null"
+  },
+  "same hash again": {
+    "log": [
+      "sync /#a"
+    ],
+    "at": "/#a",
+    "length": 0,
+    "state": "null"
+  },
+  "hash with #": {
+    "log": [
+      "popstate true false false PopStateEvent true /#/b%20c null",
+      "sync /#/b%20c",
+      "hashchange true false false HashChangeEvent true /#/b%20c /#a /#/b%20c"
+    ],
+    "at": "/#/b%20c",
+    "length": 1,
+    "state": "null"
+  },
+  "empty hash": {
+    "log": [
+      "popstate true false false PopStateEvent true / null",
+      "sync /",
+      "hashchange true false false HashChangeEvent true / /#/b%20c /"
+    ],
+    "at": "/",
+    "length": 1,
+    "state": "null"
+  },
+  "empty hash again": {
+    "log": [
+      "sync /"
+    ],
+    "at": "/",
+    "length": 0,
+    "state": "null"
+  },
+  "href fragment": {
+    "log": [
+      "popstate true false false PopStateEvent true /#/c null",
+      "sync /#/c",
+      "hashchange true false false HashChangeEvent true /#/c / /#/c"
+    ],
+    "at": "/#/c",
+    "length": 1,
+    "state": "null"
+  },
+  "href same": {
+    "log": [
+      "popstate true false false PopStateEvent true /#/c null",
+      "sync /#/c"
+    ],
+    "at": "/#/c",
+    "length": 0,
+    "state": "null"
+  },
+  "location = fragment": {
+    "log": [
+      "popstate true false false PopStateEvent true /#/d null",
+      "sync /#/d",
+      "hashchange true false false HashChangeEvent true /#/d /#/c /#/d"
+    ],
+    "at": "/#/d",
+    "length": 1,
+    "state": "null"
+  },
+  "assign fragment": {
+    "log": [
+      "popstate true false false PopStateEvent true /#/e null",
+      "sync /#/e",
+      "hashchange true false false HashChangeEvent true /#/e /#/d /#/e"
+    ],
+    "at": "/#/e",
+    "length": 1,
+    "state": "null"
+  },
+  "assign whole url": {
+    "log": [
+      "popstate true false false PopStateEvent true /#/f null",
+      "sync /#/f",
+      "hashchange true false false HashChangeEvent true /#/f /#/e /#/f"
+    ],
+    "at": "/#/f",
+    "length": 1,
+    "state": "null"
+  },
+  "replace fragment": {
+    "log": [
+      "popstate true false false PopStateEvent true /#/g null",
+      "sync /#/g",
+      "hashchange true false false HashChangeEvent true /#/g /#/f /#/g"
+    ],
+    "at": "/#/g",
+    "length": 0,
+    "state": "null"
+  },
+  "link": {
+    "log": [
+      "popstate true false false PopStateEvent true /#/h null",
+      "sync /#/h",
+      "hashchange true false false HashChangeEvent true /#/h /#/g /#/h"
+    ],
+    "at": "/#/h",
+    "length": 1,
+    "state": "null"
+  },
+  "pushState": {
+    "log": [
+      "sync /?x=1#/i"
+    ],
+    "at": "/?x=1#/i",
+    "length": 1,
+    "state": "{\"p\":1}"
+  },
+  "hash after pushState": {
+    "log": [
+      "popstate true false false PopStateEvent true /?x=1#/j null",
+      "sync /?x=1#/j",
+      "hashchange true false false HashChangeEvent true /?x=1#/j /?x=1#/i /?x=1#/j"
+    ],
+    "at": "/?x=1#/j",
+    "length": 1,
+    "state": "null"
+  },
+  "back": {
+    "log": [
+      "sync /?x=1#/j",
+      "popstate true false false PopStateEvent true /?x=1#/i {\"p\":1}",
+      "hashchange true false false HashChangeEvent true /?x=1#/i /?x=1#/j /?x=1#/i"
+    ],
+    "at": "/?x=1#/i",
+    "length": 0,
+    "state": "{\"p\":1}"
+  },
+  "back again": {
+    "log": [
+      "sync /?x=1#/i",
+      "popstate true false false PopStateEvent true /#/h null"
+    ],
+    "at": "/#/h",
+    "length": 0,
+    "state": "null"
+  },
+  "back over a hash": {
+    "log": [
+      "sync /#/h",
+      "popstate true false false PopStateEvent true /#/g null",
+      "hashchange true false false HashChangeEvent true /#/g /#/h /#/g"
+    ],
+    "at": "/#/g",
+    "length": 0,
+    "state": "null"
+  },
+  "forward": {
+    "log": [
+      "sync /#/g",
+      "popstate true false false PopStateEvent true /#/h null",
+      "hashchange true false false HashChangeEvent true /#/h /#/g /#/h"
+    ],
+    "at": "/#/h",
+    "length": 0,
+    "state": "null"
+  },
+  "go(-2)": {
+    "log": [
+      "sync /#/h",
+      "popstate true false false PopStateEvent true /#/e null",
+      "hashchange true false false HashChangeEvent true /#/e /#/h /#/e"
+    ],
+    "at": "/#/e",
+    "length": 0,
+    "state": "null"
+  },
+  "go(1000)": {
+    "log": [
+      "sync /#/e"
+    ],
+    "at": "/#/e",
+    "length": 0,
+    "state": "null"
+  },
+  "replaceState": {
+    "log": [
+      "sync /#/k"
+    ],
+    "at": "/#/k",
+    "length": 0,
+    "state": "{\"r\":1}"
+  },
+  "bad url": {
+    "log": [
+      "sync /#/k"
+    ],
+    "at": "/#/k",
+    "length": 0,
+    "state": "{\"r\":1}",
+    "error": "SyntaxError: Failed to set the 'href' property on 'Location': 'http://[/' is not a valid URL."
+  },
+  "bad assign": {
+    "log": [
+      "sync /#/k"
+    ],
+    "at": "/#/k",
+    "length": 0,
+    "state": "{\"r\":1}",
+    "error": "SyntaxError: Failed to execute 'assign' on 'Location': 'http://[/' is not a valid URL."
+  },
+  "bad replace": {
+    "log": [
+      "sync /#/k"
+    ],
+    "at": "/#/k",
+    "length": 0,
+    "state": "{\"r\":1}",
+    "error": "SyntaxError: Failed to execute 'replace' on 'Location': 'http://[/' is not a valid URL."
+  },
+  "assign without": {
+    "log": [
+      "sync /#/k"
+    ],
+    "at": "/#/k",
+    "length": 0,
+    "state": "{\"r\":1}",
+    "error": "TypeError: Failed to execute 'assign' on 'Location': 1 argument required, but only 0 present."
+  }
+}

@@ -28,6 +28,8 @@ mod touch;
 mod ui_mouse;
 mod worker_events;
 
+pub(crate) use dom_events::{new_hash_change_event, new_pop_state_event};
+
 use crate::js_runtime::webidl::builder::{install_template_on_global, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;

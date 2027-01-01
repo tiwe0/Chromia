@@ -222,15 +222,12 @@ pub(crate) fn begin_next_document(event_loop: &mut BrowserEventLoop, url: &str) 
     set_location(event_loop, url);
 }
 
-/// Set the address of the document without loading it. The setter of
-/// `location.href` also asks for a navigation, which is taken back here.
-/// Otherwise the event loop would stop early, and the caller would load the
-/// page a second time.
+/// Set the address of the document without loading it. What the last document
+/// has asked for does not count any more.
 pub(crate) fn set_location(event_loop: &mut BrowserEventLoop, url: &str) {
-    let url_js = serde_json::Value::from(url);
-    if let Err(e) = event_loop.execute_script(&format!("location.href = {url_js};")) {
-        tracing::error!(error = %e, "Failed to set location");
-    }
+    event_loop.runtime_mut().with_scope(|scope| {
+        webidl::navigation::set_context_location_url(scope, url);
+    });
     event_loop.reset_nav_pending();
     crate::js_runtime::module_loader::set_document_url(url);
 }

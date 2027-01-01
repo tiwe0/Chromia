@@ -145,4 +145,12 @@ like_chrome! {
     scripts_in_markup on include_str!("chrome/scripts_in_markup.html"), different: [
         "image by innerHTML", // `onload` and `onerror` in markup
     ];
+    addresses on PAGE, different: [
+        "link", // `click()` of a link by a script, and what follows
+        "back again",
+        "back over a hash",
+        "forward",
+        "go(-2)",
+        "go(1000)",
+    ];
 }

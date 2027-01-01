@@ -27,6 +27,7 @@ use deno_core::{JsRuntime, v8};
 
 use super::PRIV_WIN_PARENT;
 use crate::js_runtime::state::DomState;
+use crate::js_runtime::webidl::builder::reflect::resolve_url;
 use crate::js_runtime::webidl::builder::{
     clear_global_private_map, delete_private, get_or_create_global_private_map, get_private,
     get_prop, set_private, throw_dom_exception, throw_type_error, to_rust_string,
@@ -36,6 +37,7 @@ use crate::js_runtime::webidl::clone_encoding::{
     deserialize_from_bytes, serialize_to_bytes, structured_clone_value,
 };
 use crate::js_runtime::webidl::events;
+use crate::js_runtime::webidl::navigation::go_to;
 use crate::js_runtime::webidl::store::{INTERNAL_FIELD_COUNT, InterfaceId, WebIdlStore};
 use crate::tab_context::{MAX_CROSS_TAB_PAYLOAD_BYTES, TabContextBinding, TabId, normalize_origin};
 
@@ -607,27 +609,23 @@ fn opt_str_arg(
     }
 }
 
-fn resolve_open_url(scope: &mut v8::PinScope, raw_url: &str) -> Result<String, ()> {
-    if raw_url.is_empty() {
-        return Ok("about:blank".to_string());
+/// The address that a script wants to open. One that is not valid throws.
+fn resolve_open_url(scope: &mut v8::PinScope, raw_url: &str) -> Option<url::Url> {
+    let url = if raw_url.is_empty() {
+        url::Url::parse("about:blank").ok()
+    } else {
+        resolve_url(scope, raw_url)
+    };
+    if url.is_none() {
+        throw_dom_exception(
+            scope,
+            &format!(
+                "Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '{raw_url}'."
+            ),
+            "SyntaxError",
+        );
     }
-    if let Ok(abs) = url::Url::parse(raw_url) {
-        return Ok(abs.to_string());
-    }
-    if let Some(joined) = current_document_href(scope)
-        .and_then(|base| url::Url::parse(&base).ok())
-        .and_then(|base| base.join(raw_url).ok())
-    {
-        return Ok(joined.to_string());
-    }
-    throw_dom_exception(
-        scope,
-        &format!(
-            "Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '{raw_url}'."
-        ),
-        "SyntaxError",
-    );
-    Err(())
+    url
 }
 
 pub(super) fn win_open_cb<'s>(
@@ -643,17 +641,17 @@ pub(super) fn win_open_cb<'s>(
         return;
     };
     let (noopener, noreferrer) = parse_window_features(&features);
-    let Ok(resolved_url) = resolve_open_url(scope, &raw_url) else {
+    let Some(resolved_url) = resolve_open_url(scope, &raw_url) else {
         return;
     };
-    let Some(binding) = current_tab_binding(scope) else {
-        // Standalone unbound Page: preserve legacy `window.open() === null`.
-        rv.set_null();
-        return;
-    };
-
     let effective_target = if target.is_empty() { "_blank" } else { &target };
-    if matches!(effective_target, "_self" | "_parent" | "_top") {
+    if matches!(
+        effective_target.to_ascii_lowercase().as_str(),
+        "_self" | "_parent" | "_top"
+    ) {
+        if !raw_url.is_empty() {
+            go_to(scope, &resolved_url, "assign");
+        }
         if noopener || noreferrer {
             rv.set_null();
         } else {
@@ -661,6 +659,11 @@ pub(super) fn win_open_cb<'s>(
         }
         return;
     }
+    let Some(binding) = current_tab_binding(scope) else {
+        // Standalone unbound Page: preserve legacy `window.open() === null`.
+        rv.set_null();
+        return;
+    };
 
     // Chrome's default popup blocker: reject programmatic popup opens unless
     // transient HTML5 user activation is active (within 5s of a trusted input).
@@ -673,7 +676,7 @@ pub(super) fn win_open_cb<'s>(
     let Some(target_tab_id) = binding.context.request_open_tab(
         &binding.tab_id,
         &opener_origin,
-        &resolved_url,
+        resolved_url.as_str(),
         effective_target,
         noopener,
         noreferrer,

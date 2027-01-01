@@ -1,12 +1,15 @@
 //! `[LegacyUnforgeable]` own accessors and methods on `Location` instances
 //! (WHATWG HTML §7.4.1).
 
-use super::location::{LocationState, loc_state, signal_navigation};
+use super::location::{LocationState, go_to_written, loc_state};
+use super::{go_to, leave};
+use crate::js_runtime::internal_state::PendingNavigation;
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, make_array_iterator, set_private, throw_type_error, to_rust_string,
     v8_str,
 };
 use deno_core::v8;
+use url::{Url, quirks};
 
 const PRIV_LOC_ANCESTOR_ORIGINS: &str = "__bo_loc_ancestor_origins__";
 const PRIV_AO_ITEMS: &str = "__bo_loc_ao_items__";
@@ -38,18 +41,27 @@ pub(super) fn loc_set_href<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(raw) = to_rust_string(scope, args.get(0)) else {
+    if let Some(raw) = to_rust_string(scope, args.get(0)) {
+        let failed = "Failed to set the 'href' property on 'Location'";
+        go_to_written(scope, &raw, "assign", failed);
+    }
+}
+
+/// Go to the address of the page with the change that `change` makes for the
+/// value of a setter.
+fn go_to_changed(
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+    change: impl FnOnce(&mut Url, &str),
+) {
+    let Some(value) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let Some(rc) = loc_state(scope, args.this().into()) else {
-        return;
-    };
-    let new_href = {
-        let mut st = rc.borrow_mut();
-        st.parse_url(&raw);
-        st.href.clone()
-    };
-    signal_navigation(scope, &new_href, "assign");
+    let href = loc_state(scope, args.this().into()).map(|state| state.borrow().href.clone());
+    if let Some(mut url) = href.and_then(|href| Url::parse(&href).ok()) {
+        change(&mut url, &value);
+        go_to(scope, &url, "assign");
+    }
 }
 
 pub(super) fn loc_get_origin<'s>(
@@ -73,27 +85,9 @@ pub(super) fn loc_set_protocol<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(raw) = to_rust_string(scope, args.get(0)) else {
-        return;
-    };
-    let Some(rc) = loc_state(scope, args.this().into()) else {
-        return;
-    };
-    let new_href = {
-        let mut st = rc.borrow_mut();
-        let proto = if raw.ends_with(':') {
-            raw
-        } else {
-            format!("{raw}:")
-        };
-        let rebuilt = format!(
-            "{proto}//{}{}{}{}",
-            st.host, st.pathname, st.search, st.hash
-        );
-        st.parse_url(&rebuilt);
-        st.href.clone()
-    };
-    signal_navigation(scope, &new_href, "assign");
+    go_to_changed(scope, &args, |url, value| {
+        let _ = quirks::set_protocol(url, value);
+    });
 }
 
 pub(super) fn loc_get_host<'s>(
@@ -109,22 +103,9 @@ pub(super) fn loc_set_host<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(raw) = to_rust_string(scope, args.get(0)) else {
-        return;
-    };
-    let Some(rc) = loc_state(scope, args.this().into()) else {
-        return;
-    };
-    let new_href = {
-        let mut st = rc.borrow_mut();
-        let rebuilt = format!(
-            "{}//{raw}{}{}{}",
-            st.protocol, st.pathname, st.search, st.hash
-        );
-        st.parse_url(&rebuilt);
-        st.href.clone()
-    };
-    signal_navigation(scope, &new_href, "assign");
+    go_to_changed(scope, &args, |url, value| {
+        let _ = quirks::set_host(url, value);
+    });
 }
 
 pub(super) fn loc_get_hostname<'s>(
@@ -140,27 +121,9 @@ pub(super) fn loc_set_hostname<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(raw) = to_rust_string(scope, args.get(0)) else {
-        return;
-    };
-    let Some(rc) = loc_state(scope, args.this().into()) else {
-        return;
-    };
-    let new_href = {
-        let mut st = rc.borrow_mut();
-        let port_part = if st.port.is_empty() {
-            String::new()
-        } else {
-            format!(":{}", st.port)
-        };
-        let rebuilt = format!(
-            "{}//{raw}{port_part}{}{}{}",
-            st.protocol, st.pathname, st.search, st.hash
-        );
-        st.parse_url(&rebuilt);
-        st.href.clone()
-    };
-    signal_navigation(scope, &new_href, "assign");
+    go_to_changed(scope, &args, |url, value| {
+        let _ = quirks::set_hostname(url, value);
+    });
 }
 
 pub(super) fn loc_get_port<'s>(
@@ -176,29 +139,9 @@ pub(super) fn loc_set_port<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(raw) = to_rust_string(scope, args.get(0)) else {
-        return;
-    };
-    let Some(rc) = loc_state(scope, args.this().into()) else {
-        return;
-    };
-    let new_href = {
-        let mut st = rc.borrow_mut();
-        if let Ok(mut u) = url::Url::parse(&st.href) {
-            let trimmed = raw.trim_start_matches(':');
-            let parsed_port = if trimmed.is_empty() {
-                Ok(None)
-            } else {
-                trimmed.parse::<u16>().map(Some)
-            };
-            if let Ok(p) = parsed_port {
-                let _ = u.set_port(p);
-                st.apply_parsed(&u);
-            }
-        }
-        st.href.clone()
-    };
-    signal_navigation(scope, &new_href, "assign");
+    go_to_changed(scope, &args, |url, value| {
+        let _ = quirks::set_port(url, value);
+    });
 }
 
 pub(super) fn loc_get_pathname<'s>(
@@ -214,26 +157,9 @@ pub(super) fn loc_set_pathname<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(raw) = to_rust_string(scope, args.get(0)) else {
-        return;
-    };
-    let Some(rc) = loc_state(scope, args.this().into()) else {
-        return;
-    };
-    let new_href = {
-        let mut st = rc.borrow_mut();
-        if let Ok(mut u) = url::Url::parse(&st.href) {
-            let path = if raw.starts_with('/') {
-                raw
-            } else {
-                format!("/{raw}")
-            };
-            u.set_path(&path);
-            st.apply_parsed(&u);
-        }
-        st.href.clone()
-    };
-    signal_navigation(scope, &new_href, "assign");
+    go_to_changed(scope, &args, |url, value| {
+        quirks::set_pathname(url, value);
+    });
 }
 
 pub(super) fn loc_get_search<'s>(
@@ -249,22 +175,9 @@ pub(super) fn loc_set_search<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(raw) = to_rust_string(scope, args.get(0)) else {
-        return;
-    };
-    let Some(rc) = loc_state(scope, args.this().into()) else {
-        return;
-    };
-    let new_href = {
-        let mut st = rc.borrow_mut();
-        if let Ok(mut u) = url::Url::parse(&st.href) {
-            let q = raw.strip_prefix('?').unwrap_or(&raw);
-            u.set_query(if q.is_empty() { None } else { Some(q) });
-            st.apply_parsed(&u);
-        }
-        st.href.clone()
-    };
-    signal_navigation(scope, &new_href, "assign");
+    go_to_changed(scope, &args, |url, value| {
+        quirks::set_search(url, value);
+    });
 }
 
 pub(super) fn loc_get_hash<'s>(
@@ -280,24 +193,17 @@ pub(super) fn loc_set_hash<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(raw) = to_rust_string(scope, args.get(0)) else {
+    let Some(value) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let Some(rc) = loc_state(scope, args.this().into()) else {
+    let href = loc_state(scope, args.this().into()).map(|state| state.borrow().href.clone());
+    let Some(mut url) = href.and_then(|href| Url::parse(&href).ok()) else {
         return;
     };
-    let mut st = rc.borrow_mut();
-    let frag = raw.strip_prefix('#').unwrap_or(&raw);
-    if let Ok(mut u) = url::Url::parse(&st.href) {
-        u.set_fragment(if frag.is_empty() { None } else { Some(frag) });
-        st.apply_parsed(&u);
-    } else {
-        st.hash = if frag.is_empty() {
-            String::new()
-        } else {
-            format!("#{frag}")
-        };
-        st.href = format!("{}{}{}{}", st.origin, st.pathname, st.search, st.hash);
+    let old = url.fragment().unwrap_or_default().to_string();
+    url.set_fragment(Some(value.strip_prefix('#').unwrap_or(&value)));
+    if url.fragment() != Some(&old) {
+        go_to(scope, &url, "assign");
     }
 }
 
@@ -546,18 +452,10 @@ pub(super) fn loc_assign<'s>(
         );
         return;
     }
-    let Some(raw) = to_rust_string(scope, args.get(0)) else {
-        return;
-    };
-    let Some(rc) = loc_state(scope, args.this().into()) else {
-        return;
-    };
-    let new_href = {
-        let mut st = rc.borrow_mut();
-        st.parse_url(&raw);
-        st.href.clone()
-    };
-    signal_navigation(scope, &new_href, "assign");
+    if let Some(raw) = to_rust_string(scope, args.get(0)) {
+        let failed = "Failed to execute 'assign' on 'Location'";
+        go_to_written(scope, &raw, "assign", failed);
+    }
 }
 
 pub(super) fn loc_replace<'s>(
@@ -572,18 +470,10 @@ pub(super) fn loc_replace<'s>(
         );
         return;
     }
-    let Some(raw) = to_rust_string(scope, args.get(0)) else {
-        return;
-    };
-    let Some(rc) = loc_state(scope, args.this().into()) else {
-        return;
-    };
-    let new_href = {
-        let mut st = rc.borrow_mut();
-        st.parse_url(&raw);
-        st.href.clone()
-    };
-    signal_navigation(scope, &new_href, "replace");
+    if let Some(raw) = to_rust_string(scope, args.get(0)) {
+        let failed = "Failed to execute 'replace' on 'Location'";
+        go_to_written(scope, &raw, "replace", failed);
+    }
 }
 
 pub(super) fn loc_reload<'s>(
@@ -595,7 +485,7 @@ pub(super) fn loc_reload<'s>(
         return;
     };
     let href = rc.borrow().href.clone();
-    signal_navigation(scope, &href, "reload");
+    leave(scope, PendingNavigation::assign(href, "reload"));
 }
 
 pub(super) fn loc_to_string<'s>(

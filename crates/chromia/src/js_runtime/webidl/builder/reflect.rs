@@ -6,15 +6,14 @@
 //! receiver brand checks (`Illegal invocation`), and zero `v8::Global` roots.
 
 use super::spec::{Callback, Member};
-use super::{
-    InterfaceBuilder, get_private, get_prop, set_private, throw_type_error, to_rust_string, v8_str,
-};
+use super::{InterfaceBuilder, get_private, set_private, throw_type_error, to_rust_string, v8_str};
 use crate::js_runtime::webidl::collections::new_dom_token_list;
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom, with_dom_state};
 use crate::js_runtime::webidl::dom::element_attrs::{
     remove_attribute_internal, set_attribute_internal,
 };
 use crate::js_runtime::webidl::dom::try_node_id;
+use crate::js_runtime::webidl::navigation;
 use deno_core::v8;
 use std::borrow::Cow;
 
@@ -164,28 +163,24 @@ pub fn resolve_reflected_url(scope: &mut v8::PinScope, raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let global = scope.get_current_context().global(scope);
-    let base_href = {
-        v8::tc_scope!(let tc, scope);
-        get_prop(tc, global, "location")
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            .and_then(|loc| get_prop(tc, loc, "href"))
-            .and_then(|v| v.to_string(tc))
-            .map(|s| s.to_rust_string_lossy(tc))
-            .filter(|s| !s.is_empty() && s != "about:blank")
-    }
-    .or_else(|| with_dom_state(scope, |ds| ds.base_url.as_ref().map(|u| u.to_string())).flatten());
+    let url = resolve_url(scope, trimmed);
+    url.map_or_else(|| raw.to_string(), Into::into)
+}
 
-    if let Some(base) = base_href
-        && let Ok(base_url) = url::Url::parse(&base)
-        && let Ok(joined) = base_url.join(trimmed)
-    {
-        return joined.into();
+/// The address that a script or an attribute means with `written`.
+pub(crate) fn resolve_url(scope: &mut v8::PinScope, written: &str) -> Option<url::Url> {
+    let base = document_base_url(scope);
+    let options = url::Url::options();
+    options.base_url(base.as_ref()).parse(written).ok()
+}
+
+/// What relative addresses in the document of `scope` are relative to.
+pub(crate) fn document_base_url(scope: &mut v8::PinScope) -> Option<url::Url> {
+    let href = navigation::current_href(scope);
+    if href != "about:blank" {
+        return url::Url::parse(&href).ok();
     }
-    if let Ok(parsed) = url::Url::parse(trimmed) {
-        return parsed.into();
-    }
-    raw.to_string()
+    with_dom_state(scope, |state| state.base_url.clone()).flatten()
 }
 
 /// Parse an HTML signed integer per WHATWG HTML §2.4.4.2.

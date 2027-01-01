@@ -221,7 +221,7 @@ impl Page {
         // events queued while this tab was loading.
         binding
             .context
-            .update_tab_location(&binding.tab_id, outcome.page.url());
+            .update_tab_location(&binding.tab_id, &outcome.page.url());
         outcome.page.drain_cross_tab_events();
 
         // If build/drain/poll already timed out after commit, skip `wait_for_spa`

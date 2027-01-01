@@ -575,7 +575,7 @@ fn close_without_memory(current: &mut Option<crate::Page>) -> bool {
     let Some(reason) = page.memory_error() else {
         return false;
     };
-    tracing::warn!(url = %redact_raw_proxy_url(page.url()), %reason, "page closed");
+    tracing::warn!(url = %redact_raw_proxy_url(&page.url()), %reason, "page closed");
     *current = None;
     true
 }
@@ -639,7 +639,7 @@ fn engine_loop(rx: Receiver<Cmd>) {
                                 );
                                 let verdict = page.challenge_verdict();
                                 let snap = PageSnapshot {
-                                    url: page.url().to_string(),
+                                    url: page.url(),
                                     title: page.title(),
                                     html: page.content(),
                                     text: page.text_content(),

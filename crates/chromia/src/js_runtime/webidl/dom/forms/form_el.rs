@@ -12,7 +12,7 @@ use super::state::{
 use super::validity::{
     check_validity_common, is_disabled_or_in_disabled_fieldset, reset_descendant_controls,
 };
-use crate::js_runtime::extensions::nav_ext::NavSignal;
+use crate::js_runtime::internal_state::PendingNavigation;
 use crate::js_runtime::webidl::builder::reflect::resolve_reflected_url;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, ReflectAttr, get_private, get_prop, set_private, throw_dom_exception,
@@ -23,8 +23,9 @@ use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom, wi
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
 use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
 use crate::js_runtime::webidl::events::{dispatch_event_on, new_event};
+use crate::js_runtime::webidl::navigation;
 use crate::js_runtime::webidl::store::InterfaceId;
-use deno_core::{JsRuntime, v8};
+use deno_core::v8;
 
 const PRIV_FORM_ELEMENTS: &str = "__bo_form_elements__";
 
@@ -295,18 +296,10 @@ fn submit_form_impl(scope: &mut v8::PinScope, form_id: u32) {
         (action, Some(encoded))
     };
 
-    crate::js_runtime::internal_state::set_pending_navigation(
+    navigation::leave(
         scope,
-        crate::js_runtime::internal_state::PendingNavigation::form_submit(
-            final_url, method, final_body, None,
-        ),
+        PendingNavigation::form_submit(final_url, method, final_body, None),
     );
-
-    let op_state = JsRuntime::op_state_from(scope);
-    let borrowed = op_state.borrow();
-    if let Some(sig) = borrowed.try_borrow::<NavSignal>() {
-        sig.raise();
-    }
 }
 
 fn form_submit<'s>(
