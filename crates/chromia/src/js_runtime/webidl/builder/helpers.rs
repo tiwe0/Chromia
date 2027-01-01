@@ -310,6 +310,9 @@ pub fn to_rust_string(scope: &mut v8::PinScope, val: v8::Local<v8::Value>) -> Op
 /// Define a property on the current context's `globalThis` with standard
 /// WebIDL constructor attributes (`{ writable: true, enumerable: false, configurable: true }`).
 pub fn define_on_global(scope: &mut v8::PinScope, name: &str, value: v8::Local<v8::Value>) -> bool {
+    if WebIdlStore::is_suppressing_global_define(scope) {
+        return false;
+    }
     let global = scope.get_current_context().global(scope);
     let Some(key) = v8::String::new(scope, name) else {
         return false;
@@ -319,27 +322,41 @@ pub fn define_on_global(scope: &mut v8::PinScope, name: &str, value: v8::Local<v
         .unwrap_or(false)
 }
 
+/// Instantiate a registered [`InterfaceId`]'s `FunctionTemplate` in the current
+/// context and wire its full WebIDL constructor prototype chain
+/// (`Object.getPrototypeOf(SubCtor) === SuperCtor`) WITHOUT defining it on
+/// `globalThis`. Used by lazy data property getters so sibling properties on
+/// `globalThis` are never clobbered.
+pub fn instantiate_interface_ctor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    id: InterfaceId,
+) -> Option<v8::Local<'s, v8::Function>> {
+    // Wire parent chain from root parent down to `id` so
+    // `Object.getPrototypeOf(SubCtor) === SuperCtor` holds even when a
+    // subclass is materialized before its superclass.
+    let parent_ctor = id
+        .parent()
+        .and_then(|parent_id| instantiate_interface_ctor(scope, parent_id));
+    let func = WebIdlStore::get_constructor(scope, id)?;
+    if let Some(name) = v8::String::new(scope, id.name()) {
+        func.set_name(name);
+    }
+    if let Some(pctor) = parent_ctor {
+        func.set_prototype(scope, pctor.into());
+    }
+    Some(func)
+}
+
 /// Instantiate a previously registered [`InterfaceId`]'s `FunctionTemplate` in
 /// the current context and expose it non-enumerably on `globalThis`.
 pub fn install_template_on_global<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     id: InterfaceId,
 ) -> Option<v8::Local<'s, v8::Function>> {
-    let tmpl = WebIdlStore::get_template(scope, id)?;
-    let func = tmpl.get_function(scope)?;
-    if let Some(name) = v8::String::new(scope, id.name()) {
-        func.set_name(name);
+    if WebIdlStore::is_suppressing_global_define(scope) {
+        return None;
     }
-    // WebIDL §3.7.1: an interface inheriting from another WebIDL interface
-    // sets `Object.getPrototypeOf(SubCtor) === SuperCtor` (matching Chrome
-    // for `CustomEvent -> Event`, `AbortSignal -> EventTarget`, `File -> Blob`,
-    // `Range -> AbstractRange`, `AudioContext -> BaseAudioContext`, etc.,
-    // while `DOMException.parent() == None` stays `Function.prototype`).
-    if let Some(parent_id) = id.parent()
-        && let Some(parent_ctor) = WebIdlStore::get_constructor(scope, parent_id)
-    {
-        func.set_prototype(scope, parent_ctor.into());
-    }
+    let func = instantiate_interface_ctor(scope, id)?;
     if !id.is_no_interface_object() {
         define_on_global(scope, id.name(), func.into());
     }

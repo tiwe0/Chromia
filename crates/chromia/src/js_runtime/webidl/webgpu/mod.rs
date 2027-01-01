@@ -302,10 +302,50 @@ fn sync_navigator_gpu_property(scope: &mut v8::PinScope, expose: bool) {
     }
 }
 
+/// Construct one WebGPU namespace object (`GPUBufferUsage`, `GPUMapMode`,
+/// `GPUTextureUsage`, `GPUShaderStage`, `GPUColorWrite`) for lazy registration.
+pub(crate) fn create_namespace_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    name: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    namespaces::create_namespace_object(scope, name)
+}
+
+/// Wire setlike `[Symbol.iterator]` aliases on `GPUSupportedFeatures` and
+/// `WGSLLanguageFeatures` in the current context.
+pub(crate) fn wire_setlike_iterators_in_context(scope: &mut v8::PinScope) {
+    wire_setlike_iterators(scope);
+}
+
+/// Sync only `Navigator.prototype.gpu` / `WorkerNavigator.prototype.gpu`
+/// without eagerly materializing the 35 WebGPU templates.
+pub(crate) fn sync_navigator_gpu_only(scope: &mut v8::PinScope, is_secure: bool) {
+    let (_, is_ios) = read_secure_and_ios(scope);
+    sync_navigator_gpu_property(scope, is_secure && !is_ios);
+}
+
+/// Register all 35 WebGPU templates without touching `globalThis` (called on
+/// demand by `webidl::lazy`).
+pub(crate) fn install_templates_only(scope: &mut v8::PinScope<'_, '_>) {
+    errors::install(scope);
+    buffer::install(scope);
+    resources::install(scope);
+    canvas_ctx::install(scope);
+    device::install(scope);
+    adapter::install(scope);
+}
+
 /// Apply Chrome-148-accurate `[SecureContext]` (and MobileIOS) gating for all
 /// 35 WebGPU interfaces, 5 namespace objects, and `Navigator.prototype.gpu` /
 /// `WorkerNavigator.prototype.gpu`.
 pub fn apply_secure_context(scope: &mut v8::PinScope<'_, '_>, is_secure: bool) {
+    if crate::js_runtime::webidl::lazy::is_group_managed(
+        scope,
+        crate::js_runtime::webidl::lazy::LazyGroup::WebGpu,
+    ) {
+        sync_navigator_gpu_only(scope, is_secure);
+        return;
+    }
     let (_, is_ios) = read_secure_and_ios(scope);
     let expose = is_secure && !is_ios;
     let global = scope.get_current_context().global(scope);

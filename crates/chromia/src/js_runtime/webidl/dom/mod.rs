@@ -90,6 +90,30 @@ pub fn install_wave8(scope: &mut v8::PinScope, is_worker: bool) {
     spa_loader::install(scope);
 }
 
+/// Install only the eager core Wave 8 DOM interfaces (`html_elements`,
+/// `custom_elements`, `spa_loader`) when `Forms`, `SvgElements`, and
+/// `MathMlXml` are registered lazily via `webidl::lazy`.
+pub(crate) fn install_wave8_core_only(scope: &mut v8::PinScope) {
+    html_elements::install(scope);
+    custom_elements::install(scope);
+    spa_loader::install(scope);
+}
+
+/// Materialize deferred Wave 8 Forms templates on demand.
+pub(crate) fn install_forms_lazy(scope: &mut v8::PinScope) {
+    forms::install(scope);
+}
+
+/// Materialize deferred Wave 8 SVG element templates on demand.
+pub(crate) fn install_svg_lazy(scope: &mut v8::PinScope) {
+    svg_elements::install(scope);
+}
+
+/// Materialize deferred Wave 8 MathML/XML/DOMParser/XMLSerializer templates on demand.
+pub(crate) fn install_mathml_xml_lazy(scope: &mut v8::PinScope) {
+    mathml_xml::install(scope);
+}
+
 /// Clear transient Wave 8 per-document state on warm reuse (`Page::reset_for_reuse`).
 pub fn reset_wave8_for_reuse(scope: &mut v8::PinScope) {
     html_elements::reset_for_reuse(scope);

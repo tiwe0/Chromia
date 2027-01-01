@@ -81,7 +81,9 @@ fn lookup_chrome_permission(name: &str) -> Option<(&'static str, bool)> {
 pub(super) fn new_permissions<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    WebIdlStore::new_instance(scope, InterfaceId::Permissions, PermissionsState)
+    let obj = WebIdlStore::new_instance(scope, InterfaceId::Permissions, PermissionsState)?;
+    WebIdlStore::mark_host_event_target(scope, obj);
+    Some(obj)
 }
 
 fn perm_query<'s>(

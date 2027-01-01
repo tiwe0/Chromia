@@ -49,6 +49,12 @@ fn webgl_context_hook(scope: &mut v8::PinScope) {
     install_timeout_ignored(scope);
 }
 
+/// Wire `WebGL2RenderingContext.TIMEOUT_IGNORED` (`-1`) in the current context
+/// (invoked lazily by `webidl::lazy` on first WebGL materialization per realm).
+pub(crate) fn install_timeout_ignored_in_context(scope: &mut v8::PinScope) {
+    install_timeout_ignored(scope);
+}
+
 /// Install all 18 native WebGL 1.0 & 2.0 interfaces into the current realm
 /// (identical in Window and DedicatedWorker realms per Chrome 148).
 pub fn install(scope: &mut v8::PinScope, _is_worker: bool) {

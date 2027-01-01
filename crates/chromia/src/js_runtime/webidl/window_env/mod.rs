@@ -371,6 +371,51 @@ fn window_env_context_hook(scope: &mut v8::PinScope) {
     apply_secure_context(scope, flags.is_secure);
 }
 
+/// Install ONLY the core Wave 9 Slice A interfaces (`Window`, `Screen`,
+/// `ScreenOrientation`, `VisualViewport`, `BarProp`, `External`) and context
+/// globals/accessors when `LazyGroup::WindowExtras` defers the 20 auxiliary
+/// Window API templates (`Notification`, `PaymentRequest*`, `Trusted*`,
+/// `Scheduler`, `ReportingObserver`, `Pressure*`, `IdleDetector`,
+/// `DocumentPictureInPicture`, `InputDeviceCapabilities`, `EventCounts`,
+/// `EyeDropper`, `ViewTransition`).
+pub(crate) fn install_core_only(scope: &mut v8::PinScope, is_worker: bool) {
+    if !is_worker {
+        install_window_interface(scope);
+        screen_viewport::install_templates(scope);
+        crate::js_runtime::webidl::register_cross_tab_window_msg_handler(
+            scope,
+            window_proxy::deliver_cross_tab_window_message,
+        );
+    }
+
+    window_env_context_hook(scope);
+    WebIdlStore::register_context_hook(scope, window_env_context_hook);
+}
+
+/// Materialize the deferred Wave 9 Slice A auxiliary templates on demand.
+pub(crate) fn install_extras_templates(scope: &mut v8::PinScope, is_worker: bool) {
+    apis::install_shared_templates(scope);
+    trusted_types::install_templates(scope);
+    notifications::install_templates(scope, is_worker);
+    if !is_worker {
+        window_apis::install_templates(scope);
+        payments::install_templates(scope);
+    }
+}
+
+/// Apply iOS `PaymentRequest.prototype.hasEnrolledInstrument` pruning once
+/// `WindowExtras` templates exist in the current context.
+pub(crate) fn apply_ios_payment_request_pruning(scope: &mut v8::PinScope) {
+    let flags = read_stealth_flags(scope);
+    if flags.is_ios
+        && flags.is_secure
+        && let Some(proto) = WebIdlStore::get_prototype(scope, InterfaceId::PaymentRequest)
+        && let Some(k) = v8_str(scope, "hasEnrolledInstrument")
+    {
+        let _ = proto.delete(scope, k.into());
+    }
+}
+
 /// Install Wave 9 Slice A interfaces (`425..=453`) & globals into the current realm.
 pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
     apis::install_shared_templates(scope);
@@ -397,17 +442,23 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     let is_worker = is_worker_realm(scope);
     let flags = read_stealth_flags(scope);
     let global = scope.get_current_context().global(scope);
+    let extras_lazy = crate::js_runtime::webidl::lazy::is_group_managed(
+        scope,
+        crate::js_runtime::webidl::lazy::LazyGroup::WindowExtras,
+    );
 
-    for id in [
-        InterfaceId::PressureObserver,
-        InterfaceId::PressureRecord,
-        InterfaceId::IdleDetector,
-    ] {
-        let expose = is_secure && !(id == InterfaceId::IdleDetector && flags.is_ios);
-        if expose {
-            let _ = install_template_on_global(scope, id);
-        } else if let Some(k) = v8_str(scope, id.name()) {
-            let _ = global.delete(scope, k.into());
+    if !extras_lazy {
+        for id in [
+            InterfaceId::PressureObserver,
+            InterfaceId::PressureRecord,
+            InterfaceId::IdleDetector,
+        ] {
+            let expose = is_secure && !(id == InterfaceId::IdleDetector && flags.is_ios);
+            if expose {
+                let _ = install_template_on_global(scope, id);
+            } else if let Some(k) = v8_str(scope, id.name()) {
+                let _ = global.delete(scope, k.into());
+            }
         }
     }
 
@@ -416,24 +467,28 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
         return;
     }
 
-    for id in [
-        InterfaceId::DocumentPictureInPicture,
-        InterfaceId::EyeDropper,
-        InterfaceId::PaymentRequest,
-        InterfaceId::PaymentResponse,
-        InterfaceId::PaymentRequestUpdateEvent,
-        InterfaceId::PaymentMethodChangeEvent,
-    ] {
-        let expose = is_secure && !(id == InterfaceId::EyeDropper && flags.is_ios);
-        if expose {
-            let _ = install_template_on_global(scope, id);
-        } else if let Some(k) = v8_str(scope, id.name()) {
-            let _ = global.delete(scope, k.into());
+    if !extras_lazy {
+        for id in [
+            InterfaceId::DocumentPictureInPicture,
+            InterfaceId::EyeDropper,
+            InterfaceId::PaymentRequest,
+            InterfaceId::PaymentResponse,
+            InterfaceId::PaymentRequestUpdateEvent,
+            InterfaceId::PaymentMethodChangeEvent,
+        ] {
+            let expose = is_secure && !(id == InterfaceId::EyeDropper && flags.is_ios);
+            if expose {
+                let _ = install_template_on_global(scope, id);
+            } else if let Some(k) = v8_str(scope, id.name()) {
+                let _ = global.delete(scope, k.into());
+            }
         }
     }
     if is_secure {
         window_apis::install_doc_pip_singleton(scope);
         if flags.is_ios
+            && (!extras_lazy
+                || WebIdlStore::get_template(scope, InterfaceId::PaymentRequest).is_some())
             && let Some(proto) = WebIdlStore::get_prototype(scope, InterfaceId::PaymentRequest)
             && let Some(k) = v8_str(scope, "hasEnrolledInstrument")
         {

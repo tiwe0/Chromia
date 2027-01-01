@@ -305,11 +305,59 @@ fn ios_request_permission_cb<'s>(
     }
 }
 
+/// Attach `requestPermission()` directly onto a materialized
+/// `DeviceMotionEvent` / `DeviceOrientationEvent` constructor when the active
+/// profile is `DeviceClass::MobileIOS` (called lazily by `webidl::lazy` so
+/// boot never eagerly materializes `LazyGroup::EventsUi`).
+pub(crate) fn maybe_attach_ios_request_permission(
+    scope: &mut v8::PinScope,
+    ctor: v8::Local<v8::Object>,
+) {
+    if is_worker_realm(scope) {
+        return;
+    }
+    let (_, is_ios) = read_stealth_flags(scope);
+    let Some(req_k) = v8_str(scope, "requestPermission") else {
+        return;
+    };
+    if !is_ios {
+        let _ = ctor.delete(scope, req_k.into());
+        return;
+    }
+    if ctor.has_own_property(scope, req_k.into()) == Some(true) {
+        return;
+    }
+    if let Some(tmpl) = get_or_build_tmpl(
+        scope,
+        |s| s.ios_request_perm_tmpl.clone(),
+        |s, g| s.ios_request_perm_tmpl = Some(g),
+        ios_request_permission_cb,
+        0,
+        "requestPermission",
+    ) && let Some(func) = tmpl.get_function(scope)
+    {
+        func.set_name(req_k);
+        let _ = ctor.define_own_property(
+            scope,
+            req_k.into(),
+            func.into(),
+            v8::PropertyAttribute::DONT_ENUM,
+        );
+    }
+}
+
 /// Expose iOS 13+ `Device{Motion,Orientation}Event.requestPermission()` strictly
 /// on `DeviceClass::MobileIOS` Window realms and remove them on all other
-/// profiles.
+/// profiles (lazy-safe: skips unmaterialized `EventsUi` groups without forcing
+/// eager template creation).
 pub fn apply_ios_device_event_permissions(scope: &mut v8::PinScope) {
     if is_worker_realm(scope) {
+        return;
+    }
+    if !crate::js_runtime::webidl::lazy::is_group_materialized(
+        scope,
+        crate::js_runtime::webidl::lazy::LazyGroup::EventsUi,
+    ) {
         return;
     }
     let (_, is_ios) = read_stealth_flags(scope);
@@ -318,6 +366,12 @@ pub fn apply_ios_device_event_permissions(scope: &mut v8::PinScope) {
         return;
     };
     for ctor_name in ["DeviceMotionEvent", "DeviceOrientationEvent"] {
+        let Some(k) = v8_str(scope, ctor_name) else {
+            continue;
+        };
+        if global.has_own_property(scope, k.into()) != Some(true) {
+            continue;
+        }
         let Some(ctor) = get_prop(scope, global, ctor_name)
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
         else {
@@ -327,32 +381,27 @@ pub fn apply_ios_device_event_permissions(scope: &mut v8::PinScope) {
             let _ = ctor.delete(scope, req_k.into());
             continue;
         }
-        if get_prop(scope, ctor, "requestPermission").is_some_and(|v| v.is_function()) {
-            continue;
-        }
-        if let Some(tmpl) = get_or_build_tmpl(
-            scope,
-            |s| s.ios_request_perm_tmpl.clone(),
-            |s, g| s.ios_request_perm_tmpl = Some(g),
-            ios_request_permission_cb,
-            0,
-            "requestPermission",
-        ) && let Some(func) = tmpl.get_function(scope)
-        {
-            func.set_name(req_k);
-            let _ = ctor.define_own_property(
-                scope,
-                req_k.into(),
-                func.into(),
-                v8::PropertyAttribute::DONT_ENUM,
-            );
-        }
+        maybe_attach_ios_request_permission(scope, ctor);
     }
 }
 
 // ---------------------------------------------------------------------------
 // Native `v8::Private`-backed Globals Baseline & Warm-Reuse Reaper
 // ---------------------------------------------------------------------------
+
+/// Fast zero-allocation check for whether a V8 string starts with ASCII `"on"`.
+#[inline]
+fn v8_str_starts_with_on(scope: &v8::PinScope, val: v8::Local<v8::Value>) -> bool {
+    let Ok(s) = v8::Local::<v8::String>::try_from(val) else {
+        return false;
+    };
+    if s.length() < 2 {
+        return false;
+    }
+    let mut buf = [0u16; 2];
+    s.write_v2(scope, 0, &mut buf, v8::WriteFlags::empty());
+    buf[0] == u16::from(b'o') && buf[1] == u16::from(b'n')
+}
 
 fn snapshot_on_handlers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -373,11 +422,7 @@ fn snapshot_on_handlers<'s>(
         let Some(k) = names.get_index(tc, i) else {
             continue;
         };
-        if !k.is_string() {
-            continue;
-        }
-        let ks = k.to_rust_string_lossy(tc);
-        if !ks.starts_with("on") {
+        if !v8_str_starts_with_on(tc, k) {
             continue;
         }
         v8::tc_scope!(let inner, tc);
@@ -407,11 +452,7 @@ fn restore_on_handlers(
         let Some(k) = names.get_index(tc, i) else {
             continue;
         };
-        if !k.is_string() {
-            continue;
-        }
-        let ks = k.to_rust_string_lossy(tc);
-        if !ks.starts_with("on") {
+        if !v8_str_starts_with_on(tc, k) {
             continue;
         }
         v8::tc_scope!(let inner, tc);
@@ -440,10 +481,12 @@ fn restore_on_handlers(
 
 /// Snapshot all current own string + symbol keys on `globalThis` (plus engine
 /// instrumentation allowlist) and `on*` handler values on `globalThis` and
-/// `document` into cycle-free `v8::Private` slots on `globalThis`.
+/// `document` into cycle-free `v8::Private` slots on `globalThis` in a single
+/// zero-allocation pass (never invokes lazy data property getters).
 pub fn mark_globals_baseline(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
     let seen = v8::Map::new(scope);
+    let win_on = v8::Map::new(scope);
     let marker: v8::Local<v8::Value> = v8::Boolean::new(scope, true).into();
     for &keep in BASELINE_ALWAYS_KEEP {
         if let Some(s) = v8_str(scope, keep) {
@@ -458,14 +501,19 @@ pub fn mark_globals_baseline(scope: &mut v8::PinScope) {
     };
     if let Some(keys) = global.get_own_property_names(scope, prop_args) {
         for i in 0..keys.length() {
-            if let Some(k) = keys.get_index(scope, i) {
-                let _ = seen.set(scope, k, marker);
+            let Some(k) = keys.get_index(scope, i) else {
+                continue;
+            };
+            let _ = seen.set(scope, k, marker);
+            if v8_str_starts_with_on(scope, k) {
+                v8::tc_scope!(let tc, scope);
+                if let Some(val) = global.get(tc, k) {
+                    let _ = win_on.set(tc, k, val);
+                }
             }
         }
     }
     set_private(scope, global, PRIV_BASELINE_KEYS, seen.into());
-
-    let win_on = snapshot_on_handlers(scope, global);
     set_private(scope, global, PRIV_BASELINE_WIN_ON, win_on.into());
 
     if let Some(doc) =
@@ -556,6 +604,18 @@ pub fn purge_internal_globals(scope: &mut v8::PinScope) {
     }
 }
 
+/// Streamlined cleanup invoked from `webidl::install_all_for_runtime` once
+/// `install_stealth_slots` and `apply_secure_context` have already executed
+/// (eliminates duplicate `apply_secure_context` and `install_stealth_slots`
+/// passes during cold boot).
+pub(crate) fn run_cleanup_after_bootstrap(scope: &mut v8::PinScope, is_worker: bool) {
+    if !is_worker {
+        apply_ios_device_event_permissions(scope);
+    }
+    purge_internal_globals(scope);
+    ensure_baseline_seeded(scope);
+}
+
 /// Execute full post-install native cleanup for a Window or Worker realm:
 /// 1. Ensures native `Function.prototype.toString` and stealth behavioral slots
 ///    are installed (capturing `op_behavior_random` before `Deno` is purged).
@@ -568,11 +628,7 @@ pub fn run_cleanup(scope: &mut v8::PinScope, is_worker: bool) {
     install_stealth_slots(scope);
     let (is_secure, _) = read_stealth_flags(scope);
     crate::js_runtime::webidl::apply_secure_context(scope, is_secure);
-    if !is_worker {
-        apply_ios_device_event_permissions(scope);
-    }
-    purge_internal_globals(scope);
-    ensure_baseline_seeded(scope);
+    run_cleanup_after_bootstrap(scope, is_worker);
 }
 
 /// Re-apply profile-conditional device-event permissions and defensive internal

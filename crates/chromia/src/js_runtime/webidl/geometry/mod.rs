@@ -39,7 +39,7 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
 
     // Per W3C Geometry §6, `WebKitCSSMatrix` is a Window-only legacy alias
     // referring to the exact same constructor object as `DOMMatrix`.
-    if !is_worker {
+    if !is_worker && !WebIdlStore::is_suppressing_global_define(scope) {
         install_webkit_css_matrix_alias(scope);
         WebIdlStore::register_context_hook(scope, install_webkit_css_matrix_alias);
     }

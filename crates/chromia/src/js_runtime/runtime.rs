@@ -250,15 +250,24 @@ pub fn create_runtime_with_signals(
     }
     state.update_cached_rules();
 
+    // Share ONE `HttpClient` across ES module loading, thread-local `FETCH_CLIENT`,
+    // and `FetchState` instead of constructing redundant BoringSSL/QUIC clients
+    // when `options.http_client` is `None` (saves ~18ms+ on `with_profile` /
+    // `Page::from_html` while preserving per-runtime cookie jar isolation).
+    let resolved_client: Option<crate::net::HttpClient> = match options.http_client {
+        Some(client) => Some(client),
+        None => options
+            .stealth_profile
+            .as_ref()
+            .and_then(|profile| crate::net::HttpClient::new(profile).ok()),
+    };
+
     // P2 — ES-module loader for document `<script type="module">`. Resolves
     // relative specifiers + fetches the import graph through the active HTTP
-    // client (honoring per-instance isolated cookie jars and proxies when
-    // `options.http_client` is supplied, falling back to the shared session
-    // otherwise). Built before `stealth_profile` is moved into StealthState
-    // below. Without it, module SPA bundles throw SyntaxError and are dropped.
+    // client (honoring per-instance isolated cookie jars and proxies).
     let module_loader: Option<std::rc::Rc<dyn deno_core::ModuleLoader>> =
         options.stealth_profile.as_ref().map(|p| {
-            let loader = match options.http_client.clone() {
+            let loader = match resolved_client.clone() {
                 Some(client) => crate::js_runtime::module_loader::BrowserModuleLoader::with_client(
                     p.clone(),
                     client,
@@ -269,20 +278,13 @@ pub fn create_runtime_with_signals(
             std::rc::Rc::new(loader) as std::rc::Rc<dyn deno_core::ModuleLoader>
         });
 
-    // Install caller-provided isolated HttpClient when available so JS fetch()
-    // and document.cookie use the exact isolated cookie jar and proxy config
-    // instead of clobbering FETCH_CLIENT with a fresh HttpClient::new(profile).
-    let fetch_state = if let Some(ref client) = options.http_client {
+    // Install resolved isolated HttpClient so JS fetch() and document.cookie
+    // share the exact cookie jar and proxy config.
+    let fetch_state = if let Some(client) = resolved_client {
         crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
-        FetchState::new(Some(client.clone()))
+        FetchState::new(Some(client))
     } else {
-        match &options.stealth_profile {
-            Some(profile) => {
-                crate::js_runtime::extensions::fetch_ext::init_fetch_client(profile);
-                FetchState::with_profile(profile)
-            }
-            None => FetchState::new(None),
-        }
+        FetchState::new(None)
     };
 
     let stealth_state = StealthState::new_with_flags(
@@ -395,25 +397,13 @@ pub fn create_runtime_with_signals(
         runtime.op_state().borrow_mut().put(realm_store);
     }
 
-    // Unified Zero-JS native WebIDL installation (Waves 1..10) + post-install
-    // hooks + native stealth/SC/profile cleanup & baseline marking. Identical
-    // for both cold start and zero-BOOTSTRAP_JS V8 snapshot restore.
+    // Unified Zero-JS native WebIDL installation (profile-guided lazy Waves
+    // 1..10 + post-install hooks + streamlined stealth/SC/profile cleanup &
+    // baseline marking). Identical for cold start and V8 snapshot restore.
     {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
-        crate::js_runtime::webidl::install_wave1(scope);
-        crate::js_runtime::webidl::install_wave2(scope, false);
-        crate::js_runtime::webidl::install_wave3a(scope, false);
-        crate::js_runtime::webidl::install_wave3b(scope, false);
-        crate::js_runtime::webidl::install_wave4(scope, false);
-        crate::js_runtime::webidl::install_wave5(scope, false);
-        crate::js_runtime::webidl::install_wave6(scope, false);
-        crate::js_runtime::webidl::install_wave7(scope, false);
-        crate::js_runtime::webidl::install_wave8(scope, false);
-        crate::js_runtime::webidl::install_wave9(scope, false);
-        crate::js_runtime::webidl::install_wave10(scope, false);
-        crate::js_runtime::webidl::install_post_bootstrap(scope);
-        crate::js_runtime::webidl::stealth_cleanup::run_cleanup(scope, false);
+        crate::js_runtime::webidl::install_all_for_runtime(scope, false);
     }
 
     // Hydrate persisted IndexedDB snapshot directly into Rust `OpState` after
@@ -529,25 +519,12 @@ pub fn create_worker_runtime(
         .borrow_mut()
         .put(crate::js_runtime::extensions::worker_ext::WorkerOwnership::default());
 
-    // Install Zero-JS native WebIDL interfaces (Waves 1..10, worker-exposed
-    // subset) + post-install hooks + native stealth/SC/Deno cleanup — zero JS
-    // bootstrap evaluation in Worker isolates.
+    // Install Zero-JS native WebIDL interfaces (profile-guided lazy worker
+    // subset + post-install hooks + native stealth/SC/Deno cleanup).
     {
         let __ctx = runtime.main_context();
         v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
-        crate::js_runtime::webidl::install_wave1(scope);
-        crate::js_runtime::webidl::install_wave2(scope, true);
-        crate::js_runtime::webidl::install_wave3a(scope, true);
-        crate::js_runtime::webidl::install_wave3b(scope, true);
-        crate::js_runtime::webidl::install_wave4(scope, true);
-        crate::js_runtime::webidl::install_wave5(scope, true);
-        crate::js_runtime::webidl::install_wave6(scope, true);
-        crate::js_runtime::webidl::install_wave7(scope, true);
-        crate::js_runtime::webidl::install_wave8(scope, true);
-        crate::js_runtime::webidl::install_wave9(scope, true);
-        crate::js_runtime::webidl::install_wave10(scope, true);
-        crate::js_runtime::webidl::install_post_bootstrap(scope);
-        crate::js_runtime::webidl::stealth_cleanup::run_cleanup(scope, true);
+        crate::js_runtime::webidl::install_all_for_runtime(scope, true);
     }
 
     runtime

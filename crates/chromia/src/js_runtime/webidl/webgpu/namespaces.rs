@@ -95,11 +95,11 @@ const GPU_COLOR_WRITE: &[(&str, u32)] = &[
     ("ALL", 0xF),
 ];
 
-fn define_namespace(scope: &mut v8::PinScope, name: &str, entries: &[(&str, u32)]) {
-    let global = scope.get_current_context().global(scope);
-    if get_prop(scope, global, name).is_some_and(|v| v.is_object()) {
-        return;
-    }
+fn build_namespace_obj<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    name: &str,
+    entries: &[(&str, u32)],
+) -> v8::Local<'s, v8::Object> {
     let obj = v8::Object::new(scope);
     let tag_sym = v8::Symbol::get_to_string_tag(scope);
     if let Some(tag_val) = v8_str(scope, name) {
@@ -121,6 +121,32 @@ fn define_namespace(scope: &mut v8::PinScope, name: &str, entries: &[(&str, u32)
             );
         }
     }
+    obj
+}
+
+/// Construct one WebGPU namespace object by name without touching `globalThis`
+/// (used by lazy data property getters).
+pub(crate) fn create_namespace_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    name: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let entries = match name {
+        "GPUBufferUsage" => GPU_BUFFER_USAGE,
+        "GPUMapMode" => GPU_MAP_MODE,
+        "GPUTextureUsage" => GPU_TEXTURE_USAGE,
+        "GPUShaderStage" => GPU_SHADER_STAGE,
+        "GPUColorWrite" => GPU_COLOR_WRITE,
+        _ => return None,
+    };
+    Some(build_namespace_obj(scope, name, entries))
+}
+
+fn define_namespace(scope: &mut v8::PinScope, name: &str, entries: &[(&str, u32)]) {
+    let global = scope.get_current_context().global(scope);
+    if get_prop(scope, global, name).is_some_and(|v| v.is_object()) {
+        return;
+    }
+    let obj = build_namespace_obj(scope, name, entries);
     define_on_global(scope, name, obj.into());
 }
 

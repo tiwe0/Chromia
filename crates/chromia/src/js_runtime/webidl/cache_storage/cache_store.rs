@@ -53,6 +53,7 @@ pub(super) struct PendingAddBatch {
 /// Pure-POD per-isolate `CacheStorage` backing store (insertion-ordered).
 #[derive(Default)]
 pub(crate) struct CacheStoreState {
+    pub(super) is_worker: bool,
     pub(super) caches: Vec<NamedCache>,
     pub(super) total_bytes: usize,
     pub(super) total_entries: usize,

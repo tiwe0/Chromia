@@ -241,16 +241,22 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     let is_worker = is_worker_realm(scope);
     let is_ff = is_firefox(scope);
     let is_ios = is_mobile_ios(scope);
+    let caps_lazy = crate::js_runtime::webidl::lazy::is_group_managed(
+        scope,
+        crate::js_runtime::webidl::lazy::LazyGroup::NavCapabilities,
+    );
 
-    // 1. Shared [Exposed=(Window,Worker)] globals
-    sync_global_iface(scope, InterfaceId::NavigatorUaData, !is_ff && !is_ios);
-    sync_global_iface(scope, InterfaceId::NetworkInformation, !is_ff && !is_ios);
-    sync_global_iface(scope, InterfaceId::UserActivation, !is_ios);
-    for id in [InterfaceId::LockManager, InterfaceId::Lock] {
-        sync_global_iface(scope, id, is_secure);
-    }
-    for id in [InterfaceId::Usb, InterfaceId::Hid, InterfaceId::Serial] {
-        sync_global_iface(scope, id, is_secure && !is_ios);
+    if !caps_lazy {
+        // 1. Shared [Exposed=(Window,Worker)] globals
+        sync_global_iface(scope, InterfaceId::NavigatorUaData, !is_ff && !is_ios);
+        sync_global_iface(scope, InterfaceId::NetworkInformation, !is_ff && !is_ios);
+        sync_global_iface(scope, InterfaceId::UserActivation, !is_ios);
+        for id in [InterfaceId::LockManager, InterfaceId::Lock] {
+            sync_global_iface(scope, id, is_secure);
+        }
+        for id in [InterfaceId::Usb, InterfaceId::Hid, InterfaceId::Serial] {
+            sync_global_iface(scope, id, is_secure && !is_ios);
+        }
     }
 
     if is_worker {
@@ -264,7 +270,7 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
             for prop in ["deviceMemory", "userAgentData", "storageBuckets"] {
                 sync_gated_proto_prop(scope, proto, true, prop, is_secure && !is_ff && !is_ios);
             }
-            if is_secure && !is_ff && !is_ios {
+            if !caps_lazy && is_secure && !is_ff && !is_ios {
                 ensure_storage_bucket_manager_proto(scope);
             }
             sync_gated_proto_prop(scope, proto, true, "connection", !is_ff && !is_ios);
@@ -273,35 +279,37 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
         return;
     }
 
-    // 2. Window-only globals
-    sync_global_iface(scope, InterfaceId::Scheduling, !is_ios);
-    for id in [
-        InterfaceId::Clipboard,
-        InterfaceId::WakeLock,
-        InterfaceId::WakeLockSentinel,
-        InterfaceId::Credential,
-        InterfaceId::CredentialsContainer,
-        InterfaceId::PublicKeyCredential,
-        InterfaceId::AuthenticatorResponse,
-        InterfaceId::AuthenticatorAttestationResponse,
-        InterfaceId::AuthenticatorAssertionResponse,
-        InterfaceId::IdentityCredential,
-        InterfaceId::IdentityProvider,
-        InterfaceId::Keyboard,
-        InterfaceId::KeyboardLayoutMap,
-        InterfaceId::VirtualKeyboard,
-        InterfaceId::DevicePosture,
-        InterfaceId::NavigatorManagedData,
-        InterfaceId::NavigatorLogin,
-        InterfaceId::XrSystem,
-        InterfaceId::MediaKeySystemAccess,
-        InterfaceId::MediaKeys,
-        InterfaceId::MediaKeySession,
-    ] {
-        sync_global_iface(scope, id, is_secure);
-    }
-    for id in [InterfaceId::BatteryManager, InterfaceId::Bluetooth] {
-        sync_global_iface(scope, id, is_secure && !is_ios);
+    if !caps_lazy {
+        // 2. Window-only globals
+        sync_global_iface(scope, InterfaceId::Scheduling, !is_ios);
+        for id in [
+            InterfaceId::Clipboard,
+            InterfaceId::WakeLock,
+            InterfaceId::WakeLockSentinel,
+            InterfaceId::Credential,
+            InterfaceId::CredentialsContainer,
+            InterfaceId::PublicKeyCredential,
+            InterfaceId::AuthenticatorResponse,
+            InterfaceId::AuthenticatorAttestationResponse,
+            InterfaceId::AuthenticatorAssertionResponse,
+            InterfaceId::IdentityCredential,
+            InterfaceId::IdentityProvider,
+            InterfaceId::Keyboard,
+            InterfaceId::KeyboardLayoutMap,
+            InterfaceId::VirtualKeyboard,
+            InterfaceId::DevicePosture,
+            InterfaceId::NavigatorManagedData,
+            InterfaceId::NavigatorLogin,
+            InterfaceId::XrSystem,
+            InterfaceId::MediaKeySystemAccess,
+            InterfaceId::MediaKeys,
+            InterfaceId::MediaKeySession,
+        ] {
+            sync_global_iface(scope, id, is_secure);
+        }
+        for id in [InterfaceId::BatteryManager, InterfaceId::Bluetooth] {
+            sync_global_iface(scope, id, is_secure && !is_ios);
+        }
     }
 
     // 3. Navigator.prototype gated properties & methods
@@ -345,7 +353,7 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
         for prop in ["deviceMemory", "userAgentData", "storageBuckets"] {
             sync_gated_proto_prop(scope, proto, false, prop, is_secure && !is_ff && !is_ios);
         }
-        if is_secure && !is_ff && !is_ios {
+        if !caps_lazy && is_secure && !is_ff && !is_ios {
             ensure_storage_bucket_manager_proto(scope);
         }
         sync_gated_proto_prop(scope, proto, false, "connection", !is_ff && !is_ios);
@@ -464,6 +472,18 @@ fn define_sbm_method(
     }
 }
 
+/// Attach `open`, `keys`, and `delete` onto `StorageBucketManager.prototype`
+/// (invoked lazily by `surface_stubs` when `StorageBucketManager` is first
+/// materialized, and defensively by `navigator.storageBuckets`).
+pub(crate) fn attach_storage_bucket_manager_methods(
+    scope: &mut v8::PinScope,
+    proto: v8::Local<v8::Object>,
+) {
+    define_sbm_method(scope, proto, "open", 1, sbm_open_cb);
+    define_sbm_method(scope, proto, "keys", 0, sbm_keys_cb);
+    define_sbm_method(scope, proto, "delete", 1, sbm_delete_cb);
+}
+
 fn ensure_storage_bucket_manager_proto(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
     if let Some(sbm_proto) = get_prop(scope, global, "StorageBucketManager")
@@ -471,9 +491,7 @@ fn ensure_storage_bucket_manager_proto(scope: &mut v8::PinScope) {
         .and_then(|c| get_prop(scope, c, "prototype"))
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
     {
-        define_sbm_method(scope, sbm_proto, "open", 1, sbm_open_cb);
-        define_sbm_method(scope, sbm_proto, "keys", 0, sbm_keys_cb);
-        define_sbm_method(scope, sbm_proto, "delete", 1, sbm_delete_cb);
+        attach_storage_bucket_manager_methods(scope, sbm_proto);
     }
 }
 

@@ -31,6 +31,21 @@ struct SpeechSynthesisState {
     paused: bool,
 }
 
+/// Install ONLY the `window.speechSynthesis` getter (and child-realm hook)
+/// without eagerly building the 4 Speech Synthesis templates or singleton.
+pub(crate) fn install_global_accessor_only(scope: &mut v8::PinScope, is_worker: bool) {
+    if is_worker {
+        return;
+    }
+    install_speech_accessor_hook(scope);
+    WebIdlStore::register_context_hook(scope, install_speech_accessor_hook);
+}
+
+fn install_speech_accessor_hook(scope: &mut v8::PinScope) {
+    let global = scope.get_current_context().global(scope);
+    define_speech_global_accessor(scope, global);
+}
+
 /// Register and install all 4 native Speech Synthesis interfaces and the
 /// `window.speechSynthesis` singleton on Window realms (no-op on Workers).
 pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
@@ -57,12 +72,14 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
         .method("resume", ss_resume_cb, 0)
         .finish();
 
-    install_speech_singleton(scope);
-    WebIdlStore::register_context_hook(scope, install_speech_singleton);
+    if !WebIdlStore::is_suppressing_global_define(scope) {
+        install_speech_singleton(scope);
+        WebIdlStore::register_context_hook(scope, install_speech_singleton);
+    }
 }
 
 /// Look up the canonical native `SpeechSynthesis` singleton cached in a
-/// private slot on `globalThis`.
+/// private slot on `globalThis`, without creating one if absent.
 fn get_canonical_speech<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
     let val = get_private(scope, global, PRIV_SS_INST)?;
@@ -74,13 +91,24 @@ fn get_canonical_speech<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Loca
     }
 }
 
-fn install_speech_singleton(scope: &mut v8::PinScope) {
+/// Return (or lazily create and pin) the realm's `[SameObject]` native
+/// `SpeechSynthesis` singleton.
+fn get_or_create_canonical_speech<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if let Some(existing) = get_canonical_speech(scope) {
+        return Some(existing);
+    }
     let state = Rc::new(RefCell::new(SpeechSynthesisState::default()));
-    let Some(ss_obj) = WebIdlStore::new_instance(scope, InterfaceId::SpeechSynthesis, state) else {
-        return;
-    };
+    let ss_obj = WebIdlStore::new_instance(scope, InterfaceId::SpeechSynthesis, state)?;
     let global = scope.get_current_context().global(scope);
     set_private(scope, global, PRIV_SS_INST, ss_obj.into());
+    Some(ss_obj)
+}
+
+fn install_speech_singleton(scope: &mut v8::PinScope) {
+    let _ = get_or_create_canonical_speech(scope);
+    let global = scope.get_current_context().global(scope);
     define_speech_global_accessor(scope, global);
 }
 
@@ -111,7 +139,7 @@ fn win_get_speech_synthesis_cb<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if let Some(ss) = get_canonical_speech(scope) {
+    if let Some(ss) = get_or_create_canonical_speech(scope) {
         rv.set(ss.into());
     }
 }
@@ -119,22 +147,28 @@ fn win_get_speech_synthesis_cb<'s>(
 /// Reset per-document `SpeechSynthesis` state on warm page reuse and restore
 /// `window.speechSynthesis` if page scripts shadowed or deleted it.
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
-    let Some(ss_obj) = get_canonical_speech(scope) else {
-        return;
-    };
-    if let Some(rc) = WebIdlStore::clone_rc::<SpeechSynthesisState>(
-        scope,
-        ss_obj.into(),
-        InterfaceId::SpeechSynthesis,
-    ) {
-        let mut st = rc.borrow_mut();
-        st.pending = false;
-        st.speaking = false;
-        st.paused = false;
+    if let Some(ss_obj) = get_canonical_speech(scope) {
+        if let Some(rc) = WebIdlStore::clone_rc::<SpeechSynthesisState>(
+            scope,
+            ss_obj.into(),
+            InterfaceId::SpeechSynthesis,
+        ) {
+            let mut st = rc.borrow_mut();
+            st.pending = false;
+            st.speaking = false;
+            st.paused = false;
+        }
+        delete_private(scope, ss_obj, PRIV_SS_ONVOICESCHANGED);
     }
-    delete_private(scope, ss_obj, PRIV_SS_ONVOICESCHANGED);
-    let global = scope.get_current_context().global(scope);
-    define_speech_global_accessor(scope, global);
+    let expose_speech = !WebIdlStore::is_worker_isolate(scope)
+        && (crate::js_runtime::webidl::lazy::is_group_managed(
+            scope,
+            crate::js_runtime::webidl::lazy::LazyGroup::Speech,
+        ) || WebIdlStore::get_template(scope, InterfaceId::SpeechSynthesis).is_some());
+    if expose_speech {
+        let global = scope.get_current_context().global(scope);
+        define_speech_global_accessor(scope, global);
+    }
 }
 
 fn ss_pending_get<'s>(

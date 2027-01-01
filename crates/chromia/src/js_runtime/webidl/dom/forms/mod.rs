@@ -74,14 +74,14 @@ fn bind_proto_symbol_iterator(scope: &mut v8::PinScope, id: InterfaceId) {
     }
 }
 
-fn install_named_option_ctor(scope: &mut v8::PinScope) {
-    let Some(opt_proto) = WebIdlStore::get_prototype(scope, InterfaceId::HtmlOptionElement) else {
-        return;
-    };
+/// Instantiate the named `Option` constructor sharing `HTMLOptionElement.prototype`
+/// WITHOUT writing to `globalThis` (used by lazy data property getters).
+pub(crate) fn instantiate_named_option_ctor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Function>> {
+    let opt_proto = WebIdlStore::get_prototype(scope, InterfaceId::HtmlOptionElement)?;
     let tmpl = get_or_create_option_template(scope);
-    let Some(opt_fn) = tmpl.get_function(scope) else {
-        return;
-    };
+    let opt_fn = tmpl.get_function(scope)?;
     if let Some(pk) = v8_str(scope, "prototype") {
         let _ = opt_fn.define_own_property(
             scope,
@@ -92,6 +92,23 @@ fn install_named_option_ctor(scope: &mut v8::PinScope) {
                 | v8::PropertyAttribute::DONT_DELETE,
         );
     }
+    Some(opt_fn)
+}
+
+/// Bind `Array.prototype[Symbol.iterator]` onto `HTMLFormElement.prototype`
+/// and `HTMLSelectElement.prototype` in the current context.
+pub(crate) fn wire_context_iterators(scope: &mut v8::PinScope) {
+    bind_proto_symbol_iterator(scope, InterfaceId::HtmlFormElement);
+    bind_proto_symbol_iterator(scope, InterfaceId::HtmlSelectElement);
+}
+
+fn install_named_option_ctor(scope: &mut v8::PinScope) {
+    if WebIdlStore::is_suppressing_global_define(scope) {
+        return;
+    }
+    let Some(opt_fn) = instantiate_named_option_ctor(scope) else {
+        return;
+    };
     let global = scope.get_current_context().global(scope);
     if let Some(key) = v8_str(scope, "Option") {
         let _ = global.define_own_property(
@@ -104,8 +121,7 @@ fn install_named_option_ctor(scope: &mut v8::PinScope) {
 }
 
 fn install_forms_context_hook(scope: &mut v8::PinScope) {
-    bind_proto_symbol_iterator(scope, InterfaceId::HtmlFormElement);
-    bind_proto_symbol_iterator(scope, InterfaceId::HtmlSelectElement);
+    wire_context_iterators(scope);
     install_named_option_ctor(scope);
 }
 
@@ -121,8 +137,10 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
     controls::install_other_controls(scope);
     meter_progress_output::install_meter_progress_output(scope);
 
-    install_forms_context_hook(scope);
-    WebIdlStore::register_context_hook(scope, install_forms_context_hook);
+    if !WebIdlStore::is_suppressing_global_define(scope) {
+        install_forms_context_hook(scope);
+        WebIdlStore::register_context_hook(scope, install_forms_context_hook);
+    }
 }
 
 /// Clear all transient form control state on warm page reuse.

@@ -87,9 +87,17 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
         Self::new(scope, id, illegal_constructor_cb, 0)
     }
 
-    /// Inherit from a previously registered parent WebIDL interface.
+    /// Inherit from a previously registered parent WebIDL interface (materializing
+    /// any deferred lazy parent subsystem on demand).
     pub fn inherit(self, parent: InterfaceId) -> Self {
-        if let Some(parent_tmpl) = WebIdlStore::get_template(self.scope, parent) {
+        let parent_tmpl = match WebIdlStore::get_template(self.scope, parent) {
+            Some(t) => Some(t),
+            None => {
+                crate::js_runtime::webidl::lazy::ensure_interface_template(self.scope, parent);
+                WebIdlStore::get_template(self.scope, parent)
+            }
+        };
+        if let Some(parent_tmpl) = parent_tmpl {
             self.tmpl.inherit(parent_tmpl);
         }
         self

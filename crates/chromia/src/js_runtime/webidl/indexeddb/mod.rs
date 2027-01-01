@@ -50,6 +50,13 @@ pub fn is_empty_idb_snapshot(val: &serde_json::Value) -> bool {
     }
 }
 
+/// Install only the `globalThis.indexedDB` accessor (and child-realm hook)
+/// without eagerly building the 11 IndexedDB `FunctionTemplate`s.
+pub(crate) fn install_global_accessor_only(scope: &mut v8::PinScope) {
+    factory::install_realm_globals(scope);
+    WebIdlStore::register_context_hook(scope, factory::install_realm_globals);
+}
+
 /// Install all 11 native IndexedDB WebIDL interfaces, `globalThis.indexedDB`
 /// accessor, and non-enumerable `__exportIndexedDB` / `__importIndexedDB` hooks
 /// (plus register the child-realm context hook).
@@ -69,8 +76,10 @@ pub fn install(scope: &mut v8::PinScope, _is_worker: bool) {
     index::install_index(scope);
     cursor_methods::install_cursors(scope);
 
-    factory::install_realm_globals(scope);
-    WebIdlStore::register_context_hook(scope, factory::install_realm_globals);
+    if !WebIdlStore::is_suppressing_global_define(scope) {
+        factory::install_realm_globals(scope);
+        WebIdlStore::register_context_hook(scope, factory::install_realm_globals);
+    }
 }
 
 /// Reset per-document IndexedDB state on warm page reuse (`Page::reset_for_reuse`).

@@ -113,6 +113,13 @@ pub struct WebIdlStore {
     /// cycles) so child iframe realms created from JS or Rust always inherit
     /// pristine ops reliably.
     captured_ops: HashMap<String, v8::Global<v8::Function>>,
+    /// Nested depth counter suppressing `define_on_global` / eager
+    /// `install_template_on_global` while materializing a lazy WebIDL group's
+    /// templates on demand (prevents clobbering user-overwritten/deleted
+    /// sibling globals).
+    suppress_global_define_depth: u32,
+    /// `true` iff this isolate is a Web Worker (`DedicatedWorkerGlobalScope`).
+    is_worker: bool,
 }
 
 impl Default for WebIdlStore {
@@ -137,7 +144,48 @@ impl WebIdlStore {
             response_create_hook: None,
             response_inspect_hook: None,
             captured_ops: HashMap::new(),
+            suppress_global_define_depth: 0,
+            is_worker: false,
         }
+    }
+
+    /// Record whether this isolate is a Worker realm.
+    pub fn set_worker_flag(scope: &mut v8::PinScope, is_worker: bool) {
+        Self::ensure(scope);
+        if let Some(store) = scope.get_slot_mut::<Self>() {
+            store.is_worker = is_worker;
+        }
+    }
+
+    /// Returns `true` if this isolate was initialized as a Worker realm.
+    pub fn is_worker_isolate(scope: &v8::PinScope) -> bool {
+        scope.get_slot::<Self>().is_some_and(|s| s.is_worker)
+    }
+
+    /// Push one level of global-define suppression during lazy template
+    /// materialization.
+    pub(crate) fn push_suppress_global_define(scope: &mut v8::PinScope) {
+        Self::ensure(scope);
+        if let Some(store) = scope.get_slot_mut::<Self>() {
+            store.suppress_global_define_depth =
+                store.suppress_global_define_depth.saturating_add(1);
+        }
+    }
+
+    /// Pop one level of global-define suppression.
+    pub(crate) fn pop_suppress_global_define(scope: &mut v8::PinScope) {
+        if let Some(store) = scope.get_slot_mut::<Self>() {
+            store.suppress_global_define_depth =
+                store.suppress_global_define_depth.saturating_sub(1);
+        }
+    }
+
+    /// Returns `true` while lazy template materialization is suppressing
+    /// writes to `globalThis`.
+    pub(crate) fn is_suppressing_global_define(scope: &v8::PinScope) -> bool {
+        scope
+            .get_slot::<Self>()
+            .is_some_and(|s| s.suppress_global_define_depth > 0)
     }
 
     /// Ensure a [`WebIdlStore`] is installed in the current isolate's slot.
@@ -214,16 +262,26 @@ impl WebIdlStore {
         Some(v8::Local::new(scope, global))
     }
 
-    /// Return the constructor `v8::Function` for `id` in the current context.
+    /// Return the constructor `v8::Function` for `id` in the current context,
+    /// materializing any deferred lazy subsystem on demand.
     pub fn get_constructor<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         id: InterfaceId,
     ) -> Option<v8::Local<'s, v8::Function>> {
-        let tmpl = Self::get_template(scope, id)?;
-        tmpl.get_function(scope)
+        let tmpl = match Self::get_template(scope, id) {
+            Some(t) => t,
+            None => {
+                crate::js_runtime::webidl::lazy::ensure_interface_template(scope, id);
+                Self::get_template(scope, id)?
+            }
+        };
+        let func = tmpl.get_function(scope)?;
+        crate::js_runtime::webidl::lazy::ensure_interface_context_init(scope, id);
+        Some(func)
     }
 
-    /// Return `Ctor.prototype` for `id` in the current context.
+    /// Return `Ctor.prototype` for `id` in the current context, materializing
+    /// any deferred lazy subsystem on demand.
     pub fn get_prototype<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         id: InterfaceId,
@@ -311,7 +369,13 @@ impl WebIdlStore {
         id: InterfaceId,
         state: T,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let tmpl = Self::get_template(scope, id)?;
+        let tmpl = match Self::get_template(scope, id) {
+            Some(t) => t,
+            None => {
+                crate::js_runtime::webidl::lazy::ensure_interface_template(scope, id);
+                Self::get_template(scope, id)?
+            }
+        };
         let proto = Self::get_prototype(scope, id)?;
         let obj = tmpl.instance_template(scope).new_instance(scope)?;
         obj.set_prototype(scope, proto.into());

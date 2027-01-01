@@ -32,15 +32,22 @@ fn install_net_apis_context_hook(scope: &mut v8::PinScope) {
     capture_net_ops(scope);
 }
 
-/// Install all 6 native Wave 6 Network API interfaces into the current realm
-/// (both Window and Worker; `XMLHttpRequest.prototype.responseXML` is installed
-/// on Window only, matching Chrome 148).
-pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
+/// Capture pristine `Deno.core.ops` for Wave 6 Network APIs ahead of
+/// `stealth_cleanup` purging `Deno`, without eagerly building the 6 WebIDL
+/// templates (called at boot when `LazyGroup::NetApis` is deferred).
+pub(crate) fn capture_ops_eager(scope: &mut v8::PinScope, is_worker: bool) {
     if let Some(rc) = WebIdlStore::clone_module_rc(scope, || NetApisRegistry::new(is_worker)) {
         rc.borrow_mut().is_worker = is_worker;
     }
     capture_net_ops(scope);
     WebIdlStore::register_context_hook(scope, install_net_apis_context_hook);
+}
+
+/// Install all 6 native Wave 6 Network API interfaces into the current realm
+/// (both Window and Worker; `XMLHttpRequest.prototype.responseXML` is installed
+/// on Window only, matching Chrome 148).
+pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
+    capture_ops_eager(scope, is_worker);
 
     xhr::install(scope, is_worker);
     websocket::install(scope);

@@ -25,6 +25,7 @@ mod shared;
 mod uadata;
 
 pub use nav_gating::apply_secure_context;
+pub(crate) use nav_gating::attach_storage_bucket_manager_methods;
 
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, delete_private, get_private, set_private, v8_str,
@@ -580,10 +581,9 @@ fn navigator_context_hook(scope: &mut v8::PinScope) {
     apply_secure_context(scope, is_secure);
 }
 
-/// Install all 47 Wave 9 Slice B Navigator ecosystem interfaces (`454..=500`)
-/// into the current Window or Worker realm.
-pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
-    WebIdlStore::ensure(scope);
+/// Materialize all 45 Wave 9 Slice B Navigator capability sub-interface
+/// templates on demand (called by `webidl::lazy` for `LazyGroup::NavCapabilities`).
+pub(crate) fn install_capabilities_templates(scope: &mut v8::PinScope, is_worker: bool) {
     uadata::install(scope);
     plugins::install(scope, is_worker);
     permissions_geo::install(scope, is_worker);
@@ -592,7 +592,19 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
     keyboard::install(scope, is_worker);
     locks_ui::install(scope, is_worker);
     devices::install(scope, is_worker);
+}
 
+/// Install ONLY `Navigator` (or `WorkerNavigator`), its gated prototype
+/// templates, and the `globalThis.navigator` accessor when the 45 capability
+/// sub-interfaces are deferred via `LazyGroup::NavCapabilities`.
+pub(crate) fn install_core_only(scope: &mut v8::PinScope, is_worker: bool) {
+    WebIdlStore::ensure(scope);
+    install_navigator_shell(scope, is_worker);
+    navigator_context_hook(scope);
+    WebIdlStore::register_context_hook(scope, navigator_context_hook);
+}
+
+fn install_navigator_shell(scope: &mut v8::PinScope, is_worker: bool) {
     if is_worker {
         InterfaceBuilder::illegal_constructor(scope, InterfaceId::WorkerNavigator)
             .getter("hardwareConcurrency", nav_get_hardware_concurrency)
@@ -644,6 +656,14 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
             .finish();
         nav_gating::init_window_gated_templates(scope);
     }
+}
+
+/// Install all 47 Wave 9 Slice B Navigator ecosystem interfaces (`454..=500`)
+/// into the current Window or Worker realm.
+pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
+    WebIdlStore::ensure(scope);
+    install_capabilities_templates(scope, is_worker);
+    install_navigator_shell(scope, is_worker);
 
     navigator_context_hook(scope);
     WebIdlStore::register_context_hook(scope, navigator_context_hook);

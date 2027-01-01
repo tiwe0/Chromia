@@ -321,6 +321,7 @@ pub fn wrap_node<'s>(
         ResolvedNodeKind::Element(iface) => (iface, None),
     };
 
+    crate::js_runtime::webidl::lazy::ensure_interface_template(scope, desired_iface);
     let iface = pick_registered_iface(scope, desired_iface);
     let obj = WebIdlStore::new_instance(scope, iface, DomNodeState { node_id })?;
     cache_wrapper(scope, node_id, obj);

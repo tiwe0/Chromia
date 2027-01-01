@@ -30,6 +30,7 @@ pub mod geometry;
 pub mod headers;
 pub mod indexeddb;
 pub mod intl_date;
+pub mod lazy;
 pub mod media_rtc;
 pub mod messaging;
 pub mod navigation;
@@ -218,6 +219,102 @@ pub fn install_wave10(scope: &mut v8::PinScope, is_worker: bool) {
     stealth_cleanup::install_stealth_slots(scope);
 }
 
+/// Unified profile-guided fast-boot installation for `BrowserJsRuntime` and
+/// Worker runtimes (Track N1).
+///
+/// Installs core hot-path WebIDL interfaces eagerly while registering all 17
+/// heavy auxiliary interface families (`WebGL`, `WebGPU`, `Media/WebRTC`,
+/// `Canvas2D`, `SVG` 71-element hierarchy, `Forms`, `MathML/XML`, `Audio`,
+/// `Speech`, `Streams`, `EventsUi`, `NetApis`, `IndexedDB`, `CacheStorage`,
+/// `Geometry`, `NavCapabilities`, `WindowExtras`) and all 401 Wave 10 surface
+/// stubs as native V8 lazy data properties (`set_lazy_data_property_with_data`).
+/// Runs `[SecureContext]` gating ONCE (eliminating duplicate boot passes).
+pub fn install_all_for_runtime(scope: &mut v8::PinScope, is_worker: bool) {
+    WebIdlStore::ensure(scope);
+    WebIdlStore::set_worker_flag(scope, is_worker);
+
+    // Wave 1 (core foundational events, URL, Blob, Encoding, Headers, Fetch types)
+    install_wave1(scope);
+
+    // Wave 2 (eager: messaging, navigation, storage, observers, performance; lazy: geometry)
+    messaging::install(scope, is_worker);
+    navigation::install(scope, is_worker);
+    storage::install(scope, is_worker);
+    observers::install(scope, is_worker);
+    performance::install(scope, is_worker);
+
+    // Wave 3A (eager: collections, range, cssom; lazy: audio, speech + speech accessor)
+    if !is_worker {
+        collections::install(scope, false);
+        range::install(scope, false);
+        cssom::install(scope, false);
+        speech::install_global_accessor_only(scope, false);
+    }
+
+    // Wave 3B (core DOM tree, Window-only)
+    if !is_worker {
+        dom::install(scope, false);
+    }
+
+    // Wave 4 (eager: crypto, Path2D; lazy: streams)
+    crypto::install(scope);
+    canvas::install_path2d(scope);
+
+    // Wave 5 (eager: console, timers, clone_encoding; lazy: events_ui)
+    console::install(scope);
+    timers::install(scope, is_worker);
+    clone_encoding::install(scope);
+
+    // Wave 6 (eager: fetch_fn + net_apis Deno op capture + indexedDB/caches accessors)
+    fetch_fn::install(scope, is_worker);
+    net_apis::capture_ops_eager(scope, is_worker);
+    indexeddb::install_global_accessor_only(scope);
+    cache_storage::install_accessors_only(scope, is_worker);
+
+    // Wave 7 (lazy: canvas, webgl, media_rtc, webgpu + fonts accessor)
+    media_rtc::install_accessors_only(scope, is_worker);
+
+    // Wave 8 (eager: html_elements, custom_elements, spa_loader; lazy: forms, svg, mathml_xml)
+    if !is_worker {
+        dom::install_wave8_core_only(scope);
+    }
+
+    // Wave 9 (eager: core Window/Screen/Viewport, core Navigator shell, intl_date, workers)
+    window_env::install_core_only(scope, is_worker);
+    navigator::install_core_only(scope, is_worker);
+    intl_date::install(scope, is_worker);
+    workers::install(scope, is_worker);
+
+    // Register all 17 deferred lazy WebIDL groups as native V8 lazy data properties
+    // BEFORE Wave 10 surface stubs so Wave 10 skips already-defined names cleanly.
+    lazy::register_all_lazy_groups(scope, is_worker);
+
+    // Wave 10 (lazy surface stubs + stealth slots)
+    surface_stubs::install(scope, is_worker);
+    stealth_cleanup::install_stealth_slots(scope);
+
+    // Post-bootstrap hooks + minimal remaining `[SecureContext]` sync (only for
+    // subsystems that don't apply SC during install: `crypto` & `workers`;
+    // `lazy`, `surface_stubs`, `window_env`, `navigator`, and `cache_storage`
+    // already applied SC once above) + streamlined cleanup.
+    canvas::install_post_bootstrap(scope);
+    media_rtc::install_post_bootstrap(scope);
+    if WebIdlStore::get_template(scope, store::InterfaceId::Document).is_some() {
+        dom::spa_loader::install_post_bootstrap(scope);
+    }
+    let is_secure = {
+        let op_state_rc = deno_core::JsRuntime::op_state_from(scope);
+        let op_state = op_state_rc.borrow();
+        op_state
+            .try_borrow::<crate::js_runtime::extensions::stealth_ext::StealthState>()
+            .map(|s| s.is_secure_context)
+            .unwrap_or(true)
+    };
+    crypto::apply_secure_context(scope, is_secure);
+    workers::apply_secure_context(scope, is_secure);
+    stealth_cleanup::run_cleanup_after_bootstrap(scope, is_worker);
+}
+
 /// Apply Chrome-148-accurate `[SecureContext]` gating across all native WebIDL
 /// subsystems (`Crypto`/`SubtleCrypto`/`CryptoKey`, Wave 6
 /// `Cache`/`CacheStorage`/`caches`/`StorageManager`/`CookieStore`/
@@ -234,6 +331,7 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     window_env::apply_secure_context(scope, is_secure);
     navigator::apply_secure_context(scope, is_secure);
     workers::apply_secure_context(scope, is_secure);
+    lazy::apply_secure_context(scope, is_secure);
     surface_stubs::apply_secure_context(scope, is_secure);
 }
 
@@ -259,55 +357,18 @@ pub fn install_in_current_context(scope: &mut v8::PinScope) {
 }
 
 /// Post-install native integration run after Waves 1–10:
-/// - Stamps host-created `EventTarget` singletons (`navigator.mediaDevices`,
-///   `navigator.permissions`, `screen.orientation`, `visualViewport`,
-///   `cookieStore`, `documentPictureInPicture`) with the private host-brand
-///   key so native `EventTarget` methods accept them while rejecting plain
-///   objects.
-/// - Installs `__cancelAllListeners`, `__resetDomRegistries`, and Wave 7/8
-///   post-install hooks.
+/// - Wires Wave 7/8 post-install hooks (`HTMLCanvasElement`, `FontFaceSet` /
+///   Navigator media accessors, and `spa_loader`).
+/// - Applies `[SecureContext]` gating once across all eager & lazy WebIDL
+///   subsystems.
+///
+/// Note: All native singletons (`visualViewport`, `documentPictureInPicture`,
+/// `screen.orientation`, `navigator.{connection,bluetooth,serviceWorker,
+/// clipboard,usb,hid,serial,virtualKeyboard,devicePosture,windowControlsOverlay}`)
+/// natively inherit `EventTarget` (and `navigator.permissions` stamps
+/// `host_et_key` lazily upon creation), avoiding eager singleton allocation at
+/// boot.
 pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
-    let global = scope.get_current_context().global(scope);
-
-    // Stamp host-created EventTarget singletons (nested paths supported).
-    // Note: `performance` (Wave 2), `speechSynthesis` (Wave 3A), and
-    // `cookieStore` (Wave 6) are genuine native `EventTarget` subclasses, so
-    // they need no host-brand stamp.
-    const TOP_SINGLETONS: &[&str] = &["visualViewport", "documentPictureInPicture"];
-    for &name in TOP_SINGLETONS {
-        v8::tc_scope!(let tc, scope);
-        if let Some(val) = builder::get_prop(tc, global, name)
-            && let Ok(obj) = v8::Local::<v8::Object>::try_from(val)
-            && !WebIdlStore::is_instance(tc, obj.into(), store::InterfaceId::EventTarget)
-        {
-            WebIdlStore::mark_host_event_target(tc, obj);
-        }
-    }
-    const NESTED_SINGLETONS: &[(&str, &str)] = &[
-        ("navigator", "connection"),
-        ("navigator", "bluetooth"),
-        ("navigator", "serviceWorker"),
-        ("navigator", "permissions"),
-        ("navigator", "clipboard"),
-        ("navigator", "usb"),
-        ("navigator", "hid"),
-        ("navigator", "serial"),
-        ("navigator", "virtualKeyboard"),
-        ("navigator", "devicePosture"),
-        ("navigator", "windowControlsOverlay"),
-        ("screen", "orientation"),
-    ];
-    for &(parent, child) in NESTED_SINGLETONS {
-        v8::tc_scope!(let tc, scope);
-        if let Some(pval) = builder::get_prop(tc, global, parent)
-            && let Ok(pobj) = v8::Local::<v8::Object>::try_from(pval)
-            && let Some(cval) = builder::get_prop(tc, pobj, child)
-            && let Ok(cobj) = v8::Local::<v8::Object>::try_from(cval)
-        {
-            WebIdlStore::mark_host_event_target(tc, cobj);
-        }
-    }
-
     canvas::install_post_bootstrap(scope);
     media_rtc::install_post_bootstrap(scope);
     if WebIdlStore::get_template(scope, store::InterfaceId::Document).is_some() {
@@ -346,17 +407,24 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     events_ui::reset_for_reuse(scope);
     crypto::reset_for_reuse(scope);
     fetch_fn::reset_for_reuse(scope);
-    net_apis::reset_for_reuse(scope);
+    if lazy::is_group_materialized(scope, lazy::LazyGroup::NetApis) {
+        net_apis::reset_for_reuse(scope);
+    }
     indexeddb::reset_for_reuse(scope);
     cache_storage::reset_for_reuse(scope);
-    canvas::reset_for_reuse(scope);
-    webgl::reset_for_reuse(scope);
+    if lazy::is_group_materialized(scope, lazy::LazyGroup::Canvas) {
+        canvas::reset_for_reuse(scope);
+    }
+    if lazy::is_group_materialized(scope, lazy::LazyGroup::WebGl) {
+        webgl::reset_for_reuse(scope);
+    }
     media_rtc::reset_for_reuse(scope);
     webgpu::reset_for_reuse(scope);
     window_env::reset_for_reuse(scope);
     navigator::reset_for_reuse(scope);
     intl_date::reset_for_reuse(scope);
     workers::reset_for_reuse(scope);
+    lazy::reset_for_reuse(scope);
     surface_stubs::reset_for_reuse(scope);
     stealth_cleanup::reset_for_reuse(scope);
     crate::stealth::humanize::reset_buffer(scope);

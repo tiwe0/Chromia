@@ -40,7 +40,9 @@ pub(super) fn read_is_secure_context(scope: &v8::PinScope) -> bool {
 }
 
 pub(super) fn is_worker_realm(scope: &v8::PinScope) -> bool {
-    WebIdlStore::get_template(scope, InterfaceId::CookieStore).is_none()
+    WebIdlStore::is_worker_isolate(scope)
+        || WebIdlStore::try_clone_module_rc::<CacheStoreState>(scope)
+            .is_some_and(|rc| rc.borrow().is_worker)
 }
 
 pub(super) fn make_rejected_with<'s>(
@@ -151,9 +153,59 @@ pub fn get_or_create_storage_manager<'s>(
     storage_manager::get_or_create_storage_manager(scope)
 }
 
+/// Install/delete ONLY the `caches` and `cookieStore` global accessors without
+/// eagerly building the 5 Cache/Cookie `FunctionTemplate`s.
+pub(crate) fn apply_secure_context_accessors_only(
+    scope: &mut v8::PinScope<'_, '_>,
+    is_secure: bool,
+) {
+    let global = scope.get_current_context().global(scope);
+    let is_worker = is_worker_realm(scope);
+    if is_secure {
+        install_global_getter(scope, "caches", "get caches", global_get_caches);
+        if !is_worker {
+            install_global_getter(
+                scope,
+                "cookieStore",
+                "get cookieStore",
+                global_get_cookie_store,
+            );
+        }
+    } else {
+        for name in ["caches", "cookieStore"] {
+            if let Some(k) = v8_str(scope, name) {
+                let _ = global.delete(scope, k.into());
+            }
+        }
+    }
+}
+
+/// Register the `CacheStoreState` and `caches`/`cookieStore` context hook
+/// without eagerly building the 5 WebIDL templates.
+pub(crate) fn install_accessors_only(scope: &mut v8::PinScope<'_, '_>, is_worker: bool) {
+    if let Some(rc) = WebIdlStore::clone_module_rc(scope, CacheStoreState::default) {
+        rc.borrow_mut().is_worker = is_worker;
+    }
+    let is_secure = read_is_secure_context(scope);
+    apply_secure_context_accessors_only(scope, is_secure);
+    WebIdlStore::register_context_hook(scope, cache_storage_accessors_hook);
+}
+
+fn cache_storage_accessors_hook(scope: &mut v8::PinScope) {
+    let is_secure = read_is_secure_context(scope);
+    apply_secure_context_accessors_only(scope, is_secure);
+}
+
 /// Apply Chrome-148-accurate `[SecureContext]` gating for Wave 6 secure-only
 /// Storage/Cache/Cookie interfaces and globals.
 pub fn apply_secure_context(scope: &mut v8::PinScope<'_, '_>, is_secure: bool) {
+    if crate::js_runtime::webidl::lazy::is_group_managed(
+        scope,
+        crate::js_runtime::webidl::lazy::LazyGroup::CacheStorage,
+    ) {
+        apply_secure_context_accessors_only(scope, is_secure);
+        return;
+    }
     let global = scope.get_current_context().global(scope);
     let is_worker = is_worker_realm(scope);
     if is_secure {
@@ -196,7 +248,9 @@ fn cache_storage_context_hook(scope: &mut v8::PinScope) {
 /// Install Wave 6 `Cache`, `CacheStorage`, `StorageManager`, `CookieStore`,
 /// and `CookieChangeEvent` interfaces into the current Window or Worker realm.
 pub fn install(scope: &mut v8::PinScope<'_, '_>, is_worker: bool) {
-    let _ = WebIdlStore::clone_module_rc(scope, CacheStoreState::default);
+    if let Some(rc) = WebIdlStore::clone_module_rc(scope, CacheStoreState::default) {
+        rc.borrow_mut().is_worker = is_worker;
+    }
     cache::install(scope);
     cache_storage_iface::install(scope);
     storage_manager::install(scope);
@@ -205,8 +259,10 @@ pub fn install(scope: &mut v8::PinScope<'_, '_>, is_worker: bool) {
         cookie_store::install(scope);
     }
 
-    WebIdlStore::register_context_hook(scope, cache_storage_context_hook);
-    cache_storage_context_hook(scope);
+    if !WebIdlStore::is_suppressing_global_define(scope) {
+        WebIdlStore::register_context_hook(scope, cache_storage_context_hook);
+        cache_storage_context_hook(scope);
+    }
 }
 
 /// Clear per-page cached responses & `cookieStore.onchange`, and re-sync
