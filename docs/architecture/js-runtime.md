@@ -66,7 +66,7 @@ crates/chromia/src/js_runtime/
 
 In `v8 158.1.0`, `v8::OwnedIsolate::drop` nulls `isolate_handle` before dropping annex slots, which causes any `v8::Weak<T>` still living in an isolate slot to skip `v8__Global__Reset` while freeing its `WeakData` — triggering UAF/SIGABRT during final GC.
 
-To eliminate this class of bug, **both** `BrowserJsRuntime::drop` (`js_runtime/mod.rs`) and `WorkerRuntimeGuard::drop` (`extensions/worker_ext.rs`) call `webidl::dispose_isolate_weak_slots(isolate)` *before* the isolate drops, explicitly removing every slot that holds `v8::Weak<v8::Object>`:
+To eliminate this class of bug, **both** `BrowserJsRuntime::drop` (`js_runtime/mod.rs`) and `Worker::drop` (`extensions/worker_thread.rs`) call `webidl::dispose_isolate_weak_slots(isolate)` *before* the isolate drops, explicitly removing every slot that holds `v8::Weak<v8::Object>`:
 
 - `observers::ObserverRegistry`
 - `dom::wrapper::DomWrapperCache`

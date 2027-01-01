@@ -57,7 +57,7 @@ When a page of the server or of the MCP host has waited for its next command for
 - DOM wrapper cache, custom element registries, CSSOM computed-style cache, `Selection`, `History`
 - `MediaSourceUrlRegistry` + realm `PRIV_MS_BLOB_URLS` map, `FontFaceSet`, `Canvas`/`WebGL`/`WebGPU` transient state, and `humanize` mouse/hover buffers
 
-*Note*: `PagePool` is intended for benign content extraction; challenge-protected origins should use the cold `Page::navigate` path (or multi-tab `InstanceManager`). Because V8 requires `OwnedIsolate` instances created on the same thread to drop cleanly, `BrowserJsRuntime::drop` and `WorkerRuntimeGuard::drop` always call `webidl::dispose_isolate_weak_slots` before isolate disposal.
+*Note*: `PagePool` is intended for benign content extraction; challenge-protected origins should use the cold `Page::navigate` path (or multi-tab `InstanceManager`). Because V8 requires `OwnedIsolate` instances created on the same thread to drop cleanly, `BrowserJsRuntime::drop` and `Worker::drop` (`worker_thread.rs`) always call `webidl::dispose_isolate_weak_slots` before isolate disposal.
 
 ---
 

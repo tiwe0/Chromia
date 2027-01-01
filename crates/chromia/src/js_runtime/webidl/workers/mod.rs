@@ -40,7 +40,6 @@ pub(super) const OP_WORKER_AWAIT_MSG: &str = "__chromia_op_worker_await_msg__";
 pub(super) const OP_WORKER_POST: &str = "__chromia_op_worker_post__";
 pub(super) const OP_WORKER_TERMINATE: &str = "__chromia_op_worker_terminate__";
 pub(super) const OP_WORKER_SELF_POST: &str = "__chromia_op_worker_self_post__";
-pub(super) const OP_WORKER_SELF_RECV: &str = "__chromia_op_worker_self_recv__";
 pub(super) const OP_WORKER_SELF_URL: &str = "__chromia_op_worker_self_url__";
 pub(super) const CORE_UNREF_OP_PROMISE: &str = "__chromia_core_unref_op_promise__";
 
@@ -317,7 +316,6 @@ fn capture_worker_ops(scope: &mut v8::PinScope, is_worker: bool) {
     WebIdlStore::capture_deno_core_fn(scope, CORE_UNREF_OP_PROMISE, "unrefOpPromise");
     if is_worker {
         WebIdlStore::capture_deno_op(scope, OP_WORKER_SELF_POST, "op_worker_self_post");
-        WebIdlStore::capture_deno_op(scope, OP_WORKER_SELF_RECV, "op_worker_self_recv");
         WebIdlStore::capture_deno_op(scope, OP_WORKER_SELF_URL, "op_worker_self_url");
     }
 }
@@ -348,10 +346,15 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
 }
 
 /// Configure a Worker thread's global scope (`DedicatedWorkerGlobalScope` or
-/// `SharedWorkerGlobalScope`), `self.location`, message pump, and (for
-/// SharedWorker) `MessagePort` bridge natively in Rust — zero inline JS.
+/// `SharedWorkerGlobalScope`), `self.location`, and (for SharedWorker)
+/// `MessagePort` bridge natively in Rust — zero inline JS.
 pub fn install_worker_realm(scope: &mut v8::PinScope, worker_name: &str, is_shared: bool) {
     worker_scope::install_worker_realm(scope, worker_name, is_shared);
+}
+
+/// Dispatch a message from the creator of this worker.
+pub(crate) fn receive(scope: &mut v8::PinScope, message: &str) {
+    worker_scope::receive(scope, message);
 }
 
 /// Dispatch the initial `connect` `MessageEvent` on a `SharedWorkerGlobalScope`

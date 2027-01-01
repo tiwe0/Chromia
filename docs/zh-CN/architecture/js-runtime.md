@@ -66,7 +66,7 @@ crates/chromia/src/js_runtime/
 
 在 `v8 158.1.0` 中，`v8::OwnedIsolate::drop` 会先将 `isolate_handle` 置空再析构 annex 槽，导致仍在 Isolate 槽中的 `v8::Weak<T>` 在释放 `WeakData` 时跳过 `v8__Global__Reset`，进而在 V8 最终 GC 阶段触发 UAF/SIGABRT。
 
-为此，`BrowserJsRuntime::drop`（`js_runtime/mod.rs`）与 `WorkerRuntimeGuard::drop`（`extensions/worker_ext.rs`）均会在 Isolate 销毁**之前**调用 `webidl::dispose_isolate_weak_slots(isolate)`，显式移除所有持有 `v8::Weak<v8::Object>` 的槽：
+为此，`BrowserJsRuntime::drop`（`js_runtime/mod.rs`）与 `Worker::drop`（`extensions/worker_thread.rs`）均会在 Isolate 销毁**之前**调用 `webidl::dispose_isolate_weak_slots(isolate)`，显式移除所有持有 `v8::Weak<v8::Object>` 的槽：
 
 - `observers::ObserverRegistry`
 - `dom::wrapper::DomWrapperCache`

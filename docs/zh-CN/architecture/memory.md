@@ -57,7 +57,7 @@ Server 或 MCP 宿主中的页面等待下一条命令超过 2 秒时，会回�
 - DOM 包装器缓存、自定义元素注册表、CSSOM 计算样式缓存、`Selection` 与 `History`
 - `MediaSourceUrlRegistry` 与 realm `PRIV_MS_BLOB_URLS` 表、`FontFaceSet`、`Canvas`/`WebGL`/`WebGPU` 瞬态状态及 `humanize` 鼠标/悬停状态缓冲
 
-*提示*：`PagePool` 适用于常规内容抓取；遇到挑战页时建议使用冷启动 `Page::navigate`（或多标签 `InstanceManager`）。同时，`BrowserJsRuntime::drop` 与 `WorkerRuntimeGuard::drop` 在销毁 Isolate 前都会调用 `webidl::dispose_isolate_weak_slots` 安全注销弱引用。
+*提示*：`PagePool` 适用于常规内容抓取；遇到挑战页时建议使用冷启动 `Page::navigate`（或多标签 `InstanceManager`）。同时，`BrowserJsRuntime::drop` 与 `Worker::drop`（`worker_thread.rs`）在销毁 Isolate 前都会调用 `webidl::dispose_isolate_weak_slots` 安全注销弱引用。
 
 ---
 

@@ -167,6 +167,16 @@ impl Heap {
         })
     }
 
+    /// Collect garbage if there may be much since the last time.
+    pub(crate) fn clean_up(&mut self, isolate: &mut v8::OwnedIsolate) {
+        if physical_size(isolate) < self.clean + MIN_GROWTH.max(self.clean / 4) {
+            return;
+        }
+        collect_garbage(isolate);
+        self.clean = physical_size(isolate);
+        self.count(isolate);
+    }
+
     /// Take note of the present size.
     pub(crate) fn count(&mut self, isolate: &mut v8::Isolate) {
         let size = isolate.get_heap_statistics().total_heap_size();
@@ -174,6 +184,18 @@ impl Heap {
         IN_USE.fetch_sub(self.counted, Ordering::Relaxed);
         self.counted = size;
     }
+}
+
+/// How much memory a heap takes.
+fn physical_size(isolate: &mut v8::Isolate) -> usize {
+    isolate.get_heap_statistics().total_physical_size()
+}
+
+fn collect_garbage(isolate: &mut v8::OwnedIsolate) {
+    let _guard = IsolateEnterGuard::enter(isolate);
+    // No script is running that still wants the target of a `WeakRef`.
+    isolate.clear_kept_objects();
+    isolate.low_memory_notification();
 }
 
 impl Drop for Heap {
@@ -217,19 +239,7 @@ impl BrowserJsRuntime {
 
     /// Collect garbage if there may be much since the last time.
     pub(crate) fn clean_up(&mut self) {
-        let clean = self.heap.clean;
-        if self.heap_size() < clean + MIN_GROWTH.max(clean / 4) {
-            return;
-        }
-        self.collect_garbage();
-        self.heap.clean = self.heap_size();
-        self.count_heap();
-    }
-
-    /// How much memory the heap takes.
-    fn heap_size(&mut self) -> usize {
-        let statistics = self.inner.v8_isolate().get_heap_statistics();
-        statistics.total_physical_size()
+        self.heap.clean_up(self.inner.v8_isolate());
     }
 
     /// V8's `used_heap_size` for this isolate, in bytes.
@@ -251,11 +261,7 @@ impl BrowserJsRuntime {
     /// Ask V8 to perform a full garbage collection, and to give back the memory
     /// that is free then.
     pub fn collect_garbage(&mut self) {
-        let _guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        let isolate = self.inner.v8_isolate();
-        // No script is running that still wants the target of a `WeakRef`.
-        isolate.clear_kept_objects();
-        isolate.low_memory_notification();
+        collect_garbage(self.inner.v8_isolate());
     }
 }
 

@@ -1,12 +1,17 @@
-//! The tasks of a page: in which order they run, and how soon.
+//! The tasks of a page and its workers: in which order they run, how soon, and
+//! that nothing runs when there are none.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chromia::Page;
 use chromia::stealth::presets::chrome_160_macos;
 
+/// A page with a function `worker(script)`.
 async fn page() -> Page {
-    let page = Page::from_html("", Some(chrome_160_macos())).await;
+    let html = "<script>
+        const worker = (script) => new Worker(URL.createObjectURL(new Blob([script])));
+    </script>";
+    let page = Page::from_html(html, Some(chrome_160_macos())).await;
     page.unwrap()
 }
 
@@ -54,4 +59,127 @@ async fn timers_that_start_each_other_slow_down() {
     let delays = resolve(&mut page().await, script).await;
     let delays: Vec<f64> = delays.split(',').map(|ms| ms.parse().unwrap()).collect();
     assert!(delays[6..].iter().all(|&ms| ms >= 3.9), "{delays:?}");
+}
+
+#[tokio::test]
+async fn a_worker_answers_at_once() {
+    let script = "(async () => {
+        const echo = worker('onmessage = (event) => postMessage(event.data)');
+        for (let i = 0; i < 200; i++) {
+            const answer = await new Promise((done) => {
+                echo.onmessage = (event) => done(event.data);
+                echo.postMessage(i);
+            });
+            if (answer !== i) return 'wrong';
+        }
+        return 'done';
+    })()";
+    let mut page = page().await;
+    let started = Instant::now();
+    assert_eq!(resolve(&mut page, script).await, "done");
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
+/// Timers of a worker run while it waits for messages, also those that a page
+/// would not wait for.
+#[tokio::test]
+async fn a_worker_runs_its_timers() {
+    let script = "new Promise((done) => {
+        const log = [];
+        worker(`
+            let n = 0;
+            const id = setInterval(() => {
+                postMessage(++n);
+                if (n === 3) { clearInterval(id); setTimeout(() => postMessage('late'), 2100); }
+            }, 10);
+        `).onmessage = ({ data }) => { log.push(data); if (data === 'late') done(log.join()); };
+    })";
+    assert_eq!(resolve(&mut page().await, script).await, "1,2,3,late");
+}
+
+#[tokio::test]
+async fn a_worker_can_close_itself() {
+    let mut page = page().await;
+    let script = "new Promise((done) => {
+        globalThis.open = worker('postMessage(1)');
+        worker(`
+            onmessage = () => postMessage('again');
+            setTimeout(() => postMessage('timer'), 50);
+            postMessage('first');
+            close();
+            postMessage('last');
+        `).onmessage = function ({ data }) {
+            (this.log ??= []).push(data);
+            this.postMessage(1);
+            setTimeout(() => done(this.log.join()), 200);
+        };
+    })";
+    assert_eq!(resolve(&mut page, script).await, "first,last");
+
+    let second = Duration::from_secs(1);
+    page.event_loop().run_for(second).await;
+    assert!(!page.event_loop().is_settled(), "the other worker lives");
+    page.evaluate("open.terminate()").unwrap();
+    page.event_loop().run_for(second).await;
+    assert!(page.event_loop().is_settled());
+}
+
+/// The time that all threads of this process have run.
+#[cfg(unix)]
+fn cpu_time() -> Duration {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: fills `usage`, for which zeros are valid too.
+    let usage = unsafe {
+        libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr());
+        usage.assume_init()
+    };
+    let duration = |time: libc::timeval| {
+        Duration::from_secs(time.tv_sec as u64) + Duration::from_micros(time.tv_usec as u64)
+    };
+    duration(usage.ru_utime) + duration(usage.ru_stime)
+}
+
+/// How long the process runs in the next half second.
+#[cfg(unix)]
+fn cpu_time_ahead() -> Duration {
+    let before = cpu_time();
+    std::thread::sleep(Duration::from_millis(500));
+    cpu_time() - before
+}
+
+/// Whether the process comes to rest. A busy machine may need its time for that.
+#[cfg(unix)]
+fn comes_to_rest() -> bool {
+    (0..10).any(|_| cpu_time_ahead() < Duration::from_millis(10))
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_worker_that_waits_takes_no_time() {
+    let mut page = page().await;
+    let script = "Promise.all(Array.from({ length: 5 }, () => new Promise((done) => {
+        worker('postMessage(1)').onmessage = done;
+    }))).then(String)";
+    resolve(&mut page, script).await;
+    assert!(comes_to_rest());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_endless_worker_ends_with_its_page() {
+    let mut page = page().await;
+    let script = "Promise.all([
+        'postMessage(1); while (true) {}',
+        'const f = () => { while (true) {} }; onmessage = f; addEventListener(`message`, f); postMessage(1)',
+        'postMessage(1); const f = () => Promise.resolve().then(f); f()',
+    ].map((script) => new Promise((done) => {
+        const endless = worker(script);
+        endless.onmessage = done;
+        endless.postMessage(1);
+    }))).then(String)";
+    resolve(&mut page, script).await;
+    assert!(cpu_time_ahead() > Duration::from_millis(100));
+    drop(page);
+    assert!(comes_to_rest());
 }
