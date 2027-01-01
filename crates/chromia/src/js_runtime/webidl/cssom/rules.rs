@@ -145,9 +145,7 @@ pub(super) fn parse_rule_slice<'s>(
     for rule in rules {
         match rule {
             Rule::Qualified(qr) => {
-                let selector = super::at_rules::component_values_to_css(&qr.prelude)
-                    .trim()
-                    .to_string();
+                let selector = crate::css_parser::plain(qr.text);
                 if selector.is_empty() {
                     continue;
                 }

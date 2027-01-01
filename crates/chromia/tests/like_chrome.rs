@@ -65,6 +65,13 @@ macro_rules! like_chrome {
 
 like_chrome! {
     selectors on PAGE, different: [];
+    sheet_errors on PAGE, different: [
+        ".a{color:blue\\9;}",              // values that are not valid are kept
+        "style=\"color:{blue}\"",
+        "style=\"color:blue}\"",
+        "style=\"@foo{x:y}color:blue\"",  // the attribute is only split at `;`
+        "@namespace \"x\";",              // not supported
+    ];
     languages on PAGE, different: [];
     pseudo_elements on PAGE, different: [];
     names on PAGE, different: [];

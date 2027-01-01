@@ -28,6 +28,7 @@ crates/chromia/src/css_parser/
 ├── tokenizer.rs    # 流式 CSS Syntax §4 词法分析器
 ├── ast.rs          # Stylesheet, Rule, QualifiedRule, AtRule, Block, Declaration, ComponentValue
 ├── parser.rs       # CSS Syntax §5 + CSS Nesting 递归下降解析器
+├── plain.rs        # 去掉注释与多余空白的选择器和条件
 └── error.rs        # 带源码位置的非致命 ParseError
 ```
 
@@ -60,7 +61,8 @@ pub enum Rule<'a> {
 }
 
 pub struct QualifiedRule<'a> {
-    pub prelude: Vec<ComponentValue<'a>>,  // 由 css_selectors 解析为选择器
+    pub prelude: Vec<ComponentValue<'a>>,
+    pub text: &'a str,                     // 选择器原文，交给 css_selectors
     pub declarations: Vec<Declaration<'a>>,
     pub rules: Vec<Rule<'a>>,              // 嵌套限定规则与嵌套 @ 规则
     pub loc: SourceLocation,
@@ -69,6 +71,7 @@ pub struct QualifiedRule<'a> {
 pub struct AtRule<'a> {
     pub name: &'a str,                     // 不含前导 '@'
     pub prelude: Vec<ComponentValue<'a>>,
+    pub text: &'a str,                     // prelude 原文
     pub block: Option<Block<'a>>,          // 语句型 @ 规则（如 @import、@charset）为 None
     pub loc: SourceLocation,
 }
@@ -113,12 +116,13 @@ assert_eq!(inline_decls.len(), 2);
 
 ## 错误恢复与安全性
 
-- **前向兼容错误恢复（§3.2）**：遇到非法声明、未知 @ 规则或不匹配括号时，错误被收集到 `Vec<ParseError>`，不会中断剩余样式表的解析。
+- **前向兼容错误恢复（§3.2）**：遇到非法声明、未知 @ 规则或不匹配括号时，错误被收集到 `Vec<ParseError>`，不会中断剩余样式表的解析。错误的范围按 CSS Syntax 3 界定：声明到下一个 `;` 或所在块的末尾为止，规则到自己的块结束为止。`crates/chromia/tests/chrome/sheet_errors.json` 记录了 Chrome 159 对 134 段带错误的样式表与 `style` 属性保留了什么，引擎除 5 段外全部相同。
+- **嵌套有上限**：括号与块最多嵌套 100 层，更深的部分不经递归直接跳过，任何样式表都无法耗尽栈。
 - **零 `unsafe`**：纯安全 Rust 实现；面对恶意或截断 CSS 输入绝不 panic。
 - **源码位置追踪**：每个词法记号、声明、规则与解析错误均附带 `SourceLocation`。
 
 ## 相关文档
 
-- [`architecture/css/selectors.md`](selectors.md) — 解析并匹配 `QualifiedRule.prelude` 中的选择器
+- [`architecture/css/selectors.md`](selectors.md) — 解析并匹配 `QualifiedRule.text` 中的选择器
 - [`architecture/css/values.md`](values.md) — 将 `Declaration.value` 解析为类型化 CSS 属性值
 - [`architecture/css/cascade.md`](cascade.md) — 层叠排序、`@layer` 与 `@media` 求值

@@ -24,6 +24,7 @@
 pub mod ast;
 pub mod error;
 pub mod parser;
+mod plain;
 pub mod source;
 pub mod token;
 pub mod tokenizer;
@@ -31,6 +32,7 @@ pub mod tokenizer;
 pub use ast::*;
 pub use error::ParseError;
 pub use parser::Parser;
+pub(crate) use plain::plain;
 pub use source::SourceLocation;
 pub use token::{Token, TokenKind, resolve_escapes};
 pub use tokenizer::Tokenizer;

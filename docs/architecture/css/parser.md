@@ -28,6 +28,7 @@ crates/chromia/src/css_parser/
 ├── tokenizer.rs    # Streaming CSS Syntax §4 tokenizer
 ├── ast.rs          # Stylesheet, Rule, QualifiedRule, AtRule, Block, Declaration, ComponentValue
 ├── parser.rs       # CSS Syntax §5 + CSS Nesting recursive-descent parser
+├── plain.rs        # Selectors and conditions without comments and needless space
 └── error.rs        # Non-fatal ParseError with source location
 ```
 
@@ -60,7 +61,8 @@ pub enum Rule<'a> {
 }
 
 pub struct QualifiedRule<'a> {
-    pub prelude: Vec<ComponentValue<'a>>,  // Parsed into selectors by css_selectors
+    pub prelude: Vec<ComponentValue<'a>>,
+    pub text: &'a str,                     // The selectors as written, for css_selectors
     pub declarations: Vec<Declaration<'a>>,
     pub rules: Vec<Rule<'a>>,              // Nested qualified & at-rules
     pub loc: SourceLocation,
@@ -69,6 +71,7 @@ pub struct QualifiedRule<'a> {
 pub struct AtRule<'a> {
     pub name: &'a str,                     // Without leading '@'
     pub prelude: Vec<ComponentValue<'a>>,
+    pub text: &'a str,                     // The prelude as written
     pub block: Option<Block<'a>>,          // None for statement rules (@import, @charset)
     pub loc: SourceLocation,
 }
@@ -113,12 +116,13 @@ assert_eq!(inline_decls.len(), 2);
 
 ## Error Recovery & Safety
 
-- **Forward-compatible recovery (§3.2)**: Malformed declarations, unknown at-rules, and unbalanced brackets are collected into `Vec<ParseError>` without aborting parsing of the rest of the stylesheet.
+- **Forward-compatible recovery (§3.2)**: Malformed declarations, unknown at-rules, and unbalanced brackets are collected into `Vec<ParseError>` without aborting parsing of the rest of the stylesheet. A mistake ends where CSS Syntax 3 says: a declaration at the next `;` or at the end of its block, a rule at the end of its block. `crates/chromia/tests/chrome/sheet_errors.json` has what Chrome 159 keeps of 134 style sheets and `style` attributes with mistakes, and the engine keeps the same in all but five.
+- **Limited nesting**: Brackets and blocks nest up to 100 levels. What is deeper is passed over without recursion, so that no style sheet can use up the stack.
 - **Zero `unsafe`**: Pure safe Rust (`#![forbid]`-compatible style across Chromia's CSS pipeline); zero panics on adversarial/truncated inputs.
 - **Source tracking**: Every token, declaration, rule, and parse error carries a `SourceLocation`.
 
 ## Related Documentation
 
-- [`architecture/css/selectors.md`](selectors.md) — Selector parsing and matching over `QualifiedRule.prelude`
+- [`architecture/css/selectors.md`](selectors.md) — Selector parsing and matching over `QualifiedRule.text`
 - [`architecture/css/values.md`](values.md) — Property grammar parsing over `Declaration.value`
 - [`architecture/css/cascade.md`](cascade.md) — Cascade ordering, `@layer`, and `@media` evaluation

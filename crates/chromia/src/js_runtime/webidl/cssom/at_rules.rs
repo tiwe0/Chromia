@@ -22,6 +22,7 @@ use super::rules::{
 };
 use super::style_engine::DeclList;
 use crate::css_parser::ast::{AtRule, Block, ComponentValue};
+use crate::css_parser::plain;
 use crate::css_parser::token::TokenKind;
 use crate::js_runtime::webidl::builder::set_private;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -40,7 +41,9 @@ pub(crate) struct AtPropertyDef {
 }
 
 /// Serialize a CSS `ComponentValue` slice preserving `SimpleBlock` delimiters
-/// (`(...)`, `[...]`, `{...}`) for `@media`, `@supports`, and `@layer` preludes.
+/// (`(...)`, `[...]`, `{...}`), for values and for the preludes of `@media` and
+/// `@layer`. Selectors are not the same afterwards (`2n+1` has no `+` any more):
+/// for them there is the `text` of a rule.
 pub(crate) fn component_values_to_css(values: &[ComponentValue<'_>]) -> String {
     let mut s = String::new();
     for v in values {
@@ -315,7 +318,7 @@ pub(super) fn parse_at_rule_to_js<'s>(
             let Block::RuleList(inner) = at.block.as_ref()? else {
                 return None;
             };
-            let condition = component_values_to_css(&at.prelude).trim().to_string();
+            let condition = plain(at.text);
             let state = Rc::new(RefCell::new(CssRuleState {
                 rule_type: 12,
                 selector_text: String::new(),

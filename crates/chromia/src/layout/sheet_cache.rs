@@ -23,6 +23,7 @@ use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use crate::css_parser::ast::{Block, Rule};
+use crate::css_parser::plain;
 use crate::css_selectors::SelectorList;
 use crate::js_runtime::extensions::fetch_ext::with_fetch_client;
 use crate::js_runtime::state::CachedRule;
@@ -444,12 +445,11 @@ fn parse_rule_slice(
     for rule in rules {
         match rule {
             Rule::Qualified(qr) => {
-                let selector_str = component_values_to_css(&qr.prelude).trim().to_string();
-                if selector_str.is_empty() {
+                if qr.prelude.is_empty() {
                     continue;
                 }
                 let selectors =
-                    crate::css_selectors::parse_selector_list(&selector_str).unwrap_or_default();
+                    crate::css_selectors::parse_selector_list(qr.text).unwrap_or_default();
                 let mut decls = Vec::with_capacity(qr.declarations.len());
                 let mut layout_decls = Vec::new();
                 let mut has_custom = false;
@@ -471,7 +471,7 @@ fn parse_rule_slice(
                     });
                 }
                 items.push(ParsedSheetItem::Style(Arc::new(ParsedStyleRule {
-                    selector_str: selector_str.into_boxed_str(),
+                    selector_str: qr.text.trim().into(),
                     selectors,
                     decls: decls.into_boxed_slice(),
                     layout_decls: Arc::from(layout_decls),
@@ -492,10 +492,9 @@ fn parse_rule_slice(
                 } else if at.name.eq_ignore_ascii_case("supports") {
                     if let Some(Block::RuleList(inner)) = &at.block {
                         acc.has_conditional_or_layer = true;
-                        let prelude = component_values_to_css(&at.prelude).trim().to_string();
                         let nested = parse_rule_slice(inner, depth + 1, acc);
                         items.push(ParsedSheetItem::Supports {
-                            prelude: prelude.into_boxed_str(),
+                            prelude: plain(at.text).into_boxed_str(),
                             items: nested,
                         });
                     }

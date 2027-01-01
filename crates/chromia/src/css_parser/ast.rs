@@ -21,6 +21,8 @@ pub enum Rule<'a> {
 /// and nested rules interleaved.
 #[derive(Debug, Clone)]
 pub struct QualifiedRule<'a> {
+    /// The selector as it is written, with its comments.
+    pub text: &'a str,
     /// The selector prelude (unparsed tokens — css_selectors parses these).
     pub prelude: Vec<ComponentValue<'a>>,
     /// Property declarations inside the block.
@@ -35,11 +37,19 @@ pub struct QualifiedRule<'a> {
 pub struct AtRule<'a> {
     /// The at-rule name (without `@`), e.g. `"media"`, `"layer"`.
     pub name: &'a str,
+    /// What is written between `@name` and `{` or `;`, with its comments.
+    pub text: &'a str,
     /// Tokens between `@name` and `{` or `;`.
     pub prelude: Vec<ComponentValue<'a>>,
     /// The block contents, or None for statement at-rules (`@import ...;`).
     pub block: Option<Block<'a>>,
     pub loc: SourceLocation,
+}
+
+impl Default for Block<'_> {
+    fn default() -> Self {
+        Self::RuleList(Vec::new())
+    }
 }
 
 /// The contents of an at-rule block.

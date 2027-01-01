@@ -135,6 +135,24 @@
     answers[JSON.stringify(selector)] = answer;
   }
 
+  // The selectors that mean other elements in a style sheet than in a query.
+  const styled = [document.documentElement, document.body, page, ...page.querySelectorAll('*')];
+  answers['others in a style sheet'] = all.filter(selector => {
+    const style = document.createElement('style');
+    style.textContent = `${selector}{order:7}`;
+    document.head.append(style);
+    let found = [];
+    try {
+      found = [...document.querySelectorAll(selector)];
+    } catch {
+      // Then there is no such rule.
+    }
+    const is_other = styled.some(element =>
+      (getComputedStyle(element).order === '7') !== found.includes(element));
+    style.remove();
+    return is_other;
+  });
+
   // The start of a query is `:scope`, and ancestors outside of it count.
   const start = document.getElementById('s1');
   for (const selector of [':scope', ':scope > p', ':scope p b', 'section p', 'body p', ':scope + section', '& > p']) {
