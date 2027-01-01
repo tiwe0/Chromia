@@ -21,6 +21,7 @@ use crate::js_runtime::extensions::worker_ext::worker_extension;
 use crate::js_runtime::heap;
 use crate::js_runtime::snapshot::startup_snapshot;
 use crate::js_runtime::state::DomState;
+use crate::js_runtime::uncaught;
 use crate::stealth::StealthProfile;
 use deno_core::{JsRuntime, RuntimeOptions, SharedArrayBufferStore, v8};
 
@@ -281,6 +282,7 @@ pub fn create_runtime_with_signals(
         inspector: crate::perf_profile::cpu_enabled(),
         ..Default::default()
     });
+    uncaught::listen(runtime.v8_isolate());
 
     // Per-runtime NavSignal — populated by JS via op_set_pending_nav,
     // consumed by BrowserEventLoop to short-circuit run_until_idle.
@@ -429,6 +431,7 @@ pub fn create_worker_runtime(
         create_params: Some(heap::limits_now()),
         ..Default::default()
     });
+    uncaught::listen(runtime.v8_isolate());
 
     // The state that the ops of the extensions expect.
     runtime

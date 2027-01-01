@@ -12,6 +12,7 @@ pub(crate) mod script_cache;
 pub mod snapshot;
 mod snapshot_cache;
 pub mod state;
+mod uncaught;
 pub mod utils;
 pub mod webidl;
 

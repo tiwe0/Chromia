@@ -6,6 +6,7 @@ use std::time::Instant;
 use deno_core::{JsRuntime, V8TaskSpawner, v8};
 
 use super::{PRIV_OP_TIMER_SLEEP, TimerRegistry, idle, timeouts};
+use crate::js_runtime::uncaught;
 use crate::js_runtime::webidl::store::WebIdlStore;
 
 /// Something that the page does later.
@@ -113,10 +114,7 @@ pub(super) fn call(
         let was_ended = callback.call(scope, receiver, args).is_none() && scope.has_terminated();
         if !was_ended && let Some(error) = scope.exception() {
             scope.reset();
-            // The event loop reports rejections that nobody handles.
-            if let Some(promise) = v8::PromiseResolver::new(scope) {
-                promise.reject(scope, error);
-            }
+            uncaught::report(scope, error);
         }
         was_ended
     };
