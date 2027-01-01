@@ -10,13 +10,21 @@
 //! - Traversal ([`walk`]), HTML and XML serialization without per-node allocation
 
 pub mod arena;
+mod copy;
 pub mod element;
+mod hosts;
+mod namespaces;
 pub mod node;
+mod parse_xml;
+mod script;
 mod serialize;
 mod serialize_xml;
 pub mod walk;
 
 pub use arena::Dom;
 pub use element::DomElement;
+pub use hosts::is_custom_element_name;
 pub use node::*;
-pub use serialize::ShadowTemplates;
+pub(crate) use parse_xml::is_xml_name;
+pub use script::ScriptKind;
+pub(crate) use serialize::HtmlWriter;

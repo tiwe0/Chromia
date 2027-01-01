@@ -22,47 +22,95 @@ impl NodeId {
 
 pub(super) const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
-const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
-const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
+pub(super) const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+/// The namespace of `xmlns` and `xmlns:…`.
+pub(super) const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
 
-/// A qualified name (namespace + local name).
+/// The name of an element or attribute.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QualName {
     /// `None` for HTML elements and for attributes without a namespace. An
     /// element of an XML document that is in no namespace has an empty one.
     pub ns: Option<String>,
+    /// Such as `xlink` in `xlink:href`.
+    pub prefix: Option<Box<str>>,
     pub local: String,
 }
 
 impl QualName {
-    /// The name of an attribute in XML. `xlink:href` and the like get the
-    /// namespace that belongs to their prefix.
-    pub fn of_xml_attribute(written: &str) -> Self {
-        match written.split_once(':') {
-            Some(("xlink", local)) => Self::with_ns(XLINK_NS, local),
-            Some(("xml", local)) => Self::with_ns(XML_NS, local),
-            Some(("xmlns", local)) => Self::with_ns(XMLNS_NS, local),
-            _ => Self::new(written),
-        }
-    }
-
-    /// Whether this is the name of an HTML element.
-    pub fn is_html(&self) -> bool {
-        self.ns.as_deref().is_none_or(|ns| ns == HTML_NS)
-    }
-
+    /// The name of an HTML element or of an attribute without a namespace.
     pub fn new(local: impl Into<String>) -> Self {
         Self {
             ns: None,
+            prefix: None,
             local: local.into(),
         }
     }
 
     pub fn with_ns(ns: impl Into<String>, local: impl Into<String>) -> Self {
         Self {
-            ns: Some(ns.into()),
-            local: local.into(),
+            ns: Some(ns.into()).filter(|ns: &String| ns != HTML_NS),
+            ..Self::new(local)
         }
+    }
+
+    /// The name that is written as `name`, maybe with a prefix.
+    pub fn with_prefix(ns: impl Into<String>, name: &str) -> Self {
+        match name.split_once(':') {
+            Some((prefix, local)) => Self {
+                prefix: Some(prefix.into()),
+                ..Self::with_ns(ns, local)
+            },
+            None => Self::with_ns(ns, name),
+        }
+    }
+
+    /// The name that scripts write as `name` and put into the namespace `ns`.
+    /// `None` if the prefix belongs to another namespace.
+    pub fn in_namespace(ns: Option<&str>, name: &str) -> Option<Self> {
+        let prefix = name.split_once(':').map(|(prefix, _)| prefix);
+        let is_declaration = name == "xmlns" || prefix == Some("xmlns");
+        let fits = (prefix.is_none() || ns.is_some())
+            && (prefix != Some("xml") || ns == Some(XML_NS))
+            && is_declaration == (ns == Some(XMLNS_NS));
+        fits.then(|| match ns {
+            Some(ns) => Self::with_prefix(ns, name),
+            None => Self::new(name),
+        })
+    }
+
+    /// The namespace of an element as scripts see it.
+    pub fn namespace(&self) -> Option<&str> {
+        match self.ns.as_deref() {
+            None => Some(HTML_NS),
+            ns => ns.filter(|ns| !ns.is_empty()),
+        }
+    }
+
+    /// Whether this is the name of an HTML element.
+    pub fn is_html(&self) -> bool {
+        self.ns.is_none()
+    }
+
+    /// The name with its prefix, such as `xlink:href`.
+    pub fn qualified(&self) -> Cow<'_, str> {
+        match &self.prefix {
+            Some(prefix) => Cow::Owned(format!("{prefix}:{}", self.local)),
+            None => Cow::Borrowed(&self.local),
+        }
+    }
+
+    /// Whether [`Self::qualified`] is `name`.
+    pub fn is_written(&self, name: &str) -> bool {
+        match &self.prefix {
+            Some(prefix) => name.split_once(':') == Some((prefix, &self.local)),
+            None => name == self.local,
+        }
+    }
+
+    /// Whether the name is `local` in the namespace `ns`, with any prefix.
+    pub fn is(&self, ns: Option<&str>, local: &str) -> bool {
+        self.local == local && self.ns.as_deref() == ns
     }
 }
 
@@ -74,28 +122,17 @@ pub struct Attribute {
 }
 
 impl Attribute {
-    /// The prefix that the namespace of the attribute has in HTML
-    /// (<https://html.spec.whatwg.org/#attribute's-serialised-name>).
-    pub fn prefix(&self) -> Option<&'static str> {
-        match self.name.ns.as_deref()? {
-            XLINK_NS => Some("xlink"),
-            XML_NS => Some("xml"),
-            XMLNS_NS if self.name.local != "xmlns" => Some("xmlns"),
-            _ => None,
+    /// The name in markup. The namespaces that HTML knows have a fixed prefix
+    /// there (<https://html.spec.whatwg.org/#attribute's-serialised-name>).
+    pub fn name_in_markup(&self) -> Cow<'_, str> {
+        let local = &self.name.local;
+        match self.name.ns.as_deref() {
+            Some(XLINK_NS) => Cow::Owned(format!("xlink:{local}")),
+            Some(XML_NS) => Cow::Owned(format!("xml:{local}")),
+            Some(XMLNS_NS) if local != "xmlns" => Cow::Owned(format!("xmlns:{local}")),
+            Some(XMLNS_NS) => Cow::Borrowed(local),
+            _ => self.name.qualified(),
         }
-    }
-
-    /// The name with its prefix, such as `xlink:href`.
-    pub fn written_name(&self) -> Cow<'_, str> {
-        match self.prefix() {
-            Some(prefix) => Cow::Owned(format!("{prefix}:{}", self.name.local)),
-            None => Cow::Borrowed(&self.name.local),
-        }
-    }
-
-    /// Whether [`Self::written_name`] is `name`, in any ASCII case.
-    pub fn is_called(&self, name: &str) -> bool {
-        self.written_name().eq_ignore_ascii_case(name)
     }
 
     /// Whether the attribute links to something with `xlink:`, as SVG does.
@@ -124,6 +161,7 @@ pub enum NodeData {
     ShadowRoot {
         mode: ShadowRootMode,
         host: NodeId,
+        options: ShadowOptions,
     },
 }
 
@@ -134,6 +172,8 @@ pub struct ElementData {
     pub shadow_root: Option<NodeId>,
     pub popover_open: bool,
     pub hovered: bool,
+    /// Whether this is a script that has run or must not run.
+    pub(crate) script_started: bool,
 }
 
 impl ElementData {
@@ -145,7 +185,26 @@ impl ElementData {
             shadow_root: None,
             popover_open: false,
             hovered: false,
+            script_started: false,
         }
+    }
+
+    /// The attribute that scripts call `name`, with its prefix. They may write
+    /// it in capitals if the element is one of HTML.
+    pub fn attribute_written(&self, name: &str) -> Option<&Attribute> {
+        let name = match self.name.is_html() && name.bytes().any(|b| b.is_ascii_uppercase()) {
+            true => Cow::Owned(name.to_ascii_lowercase()),
+            false => Cow::Borrowed(name),
+        };
+        self.attrs.iter().find(|attr| attr.name.is_written(&name))
+    }
+
+    /// Value of the attribute `name`, which has no namespace.
+    pub fn attribute(&self, name: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|attr| attr.name.ns.is_none() && attr.name.local.eq_ignore_ascii_case(name))
+            .map(|attr| attr.value.as_str())
     }
 }
 
@@ -153,6 +212,34 @@ impl ElementData {
 pub enum ShadowRootMode {
     Open,
     Closed,
+}
+
+impl ShadowRootMode {
+    /// The mode that scripts and markup call `name`.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "open" => Some(Self::Open),
+            "closed" => Some(Self::Closed),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Closed => "closed",
+        }
+    }
+}
+
+/// What `attachShadow()` or a `<template>` asked for, besides the mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ShadowOptions {
+    pub delegates_focus: bool,
+    /// `slotAssignment: "manual"` instead of `"named"`.
+    pub manual_slots: bool,
+    pub clonable: bool,
+    pub serializable: bool,
 }
 
 /// A node in the arena.
@@ -183,6 +270,17 @@ impl Node {
     /// Returns true if this is an element node.
     pub fn is_element(&self) -> bool {
         matches!(self.data, NodeData::Element(_))
+    }
+
+    /// Whether nodes of this kind have children at all.
+    pub fn can_have_children(&self) -> bool {
+        matches!(
+            self.data,
+            NodeData::Element(_)
+                | NodeData::Document
+                | NodeData::DocumentFragment
+                | NodeData::ShadowRoot { .. }
+        )
     }
 
     /// Returns the element data, if this is an element.

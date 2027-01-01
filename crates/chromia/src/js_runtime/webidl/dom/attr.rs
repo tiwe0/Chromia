@@ -15,8 +15,9 @@ use std::rc::Rc;
 
 use deno_core::v8;
 
-use super::arena_ops::{get_attr, get_attr_ns, with_dom};
-use super::element_attrs::{set_attribute_internal, set_attribute_ns_internal};
+use super::arena_ops::{get_attr_ns, with_dom};
+use super::element_attrs::change_attribute;
+use crate::dom::QualName;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, delete_private, get_private, set_private, to_rust_string, v8_str,
 };
@@ -28,10 +29,7 @@ const PRIV_ATTR_OWNER_EL: &str = "__bo_attr_owner_el__";
 #[derive(Debug, Clone)]
 pub(crate) struct AttrState {
     pub owner_node_id: Option<u32>,
-    pub name: String,
-    pub local_name: String,
-    pub namespace: Option<String>,
-    pub prefix: Option<String>,
+    pub name: QualName,
     pub detached_value: String,
 }
 
@@ -51,7 +49,7 @@ pub(crate) fn is_attr(scope: &v8::PinScope, val: v8::Local<v8::Value>) -> bool {
 /// Return `attr.name` (used by `Node.prototype.nodeName` on `Attr`).
 pub(crate) fn attr_node_name(scope: &v8::PinScope, val: v8::Local<v8::Value>) -> Option<String> {
     let rc = clone_attr_state(scope, val)?;
-    let name = rc.borrow().name.clone();
+    let name = rc.borrow().name.qualified().into_owned();
     Some(name)
 }
 
@@ -60,26 +58,12 @@ pub(crate) fn attr_node_name(scope: &v8::PinScope, val: v8::Local<v8::Value>) ->
 /// `Node.prototype.{nodeValue, textContent}`.
 pub(crate) fn read_attr_value(scope: &v8::PinScope, val: v8::Local<v8::Value>) -> Option<String> {
     let rc = clone_attr_state(scope, val)?;
-    let (owner_id, local_name, ns, fallback) = {
-        let st = rc.borrow();
-        (
-            st.owner_node_id,
-            st.local_name.clone(),
-            st.namespace.clone(),
-            st.detached_value.clone(),
-        )
-    };
-    if let Some(nid) = owner_id {
-        let live = with_dom(scope, |dom| match ns.as_deref() {
-            Some(uri) => get_attr_ns(dom, nid, Some(uri), &local_name),
-            None => get_attr(dom, nid, &local_name),
-        })
-        .flatten();
-        if let Some(v) = live {
-            return Some(v);
-        }
-    }
-    Some(fallback)
+    let attr = rc.borrow();
+    let live = attr.owner_node_id.and_then(|nid| {
+        let (ns, local) = (attr.name.ns.as_deref(), &attr.name.local);
+        with_dom(scope, |dom| get_attr_ns(dom, nid, ns, local)).flatten()
+    });
+    Some(live.unwrap_or_else(|| attr.detached_value.clone()))
 }
 
 /// Write a new string value to an `Attr` (live-syncing into `DomState` + MO +
@@ -92,27 +76,16 @@ pub(crate) fn write_attr_value(
     let Some(rc) = clone_attr_state(scope, attr_obj.into()) else {
         return;
     };
-    let (owner_id, local_name, ns) = {
+    let (owner_id, name) = {
         let mut st = rc.borrow_mut();
         st.detached_value = new_value.clone();
-        (
-            st.owner_node_id,
-            st.local_name.clone(),
-            st.namespace.clone(),
-        )
+        (st.owner_node_id, st.name.clone())
     };
     if let Some(nid) = owner_id
         && let Some(owner_val) = get_private(scope, attr_obj, PRIV_ATTR_OWNER_EL)
         && let Ok(owner_el) = v8::Local::<v8::Object>::try_from(owner_val)
     {
-        match ns.as_deref() {
-            Some(uri) => {
-                set_attribute_ns_internal(scope, owner_el, nid, Some(uri), &local_name, new_value);
-            }
-            None => {
-                set_attribute_internal(scope, owner_el, nid, &local_name, new_value);
-            }
-        }
+        change_attribute(scope, owner_el, nid, &name, Some(new_value));
     }
 }
 
@@ -120,23 +93,27 @@ pub(crate) fn write_attr_value(
 /// `createAttributeNS`).
 pub(crate) fn new_detached_attr<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    local_name: String,
-    namespace: Option<String>,
-    prefix: Option<String>,
+    name: QualName,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let name = match &prefix {
-        Some(p) if !p.is_empty() => format!("{p}:{local_name}"),
-        _ => local_name.clone(),
-    };
     let state = Rc::new(RefCell::new(AttrState {
         owner_node_id: None,
         name,
-        local_name,
-        namespace,
-        prefix,
         detached_value: String::new(),
     }));
     WebIdlStore::new_instance(scope, InterfaceId::Attr, state)
+}
+
+/// A detached copy of the `Attr` `val`, `None` if that is something else.
+pub(crate) fn copy_attr<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    val: v8::Local<v8::Value>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let attr = clone_attr_state(scope, val)?;
+    let name = attr.borrow().name.clone();
+    let value = read_attr_value(scope, val).unwrap_or_default();
+    let copy = new_detached_attr(scope, name)?;
+    write_attr_value(scope, copy, value);
+    Some(copy)
 }
 
 /// Construct an `Attr` attached to `owner_el` (`owner_node_id`).
@@ -144,21 +121,12 @@ pub(crate) fn new_owned_attr<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner_el: v8::Local<'s, v8::Object>,
     owner_node_id: u32,
-    local_name: String,
-    namespace: Option<String>,
-    prefix: Option<String>,
+    name: QualName,
     value_snapshot: String,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let name = match &prefix {
-        Some(p) if !p.is_empty() => format!("{p}:{local_name}"),
-        _ => local_name.clone(),
-    };
     let state = Rc::new(RefCell::new(AttrState {
         owner_node_id: Some(owner_node_id),
         name,
-        local_name,
-        namespace,
-        prefix,
         detached_value: value_snapshot,
     }));
     let obj = WebIdlStore::new_instance(scope, InterfaceId::Attr, state)?;
@@ -205,7 +173,7 @@ fn attr_get_namespace_uri<'s>(
     let Some(rc) = clone_attr_state(scope, args.this().into()) else {
         return;
     };
-    let ns = rc.borrow().namespace.clone();
+    let ns = rc.borrow().name.ns.clone();
     match ns {
         Some(uri) => {
             if let Some(s) = v8_str(scope, &uri) {
@@ -224,7 +192,7 @@ fn attr_get_prefix<'s>(
     let Some(rc) = clone_attr_state(scope, args.this().into()) else {
         return;
     };
-    let prefix = rc.borrow().prefix.clone();
+    let prefix = rc.borrow().name.prefix.clone();
     match prefix {
         Some(p) => {
             if let Some(s) = v8_str(scope, &p) {
@@ -243,7 +211,7 @@ fn attr_get_local_name<'s>(
     let Some(rc) = clone_attr_state(scope, args.this().into()) else {
         return;
     };
-    let local = rc.borrow().local_name.clone();
+    let local = rc.borrow().name.local.clone();
     if let Some(s) = v8_str(scope, &local) {
         rv.set(s.into());
     }
@@ -257,7 +225,7 @@ fn attr_get_name<'s>(
     let Some(rc) = clone_attr_state(scope, args.this().into()) else {
         return;
     };
-    let name = rc.borrow().name.clone();
+    let name = rc.borrow().name.qualified().into_owned();
     if let Some(s) = v8_str(scope, &name) {
         rv.set(s.into());
     }

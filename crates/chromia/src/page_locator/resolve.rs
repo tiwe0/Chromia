@@ -548,7 +548,7 @@ fn collect_element_attributes(
             let mut out = BTreeMap::new();
             if let Some(elem) = dom.get(NodeId::from_raw(nid)).and_then(|n| n.as_element()) {
                 for attr in &elem.attrs {
-                    out.insert(attr.name.local.clone(), attr.value.clone());
+                    out.insert(attr.name.qualified().into_owned(), attr.value.clone());
                 }
             }
             out

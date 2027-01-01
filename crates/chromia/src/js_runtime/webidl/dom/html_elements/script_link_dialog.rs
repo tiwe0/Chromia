@@ -16,7 +16,7 @@ use crate::js_runtime::webidl::dom::element_attrs::{
     remove_attribute_internal, set_attribute_internal,
 };
 use crate::js_runtime::webidl::dom::forms::validity::ctrl_get_validity;
-use crate::js_runtime::webidl::dom::{try_node_id, wrap_node};
+use crate::js_runtime::webidl::dom::{spa_loader, try_node_id, wrap_node};
 use crate::js_runtime::webidl::events::{dispatch_event_on, new_event};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -98,6 +98,7 @@ fn script_set_text<'s>(
         return;
     };
     replace_children_with_text(scope, id, text);
+    spa_loader::script_changed(scope, id);
 }
 
 fn script_get_async<'s>(

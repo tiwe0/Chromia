@@ -61,7 +61,7 @@ async fn document_creation_queries_collections_traversal_and_mutation() {
         d2.append(d2Root);
         const d2HasRoot = d2.documentElement === d2Root && d2.childElementCount === 1;
         const d2Root2 = d2.createElement('root2');
-        d2.replaceChildren(d2Root2);
+        d2.replaceChild(d2Root2, d2Root);
         const d2Replaced = d2.firstElementChild === d2Root2 && d2.lastElementChild === d2Root2;
 
         // Queries & collections

@@ -32,6 +32,7 @@ pub(super) const PRIV_DEF_NAME: &str = "__bo_ce_def_name__";
 pub(super) const PRIV_DEF_CTOR: &str = "__bo_ce_def_ctor__";
 pub(super) const PRIV_DEF_PROTO: &str = "__bo_ce_def_proto__";
 pub(super) const PRIV_DEF_CONNECTED: &str = "__bo_ce_def_connected__";
+pub(super) const PRIV_DEF_MOVED: &str = "__bo_ce_def_moved__";
 pub(super) const PRIV_DEF_DISCONNECTED: &str = "__bo_ce_def_disconnected__";
 pub(super) const PRIV_DEF_ADOPTED: &str = "__bo_ce_def_adopted__";
 pub(super) const PRIV_DEF_ATTR_CHANGED: &str = "__bo_ce_def_attr_changed__";
@@ -350,6 +351,9 @@ fn cer_define<'s>(
     let Some(cb_disc) = read_opt_lifecycle(scope, proto, "disconnectedCallback") else {
         return;
     };
+    let Some(cb_move) = read_opt_lifecycle(scope, proto, "connectedMoveCallback") else {
+        return;
+    };
     let Some(cb_adop) = read_opt_lifecycle(scope, proto, "adoptedCallback") else {
         return;
     };
@@ -374,6 +378,9 @@ fn cer_define<'s>(
     }
     if let Some(f) = cb_disc {
         set_private(scope, def, PRIV_DEF_DISCONNECTED, f.into());
+    }
+    if let Some(f) = cb_move {
+        set_private(scope, def, PRIV_DEF_MOVED, f.into());
     }
     if let Some(f) = cb_adop {
         set_private(scope, def, PRIV_DEF_ADOPTED, f.into());

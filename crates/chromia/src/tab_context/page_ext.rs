@@ -281,8 +281,8 @@ impl Page {
     ) -> Result<Self, deno_core::error::AnyError> {
         binding.context.update_tab_location(&binding.tab_id, url);
 
-        let dom = crate::html_parser::parse_html(html);
-        let scripts = script_runner::find_scripts(&dom);
+        let mut dom = crate::html_parser::parse_html(html);
+        let scripts = script_runner::find_scripts(&mut dom);
         let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 

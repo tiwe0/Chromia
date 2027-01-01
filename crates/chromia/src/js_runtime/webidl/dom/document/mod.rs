@@ -12,20 +12,20 @@ mod stream;
 pub(crate) mod timeline_html;
 mod traversal;
 
-use super::arena_ops::{
-    HTML_NS, SVG_NS, clone_node_in_dom, is_svg_tag, mark_children_and_maybe_style_dirty, with_dom,
-    with_dom_mut,
-};
+use super::arena_ops::{HTML_NS, mark_children_and_maybe_style_dirty, with_dom, with_dom_mut};
 use super::custom_elements;
-use super::node_mutations::{
-    parent_node_append, parent_node_prepend, parent_node_replace_children,
-};
+use super::element_attrs::{change_attribute, parse_nullable_ns};
+use super::markup::Language;
+use super::names::{element_name, forbidden_in_attribute, forbidden_in_element, name_in_namespace};
+use super::node_mutations::copy_node;
+use super::parent_child;
+use super::placement::Call;
 use super::wrapper::{
     DomNodeState, cache_wrapper, get_or_create_document, set_owner_doc, try_node_id, wrap_node,
     xml_content_type,
 };
 use crate::dom::node::{NodeData, QualName};
-use crate::dom::{Dom, NodeId};
+use crate::dom::{Dom, NodeId, is_xml_name};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_prop, require_construct_call, throw_dom_exception, throw_type_error,
     to_rust_string, v8_str,
@@ -48,20 +48,6 @@ pub(super) fn require_doc_id(scope: &mut v8::PinScope, this: v8::Local<v8::Objec
         return None;
     }
     try_node_id(scope, this.into())
-}
-
-fn is_valid_xml_name(name: &str) -> bool {
-    if name.is_empty() {
-        return false;
-    }
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || first == '_' || first == ':') {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
 }
 
 pub(super) fn find_first_tag_id(dom: &Dom, doc_id: u32, tag: &str) -> Option<u32> {
@@ -120,7 +106,7 @@ fn doc_create_element<'s>(
     let Some(raw) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    if !is_valid_xml_name(&raw) {
+    if raw.is_empty() || forbidden_in_element(&raw).is_some() {
         throw_dom_exception(
             scope,
             &format!(
@@ -145,7 +131,7 @@ fn doc_create_element<'s>(
         super::html_elements::mark_script_force_async(scope, el_id);
     }
     if let Some(obj) = wrap_node(scope, el_id) {
-        if tag_lower.contains('-') {
+        if tag_lower.contains('-') && Language::of(scope, doc_id).scripting {
             custom_elements::lifecycle::upgrade_element(scope, obj);
         }
         rv.set(obj.into());
@@ -168,46 +154,28 @@ fn doc_create_element_ns<'s>(
         );
         return;
     }
-    let ns_arg = args.get(0);
-    let ns: Option<String> = if ns_arg.is_null_or_undefined() {
-        None
-    } else {
-        let Some(s) = to_rust_string(scope, ns_arg) else {
-            return;
-        };
-        if s.is_empty() { None } else { Some(s) }
+    let Some(ns) = parse_nullable_ns(scope, args.get(0)) else {
+        return;
     };
     let Some(qname) = to_rust_string(scope, args.get(1)) else {
         return;
     };
-    if !is_valid_xml_name(&qname) {
-        throw_dom_exception(
-            scope,
-            &format!(
-                "Failed to execute 'createElementNS' on 'Document': The qualified name provided ('{qname}') is invalid."
-            ),
-            "InvalidCharacterError",
-        );
+    let caller = "Failed to execute 'createElementNS' on 'Document'";
+    let Some(name) = element_name(scope, ns.as_deref(), &qname, caller) else {
         return;
-    }
-    let stored_local = qname
-        .split_once(':')
-        .map(|(_, l)| l.to_string())
-        .unwrap_or_else(|| qname.clone());
-    let is_svg = ns.as_deref() == Some(SVG_NS);
-    let Some(el_id) = with_dom_mut(scope, |dom| {
-        let q = QualName::with_ns(ns.as_deref().unwrap_or_default(), stored_local.clone());
-        dom.create_element(q, Vec::new()).to_raw()
-    }) else {
+    };
+    let is_script = name.is_html() && name.local == "script";
+    let may_be_custom = name.is_html() && name.local.contains('-');
+    let Some(el_id) = with_dom_mut(scope, |dom| dom.create_element(name, Vec::new()).to_raw())
+    else {
         return;
     };
     set_owner_doc(scope, el_id, doc_id);
-    if ns.as_deref() == Some(HTML_NS) && stored_local == "script" {
+    if is_script {
         super::html_elements::mark_script_force_async(scope, el_id);
     }
     if let Some(obj) = wrap_node(scope, el_id) {
-        if !is_svg && stored_local.contains('-') && !is_svg_tag(&stored_local.to_ascii_lowercase())
-        {
+        if may_be_custom && Language::of(scope, doc_id).scripting {
             custom_elements::lifecycle::upgrade_element(scope, obj);
         }
         rv.set(obj.into());
@@ -238,6 +206,47 @@ fn doc_create_text_node<'s>(
     set_owner_doc(scope, id, doc_id);
     if let Some(obj) = wrap_node(scope, id) {
         rv.set(obj.into());
+    }
+}
+
+fn doc_create_processing_instruction<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
+        return;
+    };
+    let call = Call::on(doc_id, "createProcessingInstruction");
+    if !call.has_args(scope, &args, 2) {
+        return;
+    }
+    let Some(target) = to_rust_string(scope, args.get(0)) else {
+        return;
+    };
+    let Some(data) = to_rust_string(scope, args.get(1)) else {
+        return;
+    };
+    let error = if !is_xml_name(&target) {
+        Some(format!(
+            "The target provided ('{target}') is not a valid name."
+        ))
+    } else if data.contains("?>") {
+        Some(format!("The data provided ('{data}') contains '?>'."))
+    } else {
+        None
+    };
+    if let Some(reason) = error {
+        call.throw(scope, "InvalidCharacterError", &reason);
+        return;
+    }
+    let id = with_dom_mut(scope, |dom| dom.allocate_pi(target, data));
+    let Some(id) = id.map(NodeId::to_raw) else {
+        return;
+    };
+    set_owner_doc(scope, id, doc_id);
+    if let Some(node) = wrap_node(scope, id) {
+        rv.set(node.into());
     }
 }
 
@@ -290,9 +299,9 @@ fn doc_create_attribute<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if require_doc_id(scope, args.this()).is_none() {
+    let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
-    }
+    };
     if args.length() < 1 {
         throw_type_error(
             scope,
@@ -303,18 +312,21 @@ fn doc_create_attribute<'s>(
     let Some(raw) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    if !is_valid_xml_name(&raw) {
+    if raw.is_empty() || forbidden_in_attribute(&raw).is_some() {
         throw_dom_exception(
             scope,
             &format!(
-                "Failed to execute 'createAttribute' on 'Document': The local name provided ('{raw}') is invalid."
+                "Failed to execute 'createAttribute' on 'Document': The localName provided ('{raw}') contains an invalid character."
             ),
             "InvalidCharacterError",
         );
         return;
     }
-    if let Some(attr) = super::attr::new_detached_attr(scope, raw.to_ascii_lowercase(), None, None)
-    {
+    let name = match xml_content_type(scope, doc_id) {
+        None => QualName::new(raw.to_ascii_lowercase()),
+        Some(_) => QualName::new(raw),
+    };
+    if let Some(attr) = super::attr::new_detached_attr(scope, name) {
         rv.set(attr.into());
     }
 }
@@ -334,33 +346,18 @@ fn doc_create_attribute_ns<'s>(
         );
         return;
     }
-    let ns_arg = args.get(0);
-    let ns: Option<String> = if ns_arg.is_null_or_undefined() {
-        None
-    } else {
-        let Some(s) = to_rust_string(scope, ns_arg) else {
-            return;
-        };
-        if s.is_empty() { None } else { Some(s) }
+    let Some(ns) = parse_nullable_ns(scope, args.get(0)) else {
+        return;
     };
     let Some(qname) = to_rust_string(scope, args.get(1)) else {
         return;
     };
-    if !is_valid_xml_name(&qname) {
-        throw_dom_exception(
-            scope,
-            &format!(
-                "Failed to execute 'createAttributeNS' on 'Document': The qualified name provided ('{qname}') is invalid."
-            ),
-            "InvalidCharacterError",
-        );
+    let caller = "Failed to execute 'createAttributeNS' on 'Document'";
+    let forbidden = forbidden_in_attribute;
+    let Some(name) = name_in_namespace(scope, ns.as_deref(), &qname, forbidden, caller) else {
         return;
-    }
-    let (prefix, local) = match qname.split_once(':') {
-        Some((p, l)) => (Some(p.to_string()), l.to_string()),
-        None => (None, qname),
     };
-    if let Some(attr) = super::attr::new_detached_attr(scope, local, ns, prefix) {
+    if let Some(attr) = super::attr::new_detached_attr(scope, name) {
         rv.set(attr.into());
     }
 }
@@ -439,20 +436,8 @@ fn doc_import_node<'s>(
     }
     let node_val = args.get(0);
     let deep = args.length() >= 2 && args.get(1).boolean_value(scope);
-    if let Some(rc) = super::attr::clone_attr_state(scope, node_val) {
-        let (local, ns, prefix) = {
-            let st = rc.borrow();
-            (
-                st.local_name.clone(),
-                st.namespace.clone(),
-                st.prefix.clone(),
-            )
-        };
-        let val = super::attr::read_attr_value(scope, node_val).unwrap_or_default();
-        if let Some(cloned) = super::attr::new_detached_attr(scope, local, ns, prefix) {
-            super::attr::write_attr_value(scope, cloned, val);
-            rv.set(cloned.into());
-        }
+    if let Some(copy) = super::attr::copy_attr(scope, node_val) {
+        rv.set(copy.into());
         return;
     }
     let Some(src_id) = try_node_id(scope, node_val) else {
@@ -477,11 +462,14 @@ fn doc_import_node<'s>(
         );
         return;
     }
-    if let Some(cloned_id) = clone_node_in_dom(scope, src_id, deep) {
-        set_subtree_owner_doc(scope, cloned_id, doc_id);
-        if let Some(cloned) = wrap_node(scope, cloned_id) {
-            rv.set(cloned.into());
-        }
+    let Some(copy) = copy_node(scope, src_id, deep, Some(doc_id)) else {
+        return;
+    };
+    if Language::of(scope, copy).scripting {
+        custom_elements::lifecycle::upgrade_all(scope, &[copy]);
+    }
+    if let Some(copy) = wrap_node(scope, copy) {
+        rv.set(copy.into());
     }
 }
 
@@ -503,24 +491,14 @@ fn doc_adopt_node<'s>(
     let node_val = args.get(0);
     // WHATWG DOM §4.5: adopting an owned `Attr` removes it from its ownerElement.
     if let Some(rc) = super::attr::clone_attr_state(scope, node_val) {
-        let (owner_id, local, ns) = {
+        let (owner_id, name) = {
             let st = rc.borrow();
-            (
-                st.owner_node_id,
-                st.local_name.clone(),
-                st.namespace.clone(),
-            )
+            (st.owner_node_id, st.name.clone())
         };
         if let Some(oid) = owner_id {
             let snap = super::attr::read_attr_value(scope, node_val).unwrap_or_default();
             if let Some(owner_el) = wrap_node(scope, oid) {
-                let _ = super::element_attrs::remove_attribute_ns_internal(
-                    scope,
-                    owner_el,
-                    oid,
-                    ns.as_deref(),
-                    &local,
-                );
+                change_attribute(scope, owner_el, oid, &name, None);
             }
             if let Ok(attr_obj) = v8::Local::<v8::Object>::try_from(node_val) {
                 super::attr::detach_attr(scope, attr_obj, snap);
@@ -590,39 +568,6 @@ fn doc_adopt_node<'s>(
 // ParentNode mutation methods (`append`, `prepend`, `replaceChildren`)
 // ---------------------------------------------------------------------------
 
-fn doc_append<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Some(doc_id) = require_doc_id(scope, args.this()) else {
-        return;
-    };
-    parent_node_append(scope, doc_id, &args);
-}
-
-fn doc_prepend<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Some(doc_id) = require_doc_id(scope, args.this()) else {
-        return;
-    };
-    parent_node_prepend(scope, doc_id, &args);
-}
-
-fn doc_replace_children<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Some(doc_id) = require_doc_id(scope, args.this()) else {
-        return;
-    };
-    parent_node_replace_children(scope, doc_id, &args);
-}
-
 /// Install native `Document`, `HTMLDocument`, and main-window `window.document`.
 pub(super) fn install(scope: &mut v8::PinScope) {
     InterfaceBuilder::new(scope, InterfaceId::Document, doc_ctor, 0)
@@ -632,6 +577,11 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .method("createElementNS", doc_create_element_ns, 2)
         .method("createTextNode", doc_create_text_node, 1)
         .method("createComment", doc_create_comment, 1)
+        .method(
+            "createProcessingInstruction",
+            doc_create_processing_instruction,
+            2,
+        )
         .method("createDocumentFragment", doc_create_document_fragment, 0)
         .method("createAttribute", doc_create_attribute, 1)
         .method("createAttributeNS", doc_create_attribute_ns, 2)
@@ -662,9 +612,10 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .method("querySelector", queries::doc_query_selector, 1)
         .method("querySelectorAll", queries::doc_query_selector_all, 1)
         // ParentNode mutations & structure
-        .method("append", doc_append, 0)
-        .method("prepend", doc_prepend, 0)
-        .method("replaceChildren", doc_replace_children, 0)
+        .method("append", parent_child::append, 0)
+        .method("prepend", parent_child::prepend, 0)
+        .method("replaceChildren", parent_child::replace_children, 0)
+        .method("moveBefore", parent_child::move_before, 2)
         .getter("documentElement", props::doc_get_document_element)
         .getter("head", props::doc_get_head)
         .getter_setter("body", props::doc_get_body, props::doc_set_body)

@@ -5,9 +5,10 @@ use super::arena::Dom;
 use super::node::{Node, NodeId};
 
 /// Upper bound on the nodes one walk opens. `Dom::append_child` and
-/// `Dom::insert_before` refuse to create a cycle, so only a document of
-/// millions of nodes gets here. The walk then ends early: a panic would cross
-/// V8's C++ frames and abort the process.
+/// `Dom::insert_before` refuse to create a cycle, even through a shadow root or
+/// the content of a `<template>`, so only a document of millions of nodes gets
+/// here. The walk then ends early: a panic would cross V8's C++ frames and
+/// abort the process.
 pub(crate) const WALK_LIMIT: usize = 2_000_000;
 
 /// One side of a node, in the order in which HTML writes its tags.
@@ -29,6 +30,31 @@ pub struct Edges<'a> {
     /// Whether to walk the content of `<template>` elements.
     in_markup: bool,
     budget: usize,
+}
+
+/// Iterator returned by [`Dom::shadow_including`].
+pub(crate) struct ShadowIncluding<'a> {
+    dom: &'a Dom,
+    /// The nodes to visit, the next one last.
+    open: Vec<NodeId>,
+    budget: usize,
+}
+
+impl<'a> Iterator for ShadowIncluding<'a> {
+    type Item = &'a Node;
+
+    fn next(&mut self) -> Option<&'a Node> {
+        self.budget = self.budget.checked_sub(1)?;
+        let node = self.dom.get(self.open.pop()?)?;
+        let mut child = node.last_child.and_then(|id| self.dom.get(id));
+        while let Some(node) = child {
+            self.open.push(node.id);
+            child = node.prev_sibling.and_then(|id| self.dom.get(id));
+        }
+        self.open
+            .extend(node.as_element().and_then(|el| el.shadow_root));
+        Some(node)
+    }
 }
 
 impl<'a> Edges<'a> {
@@ -83,6 +109,16 @@ impl Dom {
         Edges {
             in_markup: true,
             ..self.edges(root)
+        }
+    }
+
+    /// Every node in the subtree of `root`, itself first, and in the shadow
+    /// trees of its elements, each before the children of the element.
+    pub(crate) fn shadow_including(&self, root: NodeId) -> ShadowIncluding<'_> {
+        ShadowIncluding {
+            dom: self,
+            open: vec![root],
+            budget: WALK_LIMIT,
         }
     }
 
@@ -174,6 +210,19 @@ mod tests {
             parent = child;
         }
         assert_eq!(dom.preorder(NodeId::DOCUMENT).count(), 9_001);
+    }
+
+    #[test]
+    fn goes_into_shadow_trees() {
+        let shadow = "<template shadowrootmode=open><b></b><i></i></template>";
+        let dom = parse_html(&format!(
+            "<div><u></u><p>{shadow}<s></s></p></div><h1></h1>"
+        ));
+        let nodes = dom.shadow_including(first(&dom, "div"));
+        let tags: Vec<_> = nodes
+            .filter_map(|n| Some(n.as_element()?.name.local.as_str()))
+            .collect();
+        assert_eq!(tags, ["div", "u", "p", "b", "i", "s"]);
     }
 
     #[test]

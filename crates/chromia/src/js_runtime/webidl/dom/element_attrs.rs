@@ -11,15 +11,17 @@
 use deno_core::v8;
 
 use super::arena_ops::{
-    get_attr, get_attr_ns, has_attr, has_attr_ns, list_attr_names, list_attrs, namespaced_attr,
-    remove_attr, remove_attr_ns, set_attr, with_dom, with_dom_mut,
+    attr_name, attrs_of, get_attr, get_attr_ns, has_attr, list_attr_names, remove_attr, set_attr,
+    with_dom, with_dom_mut,
 };
 use super::custom_elements;
 use super::named_node_map::{
-    evict_cached_attr, get_or_create_attr_for_element, get_or_create_named_node_map,
+    evict_cached_attr, find_attr_object, get_or_create_named_node_map,
     remove_attr_node_from_element, set_attr_node_on_element,
 };
+use super::names::{forbidden_in_attribute, name_in_namespace};
 use super::wrapper::try_node_id;
+use crate::dom::{Attribute, NodeId, QualName};
 use crate::js_runtime::webidl::builder::{
     get_private, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
@@ -33,14 +35,7 @@ const PRIV_EL_CLASS_LIST: &str = "__bo_el_class_list__";
 
 /// Validate an HTML/XML attribute name per WHATWG DOM relaxed attribute names.
 fn validate_attr_name(scope: &mut v8::PinScope, name: &str, caller: &str) -> bool {
-    let invalid = name.is_empty()
-        || name.bytes().any(|b| {
-            matches!(
-                b,
-                b'\0' | b'\t' | b'\n' | 0x0C | b'\r' | b' ' | b'/' | b'>' | b'='
-            )
-        });
-    if invalid {
+    if name.is_empty() || forbidden_in_attribute(name).is_some() {
         throw_dom_exception(
             scope,
             &format!("{caller}: '{name}' is not a valid attribute name."),
@@ -51,24 +46,19 @@ fn validate_attr_name(scope: &mut v8::PinScope, name: &str, caller: &str) -> boo
     true
 }
 
-fn parse_nullable_ns(
+/// A namespace given by a script: `null` and the empty string mean none.
+pub(super) fn parse_nullable_ns(
     scope: &mut v8::PinScope,
     val: v8::Local<v8::Value>,
 ) -> Option<Option<String>> {
     if val.is_null_or_undefined() {
         return Some(None);
     }
-    let s = to_rust_string(scope, val)?;
-    if s.is_empty() {
-        Some(None)
-    } else {
-        Some(Some(s))
-    }
+    let ns = to_rust_string(scope, val)?;
+    Some(Some(ns).filter(|ns| !ns.is_empty()))
 }
 
-/// Core non-namespaced attribute setter: writes `DomState`, marks layout dirty
-/// when style-affecting, dispatches direct Rust `MutationObserver` `"attributes"`
-/// record, and fires custom-element `attributeChangedCallback`.
+/// Set the attribute that scripts call `name` (`setAttribute()`).
 pub(crate) fn set_attribute_internal(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
@@ -77,179 +67,82 @@ pub(crate) fn set_attribute_internal(
     value: String,
 ) {
     let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::DomSetAttr);
-    if let Some((ns, local)) = with_dom(scope, |dom| namespaced_attr(dom, node_id, name)).flatten()
-    {
-        set_attribute_ns_internal(scope, el, node_id, Some(&ns), &local, value);
-        return;
-    }
-    let norm = name.to_ascii_lowercase();
-    let old = with_dom_mut(scope, |dom| {
-        set_attr(dom, node_id, name, None, value.clone())
-    })
-    .flatten();
-    let Some(old_val) = old else {
-        return;
-    };
-    if norm == "async" {
-        super::html_elements::clear_script_force_async(scope, node_id);
-    }
-    maybe_mark_layout_dirty_for_attr(
-        scope,
-        node_id,
-        &norm,
-        old_val.as_deref(),
-        Some(value.as_str()),
-    );
-    if has_active_mutation_observers(scope) {
-        notify_mutation_direct(
-            scope,
-            DirectMutation {
-                record_type: "attributes",
-                target_node_id: node_id as i32,
-                target: el.into(),
-                added_nodes: Vec::new(),
-                removed_nodes: Vec::new(),
-                previous_sibling: None,
-                next_sibling: None,
-                attribute_name: Some(norm.clone()),
-                attribute_namespace: None,
-                old_value: old_val.clone(),
-            },
-        );
-    }
-    custom_elements::lifecycle::notify_attr_changed(
-        scope,
-        el,
-        &norm,
-        old_val.as_deref(),
-        Some(&value),
-    );
-    if norm == "src" {
-        super::html_elements::notify_media_src_changed(scope, el, node_id);
+    if let Some(name) = with_dom(scope, |dom| attr_name(dom, node_id, name)).flatten() {
+        change_attribute(scope, el, node_id, &name, Some(value));
     }
 }
 
-/// Core namespaced attribute setter (`setAttributeNS`, namespaced `Attr.value`).
-pub(crate) fn set_attribute_ns_internal(
-    scope: &mut v8::PinScope,
-    el: v8::Local<v8::Object>,
-    node_id: u32,
-    ns: Option<&str>,
-    local_name: &str,
-    value: String,
-) {
-    if ns.is_none() {
-        set_attribute_internal(scope, el, node_id, local_name, value);
-        return;
-    }
-    let old = with_dom_mut(scope, |dom| {
-        set_attr(dom, node_id, local_name, ns, value.clone())
-    })
-    .flatten();
-    let Some(old_val) = old else {
-        return;
-    };
-    let local_lower = local_name.to_ascii_lowercase();
-    maybe_mark_layout_dirty_for_attr(
-        scope,
-        node_id,
-        &local_lower,
-        old_val.as_deref(),
-        Some(value.as_str()),
-    );
-    if has_active_mutation_observers(scope) {
-        notify_mutation_direct(
-            scope,
-            DirectMutation {
-                record_type: "attributes",
-                target_node_id: node_id as i32,
-                target: el.into(),
-                added_nodes: Vec::new(),
-                removed_nodes: Vec::new(),
-                previous_sibling: None,
-                next_sibling: None,
-                attribute_name: Some(local_name.to_string()),
-                attribute_namespace: ns.map(ToString::to_string),
-                old_value: old_val.clone(),
-            },
-        );
-    }
-    custom_elements::lifecycle::notify_attr_changed(
-        scope,
-        el,
-        local_name,
-        old_val.as_deref(),
-        Some(&value),
-    );
-}
-
-/// Core non-namespaced attribute remover: removes from `DomState`, marks layout
-/// dirty, detaches/evicts any cached `Attr` wrapper, and fires MO + CE hooks.
+/// Remove the attribute that scripts call `name` (`removeAttribute()`).
+/// Returns its value, `None` if there is no such attribute.
 pub(crate) fn remove_attribute_internal(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
     node_id: u32,
     name: &str,
 ) -> Option<String> {
-    if let Some((ns, local)) = with_dom(scope, |dom| namespaced_attr(dom, node_id, name)).flatten()
-    {
-        return remove_attribute_ns_internal(scope, el, node_id, Some(&ns), &local);
-    }
-    let norm = name.to_ascii_lowercase();
-    let old_val = with_dom_mut(scope, |dom| {
-        let old = remove_attr(dom, node_id, &norm);
-        if norm == "popover"
-            && let Some(el_data) = dom
-                .get_mut(crate::dom::NodeId::from_raw(node_id))
-                .and_then(|n| n.as_element_mut())
-        {
-            el_data.popover_open = false;
-        }
-        old
-    })
-    .flatten()?;
-    maybe_mark_layout_dirty_for_attr(scope, node_id, &norm, Some(&old_val), None);
-    evict_cached_attr(scope, el, None, &norm, &old_val);
-    if has_active_mutation_observers(scope) {
-        notify_mutation_direct(
-            scope,
-            DirectMutation {
-                record_type: "attributes",
-                target_node_id: node_id as i32,
-                target: el.into(),
-                added_nodes: Vec::new(),
-                removed_nodes: Vec::new(),
-                previous_sibling: None,
-                next_sibling: None,
-                attribute_name: Some(norm.clone()),
-                attribute_namespace: None,
-                old_value: Some(old_val.clone()),
-            },
-        );
-    }
-    custom_elements::lifecycle::notify_attr_changed(scope, el, &norm, Some(&old_val), None);
-    if norm == "src" {
-        super::html_elements::notify_media_src_changed(scope, el, node_id);
-    }
-    Some(old_val)
+    let name = with_dom(scope, |dom| attr_name(dom, node_id, name)).flatten()?;
+    change_attribute(scope, el, node_id, &name, None)
 }
 
-/// Core namespaced attribute remover.
-pub(crate) fn remove_attribute_ns_internal(
+/// Set an attribute, or remove it if there is no `value`: writes `DomState`,
+/// marks layout dirty when style-affecting, detaches the `Attr` wrapper of a
+/// removed attribute, and reports the change. Returns the old value.
+pub(crate) fn change_attribute(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
     node_id: u32,
-    ns: Option<&str>,
-    local_name: &str,
+    name: &QualName,
+    value: Option<String>,
 ) -> Option<String> {
-    if ns.is_none() {
-        return remove_attribute_internal(scope, el, node_id, local_name);
+    // Only attributes without a namespace mean something to HTML.
+    let is_html = |local: &str| name.is(None, local);
+    let old = with_dom_mut(scope, |dom| match value.clone() {
+        Some(value) => set_attr(dom, node_id, name.clone(), value),
+        None => {
+            let old = remove_attr(dom, node_id, name)?;
+            if is_html("popover")
+                && let Some(node) = dom.get_mut(NodeId::from_raw(node_id))
+                && let Some(el) = node.as_element_mut()
+            {
+                el.popover_open = false;
+            }
+            Some(Some(old))
+        }
+    })
+    .flatten()?;
+    if is_html("async") && value.is_some() {
+        super::html_elements::clear_script_force_async(scope, node_id);
     }
-    let old_val =
-        with_dom_mut(scope, |dom| remove_attr_ns(dom, node_id, ns, local_name)).flatten()?;
-    let local_lower = local_name.to_ascii_lowercase();
-    maybe_mark_layout_dirty_for_attr(scope, node_id, &local_lower, Some(&old_val), None);
-    evict_cached_attr(scope, el, ns, local_name, &old_val);
+    maybe_mark_layout_dirty_for_attr(
+        scope,
+        node_id,
+        &name.local.to_ascii_lowercase(),
+        old.as_deref(),
+        value.as_deref(),
+    );
+    if value.is_none() {
+        evict_cached_attr(scope, el, name, old.as_deref().unwrap_or_default());
+    }
+    report_attribute_change(scope, el, node_id, name, old.as_deref(), value.as_deref());
+    if is_html("src") {
+        super::html_elements::notify_media_src_changed(scope, el, node_id);
+        if value.is_some() {
+            super::spa_loader::script_changed(scope, node_id);
+        }
+    }
+    old
+}
+
+/// Tell mutation observers and the custom element `el` that one of its
+/// attributes was written.
+pub(crate) fn report_attribute_change(
+    scope: &mut v8::PinScope,
+    el: v8::Local<v8::Object>,
+    node_id: u32,
+    name: &QualName,
+    old: Option<&str>,
+    new: Option<&str>,
+) {
     if has_active_mutation_observers(scope) {
         notify_mutation_direct(
             scope,
@@ -261,14 +154,13 @@ pub(crate) fn remove_attribute_ns_internal(
                 removed_nodes: Vec::new(),
                 previous_sibling: None,
                 next_sibling: None,
-                attribute_name: Some(local_name.to_string()),
-                attribute_namespace: ns.map(ToString::to_string),
-                old_value: Some(old_val.clone()),
+                attribute_name: Some(name.local.clone()),
+                attribute_namespace: name.ns.clone(),
+                old_value: old.map(str::to_string),
             },
         );
     }
-    custom_elements::lifecycle::notify_attr_changed(scope, el, local_name, Some(&old_val), None);
-    Some(old_val)
+    custom_elements::lifecycle::notify_attr_changed(scope, el, name, old, new);
 }
 
 // ============================================================================
@@ -411,7 +303,7 @@ pub(super) fn el_has_attributes<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let has = try_node_id(scope, args.this().into())
-        .and_then(|nid| with_dom(scope, |dom| !list_attrs(dom, nid).is_empty()))
+        .and_then(|nid| with_dom(scope, |dom| !attrs_of(dom, nid).is_empty()))
         .unwrap_or(false);
     rv.set_bool(has);
 }
@@ -535,16 +427,13 @@ pub(super) fn el_set_attribute_ns<'s>(
     let Some(value) = to_rust_string(scope, args.get(2)) else {
         return;
     };
-    let local = match qname.split_once(':') {
-        Some((_, l)) => l,
-        None => qname.as_str(),
-    };
-    if !validate_attr_name(scope, local, caller) {
+    let forbidden = forbidden_in_attribute;
+    let Some(name) = name_in_namespace(scope, ns.as_deref(), &qname, forbidden, caller) else {
         return;
-    }
+    };
     let this = args.this();
     if let Some(nid) = try_node_id(scope, this.into()) {
-        set_attribute_ns_internal(scope, this, nid, ns.as_deref(), local, value);
+        change_attribute(scope, this, nid, &name, Some(value));
     }
 }
 
@@ -589,7 +478,11 @@ pub(super) fn el_remove_attribute_ns<'s>(
     };
     let this = args.this();
     if let Some(nid) = try_node_id(scope, this.into()) {
-        let _ = remove_attribute_ns_internal(scope, this, nid, ns.as_deref(), &local);
+        let name = QualName {
+            ns,
+            ..QualName::new(local)
+        };
+        change_attribute(scope, this, nid, &name, None);
     }
 }
 
@@ -633,8 +526,9 @@ pub(super) fn el_has_attribute_ns<'s>(
         return;
     };
     let has = try_node_id(scope, args.this().into())
-        .and_then(|nid| with_dom(scope, |dom| has_attr_ns(dom, nid, ns.as_deref(), &local)))
-        .unwrap_or(false);
+        .and_then(|nid| with_dom(scope, |dom| get_attr_ns(dom, nid, ns.as_deref(), &local)))
+        .flatten()
+        .is_some();
     rv.set_bool(has);
 }
 
@@ -710,7 +604,7 @@ pub(super) fn el_get_attribute_node<'s>(
         rv.set_null();
         return;
     };
-    match get_or_create_attr_for_element(scope, this, nid, None, &name) {
+    match find_attr_object(scope, this, nid, |el| el.attribute_written(&name)) {
         Some(attr) => rv.set(attr.into()),
         None => rv.set_null(),
     }
@@ -739,7 +633,8 @@ pub(super) fn el_get_attribute_node_ns<'s>(
         rv.set_null();
         return;
     };
-    match get_or_create_attr_for_element(scope, this, nid, ns.as_deref(), &local) {
+    let is_it = |attr: &&Attribute| attr.name.is(ns.as_deref(), &local);
+    match find_attr_object(scope, this, nid, |el| el.attrs.iter().find(is_it)) {
         Some(attr) => rv.set(attr.into()),
         None => rv.set_null(),
     }

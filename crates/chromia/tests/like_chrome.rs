@@ -1,0 +1,129 @@
+//! Scripts that Chrome 159 and Chromia must answer in the same way.
+//!
+//! `chrome/NAME.js` returns a JSON object with the result of each of its cases,
+//! and `chrome/NAME.json` is what it returned in Chrome. To add a case, write it
+//! into the script, run the script in Chrome and save the answer.
+
+use chromia::Page;
+use serde_json::{Map, Value};
+use std::time::Duration;
+
+const PAGE: &str = "<!DOCTYPE html><html><head></head><body></body></html>";
+
+/// The answers to `script`, which may return a promise, on the page `html`.
+async fn ask(html: &str, script: &str) -> Map<String, Value> {
+    let mut page = Page::from_html_with_url(html, "http://127.0.0.1/", None)
+        .await
+        .expect("the page loads");
+    let answers = page
+        .evaluate_with_options(script, true, Duration::from_secs(20))
+        .await
+        .expect("the script runs");
+    match serde_json::from_str(&answers).expect("JSON") {
+        Value::Object(answers) => answers,
+        Value::String(answers) => serde_json::from_str(&answers).expect("JSON"),
+        other => panic!("no object: {other}"),
+    }
+}
+
+/// Compare with Chrome. `different` are the cases that are known to differ, so
+/// this also fails when one of them gets right.
+fn compare(answers: &Map<String, Value>, chrome: &str, different: &[&str]) {
+    let chrome: Map<String, Value> = serde_json::from_str(chrome).expect("JSON");
+    let wrong: Vec<String> = chrome
+        .iter()
+        .filter_map(|(name, expected)| {
+            let answer = answers.get(name).unwrap_or(&Value::Null);
+            match (answer == expected, different.contains(&name.as_str())) {
+                (true, true) => Some(format!("{name}\n  is right now")),
+                (false, false) => Some(format!("{name}\n  Chrome  {expected}\n  Chromia {answer}")),
+                _ => None,
+            }
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{} cases:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+macro_rules! like_chrome {
+    ($($(#[$doc:meta])* $name:ident on $page:expr, different: $different:expr;)*) => {$(
+        $(#[$doc])*
+        #[tokio::test]
+        async fn $name() {
+            let answers = ask($page, include_str!(concat!("chrome/", stringify!($name), ".js"))).await;
+            let chrome = include_str!(concat!("chrome/", stringify!($name), ".json"));
+            compare(&answers, chrome, &$different);
+        }
+    )*};
+}
+
+like_chrome! {
+    names on PAGE, different: [
+        "feed select", // selectors such as `*|creator`
+    ];
+    valid_names on PAGE, different: [];
+    namespaces on PAGE, different: [];
+    attribute_nodes on PAGE, different: [];
+    markup on PAGE, different: [
+        "selectors", // selectors such as `[*|href]`
+    ];
+    processing_instructions on PAGE, different: [];
+    fragments on PAGE, different: [];
+    markup_methods on PAGE, different: [
+        "setHTML",
+        "setHTML in a shadow root",
+        "setHTML without arguments",
+        "xml template", // the content of a template has the type of the page
+    ];
+    shadow_trees on PAGE, different: [
+        "attachShadow svg",              // `<div>` in the namespace of SVG
+        "declared shadowrootmode=OPEN",  // html5ever wants it in small letters
+        "template owner",                // the content of a template belongs to the page
+        "fragment from a template",
+    ];
+    xml on PAGE, different: [
+        // After the first error Chrome lists others that follow from it.
+        "unclosed inside",
+        "mismatch",
+        "only text",
+        "text before",
+        "unknown entity",
+        "bare ampersand",
+        "declaration",           // `<?xml …?>` is not kept
+        "cdata",                 // becomes text
+        "rss",                   // the same
+        "doctype with entities", // entities of the document itself
+        "doc properties",        // the address and the encoding
+    ];
+    placement on PAGE, different: [
+        // Methods of `Range` report the errors of those that they call.
+        "insertNode document",
+        "insertNode doctype",
+        "surroundContents document",
+        "surroundContents fragment",
+        "surroundContents elements",
+        "surroundContents empty",
+        "surroundContents shadow",
+        "surroundContents text",
+        "surroundContents comment",
+        "surroundContents doctype",
+    ];
+    move_before on PAGE, different: [
+        "focus lost by insertBefore",
+    ];
+    /// These methods change the tree without a record.
+    mutation_records on PAGE, different: ["outerText", "normalize", "select add", "table row"];
+    custom_elements on PAGE, different: [
+        // `adoptedCallback` is never called.
+        "innerHTML, detached node moved into a template",
+        "other document",
+        "removal in a callback", // callbacks run at once instead of in a queue
+    ];
+    scripts_in_markup on include_str!("chrome/scripts_in_markup.html"), different: [
+        "image by innerHTML", // `onload` and `onerror` in markup
+    ];
+}

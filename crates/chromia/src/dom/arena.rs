@@ -5,9 +5,8 @@ use std::collections::{HashMap, HashSet};
 pub struct Dom {
     nodes: Vec<Option<Node>>,
     free_list: Vec<usize>,
-    /// Fragments with the content of `<template>` elements. A template that no
-    /// script has looked at yet still has its content as children.
-    template_contents: HashMap<NodeId, NodeId>,
+    /// Fragments with the content of `<template>` elements.
+    pub(super) template_contents: HashMap<NodeId, NodeId>,
 }
 
 impl Dom {
@@ -47,7 +46,7 @@ impl Dom {
 
     // --- Node creation ---
 
-    fn allocate(&mut self, data: NodeData) -> NodeId {
+    pub(super) fn allocate(&mut self, data: NodeData) -> NodeId {
         if let Some(idx) = self.free_list.pop() {
             let id = NodeId(idx);
             self.nodes[idx] = Some(Node::new(id, data));
@@ -76,8 +75,17 @@ impl Dom {
     }
 
     /// Create a shadow root and attach it to the given host element.
-    pub fn create_shadow_root(&mut self, host: NodeId, mode: ShadowRootMode) -> NodeId {
-        let shadow_id = self.allocate(NodeData::ShadowRoot { mode, host });
+    pub fn create_shadow_root(
+        &mut self,
+        host: NodeId,
+        mode: ShadowRootMode,
+        options: ShadowOptions,
+    ) -> NodeId {
+        let shadow_id = self.allocate(NodeData::ShadowRoot {
+            mode,
+            host,
+            options,
+        });
         if let Some(node) = self.get_mut(host)
             && let Some(elem) = node.as_element_mut()
         {
@@ -100,21 +108,6 @@ impl Dom {
 
     // --- Tree mutation (all O(1)) ---
 
-    /// Returns true if `candidate` is `target` or an ancestor of `target`.
-    /// Used by cycle assertions on tree-mutation entry points.
-    fn is_ancestor_or_self(&self, candidate: NodeId, target: NodeId) -> bool {
-        if candidate == target {
-            return true;
-        }
-        if self.get(candidate).is_none_or(|n| n.first_child.is_none()) {
-            return false; // nobody's parent, like every node that is new
-        }
-        let parent = |id: &NodeId| self.get(*id).and_then(|n| n.parent);
-        std::iter::successors(parent(&target), parent)
-            .take(self.nodes.len()) // no chain of parents is longer
-            .any(|id| id == candidate)
-    }
-
     /// Append `child` as the last child of `parent`.
     /// Per the DOM spec's pre-insertion validity rules, an attempt to make
     /// `parent` a descendant of itself is a `HierarchyRequestError`. We can't
@@ -128,7 +121,7 @@ impl Dom {
         if self.get(parent).is_none() || self.get(child).is_none() {
             return;
         }
-        if self.is_ancestor_or_self(child, parent) {
+        if self.encloses(child, parent) {
             tracing::warn!(?child, ?parent, "[dom] cycle prevented in append_child");
             return;
         }
@@ -175,7 +168,7 @@ impl Dom {
         if child == reference {
             return;
         }
-        if self.is_ancestor_or_self(child, parent) {
+        if self.encloses(child, parent) {
             tracing::warn!(?child, ?parent, "[dom] cycle prevented in insert_before");
             return;
         }
@@ -207,8 +200,10 @@ impl Dom {
     /// Detach a node from its parent (but keep it in the arena).
     pub fn detach(&mut self, id: NodeId) {
         let (parent, prev, next) = match self.get(id) {
-            Some(node) => (node.parent, node.prev_sibling, node.next_sibling),
-            None => return,
+            Some(node) if node.parent.is_some() => {
+                (node.parent, node.prev_sibling, node.next_sibling)
+            }
+            _ => return,
         };
 
         if let Some(prev_id) = prev {
@@ -260,27 +255,6 @@ impl Dom {
         }
     }
 
-    // --- Contents of `<template>` elements ---
-
-    /// The fragment with the content of a `<template>`, if it was split off.
-    pub fn template_content(&self, template: NodeId) -> Option<NodeId> {
-        self.template_contents.get(&template).copied()
-    }
-
-    /// Make `fragment` the content of a `<template>`.
-    pub fn set_template_content(&mut self, template: NodeId, fragment: NodeId) {
-        self.template_contents.insert(template, fragment);
-    }
-
-    /// The first child of `node` in its markup. That of a `<template>` is in
-    /// its content.
-    pub(super) fn first_child_in_markup(&self, node: &Node) -> Option<NodeId> {
-        match self.template_content(node.id) {
-            Some(fragment) => self.get(fragment)?.first_child,
-            None => node.first_child,
-        }
-    }
-
     // --- Traversal helpers ---
 
     /// Iterate over child node IDs.
@@ -327,8 +301,7 @@ impl Dom {
     pub fn get_element_by_id(&self, id_value: &str) -> Option<NodeId> {
         self.find_element(NodeId::DOCUMENT, &|node| {
             node.as_element()
-                .and_then(|e| e.attrs.iter().find(|a| a.name.local == "id"))
-                .is_some_and(|a| a.value == id_value)
+                .is_some_and(|e| e.attribute("id") == Some(id_value))
         })
     }
 
@@ -353,8 +326,8 @@ impl Dom {
             root,
             &|node| {
                 node.as_element()
-                    .and_then(|e| e.attrs.iter().find(|a| a.name.local == "class"))
-                    .is_some_and(|a| a.value.split_whitespace().any(|c| c == class))
+                    .and_then(|e| e.attribute("class"))
+                    .is_some_and(|classes| classes.split_whitespace().any(|c| c == class))
             },
             &mut results,
         );

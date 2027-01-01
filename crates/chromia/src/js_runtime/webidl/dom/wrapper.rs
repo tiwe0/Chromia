@@ -183,14 +183,13 @@ pub fn get_owner_doc(scope: &v8::PinScope, node_id: u32) -> Option<u32> {
         .and_then(|c| c.owner_docs.get(&node_id).copied())
 }
 
-/// Return (or lazily create + adopt parser children into) the inert
-/// `DocumentFragment` `NodeId` backing `<template>.content`.
+/// The `DocumentFragment` that is the content of a `<template>`. The parser
+/// makes it with the element, and this does for one that a script created.
 pub fn get_or_create_template_content_id(scope: &mut v8::PinScope, tpl_id: u32) -> Option<u32> {
     with_dom_mut(scope, |dom| {
         let template = NodeId::from_raw(tpl_id);
         let content = dom.template_content(template).unwrap_or_else(|| {
             let fragment = dom.create_document_fragment();
-            dom.reparent_children(template, fragment);
             dom.set_template_content(template, fragment);
             fragment
         });

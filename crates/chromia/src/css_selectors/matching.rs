@@ -379,7 +379,7 @@ fn matches_anchor_boundary<E: Element>(element: &E, rel_comb: Combinator, anchor
 
 fn matches_simple<E: Element>(element: &E, simple: &SimpleSelector) -> bool {
     match simple {
-        SimpleSelector::Type(name) => element.local_name().eq_ignore_ascii_case(name),
+        SimpleSelector::Type(name) => element.is_named(name),
         SimpleSelector::Universal => true,
         SimpleSelector::Id(id) => element.id().is_some_and(|eid| eid == id),
         SimpleSelector::Class(class) => element.has_class(class),

@@ -62,8 +62,8 @@ impl ChildIframe {
         profile: &crate::stealth::StealthProfile,
         client: &crate::net::HttpClient,
     ) -> Result<Self, deno_core::error::AnyError> {
-        let dom = crate::html_parser::parse_html(html);
-        let scripts = crate::script_runner::find_scripts(&dom);
+        let mut dom = crate::html_parser::parse_html(html);
+        let scripts = crate::script_runner::find_scripts(&mut dom);
         let stylesheet_entries = crate::stylesheet_collector::find_stylesheets(&dom);
         let stylesheets = crate::stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
@@ -155,8 +155,8 @@ impl ChildIframe {
             return Ok(child);
         }
 
-        let dom = crate::html_parser::parse_html(&html);
-        let scripts = crate::script_runner::find_scripts(&dom);
+        let mut dom = crate::html_parser::parse_html(&html);
+        let scripts = crate::script_runner::find_scripts(&mut dom);
         let stylesheet_entries = crate::stylesheet_collector::find_stylesheets(&dom);
 
         // Fetch external stylesheets

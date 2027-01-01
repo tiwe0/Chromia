@@ -1,11 +1,9 @@
 //! `document.cookie`, `document.{open,close,write,writeln}`, selection,
 //! fullscreen, and viewport point queries for native V8 `Document` (Wave 3B).
 
-use super::super::arena_ops::{
-    child_element_ids, mark_layout_and_maybe_style_dirty, parse_html_fragment_nodes,
-    subtree_contains_tag, with_dom, with_dom_mut, with_dom_state,
-};
-use super::super::iframe_realm;
+use super::super::arena_ops::{child_element_ids, with_dom, with_dom_mut, with_dom_state};
+use super::super::markup::{Language, parse};
+use super::super::node_mutations::{Place, exchange, notify_subtree_inserted};
 use super::super::spa_loader;
 use super::super::wrapper::{try_node_id, wrap_node};
 use super::iframe_doc::root_document_id;
@@ -13,12 +11,10 @@ use super::props::current_location_href;
 use super::{find_first_tag_id, require_doc_id};
 use crate::dom::node::QualName;
 use crate::dom::{Dom, NodeId};
+use crate::html_parser::Allowed;
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, make_resolved_promise, set_private, throw_type_error, to_rust_string,
     v8_str,
-};
-use crate::js_runtime::webidl::observers::{
-    DirectMutation, has_active_mutation_observers, notify_mutation_direct,
 };
 use crate::js_runtime::webidl::range::get_window_selection;
 use deno_core::v8;
@@ -117,45 +113,22 @@ pub(super) fn doc_noop<'s>(
 
 const PRIV_DOC_WRITE_LAST_ID: &str = "__chromia_doc_write_last_id__";
 
-/// Parse an HTML fragment inside the context of `parent_tag` so table cells
-/// (`<td>`/`<tr>`) and `<option>` elements written via `document.write()` are
-/// not stripped by the HTML5 body-context tree builder.
-fn parse_write_fragment_for_parent(
-    dom: &mut Dom,
-    parent_tag: Option<&str>,
-    html: &str,
-) -> Vec<u32> {
-    let wrapped = match parent_tag {
-        Some("tr") => Some((
-            format!("<table><tbody><tr>{html}</tr></tbody></table>"),
-            "tr",
-        )),
-        Some("tbody" | "thead" | "tfoot") => {
-            Some((format!("<table><tbody>{html}</tbody></table>"), "tbody"))
-        }
-        Some("table") => Some((format!("<table>{html}</table>"), "table")),
-        Some("colgroup") => Some((
-            format!("<table><colgroup>{html}</colgroup></table>"),
-            "colgroup",
-        )),
-        Some("select") => Some((format!("<select>{html}</select>"), "select")),
-        _ => None,
-    };
-    if let Some((markup, ctx_tag)) = wrapped {
-        let frag_dom = crate::html_parser::parse_html(&markup);
-        if let Some(ctx_id) = frag_dom
-            .get_elements_by_tag_name(NodeId::DOCUMENT, ctx_tag)
-            .into_iter()
-            .next()
-        {
-            let mut out = Vec::new();
-            for cid in frag_dom.children(ctx_id) {
-                out.push(dom.merge_subtree(&frag_dom, cid).to_raw());
-            }
-            return out;
-        }
+/// The `<body>` of the document `doc_id`, which gets one if it has none.
+fn body_of(dom: &mut Dom, doc_id: u32) -> u32 {
+    if let Some(body) = find_first_tag_id(dom, doc_id, "body") {
+        return body;
     }
-    parse_html_fragment_nodes(dom, html)
+    let root = child_element_ids(dom, doc_id).first().copied();
+    let mut child_of = |parent: NodeId, tag: &str| {
+        let child = dom.create_element(QualName::new(tag), Vec::new());
+        dom.append_child(parent, child);
+        child
+    };
+    let root = match root {
+        Some(root) => NodeId::from_raw(root),
+        None => child_of(NodeId::from_raw(doc_id), "html"),
+    };
+    child_of(root, "body").to_raw()
 }
 
 fn doc_write_impl(
@@ -182,114 +155,55 @@ fn doc_write_impl(
     // tail of any prior `document.write()` from the same script) so inline
     // table/cell scripts (e.g. `<td><script>document.write(...)</script></td>`)
     // render in place instead of being dumped at the end of `<body>`.
-    let active_script = if doc_id == NodeId::DOCUMENT.to_raw() {
-        spa_loader::get_current_script(scope)
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            .and_then(|obj| {
-                let sid = try_node_id(scope, obj.into())?;
-                let prev_last = get_private(scope, obj, PRIV_DOC_WRITE_LAST_ID)
-                    .and_then(|v| v.uint32_value(scope));
-                Some((obj, sid, prev_last))
-            })
-    } else {
-        None
-    };
-
-    let (target_parent_id, new_ids) = with_dom_mut(scope, |dom| {
-        if let Some((_, script_id, prev_last)) = &active_script
-            && root_document_id(dom, *script_id) == Some(doc_id)
-            && let Some(parent_id) = dom.get(NodeId::from_raw(*script_id)).and_then(|n| n.parent)
-        {
-            let parent_tag = dom
-                .get(parent_id)
-                .and_then(|n| n.as_element())
-                .map(|e| e.name.local.to_ascii_lowercase());
-            let parsed = parse_write_fragment_for_parent(dom, parent_tag.as_deref(), &html);
-            let after_id = prev_last
-                .filter(|&lid| {
-                    dom.get(NodeId::from_raw(lid))
-                        .is_some_and(|n| n.parent == Some(parent_id))
-                })
-                .unwrap_or(*script_id);
-            let next_sib = dom
-                .get(NodeId::from_raw(after_id))
-                .and_then(|n| n.next_sibling);
-            for &cid in &parsed {
-                match next_sib {
-                    Some(ref_id) => dom.insert_before(parent_id, NodeId::from_raw(cid), ref_id),
-                    None => dom.append_child(parent_id, NodeId::from_raw(cid)),
-                }
+    let is_page = doc_id == NodeId::DOCUMENT.to_raw();
+    let script = spa_loader::get_current_script(scope)
+        .filter(|_| is_page)
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
+    let place = script.and_then(|script| {
+        let id = try_node_id(scope, script.into())?;
+        let last = get_private(scope, script, PRIV_DOC_WRITE_LAST_ID);
+        let last = last.and_then(|v| v.uint32_value(scope));
+        with_dom(scope, |dom| {
+            let parent = dom.get(NodeId::from_raw(id))?.parent?;
+            if root_document_id(dom, id) != Some(doc_id) {
+                return None;
             }
-            return (parent_id.to_raw(), parsed);
-        }
-
-        let body_id = if let Some(b) = find_first_tag_id(dom, doc_id, "body") {
-            NodeId::from_raw(b)
-        } else {
-            let html_el = if let Some(h) = child_element_ids(dom, doc_id).first().copied() {
-                NodeId::from_raw(h)
-            } else {
-                let h = dom.create_element(QualName::new("html"), Vec::new());
-                dom.append_child(NodeId::from_raw(doc_id), h);
-                h
+            let is_sibling = |id: &u32| {
+                let node = dom.get(NodeId::from_raw(*id));
+                node.is_some_and(|node| node.parent == Some(parent))
             };
-            let b = dom.create_element(QualName::new("body"), Vec::new());
-            dom.append_child(html_el, b);
-            b
-        };
-        let parsed = parse_html_fragment_nodes(dom, &html);
-        for &cid in &parsed {
-            dom.append_child(body_id, NodeId::from_raw(cid));
-        }
-        (body_id.to_raw(), parsed)
-    })
-    .unwrap_or((0, Vec::new()));
-    mark_layout_and_maybe_style_dirty(scope, &[target_parent_id], &[], &new_ids);
-
-    if let (Some((script_obj, _, _)), Some(&last_id)) = (&active_script, new_ids.last()) {
-        let lid_v = v8::Integer::new_from_unsigned(scope, last_id);
-        set_private(scope, *script_obj, PRIV_DOC_WRITE_LAST_ID, lid_v.into());
-    }
-
-    if new_ids.is_empty() {
+            let previous = last.filter(is_sibling).unwrap_or(id);
+            Some(Place {
+                previous: Some(previous),
+                ..Place::of(dom, previous)?
+            })
+        })?
+    });
+    let at_the_end = || {
+        with_dom_mut(scope, |dom| {
+            let parent = body_of(dom, doc_id);
+            Place::before(dom, parent, None)
+        })
+    };
+    let Some(place) = place.or_else(at_the_end) else {
         return;
+    };
+    let allowed = Allowed {
+        new_scripts: is_page,
+        // Only the parser of the page makes them, not that of a later write.
+        shadow_roots: script.is_some(),
+        ..Allowed::default()
+    };
+    let language = Language::of(scope, doc_id);
+    let Some(nodes) = parse(scope, Some(place.parent), language, &html, allowed) else {
+        return;
+    };
+    if let (Some(script), Some(&last)) = (script, nodes.last()) {
+        let last = v8::Integer::new_from_unsigned(scope, last);
+        set_private(scope, script, PRIV_DOC_WRITE_LAST_ID, last.into());
     }
-    let is_active_doc = doc_id == NodeId::DOCUMENT.to_raw();
-    let mut added_vals = Vec::with_capacity(new_ids.len());
-    for &cid in &new_ids {
-        let has_script = is_active_doc
-            && with_dom(scope, |dom| subtree_contains_tag(dom, cid, "script")).unwrap_or(false);
-        let has_iframe = is_active_doc
-            && with_dom(scope, |dom| subtree_contains_tag(dom, cid, "iframe")).unwrap_or(false);
-        if let Some(obj) = wrap_node(scope, cid) {
-            if has_iframe {
-                iframe_realm::register_appended_iframes(scope, obj);
-            }
-            if has_script {
-                spa_loader::on_node_inserted(scope, obj.into(), true);
-            }
-            added_vals.push(obj.into());
-        }
-    }
-    if has_active_mutation_observers(scope)
-        && let Some(parent_obj) = wrap_node(scope, target_parent_id)
-    {
-        notify_mutation_direct(
-            scope,
-            DirectMutation {
-                record_type: "childList",
-                target_node_id: target_parent_id as i32,
-                target: parent_obj.into(),
-                added_nodes: added_vals,
-                removed_nodes: Vec::new(),
-                previous_sibling: None,
-                next_sibling: None,
-                attribute_name: None,
-                attribute_namespace: None,
-                old_value: None,
-            },
-        );
-    }
+    exchange(scope, place, &[], &nodes);
+    notify_subtree_inserted(scope, &nodes, true);
 }
 
 pub(super) fn doc_write<'s>(

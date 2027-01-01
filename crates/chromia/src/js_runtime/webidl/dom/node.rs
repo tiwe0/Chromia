@@ -9,28 +9,27 @@
 
 use super::arena_ops::{
     child_node_ids, is_connected, is_in_active_document, mark_children_and_maybe_style_dirty,
-    mark_node_style_and_maybe_style_epoch_dirty, node_name, node_type, with_dom, with_dom_mut,
-    with_dom_state,
+    mark_node_style_and_maybe_style_epoch_dirty, node_type, with_dom, with_dom_mut, with_dom_state,
 };
 use super::attr::{
-    attr_node_name, clone_attr_state, is_attr, new_detached_attr, read_attr_value, write_attr_value,
+    attr_node_name, clone_attr_state, copy_attr, is_attr, read_attr_value, write_attr_value,
 };
 use super::document::iframe_doc::resolve_owner_document;
+use super::names::node_name;
 use super::node_mutations::{
-    clone_node_for, insert_node_before, notify_subtree_disconnected, remove_child_node,
-    replace_child_node,
+    clone_node, insert, notify_subtree_disconnected, parent_of, remove, replace,
 };
 use super::node_queries::{
     node_compare_document_position, node_contains, node_get_root_node, node_is_default_namespace,
     node_is_equal_node, node_is_same_node, node_lookup_namespace_uri, node_lookup_prefix,
     node_normalize,
 };
-use super::wrapper::{get_or_create_document, try_node_id, wrap_node};
+use super::placement::{Call, NO_PARENT};
+use super::spa_loader;
+use super::wrapper::{emit_child_list_mo, get_or_create_document, try_node_id, wrap_node};
 use crate::dom::NodeId;
-use crate::dom::node::NodeData;
-use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, get_prop, throw_type_error, to_rust_string, v8_str,
-};
+use crate::dom::node::{Node, NodeData};
+use crate::js_runtime::webidl::builder::{InterfaceBuilder, get_prop, to_rust_string, v8_str};
 use crate::js_runtime::webidl::collections::new_node_list;
 use crate::js_runtime::webidl::observers::{
     DirectMutation, has_active_mutation_observers, notify_mutation_direct,
@@ -126,7 +125,7 @@ fn node_get_node_name<'s>(
         return;
     }
     let name = try_node_id(scope, this.into())
-        .and_then(|id| with_dom(scope, |dom| node_name(dom, id)))
+        .and_then(|id| node_name(scope, id))
         .unwrap_or_default();
     if let Some(s) = v8_str(scope, &name) {
         rv.set(s.into());
@@ -453,31 +452,8 @@ fn node_set_text_content<'s>(
             for &cid in &old_kids {
                 notify_subtree_disconnected(scope, cid, was_conn);
             }
-            if has_active_mutation_observers(scope) && (!old_kids.is_empty() || new_tid.is_some()) {
-                let removed_nodes: Vec<v8::Local<v8::Value>> = old_kids
-                    .iter()
-                    .filter_map(|&cid| wrap_node(scope, cid).map(Into::into))
-                    .collect();
-                let added_nodes: Vec<v8::Local<v8::Value>> = new_tid
-                    .and_then(|tid| wrap_node(scope, tid).map(Into::into))
-                    .into_iter()
-                    .collect();
-                notify_mutation_direct(
-                    scope,
-                    DirectMutation {
-                        record_type: "childList",
-                        target_node_id: id as i32,
-                        target: this.into(),
-                        added_nodes,
-                        removed_nodes,
-                        previous_sibling: None,
-                        next_sibling: None,
-                        attribute_name: None,
-                        attribute_namespace: None,
-                        old_value: None,
-                    },
-                );
-            }
+            emit_child_list_mo(scope, id, new_tid.as_slice(), &old_kids, None, None);
+            spa_loader::script_changed(scope, id);
         }
         _ => {}
     }
@@ -492,18 +468,15 @@ fn node_append_child<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if args.length() < 1 {
-        throw_type_error(
-            scope,
-            "Failed to execute 'appendChild' on 'Node': 1 argument required, but only 0 present.",
-        );
-        return;
-    }
-    let Some(pid) = try_node_id(scope, args.this().into()) else {
+    let call = Call::node("appendChild");
+    let Some(this) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    if let Some(res) = insert_node_before(scope, pid, args.get(0), None, "appendChild") {
-        rv.set(res);
+    if call.has_args(scope, &args, 1)
+        && let Some(node) = call.node_arg(scope, &args, 0)
+        && insert(scope, this, node, None, call)
+    {
+        rv.set(args.get(0));
     }
 }
 
@@ -512,23 +485,16 @@ fn node_insert_before<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if args.length() < 2 {
-        throw_type_error(
-            scope,
-            &format!(
-                "Failed to execute 'insertBefore' on 'Node': 2 arguments required, but only {} present.",
-                args.length()
-            ),
-        );
-        return;
-    }
-    let Some(pid) = try_node_id(scope, args.this().into()) else {
+    let call = Call::node("insertBefore");
+    let Some(this) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    if let Some(res) =
-        insert_node_before(scope, pid, args.get(0), Some(args.get(1)), "insertBefore")
+    if call.has_args(scope, &args, 2)
+        && let Some(node) = call.node_arg(scope, &args, 0)
+        && let Ok(next) = call.child_arg(scope, &args, 1)
+        && insert(scope, this, node, next, call)
     {
-        rv.set(res);
+        rv.set(args.get(0));
     }
 }
 
@@ -537,19 +503,30 @@ fn node_remove_child<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if args.length() < 1 {
-        throw_type_error(
-            scope,
-            "Failed to execute 'removeChild' on 'Node': 1 argument required, but only 0 present.",
-        );
-        return;
-    }
-    let Some(pid) = try_node_id(scope, args.this().into()) else {
+    let call = Call::node("removeChild");
+    let Some(this) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    if let Some(res) = remove_child_node(scope, pid, args.get(0)) {
-        rv.set(res);
+    if !call.has_args(scope, &args, 1) {
+        return;
     }
+    let Some(child) = call.node_arg(scope, &args, 0) else {
+        return;
+    };
+    if parent_of(scope, child) != Some(this) {
+        let can_have_children = with_dom(scope, |dom| {
+            let node = dom.get(NodeId::from_raw(this));
+            node.is_some_and(Node::can_have_children)
+        });
+        let reason = match can_have_children {
+            Some(false) => NO_PARENT,
+            _ => "The node to be removed is not a child of this node.",
+        };
+        call.throw(scope, "NotFoundError", reason);
+        return;
+    }
+    remove(scope, child);
+    rv.set(args.get(0));
 }
 
 fn node_replace_child<'s>(
@@ -557,21 +534,21 @@ fn node_replace_child<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if args.length() < 2 {
-        throw_type_error(
-            scope,
-            &format!(
-                "Failed to execute 'replaceChild' on 'Node': 2 arguments required, but only {} present.",
-                args.length()
-            ),
-        );
-        return;
-    }
-    let Some(pid) = try_node_id(scope, args.this().into()) else {
+    let call = Call::node("replaceChild");
+    let Some(this) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    if let Some(res) = replace_child_node(scope, pid, args.get(0), args.get(1)) {
-        rv.set(res);
+    if !call.has_args(scope, &args, 2) {
+        return;
+    }
+    let Some(node) = call.node_arg(scope, &args, 0) else {
+        return;
+    };
+    let Some(old) = call.node_arg(scope, &args, 1) else {
+        return;
+    };
+    if replace(scope, this, old, node, call) {
+        rv.set(args.get(1));
     }
 }
 
@@ -581,31 +558,22 @@ fn node_clone_node<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if is_attr(scope, this.into()) {
-        let Some(rc) = clone_attr_state(scope, this.into()) else {
-            return;
-        };
-        let (local_name, namespace, prefix) = {
-            let st = rc.borrow();
-            (
-                st.local_name.clone(),
-                st.namespace.clone(),
-                st.prefix.clone(),
-            )
-        };
-        let val = read_attr_value(scope, this.into()).unwrap_or_default();
-        if let Some(cloned) = new_detached_attr(scope, local_name, namespace, prefix) {
-            write_attr_value(scope, cloned, val);
-            rv.set(cloned.into());
-        }
+    if let Some(copy) = copy_attr(scope, this.into()) {
+        rv.set(copy.into());
         return;
     }
     let deep = args.length() >= 1 && args.get(0).boolean_value(scope);
     let Some(src_id) = try_node_id(scope, this.into()) else {
         return;
     };
-    if let Some(cloned) = clone_node_for(scope, src_id, deep) {
-        rv.set(cloned.into());
+    let host = with_dom(scope, |dom| dom.host_of(NodeId::from_raw(src_id)));
+    if host.flatten().is_some() {
+        let reason = "ShadowRoot nodes are not clonable.";
+        Call::node("cloneNode").throw(scope, "NotSupportedError", reason);
+        return;
+    }
+    if let Some(copy) = clone_node(scope, src_id, deep) {
+        rv.set(copy.into());
     }
 }
 

@@ -182,39 +182,32 @@ impl<'a> Element for DomElement<'a> {
         &self.element_data().name.local
     }
 
+    fn is_named(&self, name: &str) -> bool {
+        let own = &self.element_data().name;
+        // Only the names of HTML are the same in any case.
+        own.local == name || (own.is_html() && own.local.eq_ignore_ascii_case(name))
+    }
+
     fn namespace(&self) -> Option<&str> {
         self.element_data().name.ns.as_deref()
     }
 
     fn id(&self) -> Option<&str> {
-        self.element_data()
-            .attrs
-            .iter()
-            .find(|a| a.name.local == "id")
-            .map(|a| a.value.as_str())
+        self.element_data().attribute("id")
     }
 
     fn has_class(&self, name: &str) -> bool {
         self.element_data()
-            .attrs
-            .iter()
-            .find(|a| a.name.local == "class")
-            .is_some_and(|a| a.value.split_whitespace().any(|c| c == name))
+            .attribute("class")
+            .is_some_and(|classes| classes.split_whitespace().any(|c| c == name))
     }
 
     fn has_attribute(&self, name: &str) -> bool {
-        self.element_data()
-            .attrs
-            .iter()
-            .any(|a| a.name.ns.is_none() && a.name.local.eq_ignore_ascii_case(name))
+        self.attribute_value(name).is_some()
     }
 
     fn attribute_value(&self, name: &str) -> Option<&str> {
-        self.element_data()
-            .attrs
-            .iter()
-            .find(|a| a.name.ns.is_none() && a.name.local.eq_ignore_ascii_case(name))
-            .map(|a| a.value.as_str())
+        self.element_data().attribute(name)
     }
 
     fn parent_element(&self) -> Option<Self> {

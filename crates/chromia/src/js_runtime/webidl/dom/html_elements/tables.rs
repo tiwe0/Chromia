@@ -9,8 +9,8 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::collections::new_html_collection;
 use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, child_element_ids, is_ancestor_or_self, mark_children_and_maybe_style_dirty,
-    mark_move_children_dirty, with_dom, with_dom_mut,
+    HTML_NS, child_element_ids, mark_children_and_maybe_style_dirty, mark_move_children_dirty,
+    with_dom, with_dom_mut,
 };
 use crate::js_runtime::webidl::dom::wrapper::{cache_wrapper, get_cached_wrapper};
 use crate::js_runtime::webidl::dom::{DomNodeState, try_node_id, wrap_node};
@@ -142,8 +142,10 @@ fn replace_single_section(
         );
         return;
     }
-    let creates_cycle =
-        with_dom(scope, |dom| is_ancestor_or_self(dom, new_id, table_id)).unwrap_or(false);
+    let creates_cycle = with_dom(scope, |dom| {
+        dom.encloses(NodeId::from_raw(new_id), NodeId::from_raw(table_id))
+    })
+    .unwrap_or(false);
     if creates_cycle {
         throw_dom_exception(
             scope,

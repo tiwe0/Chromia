@@ -521,8 +521,8 @@ impl Page {
         url: &str,
         profile: crate::stealth::StealthProfile,
     ) -> Result<Self, deno_core::error::AnyError> {
-        let dom = crate::html_parser::parse_html(html);
-        let scripts = script_runner::find_scripts(&dom);
+        let mut dom = crate::html_parser::parse_html(html);
+        let scripts = script_runner::find_scripts(&mut dom);
         let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
@@ -574,8 +574,8 @@ impl Page {
     /// Much faster than creating a new Page (~2ms vs ~17ms) since it skips
     /// V8 isolate creation and bootstrap script execution.
     pub fn reload_html(&mut self, html: &str, url: &str) {
-        let dom = crate::html_parser::parse_html(html);
-        let scripts = script_runner::find_scripts(&dom);
+        let mut dom = crate::html_parser::parse_html(html);
+        let scripts = script_runner::find_scripts(&mut dom);
         let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
@@ -615,7 +615,7 @@ impl Page {
         url: &str,
         profile: Option<crate::stealth::StealthProfile>,
     ) -> Result<Self, deno_core::error::AnyError> {
-        let dom = crate::html_parser::parse_html(html);
+        let mut dom = crate::html_parser::parse_html(html);
 
         // Install CSP from any meta-tags present in the HTML (this code
         // path is for tests / synthetic HTML — there are no response
@@ -644,7 +644,7 @@ impl Page {
         }
 
         // Find scripts and stylesheets before handing DOM to runtime
-        let scripts = script_runner::find_scripts(&dom);
+        let scripts = script_runner::find_scripts(&mut dom);
         let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
@@ -1525,7 +1525,7 @@ impl Page {
         drop(resp);
         wmark!("fetch done");
 
-        let dom = crate::html_parser::parse_html(&html);
+        let mut dom = crate::html_parser::parse_html(&html);
 
         // Install CSP for this navigation (same logic as the cold build).
         {
@@ -1555,7 +1555,7 @@ impl Page {
         }
         wmark!("CSP set");
 
-        let scripts_meta = script_runner::find_scripts(&dom);
+        let scripts_meta = script_runner::find_scripts(&mut dom);
         let (stylesheet_entries, resource_hints) =
             stylesheet_collector::collect_head_resources(&dom);
 
@@ -3125,7 +3125,7 @@ impl Page {
         reason = "internal page builder threads persisted IndexedDB, multi-origin state, and optional nav budget alongside existing build options"
     )]
     async fn build_page_with_scripts_init_and_storage(
-        dom: Dom,
+        mut dom: Dom,
         html: &str,
         url: &str,
         profile: &crate::stealth::StealthProfile,
@@ -3149,7 +3149,7 @@ impl Page {
         }
         let (scripts, stylesheet_entries, resource_hints) = {
             let mut _p_collect = crate::perf_profile::PhaseGuard::start("build_collect_resources");
-            let scripts = script_runner::find_scripts(&dom);
+            let scripts = script_runner::find_scripts(&mut dom);
             let (stylesheet_entries, resource_hints) =
                 stylesheet_collector::collect_head_resources(&dom);
             _p_collect.set_detail_with(|| {

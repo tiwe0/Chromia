@@ -8,16 +8,16 @@
 //!   `globalThis.Deno`.
 //! - Pure-POD per-isolate [`SpaLoaderState`] (`generation`,
 //!   `sync_fetch_in_flight`, `sync_eval_depth <= 4`,
-//!   `on_node_inserted_depth <= 64`, `loaded_stylesheet_links` dedup set) reset
+//!   `load_depth <= 64`, `loaded_stylesheet_links` dedup set) reset
 //!   cleanly on warm page reuse.
 
 mod async_loaders;
 mod ordered_queue;
 
-use super::arena_ops::{child_node_ids, get_attr, has_attr, with_dom, with_dom_state};
+use super::arena_ops::{is_in_active_document, with_dom, with_dom_mut, with_dom_state};
 use super::html_elements;
 use super::wrapper::{try_node_id, wrap_node};
-use crate::dom::NodeId;
+use crate::dom::{Dom, NodeId, ScriptKind};
 use crate::js_runtime::internal_state;
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
@@ -34,7 +34,7 @@ const OP_NET_FETCH_SYNC: &str = "__bo_op_net_fetch_sync__";
 pub(super) const OP_FETCH_RESOURCE_ASYNC: &str = "__bo_op_fetch_resource_async__";
 
 const MAX_SYNC_EVAL_DEPTH: u32 = 4;
-const MAX_NODE_INSERT_DEPTH: u32 = 64;
+const MAX_LOAD_DEPTH: u32 = 64;
 
 const RECURSIVE_TRACKERS: &[&str] = &[
     "mc.yandex.ru/metrika/tag.js",
@@ -48,7 +48,7 @@ pub(super) struct SpaLoaderState {
     pub(super) generation: u64,
     pub(super) sync_fetch_in_flight: HashSet<String>,
     pub(super) sync_eval_depth: u32,
-    pub(super) on_node_inserted_depth: u32,
+    pub(super) load_depth: u32,
     pub(super) loaded_stylesheet_links: HashSet<u32>,
     ordered_scripts: VecDeque<OrderedScriptEntry>,
     next_ordered_slot: u64,
@@ -153,7 +153,13 @@ pub(super) fn eval_classic_script(
     label: &str,
 ) {
     let prev = get_current_script(scope).unwrap_or_else(|| v8::null(scope).into());
-    set_current_script(scope, script_el.into());
+    let id = try_node_id(scope, script_el.into()).map(NodeId::from_raw);
+    let in_shadow_tree = id.and_then(|id| with_dom(scope, |dom| dom.in_shadow_tree(id)));
+    if in_shadow_tree == Some(true) {
+        set_current_script(scope, v8::null(scope).into());
+    } else {
+        set_current_script(scope, script_el.into());
+    }
     if let Some(src) = v8_str(scope, code) {
         v8::tc_scope!(let tc, scope);
         let hp_en = crate::perf_profile::ops_enabled();
@@ -187,171 +193,162 @@ pub(super) fn eval_classic_script(
 }
 
 // ---------------------------------------------------------------------------
-// Native `on_node_inserted` (replaces `dom_bootstrap.js::_onNodeInserted`)
+// Scripts and stylesheets that scripts put into the page
 // ---------------------------------------------------------------------------
 
-/// Execute dynamically inserted `<script>` (classic inline/sync/async & ES
-/// module) and `<link rel="stylesheet">` elements within `child_val`'s subtree.
-pub(crate) fn on_node_inserted(
-    scope: &mut v8::PinScope,
-    child_val: v8::Local<v8::Value>,
-    sync: bool,
-) {
-    let Ok(child_obj) = v8::Local::<v8::Object>::try_from(child_val) else {
+/// Run the `<script>` or load the `<link>` `id`, which came into the page.
+/// `sync` is for the scripts of `document.write()`, which the next ones wait
+/// for.
+pub(crate) fn load(scope: &mut v8::PinScope, id: u32, sync: bool) {
+    // A script that ran before may have taken it out again.
+    if !with_dom(scope, |dom| is_in_active_document(dom, id)).unwrap_or(false) {
         return;
-    };
+    }
     let Some(state_rc) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default) else {
         return;
     };
-    {
-        let mut st = state_rc.borrow_mut();
-        if st.on_node_inserted_depth >= MAX_NODE_INSERT_DEPTH {
-            return;
-        }
-        st.on_node_inserted_depth += 1;
+    if state_rc.borrow().load_depth >= MAX_LOAD_DEPTH {
+        return;
     }
-
-    on_node_inserted_inner(scope, child_obj, sync);
-
+    let Some(element) = wrap_node(scope, id) else {
+        return;
+    };
+    state_rc.borrow_mut().load_depth += 1;
+    match with_dom_mut(scope, |dom| Script::start(dom, NodeId::from_raw(id))) {
+        Some(Some(script)) => run_script(scope, element, id, script, sync),
+        _ => async_loaders::load_dynamic_stylesheet(scope, element, id),
+    }
     let mut st = state_rc.borrow_mut();
-    st.on_node_inserted_depth = st.on_node_inserted_depth.saturating_sub(1);
+    st.load_depth = st.load_depth.saturating_sub(1);
 }
 
-fn on_node_inserted_inner(scope: &mut v8::PinScope, child_obj: v8::Local<v8::Object>, sync: bool) {
-    let Some(node_id) = try_node_id(scope, child_obj.into()) else {
+/// Run the element `id` if it is a script that had nothing to run until now.
+pub(crate) fn script_changed(scope: &mut v8::PinScope, id: u32) {
+    let is_waiting = with_dom(scope, |dom| {
+        let element = dom.get(NodeId::from_raw(id)).and_then(|n| n.as_element());
+        element.is_some_and(|el| el.is_script() && !el.script_started)
+    });
+    if is_waiting == Some(true) {
+        load(scope, id, false);
+    }
+}
+
+/// A script that runs now.
+struct Script {
+    is_module: bool,
+    /// Where the code is, if it is not in the element.
+    source: Option<String>,
+    code: String,
+    nonce: String,
+}
+
+impl Script {
+    /// The script in the element `id`, which counts as started then. `None` if
+    /// there is nothing to run, or not any more.
+    fn start(dom: &mut Dom, id: NodeId) -> Option<Self> {
+        let element = dom.get(id)?.as_element()?;
+        if !element.is_script() || element.script_started {
+            return None;
+        }
+        let is_module = match element.script_kind()? {
+            ScriptKind::Classic => false,
+            ScriptKind::Module => true,
+            ScriptKind::ImportMap => return None,
+        };
+        let source = element.script_source().map(|url| url.trim().to_string());
+        let nonce = element.attribute("nonce").unwrap_or_default().to_string();
+        let is_for_others = !is_module && element.attribute("nomodule").is_some();
+        let code = match source {
+            Some(_) => String::new(),
+            None => dom.text_content(id),
+        };
+        if source.is_none() && code.is_empty() {
+            return None;
+        }
+        dom.start_script(id);
+        (!is_for_others).then_some(Self {
+            is_module,
+            source,
+            code,
+            nonce,
+        })
+    }
+}
+
+fn run_script(
+    scope: &mut v8::PinScope,
+    element: v8::Local<v8::Object>,
+    id: u32,
+    script: Script,
+    sync: bool,
+) {
+    let Some(source) = script.source else {
+        if script.is_module {
+            async_loaders::load_dynamic_module(scope, element, None, Some(&script.code));
+        } else {
+            eval_classic_script(scope, element, &script.code, "inline");
+        }
         return;
     };
-    let info = with_dom(scope, |dom| {
-        let node = dom.get(NodeId::from_raw(node_id))?;
-        let tag = node
-            .as_element()
-            .map(|e| e.name.local.to_ascii_lowercase())
-            .unwrap_or_default();
-        let script_type = if tag == "script" {
-            get_attr(dom, node_id, "type")
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_lowercase()
-        } else {
-            String::new()
-        };
-        let nomodule = tag == "script" && has_attr(dom, node_id, "nomodule");
-        let src = if tag == "script" {
-            get_attr(dom, node_id, "src").unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let nonce = if tag == "script" {
-            get_attr(dom, node_id, "nonce").unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let text = if tag == "script" && src.is_empty() {
-            dom.text_content(NodeId::from_raw(node_id))
-        } else {
-            String::new()
-        };
-        let children = child_node_ids(dom, node_id);
-        Some((tag, script_type, nomodule, src, nonce, text, children))
-    })
-    .flatten();
-    let Some((tag, script_type, nomodule, src, nonce, text, children)) = info else {
+    if source.is_empty() {
+        async_loaders::schedule_script_event(scope, element, "error");
+        return;
+    }
+    let url = resolve_url_against_location(scope, &source);
+    if script.is_module {
+        async_loaders::load_dynamic_module(scope, element, Some(&url), None);
+    } else if RECURSIVE_TRACKERS.iter().any(|p| url.contains(p)) {
+        async_loaders::schedule_script_event(scope, element, "load");
+    } else if sync {
+        run_sync_script(scope, element, &url, &script.nonce);
+    } else {
+        let is_async = html_elements::is_script_async(scope, id);
+        async_loaders::run_async_classic_script(scope, element, &url, is_async, &script.nonce);
+    }
+}
+
+/// Fetch and run a script before anything else goes on.
+fn run_sync_script(
+    scope: &mut v8::PinScope,
+    element: v8::Local<v8::Object>,
+    url: &str,
+    nonce: &str,
+) {
+    let Some(state_rc) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default) else {
         return;
     };
-
-    if tag == "link" {
-        async_loaders::load_dynamic_stylesheet(scope, child_obj, node_id);
+    let base_url = url.split('?').next().unwrap_or(url).to_string();
+    let (in_flight, over_depth) = {
+        let st = state_rc.borrow();
+        (
+            st.sync_fetch_in_flight.contains(&base_url),
+            st.sync_eval_depth >= MAX_SYNC_EVAL_DEPTH,
+        )
+    };
+    if in_flight {
+        async_loaders::schedule_script_event(scope, element, "load");
         return;
     }
-
-    if tag == "script" {
-        let is_module = script_type == "module";
-        let is_js = script_type.is_empty()
-            || is_module
-            || matches!(
-                script_type.as_str(),
-                "text/javascript"
-                    | "application/javascript"
-                    | "text/ecmascript"
-                    | "application/ecmascript"
-            );
-        if !is_js || (!is_module && nomodule) {
-            return;
-        }
-        let src_trimmed = src.trim();
-        if src_trimmed.is_empty() {
-            if is_module {
-                async_loaders::load_dynamic_module(scope, child_obj, None, Some(&text));
-                return;
-            }
-            if !text.trim().is_empty() {
-                eval_classic_script(scope, child_obj, &text, "inline");
-            }
-        } else {
-            let full_url = resolve_url_against_location(scope, src_trimmed);
-            if is_module {
-                async_loaders::load_dynamic_module(scope, child_obj, Some(&full_url), None);
-                return;
-            }
-            if RECURSIVE_TRACKERS.iter().any(|p| full_url.contains(p)) {
-                async_loaders::schedule_script_event(scope, child_obj, "load");
-                return;
-            }
-            if sync {
-                let Some(state_rc) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default)
-                else {
-                    return;
-                };
-                let base_url = full_url.split('?').next().unwrap_or(&full_url).to_string();
-                let (in_flight, over_depth) = {
-                    let st = state_rc.borrow();
-                    (
-                        st.sync_fetch_in_flight.contains(&base_url),
-                        st.sync_eval_depth >= MAX_SYNC_EVAL_DEPTH,
-                    )
-                };
-                if in_flight {
-                    async_loaders::schedule_script_event(scope, child_obj, "load");
-                    return;
-                }
-                if over_depth {
-                    async_loaders::run_async_classic_script(
-                        scope, child_obj, &full_url, true, &nonce,
-                    );
-                    return;
-                }
-                {
-                    let mut st = state_rc.borrow_mut();
-                    st.sync_fetch_in_flight.insert(base_url.clone());
-                    st.sync_eval_depth += 1;
-                }
-                let referer = current_location_href(scope);
-                let code = sync_fetch_text(scope, &full_url, &referer);
-                if !code.is_empty() {
-                    eval_classic_script(scope, child_obj, &code, &full_url);
-                    async_loaders::fire_script_event(scope, child_obj, "load");
-                } else {
-                    async_loaders::fire_script_event(scope, child_obj, "error");
-                }
-                {
-                    let mut st = state_rc.borrow_mut();
-                    st.sync_fetch_in_flight.remove(&base_url);
-                    st.sync_eval_depth = st.sync_eval_depth.saturating_sub(1);
-                }
-            } else {
-                let is_async = html_elements::is_script_async(scope, node_id);
-                async_loaders::run_async_classic_script(
-                    scope, child_obj, &full_url, is_async, &nonce,
-                );
-            }
-        }
+    if over_depth {
+        async_loaders::run_async_classic_script(scope, element, url, true, nonce);
+        return;
     }
-
-    for kid_id in children {
-        if let Some(kid_obj) = wrap_node(scope, kid_id) {
-            on_node_inserted(scope, kid_obj.into(), sync);
-        }
+    {
+        let mut st = state_rc.borrow_mut();
+        st.sync_fetch_in_flight.insert(base_url.clone());
+        st.sync_eval_depth += 1;
     }
+    let referer = current_location_href(scope);
+    let code = sync_fetch_text(scope, url, &referer);
+    if !code.is_empty() {
+        eval_classic_script(scope, element, &code, url);
+        async_loaders::fire_script_event(scope, element, "load");
+    } else {
+        async_loaders::fire_script_event(scope, element, "error");
+    }
+    let mut st = state_rc.borrow_mut();
+    st.sync_fetch_in_flight.remove(&base_url);
+    st.sync_eval_depth = st.sync_eval_depth.saturating_sub(1);
 }
 
 /// Synchronize per-page internal SPA loader state (`base_url`, pending script
@@ -381,7 +378,7 @@ pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
         st.generation = st.generation.wrapping_add(1);
         st.sync_fetch_in_flight.clear();
         st.sync_eval_depth = 0;
-        st.on_node_inserted_depth = 0;
+        st.load_depth = 0;
         st.loaded_stylesheet_links.clear();
     }
     ordered_queue::reset_ordered_queue(scope);

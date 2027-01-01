@@ -5,8 +5,8 @@
 
 use super::{
     PRIV_CE_DEF, PRIV_CE_UPGRADED, PRIV_CER_BY_CTOR, PRIV_CER_BY_NAME, PRIV_DEF_ATTR_CHANGED,
-    PRIV_DEF_CONNECTED, PRIV_DEF_CTOR, PRIV_DEF_DISCONNECTED, PRIV_DEF_NAME, PRIV_DEF_OBSERVED,
-    PRIV_DEF_PROTO, PRIV_DEF_STACK, get_map, get_or_create_window_registry,
+    PRIV_DEF_CONNECTED, PRIV_DEF_CTOR, PRIV_DEF_DISCONNECTED, PRIV_DEF_MOVED, PRIV_DEF_NAME,
+    PRIV_DEF_OBSERVED, PRIV_DEF_PROTO, PRIV_DEF_STACK, get_map, get_or_create_window_registry,
 };
 use crate::dom::NodeId;
 use crate::dom::node::QualName;
@@ -14,8 +14,9 @@ use crate::js_runtime::webidl::builder::{
     get_private, get_prop, set_private, throw_dom_exception, throw_type_error, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, is_in_active_document, list_attrs, with_dom, with_dom_mut,
+    HTML_NS, attrs_of, collect_custom_elements, is_in_active_document, with_dom, with_dom_mut,
 };
+use crate::js_runtime::webidl::dom::markup::Language;
 use crate::js_runtime::webidl::dom::wrapper::{
     DomNodeState, cache_wrapper, try_node_id, wrap_node,
 };
@@ -118,20 +119,9 @@ pub(super) fn upgrade_element_with_def(
 
     // Fire initial `attributeChangedCallback` for any existing observed attributes.
     if get_private(scope, def, PRIV_DEF_ATTR_CHANGED).is_some_and(|v| v.is_function()) {
-        let attrs = with_dom(scope, |dom| list_attrs(dom, node_id)).unwrap_or_default();
-        for (aname, _ns, aval) in attrs {
-            if observed_includes(scope, def, &aname)
-                && let (Some(nk), Some(nv)) = (v8_str(scope, &aname), v8_str(scope, &aval))
-            {
-                let null_v: v8::Local<v8::Value> = v8::null(scope).into();
-                call_lifecycle_fn(
-                    scope,
-                    el,
-                    def,
-                    PRIV_DEF_ATTR_CHANGED,
-                    &[nk.into(), null_v, nv.into()],
-                );
-            }
+        let attrs = with_dom(scope, |dom| attrs_of(dom, node_id).to_vec()).unwrap_or_default();
+        for attr in attrs {
+            notify_attr_changed(scope, el, &attr.name, None, Some(&attr.value));
         }
     }
 
@@ -321,12 +311,34 @@ pub fn notify_disconnected(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) 
     }
 }
 
+/// Tell the custom elements at and below `root` that `moveBefore()` moved them.
+pub(crate) fn notify_moved(scope: &mut v8::PinScope, root: u32) {
+    let elements = with_dom(scope, |dom| collect_custom_elements(dom, root));
+    for id in elements.unwrap_or_default() {
+        let Some(el) = wrap_node(scope, id) else {
+            continue;
+        };
+        let def = get_private(scope, el, PRIV_CE_DEF)
+            .and_then(|def| v8::Local::<v8::Object>::try_from(def).ok())
+            .filter(|def| {
+                get_private(scope, *def, PRIV_DEF_MOVED).is_some_and(|f| f.is_function())
+            });
+        match def {
+            Some(def) => call_lifecycle_fn(scope, el, def, PRIV_DEF_MOVED, &[]),
+            None => {
+                notify_disconnected(scope, el);
+                notify_connected(scope, el);
+            }
+        }
+    }
+}
+
 /// Fire `attributeChangedCallback(name, oldVal, newVal)` on an upgraded custom
 /// element when `name` is in its `observedAttributes`.
 pub fn notify_attr_changed(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
-    name: &str,
+    name: &QualName,
     old_val: Option<&str>,
     new_val: Option<&str>,
 ) {
@@ -338,24 +350,30 @@ pub fn notify_attr_changed(
     else {
         return;
     };
-    if !observed_includes(scope, def, name) {
+    if !observed_includes(scope, def, &name.local) {
         return;
     }
-    let Some(nk) = v8_str(scope, name) else {
-        return;
-    };
-    let ov: v8::Local<v8::Value> = old_val
-        .and_then(|s| v8_str(scope, s))
-        .map(Into::into)
-        .unwrap_or_else(|| v8::null(scope).into());
-    let nv: v8::Local<v8::Value> = new_val
-        .and_then(|s| v8_str(scope, s))
-        .map(Into::into)
-        .unwrap_or_else(|| v8::null(scope).into());
-    call_lifecycle_fn(scope, el, def, PRIV_DEF_ATTR_CHANGED, &[nk.into(), ov, nv]);
+    let args = [Some(&*name.local), old_val, new_val, name.ns.as_deref()].map(|text| {
+        let text = text.and_then(|text| v8_str(scope, text));
+        text.map_or_else(|| v8::null(scope).into(), v8::Local::<v8::Value>::from)
+    });
+    call_lifecycle_fn(scope, el, def, PRIV_DEF_ATTR_CHANGED, &args);
 }
 
-/// Upgrade matching descendants under `root_id` in tree order using `reg`.
+/// Upgrade the custom elements in the trees `roots` that the page defines.
+pub(crate) fn upgrade_all(scope: &mut v8::PinScope, roots: &[u32]) {
+    for &root in roots {
+        let elements = with_dom(scope, |dom| collect_custom_elements(dom, root));
+        for id in elements.unwrap_or_default() {
+            if let Some(element) = wrap_node(scope, id) {
+                upgrade_element(scope, element);
+            }
+        }
+    }
+}
+
+/// Upgrade matching descendants under `root_id` in tree order using `reg`. The
+/// content of a template and other documents have no custom elements.
 pub(super) fn upgrade_subtree(
     scope: &mut v8::PinScope,
     reg: v8::Local<v8::Object>,
@@ -365,29 +383,19 @@ pub(super) fn upgrade_subtree(
     let Some(by_name) = get_map(scope, reg, PRIV_CER_BY_NAME) else {
         return;
     };
-    if by_name.size() == 0 {
+    if by_name.size() == 0 || !Language::of(scope, root_id).scripting {
         return;
     }
     let candidates: Vec<(u32, String)> = with_dom(scope, |dom| {
-        let mut out = Vec::new();
-        let mut stack = vec![NodeId::from_raw(root_id)];
-        let mut visited = 0usize;
-        while let Some(nid) = stack.pop() {
-            visited += 1;
-            if visited > 100_000 {
-                break;
-            }
-            if let Some(el) = dom.get(nid).and_then(|n| n.as_element()) {
-                let tag = el.name.local.to_ascii_lowercase();
-                if tag.contains('-') && only_tag.is_none_or(|t| t == tag) {
-                    out.push((nid.to_raw(), tag));
-                }
-            }
-            for kid in dom.children(nid).into_iter().rev() {
-                stack.push(kid);
-            }
-        }
-        out
+        dom.shadow_including(NodeId::from_raw(root_id))
+            .filter_map(|node| {
+                let name = &node.as_element()?.name;
+                let is_wanted = name.is_html()
+                    && name.local.contains('-')
+                    && only_tag.is_none_or(|tag| tag == name.local);
+                is_wanted.then(|| (node.id.to_raw(), name.local.clone()))
+            })
+            .collect()
     })
     .unwrap_or_default();
 

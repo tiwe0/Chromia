@@ -7,7 +7,7 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::extract_entries;
-use crate::js_runtime::webidl::builder::{get_prop, throw_type_error, to_rust_string};
+use crate::js_runtime::webidl::builder::{collect_iterable, throw_type_error, to_rust_string};
 
 /// Shared Rust state attached to every native `URLSearchParams` instance.
 pub struct UrlSearchParamsState {
@@ -81,47 +81,6 @@ pub fn serialize_urlencoded(entries: &[(String, String)]) -> String {
         ser.append_pair(k, v);
     }
     ser.finish()
-}
-
-/// Consume a JS iterable into a `Vec<v8::Local<v8::Value>>`, returning `None`
-/// if a JS exception was thrown during iteration.
-fn collect_iterable<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    obj: v8::Local<'s, v8::Object>,
-    iter_fn: v8::Local<'s, v8::Function>,
-) -> Option<Vec<v8::Local<'s, v8::Value>>> {
-    let iter_val = iter_fn.call(scope, obj.into(), &[])?;
-    let Ok(iter_obj) = v8::Local::<v8::Object>::try_from(iter_val) else {
-        throw_type_error(
-            scope,
-            "Result of the Symbol.iterator method is not an object",
-        );
-        return None;
-    };
-    let next_val = get_prop(scope, iter_obj, "next")?;
-    let Ok(next_fn) = v8::Local::<v8::Function>::try_from(next_val) else {
-        throw_type_error(scope, "Iterator next property is not callable");
-        return None;
-    };
-
-    let mut out = Vec::new();
-    loop {
-        let step_val = next_fn.call(scope, iter_obj.into(), &[])?;
-        let Ok(step_obj) = v8::Local::<v8::Object>::try_from(step_val) else {
-            throw_type_error(scope, "Iterator result is not an object");
-            return None;
-        };
-        let done = get_prop(scope, step_obj, "done")
-            .map(|v| v.boolean_value(scope))
-            .unwrap_or(false);
-        if done {
-            break;
-        }
-        let value =
-            get_prop(scope, step_obj, "value").unwrap_or_else(|| v8::undefined(scope).into());
-        out.push(value);
-    }
-    Some(out)
 }
 
 /// Parse the optional `init` argument of `new URLSearchParams(init?)`.

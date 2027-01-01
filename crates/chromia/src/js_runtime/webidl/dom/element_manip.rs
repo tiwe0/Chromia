@@ -1,44 +1,24 @@
-//! Native V8 HTML manipulation (`innerHTML`, `outerHTML`, `insertAdjacent*`)
-//! and CSS selector / descendant element query methods for `Element`
+//! Native V8 `insertAdjacentElement`, `insertAdjacentText` and CSS selector /
+//! descendant element query methods for `Element`
 //! (`querySelector*`, `matches`, `webkitMatchesSelector`, `closest`,
 //! `getElementsByTagName*`, `getElementsByClassName`).
 
 use deno_core::v8;
 
 use super::arena_ops::{
-    HTML_NS, SVG_NS, collect_custom_elements, element_matches_selector, is_in_active_document,
-    is_svg_tag, mark_children_and_maybe_style_dirty, parse_html_fragment_nodes,
-    query_selector_in_root, replace_children_with_html, subtree_contains_tag, with_dom,
-    with_dom_mut,
+    element_matches_selector, elements_below, query_selector_in_root, with_dom, with_dom_mut,
 };
-use super::custom_elements;
-use super::document::iframe_doc::{
-    in_xml_document, notify_iframe_tree_inserted, on_detached_from_doc, root_document_id,
-};
-use super::iframe_realm;
-use super::node_mutations::{insert_node_before, notify_subtree_disconnected};
-use super::wrapper::{emit_child_list_mo, try_node_id, wrap_node};
+use super::document::iframe_doc::in_xml_document;
+use super::node_mutations::{Place, insert};
+use super::placement::Call;
+use super::wrapper::{try_node_id, wrap_node};
 use crate::css_selectors::{matches_any, parse_selector_list};
 use crate::dom::element::{DomElement, ScopeMode};
-use crate::dom::node::NodeData;
+use crate::dom::node::ElementData;
 use crate::dom::{Dom, NodeId};
-use crate::js_runtime::webidl::builder::{
-    throw_dom_exception, throw_type_error, to_rust_string, v8_str,
-};
+use crate::js_runtime::webidl::builder::{throw_dom_exception, throw_type_error, to_rust_string};
 use crate::js_runtime::webidl::collections::{new_html_collection, new_node_list};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-
-const MAX_WALK: usize = 200_000;
-
-fn legacy_null_to_empty_string(
-    scope: &mut v8::PinScope,
-    val: v8::Local<v8::Value>,
-) -> Option<String> {
-    if val.is_null() {
-        return Some(String::new());
-    }
-    to_rust_string(scope, val)
-}
 
 pub(super) fn wrap_ids_values<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -49,170 +29,23 @@ pub(super) fn wrap_ids_values<'s>(
         .collect()
 }
 
-/// Fire post-HTML-parsing hooks (custom element `connectedCallback` + iframe
-/// registration, WITHOUT executing `<script>` tags per HTML §13.3).
-fn notify_html_inserted(scope: &mut v8::PinScope, inserted_ids: &[u32]) {
-    for &id in inserted_ids {
-        let info = with_dom(scope, |dom| {
-            if !is_in_active_document(dom, id) {
-                return None;
-            }
-            let ces = collect_custom_elements(dom, id);
-            let has_iframe = subtree_contains_tag(dom, id, "iframe");
-            Some((ces, has_iframe))
-        })
-        .flatten();
-        let Some((ces, has_iframe)) = info else {
-            continue;
-        };
-        for ce_id in ces {
-            if let Some(el) = wrap_node(scope, ce_id) {
-                custom_elements::lifecycle::notify_connected(scope, el);
-            }
-        }
-        if has_iframe && let Some(obj) = wrap_node(scope, id) {
-            iframe_realm::register_appended_iframes(scope, obj);
-        }
-    }
-    notify_iframe_tree_inserted(scope, inserted_ids);
-}
-
 // ============================================================================
-// innerHTML / outerHTML / insertAdjacent*
+// insertAdjacentElement / insertAdjacentText
 // ============================================================================
-
-pub(super) fn el_get_inner_html<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let Some(node_id) = try_node_id(scope, args.this().into()) else {
-        return;
-    };
-    let is_xml = in_xml_document(scope, node_id);
-    let id = NodeId::from_raw(node_id);
-    let markup = with_dom(scope, |dom| match is_xml {
-        true => dom.serialize_inner_xml(id),
-        false => dom.serialize_inner_html(id),
-    });
-    if let Some(s) = markup.and_then(|m| v8_str(scope, &m)) {
-        rv.set(s.into());
-    }
-}
-
-pub(super) fn el_set_inner_html<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Some(html) = legacy_null_to_empty_string(scope, args.get(0)) else {
-        return;
-    };
-    let Some(nid) = try_node_id(scope, args.this().into()) else {
-        return;
-    };
-    let (was_connected, prev_doc) = with_dom(scope, |dom| {
-        (is_in_active_document(dom, nid), root_document_id(dom, nid))
-    })
-    .unwrap_or((false, None));
-    let (old_kids, new_kids) =
-        with_dom_mut(scope, |dom| replace_children_with_html(dom, nid, &html)).unwrap_or_default();
-    for &old in &old_kids {
-        on_detached_from_doc(scope, old, prev_doc);
-    }
-    mark_children_and_maybe_style_dirty(scope, &[nid], &old_kids, &new_kids);
-    for &old in &old_kids {
-        notify_subtree_disconnected(scope, old, was_connected);
-    }
-    emit_child_list_mo(scope, nid, &new_kids, &old_kids, None, None);
-    notify_html_inserted(scope, &new_kids);
-}
-
-pub(super) fn el_get_outer_html<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let Some(node_id) = try_node_id(scope, args.this().into()) else {
-        return;
-    };
-    let is_xml = in_xml_document(scope, node_id);
-    let id = NodeId::from_raw(node_id);
-    let markup = with_dom(scope, |dom| match is_xml {
-        true => dom.serialize_xml(id),
-        false => dom.serialize_html(id),
-    });
-    if let Some(s) = markup.and_then(|m| v8_str(scope, &m)) {
-        rv.set(s.into());
-    }
-}
-
-pub(super) fn el_set_outer_html<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Some(html) = legacy_null_to_empty_string(scope, args.get(0)) else {
-        return;
-    };
-    let Some(nid) = try_node_id(scope, args.this().into()) else {
-        return;
-    };
-    let info = with_dom(scope, |dom| {
-        let node = dom.get(NodeId::from_raw(nid))?;
-        let pid = node.parent?.to_raw();
-        let parent_is_doc = matches!(
-            dom.get(NodeId::from_raw(pid)).map(|n| &n.data),
-            Some(NodeData::Document)
-        );
-        Some((
-            pid,
-            parent_is_doc,
-            node.prev_sibling.map(NodeId::to_raw),
-            node.next_sibling.map(NodeId::to_raw),
-            is_in_active_document(dom, nid),
-            root_document_id(dom, nid),
-        ))
-    })
-    .flatten();
-    let Some((parent_id, parent_is_doc, prev_sib, next_sib, was_connected, prev_doc)) = info else {
-        return;
-    };
-    if parent_is_doc {
-        throw_dom_exception(
-            scope,
-            "Failed to set the 'outerHTML' property on 'Element': This element's parent is of type '#document', which is not an element node.",
-            "NoModificationAllowedError",
-        );
-        return;
-    }
-    let new_kids = with_dom_mut(scope, |dom| {
-        let parsed = parse_html_fragment_nodes(dom, &html);
-        let pid = NodeId::from_raw(parent_id);
-        let tid = NodeId::from_raw(nid);
-        for &cid in &parsed {
-            dom.insert_before(pid, NodeId::from_raw(cid), tid);
-        }
-        dom.detach(tid);
-        parsed
-    })
-    .unwrap_or_default();
-    on_detached_from_doc(scope, nid, prev_doc);
-    mark_children_and_maybe_style_dirty(scope, &[parent_id], &[nid], &new_kids);
-    notify_subtree_disconnected(scope, nid, was_connected);
-    emit_child_list_mo(scope, parent_id, &new_kids, &[nid], prev_sib, next_sib);
-    notify_html_inserted(scope, &new_kids);
-}
 
 #[derive(Clone, Copy)]
-enum AdjacentPos {
+pub(super) enum AdjacentPos {
     BeforeBegin,
     AfterBegin,
     BeforeEnd,
     AfterEnd,
 }
 
-fn parse_adjacent_pos(scope: &mut v8::PinScope, pos: &str, method: &str) -> Option<AdjacentPos> {
+pub(super) fn parse_adjacent_pos(
+    scope: &mut v8::PinScope,
+    pos: &str,
+    method: &str,
+) -> Option<AdjacentPos> {
     match pos.to_ascii_lowercase().as_str() {
         "beforebegin" => Some(AdjacentPos::BeforeBegin),
         "afterbegin" => Some(AdjacentPos::AfterBegin),
@@ -231,143 +64,40 @@ fn parse_adjacent_pos(scope: &mut v8::PinScope, pos: &str, method: &str) -> Opti
     }
 }
 
-pub(super) fn el_insert_adjacent_html<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    if args.length() < 2 {
-        throw_type_error(
-            scope,
-            "Failed to execute 'insertAdjacentHTML' on 'Element': 2 arguments required.",
-        );
-        return;
+impl AdjacentPos {
+    /// This place at the element `id`. There is none next to an element without
+    /// a parent.
+    pub(super) fn place(self, dom: &Dom, id: u32) -> Option<Place> {
+        let node = dom.get(NodeId::from_raw(id))?;
+        match self {
+            Self::BeforeBegin => Some(Place {
+                next: Some(id),
+                ..Place::of(dom, id)?
+            }),
+            Self::AfterBegin => {
+                let first = node.first_child.map(NodeId::to_raw);
+                Some(Place::before(dom, id, first))
+            }
+            Self::BeforeEnd => Some(Place::before(dom, id, None)),
+            Self::AfterEnd => Some(Place {
+                previous: Some(id),
+                ..Place::of(dom, id)?
+            }),
+        }
     }
-    let Some(pos_str) = to_rust_string(scope, args.get(0)) else {
-        return;
-    };
-    let Some(html) = to_rust_string(scope, args.get(1)) else {
-        return;
-    };
-    let Some(pos) = parse_adjacent_pos(scope, &pos_str, "insertAdjacentHTML") else {
-        return;
-    };
-    let Some(nid) = try_node_id(scope, args.this().into()) else {
-        return;
-    };
-
-    let target_info = match pos {
-        AdjacentPos::BeforeBegin | AdjacentPos::AfterEnd => {
-            let info = with_dom(scope, |dom| {
-                let node = dom.get(NodeId::from_raw(nid))?;
-                let pid = node.parent?.to_raw();
-                let is_doc = matches!(
-                    dom.get(NodeId::from_raw(pid)).map(|n| &n.data),
-                    Some(NodeData::Document)
-                );
-                let (prev, next) = match pos {
-                    AdjacentPos::BeforeBegin => (node.prev_sibling.map(NodeId::to_raw), Some(nid)),
-                    _ => (Some(nid), node.next_sibling.map(NodeId::to_raw)),
-                };
-                Some((pid, is_doc, prev, next))
-            })
-            .flatten();
-            let Some((pid, is_doc, prev, next)) = info else {
-                throw_dom_exception(
-                    scope,
-                    "Failed to execute 'insertAdjacentHTML' on 'Element': The element has no parent.",
-                    "NoModificationAllowedError",
-                );
-                return;
-            };
-            if is_doc {
-                throw_dom_exception(
-                    scope,
-                    "Failed to execute 'insertAdjacentHTML' on 'Element': The element's parent is a Document.",
-                    "NoModificationAllowedError",
-                );
-                return;
-            }
-            (pid, prev, next)
-        }
-        AdjacentPos::AfterBegin => {
-            let first = with_dom(scope, |dom| {
-                dom.get(NodeId::from_raw(nid))
-                    .and_then(|n| n.first_child)
-                    .map(NodeId::to_raw)
-            })
-            .flatten();
-            (nid, None, first)
-        }
-        AdjacentPos::BeforeEnd => {
-            let last = with_dom(scope, |dom| {
-                dom.get(NodeId::from_raw(nid))
-                    .and_then(|n| n.last_child)
-                    .map(NodeId::to_raw)
-            })
-            .flatten();
-            (nid, last, None)
-        }
-    };
-
-    let (target_id, prev_sib, next_sib) = target_info;
-    let new_kids = with_dom_mut(scope, |dom| {
-        let parsed = parse_html_fragment_nodes(dom, &html);
-        let pid = NodeId::from_raw(target_id);
-        for &cid in &parsed {
-            match next_sib {
-                Some(ref_id) => {
-                    dom.insert_before(pid, NodeId::from_raw(cid), NodeId::from_raw(ref_id))
-                }
-                None => dom.append_child(pid, NodeId::from_raw(cid)),
-            }
-        }
-        parsed
-    })
-    .unwrap_or_default();
-    mark_children_and_maybe_style_dirty(scope, &[target_id], &[], &new_kids);
-    emit_child_list_mo(scope, target_id, &new_kids, &[], prev_sib, next_sib);
-    notify_html_inserted(scope, &new_kids);
 }
 
-fn insert_adjacent_node<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    this: v8::Local<'s, v8::Object>,
-    nid: u32,
-    pos: AdjacentPos,
-    node_val: v8::Local<'s, v8::Value>,
-    method: &str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    match pos {
-        AdjacentPos::BeforeBegin => {
-            let pid = with_dom(scope, |dom| {
-                dom.get(NodeId::from_raw(nid))
-                    .and_then(|n| n.parent)
-                    .map(NodeId::to_raw)
-            })
-            .flatten()?;
-            insert_node_before(scope, pid, node_val, Some(this.into()), method)
-        }
-        AdjacentPos::AfterBegin => {
-            let first = with_dom(scope, |dom| {
-                dom.get(NodeId::from_raw(nid))
-                    .and_then(|n| n.first_child)
-                    .map(NodeId::to_raw)
-            })
-            .flatten();
-            let ref_val = first.and_then(|fid| wrap_node(scope, fid).map(Into::into));
-            insert_node_before(scope, nid, node_val, ref_val, method)
-        }
-        AdjacentPos::BeforeEnd => insert_node_before(scope, nid, node_val, None, method),
-        AdjacentPos::AfterEnd => {
-            let (pid, next) = with_dom(scope, |dom| {
-                let n = dom.get(NodeId::from_raw(nid))?;
-                Some((n.parent?.to_raw(), n.next_sibling.map(NodeId::to_raw)))
-            })
-            .flatten()?;
-            let ref_val = next.and_then(|rid| wrap_node(scope, rid).map(Into::into));
-            insert_node_before(scope, pid, node_val, ref_val, method)
-        }
+/// Insert `node` at `position` of the element `id`. Returns whether it is there.
+fn insert_adjacent(
+    scope: &mut v8::PinScope,
+    id: u32,
+    position: AdjacentPos,
+    node: u32,
+    call: Call,
+) -> bool {
+    match with_dom(scope, |dom| position.place(dom, id)).flatten() {
+        Some(place) => insert(scope, place.parent, node, place.next, call),
+        None => false,
     }
 }
 
@@ -376,35 +106,33 @@ pub(super) fn el_insert_adjacent_element<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if args.length() < 2 {
-        throw_type_error(
-            scope,
-            "Failed to execute 'insertAdjacentElement' on 'Element': 2 arguments required.",
-        );
-        return;
-    }
-    let Some(pos_str) = to_rust_string(scope, args.get(0)) else {
+    let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let elem_val = args.get(1);
-    if !WebIdlStore::is_instance(scope, elem_val, InterfaceId::Element) {
+    let call = Call::on(id, "insertAdjacentElement");
+    if !call.has_args(scope, &args, 2) {
+        return;
+    }
+    let Some(position) = to_rust_string(scope, args.get(0)) else {
+        return;
+    };
+    let element = args.get(1);
+    let node = try_node_id(scope, element)
+        .filter(|_| WebIdlStore::is_instance(scope, element, InterfaceId::Element));
+    let Some(node) = node else {
         throw_type_error(
             scope,
             "Failed to execute 'insertAdjacentElement' on 'Element': parameter 2 is not of type 'Element'.",
         );
         return;
-    }
-    let Some(pos) = parse_adjacent_pos(scope, &pos_str, "insertAdjacentElement") else {
+    };
+    let Some(position) = parse_adjacent_pos(scope, &position, "insertAdjacentElement") else {
         return;
     };
-    let this = args.this();
-    let Some(nid) = try_node_id(scope, this.into()) else {
+    if insert_adjacent(scope, id, position, node, call) {
+        rv.set(element);
+    } else {
         rv.set_null();
-        return;
-    };
-    match insert_adjacent_node(scope, this, nid, pos, elem_val, "insertAdjacentElement") {
-        Some(inserted) => rv.set(inserted),
-        None => rv.set_null(),
     }
 }
 
@@ -413,31 +141,24 @@ pub(super) fn el_insert_adjacent_text<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if args.length() < 2 {
-        throw_type_error(
-            scope,
-            "Failed to execute 'insertAdjacentText' on 'Element': 2 arguments required.",
-        );
+    let Some(id) = try_node_id(scope, args.this().into()) else {
+        return;
+    };
+    let call = Call::on(id, "insertAdjacentText");
+    if !call.has_args(scope, &args, 2) {
         return;
     }
-    let Some(pos_str) = to_rust_string(scope, args.get(0)) else {
+    let Some(position) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let Some(data) = to_rust_string(scope, args.get(1)) else {
+    let Some(text) = to_rust_string(scope, args.get(1)) else {
         return;
     };
-    let Some(pos) = parse_adjacent_pos(scope, &pos_str, "insertAdjacentText") else {
+    let Some(position) = parse_adjacent_pos(scope, &position, "insertAdjacentText") else {
         return;
     };
-    let this = args.this();
-    let Some(nid) = try_node_id(scope, this.into()) else {
-        return;
-    };
-    let Some(txt_id) = with_dom_mut(scope, |dom| dom.create_text(data).to_raw()) else {
-        return;
-    };
-    if let Some(txt_obj) = wrap_node(scope, txt_id) {
-        let _ = insert_adjacent_node(scope, this, nid, pos, txt_obj.into(), "insertAdjacentText");
+    if let Some(text) = with_dom_mut(scope, |dom| dom.create_text(text).to_raw()) {
+        insert_adjacent(scope, id, position, text, call);
     }
 }
 
@@ -477,10 +198,10 @@ pub(super) fn el_query_selector<'s>(
             Some(obj) => rv.set(obj.into()),
             None => rv.set_null(),
         },
-        Some(Err(e)) => throw_dom_exception(
+        Some(Err(_)) => throw_dom_exception(
             scope,
             &format!(
-                "Failed to execute 'querySelector' on 'Element': '{sel}' is not a valid selector ({e})."
+                "Failed to execute 'querySelector' on 'Element': '{sel}' is not a valid selector."
             ),
             "SyntaxError",
         ),
@@ -509,10 +230,10 @@ pub(super) fn el_query_selector_all<'s>(
                 rv.set(nl.into());
             }
         }
-        Some(Err(e)) => throw_dom_exception(
+        Some(Err(_)) => throw_dom_exception(
             scope,
             &format!(
-                "Failed to execute 'querySelectorAll' on 'Element': '{sel}' is not a valid selector ({e})."
+                "Failed to execute 'querySelectorAll' on 'Element': '{sel}' is not a valid selector."
             ),
             "SyntaxError",
         ),
@@ -538,11 +259,9 @@ pub(super) fn el_matches<'s>(
     };
     match with_dom(scope, |dom| element_matches_selector(dom, nid, &sel)) {
         Some(Ok(matched)) => rv.set_bool(matched),
-        Some(Err(e)) => throw_dom_exception(
+        Some(Err(_)) => throw_dom_exception(
             scope,
-            &format!(
-                "Failed to execute 'matches' on 'Element': '{sel}' is not a valid selector ({e})."
-            ),
+            &format!("Failed to execute 'matches' on 'Element': '{sel}' is not a valid selector."),
             "SyntaxError",
         ),
         None => rv.set_bool(false),
@@ -559,11 +278,11 @@ pub(super) fn el_closest<'s>(
     };
     let selectors = match parse_selector_list(&sel) {
         Ok(list) => list,
-        Err(e) => {
+        Err(_) => {
             throw_dom_exception(
                 scope,
                 &format!(
-                    "Failed to execute 'closest' on 'Element': '{sel}' is not a valid selector ({e:?})."
+                    "Failed to execute 'closest' on 'Element': '{sel}' is not a valid selector."
                 ),
                 "SyntaxError",
             );
@@ -595,41 +314,26 @@ pub(super) fn el_closest<'s>(
     }
 }
 
-fn walk_descendant_elements(
-    dom: &Dom,
-    root_id: u32,
-    mut predicate: impl FnMut(&crate::dom::node::ElementData) -> bool,
-) -> Vec<u32> {
-    let mut out = Vec::new();
-    let mut stack = Vec::new();
-    if let Some(root) = dom.get(NodeId::from_raw(root_id)) {
-        let mut child = root.last_child;
-        while let Some(cid) = child {
-            stack.push(cid);
-            child = dom.get(cid).and_then(|n| n.prev_sibling);
-        }
-    }
-    let mut visited = 0usize;
-    while let Some(nid) = stack.pop() {
-        visited += 1;
-        if visited > MAX_WALK {
-            break;
-        }
-        let Some(node) = dom.get(nid) else {
-            continue;
-        };
-        if let Some(el) = node.as_element()
-            && predicate(el)
-        {
-            out.push(nid.to_raw());
-        }
-        let mut child = node.last_child;
-        while let Some(cid) = child {
-            stack.push(cid);
-            child = dom.get(cid).and_then(|n| n.prev_sibling);
-        }
-    }
-    out
+/// The elements below `root` that `getElementsByTagName(tag)` finds.
+pub(super) fn elements_by_tag(scope: &v8::PinScope, root: u32, tag: &str) -> Vec<u32> {
+    let html_tag = match in_xml_document(scope, root) {
+        true => tag.to_string(),
+        false => tag.to_ascii_lowercase(),
+    };
+    let has_tag = |el: &ElementData| {
+        let tag = if el.name.is_html() { &html_tag } else { tag };
+        el.name.is_written(tag)
+    };
+    let elements = with_dom(scope, |dom| match tag {
+        "*" => elements_below(dom, root, |_| true),
+        _ => elements_below(dom, root, has_tag),
+    });
+    elements.unwrap_or_default()
+}
+
+/// Whether `getElementsByTagNameNS(ns, local)` finds `el`.
+pub(super) fn is_in_namespace(el: &ElementData, ns: Option<&str>, local: &str) -> bool {
+    (ns == Some("*") || el.name.namespace() == ns) && (local == "*" || el.name.local == local)
 }
 
 pub(super) fn el_get_elements_by_tag_name<'s>(
@@ -641,14 +345,7 @@ pub(super) fn el_get_elements_by_tag_name<'s>(
         return;
     };
     let ids = try_node_id(scope, args.this().into())
-        .and_then(|nid| {
-            with_dom(scope, |dom| {
-                let star = tag == "*";
-                walk_descendant_elements(dom, nid, |el| {
-                    star || el.name.local.eq_ignore_ascii_case(&tag)
-                })
-            })
-        })
+        .map(|id| elements_by_tag(scope, id, &tag))
         .unwrap_or_default();
     let items = wrap_ids_values(scope, &ids);
     if let Some(col) = new_html_collection(scope, &items) {
@@ -682,20 +379,8 @@ pub(super) fn el_get_elements_by_tag_name_ns<'s>(
     };
     let ids = try_node_id(scope, args.this().into())
         .and_then(|nid| {
-            with_dom(scope, |dom| {
-                let ns_star = ns.as_deref() == Some("*");
-                let local_star = local == "*";
-                walk_descendant_elements(dom, nid, |el| {
-                    let eff_ns = match el.name.ns.as_deref() {
-                        Some(uri) => Some(uri),
-                        None if is_svg_tag(&el.name.local.to_ascii_lowercase()) => Some(SVG_NS),
-                        None => Some(HTML_NS),
-                    };
-                    let ns_ok = ns_star || eff_ns == ns.as_deref();
-                    let local_ok = local_star || el.name.local == local;
-                    ns_ok && local_ok
-                })
-            })
+            let is_wanted = |el: &ElementData| is_in_namespace(el, ns.as_deref(), &local);
+            with_dom(scope, |dom| elements_below(dom, nid, is_wanted))
         })
         .unwrap_or_default();
     let items = wrap_ids_values(scope, &ids);
@@ -722,13 +407,8 @@ pub(super) fn el_get_elements_by_class_name<'s>(
         try_node_id(scope, args.this().into())
             .and_then(|nid| {
                 with_dom(scope, |dom| {
-                    walk_descendant_elements(dom, nid, |el| {
-                        let Some(cls) = el
-                            .attrs
-                            .iter()
-                            .find(|a| a.name.local.eq_ignore_ascii_case("class"))
-                            .map(|a| a.value.as_str())
-                        else {
+                    elements_below(dom, nid, |el| {
+                        let Some(cls) = el.attribute("class") else {
                             return false;
                         };
                         needed.iter().all(|req| {

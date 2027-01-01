@@ -8,7 +8,7 @@
 
 use deno_core::v8;
 
-use super::arena_ops::{get_attr, has_attr, list_attrs, with_dom};
+use super::arena_ops::{attrs_of, get_attr, has_attr, with_dom};
 use super::element_attrs::{remove_attribute_internal, set_attribute_internal};
 use super::wrapper::try_node_id;
 use crate::js_runtime::webidl::builder::{
@@ -248,15 +248,9 @@ fn ds_named_enumerator<'s>(
     let keys: Vec<String> = ds_node_id(scope, args.holder())
         .and_then(|nid| {
             with_dom(scope, |dom| {
-                list_attrs(dom, nid)
-                    .into_iter()
-                    .filter_map(|(n, ns, _)| {
-                        if ns.is_some() {
-                            None
-                        } else {
-                            data_attr_to_prop(&n)
-                        }
-                    })
+                let plain = attrs_of(dom, nid).iter().filter(|a| a.name.ns.is_none());
+                plain
+                    .filter_map(|a| data_attr_to_prop(&a.name.local))
                     .collect()
             })
         })

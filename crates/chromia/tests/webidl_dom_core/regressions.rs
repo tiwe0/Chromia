@@ -76,10 +76,13 @@ async fn round1_detached_doc_rewrap_preinsert_viable_sibling_and_attr_node_ops()
                 doctypeParent: catchName(() => document.doctype.appendChild(div)),
                 insertMainDoc: catchName(() => root.appendChild(document)),
                 insertDetachedDoc: catchName(() => root.appendChild(new Document())),
-                insertShadowRoot: catchName(() => root.appendChild(sr)),
                 replaceWithDoc: catchName(() => root.replaceChild(document, existing)),
-                replaceWithSr: catchName(() => root.replaceChild(sr, existing)),
             };
+            // A shadow root gives its children away like any other fragment.
+            sr.append('s', document.createElement('b'));
+            const taker = document.createElement('div');
+            taker.appendChild(sr);
+            const shadowRootIsFragment = taker.innerHTML === 's<b></b>' && !sr.firstChild;
 
             // P1-4b: Moving connected custom element to detached container fires disconnectedCallback
             const ceLog = [];
@@ -149,6 +152,7 @@ async fn round1_detached_doc_rewrap_preinsert_viable_sibling_and_attr_node_ops()
             return JSON.stringify({
                 detachedRewrapOk,
                 docCloneOk,
+                shadowRootIsFragment,
                 preInsertErrs,
                 ceLog,
                 afterOrder,
@@ -162,6 +166,7 @@ async fn round1_detached_doc_rewrap_preinsert_viable_sibling_and_attr_node_ops()
 
     assert_eq!(v["detachedRewrapOk"], true);
     assert_eq!(v["docCloneOk"], true);
+    assert_eq!(v["shadowRootIsFragment"], true);
     for (k, err) in v["preInsertErrs"].as_object().unwrap() {
         assert_eq!(err, "HierarchyRequestError", "pre-insert check {k} failed");
     }

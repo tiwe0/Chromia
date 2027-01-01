@@ -6,6 +6,11 @@ pub trait Element: Sized + Clone {
     /// The element's local name (e.g., `"div"`, `"span"`).
     fn local_name(&self) -> &str;
 
+    /// Whether a type selector with `name` means this element.
+    fn is_named(&self, name: &str) -> bool {
+        self.local_name().eq_ignore_ascii_case(name)
+    }
+
     /// The element's namespace URI, if any.
     fn namespace(&self) -> Option<&str> {
         None

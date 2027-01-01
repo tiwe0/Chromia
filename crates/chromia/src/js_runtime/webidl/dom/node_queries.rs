@@ -3,10 +3,9 @@
 //! `isEqualNode`, `normalize`, `lookupPrefix`, `lookupNamespaceURI`,
 //! `isDefaultNamespace`).
 
-use super::arena_ops::{
-    HTML_NS, SVG_NS, is_ancestor_or_self, mark_layout_dirty, with_dom, with_dom_mut,
-};
+use super::arena_ops::{is_ancestor_or_self, mark_layout_dirty, with_dom, with_dom_mut};
 use super::attr::{clone_attr_state, is_attr, read_attr_value};
+use super::placement::Call;
 use super::wrapper::{try_node_id, wrap_node};
 use crate::dom::node::NodeData;
 use crate::dom::{Dom, NodeId};
@@ -325,17 +324,13 @@ pub(super) fn node_is_equal_node<'s>(
             rv.set_bool(false);
             return;
         };
-        let (ns_a, local_a) = {
-            let st = rc_a.borrow();
-            (st.namespace.clone(), st.local_name.clone())
-        };
-        let (ns_b, local_b) = {
-            let st = rc_b.borrow();
-            (st.namespace.clone(), st.local_name.clone())
+        let same_name = {
+            let (a, b) = (rc_a.borrow(), rc_b.borrow());
+            a.name.is(b.name.ns.as_deref(), &b.name.local)
         };
         let val_a = read_attr_value(scope, this.into()).unwrap_or_default();
         let val_b = read_attr_value(scope, other).unwrap_or_default();
-        rv.set_bool(ns_a == ns_b && local_a == local_b && val_a == val_b);
+        rv.set_bool(same_name && val_a == val_b);
         return;
     }
     let (Some(a), Some(b)) = (try_node_id(scope, this.into()), try_node_id(scope, other)) else {
@@ -394,73 +389,69 @@ pub(super) fn node_normalize<'s>(
     mark_layout_dirty(scope);
 }
 
-fn element_ns_of(dom: &Dom, id: u32) -> Option<&'static str> {
-    let node = dom.get(NodeId::from_raw(id))?;
-    match &node.data {
-        NodeData::Element(el) => {
-            if el.name.ns.as_deref() == Some(SVG_NS) {
-                Some(SVG_NS)
-            } else {
-                Some(HTML_NS)
-            }
-        }
-        NodeData::Document => Some(HTML_NS),
-        _ => None,
+/// The argument of a method that looks for a namespace. `None` if reading it
+/// threw, `Some(None)` if it is null or empty.
+fn nullable_arg(
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+    call: Call,
+) -> Option<Option<String>> {
+    if !call.has_args(scope, args, 1) {
+        return None;
+    }
+    if args.get(0).is_null_or_undefined() {
+        return Some(None);
+    }
+    Some(to_rust_string(scope, args.get(0)).filter(|text| !text.is_empty()))
+}
+
+/// The namespace that names with `prefix` have at the node `this`.
+fn namespace_at(
+    scope: &v8::PinScope,
+    this: v8::Local<v8::Object>,
+    prefix: Option<&str>,
+) -> Option<String> {
+    let id = NodeId::from_raw(try_node_id(scope, this.into())?);
+    with_dom(scope, |dom| {
+        dom.namespace_of_prefix(id, prefix).map(str::to_string)
+    })?
+}
+
+/// Set `rv` to `text` or null.
+fn set_nullable(scope: &mut v8::PinScope, mut rv: v8::ReturnValue, text: Option<String>) {
+    match text.and_then(|text| v8_str(scope, &text)) {
+        Some(text) => rv.set(text.into()),
+        None => rv.set_null(),
     }
 }
 
 pub(super) fn node_lookup_namespace_uri<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
+    rv: v8::ReturnValue,
 ) {
-    if args.length() < 1 {
-        throw_type_error(
-            scope,
-            "Failed to execute 'lookupNamespaceURI' on 'Node': 1 argument required, but only 0 present.",
-        );
-        return;
-    }
-    let prefix = if args.get(0).is_null_or_undefined() {
-        None
-    } else {
-        let Some(s) = to_rust_string(scope, args.get(0)) else {
-            return;
-        };
-        if s.is_empty() { None } else { Some(s) }
-    };
-    if prefix.is_some() {
-        rv.set_null();
-        return;
-    }
-    let Some(id) = try_node_id(scope, args.this().into()) else {
-        rv.set_null();
-        return;
-    };
-    let ns = with_dom(scope, |dom| element_ns_of(dom, id)).flatten();
-    match ns {
-        Some(uri) => {
-            if let Some(s) = v8_str(scope, uri) {
-                rv.set(s.into());
-            }
-        }
-        None => rv.set_null(),
+    if let Some(prefix) = nullable_arg(scope, &args, Call::node("lookupNamespaceURI")) {
+        let ns = namespace_at(scope, args.this(), prefix.as_deref());
+        set_nullable(scope, rv, ns);
     }
 }
 
 pub(super) fn node_lookup_prefix<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
+    rv: v8::ReturnValue,
 ) {
-    if args.length() < 1 {
-        throw_type_error(
-            scope,
-            "Failed to execute 'lookupPrefix' on 'Node': 1 argument required, but only 0 present.",
-        );
+    let Some(ns) = nullable_arg(scope, &args, Call::node("lookupPrefix")) else {
         return;
-    }
-    rv.set_null();
+    };
+    let id = try_node_id(scope, args.this().into());
+    let prefix = ns.zip(id).and_then(|(ns, id)| {
+        with_dom(scope, |dom| {
+            let prefix = dom.prefix_of_namespace(NodeId::from_raw(id), &ns);
+            prefix.map(str::to_string)
+        })?
+    });
+    set_nullable(scope, rv, prefix);
 }
 
 pub(super) fn node_is_default_namespace<'s>(
@@ -468,23 +459,7 @@ pub(super) fn node_is_default_namespace<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    if args.length() < 1 {
-        throw_type_error(
-            scope,
-            "Failed to execute 'isDefaultNamespace' on 'Node': 1 argument required, but only 0 present.",
-        );
-        return;
+    if let Some(ns) = nullable_arg(scope, &args, Call::node("isDefaultNamespace")) {
+        rv.set_bool(ns == namespace_at(scope, args.this(), None));
     }
-    let target = if args.get(0).is_null_or_undefined() {
-        None
-    } else {
-        let Some(s) = to_rust_string(scope, args.get(0)) else {
-            return;
-        };
-        if s.is_empty() { None } else { Some(s) }
-    };
-    let ns = try_node_id(scope, args.this().into())
-        .and_then(|id| with_dom(scope, |dom| element_ns_of(dom, id)))
-        .flatten();
-    rv.set_bool(target.as_deref() == ns);
 }

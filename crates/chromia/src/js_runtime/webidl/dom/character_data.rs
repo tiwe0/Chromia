@@ -8,10 +8,9 @@
 
 use super::arena_ops::{mark_node_style_and_maybe_style_epoch_dirty, with_dom, with_dom_mut};
 use super::node::{legacy_null_to_empty_string, set_char_data_in_place};
-use super::node_mutations::{
-    child_node_after, child_node_before, child_node_remove, child_node_replace_with,
-    insert_node_before,
-};
+use super::node_mutations::{Place, insert};
+use super::parent_child;
+use super::placement::Call;
 use super::wrapper::{DomNodeState, cache_wrapper, try_node_id, wrap_node};
 use crate::dom::NodeId;
 use crate::dom::node::NodeData;
@@ -344,49 +343,6 @@ fn cd_replace_data<'s>(
     set_char_data_in_place(scope, this, id, updated);
 }
 
-fn cd_before<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let this = args.this();
-    if let Some(id) = try_node_id(scope, this.into()) {
-        child_node_before(scope, this, id, &args);
-    }
-}
-
-fn cd_after<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    if let Some(id) = try_node_id(scope, args.this().into()) {
-        child_node_after(scope, id, &args);
-    }
-}
-
-fn cd_replace_with<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let this = args.this();
-    if let Some(id) = try_node_id(scope, this.into()) {
-        child_node_replace_with(scope, this, id, &args);
-    }
-}
-
-fn cd_remove<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let this = args.this();
-    if let Some(id) = try_node_id(scope, this.into()) {
-        child_node_remove(scope, this, id);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Text (`new Text(data = "")`, `wholeText`, `assignedSlot`, `splitText`)
 // ---------------------------------------------------------------------------
@@ -501,16 +457,12 @@ fn text_split_text<'s>(
         return;
     };
 
-    let parent_and_next = with_dom(scope, |dom| {
-        let n = dom.get(NodeId::from_raw(id))?;
-        Some((n.parent?.to_raw(), n.next_sibling.map(NodeId::to_raw)))
-    })
-    .flatten();
-    if let Some((parent_id, next_sib)) = parent_and_next {
-        let ref_val = next_sib.and_then(|nid| wrap_node(scope, nid).map(Into::into));
-        let _ = insert_node_before(scope, parent_id, new_obj.into(), ref_val, "splitText");
-    } else {
-        mark_node_style_and_maybe_style_epoch_dirty(scope, id);
+    match with_dom(scope, |dom| Place::of(dom, id)).flatten() {
+        Some(place) => {
+            let call = Call::on(id, "splitText");
+            insert(scope, place.parent, new_id, place.next, call);
+        }
+        None => mark_node_style_and_maybe_style_epoch_dirty(scope, id),
     }
     rv.set(new_obj.into());
 }
@@ -556,10 +508,10 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .method("insertData", cd_insert_data, 2)
         .method("deleteData", cd_delete_data, 2)
         .method("replaceData", cd_replace_data, 3)
-        .method("before", cd_before, 0)
-        .method("after", cd_after, 0)
-        .method("replaceWith", cd_replace_with, 0)
-        .method("remove", cd_remove, 0)
+        .method("before", parent_child::before, 0)
+        .method("after", parent_child::after, 0)
+        .method("replaceWith", parent_child::replace_with, 0)
+        .method("remove", parent_child::remove, 0)
         .finish();
 
     InterfaceBuilder::new(scope, InterfaceId::Text, text_ctor, 0)

@@ -981,7 +981,9 @@ pub fn op_dom_attach_shadow(state: &mut OpState, #[smi] node_id: i32, #[string] 
         "closed" => crate::dom::node::ShadowRootMode::Closed,
         _ => crate::dom::node::ShadowRootMode::Open,
     };
-    let shadow_id = state.dom.create_shadow_root(id, shadow_mode);
+    let shadow_id = state
+        .dom
+        .create_shadow_root(id, shadow_mode, Default::default());
     shadow_id.to_raw() as i32
 }
 

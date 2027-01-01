@@ -1,0 +1,32 @@
+(() => {
+  const out = {}, log = [];
+  const run = (name, f) => { let v; try { v = f(); } catch (e) { v = `${e.name}: ${e.message}`; } out[name] = v === undefined ? 'undefined' : v; };
+  const el = (t, h = '') => { const e = document.createElement(t); e.innerHTML = h; return e; };
+  const show = p => [...p.childNodes].map(n => n.nodeName).join(' ');
+  run('where', () => [Element, Document, DocumentFragment, ShadowRoot, Node, CharacterData].map(c => c.prototype.hasOwnProperty('moveBefore') && c.prototype.moveBefore.length));
+  const d = el('div', '<a></a><b></b><i></i>'); document.body.append(d);
+  run('none', () => d.moveBefore()); run('one', () => d.moveBefore(d.firstChild)); run('null', () => d.moveBefore(null, null)); run('string', () => d.moveBefore('x', null)); run('string next', () => d.moveBefore(d.firstChild, 'x'));
+  run('undefined next', () => { d.moveBefore(d.firstChild, undefined); return show(d); });
+  run('stranger next', () => d.moveBefore(d.firstChild, document.body)); run('detached next', () => d.moveBefore(d.firstChild, el('p')));
+  run('detached into page', () => d.moveBefore(el('p'), null)); run('page into detached', () => el('p').moveBefore(d.firstChild, null)); run('both detached, two trees', () => el('p').moveBefore(el('p'), null));
+  run('one detached tree', () => { const t = el('div', '<p><a></a></p><p></p>'); t.lastChild.moveBefore(t.firstChild.firstChild, null); return t.innerHTML; });
+  run('into itself', () => d.moveBefore(d, null)); run('into child', () => d.firstChild.moveBefore(d, null));
+  run('text', () => { const t = el('div', 'x<p></p>'); t.lastChild.moveBefore(t.firstChild, null); return t.innerHTML; });
+  run('comment', () => { const t = el('div', '<!--x--><p></p>'); t.lastChild.moveBefore(t.firstChild, null); return t.innerHTML; });
+  run('fragment', () => { const t = el('div'); t.moveBefore(document.createDocumentFragment(), null); });
+  run('document', () => document.body.moveBefore(document, null)); run('doctype', () => document.body.moveBefore(document.doctype, null));
+  run('text into document', () => { const t = document.body.appendChild(document.createTextNode('x')); document.moveBefore(t, null); });
+  run('element into document', () => document.moveBefore(d, null)); run('comment into document', () => { const c = document.body.appendChild(document.createComment('x')); document.moveBefore(c, document.documentElement); const r = show(document); c.remove(); return r; });
+  run('same place', () => { const before = show(d); d.moveBefore(d.childNodes[1], d.childNodes[1]); return [before, show(d)]; });
+  run('into shadow tree', () => { const h = el('div'); document.body.append(h); const r = h.attachShadow({ mode: 'open' }); r.moveBefore(d.firstChild, null); return [show(r), show(d)]; });
+  class M extends HTMLElement { connectedCallback() { log.push('in'); } disconnectedCallback() { log.push('out'); } connectedMoveCallback() { log.push('move'); } } customElements.define('x-m', M);
+  class N extends HTMLElement { connectedCallback() { log.push('in ' + this.isConnected); } disconnectedCallback() { log.push('out ' + this.isConnected); } } customElements.define('x-n', N);
+  run('custom with callback', () => { const m = new M(); d.append(m); log.length = 0; d.moveBefore(m, d.firstChild); return log.splice(0); });
+  run('custom without', () => { const m = new N(); d.append(m); log.length = 0; d.moveBefore(m, d.firstChild); return log.splice(0); });
+  run('custom inside', () => { const p = el('p', '<x-m></x-m><x-n></x-n>'); d.append(p); log.length = 0; d.moveBefore(p, d.firstChild); return log.splice(0); });
+  run('custom detached', () => { const t = el('div', '<x-m></x-m><p></p>'); log.length = 0; t.moveBefore(t.firstChild, null); return log.splice(0); });
+  run('script', () => { const t = el('div'); document.body.append(t); const s = document.createElement('script'); s.textContent = 'window.moved = (window.moved || 0) + 1'; t.append(s); t.moveBefore(s, null); return window.moved; });
+  run('focus', () => { const t = el('div', '<input><p></p>'); document.body.append(t); t.firstChild.focus(); t.moveBefore(t.firstChild, null); return document.activeElement.nodeName; });
+  run('focus lost by insertBefore', () => { const t = el('div', '<input><p></p>'); document.body.append(t); t.firstChild.focus(); t.append(t.firstChild); return document.activeElement.nodeName; });
+  return JSON.stringify(out, null, 1);
+})()

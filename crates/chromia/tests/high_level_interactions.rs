@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 use chromia::Page;
 use chromia::host::{
     ClickOptions, CreateInstanceRequest, CreateTabRequest, HostError, InstanceManager, MouseButton,
-    ScrollOptions, TypeOptions, WaitForOptions,
+    PressOptions, ScrollOptions, TypeOptions, WaitForOptions,
 };
 use chromia::stealth::presets::chrome_160_linux;
 
@@ -650,5 +650,23 @@ async fn a_click_follows_svg_links() {
             "#there",
             "<a {address}>"
         );
+    }
+}
+
+/// Links in drawings are links too, also with the old way to write their address.
+#[tokio::test]
+async fn tab_reaches_links_of_svg() {
+    let html = r##"<a id="html" href="#1">1</a>
+        <svg xmlns:xlink="http://www.w3.org/1999/xlink">
+            <a id="no-link"><text>2</text></a>
+            <a id="old" xlink:href="#3"><text>3</text></a>
+            <a id="new" href="#4"><text>4</text></a>
+        </svg>"##;
+    let mut page = Page::from_html(html, None).await.expect("page");
+    let mut tab = PressOptions::new("Tab");
+    tab.humanize = false;
+    for id in ["html", "old", "new"] {
+        page.press(&tab).await.expect("Tab");
+        assert_eq!(page.evaluate("document.activeElement.id").unwrap(), id);
     }
 }

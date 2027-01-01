@@ -8,7 +8,7 @@
 
 use deno_core::v8;
 
-use super::arena_ops::{SVG_NS, get_attr, is_svg_tag, with_dom};
+use super::arena_ops::{SVG_NS, get_attr, with_dom};
 use super::element_layout::{ElementLayoutMetrics, with_computed_layout_for_node};
 use super::svg_elements::graphics::compute_svg_bbox_dom;
 use crate::dom::{Dom, NodeId};
@@ -107,12 +107,10 @@ pub(super) fn resolve_svg_layout_metrics(
         let Some(el) = dom.get(nid).and_then(|n| n.as_element()) else {
             return SvgRectResolution::NotSvg;
         };
-        let tag_lower = el.name.local.to_ascii_lowercase();
-        let is_svg = el.name.ns.as_deref() == Some(SVG_NS)
-            || (el.name.ns.is_none() && is_svg_tag(&tag_lower));
-        if !is_svg {
+        if el.name.ns.as_deref() != Some(SVG_NS) {
             return SvgRectResolution::NotSvg;
         }
+        let tag_lower = el.name.local.to_ascii_lowercase();
         if is_non_rendered_svg_tag(&tag_lower) {
             return SvgRectResolution::NonRendered;
         }

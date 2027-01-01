@@ -8,7 +8,8 @@
 use crate::dom::node::QualName;
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, set_private, throw_type_error, to_rust_string, v8_str,
+    get_private, get_prop, set_private, throw_dom_exception, throw_type_error, to_rust_string,
+    v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
     HTML_NS, SVG_NS, child_node_ids, node_type, with_dom, with_dom_mut,
@@ -16,6 +17,8 @@ use crate::js_runtime::webidl::dom::arena_ops::{
 use crate::js_runtime::webidl::dom::document::{
     alloc_detached_document_node, new_detached_document, require_doc_id,
 };
+use crate::js_runtime::webidl::dom::element_attrs::parse_nullable_ns;
+use crate::js_runtime::webidl::dom::names::element_name;
 use crate::js_runtime::webidl::dom::wrapper::{register_xml_doc, try_node_id, wrap_node};
 use deno_core::v8;
 
@@ -72,22 +75,25 @@ fn impl_create_document<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let ns_arg = args.get(0);
-    let ns: Option<String> = if ns_arg.is_null_or_undefined() {
-        None
-    } else {
-        let Some(s) = to_rust_string(scope, ns_arg) else {
-            return;
-        };
-        if s.is_empty() { None } else { Some(s) }
+    let Some(ns) = parse_nullable_ns(scope, args.get(0)) else {
+        return;
     };
-    let qname = if args.length() >= 2 && !args.get(1).is_null_or_undefined() {
+    let qname = if args.length() >= 2 && !args.get(1).is_null() {
         let Some(s) = to_rust_string(scope, args.get(1)) else {
             return;
         };
         s
     } else {
         String::new()
+    };
+    let root_name = if qname.is_empty() {
+        None
+    } else {
+        let caller = "Failed to execute 'createDocument' on 'DOMImplementation'";
+        let Some(name) = element_name(scope, ns.as_deref(), &qname, caller) else {
+            return;
+        };
+        Some(name)
     };
     let doctype_id = if args.length() >= 3 && !args.get(2).is_null_or_undefined() {
         try_node_id(scope, args.get(2))
@@ -104,9 +110,8 @@ fn impl_create_document<'s>(
         if let Some(dt) = doctype_id {
             dom.append_child(d, NodeId::from_raw(dt));
         }
-        if !qname.is_empty() {
-            let q = QualName::with_ns(ns.unwrap_or_default(), qname);
-            let root = dom.create_element(q, Vec::new());
+        if let Some(name) = root_name {
+            let root = dom.create_element(name, Vec::new());
             dom.append_child(d, root);
         }
         d.to_raw()
@@ -140,6 +145,13 @@ fn impl_create_document_type<'s>(
     let Some(system_id) = to_rust_string(scope, args.get(2)) else {
         return;
     };
+    if name.contains(['\0', '\t', '\n', '\x0C', '\r', ' ', '>']) {
+        let message = format!(
+            "Failed to execute 'createDocumentType' on 'DOMImplementation': The provided doctype name ('{name}') contains an invalid character."
+        );
+        throw_dom_exception(scope, &message, "InvalidCharacterError");
+        return;
+    }
     let dt_id = with_dom_mut(scope, |dom| {
         dom.create_doctype(name, public_id, system_id).to_raw()
     });

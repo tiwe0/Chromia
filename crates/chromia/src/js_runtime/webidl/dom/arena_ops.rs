@@ -6,7 +6,7 @@
 
 use crate::css_selectors::{SelectorList, matches_any, parse_selector_list};
 use crate::dom::element::{DomElement, ScopeMode};
-use crate::dom::node::{Attribute, NodeData, QualName};
+use crate::dom::node::{Attribute, ElementData, NodeData, QualName};
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::state::DomState;
 use deno_core::{JsRuntime, v8};
@@ -66,84 +66,9 @@ pub(crate) use super::style_epoch::{
     replace_children_with_text,
 };
 
-/// Returns `true` iff `tag_lower` is a standard SVG element local name.
-pub(crate) fn is_svg_tag(tag_lower: &str) -> bool {
-    matches!(
-        tag_lower,
-        "svg"
-            | "path"
-            | "circle"
-            | "rect"
-            | "line"
-            | "polygon"
-            | "polyline"
-            | "ellipse"
-            | "g"
-            | "text"
-            | "tspan"
-            | "textpath"
-            | "defs"
-            | "use"
-            | "symbol"
-            | "lineargradient"
-            | "radialgradient"
-            | "stop"
-            | "clippath"
-            | "mask"
-            | "pattern"
-            | "filter"
-            | "image"
-            | "foreignobject"
-            | "marker"
-            | "desc"
-            | "metadata"
-            | "switch"
-            | "view"
-            | "animate"
-            | "animatemotion"
-            | "animatetransform"
-            | "set"
-            | "fegaussianblur"
-            | "feoffset"
-            | "feblend"
-            | "fecolormatrix"
-            | "fecomposite"
-            | "feflood"
-            | "femerge"
-            | "femergenode"
-            | "fedropshadow"
-    )
-}
-
 /// Return DOM `nodeType` (`1`, `3`, `7`, `8`, `9`, `10`, `11`), or `0` if missing.
 pub(crate) fn node_type(dom: &Dom, id: u32) -> u32 {
     dom.node_type(NodeId::from_raw(id))
-}
-
-/// Return DOM `nodeName` per WHATWG DOM §4.4.
-pub(crate) fn node_name(dom: &Dom, id: u32) -> String {
-    let Some(node) = dom.get(NodeId::from_raw(id)) else {
-        return String::new();
-    };
-    match &node.data {
-        NodeData::Element(el) => {
-            if el.name.ns.as_deref() == Some(SVG_NS)
-                || (el.name.ns.is_none() && is_svg_tag(&el.name.local.to_ascii_lowercase()))
-            {
-                el.name.local.clone()
-            } else {
-                el.name.local.to_ascii_uppercase()
-            }
-        }
-        NodeData::Text(_) => "#text".to_string(),
-        NodeData::Comment(_) => "#comment".to_string(),
-        NodeData::Document => "#document".to_string(),
-        NodeData::DocumentFragment | NodeData::ShadowRoot { .. } => {
-            "#document-fragment".to_string()
-        }
-        NodeData::DocumentType { name, .. } => name.clone(),
-        NodeData::ProcessingInstruction { target, .. } => target.clone(),
-    }
 }
 
 /// Shadow-including connectivity test (`node.isConnected`, WHATWG DOM §4.2.2).
@@ -238,75 +163,38 @@ pub(crate) fn child_element_ids(dom: &Dom, parent: u32) -> Vec<u32> {
         .collect()
 }
 
-/// Fast DFS check for whether `root` or any descendant is an element matching
-/// `tag_lower` (case-insensitive). Used to skip JS script/iframe hooks on the
-/// common path.
-pub(crate) fn subtree_contains_tag(dom: &Dom, root: u32, tag_lower: &str) -> bool {
-    let mut stack = vec![NodeId::from_raw(root)];
-    let mut visited = 0usize;
-    while let Some(nid) = stack.pop() {
-        visited += 1;
-        if visited > MAX_WALK {
-            break;
-        }
-        let Some(node) = dom.get(nid) else {
-            continue;
-        };
-        if let Some(el) = node.as_element()
-            && el.name.local.eq_ignore_ascii_case(tag_lower)
-        {
-            return true;
-        }
-        let mut child = node.last_child;
-        while let Some(cid) = child {
-            stack.push(cid);
-            child = dom.get(cid).and_then(|c| c.prev_sibling);
-        }
-    }
-    false
+/// Whether `root`, a node below it or one in their shadow trees is a `tag`.
+pub(crate) fn subtree_contains_tag(dom: &Dom, root: u32, tag: &str) -> bool {
+    let mut nodes = dom.shadow_including(NodeId::from_raw(root));
+    nodes.any(|node| node.as_element().is_some_and(|el| el.name.local == tag))
 }
 
-/// Collect all element `NodeId`s in `root`'s subtree (tree order, including
-/// `root`) whose tag name contains `'-'` (valid custom element names).
+/// The elements at and below `root` and in their shadow trees that may be
+/// custom elements.
 pub(crate) fn collect_custom_elements(dom: &Dom, root: u32) -> Vec<u32> {
-    let mut out = Vec::new();
-    let mut stack = vec![NodeId::from_raw(root)];
-    let mut visited = 0usize;
-    while let Some(nid) = stack.pop() {
-        visited += 1;
-        if visited > MAX_WALK {
-            break;
-        }
-        let Some(node) = dom.get(nid) else {
-            continue;
-        };
-        if let Some(el) = node.as_element()
-            && el.name.local.contains('-')
-        {
-            out.push(nid.to_raw());
-        }
-        let mut child = node.last_child;
-        while let Some(cid) = child {
-            stack.push(cid);
-            child = dom.get(cid).and_then(|c| c.prev_sibling);
-        }
-    }
-    out
+    let is_custom = |el: &ElementData| el.name.is_html() && el.name.local.contains('-');
+    dom.shadow_including(NodeId::from_raw(root))
+        .filter(|node| node.as_element().is_some_and(is_custom))
+        .map(|node| node.id.to_raw())
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
 // Attribute helpers (preserving empty-string `""` vs absent `None`)
 // ---------------------------------------------------------------------------
 
-/// Read an attribute by its written name, such as `xlink:href` (ASCII
-/// case-insensitive for HTML elements).
+/// All attributes of `node_id` in order.
+pub(crate) fn attrs_of(dom: &Dom, node_id: u32) -> &[Attribute] {
+    let node = dom.get(NodeId::from_raw(node_id));
+    node.and_then(|n| n.as_element())
+        .map_or(&[], |el| &el.attrs)
+}
+
+/// Read an attribute by its name with the prefix, such as `xlink:href`.
 /// Returns `Some("")` for empty-string attributes and `None` when absent.
 pub(crate) fn get_attr(dom: &Dom, node_id: u32, name: &str) -> Option<String> {
     let elem = dom.get(NodeId::from_raw(node_id))?.as_element()?;
-    elem.attrs
-        .iter()
-        .find(|a| a.is_called(name))
-        .map(|a| a.value.clone())
+    Some(elem.attribute_written(name)?.value.clone())
 }
 
 /// Read an attribute by `(namespace, local_name)`.
@@ -316,29 +204,26 @@ pub(crate) fn get_attr_ns(
     ns: Option<&str>,
     local: &str,
 ) -> Option<String> {
-    let elem = dom.get(NodeId::from_raw(node_id))?.as_element()?;
-    elem.attrs
-        .iter()
-        .find(|a| a.name.ns.as_deref() == ns && a.name.local == local)
-        .map(|a| a.value.clone())
+    let mut attrs = attrs_of(dom, node_id).iter();
+    Some(attrs.find(|a| a.name.is(ns, local))?.value.clone())
 }
 
 /// Returns `true` iff `node_id` has an attribute matching `name`.
 pub(crate) fn has_attr(dom: &Dom, node_id: u32, name: &str) -> bool {
-    get_attr(dom, node_id, name).is_some()
+    let node = dom.get(NodeId::from_raw(node_id));
+    node.and_then(|n| n.as_element()?.attribute_written(name))
+        .is_some()
 }
 
-/// Returns `true` iff `node_id` has an attribute matching `(ns, local)`.
-pub(crate) fn has_attr_ns(dom: &Dom, node_id: u32, ns: Option<&str>, local: &str) -> bool {
-    get_attr_ns(dom, node_id, ns, local).is_some()
-}
-
-/// Namespace and local name of the attribute written as `name`, if it is in a
-/// namespace.
-pub(crate) fn namespaced_attr(dom: &Dom, node_id: u32, name: &str) -> Option<(String, String)> {
+/// The name of the attribute that scripts call `name`: of the one that exists,
+/// else of the one that `setAttribute()` adds.
+pub(crate) fn attr_name(dom: &Dom, node_id: u32, name: &str) -> Option<QualName> {
     let elem = dom.get(NodeId::from_raw(node_id))?.as_element()?;
-    let attr = elem.attrs.iter().find(|a| a.is_called(name))?;
-    Some((attr.name.ns.clone()?, attr.name.local.clone()))
+    Some(match elem.attribute_written(name) {
+        Some(attr) => attr.name.clone(),
+        None if elem.name.is_html() => QualName::new(name.to_ascii_lowercase()),
+        None => QualName::new(name), // such as `viewBox`
+    })
 }
 
 /// Set an attribute on `node_id`. Returns `Some(old_value)` when `node_id` is
@@ -347,77 +232,34 @@ pub(crate) fn namespaced_attr(dom: &Dom, node_id: u32, name: &str) -> Option<(St
 pub(crate) fn set_attr(
     dom: &mut Dom,
     node_id: u32,
-    name: &str,
-    ns: Option<&str>,
+    name: QualName,
     value: String,
 ) -> Option<Option<String>> {
     let elem = dom.get_mut(NodeId::from_raw(node_id))?.as_element_mut()?;
-    let existing = if ns.is_some() {
-        elem.attrs
-            .iter_mut()
-            .find(|a| a.name.ns.as_deref() == ns && a.name.local == name)
-    } else {
-        elem.attrs.iter_mut().find(|a| a.is_called(name))
-    };
-    if let Some(attr) = existing {
-        let old = std::mem::replace(&mut attr.value, value);
-        Some(Some(old))
-    } else {
-        let qname = match ns {
-            Some(uri) => QualName::with_ns(uri, name),
-            None if elem.name.is_html() => QualName::new(name.to_ascii_lowercase()),
-            None => QualName::new(name), // such as `viewBox`
-        };
-        elem.attrs.push(Attribute { name: qname, value });
-        Some(None)
-    }
+    let mut attrs = elem.attrs.iter_mut();
+    Some(
+        match attrs.find(|a| a.name.is(name.ns.as_deref(), &name.local)) {
+            Some(attr) => Some(std::mem::replace(&mut attr.value, value)),
+            None => {
+                elem.attrs.push(Attribute { name, value });
+                None
+            }
+        },
+    )
 }
 
-/// Remove an attribute by name. Returns `Some(old_value)` if removed.
-pub(crate) fn remove_attr(dom: &mut Dom, node_id: u32, name: &str) -> Option<String> {
+/// Remove an attribute. Returns `Some(old_value)` if removed.
+pub(crate) fn remove_attr(dom: &mut Dom, node_id: u32, name: &QualName) -> Option<String> {
     let elem = dom.get_mut(NodeId::from_raw(node_id))?.as_element_mut()?;
-    let pos = elem.attrs.iter().position(|a| a.is_called(name))?;
+    let mut attrs = elem.attrs.iter();
+    let pos = attrs.position(|a| a.name.is(name.ns.as_deref(), &name.local))?;
     Some(elem.attrs.remove(pos).value)
 }
 
-/// Remove an attribute by `(ns, local)`. Returns `Some(old_value)` if removed.
-pub(crate) fn remove_attr_ns(
-    dom: &mut Dom,
-    node_id: u32,
-    ns: Option<&str>,
-    local: &str,
-) -> Option<String> {
-    let elem = dom.get_mut(NodeId::from_raw(node_id))?.as_element_mut()?;
-    let pos = elem
-        .attrs
-        .iter()
-        .position(|a| a.name.ns.as_deref() == ns && a.name.local == local)?;
-    Some(elem.attrs.remove(pos).value)
-}
-
-/// Written names of all attributes of `node_id` in order.
+/// Names of all attributes of `node_id` in order, with their prefixes.
 pub(crate) fn list_attr_names(dom: &Dom, node_id: u32) -> Vec<String> {
-    dom.get(NodeId::from_raw(node_id))
-        .and_then(|n| n.as_element())
-        .map(|el| {
-            let names = el.attrs.iter().map(|a| a.written_name().into_owned());
-            names.collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Snapshot all attributes of `node_id` in order as `(local_name, ns, value)`.
-pub(crate) fn list_attrs(dom: &Dom, node_id: u32) -> Vec<(String, Option<String>, String)> {
-    let Some(elem) = dom
-        .get(NodeId::from_raw(node_id))
-        .and_then(|n| n.as_element())
-    else {
-        return Vec::new();
-    };
-    elem.attrs
-        .iter()
-        .map(|a| (a.name.local.clone(), a.name.ns.clone(), a.value.clone()))
-        .collect()
+    let attrs = attrs_of(dom, node_id).iter();
+    attrs.map(|a| a.name.qualified().into_owned()).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -503,227 +345,27 @@ pub(crate) fn element_matches_selector(
     Ok(matches_any(&el, &selectors))
 }
 
+/// The elements below `root` that `is_wanted` accepts, in tree order.
+pub(crate) fn elements_below(
+    dom: &Dom,
+    root: u32,
+    mut is_wanted: impl FnMut(&ElementData) -> bool,
+) -> Vec<u32> {
+    dom.preorder(NodeId::from_raw(root))
+        .skip(1)
+        .filter(|node| node.as_element().is_some_and(&mut is_wanted))
+        .map(|node| node.id.to_raw())
+        .collect()
+}
+
 /// Find the first descendant element of `root_id` with `id == target` in tree order.
 pub(crate) fn find_element_by_id_in_root(dom: &Dom, root_id: u32, target: &str) -> Option<u32> {
     if target.is_empty() {
         return None;
     }
-    let mut stack = Vec::new();
-    if let Some(root) = dom.get(NodeId::from_raw(root_id)) {
-        let mut child = root.last_child;
-        while let Some(cid) = child {
-            stack.push(cid);
-            child = dom.get(cid).and_then(|c| c.prev_sibling);
-        }
-    }
-    let mut visited = 0usize;
-    while let Some(nid) = stack.pop() {
-        visited += 1;
-        if visited > MAX_WALK {
-            break;
-        }
-        let Some(node) = dom.get(nid) else {
-            continue;
-        };
-        if let Some(el) = node.as_element()
-            && el
-                .attrs
-                .iter()
-                .any(|a| a.name.local.eq_ignore_ascii_case("id") && a.value == target)
-        {
-            return Some(nid.to_raw());
-        }
-        let mut child = node.last_child;
-        while let Some(cid) = child {
-            stack.push(cid);
-            child = dom.get(cid).and_then(|c| c.prev_sibling);
-        }
-    }
-    None
-}
-
-// ---------------------------------------------------------------------------
-// HTML Fragment Parsing & Recursive Deep Clone (incl. `<template>.content`)
-// ---------------------------------------------------------------------------
-
-/// Parse `html` as an HTML fragment and return the newly allocated top-level
-/// child `NodeId`s merged into `dom` (detached — caller inserts them where needed).
-pub(crate) fn parse_html_fragment_nodes(dom: &mut Dom, html: &str) -> Vec<u32> {
-    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::DomInnerHtml);
-    crate::perf_profile::record_op_bytes(
-        crate::perf_profile::OpKind::DomInnerHtml,
-        html.len() as u64,
-    );
-    let fragment_dom = crate::html_parser::parse_html(&format!("<body>{html}</body>"));
-    let body = fragment_dom
-        .get_elements_by_tag_name(NodeId::DOCUMENT, "body")
-        .into_iter()
-        .next();
-    let mut out = Vec::new();
-    if let Some(body_id) = body {
-        for child_id in fragment_dom.children(body_id) {
-            let new_child = dom.merge_subtree(&fragment_dom, child_id);
-            out.push(new_child.to_raw());
-        }
-    }
-    out
-}
-
-/// Replace all children of `target_id` with the parsed HTML fragment `html`.
-/// Returns `(old_children, new_children)`.
-pub(crate) fn replace_children_with_html(
-    dom: &mut Dom,
-    target_id: u32,
-    html: &str,
-) -> (Vec<u32>, Vec<u32>) {
-    let tid = NodeId::from_raw(target_id);
-    let old_children: Vec<u32> = dom.children(tid).into_iter().map(NodeId::to_raw).collect();
-    for &cid in &old_children {
-        dom.detach(NodeId::from_raw(cid));
-    }
-    let new_children = parse_html_fragment_nodes(dom, html);
-    for &cid in &new_children {
-        dom.append_child(tid, NodeId::from_raw(cid));
-    }
-    (old_children, new_children)
-}
-
-enum CloneTree {
-    Element {
-        name: QualName,
-        attrs: Vec<Attribute>,
-        children: Vec<CloneTree>,
-        template_content: Option<Vec<CloneTree>>,
-    },
-    Text(String),
-    Comment(String),
-    DocumentType {
-        name: String,
-        public_id: String,
-        system_id: String,
-    },
-    ProcessingInstruction {
-        target: String,
-        data: String,
-    },
-    DocumentFragment(Vec<CloneTree>),
-    Document(Vec<CloneTree>),
-}
-
-fn snapshot_subtree(dom: &Dom, id: u32, deep: bool, depth: usize) -> Option<CloneTree> {
-    if depth > 256 {
-        return None;
-    }
-    let node = dom.get(NodeId::from_raw(id))?;
-    let collect_kids = |parent_id: u32| -> Vec<CloneTree> {
-        if !deep {
-            return Vec::new();
-        }
-        dom.children(NodeId::from_raw(parent_id))
-            .into_iter()
-            .filter_map(|cid| snapshot_subtree(dom, cid.to_raw(), true, depth + 1))
-            .collect()
-    };
-    Some(match &node.data {
-        NodeData::Element(el) => {
-            let is_tpl = el.name.local.eq_ignore_ascii_case("template")
-                && el.name.ns.as_deref() != Some(SVG_NS);
-            let template_content = if deep && is_tpl {
-                // The parser leaves the content of a `<template>` below it.
-                let content = dom.template_content(NodeId::from_raw(id));
-                Some(collect_kids(content.map_or(id, NodeId::to_raw)))
-            } else {
-                None
-            };
-            let children = if is_tpl { Vec::new() } else { collect_kids(id) };
-            CloneTree::Element {
-                name: el.name.clone(),
-                attrs: el.attrs.clone(),
-                children,
-                template_content,
-            }
-        }
-        NodeData::Text(s) => CloneTree::Text(s.clone()),
-        NodeData::Comment(s) => CloneTree::Comment(s.clone()),
-        NodeData::DocumentType {
-            name,
-            public_id,
-            system_id,
-        } => CloneTree::DocumentType {
-            name: name.clone(),
-            public_id: public_id.clone(),
-            system_id: system_id.clone(),
-        },
-        NodeData::ProcessingInstruction { target, data } => CloneTree::ProcessingInstruction {
-            target: target.clone(),
-            data: data.clone(),
-        },
-        NodeData::DocumentFragment => CloneTree::DocumentFragment(collect_kids(id)),
-        NodeData::Document => CloneTree::Document(collect_kids(id)),
-        // `ShadowRoot` cannot be cloned directly (`NotSupportedError` handled by caller).
-        NodeData::ShadowRoot { .. } => return None,
-    })
-}
-
-fn rebuild_subtree(dom: &mut Dom, tree: &CloneTree) -> NodeId {
-    match tree {
-        CloneTree::Element {
-            name,
-            attrs,
-            children,
-            template_content,
-        } => {
-            let el_id = dom.create_element(name.clone(), attrs.clone());
-            for child in children {
-                let cid = rebuild_subtree(dom, child);
-                dom.append_child(el_id, cid);
-            }
-            if let Some(content_kids) = template_content {
-                let frag_id = dom.create_document_fragment();
-                for child in content_kids {
-                    let cid = rebuild_subtree(dom, child);
-                    dom.append_child(frag_id, cid);
-                }
-                dom.set_template_content(el_id, frag_id);
-            }
-            el_id
-        }
-        CloneTree::Text(s) => dom.create_text(s.clone()),
-        CloneTree::Comment(s) => dom.create_comment(s.clone()),
-        CloneTree::DocumentType {
-            name,
-            public_id,
-            system_id,
-        } => dom.create_doctype(name.clone(), public_id.clone(), system_id.clone()),
-        CloneTree::ProcessingInstruction { target, data } => {
-            dom.allocate_pi(target.clone(), data.clone())
-        }
-        CloneTree::DocumentFragment(kids) => {
-            let frag_id = dom.create_document_fragment();
-            for child in kids {
-                let cid = rebuild_subtree(dom, child);
-                dom.append_child(frag_id, cid);
-            }
-            frag_id
-        }
-        CloneTree::Document(kids) => {
-            let doc_id = dom.create_document_fragment();
-            if let Some(n) = dom.get_mut(doc_id) {
-                n.data = NodeData::Document;
-            }
-            for child in kids {
-                let cid = rebuild_subtree(dom, child);
-                dom.append_child(doc_id, cid);
-            }
-            doc_id
-        }
-    }
-}
-
-/// Clone `src_id` in `DomState.dom` (shallow or deep), recursively cloning any
-/// `<template>` descendant `.content` `DocumentFragment`s. Returns `None` if
-/// `src_id` is missing or is a `ShadowRoot`.
-pub(crate) fn clone_node_in_dom(scope: &mut v8::PinScope, src_id: u32, deep: bool) -> Option<u32> {
-    let tree = with_dom(scope, |dom| snapshot_subtree(dom, src_id, deep, 0))??;
-    with_dom_mut(scope, |dom| rebuild_subtree(dom, &tree).to_raw())
+    let has_id = |el: &ElementData| el.attribute("id") == Some(target);
+    dom.preorder(NodeId::from_raw(root_id))
+        .skip(1)
+        .find(|node| node.as_element().is_some_and(has_id))
+        .map(|node| node.id.to_raw())
 }

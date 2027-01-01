@@ -143,8 +143,13 @@ pub(crate) fn extract_visible_text(dom: &Dom) -> String {
                         edges.skip_children();
                         continue;
                     }
-                    if is_block_tag(&el.name.local) || el.name.local.eq_ignore_ascii_case("br") {
+                    if is_block_tag(&el.name.local) {
                         push_newline(&mut out);
+                    }
+                    if el.name.local.eq_ignore_ascii_case("br") {
+                        push_newline(&mut out);
+                        edges.skip_children(); // scripts can add some
+                        continue;
                     }
                     if el.name.local.eq_ignore_ascii_case("pre") {
                         pre_depth += 1;
@@ -235,6 +240,16 @@ pub(crate) fn body_html_len(page: &mut Page) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `<br>` takes no content from a parser, but scripts can give it some.
+    #[test]
+    fn content_of_a_line_break_is_not_shown() {
+        let mut dom = crate::html_parser::parse_html("<p>a<br>b</p>");
+        let line_break = dom.get_elements_by_tag_name(NodeId::DOCUMENT, "br")[0];
+        let text = dom.create_text("hidden".to_string());
+        dom.append_child(line_break, text);
+        assert_eq!(extract_visible_text(&dom).trim(), "a\nb");
+    }
 
     #[test]
     fn visible_text_strips_style_script_noscript_template_and_hidden() {

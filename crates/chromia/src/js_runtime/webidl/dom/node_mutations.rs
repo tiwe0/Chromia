@@ -1,75 +1,316 @@
-//! Tree mutation algorithms for native `Node` (`appendChild`, `insertBefore`,
-//! `removeChild`, `replaceChild`, `cloneNode`, `normalize`) plus shared
-//! `ParentNode` (`append`, `prepend`, `replaceChildren`) and `ChildNode`
-//! (`before`, `after`, `replaceWith`, `remove`) helpers.
-//!
-//! All mutations:
-//! - Unwrap non-`ShadowRoot` `DocumentFragment`s per WHATWG DOM §4.2.5
-//! - Enforce cycle guards (`HierarchyRequestError`) and child checks (`NotFoundError`)
-//! - Drop every `DomState` borrow BEFORE calling V8, MutationObserver, custom
-//!   element callbacks, `<script>` execution, or iframe registration hooks.
+//! Changes of a tree: how nodes come into it, leave it and are copied, and who
+//! hears of it.
 
 use super::arena_ops::{
-    child_node_ids, clone_node_in_dom, collect_custom_elements, is_ancestor_or_self,
-    is_in_active_document, mark_children_and_maybe_style_dirty, mark_move_children_dirty,
-    subtree_contains_tag, with_dom, with_dom_mut,
+    child_node_ids, collect_custom_elements, is_in_active_document,
+    mark_children_and_maybe_style_dirty, with_dom, with_dom_mut,
 };
 use super::custom_elements;
 use super::document::iframe_doc::{
-    has_active_loadable_tag, node_document_id, notify_iframe_tree_inserted, on_detached_from_doc,
-    owner_doc_id, root_document_id, set_subtree_owner_doc,
+    node_document_id, notify_iframe_tree_inserted, on_detached_from_doc, owner_doc_id,
+    root_document_id, set_subtree_owner_doc,
 };
 use super::iframe_realm;
+use super::markup::Language;
+use super::placement::{Call, Spot};
 use super::spa_loader;
-use super::wrapper::{emit_child_list_mo, try_node_id, wrap_node};
-use crate::dom::NodeId;
+use super::wrapper::{emit_child_list_mo, register_xml_doc, wrap_node, xml_content_type};
 use crate::dom::node::NodeData;
-use crate::js_runtime::webidl::builder::{throw_dom_exception, throw_type_error, to_rust_string};
+use crate::dom::{Dom, NodeId};
+use crate::perf_profile::{self, OpKind};
 use deno_core::v8;
+
+/// A place between two children of a node.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    pub parent: u32,
+    pub previous: Option<u32>,
+    pub next: Option<u32>,
+}
+
+impl Place {
+    /// The place of all children of `parent`.
+    pub(super) fn inside(parent: u32) -> Self {
+        Self {
+            parent,
+            previous: None,
+            next: None,
+        }
+    }
+
+    /// The place before the child `next` of `parent`, or after the last child.
+    pub(super) fn before(dom: &Dom, parent: u32, next: Option<u32>) -> Self {
+        let previous = match next {
+            Some(next) => dom.get(NodeId::from_raw(next)).and_then(|n| n.prev_sibling),
+            None => dom.get(NodeId::from_raw(parent)).and_then(|n| n.last_child),
+        };
+        Self {
+            parent,
+            previous: previous.map(NodeId::to_raw),
+            next,
+        }
+    }
+
+    /// The place of the node `id`, if it is in a tree.
+    pub(super) fn of(dom: &Dom, id: u32) -> Option<Self> {
+        let node = dom.get(NodeId::from_raw(id))?;
+        Some(Self {
+            parent: node.parent?.to_raw(),
+            previous: node.prev_sibling.map(NodeId::to_raw),
+            next: node.next_sibling.map(NodeId::to_raw),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Insert, remove, replace
+// ---------------------------------------------------------------------------
+
+/// Put `new` into the tree instead of `old`, the nodes that are at `place`.
+/// Returns whether this place is in the page. The caller tells custom elements,
+/// frames and scripts of it.
+pub(super) fn exchange(scope: &mut v8::PinScope, place: Place, old: &[u32], new: &[u32]) -> bool {
+    let parent = NodeId::from_raw(place.parent);
+    let (in_page, document) = with_dom_mut(scope, |dom| {
+        for &id in old {
+            dom.detach(NodeId::from_raw(id));
+        }
+        for &id in new {
+            let id = NodeId::from_raw(id);
+            match place.next {
+                Some(next) => dom.insert_before(parent, id, NodeId::from_raw(next)),
+                None => dom.append_child(parent, id),
+            }
+        }
+        (
+            is_in_active_document(dom, place.parent),
+            root_document_id(dom, place.parent),
+        )
+    })
+    .unwrap_or_default();
+    for &id in old {
+        on_detached_from_doc(scope, id, document);
+    }
+    mark_children_and_maybe_style_dirty(scope, &[place.parent], old, new);
+    emit_child_list_mo(scope, place.parent, new, old, place.previous, place.next);
+    in_page
+}
+
+/// Nodes that have left the place where they were, for another one.
+pub(super) struct Moving {
+    /// The node, or what was in it if it is a fragment.
+    pub nodes: Vec<u32>,
+    from_page: bool,
+}
+
+impl Moving {
+    pub(super) fn start(scope: &mut v8::PinScope, node: u32) -> Self {
+        let inside = with_dom(scope, |dom| {
+            let is_fragment = matches!(
+                dom.get(NodeId::from_raw(node))?.data,
+                NodeData::DocumentFragment | NodeData::ShadowRoot { .. }
+            );
+            is_fragment.then(|| child_node_ids(dom, node))
+        });
+        let (place, nodes) = match inside.flatten() {
+            Some(nodes) => (Some(Place::inside(node)), nodes),
+            None => {
+                let place = with_dom(scope, |dom| Place::of(dom, node));
+                (place.flatten(), vec![node])
+            }
+        };
+        let from_page = match place {
+            Some(place) if !nodes.is_empty() => exchange(scope, place, &nodes, &[]),
+            _ => false,
+        };
+        Self { nodes, from_page }
+    }
+
+    /// Put the nodes into the tree instead of `old`, the nodes that are at
+    /// `place`. Returns whether this place is in the page.
+    pub(super) fn arrive(&self, scope: &mut v8::PinScope, place: Place, old: &[u32]) -> bool {
+        let in_page = exchange(scope, place, old, &self.nodes);
+        if let Some(document) = node_document_id(scope, place.parent) {
+            for &id in &self.nodes {
+                set_subtree_owner_doc(scope, id, document);
+            }
+        }
+        in_page
+    }
+
+    /// Tell custom elements, frames and scripts of the way.
+    fn finish(self, scope: &mut v8::PinScope) {
+        for &id in &self.nodes {
+            notify_subtree_disconnected(scope, id, self.from_page);
+        }
+        notify_subtree_inserted(scope, &self.nodes, false);
+    }
+}
+
+/// Insert `node`, or what is in it if it is a fragment, into `parent` before
+/// `next` or after the last child. Throws and returns false if it may not go
+/// there.
+pub(super) fn insert(
+    scope: &mut v8::PinScope,
+    parent: u32,
+    node: u32,
+    next: Option<u32>,
+    call: Call,
+) -> bool {
+    let _hp = perf_profile::scope(OpKind::DomTreeMut);
+    if !call.allows(scope, parent, node, Spot::Before(next)) {
+        return false;
+    }
+    let next = if next == Some(node) {
+        next_of(scope, node)
+    } else {
+        next
+    };
+    let moving = Moving::start(scope, node);
+    if moving.nodes.is_empty() {
+        return true;
+    }
+    if let Some(place) = with_dom(scope, |dom| Place::before(dom, parent, next)) {
+        moving.arrive(scope, place, &[]);
+    }
+    moving.finish(scope);
+    true
+}
+
+pub(super) fn next_of(scope: &v8::PinScope, id: u32) -> Option<u32> {
+    with_dom(scope, |dom| Place::of(dom, id))??.next
+}
+
+/// Take `node` out of its tree.
+pub(super) fn remove(scope: &mut v8::PinScope, node: u32) {
+    let _hp = perf_profile::scope(OpKind::DomTreeMut);
+    if let Some(place) = with_dom(scope, |dom| Place::of(dom, node)).flatten() {
+        let from_page = exchange(scope, place, &[node], &[]);
+        notify_subtree_disconnected(scope, node, from_page);
+    }
+}
+
+/// Put `node`, or what is in it if it is a fragment, in the place of `old`, a
+/// child of `parent`. Throws and returns false if it may not go there.
+pub(super) fn replace(
+    scope: &mut v8::PinScope,
+    parent: u32,
+    old: u32,
+    node: u32,
+    call: Call,
+) -> bool {
+    let _hp = perf_profile::scope(OpKind::DomTreeMut);
+    if !call.allows(scope, parent, node, Spot::InsteadOf(old)) {
+        return false;
+    }
+    if old == node {
+        return insert(scope, parent, node, Some(node), call);
+    }
+    let moving = Moving::start(scope, node);
+    if let Some(place) = with_dom(scope, |dom| Place::of(dom, old)).flatten() {
+        let in_page = moving.arrive(scope, place, &[old]);
+        notify_subtree_disconnected(scope, old, in_page);
+    }
+    moving.finish(scope);
+    true
+}
+
+/// Put `node`, or what is in it if it is a fragment, in the place of all
+/// children of `parent`. Throws if it may not go there.
+pub(super) fn replace_all(scope: &mut v8::PinScope, parent: u32, node: u32, call: Call) {
+    let _hp = perf_profile::scope(OpKind::DomTreeMut);
+    if !call.allows(scope, parent, node, Spot::Before(None)) {
+        return;
+    }
+    let moving = Moving::start(scope, node);
+    let old = with_dom(scope, |dom| child_node_ids(dom, parent)).unwrap_or_default();
+    let in_page = moving.arrive(scope, Place::inside(parent), &old);
+    for id in old {
+        notify_subtree_disconnected(scope, id, in_page);
+    }
+    moving.finish(scope);
+}
+
+// ---------------------------------------------------------------------------
+// Who hears of it
+// ---------------------------------------------------------------------------
+
+/// What has to happen when a tree comes into the page.
+#[derive(Default)]
+struct Newcomers {
+    custom_elements: Vec<u32>,
+    has_iframe: bool,
+    /// Scripts that have not run yet, and links to stylesheets.
+    loadable: Vec<u32>,
+}
+
+impl Newcomers {
+    fn of(dom: &Dom, root: u32) -> Self {
+        let mut found = Self::default();
+        for node in dom.shadow_including(NodeId::from_raw(root)) {
+            let Some(el) = node.as_element() else {
+                continue;
+            };
+            let is_html = el.name.is_html();
+            if is_html && el.name.local.contains('-') {
+                found.custom_elements.push(node.id.to_raw());
+            } else if is_html && el.name.local == "iframe" {
+                found.has_iframe = true;
+            } else if (is_html && el.name.local == "link") || (el.is_script() && !el.script_started)
+            {
+                found.loadable.push(node.id.to_raw());
+            }
+        }
+        found
+    }
+}
 
 /// Fire post-insertion ecosystem hooks (custom element `connectedCallback`,
 /// iframe `window[N]` registration, and dynamic `<script>` / `<link>` loading)
 /// for each node ID in `inserted_ids` when connected to the active document,
 /// plus nested-iframe registration for native iframe documents.
-pub(crate) fn notify_subtree_inserted(
+pub(super) fn notify_subtree_inserted(
     scope: &mut v8::PinScope,
     inserted_ids: &[u32],
     sync_scripts: bool,
 ) {
-    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::DomNotifyInserted);
+    let _hp = perf_profile::scope(OpKind::DomNotifyInserted);
     for &id in inserted_ids {
-        let info = with_dom(scope, |dom| {
-            if !is_in_active_document(dom, id) {
-                return None;
-            }
-            Some((
-                collect_custom_elements(dom, id),
-                subtree_contains_tag(dom, id, "iframe"),
-                has_active_loadable_tag(dom, id),
-            ))
-        })
-        .flatten();
-        let Some((ces, has_iframe, has_loadable)) = info else {
+        let found = with_dom(scope, |dom| {
+            is_in_active_document(dom, id).then(|| Newcomers::of(dom, id))
+        });
+        let Some(found) = found.flatten() else {
             continue;
         };
-        for ce_id in ces {
-            if let Some(el) = wrap_node(scope, ce_id) {
+        for id in found.custom_elements {
+            if let Some(el) = wrap_node(scope, id) {
                 custom_elements::lifecycle::notify_connected(scope, el);
             }
         }
-        if has_iframe && let Some(obj) = wrap_node(scope, id) {
+        if found.has_iframe
+            && let Some(obj) = wrap_node(scope, id)
+        {
             iframe_realm::register_appended_iframes(scope, obj);
         }
-        if has_loadable && let Some(obj) = wrap_node(scope, id) {
-            spa_loader::on_node_inserted(scope, obj.into(), sync_scripts);
+        for id in found.loadable {
+            spa_loader::load(scope, id, sync_scripts);
         }
+    }
+    // A script that was empty runs as soon as there is something in it.
+    if let Some(parent) = inserted_ids.first().and_then(|&id| parent_of(scope, id)) {
+        spa_loader::script_changed(scope, parent);
     }
     notify_iframe_tree_inserted(scope, inserted_ids);
 }
 
+pub(super) fn parent_of(scope: &v8::PinScope, id: u32) -> Option<u32> {
+    let parent = with_dom(scope, |dom| dom.get(NodeId::from_raw(id))?.parent)?;
+    parent.map(NodeId::to_raw)
+}
+
 /// Fire `disconnectedCallback` for any custom elements inside `removed_id`
 /// when `removed_id` was previously connected to the document.
-pub(crate) fn notify_subtree_disconnected(
+pub(super) fn notify_subtree_disconnected(
     scope: &mut v8::PinScope,
     removed_id: u32,
     was_connected: bool,
@@ -86,692 +327,40 @@ pub(crate) fn notify_subtree_disconnected(
     }
 }
 
-fn is_plain_document_fragment(scope: &v8::PinScope, id: u32) -> bool {
-    with_dom(scope, |dom| {
-        matches!(
-            dom.get(NodeId::from_raw(id)).map(|n| &n.data),
-            Some(NodeData::DocumentFragment)
-        )
-    })
-    .unwrap_or(false)
-}
+// ---------------------------------------------------------------------------
+// Copies
+// ---------------------------------------------------------------------------
 
-fn require_arena_node_arg(
-    scope: &mut v8::PinScope,
-    val: v8::Local<v8::Value>,
-    method: &str,
-    param_idx: usize,
-) -> Option<u32> {
-    if let Some(id) = try_node_id(scope, val) {
-        return Some(id);
-    }
-    throw_type_error(
-        scope,
-        &format!(
-            "Failed to execute '{method}' on 'Node': parameter {param_idx} is not of type 'Node'."
-        ),
-    );
-    None
-}
-
-fn validate_parent_and_child(
-    scope: &mut v8::PinScope,
-    parent_id: u32,
-    child_id: u32,
-    method: &str,
-) -> bool {
-    let (valid_parent, valid_child) = with_dom(scope, |dom| {
-        let p = matches!(
-            dom.get(NodeId::from_raw(parent_id)).map(|n| &n.data),
-            Some(
-                NodeData::Element(_)
-                    | NodeData::Document
-                    | NodeData::DocumentFragment
-                    | NodeData::ShadowRoot { .. }
-            )
-        );
-        let c = !matches!(
-            dom.get(NodeId::from_raw(child_id)).map(|n| &n.data),
-            Some(NodeData::Document | NodeData::ShadowRoot { .. })
-        );
-        (p, c)
-    })
-    .unwrap_or((false, false));
-    if !valid_parent {
-        throw_dom_exception(
-            scope,
-            &format!(
-                "Failed to execute '{method}' on 'Node': \
-                 This node type does not support this method."
-            ),
-            "HierarchyRequestError",
-        );
-        return false;
-    }
-    if !valid_child {
-        throw_dom_exception(
-            scope,
-            &format!(
-                "Failed to execute '{method}' on 'Node': \
-                 Nodes of this type may not be inserted."
-            ),
-            "HierarchyRequestError",
-        );
-        return false;
-    }
-    true
-}
-
-/// Compute WHATWG DOM §4.2.6 viable next sibling: first sibling at or after
-/// `start_id` not present in `exclude_ids`.
-fn viable_next_sibling(
-    scope: &v8::PinScope,
-    start_id: Option<u32>,
-    exclude_ids: &[u32],
-) -> Option<u32> {
-    let mut cur = start_id?;
-    with_dom(scope, |dom| {
-        for _ in 0..100_000 {
-            if !exclude_ids.contains(&cur) {
-                return Some(cur);
-            }
-            cur = dom.get(NodeId::from_raw(cur))?.next_sibling?.to_raw();
-        }
-        None
-    })
-    .flatten()
-}
-
-/// Shared WHATWG DOM `insertBefore` / `appendChild` algorithm.
-///
-/// If `ref_node_val` is `None` or JS `null`/`undefined`, appends to `parent_id`.
-/// Returns `Some(new_child_val)` on success, `None` if an exception was thrown.
-pub(crate) fn insert_node_before<'s>(
+/// Copy a node for the document that it belongs to, like `cloneNode()`.
+pub(super) fn clone_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    parent_id: u32,
-    new_child_val: v8::Local<'s, v8::Value>,
-    ref_node_val: Option<v8::Local<'s, v8::Value>>,
-    method: &str,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::DomTreeMut);
-    let child_id = require_arena_node_arg(scope, new_child_val, method, 1)?;
-    if !validate_parent_and_child(scope, parent_id, child_id, method) {
-        return None;
-    }
-
-    let ref_id = match ref_node_val {
-        Some(rv) if !rv.is_null_or_undefined() => {
-            let rid = require_arena_node_arg(scope, rv, method, 2)?;
-            let is_child = with_dom(scope, |dom| {
-                dom.get(NodeId::from_raw(rid)).and_then(|n| n.parent)
-                    == Some(NodeId::from_raw(parent_id))
-            })
-            .unwrap_or(false);
-            if !is_child {
-                throw_dom_exception(
-                    scope,
-                    &format!(
-                        "Failed to execute '{method}' on 'Node': \
-                         The node before which the new node is to be inserted is not a child of this node."
-                    ),
-                    "NotFoundError",
-                );
-                return None;
-            }
-            Some(rid)
-        }
-        _ => None,
-    };
-
-    if is_plain_document_fragment(scope, child_id) {
-        let frag_kids = with_dom(scope, |dom| child_node_ids(dom, child_id)).unwrap_or_default();
-        if frag_kids.is_empty() {
-            return Some(new_child_val);
-        }
-        let has_cycle = with_dom(scope, |dom| {
-            frag_kids
-                .iter()
-                .any(|&kid| is_ancestor_or_self(dom, kid, parent_id))
-        })
-        .unwrap_or(false);
-        if has_cycle {
-            throw_dom_exception(
-                scope,
-                &format!(
-                    "Failed to execute '{method}' on 'Node': \
-                     The new child element contains the parent."
-                ),
-                "HierarchyRequestError",
-            );
-            return None;
-        }
-
-        let (prev_sib, next_sib) = with_dom_mut(scope, |dom| {
-            let pid = NodeId::from_raw(parent_id);
-            let prev = match ref_id {
-                Some(rid) => dom
-                    .get(NodeId::from_raw(rid))
-                    .and_then(|n| n.prev_sibling)
-                    .map(NodeId::to_raw),
-                None => dom.get(pid).and_then(|n| n.last_child).map(NodeId::to_raw),
-            };
-            for &kid in &frag_kids {
-                match ref_id {
-                    Some(rid) => {
-                        dom.insert_before(pid, NodeId::from_raw(kid), NodeId::from_raw(rid))
-                    }
-                    None => dom.append_child(pid, NodeId::from_raw(kid)),
-                }
-            }
-            (prev, ref_id)
-        })
-        .unwrap_or((None, ref_id));
-        if let Some(target_doc) = node_document_id(scope, parent_id) {
-            for &kid in &frag_kids {
-                set_subtree_owner_doc(scope, kid, target_doc);
-            }
-        }
-        mark_children_and_maybe_style_dirty(scope, &[parent_id], &[], &frag_kids);
-
-        emit_child_list_mo(scope, child_id, &[], &frag_kids, None, None);
-        emit_child_list_mo(scope, parent_id, &frag_kids, &[], prev_sib, next_sib);
-        notify_subtree_inserted(scope, &frag_kids, false);
-        return Some(new_child_val);
-    }
-
-    // Single node insertion
-    let has_cycle =
-        with_dom(scope, |dom| is_ancestor_or_self(dom, child_id, parent_id)).unwrap_or(false);
-    if has_cycle {
-        throw_dom_exception(
-            scope,
-            &format!(
-                "Failed to execute '{method}' on 'Node': The new child element contains the parent."
-            ),
-            "HierarchyRequestError",
-        );
-        return None;
-    }
-
-    if ref_id == Some(child_id) {
-        return Some(new_child_val);
-    }
-
-    let old_info = with_dom(scope, |dom| {
-        let node = dom.get(NodeId::from_raw(child_id))?;
-        Some((
-            node.parent.map(NodeId::to_raw),
-            node.prev_sibling.map(NodeId::to_raw),
-            node.next_sibling.map(NodeId::to_raw),
-            is_in_active_document(dom, child_id),
-            root_document_id(dom, child_id),
-        ))
-    })
-    .flatten();
-    let (old_parent, old_prev, old_next, was_connected, old_doc) =
-        old_info.unwrap_or((None, None, None, false, None));
-
-    let (prev_sib, next_sib) = with_dom_mut(scope, |dom| {
-        let pid = NodeId::from_raw(parent_id);
-        let cid = NodeId::from_raw(child_id);
-        dom.detach(cid);
-        let prev = match ref_id {
-            Some(rid) => dom
-                .get(NodeId::from_raw(rid))
-                .and_then(|n| n.prev_sibling)
-                .map(NodeId::to_raw),
-            None => dom.get(pid).and_then(|n| n.last_child).map(NodeId::to_raw),
-        };
-        match ref_id {
-            Some(rid) => dom.insert_before(pid, cid, NodeId::from_raw(rid)),
-            None => dom.append_child(pid, cid),
-        }
-        (prev, ref_id)
-    })
-    .unwrap_or((None, ref_id));
-    let target_doc = node_document_id(scope, parent_id);
-    if let Some(pd) = old_doc
-        && pd != NodeId::DOCUMENT.to_raw()
-        && Some(pd) != target_doc
-    {
-        iframe_realm::unregister_nested_iframes(scope, pd, child_id);
-    }
-    if let Some(td) = target_doc {
-        set_subtree_owner_doc(scope, child_id, td);
-    }
-    mark_move_children_dirty(scope, old_parent, parent_id, &[], &[child_id]);
-
-    if let Some(old_pid) = old_parent {
-        emit_child_list_mo(scope, old_pid, &[], &[child_id], old_prev, old_next);
-    }
-    emit_child_list_mo(scope, parent_id, &[child_id], &[], prev_sib, next_sib);
-
-    let now_connected =
-        with_dom(scope, |dom| is_in_active_document(dom, child_id)).unwrap_or(false);
-    if was_connected && !now_connected {
-        notify_subtree_disconnected(scope, child_id, true);
-    } else if !was_connected && now_connected {
-        notify_subtree_inserted(scope, &[child_id], false);
-    }
-    if !now_connected {
-        notify_iframe_tree_inserted(scope, &[child_id]);
-    }
-    Some(new_child_val)
-}
-
-/// Shared WHATWG DOM `removeChild` algorithm.
-pub(crate) fn remove_child_node<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent_id: u32,
-    child_val: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let child_id = require_arena_node_arg(scope, child_val, "removeChild", 1)?;
-
-    let check = with_dom(scope, |dom| {
-        let node = dom.get(NodeId::from_raw(child_id))?;
-        if node.parent != Some(NodeId::from_raw(parent_id)) {
-            return None;
-        }
-        Some((
-            node.prev_sibling.map(NodeId::to_raw),
-            node.next_sibling.map(NodeId::to_raw),
-            is_in_active_document(dom, child_id),
-            root_document_id(dom, child_id),
-        ))
-    })
-    .flatten();
-
-    let Some((prev_sib, next_sib, was_connected, prev_doc)) = check else {
-        throw_dom_exception(
-            scope,
-            "Failed to execute 'removeChild' on 'Node': \
-             The node to be removed is not a child of this node.",
-            "NotFoundError",
-        );
-        return None;
-    };
-
-    let _ = with_dom_mut(scope, |dom| dom.detach(NodeId::from_raw(child_id)));
-    on_detached_from_doc(scope, child_id, prev_doc);
-    mark_children_and_maybe_style_dirty(scope, &[parent_id], &[child_id], &[]);
-
-    notify_subtree_disconnected(scope, child_id, was_connected);
-    emit_child_list_mo(scope, parent_id, &[], &[child_id], prev_sib, next_sib);
-    Some(child_val)
-}
-
-/// Shared WHATWG DOM `replaceChild` algorithm (including `DocumentFragment` unwrapping).
-pub(crate) fn replace_child_node<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent_id: u32,
-    new_child_val: v8::Local<'s, v8::Value>,
-    old_child_val: v8::Local<'s, v8::Value>,
-) -> Option<v8::Local<'s, v8::Value>> {
-    let new_id = require_arena_node_arg(scope, new_child_val, "replaceChild", 1)?;
-    let old_id = require_arena_node_arg(scope, old_child_val, "replaceChild", 2)?;
-    if !validate_parent_and_child(scope, parent_id, new_id, "replaceChild") {
-        return None;
-    }
-
-    let old_info = with_dom(scope, |dom| {
-        let node = dom.get(NodeId::from_raw(old_id))?;
-        if node.parent != Some(NodeId::from_raw(parent_id)) {
-            return None;
-        }
-        Some((
-            node.prev_sibling.map(NodeId::to_raw),
-            node.next_sibling.map(NodeId::to_raw),
-            is_in_active_document(dom, old_id),
-            root_document_id(dom, old_id),
-        ))
-    })
-    .flatten();
-
-    let Some((old_prev, old_next, old_connected, old_prev_doc)) = old_info else {
-        throw_dom_exception(
-            scope,
-            "Failed to execute 'replaceChild' on 'Node': \
-             The node to be replaced is not a child of this node.",
-            "NotFoundError",
-        );
-        return None;
-    };
-
-    if new_id == old_id {
-        return Some(old_child_val);
-    }
-
-    let is_frag = is_plain_document_fragment(scope, new_id);
-    let added_ids: Vec<u32> = if is_frag {
-        with_dom(scope, |dom| child_node_ids(dom, new_id)).unwrap_or_default()
-    } else {
-        vec![new_id]
-    };
-
-    let has_cycle = with_dom(scope, |dom| {
-        added_ids
-            .iter()
-            .any(|&aid| is_ancestor_or_self(dom, aid, parent_id))
-    })
-    .unwrap_or(false);
-    if has_cycle {
-        throw_dom_exception(
-            scope,
-            "Failed to execute 'replaceChild' on 'Node': \
-             The new child element contains the parent.",
-            "HierarchyRequestError",
-        );
-        return None;
-    }
-
-    let prev_parent_info = if !is_frag {
-        with_dom(scope, |dom| {
-            let n = dom.get(NodeId::from_raw(new_id))?;
-            Some((
-                n.parent.map(NodeId::to_raw),
-                n.prev_sibling.map(NodeId::to_raw),
-                n.next_sibling.map(NodeId::to_raw),
-                is_in_active_document(dom, new_id),
-            ))
-        })
-        .flatten()
-    } else {
-        None
-    };
-
-    // If `new_id` was the immediate sibling of `old_id`, adjust `ref_after` so
-    // we don't reference a detached node.
-    let mut ref_after = old_next;
-    if ref_after == Some(new_id) {
-        ref_after = with_dom(scope, |dom| {
-            dom.get(NodeId::from_raw(new_id))
-                .and_then(|n| n.next_sibling)
-                .map(NodeId::to_raw)
-        })
-        .flatten();
-    }
-
-    let _ = with_dom_mut(scope, |dom| {
-        let pid = NodeId::from_raw(parent_id);
-        dom.detach(NodeId::from_raw(old_id));
-        for &aid in &added_ids {
-            dom.detach(NodeId::from_raw(aid));
-            match ref_after {
-                Some(rid) => dom.insert_before(pid, NodeId::from_raw(aid), NodeId::from_raw(rid)),
-                None => dom.append_child(pid, NodeId::from_raw(aid)),
-            }
-        }
-    });
-    on_detached_from_doc(scope, old_id, old_prev_doc);
-    if let Some(target_doc) = node_document_id(scope, parent_id) {
-        for &aid in &added_ids {
-            set_subtree_owner_doc(scope, aid, target_doc);
-        }
-    }
-    let old_new_pid = prev_parent_info.and_then(|(p, _, _, _)| p);
-    mark_move_children_dirty(scope, old_new_pid, parent_id, &[old_id], &added_ids);
-
-    notify_subtree_disconnected(scope, old_id, old_connected);
-    let new_was_connected = prev_parent_info.is_some_and(|(_, _, _, c)| c);
-    if is_frag && !added_ids.is_empty() {
-        emit_child_list_mo(scope, new_id, &[], &added_ids, None, None);
-    } else if let Some((Some(old_new_pid), pprev, pnext, _)) = prev_parent_info
-        && old_new_pid != parent_id
-    {
-        emit_child_list_mo(scope, old_new_pid, &[], &[new_id], pprev, pnext);
-    }
-    emit_child_list_mo(scope, parent_id, &added_ids, &[old_id], old_prev, ref_after);
-    let parent_connected =
-        with_dom(scope, |dom| is_in_active_document(dom, parent_id)).unwrap_or(false);
-    if !is_frag && new_was_connected && !parent_connected {
-        notify_subtree_disconnected(scope, new_id, true);
-    } else if parent_connected && (is_frag || !new_was_connected) {
-        notify_subtree_inserted(scope, &added_ids, false);
-    }
-    if !parent_connected {
-        notify_iframe_tree_inserted(scope, &added_ids);
-    }
-    Some(old_child_val)
-}
-
-/// Clone `src_id` (shallow or deep, incl. recursive `<template>.content`) and
-/// wrap the cloned node in its native V8 prototype (upgrading custom elements).
-pub(crate) fn clone_node_for<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    src_id: u32,
+    source: u32,
     deep: bool,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let is_shadow = with_dom(scope, |dom| {
-        matches!(
-            dom.get(NodeId::from_raw(src_id)).map(|n| &n.data),
-            Some(NodeData::ShadowRoot { .. })
-        )
-    })
-    .unwrap_or(false);
-    if is_shadow {
-        throw_dom_exception(
-            scope,
-            "Failed to execute 'cloneNode' on 'Node': ShadowRoot nodes are not clonable.",
-            "NotSupportedError",
-        );
-        return None;
+    let owner = owner_doc_id(scope, source);
+    let in_page = Language::of(scope, source).scripting;
+    let copy = copy_node(scope, source, deep, owner)?;
+    if in_page {
+        custom_elements::lifecycle::upgrade_all(scope, &[copy]);
     }
-    let src_owner = owner_doc_id(scope, src_id);
-    let new_id = clone_node_in_dom(scope, src_id, deep)?;
-    if let Some(owner_id) = src_owner {
-        set_subtree_owner_doc(scope, new_id, owner_id);
+    if let Some(content_type) = xml_content_type(scope, source) {
+        register_xml_doc(scope, copy, content_type);
     }
-    super::html_elements::mark_cloned_scripts_force_async(scope, new_id);
-    let obj = wrap_node(scope, new_id)?;
-    let ces = with_dom(scope, |dom| collect_custom_elements(dom, new_id)).unwrap_or_default();
-    for ce_id in ces {
-        if let Some(el) = wrap_node(scope, ce_id) {
-            custom_elements::lifecycle::upgrade_element(scope, el);
-        }
-    }
-    Some(obj)
+    wrap_node(scope, copy)
 }
 
-// ---------------------------------------------------------------------------
-// Shared `ParentNode` & `ChildNode` mixin helpers (Element, Fragment, CharacterData, DocumentType)
-// ---------------------------------------------------------------------------
-
-/// Convert variadic `(Node | DOMString)...` arguments starting at `start_idx`
-/// into a `Vec` of `Node` JS values (creating native `Text` nodes for strings).
-pub(crate) fn convert_nodes_or_strings<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    start_idx: i32,
-) -> Option<Vec<v8::Local<'s, v8::Value>>> {
-    let mut out = Vec::with_capacity((args.length() - start_idx).max(0) as usize);
-    for i in start_idx..args.length() {
-        let val = args.get(i);
-        if try_node_id(scope, val).is_some() {
-            out.push(val);
-        } else {
-            let s = to_rust_string(scope, val)?;
-            let tid = with_dom_mut(scope, |dom| dom.create_text(s).to_raw())?;
-            if let Some(txt) = wrap_node(scope, tid) {
-                out.push(txt.into());
-            }
-        }
+/// Copy a node for the document `owner`.
+pub(super) fn copy_node(
+    scope: &mut v8::PinScope,
+    source: u32,
+    deep: bool,
+    owner: Option<u32>,
+) -> Option<u32> {
+    let copy = with_dom_mut(scope, |dom| dom.copy(NodeId::from_raw(source), deep))??;
+    let copy = copy.to_raw();
+    if let Some(owner) = owner {
+        set_subtree_owner_doc(scope, copy, owner);
     }
-    Some(out)
-}
-
-/// `ParentNode.prototype.append(...nodes)`
-pub(crate) fn parent_node_append<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent_id: u32,
-    args: &v8::FunctionCallbackArguments<'s>,
-) {
-    let Some(nodes) = convert_nodes_or_strings(scope, args, 0) else {
-        return;
-    };
-    for node in nodes {
-        if insert_node_before(scope, parent_id, node, None, "append").is_none() {
-            return;
-        }
-    }
-}
-
-/// `ParentNode.prototype.prepend(...nodes)`
-pub(crate) fn parent_node_prepend<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent_id: u32,
-    args: &v8::FunctionCallbackArguments<'s>,
-) {
-    let Some(nodes) = convert_nodes_or_strings(scope, args, 0) else {
-        return;
-    };
-    let exclude: Vec<u32> = nodes
-        .iter()
-        .filter_map(|v| try_node_id(scope, *v))
-        .collect();
-    let first_child = with_dom(scope, |dom| {
-        dom.get(NodeId::from_raw(parent_id))
-            .and_then(|n| n.first_child)
-            .map(NodeId::to_raw)
-    })
-    .flatten();
-    let ref_id = viable_next_sibling(scope, first_child, &exclude);
-    let ref_val = ref_id.and_then(|fid| wrap_node(scope, fid).map(Into::into));
-    for node in nodes {
-        if insert_node_before(scope, parent_id, node, ref_val, "prepend").is_none() {
-            return;
-        }
-    }
-}
-
-/// `ParentNode.prototype.replaceChildren(...nodes)`
-pub(crate) fn parent_node_replace_children<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    parent_id: u32,
-    args: &v8::FunctionCallbackArguments<'s>,
-) {
-    let Some(nodes) = convert_nodes_or_strings(scope, args, 0) else {
-        return;
-    };
-    let old_kids = with_dom(scope, |dom| child_node_ids(dom, parent_id)).unwrap_or_default();
-    for kid in old_kids {
-        if let Some(kobj) = wrap_node(scope, kid) {
-            let _ = remove_child_node(scope, parent_id, kobj.into());
-        }
-    }
-    for node in nodes {
-        if insert_node_before(scope, parent_id, node, None, "replaceChildren").is_none() {
-            return;
-        }
-    }
-}
-
-/// `ChildNode.prototype.before(...nodes)`
-pub(crate) fn child_node_before<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _child_obj: v8::Local<'s, v8::Object>,
-    child_id: u32,
-    args: &v8::FunctionCallbackArguments<'s>,
-) {
-    let Some(parent_id) = with_dom(scope, |dom| {
-        dom.get(NodeId::from_raw(child_id))
-            .and_then(|n| n.parent)
-            .map(NodeId::to_raw)
-    })
-    .flatten() else {
-        return;
-    };
-    let Some(nodes) = convert_nodes_or_strings(scope, args, 0) else {
-        return;
-    };
-    let exclude: Vec<u32> = nodes
-        .iter()
-        .filter_map(|v| try_node_id(scope, *v))
-        .collect();
-    let ref_id = viable_next_sibling(scope, Some(child_id), &exclude);
-    let ref_val = ref_id.and_then(|nid| wrap_node(scope, nid).map(Into::into));
-    for node in nodes {
-        if insert_node_before(scope, parent_id, node, ref_val, "before").is_none() {
-            return;
-        }
-    }
-}
-
-/// `ChildNode.prototype.after(...nodes)`
-pub(crate) fn child_node_after<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    child_id: u32,
-    args: &v8::FunctionCallbackArguments<'s>,
-) {
-    let Some((parent_id, next_sib)) = with_dom(scope, |dom| {
-        let n = dom.get(NodeId::from_raw(child_id))?;
-        let pid = n.parent?.to_raw();
-        Some((pid, n.next_sibling.map(NodeId::to_raw)))
-    })
-    .flatten() else {
-        return;
-    };
-    let Some(nodes) = convert_nodes_or_strings(scope, args, 0) else {
-        return;
-    };
-    let exclude: Vec<u32> = nodes
-        .iter()
-        .filter_map(|v| try_node_id(scope, *v))
-        .collect();
-    let ref_id = viable_next_sibling(scope, next_sib, &exclude);
-    let ref_val = ref_id.and_then(|nid| wrap_node(scope, nid).map(Into::into));
-    for node in nodes {
-        if insert_node_before(scope, parent_id, node, ref_val, "after").is_none() {
-            return;
-        }
-    }
-}
-
-/// `ChildNode.prototype.replaceWith(...nodes)`
-pub(crate) fn child_node_replace_with<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    child_obj: v8::Local<'s, v8::Object>,
-    child_id: u32,
-    args: &v8::FunctionCallbackArguments<'s>,
-) {
-    let Some((parent_id, next_sib)) = with_dom(scope, |dom| {
-        let n = dom.get(NodeId::from_raw(child_id))?;
-        let pid = n.parent?.to_raw();
-        Some((pid, n.next_sibling.map(NodeId::to_raw)))
-    })
-    .flatten() else {
-        return;
-    };
-    let Some(nodes) = convert_nodes_or_strings(scope, args, 0) else {
-        return;
-    };
-    let mut exclude: Vec<u32> = nodes
-        .iter()
-        .filter_map(|v| try_node_id(scope, *v))
-        .collect();
-    exclude.push(child_id);
-    let ref_id = viable_next_sibling(scope, next_sib, &exclude);
-    let ref_val = ref_id.and_then(|nid| wrap_node(scope, nid).map(Into::into));
-    let _ = remove_child_node(scope, parent_id, child_obj.into());
-    for node in nodes {
-        if insert_node_before(scope, parent_id, node, ref_val, "replaceWith").is_none() {
-            return;
-        }
-    }
-}
-
-/// `ChildNode.prototype.remove()`
-pub(crate) fn child_node_remove<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    child_obj: v8::Local<'s, v8::Object>,
-    child_id: u32,
-) {
-    let Some(parent_id) = with_dom(scope, |dom| {
-        dom.get(NodeId::from_raw(child_id))
-            .and_then(|n| n.parent)
-            .map(NodeId::to_raw)
-    })
-    .flatten() else {
-        return;
-    };
-    let _ = remove_child_node(scope, parent_id, child_obj.into());
+    super::html_elements::mark_cloned_scripts_force_async(scope, copy);
+    Some(copy)
 }

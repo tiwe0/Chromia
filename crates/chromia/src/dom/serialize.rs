@@ -2,108 +2,148 @@
 //! `innerHTML`:
 //! <https://html.spec.whatwg.org/multipage/parsing.html#serialising-html-fragments>
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use super::arena::Dom;
-use super::node::{ElementData, NodeData, NodeId};
+use super::node::{ElementData, NodeData, NodeId, ShadowOptions, ShadowRootMode};
 use super::walk::Edge;
 
-/// The shadow roots to write, each with the start tag of the `<template>` that
-/// holds it in markup.
-pub type ShadowTemplates = HashMap<NodeId, String>;
+/// What the writer has to know besides the tree.
+pub(crate) struct HtmlWriter<'a> {
+    pub dom: &'a Dom,
+    /// Whether scripts run in the document of the nodes. There the parser takes
+    /// what is in a `<noscript>` for text, and never in a `<template>`.
+    pub scripting: bool,
+    /// Whether to write the shadow roots that are `serializable`.
+    pub serializable_roots: bool,
+    /// Other shadow roots to write.
+    pub shadow_roots: HashSet<NodeId>,
+}
 
 impl Dom {
     /// Serialize a node with its children (`outerHTML`).
     pub fn serialize_html(&self, id: NodeId) -> String {
-        let mut out = String::new();
-        self.write_html(id, true, &ShadowTemplates::new(), &mut out);
-        out
+        HtmlWriter::new(self).outer(id)
     }
 
     /// Serialize the children of a node (`innerHTML`).
     pub fn serialize_inner_html(&self, id: NodeId) -> String {
-        self.serialize_with_shadow_roots(id, &ShadowTemplates::new())
+        HtmlWriter::new(self).inner(id)
+    }
+}
+
+impl<'a> HtmlWriter<'a> {
+    /// A writer for nodes of the page, without their shadow trees.
+    pub fn new(dom: &'a Dom) -> Self {
+        Self {
+            dom,
+            scripting: true,
+            serializable_roots: false,
+            shadow_roots: HashSet::new(),
+        }
     }
 
-    /// Serialize the children of a node and some of its shadow roots (`getHTML()`).
-    pub fn serialize_with_shadow_roots(&self, id: NodeId, shadows: &ShadowTemplates) -> String {
+    /// The markup of a node with its children.
+    pub fn outer(&self, id: NodeId) -> String {
         let mut out = String::new();
-        self.write_shadow_root(id, shadows, &mut out);
-        self.write_html(id, false, shadows, &mut out);
+        self.write(id, true, &mut out);
         out
     }
 
-    fn write_shadow_root(&self, host: NodeId, shadows: &ShadowTemplates, out: &mut String) {
-        let shadow = self.get(host).and_then(|n| n.as_element()?.shadow_root);
-        if let Some(shadow) = shadow
-            && let Some(start_tag) = shadows.get(&shadow)
-        {
-            out.push_str(start_tag);
-            self.write_html(shadow, false, shadows, out);
-            out.push_str("</template>");
-        }
+    /// The markup of the children of a node.
+    pub fn inner(&self, id: NodeId) -> String {
+        let mut out = String::new();
+        self.write(id, false, &mut out);
+        out
     }
 
-    fn write_html(
-        &self,
-        root: NodeId,
-        with_root: bool,
-        shadows: &ShadowTemplates,
-        out: &mut String,
-    ) {
-        let mut edges = self.edges_in_markup(root);
-        while let Some(edge) = edges.next() {
-            match edge {
-                Edge::Open(node) if with_root || node.id != root => match &node.data {
-                    NodeData::Element(el) => {
+    fn write(&self, root: NodeId, with_root: bool, out: &mut String) {
+        // The tree of `root` and the shadow trees that are open in it.
+        let mut trees = vec![self.dom.edges_in_markup(root)];
+        // How many templates are open.
+        let mut templates = 0;
+        while let Some(edges) = trees.last_mut() {
+            let Some(edge) = edges.next() else {
+                trees.pop();
+                if !trees.is_empty() {
+                    out.push_str("</template>");
+                }
+                continue;
+            };
+            let (Edge::Open(node) | Edge::Close(node)) = edge;
+            let is_written = with_root || node.id != root;
+            match (edge, &node.data) {
+                (Edge::Open(_), NodeData::Element(el)) => {
+                    templates += usize::from(el.is_template());
+                    if is_written {
                         write_start_tag(el, out);
-                        if is_void(el) {
-                            edges.skip_children();
-                        } else {
-                            self.write_shadow_root(node.id, shadows, out);
-                        }
                     }
-                    NodeData::Text(text) => {
-                        let parent = edges.parent().and_then(|p| p.as_element());
-                        if parent.is_some_and(holds_raw_text) {
-                            out.push_str(text);
-                        } else {
-                            write_escaped(text, false, out);
-                        }
+                    if is_void(el) {
+                        edges.skip_children();
+                    } else if let Some(shadow) = self.open_shadow_tree(el, out) {
+                        trees.push(self.dom.edges_in_markup(shadow));
                     }
-                    NodeData::Comment(text) => {
-                        out.push_str("<!--");
-                        out.push_str(text);
-                        out.push_str("-->");
-                    }
-                    NodeData::DocumentType { name, .. } => {
-                        out.push_str("<!DOCTYPE ");
-                        out.push_str(name);
-                        out.push('>');
-                    }
-                    NodeData::ProcessingInstruction { target, data } => {
-                        out.push_str("<?");
-                        out.push_str(target);
-                        out.push(' ');
-                        out.push_str(data);
-                        out.push('>');
-                    }
-                    NodeData::Document
-                    | NodeData::DocumentFragment
-                    | NodeData::ShadowRoot { .. } => {}
-                },
-                Edge::Close(node) if with_root || node.id != root => {
-                    if let Some(el) = node.as_element()
-                        && !is_void(el)
-                    {
+                }
+                (Edge::Close(_), NodeData::Element(el)) => {
+                    templates -= usize::from(el.is_template());
+                    if is_written && !is_void(el) {
                         out.push_str("</");
-                        out.push_str(&el.name.local);
+                        out.push_str(&el.name.qualified());
                         out.push('>');
                     }
                 }
-                Edge::Open(_) | Edge::Close(_) => {}
+                (Edge::Open(_), data) if is_written => {
+                    let parent = edges.parent().and_then(|p| p.as_element());
+                    let scripting = self.scripting && templates == 0;
+                    let is_raw = parent.is_some_and(|el| holds_raw_text(el, scripting));
+                    write_leaf(data, is_raw, out);
+                }
+                _ => {}
             }
         }
+    }
+
+    /// Write the start tag of the shadow tree of `host` if it is wanted.
+    fn open_shadow_tree(&self, host: &ElementData, out: &mut String) -> Option<NodeId> {
+        let shadow = self.dom.get(host.shadow_root?)?;
+        let NodeData::ShadowRoot { mode, options, .. } = shadow.data else {
+            return None;
+        };
+        let is_wanted = (self.serializable_roots && options.serializable)
+            || self.shadow_roots.contains(&shadow.id);
+        is_wanted.then(|| {
+            write_shadow_start_tag(mode, options, out);
+            shadow.id
+        })
+    }
+}
+
+/// Write a node that is no element.
+fn write_leaf(data: &NodeData, is_raw: bool, out: &mut String) {
+    match data {
+        NodeData::Text(text) if is_raw => out.push_str(text),
+        NodeData::Text(text) => write_escaped(text, false, out),
+        NodeData::Comment(text) => {
+            out.push_str("<!--");
+            out.push_str(text);
+            out.push_str("-->");
+        }
+        NodeData::DocumentType { name, .. } => {
+            out.push_str("<!DOCTYPE ");
+            out.push_str(name);
+            out.push('>');
+        }
+        NodeData::ProcessingInstruction { target, data } => {
+            out.push_str("<?");
+            out.push_str(target);
+            out.push(' ');
+            out.push_str(data);
+            out.push_str("?>"); // like Chrome, where the standard has only `>`
+        }
+        NodeData::Element(_)
+        | NodeData::Document
+        | NodeData::DocumentFragment
+        | NodeData::ShadowRoot { .. } => {}
     }
 }
 
@@ -134,31 +174,42 @@ pub(super) fn is_void(el: &ElementData) -> bool {
 }
 
 /// Elements whose text the parser takes literally, so that escaping it would
-/// change it. `<noscript>` is one of them because scripting is enabled.
-fn holds_raw_text(el: &ElementData) -> bool {
+/// change it.
+fn holds_raw_text(el: &ElementData, scripting: bool) -> bool {
     el.name.is_html()
-        && matches!(
-            el.name.local.as_str(),
-            "style"
-                | "script"
-                | "xmp"
-                | "iframe"
-                | "noembed"
-                | "noframes"
-                | "plaintext"
-                | "noscript"
-        )
+        && match el.name.local.as_str() {
+            "style" | "script" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" => true,
+            "noscript" => scripting,
+            _ => false,
+        }
 }
 
 fn write_start_tag(el: &ElementData, out: &mut String) {
     out.push('<');
-    out.push_str(&el.name.local);
+    out.push_str(&el.name.qualified());
     for attr in &el.attrs {
         out.push(' ');
-        out.push_str(&attr.written_name());
+        out.push_str(&attr.name_in_markup());
         out.push_str("=\"");
         write_escaped(&attr.value, true, out);
         out.push('"');
+    }
+    out.push('>');
+}
+
+fn write_shadow_start_tag(mode: ShadowRootMode, options: ShadowOptions, out: &mut String) {
+    out.push_str("<template shadowrootmode=\"");
+    out.push_str(mode.as_str());
+    out.push('"');
+    for (is_set, name, value) in [
+        (options.delegates_focus, "delegatesfocus", ""),
+        (options.serializable, "serializable", ""),
+        (options.manual_slots, "slotassignment", "manual"),
+        (options.clonable, "clonable", ""),
+    ] {
+        if is_set {
+            out.push_str(&format!(" shadowroot{name}=\"{value}\""));
+        }
     }
     out.push('>');
 }
@@ -249,5 +300,19 @@ mod tests {
     fn the_whole_document_includes_its_doctype() {
         let html = "<!DOCTYPE html><html><head></head><body><!-- a --></body></html>";
         assert_eq!(parse_html(html).serialize_html(NodeId::DOCUMENT), html);
+    }
+
+    #[test]
+    fn shadow_trees_are_written_on_request() {
+        let html = "<div><template shadowrootmode=\"open\" shadowrootdelegatesfocus=\"\">\
+                    <b>s</b></template>x</div>";
+        let dom = parse_html(html);
+        let host = dom.get_elements_by_tag_name(NodeId::DOCUMENT, "div")[0];
+        assert_eq!(dom.serialize_html(host), "<div>x</div>");
+        let writer = HtmlWriter {
+            shadow_roots: dom.shadow_root_of(host).into_iter().collect(),
+            ..HtmlWriter::new(&dom)
+        };
+        assert_eq!(writer.outer(host), html);
     }
 }

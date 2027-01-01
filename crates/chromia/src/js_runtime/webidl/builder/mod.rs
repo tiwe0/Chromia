@@ -22,8 +22,8 @@ mod spec;
 
 pub use helpers::*;
 pub(crate) use helpers::{
-    define_interface_on_global, try_get_opt_bool, try_get_opt_f64, try_get_opt_i32,
-    try_get_opt_string, try_get_opt_u32, try_get_prop,
+    collect_iterable, define_interface_on_global, try_get_opt_bool, try_get_opt_f64,
+    try_get_opt_i32, try_get_opt_string, try_get_opt_u32, try_get_prop,
 };
 pub use reflect::{
     ReflectAttr, ReflectKind, parse_html_f64, parse_html_i32, parse_html_u32, resolve_reflected_url,

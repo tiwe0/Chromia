@@ -1,0 +1,11 @@
+{
+  "plain": ["a", "a", "b", 7, "b", "ProcessingInstruction", true],
+  "end": "InvalidCharacterError: Failed to execute 'createProcessingInstruction' on 'Document': The data provided ('b?>c') contains '?>'.",
+  "one": "TypeError: Failed to execute 'createProcessingInstruction' on 'Document': 2 arguments required, but only 1 present.",
+  "none": "TypeError: Failed to execute 'createProcessingInstruction' on 'Document': 2 arguments required, but only 0 present.",
+  "numbers": ["a", "a", "1", 7, "1", "ProcessingInstruction", true],
+  "markup": ["<?a b?>", "", "b", "<div xmlns=\"http://www.w3.org/1999/xhtml\"><?a b?></div>"],
+  "sheet": null,
+  "attr": [null, null, true],
+  "lookup": ["http://www.w3.org/2000/svg", "http://www.w3.org/2000/svg", true, "http://www.w3.org/1999/xhtml", "http://www.w3.org/XML/1998/namespace", "http://www.w3.org/2000/xmlns/", null, null, null, "http://www.w3.org/1999/xhtml", "http://www.w3.org/XML/1998/namespace", null, null, true, "http://www.w3.org/1999/xhtml", "http://www.w3.org/1999/xhtml", "urn:q", "q", null, null]
+}

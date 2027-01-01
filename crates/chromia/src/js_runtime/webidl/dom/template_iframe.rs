@@ -2,19 +2,18 @@
 //! (Wave 3B, `[Exposed=Window]`).
 //!
 //! - `HTMLTemplateElement`: `[SameObject]` `.content` (`DocumentFragment`) backed
-//!   by `Dom::template_content` + `PRIV_TEMPLATE_CONTENT`, `.innerHTML`
-//!   parsing/serializing `.content`, and reflected declarative shadow-root attrs.
+//!   by `Dom::template_content` + `PRIV_TEMPLATE_CONTENT`, and reflected
+//!   declarative shadow-root attrs.
 //! - `HTMLIFrameElement`: reflected attributes + `[SameObject]` `sandbox`
 //!   (`DOMTokenList`) + `contentWindow`/`contentDocument`/`srcdoc` delegated cleanly
 //!   to `dom_hooks` so child iframe realms, `window[N]`, and `srcdoc` stay 100% intact.
 
-use super::arena_ops::{get_attr, has_attr, replace_children_with_html, with_dom, with_dom_mut};
+use super::arena_ops::{get_attr, has_attr, with_dom};
 use super::html_element::{remove_reflected_attr, set_reflected_attr};
 use super::iframe_realm;
 use super::wrapper::{
     PRIV_TEMPLATE_CONTENT, get_or_create_template_content_id, try_node_id, wrap_node,
 };
-use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, set_private, throw_type_error, to_rust_string, v8_str,
 };
@@ -36,23 +35,6 @@ fn require_tpl_id(scope: &mut v8::PinScope, this: v8::Local<v8::Object>) -> Opti
     try_node_id(scope, this.into())
 }
 
-fn get_or_create_template_fragment<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    tpl_obj: v8::Local<'s, v8::Object>,
-    tpl_id: u32,
-) -> Option<(u32, v8::Local<'s, v8::Object>)> {
-    let frag_id = get_or_create_template_content_id(scope, tpl_id)?;
-    if let Some(existing) = get_private(scope, tpl_obj, PRIV_TEMPLATE_CONTENT)
-        && let Ok(obj) = v8::Local::<v8::Object>::try_from(existing)
-        && try_node_id(scope, obj.into()) == Some(frag_id)
-    {
-        return Some((frag_id, obj));
-    }
-    let frag_obj = wrap_node(scope, frag_id)?;
-    set_private(scope, tpl_obj, PRIV_TEMPLATE_CONTENT, frag_obj.into());
-    Some((frag_id, frag_obj))
-}
-
 fn tpl_get_content<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -62,50 +44,13 @@ fn tpl_get_content<'s>(
     let Some(id) = require_tpl_id(scope, this) else {
         return;
     };
-    if let Some((_, frag)) = get_or_create_template_fragment(scope, this, id) {
-        rv.set(frag.into());
-    }
-}
-
-fn tpl_get_inner_html<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue,
-) {
-    let this = args.this();
-    let Some(id) = require_tpl_id(scope, this) else {
+    let content = get_or_create_template_content_id(scope, id);
+    let Some(content) = content.and_then(|content| wrap_node(scope, content)) else {
         return;
     };
-    let Some((frag_id, _)) = get_or_create_template_fragment(scope, this, id) else {
-        return;
-    };
-    let html = with_dom(scope, |dom| {
-        dom.serialize_inner_html(NodeId::from_raw(frag_id))
-    })
-    .unwrap_or_default();
-    if let Some(s) = v8_str(scope, &html) {
-        rv.set(s.into());
-    }
-}
-
-fn tpl_set_inner_html<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let this = args.this();
-    let Some(id) = require_tpl_id(scope, this) else {
-        return;
-    };
-    let Some(html) = super::node::legacy_null_to_empty_string(scope, args.get(0)) else {
-        return;
-    };
-    let Some((frag_id, _)) = get_or_create_template_fragment(scope, this, id) else {
-        return;
-    };
-    let _ = with_dom_mut(scope, |dom| {
-        replace_children_with_html(dom, frag_id, &html);
-    });
+    // The template keeps the object alive, with what scripts add to it.
+    set_private(scope, this, PRIV_TEMPLATE_CONTENT, content.into());
+    rv.set(content.into());
 }
 
 fn tpl_get_shadow_root_mode<'s>(
@@ -610,7 +555,6 @@ pub(super) fn install(scope: &mut v8::PinScope) {
     InterfaceBuilder::illegal_constructor(scope, InterfaceId::HtmlTemplateElement)
         .inherit(InterfaceId::HtmlElement)
         .getter("content", tpl_get_content)
-        .getter_setter("innerHTML", tpl_get_inner_html, tpl_set_inner_html)
         .getter_setter(
             "shadowRootMode",
             tpl_get_shadow_root_mode,

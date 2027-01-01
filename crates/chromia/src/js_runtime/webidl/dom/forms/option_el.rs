@@ -237,10 +237,10 @@ pub(super) fn option_named_ctor<'s>(
             dom.append_child(opt, tn);
         }
         if let Some(v) = value_attr {
-            set_attr(dom, oid, "value", None, v);
+            set_attr(dom, oid, QualName::new("value"), v);
         }
         if default_selected {
-            set_attr(dom, oid, "selected", None, String::new());
+            set_attr(dom, oid, QualName::new("selected"), String::new());
         }
         oid
     }) else {

@@ -1,5 +1,5 @@
-use crate::dom::Dom;
-use crate::dom::node::{NodeData, NodeId};
+use crate::dom::node::{ElementData, NodeId};
+use crate::dom::{Dom, ScriptKind};
 
 /// Information about a <script> element found in the DOM.
 pub struct ScriptInfo {
@@ -30,148 +30,66 @@ pub struct ScriptInfo {
     pub node_id: u32,
 }
 
-/// Find all `<script>` elements in the DOM and extract their content.
-/// Returns both inline scripts (code) and external scripts (src URL).
-/// Pure traversal with zero thread-local or global side effects.
-pub fn find_scripts(dom: &Dom) -> Vec<ScriptInfo> {
-    let mut scripts = Vec::new();
-    collect_scripts(dom, NodeId::DOCUMENT, &mut scripts);
-    for (i, s) in scripts.iter().enumerate() {
-        if let Some(src) = &s.src {
-            tracing::debug!(index = i, src = %src, "Found external script");
-        } else {
-            tracing::debug!(index = i, code_len = s.code.len(), "Found inline script");
+/// The scripts of a document that was just parsed, in document order. They
+/// count as started from now on, so nothing runs them a second time.
+pub fn find_scripts(dom: &mut Dom) -> Vec<ScriptInfo> {
+    let scripts: Vec<_> = dom
+        .shadow_including(NodeId::DOCUMENT)
+        .filter_map(|node| script_info(dom, node.id, node.as_element()?))
+        .collect();
+    for (index, script) in scripts.iter().enumerate() {
+        dom.start_script(NodeId::from_raw(script.node_id));
+        match &script.src {
+            Some(src) => tracing::debug!(index, %src, "Found external script"),
+            None => tracing::debug!(index, code_len = script.code.len(), "Found inline script"),
         }
     }
     scripts
 }
 
-/// Purely extract all inline `<script type="importmap">` JSON payloads in
-/// document order (skipping external `src` import maps per WHATWG HTML).
+fn script_info(dom: &Dom, id: NodeId, element: &ElementData) -> Option<ScriptInfo> {
+    if !element.is_script() || element.script_started {
+        return None;
+    }
+    let is_module = match element.script_kind()? {
+        ScriptKind::Classic => false,
+        ScriptKind::Module => true,
+        // The runtime takes these with `find_import_maps`.
+        ScriptKind::ImportMap => return None,
+    };
+    let src = element.script_source().map(str::to_string);
+    let code = match src {
+        Some(_) => String::new(),
+        None => dom.text_content(id),
+    };
+    if src.is_none() && code.is_empty() {
+        return None;
+    }
+    let nonce = element.attribute("nonce").filter(|nonce| !nonce.is_empty());
+    Some(ScriptInfo {
+        code,
+        src,
+        nonce: nonce.map(str::to_string),
+        is_module,
+        // Modules ignore the attribute.
+        is_nomodule: !is_module && element.attribute("nomodule").is_some(),
+        node_id: id.to_raw(),
+    })
+}
+
+/// The JSON of all inline `<script type="importmap">` in document order.
 pub(crate) fn find_import_maps(dom: &Dom) -> Vec<String> {
-    let mut import_maps = Vec::new();
-    collect_import_maps(dom, NodeId::DOCUMENT, &mut import_maps);
-    import_maps
-}
-
-fn collect_import_maps(dom: &Dom, node_id: NodeId, import_maps: &mut Vec<String>) {
-    for child_id in dom.children(node_id) {
-        if let Some(node) = dom.get(child_id) {
-            if let NodeData::Element(elem) = &node.data
-                && elem.name.local.eq_ignore_ascii_case("script")
-            {
-                let is_importmap = elem
-                    .attrs
-                    .iter()
-                    .find(|a| a.name.local == "type")
-                    .is_some_and(|a| a.value.eq_ignore_ascii_case("importmap"));
-                let has_src = elem.attrs.iter().any(|a| a.name.local == "src");
-                if is_importmap && !has_src {
-                    let raw_json = dom.text_content(child_id);
-                    if !raw_json.trim().is_empty() {
-                        import_maps.push(raw_json);
-                    }
-                }
-            }
-            collect_import_maps(dom, child_id, import_maps);
-        }
-    }
-}
-
-fn collect_scripts(dom: &Dom, node_id: NodeId, scripts: &mut Vec<ScriptInfo>) {
-    let children = dom.children(node_id);
-    for child_id in children {
-        if let Some(node) = dom.get(child_id) {
-            if let NodeData::Element(elem) = &node.data
-                && elem.name.local.eq_ignore_ascii_case("script")
-            {
-                // Skip non-JS script types (JSON-LD, templates, etc.)
-                let script_type = elem
-                    .attrs
-                    .iter()
-                    .find(|a| a.name.local == "type")
-                    .map(|a| a.value.as_str());
-                match script_type {
-                    Some("application/ld+json")
-                    | Some("application/json")
-                    | Some("text/template")
-                    | Some("text/html")
-                    | Some("text/x-template") => {
-                        collect_scripts(dom, child_id, scripts);
-                        continue;
-                    }
-                    _ => {}
-                }
-
-                let src = elem
-                    .attrs
-                    .iter()
-                    .find(|a| a.name.local == "src")
-                    .map(|a| decode_html_entities(a.value.as_str()));
-
-                let nonce = elem
-                    .attrs
-                    .iter()
-                    .find(|a| a.name.local == "nonce")
-                    .map(|a| a.value.to_string())
-                    .filter(|n| !n.is_empty());
-
-                // `type="module"` routes to the ES-module path (ASCII case-
-                // insensitive per HTML spec). `type="importmap"` is extracted
-                // purely via `find_import_maps(&dom)` during runtime setup;
-                // both `importmap` and `speculationrules` are non-executable.
-                let is_module = script_type.is_some_and(|t| t.eq_ignore_ascii_case("module"));
-                if script_type.is_some_and(|t| {
-                    t.eq_ignore_ascii_case("importmap")
-                        || t.eq_ignore_ascii_case("speculationrules")
-                }) {
-                    collect_scripts(dom, child_id, scripts);
-                    continue;
-                }
-                // Per WHATWG HTML §4.12.1.1, `nomodule` applies ONLY to
-                // classic scripts and must be ignored on `type="module"`.
-                let is_nomodule = !is_module
-                    && elem
-                        .attrs
-                        .iter()
-                        .any(|a| a.name.local.eq_ignore_ascii_case("nomodule"));
-
-                if src.is_some() {
-                    // External script — store the URL for fetching
-                    scripts.push(ScriptInfo {
-                        code: String::new(),
-                        src,
-                        nonce,
-                        is_module,
-                        is_nomodule,
-                        node_id: child_id.to_raw(),
-                    });
-                } else {
-                    // Inline script
-                    let code = dom.text_content(child_id);
-                    if !code.trim().is_empty() {
-                        scripts.push(ScriptInfo {
-                            code,
-                            src: None,
-                            nonce,
-                            is_module,
-                            is_nomodule,
-                            node_id: child_id.to_raw(),
-                        });
-                    }
-                }
-            }
-            collect_scripts(dom, child_id, scripts);
-        }
-    }
-}
-
-fn decode_html_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
+    dom.shadow_including(NodeId::DOCUMENT)
+        .filter(|node| {
+            node.as_element().is_some_and(|element| {
+                element.is_script()
+                    && element.script_kind() == Some(ScriptKind::ImportMap)
+                    && element.script_source().is_none()
+            })
+        })
+        .map(|node| dom.text_content(node.id))
+        .filter(|json| !json.trim().is_empty())
+        .collect()
 }
 
 /// Maximum decoded size (16 MiB) accepted for an inline `<script src="data:...">`
@@ -744,14 +662,15 @@ mod tests {
             <script type="module" nomodule src="/modern-both.js"></script>
             <script>window.classic = 1;</script>
         </head><body></body></html>"#;
-        let dom = crate::html_parser::parse_html(html);
-        let found = find_scripts(&dom);
+        let mut dom = crate::html_parser::parse_html(html);
+        let found = find_scripts(&mut dom);
         assert_eq!(found.len(), 5);
         assert!(found[0].is_nomodule && !found[0].is_module);
         assert!(found[1].is_nomodule && !found[1].is_module);
         assert!(!found[2].is_nomodule && found[2].is_module);
         assert!(!found[3].is_nomodule && found[3].is_module);
         assert!(!found[4].is_nomodule && !found[4].is_module);
+        assert!(find_scripts(&mut dom).is_empty(), "they run only once");
     }
 
     #[test]

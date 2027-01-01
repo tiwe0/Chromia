@@ -91,10 +91,7 @@ pub(crate) fn find_first_element_by_id(dom: &Dom, root: NodeId, target_id: &str)
             break;
         }
         if let Some(el) = dom.get(nid).and_then(|n| n.as_element())
-            && el
-                .attrs
-                .iter()
-                .any(|a| a.name.local == "id" && a.value == target_id)
+            && el.attribute("id") == Some(target_id)
         {
             return Some(nid.to_raw());
         }

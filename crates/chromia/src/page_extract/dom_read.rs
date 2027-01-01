@@ -194,7 +194,7 @@ pub(super) fn read_all_attributes<'s>(
                 && let Some(elem) = node.as_element()
             {
                 for attr in &elem.attrs {
-                    sorted.insert(attr.name.local.clone(), attr.value.clone());
+                    sorted.insert(attr.name.qualified().into_owned(), attr.value.clone());
                 }
             }
             sorted
