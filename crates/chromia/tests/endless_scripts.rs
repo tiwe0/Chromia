@@ -82,6 +82,26 @@ async fn an_endless_timer_is_stopped_after_a_while() {
     assert_eq!(page.evaluate("1 + 1").unwrap(), "2");
 }
 
+/// An interval costs the commands that follow little, after the first time.
+#[tokio::test]
+async fn an_endless_interval_does_not_hold_up_every_command() {
+    let hosts = InstanceManager::new(1);
+    let request = CreateInstanceRequest::default();
+    let info = hosts.create_instance(request).await.unwrap();
+    let id = info.instance_id.as_str();
+    let url = common::serve(|_| String::new());
+    hosts.navigate(id, &url, 1).await.unwrap();
+    let interval = "setInterval(() => { while (true); }, 0); 1";
+    hosts.evaluate(id, interval).await.unwrap();
+    hosts.evaluate(id, "1").await.unwrap();
+    for _ in 0..3 {
+        let started = Instant::now();
+        assert_eq!(hosts.evaluate(id, "1 + 1").await.unwrap(), "2");
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_tab_with_an_endless_timer_can_be_closed() {
     let hosts = InstanceManager::new(1);

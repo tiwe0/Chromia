@@ -16,6 +16,10 @@ use profile::{OP_NAME_TOTALS, TickRow, capture_pending, dump_profile, profile_en
 /// that never ends would keep the page and a core for ever.
 const LAST_SCRIPT: Duration = Duration::from_secs(10);
 
+/// The same where a caller cannot wait for longer. Ending a script in the middle
+/// of its work could break the page.
+const GRACE: Duration = Duration::from_millis(250);
+
 /// The Tokio runtime of a thread that runs the scripts of a page or a worker.
 pub(crate) fn runtime_of_thread() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
@@ -30,6 +34,9 @@ pub struct BrowserEventLoop {
     runtime: BrowserJsRuntime,
     /// Whether the last run ended because nothing was left to do.
     came_to_rest: bool,
+    /// [`LAST_SCRIPT`], or [`GRACE`] once a script had to be ended. The next one
+    /// of this page may never end either, such as the callback of an interval.
+    patience: Duration,
 }
 
 /// Why the event loop stopped.
@@ -46,6 +53,7 @@ impl BrowserEventLoop {
         Self {
             runtime,
             came_to_rest: true,
+            patience: LAST_SCRIPT,
         }
     }
 
@@ -78,7 +86,8 @@ impl BrowserEventLoop {
     /// Errors are logged, and one is returned only if the scripts of the page
     /// have been stopped.
     ///
-    /// A script that runs on for more than ten seconds after `timeout` is ended.
+    /// A script that runs on for more than ten seconds after `timeout` is ended,
+    /// and the next ones earlier.
     ///
     /// **Nav short-circuit (gap: challenge-vendor 5-second retry window):** if JS
     /// sets `globalThis.__pendingNavigation` (via `location.href = ...`,
@@ -98,9 +107,9 @@ impl BrowserEventLoop {
         &mut self,
         timeout: Duration,
     ) -> Result<IdleReason, deno_core::error::AnyError> {
-        let guard = self.guard(timeout.saturating_add(LAST_SCRIPT));
+        let guard = self.guard_after(timeout);
         let outcome = self.run_turns(timeout).await;
-        guard.finish();
+        self.end_guard(guard);
         self.came_to_rest = matches!(outcome, Ok(IdleReason::AllWorkDone));
         outcome
     }
@@ -108,6 +117,18 @@ impl BrowserEventLoop {
     /// Ends the scripts that run after `limit`.
     pub(crate) fn guard(&mut self, limit: Duration) -> V8ActionGuard {
         V8ActionGuard::new(self.runtime.isolate_handle(), limit)
+    }
+
+    /// Ends the scripts that run on for too long after `time`.
+    fn guard_after(&mut self, time: Duration) -> V8ActionGuard {
+        self.guard(time.saturating_add(self.patience))
+    }
+
+    /// The end of what [`Self::guard_after`] guards.
+    fn end_guard(&mut self, guard: V8ActionGuard) {
+        if guard.finish() {
+            self.patience = GRACE;
+        }
     }
 
     async fn run_turns(
@@ -273,7 +294,13 @@ impl BrowserEventLoop {
     /// Returns `Ok(true)` if the event loop drained completely to idle, or
     /// `Ok(false)` if pending async work remains in flight.
     pub async fn drain_ready(&mut self) -> Result<bool, deno_core::error::AnyError> {
-        let _guard = self.guard(LAST_SCRIPT);
+        let guard = self.guard_after(Duration::ZERO);
+        let outcome = self.drain_turns().await;
+        self.end_guard(guard);
+        outcome
+    }
+
+    async fn drain_turns(&mut self) -> Result<bool, deno_core::error::AnyError> {
         if self.runtime.has_pending_cross_tab_events() {
             self.runtime.drain_cross_tab_events();
         }

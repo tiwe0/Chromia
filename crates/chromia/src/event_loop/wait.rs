@@ -5,17 +5,13 @@ use std::mem;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use super::{BrowserEventLoop, LAST_SCRIPT};
+use super::{BrowserEventLoop, GRACE};
 use crate::js_runtime::BrowserJsRuntime;
 use crate::v8_deadline;
 
 /// How often to look again if nothing happens in the page. Time passes, and
 /// messages of other tabs do not wake us.
 const LOOK_AGAIN: Duration = Duration::from_millis(25);
-
-/// A script that runs when the time is over may go on for this long. Ending it
-/// in the middle of its work could break the page.
-const GRACE: Duration = Duration::from_millis(250);
 
 impl BrowserEventLoop {
     /// Go on with the page until `check` brings something, for `limit` at most.
@@ -95,10 +91,10 @@ impl BrowserEventLoop {
     /// long timers and workers. [`Self::run_until_idle`] returns at once when
     /// only that is left, so calling it in a loop keeps a core busy.
     pub async fn run_for(&mut self, duration: Duration) {
-        let guard = self.guard(duration.saturating_add(LAST_SCRIPT));
+        let guard = self.guard_after(duration);
         self.run_until(duration, |runtime| runtime.nav_pending().then_some(()))
             .await;
-        guard.finish();
+        self.end_guard(guard);
     }
 }
 
