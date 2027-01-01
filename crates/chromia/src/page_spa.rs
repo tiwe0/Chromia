@@ -5,7 +5,7 @@
 
 use crate::event_loop::BrowserEventLoop;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
-use crate::js_runtime::module_loader::ModuleDocument;
+use crate::js_runtime::module_document::ModuleDocument;
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl;
 use crate::page::Page;

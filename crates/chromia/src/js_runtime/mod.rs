@@ -6,7 +6,9 @@ mod busy;
 pub(crate) mod deliveries;
 pub mod extensions;
 pub(crate) mod heap;
+mod import_map;
 pub mod internal_state;
+pub(crate) mod module_document;
 pub mod module_loader;
 mod modules;
 pub mod native_fns;
@@ -315,18 +317,12 @@ impl BrowserJsRuntime {
         self.with_scope(webidl::stealth_cleanup::restore_page_handlers);
     }
 
-    /// Set or clear `document.currentScript` natively in Rust without any JS
-    /// bridge on `globalThis`.
+    /// The classic script `node_id` of the markup runs from now on, or none any more:
+    /// `document.currentScript`, and where `document.write()` goes.
     pub fn set_current_script_node(&mut self, node_id: Option<u32>) {
-        let __ctx = self.inner.main_context();
-        let _entered = self.enter();
-        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
-        let val: v8::Local<v8::Value> =
-            match node_id.and_then(|id| webidl::dom::wrapper::wrap_node(scope, id)) {
-                Some(obj) => obj.into(),
-                None => v8::null(scope).into(),
-            };
-        webidl::dom::spa_loader::set_current_script(scope, val);
+        self.with_scope(|scope| {
+            webidl::dom::spa_loader::enter_script_of_markup(scope, node_id);
+        });
     }
 
     /// Synchronously transition `document.readyState` through `'interactive'`
@@ -426,7 +422,7 @@ impl BrowserJsRuntime {
         }
         let state = self.inner.op_state();
         let mut state = state.borrow_mut();
-        if let Some(document) = state.try_borrow::<module_loader::ModuleDocument>() {
+        if let Some(document) = state.try_borrow::<module_document::ModuleDocument>() {
             document.enter(&dom, None);
         }
         // Replace DomState — ops will pick up the new DOM on next call

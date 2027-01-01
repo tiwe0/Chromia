@@ -1,0 +1,256 @@
+//! The document that modules belong to: its address, its import map, and the
+//! modules in it that have no address on the web.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use deno_core::error::ModuleLoaderError;
+
+use super::import_map::{ParsedImportMap, parse_and_merge_import_map};
+use crate::dom::{Dom, NodeId};
+use crate::script_runner::find_import_maps;
+
+/// What the address of an inline module ends with, before its number.
+const INLINE: &str = "#module-";
+
+/// The same for a module of the engine that runs another one.
+const START: &str = "#start-";
+
+/// The document that modules belong to. A `BrowserJsRuntime` and its module
+/// loader share it.
+#[derive(Clone, Default)]
+pub(crate) struct ModuleDocument(Rc<RefCell<Document>>);
+
+#[derive(Default)]
+struct Document {
+    /// Without its fragment, and only if it is on the web.
+    address: Option<url::Url>,
+    /// What addresses in the document are relative to.
+    base: Option<url::Url>,
+    import_map: ParsedImportMap,
+    /// How many modules without an address on the web there have been. This never
+    /// starts again, as V8 knows a module by its address for ever.
+    count: u64,
+    /// The code of those that have not been loaded yet, by their address.
+    code: HashMap<String, String>,
+    /// What to do when one of them asks for an address, see
+    /// [`ModuleDocument::starter`].
+    signals: HashMap<String, Box<dyn FnOnce()>>,
+}
+
+impl Document {
+    /// Take the base address and the import maps from `dom`. Rules that are there
+    /// already stay.
+    fn read(&mut self, dom: &Dom, address: &url::Url) {
+        let base = dom.base_url(NodeId::DOCUMENT, address);
+        let base = base.unwrap_or_else(|| address.clone());
+        for json in find_import_maps(dom) {
+            parse_and_merge_import_map(&mut self.import_map, &json, &base);
+        }
+        self.base = Some(base).filter(is_http);
+    }
+
+    fn address(&self) -> &str {
+        let address = self.address.as_ref();
+        address.map_or("about:blank", url::Url::as_str)
+    }
+
+    fn add(&mut self, kind: &str, code: String) -> String {
+        self.count += 1;
+        let address = format!("{}{kind}{}", self.address(), self.count);
+        self.code.insert(address.clone(), code);
+        address
+    }
+
+    /// The address of a module that calls `tell` when it runs.
+    fn add_signal(&mut self, tell: Box<dyn FnOnce()>) -> String {
+        let signal = self.add(START, "import.meta.resolve('')".into());
+        self.signals.insert(signal.clone(), tell);
+        signal
+    }
+
+    /// Whether [`Self::add`] has given `address` to a module of this `kind`.
+    fn has_given(&self, kind: &str, address: &str) -> bool {
+        let fragment = address.strip_prefix(self.address());
+        let number = fragment.and_then(|fragment| fragment.strip_prefix(kind));
+        let number = number.and_then(|number| number.parse().ok());
+        number.is_some_and(|number: u64| (1..=self.count).contains(&number))
+    }
+}
+
+impl ModuleDocument {
+    /// From now on the modules belong to `dom`, a document at `address`.
+    pub(crate) fn enter(&self, dom: &Dom, address: Option<&str>) {
+        let address = address.and_then(|address| url::Url::parse(address).ok());
+        let mut document = self.0.borrow_mut();
+        *document = Document {
+            count: document.count,
+            ..Document::default()
+        };
+        if let Some(mut address) = address {
+            document.read(dom, &address);
+            address.set_fragment(None);
+            document.address = Some(address).filter(is_http);
+        }
+    }
+
+    /// The document has got the new content `dom`.
+    pub(crate) fn has_new_content(&self, dom: &Dom) {
+        let mut document = self.0.borrow_mut();
+        let address = document.address.clone();
+        let blank = || url::Url::parse("about:blank").ok();
+        if let Some(address) = address.or_else(blank) {
+            document.read(dom, &address);
+        }
+    }
+
+    /// For the modules of a worker whose script is at `address`.
+    pub(crate) fn at(address: &str) -> Self {
+        let address = url::Url::parse(address).ok().filter(is_http);
+        Self(Rc::new(RefCell::new(Document {
+            base: address.clone(),
+            address,
+            ..Document::default()
+        })))
+    }
+
+    /// The address of the document, if it is on the web.
+    pub(super) fn address(&self) -> Option<String> {
+        self.0.borrow().address.clone().map(Into::into)
+    }
+
+    /// What the specifiers in the code at `referrer` are relative to. Code in the
+    /// document has its address, or none that V8 knows, such as `<anonymous>`.
+    pub(super) fn base_of(&self, referrer: &str) -> String {
+        let document = self.0.borrow();
+        let is_own = |address: &url::Url| {
+            let mut address = address.clone();
+            address.set_fragment(None);
+            !is_http(&address) || document.address.as_ref() == Some(&address)
+        };
+        let base = match url::Url::parse(referrer) {
+            Ok(address) if !is_own(&address) => None,
+            _ => document.base.as_ref(),
+        };
+        base.map_or_else(|| referrer.to_string(), ToString::to_string)
+    }
+
+    /// What the import map says of `specifier`.
+    pub(super) fn resolve(
+        &self,
+        specifier: &str,
+        referrer: &str,
+    ) -> Result<Option<url::Url>, ModuleLoaderError> {
+        self.0.borrow().import_map.resolve(specifier, referrer)
+    }
+
+    /// Give the module `code` an address. Another one with the same code gets
+    /// another address, as each of them runs.
+    pub(crate) fn add(&self, code: String) -> String {
+        self.0.borrow_mut().add(INLINE, code)
+    }
+
+    /// The address of a module that runs the one at `address`. It calls `begins`
+    /// right before, and `has_begun` when that has run as far as it comes by
+    /// itself, while the promise of an `import()` waits for everything that it
+    /// awaits. If the module throws until then, `has_begun` is not called.
+    ///
+    /// Modules that are imported side by side are run one after the other, and the
+    /// last does not wait for what the one before awaits. All that a module can
+    /// say to the engine without a word to the page is `import.meta.resolve()`.
+    pub(crate) fn starter(
+        &self,
+        address: &str,
+        begins: impl FnOnce() + 'static,
+        has_begun: impl FnOnce() + 'static,
+    ) -> String {
+        let mut document = self.0.borrow_mut();
+        let begins = document.add_signal(Box::new(begins));
+        let has_begun = document.add_signal(Box::new(has_begun));
+        let imports = [&begins, address, &has_begun].map(serde_json::Value::from);
+        let [begins, address, has_begun] = imports;
+        let code = format!("import {begins}; import {address}; import {has_begun};");
+        document.add(START, code)
+    }
+
+    /// Whether the module at `referrer` is the signal of a [`Self::starter`],
+    /// which is given then.
+    pub(super) fn is_signal(&self, referrer: &str) -> bool {
+        let signal = self.0.borrow_mut().signals.remove(referrer);
+        signal.map(|tell| tell()).is_some()
+    }
+
+    /// Whether `address` is that of a module which has none on the web.
+    pub(super) fn has_given(&self, address: &str) -> bool {
+        let document = self.0.borrow();
+        let mut kinds = [INLINE, START].into_iter();
+        kinds.any(|kind| document.has_given(kind, address))
+    }
+
+    /// Whether the module at `address` is one of the engine, whose specifiers are
+    /// the addresses of other modules.
+    pub(super) fn is_starter(&self, address: &str) -> bool {
+        self.0.borrow().has_given(START, address)
+    }
+
+    /// The code of the module at `address` if [`Self::add`] has been given it.
+    pub(super) fn take_code(&self, address: &str) -> Option<String> {
+        self.0.borrow_mut().code.remove(address)
+    }
+}
+
+pub(super) fn is_http(url: &url::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn modules_with_the_same_code_have_addresses_of_their_own() {
+        let document = ModuleDocument::default();
+        let first = document.add("go()".into());
+        let second = document.add("go()".into());
+        assert_ne!(first, second);
+        assert!(document.has_given(&first) && document.has_given(&second));
+        assert_eq!(document.take_code(&first).as_deref(), Some("go()"));
+        assert_eq!(document.take_code(&first), None);
+        assert!(!document.has_given("about:blank#module-3"));
+        assert!(!document.has_given("file:///etc/passwd#module-1"));
+
+        document.enter(&Dom::new(), Some("https://a.example/p?q#part"));
+        let third = document.add("go()".into());
+        assert_eq!(third, "https://a.example/p?q#module-3");
+        assert_eq!(document.base_of(&third), "https://a.example/p?q#part");
+    }
+
+    #[test]
+    fn a_signal_is_given_once() {
+        let document = ModuleDocument::default();
+        let calls = Rc::new(Cell::new((0, 0)));
+        let (begins, has_begun) = (Rc::clone(&calls), Rc::clone(&calls));
+        let starter = document.starter(
+            r#"https://a.example/"x".js"#,
+            move || begins.update(|(first, second)| (first + 1, second)),
+            move || has_begun.update(|(first, second)| (first, second + 1)),
+        );
+        let signals = ["about:blank#start-1", "about:blank#start-2"];
+        let code = document.take_code(&starter).unwrap();
+        let imports = [
+            r#"import "about:blank#start-1";"#,
+            r#"import "https://a.example/\"x\".js";"#,
+            r#"import "about:blank#start-2";"#,
+        ];
+        assert_eq!(code, imports.join(" "));
+        assert!(document.is_starter(&starter) && !document.is_signal(&starter));
+        assert!(signals.iter().all(|signal| document.has_given(signal)));
+        assert!(document.is_signal(signals[0]) && !document.is_signal(signals[0]));
+        assert_eq!(calls.get(), (1, 0));
+        assert!(document.is_signal(signals[1]) && !document.is_signal(signals[1]));
+        assert_eq!(calls.get(), (1, 1));
+    }
+}

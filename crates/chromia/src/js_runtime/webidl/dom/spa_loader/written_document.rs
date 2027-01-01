@@ -1,9 +1,11 @@
-//! The end of a document that `document.close()` has completed.
+//! How far a document is that `document.close()` has completed, and what it still
+//! waits for.
 
 use deno_core::v8;
 
-use super::{SpaLoaderState, ordered_queue};
-use crate::js_runtime::internal_state::pending_scripts;
+use super::{SpaLoaderState, modules, ordered_queue};
+use crate::js_runtime::internal_state::adjust_pending_scripts;
+use crate::js_runtime::webidl::dom::arena_ops::with_dom;
 use crate::js_runtime::webidl::dom::node_mutations;
 use crate::js_runtime::webidl::store::WebIdlStore;
 
@@ -19,24 +21,27 @@ pub(crate) enum Progress {
 /// A document that is not loaded yet.
 pub(super) struct Loading {
     tell: fn(&mut v8::PinScope, Progress),
-    /// How much the page was waiting for already when this document came.
-    others: usize,
     is_parsed: bool,
 }
 
+/// Something that a document waits for: the number of that document.
+#[derive(Clone, Copy)]
+pub(super) struct Wait(u64);
+
 /// The document of the page is complete: start what is in it, and `tell` how far
-/// it is. This does not wait for anything. Without scripts from elsewhere the
-/// document is loaded when it returns.
+/// it is. This does not wait for anything. Without modules and without scripts
+/// from elsewhere the document is loaded when it returns.
 pub(crate) fn start(scope: &mut v8::PinScope, tell: fn(&mut v8::PinScope, Progress)) {
     let Some(state) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default) else {
         return;
     };
-    let others = pending_scripts(scope);
     state.borrow_mut().loading = Some(Loading {
         tell,
-        others,
         is_parsed: false,
     });
+    if let Some(document) = modules::document_of(scope) {
+        with_dom(scope, |dom| document.has_new_content(dom));
+    }
     node_mutations::start_page(scope);
     ordered_queue::after_scripts(scope, has_parsed);
 }
@@ -45,7 +50,10 @@ pub(crate) fn start(scope: &mut v8::PinScope, tell: fn(&mut v8::PinScope, Progre
 /// matter any more.
 pub(crate) fn forget(scope: &mut v8::PinScope) {
     if let Some(state) = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope) {
-        state.borrow_mut().loading = None;
+        let mut state = state.borrow_mut();
+        state.document += 1;
+        state.missing = 0;
+        state.loading = None;
     }
     ordered_queue::forget_document(scope);
 }
@@ -54,6 +62,39 @@ pub(crate) fn forget(scope: &mut v8::PinScope) {
 pub(crate) fn is_loading(scope: &v8::PinScope) -> bool {
     WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope)
         .is_some_and(|state| state.borrow().loading.is_some())
+}
+
+/// The document waits for one thing more, until [`has_come`].
+pub(super) fn wait(scope: &mut v8::PinScope) -> Wait {
+    adjust_pending_scripts(scope, 1);
+    let state = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default);
+    Wait(state.map_or(0, |state| {
+        let mut state = state.borrow_mut();
+        state.missing += 1;
+        state.document
+    }))
+}
+
+/// What a document has waited for is there, or will not come.
+pub(super) fn has_come(scope: &mut v8::PinScope, wait: Wait) {
+    adjust_pending_scripts(scope, -1);
+    let tell = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope).and_then(|state| {
+        let mut state = state.borrow_mut();
+        if state.document != wait.0 {
+            return None;
+        }
+        state.missing = state.missing.saturating_sub(1);
+        let is_loaded = state.missing == 0;
+        let loading = &mut state.loading;
+        Some(
+            loading
+                .take_if(|loading| loading.is_parsed && is_loaded)?
+                .tell,
+        )
+    });
+    if let Some(tell) = tell {
+        tell(scope, Progress::Loaded);
+    }
 }
 
 fn has_parsed(scope: &mut v8::PinScope) {
@@ -65,18 +106,5 @@ fn has_parsed(scope: &mut v8::PinScope) {
     });
     if let Some(tell) = tell {
         tell(scope, Progress::Parsed);
-    }
-}
-
-/// The page waits for one thing less.
-pub(super) fn look(scope: &mut v8::PinScope) {
-    let missing = pending_scripts(scope);
-    let tell = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope).and_then(|state| {
-        let mut state = state.borrow_mut();
-        let has_loaded = |loading: &mut Loading| loading.is_parsed && missing <= loading.others;
-        Some(state.loading.take_if(has_loaded)?.tell)
-    });
-    if let Some(tell) = tell {
-        tell(scope, Progress::Loaded);
     }
 }

@@ -1,30 +1,21 @@
-//! Insertion-ordered execution of dynamic `<script async=false>` elements
-//! (WHATWG HTML §4.12.1.1), and of the scripts of a document that
-//! `document.close()` has completed.
+//! The order in which the scripts run that scripts have put into the page, and
+//! those of a document that `document.close()` has completed.
 //!
-//! Fetches fly in parallel via `op_fetch_resource_async` over the shared HTTP/2
-//! pool while execution drains strictly in DOM insertion order.
+//! Everything is loaded at once, side by side. What runs in order stands in a
+//! [`Line`], and an `async` script has a line of its own. Scripts for which the
+//! page had to wait run in tasks of their own, as in a browser: the promises of
+//! the one before have gone on then.
 //!
-//! GC & re-entrancy invariants:
-//! - Pure-POD [`OrderedScriptEntry`] queue lives in [`SpaLoaderState`]; JS
-//!   `HTMLScriptElement` wrappers live exclusively in a per-context
-//!   `v8::Private` `v8::Map` (`PRIV_ORDERED_SCRIPT_ELS`) — **zero `v8::Global`
-//!   cycles**.
-//! - Every `RefCell` borrow on `SpaLoaderState` is dropped BEFORE invoking
-//!   `eval_classic_script` or dispatching `load`/`error` events, so re-entrant
-//!   script insertions or warm resets during execution never panic or deadlock.
+//! A script that runs may put others into the page or write a new document. No
+//! borrow of [`SpaLoaderState`] is held meanwhile.
 
-use super::{
-    SpaLoaderState, adjust_pending_scripts, async_loaders::fire_script_event, current_generation,
-    eval_classic_script,
-};
-use crate::js_runtime::webidl::builder::{
-    clear_global_private_map, get_or_create_global_private_map,
-};
+use deno_core::{JsRuntime, V8TaskSpawner, v8};
+
+use super::async_loaders::{fire_script_event, use_stylesheet};
+use super::{SpaLoaderState, Writes, current_generation, eval_classic_script, modules, set_writes};
+use super::{written_document as document, written_document::Wait};
+use crate::js_runtime::webidl::builder::v8_str;
 use crate::js_runtime::webidl::store::WebIdlStore;
-use deno_core::v8;
-
-const PRIV_ORDERED_SCRIPT_ELS: &str = "__bo_spa_ordered_script_els__";
 
 /// The scripts that wait for each other.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,197 +24,282 @@ pub(super) enum Line {
     Added,
     /// Those of a document that `document.close()` has completed.
     Document,
+    /// The one at this place alone, as it is `async`.
+    Alone(u64),
 }
 
 /// What is at a place in a line.
 #[derive(Clone, Copy)]
-enum Step {
-    /// A script with a source. It hears whether that could be loaded.
-    Loaded,
-    /// A script with its code in the element.
+pub(super) enum Step {
+    /// A classic script with its code in the element.
     Inline,
-    /// The end of a document.
+    /// A classic script with a source. It hears whether that could be loaded.
+    External(Writes),
+    /// A module, which is loaded when its turn has come.
+    Module { is_external: bool },
+    /// A module that is loaded or runs. The next one comes when it has run as far
+    /// as it comes by itself.
+    Running { is_external: bool },
+    /// A style sheet, for which the scripts behind it wait.
+    Sheet,
+    /// The end of the document.
     End(fn(&mut v8::PinScope)),
 }
 
-/// Pure-POD entry of a line, which holds no V8 handle.
-pub(super) struct OrderedScriptEntry {
+/// Where something stands that will be loaded.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    slot: u64,
+    /// Which page it belongs to, as a page can be used again.
+    generation: u64,
+}
+
+impl Place {
+    /// A function that hears of this place and of the `address` that is loaded for
+    /// it, see [`Self::of`].
+    pub(super) fn callback<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        address: &str,
+        callback: impl v8::MapFnTo<v8::FunctionCallback>,
+    ) -> Option<v8::Local<'s, v8::Function>> {
+        let address = v8_str(scope, address)?;
+        let numbers = [self.slot, self.generation];
+        let [slot, generation] = numbers.map(|number| v8::Number::new(scope, number as f64));
+        let data = [slot.into(), generation.into(), address.into()];
+        let data = v8::Array::new_with_elements(scope, &data);
+        v8::Function::builder(callback)
+            .length(1)
+            .data(data.into())
+            .constructor_behavior(v8::ConstructorBehavior::Throw)
+            .build(scope)
+    }
+
+    /// The place and the address that a [`Self::callback`] hears of.
+    pub(super) fn of<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        args: &v8::FunctionCallbackArguments<'s>,
+    ) -> Option<(Self, String)> {
+        let data = v8::Local::<v8::Array>::try_from(args.data()).ok()?;
+        let number = |index| data.get_index(scope, index)?.number_value(scope);
+        let place = Self {
+            slot: number(0)? as u64,
+            generation: number(1)? as u64,
+        };
+        let address = data.get_index(scope, 2)?.to_rust_string_lossy(scope);
+        Some((place, address))
+    }
+}
+
+/// Something that stands in a line.
+pub(super) struct Entry {
+    line: Line,
+    slot: u64,
     step: Step,
-    line: Line,
-    pub(super) slot_id: u64,
-    pub(super) url: String,
-    /// `None` while download is in flight; `Some(Ok(code))` when ready to execute;
-    /// `Some(Err(()))` when download failed.
-    pub(super) outcome: Option<Result<String, ()>>,
+    /// `None` at the end of a document.
+    element: Option<v8::Global<v8::Object>>,
+    /// Where the code is, for messages.
+    address: String,
+    /// The code, or the address of a module, as soon as it is there. An `Err` if
+    /// it does not come.
+    outcome: Option<Result<String, ()>>,
+    wait: Wait,
 }
 
-/// Put `script_el`, whose source is loaded from `full_url`, at the end of `line`
-/// and return `(slot_id, generation)`.
-pub(super) fn enqueue_ordered_script(
+/// Put a script or a sheet at the end of `line`, or into a line of its own.
+pub(super) fn enqueue(
     scope: &mut v8::PinScope,
-    line: Line,
-    script_el: v8::Local<v8::Object>,
-    full_url: &str,
-) -> Option<(u64, u64)> {
-    enqueue(scope, line, Step::Loaded, Some(script_el), full_url)
+    line: Option<Line>,
+    step: Step,
+    element: Option<v8::Local<v8::Object>>,
+    address: &str,
+) -> Option<Place> {
+    let state = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default)?;
+    let element = element.map(|element| v8::Global::new(scope, element));
+    let wait = document::wait(scope);
+    let mut state = state.borrow_mut();
+    state.last_slot += 1;
+    let slot = state.last_slot;
+    state.scripts.push_back(Entry {
+        line: line.unwrap_or(Line::Alone(slot)),
+        slot,
+        step,
+        element,
+        address: address.to_string(),
+        outcome: None,
+        wait,
+    });
+    Some(Place {
+        slot,
+        generation: state.generation,
+    })
 }
 
-/// Run the `code` of a script of the document when all those before it have run.
-pub(super) fn run_in_order(
-    scope: &mut v8::PinScope,
-    script_el: v8::Local<v8::Object>,
-    code: String,
-) {
-    let place = enqueue(
-        scope,
-        Line::Document,
-        Step::Inline,
-        Some(script_el),
-        "inline",
-    );
-    if let Some((slot, generation)) = place {
-        complete_ordered_script(scope, slot, generation, Ok(code));
+/// Who runs what stands in a line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Runner {
+    /// A script of the page, which has called `document.close()`. Promises go on
+    /// only after it.
+    Script,
+    /// A task. The promises of each script have gone on before anything else
+    /// happens.
+    Task,
+}
+
+impl Runner {
+    fn let_promises_go_on(self, scope: &mut v8::PinScope) {
+        if self == Self::Task {
+            scope.perform_microtask_checkpoint();
+        }
     }
 }
 
 /// Call `next` when all scripts of the document have run.
 pub(super) fn after_scripts(scope: &mut v8::PinScope, next: fn(&mut v8::PinScope)) {
-    if let Some((slot, generation)) = enqueue(scope, Line::Document, Step::End(next), None, "") {
-        complete_ordered_script(scope, slot, generation, Ok(String::new()));
+    let line = Some(Line::Document);
+    if let Some(place) = enqueue(scope, line, Step::End(next), None, "") {
+        run_now(scope, place, String::new());
     }
 }
 
-fn enqueue(
-    scope: &mut v8::PinScope,
-    line: Line,
-    step: Step,
-    script_el: Option<v8::Local<v8::Object>>,
-    full_url: &str,
-) -> Option<(u64, u64)> {
-    let rc = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default)?;
-    let (slot_id, generation) = {
-        let mut st = rc.borrow_mut();
-        st.next_ordered_slot = st.next_ordered_slot.wrapping_add(1).max(1);
-        let id = st.next_ordered_slot;
-        st.ordered_scripts.push_back(OrderedScriptEntry {
-            step,
-            line,
-            slot_id: id,
-            url: full_url.to_string(),
-            outcome: None,
-        });
-        (id, st.generation)
-    };
-    if let Some(script_el) = script_el
-        && let Some(map) = get_or_create_global_private_map(scope, PRIV_ORDERED_SCRIPT_ELS)
-    {
-        let key = v8::Number::new(scope, slot_id as f64);
-        let _ = map.set(scope, key.into(), script_el.into());
-    }
-    adjust_pending_scripts(scope, 1);
-    Some((slot_id, generation))
-}
-
-fn take_script_element<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    slot_id: u64,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let map = get_or_create_global_private_map(scope, PRIV_ORDERED_SCRIPT_ELS)?;
-    let key = v8::Number::new(scope, slot_id as f64);
-    let val = map.get(scope, key.into())?;
-    let _ = map.delete(scope, key.into());
-    v8::Local::<v8::Object>::try_from(val).ok()
-}
-
-/// Record the download outcome for `slot_id` and drain every contiguous ready
-/// entry from the front of its line in exact insertion order.
-pub(super) fn complete_ordered_script(
-    scope: &mut v8::PinScope,
-    slot_id: u64,
-    captured_gen: u64,
-    outcome: Result<String, ()>,
-) {
-    if current_generation(scope) != captured_gen {
-        return;
-    }
-    let Some(rc) = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope) else {
-        return;
-    };
-    let line = {
-        let mut st = rc.borrow_mut();
-        if st.generation != captured_gen {
-            return;
+/// `code` is what stands at `place`. Run it if nothing is before it, and then what
+/// has waited for it.
+pub(super) fn run_now(scope: &mut v8::PinScope, place: Place, code: String) {
+    if let Some(line) = arrived(scope, place, Ok(code)) {
+        while current_generation(scope) == place.generation && run_next(scope, line, Runner::Script)
+        {
         }
-        let Some(entry) = st.ordered_scripts.iter_mut().find(|e| e.slot_id == slot_id) else {
-            return;
+    }
+}
+
+/// What stands at `place` has been loaded, or has failed. Go on with its line in
+/// tasks.
+pub(super) fn run_later(scope: &mut v8::PinScope, place: Place, outcome: Result<String, ()>) {
+    if let Some(line) = arrived(scope, place, outcome) {
+        schedule(scope, line, place.generation);
+    }
+}
+
+/// Note the `outcome` of `place` and tell its line.
+fn arrived(scope: &mut v8::PinScope, place: Place, outcome: Result<String, ()>) -> Option<Line> {
+    let state = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope)?;
+    let mut state = state.borrow_mut();
+    if state.generation != place.generation {
+        return None;
+    }
+    let mut entries = state.scripts.iter_mut();
+    let entry = entries.find(|entry| entry.slot == place.slot)?;
+    if entry.outcome.is_some() {
+        return None;
+    }
+    entry.outcome = Some(outcome);
+    Some(entry.line)
+}
+
+fn schedule(scope: &mut v8::PinScope, line: Line, generation: u64) {
+    let tasks = {
+        let op_state = JsRuntime::op_state_from(scope);
+        let op_state = op_state.borrow();
+        op_state.borrow::<V8TaskSpawner>().clone()
+    };
+    tasks.spawn(move |scope| {
+        // No script runs now, also if the last one was ended in the middle.
+        set_writes(scope, Writes::IntoPage);
+        if current_generation(scope) == generation && run_next(scope, line, Runner::Task) {
+            Runner::Task.let_promises_go_on(scope);
+            schedule(scope, line, generation);
+        }
+    });
+}
+
+/// Run what comes next in `line`. Returns `false` if nothing is ready.
+fn run_next(scope: &mut v8::PinScope, line: Line, runner: Runner) -> bool {
+    let Some(state) = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope) else {
+        return false;
+    };
+    let entry = {
+        let mut state = state.borrow_mut();
+        let Some(index) = next_of(&state, line) else {
+            return false;
         };
-        if entry.outcome.is_some() {
-            return;
+        if let Step::Module { is_external } = state.scripts[index].step {
+            let entry = &mut state.scripts[index];
+            entry.step = Step::Running { is_external };
+            let address = entry.outcome.take().and_then(Result::ok);
+            let place = Place {
+                slot: entry.slot,
+                generation: state.generation,
+            };
+            drop(state);
+            modules::start(scope, place, &address.unwrap_or_default());
+            return true;
         }
-        entry.outcome = Some(outcome);
-        entry.line
+        state.scripts.remove(index)
     };
-
-    loop {
-        if current_generation(scope) != captured_gen {
-            return;
+    let Some(entry) = entry else {
+        return false;
+    };
+    let element = entry.element.map(|element| v8::Local::new(scope, element));
+    match (entry.step, entry.outcome, element) {
+        (Step::End(next), ..) => next(scope),
+        (Step::Inline, Some(Ok(code)), Some(element)) => {
+            eval_classic_script(scope, element, &code, "inline", Writes::IntoPage);
         }
-        let next_ready = {
-            let mut st = rc.borrow_mut();
-            if st.generation != captured_gen {
-                return;
+        (Step::External(writes), Some(Ok(code)), Some(element)) => {
+            let generation = current_generation(scope);
+            eval_classic_script(scope, element, &code, &entry.address, writes);
+            runner.let_promises_go_on(scope);
+            if current_generation(scope) == generation {
+                fire_script_event(scope, element, "load");
             }
-            let first = st.ordered_scripts.iter().position(|e| e.line == line);
-            first
-                .filter(|&first| st.ordered_scripts[first].outcome.is_some())
-                .and_then(|first| st.ordered_scripts.remove(first))
-        };
-        let Some(entry) = next_ready else {
-            break;
-        };
-        let el_opt = take_script_element(scope, entry.slot_id);
-        match (entry.step, entry.outcome, el_opt) {
-            (Step::End(next), ..) => next(scope),
-            (step, Some(Ok(code)), Some(el)) => {
-                eval_classic_script(scope, el, &code, &entry.url);
-                let is_loaded = matches!(step, Step::Loaded);
-                if is_loaded && current_generation(scope) == captured_gen {
-                    fire_script_event(scope, el, "load");
-                }
-            }
-            (_, _, Some(el)) => fire_script_event(scope, el, "error"),
-            _ => {}
         }
-        if current_generation(scope) == captured_gen {
-            adjust_pending_scripts(scope, -1);
+        (Step::Running { is_external: true }, Some(Ok(_)), Some(element)) => {
+            fire_script_event(scope, element, "load");
         }
+        (Step::Sheet, Some(Ok(css)), Some(element)) => {
+            use_stylesheet(scope, element, &css);
+            fire_script_event(scope, element, "load");
+        }
+        (Step::Inline | Step::Running { is_external: false }, ..) => {}
+        (_, _, Some(element)) => fire_script_event(scope, element, "error"),
+        _ => {}
     }
+    document::has_come(scope, entry.wait);
+    true
 }
 
-/// Forget the scripts of the document that have not run yet.
+/// The index of what can run next in `line`.
+fn next_of(state: &SpaLoaderState, line: Line) -> Option<usize> {
+    let mut sheets_are_missing = false;
+    for (index, entry) in state.scripts.iter().enumerate() {
+        if entry.line != line {
+            continue;
+        }
+        let is_ready = entry.outcome.is_some();
+        match entry.step {
+            // They count in the order of the document.
+            Step::Sheet if is_ready && !sheets_are_missing => return Some(index),
+            Step::Sheet => sheets_are_missing = true,
+            Step::End(_) => return is_ready.then_some(index),
+            _ => return (is_ready && !sheets_are_missing).then_some(index),
+        }
+    }
+    None
+}
+
+/// Forget what the document still waits for, as another one comes.
 pub(super) fn forget_document(scope: &mut v8::PinScope) {
-    let Some(rc) = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope) else {
+    let Some(state) = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope) else {
         return;
     };
     let mut forgotten = Vec::new();
-    rc.borrow_mut().ordered_scripts.retain(|entry| {
+    state.borrow_mut().scripts.retain(|entry| {
         if entry.line == Line::Document {
-            forgotten.push(entry.slot_id);
+            forgotten.push(entry.wait);
         }
         entry.line != Line::Document
     });
-    for &slot in &forgotten {
-        let _ = take_script_element(scope, slot);
+    for wait in forgotten {
+        document::has_come(scope, wait);
     }
-    adjust_pending_scripts(scope, -(forgotten.len() as i32));
-}
-
-/// Clear all pending ordered script entries and drop their `v8::Private`
-/// wrapper references on warm page reuse (`Page::reset_for_reuse`).
-pub(super) fn reset_ordered_queue(scope: &mut v8::PinScope) {
-    if let Some(rc) = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope) {
-        let mut st = rc.borrow_mut();
-        st.ordered_scripts.clear();
-    }
-    clear_global_private_map(scope, PRIV_ORDERED_SCRIPT_ELS);
 }

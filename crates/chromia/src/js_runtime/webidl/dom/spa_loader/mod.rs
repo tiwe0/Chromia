@@ -1,17 +1,12 @@
-//! Native V8 SPA dynamic resource loader (`<script>` and `<link rel="stylesheet">`).
+//! Scripts and style sheets that scripts put into the page, and those of a document
+//! that `document.close()` has completed.
 //!
-//! Replaces legacy JS dynamic-insertion hooks natively in Rust with:
-//! - Zero `unsafe`, zero `#[allow(`, zero instance-held `v8::Global` cycles,
-//!   and zero `globalThis` internal properties (`_chromia` / `__resetDomRegistries`).
-//! - Captured pristine `Deno.core` ops via [`WebIdlStore::capture_deno_op`]
-//!   so dynamic loaders work seamlessly after native cleanup strips
-//!   `globalThis.Deno`.
-//! - Pure-POD per-isolate [`SpaLoaderState`] (`generation`,
-//!   `sync_fetch_in_flight`, `sync_eval_depth <= 4`,
-//!   `load_depth <= 64`, `loaded_stylesheet_links` dedup set) reset
-//!   cleanly on warm page reuse.
+//! [`load`] is where an element comes in. [`async_loaders`] fetches what it names,
+//! [`modules`] runs modules, and [`ordered_queue`] holds the order in which all of
+//! them count. [`written_document`] tells how far a document is.
 
 mod async_loaders;
+mod modules;
 mod ordered_queue;
 pub(crate) mod written_document;
 
@@ -26,11 +21,10 @@ use crate::js_runtime::webidl::navigation::{current_href, resolve_url};
 use crate::js_runtime::webidl::store::WebIdlStore;
 use crate::js_runtime::{internal_state, script_cache};
 use deno_core::v8;
-use ordered_queue::{Line, OrderedScriptEntry};
+use ordered_queue::{Line, Step};
 use std::collections::{HashSet, VecDeque};
 
 const PRIV_CURRENT_SCRIPT: &str = "__bo_current_script__";
-pub(super) const PRIV_DYNAMIC_IMPORT_FN: &str = "__bo_dynamic_import_fn__";
 
 const OP_NET_FETCH_SYNC: &str = "__bo_op_net_fetch_sync__";
 pub(super) const OP_FETCH_RESOURCE_ASYNC: &str = "__bo_op_fetch_resource_async__";
@@ -44,17 +38,24 @@ const RECURSIVE_TRACKERS: &[&str] = &[
     "mc.yandex.ru/webvisor/",
 ];
 
-/// Pure-POD per-isolate SPA dynamic-loading state (zero `v8::Global` roots).
 #[derive(Default)]
 pub(super) struct SpaLoaderState {
+    /// The number of the page, which changes when it is used again.
     pub(super) generation: u64,
     pub(super) sync_fetch_in_flight: HashSet<String>,
     pub(super) sync_eval_depth: u32,
     pub(super) load_depth: u32,
     pub(super) loaded_stylesheet_links: HashSet<u32>,
-    ordered_scripts: VecDeque<OrderedScriptEntry>,
-    next_ordered_slot: u64,
+    /// What runs in order, in the order in which it came.
+    scripts: VecDeque<ordered_queue::Entry>,
+    last_slot: u64,
+    /// The number of the document in the page, how much it waits for, and whom it
+    /// tells when that is there.
+    document: u64,
+    missing: usize,
     loading: Option<written_document::Loading>,
+    /// How many scripts run whose writing goes nowhere.
+    silent_scripts: u32,
 }
 
 pub(super) fn current_generation(scope: &v8::PinScope) -> u64 {
@@ -65,13 +66,6 @@ pub(super) fn current_generation(scope: &v8::PinScope) -> u64 {
 
 pub(super) fn is_current_generation(scope: &v8::PinScope, captured_gen: f64) -> bool {
     (current_generation(scope) as f64) == captured_gen
-}
-
-pub(super) fn adjust_pending_scripts(scope: &mut v8::PinScope, delta: i32) {
-    internal_state::adjust_pending_scripts(scope, delta);
-    if delta < 0 {
-        written_document::look(scope);
-    }
 }
 
 /// Read the active classic `<script>` element wrapper for `document.currentScript`.
@@ -111,12 +105,66 @@ pub(crate) fn sync_fetch_text(scope: &mut v8::PinScope, url: &str, referer: &str
         .unwrap_or_default()
 }
 
-pub(super) fn eval_classic_script(
+/// Where a running script writes with `document.write()`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Writes {
+    /// Behind itself, as the parser waits for it.
+    IntoPage,
+    /// Nowhere, as the parser has not waited for it: an external script with
+    /// `async` or `defer` or one that a script has added, or a module.
+    Nowhere,
+}
+
+/// From now on a script of the markup runs that `writes` like this, or none any
+/// more.
+pub(crate) fn set_writes(scope: &mut v8::PinScope, writes: Writes) {
+    if let Some(state) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default) {
+        state.borrow_mut().silent_scripts = u32::from(writes == Writes::Nowhere);
+    }
+}
+
+/// Where `document.write()` goes now.
+pub(crate) fn writes(scope: &v8::PinScope) -> Writes {
+    match WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope) {
+        Some(state) if state.borrow().silent_scripts > 0 => Writes::Nowhere,
+        _ => Writes::IntoPage,
+    }
+}
+
+/// The classic script `id` of the markup runs from now on, or none any more.
+pub(crate) fn enter_script_of_markup(scope: &mut v8::PinScope, id: Option<u32>) {
+    let element = id.and_then(|id| wrap_node(scope, id));
+    let element = element.map_or_else(|| v8::null(scope).into(), Into::into);
+    set_current_script(scope, element);
+    let is_late = id.and_then(|id| with_dom(scope, |dom| is_late(dom, NodeId::from_raw(id))));
+    let writes = match is_late {
+        Some(true) => Writes::Nowhere,
+        _ => Writes::IntoPage,
+    };
+    set_writes(scope, writes);
+}
+
+/// Whether the parser does not wait for the classic script `id`.
+fn is_late(dom: &Dom, id: NodeId) -> bool {
+    let element = dom.get(id).and_then(|node| node.as_element());
+    element.is_some_and(|el| {
+        let has = |name| el.attribute(name).is_some();
+        el.script_source().is_some() && (has("async") || has("defer"))
+    })
+}
+
+fn eval_classic_script(
     scope: &mut v8::PinScope,
     script_el: v8::Local<v8::Object>,
     code: &str,
     label: &str,
+    writes: Writes,
 ) {
+    let Some(state) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default) else {
+        return;
+    };
+    let is_silent = u32::from(writes == Writes::Nowhere);
+    state.borrow_mut().silent_scripts += is_silent;
     let prev = get_current_script(scope).unwrap_or_else(|| v8::null(scope).into());
     let id = try_node_id(scope, script_el.into()).map(NodeId::from_raw);
     let in_shadow_tree = id.and_then(|id| with_dom(scope, |dom| dom.in_shadow_tree(id)));
@@ -156,6 +204,8 @@ pub(super) fn eval_classic_script(
         }
     }
     set_current_script(scope, prev);
+    let mut state = state.borrow_mut();
+    state.silent_scripts = state.silent_scripts.saturating_sub(is_silent);
 }
 
 // ---------------------------------------------------------------------------
@@ -192,7 +242,10 @@ pub(crate) fn load(scope: &mut v8::PinScope, id: u32, turn: Turn) {
     state_rc.borrow_mut().load_depth += 1;
     match with_dom_mut(scope, |dom| Script::start(dom, NodeId::from_raw(id))) {
         Some(Some(script)) => run_script(scope, element, id, script, turn),
-        _ => async_loaders::load_dynamic_stylesheet(scope, element, id),
+        _ => {
+            let line = (turn == Turn::InOrder).then_some(Line::Document);
+            async_loaders::load_stylesheet(scope, element, id, line);
+        }
     }
     let mut st = state_rc.borrow_mut();
     st.load_depth = st.load_depth.saturating_sub(1);
@@ -212,6 +265,8 @@ pub(crate) fn script_changed(scope: &mut v8::PinScope, id: u32) {
 /// A script that runs now.
 struct Script {
     is_module: bool,
+    /// Whether the parser does not wait for it.
+    is_late: bool,
     /// Where the code is, if it is not in the element.
     source: Option<String>,
     code: String,
@@ -244,6 +299,7 @@ impl Script {
         dom.start_script(id);
         (!is_for_others).then_some(Self {
             is_module,
+            is_late: is_late(dom, id),
             source,
             code,
             nonce,
@@ -258,37 +314,59 @@ fn run_script(
     script: Script,
     turn: Turn,
 ) {
-    let Some(source) = script.source else {
-        if script.is_module {
-            async_loaders::load_dynamic_module(scope, element, None, Some(&script.code));
-        } else if turn == Turn::InOrder {
-            ordered_queue::run_in_order(scope, element, script.code);
-        } else {
-            eval_classic_script(scope, element, &script.code, "inline");
-        }
-        return;
+    let is_async = html_elements::is_script_async(scope, id);
+    let line = match turn {
+        _ if is_async => None,
+        Turn::InOrder => Some(Line::Document),
+        _ => Some(Line::Added),
     };
-    if source.is_empty() {
-        async_loaders::schedule_script_event(scope, element, "error");
-        return;
-    }
-    let Some(url) = resolve_url(scope, &source).map(String::from) else {
-        async_loaders::schedule_script_event(scope, element, "error");
-        return;
+    let address = match script.source.as_deref() {
+        None => None,
+        Some(source) => {
+            let address = resolve_url(scope, source).filter(|_| !source.is_empty());
+            if address.is_none() {
+                async_loaders::schedule_script_event(scope, element, "error");
+                return;
+            }
+            address.map(String::from)
+        }
     };
     if script.is_module {
-        async_loaders::load_dynamic_module(scope, element, Some(&url), None);
-    } else if RECURSIVE_TRACKERS.iter().any(|p| url.contains(p)) {
+        modules::load(scope, element, address, script.code, line);
+        return;
+    }
+    let Some(address) = address else {
+        run_inline_script(scope, element, script.code, turn);
+        return;
+    };
+    if RECURSIVE_TRACKERS.iter().any(|p| address.contains(p)) {
         async_loaders::schedule_script_event(scope, element, "load");
-    } else if turn == Turn::Now {
-        run_sync_script(scope, element, &url, &script.nonce);
+    } else if turn == Turn::Now && !is_async {
+        run_sync_script(scope, element, &address, &script.nonce);
     } else {
-        let line = match turn {
-            _ if html_elements::is_script_async(scope, id) => None,
-            Turn::InOrder => Some(Line::Document),
-            _ => Some(Line::Added),
+        let writes = match turn {
+            Turn::InOrder if !script.is_late => Writes::IntoPage,
+            _ => Writes::Nowhere,
         };
-        async_loaders::load_classic_script(scope, element, &url, line, &script.nonce);
+        let nonce = &script.nonce;
+        async_loaders::load_classic_script(scope, element, &address, line, writes, nonce);
+    }
+}
+
+fn run_inline_script(
+    scope: &mut v8::PinScope,
+    element: v8::Local<v8::Object>,
+    code: String,
+    turn: Turn,
+) {
+    if turn != Turn::InOrder {
+        eval_classic_script(scope, element, &code, "inline", Writes::IntoPage);
+        return;
+    }
+    let line = Some(Line::Document);
+    let place = ordered_queue::enqueue(scope, line, Step::Inline, Some(element), "inline");
+    if let Some(place) = place {
+        ordered_queue::run_now(scope, place, code);
     }
 }
 
@@ -315,7 +393,8 @@ fn run_sync_script(
         return;
     }
     if over_depth {
-        async_loaders::load_classic_script(scope, element, url, None, nonce);
+        let writes = Writes::Nowhere;
+        async_loaders::load_classic_script(scope, element, url, None, writes, nonce);
         return;
     }
     {
@@ -326,7 +405,7 @@ fn run_sync_script(
     let referer = current_href(scope);
     let code = sync_fetch_text(scope, url, &referer);
     if !code.is_empty() {
-        eval_classic_script(scope, element, &code, url);
+        eval_classic_script(scope, element, &code, url, Writes::IntoPage);
         async_loaders::fire_script_event(scope, element, "load");
     } else {
         async_loaders::fire_script_event(scope, element, "error");
@@ -353,9 +432,12 @@ pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
         st.sync_eval_depth = 0;
         st.load_depth = 0;
         st.loaded_stylesheet_links.clear();
+        st.scripts.clear();
+        st.document += 1;
+        st.missing = 0;
         st.loading = None;
+        st.silent_scripts = 0;
     }
-    ordered_queue::reset_ordered_queue(scope);
     crate::js_runtime::extensions::fetch_ext::reset_sync_fetch_count();
     let global = scope.get_current_context().global(scope);
     delete_private(scope, global, PRIV_CURRENT_SCRIPT);

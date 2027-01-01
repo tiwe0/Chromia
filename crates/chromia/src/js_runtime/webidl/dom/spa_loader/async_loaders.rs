@@ -1,24 +1,23 @@
-//! Async dynamic `<script>` (classic parallel/ordered + ES module) and
-//! `<link rel="stylesheet">` loaders backed by pristine `op_fetch_resource_async`
-//! (shared HTTP/2 pool, exact `script-src-elem`/`style-src-elem` CSP + nonce,
-//! immune to `window.fetch` overrides) plus error recording and event dispatch.
+//! Loads scripts and style sheets that scripts put into the page, or that stand in
+//! a document that `document.close()` has completed: side by side through the
+//! client of the page, and past a `window.fetch` of its own. Also the events that
+//! tell of them, and the errors of scripts.
+
+use deno_core::v8;
 
 use super::super::arena_ops::{get_attr, has_attr, is_in_active_document, with_dom};
 use super::super::document::iframe_doc::add_dynamic_stylesheet;
 use super::super::wrapper::try_node_id;
-use super::ordered_queue::{Line, complete_ordered_script, enqueue_ordered_script};
+use super::ordered_queue::{self, Line, Place, Step};
 use super::{
-    OP_FETCH_RESOURCE_ASYNC, PRIV_DYNAMIC_IMPORT_FN, SpaLoaderState, adjust_pending_scripts,
-    current_generation, eval_classic_script, is_current_generation,
+    OP_FETCH_RESOURCE_ASYNC, SpaLoaderState, Writes, current_generation, is_current_generation,
 };
 use crate::js_runtime::extensions::fetch_ext;
-use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, set_private, to_rust_string, v8_str,
-};
+use crate::js_runtime::webidl::builder::{get_prop, to_rust_string, v8_str};
+use crate::js_runtime::webidl::cssom::media_query::{MediaEnv, eval_media_query_with_env};
 use crate::js_runtime::webidl::events;
 use crate::js_runtime::webidl::navigation::{current_href, resolve_url};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::v8;
 
 pub(super) fn record_script_error(
     scope: &mut v8::PinScope,
@@ -69,7 +68,9 @@ fn deferred_script_event_cb<'s>(
     let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
         return;
     };
-    if payload_is_stale(scope, arr, 2) {
+    let generation = arr.get_index(scope, 2);
+    let generation = generation.and_then(|number| number.number_value(scope));
+    if !generation.is_some_and(|generation| is_current_generation(scope, generation)) {
         return;
     }
     let Some(target) = arr
@@ -169,48 +170,6 @@ fn drain_and_dispatch_csp_violations(scope: &mut v8::PinScope) {
     }
 }
 
-fn encode_uri_component(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 16);
-    for b in input.as_bytes() {
-        if b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            )
-        {
-            out.push(*b as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(&mut out, "%{b:02X}");
-        }
-    }
-    out
-}
-
-fn get_or_create_dynamic_import_fn<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<v8::Local<'s, v8::Function>> {
-    let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private(scope, global, PRIV_DYNAMIC_IMPORT_FN)
-        && let Ok(f) = v8::Local::<v8::Function>::try_from(existing)
-    {
-        return Some(f);
-    }
-    let src = v8_str(scope, "(s) => import(s)")?;
-    v8::tc_scope!(let tc, scope);
-    let script = v8::Script::compile(tc, src, None)?;
-    let val = script.run(tc)?;
-    let func = v8::Local::<v8::Function>::try_from(val).ok()?;
-    set_private(tc, global, PRIV_DYNAMIC_IMPORT_FN, func.into());
-    Some(func)
-}
-
-fn payload_is_stale(scope: &mut v8::PinScope, arr: v8::Local<v8::Array>, gen_idx: u32) -> bool {
-    arr.get_index(scope, gen_idx)
-        .and_then(|v| v.number_value(scope))
-        .is_none_or(|g| !is_current_generation(scope, g))
-}
-
 fn invoke_resource_async<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     full_url: &str,
@@ -252,507 +211,115 @@ fn parse_resource_result(scope: &mut v8::PinScope, val: v8::Local<v8::Value>) ->
     Some(body)
 }
 
-// ---------------------------------------------------------------------------
-// Dynamic ES module loader (`<script type="module">`)
-// ---------------------------------------------------------------------------
-
-fn mod_load_ok_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    if payload_is_stale(scope, arr, 2) {
-        return;
-    }
-    let generation = arr
-        .get_index(scope, 2)
-        .and_then(|v| v.number_value(scope))
-        .unwrap_or(-1.0);
-    let has_url = arr
-        .get_index(scope, 1)
-        .is_some_and(|v| v.is_string() && !v.to_rust_string_lossy(scope).is_empty());
-    if has_url
-        && let Some(el) = arr
-            .get_index(scope, 0)
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    {
-        fire_script_event(scope, el, "load");
-    }
-    if is_current_generation(scope, generation) {
-        adjust_pending_scripts(scope, -1);
-    }
-}
-
-fn mod_load_err_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    if payload_is_stale(scope, arr, 2) {
-        return;
-    }
-    let generation = arr
-        .get_index(scope, 2)
-        .and_then(|v| v.number_value(scope))
-        .unwrap_or(-1.0);
-    let url = arr
-        .get_index(scope, 1)
-        .filter(|v| v.is_string())
-        .map(|v| v.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    let label = if url.is_empty() {
-        "inline-module"
-    } else {
-        url.as_str()
-    };
-    record_script_error(scope, args.get(0), label);
-    if !url.is_empty()
-        && let Some(el) = arr
-            .get_index(scope, 0)
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    {
-        fire_script_event(scope, el, "error");
-    }
-    if is_current_generation(scope, generation) {
-        adjust_pending_scripts(scope, -1);
-    }
-}
-
-pub(super) fn load_dynamic_module(
-    scope: &mut v8::PinScope,
-    script_el: v8::Local<v8::Object>,
-    full_url: Option<&str>,
-    inline_code: Option<&str>,
-) {
-    let spec = match full_url {
-        Some(u) if !u.is_empty() => u.to_string(),
-        _ => match inline_code {
-            Some(c) if !c.trim().is_empty() => {
-                format!(
-                    "data:text/javascript;charset=utf-8,{}",
-                    encode_uri_component(c)
-                )
-            }
-            _ => return,
-        },
-    };
-    let Some(import_fn) = get_or_create_dynamic_import_fn(scope) else {
-        return;
-    };
-    let Some(spec_v) = v8_str(scope, &spec) else {
-        return;
-    };
-    let url_v: v8::Local<v8::Value> = full_url
-        .and_then(|u| v8_str(scope, u))
-        .map(Into::into)
-        .unwrap_or_else(|| v8::null(scope).into());
-    let gen_v: v8::Local<v8::Value> =
-        v8::Number::new(scope, current_generation(scope) as f64).into();
-    let data = v8::Array::new_with_elements(scope, &[script_el.into(), url_v, gen_v]);
-
-    let (Some(on_ok), Some(on_err)) = (
-        v8::Function::builder(mod_load_ok_cb)
-            .length(1)
-            .data(data.into())
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-        v8::Function::builder(mod_load_err_cb)
-            .length(1)
-            .data(data.into())
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-    ) else {
-        return;
-    };
-
-    adjust_pending_scripts(scope, 1);
-    let recv: v8::Local<v8::Value> = v8::undefined(scope).into();
-    v8::tc_scope!(let tc, scope);
-    if let Some(p_val) = import_fn.call(tc, recv, &[spec_v.into()])
-        && let Ok(promise) = v8::Local::<v8::Promise>::try_from(p_val)
-    {
-        let _ = promise.then2(tc, on_ok, on_err);
-        return;
-    }
-    adjust_pending_scripts(tc, -1);
-}
-
-// ---------------------------------------------------------------------------
-// Dynamic classic `<script src>` loader (parallel unordered & parallel ordered)
-// ---------------------------------------------------------------------------
-
-fn async_script_res_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    if payload_is_stale(scope, arr, 2) {
-        return;
-    }
-    let generation = arr
-        .get_index(scope, 2)
-        .and_then(|v| v.number_value(scope))
-        .unwrap_or(-1.0);
-    drain_and_dispatch_csp_violations(scope);
-    if !is_current_generation(scope, generation) {
-        return;
-    }
-    let Some(el) = arr
-        .get_index(scope, 0)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        adjust_pending_scripts(scope, -1);
-        return;
-    };
-    let url = arr
-        .get_index(scope, 1)
-        .map(|v| v.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    if let Some(code) = parse_resource_result(scope, args.get(0)) {
-        eval_classic_script(scope, el, &code, &url);
-        if is_current_generation(scope, generation) {
-            fire_script_event(scope, el, "load");
-        }
-    } else {
-        fire_script_event(scope, el, "error");
-    }
-    if is_current_generation(scope, generation) {
-        adjust_pending_scripts(scope, -1);
-    }
-}
-
-fn async_script_fail_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    if payload_is_stale(scope, arr, 2) {
-        return;
-    }
-    let generation = arr
-        .get_index(scope, 2)
-        .and_then(|v| v.number_value(scope))
-        .unwrap_or(-1.0);
-    drain_and_dispatch_csp_violations(scope);
-    if !is_current_generation(scope, generation) {
-        return;
-    }
-    if let Some(el) = arr
-        .get_index(scope, 0)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    {
-        fire_script_event(scope, el, "error");
-    }
-    if is_current_generation(scope, generation) {
-        adjust_pending_scripts(scope, -1);
-    }
-}
-
-fn ordered_script_res_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    let Some(slot_f) = arr.get_index(scope, 0).and_then(|v| v.number_value(scope)) else {
-        return;
-    };
-    let Some(gen_f) = arr.get_index(scope, 1).and_then(|v| v.number_value(scope)) else {
-        return;
-    };
-    if !is_current_generation(scope, gen_f) {
-        return;
-    }
-    drain_and_dispatch_csp_violations(scope);
-    let outcome = match parse_resource_result(scope, args.get(0)) {
-        Some(code) => Ok(code),
-        None => Err(()),
-    };
-    complete_ordered_script(scope, slot_f as u64, gen_f as u64, outcome);
-}
-
-fn ordered_script_fail_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    let Some(slot_f) = arr.get_index(scope, 0).and_then(|v| v.number_value(scope)) else {
-        return;
-    };
-    let Some(gen_f) = arr.get_index(scope, 1).and_then(|v| v.number_value(scope)) else {
-        return;
-    };
-    if !is_current_generation(scope, gen_f) {
-        return;
-    }
-    drain_and_dispatch_csp_violations(scope);
-    complete_ordered_script(scope, slot_f as u64, gen_f as u64, Err(()));
-}
-
-/// Load a classic script and run it: when the scripts before it in its `line`
-/// have run, or as soon as it is there if it has none.
+/// Load the classic script `address` of `element` and run it when the scripts
+/// before it in its `line` have run, or as soon as it is there if it has none.
 pub(super) fn load_classic_script(
     scope: &mut v8::PinScope,
-    script_el: v8::Local<v8::Object>,
-    full_url: &str,
+    element: v8::Local<v8::Object>,
+    address: &str,
     line: Option<Line>,
+    writes: Writes,
     nonce: &str,
 ) {
-    let referer = current_href(scope);
-    let Some(line) = line else {
-        let Some(url_v) = v8_str(scope, full_url) else {
-            return;
-        };
-        let gen_v: v8::Local<v8::Value> =
-            v8::Number::new(scope, current_generation(scope) as f64).into();
-        let data = v8::Array::new_with_elements(scope, &[script_el.into(), url_v.into(), gen_v]);
-        let (Some(on_res), Some(on_fail)) = (
-            v8::Function::builder(async_script_res_cb)
-                .length(1)
-                .data(data.into())
-                .constructor_behavior(v8::ConstructorBehavior::Throw)
-                .build(scope),
-            v8::Function::builder(async_script_fail_cb)
-                .length(1)
-                .data(data.into())
-                .constructor_behavior(v8::ConstructorBehavior::Throw)
-                .build(scope),
-        ) else {
-            return;
-        };
-        adjust_pending_scripts(scope, 1);
-        if let Some(promise) = invoke_resource_async(scope, full_url, &referer, "script", nonce) {
-            v8::tc_scope!(let tc, scope);
-            let _ = promise.then2(tc, on_res, on_fail);
-            return;
-        }
-        adjust_pending_scripts(scope, -1);
-        schedule_script_event(scope, script_el, "error");
-        return;
-    };
-
-    // Ordered script (such as `script.async === false`): fetch immediately in
-    // parallel over HTTP/2, execute strictly in DOM insertion order.
-    let place = enqueue_ordered_script(scope, line, script_el, full_url);
-    let Some((slot_id, generation)) = place else {
-        schedule_script_event(scope, script_el, "error");
-        return;
-    };
-    let slot_v: v8::Local<v8::Value> = v8::Number::new(scope, slot_id as f64).into();
-    let gen_v: v8::Local<v8::Value> = v8::Number::new(scope, generation as f64).into();
-    let data = v8::Array::new_with_elements(scope, &[slot_v, gen_v]);
-    let (Some(on_res), Some(on_fail)) = (
-        v8::Function::builder(ordered_script_res_cb)
-            .length(1)
-            .data(data.into())
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-        v8::Function::builder(ordered_script_fail_cb)
-            .length(1)
-            .data(data.into())
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-    ) else {
-        complete_ordered_script(scope, slot_id, generation, Err(()));
-        return;
-    };
-    if let Some(promise) = invoke_resource_async(scope, full_url, &referer, "script", nonce) {
-        v8::tc_scope!(let tc, scope);
-        let _ = promise.then2(tc, on_res, on_fail);
-        return;
-    }
-    if !crate::js_runtime::webidl::timers::schedule_macrotask(scope, on_fail) {
-        scope.enqueue_microtask(on_fail);
+    let step = Step::External(writes);
+    let place = ordered_queue::enqueue(scope, line, step, Some(element), address);
+    if let Some(place) = place {
+        load_resource(scope, place, address, "script", nonce);
     }
 }
 
-// ---------------------------------------------------------------------------
-// Dynamic `<link rel="stylesheet">` loader
-// ---------------------------------------------------------------------------
-
-fn css_res_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    if payload_is_stale(scope, arr, 1) {
-        return;
-    }
-    let generation = arr
-        .get_index(scope, 1)
-        .and_then(|v| v.number_value(scope))
-        .unwrap_or(-1.0);
-    drain_and_dispatch_csp_violations(scope);
-    if !is_current_generation(scope, generation) {
-        return;
-    }
-    let Some(link_el) = arr
-        .get_index(scope, 0)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        adjust_pending_scripts(scope, -1);
-        return;
-    };
-    let Some(css) = parse_resource_result(scope, args.get(0)) else {
-        fire_script_event(scope, link_el, "error");
-        if is_current_generation(scope, generation) {
-            adjust_pending_scripts(scope, -1);
-        }
-        return;
-    };
-    if !css.is_empty() {
-        let should_apply = try_node_id(scope, link_el.into())
-            .and_then(|id| {
-                with_dom(scope, |dom| {
-                    let connected = is_in_active_document(dom, id);
-                    let disabled = has_attr(dom, id, "disabled");
-                    let media = get_attr(dom, id, "media").unwrap_or_default();
-                    (connected && !disabled, media)
-                })
-            })
-            .is_some_and(|(ok, media)| {
-                if !ok {
-                    return false;
-                }
-                let trimmed = media.trim();
-                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
-                    return true;
-                }
-                let global = scope.get_current_context().global(scope);
-                let Some(mm) = get_prop(scope, global, "matchMedia")
-                    .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-                else {
-                    return true;
-                };
-                let Some(mv) = v8_str(scope, trimmed) else {
-                    return true;
-                };
-                v8::tc_scope!(let tc, scope);
-                mm.call(tc, global.into(), &[mv.into()])
-                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                    .and_then(|mql| get_prop(tc, mql, "matches"))
-                    .map(|v| v.boolean_value(tc))
-                    .unwrap_or(true)
-            });
-        if should_apply {
-            add_dynamic_stylesheet(scope, &css);
-        }
-    }
-    fire_script_event(scope, link_el, "load");
-    if is_current_generation(scope, generation) {
-        adjust_pending_scripts(scope, -1);
-    }
-}
-
-fn css_fail_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    if payload_is_stale(scope, arr, 1) {
-        return;
-    }
-    let generation = arr
-        .get_index(scope, 1)
-        .and_then(|v| v.number_value(scope))
-        .unwrap_or(-1.0);
-    drain_and_dispatch_csp_violations(scope);
-    if !is_current_generation(scope, generation) {
-        return;
-    }
-    if let Some(link_el) = arr
-        .get_index(scope, 0)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    {
-        fire_script_event(scope, link_el, "error");
-    }
-    if is_current_generation(scope, generation) {
-        adjust_pending_scripts(scope, -1);
-    }
-}
-
-pub(super) fn load_dynamic_stylesheet(
+/// Load what the `<link>` `id` names if that is a style sheet. In a `line` the
+/// scripts behind it wait for it.
+pub(super) fn load_stylesheet(
     scope: &mut v8::PinScope,
-    link_el: v8::Local<v8::Object>,
-    node_id: u32,
+    element: v8::Local<v8::Object>,
+    id: u32,
+    line: Option<Line>,
 ) {
-    let Some(state_rc) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default) else {
+    let Some(state) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default) else {
         return;
     };
-    if state_rc.borrow().loaded_stylesheet_links.contains(&node_id) {
-        return;
-    }
-    let Some((rel, raw_href, nonce)) = with_dom(scope, |dom| {
-        let rel = get_attr(dom, node_id, "rel").unwrap_or_default();
-        let href = get_attr(dom, node_id, "href").unwrap_or_default();
-        let nonce = get_attr(dom, node_id, "nonce").unwrap_or_default();
-        (rel, href, nonce)
-    }) else {
+    let link = with_dom(scope, |dom| {
+        let attribute = |name| get_attr(dom, id, name).unwrap_or_default();
+        let rel = attribute("rel");
+        let mut words = rel.split_ascii_whitespace();
+        let is_sheet = words.any(|word| word.eq_ignore_ascii_case("stylesheet"));
+        let href = attribute("href").trim().to_string();
+        (is_sheet && !href.is_empty()).then(|| (href, attribute("nonce")))
+    });
+    let Some((href, nonce)) = link.flatten() else {
         return;
     };
-    let is_sheet = rel
-        .split_ascii_whitespace()
-        .any(|tok| tok.eq_ignore_ascii_case("stylesheet"));
-    let href_trimmed = raw_href.trim();
-    if !is_sheet || href_trimmed.is_empty() {
+    if !state.borrow_mut().loaded_stylesheet_links.insert(id) {
         return;
     }
-    state_rc
-        .borrow_mut()
-        .loaded_stylesheet_links
-        .insert(node_id);
+    let Some(address) = resolve_url(scope, &href).map(String::from) else {
+        schedule_script_event(scope, element, "error");
+        return;
+    };
+    // Nobody waits for a sheet that is not used.
+    let line = line.filter(|_| is_used(scope, id));
+    let place = ordered_queue::enqueue(scope, line, Step::Sheet, Some(element), &address);
+    if let Some(place) = place {
+        load_resource(scope, place, &address, "style", &nonce);
+    }
+}
 
-    let Some(full_url) = resolve_url(scope, href_trimmed).map(String::from) else {
-        schedule_script_event(scope, link_el, "error");
-        return;
-    };
-    let referer = current_href(scope);
-    let gen_v: v8::Local<v8::Value> =
-        v8::Number::new(scope, current_generation(scope) as f64).into();
-    let data = v8::Array::new_with_elements(scope, &[link_el.into(), gen_v]);
-    let (Some(on_res), Some(on_fail)) = (
-        v8::Function::builder(css_res_cb)
-            .length(1)
-            .data(data.into())
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-        v8::Function::builder(css_fail_cb)
-            .length(1)
-            .data(data.into())
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-    ) else {
-        return;
-    };
-    adjust_pending_scripts(scope, 1);
-    if let Some(promise) = invoke_resource_async(scope, &full_url, &referer, "style", &nonce) {
-        v8::tc_scope!(let tc, scope);
-        let _ = promise.then2(tc, on_res, on_fail);
-        return;
+/// Whether the style sheet of the `<link>` `id` counts.
+fn is_used(scope: &mut v8::PinScope, id: u32) -> bool {
+    let media = with_dom(scope, |dom| {
+        let is_on = is_in_active_document(dom, id) && !has_attr(dom, id, "disabled");
+        is_on.then(|| get_attr(dom, id, "media").unwrap_or_default())
+    });
+    media.flatten().is_some_and(|media| {
+        let environment = MediaEnv::from_scope(scope);
+        media.trim().is_empty() || eval_media_query_with_env(&environment, &media)
+    })
+}
+
+/// Use the style sheet that has come for the `<link>` `element`.
+pub(super) fn use_stylesheet(scope: &mut v8::PinScope, element: v8::Local<v8::Object>, css: &str) {
+    let id = try_node_id(scope, element.into());
+    if id.is_some_and(|id| is_used(scope, id)) {
+        add_dynamic_stylesheet(scope, css);
     }
-    adjust_pending_scripts(scope, -1);
-    schedule_script_event(scope, link_el, "error");
+}
+
+/// Load what stands at `place` and tell its line.
+fn load_resource(scope: &mut v8::PinScope, place: Place, address: &str, kind: &str, nonce: &str) {
+    let referrer = current_href(scope);
+    let callbacks = (
+        place.callback(scope, address, has_come),
+        place.callback(scope, address, has_failed),
+    );
+    let answer = invoke_resource_async(scope, address, &referrer, kind, nonce);
+    if let ((Some(has_come), Some(has_failed)), Some(answer)) = (callbacks, answer) {
+        v8::tc_scope!(let tc, scope);
+        let _ = answer.then2(tc, has_come, has_failed);
+    } else {
+        ordered_queue::run_later(scope, place, Err(()));
+    }
+}
+
+fn has_come<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    drain_and_dispatch_csp_violations(scope);
+    let outcome = parse_resource_result(scope, args.get(0)).ok_or(());
+    if let Some((place, _)) = Place::of(scope, &args) {
+        ordered_queue::run_later(scope, place, outcome);
+    }
+}
+
+fn has_failed<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    drain_and_dispatch_csp_violations(scope);
+    if let Some((place, _)) = Place::of(scope, &args) {
+        ordered_queue::run_later(scope, place, Err(()));
+    }
 }

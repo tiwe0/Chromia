@@ -4,11 +4,11 @@
 use super::super::arena_ops::{child_element_ids, with_dom, with_dom_mut};
 use super::super::markup::{Language, parse};
 use super::super::node_mutations::{Place, Way, exchange};
-use super::super::spa_loader;
+use super::super::spa_loader::{self, Writes};
 use super::super::wrapper::{try_node_id, wrap_node};
 use super::iframe_doc::root_document_id;
 use super::{find_first_tag_id, require_doc_id};
-use crate::dom::node::{NodeData, QualName};
+use crate::dom::node::{ElementData, NodeData, QualName};
 use crate::dom::{Dom, NodeId};
 use crate::html_parser::{Allowed, NewScripts};
 use crate::js_runtime::webidl::builder::{
@@ -141,6 +141,7 @@ fn doc_write_impl(
     let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
     };
+    let is_page = doc_id == NodeId::DOCUMENT.to_raw();
     let mut html = String::new();
     for i in 0..args.length() {
         let Some(part) = to_rust_string(scope, args.get(i)) else {
@@ -151,13 +152,15 @@ fn doc_write_impl(
     if append_newline {
         html.push('\n');
     }
+    if is_page && spa_loader::writes(scope) == Writes::Nowhere {
+        return;
+    }
 
     // Per HTML §8.4.5, when `document.currentScript` is connected to this
     // document, insert parsed nodes immediately after `currentScript` (or the
     // tail of any prior `document.write()` from the same script) so inline
     // table/cell scripts (e.g. `<td><script>document.write(...)</script></td>`)
     // render in place instead of being dumped at the end of `<body>`.
-    let is_page = doc_id == NodeId::DOCUMENT.to_raw();
     let script = spa_loader::get_current_script(scope)
         .filter(|_| is_page)
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
@@ -221,8 +224,21 @@ fn set_last_written(scope: &mut v8::PinScope, by: v8::Local<v8::Object>, last: u
     set_private(scope, by, PRIV_DOC_WRITE_LAST_ID, last.into());
 }
 
-/// The last node that `by` has written, if it still is a child of `parent`.
+/// The last node in `parent` that `by` has written, or that a script has written
+/// which came from there.
 fn last_written(scope: &mut v8::PinScope, by: v8::Local<v8::Object>, parent: u32) -> Option<u32> {
+    let mut last = written_by(scope, by, parent)?;
+    while let Some(script) = script_at(scope, last) {
+        match written_by(scope, script, parent) {
+            Some(later) if later > last => last = later,
+            _ => break,
+        }
+    }
+    Some(last)
+}
+
+/// The last node that `by` itself has written, if it still is a child of `parent`.
+fn written_by(scope: &mut v8::PinScope, by: v8::Local<v8::Object>, parent: u32) -> Option<u32> {
     let last = get_private(scope, by, PRIV_DOC_WRITE_LAST_ID)?.uint32_value(scope)?;
     let is_child = with_dom(scope, |dom| {
         let node = dom.get(NodeId::from_raw(last));
@@ -233,12 +249,25 @@ fn last_written(scope: &mut v8::PinScope, by: v8::Local<v8::Object>, parent: u32
 
 /// The node `id` if it is a `<head>`.
 fn head_at<'s>(scope: &mut v8::PinScope<'s, '_>, id: u32) -> Option<v8::Local<'s, v8::Object>> {
-    let is_head = with_dom(scope, |dom| {
+    element_at(scope, id, |element| element.name.is_written("head"))
+}
+
+/// The node `id` if it is a script.
+fn script_at<'s>(scope: &mut v8::PinScope<'s, '_>, id: u32) -> Option<v8::Local<'s, v8::Object>> {
+    element_at(scope, id, ElementData::is_script)
+}
+
+/// The node `id` if it is such an element.
+fn element_at<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    id: u32,
+    is_such: impl Fn(&ElementData) -> bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let is_found = with_dom(scope, |dom| {
         let node = dom.get(NodeId::from_raw(id));
-        node.and_then(|node| node.as_element())
-            .is_some_and(|el| el.name.is_written("head"))
+        node.and_then(|node| node.as_element()).is_some_and(is_such)
     });
-    is_head?.then(|| wrap_node(scope, id)).flatten()
+    is_found?.then(|| wrap_node(scope, id)).flatten()
 }
 
 /// How many of the nodes that a script in `head` has written belong there. The

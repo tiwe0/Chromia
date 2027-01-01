@@ -19,7 +19,7 @@ use super::wrapper::{
     xml_content_type,
 };
 use crate::dom::node::{NodeData, QualName};
-use crate::dom::{Dom, NodeId};
+use crate::dom::{Dom, NodeId, ScriptKind};
 use crate::perf_profile::{self, OpKind};
 use deno_core::v8;
 
@@ -235,7 +235,7 @@ fn enter_page(scope: &mut v8::PinScope, parts: &Parts, way: Way) {
 }
 
 /// Start everything in the page, whose document is complete now. Its scripts run
-/// one after the other, those with `defer` after the rest.
+/// one after the other, modules and those with `defer` after the rest.
 pub(super) fn start_page(scope: &mut v8::PinScope) {
     let has_custom_elements = reactions::are_possible(scope);
     let parts = with_dom(scope, |dom| {
@@ -255,7 +255,9 @@ fn is_deferred(dom: &Dom, id: u32) -> bool {
     let element = dom.get(NodeId::from_raw(id)).and_then(|n| n.as_element());
     element.is_some_and(|el| {
         let has = |name| el.attribute(name).is_some();
-        el.is_script() && has("src") && has("defer") && !has("async")
+        let is_module = el.script_kind() == Some(ScriptKind::Module);
+        let is_deferred = is_module || (has("src") && has("defer"));
+        el.is_script() && is_deferred && !has("async")
     })
 }
 

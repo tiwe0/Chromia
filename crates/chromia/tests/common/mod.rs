@@ -1,5 +1,7 @@
 //! What several tests need.
 
+#![allow(dead_code, reason = "not every test needs all of this")]
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;

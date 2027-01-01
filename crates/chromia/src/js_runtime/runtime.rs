@@ -207,7 +207,7 @@ pub fn create_runtime_with_signals(
     dom: Dom,
     options: BrowserRuntimeOptions,
 ) -> (JsRuntime, NavSignal) {
-    let module_document = crate::js_runtime::module_loader::ModuleDocument::default();
+    let module_document = crate::js_runtime::module_document::ModuleDocument::default();
     module_document.enter(&dom, options.base_url.as_ref().map(url::Url::as_str));
     let mut state = DomState::new(dom);
     state.stylesheets = options.stylesheets;

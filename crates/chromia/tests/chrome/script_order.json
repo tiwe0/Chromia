@@ -1,0 +1,250 @@
+{
+  "files": {
+    "/a.js": {
+      "body": "log.push('a');"
+    },
+    "/b.js": {
+      "body": "log.push('b');"
+    },
+    "/late.js": {
+      "after": 150,
+      "body": "log.push('late');"
+    },
+    "/defer.js": {
+      "body": "log.push('defer');"
+    },
+    "/promise.js": {
+      "body": "Promise.resolve().then(() => { window.app = 1; log.push('promise') });log.push('first')"
+    },
+    "/asks.js": {
+      "body": "log.push('app ' + window.app)"
+    },
+    "/mod.js": {
+      "body": "log.push('mod');export const x = 1"
+    },
+    "/imports.js": {
+      "body": "import { x } from '/mod.js'; log.push('imports ' + x)"
+    },
+    "/waits.js": {
+      "body": "log.push('waits'); await new Promise((r) => addEventListener('load', r)); log.push('waits no more')"
+    },
+    "/throws.js": {
+      "body": "log.push('throws'); throw new Error('of throws')"
+    },
+    "/broken.js": {
+      "body": "let = = 3"
+    },
+    "/s.css": {
+      "after": 120,
+      "body": "p { color: rgb(1, 2, 3) }"
+    },
+    "/s2.css": {
+      "after": 40,
+      "body": "p { color: rgb(4, 5, 6) }"
+    },
+    "/three.js": {
+      "body": "export const three = 3"
+    },
+    "/w.js": {
+      "body": "document.write('<b>written</b>')"
+    },
+    "/w1.js": {
+      "body": "document.write('<h1>A</h1><script src=/one.js></scr' + 'ipt>')"
+    },
+    "/one.js": {
+      "body": "document.write('<i>1</i>')"
+    },
+    "/w2.js": {
+      "body": "document.write('<h2>B</h2>')"
+    },
+    "/start.js": {
+      "body": "document.write('<u>u</u>'); log.push('wrote')"
+    }
+  },
+  "cases": {
+    "order_of_modules": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><script type=module>log.push('m1');</script><script src=/defer.js defer></script><script type=module src=/imports.js></script><script >log.push('inline2');</script><script type=module>log.push('m2');</script>"
+      ],
+      "written": "inline, inline2, m1, defer, mod, imports 1, m2, parsed, loaded",
+      "loaded": "inline, inline2, m1, defer, mod, imports 1, m2, parsed, loaded"
+    },
+    "module_listens": {
+      "documents": [
+        "<div id=app></div><script type=module>document.addEventListener('DOMContentLoaded', () => log.push('heard'))</script>"
+      ],
+      "written": "heard",
+      "loaded": "heard"
+    },
+    "same_module_again": {
+      "documents": [
+        "<title>t1</title><script type=module>log.push(document.title)</script>",
+        "<title>t2</title><script type=module>log.push(document.title)</script>",
+        "<title>t3</title><script type=module>log.push(document.title)</script>"
+      ],
+      "written": "t1, t2, t3"
+    },
+    "waits_for_ever": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><script type=module>log.push('m1'); await new Promise(() => {}); log.push('never')</script><script type=module>log.push('m2');</script><script src=/defer.js defer></script>"
+      ],
+      "written": "inline, m1, m2, defer, parsed, loaded",
+      "loaded": "inline, m1, m2, defer, parsed, loaded"
+    },
+    "waits_for_load": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><script type=module src=/waits.js></script><script type=module>log.push('m2');</script>"
+      ],
+      "written": "inline, waits, m2, parsed, loaded, waits no more",
+      "loaded": "inline, waits, m2, parsed, loaded, waits no more"
+    },
+    "waits_for_timer": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><script type=module>log.push('m1'); await new Promise((r) => setTimeout(r, 60)); log.push('m1 goes on')</script><script type=module>log.push('m2');</script>"
+      ],
+      "written": "inline, m1, m2, parsed, loaded, m1 goes on",
+      "loaded": "inline, m1, m2, parsed, loaded, m1 goes on"
+    },
+    "module_events": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><script type=module name=w src=/waits.js></script><script type=module name=mod src=/mod.js></script><script type=module name=missing src=/nothing.js></script><script type=module name=throws src=/throws.js></script><script type=module name=broken src=/broken.js></script><script type=module name=inline>log.push('inline module');</script><script ></script><script>for (const s of document.querySelectorAll('[name]')) for (const t of ['load', 'error']) s.addEventListener(t, () => log.push(t + ' ' + s.getAttribute('name')))</script>"
+      ],
+      "written": "inline, waits, load w, mod, load mod, error missing, throws, load throws, load broken, inline module, parsed, loaded, waits no more",
+      "loaded": "inline, waits, load w, mod, load mod, error missing, throws, load throws, load broken, inline module, parsed, loaded, waits no more"
+    },
+    "async_module": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><script type=module async>log.push('async');</script><script type=module>log.push('m2');</script>"
+      ],
+      "written": "inline, m2, parsed, async, loaded",
+      "loaded": "inline, m2, parsed, async, loaded"
+    },
+    "import_map": {
+      "documents": [
+        "<script type=importmap>{\"imports\":{\"three\":\"/three.js\"}}</script><script type=module>import { three } from 'three'; log.push('three ' + three)</script>"
+      ],
+      "written": "three 3",
+      "loaded": "three 3"
+    },
+    "meta_url": {
+      "documents": [
+        "<script type=module>log.push(new URL(\"./x.js\", import.meta.url).pathname)</script>"
+      ],
+      "written": "/x.js",
+      "loaded": "/case/x.js"
+    },
+    "sheet_before_scripts": {
+      "documents": [
+        "<link rel=stylesheet href=/s.css><p>x</p><script >log.push(getComputedStyle(document.querySelector('p')).color)</script><script src=/a.js></script><script >addEventListener('DOMContentLoaded', () => log.push('parsed ' + getComputedStyle(document.querySelector('p')).color))</script>"
+      ],
+      "written": "rgb(1, 2, 3), a, parsed rgb(1, 2, 3)",
+      "loaded": "rgb(1, 2, 3), a, parsed rgb(1, 2, 3)"
+    },
+    "sheet_before_deferred": {
+      "documents": [
+        "<script defer src=/a.js></script><p>x</p><script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><link rel=stylesheet href=/s.css><script type=module>log.push(getComputedStyle(document.querySelector('p')).color)</script>"
+      ],
+      "written": "inline, a, rgb(1, 2, 3), parsed, loaded",
+      "loaded": "inline, a, rgb(1, 2, 3), parsed, loaded"
+    },
+    "sheet_behind_scripts": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><script src=/a.js></script><link rel=stylesheet href=/s.css><p>x</p>"
+      ],
+      "written": "inline, a, parsed, loaded",
+      "loaded": "inline, a, parsed, loaded"
+    },
+    "sheets_in_order": {
+      "documents": [
+        "<link rel=stylesheet href=/s.css><link rel=stylesheet href=/s2.css><p>x</p><script >log.push(getComputedStyle(document.querySelector('p')).color)</script>"
+      ],
+      "written": "rgb(4, 5, 6)",
+      "loaded": "rgb(4, 5, 6)"
+    },
+    "sheet_for_print": {
+      "documents": [
+        "<link rel=stylesheet media=print href=/s.css><p>x</p><script >log.push(getComputedStyle(document.querySelector('p')).color)</script>"
+      ],
+      "written": "rgb(0, 0, 0)",
+      "loaded": "rgb(0, 0, 0)"
+    },
+    "sheet_without_scripts": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); </script><p>x</p><link rel=stylesheet href=/s.css>"
+      ],
+      "written": "parsed, loaded",
+      "loaded": "parsed, loaded"
+    },
+    "promises_between": {
+      "documents": [
+        "<script src=/promise.js></script><script src=/asks.js></script><script >log.push('inline ' + window.app)</script>"
+      ],
+      "written": "first, promise, app 1, inline 1",
+      "loaded": "first, promise, app 1, inline 1"
+    },
+    "promises_inline": {
+      "documents": [
+        "<script >Promise.resolve().then(() => log.push('p1')); log.push('i1')</script><script >log.push('i2');</script><script src=/a.js></script><script >Promise.resolve().then(() => log.push('p3')); log.push('i3')</script><script >log.push('i4');</script>"
+      ],
+      "written": "i1, i2, p1, a, i3, p3, i4",
+      "loaded": "i1, p1, i2, a, i3, p3, i4"
+    },
+    "async_and_defer": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><script async src=/late.js></script><script defer src=/defer.js></script><script src=/a.js></script>"
+      ],
+      "written": "inline, a, defer, parsed, late, loaded",
+      "loaded": "inline, a, defer, parsed, late, loaded"
+    },
+    "added_in_order": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><script >for (const n of ['late', 'promise', 'asks', 'b']) { const s = document.createElement('script'); s.src = '/' + n + '.js'; s.async = false; s.onload = () => log.push('load ' + n); document.head.append(s) }</script>"
+      ],
+      "written": "inline, parsed, late, load late, first, promise, load promise, app 1, load asks, b, load b, loaded",
+      "loaded": "inline, parsed, late, load late, first, promise, load promise, app 1, load asks, b, load b, loaded"
+    },
+    "two_in_a_row": {
+      "documents": [
+        "<link rel=stylesheet href=/s2.css><p>x</p>",
+        "<p>y</p><link rel=stylesheet href=/s.css><script >addEventListener('load', () => log.push('loaded ' + getComputedStyle(document.querySelector('p')).color))</script>"
+      ],
+      "at_once": true,
+      "written": "loaded rgb(1, 2, 3)"
+    },
+    "late_writers": {
+      "documents": [
+        "<p>p</p><script async src=/w.js></script><script defer src=/w.js></script><script type=module>document.write('<b>written</b>')</script><script >addEventListener('load', () => { log.push('b ' + document.querySelectorAll('b').length); const s = document.createElement('script'); s.src = '/w.js'; s.onload = () => log.push('b ' + document.querySelectorAll('b').length); document.body.append(s) })</script>"
+      ],
+      "written": "b 0, b 0",
+      "loaded": "b 0, b 0"
+    },
+    "writers_in_the_head": {
+      "documents": [
+        "<head><script src=/w1.js></script><script src=/w2.js></script></head><body><p>p</p><script >log.push([...document.body.children].map((e) => e.localName).join(' '))</script>"
+      ],
+      "written": "h1 script i script h2 p script",
+      "loaded": "h1 script i script h2 p script"
+    },
+    "inline_writers_in_the_head": {
+      "documents": [
+        "<head><script >document.write('<h1>A</h1><script>document.write(`<i>1</i>`)</scr' + 'ipt>')</script><script >document.write('<h2>B</h2>')</script></head><body><p>p</p><script >log.push([...document.body.children].map((e) => e.localName).join(' '))</script>"
+      ],
+      "written": "h1 script i script h2 p script",
+      "loaded": "h1 script i script h2 p script"
+    },
+    "late_writers_in_the_head": {
+      "documents": [
+        "<head><script async src=/w.js></script><script defer src=/start.js></script><script >const s = document.createElement('script'); s.src = '/start.js'; document.head.append(s)</script></head><body><p>p</p><script >addEventListener('load', () => log.push([...document.body.children].map((e) => e.localName).join(' ')))</script>"
+      ],
+      "written": "wrote, wrote, p script",
+      "loaded": "wrote, wrote, p script"
+    },
+    "blocking_writer": {
+      "documents": [
+        "<p>p</p><script src=/w.js></script><i>i</i><script >log.push([...document.body.children].map((e) => e.localName).join(' '))</script>"
+      ],
+      "written": "p script b i script",
+      "loaded": "p script b i script"
+    }
+  }
+}

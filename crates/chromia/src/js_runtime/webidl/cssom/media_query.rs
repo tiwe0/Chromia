@@ -106,7 +106,7 @@ impl MediaEnv {
         Self::from_profile(profile)
     }
 
-    fn from_scope(scope: &mut v8::PinScope) -> Self {
+    pub(crate) fn from_scope(scope: &mut v8::PinScope) -> Self {
         let op_state_rc = JsRuntime::op_state_from(scope);
         let op_state = op_state_rc.borrow();
         Self::from_op_state(&op_state)

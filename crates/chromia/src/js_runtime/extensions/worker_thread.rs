@@ -15,7 +15,8 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::worker_ext::is_closing;
 use crate::js_runtime::heap::Heap;
-use crate::js_runtime::module_loader::{BrowserModuleLoader, ModuleDocument};
+use crate::js_runtime::module_document::ModuleDocument;
+use crate::js_runtime::module_loader::BrowserModuleLoader;
 use crate::js_runtime::modules::only_waits;
 use crate::js_runtime::runtime::worker_runtime;
 use crate::js_runtime::{script_cache, webidl};

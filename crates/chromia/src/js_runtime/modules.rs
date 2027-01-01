@@ -4,6 +4,7 @@ use deno_core::error::{AnyError, CoreError, CoreErrorKind};
 use deno_core::futures::FutureExt;
 use deno_core::{ModuleId, ModuleSpecifier};
 
+use super::webidl::dom::spa_loader::{Writes, set_writes};
 use super::{BrowserJsRuntime, IsolateEnterGuard};
 
 /// What V8 says of a module that waits while nothing goes on that could end that.
@@ -59,7 +60,9 @@ impl BrowserJsRuntime {
     }
 
     async fn run_module(&mut self, module: ModuleId) -> Result<(), AnyError> {
+        self.with_scope(|scope| set_writes(scope, Writes::Nowhere));
         let end = self.inner.mod_evaluate(module);
+        self.with_scope(|scope| set_writes(scope, Writes::IntoPage));
         // What the module throws comes out of the event loop.
         self.run_what_is_due().await?;
         match end.now_or_never() {
