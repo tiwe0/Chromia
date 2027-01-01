@@ -9,11 +9,14 @@ use super::layout_invalidation::inline_layout_decls_changed;
 use super::media_query::MediaEnv;
 use crate::css_values::calc::resolve_computed_value;
 use crate::css_values::types::length::CalcContext;
-use crate::dom::node::{Attribute, NodeId, QualName};
+use crate::dom::node::{NodeId, QualName};
 use crate::dom::{Dom, DomElement};
 use crate::js_runtime::extensions::layout_ext::css_default;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::state::{CachedRule, DomState, root_document_id};
+use crate::js_runtime::webidl::dom::arena_ops::{set_attr, with_dom_mut};
+use crate::js_runtime::webidl::dom::element_attrs::report_attribute_change;
+use crate::js_runtime::webidl::dom::wrapper::wrap_node;
 use deno_core::{JsRuntime, v8};
 
 /// Parsed `pseudoElt` target for `window.getComputedStyle(el, pseudoElt)`.
@@ -139,8 +142,7 @@ impl DeclList {
         if clean_val.is_empty() {
             return !self.remove_property(&name).is_empty();
         }
-        self.upsert(name, clean_val.to_string(), important || has_inline_imp);
-        true
+        self.upsert(name, clean_val.to_string(), important || has_inline_imp)
     }
 
     /// Remove a declaration and return its previous value (or `""`).
@@ -153,16 +155,23 @@ impl DeclList {
         }
     }
 
-    fn upsert(&mut self, name: String, value: String, important: bool) {
-        if let Some(existing) = self.decls.iter_mut().find(|d| d.name == name) {
-            existing.value = value;
-            existing.important = important;
-        } else {
-            self.decls.push(CssDecl {
-                name,
-                value,
-                important,
-            });
+    /// Returns `true` if modified.
+    fn upsert(&mut self, name: String, value: String, important: bool) -> bool {
+        let decl = CssDecl {
+            name,
+            value,
+            important,
+        };
+        match self.decls.iter_mut().find(|d| d.name == decl.name) {
+            Some(existing) if *existing == decl => false,
+            Some(existing) => {
+                *existing = decl;
+                true
+            }
+            None => {
+                self.decls.push(decl);
+                true
+            }
         }
     }
 }
@@ -294,59 +303,30 @@ pub(super) fn read_inline_decls(scope: &mut v8::PinScope, node_id: i32) -> DeclL
     DeclList::parse(raw)
 }
 
-/// Write a [`DeclList`] back to an element's `style` attribute in `DomState`
-/// and invalidate layout ONLY if a layout-affecting declaration (or `--*`
-/// custom property, or a CSS `[style]` selector) actually changed on a
-/// connected element.
+/// Write `decls` as the `style` attribute of an element, and report that.
+/// Layout is only invalidated if a layout-affecting declaration (or `--*`
+/// custom property, or a CSS `[style]` selector) changed on a connected element.
 pub(super) fn write_inline_decls(scope: &mut v8::PinScope, node_id: i32, decls: &DeclList) {
     let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::WriteInlineDecls);
-    if node_id < 0 {
-        return;
-    }
-    let css_text = decls.serialize();
-    let op_state_rc = JsRuntime::op_state_from(scope);
-    let mut op_state = op_state_rc.borrow_mut();
-    let Some(ds) = op_state.try_borrow_mut::<DomState>() else {
+    let Ok(id) = u32::try_from(node_id) else {
         return;
     };
-    let id = NodeId::from_raw(node_id as u32);
-    let Some(old_raw) = ds.dom.get(id).and_then(|n| n.as_element()).map(|e| {
-        e.attrs
-            .iter()
-            .find(|a| a.name.local.eq_ignore_ascii_case("style"))
-            .map(|a| a.value.clone())
-    }) else {
+    let (style, new) = (QualName::new("style"), decls.serialize());
+    let old = with_dom_mut(scope, |dom| set_attr(dom, id, style.clone(), new.clone()));
+    let Some(old) = old.flatten() else {
         return;
     };
-    let unchanged = match old_raw.as_deref() {
-        None => css_text.is_empty(),
-        Some(prev) => !css_text.is_empty() && prev == css_text,
-    };
-    if unchanged {
-        return;
-    }
-    let layout_changed = inline_layout_decls_changed(old_raw.as_deref(), decls);
-    if let Some(elem) = ds.dom.get_mut(id).and_then(|n| n.as_element_mut()) {
-        if css_text.is_empty() {
-            elem.attrs
-                .retain(|a| !a.name.local.eq_ignore_ascii_case("style"));
-        } else if let Some(attr) = elem
-            .attrs
-            .iter_mut()
-            .find(|a| a.name.local.eq_ignore_ascii_case("style"))
-        {
-            attr.value = css_text;
-        } else {
-            elem.attrs.push(Attribute {
-                name: QualName::new("style"),
-                value: css_text,
-            });
-        }
-    }
-    if let Some(root_doc) = root_document_id(&ds.dom, id)
+    let layout_changed = inline_layout_decls_changed(old.as_deref(), decls);
+    if let Some(ds) = JsRuntime::op_state_from(scope)
+        .borrow_mut()
+        .try_borrow_mut::<DomState>()
+        && let Some(root_doc) = root_document_id(&ds.dom, NodeId::from_raw(id))
         && (layout_changed || ds.attr_affects_layout(root_doc, "style"))
     {
-        ds.layout_engine.mark_node_style_dirty(id);
+        ds.layout_engine.mark_node_style_dirty(NodeId::from_raw(id));
+    }
+    if let Some(el) = wrap_node(scope, id) {
+        report_attribute_change(scope, el, id, &style, old.as_deref(), Some(&new));
     }
 }
 

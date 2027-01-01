@@ -5,15 +5,15 @@
 //! and `element.className`, with zero `v8::Global` GC-cycle roots and zero
 //! `RefCell` borrows held across V8/JS execution.
 
-use crate::dom::NodeId;
-use crate::dom::node::{Attribute, QualName};
-use crate::js_runtime::state::{DomState, root_document_id};
+use crate::dom::{NodeId, QualName};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
-use crate::js_runtime::webidl::cssom::layout_invalidation::style_attr_affects_layout;
+use crate::js_runtime::webidl::dom::arena_ops::{get_attr_ns, with_dom};
+use crate::js_runtime::webidl::dom::element_attrs::change_attribute;
+use crate::js_runtime::webidl::dom::wrapper::wrap_node;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
-use deno_core::{JsRuntime, v8};
+use deno_core::v8;
 
 /// Pure-POD Rust backing state for a native `DOMTokenList` instance.
 #[derive(Debug, Clone)]
@@ -77,74 +77,18 @@ fn state_of(scope: &v8::PinScope, obj: v8::Local<v8::Object>) -> Option<DomToken
     )
 }
 
-/// Read the raw attribute value from `DomState`, returning `None` if either
-/// the element or the attribute does not exist.
+/// The value of the attribute, `None` if the element does not have it.
 fn read_raw_attr(scope: &v8::PinScope, st: &DomTokenListState) -> Option<String> {
-    let op_state = JsRuntime::op_state_from(scope);
-    let borrowed = op_state.borrow();
-    let dom = borrowed.try_borrow::<DomState>()?;
-    let elem = dom.dom.get(NodeId::from_raw(st.node_id))?.as_element()?;
-    elem.attrs
-        .iter()
-        .find(|a| a.name.local.eq_ignore_ascii_case(&st.attr_name))
-        .map(|a| a.value.clone())
+    with_dom(scope, |dom| {
+        get_attr_ns(dom, st.node_id, None, &st.attr_name)
+    })?
 }
 
-/// Write `value` to the element's associated attribute in `DomState` and mark
-/// layout dirty ONLY when the attribute actually changed on a connected element
-/// and can affect layout (skipping no-op `classList` ops and disconnected nodes).
-fn write_raw_attr(scope: &v8::PinScope, st: &DomTokenListState, value: String) {
-    let op_state = JsRuntime::op_state_from(scope);
-    let mut borrowed = op_state.borrow_mut();
-    let Some(dom) = borrowed.try_borrow_mut::<DomState>() else {
-        return;
-    };
-    let nid = NodeId::from_raw(st.node_id);
-    let mut old_val: Option<String> = None;
-    let mut attr_changed = false;
-    if let Some(node) = dom.dom.get_mut(nid)
-        && let Some(elem) = node.as_element_mut()
-    {
-        if let Some(attr) = elem
-            .attrs
-            .iter_mut()
-            .find(|a| a.name.local.eq_ignore_ascii_case(&st.attr_name))
-        {
-            if attr.value == value {
-                return;
-            }
-            old_val = Some(std::mem::replace(&mut attr.value, value.clone()));
-            attr_changed = true;
-        } else {
-            elem.attrs.push(Attribute {
-                name: QualName::new(&st.attr_name),
-                value: value.clone(),
-            });
-            attr_changed = true;
-        }
-    }
-    if !attr_changed {
-        return;
-    }
-    let Some(root_doc) = root_document_id(&dom.dom, nid) else {
-        return;
-    };
-    let attr_lower = st.attr_name.to_ascii_lowercase();
-    let dirty = if attr_lower == "class" {
-        let old_tokens = old_val
-            .as_deref()
-            .map(parse_ordered_set)
-            .unwrap_or_default();
-        let new_tokens = parse_ordered_set(&value);
-        old_tokens != new_tokens || dom.attr_affects_layout(root_doc, "class")
-    } else if attr_lower == "style" {
-        style_attr_affects_layout(old_val.as_deref(), Some(value.as_str()))
-            || dom.attr_affects_layout(root_doc, "style")
-    } else {
-        dom.attr_affects_layout(root_doc, &attr_lower)
-    };
-    if dirty {
-        dom.layout_engine.mark_node_style_dirty(nid);
+/// Write the attribute like `setAttribute()` does.
+fn write_raw_attr(scope: &mut v8::PinScope, st: &DomTokenListState, value: String) {
+    if let Some(el) = wrap_node(scope, st.node_id) {
+        let name = QualName::new(&st.attr_name);
+        change_attribute(scope, el, st.node_id, &name, Some(value));
     }
 }
 
@@ -220,11 +164,10 @@ fn supported_tokens_for(tag_lower: &str, attr_name: &str) -> Option<&'static [&'
 }
 
 fn read_element_tag_name(scope: &v8::PinScope, st: &DomTokenListState) -> Option<String> {
-    let op_state = JsRuntime::op_state_from(scope);
-    let borrowed = op_state.borrow();
-    let dom = borrowed.try_borrow::<DomState>()?;
-    let elem = dom.dom.get(NodeId::from_raw(st.node_id))?.as_element()?;
-    Some(elem.name.local.to_ascii_lowercase())
+    with_dom(scope, |dom| {
+        let element = dom.get(NodeId::from_raw(st.node_id))?.as_element()?;
+        Some(element.name.local.to_ascii_lowercase())
+    })?
 }
 
 fn read_tokens(scope: &v8::PinScope, st: &DomTokenListState) -> Vec<String> {

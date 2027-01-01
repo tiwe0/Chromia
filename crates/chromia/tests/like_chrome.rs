@@ -68,6 +68,24 @@ like_chrome! {
     valid_names on PAGE, different: [];
     namespaces on PAGE, different: [];
     attribute_nodes on PAGE, different: [];
+    attribute_records on PAGE, different: [
+        "style",     // `left: 0` is written `left: 0px`
+        "reflected", // `ariaLabel` and `part` are missing
+        "input",     // a new type moves the value into the attribute
+    ];
+    /// Values that are not valid are kept instead of refused.
+    style_records on PAGE, different: [
+        "none color=bad",
+        "\"\" color=bad",
+        "\"color: red\" color=bad",
+        "\"color:red;foo:bar\" color=\"\"",
+        "\"color:red;foo:bar\" color=bad",
+        "\"color:red;foo:bar\" remove",
+        "\"color:red;foo:bar\" setProperty \"\"",
+        "\"color:red;foo:bar\" setProperty important",
+        "\"color:red;foo:bar\" --x",
+        "\"color: red !important; top: 1px\" color=bad",
+    ];
     markup on PAGE, different: [
         "selectors", // selectors such as `[*|href]`
     ];
