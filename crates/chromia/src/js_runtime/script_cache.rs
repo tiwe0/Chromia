@@ -84,6 +84,12 @@ struct Cache {
 
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
 
+/// `CHROMIA_NO_CODE_CACHE=1` switches the cache off, to compare measurements.
+static IS_ON: LazyLock<bool> = LazyLock::new(|| {
+    let off = std::env::var("CHROMIA_NO_CODE_CACHE").unwrap_or_default();
+    matches!(off.to_ascii_lowercase().as_str(), "" | "0" | "false")
+});
+
 /// Scripts of a page whose code is to be kept when the page has started. By
 /// then it includes the functions that were called.
 #[derive(Default)]
@@ -95,7 +101,7 @@ pub(crate) fn compile<'s>(
     script: &str,
     origin: Option<&v8::ScriptOrigin>,
 ) -> Option<v8::Local<'s, v8::Script>> {
-    if script.len() < MIN_LEN {
+    if !is_worth_it(script) {
         let text = v8::String::new(scope, script)?;
         return v8::Script::compile(scope, text, origin);
     }
@@ -156,12 +162,12 @@ pub(crate) fn module_source(
     specifier: &ModuleSpecifier,
     client: Option<&HttpClient>,
 ) -> ModuleSource {
-    let code = if script.len() < MIN_LEN {
-        None
-    } else {
+    let code = if is_worth_it(&script) {
         let session = client.map(HttpClient::session).unwrap_or_default();
         let key = Key::new(&script, true);
         with_cache(|cache| cache.meet_module(key, &session))
+    } else {
+        None
     };
     let script = ModuleSourceCode::String(script.into());
     ModuleSource::new(ModuleType::JavaScript, script, specifier, code)
@@ -170,6 +176,10 @@ pub(crate) fn module_source(
 /// Keep the compiled code of a module that came for the second time.
 pub(crate) fn keep_module_code(number: u64, code: &[u8]) {
     with_cache(|cache| cache.keep_module_code(number, code));
+}
+
+fn is_worth_it(script: &str) -> bool {
+    script.len() >= MIN_LEN && *IS_ON
 }
 
 /// The session of a page or of a worker.
