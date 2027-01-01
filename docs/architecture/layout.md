@@ -4,7 +4,9 @@
 
 Chromia's layout engine lives inside the `chromia` crate at `crates/chromia/src/layout/` (dual-licensed under **AGPL-3.0-or-later** / Commercial OEM, root [`LICENSE`](../../LICENSE) and [`COMMERCIAL_LICENSE.md`](../../COMMERCIAL_LICENSE.md)). It uses permissive MIT-licensed **`taffy 0.12`** for CSS Block, Flexbox, and Grid box computation so `getBoundingClientRect()`, `offset*`, `client*`, `scroll*`, `ResizeObserver`, `IntersectionObserver`, and Σ-Λ click/hover coordinate resolution return realistic geometry without running a GPU compositor.
 
-## Module Layout (`0.2.1`)
+The result is an approximation. Blocks, flex boxes and absolute positions are laid out. The columns of a grid, `gap`, floats, table cells, `inline-block` and elements within a line are not: they stand one below the other, as wide as their container.
+
+## Module Layout
 
 ```text
 crates/chromia/src/layout/

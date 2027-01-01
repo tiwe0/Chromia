@@ -48,7 +48,7 @@ standalone workspaces excluded from root `cargo build --workspace`:
 | --- | --- | --- |
 | `crates/chromia` | `chromia` (`rlib`) | Core engine: DOM, HTML/CSS, Taffy layout, V8 158 native WebIDL, BoringSSL networking, stealth, multi-tab host, CDP. |
 | `crates/chromia_manager` | `chromia-manager` | REST (`/api/v1`) + WebSocket (`/ws`) control plane + opt-in `--features debug` `/ui`. |
-| `crates/chromia_mcp` | `chromia-mcp` | Stdio JSON-RPC 2.0 MCP server (11 tools). |
+| `crates/chromia_mcp` | `chromia-mcp` | Stdio JSON-RPC 2.0 MCP server (16 tools). |
 | `crates/chromia_py` + `python/` | `chromia` (PyO3 `abi3-py38`) | Standalone Python SDK workspace (`pip install chromia`). |
 | `crates/chromia_node` + `node/` | `chromia-browser` (`napi-rs`) | Standalone Node.js / TypeScript SDK workspace (`npm install chromia-browser`). |
 

@@ -1,6 +1,6 @@
 // Measure browsers on this machine:
 //
-//   node run.mjs results/NAME.json chromia=../../target/release/chromia-server chrome=/path/to/chrome ...
+//   node run.mjs results/NAME.json chromia=../../target/release/chromia-manager chrome=/path/to/chrome ...
 //
 // Each argument is a browser of `browsers.mjs` and its program. A name may be
 // extended, as in `chrome-shell=...`, to measure several builds of one browser.

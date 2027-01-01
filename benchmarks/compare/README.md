@@ -3,10 +3,10 @@
 What does it cost to run many agent sessions on one machine? This measures Chromia, Chrome, Lightpanda and Obscura on the same pages, in the same way.
 
 ```bash
-cargo build --release -p chromia_server
+cargo build --release -p chromia_manager
 cd benchmarks/compare && npm install
 node run.mjs results/mine.json \
-  chromia=../../target/release/chromia-server \
+  chromia=../../target/release/chromia-manager \
   chrome-shell=/path/to/chrome-headless-shell \
   lightpanda=/path/to/lightpanda \
   obscura=/path/to/obscura

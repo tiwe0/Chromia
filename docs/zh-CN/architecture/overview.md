@@ -139,5 +139,5 @@ Chromia/
 - [architecture/js-runtime.md](js-runtime.md) — V8 158、Zero-JS 原生 WebIDL、快照、弱引用槽释放、iframe 与 MSE
 - [architecture/event-loop.md](event-loop.md) — 定时器、内部宏任务、动态 SPA 脚本加载器、容忍 SSE 的 `networkidle` 与超时守卫
 - [architecture/workers.md](workers.md) — 线程隔离 `Worker`/`SharedWorker`、`ServiceWorker`、`BroadcastChannel` 与 `BlobRegistry`
-- [architecture/memory.md](memory.md) — RSS 实测、`PagePool`、有界环形缓冲、`SubresourceCache` 与 `BudgetedLayoutTree`
+- [architecture/memory.md](memory.md) — 堆上限、`PagePool`、有界环形缓冲、`SubresourceCache` 与 `BudgetedLayoutTree`
 - [api/openapi.yaml](../../api/openapi.yaml) 与 [api/ws-schema.json](../../api/ws-schema.json) — 控制面 REST 与 WebSocket JSON-RPC 正式规范

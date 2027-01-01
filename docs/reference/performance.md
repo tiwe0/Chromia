@@ -37,7 +37,7 @@ Compared with Chrome, Chromia keeps 50 sessions open in a ninth of the memory an
 - All pages come from memory on the same machine, so the network plays no part. A page counts as loaded when its content is there.
 - Every page gets a new session with cookies of its own.
 - CPU time and memory include all processes of a browser, and the CPU time also what it does in the first five seconds after a page is there, such as collecting garbage. Memory is what the system would get back if the browser ended: the physical footprint on macOS, the proportional set size on Linux. It is read five seconds after the last command. Adding up the resident sizes (RSS) of Chrome's processes would count the memory that they share several times.
-- Chromia runs as `chromia-server` and is driven through its REST API, the others through the Chrome DevTools Protocol.
+- Chromia runs as `chromia-manager` and is driven through its REST API, the others through the Chrome DevTools Protocol.
 
 [benchmarks/compare/](../../benchmarks/compare/README.md) has the programs and says how to repeat this.
 

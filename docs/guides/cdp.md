@@ -40,7 +40,7 @@ const page = await context.newPage();
 
 await page.goto('https://example.com', { waitUntil: 'load' });
 console.log(await page.title());
-console.log(await page.locator('h1').textContent());
+console.log(await page.locator('p').textContent());
 
 await page.close();
 await context.close(); // destroys the isolated instance cleanly
@@ -72,7 +72,7 @@ const browser = await puppeteer.connect({
 const page = await browser.newPage();
 await page.goto('https://example.com', { waitUntil: 'load' });
 console.log(await page.title());
-console.log(await page.$eval('h1', (el) => el.textContent));
+console.log(await page.$eval('p', (el) => el.textContent));
 
 await page.close();
 await browser.disconnect();

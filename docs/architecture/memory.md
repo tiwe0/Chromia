@@ -1,27 +1,10 @@
-# Memory Footprint & Resource Bounds (`0.2.1`)
+# Memory Footprint & Resource Bounds
 
 > **Language**: English | [简体中文](../zh-CN/architecture/memory.md)
 
-Chromia renders pages in **tens of megabytes** inside a single Rust process rather than spawning Chromium's multi-process tree (browser + per-site renderers + GPU + utility processes), giving roughly **~15× lower peak RSS** than headless Chrome on the same workload.
+Chromia runs all pages in one process, where Chrome starts at least one for every session. [Performance](../reference/performance.md) compares the two.
 
-Every long-lived subsystem in `0.2.1` enforces explicit, deterministic memory bounds so multi-tab instances and pooled workers stay flat under continuous load.
-
----
-
-## Measured: Chromia vs. Headless Chrome
-
-Peak resident set size (RSS), **5-run median**, same machine, warm binary cache. Chromia is measured via single-process `VmHWM`; Chrome is measured as the **summed RSS across its full process tree**:
-
-| Page | Chromia | Headless Chrome 147 | Advantage |
-|---|--:|--:|--:|
-| `example.com` (528 B) | **49 MB** | 1,028 MB | **21.0× lighter** |
-| `en.wikipedia.org` (~230 KB) | **63 MB** | 1,111 MB | **17.6× lighter** |
-| `x.com` (heavy SPA) | **87 MB** | 1,302 MB | **15.0× lighter** |
-| `nytimes.com` | **133 MB** | 1,743 MB | **13.1× lighter** |
-
-Across the 126-site anti-bot corpus, Chromia's **median per-page RSS is ~79 MB** (p90 ~126 MB). On a 16 GB host, that translates from a handful of Chrome tabs to dozens of concurrent Chromia pages.
-
-*(Historical point-in-time measurement on one Linux host; absolute RSS varies with page weight and Chrome version, while the ~15× single-process advantage is architectural.)*
+Every long-lived subsystem has a fixed limit, so that memory stays flat while many pages come and go.
 
 ---
 
@@ -31,7 +14,7 @@ Across the 126-site anti-bot corpus, Chromia's **median per-page RSS is ~79 MB**
 
 | Environment Variable | Default | Effect |
 |---|---:|---|
-| `CHROMIA_HEAP_MAX_MB` | `2048` | Limit of the heap of a page (`DEFAULT_HEAP_MAX_MB`). A page that reaches it is stopped alone, and the other pages go on. |
+| `CHROMIA_HEAP_MAX_MB` | `2048` | Limit of the heap of a page (`DEFAULT_HEAP_MAX_MB`). A page that reaches it is stopped, and the other pages go on. The heap holds the objects of scripts, but not the document, nor the contents of an `ArrayBuffer`. |
 | `CHROMIA_HEAP_INITIAL_MB` | `512` | Size of a heap before its first full garbage collection (`DEFAULT_HEAP_INITIAL_MB`). |
 
 On macOS and on Linux x64 with glibc, V8 uses compressed pointers, and the heaps of a process share 4 GB. A new page takes its share before it has a heap, so many that are opened together do not all find the same room. See [configuration](../reference/configuration.md#v8-heap-limits), also for how to switch this off.
@@ -61,7 +44,7 @@ When a page of the server or of the MCP host has waited for its next command for
 
 ---
 
-## Hard Memory Bounds Across Engine Subsystems (`0.2.1`)
+## Hard Memory Bounds Across Engine Subsystems
 
 All capture rings, caches, layout trees, and diagnostic queues enforce strict upper limits verified directly in `crates/chromia/src/`:
 
@@ -77,46 +60,10 @@ All capture rings, caches, layout trees, and diagnostic queues enforce strict up
 
 ---
 
-## Reproducing Peak RSS Measurements
-
-**Chromia** (single-process `VmHWM` from `/proc/<pid>/status`):
-
-```bash
-cargo build --release -p chromia --example thin_probe
-target/release/examples/thin_probe https://en.wikipedia.org/wiki/Web_scraping &
-pid=$!; peak=0
-while kill -0 $pid 2>/dev/null; do
-  hwm=$(awk '/VmHWM/{print $2}' /proc/$pid/status 2>/dev/null)
-  [ -n "$hwm" ] && [ "$hwm" -gt "$peak" ] && peak=$hwm
-  sleep 0.05
-done
-echo "Chromia peak RSS: $((peak/1024)) MB"
-```
-
-**Headless Chrome** (summed `VmRSS` across the full process tree tagged by `--user-data-dir`):
-
-```bash
-tag="ch_$$"; udd="/tmp/$tag"
-google-chrome --headless=new --disable-gpu --no-sandbox --no-first-run \
-  --user-data-dir="$udd" --screenshot="/tmp/$tag.png" \
-  https://en.wikipedia.org/wiki/Web_scraping &
-peak=0
-while pgrep -f "$tag" >/dev/null; do
-  sum=0
-  for pid in $(pgrep -f "$tag"); do
-    r=$(awk '/VmRSS/{print $2}' /proc/$pid/status 2>/dev/null); [ -n "$r" ] && sum=$((sum+r))
-  done
-  [ "$sum" -gt "$peak" ] && peak=$sum
-  sleep 0.05
-done
-echo "Chrome full-tree peak RSS: $((peak/1024)) MB"; rm -rf "$udd" "/tmp/$tag.png"
-```
-
----
-
 ## See Also
 
 - [architecture/overview.md](overview.md) — Engine module overview
+- [reference/performance.md](../reference/performance.md) — Memory and CPU time compared with other browsers
 - [reference/benchmark.md](../reference/benchmark.md) — Anti-bot pass-rate and cross-tab subresource cache benchmarks
 - [reference/configuration.md](../reference/configuration.md) — Heap, snapshot, and timeout budget environment variables
 - [architecture/layout.md](layout.md) — `BudgetedLayoutTree` cache & step/depth budgets

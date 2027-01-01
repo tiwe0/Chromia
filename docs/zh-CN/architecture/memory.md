@@ -1,27 +1,10 @@
-# 内存占用与资源上限（`0.2.1`）
+# 内存占用与资源上限
 
 > **语言**：[English](../../architecture/memory.md) | 简体中文
 
-Chromia 在单个 Rust 进程内以**数十 MB** 级别内存完成页面渲染，避免了 Chromium 的多进程树（浏览器主进程 + 按站点拆分的渲染进程 + GPU 进程 + 工具进程），在相同负载下峰值 RSS 约为无头 Chrome 的 **1/15（轻 ~15 倍）**。
+Chromia 在一个进程中运行所有页面，而 Chrome 至少会为每个会话启动一个进程。两者的对比见[性能](../reference/performance.md)。
 
-在 `0.2.1` 中，所有常驻子系统均设置了显式、确定性的内存硬上限，确保多标签实例与预热连接池在持续抓取负载下内存保持平稳。
-
----
-
-## 实测对比：Chromia vs. 无头 Chrome
-
-峰值常驻内存（RSS），**同机 5 次运行中位数**（暖二进制缓存）。Chromia 统计单进程峰值 `VmHWM`；Chrome 统计**整个进程树（主进程 + 所有渲染/GPU/工具子进程）的 RSS 总和**：
-
-| 页面 | Chromia | 无头 Chrome 147 | 内存优势 |
-|---|--:|--:|--:|
-| `example.com`（528 B） | **49 MB** | 1,028 MB | **轻 21.0×** |
-| `en.wikipedia.org`（~230 KB） | **63 MB** | 1,111 MB | **轻 17.6×** |
-| `x.com`（重型 SPA） | **87 MB** | 1,302 MB | **轻 15.0×** |
-| `nytimes.com` | **133 MB** | 1,743 MB | **轻 13.1×** |
-
-在 126 站点反爬测试语料中，Chromia 的**单页峰值 RSS 中位数约为 ~79 MB**（p90 约 ~126 MB）。在 16 GB 内存节点上，从只能承载数个 Chrome 标签页提升至数十个并发 Chromia 页面。
-
-*（以上为单机历史实测基线；绝对数值随页面体量与 Chrome 版本浮动，但单进程带来的约 ~15× 架构级优势长期稳定。）*
+所有长期存在的子系统都有固定上限，因此无论处理多少页面，内存都保持平稳。
 
 ---
 
@@ -31,7 +14,7 @@ Chromia 在单个 Rust 进程内以**数十 MB** 级别内存完成页面渲染�
 
 | 环境变量 | 默认值 | 说明 |
 |---|---:|---|
-| `CHROMIA_HEAP_MAX_MB` | `2048` | 单个页面的堆上限（`DEFAULT_HEAP_MAX_MB`）。达到上限的页面只停止它自己，其他页面不受影响。 |
+| `CHROMIA_HEAP_MAX_MB` | `2048` | 单个页面的堆上限（`DEFAULT_HEAP_MAX_MB`）。达到上限的页面会被停掉，其他页面照常运行。堆里是脚本的对象，不包括文档，也不包括 `ArrayBuffer` 的内容。 |
 | `CHROMIA_HEAP_INITIAL_MB` | `512` | 第一次完整垃圾回收之前的堆大小（`DEFAULT_HEAP_INITIAL_MB`）。 |
 
 在 macOS 与 Linux x64（glibc）上，V8 使用指针压缩，同一进程的所有堆共享 4 GB。新页面在创建堆之前就先占用自己的份额，因此同时打开的许多页面不会都看到同一块空闲空间。关闭方法与细节见[配置参考](../reference/configuration.md#v8-堆内存限制)。
@@ -61,7 +44,7 @@ Server 或 MCP 宿主中的页面等待下一条命令超过 2 秒时，会回�
 
 ---
 
-## 引擎子系统内存硬上限汇总（`0.2.1`）
+## 引擎子系统内存硬上限汇总
 
 以下上限均直接核对自 `crates/chromia/src/` 源码常量：
 
@@ -77,46 +60,10 @@ Server 或 MCP 宿主中的页面等待下一条命令超过 2 秒时，会回�
 
 ---
 
-## 复现峰值 RSS 测试
-
-**Chromia**（读取 `/proc/<pid>/status` 单进程 `VmHWM`）：
-
-```bash
-cargo build --release -p chromia --example thin_probe
-target/release/examples/thin_probe https://en.wikipedia.org/wiki/Web_scraping &
-pid=$!; peak=0
-while kill -0 $pid 2>/dev/null; do
-  hwm=$(awk '/VmHWM/{print $2}' /proc/$pid/status 2>/dev/null)
-  [ -n "$hwm" ] && [ "$hwm" -gt "$peak" ] && peak=$hwm
-  sleep 0.05
-done
-echo "Chromia peak RSS: $((peak/1024)) MB"
-```
-
-**无头 Chrome**（按 `--user-data-dir` 标记汇总完整进程树 `VmRSS`）：
-
-```bash
-tag="ch_$$"; udd="/tmp/$tag"
-google-chrome --headless=new --disable-gpu --no-sandbox --no-first-run \
-  --user-data-dir="$udd" --screenshot="/tmp/$tag.png" \
-  https://en.wikipedia.org/wiki/Web_scraping &
-peak=0
-while pgrep -f "$tag" >/dev/null; do
-  sum=0
-  for pid in $(pgrep -f "$tag"); do
-    r=$(awk '/VmRSS/{print $2}' /proc/$pid/status 2>/dev/null); [ -n "$r" ] && sum=$((sum+r))
-  done
-  [ "$sum" -gt "$peak" ] && peak=$sum
-  sleep 0.05
-done
-echo "Chrome full-tree peak RSS: $((peak/1024)) MB"; rm -rf "$udd" "/tmp/$tag.png"
-```
-
----
-
 ## 延伸阅读
 
 - [architecture/overview.md](overview.md) — 引擎总体架构与模块职责
+- [reference/performance.md](../reference/performance.md) — 内存与 CPU 时间，与其他浏览器对比
 - [reference/benchmark.md](../reference/benchmark.md) — 反爬通过率与跨标签子资源缓存实测基准
 - [reference/configuration.md](../reference/configuration.md) — 堆限制、快照与超时预算环境变量
 - [architecture/layout.md](layout.md) — `BudgetedLayoutTree` 缓存与步数/深度预算设计

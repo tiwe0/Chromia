@@ -37,7 +37,7 @@ Agent 看一眼网页，然后等待模型。因此成本由两件事决定：�
 - 所有页面都来自本机内存，与网络无关。内容出现之后才算加载完成。
 - 每个页面都使用一个新会话，有自己的 Cookie。
 - CPU 时间与内存包含浏览器的全部进程；CPU 时间还包含页面加载后五秒内的工作，例如垃圾回收。内存指浏览器退出后系统能收回的部分：macOS 上是物理内存占用（footprint），Linux 上是按比例分摊的内存（PSS），在最后一条命令五秒之后读取。若把 Chrome 各进程的常驻内存（RSS）相加，共享的部分会被重复计算多次。
-- Chromia 以 `chromia-server` 运行，通过 REST 接口控制；其他浏览器通过 Chrome DevTools 协议控制。
+- Chromia 以 `chromia-manager` 运行，通过 REST 接口控制；其他浏览器通过 Chrome DevTools 协议控制。
 
 程序与复现方法见 [benchmarks/compare/](../../../benchmarks/compare/README.md)。
 

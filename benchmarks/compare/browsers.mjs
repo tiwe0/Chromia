@@ -1,6 +1,6 @@
 // One interface to every browser:
 //
-//   const browser = await start('chromia', '/path/to/chromia-server')
+//   const browser = await start('chromia', '/path/to/chromia-manager')
 //   const session = await browser.open()     // with cookies of its own
 //   await session.load(url, ready)           // until the expression `ready` holds
 //   await session.evaluate(expression)       // the result as a string
