@@ -329,11 +329,8 @@ impl<'a> Tokenizer<'a> {
 
         let repr = self.input.slice(start, self.input.pos());
         let value: f64 = repr.parse().unwrap_or(0.0);
-        let int_value = if is_integer {
-            repr.parse::<i64>().ok()
-        } else {
-            None
-        };
+        // One that is too long is still an integer: the largest or smallest.
+        let int_value = is_integer.then(|| repr.parse().unwrap_or(value as i64));
 
         (value, int_value, has_sign)
     }

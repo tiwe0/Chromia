@@ -1,6 +1,7 @@
 use crate::css_selectors::Element;
 use crate::dom::arena::Dom;
 use crate::dom::node::{Attribute, NodeData, NodeId, Upgrade};
+use crate::dom::places::{Among, is_same_type};
 
 /// Reset `popover_open = false` and `hovered = false` on `root` and every
 /// descendant (including attached shadow-DOM subtrees) whenever a node is
@@ -178,6 +179,10 @@ impl<'a> DomElement<'a> {
         self.node().as_element().unwrap()
     }
 
+    fn place(&self, its_type: bool, from_end: bool) -> i32 {
+        self.dom.place_of(self.id, Among { its_type, from_end })
+    }
+
     /// Whether `name` in a selector means `own`, the name of this element or of
     /// one of its attributes.
     fn is_meant(&self, own: &str, name: &str) -> bool {
@@ -216,14 +221,20 @@ impl<'a> Element for DomElement<'a> {
         self.element_data().name.ns.as_deref()
     }
 
+    fn is_in_html(&self) -> bool {
+        !self.in_xml
+    }
+
+    fn is_same_type(&self, other: &Self) -> bool {
+        is_same_type(&self.element_data().name, &other.element_data().name)
+    }
+
     fn id(&self) -> Option<&str> {
         self.element_data().attribute("id")
     }
 
     fn has_class(&self, name: &str) -> bool {
-        self.element_data()
-            .attribute("class")
-            .is_some_and(|classes| classes.split_whitespace().any(|c| c == name))
+        super::index::has_class(self.element_data(), name)
     }
 
     fn has_attribute(&self, name: &str) -> bool {
@@ -235,6 +246,11 @@ impl<'a> Element for DomElement<'a> {
         let is_wanted =
             |attr: &&Attribute| attr.name.ns.is_none() && self.is_meant(&attr.name.local, name);
         attrs.find(is_wanted).map(|attr| attr.value.as_str())
+    }
+
+    fn has_attribute_with(&self, name: &str, fits: impl Fn(&str) -> bool) -> bool {
+        let mut attrs = self.element_data().attrs.iter();
+        attrs.any(|attr| self.is_meant(&attr.name.local, name) && fits(&attr.value))
     }
 
     fn parent_element(&self) -> Option<Self> {
@@ -290,6 +306,22 @@ impl<'a> Element for DomElement<'a> {
             }
             child_id = child.prev_sibling?;
         }
+    }
+
+    fn sibling_index(&self) -> i32 {
+        self.place(false, false)
+    }
+
+    fn sibling_index_from_end(&self) -> i32 {
+        self.place(false, true)
+    }
+
+    fn sibling_type_index(&self) -> i32 {
+        self.place(true, false)
+    }
+
+    fn sibling_type_index_from_end(&self) -> i32 {
+        self.place(true, true)
     }
 
     #[inline]
@@ -396,6 +428,14 @@ impl<'a> Element for DomElement<'a> {
             }
         }
         false
+    }
+
+    fn lang(&self) -> Option<&str> {
+        self.dom.language_of(self.id)
+    }
+
+    fn is_rtl(&self) -> bool {
+        self.dom.is_rtl(self.id)
     }
 
     fn is_defined(&self) -> bool {

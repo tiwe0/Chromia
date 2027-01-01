@@ -128,10 +128,14 @@ async fn tailwind_v4_pseudo_elements_never_match_elements_or_leak_styles() {
             .unwrap(),
         "false"
     );
+    // Nothing may follow a pseudo-element.
     assert_eq!(
-        page.evaluate("document.getElementById('nested-span').matches('div::before > span')")
-            .unwrap(),
-        "false"
+        page.evaluate(
+            "try { document.getElementById('nested-span').matches('div::before > span') }
+             catch (error) { error.name }"
+        )
+        .unwrap(),
+        "SyntaxError"
     );
     assert_eq!(
         page.evaluate("document.getElementById('cta').matches('button')")

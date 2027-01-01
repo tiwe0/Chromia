@@ -5,14 +5,14 @@ pub type SelectorList = Vec<Selector>;
 /// Components are stored **right-to-left** for efficient matching.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Selector {
-    pub(crate) components: Vec<Component>,
+    pub(crate) components: Box<[Component]>,
     pub(crate) specificity: Specificity,
 }
 
 impl Selector {
-    pub fn new(components: Vec<Component>, specificity: Specificity) -> Self {
+    pub fn new(components: impl Into<Box<[Component]>>, specificity: Specificity) -> Self {
         Self {
-            components,
+            components: components.into(),
             specificity,
         }
     }
@@ -53,23 +53,38 @@ pub enum SimpleSelector {
     Type(String),
     /// Universal selector: `*`
     Universal,
+    /// What `|` in `|p` asks for: an element without a namespace. The name is a
+    /// selector of its own.
+    NoNamespace,
     /// ID selector: `#foo`
     Id(String),
     /// Class selector: `.bar`
     Class(String),
     /// Attribute selector: `[href]`, `[type="text" i]`
-    Attribute {
-        name: String,
-        operator: Option<AttributeOperator>,
-        value: Option<String>,
-        case_sensitivity: CaseSensitivity,
-    },
+    Attribute(Box<AttributeSelector>),
     /// Pseudo-class: `:hover`, `:nth-child(2n+1)`, `:is(.foo, .bar)`
     PseudoClass(PseudoClass),
     /// Pseudo-element: `::before`, `::after`
     PseudoElement(PseudoElement),
     /// `&` nesting selector
     Nesting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttributeSelector {
+    pub name: String,
+    /// Whether attributes with a namespace count too, as in `[*|href]`.
+    pub any_namespace: bool,
+    /// What the value has to be like, if anything.
+    pub value: Option<AttributeValue>,
+}
+
+/// The second part of an attribute selector, such as `="text" i`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttributeValue {
+    pub operator: AttributeOperator,
+    pub text: String,
+    pub case_sensitivity: CaseSensitivity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,9 +105,11 @@ pub enum AttributeOperator {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaseSensitivity {
-    Default,
-    CaseInsensitive,
     CaseSensitive,
+    /// Because of the `i` in `[name="value" i]`.
+    CaseInsensitive,
+    /// In HTML documents only, for attributes such as `type`.
+    CaseInsensitiveInHtml,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -153,63 +170,24 @@ pub enum PseudoClass {
     NthLastOfType(NthExpr),
 
     // Linguistic
-    Lang(Vec<String>),
+    Lang(String),
+    Dir(Direction),
 
     // Functional
     Is(SelectorList),
     Not(SelectorList),
     Where(SelectorList),
     Has(Vec<RelativeSelector>),
+
+    /// One that Chrome knows but that no element here is ever in, such as
+    /// `:playing`, or `:host` outside of a shadow tree.
+    Never,
 }
 
-impl PseudoClass {
-    /// Parse a non-functional ASCII-lowercased pseudo-class identifier.
-    pub fn from_ident(name_lower: &str) -> Option<Self> {
-        Some(match name_lower {
-            "hover" => Self::Hover,
-            "active" => Self::Active,
-            "focus" => Self::Focus,
-            "focus-within" => Self::FocusWithin,
-            "focus-visible" => Self::FocusVisible,
-            "link" => Self::Link,
-            "visited" => Self::Visited,
-            "any-link" => Self::AnyLink,
-            "target" => Self::Target,
-            "enabled" => Self::Enabled,
-            "disabled" => Self::Disabled,
-            "checked" => Self::Checked,
-            "default" => Self::Default,
-            "indeterminate" => Self::Indeterminate,
-            "required" => Self::Required,
-            "optional" => Self::Optional,
-            "valid" => Self::Valid,
-            "invalid" => Self::Invalid,
-            "user-valid" => Self::UserValid,
-            "user-invalid" => Self::UserInvalid,
-            "in-range" => Self::InRange,
-            "out-of-range" => Self::OutOfRange,
-            "read-write" => Self::ReadWrite,
-            "read-only" => Self::ReadOnly,
-            "placeholder-shown" => Self::PlaceholderShown,
-            "autofill" | "-webkit-autofill" => Self::Autofill,
-            "popover-open" => Self::PopoverOpen,
-            "modal" => Self::Modal,
-            "fullscreen" => Self::Fullscreen,
-            "open" => Self::Open,
-            "defined" => Self::Defined,
-            "picture-in-picture" => Self::PictureInPicture,
-            "root" => Self::Root,
-            "scope" => Self::Scope,
-            "empty" => Self::Empty,
-            "first-child" => Self::FirstChild,
-            "last-child" => Self::LastChild,
-            "only-child" => Self::OnlyChild,
-            "first-of-type" => Self::FirstOfType,
-            "last-of-type" => Self::LastOfType,
-            "only-of-type" => Self::OnlyOfType,
-            _ => return None,
-        })
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Ltr,
+    Rtl,
 }
 
 /// An+B expression for `:nth-child`, `:nth-of-type`, etc.
@@ -222,14 +200,11 @@ pub struct NthExpr {
 impl NthExpr {
     /// Check if index (1-based) matches this An+B expression.
     pub fn matches(&self, index: i32) -> bool {
-        if self.a == 0 {
-            return index == self.b;
-        }
-        let diff = index - self.b;
-        if self.a > 0 {
-            diff >= 0 && diff % self.a == 0
-        } else {
-            diff <= 0 && diff % self.a == 0
+        // The numbers of a page may be as large as an `i32` can be.
+        let (a, diff) = (i64::from(self.a), i64::from(index) - i64::from(self.b));
+        match a {
+            0 => diff == 0,
+            _ => diff % a == 0 && diff / a >= 0,
         }
     }
 }
@@ -251,7 +226,10 @@ pub enum PseudoElement {
     Selection,
     Part(Vec<String>),
     Slotted(Box<Selector>),
+    /// Another one without arguments, such as `::-webkit-scrollbar`.
     Custom(String),
+    /// Another one with arguments, such as `::highlight(x)`.
+    Function(String),
 }
 
 /// Specificity as (a, b, c) per Selectors §17.

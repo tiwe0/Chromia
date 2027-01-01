@@ -10,6 +10,7 @@ use crate::dom::element::{DomElement, ScopeMode};
 use crate::dom::node::{Attribute, ElementData, NodeData, QualName};
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::state::DomState;
+use crate::js_runtime::webidl::builder::throw_dom_exception;
 use deno_core::{JsRuntime, v8};
 
 /// SVG namespace URI (W3C SVG 2 / WHATWG Infra).
@@ -248,6 +249,21 @@ pub(crate) fn list_attr_names(dom: &Dom, node_id: u32) -> Vec<String> {
 // ---------------------------------------------------------------------------
 // Selector & Tree Queries (works uniformly on Document, Element, Fragment, ShadowRoot)
 // ---------------------------------------------------------------------------
+
+/// Throw what `method` of `interface` throws if `selector` is not valid.
+pub(crate) fn throw_invalid_selector(
+    scope: &mut v8::PinScope<'_, '_>,
+    method: &str,
+    interface: &str,
+    selector: &str,
+) {
+    let problem = match selector {
+        "" => "The provided selector is empty.".to_owned(),
+        _ => format!("'{selector}' is not a valid selector."),
+    };
+    let message = format!("Failed to execute '{method}' on '{interface}': {problem}");
+    throw_dom_exception(scope, &message, "SyntaxError");
+}
 
 /// Run CSS `querySelector` (`first_only = true`) or `querySelectorAll`
 /// (`first_only = false`) under ANY root (`Document`, `Element`,

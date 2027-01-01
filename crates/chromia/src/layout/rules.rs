@@ -708,7 +708,7 @@ mod tests {
     #[test]
     fn pseudo_element_selectors_excluded_from_layout_index() {
         let sel_tw = parse_selector_list("::-webkit-datetime-edit").unwrap();
-        let sel_anc = parse_selector_list("div::before > span").unwrap();
+        let sel_old = parse_selector_list("div > span:before").unwrap();
         let decl = HashMap::from([("display".to_string(), "inline-flex".to_string())]);
         let rules = [
             LayoutRule {
@@ -716,7 +716,7 @@ mod tests {
                 declarations: &decl,
             },
             LayoutRule {
-                selectors: &sel_anc,
+                selectors: &sel_old,
                 declarations: &decl,
             },
         ];

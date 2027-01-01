@@ -35,6 +35,11 @@ pub use source::SourceLocation;
 pub use token::{Token, TokenKind, resolve_escapes};
 pub use tokenizer::Tokenizer;
 
+/// How deep brackets, rules, selectors and conditions may lie in each other.
+/// What lies deeper is left out: each level takes stack, and a page must not be
+/// able to use it up. Chrome has the same limit for the brackets in `calc()`.
+pub(crate) const MAX_NESTING: usize = 100;
+
 /// Parse a complete CSS stylesheet.
 ///
 /// Returns the parsed stylesheet and any non-fatal parse errors.

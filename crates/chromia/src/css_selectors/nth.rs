@@ -1,214 +1,186 @@
+//! Expressions like `2n + 1`, which the standard calls An+B.
+
+use super::ast::NthExpr;
 use crate::css_parser::{Token, TokenKind};
-use crate::css_selectors::ast::NthExpr;
-use crate::css_selectors::error::SelectorParseError;
 
-/// Parse An+B microsyntax from a token slice.
-///
-/// Handles: `odd`, `even`, `3n+1`, `-n+6`, `5`, `n`, `-3n`, `+2n-1`, etc.
-pub fn parse_nth(tokens: &[Token<'_>]) -> Result<NthExpr, SelectorParseError> {
-    // Filter out whitespace
-    let tokens: Vec<&Token<'_>> = tokens.iter().filter(|t| !t.kind.is_whitespace()).collect();
-
-    if tokens.is_empty() {
-        return Err(SelectorParseError::InvalidNth("empty expression".into()));
-    }
-
-    // Check for `odd` / `even` keywords
-    if tokens.len() == 1 {
-        if let TokenKind::Ident(name) = &tokens[0].kind {
-            match name.to_ascii_lowercase().as_str() {
-                "odd" => return Ok(NthExpr { a: 2, b: 1 }),
-                "even" => return Ok(NthExpr { a: 2, b: 0 }),
-                "n" => return Ok(NthExpr { a: 1, b: 0 }),
-                "-n" => return Ok(NthExpr { a: -1, b: 0 }),
-                _ => {}
-            }
+/// Takes an expression like `2n + 1`, `-n+3`, `odd` or `5` from the front of
+/// `tokens`, with the space behind its `n`.
+pub(super) fn take(tokens: &mut &[Token]) -> Option<NthExpr> {
+    let first = next(tokens)?;
+    let (a, rest) = match *first {
+        TokenKind::Number {
+            int_value: Some(b), ..
+        } => return Some(NthExpr { a: 0, b: clamp(b) }),
+        TokenKind::Ident(name) if name.eq_ignore_ascii_case("odd") => {
+            return Some(NthExpr { a: 2, b: 1 });
         }
-        // Single number
-        if let TokenKind::Number {
-            int_value: Some(v), ..
-        } = &tokens[0].kind
-        {
-            return Ok(NthExpr { a: 0, b: *v as i32 });
+        TokenKind::Ident(name) if name.eq_ignore_ascii_case("even") => {
+            return Some(NthExpr { a: 2, b: 0 });
         }
+        TokenKind::Delim('+') => match *next(tokens)? {
+            TokenKind::Ident(rest) => (1, rest),
+            _ => return None,
+        },
+        TokenKind::Dimension {
+            int_value: Some(a),
+            unit,
+            ..
+        } => (clamp(a), unit),
+        TokenKind::Ident(name) => match name.strip_prefix('-') {
+            Some(rest) => (-1, rest),
+            None => (1, name),
+        },
+        _ => return None,
+    };
+    while let [Token { kind, .. }, rest @ ..] = *tokens
+        && kind.is_whitespace()
+    {
+        *tokens = rest;
     }
-
-    // Try to parse the full An+B form by building a string and parsing it
-    let mut repr = String::new();
-    for t in &tokens {
-        match &t.kind {
-            TokenKind::Ident(s) => repr.push_str(s),
-            TokenKind::Number {
-                int_value: Some(v),
-                has_sign,
-                ..
-            } => {
-                if *has_sign && *v >= 0 {
-                    repr.push('+');
-                }
-                repr.push_str(&v.to_string());
-            }
-            TokenKind::Number {
-                value, has_sign, ..
-            } => {
-                if *has_sign && *value >= 0.0 {
-                    repr.push('+');
-                }
-                repr.push_str(&(*value as i64).to_string());
-            }
-            TokenKind::Dimension {
-                int_value: Some(v),
-                unit,
-                ..
-            } => {
-                repr.push_str(&v.to_string());
-                repr.push_str(unit);
-            }
-            TokenKind::Delim('+') => repr.push('+'),
-            TokenKind::Delim('-') => repr.push('-'),
-            _ => {}
-        }
-    }
-
-    parse_nth_string(&repr)
+    // Of `n-3` and `n- 3`, the sign and often the number belong to the name.
+    let rest = rest.strip_prefix(['n', 'N'])?;
+    let b = match rest {
+        "" => second(tokens)?,
+        "-" => -unsigned(tokens)?,
+        _ => rest.strip_prefix('-').and_then(digits)?,
+    };
+    Some(NthExpr { a, b })
 }
 
-fn parse_nth_string(s: &str) -> Result<NthExpr, SelectorParseError> {
-    let s = s.to_ascii_lowercase();
-    let s = s.trim();
+/// The number behind `2n`, which may be missing.
+fn second(tokens: &mut &[Token]) -> Option<i32> {
+    let sign = match tokens.first().map(|token| &token.kind) {
+        Some(TokenKind::Number {
+            int_value: Some(b),
+            has_sign: true,
+            ..
+        }) => {
+            *tokens = &tokens[1..];
+            return Some(clamp(*b));
+        }
+        Some(TokenKind::Delim('+')) => 1,
+        Some(TokenKind::Delim('-')) => -1,
+        Some(TokenKind::Number { .. } | TokenKind::Delim(_)) => return None,
+        _ => return Some(0),
+    };
+    *tokens = &tokens[1..];
+    Some(sign * unsigned(tokens)?)
+}
 
-    // Handle keywords first
-    match s {
-        "odd" => return Ok(NthExpr { a: 2, b: 1 }),
-        "even" => return Ok(NthExpr { a: 2, b: 0 }),
-        _ => {}
+/// A number without a sign, and the space before it.
+fn unsigned(tokens: &mut &[Token]) -> Option<i32> {
+    loop {
+        match *next(tokens)? {
+            TokenKind::Whitespace => {}
+            TokenKind::Number {
+                int_value: Some(b),
+                has_sign: false,
+                ..
+            } => return Some(clamp(b)),
+            _ => return None,
+        }
     }
+}
 
-    // Find 'n' that is part of An+B (not in a keyword)
-    // Must be 'n' not preceded by another letter (to avoid matching "even", "odd")
-    let n_pos_opt = s
-        .char_indices()
-        .find(|&(i, c)| {
-            c == 'n' && {
-                // Previous char must not be a letter (except for things like "-n", "+n", "3n")
-                if i > 0 {
-                    let prev = s.as_bytes()[i - 1];
-                    !prev.is_ascii_alphabetic()
-                } else {
-                    true
-                }
-            }
-        })
-        .map(|(i, _)| i);
+/// The negative number whose digits are `text`.
+fn digits(text: &str) -> Option<i32> {
+    let is_number = !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    is_number.then(|| {
+        text.parse::<i64>()
+            .map_or(-i32::MAX, |number| clamp(-number))
+    })
+}
 
-    if let Some(n_pos) = n_pos_opt {
-        let a_part = &s[..n_pos];
-        let b_part = s[n_pos + 1..].trim();
+fn clamp(number: i64) -> i32 {
+    let largest = i64::from(i32::MAX);
+    // `-i32::MIN` would not fit.
+    number.clamp(-largest, largest) as i32
+}
 
-        let a = match a_part {
-            "" | "+" => 1,
-            "-" => -1,
-            _ => a_part
-                .parse::<i32>()
-                .map_err(|_| SelectorParseError::InvalidNth(s.to_string()))?,
-        };
-
-        let b = if b_part.is_empty() {
-            0
-        } else {
-            b_part
-                .replace(' ', "")
-                .parse::<i32>()
-                .map_err(|_| SelectorParseError::InvalidNth(s.to_string()))?
-        };
-
-        Ok(NthExpr { a, b })
-    } else {
-        // No 'n', must be a plain number
-        let b = s
-            .parse::<i32>()
-            .map_err(|_| SelectorParseError::InvalidNth(s.to_string()))?;
-        Ok(NthExpr { a: 0, b })
-    }
+fn next<'t, 'a>(tokens: &mut &'t [Token<'a>]) -> Option<&'t TokenKind<'a>> {
+    let (first, rest) = tokens.split_first()?;
+    *tokens = rest;
+    Some(&first.kind)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::css_parser::Tokenizer;
 
-    fn parse(input: &str) -> NthExpr {
-        parse_nth_string(input).unwrap()
+    /// The expression that `text` is, if it is one from start to end.
+    fn parse(text: &str) -> Option<(i32, i32)> {
+        let tokens: Vec<Token> = Tokenizer::new(text).collect();
+        let mut rest = &tokens[..];
+        let nth = take(&mut rest)?;
+        rest.is_empty().then_some((nth.a, nth.b))
     }
 
     #[test]
-    fn odd() {
-        assert_eq!(parse("odd"), NthExpr { a: 2, b: 1 });
+    fn keywords_and_numbers() {
+        assert_eq!(parse("odd"), Some((2, 1)));
+        assert_eq!(parse("EVEN"), Some((2, 0)));
+        assert_eq!(parse("5"), Some((0, 5)));
+        assert_eq!(parse("-5"), Some((0, -5)));
+        assert_eq!(parse("1.5"), None);
     }
 
     #[test]
-    fn even() {
-        assert_eq!(parse("even"), NthExpr { a: 2, b: 0 });
+    fn steps() {
+        for (text, nth) in [
+            ("n", (1, 0)),
+            ("+n", (1, 0)),
+            ("-n", (-1, 0)),
+            ("-3N", (-3, 0)),
+            ("3n+1", (3, 1)),
+            ("3n + 1", (3, 1)),
+            ("3n +1", (3, 1)),
+            ("-n+6", (-1, 6)),
+            ("2n-1", (2, -1)),
+            ("2n- 1", (2, -1)),
+            ("2n - 1", (2, -1)),
+            ("-n-1", (-1, -1)),
+        ] {
+            assert_eq!(parse(text), Some(nth), "{text}");
+        }
     }
 
     #[test]
-    fn plain_number() {
-        assert_eq!(parse("5"), NthExpr { a: 0, b: 5 });
+    fn mistakes() {
+        for text in [
+            "", "a", "2 n", "- n", "+ n", "2n 1", "2n + +1", "2n + -1", "2n+", "2n-", "2n+1.5",
+            "2n-a", "1.5n", "2m", "2n *",
+        ] {
+            assert_eq!(parse(text), None, "{text}");
+        }
     }
 
     #[test]
-    fn n_only() {
-        assert_eq!(parse("n"), NthExpr { a: 1, b: 0 });
+    fn numbers_without_end() {
+        let many = "9".repeat(30);
+        let largest = i32::MAX;
+        assert_eq!(parse(&many), Some((0, largest)));
+        assert_eq!(parse(&format!("-{many}")), Some((0, -largest)));
+        assert_eq!(parse(&format!("{many}n")), Some((largest, 0)));
+        assert_eq!(parse(&format!("n-{many}")), Some((1, -largest)));
+        assert_eq!(parse(&format!("n - {many}")), Some((1, -largest)));
+        for index in [1, largest] {
+            assert!(!NthExpr { a: 0, b: -largest }.matches(index));
+            assert!(NthExpr { a: 1, b: -largest }.matches(index));
+            assert!(!NthExpr { a: -1, b: -largest }.matches(index));
+        }
     }
 
     #[test]
-    fn negative_n() {
-        assert_eq!(parse("-n"), NthExpr { a: -1, b: 0 });
-    }
-
-    #[test]
-    fn three_n_plus_one() {
-        assert_eq!(parse("3n+1"), NthExpr { a: 3, b: 1 });
-    }
-
-    #[test]
-    fn neg_n_plus_six() {
-        assert_eq!(parse("-n+6"), NthExpr { a: -1, b: 6 });
-    }
-
-    #[test]
-    fn two_n_minus_one() {
-        assert_eq!(parse("2n-1"), NthExpr { a: 2, b: -1 });
-    }
-
-    #[test]
-    fn neg_three_n() {
-        assert_eq!(parse("-3n"), NthExpr { a: -3, b: 0 });
-    }
-
-    #[test]
-    fn nth_matches() {
-        let expr = NthExpr { a: 2, b: 1 }; // odd
-        assert!(expr.matches(1));
-        assert!(!expr.matches(2));
-        assert!(expr.matches(3));
-        assert!(!expr.matches(4));
-        assert!(expr.matches(5));
-    }
-
-    #[test]
-    fn nth_matches_plain() {
-        let expr = NthExpr { a: 0, b: 3 };
-        assert!(!expr.matches(1));
-        assert!(!expr.matches(2));
-        assert!(expr.matches(3));
-        assert!(!expr.matches(4));
-    }
-
-    #[test]
-    fn nth_matches_negative() {
-        let expr = NthExpr { a: -1, b: 6 }; // -n+6 → matches 6, 5, 4, 3, 2, 1
-        assert!(expr.matches(1));
-        assert!(expr.matches(6));
-        assert!(!expr.matches(7));
+    fn places_that_match() {
+        let places = |a, b| -> Vec<i32> {
+            let nth = NthExpr { a, b };
+            (1..=7).filter(|&index| nth.matches(index)).collect()
+        };
+        assert_eq!(places(2, 1), [1, 3, 5, 7]);
+        assert_eq!(places(0, 3), [3]);
+        assert_eq!(places(-1, 3), [1, 2, 3]);
+        assert_eq!(places(3, -1), [2, 5]);
+        assert_eq!(places(-2, 5), [1, 3, 5]);
     }
 }

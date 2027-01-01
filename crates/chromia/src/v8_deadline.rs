@@ -59,6 +59,11 @@ impl Running {
         self.0.swap(Self::NOT, Ordering::AcqRel) == Self::TOO_LONG
     }
 
+    /// Whether the thread has found that the scripts run for too long.
+    fn was_too_long(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::TOO_LONG
+    }
+
     /// Whether the scripts have run for longer than `limit`. That does not count
     /// if they have a deadline, which may be later.
     fn is_too_long(&self, limit: Duration, have_deadline: impl FnOnce() -> bool) -> bool {
@@ -282,6 +287,36 @@ pub(crate) fn is_over() -> bool {
     let thread = std::thread::current().id();
     let armed = WATCHDOG.lock();
     armed.expired.values().any(|script| script.thread == thread)
+}
+
+/// Whether native code that a script of this thread has called should stop, as
+/// the script may not go on anyway.
+fn must_stop() -> bool {
+    let thread = std::thread::current().id();
+    let armed = WATCHDOG.lock();
+    let is_ended = |limited: &Limited| limited.is_ended || limited.running.was_too_long();
+    armed.expired.values().any(|script| script.thread == thread)
+        || armed
+            .limited
+            .values()
+            .any(|limited| limited.script.thread == thread && is_ended(limited))
+}
+
+/// Tells native code that may take long when to stop. V8 cannot end it.
+#[derive(Default)]
+pub(crate) struct Patience {
+    steps: u32,
+}
+
+impl Patience {
+    /// Steps from one look to the next, as each takes a lock.
+    const PAUSE: u32 = 256;
+
+    /// To be asked at every step.
+    pub(crate) fn is_over(&mut self) -> bool {
+        self.steps = self.steps.wrapping_add(1);
+        self.steps.is_multiple_of(Self::PAUSE) && must_stop()
+    }
 }
 
 /// RAII guard that fires `terminate_execution` on a V8 isolate after a

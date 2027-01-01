@@ -525,7 +525,7 @@ async fn doctype_fragment_shadow_root_realms_worker_warm_reuse_and_gc() {
                 qsaLen: df.querySelectorAll('.hit').length,
                 qsaInst: df.querySelectorAll('.hit') instanceof NodeList,
                 byId: df.getElementById('f1') === d1,
-                badSel: catchName(() => df.querySelector('[invalid')),
+                badSel: catchName(() => df.querySelector('[invalid=]')),
             };
             df.moveBefore(d1, d2);
             const afterMoveFirst = df.firstElementChild === d1;

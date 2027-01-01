@@ -2,15 +2,14 @@
 
 use super::super::arena_ops::{
     child_element_ids, elements_below, find_element_by_id_in_root, get_attr,
-    query_selector_in_root, with_dom,
+    query_selector_in_root, throw_invalid_selector, with_dom,
 };
 use super::super::element_manip::{elements_by_tag, is_in_namespace, wrap_ids_values};
 use super::super::wrapper::{try_node_id, wrap_node};
 use super::require_doc_id;
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::webidl::builder::{
-    get_private, make_array_iterator, set_private, throw_dom_exception, throw_type_error,
-    to_rust_string, v8_str,
+    get_private, make_array_iterator, set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::collections::{new_html_collection, new_node_list};
 use deno_core::v8;
@@ -209,13 +208,7 @@ pub(crate) fn doc_query_selector<'s>(
             Some(obj) => rv.set(obj.into()),
             None => rv.set_null(),
         },
-        Some(Err(_)) => throw_dom_exception(
-            scope,
-            &format!(
-                "Failed to execute 'querySelector' on 'Document': '{sel}' is not a valid selector."
-            ),
-            "SyntaxError",
-        ),
+        Some(Err(_)) => throw_invalid_selector(scope, "querySelector", "Document", &sel),
         None => rv.set_null(),
     }
 }
@@ -245,13 +238,7 @@ pub(crate) fn doc_query_selector_all<'s>(
                 rv.set(nl.into());
             }
         }
-        Some(Err(_)) => throw_dom_exception(
-            scope,
-            &format!(
-                "Failed to execute 'querySelectorAll' on 'Document': '{sel}' is not a valid selector."
-            ),
-            "SyntaxError",
-        ),
+        Some(Err(_)) => throw_invalid_selector(scope, "querySelectorAll", "Document", &sel),
         None => {
             if let Some(nl) = make_doc_node_list(scope, &[]) {
                 rv.set(nl.into());

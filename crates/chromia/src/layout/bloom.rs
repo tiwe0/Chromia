@@ -563,18 +563,14 @@ fn simple_ancestor_key(simple: &SimpleSelector) -> Option<AncestorKey> {
         SimpleSelector::Type(tag) => Some(AncestorKey::Tag(tag.to_ascii_lowercase())),
         SimpleSelector::Id(id) if !id.is_empty() => Some(AncestorKey::Id(id.clone())),
         SimpleSelector::Class(cls) if !cls.is_empty() => Some(AncestorKey::Class(cls.clone())),
-        SimpleSelector::Attribute {
-            name,
-            operator,
-            value,
-            ..
-        } => {
-            let name_lower = name.to_ascii_lowercase();
-            if matches!(operator, Some(AttributeOperator::Exact))
-                && let Some(val) = value.as_deref()
-                && should_index_exact_attr(&name_lower, val)
+        SimpleSelector::Attribute(attribute) => {
+            let name_lower = attribute.name.to_ascii_lowercase();
+            if let Some(value) = &attribute.value
+                && value.operator == AttributeOperator::Exact
+                && should_index_exact_attr(&name_lower, &value.text)
             {
-                Some(AncestorKey::AttrExact(name_lower, val.to_ascii_lowercase()))
+                let text = value.text.to_ascii_lowercase();
+                Some(AncestorKey::AttrExact(name_lower, text))
             } else {
                 Some(AncestorKey::Attr(name_lower))
             }
@@ -626,8 +622,8 @@ pub(crate) fn collect_referenced_attrs(selector: &Selector, out: &mut FastSet<Bo
             continue;
         };
         match simple {
-            SimpleSelector::Attribute { name, .. } => {
-                out.insert(name.to_ascii_lowercase().into_boxed_str());
+            SimpleSelector::Attribute(attribute) => {
+                out.insert(attribute.name.to_ascii_lowercase().into_boxed_str());
             }
             SimpleSelector::PseudoClass(pc) => match pc {
                 PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
@@ -669,6 +665,9 @@ pub(crate) fn collect_referenced_attrs(selector: &Selector, out: &mut FastSet<Bo
                 }
                 PseudoClass::Lang(_) => {
                     out.insert("lang".into());
+                }
+                PseudoClass::Dir(_) => {
+                    out.insert("dir".into());
                 }
                 _ => {}
             },

@@ -1,0 +1,635 @@
+{
+  "::after": [
+    true,
+    true,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "marker",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::backdrop": [
+    true,
+    false,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::before": [
+    true,
+    true,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "marker",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::checkmark": [
+    true,
+    false,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::column": [
+    true,
+    false,
+    true,
+    false,
+    "",
+    "scroll-marker",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::cue": [
+    true,
+    false,
+    true,
+    false,
+    "active focus focus-visible focus-within hover is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::details-content": [
+    true,
+    false,
+    true,
+    false,
+    "-webkit-any-link -webkit-autofill -webkit-drag -webkit-full-page-media -webkit-full-screen -webkit-full-screen-ancestor active active-view-transition after any-link autofill before buffering checked default defined disabled enabled first-letter first-line focus focus-visible focus-within fullscreen future granted hover in-range indeterminate interest-source interest-target invalid link modal muted navigation-source open optional out-of-range past paused picture-in-picture placeholder-shown playing popover-open read-only read-write required seeking stalled target target-after target-before target-current unbounded user-invalid user-valid valid visited volume-locked window-inactive xr-overlay dir(ltr) lang(x) is(p) is() is(:hover) where(p) not(:hover) not(:is(p)) state(x) active-view-transition-type(x)",
+    "after backdrop before checkmark column cue details-content file-selector-button first-letter first-line grammar-error interest-button marker permission-icon picker-icon placeholder scroll-marker scroll-marker-group search-text select-listbox selection spelling-error target-text view-transition -webkit-scrollbar -webkit-scrollbar-thumb -webkit-scrollbar-track -webkit-scrollbar-track-piece -webkit-scrollbar-button -webkit-scrollbar-corner -webkit-scrollbar-x -webkit-resizer -webkit-input-placeholder -webkit-x highlight(x) picker(select) scroll-button(*) view-transition-group(x) view-transition-group-children(x) view-transition-image-pair(x) view-transition-new(x) view-transition-old(x)",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::file-selector-button": [
+    true,
+    false,
+    true,
+    false,
+    "active focus focus-visible focus-within hover is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::first-letter": [
+    true,
+    true,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::first-line": [
+    true,
+    true,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::grammar-error": [
+    true,
+    false,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::interest-button": [
+    true,
+    false,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::marker": [
+    true,
+    false,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::permission-icon": [
+    true,
+    false,
+    true,
+    false,
+    "-webkit-any-link -webkit-autofill -webkit-drag -webkit-full-page-media -webkit-full-screen -webkit-full-screen-ancestor active active-view-transition after any-link autofill before buffering checked default defined disabled enabled first-letter first-line focus focus-visible focus-within fullscreen future granted hover in-range indeterminate interest-source interest-target invalid link modal muted navigation-source open optional out-of-range past paused picture-in-picture placeholder-shown playing popover-open read-only read-write required seeking stalled target target-after target-before target-current unbounded user-invalid user-valid valid visited volume-locked window-inactive xr-overlay dir(ltr) lang(x) is(p) is() is(:hover) where(p) not(:hover) not(:is(p)) state(x) active-view-transition-type(x)",
+    "after backdrop before checkmark column cue details-content file-selector-button first-letter first-line grammar-error interest-button marker permission-icon picker-icon placeholder scroll-marker scroll-marker-group search-text select-listbox selection spelling-error target-text view-transition -webkit-scrollbar -webkit-scrollbar-thumb -webkit-scrollbar-track -webkit-scrollbar-track-piece -webkit-scrollbar-button -webkit-scrollbar-corner -webkit-scrollbar-x -webkit-resizer -webkit-input-placeholder -webkit-x highlight(x) picker(select) scroll-button(*) view-transition-group(x) view-transition-group-children(x) view-transition-image-pair(x) view-transition-new(x) view-transition-old(x)",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::picker-icon": [
+    true,
+    false,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::placeholder": [
+    true,
+    false,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::scroll-marker": [
+    true,
+    false,
+    true,
+    false,
+    "active focus focus-visible focus-within hover target-after target-before target-current is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::scroll-marker-group": [
+    true,
+    false,
+    true,
+    false,
+    "focus-within hover is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::search-text": [
+    true,
+    false,
+    true,
+    false,
+    "current is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::select-listbox": [
+    true,
+    false,
+    true,
+    false,
+    "-webkit-any-link -webkit-autofill -webkit-drag -webkit-full-page-media -webkit-full-screen -webkit-full-screen-ancestor active active-view-transition after any-link autofill before buffering checked default defined disabled enabled first-letter first-line focus focus-visible focus-within fullscreen future granted hover in-range indeterminate interest-source interest-target invalid link modal muted navigation-source open optional out-of-range past paused picture-in-picture placeholder-shown playing popover-open read-only read-write required seeking stalled target target-after target-before target-current unbounded user-invalid user-valid valid visited volume-locked window-inactive xr-overlay dir(ltr) lang(x) is(p) is() is(:hover) where(p) not(:hover) not(:is(p)) state(x) active-view-transition-type(x)",
+    "after backdrop before checkmark column cue details-content file-selector-button first-letter first-line grammar-error interest-button marker permission-icon picker-icon placeholder scroll-marker scroll-marker-group search-text select-listbox selection spelling-error target-text view-transition -webkit-scrollbar -webkit-scrollbar-thumb -webkit-scrollbar-track -webkit-scrollbar-track-piece -webkit-scrollbar-button -webkit-scrollbar-corner -webkit-scrollbar-x -webkit-resizer -webkit-input-placeholder -webkit-x highlight(x) picker(select) scroll-button(*) view-transition-group(x) view-transition-group-children(x) view-transition-image-pair(x) view-transition-new(x) view-transition-old(x)",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::selection": [
+    true,
+    false,
+    true,
+    false,
+    "window-inactive is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::spelling-error": [
+    true,
+    false,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::target-text": [
+    true,
+    false,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::view-transition": [
+    true,
+    false,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::-webkit-scrollbar": [
+    true,
+    false,
+    true,
+    false,
+    "active corner-present decrement disabled double-button enabled end horizontal hover increment no-button single-button start vertical window-inactive is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::-webkit-scrollbar-thumb": [
+    true,
+    false,
+    true,
+    false,
+    "active corner-present decrement disabled double-button enabled end horizontal hover increment no-button single-button start vertical window-inactive is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::-webkit-scrollbar-track": [
+    true,
+    false,
+    true,
+    false,
+    "active corner-present decrement disabled double-button enabled end horizontal hover increment no-button single-button start vertical window-inactive is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::-webkit-scrollbar-track-piece": [
+    true,
+    false,
+    true,
+    false,
+    "active corner-present decrement disabled double-button enabled end horizontal hover increment no-button single-button start vertical window-inactive is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::-webkit-scrollbar-button": [
+    true,
+    false,
+    true,
+    false,
+    "active corner-present decrement disabled double-button enabled end horizontal hover increment no-button single-button start vertical window-inactive is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::-webkit-scrollbar-corner": [
+    true,
+    false,
+    true,
+    false,
+    "active corner-present decrement disabled double-button enabled end horizontal hover increment no-button single-button start vertical window-inactive is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::-webkit-scrollbar-x": [
+    true,
+    false,
+    true,
+    false,
+    "active focus focus-visible focus-within hover is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::-webkit-resizer": [
+    true,
+    false,
+    true,
+    false,
+    "active corner-present decrement disabled double-button enabled end horizontal hover increment no-button single-button start vertical window-inactive is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::-webkit-input-placeholder": [
+    true,
+    false,
+    true,
+    false,
+    "active focus focus-visible focus-within hover is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::-webkit-x": [
+    true,
+    false,
+    true,
+    false,
+    "active focus focus-visible focus-within hover is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::part(x)": [
+    true,
+    false,
+    true,
+    false,
+    "-webkit-any-link -webkit-autofill -webkit-drag -webkit-full-page-media -webkit-full-screen -webkit-full-screen-ancestor active active-view-transition after any-link autofill before buffering checked default defined disabled enabled first-letter first-line focus focus-visible focus-within fullscreen future granted hover in-range indeterminate interest-source interest-target invalid link modal muted navigation-source open optional out-of-range past paused picture-in-picture placeholder-shown playing popover-open read-only read-write required seeking stalled target target-after target-before target-current unbounded user-invalid user-valid valid visited volume-locked window-inactive xr-overlay dir(ltr) lang(x) is(p) is() is(:hover) where(p) not(:hover) not(:is(p)) state(x) active-view-transition-type(x)",
+    "after backdrop before checkmark column cue details-content file-selector-button first-letter first-line grammar-error interest-button marker permission-icon picker-icon placeholder scroll-marker scroll-marker-group search-text select-listbox selection spelling-error target-text view-transition -webkit-scrollbar -webkit-scrollbar-thumb -webkit-scrollbar-track -webkit-scrollbar-track-piece -webkit-scrollbar-button -webkit-scrollbar-corner -webkit-scrollbar-x -webkit-resizer -webkit-input-placeholder -webkit-x highlight(x) picker(select) scroll-button(*) view-transition-group(x) view-transition-group-children(x) view-transition-image-pair(x) view-transition-new(x) view-transition-old(x)",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::slotted(p)": [
+    true,
+    false,
+    true,
+    false,
+    "after before is(p) is() is(:hover) where(p) not(:is(p))",
+    "after backdrop before checkmark details-content file-selector-button interest-button marker permission-icon picker-icon placeholder scroll-marker scroll-marker-group select-listbox view-transition picker(select) scroll-button(*) view-transition-group(x) view-transition-group-children(x) view-transition-image-pair(x) view-transition-new(x) view-transition-old(x)",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::highlight(x)": [
+    true,
+    false,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::cue(p)": [
+    true,
+    false,
+    true,
+    false,
+    "is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::picker(select)": [
+    true,
+    false,
+    true,
+    false,
+    "-webkit-any-link -webkit-autofill -webkit-drag -webkit-full-page-media -webkit-full-screen -webkit-full-screen-ancestor active active-view-transition after any-link autofill before buffering checked default defined disabled enabled first-letter first-line focus focus-visible focus-within fullscreen future granted hover in-range indeterminate interest-source interest-target invalid link modal muted navigation-source open optional out-of-range past paused picture-in-picture placeholder-shown playing popover-open read-only read-write required seeking stalled target target-after target-before target-current unbounded user-invalid user-valid valid visited volume-locked window-inactive xr-overlay dir(ltr) lang(x) is(p) is() is(:hover) where(p) not(:hover) not(:is(p)) state(x) active-view-transition-type(x)",
+    "after backdrop before checkmark column cue details-content file-selector-button first-letter first-line grammar-error interest-button marker permission-icon picker-icon placeholder scroll-marker scroll-marker-group search-text select-listbox selection spelling-error target-text view-transition -webkit-scrollbar -webkit-scrollbar-thumb -webkit-scrollbar-track -webkit-scrollbar-track-piece -webkit-scrollbar-button -webkit-scrollbar-corner -webkit-scrollbar-x -webkit-resizer -webkit-input-placeholder -webkit-x highlight(x) picker(select) scroll-button(*) view-transition-group(x) view-transition-group-children(x) view-transition-image-pair(x) view-transition-new(x) view-transition-old(x)",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::scroll-button(*)": [
+    true,
+    false,
+    true,
+    false,
+    "active disabled enabled focus focus-visible focus-within hover is(p) is() is(:hover) where(p) not(:hover) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::view-transition-group(x)": [
+    true,
+    false,
+    true,
+    false,
+    "only-child is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::view-transition-group-children(x)": [
+    true,
+    false,
+    true,
+    false,
+    "only-child is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::view-transition-image-pair(x)": [
+    true,
+    false,
+    true,
+    false,
+    "only-child is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::view-transition-new(x)": [
+    true,
+    false,
+    true,
+    false,
+    "only-child is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "::view-transition-old(x)": [
+    true,
+    false,
+    true,
+    false,
+    "only-child is(p) is() is(:hover) where(p) not(:is(p))",
+    "",
+    [
+      " ",
+      ",p"
+    ]
+  ],
+  "in functions": [
+    [
+      "is",
+      true,
+      false
+    ],
+    [
+      "where",
+      true,
+      false
+    ],
+    [
+      "not",
+      false,
+      false
+    ],
+    [
+      "has",
+      false,
+      false
+    ],
+    [
+      "host",
+      false,
+      false
+    ],
+    [
+      "slotted",
+      false,
+      false
+    ],
+    [
+      "nth-child",
+      true,
+      false
+    ],
+    [
+      "-webkit-any",
+      false,
+      false
+    ]
+  ],
+  "()": "",
+  "( )": "",
+  "(*)": "slotted highlight cue scroll-button view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(x)": "part slotted highlight cue view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "( x )": "part slotted highlight cue view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(x y)": "part",
+  "(x,y)": "cue",
+  "(.x)": "slotted cue view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(*.x)": "slotted cue view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(x.y.z)": "slotted cue view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(x .y)": "view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(\"x\")": "",
+  "(1)": "",
+  "(select)": "part slotted highlight cue picker view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(SELECT)": "part slotted highlight cue picker view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(up)": "part slotted highlight cue scroll-button view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(down)": "part slotted highlight cue scroll-button view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(left)": "part slotted highlight cue scroll-button view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(right)": "part slotted highlight cue scroll-button view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(block-start)": "part slotted highlight cue scroll-button view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(inline-end)": "part slotted highlight cue scroll-button view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(next)": "part slotted highlight cue view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(prev)": "part slotted highlight cue view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(auto)": "part slotted highlight cue view-transition-group view-transition-group-children view-transition-image-pair view-transition-new view-transition-old",
+  "(p b)": "part",
+  "(p > b)": "",
+  "(p,b)": "cue",
+  "(:hover)": "slotted cue",
+  "(:is(p b))": "slotted cue",
+  "(p.a:not(b))": "slotted cue",
+  "classes": "-webkit-any-link -webkit-autofill -webkit-drag -webkit-full-page-media -webkit-full-screen -webkit-full-screen-ancestor active active-view-transition after any-link autofill before buffering checked corner-present current decrement default defined disabled double-button empty enabled end first-child first-letter first-line first-of-type focus focus-visible focus-within fullscreen future granted horizontal host hover in-range increment indeterminate interest-source interest-target invalid last-child last-of-type link modal muted navigation-source no-button only-child only-of-type open optional out-of-range past paused picture-in-picture placeholder-shown playing popover-open read-only read-write required root scope seeking single-button stalled start target target-after target-before target-current unbounded user-invalid user-valid valid vertical visited volume-locked window-inactive xr-overlay dir(ltr) lang(x) is(p) is() is(:hover) where(p) not(p) not(:hover) not(:is(p)) has(p) has(:hover) nth-child(1) nth-of-type(1) state(x) host(p) host-context(p) -webkit-any(p) -webkit-any(:hover) active-view-transition-type(x)",
+  "classes in CSS.supports": "0is()",
+  "CSS.supports selector(p)": true,
+  "CSS.supports selector(p, b)": false,
+  "CSS.supports selector()": false,
+  "CSS.supports selector( p )": true,
+  "CSS.supports selector(:is(p))": true,
+  "CSS.supports selector(:is())": false,
+  "CSS.supports selector(:is(:x))": false,
+  "CSS.supports selector(:is(p, :x))": false,
+  "CSS.supports selector(:where(::before))": false,
+  "CSS.supports selector(:not(:is(:x)))": false,
+  "CSS.supports selector(:nth-child(1 of :is(:x)))": false,
+  "CSS.supports selector(::before)": true,
+  "CSS.supports selector(:before)": true,
+  "CSS.supports selector(::x)": false,
+  "CSS.supports selector(> p)": false,
+  "CSS.supports selector(&)": true,
+  "CSS.supports selector(p >)": false,
+  "CSS.supports selector([a)": false,
+  "CSS.supports selector(:is(p)": true
+}

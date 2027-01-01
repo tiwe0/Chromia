@@ -491,7 +491,7 @@ fn shadow_template_secondary_document_isolation_and_invalid_selectors() {
             out.push(sub.getElementById('secret') === subEl);
             out.push(sub.querySelectorAll('.only-sub').length);
 
-            const bads = ['', '   ', '.123', '#', 'div..foo', 'div[unclosed', '> div', 'div >'];
+            const bads = ['', '   ', '.123', '#', 'div..foo', 'div]', '> div', 'div >'];
             let se = 0;
             for (const s of bads) {
                 try { document.querySelector(s); } catch (e) { if (e.name === 'SyntaxError') se++; }

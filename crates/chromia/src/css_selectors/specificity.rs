@@ -2,29 +2,27 @@ use crate::css_selectors::ast::*;
 
 /// Compute the specificity of a selector.
 pub fn compute_specificity(selector: &Selector) -> Specificity {
+    of(&selector.components)
+}
+
+/// The specificity of a selector with these `components`.
+pub(super) fn of(components: &[Component]) -> Specificity {
     let mut spec = Specificity::default();
-    for component in &selector.components {
-        match component {
-            Component::Combinator(_) => {}
-            Component::Simple(simple) => {
-                spec += simple_specificity(simple);
-            }
+    for component in components {
+        if let Component::Simple(simple) = component {
+            spec += simple_specificity(simple);
         }
     }
     spec
-}
-
-pub(crate) fn simple_specificity_pub(simple: &SimpleSelector) -> Specificity {
-    simple_specificity(simple)
 }
 
 fn simple_specificity(simple: &SimpleSelector) -> Specificity {
     match simple {
         SimpleSelector::Id(_) => Specificity::new(1, 0, 0),
         SimpleSelector::Class(_) => Specificity::new(0, 1, 0),
-        SimpleSelector::Attribute { .. } => Specificity::new(0, 1, 0),
+        SimpleSelector::Attribute(_) => Specificity::new(0, 1, 0),
         SimpleSelector::Type(_) => Specificity::new(0, 0, 1),
-        SimpleSelector::Universal => Specificity::default(),
+        SimpleSelector::Universal | SimpleSelector::NoNamespace => Specificity::default(),
         SimpleSelector::Nesting => Specificity::default(),
         SimpleSelector::PseudoClass(pc) => pseudo_class_specificity(pc),
         SimpleSelector::PseudoElement(pe) => pseudo_element_specificity(pe),
@@ -72,18 +70,8 @@ mod tests {
     use super::*;
 
     fn sel(components: Vec<Component>) -> Selector {
-        let spec = compute_specificity_from_components(&components);
+        let spec = of(&components);
         Selector::new(components, spec)
-    }
-
-    fn compute_specificity_from_components(components: &[Component]) -> Specificity {
-        let mut spec = Specificity::default();
-        for c in components {
-            if let Component::Simple(s) = c {
-                spec += simple_specificity(s);
-            }
-        }
-        spec
     }
 
     #[test]
@@ -123,12 +111,14 @@ mod tests {
 
     #[test]
     fn attribute_selector() {
-        let s = sel(vec![Component::Simple(SimpleSelector::Attribute {
+        let href = AttributeSelector {
             name: "href".into(),
-            operator: None,
+            any_namespace: false,
             value: None,
-            case_sensitivity: CaseSensitivity::Default,
-        })]);
+        };
+        let s = sel(vec![Component::Simple(SimpleSelector::Attribute(
+            Box::new(href),
+        ))]);
         assert_eq!(s.specificity(), Specificity::new(0, 1, 0));
     }
 

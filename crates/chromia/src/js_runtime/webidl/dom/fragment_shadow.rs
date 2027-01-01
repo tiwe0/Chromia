@@ -2,7 +2,8 @@
 //! and `ShadowRoot` (`[Exposed=Window]`).
 
 use super::arena_ops::{
-    child_element_ids, find_element_by_id_in_root, query_selector_in_root, with_dom, with_dom_mut,
+    child_element_ids, find_element_by_id_in_root, query_selector_in_root, throw_invalid_selector,
+    with_dom, with_dom_mut,
 };
 use super::wrapper::{
     DomNodeState, DomWrapperCache, PRIV_SHADOW_HOST, cache_wrapper, try_node_id, wrap_node,
@@ -11,8 +12,8 @@ use super::{markup, parent_child};
 use crate::dom::NodeId;
 use crate::dom::node::{NodeData, ShadowOptions};
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, get_private, require_construct_call, set_private, throw_dom_exception,
-    throw_type_error, to_rust_string, v8_str,
+    InterfaceBuilder, get_private, require_construct_call, set_private, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::collections::{new_html_collection, new_node_list};
 use crate::js_runtime::webidl::range::get_window_selection;
@@ -186,14 +187,7 @@ fn df_query_selector<'s>(
             None => rv.set_null(),
         },
         Some(Err(_)) => {
-            throw_dom_exception(
-                scope,
-                &format!(
-                    "Failed to execute 'querySelector' on 'DocumentFragment': \
-                     '{sel}' is not a valid selector."
-                ),
-                "SyntaxError",
-            );
+            throw_invalid_selector(scope, "querySelector", "DocumentFragment", &sel);
         }
         None => rv.set_null(),
     }
@@ -232,14 +226,7 @@ fn df_query_selector_all<'s>(
             }
         }
         Some(Err(_)) => {
-            throw_dom_exception(
-                scope,
-                &format!(
-                    "Failed to execute 'querySelectorAll' on 'DocumentFragment': \
-                     '{sel}' is not a valid selector."
-                ),
-                "SyntaxError",
-            );
+            throw_invalid_selector(scope, "querySelectorAll", "DocumentFragment", &sel);
         }
         None => {
             if let Some(nl) = new_node_list(scope, &[]) {

@@ -11,12 +11,14 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Compiled scripts are kept**: pages of a session start from the code that V8 compiled for an earlier one. All sessions share it once three of them have brought the script.
 - **Idle pages give back memory** after two seconds and take no CPU time. Workers sleep until a message arrives, all timers of a page wait in one clock, and one thread watches the deadlines of all pages.
 - **Pages are ready sooner**: requests that hang, polling timers and endless animations no longer hold up a navigation for 16 s, and waits end when the condition is met instead of at the next poll.
+- **Long lists**: `tr:nth-child(even)` in a table of 10,000 rows takes 4 ms instead of 680.
 - **Cheap text**: reading `innerText`, the text of a page or of an element takes one walk over the tree with an index of the few rules that matter for text. To load and read an article of 220,000 characters takes 18 ms of CPU time instead of 110, a page with 3,000 CSS rules 18 instead of 264.
 
 ### Security
 - Pages could write to the standard output of `chromia-mcp`, and so send answers in the name of the server.
 - The sanitizer of the preview let scripts and event handlers through that were hidden in end tags and comments.
 - The V8 snapshot cache trusted any file with the right name in the shared directory for temporary files, and could be one of an older version.
+- A selector with many parts kept a core busy for ever, and neither a timeout nor the end of the session stopped it. Matching takes linear time now.
 
 ### Fixed
 - **One page no longer ends or blocks the others**: scripts that never end or that use up their memory are stopped wherever they run, and so are workers whose page is gone. Pages with 100,000 nested elements, a list of 150,000 items or a rejected promise in a frame no longer end the process.
@@ -29,11 +31,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Waiting**: `wait_for` took a function that throws, or an `async` one, for true. Pages with a large head and a short body were returned without what their scripts had done.
 - **WebSockets** end when the server has answered, with its code and reason. A server that closes gets an answer.
 - **Layout** missed what scripts changed in an element that they had taken out of the page and put back at the same place.
+- **Selectors as in Chrome**: rules with `:before` and `:after` were dropped together with all others of their list, such as `*, *:before, *:after { box-sizing: border-box }`. `:has(> x)`, `:lang()`, `:dir()`, `&`, lists with unknown parts in `:is()` and namespaces were wrong, and selectors such as `p]` were valid. All 558 cases compared give the answers of Chrome 159.
 - **Text as a person sees it**: `innerText`, the text of pages, of extracted fields and of located elements leave out what style sheets hide, show the content of shadow trees in its place, and have the lines of Chrome. `offsetParent` follows the standard. In a `style` attribute, `!important` wins over a later declaration.
 
 ### Changed
 - `Page::url()` returns a `String`, and the address that scripts have set.
 - `stylesheet_collector::{find_stylesheets, collect_head_resources}` and `iframe::find_iframes` take the address of the page and return absolute addresses. `ChildIframe::{from_url, from_srcdoc}` take a limit for the scripts of the frame.
+- `css_selectors`: a `Selector` holds its parts in a boxed slice, `SimpleSelector::Attribute` in a box of its own, and `PseudoClass` has no `from_ident`. `nth` is private.
 - Gone, as nothing used them any more: `module_loader::{set_document_url, current_document_url, register_import_map_json}`, `internal_state::{base_url, set_base_url}` and the ops of the old timers.
 
 ## [0.3.4] - 2027-01-01

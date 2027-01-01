@@ -6,7 +6,8 @@
 use deno_core::v8;
 
 use super::arena_ops::{
-    element_matches_selector, elements_below, query_selector_in_root, with_dom, with_dom_mut,
+    element_matches_selector, elements_below, query_selector_in_root, throw_invalid_selector,
+    with_dom, with_dom_mut,
 };
 use super::document::iframe_doc::in_xml_document;
 use super::node_mutations::{Place, insert};
@@ -198,13 +199,7 @@ pub(super) fn el_query_selector<'s>(
             Some(obj) => rv.set(obj.into()),
             None => rv.set_null(),
         },
-        Some(Err(_)) => throw_dom_exception(
-            scope,
-            &format!(
-                "Failed to execute 'querySelector' on 'Element': '{sel}' is not a valid selector."
-            ),
-            "SyntaxError",
-        ),
+        Some(Err(_)) => throw_invalid_selector(scope, "querySelector", "Element", &sel),
         None => rv.set_null(),
     }
 }
@@ -230,13 +225,7 @@ pub(super) fn el_query_selector_all<'s>(
                 rv.set(nl.into());
             }
         }
-        Some(Err(_)) => throw_dom_exception(
-            scope,
-            &format!(
-                "Failed to execute 'querySelectorAll' on 'Element': '{sel}' is not a valid selector."
-            ),
-            "SyntaxError",
-        ),
+        Some(Err(_)) => throw_invalid_selector(scope, "querySelectorAll", "Element", &sel),
         None => {
             if let Some(nl) = new_node_list(scope, &[]) {
                 rv.set(nl.into());
@@ -259,11 +248,7 @@ pub(super) fn el_matches<'s>(
     };
     match element_matches_selector(scope, nid, &sel) {
         Some(Ok(matched)) => rv.set_bool(matched),
-        Some(Err(_)) => throw_dom_exception(
-            scope,
-            &format!("Failed to execute 'matches' on 'Element': '{sel}' is not a valid selector."),
-            "SyntaxError",
-        ),
+        Some(Err(_)) => throw_invalid_selector(scope, "matches", "Element", &sel),
         None => rv.set_bool(false),
     }
 }
@@ -279,13 +264,7 @@ pub(super) fn el_closest<'s>(
     let selectors = match parse_selector_list(&sel) {
         Ok(list) => list,
         Err(_) => {
-            throw_dom_exception(
-                scope,
-                &format!(
-                    "Failed to execute 'closest' on 'Element': '{sel}' is not a valid selector."
-                ),
-                "SyntaxError",
-            );
+            throw_invalid_selector(scope, "closest", "Element", &sel);
             return;
         }
     };

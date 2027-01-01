@@ -2,6 +2,7 @@ use crate::dom::cursors::Cursor;
 use crate::dom::hosts::Templates;
 use crate::dom::index::DomQueryIndex;
 use crate::dom::node::*;
+use crate::dom::places::Places;
 use html5ever::local_name;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -21,6 +22,8 @@ pub struct Dom {
     pub(super) version: u64,
     /// Where the elements of the page are by id, name and class.
     pub(crate) index: RefCell<DomQueryIndex>,
+    /// Where elements with many siblings stand among them.
+    pub(super) places: RefCell<Places>,
 }
 
 impl Dom {
@@ -35,6 +38,7 @@ impl Dom {
             cursors: Vec::new(),
             version: 0,
             index: RefCell::new(DomQueryIndex::new()),
+            places: RefCell::default(),
         }
     }
 

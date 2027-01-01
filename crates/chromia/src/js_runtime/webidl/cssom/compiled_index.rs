@@ -143,7 +143,9 @@ fn extract_subject_pseudo_name(selector: &Selector) -> Option<Box<str>> {
                     PseudoElement::Placeholder => Box::from("placeholder"),
                     PseudoElement::Selection => Box::from("selection"),
                     PseudoElement::Custom(s) => s.to_ascii_lowercase().into_boxed_str(),
-                    PseudoElement::Part(_) | PseudoElement::Slotted(_) => return None,
+                    PseudoElement::Part(_)
+                    | PseudoElement::Slotted(_)
+                    | PseudoElement::Function(_) => return None,
                 };
                 found = Some(name);
             }

@@ -5,7 +5,7 @@
 //! # Features
 //! - Parses all Selectors Level 4 syntax including `:is()`, `:not()`, `:where()`, `:has()`
 //! - Generic `Element` trait works with any DOM implementation
-//! - Right-to-left matching for efficiency
+//! - Right-to-left matching that looks at each ancestor and sibling only once
 //! - Specificity computation per §17
 //!
 //! # Example
@@ -18,13 +18,18 @@
 //! ```
 
 pub mod ast;
+mod attribute;
 pub mod element;
 pub mod error;
 pub mod matching;
 #[cfg(test)]
 mod matching_tests;
-pub mod nth;
+mod nth;
 pub mod parser;
+mod pseudo;
+#[cfg(test)]
+mod random_tests;
+mod relative;
 pub mod specificity;
 
 pub use ast::*;
@@ -34,5 +39,6 @@ pub use matching::{
     matches_any, matches_pseudo_selector, matches_selector, normalize_pseudo_element_name,
     query_selector, query_selector_all, selector_has_pseudo_element,
 };
+pub(crate) use parser::is_supported;
 pub use parser::{parse_selector_list, parse_selector_list_forgiving};
 pub use specificity::compute_specificity;

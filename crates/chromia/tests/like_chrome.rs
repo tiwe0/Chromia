@@ -64,9 +64,10 @@ macro_rules! like_chrome {
 }
 
 like_chrome! {
-    names on PAGE, different: [
-        "feed select", // selectors such as `*|creator`
-    ];
+    selectors on PAGE, different: [];
+    languages on PAGE, different: [];
+    pseudo_elements on PAGE, different: [];
+    names on PAGE, different: [];
     valid_names on PAGE, different: [];
     namespaces on PAGE, different: [];
     attribute_nodes on PAGE, different: [];
@@ -88,9 +89,7 @@ like_chrome! {
         "\"color:red;foo:bar\" --x",
         "\"color: red !important; top: 1px\" color=bad",
     ];
-    markup on PAGE, different: [
-        "selectors", // selectors such as `[*|href]`
-    ];
+    markup on PAGE, different: [];
     processing_instructions on PAGE, different: [];
     fragments on PAGE, different: [];
     markup_methods on PAGE, different: [

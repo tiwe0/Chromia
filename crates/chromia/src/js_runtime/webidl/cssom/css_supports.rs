@@ -405,6 +405,7 @@ impl<'a> SupportsParser<'a> {
         }
     }
 
+    /// What the brackets here hold. The end of the text closes them too.
     fn consume_paren_group(&mut self) -> Option<&'a str> {
         self.skip_ws();
         if !self.rest().starts_with('(') {
@@ -443,7 +444,8 @@ impl<'a> SupportsParser<'a> {
                 _ => {}
             }
         }
-        None
+        self.pos = self.src.len();
+        Some(&self.src[start..])
     }
 
     fn parse_condition(&mut self) -> Option<bool> {
@@ -542,39 +544,7 @@ impl<'a> SupportsParser<'a> {
 }
 
 fn eval_supports_selector(raw: &str) -> bool {
-    let s = raw.trim();
-    if s.is_empty() || !has_balanced_css_tokens(s, false) {
-        return false;
-    }
-    if s.contains(":::")
-        || s.contains('{')
-        || s.contains('}')
-        || s.contains(';')
-        || s.contains('!')
-        || s.contains('@')
-        || s.ends_with(['>', '+', '~', ','])
-    {
-        return false;
-    }
-    // Reject top-level commas (`selector()` accepts a single complex selector).
-    let mut depth = 0u32;
-    let mut quote: Option<char> = None;
-    for ch in s.chars() {
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' => quote = Some(ch),
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => return false,
-            _ => {}
-        }
-    }
-    matches!(crate::css_selectors::parse_selector_list(s), Ok(list) if list.len() == 1)
+    has_balanced_css_tokens(raw, false) && crate::css_selectors::is_supported(raw)
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use crate::dom::arena::Dom;
 use crate::dom::element::{DomElement, ScopeMode};
 use crate::dom::node::{ElementData, NodeData, NodeId};
 use crate::layout::fast_hash::split_ascii_whitespace;
+use crate::v8_deadline::Patience;
 use std::borrow::Cow;
 use std::cell::RefMut;
 
@@ -309,7 +310,9 @@ impl Dom {
             DomElement::with_scope_mode(self, *id, scope_mode)
                 .is_some_and(|el| matches_any(&el.in_xml(in_xml), selectors))
         };
-        ids.filter(is_wanted)
+        let mut patience = Patience::default();
+        ids.take_while(|_| !patience.is_over())
+            .filter(is_wanted)
             .map(NodeId::to_raw)
             .take(if first_only { 1 } else { usize::MAX })
             .collect()

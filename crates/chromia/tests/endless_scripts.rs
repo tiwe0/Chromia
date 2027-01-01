@@ -44,6 +44,9 @@ const ENDLESS: &[&str] = &[
          }
      };
      start()",
+    // V8 itself cannot end this.
+    "document.body.innerHTML = '<p>'.repeat(20_000);
+     document.querySelectorAll(Array(5_000).fill('a b:not(i)').join())",
 ];
 
 #[tokio::test]

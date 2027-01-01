@@ -11,9 +11,20 @@ pub trait Element: Sized + Clone {
         self.local_name().eq_ignore_ascii_case(name)
     }
 
-    /// The element's namespace URI, if any.
+    /// The element's namespace URI if it is not that of HTML, `""` if it has
+    /// none.
     fn namespace(&self) -> Option<&str> {
         None
+    }
+
+    /// Whether it lies in an HTML document and not in an XML document.
+    fn is_in_html(&self) -> bool {
+        true
+    }
+
+    /// Whether it has the same name and namespace as `other`.
+    fn is_same_type(&self, other: &Self) -> bool {
+        self.local_name().eq_ignore_ascii_case(other.local_name())
     }
 
     /// The element's ID attribute value, if any.
@@ -27,6 +38,12 @@ pub trait Element: Sized + Clone {
 
     /// The value of the attribute with the given name.
     fn attribute_value(&self, name: &str) -> Option<&str>;
+
+    /// Whether an attribute with the given name, in whatever namespace, has a
+    /// value that `fits`.
+    fn has_attribute_with(&self, name: &str, fits: impl Fn(&str) -> bool) -> bool {
+        self.attribute_value(name).is_some_and(fits)
+    }
 
     /// The parent element (not parent node — skips non-element parents).
     fn parent_element(&self) -> Option<Self>;
@@ -174,8 +191,13 @@ pub trait Element: Sized + Clone {
     fn is_picture_in_picture(&self) -> bool {
         false
     }
+    /// The language it is in, which it may have from its ancestors.
     fn lang(&self) -> Option<&str> {
         None
+    }
+    /// Whether its text runs from right to left.
+    fn is_rtl(&self) -> bool {
+        false
     }
 
     /// Iterate over all child elements.
@@ -214,11 +236,10 @@ pub trait Element: Sized + Clone {
 
     /// 1-based index among siblings of the same type.
     fn sibling_type_index(&self) -> i32 {
-        let name = self.local_name().to_ascii_lowercase();
         let mut index = 1;
         let mut sib = self.prev_sibling_element();
         while let Some(s) = sib {
-            if s.local_name().eq_ignore_ascii_case(&name) {
+            if self.is_same_type(&s) {
                 index += 1;
             }
             sib = s.prev_sibling_element();
@@ -228,20 +249,14 @@ pub trait Element: Sized + Clone {
 
     /// 1-based index from end among siblings of the same type.
     fn sibling_type_index_from_end(&self) -> i32 {
-        let name = self.local_name().to_ascii_lowercase();
         let mut index = 1;
         let mut sib = self.next_sibling_element();
         while let Some(s) = sib {
-            if s.local_name().eq_ignore_ascii_case(&name) {
+            if self.is_same_type(&s) {
                 index += 1;
             }
             sib = s.next_sibling_element();
         }
         index
-    }
-
-    /// Total sibling count of the same type.
-    fn sibling_type_count(&self) -> i32 {
-        self.sibling_type_index() + self.sibling_type_index_from_end() - 1
     }
 }
