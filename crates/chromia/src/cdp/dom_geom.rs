@@ -138,6 +138,15 @@ fn describe_node_recursive(
         .shadow_root_of(nid)
         .filter(|_| pierce && depth_rem != 0)
         .and_then(|root| describe_node_recursive(scope, dom, root, url, next_d, pierce, budget));
+    let shadow_root_type = match &node.data {
+        NodeData::ShadowRoot { mode, .. } => Some(mode.as_str().to_string()),
+        _ => None,
+    };
+    let template_content = dom
+        .template_content(nid)
+        .filter(|_| depth_rem != 0)
+        .and_then(|inside| describe_node_recursive(scope, dom, inside, url, next_d, pierce, budget))
+        .map(Box::new);
 
     let children_ids = dom.children(nid);
     let child_node_count = match &node.data {
@@ -180,6 +189,8 @@ fn describe_node_recursive(
         frame_id,
         content_document: None,
         shadow_roots: shadow_root.map(|root| vec![root]),
+        shadow_root_type,
+        template_content,
     })
 }
 

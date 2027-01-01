@@ -14,7 +14,7 @@ pub(crate) use crate::cdp::runtime_page::{
 use crate::cdp::runtime_props::{get_properties_in_scope, resolve_call_argument};
 use crate::cdp::runtime_state::{
     build_exception_details, delete_pending_promise, get_pending_promise, lookup_handle,
-    make_context_desc, origin_from_url, release_handle, release_handle_group,
+    make_context_desc, origin_from_url, release_handle, release_handle_group, reset_for_reuse,
     serialize_remote_object, stash_pending_promise, with_cdp_state, with_cdp_state_mut,
 };
 use crate::cdp::runtime_worlds::{
@@ -77,6 +77,12 @@ pub(crate) fn set_page_event_sink(
             ensure_cdp_hooks_installed(scope);
         }
     });
+}
+
+/// Another document comes into the page: forget the objects of this one that
+/// clients know, its isolated worlds and the promises that they wait for.
+pub(crate) fn forget_document(page: &mut Page) {
+    page.event_loop.runtime_mut().with_scope(reset_for_reuse);
 }
 
 /// Initialize this page's default execution context ID (allocated monotonically

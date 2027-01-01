@@ -1425,6 +1425,7 @@ impl Page {
     ///   These are the expensive bits we're reusing.
     pub fn reset_for_reuse(&mut self) {
         self.clear_pending_eval_promise();
+        crate::cdp::runtime::forget_document(self);
         let runtime = self.event_loop.runtime_mut();
         runtime.remove_page_globals();
         runtime.reset_webidl_for_reuse();

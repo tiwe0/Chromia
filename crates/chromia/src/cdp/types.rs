@@ -237,6 +237,12 @@ pub struct NodeDesc {
     pub content_document: Option<Box<NodeDesc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow_roots: Option<Vec<NodeDesc>>,
+    /// `open` or `closed`, for a shadow root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_root_type: Option<String>,
+    /// What is in a `<template>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_content: Option<Box<NodeDesc>>,
 }
 
 /// CDP `DOM.BoxModel`.
