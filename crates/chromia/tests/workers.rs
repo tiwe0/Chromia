@@ -199,6 +199,49 @@ async fn a_worker_is_ready_for_its_first_message() {
     assert_eq!(answers.await.unwrap(), "ready");
 }
 
+/// What a closing worker has begun is done, and what it has planned is not.
+#[tokio::test]
+async fn a_worker_that_closes_finishes_its_microtasks() {
+    let mut page = Page::from_html("", Some(chrome_160_macos())).await.unwrap();
+    let script = "new Promise((done) => {
+        const code = `
+            Promise.resolve().then(() => postMessage('microtask'));
+            setTimeout(() => postMessage('timer'));
+            close();
+            postMessage('script');
+        `;
+        const answers = [];
+        const worker = new Worker(URL.createObjectURL(new Blob([code])));
+        worker.onmessage = ({ data }) => answers.push(data);
+        setTimeout(() => done(answers.join()), 500);
+    })";
+    let answers = page.evaluate_with_options(script, true, Duration::from_secs(5));
+    assert_eq!(answers.await.unwrap(), "script,microtask");
+}
+
+/// Nothing of Deno is left, in a worker nor in the page.
+#[tokio::test]
+async fn queue_microtask_is_the_one_of_the_page() {
+    let mut page = Page::from_html("", Some(chrome_160_macos())).await.unwrap();
+    let script = "new Promise((done) => {
+        const code = `
+            const is_own = Object.hasOwn(self, 'queueMicrotask');
+            try { queueMicrotask(); } catch (error) { postMessage(is_own + error.message); }
+        `;
+        const worker = new Worker(URL.createObjectURL(new Blob([code])));
+        worker.onmessage = ({ data }) => {
+            delete window.queueMicrotask;
+            done(`${typeof queueMicrotask} ${data}`);
+        };
+    })";
+    let answer = page.evaluate_with_options(script, true, Duration::from_secs(5));
+    let answer = answer.await.unwrap();
+    assert!(
+        answer.starts_with("undefined falseFailed to execute"),
+        "{answer}"
+    );
+}
+
 /// A listener that takes too long is ended, the messages after that one come.
 #[tokio::test]
 async fn messages_go_on_after_a_listener_that_was_ended() {

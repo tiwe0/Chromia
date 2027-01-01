@@ -30,7 +30,7 @@ Worker 能力由 `crates/chromia/src/` 下多个高内聚模块协同提供：
    - `http:` / `https:` URL 通过当前实例的 `HttpClient` 拉取（完整继承 TLS 指纹、代理与 Cookie）。
    - 模块 Worker（`type: "module"`）会加载其静态 `import` 与 `import()` 的模块，并支持顶层 `await`；模块加载期间到达的消息会被保留。
 2. **线程与 Isolate 启动（`op_worker_spawn`）**：
-   - 启动独立 OS 线程，创建自己的 `deno_core::JsRuntime`。
+   - 启动独立 OS 线程，创建自己的 `deno_core::JsRuntime`。与新页面一样，进程的脚本堆空间用尽时不会启动（[堆内存限制](../reference/configuration.md#v8-堆内存限制)）。
    - 仅安装 `[Exposed=(Window,Worker)]` 原生 WebIDL 接口（`is_worker = true`）：`self`、`WorkerLocation`（`self.location.href`/`origin`）、`WorkerNavigator`、`fetch()`、`XMLHttpRequest` / `WebSocket` / `EventSource`、`BroadcastChannel`、`IndexedDB`、`CacheStorage`、`WebCrypto`、`Streams`、`OffscreenCanvas`、`WebGL`、`WebGPU`、`MediaSource`、`URL`、`Blob`/`File`、定时器、`requestAnimationFrame`、`structuredClone`、`WebAssembly` 与 `importScripts()`。
    - 严格排除 `[Exposed=Window]` 专属接口（`Document`、`HTMLElement`、`Window`、`Storage`、`History`、`MutationObserver`、`ResizeObserver`、`IntersectionObserver`、`MediaDevices`、`RTCPeerConnection` 等），保持与 Chrome 148/160 一致的 Worker 全局面。
 3. **结构化克隆跨线程传输**：

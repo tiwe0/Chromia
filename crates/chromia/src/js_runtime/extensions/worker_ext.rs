@@ -13,6 +13,7 @@
 use super::fetch_ext::blocking;
 use super::worker_thread::{NewWorker, Scripts};
 use crate::js_runtime::extensions::stealth_ext::StealthState;
+use crate::js_runtime::heap;
 use crate::js_runtime::state::DomState;
 use deno_core::{OpState, op2};
 use std::cell::RefCell;
@@ -292,6 +293,10 @@ pub fn op_worker_spawn(
     let (to_parent, from_worker) = unbounded_channel();
     let scripts = Arc::new(Scripts::default());
     let worker_id = NEXT_WORKER_ID.fetch_add(1, Ordering::Relaxed);
+    if let Err(error) = heap::check_room() {
+        tracing::error!(worker_id, %error, "worker not started");
+        return 0;
+    }
     // op_worker_spawn previously logged only on failure, so a missing
     // spawn and a silent spawn were indistinguishable when diagnosing a
     // proof-of-work worker path. Trace every spawn (module/classic,

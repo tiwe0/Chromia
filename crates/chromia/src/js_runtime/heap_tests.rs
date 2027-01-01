@@ -1,5 +1,6 @@
 use super::*;
 use crate::page::Page;
+use std::time::Duration;
 
 fn in_use() -> usize {
     IN_USE.load(Ordering::Relaxed)
@@ -32,7 +33,7 @@ async fn heaps_are_counted_as_long_as_they_exist() {
 }
 
 #[tokio::test]
-async fn no_page_is_created_without_room() {
+async fn no_page_or_worker_is_created_without_room() {
     if !HAS_COMPRESSED_POINTERS {
         return;
     }
@@ -49,9 +50,20 @@ async fn no_page_is_created_without_room() {
     let mut page = Page::from_html("", None).await.unwrap();
     assert!(limit(&mut page) < 600 * MIB);
     let refused = Page::from_html("", None).await;
-    assert!(refused.is_err_and(|error| error.to_string().contains("no room for another page")));
-    drop(page);
+    assert!(refused.is_err_and(|error| error.to_string().contains("no room for more scripts")));
+
+    let script = "new Promise((done) => {
+        const address = URL.createObjectURL(new Blob(['postMessage(0)']));
+        new Worker(address).onmessage = () => done('started');
+        setTimeout(done, 1000, 'not started');
+    })";
+    let limit = Duration::from_secs(5);
+    let result = page.evaluate_with_options(script, true, limit).await;
+    assert_eq!(result.unwrap(), "not started");
     IN_USE.fetch_sub(others, Ordering::Relaxed);
+    let result = page.evaluate_with_options(script, true, limit).await;
+    assert_eq!(result.unwrap(), "started");
+    drop(page);
     assert!(Page::from_html("", None).await.is_ok());
 }
 

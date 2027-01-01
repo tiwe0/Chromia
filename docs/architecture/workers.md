@@ -30,7 +30,7 @@ When page JavaScript calls `new Worker(url, opts)` or `new SharedWorker(url, opt
    - `http:` / `https:` URLs are fetched via the instance's `HttpClient` (preserving TLS fingerprint, proxy, and cookies).
    - Module workers (`type: "module"`) load what they import, statically or with `import()`, and may `await` at their top level; messages that arrive while the imports load are kept.
 2. **Thread & isolate spawn (`op_worker_spawn`)**:
-   - Spawns a dedicated OS thread with its own `deno_core::JsRuntime`.
+   - Spawns a dedicated OS thread with its own `deno_core::JsRuntime`. Like a new page, it is not started when the scripts of the process have no room left ([heap limits](../reference/configuration.md#v8-heap-limits)).
    - Installs `[Exposed=(Window,Worker)]` native WebIDL interfaces only (`is_worker = true`): `self`, `WorkerLocation` (`self.location.href`/`origin`), `WorkerNavigator`, `fetch()`, `XMLHttpRequest` / `WebSocket` / `EventSource`, `BroadcastChannel`, `IndexedDB`, `CacheStorage`, `WebCrypto`, `Streams`, `OffscreenCanvas`, `WebGL`, `WebGPU`, `MediaSource`, `URL`, `Blob`/`File`, `Timers`, `requestAnimationFrame`, `structuredClone`, `WebAssembly`, and `importScripts()`.
    - Strictly excludes `[Exposed=Window]`-only interfaces (`Document`, `HTMLElement`, `Window`, `Storage`, `History`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver`, `MediaDevices`, `RTCPeerConnection`, etc.) so worker realm parity matches Chrome 148/160.
 3. **Structured-clone wire transport**:

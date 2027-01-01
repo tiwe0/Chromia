@@ -121,13 +121,13 @@ fn free_room() -> usize {
     ROOM.saturating_sub(IN_USE.load(Ordering::Relaxed))
 }
 
-/// Refuse a new page if the process has no room for its scripts.
+/// Refuse a new page or worker if the process has no room for its scripts.
 pub(crate) fn check_room() -> Result<(), AnyError> {
     if free_room() >= MIN_FREE {
         return Ok(());
     }
     Err(AnyError::msg(format!(
-        "no room for another page: the scripts of the open ones use {} of the {} MB of this process",
+        "no room for more scripts: those of the open pages use {} of the {} MB of this process",
         IN_USE.load(Ordering::Relaxed) / MIB,
         ROOM / MIB,
     )))

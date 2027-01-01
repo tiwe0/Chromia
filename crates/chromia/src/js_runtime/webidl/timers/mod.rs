@@ -134,6 +134,7 @@ fn install_in_realm(scope: &mut v8::PinScope) {
     WebIdlStore::capture_deno_op(scope, PRIV_OP_TIMER_SLEEP, "op_timer_sleep");
     WebIdlStore::capture_deno_core_fn(scope, PRIV_UNREF_OP, "unrefOpPromise");
     timeouts::install(scope);
+    remove_microtasks_of_deno(scope);
     define_global_fn(scope, "queueMicrotask", queue_microtask_cb, 1, true);
     animation_frame::install(scope);
 }
@@ -142,6 +143,17 @@ fn install_in_window(scope: &mut v8::PinScope) {
     install_in_realm(scope);
     animation_frame::install_webkit_names(scope);
     idle::install_functions(scope);
+}
+
+/// Deno covers the `queueMicrotask()` of V8 with its own. Scripts would find the
+/// lower one after `delete`, and workers after ours has moved to the prototype.
+fn remove_microtasks_of_deno(scope: &mut v8::PinScope) {
+    let global = scope.get_current_context().global(scope);
+    if let Some(name) = v8_str(scope, "queueMicrotask") {
+        for _ in 0..2 {
+            let _ = global.delete(scope, name.into());
+        }
+    }
 }
 
 fn define_global_fn(
