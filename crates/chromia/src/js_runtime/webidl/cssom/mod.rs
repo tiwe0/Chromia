@@ -18,6 +18,7 @@ mod at_rules_proto;
 mod blink_props;
 pub(crate) mod compiled_index;
 mod computed_enum;
+mod computed_value;
 mod css_highlights;
 mod css_namespace;
 mod css_props;

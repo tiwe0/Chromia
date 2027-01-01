@@ -358,6 +358,12 @@ impl LayoutEngine {
         )
     }
 
+    /// The margins around the box of a node, or `None` if it has no box.
+    pub fn computed_margins(&self, node_id: NodeId) -> Option<taffy::Rect<f32>> {
+        let box_id = self.dom_to_taffy.get(node_id.to_raw() as usize)?;
+        Some(self.tree.layout((*box_id)?)?.margin)
+    }
+
     /// Read offsetWidth from an already-computed layout tree.
     pub fn computed_offset_width(&self, node_id: NodeId) -> f64 {
         self.taffy_size(node_id).0

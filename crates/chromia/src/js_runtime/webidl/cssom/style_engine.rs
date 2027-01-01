@@ -2,12 +2,11 @@
 //! inline `DomState` synchronization, and computed-style cascade resolution.
 
 use super::adopted::collect_adopted_sheets_for_doc;
-use super::blink_props::{is_color_property, resolve_system_color};
 use super::compiled_index::{CompiledCssomIndex, ComputedCacheEpoch};
+use super::computed_value::{finish, used_margin};
 use super::css_namespace::lookup_registered_property;
 use super::layout_invalidation::inline_layout_decls_changed;
 use super::media_query::MediaEnv;
-use crate::css_values::calc::resolve_computed_value;
 use crate::css_values::types::length::CalcContext;
 use crate::dom::node::{NodeId, QualName};
 use crate::js_runtime::extensions::layout_ext::css_default;
@@ -388,19 +387,6 @@ const INHERITED_PROPS: &[&str] = &[
     "text-decoration-color",
 ];
 
-fn finalize_computed_value(property: &str, raw: &str, ctx: &CalcContext) -> String {
-    if property.starts_with("--") {
-        return raw.trim().to_string();
-    }
-    let resolved = resolve_computed_value(raw, ctx);
-    if is_color_property(property)
-        && let Some(sys) = resolve_system_color(&resolved)
-    {
-        return sys.to_string();
-    }
-    resolved
-}
-
 pub(super) fn read_element_context(
     scope: &mut v8::PinScope,
     node_id: i32,
@@ -528,7 +514,7 @@ fn resolve_single_prop(ds: &mut DomState, env: &PropResolveCtx<'_>, q: &PropQuer
                         return default_val(cur_pseudo);
                     }
                 } else {
-                    return finalize_computed_value(q.property, trimmed, env.ctx);
+                    return finish(q.property, trimmed, env.ctx);
                 }
             }
         } else if !q.should_inherit {
@@ -558,6 +544,8 @@ fn resolve_single_prop(ds: &mut DomState, env: &PropResolveCtx<'_>, q: &PropQuer
 ///   rules -> inherited from originating element & ancestors -> registered
 ///   `initial-value` / `pseudo_css_default`.
 /// - Invalid pseudo-element (`ComputedPseudo::Invalid`): `""`.
+///
+/// Margins are those that the layout uses.
 pub(super) fn compute_single_style(
     scope: &mut v8::PinScope,
     node_id: i32,
@@ -574,6 +562,30 @@ pub(super) fn compute_single_style(
     if property.is_empty() {
         return String::new();
     }
+    if target_pseudo.is_some() || !property.starts_with("margin") {
+        return computed_style(scope, node_id, &property, target_pseudo);
+    }
+    let mut margin = |side: &str| {
+        let value = computed_style(scope, node_id, side, None);
+        let id = u32::try_from(node_id).ok();
+        id.and_then(|id| used_margin(scope, id, side, &value))
+            .unwrap_or(value)
+    };
+    if property != "margin" {
+        return margin(&property);
+    }
+    let [top, right, bottom, left] =
+        ["margin-top", "margin-right", "margin-bottom", "margin-left"].map(&mut margin);
+    serialize_box_shorthand(&top, &right, &bottom, &left)
+}
+
+/// The value of a property as the cascade gives it.
+fn computed_style(
+    scope: &mut v8::PinScope,
+    node_id: i32,
+    property: &str,
+    target_pseudo: Option<&str>,
+) -> String {
     let default_for = |prop: &str| {
         if target_pseudo.is_some() {
             pseudo_css_default(prop)
@@ -584,7 +596,7 @@ pub(super) fn compute_single_style(
 
     let is_custom = property.starts_with("--");
     let js_reg = if is_custom {
-        lookup_registered_property(scope, &property)
+        lookup_registered_property(scope, property)
     } else {
         None
     };
@@ -594,7 +606,7 @@ pub(super) fn compute_single_style(
         if is_custom {
             return js_reg.and_then(|r| r.initial_value).unwrap_or_default();
         }
-        return default_for(&property);
+        return default_for(property);
     };
 
     let adopted = collect_adopted_sheets_for_doc(scope, root_doc, &media_env);
@@ -602,13 +614,13 @@ pub(super) fn compute_single_style(
     let op_state_rc = JsRuntime::op_state_from(scope);
     let mut op_state = op_state_rc.borrow_mut();
     let Some(ds) = op_state.try_borrow_mut::<DomState>() else {
-        return default_for(&property);
+        return default_for(property);
     };
 
     let Some((cssom_index, at_properties)) =
         ds.ensure_cssom_index_with_adopted(root_doc, &media_env, &adopted.sheets, adopted.sig)
     else {
-        return default_for(&property);
+        return default_for(property);
     };
     let cache_epoch = ComputedCacheEpoch {
         style_epoch: ds.style_epoch(),
@@ -643,7 +655,7 @@ pub(super) fn compute_single_style(
 
     // Synthesize `margin`/`padding` shorthands from resolved side longhands so
     // longhand overrides (`margin: 10px; margin-top: 20px;`) reflect cleanly.
-    if matches!(property.as_str(), "margin" | "padding") {
+    if matches!(property, "margin" | "padding") {
         let sides = if property == "margin" {
             ["margin-top", "margin-right", "margin-bottom", "margin-left"]
         } else {
@@ -680,7 +692,7 @@ pub(super) fn compute_single_style(
     let should_inherit = if is_custom {
         custom_inherits
     } else {
-        INHERITED_PROPS.contains(&property.as_str())
+        INHERITED_PROPS.contains(&property)
     };
     resolve_single_prop(
         ds,
@@ -688,7 +700,7 @@ pub(super) fn compute_single_style(
         &PropQuery {
             id,
             target_pseudo,
-            property: &property,
+            property,
             is_custom,
             should_inherit,
             custom_initial: custom_initial.as_deref(),

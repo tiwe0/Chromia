@@ -70,6 +70,12 @@ like_chrome! {
     names on PAGE, different: [];
     valid_names on PAGE, different: [];
     namespaces on PAGE, different: [];
+    computed_values on PAGE, different: [
+        // What one value leaves out is not added.
+        "#p { position: absolute; background-position: 0 } background-position",
+        "#p { position: absolute; background-size: 0 } background-size",
+        "#p { position: absolute; letter-spacing: 0 } letter-spacing", // `normal`
+    ];
     attribute_nodes on PAGE, different: [];
     attribute_records on PAGE, different: [
         "style",     // `left: 0` is written `left: 0px`

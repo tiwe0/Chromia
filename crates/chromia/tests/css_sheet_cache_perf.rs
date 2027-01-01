@@ -750,8 +750,8 @@ async fn round2_interleaved_link_order_inherit_barrier_adopted_layers_bg_and_lay
     assert_eq!(v["adImp"], "orange", "{v:#}");
     assert_eq!(v["adSub"], "teal", "{v:#}");
     assert_eq!(v["bg1"], "#112233", "{v:#}");
-    assert_eq!(v["bg2"], "transparent", "{v:#}");
-    assert_eq!(v["bg3"], "transparent", "{v:#}");
+    assert_eq!(v["bg2"], "rgba(0, 0, 0, 0)", "{v:#}");
+    assert_eq!(v["bg3"], "rgba(0, 0, 0, 0)", "{v:#}");
     assert_eq!(v["bg4"], "teal", "{v:#}");
     assert_eq!(v["layCssW"], "200px", "{v:#}");
     assert_eq!(v["layRectW"], 200, "{v:#}");
