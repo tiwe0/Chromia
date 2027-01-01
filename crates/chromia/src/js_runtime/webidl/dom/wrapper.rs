@@ -1,14 +1,15 @@
 //! Unified per-isolate [`DomWrapperCache`], `DomNodeState`, canonical
 //! `window.document`, `wrap_node`, O(1) `try_node_id`, and warm-reuse reset.
 //!
-//! **GC Safety Invariant**: `DomWrapperCache` stores ONLY `v8::Weak<v8::Object>`
-//! handles — NEVER `v8::Global`. All strong JS object edges (`document`,
-//! `ShadowRoot.host`, `HTMLTemplateElement.content`, etc.) live in
-//! `v8::Private` slots on V8 objects so V8's GC traces and reclaims cycles
-//! naturally.
+//! **GC Safety Invariant**: `DomWrapperCache` holds the objects of the nodes in
+//! the page, and refers weakly to all others (see [`super::wrapper_life`]). All
+//! strong JS object edges (`document`, `ShadowRoot.host`,
+//! `HTMLTemplateElement.content`, etc.) live in `v8::Private` slots on V8
+//! objects so V8's GC traces and reclaims cycles naturally.
 
 use super::arena_ops::{with_dom, with_dom_mut};
 use super::tag_dispatch::element_interface_id;
+use super::wrapper_life::{self, NodeObject, Trees};
 use crate::dom::NodeId;
 use crate::dom::node::NodeData;
 use crate::js_runtime::webidl::builder::{get_private, set_private};
@@ -32,11 +33,14 @@ pub struct DomNodeState {
     pub node_id: u32,
 }
 
-/// Per-isolate weak wrapper cache and transient DOM metadata (ZERO `v8::Global`).
+/// Per-isolate wrapper cache and transient DOM metadata.
 #[derive(Default)]
 pub struct DomWrapperCache {
-    /// Weak map from arena `NodeId` (`u32`) to its live V8 wrapper object.
-    wrappers: HashMap<u32, v8::Weak<v8::Object>>,
+    /// The live V8 wrapper object of each arena `NodeId` (`u32`).
+    pub(super) objects: HashMap<u32, NodeObject>,
+    pub(super) trees: Trees,
+    /// The context of the page.
+    pub(super) realm: Option<v8::Global<v8::Context>>,
     /// Per-element scroll offsets `(scroll_top, scroll_left)`.
     pub scroll_state: HashMap<u32, (f64, f64)>,
     /// Currently focused `document.activeElement` `NodeId`, if explicitly focused.
@@ -61,7 +65,12 @@ impl DomWrapperCache {
     /// Ensure a [`DomWrapperCache`] exists in the current isolate slot.
     pub fn ensure(scope: &mut v8::PinScope) {
         if scope.get_slot::<Self>().is_none() {
-            scope.set_slot(Self::default());
+            let page = scope.get_current_context();
+            scope.set_slot(Self {
+                realm: Some(v8::Global::new(scope, page)),
+                ..Self::default()
+            });
+            wrapper_life::watch(scope);
         }
     }
 }
@@ -78,12 +87,12 @@ pub fn try_node_id_i32(scope: &v8::PinScope, val: v8::Local<v8::Value>) -> Optio
     try_node_id(scope, val).map(|id| id as i32)
 }
 
-/// Insert or update a weak wrapper mapping in [`DomWrapperCache`].
+/// Insert or update a wrapper mapping in [`DomWrapperCache`].
 pub fn cache_wrapper(scope: &mut v8::PinScope, node_id: u32, obj: v8::Local<v8::Object>) {
     DomWrapperCache::ensure(scope);
-    let weak = v8::Weak::new(scope, obj);
+    let object = NodeObject::Held(v8::Global::new(scope, obj));
     if let Some(cache) = scope.get_slot_mut::<DomWrapperCache>() {
-        cache.wrappers.insert(node_id, weak);
+        cache.objects.insert(node_id, object);
     }
 }
 
@@ -94,13 +103,13 @@ pub fn get_cached_wrapper<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let found = scope
         .get_slot::<DomWrapperCache>()
-        .and_then(|c| c.wrappers.get(&node_id))
-        .map(|w| w.to_local(scope));
+        .and_then(|c| c.objects.get(&node_id))
+        .map(|object| object.local(scope));
     match found {
         Some(Some(local)) => Some(local),
         Some(None) => {
             if let Some(c) = scope.get_slot_mut::<DomWrapperCache>() {
-                c.wrappers.remove(&node_id);
+                c.objects.remove(&node_id);
             }
             None
         }
@@ -283,7 +292,7 @@ fn pick_registered_iface(scope: &v8::PinScope, mut desired: InterfaceId) -> Inte
 
 /// Wrap an arena `NodeId` (`u32`) into its canonical native V8 DOM wrapper,
 /// returning the cached live wrapper if still alive (`===` identity preserved)
-/// or allocating and weak-caching a fresh wrapper of the exact WebIDL subtype.
+/// or allocating and caching a fresh wrapper of the exact WebIDL subtype.
 pub fn wrap_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node_id: u32,
@@ -341,7 +350,8 @@ pub fn wrap_node<'s>(
 /// `PRIV_WIN_DOCUMENT` instance if present.
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     if let Some(cache) = scope.get_slot_mut::<DomWrapperCache>() {
-        cache.wrappers.clear();
+        cache.objects.clear();
+        cache.trees.clear();
         cache.scroll_state.clear();
         cache.active_element = None;
         cache.domain_override = None;

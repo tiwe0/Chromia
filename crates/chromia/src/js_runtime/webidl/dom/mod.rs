@@ -5,9 +5,8 @@
 //! - `Element`, `HTMLElement`, `SVGElement`, `HTMLTemplateElement`, `HTMLIFrameElement`
 //! - `Document`, `HTMLDocument`
 //!
-//! Backed by a unified per-isolate weak [`DomWrapperCache`] (zero `v8::Global`
-//! cycles), direct `DomState` arena operations, and direct Rust
-//! `MutationObserver` dispatch.
+//! Backed by a unified per-isolate [`DomWrapperCache`], direct `DomState` arena
+//! operations, and direct Rust `MutationObserver` dispatch.
 
 pub(crate) mod arena_ops;
 pub(crate) mod attr;
@@ -42,6 +41,7 @@ pub mod tag_dispatch;
 pub(crate) mod template_iframe;
 mod text_runs;
 pub(crate) mod wrapper;
+mod wrapper_life;
 
 pub use wrapper::{
     DomNodeState, DomWrapperCache, PRIV_SHADOW_HOST, PRIV_TEMPLATE_CONTENT, PRIV_WIN_DOCUMENT,
