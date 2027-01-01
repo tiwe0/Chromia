@@ -317,7 +317,7 @@ impl Page {
     ///
     /// - Returns `Ok(())` immediately if `opts.is_empty()`.
     /// - Installs a scoped `V8DeadlineWatcher` clamped to `budget` (always
-    ///   stopped & joined via `stop_and_was_fired()` BEFORE cancelling
+    ///   stopped via `stop_and_was_fired()` BEFORE cancelling
     ///   termination and performing a final selector/function re-check so
     ///   late-arriving DOM mutations are never masked by a terminated isolate).
     /// - If `wait_for_selector` or `wait_for_function` is configured and still
@@ -409,7 +409,7 @@ impl Page {
                 self.event_loop.runtime_mut().set_js_terminated(true);
             }
             if rem.is_zero() || watcher_fired || self.event_loop.runtime_mut().is_js_terminated() {
-                // Stop & join the deadline watcher and cancel execution
+                // Stop the deadline watcher and cancel execution
                 // termination BEFORE performing one final synchronous DOM/JS
                 // predicate re-check so a boundary termination never masks an
                 // already-rendered selector or predicate.
@@ -489,7 +489,7 @@ impl Page {
             }
         };
 
-        // Always stop & join any remaining V8 deadline watcher BEFORE checking
+        // Always stop any remaining V8 deadline watcher BEFORE checking
         // `fired` and cancelling termination so the isolate is left clean.
         if watcher
             .take()

@@ -1798,8 +1798,8 @@ impl Page {
             .event_loop
             .run_until_idle(Duration::from_millis(500))
             .await;
-        // Always stop & join the V8 deadline watcher BEFORE checking `fired`
-        // and cancelling termination so no race window remains.
+        // Always stop the V8 deadline watcher BEFORE checking `fired` and
+        // cancelling termination so no race window remains.
         if _build_watcher.stop_and_was_fired() {
             self.event_loop.runtime_mut().set_js_terminated(true);
         }
@@ -2158,9 +2158,9 @@ impl Page {
                     tracing::warn!(error = %e, "navigate event loop error");
                 }
 
-                // Always stop & join the V8 deadline watcher BEFORE checking
-                // `fired` and cancelling termination so the watcher thread
-                // cannot fire `terminate_execution()` after check or cancel.
+                // Always stop the V8 deadline watcher BEFORE checking `fired`
+                // and cancelling termination so the deadline thread cannot
+                // fire `terminate_execution()` after check or cancel.
                 if _watcher.stop_and_was_fired() {
                     page.event_loop().runtime_mut().set_js_terminated(true);
                 }
@@ -3625,8 +3625,8 @@ impl Page {
             }
         }
 
-        // Stop & join the build-phase watcher BEFORE checking `fired` and
-        // cancelling termination so no race window remains.
+        // Stop the build-phase watcher BEFORE checking `fired` and cancelling
+        // termination so no race window remains.
         if _build_watcher.is_some_and(V8DeadlineWatcher::stop_and_was_fired) {
             event_loop.runtime_mut().set_js_terminated(true);
         }

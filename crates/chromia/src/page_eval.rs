@@ -346,7 +346,7 @@ impl Page {
     ///   - `Pending` → stashes the `v8::Promise` in a private `v8::Private`
     ///     slot on `globalThis`, pumps `event_loop.run_until_idle` and
     ///     `drain_cross_tab_events` until the Promise settles or `timeout`
-    ///     expires, and always stops/joins the deadline watcher, cancels
+    ///     expires, and always stops the deadline watcher, cancels
     ///     execution termination, and deletes the private slot before returning.
     /// - Never mutates `InternalPageState.js_terminated` on standalone eval
     ///   timeouts, so subsequent `evaluate` and `wait_for_spa` calls on the
@@ -370,7 +370,7 @@ impl Page {
             .runtime_mut()
             .with_scope(|scope| run_initial_eval(scope, js, await_promise));
 
-        // Always stop & join the sync-phase watcher and cancel any termination
+        // Always stop the sync-phase watcher and cancel any termination
         // immediately so the isolate is recovered before returning or entering
         // the async Promise poll loop. Do NOT set `js_terminated = true` here:
         // that flag is strictly for mid-build/mid-nav React hydration aborts.
@@ -450,7 +450,7 @@ impl Page {
             }
         }
 
-        // Always stop & join the watcher and cancel execution termination
+        // Always stop the watcher and cancel execution termination
         // BEFORE checking the final promise state and deleting the private slot.
         // Do NOT set `js_terminated = true` on standalone eval timeouts so
         // subsequent `wait_for_spa()` calls on this `Page` stay fully functional.
