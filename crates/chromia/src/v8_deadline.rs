@@ -686,7 +686,11 @@ mod tests {
     fn outlives_the_isolate() {
         let mut orphan = None;
         with_runtime(|_, isolate| orphan = Some(V8DeadlineWatcher::new(isolate, SOON)));
-        std::thread::sleep(SOON * 2);
-        assert!(orphan.is_some_and(V8DeadlineWatcher::stop_and_was_fired));
+        let orphan = orphan.expect("a watcher");
+        let started = Instant::now();
+        while !orphan.was_fired() && started.elapsed() < FAR / 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(orphan.stop_and_was_fired());
     }
 }
