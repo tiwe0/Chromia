@@ -30,6 +30,7 @@ pub mod policy;
 pub mod pool;
 pub mod proxy;
 pub mod quic;
+mod session;
 pub mod subresource_cache;
 pub mod tcp;
 pub mod tls;
@@ -49,6 +50,7 @@ pub use policy::{
     MAX_URL_PATTERN_LEN, MockPayload, MockResponseRule, NetworkPolicy, PolicyDecision, PolicyError,
     ResourceType, UrlPattern, infer_resource_type,
 };
+pub(crate) use session::Session;
 pub use subresource_cache::{
     CachedSubresource, DEFAULT_IMMUTABLE_TTL_SECS, DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES,
     MAX_CACHE_TTL_SECS, MAX_SUBRESOURCE_CACHE_ENTRIES, MAX_SUBRESOURCE_CACHE_ENTRY_BYTES,

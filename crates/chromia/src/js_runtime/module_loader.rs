@@ -411,7 +411,8 @@ impl BrowserModuleLoader {
         if is_data_uri(&url) {
             return match decode_data_uri(&url) {
                 Some(data) => {
-                    let module = source(&spec, data.body, &data.content_type, wants_json);
+                    let client = self.client.as_ref();
+                    let module = source(&spec, data.body, &data.content_type, wants_json, client);
                     ModuleLoadResponse::Sync(module)
                 }
                 None => refused("it is no data, or too much".into()),
@@ -421,7 +422,8 @@ impl BrowserModuleLoader {
             return match get_blob_bytes(&url) {
                 Some((text, kind)) => {
                     let text = String::from_utf8_lossy(&text).into_owned();
-                    ModuleLoadResponse::Sync(source(&spec, text, &kind, wants_json))
+                    let client = self.client.as_ref();
+                    ModuleLoadResponse::Sync(source(&spec, text, &kind, wants_json, client))
                 }
                 None => refused("there is no such blob".into()),
             };
@@ -454,7 +456,8 @@ impl BrowserModuleLoader {
         let fut = async move {
             let _active_guard = active_guard;
             let _hp_mod = crate::perf_profile::scope(crate::perf_profile::OpKind::EsModuleFetch);
-            if let Some(src) = prefetch::await_pending(pending_waiter, &spec).await {
+            if let Some(src) = prefetch::await_pending(client.as_ref(), pending_waiter, &spec).await
+            {
                 return Ok(src);
             }
             let client = client.ok_or_else(|| {
@@ -484,7 +487,7 @@ impl BrowserModuleLoader {
                 resp.body.len() as u64,
             );
             let kind = resp.headers.get("content-type").map_or("", String::as_str);
-            source(&spec, resp.text(), kind, wants_json)
+            source(&spec, resp.text(), kind, wants_json, Some(&client))
         };
         ModuleLoadResponse::Async(Box::pin(fut))
     }
@@ -497,6 +500,7 @@ fn source(
     text: String,
     kind: &str,
     wants_json: bool,
+    client: Option<&HttpClient>,
 ) -> Result<ModuleSource, ModuleLoaderError> {
     let essence = kind.split(';').next().unwrap_or_default().trim();
     let essence = essence.to_ascii_lowercase();
@@ -509,7 +513,7 @@ fn source(
             address,
             None,
         )),
-        false if is_js_mime(&essence) => Ok(script_cache::module_source(text, address)),
+        false if is_js_mime(&essence) => Ok(script_cache::module_source(text, address, client)),
         _ => Err(ModuleLoaderError::generic(format!(
             "it is of type '{kind}'"
         ))),

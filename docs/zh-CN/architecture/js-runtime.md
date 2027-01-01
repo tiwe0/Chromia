@@ -13,7 +13,7 @@ crates/chromia/src/js_runtime/
 ├── mod.rs                # BrowserJsRuntime 包装器，Drop 时调用 dispose_isolate_weak_slots
 ├── runtime.rs            # Isolate 创建、快照恢复
 ├── heap.rs               # 堆上限；停止达到上限的页面
-├── script_cache.rs       # 所有页面共享的脚本及其编译结果
+├── script_cache.rs       # 页面之间共享的脚本及其编译结果，会话之间无法借此互相识别
 ├── snapshot.rs           # V8 启动快照构建器 + 磁盘缓存（默认开启）
 ├── state.rs              # DomState（DOM arena 句柄、base_url、存储与 IndexedDB 快照）
 ├── internal_state.rs     # 存于 OpState 中的纯 Rust InternalPageState（零 window.* 挂载）

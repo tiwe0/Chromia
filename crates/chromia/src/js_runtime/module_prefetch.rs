@@ -374,7 +374,7 @@ pub(crate) fn try_sync_response(
                 code.len() as u64,
             );
             Ok(deno_core::ModuleLoadResponse::Sync(Ok(
-                script_cache::module_source(code, spec),
+                script_cache::module_source(code, spec, client),
             )))
         }
         PrefetchLookup::Pending(waiter) => Err(Some(waiter)),
@@ -386,6 +386,7 @@ pub(crate) fn try_sync_response(
 /// a [`deno_core::ModuleSource`], returning `None` if the speculative prefetch
 /// failed or timed out so the caller falls back to a normal network fetch.
 pub(crate) async fn await_pending(
+    client: Option<&HttpClient>,
     waiter: Option<PrefetchWaiter>,
     spec: &deno_core::ModuleSpecifier,
 ) -> Option<deno_core::ModuleSource> {
@@ -397,7 +398,7 @@ pub(crate) async fn await_pending(
         crate::perf_profile::OpKind::EsModuleFetch,
         code.len() as u64,
     );
-    Some(script_cache::module_source(code, spec))
+    Some(script_cache::module_source(code, spec, client))
 }
 
 #[cfg(test)]

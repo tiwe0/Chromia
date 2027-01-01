@@ -5,7 +5,15 @@
 //! pages read it there. When a script comes for the second time its compiled
 //! code is kept, and from then on V8 does not have to parse it again. Chrome
 //! does the same with the files of its cache.
+//!
+//! A page can measure how long a script takes. If one session found what another
+//! one has left here, a site could leave a number in the first and read it in the
+//! second, and so find out that the same machine is behind both. Therefore each
+//! session has a script of its own at first, and all sessions share it only after
+//! several of them have brought it.
 
+use crate::js_runtime::extensions::fetch_ext::{self, FetchState};
+use crate::net::{HttpClient, Session};
 use deno_core::{
     JsRuntime, ModuleSource, ModuleSourceCode, ModuleSpecifier, ModuleType, SourceCodeCacheInfo, v8,
 };
@@ -13,7 +21,7 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::c_char;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 /// Shorter scripts are not worth it.
 const MIN_LEN: usize = 4096;
@@ -21,6 +29,8 @@ const MIN_LEN: usize = 4096;
 const MAX_CODE: usize = 32 << 20;
 /// How many scripts are remembered.
 const MAX_SCRIPTS: usize = 4096;
+/// How many sessions must have brought a script until others share it.
+const ENOUGH: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
@@ -37,14 +47,27 @@ enum Text {
     Utf16(Arc<[u16]>),
 }
 
+/// What is kept of a script.
 #[derive(Default)]
-struct Known {
+struct Kept {
     /// The text, as long as a page uses it. That of modules is not shared.
     text: Option<Text>,
     code: Option<Arc<[u8]>>,
-    /// How often the script was compiled.
+    /// How often the script was compiled since its code was dropped.
     times: u32,
-    /// [`Cache::now`] when it was compiled last.
+    /// The number that `deno_core` has for a module whose code is kept.
+    number: Option<u64>,
+}
+
+enum Owners {
+    /// At most [`ENOUGH`], each with what it has brought itself.
+    Sessions(Vec<(Session, Kept)>),
+    All(Kept),
+}
+
+struct Known {
+    owners: Owners,
+    /// [`Cache::now`] when the script was compiled last.
     used: u64,
 }
 
@@ -53,17 +76,12 @@ struct Cache {
     scripts: HashMap<Key, Known>,
     /// Whose text is at an address.
     texts: HashMap<usize, Key>,
-    /// The modules whose code is kept, by the number that `deno_core` has for
-    /// them.
+    /// Which module has a number.
     modules: HashMap<u64, Key>,
-    /// The bytes of all compiled code.
-    code_len: usize,
     /// How many scripts were compiled.
     now: u64,
 }
 
-/// V8 may give a text back whenever it is called, so nothing calls it while
-/// this is locked.
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
 
 /// Scripts of a page whose code is to be kept when the page has started. By
@@ -82,8 +100,12 @@ pub(crate) fn compile<'s>(
         return v8::Script::compile(scope, text, origin);
     }
     let key = Key::new(script, false);
-    let (code, times) = cache().meet(key);
-    let text = cache().share(key, script).to_v8(scope)?;
+    let session = session_of(scope);
+    let ((code, times), text) = with_cache(|cache| {
+        let met = cache.meet(key, &session);
+        (met, cache.share(key, &session, script))
+    });
+    let text = text.to_v8(scope)?;
     if let Some(code) = code {
         let code = v8::CachedData::new(&code);
         let mut source = v8::script_compiler::Source::new_with_cached_data(text, origin, code);
@@ -94,7 +116,7 @@ pub(crate) fn compile<'s>(
             v8::script_compiler::NoCacheReason::NoReason,
         );
         if source.get_cached_data().is_some_and(|code| code.rejected()) {
-            cache().keep_code(&key, None);
+            with_cache(|cache| cache.keep_code(&key, &session, None));
         }
         return script;
     }
@@ -119,19 +141,27 @@ pub(crate) fn keep_new_code(scope: &mut v8::PinScope) {
     let Some(NewCode(scripts)) = state.borrow_mut().try_take() else {
         return;
     };
+    let session = session_of(scope);
     for (key, script) in scripts {
         let code = v8::Local::new(scope, script).create_code_cache();
         let code = code.map(|code| Arc::from(&**code));
-        cache().keep_code(&key, code);
+        with_cache(|cache| cache.keep_code(&key, &session, code));
     }
 }
 
-/// The source of a module, with its compiled code if that is kept.
-pub(crate) fn module_source(script: String, specifier: &ModuleSpecifier) -> ModuleSource {
+/// The source of a module that `client` has loaded, with its compiled code if
+/// that is kept.
+pub(crate) fn module_source(
+    script: String,
+    specifier: &ModuleSpecifier,
+    client: Option<&HttpClient>,
+) -> ModuleSource {
     let code = if script.len() < MIN_LEN {
         None
     } else {
-        cache().meet_module(Key::new(&script, true))
+        let session = client.map(HttpClient::session).unwrap_or_default();
+        let key = Key::new(&script, true);
+        with_cache(|cache| cache.meet_module(key, &session))
     };
     let script = ModuleSourceCode::String(script.into());
     ModuleSource::new(ModuleType::JavaScript, script, specifier, code)
@@ -139,14 +169,25 @@ pub(crate) fn module_source(script: String, specifier: &ModuleSpecifier) -> Modu
 
 /// Keep the compiled code of a module that came for the second time.
 pub(crate) fn keep_module_code(number: u64, code: &[u8]) {
-    let mut cache = cache();
-    if let Some(key) = cache.modules.get(&number).copied() {
-        cache.keep_code(&key, Some(code.into()));
+    with_cache(|cache| cache.keep_module_code(number, code));
+}
+
+/// The session of a page or of a worker.
+fn session_of(scope: &v8::PinScope) -> Session {
+    let state = JsRuntime::op_state_from(scope);
+    let state = state.borrow();
+    let client = state.try_borrow::<FetchState>();
+    match client.and_then(|state| state.client.as_ref()) {
+        Some(client) => client.session(),
+        None => fetch_ext::with_fetch_client(HttpClient::session).unwrap_or_default(),
     }
 }
 
-fn cache() -> MutexGuard<'static, Cache> {
-    CACHE.lock().unwrap_or_else(PoisonError::into_inner)
+/// Look into the cache, or change it. `run` must not call V8: that may collect
+/// garbage and give a text back, which would wait for `run` to end. All pages
+/// that start a script would wait with it.
+fn with_cache<T>(run: impl FnOnce(&mut Cache) -> T) -> T {
+    run(&mut CACHE.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 impl Key {
@@ -154,47 +195,112 @@ impl Key {
         let hash = Sha256::digest(script).into();
         Self { hash, is_module }
     }
+}
 
-    fn number(&self) -> u64 {
-        let [a, b, c, d, e, f, g, h, ..] = self.hash;
-        u64::from_ne_bytes([a, b, c, d, e, f, g, h])
+impl Kept {
+    /// When the script has come twice again, its code is made anew.
+    fn drop_code(&mut self) {
+        self.code = None;
+        self.times = 0;
+    }
+}
+
+impl Known {
+    /// What `session` may have of the script.
+    fn of(&mut self, session: &Session) -> &mut Kept {
+        if let Owners::Sessions(owners) = &mut self.owners
+            && owners.len() >= ENOUGH
+            && !owners.iter().any(|(owner, _)| owner.ptr_eq(session))
+        {
+            let kept = owners.drain(..).map(|(_, kept)| kept);
+            let most = kept.max_by_key(|kept| (kept.code.is_some(), kept.times));
+            self.owners = Owners::All(most.unwrap_or_default());
+        }
+        match &mut self.owners {
+            Owners::All(kept) => kept,
+            Owners::Sessions(owners) => {
+                let owner = owners.iter().position(|(owner, _)| owner.ptr_eq(session));
+                let owner = owner.unwrap_or_else(|| {
+                    owners.push((session.clone(), Kept::default()));
+                    owners.len() - 1
+                });
+                &mut owners[owner].1
+            }
+        }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Kept> {
+        let (sessions, all) = match &self.owners {
+            Owners::Sessions(owners) => (&owners[..], None),
+            Owners::All(kept) => (&[][..], Some(kept)),
+        };
+        sessions.iter().map(|(_, kept)| kept).chain(all)
+    }
+
+    fn all_mut(&mut self) -> impl Iterator<Item = &mut Kept> {
+        let (sessions, all) = match &mut self.owners {
+            Owners::Sessions(owners) => (&mut owners[..], None),
+            Owners::All(kept) => (&mut [][..], Some(kept)),
+        };
+        sessions.iter_mut().map(|(_, kept)| kept).chain(all)
+    }
+
+    fn code_len(&self) -> usize {
+        self.all()
+            .filter_map(|kept| kept.code.as_ref())
+            .map(|code| code.len())
+            .sum()
     }
 }
 
 impl Cache {
+    /// What `session` may have of a script.
+    fn kept(&mut self, key: Key, session: &Session) -> &mut Kept {
+        let known = self.scripts.entry(key).or_insert_with(|| Known {
+            owners: Owners::Sessions(Vec::new()),
+            used: 0,
+        });
+        known.used = self.now;
+        known.of(session)
+    }
+
     /// Take note of a script that is to be compiled. Returns its compiled code,
     /// and how often it was compiled, now included.
-    fn meet(&mut self, key: Key) -> (Option<Arc<[u8]>>, u32) {
+    fn meet(&mut self, key: Key, session: &Session) -> (Option<Arc<[u8]>>, u32) {
         self.now += 1;
         if self.scripts.len() >= MAX_SCRIPTS && !self.scripts.contains_key(&key) {
             self.forget_half();
         }
-        let known = self.scripts.entry(key).or_default();
-        known.times += 1;
-        known.used = self.now;
-        (known.code.clone(), known.times)
+        let kept = self.kept(key, session);
+        kept.times += 1;
+        (kept.code.clone(), kept.times)
     }
 
     /// Like [`Self::meet`]. The answer makes `deno_core` start the module from
     /// its code, or call [`keep_module_code`].
-    fn meet_module(&mut self, key: Key) -> Option<SourceCodeCacheInfo> {
-        let (code, times) = self.meet(key);
+    fn meet_module(&mut self, key: Key, session: &Session) -> Option<SourceCodeCacheInfo> {
+        let (code, times) = self.meet(key, session);
         if code.is_none() && times != 2 {
             return None;
         }
-        self.modules.insert(key.number(), key);
+        let new_number = self.now;
+        let number = *self.kept(key, session).number.get_or_insert(new_number);
+        self.modules.insert(number, key);
         Some(SourceCodeCacheInfo {
-            hash: key.number(),
+            hash: number,
             data: code.map(|code| Cow::Owned(code.to_vec())),
         })
     }
 
-    /// The text of a script in the memory that all pages share.
-    fn share(&mut self, key: Key, script: &str) -> Text {
-        let known = self.scripts.entry(key).or_default();
-        let text = known.text.get_or_insert_with(|| Text::new(script));
+    /// The text of a script in the memory that all its pages share.
+    fn share(&mut self, key: Key, session: &Session, script: &str) -> Text {
+        let text = self
+            .kept(key, session)
+            .text
+            .get_or_insert_with(|| Text::new(script));
+        let text = text.clone();
         self.texts.insert(text.address(), key);
-        text.clone()
+        text
     }
 
     /// Forget a text if the page that gives it back was the last one.
@@ -202,9 +308,12 @@ impl Cache {
         if text.users() > 2 {
             return; // somebody besides the cache and `text`
         }
-        let key = self.texts.remove(&text.address());
+        let address = text.address();
+        let key = self.texts.remove(&address);
         if let Some(known) = key.and_then(|key| self.scripts.get_mut(&key)) {
-            known.text = None;
+            for kept in known.all_mut() {
+                kept.text.take_if(|text| text.address() == address);
+            }
         }
     }
 
@@ -216,30 +325,42 @@ impl Cache {
         self.scripts.retain(|_, known| known.used >= limit);
         self.texts.retain(|_, key| self.scripts.contains_key(key));
         self.modules.retain(|_, key| self.scripts.contains_key(key));
-        let codes = self
-            .scripts
-            .values()
-            .filter_map(|known| known.code.as_ref());
-        self.code_len = codes.map(|code| code.len()).sum();
     }
 
     /// Keep `code` for a script, or drop what was kept.
-    fn keep_code(&mut self, key: &Key, code: Option<Arc<[u8]>>) {
-        let Some(known) = self.scripts.get_mut(key) else {
-            return;
-        };
-        self.code_len += code.as_ref().map_or(0, |code| code.len());
-        self.code_len -= known.code.take().map_or(0, |code| code.len());
-        known.code = code;
-        while self.code_len > MAX_CODE {
+    fn keep_code(&mut self, key: &Key, session: &Session, code: Option<Arc<[u8]>>) {
+        if self.scripts.contains_key(key) {
+            let kept = self.kept(*key, session);
+            match code {
+                Some(code) => kept.code = Some(code),
+                None => kept.drop_code(),
+            }
+            self.make_room();
+        }
+    }
+
+    fn keep_module_code(&mut self, number: u64, code: &[u8]) {
+        let known = (self.modules.get(&number)).and_then(|key| self.scripts.get_mut(key));
+        let kept = known.and_then(|known| known.all_mut().find(|kept| kept.number == Some(number)));
+        if let Some(kept) = kept {
+            kept.code = Some(code.into());
+            self.make_room();
+        }
+    }
+
+    /// Drop the code that was not used for the longest time if there is too much.
+    fn make_room(&mut self) {
+        let mut len: usize = self.scripts.values().map(Known::code_len).sum();
+        while len > MAX_CODE {
             let with_code = self
                 .scripts
                 .values_mut()
-                .filter(|known| known.code.is_some());
+                .filter(|known| known.code_len() > 0);
             let Some(oldest) = with_code.min_by_key(|known| known.used) else {
                 break;
             };
-            self.code_len -= oldest.code.take().map_or(0, |code| code.len());
+            len -= oldest.code_len();
+            oldest.all_mut().for_each(Kept::drop_code);
         }
     }
 }
@@ -296,7 +417,7 @@ unsafe extern "C" fn give_back_latin1(start: *mut c_char, len: usize) {
     let text = std::ptr::slice_from_raw_parts(start.cast::<u8>().cast_const(), len);
     // SAFETY: `Text::to_v8` made the pointer from an `Arc<[u8]>` of this length.
     let text = unsafe { Arc::from_raw(text) };
-    cache().take_back(Text::Latin1(text));
+    with_cache(|cache| cache.take_back(Text::Latin1(text)));
 }
 
 /// V8 calls this when a string that [`Text::to_v8`] made is gone.
@@ -304,7 +425,7 @@ unsafe extern "C" fn give_back_utf16(start: *mut u16, len: usize) {
     let text = std::ptr::slice_from_raw_parts(start.cast_const(), len);
     // SAFETY: `Text::to_v8` made the pointer from an `Arc<[u16]>` of this length.
     let text = unsafe { Arc::from_raw(text) };
-    cache().take_back(Text::Utf16(text));
+    with_cache(|cache| cache.take_back(Text::Utf16(text)));
 }
 
 #[cfg(test)]

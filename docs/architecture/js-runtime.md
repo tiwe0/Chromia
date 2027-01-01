@@ -13,7 +13,7 @@ crates/chromia/src/js_runtime/
 ├── mod.rs                # BrowserJsRuntime wrapper + Drop calling dispose_isolate_weak_slots
 ├── runtime.rs            # Isolate creation, snapshot restore
 ├── heap.rs               # Heap limits; stops a page that reaches its limit
-├── script_cache.rs       # Scripts and their compiled code, shared by all pages
+├── script_cache.rs       # Scripts and their compiled code, shared by pages that cannot learn from it about each other
 ├── snapshot.rs           # V8 startup snapshot builder + disk cache (ON by default)
 ├── state.rs              # DomState (DOM arena handle, base_url, storage, IndexedDB snapshots)
 ├── internal_state.rs     # Pure-Rust InternalPageState in OpState (zero window.* baggage)

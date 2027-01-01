@@ -244,6 +244,11 @@ pub fn fetch_client() -> Option<crate::net::HttpClient> {
     FETCH_CLIENT.with(|c| c.borrow().clone())
 }
 
+/// What `look` finds in the client of this thread, if there is one.
+pub(crate) fn with_fetch_client<T>(look: impl FnOnce(&crate::net::HttpClient) -> T) -> Option<T> {
+    FETCH_CLIENT.with_borrow(|client| client.as_ref().map(look))
+}
+
 #[derive(Serialize)]
 pub struct FetchResponse {
     pub status: u16,
