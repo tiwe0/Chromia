@@ -33,7 +33,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Timers as in Chrome**: each callback is a task with its own microtasks, nested timers wait at least 4 ms, and all animation frames of a window come together.
 - **Modules**: `blob:` and JSON modules, imports in workers, Chrome's error messages, an import map for each page.
 - **Waiting**: `wait_for` took a function that throws, or an `async` one, for true. What `navigate` waits for may be on the page to which the first one leads, also if that takes longer than a moment. Pages with a large head and a short body were returned without what their scripts had done.
-- **The page stays** when it leads to a download, to an answer without content or to an address where nobody answers.
+- **The page stays** when it leads to a download, to an answer without content or to an address where nobody answers. It sees the cookies that came with the answer, and can still lead elsewhere.
 - **WebSockets** end when the server has answered, with its code and reason. A server that closes gets an answer, and one whose page goes away the code 1001. While a page stands still, 16 MB of messages from each socket and worker wait for it at most.
 - **Messages** of workers, sockets, event streams, ports and channels are trusted events, and a worker gets its first one when the microtasks of its script have run.
 - **Layout** missed what scripts changed in an element that they had taken out of the page and put back at the same place.

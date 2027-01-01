@@ -238,6 +238,57 @@ async fn a_page_stays_until_another_one_comes() {
     }
 }
 
+/// A page that has led to a file goes on, and gets to its next page.
+#[tokio::test]
+async fn a_page_that_stays_can_still_leave() {
+    let server = common::serve_raw(|path| {
+        let page = |html: &str| common::raw("200 OK\r\nContent-Type: text/html", html);
+        match path {
+            "/file" => common::raw("200 OK\r\nContent-Disposition: attachment", "a file"),
+            "/thanks" => page("<title>thanks</title>"),
+            _ => page(
+                "<title>start</title><script>
+                    setTimeout(() => { location.href = '/file' }, 20);
+                    setTimeout(() => { location.href = '/thanks' }, 500);
+                </script>",
+            ),
+        }
+    });
+    let wait = SpaWaitOptions {
+        wait_for_function: Some("document.title === 'thanks'".into()),
+        ..Default::default()
+    };
+    let mut page = open(&server, "/").await;
+    assert_eq!(page.evaluate("document.title").unwrap(), "thanks");
+    let mut page = open_and_wait(&server, &wait).await;
+    assert_eq!(page.evaluate("location.pathname").unwrap(), "/thanks");
+}
+
+/// Many pages wait for a cookie that tells that the file is on its way.
+#[tokio::test]
+async fn a_page_that_stays_sees_the_cookies_of_the_answer() {
+    let server = common::serve_raw(|path| match path {
+        "/file" => common::raw(
+            "200 OK\r\nContent-Disposition: attachment\r\nSet-Cookie: begun=yes; path=/",
+            "a file",
+        ),
+        _ => common::raw(
+            "200 OK\r\nContent-Type: text/html",
+            "<script>
+                setTimeout(() => { location.href = '/file' }, 20);
+                setInterval(() => {
+                    if (document.cookie.includes('begun=yes')) document.title = 'begun';
+                }, 50);
+            </script>",
+        ),
+    });
+    let wait = SpaWaitOptions {
+        wait_for_function: Some("document.title === 'begun'".into()),
+        ..Default::default()
+    };
+    open_and_wait(&server, &wait).await;
+}
+
 /// Nobody can go back to where the page was before it was there.
 #[tokio::test]
 async fn fragments_of_a_loading_page_replace_each_other() {

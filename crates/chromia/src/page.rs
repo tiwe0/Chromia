@@ -2696,15 +2696,10 @@ impl Page {
                 return Ok(NavigateTabOutcome::ok(page));
             }
 
-            let Some(p) = pending_nav else {
+            let Some(mut p) = pending_nav else {
                 return Ok(NavigateTabOutcome::ok(page));
             };
-            let pending_url = p.url.as_str();
-            let pending_method = p.method;
-            let pending_body = p.body;
-            let kind = p.kind.as_str();
-
-            if pending_url.is_empty() {
+            if p.url.is_empty() {
                 return Ok(NavigateTabOutcome::ok(page));
             }
 
@@ -2715,11 +2710,11 @@ impl Page {
             // Example: JS that sets location.href='about:blank' in an
             // iframe bootstrap previously bubbled through the pending-nav
             // harvester as a hard error.
-            let next_url = match Self::resolve_url(&current_url, pending_url) {
+            let next_url = match Self::resolve_url(&current_url, &p.url) {
                 Some(u) => u,
                 None => return Ok(NavigateTabOutcome::ok(page)),
             };
-            tracing::debug!(kind = kind, url = %next_url, method = %pending_method, "navigate pending navigation");
+            tracing::debug!(kind = %p.kind, url = %next_url, method = %p.method, "navigate pending navigation");
 
             if iter + 1 == iterations {
                 tracing::warn!(
@@ -2762,7 +2757,7 @@ impl Page {
             // session header). A fresh Rust-side GET bypasses that patch.
             // Try the refetch through the live V8 fetch first; if the result
             // still looks like a challenge, fall back to the normal Rust path.
-            let same_host_reload = pending_method == "GET" && page.is_anti_bot_challenge() && {
+            let same_host_reload = p.method == "GET" && page.is_anti_bot_challenge() && {
                 let cur = url::Url::parse(&current_url).ok();
                 let nxt = url::Url::parse(&next_url).ok();
                 matches!(
@@ -2912,9 +2907,8 @@ impl Page {
                 None
             };
 
-            origin_carry.capture_page_state(&mut page, iter_origin);
-
             if let Some(html) = v8_refetched {
+                origin_carry.capture_page_state(&mut page, iter_origin);
                 drop(page);
                 if debug_nav {
                     eprintln!(
@@ -2929,100 +2923,24 @@ impl Page {
             }
 
             if debug_nav {
-                eprintln!(
-                    "[navigate] iter={} FETCH {} {}",
-                    iter, pending_method, next_url
-                );
+                eprintln!("[navigate] iter={} FETCH {} {}", iter, p.method, next_url);
             }
 
-            // Fetch the next page. For form POSTs we must send the form
-            // Content-Type or the server can't parse the body. For GETs that
-            // are same-origin reload-style navigations (location.href/reload
-            // assign from JS), use reload-semantic headers so engines can
-            // distinguish a solved-session reload from a fresh user nav.
-            let resp = if pending_method == "POST" {
-                let post_headers = vec![
-                    (
-                        "content-type".to_string(),
-                        "application/x-www-form-urlencoded".to_string(),
-                    ),
-                    ("origin".to_string(), {
-                        url::Url::parse(&current_url)
-                            .ok()
-                            .and_then(|u| u.origin().ascii_serialization().into())
-                            .unwrap_or_default()
-                    }),
-                    ("referer".to_string(), current_url.clone()),
-                ];
-                budget
-                    .run_http(
-                        "pending POST navigation",
-                        client.post_bytes_follow(
-                            &next_url,
-                            pending_body.as_deref().unwrap_or("").as_bytes(),
-                            &post_headers,
-                            10,
-                        ),
-                    )
-                    .await
-            } else {
-                let same_origin = {
-                    let a = url::Url::parse(&current_url).ok();
-                    let b = url::Url::parse(&next_url).ok();
-                    matches!((a, b), (Some(u), Some(v)) if u.host_str() == v.host_str())
-                };
-                if same_origin {
-                    let accept_ch_upgraded = if let Ok(u) = url::Url::parse(&current_url) {
-                        client.has_accept_ch(u.host_str().unwrap_or_default()).await
-                    } else {
-                        false
-                    };
-                    let mut reload_hdrs = crate::net::headers::nav_headers_reload(
-                        &profile,
-                        &current_url,
-                        accept_ch_upgraded,
-                    );
-                    for (k, v) in &harvested_kpsdk {
-                        reload_hdrs.push((k.clone(), v.clone()));
-                    }
-                    let resp = budget
-                        .run_http(
-                            "same-origin reload",
-                            client.get_follow_exact_headers(&next_url, &reload_hdrs, 10),
-                        )
-                        .await;
-
-                    if debug_nav
-                        && let Ok(resp) = &resp
-                        && (resp.status == 498 || resp.status == 403 || resp.status == 429)
-                    {
-                        eprintln!("[navigate] reload response headers ({}):", resp.status);
-                        for (k, v) in &resp.headers {
-                            eprintln!("  {}: {}", k, v);
-                        }
-                    }
-                    resp
-                } else {
-                    budget
-                        .run_http("pending GET navigation", client.get_follow(&next_url, 10))
-                        .await
-                }
+            p.url = next_url;
+            let follower = crate::page_follow::Follower {
+                profile: &profile,
+                client: &client,
+                address: &current_url,
+                budget: &budget,
+                wait: init_cfg.wait.as_ref(),
+                tries: iterations - iter - 1,
             };
-            // The page stays until there is another one for it.
-            let resp = match resp {
-                Ok(resp) => resp,
-                Err(error) => return Ok(NavigateTabOutcome::timed_out(page, error)),
+            let found = Box::pin(follower.next_document(page, p, harvested_kpsdk)).await;
+            let (outcome, Some(resp)) = found else {
+                return Ok(found.0);
             };
-            if !crate::page_spa::brings_document(&resp) {
-                let wait = init_cfg.wait.as_ref();
-                let limit = match wait {
-                    Some(_) => {
-                        compute_spa_wait_budget(explicit_nav_budget, nav_started_at.elapsed())
-                    }
-                    None => budget.iteration_drain_timeout(),
-                };
-                return Ok(Box::pin(page.stay(wait, limit)).await);
-            }
+            let mut page = outcome.page;
+            origin_carry.capture_page_state(&mut page, iter_origin);
             drop(page);
             current_html = resp.text();
             current_url = resp.url.clone();

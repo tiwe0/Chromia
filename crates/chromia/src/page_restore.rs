@@ -40,7 +40,7 @@ impl Page {
         let Some(body) = body(&sent) else {
             return false;
         };
-        if !shows(&sent, MIN_TEXT) {
+        if text_length(&sent) < MIN_TEXT {
             return false;
         }
         tracing::debug!("scripts have failed, showing what was sent");
@@ -57,7 +57,7 @@ impl Page {
         let op_state = self.event_loop().runtime_mut().op_state();
         let op_state = op_state.borrow();
         let state = op_state.try_borrow::<DomState>();
-        state.is_some_and(|state| shows(&state.dom, 1))
+        state.is_some_and(|state| shows_something(&state.dom))
     }
 }
 
@@ -101,28 +101,32 @@ fn is_hidden(element: &ElementData) -> bool {
         || is_dot("height")
 }
 
-/// Whether a reader finds something to use or to look at in the body, or so many
-/// `characters` that are no white space.
-fn shows(dom: &Dom, characters: usize) -> bool {
-    let Some(body) = body(dom) else {
-        return false;
+/// Whether a reader finds something to read, to use or to look at in the body.
+fn shows_something(dom: &Dom) -> bool {
+    let mut nodes = body(dom)
+        .into_iter()
+        .flat_map(|body| dom.shadow_including(body));
+    nodes.any(|node| is_more_than_text(node) || letters(dom, node) > 0)
+}
+
+/// How much there is to read in the body, in characters that are no white space.
+fn text_length(dom: &Dom) -> usize {
+    let nodes = body(dom)
+        .into_iter()
+        .flat_map(|body| dom.shadow_including(body));
+    nodes.map(|node| letters(dom, node)).sum()
+}
+
+/// The length of `node` if it is a text that a reader can see.
+fn letters(dom: &Dom, node: &Node) -> usize {
+    let Some(text) = node.as_text() else {
+        return 0;
     };
-    let mut count = 0;
-    for node in dom.shadow_including(body) {
-        if is_more_than_text(node) {
-            return true;
-        }
-        let parent = node.parent.and_then(|parent| dom.get(parent));
-        if let Some(text) = node.as_text()
-            && !parent.is_some_and(|node| is_element(node, &["noscript", "script", "style"]))
-        {
-            count += text.chars().filter(|c| !c.is_whitespace()).count();
-        }
-        if count >= characters {
-            return true;
-        }
+    let parent = node.parent.and_then(|parent| dom.get(parent));
+    if parent.is_some_and(|node| is_element(node, &["noscript", "script", "style"])) {
+        return 0;
     }
-    false
+    text.chars().filter(|c| !c.is_whitespace()).count()
 }
 
 #[cfg(test)]
@@ -145,8 +149,8 @@ mod tests {
             ),
         ] {
             let dom = parse_html(html);
-            assert_eq!(shows(&dom, characters.max(1)), characters > 0, "{html}");
-            assert!(!shows(&dom, characters + 1), "{html}");
+            assert_eq!(text_length(&dom), characters, "{html}");
+            assert_eq!(shows_something(&dom), characters > 0, "{html}");
         }
         for (element, is_seen) in [
             ("input", true),
@@ -162,7 +166,7 @@ mod tests {
             ("div role=button", true),
         ] {
             let dom = parse_html(&format!("<body><{element}>"));
-            assert_eq!(shows(&dom, 1000), is_seen, "{element}");
+            assert_eq!(shows_something(&dom), is_seen, "{element}");
         }
     }
 
@@ -183,7 +187,9 @@ mod tests {
              document.querySelector('main').innerHTML = {left:?};
              {end}"
         );
-        let sent = format!("<body class=sent><main>{text}</main><script>{scripts}</script></body>");
+        let style = format!("<style>{}</style>", " ".repeat(MIN_TEXT));
+        let sent =
+            format!("{style}<body class=sent><main>{text}</main><script>{scripts}</script></body>");
         let mut page = Page::from_html(&sent, None).await.unwrap();
         let was_empty = page.restore_if_emptied(&sent);
         (page, was_empty)
@@ -226,7 +232,10 @@ mod tests {
             (&*text, "You are signed out."),
             (&*text, "<button>Log in</button>"),
             (&*text, "<img alt='a picture'>"),
+            // A loading screen.
             ("Please wait.", ""),
+            ("<div class=spinner role=status>Loading</div>", ""),
+            ("<svg class=spinner></svg>", ""),
             ("", "done"),
         ] {
             assert!(!page(text, left, FAILURES[0]).await.1, "{left}");

@@ -37,6 +37,7 @@ pub mod page_diagnostics;
 pub mod page_eval;
 pub mod page_extract;
 pub mod page_files;
+mod page_follow;
 pub mod page_frames;
 mod page_frames_actions;
 mod page_frames_advanced;

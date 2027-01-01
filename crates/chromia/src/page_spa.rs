@@ -12,7 +12,6 @@ use crate::page::Page;
 use crate::page_persistence::NavBudget;
 use crate::page_wait::Conditions;
 use crate::script_runner::{self, ScriptInfo};
-use crate::tab_context::NavigateTabOutcome;
 pub(crate) use crate::v8_deadline::{V8ActionGuard, V8DeadlineWatcher};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -351,30 +350,6 @@ impl Page {
         budget: Duration,
     ) -> Option<Result<(), deno_core::error::AnyError>> {
         self.wait_as_told(opts, budget, true).await
-    }
-
-    /// Go on with the page after it has led to something that is no document, for
-    /// `limit` at most.
-    pub(crate) async fn stay(
-        mut self,
-        wait: Option<&SpaWaitOptions>,
-        limit: Duration,
-    ) -> NavigateTabOutcome {
-        self.event_loop.reset_nav_pending();
-        if let Some(wait) = wait {
-            let met = self.wait_for_spa(wait, limit).await;
-            return NavigateTabOutcome::waited(self, met);
-        }
-        if !self.event_loop.runtime_mut().is_js_terminated() {
-            let guard = V8ActionGuard::new(self.event_loop.runtime_mut().isolate_handle(), limit);
-            if let Err(error) = self.event_loop.run_until_idle(limit).await {
-                tracing::warn!(%error, "the page goes on with an error");
-            }
-            if guard.finish() {
-                self.event_loop.runtime_mut().set_js_terminated(true);
-            }
-        }
-        NavigateTabOutcome::ok(self)
     }
 
     async fn wait_as_told(
