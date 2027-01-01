@@ -52,6 +52,7 @@ mod is_secure_url_tests {
 
 use crate::page_eval::DEFAULT_EVAL_TIMEOUT;
 use crate::page_persistence::V8DeadlineWatcher;
+use crate::page_spa::compute_spa_wait_budget;
 
 /// Typed page outcome for measurement hygiene.
 ///
@@ -1295,7 +1296,7 @@ impl Page {
         let html = resp.text();
         let resp_url = resp.url.clone();
         let timings = resp.timings.clone();
-        let has_spa_wait = init_cfg.has_spa_wait;
+        let has_spa_wait = init_cfg.wait.is_some();
         let mut outcome = Box::pin(Self::navigate_loop_internal(
             html,
             resp_url,
@@ -1321,7 +1322,7 @@ impl Page {
             .event_loop()
             .runtime_mut()
             .record_resource_timing(timings);
-        let keep_cpu = has_spa_wait && outcome.wait_error.is_none();
+        let keep_cpu = has_spa_wait && outcome.wait_error.is_none() && !outcome.has_waited;
         outcome
             .page
             .event_loop()
@@ -1882,6 +1883,10 @@ impl Page {
         // (len<4096 + both envelope markers) ⇒ false for every non-AWS
         // site ⇒ zero regression.
         let started_as_awswaf_challenge = is_awswaf_challenge(&html);
+        let started_as_challenge = started_as_interstitial_challenge
+            || started_as_seccpt_challenge
+            || started_as_managed_challenge
+            || started_as_awswaf_challenge;
         let mut current_html = html;
         let mut parsed_html = Some(dom);
         let mut current_url = resp_url;
@@ -2067,7 +2072,7 @@ impl Page {
                 let drain_timeout = crate::page_spa::resolve_iter_drain_timeout(
                     &budget,
                     _watcher.remaining(),
-                    init_cfg.has_spa_wait && !page.is_anti_bot_challenge(),
+                    init_cfg.wait.is_some() && !page.is_anti_bot_challenge(),
                 );
                 let _p_iter_drain = crate::perf_profile::PhaseGuard::start("loop_iter_drain");
                 // A page that did not come to rest while it was built, because a
@@ -2127,10 +2132,23 @@ impl Page {
             //
             // A page that wants to go elsewhere is not the one to return.
             let is_chl = page.is_anti_bot_challenge();
-            if iter == start_iter && !page.event_loop().runtime().nav_pending() {
-                if !is_chl && page.restore_if_emptied(&current_html) {
-                    return Ok(NavigateTabOutcome::ok(page));
+            let is_restored = iter == start_iter
+                && !is_chl
+                && !page.event_loop().runtime().nav_pending()
+                && page.restore_if_emptied(&current_html);
+            // What the caller waits for may be in a document that comes after.
+            let comes_again = last_accept_ch_upgrade && !accept_ch_retry_done;
+            let may_be_it = !is_chl && !started_as_challenge && !comes_again;
+            if let Some(wait) = init_cfg.wait.as_ref().filter(|_| may_be_it) {
+                let limit = compute_spa_wait_budget(explicit_nav_budget, nav_started_at.elapsed());
+                if let Some(met) = Box::pin(page.wait_or_leave(wait, limit)).await {
+                    return Ok(NavigateTabOutcome::waited(page, met));
                 }
+            }
+            if is_restored {
+                return Ok(NavigateTabOutcome::ok(page));
+            }
+            if iter == start_iter && !page.event_loop().runtime().nav_pending() {
                 let body_len = page.look().body_len;
                 if !is_chl && body_len > 50 * 1024 {
                     let ready_state = page
@@ -2219,11 +2237,7 @@ impl Page {
             // on first hit.
             if pending_nav.is_none()
                 && !page.event_loop().runtime_mut().is_js_terminated()
-                && (is_chl
-                    || started_as_interstitial_challenge
-                    || started_as_seccpt_challenge
-                    || started_as_managed_challenge
-                    || started_as_awswaf_challenge)
+                && (is_chl || started_as_challenge)
             {
                 let poll_limit = budget.clamp_timeout(Duration::from_secs(90));
                 let _poll_watcher = (!poll_limit.is_zero()).then(|| {
@@ -2448,10 +2462,7 @@ impl Page {
                 // Only retry ONCE for the upgrade.
                 if iter + 1 < iterations
                     && (page.is_anti_bot_challenge()
-                        || started_as_interstitial_challenge
-                        || started_as_seccpt_challenge
-                        || started_as_managed_challenge
-                        || started_as_awswaf_challenge
+                        || started_as_challenge
                         || (last_accept_ch_upgrade && !accept_ch_retry_done))
                 {
                     let cookies_after: String = if let Some(p) = parsed_current.as_ref() {
@@ -2486,11 +2497,7 @@ impl Page {
 
                     // A plain "403 Forbidden" page looks like a challenge too,
                     // and may well count visits in a cookie.
-                    let may_retry = !cookie_retry_done
-                        || started_as_interstitial_challenge
-                        || started_as_seccpt_challenge
-                        || started_as_managed_challenge
-                        || started_as_awswaf_challenge;
+                    let may_retry = !cookie_retry_done || started_as_challenge;
                     let mut should_retry =
                         (may_retry && cookies_after != cookies_before && !cookies_after.is_empty())
                             || (last_accept_ch_upgrade && !accept_ch_retry_done);
@@ -3217,7 +3224,7 @@ impl Page {
         let build_drain = crate::page_spa::resolve_build_drain_timeout(
             explicit_budget,
             _build_watcher.as_ref().map(V8DeadlineWatcher::remaining),
-            init_cfg.has_spa_wait,
+            init_cfg.wait.is_some(),
         );
         {
             let mut _p_bdrain = crate::perf_profile::PhaseGuard::start("build_run_until_idle");

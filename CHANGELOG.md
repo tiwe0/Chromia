@@ -30,7 +30,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Addresses as in Chrome**: `<base href>`, `popstate` and `hashchange`, `history.back()`, `location.hash`, `document.baseURI`.
 - **Timers as in Chrome**: each callback is a task with its own microtasks, nested timers wait at least 4 ms, and all animation frames of a window come together.
 - **Modules**: `blob:` and JSON modules, imports in workers, Chrome's error messages, an import map for each page.
-- **Waiting**: `wait_for` took a function that throws, or an `async` one, for true. Pages with a large head and a short body were returned without what their scripts had done.
+- **Waiting**: `wait_for` took a function that throws, or an `async` one, for true. What `navigate` waits for may be on the page to which the first one leads, also if that takes longer than a moment. Pages with a large head and a short body were returned without what their scripts had done.
 - **WebSockets** end when the server has answered, with its code and reason. A server that closes gets an answer.
 - **Layout** missed what scripts changed in an element that they had taken out of the page and put back at the same place.
 - **Selectors as in Chrome**: rules with `:before` and `:after` were dropped together with all others of their list, such as `*, *:before, *:after { box-sizing: border-box }`. `:has(> x)`, `:lang()`, `:dir()`, `&`, lists with unknown parts in `:is()` and namespaces were wrong, and selectors such as `p]` were valid. All 558 cases compared give the answers of Chrome 159.

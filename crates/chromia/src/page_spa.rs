@@ -330,14 +330,38 @@ impl Page {
         opts: &SpaWaitOptions,
         budget: Duration,
     ) -> Result<(), deno_core::error::AnyError> {
+        self.wait_as_told(opts, budget, false)
+            .await
+            .unwrap_or(Ok(()))
+    }
+
+    /// Like [`Self::wait_for_spa`], for a navigation that goes on to the next
+    /// document: `None` as soon as the page wants to go there.
+    pub(crate) async fn wait_or_leave(
+        &mut self,
+        opts: &SpaWaitOptions,
+        budget: Duration,
+    ) -> Option<Result<(), deno_core::error::AnyError>> {
+        self.wait_as_told(opts, budget, true).await
+    }
+
+    async fn wait_as_told(
+        &mut self,
+        opts: &SpaWaitOptions,
+        budget: Duration,
+        may_leave: bool,
+    ) -> Option<Result<(), deno_core::error::AnyError>> {
         if opts.is_empty() {
-            return Ok(());
+            return Some(Ok(()));
         }
         let _phase = crate::perf_profile::PhaseGuard::start("wait_for_spa");
         let mut conditions = Conditions::after_navigation(opts);
         let isolate = self.event_loop.runtime_mut().isolate_handle();
         let guard = V8ActionGuard::new(isolate, budget);
         let met = self.event_loop.run_until(budget, |runtime| {
+            if may_leave && runtime.nav_pending() {
+                return Some(None);
+            }
             let met = runtime.with_scope(|scope| conditions.check(scope));
             let is_over = met.is_none() && runtime.is_js_terminated();
             if is_over { Some(None) } else { met.map(Some) }
@@ -349,19 +373,22 @@ impl Page {
             // V8 may have refused to run what the last check needs.
             met = met.or_else(|| runtime.with_scope(|scope| conditions.check(scope)));
         }
+        if may_leave && runtime.nav_pending() {
+            return None;
+        }
         runtime.flush_cpu_profile("spa_wait_done", false);
         crate::perf_profile::dump("spa_wait_done");
 
         let missing = match met {
-            Some(Ok(())) => return Ok(()),
+            Some(Ok(())) => return Some(Ok(())),
             Some(Err(error)) => error.to_string(),
-            None if !opts.has_explicit_predicate() => return Ok(()),
+            None if !opts.has_explicit_predicate() => return Some(Ok(())),
             None => conditions.names(false).join(", "),
         };
-        Err(deno_core::error::AnyError::msg(format!(
+        Some(Err(deno_core::error::AnyError::msg(format!(
             "navigation timed out after {}ms (SPA wait condition not met: {missing})",
             budget.as_millis(),
-        )))
+        ))))
     }
 }
 

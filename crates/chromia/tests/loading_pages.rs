@@ -107,3 +107,96 @@ async fn an_application_that_renders_anew_is_the_page() {
         assert_eq!(now.unwrap(), "true123", "waits: {waits}");
     }
 }
+
+/// A wait goes on in the page to which the first one leads, whenever that is.
+#[tokio::test]
+async fn what_a_caller_waits_for_may_be_on_the_next_page() {
+    let server = common::serve(|path| {
+        let script = match path {
+            "/soon" => "setTimeout(() => { location.href = '/end'; }, 250)",
+            "/late" => "setTimeout(() => { location.href = '/soon'; }, 1000)",
+            "/answer" => {
+                "setTimeout(async () => { await fetch('/'); location.replace('/end'); }, 200)"
+            }
+            "/reload" => {
+                "const was_here = document.cookie.includes('seen');
+                 document.cookie = 'seen=1';
+                 if (was_here) document.title = 'the end';
+                 else setTimeout(() => location.reload(), 300);"
+            }
+            _ => "document.title = 'the end'",
+        };
+        format!("<title>on the way</title><p>text</p><script>{script}</script>")
+    });
+    let is_there = "document.title === 'the end'";
+    let wait = |function: Option<&str>, quiet| SpaWaitOptions {
+        wait_for_function: function.map(Into::into),
+        wait_for_network_idle_ms: quiet,
+        ..Default::default()
+    };
+    for (path, wait) in [
+        ("/soon", wait(Some(is_there), None)),
+        ("/soon", wait(None, Some(400))),
+        ("/late", wait(Some(is_there), None)),
+        ("/answer", wait(Some(is_there), None)),
+        ("/reload", wait(Some(is_there), None)),
+    ] {
+        let mut page = open_and_wait(&format!("{server}{path}"), &wait).await;
+        assert_eq!(page.evaluate(is_there).unwrap(), "true", "{path} {wait:?}");
+    }
+}
+
+/// However complete the page looks that sends us elsewhere.
+#[tokio::test]
+async fn a_page_that_leads_elsewhere_is_not_the_answer() {
+    let server = common::serve(|path| {
+        let script = match path {
+            "/at-once" => "location.href = '/end'",
+            "/soon" => "setTimeout(() => location.replace('/end'), 50)",
+            "/app" => {
+                "document.querySelector('#root').innerHTML = '<p>leaving</p>';
+                 setTimeout(() => location.assign('/end'), 50)"
+            }
+            _ => return "<title>the end</title>".into(),
+        };
+        let content = "<p>some content</p>".repeat(4000);
+        format!("<!DOCTYPE html><div id=root>{content}</div><script>{script}</script>")
+    });
+    for path in ["/at-once", "/soon", "/app"] {
+        let mut page = open(&server, path).await;
+        assert_eq!(
+            page.evaluate("document.title").unwrap(),
+            "the end",
+            "{path}"
+        );
+    }
+}
+
+/// Nobody can go back to where the page was before it was there.
+#[tokio::test]
+async fn fragments_of_a_loading_page_replace_each_other() {
+    let server = common::serve(|_| {
+        "<!DOCTYPE html><script>
+            const start = history.length;
+            const seen = [];
+            const at = () => seen.push(location.search + location.hash + (history.length - start));
+            location.hash = 'a'; at();
+            history.pushState(null, '', '?b'); at();
+            addEventListener('DOMContentLoaded', () => { location.hash = 'c'; at(); });
+            addEventListener('load', () => {
+                location.hash = 'd'; at();
+                setTimeout(() => {
+                    location.hash = 'e'; at();
+                    location.assign('#f'); at();
+                    location.replace('#g'); at();
+                }, 0);
+            });
+        </script>"
+            .into()
+    });
+    let mut page = open(&server, "/").await;
+    assert_eq!(
+        page.evaluate("seen.join(' ')").unwrap(),
+        "#a0 ?b1 ?b#c1 ?b#d1 ?b#e2 ?b#f3 ?b#g3"
+    );
+}

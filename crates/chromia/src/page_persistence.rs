@@ -7,6 +7,7 @@
 use crate::event_loop::BrowserEventLoop;
 use crate::net::HttpClient;
 use crate::page::Page;
+use crate::page_spa::SpaWaitOptions;
 use crate::profile_store::{PersistedState, origin_key};
 use crate::stealth::StealthProfile;
 use crate::tab_context::TabContextBinding;
@@ -30,7 +31,8 @@ pub(crate) struct NavInitConfig {
     pub(crate) enable_humanize: bool,
     pub(crate) tab_binding: Option<TabContextBinding>,
     pub(crate) before_commit: Option<BeforeCommitHook>,
-    pub(crate) has_spa_wait: bool,
+    /// What the caller waits for.
+    pub(crate) wait: Option<SpaWaitOptions>,
 }
 
 impl NavInitConfig {
@@ -58,8 +60,8 @@ impl NavInitConfig {
         self
     }
 
-    pub(crate) fn with_spa_wait(mut self, has_spa_wait: bool) -> Self {
-        self.has_spa_wait = has_spa_wait;
+    pub(crate) fn with_wait(mut self, wait: Option<&SpaWaitOptions>) -> Self {
+        self.wait = wait.filter(|wait| !wait.is_empty()).cloned();
         self
     }
 }
@@ -171,26 +173,19 @@ impl Page {
         // Heap-allocate the large internal navigation state machine so callers
         // on 2 MiB threads (including `#[tokio::test]` and `tokio::select!`
         // workers) stay well within V8's `IsOnCentralStack()` margin.
-        let mut page = Box::pin(Self::navigate_with_client_internal(
+        let mut outcome = Box::pin(Self::navigate_with_client_internal(
             url,
             profile,
             client,
             initial_state.cloned(),
             max_iterations,
-            NavInitConfig::humanized().with_spa_wait(wait_opts.is_some_and(|o| !o.is_empty())),
+            NavInitConfig::humanized().with_wait(wait_opts),
             Self::default_solvers(),
             nav_budget,
         ))
-        .await?
-        .into_page()?;
-
-        if let Some(opts) = wait_opts.filter(|o| !o.is_empty()) {
-            let wait_budget =
-                crate::page_spa::compute_spa_wait_budget(nav_budget, started_at.elapsed());
-            Box::pin(page.wait_for_spa(opts, wait_budget)).await?;
-        }
-
-        Ok(page)
+        .await?;
+        outcome.wait(wait_opts, nav_budget, started_at).await;
+        outcome.into_page()
     }
 
     /// Export live cookies (from `client`), `localStorage`, and `IndexedDB`

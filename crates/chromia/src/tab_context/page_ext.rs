@@ -2,7 +2,7 @@
 //!
 //! Kept in a dedicated submodule so `page.rs` never grows (net Δ ≤ 0).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::event_loop::BrowserEventLoop;
 use crate::js_runtime::BrowserJsRuntime;
@@ -10,7 +10,7 @@ use crate::js_runtime::runtime::BrowserRuntimeOptions;
 use crate::net::HttpClient;
 use crate::page::{Page, is_secure_url};
 use crate::page_persistence::{BeforeCommitHook, NavInitConfig, StorageAreas};
-use crate::page_spa::SpaWaitOptions;
+use crate::page_spa::{SpaWaitOptions, compute_spa_wait_budget};
 use crate::profile_store::PersistedState;
 use crate::script_runner;
 use crate::stealth::StealthProfile;
@@ -29,18 +29,51 @@ pub struct NavigateTabOutcome {
     /// timed out after the document committed, or if the scripts used up their
     /// memory.
     pub wait_error: Option<deno_core::error::AnyError>,
+    /// Whether the navigation has already waited for what its caller wants.
+    pub(crate) has_waited: bool,
 }
 
 impl NavigateTabOutcome {
     pub(crate) fn ok(mut page: Page) -> Self {
         let wait_error = page.memory_error();
-        Self { page, wait_error }
+        Self {
+            page,
+            wait_error,
+            has_waited: false,
+        }
+    }
+
+    pub(crate) fn waited(page: Page, met: Result<(), deno_core::error::AnyError>) -> Self {
+        let mut outcome = Self::ok(page);
+        outcome.wait_error = outcome.wait_error.or(met.err());
+        outcome.has_waited = true;
+        outcome
+    }
+
+    /// Wait for what the caller of a navigation wants if that is still to do. A
+    /// page that took too long to load is not waited for.
+    pub(crate) async fn wait(
+        &mut self,
+        options: Option<&SpaWaitOptions>,
+        nav_budget: Option<Duration>,
+        started_at: Instant,
+    ) {
+        if let Some(options) = options.filter(|options| !options.is_empty())
+            && self.wait_error.is_none()
+            && !self.has_waited
+        {
+            let budget = compute_spa_wait_budget(nav_budget, started_at.elapsed());
+            let met = Box::pin(self.page.wait_for_spa(options, budget)).await;
+            self.wait_error = met.err();
+            self.has_waited = true;
+        }
     }
 
     pub(crate) fn timed_out(page: Page, err: deno_core::error::AnyError) -> Self {
         Self {
             page,
             wait_error: Some(err),
+            has_waited: false,
         }
     }
 
@@ -182,14 +215,14 @@ impl Page {
             wait_opts,
             before_commit,
         } = opts;
-        let started_at = std::time::Instant::now();
+        let started_at = Instant::now();
         if before_commit.is_none() {
             binding.context.update_tab_location(&binding.tab_id, url);
         }
 
         let mut init_cfg = NavInitConfig::humanized()
             .with_tab_binding(binding.clone())
-            .with_spa_wait(wait_opts.is_some_and(|o| !o.is_empty()));
+            .with_wait(wait_opts);
         if let Some(hook) = before_commit {
             init_cfg = init_cfg.with_before_commit(hook);
         }
@@ -223,21 +256,8 @@ impl Page {
             .context
             .update_tab_location(&binding.tab_id, &outcome.page.url());
         outcome.page.drain_cross_tab_events();
-
-        // If build/drain/poll already timed out after commit, skip `wait_for_spa`
-        // and preserve the partially rendered `Page` alongside the timeout error
-        // so callers (`tab_worker`) keep it inspectable.
-        if outcome.wait_error.is_none()
-            && let Some(opts) = wait_opts.filter(|o| !o.is_empty())
-        {
-            let wait_budget =
-                crate::page_spa::compute_spa_wait_budget(nav_budget, started_at.elapsed());
-            outcome.wait_error = Box::pin(outcome.page.wait_for_spa(opts, wait_budget))
-                .await
-                .err();
-            outcome.page.drain_cross_tab_events();
-        }
-
+        outcome.wait(wait_opts, nav_budget, started_at).await;
+        outcome.page.drain_cross_tab_events();
         Ok(outcome)
     }
 
