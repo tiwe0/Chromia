@@ -102,6 +102,15 @@ pub enum WhiteSpace {
     BreakSpaces,
 }
 
+/// CSS `text-transform` property values that change letters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextTransform {
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
 /// CSS `flex-direction` property values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlexDirection {

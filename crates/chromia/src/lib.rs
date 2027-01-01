@@ -21,6 +21,7 @@ pub mod profile_store;
 pub mod protocol;
 pub mod stealth;
 pub mod tab_context;
+pub(crate) mod view;
 pub mod workers;
 
 pub mod challenge;

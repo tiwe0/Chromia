@@ -1,5 +1,6 @@
 use crate::css_parser::{ComponentValue, Token, TokenKind};
 use crate::css_values::error::ValueError;
+use crate::css_values::parse_text::{parse_text_align, parse_text_transform, parse_white_space};
 use crate::css_values::property::*;
 use crate::css_values::types::color::{self, Color};
 use crate::css_values::types::display::*;
@@ -67,6 +68,7 @@ pub fn parse_property(
         "font-style" => parse_font_style(value_trimmed)?,
         "line-height" => parse_line_height(value_trimmed)?,
         "text-align" => parse_text_align(value_trimmed)?,
+        "text-transform" => parse_text_transform(value_trimmed)?,
         "white-space" => parse_white_space(value_trimmed)?,
         "color" | "background-color" => parse_color(value_trimmed)?,
         "visibility" => parse_visibility(value_trimmed)?,
@@ -126,6 +128,18 @@ fn parse_display(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
         "contents" => Display::Contents,
         "table-row" => Display::TableRow,
         "table-cell" => Display::TableCell,
+        "table-row-group" => Display::TableRowGroup,
+        "table-header-group" => Display::TableHeaderGroup,
+        "table-footer-group" => Display::TableFooterGroup,
+        "table-column" => Display::TableColumn,
+        "table-column-group" => Display::TableColumnGroup,
+        "table-caption" => Display::TableCaption,
+        // The older flexible box, which pages now use to cut text off after
+        // some lines. Its content is laid out like that of a block.
+        "-webkit-box" => Display::Block,
+        "-webkit-inline-box" => Display::InlineBlock,
+        "-webkit-flex" => Display::Flex,
+        "-webkit-inline-flex" => Display::InlineFlex,
         _ => {
             return Err(ValueError::InvalidValue(format!(
                 "invalid display: {}",
@@ -537,44 +551,6 @@ fn parse_line_height(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueErro
     ))
 }
 
-fn parse_text_align(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
-    let ident = expect_single_ident(value)?;
-    let a = match ident.to_ascii_lowercase().as_str() {
-        "left" => TextAlign::Left,
-        "right" => TextAlign::Right,
-        "center" => TextAlign::Center,
-        "justify" => TextAlign::Justify,
-        "start" => TextAlign::Start,
-        "end" => TextAlign::End,
-        _ => {
-            return Err(ValueError::InvalidValue(format!(
-                "invalid text-align: {}",
-                ident
-            )));
-        }
-    };
-    Ok(CssValue::TextAlign(a))
-}
-
-fn parse_white_space(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
-    let ident = expect_single_ident(value)?;
-    let w = match ident.to_ascii_lowercase().as_str() {
-        "normal" => WhiteSpace::Normal,
-        "nowrap" => WhiteSpace::Nowrap,
-        "pre" => WhiteSpace::Pre,
-        "pre-wrap" => WhiteSpace::PreWrap,
-        "pre-line" => WhiteSpace::PreLine,
-        "break-spaces" => WhiteSpace::BreakSpaces,
-        _ => {
-            return Err(ValueError::InvalidValue(format!(
-                "invalid white-space: {}",
-                ident
-            )));
-        }
-    };
-    Ok(CssValue::WhiteSpace(w))
-}
-
 fn parse_color(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     // Named color or currentcolor
     if value.len() == 1 {
@@ -895,7 +871,7 @@ fn trim_whitespace<'a, 'b>(value: &'a [ComponentValue<'b>]) -> &'a [ComponentVal
     }
 }
 
-fn expect_single_ident(value: &[ComponentValue<'_>]) -> Result<String, ValueError> {
+pub(super) fn expect_single_ident(value: &[ComponentValue<'_>]) -> Result<String, ValueError> {
     if value.len() == 1
         && let Some(ident) = try_ident(&value[0])
     {

@@ -8,6 +8,7 @@ pub mod inheritance;
 pub mod initial;
 pub mod layers;
 pub mod media;
+pub(crate) mod ua;
 
 pub use cascade::{CascadeEntry, Origin, cascade_sort};
 pub use computed::ComputedStyle;

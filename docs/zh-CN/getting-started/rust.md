@@ -76,7 +76,7 @@ cargo run --release -p chromia --example getting_started -- https://example.com
 | `Page::navigate(url, profile, max_iter)` | 冷启动拟人化导航（`max_iter` 限制重定向/挑战重试次数，推荐 `5`）。 |
 | `Page::navigate_pure(...)` | 非拟人化变体，适合确定性离线测试。 |
 | `Page::from_html(html, Some(profile))` | 直接渲染本地 HTML 字符串，不发起网络请求。 |
-| `page.url()` / `page.title()` / `page.content()` / `page.text_content()` | 获取当前 URL、`document.title`、`outerHTML` 与已剔除脚本/样式的可见文本。 |
+| `page.url()` / `page.title()` / `page.content()` / `page.text_content()` | 获取当前 URL、`document.title`、`outerHTML` 与人看到的文本。 |
 | `page.text_of(selector)` / `page.has_element(selector)` | CSS 选择器文本查询（`Option<String>`）与元素存在性检查。 |
 | `page.evaluate(js)` / `page.evaluate_with_options(js, await_promise, timeout)` | 同步或等待 Promise 解析的页面 JS 执行。 |
 | `page.evaluate_json(js)` / `page.evaluate_json_with_options(...)` / `evaluate_json_in_frame(...)` | 原生 V8 C++ `v8::json::stringify` 求值并返回 `serde_json::Value`（零 JS 包装、免疫被篡改的 `window.JSON.stringify`）。 |

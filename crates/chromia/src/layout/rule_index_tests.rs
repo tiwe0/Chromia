@@ -2,7 +2,9 @@ use super::*;
 use crate::css_selectors::parse_selector_list;
 use crate::css_values::property::{CssValue, PropertyId};
 use crate::css_values::types::display::Display;
-use crate::dom::node::{Attribute, QualName};
+use crate::dom::Dom;
+use crate::dom::node::{Attribute, NodeId, QualName};
+use crate::layout::resolve::ResolveContext;
 
 fn rule(sel: &str, prop: &str, val: &str) -> CachedRule {
     CachedRule {

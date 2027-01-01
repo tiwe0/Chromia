@@ -1,9 +1,8 @@
-//! Native Rust DOM-arena visible text extraction for [`Page`].
+//! HTML of a page, and a rough version of its text.
 //!
-//! Traverses `<body>` (falling back to document root), skips `<script>`,
-//! `<style>`, `<noscript>`, `<template>`, `hidden` elements, and explicit
-//! inline `display: none` subtrees, inserts clean line breaks around block
-//! elements, and preserves `<pre>` whitespace verbatim.
+//! The rough text does not look at any style sheet, which is enough, and
+//! cheap, for the question of what kind of document the server sent
+//! ([`crate::page_verdict`]). What a person sees comes from [`crate::view`].
 
 use crate::dom::Dom;
 use crate::dom::node::{ElementData, NodeData, NodeId};
@@ -126,9 +125,9 @@ fn push_inline_text(out: &mut String, text: &str, preserve_ws: bool) {
     }
 }
 
-/// Extract clean human-visible text from `dom` (starting at `<body>` or
-/// document root), excluding non-visible subtrees (`<script>`, `<style>`,
-/// `<noscript>`, `<template>`, `hidden`, inline `display: none`).
+/// Text of `dom` (starting at `<body>` or the document root) without what is
+/// never visible (`<script>`, `<style>`, `<noscript>`, `<template>`, `hidden`,
+/// inline `display: none`), and without a look at the style sheets.
 pub(crate) fn extract_visible_text(dom: &Dom) -> String {
     let mut out = String::new();
     let mut pre_depth = 0usize;
@@ -180,16 +179,6 @@ pub(crate) fn extract_visible_text(dom: &Dom) -> String {
     }
 
     out.trim().to_string()
-}
-
-/// Read visible text directly from `page`'s Rust DOM arena (zero JS eval).
-pub(crate) fn extract_page_visible_text(page: &mut Page) -> String {
-    let op_state = page.event_loop().runtime_mut().op_state();
-    let state = op_state.borrow();
-    state
-        .try_borrow::<crate::js_runtime::state::DomState>()
-        .map(|ds| extract_visible_text(&ds.dom))
-        .unwrap_or_default()
 }
 
 /// The document element (`<html>`), or the document if it has none.

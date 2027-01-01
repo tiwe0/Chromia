@@ -137,6 +137,13 @@ like_chrome! {
         "focus lost by insertBefore",
     ];
     mutation_records on PAGE, different: [];
+    /// The text that agents read, too.
+    inner_text on PAGE, different: [
+        "hidden option",        // is left out, as nobody can choose it
+        "of an inline element", // the space before the text that follows it
+        "inside",               // the same, before what is in a slot
+    ];
+    offset_parent on PAGE, different: [];
     custom_elements on PAGE, different: [
         // The content of a template has no document of its own.
         "innerHTML, detached node moved into a template",

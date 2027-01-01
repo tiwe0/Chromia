@@ -53,6 +53,7 @@ pub enum PropertyId {
     FontStyle,
     LineHeight,
     TextAlign,
+    TextTransform,
     WhiteSpace,
     Color,
     BackgroundColor,
@@ -112,6 +113,7 @@ impl PropertyId {
             "font-style" => Self::FontStyle,
             "line-height" => Self::LineHeight,
             "text-align" => Self::TextAlign,
+            "text-transform" => Self::TextTransform,
             "white-space" => Self::WhiteSpace,
             "color" => Self::Color,
             "background-color" => Self::BackgroundColor,
@@ -172,6 +174,7 @@ pub enum CssValue {
 
     // Text
     TextAlign(TextAlign),
+    TextTransform(TextTransform),
     WhiteSpace(WhiteSpace),
 
     // Line height

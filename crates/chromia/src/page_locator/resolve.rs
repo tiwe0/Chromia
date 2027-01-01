@@ -8,9 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use deno_core::v8;
 
-use crate::dom::Dom;
-use crate::dom::node::{NodeData, NodeId};
-use crate::dom_text::{MAX_DOM_WALK_STEPS, has_hidden_or_display_none, is_skipped_tag};
+use crate::dom::node::NodeId;
 use crate::js_runtime::webidl::builder::{to_rust_string, v8_str};
 use crate::js_runtime::webidl::dom::arena_ops::with_dom;
 use crate::js_runtime::webidl::dom::wrapper::try_node_id;
@@ -397,126 +395,19 @@ pub(crate) fn scroll_element_into_view(
     }
 }
 
-fn extract_subtree_visible_text(dom: &Dom, root: NodeId) -> String {
-    let mut out = String::new();
-    let mut stack: Vec<NodeId> = vec![root];
-    let mut visited: HashSet<NodeId> = HashSet::with_capacity(32);
-    let mut steps = 0usize;
-
-    while let Some(id) = stack.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        steps += 1;
-        if steps > MAX_DOM_WALK_STEPS {
-            break;
-        }
-        let Some(node) = dom.get(id) else { continue };
-        match &node.data {
-            NodeData::Text(t) => {
-                let mut prev_ws = out.is_empty() || out.ends_with(' ');
-                for ch in t.chars() {
-                    if ch.is_whitespace() {
-                        if !prev_ws {
-                            out.push(' ');
-                            prev_ws = true;
-                        }
-                    } else {
-                        out.push(ch);
-                        prev_ws = false;
-                    }
-                }
-            }
-            NodeData::Element(el) => {
-                if id != root && (is_skipped_tag(&el.name.local) || has_hidden_or_display_none(el))
-                {
-                    continue;
-                }
-                if id == root && is_skipped_tag(&el.name.local) {
-                    continue;
-                }
-                if el.name.local.eq_ignore_ascii_case("br") {
-                    if !out.is_empty() && !out.ends_with(' ') {
-                        out.push(' ');
-                    }
-                    continue;
-                }
-                if id != root
-                    && matches!(
-                        el.name.local.to_ascii_lowercase().as_str(),
-                        "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-                    )
-                    && !out.is_empty()
-                    && !out.ends_with(' ')
-                {
-                    out.push(' ');
-                }
-                if el.name.local.eq_ignore_ascii_case("details")
-                    && !el
-                        .attrs
-                        .iter()
-                        .any(|a| a.name.local.eq_ignore_ascii_case("open"))
-                {
-                    let mut child = node.first_child;
-                    while let Some(c) = child {
-                        if let Some(cn) = dom.get(c) {
-                            if cn
-                                .as_element()
-                                .is_some_and(|e| e.name.local.eq_ignore_ascii_case("summary"))
-                            {
-                                stack.push(c);
-                                break;
-                            }
-                            child = cn.next_sibling;
-                        } else {
-                            break;
-                        }
-                    }
-                    continue;
-                }
-                let mut kids = Vec::new();
-                let mut child = node.first_child;
-                while let Some(c) = child {
-                    kids.push(c);
-                    child = dom.get(c).and_then(|n| n.next_sibling);
-                }
-                for c in kids.into_iter().rev() {
-                    stack.push(c);
-                }
-            }
-            NodeData::Document | NodeData::DocumentFragment | NodeData::ShadowRoot { .. } => {
-                let mut kids = Vec::new();
-                let mut child = node.first_child;
-                while let Some(c) = child {
-                    kids.push(c);
-                    child = dom.get(c).and_then(|n| n.next_sibling);
-                }
-                for c in kids.into_iter().rev() {
-                    stack.push(c);
-                }
-            }
-            _ => {}
-        }
-    }
-    out.trim().to_string()
-}
-
+/// Text of `el` as a person reads it, on one line.
 pub(crate) fn extract_element_visible_text(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
 ) -> String {
-    if let Some(nid) = try_node_id(scope, el.into())
-        && let Some(text) = with_dom(scope, |dom| {
-            extract_subtree_visible_text(dom, NodeId::from_raw(nid))
+    let text = try_node_id(scope, el.into())
+        .and_then(|node| crate::view::element_text(scope, node))
+        .or_else(|| {
+            let text = safe_get_prop(scope, el, "textContent")?;
+            to_rust_string(scope, text)
         })
-    {
-        return text;
-    }
-    safe_get_prop(scope, el, "textContent")
-        .and_then(|v| to_rust_string(scope, v))
-        .unwrap_or_default()
-        .trim()
-        .to_string()
+        .unwrap_or_default();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn element_matches_text(scope: &mut v8::PinScope, el: v8::Local<v8::Object>, needle: &str) -> bool {

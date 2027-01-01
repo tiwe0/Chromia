@@ -69,7 +69,9 @@ impl DeclList {
             let name = normalize_css_name(raw_name);
             let rhs = trimmed[colon + 1..].trim();
             let (val, important) = strip_important_suffix(rhs);
-            if val.is_empty() {
+            let is_outranked =
+                !important && out.decls.iter().any(|d| d.important && d.name == name);
+            if val.is_empty() || is_outranked {
                 continue;
             }
             out.upsert(name, val.to_string(), important);

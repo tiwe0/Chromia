@@ -915,10 +915,11 @@ impl Page {
         crate::dom_text::serialize_page_html(self)
     }
 
-    /// Get human-visible text content of the body (excluding `<script>`,
-    /// `<style>`, `<noscript>`, `<template>`, and hidden subtrees).
+    /// The text of the page as a person sees it: `document.body.innerText`,
+    /// with the content of shadow roots, plain spaces and at most one blank
+    /// line in a row.
     pub fn text_content(&mut self) -> String {
-        crate::dom_text::extract_page_visible_text(self)
+        crate::view::page_text(self)
     }
 
     /// Get text content of an element matching a selector.

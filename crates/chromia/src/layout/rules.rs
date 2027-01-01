@@ -55,7 +55,8 @@ pub fn is_non_rendered_tag(tag: &str) -> bool {
 macro_rules! define_layout_props {
     ($( $variant:ident => $css:literal ),* $(,)?) => {
         /// Compact index of all CSS properties that participate in Taffy layout,
-        /// `position: fixed` tracking, or `scrollWidth`/`scrollHeight` clipping.
+        /// `position: fixed` tracking, or `scrollWidth`/`scrollHeight` clipping,
+        /// and of those that decide how the text of a page reads.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         #[repr(u8)]
         pub(crate) enum LayoutProp {
@@ -146,9 +147,30 @@ define_layout_props! {
     Overflow => "overflow",
     OverflowX => "overflow-x",
     OverflowY => "overflow-y",
+    // No effect on boxes, see `LayoutProp::moves_boxes`.
+    Float => "float",
+    Visibility => "visibility",
+    WhiteSpace => "white-space",
+    TextTransform => "text-transform",
 }
 
 impl LayoutProp {
+    /// Whether the property can move or resize a box of the layout engine.
+    #[inline]
+    pub(crate) fn moves_boxes(self) -> bool {
+        !matches!(
+            self,
+            Self::Float | Self::Visibility | Self::WhiteSpace | Self::TextTransform
+        )
+    }
+
+    /// Whether the property decides how the text of a page reads, see
+    /// [`crate::view`].
+    #[inline]
+    pub(crate) fn is_read(self) -> bool {
+        matches!(self, Self::Display | Self::Position) || !self.moves_boxes()
+    }
+
     /// Shorthand-before-longhand tie-breaker within the same specificity bucket.
     #[inline]
     pub(crate) fn longhand_priority(self) -> u8 {
@@ -170,7 +192,7 @@ impl LayoutProp {
 /// Returns `true` if `name` (case-insensitive) is a CSS property that affects
 /// Taffy layout geometry, `position: fixed` tracking, or scroll clipping.
 pub fn is_layout_property(name: &str) -> bool {
-    LayoutProp::from_name(name).is_some()
+    LayoutProp::from_name(name).is_some_and(LayoutProp::moves_boxes)
 }
 
 /// Pre-parsed layout declaration payload (compiled once when indexing rules).

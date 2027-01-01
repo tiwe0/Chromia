@@ -195,12 +195,11 @@ selector loops, and **zero** leaked globals:
 - **Top-Level Spec**: `base_selector?` (when set, returns an array of card
   objects in `items`; when omitted, returns a single object at document root),
   `offset` (default `0`), `limit?`, `frame?`, and `fields`.
-- **13 `ExtractFieldKind` Variants**: `text` (default, visible text stripping
-  `<script>`/`<style>`/`<noscript>`/`<template>`/hidden), `raw_text`, `html`,
-  `outer_html`, `attr` (requires `attribute`), `attrs`, `value`, `exists`,
-  `count`, `visible`, `bounding_box`, `nested` (scoped child object), and
-  `list` (scoped child object array). Scalar kinds also accept `all: true` +
-  `limit`.
+- **13 `ExtractFieldKind` Variants**: `text` (default, what a person sees:
+  parts that the page hides stay out), `raw_text`, `html`, `outer_html`, `attr`
+  (requires `attribute`), `attrs`, `value`, `exists`, `count`, `visible`,
+  `bounding_box`, `nested` (scoped child object), and `list` (scoped child
+  object array). Scalar kinds also accept `all: true` + `limit`.
 - **Hard Safety Caps**: Upfront validation enforces `MAX_EXTRACT_DEPTH = 8`,
   `MAX_EXTRACT_FIELDS = 128`, and `MAX_EXTRACT_ITEMS = 10,000`, plus a `10 s`
   `V8ActionGuard` deadline and per-item `HandleScope` cleanup. Output returns

@@ -13,6 +13,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Pages are ready sooner**: requests that hang, polling timers and endless animations no longer hold up a navigation for 16 s, and waits end when the condition is met instead of at the next poll.
 - **Fewer round trips**: scripts and style sheets are requested while the HTML is still arriving, and a session resumes its TLS connections with the tickets that it got from a server.
 - **Faster queries**: a page that asks often for ids, classes, tags or simple selectors gets an index of its document.
+- **Cheap text**: reading `innerText`, the text of a page or of an element takes one walk over the tree with an index of the few rules that matter for text. To load and read an article of 220,000 characters takes 18 ms of CPU time instead of 110, a page with 3,000 CSS rules 18 instead of 264.
 
 ### Security
 - Pages could write to the standard output of `chromia-mcp`, and so send answers in the name of the server.
@@ -30,6 +31,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Waiting**: `wait_for` took a function that throws, or an `async` one, for true. Pages with a large head and a short body were returned without what their scripts had done.
 - **WebSockets** end when the server has answered, with its code and reason. A server that closes gets an answer.
 - **Layout** missed what scripts changed in an element that they had taken out of the page and put back at the same place.
+- **Text as a person sees it**: `innerText`, the text of pages, of extracted fields and of located elements leave out what style sheets hide, show the content of shadow trees in its place, and have the lines of Chrome. `offsetParent` follows the standard. In a `style` attribute, `!important` wins over a later declaration.
 
 ### Changed
 - `Page::url()` returns a `String`, and the address that scripts have set.

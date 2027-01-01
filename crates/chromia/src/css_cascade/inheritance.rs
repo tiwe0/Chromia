@@ -11,6 +11,7 @@ pub fn is_inherited(property: &PropertyId) -> bool {
             | PropertyId::FontStyle
             | PropertyId::LineHeight
             | PropertyId::TextAlign
+            | PropertyId::TextTransform
             | PropertyId::WhiteSpace
             | PropertyId::Visibility
             | PropertyId::Custom(_)

@@ -8,7 +8,6 @@
 
 mod dom_read;
 mod engine;
-mod text;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

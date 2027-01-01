@@ -20,7 +20,8 @@ crates/chromia/src/
 │   ├── parse_xml.rs, namespaces.rs
 │   ├── serialize.rs, serialize_xml.rs
 │   └── element.rs          # DomElement for css_selectors, :hover and popover state
-├── dom_text.rs             # Visible text of a page (skips script/style/hidden/display:none)
+├── view/                   # What a reader of the page sees: innerText, page text, offsetParent
+├── dom_text.rs             # Rough text without styles, to tell what kind of page a server sent
 └── html_parser/            # html5ever TreeSink that builds a Dom
 ```
 
@@ -86,13 +87,15 @@ Live hover transitions go through `set_hovered_element(dom, prev_chain, prev, ne
 - `DomElement` (`dom/element.rs`) bridges `Dom` to [`css_selectors::Element`](css/selectors.md), supporting both document-root matching (`ScopeMode::DocumentRoot`) and element-scoped DOM queries (`ScopeMode::Element(NodeId)` for `Element.querySelector*`, `Element.matches`, and `Element.closest`).
 - Event dispatch implements capture, target, and bubble phases with `composed` boundary crossing and shadow-host retargeting.
 
-## Native Visible Text Extraction (`dom_text.rs`)
+## Text of a page (`view/`)
 
-`Page::text_content()` extracts clean visible text directly from the Rust arena without running JavaScript in V8:
+Every text that leaves the engine is written in one place: `innerText`, `Page::text_content()`, `text` fields of `Page::extract()` and the text of located elements. It is read in one walk over the tree, without JavaScript and without a layout:
 
-- Locates `<body>` (falling back to `NodeId::DOCUMENT`) with a hard `MAX_DOM_WALK_STEPS = 500_000` guard.
-- Skips non-visible subtrees: `<script>`, `<style>`, `<noscript>`, `<template>`, `<head>`, elements with the `hidden` attribute, and elements whose inline `style` attribute sets `display: none` (with or without `!important`).
-- Inserts clean line breaks around block-level tags (`p`, `div`, `h1`–`h6`, `li`, `tr`, `section`, `article`, `table`, `form`, etc.), separates table cells (`td`/`th`), and preserves `<pre>` whitespace verbatim.
+- `view/walk.rs` visits the nodes that show up on the page. It resolves the few properties that decide how text reads (`display`, `visibility`, `position`, `float`, `white-space`, `text-transform`) from an index that holds only the rules with one of them, built when somebody first asks for text (`DocumentRules::readers`).
+- `view/lines.rs` puts the text on lines as a browser does: white space collapses, blocks start on lines of their own, table cells are separated by tabs.
+- `innerText` follows the tree that scripts see. The text for agents follows the page: shadow roots stand in for the children of their hosts, and there are no spaces at the ends of lines and no more than one blank line in a row.
+
+Chrome's answers for 218 pieces of markup are in `tests/chrome/inner_text.json`, those for `offsetParent` in `tests/chrome/offset_parent.json`. `tests/like_chrome.rs` lists the known differences.
 
 ## Zero-JS Native WebIDL Surface, Forms & `FileList`, and `iframe`s
 

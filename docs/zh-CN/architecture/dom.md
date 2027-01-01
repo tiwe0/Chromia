@@ -20,7 +20,8 @@ crates/chromia/src/
 │   ├── parse_xml.rs, namespaces.rs
 │   ├── serialize.rs, serialize_xml.rs
 │   └── element.rs          # 供 css_selectors 使用的 DomElement，:hover 与 popover 状态
-├── dom_text.rs             # 页面可见文本（跳过 script/style/hidden/display:none）
+├── view/                   # 读者看到的页面：innerText、页面文本、offsetParent
+├── dom_text.rs             # 不看样式的粗略文本，用于判断服务器返回的是哪类页面
 └── html_parser/            # 构建 Dom 的 html5ever TreeSink
 ```
 
@@ -86,13 +87,15 @@ pub struct Node {
 - `DomElement`（`dom/element.rs`）将 `Dom` 桥接到 [`css_selectors::Element`](css/selectors.md)，同时支持文档根作用域匹配（`ScopeMode::DocumentRoot`）与元素作用域查询（`ScopeMode::Element(NodeId)`，服务于 `Element.querySelector*`、`Element.matches` 与 `Element.closest`）。
 - 事件派发实现捕获、目标、冒泡三阶段，支持 `composed` 跨边界传播与 Shadow Host 目标重定向。
 
-## 原生可见文本提取（`dom_text.rs`）
+## 页面文本（`view/`）
 
-`Page::text_content()` 直接在 Rust Arena 中提取干净的可见文本，无需在 V8 中执行 JavaScript：
+引擎输出的所有文本都由同一处代码生成：`innerText`、`Page::text_content()`、`Page::extract()` 的 `text` 字段，以及定位到的元素的文本。只需遍历一次树，不执行 JavaScript，也不做布局：
 
-- 定位 `<body>`（不存在时回退至 `NodeId::DOCUMENT`），受 `MAX_DOM_WALK_STEPS = 500_000` 上限保护。
-- 跳过不可见子树：`<script>`、`<style>`、`<noscript>`、`<template>`、`<head>`、带 `hidden` 属性的元素，以及内联 `style` 显式声明 `display: none`（含或不含 `!important`）的元素。
-- 在块级标签（`p`、`div`、`h1`–`h6`、`li`、`tr`、`section`、`article`、`table`、`form` 等）周围插入清晰换行，分隔表格单元格（`td`/`th`），并原样保留 `<pre>` 空白字符。
+- `view/walk.rs` 访问页面上会显示的节点，并解析少数几个影响阅读的属性（`display`、`visibility`、`position`、`float`、`white-space`、`text-transform`）。所用索引只包含声明了这些属性的规则，在第一次读取文本时才建立（`DocumentRules::readers`）。
+- `view/lines.rs` 按浏览器的方式分行：合并空白，块级元素独占一行，表格单元格之间用制表符分隔。
+- `innerText` 遍历脚本看到的树。提供给智能体的文本遍历页面实际呈现的树：shadow root 取代宿主的子节点，行尾没有空格，连续空行最多一行。
+
+Chrome 对 218 段标记的结果保存在 `tests/chrome/inner_text.json`，`offsetParent` 的结果在 `tests/chrome/offset_parent.json`。已知差异列在 `tests/like_chrome.rs` 中。
 
 ## Zero-JS 原生 WebIDL、表单/`FileList` 与 `iframe`
 

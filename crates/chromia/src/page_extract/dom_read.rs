@@ -11,7 +11,6 @@ use deno_core::v8;
 use serde_json::{Map, Value};
 
 use super::ExtractError;
-use super::text::extract_node_visible_text;
 use crate::dom::node::NodeId;
 use crate::js_runtime::webidl::builder::v8_str;
 use crate::js_runtime::webidl::dom::arena_ops::with_dom;
@@ -488,9 +487,7 @@ pub(super) fn read_visible_text<'s>(
     el: v8::Local<'s, v8::Object>,
 ) -> Result<String, ExtractError> {
     if let Some(nid) = try_node_id(scope, el.into())
-        && let Some(text) = with_dom(scope, |dom| {
-            extract_node_visible_text(dom, NodeId::from_raw(nid))
-        })
+        && let Some(text) = crate::view::element_text(scope, nid)
     {
         return Ok(text);
     }
