@@ -27,6 +27,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 pub use dispatch::dispatch_event_on;
+pub(crate) use dispatch::fire;
 pub use target::reset_for_reuse;
 pub(crate) use target::{TargetKey, remove_listener_by_id};
 

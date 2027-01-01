@@ -121,5 +121,5 @@ Every navigation, subresource, `fetch()`, XHR, and `APIRequestContext` request f
 ## Integration Points
 
 - **Multi-tab `BrowserContext` (`tab_context/`)**: Tabs in the same instance share one `HttpClient`, `CookieJar`, `SubresourceCache`, `NetworkInterceptor`, `BandwidthMeter`, `WsCaptureRing`, and `DownloadInterceptor`.
-- **JS Runtime (`js_runtime/extensions/`)**: `fetch_ext`, `websocket_ext`, `sse_ext`, and `spa_loader` call directly into `HttpClient` and inherit the active instance's TLS fingerprint, proxy, cookies, and interception rules.
+- **JS Runtime (`js_runtime/extensions/`)**: `fetch_ext`, `spa_loader` and event streams call directly into `HttpClient` and inherit the active instance's TLS fingerprint, proxy, cookies, and interception rules. WebSockets (`websocket_ext`) only share the interception rules so far: they **connect directly, past the proxy**, and without cookies.
 - **Persistent Profiles (`profile_store/`)**: `CookieJar::{export_cookies, import_cookies}` serializes full RFC 6265 cookie state to disk alongside `localStorage` and `IndexedDB`.

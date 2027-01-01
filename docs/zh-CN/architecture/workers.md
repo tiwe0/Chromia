@@ -37,7 +37,7 @@ Worker 能力由 `crates/chromia/src/` 下多个高内聚模块协同提供：
    - 两个方向各有一条 `tokio` 通道。两侧都休眠到消息到达，因此空闲的 Worker 不消耗 CPU；空闲两秒后它会归还垃圾占用的内存。
    - 关闭通道即结束 Worker：`terminate()`，以及启动它的页面、iframe 或 Worker 结束时，也会终止永不返回的脚本。与 Chrome 一致，`self.close()` 会让调用它的脚本先执行完。
    - 序列化直接委托原生 Rust `webidl::clone_encoding::{serialize_wire_envelope, deserialize_wire_envelope}`，无任何 JS 桥接钩子。
-   - 父侧消息泵在空闲 `250 ms` 宽限期后自动 unref，并带暖复用 `generation` 守卫，确保孤儿 Worker 既不卡住 `run_until_idle`，也不会跨越 `Page::reset_for_reuse` 泄漏。
+   - 每条消息都以独立任务送达页面（`js_runtime/deliveries.rs`，见 [event-loop.md](event-loop.md#来自外部的消息js_runtimedeliveriesrs)）。加载中的页面最多为 Worker 等待 250 ms。
 
 ### V8 158.1.0 安全销毁
 

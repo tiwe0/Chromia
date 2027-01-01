@@ -1,13 +1,18 @@
-//! What pages hear of the end of their WebSockets. The server is written by
-//! hand, because it has to do what a library would not.
+//! What pages and servers hear of each other through WebSockets, and how that
+//! ends. The server is written by hand, because it has to do what a library would
+//! not.
+
+mod common;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use chromia::Page;
 use chromia::stealth::presets::chrome_160_macos;
+use chromia::{Page, WaitForOptions};
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 /// A server for one connection. It sends `first` at once, and `last` 200 ms after
@@ -22,6 +27,35 @@ fn serve(first: &'static [u8], last: &'static [u8]) -> (String, Receiver<Vec<u8>
 }
 
 fn talk(mut stream: TcpStream, first: &[u8], last: &[u8], closed: &Sender<Vec<u8>>) {
+    let mut from_page = greet(&mut stream);
+    stream.write_all(first).unwrap();
+    closed.send(read_close(&mut from_page)).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    // The page may have hung up already.
+    let _ = stream.write_all(last);
+}
+
+/// A server for one connection on which it says something every 20 ms. Returns the
+/// same as [`serve`].
+fn chatter() -> (String, Receiver<Vec<u8>>) {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("ws://{}", server.local_addr().unwrap());
+    let (sender, receiver) = channel();
+    std::thread::spawn(move || {
+        let mut stream = server.accept().unwrap().0;
+        let mut from_page = greet(&mut stream);
+        std::thread::spawn(move || {
+            while stream.write_all(b"\x81\x03hey").is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        sender.send(read_close(&mut from_page))
+    });
+    (address, receiver)
+}
+
+/// Accept the connection that a page asks for.
+fn greet(stream: &mut TcpStream) -> BufReader<TcpStream> {
     let mut from_page = BufReader::new(stream.try_clone().unwrap());
     let lines = (&mut from_page).lines().map_while(Result::ok);
     let request: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
@@ -37,9 +71,12 @@ fn talk(mut stream: TcpStream, first: &[u8], last: &[u8], closed: &Sender<Vec<u8
         key.unwrap()
     )
     .unwrap();
-    stream.write_all(first).unwrap();
+    from_page
+}
 
-    // The only frame of the page: its type, its length, a mask and the content.
+/// The content of the only frame that the page sends.
+fn read_close(from_page: &mut BufReader<TcpStream>) -> Vec<u8> {
+    // Its type, its length, and a mask.
     let mut head = [0; 6];
     from_page.read_exact(&mut head).unwrap();
     assert_eq!(head[0], 0x88, "the page closes the connection");
@@ -48,20 +85,20 @@ fn talk(mut stream: TcpStream, first: &[u8], last: &[u8], closed: &Sender<Vec<u8
     for (byte, mask) in content.iter_mut().zip(head[2..].iter().cycle()) {
         *byte ^= mask;
     }
-    closed.send(content).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
-    // The page may have hung up already.
-    let _ = stream.write_all(last);
+    content
 }
 
 /// Everything that a page hears from a socket with which it does `what`,
-/// separated by commas.
+/// separated by commas. All events come from the browser itself.
 async fn events(address: &str, what: &str) -> String {
     let mut page = Page::from_html("", Some(chrome_160_macos())).await.unwrap();
     let script = format!(
         "new Promise((done) => {{
             const heard = [];
             const socket = new WebSocket('{address}');
+            for (const type of ['open', 'message', 'error', 'close']) {{
+                socket.addEventListener(type, ({{ isTrusted }}) => isTrusted || heard.push('untrusted'));
+            }}
             socket.onopen = () => heard.push('open');
             socket.onmessage = ({{ data }}) => heard.push(data);
             socket.onerror = () => heard.push('error');
@@ -116,4 +153,85 @@ async fn a_server_that_closes_gets_an_answer() {
     let (address, closed) = serve(b"\x81\x04last\x88\x05\x0f\xa5bye", b"");
     assert_eq!(events(&address, "").await, "0,open,last,4005 'bye' true,3");
     assert_eq!(closed.recv().unwrap(), b"\x0f\xa5bye");
+}
+
+/// A server that never stops talking does not keep a page loading, a listener that
+/// takes too long does not keep the next messages back, and the connection ends
+/// together with the page.
+#[tokio::test]
+async fn messages_come_as_long_as_the_page_is_there() {
+    let (address, closed) = chatter();
+    let content = format!(
+        "<script>
+            let heard = 0;
+            const socket = new WebSocket('{address}');
+            const listen = () => {{
+                heard++;
+                if (window.isSlow) for (;;);
+            }};
+            socket.addEventListener('message', listen);
+        </script>"
+    );
+    let server = common::serve(move |_| content.clone());
+    let started = Instant::now();
+    let page = Page::navigate(&server, chrome_160_macos(), 1).await;
+    assert!(started.elapsed() < Duration::from_secs(3));
+    let mut page = page.unwrap();
+
+    let limit = Duration::from_millis(300);
+    let never = "window.isSlow = true; new Promise(() => {})";
+    let ended = page.evaluate_with_options(never, true, limit).await;
+    assert!(ended.is_err());
+    page.evaluate("window.isSlow = false; heard = 0").unwrap();
+    let more = "new Promise((done) => socket.addEventListener('message', () => {
+        if (heard > 20) done('more');
+    }))";
+    let more = page.evaluate_with_options(more, true, Duration::from_secs(5));
+    assert_eq!(more.await.unwrap(), "more");
+
+    drop(page);
+    let code = tokio::task::spawn_blocking(move || closed.recv_timeout(Duration::from_secs(5)));
+    assert_eq!(code.await.unwrap().unwrap(), 1001_u16.to_be_bytes());
+}
+
+/// A page stands still until its host wants something from it. What a server sends
+/// meanwhile must not fill the memory.
+#[tokio::test]
+async fn a_server_waits_for_a_page_that_stands_still() {
+    const MESSAGES: usize = 64;
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("ws://{}", server.local_addr().unwrap());
+    let sent = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&sent);
+    std::thread::spawn(move || {
+        let mut stream = server.accept().unwrap().0;
+        let mut from_page = greet(&mut stream);
+        for _ in 0..MESSAGES {
+            stream.write_all(b"\x82\x7f\0\0\0\0\0\x10\0\0").unwrap();
+            stream.write_all(&vec![0; 1 << 20]).unwrap();
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+        // Until the page is gone.
+        let _ = from_page.read(&mut [0]);
+    });
+
+    let mut page = Page::from_html("", Some(chrome_160_macos())).await.unwrap();
+    let listen = format!(
+        "window.heard = 0;
+         const socket = new WebSocket('{address}');
+         socket.onmessage = () => {{ heard++; }};
+         new Promise((done) => {{ socket.onopen = () => done(); }})"
+    );
+    let listen = page.evaluate_with_options(&listen, true, Duration::from_secs(5));
+    listen.await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let sent = sent.load(Ordering::Relaxed);
+    assert!((8..40).contains(&sent), "{sent}");
+
+    let wait = WaitForOptions {
+        function: Some(format!("heard === {MESSAGES}")),
+        timeout_ms: Some(10_000),
+        ..Default::default()
+    };
+    assert!(page.wait_for(&wait).await.unwrap().matched);
 }

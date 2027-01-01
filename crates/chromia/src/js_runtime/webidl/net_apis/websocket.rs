@@ -1,7 +1,7 @@
 //! Native V8 implementation of WHATWG WebSockets §9.3 `WebSocket`
 //! (`[Exposed=(Window,Worker)]`, inherits `EventTarget`).
 //!
-//! Async connect/recv/close I/O lives in `websocket_io.rs`.
+//! What comes of the connection lives in `websocket_io.rs`.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -11,11 +11,11 @@ use base64::Engine as _;
 use deno_core::v8;
 
 use super::shared::{
-    MAX_FRAME_BYTES, PRIV_OP_WS_SEND, copy_buffer_source_bytes, current_generation,
-    fire_close_event, fire_simple_event, get_event_handler, get_net_op, schedule_macrotask,
-    set_event_handler, url_origin_string,
+    MAX_FRAME_BYTES, PRIV_OP_WS_SEND, copy_buffer_source_bytes, fire_close_event,
+    fire_simple_event, get_event_handler, get_net_op, schedule_macrotask, set_event_handler,
+    url_origin_string,
 };
-use super::websocket_io::{send_close, start_ws_connect};
+use super::websocket_io::{connect, send_close};
 use crate::js_runtime::extensions::websocket_ext::NO_CODE;
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{
@@ -44,7 +44,6 @@ pub(super) struct WebSocketState {
     pub protocol: String,
     pub binary_type: String,
     pub ws_id: i32,
-    pub generation: u64,
 }
 
 fn is_valid_subprotocol_token(s: &str) -> bool {
@@ -246,7 +245,6 @@ fn ws_ctor<'s>(
     };
 
     let origin = url_origin_string(&ws_url);
-    let generation = current_generation(scope);
     let this = args.this();
     let state = Rc::new(RefCell::new(WebSocketState {
         url: ws_url.clone(),
@@ -257,10 +255,9 @@ fn ws_ctor<'s>(
         protocol: String::new(),
         binary_type: "blob".to_string(),
         ws_id: -1,
-        generation,
     }));
     WebIdlStore::wrap(scope, this, InterfaceId::WebSocket, state);
-    start_ws_connect(scope, this, &ws_url);
+    connect(scope, this, &ws_url);
 }
 
 fn ws_send<'s>(
@@ -360,9 +357,6 @@ fn ws_never_opened_cb<'s>(
     else {
         return;
     };
-    if rc.borrow().generation != current_generation(scope) {
-        return;
-    }
     rc.borrow_mut().ready_state = WS_CLOSED;
     fire_simple_event(scope, ws_obj, "error");
     fire_close_event(scope, ws_obj, false, 1006, "");
@@ -421,7 +415,7 @@ fn ws_close<'s>(
         (std::mem::replace(&mut st.ready_state, WS_CLOSING), st.ws_id)
     };
     if was == WS_OPEN {
-        send_close(scope, ws_id, code, &reason, true);
+        send_close(scope, ws_id, code, &reason);
         return;
     }
     if let Some(cb) = v8::Function::builder(ws_never_opened_cb)

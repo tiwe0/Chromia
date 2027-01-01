@@ -12,11 +12,10 @@ use crate::js_runtime::extensions::input_ext::input_extension;
 use crate::js_runtime::extensions::layout_ext::layout_extension;
 use crate::js_runtime::extensions::nav_ext::{NavSignal, nav_extension};
 use crate::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
-use crate::js_runtime::extensions::sse_ext::{SseState, sse_extension};
 use crate::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
 use crate::js_runtime::extensions::timer_ext::timer_extension;
 use crate::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
-use crate::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_extension};
+use crate::js_runtime::extensions::websocket_ext::websocket_extension;
 use crate::js_runtime::extensions::worker_ext::worker_extension;
 use crate::js_runtime::heap;
 use crate::js_runtime::snapshot::startup_snapshot;
@@ -181,7 +180,6 @@ pub(crate) fn extensions() -> Vec<deno_core::Extension> {
         layout_extension::init(),
         websocket_extension::init(),
         webgl_extension::init(),
-        sse_extension::init(),
         input_extension::init(),
         worker_extension::init(),
         audio_extension::init(),
@@ -304,9 +302,7 @@ pub fn create_runtime_with_signals(
     runtime.op_state().borrow_mut().put(stealth_state);
     runtime.op_state().borrow_mut().put(fetch_state);
     runtime.op_state().borrow_mut().put(CanvasState::new());
-    runtime.op_state().borrow_mut().put(WebSocketState::new());
     runtime.op_state().borrow_mut().put(WebGLState::new());
-    runtime.op_state().borrow_mut().put(SseState::new());
     runtime
         .op_state()
         .borrow_mut()
@@ -451,9 +447,7 @@ pub(crate) fn worker_runtime(
     // worker code that calls `performance.now()` or similar panics
     // inside gotham_state with "required type ... is not present".
     runtime.op_state().borrow_mut().put(PerfState::default());
-    runtime.op_state().borrow_mut().put(WebSocketState::new());
     runtime.op_state().borrow_mut().put(WebGLState::new());
-    runtime.op_state().borrow_mut().put(SseState::new());
     runtime.op_state().borrow_mut().put(NavSignal::new());
     runtime
         .op_state()

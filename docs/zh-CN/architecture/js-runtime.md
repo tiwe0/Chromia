@@ -18,10 +18,11 @@ crates/chromia/src/js_runtime/
 ├── state.rs              # DomState（DOM arena 句柄、base_url、存储与 IndexedDB 快照）
 ├── internal_state.rs     # 存于 OpState 中的纯 Rust InternalPageState（零 window.* 挂载）
 ├── module_loader.rs      # 基于 net::HttpClient 的 ES 模块加载器
+├── deliveries.rs         # Worker、WebSocket 与事件流的消息，每条都是独立任务
 ├── native_fns.rs         # 子 realm 创建与原生运行时辅助函数
 ├── utils.rs              # 通用 V8 值转换工具
-├── extensions/           # deno_core #[op2] 扩展（17 个按领域拆分的 op 模块）
-│   ├── dom_ext.rs, nav_ext.rs, fetch_ext/, sse_ext.rs, websocket_ext.rs
+├── extensions/           # deno_core #[op2] 扩展（16 个按领域拆分的 op 模块）
+│   ├── dom_ext.rs, nav_ext.rs, fetch_ext/, websocket_ext.rs
 │   ├── timer_ext.rs, perf_ext.rs, console_ext.rs, crypto_ext.rs, audio_ext.rs
 │   ├── canvas_ext.rs, webgl_ext.rs, layout_ext.rs, input_ext.rs, stealth_ext.rs
 │   └── worker_ext.rs     # 线程隔离 Web Workers 与进程级 BlobRegistry

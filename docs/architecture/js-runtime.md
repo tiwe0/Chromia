@@ -18,10 +18,11 @@ crates/chromia/src/js_runtime/
 ├── state.rs              # DomState (DOM arena handle, base_url, storage, IndexedDB snapshots)
 ├── internal_state.rs     # Pure-Rust InternalPageState in OpState (zero window.* baggage)
 ├── module_loader.rs      # ES module loader backed by net::HttpClient
+├── deliveries.rs         # Messages of workers, sockets and event streams, each in a task of its own
 ├── native_fns.rs         # Child realm creation + native runtime helpers
 ├── utils.rs              # Shared V8 conversion utilities
-├── extensions/           # deno_core #[op2] extensions (17 focused op modules)
-│   ├── dom_ext.rs, nav_ext.rs, fetch_ext/, sse_ext.rs, websocket_ext.rs
+├── extensions/           # deno_core #[op2] extensions (16 focused op modules)
+│   ├── dom_ext.rs, nav_ext.rs, fetch_ext/, websocket_ext.rs
 │   ├── timer_ext.rs, perf_ext.rs, console_ext.rs, crypto_ext.rs, audio_ext.rs
 │   ├── canvas_ext.rs, webgl_ext.rs, layout_ext.rs, input_ext.rs, stealth_ext.rs
 │   └── worker_ext.rs     # Thread-isolated Web Workers + process-wide BlobRegistry

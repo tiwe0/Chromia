@@ -4,10 +4,8 @@ use crate::js_runtime::extensions::fetch_ext::FetchState;
 use crate::js_runtime::extensions::input_ext::BehaviorRngState;
 use crate::js_runtime::extensions::nav_ext::NavSignal;
 use crate::js_runtime::extensions::perf_ext::PerfState;
-use crate::js_runtime::extensions::sse_ext::SseState;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::extensions::webgl_ext::WebGLState;
-use crate::js_runtime::extensions::websocket_ext::WebSocketState;
 use crate::js_runtime::extensions::worker_ext::WorkerOwnership;
 use crate::js_runtime::internal_state::InternalPageState;
 use crate::js_runtime::runtime::extensions;
@@ -103,9 +101,7 @@ pub fn get_snapshot() -> &'static [u8] {
             op_state.put(StealthState::new_with_flags(None, false, true));
             op_state.put(FetchState::new(None));
             op_state.put(CanvasState::new());
-            op_state.put(WebSocketState::new());
             op_state.put(WebGLState::new());
-            op_state.put(SseState::new());
             op_state.put(WorkerOwnership::default());
         }
 

@@ -13,9 +13,8 @@
 //! - Child iframe realms & 100-graph cyclic GC reclamation (`WebIdlStore::live_count`).
 
 use chromia::js_runtime::extensions::fetch_ext::{FetchState, fetch_extension, set_fetch_client};
-use chromia::js_runtime::extensions::sse_ext::{SseState, sse_extension};
 use chromia::js_runtime::extensions::timer_ext::timer_extension;
-use chromia::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_extension};
+use chromia::js_runtime::extensions::websocket_ext::websocket_extension;
 use chromia::js_runtime::extensions::worker_ext::worker_extension;
 use chromia::js_runtime::internal_state::InternalPageState;
 use chromia::js_runtime::native_fns::create_child_realm;
@@ -43,7 +42,6 @@ fn fresh_net_runtime(is_worker: bool) -> JsRuntime {
             timer_extension::init(),
             fetch_extension::init(),
             websocket_extension::init(),
-            sse_extension::init(),
             worker_extension::init(),
         ],
         ..Default::default()
@@ -54,8 +52,6 @@ fn fresh_net_runtime(is_worker: bool) -> JsRuntime {
         let op_state = rt.op_state();
         let mut st = op_state.borrow_mut();
         st.put(FetchState::new(Some(client)));
-        st.put(WebSocketState::new());
-        st.put(SseState::new());
         st.put(InternalPageState::default());
     }
     {

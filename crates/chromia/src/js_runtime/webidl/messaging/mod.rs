@@ -96,7 +96,7 @@ fn deliver_now(scope: &mut v8::PinScope, port: v8::Local<v8::Object>, data: v8::
     let Some(ev_obj) = me_ctor.new_instance(scope, &[ev_type.into(), init.into()]) else {
         return;
     };
-    let _ = events::dispatch_event_on(scope, port, ev_obj);
+    events::fire(scope, port, ev_obj);
 }
 
 fn deliver_port_message_cb<'s>(

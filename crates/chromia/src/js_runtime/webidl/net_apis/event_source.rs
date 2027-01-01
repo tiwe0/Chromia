@@ -1,23 +1,23 @@
 //! Native V8 implementation of WHATWG HTML §9.2 `EventSource` (Server-Sent
 //! Events, `[Exposed=(Window,Worker)]`, inherits `EventTarget`).
 //!
-//! Backed directly by existing Rust `sse_ext` ops (`op_sse_connect`,
-//! `op_sse_recv`, `op_sse_close`), with grace-window unref so idle unclosed
-//! SSE streams never pin `run_until_idle`, and full teardown on `close()` and
-//! `reset_for_reuse()`.
+//! Its events reach the page through [`deliver`], which a loading page waits for
+//! only for a moment, and end with the page.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use deno_core::v8;
+use tokio::sync::Notify;
 
+use super::event_stream::{self, StreamEvent};
 use super::shared::{
-    IDLE_UNREF_GRACE_MS, MAX_FRAME_BYTES, NetApisRegistry, PRIV_OP_SSE_CLOSE, PRIV_OP_SSE_CONNECT,
-    PRIV_OP_SSE_RECV, current_generation, done_waiting, fire_message_event, fire_simple_event,
-    get_event_handler, get_net_op, set_event_handler, url_origin_string, wait_at_most,
+    MAX_FRAME_BYTES, fire_message_event, fire_simple_event, get_event_handler, set_event_handler,
+    url_origin_string,
 };
+use crate::js_runtime::deliveries::deliver;
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, get_prop, require_construct_call, throw_dom_exception, throw_type_error,
+    InterfaceBuilder, require_construct_call, throw_dom_exception, throw_type_error,
     to_rust_string, try_get_opt_bool, v8_str,
 };
 use crate::js_runtime::webidl::navigation::resolve_url;
@@ -36,289 +36,78 @@ struct EventSourceState {
     origin: String,
     with_credentials: bool,
     ready_state: u16,
-    sse_id: i32,
-    generation: u64,
+    /// Wakes what reads the stream as soon as the page closes it.
+    closed: Rc<Notify>,
 }
 
-fn close_sse_id(scope: &mut v8::PinScope, sse_id: i32) {
-    if sse_id < 0 {
-        return;
-    }
-    if let Some(reg_rc) = WebIdlStore::try_clone_module_rc::<NetApisRegistry>(scope) {
-        reg_rc.borrow_mut().active_sse_ids.remove(&sse_id);
-    }
-    if let Some(close_fn) = get_net_op(scope, PRIV_OP_SSE_CLOSE) {
-        let global = scope.get_current_context().global(scope);
-        let id_v = v8::Integer::new(scope, sse_id);
-        v8::tc_scope!(let tc, scope);
-        let _ = close_fn.call(tc, global.into(), &[id_v.into()]);
-    }
+enum News {
+    Opened,
+    Event(StreamEvent),
+    Failed,
+    /// Nothing comes any more.
+    Ended,
 }
 
-fn schedule_sse_recv(scope: &mut v8::PinScope, es_obj: v8::Local<v8::Object>, sse_id: i32) {
-    let Some(recv_fn) = get_net_op(scope, PRIV_OP_SSE_RECV) else {
-        return;
-    };
-    let global = scope.get_current_context().global(scope);
-    let id_v = v8::Integer::new(scope, sse_id);
-    let Some(raw_p) = recv_fn.call(scope, global.into(), &[id_v.into()]) else {
-        return;
-    };
-    let Ok(promise) = v8::Local::<v8::Promise>::try_from(raw_p) else {
-        return;
-    };
-    let grace_state = wait_at_most(scope, raw_p, IDLE_UNREF_GRACE_MS);
-    let cb_data = v8::Array::new_with_elements(scope, &[es_obj.into(), grace_state.into()]);
-    let Some(on_ok) = v8::Function::builder(sse_recv_ok_cb)
-        .length(1)
-        .data(cb_data.into())
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    else {
-        return;
-    };
-    let Some(on_err) = v8::Function::builder(sse_recv_err_cb)
-        .length(1)
-        .data(cb_data.into())
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    else {
-        return;
-    };
-    let _ = promise.then2(scope, on_ok, on_err);
-}
-
-fn sse_connect_ok_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
+/// Read the stream at `url` for `source`, until it ends, is `closed`, or the page
+/// is over.
+fn connect(
+    scope: &mut v8::PinScope,
+    source: v8::Local<v8::Object>,
+    url: String,
+    closed: Rc<Notify>,
 ) {
-    let Ok(cb_data) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    if let Some(gs) = cb_data
-        .get_index(scope, 1)
-        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-    {
-        done_waiting(scope, gs);
-    }
-    let Some(es_obj) = cb_data
-        .get_index(scope, 0)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        return;
-    };
-    let Some(rc) =
-        WebIdlStore::clone_rc::<EventSourceState>(scope, es_obj.into(), InterfaceId::EventSource)
-    else {
-        return;
-    };
-
-    let Ok(res_obj) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        return;
-    };
-    let ok = get_prop(scope, res_obj, "ok").is_some_and(|v| v.boolean_value(scope));
-    let id = get_prop(scope, res_obj, "id")
-        .and_then(|v| v.int32_value(scope))
-        .unwrap_or(-1);
-
-    let (stale, was_closed) = {
-        let st = rc.borrow();
-        (
-            st.generation != current_generation(scope),
-            st.ready_state == ES_CLOSED,
-        )
-    };
-    if stale || was_closed {
-        if ok && id >= 0 {
-            close_sse_id(scope, id);
-        }
-        return;
-    }
-
-    if ok && id >= 0 {
-        {
-            let mut st = rc.borrow_mut();
-            st.sse_id = id;
-            st.ready_state = ES_OPEN;
-        }
-        if let Some(reg_rc) = WebIdlStore::try_clone_module_rc::<NetApisRegistry>(scope) {
-            reg_rc.borrow_mut().active_sse_ids.insert(id);
-        }
-        fire_simple_event(scope, es_obj, "open");
-        let still_open = rc.borrow().ready_state == ES_OPEN;
-        if still_open {
-            schedule_sse_recv(scope, es_obj, id);
-        }
-    } else {
-        rc.borrow_mut().ready_state = ES_CLOSED;
-        fire_simple_event(scope, es_obj, "error");
-    }
+    let source = v8::Global::new(scope, source);
+    deliver(
+        scope,
+        async move |page| {
+            page.give(News::Opened).await;
+            let events = tokio::select! {
+                events = event_stream::read(&url) => events,
+                () = closed.notified() => return,
+            };
+            match events {
+                Some(events) => {
+                    for event in events {
+                        page.give(News::Event(event)).await;
+                    }
+                }
+                None => page.give(News::Failed).await,
+            }
+            page.give(News::Ended).await;
+        },
+        move |scope, news| {
+            let source = v8::Local::new(scope, &source);
+            hear(scope, source, news);
+        },
+    );
 }
 
-fn sse_connect_err_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(cb_data) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    if let Some(gs) = cb_data
-        .get_index(scope, 1)
-        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-    {
-        done_waiting(scope, gs);
-    }
-    let Some(es_obj) = cb_data
-        .get_index(scope, 0)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        return;
-    };
+fn hear(scope: &mut v8::PinScope, source: v8::Local<v8::Object>, news: News) {
     let Some(rc) =
-        WebIdlStore::clone_rc::<EventSourceState>(scope, es_obj.into(), InterfaceId::EventSource)
+        WebIdlStore::clone_rc::<EventSourceState>(scope, source.into(), InterfaceId::EventSource)
     else {
         return;
     };
-    let should_fire = {
-        let mut st = rc.borrow_mut();
-        if st.generation != current_generation(scope) || st.ready_state == ES_CLOSED {
-            false
-        } else {
-            st.ready_state = ES_CLOSED;
-            true
+    if rc.borrow().ready_state == ES_CLOSED {
+        return;
+    }
+    match news {
+        News::Opened => {
+            rc.borrow_mut().ready_state = ES_OPEN;
+            fire_simple_event(scope, source, "open");
         }
-    };
-    if should_fire {
-        fire_simple_event(scope, es_obj, "error");
-    }
-}
-
-fn sse_recv_ok_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(cb_data) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    if let Some(gs) = cb_data
-        .get_index(scope, 1)
-        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-    {
-        done_waiting(scope, gs);
-    }
-    let Some(es_obj) = cb_data
-        .get_index(scope, 0)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        return;
-    };
-    let Some(rc) =
-        WebIdlStore::clone_rc::<EventSourceState>(scope, es_obj.into(), InterfaceId::EventSource)
-    else {
-        return;
-    };
-    let (sse_id, origin, active) = {
-        let st = rc.borrow();
-        (
-            st.sse_id,
-            st.origin.clone(),
-            st.generation == current_generation(scope) && st.ready_state == ES_OPEN,
-        )
-    };
-    if !active {
-        return;
-    }
-
-    let Ok(ev_obj) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-        return;
-    };
-    let status = get_prop(scope, ev_obj, "status")
-        .and_then(|v| v.to_string(scope))
-        .map(|s| s.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-
-    if status == "closed" {
-        {
-            let mut st = rc.borrow_mut();
-            st.ready_state = ES_CLOSED;
-            st.sse_id = -1;
+        News::Event(event) => {
+            if event.data.len() <= MAX_FRAME_BYTES
+                && let Some(data) = v8_str(scope, &event.data)
+            {
+                let origin = rc.borrow().origin.clone();
+                let (name, last_id) = (&event.name, &event.last_id);
+                fire_message_event(scope, source, name, data.into(), &origin, last_id);
+            }
         }
-        close_sse_id(scope, sse_id);
-        return;
+        News::Failed => fire_simple_event(scope, source, "error"),
+        News::Ended => rc.borrow_mut().ready_state = ES_CLOSED,
     }
-
-    if status == "error" {
-        fire_simple_event(scope, es_obj, "error");
-    } else {
-        let event_name = get_prop(scope, ev_obj, "event")
-            .and_then(|v| v.to_string(scope))
-            .map(|s| s.to_rust_string_lossy(scope))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "message".to_string());
-        let data_str = get_prop(scope, ev_obj, "data")
-            .and_then(|v| v.to_string(scope))
-            .map(|s| s.to_rust_string_lossy(scope))
-            .unwrap_or_default();
-        let last_id = get_prop(scope, ev_obj, "id")
-            .and_then(|v| v.to_string(scope))
-            .map(|s| s.to_rust_string_lossy(scope))
-            .unwrap_or_default();
-        if data_str.len() <= MAX_FRAME_BYTES
-            && let Some(dv) = v8_str(scope, &data_str)
-        {
-            fire_message_event(scope, es_obj, &event_name, dv.into(), &origin, &last_id);
-        }
-    }
-
-    let still_open = {
-        let st = rc.borrow();
-        st.generation == current_generation(scope) && st.ready_state == ES_OPEN && st.sse_id >= 0
-    };
-    if still_open {
-        schedule_sse_recv(scope, es_obj, sse_id);
-    }
-}
-
-fn sse_recv_err_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(cb_data) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    if let Some(gs) = cb_data
-        .get_index(scope, 1)
-        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-    {
-        done_waiting(scope, gs);
-    }
-    let Some(es_obj) = cb_data
-        .get_index(scope, 0)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        return;
-    };
-    let Some(rc) =
-        WebIdlStore::clone_rc::<EventSourceState>(scope, es_obj.into(), InterfaceId::EventSource)
-    else {
-        return;
-    };
-    let sse_id = {
-        let mut st = rc.borrow_mut();
-        if st.generation != current_generation(scope) || st.ready_state == ES_CLOSED {
-            return;
-        }
-        st.ready_state = ES_CLOSED;
-        let id = st.sse_id;
-        st.sse_id = -1;
-        id
-    };
-    close_sse_id(scope, sse_id);
-    fire_simple_event(scope, es_obj, "error");
 }
 
 fn es_ctor<'s>(
@@ -364,47 +153,17 @@ fn es_ctor<'s>(
         );
         return;
     };
-    let origin = url_origin_string(&resolved_url);
-    let generation = current_generation(scope);
     let this = args.this();
-
+    let closed = Rc::new(Notify::new());
     let state = Rc::new(RefCell::new(EventSourceState {
+        origin: url_origin_string(&resolved_url),
         url: resolved_url.clone(),
-        origin,
         with_credentials,
         ready_state: ES_CONNECTING,
-        sse_id: -1,
-        generation,
+        closed: Rc::clone(&closed),
     }));
     WebIdlStore::wrap(scope, this, InterfaceId::EventSource, state);
-
-    // Kick off SSE connection asynchronously via captured op_sse_connect.
-    if let Some(conn_fn) = get_net_op(scope, PRIV_OP_SSE_CONNECT)
-        && let Some(url_v) = v8_str(scope, &resolved_url)
-    {
-        let global = scope.get_current_context().global(scope);
-        v8::tc_scope!(let tc, scope);
-        if let Some(raw_p) = conn_fn.call(tc, global.into(), &[url_v.into()])
-            && let Ok(promise) = v8::Local::<v8::Promise>::try_from(raw_p)
-        {
-            let grace_state = wait_at_most(tc, raw_p, IDLE_UNREF_GRACE_MS);
-            let cb_data = v8::Array::new_with_elements(tc, &[this.into(), grace_state.into()]);
-            if let (Some(on_ok), Some(on_err)) = (
-                v8::Function::builder(sse_connect_ok_cb)
-                    .length(1)
-                    .data(cb_data.into())
-                    .constructor_behavior(v8::ConstructorBehavior::Throw)
-                    .build(tc),
-                v8::Function::builder(sse_connect_err_cb)
-                    .length(1)
-                    .data(cb_data.into())
-                    .constructor_behavior(v8::ConstructorBehavior::Throw)
-                    .build(tc),
-            ) {
-                let _ = promise.then2(tc, on_ok, on_err);
-            }
-        }
-    }
+    connect(scope, this, resolved_url, closed);
 }
 
 fn es_get_url<'s>(
@@ -505,29 +264,14 @@ fn es_close<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Some(rc) = WebIdlStore::clone_rc::<EventSourceState>(
+    if let Some(rc) = WebIdlStore::clone_rc::<EventSourceState>(
         scope,
         args.this().into(),
         InterfaceId::EventSource,
-    ) else {
-        return;
-    };
-    let sse_id = {
-        let mut st = rc.borrow_mut();
-        st.ready_state = ES_CLOSED;
-        let id = st.sse_id;
-        st.sse_id = -1;
-        id
-    };
-    close_sse_id(scope, sse_id);
-}
-
-pub(super) fn reset_for_reuse(scope: &mut v8::PinScope) {
-    let ids: Vec<i32> = WebIdlStore::try_clone_module_rc::<NetApisRegistry>(scope)
-        .map(|rc| rc.borrow_mut().active_sse_ids.drain().collect())
-        .unwrap_or_default();
-    for id in ids {
-        close_sse_id(scope, id);
+    ) {
+        let mut state = rc.borrow_mut();
+        state.ready_state = ES_CLOSED;
+        state.closed.notify_one();
     }
 }
 

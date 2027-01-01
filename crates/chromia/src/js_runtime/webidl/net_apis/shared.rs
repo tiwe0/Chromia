@@ -10,7 +10,7 @@
 //!   realms from the entered context.
 //! - Every `get_private` call filters out `undefined`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use base64::Engine as _;
 use deno_core::v8;
@@ -32,23 +32,13 @@ pub(super) const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// Hard cap for incoming/outgoing WebSocket frames & SSE events (16 MiB).
 pub(super) const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
-/// Grace window (ms) before idle `op_ws_recv` / `op_sse_recv` / connect ops
-/// are unref'ed so live tests settle while idle background connections never
-/// pin `run_until_idle`.
-pub(super) const IDLE_UNREF_GRACE_MS: i32 = 250;
-
 // Captured `Deno.core` private-slot keys on `globalThis`.
 pub(super) const PRIV_OP_FETCH: &str = "__bo_net_op_fetch__";
 pub(super) const PRIV_OP_XHR_SYNC: &str = "__bo_net_op_xhr_sync__";
 pub(super) const PRIV_OP_BLOB_FETCH: &str = "__bo_net_op_blob_fetch__";
 pub(super) const PRIV_OP_COOKIE_GET: &str = "__bo_net_op_cookie_get__";
-pub(super) const PRIV_OP_WS_CONNECT: &str = "__bo_net_op_ws_connect__";
 pub(super) const PRIV_OP_WS_SEND: &str = "__bo_net_op_ws_send__";
-pub(super) const PRIV_OP_WS_RECV: &str = "__bo_net_op_ws_recv__";
 pub(super) const PRIV_OP_WS_CLOSE: &str = "__bo_net_op_ws_close__";
-pub(super) const PRIV_OP_SSE_CONNECT: &str = "__bo_net_op_sse_connect__";
-pub(super) const PRIV_OP_SSE_RECV: &str = "__bo_net_op_sse_recv__";
-pub(super) const PRIV_OP_SSE_CLOSE: &str = "__bo_net_op_sse_close__";
 pub(super) const PRIV_UNREF_OP: &str = "__bo_net_unref_op__";
 
 const CAPTURED_OPS: &[(&str, &str)] = &[
@@ -56,13 +46,8 @@ const CAPTURED_OPS: &[(&str, &str)] = &[
     ("op_net_xhr_sync", PRIV_OP_XHR_SYNC),
     ("op_blob_fetch_bytes", PRIV_OP_BLOB_FETCH),
     ("op_cookie_get", PRIV_OP_COOKIE_GET),
-    ("op_ws_connect", PRIV_OP_WS_CONNECT),
     ("op_ws_send", PRIV_OP_WS_SEND),
-    ("op_ws_recv", PRIV_OP_WS_RECV),
     ("op_ws_close", PRIV_OP_WS_CLOSE),
-    ("op_sse_connect", PRIV_OP_SSE_CONNECT),
-    ("op_sse_recv", PRIV_OP_SSE_RECV),
-    ("op_sse_close", PRIV_OP_SSE_CLOSE),
 ];
 
 /// Entry for a live `BroadcastChannel` held via non-owning `v8::Weak` (zero
@@ -73,13 +58,11 @@ pub(super) struct BroadcastPeerEntry {
     pub weak: v8::Weak<v8::Object>,
 }
 
-/// Per-isolate registry for Wave 6 network APIs (pure-POD IDs/generation plus
-/// non-owning `v8::Weak` BroadcastChannel peer handles).
+/// Per-isolate registry for Wave 6 network APIs (generation plus non-owning
+/// `v8::Weak` BroadcastChannel peer handles).
 pub(super) struct NetApisRegistry {
     pub generation: u64,
     pub is_worker: bool,
-    pub active_ws_ids: HashSet<i32>,
-    pub active_sse_ids: HashSet<i32>,
     pub next_bc_id: u64,
     pub bc_peers: HashMap<u64, BroadcastPeerEntry>,
 }
@@ -89,8 +72,6 @@ impl NetApisRegistry {
         Self {
             generation: 0,
             is_worker,
-            active_ws_ids: HashSet::new(),
-            active_sse_ids: HashSet::new(),
             next_bc_id: 1,
             bc_peers: HashMap::new(),
         }
@@ -153,19 +134,8 @@ pub(super) fn schedule_bg_timeout(
     let _ = crate::js_runtime::webidl::timers::schedule_bg_timeout(scope, cb, delay_ms);
 }
 
-/// The page waits for the op of `promise`, but for no more than `limit_ms`. The
-/// box is for [`done_waiting`].
-pub(super) fn wait_at_most<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    promise: v8::Local<'s, v8::Value>,
-    limit_ms: i32,
-) -> v8::Local<'s, v8::Array> {
-    let waiting = v8::Array::new_with_elements(scope, &[promise]);
-    limit_wait(scope, waiting, limit_ms);
-    waiting
-}
-
-/// The same for the promise that is in the box `waiting` after `limit_ms`.
+/// The page waits for the op whose promise is in the box `waiting`, but for no
+/// more than `limit_ms`.
 fn limit_wait(scope: &mut v8::PinScope, waiting: v8::Local<v8::Array>, limit_ms: i32) {
     fn end<'s>(
         scope: &mut v8::PinScope<'s, '_>,
@@ -255,7 +225,7 @@ pub(super) fn fire_simple_event(
     event_type: &str,
 ) {
     if let Some(ev) = events::new_event(scope, event_type, false, false) {
-        let _ = events::dispatch_event_on(scope, target, ev);
+        events::fire(scope, target, ev);
     }
 }
 
@@ -289,7 +259,7 @@ pub(super) fn fire_progress_event(
     }
     v8::tc_scope!(let tc, scope);
     if let Some(ev_obj) = ctor.new_instance(tc, &[et.into(), init.into()]) {
-        let _ = events::dispatch_event_on(tc, target, ev_obj);
+        events::fire(tc, target, ev_obj);
     }
 }
 
@@ -321,7 +291,7 @@ pub(super) fn fire_message_event(
     }
     v8::tc_scope!(let tc, scope);
     if let Some(ev_obj) = ctor.new_instance(tc, &[et.into(), init.into()]) {
-        let _ = events::dispatch_event_on(tc, target, ev_obj);
+        events::fire(tc, target, ev_obj);
     }
 }
 
@@ -353,7 +323,7 @@ pub(super) fn fire_close_event(
     }
     v8::tc_scope!(let tc, scope);
     if let Some(ev_obj) = ctor.new_instance(tc, &[et.into(), init.into()]) {
-        let _ = events::dispatch_event_on(tc, target, ev_obj);
+        events::fire(tc, target, ev_obj);
     }
 }
 

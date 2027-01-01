@@ -121,5 +121,5 @@ crates/chromia/src/net/
 ## 模块集成点
 
 - **多标签 `BrowserContext`（`tab_context/`）**：同一实例内的所有标签页共享一个 `HttpClient`、`CookieJar`、`SubresourceCache`、`NetworkInterceptor`、`BandwidthMeter`、`WsCaptureRing` 与 `DownloadInterceptor`。
-- **JS 运行时（`js_runtime/extensions/`）**：`fetch_ext`、`websocket_ext`、`sse_ext` 与 `spa_loader` 直接调用 `HttpClient`，自动继承实例的 TLS 指纹、代理、Cookie 与拦截规则。
+- **JS 运行时（`js_runtime/extensions/`）**：`fetch_ext`、`spa_loader` 与事件流直接调用 `HttpClient`，自动继承实例的 TLS 指纹、代理、Cookie 与拦截规则。WebSocket（`websocket_ext`）目前只共用拦截规则：它**绕过代理直接连接**，也不带 Cookie。
 - **持久化配置（`profile_store/`）**：`CookieJar::{export_cookies, import_cookies}` 与 `localStorage`、`IndexedDB` 一同原子化落盘。

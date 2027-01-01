@@ -1,6 +1,5 @@
 //! Parent-side Worker/SharedWorker IPC ops (`spawn`, `post`, `terminate`),
-//! async `ErrorEvent` dispatch, and event-driven `op_worker_await_message`
-//! pump with 250ms idle grace-unref and warm-reuse generation guards.
+//! async `ErrorEvent` dispatch, and the messages that come from a worker.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,11 +7,9 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::parent_workers::{PRIV_SW_BRIDGE, SharedWorkerState, WorkerState};
-use super::{
-    CORE_UNREF_OP_PROMISE, OP_WORKER_AWAIT_MSG, OP_WORKER_POST, OP_WORKER_SPAWN,
-    OP_WORKER_TERMINATE, current_pump_generation, deserialize_wire_json,
-    is_current_pump_generation,
-};
+use super::{OP_WORKER_POST, OP_WORKER_SPAWN, OP_WORKER_TERMINATE, deserialize_wire_json};
+use crate::js_runtime::deliveries::deliver;
+use crate::js_runtime::extensions::worker_ext;
 use crate::js_runtime::webidl::builder::{get_private, get_prop, v8_str};
 use crate::js_runtime::webidl::events;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -190,187 +187,60 @@ fn fire_worker_error_cb<'s>(
         .or_else(|| events::new_event(scope, "error", false, false));
     if let Some(ev_obj) = ev {
         v8::tc_scope!(let tc, scope);
-        let _ = events::dispatch_event_on(tc, target, ev_obj);
+        events::fire(tc, target, ev_obj);
     }
 }
 
-fn worker_unref_timer_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
+/// Dispatch what the worker of `worker_obj` posts.
+pub(super) fn listen(scope: &mut v8::PinScope, worker_obj: v8::Local<v8::Object>, is_shared: bool) {
+    let id = read_worker_id(scope, worker_obj, is_shared);
+    let Some(mut worker) = worker_ext::messages_of(id as u32) else {
         return;
     };
-    let settled = arr
-        .get_index(scope, 0)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|o| get_prop(scope, o, "done"))
-        .map(|v| v.boolean_value(scope))
-        .unwrap_or(true);
-    let keep_refed = crate::js_runtime::internal_state::keep_long_timers_refed(scope);
-    if settled || keep_refed {
-        return;
-    }
-    if let (Some(unref_fn), Some(p)) = (
-        WebIdlStore::get_captured_fn(scope, CORE_UNREF_OP_PROMISE),
-        arr.get_index(scope, 1),
-    ) {
-        let recv: v8::Local<v8::Value> = v8::undefined(scope).into();
-        v8::tc_scope!(let tc, scope);
-        let _ = unref_fn.call(tc, recv, &[p]);
-    }
+    let worker_obj = v8::Global::new(scope, worker_obj);
+    deliver(
+        scope,
+        async move |page| {
+            while let Some(message) = worker.next().await {
+                page.give(message).await;
+            }
+        },
+        move |scope, message: String| {
+            let worker_obj = v8::Local::new(scope, &worker_obj);
+            // Nothing comes after `terminate()`.
+            if read_worker_id(scope, worker_obj, is_shared) > 0 {
+                receive(scope, worker_obj, is_shared, &message);
+            }
+        },
+    );
 }
 
-fn worker_await_then_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    if let Some(flag) = arr
-        .get_index(scope, 0)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        && let Some(k) = v8_str(scope, "done")
-    {
-        let t = v8::Boolean::new(scope, true);
-        let _ = flag.set(scope, k.into(), t.into());
-    }
-    let gen_stale = arr
-        .get_index(scope, 3)
-        .and_then(|v| v.number_value(scope))
-        .is_none_or(|g| !is_current_pump_generation(scope, g));
-    if gen_stale {
-        return;
-    }
-    let Some(worker_obj) = arr
-        .get_index(scope, 1)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        return;
-    };
-    let is_shared = arr
-        .get_index(scope, 2)
-        .is_some_and(|v| v.boolean_value(scope));
-
-    let raw = args.get(0);
-    if !raw.is_string() {
-        return;
-    }
-    let raw_str = raw.to_rust_string_lossy(scope);
-    if raw_str.is_empty() || read_worker_id(scope, worker_obj, is_shared) <= 0 {
-        return;
-    }
-
-    if let Some(data) = deserialize_wire_json(scope, &raw_str) {
-        if is_shared {
-            if let Some(bridge_port) = get_private(scope, worker_obj, PRIV_SW_BRIDGE)
-                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                && let Some(post_fn) = get_prop(scope, bridge_port, "postMessage")
-                    .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-            {
-                v8::tc_scope!(let tc, scope);
-                let _ = post_fn.call(tc, bridge_port.into(), &[data]);
-            }
-        } else if let Some(me_ctor) = WebIdlStore::get_constructor(scope, InterfaceId::MessageEvent)
-            && let Some(ev_type) = v8_str(scope, "message")
-        {
-            let init = v8::Object::new(scope);
-            if let Some(k) = v8_str(scope, "data") {
-                let _ = init.set(scope, k.into(), data);
-            }
-            v8::tc_scope!(let tc, scope);
-            if let Some(ev) = me_ctor.new_instance(tc, &[ev_type.into(), init.into()]) {
-                let _ = events::dispatch_event_on(tc, worker_obj, ev);
-            }
-        }
-    }
-
-    start_parent_pump(scope, worker_obj, is_shared);
-}
-
-fn worker_await_catch_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    if let Ok(flag) = v8::Local::<v8::Object>::try_from(args.data())
-        && let Some(k) = v8_str(scope, "done")
-    {
-        let t = v8::Boolean::new(scope, true);
-        let _ = flag.set(scope, k.into(), t.into());
-    }
-}
-
-pub(super) fn start_parent_pump(
+fn receive(
     scope: &mut v8::PinScope,
     worker_obj: v8::Local<v8::Object>,
     is_shared: bool,
+    message: &str,
 ) {
-    let wid = read_worker_id(scope, worker_obj, is_shared);
-    if wid <= 0 {
-        return;
-    }
-    let Some(await_op) = WebIdlStore::get_captured_fn(scope, OP_WORKER_AWAIT_MSG) else {
+    let Some(data) = deserialize_wire_json(scope, message) else {
         return;
     };
-    let recv: v8::Local<v8::Value> = v8::undefined(scope).into();
-    let wid_v = v8::Integer::new(scope, wid);
-    let p_val = {
-        v8::tc_scope!(let tc, scope);
-        await_op.call(tc, recv, &[wid_v.into()])
-    };
-    let Some(promise) = p_val.and_then(|v| v8::Local::<v8::Promise>::try_from(v).ok()) else {
-        return;
-    };
-
-    let flag = v8::Object::new(scope);
-    if let Some(k) = v8_str(scope, "done") {
-        let f = v8::Boolean::new(scope, false);
-        let _ = flag.set(scope, k.into(), f.into());
-    }
-
-    let keep_refed = crate::js_runtime::internal_state::keep_long_timers_refed(scope);
-    if !keep_refed && WebIdlStore::get_captured_fn(scope, CORE_UNREF_OP_PROMISE).is_some() {
-        let timer_data = v8::Array::new_with_elements(scope, &[flag.into(), promise.into()]);
-        if let Some(cb) = v8::Function::builder(worker_unref_timer_cb)
-            .length(0)
-            .data(timer_data.into())
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope)
-            && !crate::js_runtime::webidl::timers::schedule_bg_timeout(scope, cb, 250)
-            && let Some(unref_fn) = WebIdlStore::get_captured_fn(scope, CORE_UNREF_OP_PROMISE)
+    if is_shared {
+        if let Some(bridge_port) = get_private(scope, worker_obj, PRIV_SW_BRIDGE)
+            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+            && let Some(post_fn) = get_prop(scope, bridge_port, "postMessage")
+                .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
         {
-            v8::tc_scope!(let tc, scope);
-            let _ = unref_fn.call(tc, recv, &[promise.into()]);
+            let _ = post_fn.call(scope, bridge_port.into(), &[data]);
         }
-    }
-
-    let shared_v = v8::Boolean::new(scope, is_shared);
-    let gen_v = v8::Number::new(scope, current_pump_generation(scope) as f64);
-    let then_data = v8::Array::new_with_elements(
-        scope,
-        &[
-            flag.into(),
-            worker_obj.into(),
-            shared_v.into(),
-            gen_v.into(),
-        ],
-    );
-    if let (Some(on_ok), Some(on_err)) = (
-        v8::Function::builder(worker_await_then_cb)
-            .length(1)
-            .data(then_data.into())
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-        v8::Function::builder(worker_await_catch_cb)
-            .length(1)
-            .data(flag.into())
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope),
-    ) {
-        let _ = promise.then2(scope, on_ok, on_err);
+    } else if let Some(me_ctor) = WebIdlStore::get_constructor(scope, InterfaceId::MessageEvent)
+        && let Some(ev_type) = v8_str(scope, "message")
+    {
+        let init = v8::Object::new(scope);
+        if let Some(k) = v8_str(scope, "data") {
+            let _ = init.set(scope, k.into(), data);
+        }
+        if let Some(ev) = me_ctor.new_instance(scope, &[ev_type.into(), init.into()]) {
+            events::fire(scope, worker_obj, ev);
+        }
     }
 }

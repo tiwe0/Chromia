@@ -44,7 +44,8 @@ Tokio 运行时
 只要没有会带来内容的工作在进行，`run_until_idle` 就立即返回：
 
 - **定时器计 2 秒**。从一串互相启动的定时器中的第一个算起，2 秒内到期的定时器、动画帧或空闲回调才让页面保持忙碌。因此分步出现的内容会等到，永远轮询或绘制的循环不会。`setInterval` 的后续周期从不计入。等待挑战的页面例外（`InternalPageState.keep_long_timers_refed`）。
-- **请求计 5 秒**（`fetch_ext::LONG_POLL_EXEMPT_AGE`），因为服务器会让部分请求一直挂起到有消息为止。事件流完全不计，WebSocket 只计最初的 250 ms。
+- **请求计 5 秒**（`fetch_ext::LONG_POLL_EXEMPT_AGE`），因为服务器会让部分请求一直挂起到有消息为止。
+- **Worker、WebSocket 与事件流计 250 ms**，从启动时算起，无论它们发送多少消息。
 - **上限为 8 秒**，适用于始终安静不下来的页面。
 
 没有计入的工作仍会继续，只要还有别的操作在等待页面。
@@ -57,7 +58,15 @@ Tokio 运行时
 - **`window.postMessage` 与 `MessagePort` / `MessageChannel`**（`webidl/messaging/`、`window_env/`）— 跨任务与跨 realm 异步投递结构化克隆的 `MessageEvent`。
 - **W3C MSE（`MediaSource` / `SourceBuffer` / `SourceBufferList`）**（`webidl/media_rtc/`）— 按严格 FIFO 宏任务顺序触发可信 `sourceopen`、`sourceended`、`sourceclose`、`addsourcebuffer`、`removesourcebuffer`、`updatestart` → `update` → `updateend` 与 `abort` 事件，并配合 `generation` / `op_seq` 守卫抑制过期事件。
 
-`Page::reset_for_reuse` 会清空时钟与队列（`timers::reset_for_reuse`），旧文档的任何回调都不会在新文档中执行。
+`Page::reset_for_reuse` 会清空时钟与队列（`timers::reset_for_reuse`），并结束旧文档的 Worker 与连接。旧文档中尚未完成的 Promise（例如 `fetch()` 的）仍可能在新文档中得到结果。
+
+### 来自外部的消息（`js_runtime/deliveries.rs`）
+
+Worker、WebSocket 与事件流发来的消息各以独立任务送达页面，而不是靠一串 Promise：
+
+- **消息之间互不依赖**。某个监听器因运行过久被终止，不会让之后的消息失声。
+- **消息属于某个窗口**。页面跳转或 iframe 离开时，它的 Worker 会停止，它的服务器会得知页面已离开（关闭码 1001），与 Chrome 一致。
+- **静止的页面不会被淹没**。每个发送方最多有 32 条消息正在送往脚本，其后最多等待 16 MB 的 WebSocket 数据，再多就由服务器等待。
 
 ---
 

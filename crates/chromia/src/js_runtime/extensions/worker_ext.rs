@@ -216,7 +216,7 @@ pub fn op_worker_sync_fetch(#[string] url: String) -> String {
 struct WorkerSlot {
     /// The worker ends when this is dropped.
     to_worker: UnboundedSender<String>,
-    /// `None` while [`op_worker_await_message`] waits for a message.
+    /// `None` as soon as somebody has asked for the [`Messages`].
     from_worker: Option<UnboundedReceiver<String>>,
     scripts: Arc<Scripts>,
 }
@@ -413,24 +413,32 @@ pub(crate) fn end_own_workers(state: &mut OpState) {
     state.put(WorkerOwnership::default());
 }
 
-/// Wait for the next message of a worker. The result is empty once the worker
-/// has ended and all of its messages have been received.
-#[op2(async(lazy), fast)]
-#[string]
-pub async fn op_worker_await_message(#[smi] worker_id: i32) -> String {
-    let id = worker_id as u32;
-    let slot_of = |id| worker_registry().get_mut(&id)?.from_worker.take();
-    let Some(mut from_worker) = slot_of(id) else {
-        return String::new();
-    };
-    let message = from_worker.recv().await;
-    let mut registry = worker_registry();
-    if message.is_none() {
-        registry.remove(&id);
-    } else if let Some(slot) = registry.get_mut(&id) {
-        slot.from_worker = Some(from_worker);
+/// What a worker posts. It ends when nobody is interested in that any more.
+pub(crate) struct Messages {
+    worker_id: u32,
+    from_worker: UnboundedReceiver<String>,
+}
+
+impl Messages {
+    /// `None` once the worker has ended and all of its messages have been received.
+    pub(crate) async fn next(&mut self) -> Option<String> {
+        self.from_worker.recv().await
     }
-    message.unwrap_or_default()
+}
+
+impl Drop for Messages {
+    fn drop(&mut self) {
+        terminate_worker_inner(self.worker_id);
+    }
+}
+
+/// What the worker `worker_id` posts, for the first who asks.
+pub(crate) fn messages_of(worker_id: u32) -> Option<Messages> {
+    let from_worker = worker_registry().get_mut(&worker_id)?.from_worker.take()?;
+    Some(Messages {
+        worker_id,
+        from_worker,
+    })
 }
 
 // ============================================================================
@@ -474,7 +482,6 @@ deno_core::extension!(
         op_worker_sync_fetch,
         op_worker_spawn,
         op_worker_post_to_worker,
-        op_worker_await_message,
         op_worker_terminate,
         op_worker_self_post,
         op_worker_self_url,

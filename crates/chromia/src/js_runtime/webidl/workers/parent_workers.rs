@@ -11,8 +11,8 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::parent_pump::{
-    call_post_op, call_terminate_op, clear_worker_id, enqueue_error_event, read_worker_id,
-    spawn_worker_thread, start_parent_pump,
+    call_post_op, call_terminate_op, clear_worker_id, enqueue_error_event, listen, read_worker_id,
+    spawn_worker_thread,
 };
 use super::{
     get_handler_slot, resolve_worker_script, serialize_wire_json, set_handler_slot,
@@ -155,7 +155,7 @@ fn worker_ctor<'s>(
         return;
     }
     state.borrow_mut().id = wid;
-    start_parent_pump(scope, this, false);
+    listen(scope, this, false);
 }
 
 fn worker_post_message<'s>(
@@ -406,7 +406,7 @@ fn shared_worker_ctor<'s>(
         let _ = bridge_port.set(scope, k.into(), on_msg.into());
     }
 
-    start_parent_pump(scope, this, true);
+    listen(scope, this, true);
 }
 
 fn sw_get_port<'s>(

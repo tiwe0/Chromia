@@ -3,6 +3,7 @@
 //! MIT/Apache-2.0 licensed. Part of the chromia project.
 
 mod busy;
+pub(crate) mod deliveries;
 pub mod extensions;
 pub(crate) mod heap;
 pub mod internal_state;

@@ -153,6 +153,8 @@ impl Worker {
         run(scope)
     }
 
+    /// Run the script of a classic worker, and the microtasks that it leaves: no
+    /// message may come before those.
     fn run_script(&mut self, script: &str) {
         let error = self.with_scope(|scope| {
             v8::tc_scope!(let scope, scope);
@@ -166,6 +168,7 @@ impl Worker {
         if let Some(error) = error {
             self.note_error(&error);
         }
+        self.with_scope(|scope| scope.perform_microtask_checkpoint());
     }
 
     /// Load what the module imports, and run it. Returns the messages that have

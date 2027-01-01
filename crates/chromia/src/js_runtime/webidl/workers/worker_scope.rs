@@ -365,7 +365,7 @@ pub(super) fn receive(scope: &mut v8::PinScope, message: &str) {
     }
     v8::tc_scope!(let tc, scope);
     if let Some(ev) = me_ctor.new_instance(tc, &[ev_type.into(), init.into()]) {
-        let _ = events::dispatch_event_on(tc, global, ev);
+        events::fire(tc, global, ev);
     }
 }
 
@@ -567,6 +567,6 @@ pub(super) fn dispatch_shared_worker_connect(scope: &mut v8::PinScope) {
     }
     v8::tc_scope!(let tc, scope);
     if let Some(ev) = me_ctor.new_instance(tc, &[ev_type.into(), init.into()]) {
-        let _ = events::dispatch_event_on(tc, global, ev);
+        events::fire(tc, global, ev);
     }
 }

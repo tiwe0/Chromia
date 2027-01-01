@@ -22,6 +22,7 @@ mod window_chrome;
 mod window_props;
 mod window_proxy;
 
+use crate::js_runtime::deliveries;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, define_on_global, delete_private, get_private, get_prop,
@@ -113,7 +114,9 @@ pub(super) fn read_profile_f64(
 }
 
 /// Take note that `scope` is in the window of a frame that has left the page.
+/// Its workers and connections end.
 pub(crate) fn close(scope: &mut v8::PinScope) {
+    deliveries::end_those_of(scope);
     let window = scope.get_current_context().global(scope);
     let closed = v8::Boolean::new(scope, true);
     set_private(scope, window, PRIV_WIN_CLOSED, closed.into());

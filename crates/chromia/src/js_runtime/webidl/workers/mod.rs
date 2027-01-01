@@ -11,10 +11,8 @@
 //! - Wire serialization delegates directly to
 //!   `clone_encoding::{serialize_wire_envelope, deserialize_wire_envelope}` —
 //!   zero JS `_chromia.serializeForWire` or `__bo_wire_*` bridge hooks.
-//! - Zero ref'ed timers at `install()` time; worker message pumps start only
-//!   when a real worker thread executes `install_worker_realm()` or a parent
-//!   spawns a `Worker`/`SharedWorker` (with 250ms idle grace-unref and
-//!   warm-reuse generation guards).
+//! - Zero ref'ed timers at `install()` time. What a worker posts reaches its
+//!   creator through `js_runtime::deliveries`.
 
 mod parent_pump;
 mod parent_workers;
@@ -33,42 +31,16 @@ use crate::js_runtime::webidl::clone_encoding::{
     deserialize_wire_envelope, serialize_wire_envelope,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::window_env::is_worker_realm;
 use deno_core::v8;
 
 pub(super) const OP_BLOB_FETCH_TEXT: &str = "__chromia_op_blob_fetch_text__";
 pub(super) const OP_WORKER_SYNC_FETCH: &str = "__chromia_op_worker_sync_fetch__";
 pub(super) const OP_WORKER_SPAWN: &str = "__chromia_op_worker_spawn__";
-pub(super) const OP_WORKER_AWAIT_MSG: &str = "__chromia_op_worker_await_msg__";
 pub(super) const OP_WORKER_POST: &str = "__chromia_op_worker_post__";
 pub(super) const OP_WORKER_TERMINATE: &str = "__chromia_op_worker_terminate__";
 pub(super) const OP_WORKER_SELF_POST: &str = "__chromia_op_worker_self_post__";
 pub(super) const OP_WORKER_SELF_URL: &str = "__chromia_op_worker_self_url__";
-pub(super) const CORE_UNREF_OP_PROMISE: &str = "__chromia_core_unref_op_promise__";
-
-/// Pure-POD per-isolate state tracking warm-reuse generation (so stale in-flight
-/// `op_worker_await_message` continuations drop silently after page reuse) and
-/// whether this isolate is a Worker realm.
-#[derive(Default)]
-pub(super) struct WorkerPumpState {
-    pub(super) generation: u64,
-    pub(super) is_worker: bool,
-}
-
-fn is_worker_realm(scope: &v8::PinScope) -> bool {
-    WebIdlStore::try_clone_module_rc::<WorkerPumpState>(scope)
-        .map(|rc| rc.borrow().is_worker)
-        .unwrap_or_else(|| WebIdlStore::is_registered(scope, InterfaceId::WorkerGlobalScope))
-}
-
-pub(super) fn current_pump_generation(scope: &v8::PinScope) -> u64 {
-    WebIdlStore::try_clone_module_rc::<WorkerPumpState>(scope)
-        .map(|rc| rc.borrow().generation)
-        .unwrap_or(0)
-}
-
-pub(super) fn is_current_pump_generation(scope: &v8::PinScope, captured: f64) -> bool {
-    (current_pump_generation(scope) as f64) == captured
-}
 
 // ---------------------------------------------------------------------------
 // Shared event-handler slot, URL resolution, script fetch, & wire helpers
@@ -284,10 +256,8 @@ fn capture_worker_ops(scope: &mut v8::PinScope, is_worker: bool) {
     WebIdlStore::capture_deno_op(scope, OP_BLOB_FETCH_TEXT, "op_blob_fetch_text");
     WebIdlStore::capture_deno_op(scope, OP_WORKER_SYNC_FETCH, "op_worker_sync_fetch");
     WebIdlStore::capture_deno_op(scope, OP_WORKER_SPAWN, "op_worker_spawn");
-    WebIdlStore::capture_deno_op(scope, OP_WORKER_AWAIT_MSG, "op_worker_await_message");
     WebIdlStore::capture_deno_op(scope, OP_WORKER_POST, "op_worker_post_to_worker");
     WebIdlStore::capture_deno_op(scope, OP_WORKER_TERMINATE, "op_worker_terminate");
-    WebIdlStore::capture_deno_core_fn(scope, CORE_UNREF_OP_PROMISE, "unrefOpPromise");
     if is_worker {
         WebIdlStore::capture_deno_op(scope, OP_WORKER_SELF_POST, "op_worker_self_post");
         WebIdlStore::capture_deno_op(scope, OP_WORKER_SELF_URL, "op_worker_self_url");
@@ -308,9 +278,6 @@ pub fn get_or_create_service_worker_container<'s>(
 
 /// Install Wave 9 Slice D Worker & ServiceWorker interfaces into the current realm.
 pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
-    if let Some(rc) = WebIdlStore::clone_module_rc(scope, WorkerPumpState::default) {
-        rc.borrow_mut().is_worker = is_worker;
-    }
     capture_worker_ops(scope, is_worker);
     parent_workers::install(scope, is_worker);
     service_worker::install(scope, is_worker);
@@ -362,13 +329,9 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     }
 }
 
-/// Reset transient per-document Wave 9 Slice D state on warm page reuse:
-/// advance pump generation and drop the cached `ServiceWorkerContainer`
-/// singleton (preventing cross-navigation handler/`ready` Promise leaks).
+/// Reset transient per-document Wave 9 Slice D state on warm page reuse: drop
+/// the cached `ServiceWorkerContainer` singleton (preventing cross-navigation
+/// handler/`ready` Promise leaks).
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
-    if let Some(rc) = WebIdlStore::try_clone_module_rc::<WorkerPumpState>(scope) {
-        let mut st = rc.borrow_mut();
-        st.generation = st.generation.wrapping_add(1);
-    }
     service_worker::clear_service_worker_container(scope);
 }

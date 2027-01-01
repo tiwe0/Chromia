@@ -51,6 +51,8 @@ async fn loops_do_not_keep_a_page_loading() {
         "(function look() { setTimeout(look, 0); })()",
         "(function rest() { requestIdleCallback(rest); })()",
         "setInterval(() => {}, 20)",
+        "new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 20)'])))
+            .onmessage = () => {}",
         "(function late() { setTimeout(late, 1500); })()",
     ] {
         let took = time_to_load(script).await;

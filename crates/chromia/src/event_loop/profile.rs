@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use super::IdleReason;
 use crate::js_runtime::BrowserJsRuntime;
+use crate::js_runtime::deliveries;
 use crate::js_runtime::webidl::timers;
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -50,14 +51,15 @@ thread_local! {
         std::cell::RefCell::new(OpNameMap::new());
 }
 
-/// Capture how many ops, timers and resources are pending. Cheap-ish: walks 3-4 small Vecs and clones the activity
+/// Capture how many ops (with the workers and connections, which are none), timers
+/// and resources are pending. Cheap-ish: walks 3-4 small Vecs and clones the activity
 /// snapshot. Only called when profiling is enabled.
 pub(super) fn capture_pending(runtime: &mut BrowserJsRuntime) -> (u32, u32, u32) {
     use deno_core::stats::{RuntimeActivity, RuntimeActivityStatsFilter};
     let factory = runtime.inner().runtime_activity_stats_factory();
     let stats = factory.capture(&RuntimeActivityStatsFilter::all());
     let snap = stats.dump();
-    let mut ops = 0u32;
+    let mut ops = deliveries::under_way(&runtime.inner().op_state().borrow()) as u32;
     let timers = runtime.with_scope(timers::pending) as u32;
     let mut resources = 0u32;
     OP_NAME_TOTALS.with(|m| {

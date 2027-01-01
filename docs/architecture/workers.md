@@ -37,7 +37,7 @@ When page JavaScript calls `new Worker(url, opts)` or `new SharedWorker(url, opt
    - Messages cross the thread boundary via one `tokio` channel in each direction. Both sides sleep until a message arrives, so a worker that has nothing to do costs no CPU time, and after two seconds without work it gives back the memory of its garbage.
    - Closing the channel ends the worker: `terminate()` and the end of the page, frame or worker that started it also end a script that would never return. `self.close()` lets the script that calls it finish, as in Chrome.
    - Wire serialization delegates directly to native Rust `webidl::clone_encoding::{serialize_wire_envelope, deserialize_wire_envelope}` (zero JS bridge hooks).
-   - Idle parent pumps unref after a `250 ms` grace window and carry warm-reuse generation guards so orphan workers never pin `run_until_idle` or leak across `Page::reset_for_reuse`.
+   - Each message reaches the page in a task of its own (`js_runtime/deliveries.rs`, see [event-loop.md](event-loop.md#messages-from-outside-js_runtimedeliveriesrs)). A page that loads waits 250 ms at most for its workers.
 
 ### V8 158.1.0 Safe Isolate Disposal
 

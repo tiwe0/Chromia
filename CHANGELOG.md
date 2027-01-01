@@ -10,20 +10,22 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Less work for each page**: every WebIDL interface is created only when a script first reads it, style sheets are parsed when something asks for a style, a document is parsed and classified once, and a DOM node takes 80 bytes instead of 216. V8 uses compressed pointers on macOS and Linux x64, so the heaps of a process share 4 GB there (default limit of a page: 2 GB).
 - **Compiled scripts are kept**: pages of a session start from the code that V8 compiled for an earlier one. All sessions share it once three of them have brought the script.
 - **Idle pages give back memory** after two seconds and take no CPU time. Workers sleep until a message arrives, all timers of a page wait in one clock, and one thread watches the deadlines of all pages.
-- **Pages are ready sooner**: requests that hang, polling timers and endless animations no longer hold up a navigation for 16 s, and waits end when the condition is met instead of at the next poll.
+- **Pages are ready sooner**: requests that hang, polling timers, endless animations and sockets with a lot to say no longer hold up a navigation for 16 s, and waits end when the condition is met instead of at the next poll.
+- **Messages**: an exchange with a worker takes 0.04 ms instead of 14, and a page hears 20,000 messages of a WebSocket in 0.15 s instead of 0.5.
 - **Long lists**: `tr:nth-child(even)` in a table of 10,000 rows takes 4 ms instead of 680, and emptying a list of 100,000 items 12 ms instead of 760.
 - **Cheap text**: reading `innerText`, the text of a page or of an element takes one walk over the tree with an index of the few rules that matter for text. To load and read an article of 220,000 characters takes 18 ms of CPU time instead of 110, a page with 3,000 CSS rules 18 instead of 264.
 
 ### Security
 - Pages could write to the standard output of `chromia-mcp`, and so send answers in the name of the server.
 - The sanitizer of the preview let scripts and event handlers through that were hidden in end tags and comments.
+- `EventSource` connected past the proxy of its session, and with the headers and the TLS handshake of another browser.
 - The V8 snapshot cache trusted any file with the right name in the shared directory for temporary files, and could be one of an older version.
 - One style sheet with endless nesting, or with a cascade layer whose name has very many parts, ended the whole process. CSS nests up to 100 levels now, and what is deeper is left out.
 - The cache of style sheets told a page from the time a sheet took whether another session had loaded it. All sessions share a sheet once three of them have brought it. The limit of 16 MB holds for the memory that sheets take, and no longer for the length of their text.
 - A selector with many parts kept a core busy for ever, and neither a timeout nor the end of the session stopped it. Matching takes linear time now.
 
 ### Fixed
-- **One page no longer ends or blocks the others**: scripts that never end or that use up their memory are stopped wherever they run, and so are workers whose page is gone. Pages with 100,000 nested elements, a list of 150,000 items or a rejected promise in a frame no longer end the process.
+- **One page no longer ends or blocks the others**: scripts that never end or that use up their memory are stopped wherever they run, and so are workers and connections whose page is gone. A listener that is ended no longer silences its worker or socket for good. Pages with 100,000 nested elements, a list of 150,000 items or a rejected promise in a frame no longer end the process.
 - **Challenge look-alikes**: a plain "403 Forbidden" page kept a core busy until the timeout. It is returned after 0.24 s.
 - **Changes of a document as in Chrome**: markup is parsed for the element that it is written into, declared shadow trees and XML are supported, and every way to change a tree informs observers, custom elements and waiting scripts, in the order of the standard. `TreeWalker` and `NodeIterator` follow the standard, which sanitizers such as DOMPurify rely on.
 - **State that scripts attach to elements** (properties, `on…` handlers, fields of custom elements) survives a garbage collection.
@@ -31,7 +33,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Timers as in Chrome**: each callback is a task with its own microtasks, nested timers wait at least 4 ms, and all animation frames of a window come together.
 - **Modules**: `blob:` and JSON modules, imports in workers, Chrome's error messages, an import map for each page.
 - **Waiting**: `wait_for` took a function that throws, or an `async` one, for true. What `navigate` waits for may be on the page to which the first one leads, also if that takes longer than a moment. Pages with a large head and a short body were returned without what their scripts had done.
-- **WebSockets** end when the server has answered, with its code and reason. A server that closes gets an answer.
+- **WebSockets** end when the server has answered, with its code and reason. A server that closes gets an answer, and one whose page goes away the code 1001. While a page stands still, 16 MB of messages wait for it at most.
+- **Messages** of workers, sockets, event streams, ports and channels are trusted events, and a worker gets its first one when the microtasks of its script have run.
 - **Layout** missed what scripts changed in an element that they had taken out of the page and put back at the same place.
 - **Selectors as in Chrome**: rules with `:before` and `:after` were dropped together with all others of their list, such as `*, *:before, *:after { box-sizing: border-box }`. `:has(> x)`, `:lang()`, `:dir()`, `&`, lists with unknown parts in `:is()` and namespaces were wrong, and selectors such as `p]` were valid. All 558 cases compared give the answers of Chrome 159.
 - **Computed values**: `margin: 0` gives `0px`, a transparent color `rgba(0, 0, 0, 0)`, and `margin: 0 auto` the pixels that the layout uses.

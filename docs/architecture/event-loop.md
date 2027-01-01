@@ -44,7 +44,8 @@ Everything that waits for a page, such as an awaited promise, a selector or a qu
 `run_until_idle` returns as soon as nothing is under way that leads to content:
 
 - **Timers count for two seconds.** A timer, animation frame or idle callback keeps the page busy if it is due less than 2 s after the first of the timers that have started each other. Content that appears in steps is waited for, and a loop that polls or draws for ever is not. Later runs of an interval never count. Pages that wait for a challenge are the exception (`InternalPageState.keep_long_timers_refed`).
-- **Requests count for five seconds** (`fetch_ext::LONG_POLL_EXEMPT_AGE`), since servers let some of them hang until they have news. Event streams do not count at all, and sockets only for the first 250 ms.
+- **Requests count for five seconds** (`fetch_ext::LONG_POLL_EXEMPT_AGE`), since servers let some of them hang until they have news.
+- **Workers, sockets and event streams count for 250 ms**, from their start on and however much they have to say.
 - **Eight seconds are the limit** for a page that does not come to rest at all.
 
 What did not count goes on all the same while something else waits for the page.
@@ -57,7 +58,15 @@ Several subsystems deliver through `timers::schedule_macrotask` (and through mic
 - **`window.postMessage` & `MessagePort` / `MessageChannel`** (`webidl/messaging/`, `window_env/`) — Delivers structured-cloned `MessageEvent`s asynchronously across tasks and realms.
 - **W3C MSE (`MediaSource` / `SourceBuffer` / `SourceBufferList`)** (`webidl/media_rtc/`) — Fires trusted `sourceopen`, `sourceended`, `sourceclose`, `addsourcebuffer`, `removesourcebuffer`, `updatestart` → `update` → `updateend`, and `abort` events in strict FIFO task order with generation / `op_seq` guards.
 
-`Page::reset_for_reuse` empties the clock and the queue (`timers::reset_for_reuse`), so nothing of the old document runs in the next one.
+`Page::reset_for_reuse` empties the clock and the queue (`timers::reset_for_reuse`) and ends the workers and connections of the old document. Its open promises, such as those of `fetch()`, may still settle in the next one.
+
+### Messages from outside (`js_runtime/deliveries.rs`)
+
+What workers, WebSockets and event streams send reaches the page in tasks of its own, and not through a chain of promises:
+
+- **No message depends on the one before.** A listener that had to be ended, because it ran for too long, does not silence those after it.
+- **They belong to a window.** When the page navigates or the frame leaves, its workers are stopped and its servers hear that the page has gone away (close code 1001), as from Chrome.
+- **A page that stands still gets no flood.** Up to 32 messages of a sender are on their way to the scripts. Up to 16 MB of what a socket receives wait behind them, then the server has to wait.
 
 ---
 

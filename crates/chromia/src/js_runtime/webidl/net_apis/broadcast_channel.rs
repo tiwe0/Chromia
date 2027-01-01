@@ -236,8 +236,7 @@ fn dispatch_trusted_bc_message(
     }
     v8::tc_scope!(let tc, scope);
     if let Some(ev_obj) = ctor.new_instance(tc, &[et.into(), init.into()]) {
-        let _ = events::mark_event_trusted(tc, ev_obj.into());
-        let _ = events::dispatch_event_on(tc, target, ev_obj);
+        events::fire(tc, target, ev_obj);
     }
 }
 

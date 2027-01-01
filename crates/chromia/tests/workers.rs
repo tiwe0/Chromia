@@ -173,3 +173,57 @@ async fn modules_import_and_wait() {
         })
     );
 }
+
+/// What the script of a worker leaves to do comes before the first message.
+#[tokio::test]
+async fn a_worker_is_ready_for_its_first_message() {
+    let mut page = Page::from_html("", Some(chrome_160_macos())).await.unwrap();
+    let script = "(async () => {
+        const code = `
+            let answer;
+            (async () => { answer = await 'ready'; })();
+            Promise.resolve().then(() => { onmessage = () => postMessage(answer); });
+        `;
+        const address = URL.createObjectURL(new Blob([code]));
+        const answers = new Set();
+        for (let i = 0; i < 20; i++) {
+            const worker = new Worker(address);
+            worker.postMessage(i);
+            const message = await new Promise((done) => { worker.onmessage = done; });
+            answers.add(message.isTrusted && message.data);
+            worker.terminate();
+        }
+        return [...answers].join();
+    })()";
+    let answers = page.evaluate_with_options(script, true, Duration::from_secs(10));
+    assert_eq!(answers.await.unwrap(), "ready");
+}
+
+/// A listener that takes too long is ended, the messages after that one come.
+#[tokio::test]
+async fn messages_go_on_after_a_listener_that_was_ended() {
+    let mut page = Page::from_html("", Some(chrome_160_macos())).await.unwrap();
+    let script = "
+        window.heard = 0;
+        const code = 'setInterval(() => postMessage(0), 10)';
+        const worker = new Worker(URL.createObjectURL(new Blob([code])));
+        worker.onmessage = () => {
+            heard++;
+            if (window.isSlow) for (;;);
+        };
+        window.isSlow = true;
+        new Promise(() => {})";
+    let limit = Duration::from_millis(500);
+    assert!(
+        page.evaluate_with_options(script, true, limit)
+            .await
+            .is_err()
+    );
+    assert_eq!(page.evaluate("isSlow = false; heard").unwrap(), "1");
+    let wait = WaitForOptions {
+        function: Some("heard > 20".into()),
+        timeout_ms: Some(5000),
+        ..Default::default()
+    };
+    assert!(page.wait_for(&wait).await.unwrap().matched);
+}
