@@ -1,6 +1,7 @@
 //! Whether an element is one that a selector describes.
 
 use crate::css_selectors::ast::*;
+use crate::css_selectors::effort::Effort;
 use crate::css_selectors::element::Element;
 use crate::css_selectors::parser::parse_selector_list;
 use crate::css_selectors::relative::matches_has;
@@ -11,13 +12,23 @@ use crate::css_selectors::relative::matches_has;
 /// pseudo-element (e.g. `::before`, `::-webkit-datetime-edit`) never matches
 /// an element node and always returns `false`. Use [`matches_pseudo_selector`]
 /// when resolving `window.getComputedStyle(el, pseudoElt)`.
+///
+/// Nothing matches any more once the script that asks has to end.
 pub fn matches_selector<E: Element>(element: &E, selector: &Selector) -> bool {
-    matches_components(element, selector.components(), None)
+    let effort = Effort::default();
+    matches_components(element, selector.components(), None, &effort) && effort.is_done()
 }
 
 /// Check if an element matches any selector in the list.
 pub fn matches_any<E: Element>(element: &E, selectors: &SelectorList) -> bool {
     selectors.iter().any(|s| matches_selector(element, s))
+}
+
+/// The same as [`matches_any`], for a list within another selector.
+fn matches_one<E: Element>(element: &E, selectors: &SelectorList, effort: &Effort) -> bool {
+    selectors
+        .iter()
+        .any(|s| matches_components(element, s.components(), None, effort))
 }
 
 /// Returns `true` if `selector` contains any pseudo-element simple selector
@@ -73,6 +84,7 @@ pub fn matches_pseudo_selector<E: Element>(
         return false;
     };
 
+    let effort = &Effort::default();
     let components = selector.components();
     let subject = compound_at(components, 0);
     let mut pseudo_count = 0usize;
@@ -82,13 +94,15 @@ pub fn matches_pseudo_selector<E: Element>(
                 pseudo_count += 1;
                 pseudo_element_matches(pe, &target)
             }
-            _ => matches_simple(element, simple),
+            _ => matches_simple(element, simple, effort),
         };
         if !fits {
             return false;
         }
     }
-    pseudo_count == 1 && matches_rest(element, components, subject.len(), None)
+    pseudo_count == 1
+        && matches_rest(element, components, subject.len(), None, effort)
+        && effort.is_done()
 }
 
 fn is_valid_pseudo_ident(s: &str) -> bool {
@@ -161,22 +175,26 @@ pub(super) fn matches_components<E: Element>(
     element: &E,
     components: &[Component],
     anchor: Option<Anchor<'_, E>>,
+    effort: &Effort,
 ) -> bool {
+    if effort.is_over() {
+        return false;
+    }
     let subject = compound_at(components, 0);
     let mut is_costly = false;
     for simple in subject {
         if is_costly_simple(simple) {
             is_costly = true;
-        } else if !matches_simple(element, simple) {
+        } else if !matches_simple(element, simple, effort) {
             return false;
         }
     }
-    matches_rest(element, components, subject.len(), anchor)
+    matches_rest(element, components, subject.len(), anchor, effort)
         && (!is_costly
             || subject
                 .iter()
                 .filter(|simple| is_costly_simple(simple))
-                .all(|simple| matches_simple(element, simple)))
+                .all(|simple| matches_simple(element, simple, effort)))
 }
 
 /// Whether `simple` looks at other elements than one.
@@ -215,6 +233,7 @@ fn matches_rest<E: Element>(
     components: &[Component],
     place: usize,
     anchor: Option<Anchor<'_, E>>,
+    effort: &Effort,
 ) -> bool {
     // Nothing that is above the anchor and its siblings can count.
     let top = anchor.and_then(|(combinator, anchor)| match combinator {
@@ -249,6 +268,9 @@ fn matches_rest<E: Element>(
             }
         };
         loop {
+            if effort.is_over() {
+                return false;
+            }
             if let Some(found) = next {
                 let tried = || Tried {
                     element: found.clone(),
@@ -262,7 +284,9 @@ fn matches_rest<E: Element>(
                 let end = match (components.get(place..), anchor) {
                     (Some(_), _) => {
                         let compound = compound_at(components, place);
-                        let fits = compound.iter().all(|simple| matches_simple(&found, simple));
+                        let fits = compound
+                            .iter()
+                            .all(|simple| matches_simple(&found, simple, effort));
                         fits.then_some(place + compound.len())
                     }
                     (None, Some((_, anchor))) => anchor.same_element(&found).then_some(place),
@@ -288,7 +312,7 @@ fn matches_rest<E: Element>(
     true
 }
 
-fn matches_simple<E: Element>(element: &E, simple: &Component) -> bool {
+fn matches_simple<E: Element>(element: &E, simple: &Component, effort: &Effort) -> bool {
     let Component::Simple(simple) = simple else {
         return false;
     };
@@ -299,7 +323,7 @@ fn matches_simple<E: Element>(element: &E, simple: &Component) -> bool {
         SimpleSelector::Id(id) => element.id().is_some_and(|eid| eid == id),
         SimpleSelector::Class(class) => element.has_class(class),
         SimpleSelector::Attribute(attribute) => matches_attribute(element, attribute),
-        SimpleSelector::PseudoClass(pc) => matches_pseudo_class(element, pc),
+        SimpleSelector::PseudoClass(pc) => matches_pseudo_class(element, pc, effort),
         SimpleSelector::PseudoElement(_) => {
             // Per W3C Selectors Level 4 & DOM Standard, selectors containing a
             // pseudo-element never match element nodes (`querySelectorAll`,
@@ -324,7 +348,7 @@ fn matches_attribute<E: Element>(element: &E, selector: &AttributeSelector) -> b
     }
 }
 
-fn matches_pseudo_class<E: Element>(element: &E, pc: &PseudoClass) -> bool {
+fn matches_pseudo_class<E: Element>(element: &E, pc: &PseudoClass, effort: &Effort) -> bool {
     match pc {
         PseudoClass::Hover => element.is_hover(),
         PseudoClass::Active => element.is_active(),
@@ -377,12 +401,12 @@ fn matches_pseudo_class<E: Element>(element: &E, pc: &PseudoClass) -> bool {
 
         PseudoClass::NthChild(nth, None) => nth.matches(element.sibling_index()),
         PseudoClass::NthLastChild(nth, None) => nth.matches(element.sibling_index_from_end()),
-        PseudoClass::NthChild(nth, Some(of)) => {
-            matches_any(element, of) && nth.matches(index_among(element, of, false))
-        }
-        PseudoClass::NthLastChild(nth, Some(of)) => {
-            matches_any(element, of) && nth.matches(index_among(element, of, true))
-        }
+        PseudoClass::NthChild(nth, Some(of)) => effort.once(element, pc, || {
+            matches_one(element, of, effort) && nth.matches(index_among(element, of, false, effort))
+        }),
+        PseudoClass::NthLastChild(nth, Some(of)) => effort.once(element, pc, || {
+            matches_one(element, of, effort) && nth.matches(index_among(element, of, true, effort))
+        }),
         PseudoClass::NthOfType(nth) => nth.matches(element.sibling_type_index()),
         PseudoClass::NthLastOfType(nth) => nth.matches(element.sibling_type_index_from_end()),
 
@@ -393,10 +417,14 @@ fn matches_pseudo_class<E: Element>(element: &E, pc: &PseudoClass) -> bool {
         }),
         PseudoClass::Dir(direction) => element.is_rtl() == (*direction == Direction::Rtl),
 
-        PseudoClass::Is(list) | PseudoClass::Where(list) => matches_any(element, list),
-        PseudoClass::Not(list) => !matches_any(element, list),
+        PseudoClass::Is(list) | PseudoClass::Where(list) => {
+            effort.once(element, pc, || matches_one(element, list, effort))
+        }
+        PseudoClass::Not(list) => !effort.once(element, pc, || matches_one(element, list, effort)),
 
-        PseudoClass::Has(relatives) => matches_has(element, relatives),
+        PseudoClass::Has(relatives) => {
+            effort.once(element, pc, || matches_has(element, relatives, effort))
+        }
         PseudoClass::Never => false,
     }
 }
@@ -412,7 +440,12 @@ fn has_sibling_of_same_type<E: Element>(element: &E, forward: bool) -> bool {
 
 /// The place of `element`, counted from 1, among those of its siblings that
 /// `selectors` describe.
-fn index_among<E: Element>(element: &E, selectors: &SelectorList, from_end: bool) -> i32 {
+fn index_among<E: Element>(
+    element: &E,
+    selectors: &SelectorList,
+    from_end: bool,
+    effort: &Effort,
+) -> i32 {
     let step = if from_end {
         E::next_sibling_element
     } else {
@@ -420,6 +453,6 @@ fn index_among<E: Element>(element: &E, selectors: &SelectorList, from_end: bool
     };
     let others = std::iter::successors(step(element), step);
     1 + others
-        .filter(|sibling| matches_any(sibling, selectors))
+        .filter(|sibling| matches_one(sibling, selectors, effort))
         .count() as i32
 }

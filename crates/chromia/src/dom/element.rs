@@ -325,6 +325,10 @@ impl<'a> Element for DomElement<'a> {
     }
 
     #[inline]
+    fn number(&self) -> Option<u32> {
+        Some(self.node_id().to_raw())
+    }
+
     fn same_element(&self, other: &Self) -> bool {
         self.id == other.id && std::ptr::eq(self.dom, other.dom)
     }

@@ -22,7 +22,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The V8 snapshot cache trusted any file with the right name in the shared directory for temporary files, and could be one of an older version.
 - One style sheet with endless nesting, or with a cascade layer whose name has very many parts, ended the whole process. CSS nests up to 100 levels now, and what is deeper is left out.
 - The cache of style sheets told a page from the time a sheet took whether another session had loaded it. All sessions share a sheet once three of them have brought it. The limit of 16 MB holds for the memory that sheets take, and no longer for the length of their text.
-- A selector with many parts kept a core busy for ever, and neither a timeout nor the end of the session stopped it. Matching takes linear time now.
+- A selector with many parts kept a core busy for ever, and neither a timeout nor the end of the session stopped it. Matching takes linear time now, and ends with the script that asks.
 
 ### Fixed
 - **One page no longer ends or blocks the others**: scripts that never end or that use up their memory are stopped wherever they run, and so are workers and connections whose page is gone. A listener that is ended no longer silences its worker or socket for good, and synchronous requests end with their script. Pages with 100,000 nested elements, a list of 150,000 items or a rejected promise in a frame no longer end the process.

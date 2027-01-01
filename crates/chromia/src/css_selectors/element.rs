@@ -60,6 +60,11 @@ pub trait Element: Sized + Clone {
     /// The last child element.
     fn last_child_element(&self) -> Option<Self>;
 
+    /// A number that no other element of the tree has, if they have numbers.
+    fn number(&self) -> Option<u32> {
+        None
+    }
+
     /// Return `true` iff `self` and `other` represent the exact same element
     /// node in the tree (used for `:has()` relative-selector anchor checks).
     fn same_element(&self, other: &Self) -> bool {

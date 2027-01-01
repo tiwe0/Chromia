@@ -1,16 +1,23 @@
 //! `:has()`, whose selectors are relative to the element it stands at.
 
 use super::ast::{Combinator, Component, RelativeSelector};
+use super::effort::Effort;
 use super::element::Element;
 use super::matching::matches_components;
 use std::iter::successors;
 
 /// Whether one of `relatives` describes an element in its relation to `anchor`.
-pub(super) fn matches_has<E: Element>(anchor: &E, relatives: &[RelativeSelector]) -> bool {
-    relatives.iter().any(|relative| has(anchor, relative))
+pub(super) fn matches_has<E: Element>(
+    anchor: &E,
+    relatives: &[RelativeSelector],
+    effort: &Effort,
+) -> bool {
+    relatives
+        .iter()
+        .any(|relative| has(anchor, relative, effort))
 }
 
-fn has<E: Element>(anchor: &E, relative: &RelativeSelector) -> bool {
+fn has<E: Element>(anchor: &E, relative: &RelativeSelector, effort: &Effort) -> bool {
     use Combinator::*;
 
     let components = relative.selector.components();
@@ -25,7 +32,7 @@ fn has<E: Element>(anchor: &E, relative: &RelativeSelector) -> bool {
     // combinators, they all stand to the anchor as they should.
     let combinator = relative.combinator.unwrap_or(Descendant);
     let relation = (goes_down || goes_aside).then_some((combinator, anchor));
-    let fits = |element: &E| matches_components(element, components, relation);
+    let fits = |element: &E| matches_components(element, components, relation, effort);
     match combinator {
         Descendant => visit_descendants(anchor, fits),
         Child if goes_down => visit_descendants(anchor, fits),

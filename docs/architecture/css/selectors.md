@@ -28,6 +28,7 @@ crates/chromia/src/css_selectors/
 ├── nth.rs          # An+B microsyntax parser (odd, even, 3n+1, -n+6, etc.)
 ├── matching.rs     # Right-to-left complex selector matcher & DOM tree query walkers
 ├── relative.rs     # :has()
+├── effort.rs       # Remembers answers in a long search, and ends it with its script
 ├── attribute.rs    # Comparing the values of attributes
 ├── specificity.rs  # Selectors Level 4 §17 specificity computation
 └── error.rs        # SelectorParseError
@@ -50,7 +51,7 @@ What an element says about itself lies in `dom/element.rs`, its language and dir
 
 ## The Same Answers as Chrome
 
-`crates/chromia/tests/chrome/selectors.json` has what Chrome 159 says about 558 selectors: whether each is valid, and which elements of a page it describes. `languages.json` does the same for `:lang()` and `:dir()`, `pseudo_elements.json` for all names of pseudo-elements and what may follow them, and `namespaces.json` for names in XML and HTML. `cargo test --test like_chrome` compares them with the engine and finds no difference.
+`crates/chromia/tests/chrome/selectors.json` has what Chrome 159 says about 558 selectors: whether each is valid, and which elements of a page it describes, in a query and in a style sheet. `languages.json` does the same for `:lang()` and `:dir()`, `pseudo_elements.json` for all names of pseudo-elements and what may follow them, and `namespaces.json` for names in XML and HTML. `cargo test --test like_chrome` compares them with the engine and finds no difference.
 
 ## Real `:hover`, `:popover-open`, and `:scope` Matching
 

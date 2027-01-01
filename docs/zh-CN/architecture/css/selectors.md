@@ -28,6 +28,7 @@ crates/chromia/src/css_selectors/
 ├── nth.rs          # An+B 微语法解析器（odd, even, 3n+1, -n+6 等）
 ├── matching.rs     # 自右向左复杂选择器匹配与 DOM 树查询遍历
 ├── relative.rs     # :has()
+├── effort.rs       # 在长时间的查找中记住结果，并随脚本一起结束
 ├── attribute.rs    # 属性值的比较
 ├── specificity.rs  # Selectors Level 4 §17 特异度计算
 └── error.rs        # SelectorParseError
@@ -50,7 +51,7 @@ crates/chromia/src/css_selectors/
 
 ## 与 Chrome 答案一致
 
-`crates/chromia/tests/chrome/selectors.json` 记录了 Chrome 159 对 558 个选择器的回答：是否合法，以及匹配页面中的哪些元素。`languages.json` 对应 `:lang()` 与 `:dir()`，`pseudo_elements.json` 对应所有伪元素名称及其后可以跟随的内容，`namespaces.json` 对应 XML 与 HTML 中的名称。`cargo test --test like_chrome` 将它们与引擎逐条比较，没有差异。
+`crates/chromia/tests/chrome/selectors.json` 记录了 Chrome 159 对 558 个选择器的回答：是否合法，以及在查询和样式表中匹配页面里的哪些元素。`languages.json` 对应 `:lang()` 与 `:dir()`，`pseudo_elements.json` 对应所有伪元素名称及其后可以跟随的内容，`namespaces.json` 对应 XML 与 HTML 中的名称。`cargo test --test like_chrome` 将它们与引擎逐条比较，没有差异。
 
 ## 真实的 `:hover`、`:popover-open` 与 `:scope` 匹配
 
