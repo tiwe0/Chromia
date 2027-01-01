@@ -1,18 +1,22 @@
 //! The thread of a worker. It runs the script of the worker, then whatever its
 //! messages, timers and requests bring, and sleeps in between.
 
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
+use std::pin::{Pin, pin};
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
 use std::time::Duration;
 
 use deno_core::error::CoreError;
-use deno_core::{JsRuntime, PollEventLoopOptions, v8};
+use deno_core::{JsRuntime, ModuleLoader, ModuleSpecifier, PollEventLoopOptions, v8};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::worker_ext::{drain_owned_workers, is_closing};
+use super::worker_ext::is_closing;
+use crate::js_runtime::busy::Busy;
 use crate::js_runtime::heap::Heap;
-use crate::js_runtime::runtime::create_worker_runtime;
+use crate::js_runtime::module_loader::{BrowserModuleLoader, ModuleDocument};
+use crate::js_runtime::runtime::worker_runtime;
 use crate::js_runtime::{script_cache, webidl};
 use crate::net::HttpClient;
 use crate::stealth::StealthProfile;
@@ -48,6 +52,8 @@ pub(super) struct NewWorker {
     pub(super) is_module: bool,
     pub(super) is_shared: bool,
     pub(super) is_secure_context: bool,
+    /// That of its script.
+    pub(super) address: String,
     pub(super) profile: Option<StealthProfile>,
     /// The client of the page, whose cookies and identity the worker shares.
     pub(super) client: Option<HttpClient>,
@@ -62,13 +68,18 @@ impl NewWorker {
         let client = (self.client.as_ref())
             .and_then(|client| client.clone_with_fresh_pool().ok())
             .or_else(|| HttpClient::new(self.profile.as_ref()?).ok());
-        if let Some(client) = client {
-            super::fetch_ext::set_fetch_client(client);
+        if let Some(client) = &client {
+            super::fetch_ext::set_fetch_client(client.clone());
         }
+        let modules = self.profile.clone().zip(client).map(|(profile, client)| {
+            BrowserModuleLoader::with_client(profile, client)
+                .with_document(ModuleDocument::at(&self.address))
+        });
+        let modules = modules.map(|modules| Rc::new(modules) as Rc<dyn ModuleLoader>);
 
         match crate::event_loop::runtime_of_thread() {
             Ok(runtime) => {
-                tokio::task::LocalSet::new().block_on(&runtime, self.live());
+                tokio::task::LocalSet::new().block_on(&runtime, self.live(modules));
             }
             Err(error) => {
                 tracing::error!(worker_id = self.id, %error, "worker tokio build error");
@@ -76,12 +87,13 @@ impl NewWorker {
         }
     }
 
-    async fn live(mut self) {
-        let mut runtime = create_worker_runtime(self.profile.take(), self.is_secure_context);
+    async fn live(mut self, modules: Option<Rc<dyn ModuleLoader>>) {
+        let mut runtime = worker_runtime(self.profile.take(), self.is_secure_context, modules);
         let heap = Heap::of(&mut runtime);
         let mut worker = Worker {
             id: self.id,
             has_failed: false,
+            module: None,
             heap,
             runtime,
         };
@@ -91,10 +103,13 @@ impl NewWorker {
         worker.with_scope(|scope| {
             webidl::workers::install_worker_realm(scope, &self.name, self.is_shared);
         });
+        let mut early = Vec::new();
         if !self.messages.is_closed() {
             let script = std::mem::take(&mut self.script);
             if self.is_module {
-                worker.run_module(script).await;
+                early = worker
+                    .run_module(&self.address, script, &mut self.messages)
+                    .await;
             } else {
                 worker.run_script(&script);
             }
@@ -102,9 +117,10 @@ impl NewWorker {
         if self.is_shared {
             worker.with_scope(webidl::workers::dispatch_shared_worker_connect);
         }
+        for message in early {
+            worker.receive(&message);
+        }
         worker.serve(&mut self.messages).await;
-
-        drain_owned_workers(&mut worker.runtime.op_state().borrow_mut());
     }
 }
 
@@ -112,8 +128,16 @@ struct Worker {
     id: u32,
     /// Whether an error has been logged already.
     has_failed: bool,
+    /// The module of the worker while it waits for something at its top level.
+    module: Option<Module>,
     heap: Heap,
     runtime: JsRuntime,
+}
+
+struct Module {
+    evaluation: Pin<Box<dyn Future<Output = Result<(), CoreError>>>>,
+    /// It may wait for a message, of which the event loop does not know.
+    _busy: Busy,
 }
 
 impl Drop for Worker {
@@ -144,18 +168,40 @@ impl Worker {
         }
     }
 
-    async fn run_module(&mut self, script: String) {
-        let address = format!("worker-oxide://{}/main.mjs", self.id);
-        let address = deno_core::ModuleSpecifier::parse(&address).expect("a valid address");
-        let module = self.runtime.load_main_es_module_from_code(&address, script);
-        let result = match module.await {
-            Ok(module) => self.runtime.mod_evaluate(module).await,
-            Err(error) => Err(error),
+    /// Load what the module imports, and run it. Returns the messages that have
+    /// come in the meantime.
+    async fn run_module(
+        &mut self,
+        address: &str,
+        script: String,
+        messages: &mut UnboundedReceiver<String>,
+    ) -> Vec<String> {
+        let mut early = Vec::new();
+        let Ok(address) = ModuleSpecifier::parse(address) else {
+            return early;
         };
-        // The worker goes on, as its module may already listen to messages.
-        if let Err(error) = result {
-            self.note_error(&error.to_string());
+        let loaded = {
+            let load = self.runtime.load_side_es_module_from_code(&address, script);
+            let mut load = pin!(load);
+            loop {
+                tokio::select! {
+                    loaded = &mut load => break loaded,
+                    message = messages.recv() => match message {
+                        Some(message) => early.push(message),
+                        None => return early,
+                    },
+                }
+            }
+        };
+        match loaded {
+            Ok(module) => {
+                let _busy = Busy::new(&self.runtime.op_state().borrow());
+                let evaluation = Box::pin(self.runtime.mod_evaluate(module));
+                self.module = Some(Module { evaluation, _busy });
+            }
+            Err(error) => self.note_error(&error.to_string()),
         }
+        early
     }
 
     /// Run what comes, until the worker is closed from inside or outside, or
@@ -198,7 +244,16 @@ impl Worker {
     async fn run_until_error(&mut self) -> Option<CoreError> {
         poll_fn(|cx| {
             let options = PollEventLoopOptions::default();
-            match self.runtime.poll_event_loop(cx, options) {
+            let polled = self.runtime.poll_event_loop(cx, options);
+            if let Some(module) = &mut self.module
+                && let Poll::Ready(result) = module.evaluation.as_mut().poll(cx)
+            {
+                self.module = None;
+                if let Err(error) = result {
+                    return Poll::Ready(Some(error));
+                }
+            }
+            match polled {
                 Poll::Ready(Err(error)) => return Poll::Ready(Some(error)),
                 Poll::Ready(Ok(())) => self.with_scope(script_cache::keep_new_code),
                 Poll::Pending => {}

@@ -93,6 +93,16 @@ impl ModuleDocument {
         };
     }
 
+    /// For the modules of a worker whose script is at `address`.
+    pub(crate) fn at(address: &str) -> Self {
+        let address = url::Url::parse(address).ok().filter(is_http);
+        Self(Rc::new(RefCell::new(Document {
+            base: address.clone(),
+            address,
+            import_map: ParsedImportMap::default(),
+        })))
+    }
+
     fn address(&self) -> Option<String> {
         self.0.borrow().address.clone().map(Into::into)
     }

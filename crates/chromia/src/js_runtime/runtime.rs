@@ -307,9 +307,6 @@ pub fn create_runtime_with_signals(
     runtime.op_state().borrow_mut().put(WebSocketState::new());
     runtime.op_state().borrow_mut().put(WebGLState::new());
     runtime.op_state().borrow_mut().put(SseState::new());
-    // Per-Page worker-ownership tracker — every `new Worker(...)` push
-    // its id here so `Page::drop` can reap orphans (see
-    // `extensions::worker_ext::drain_owned_workers`).
     runtime
         .op_state()
         .borrow_mut()
@@ -420,6 +417,15 @@ pub fn create_worker_runtime(
     profile: Option<StealthProfile>,
     is_secure_context: bool,
 ) -> JsRuntime {
+    worker_runtime(profile, is_secure_context, None)
+}
+
+/// The same with a loader for the modules that the worker imports.
+pub(crate) fn worker_runtime(
+    profile: Option<StealthProfile>,
+    is_secure_context: bool,
+    module_loader: Option<std::rc::Rc<dyn deno_core::ModuleLoader>>,
+) -> JsRuntime {
     // Same requirement as the page runtime — worker realms are built on their
     // own threads, which may not have a runtime entered. See
     // `ensure_tokio_context`.
@@ -429,6 +435,7 @@ pub fn create_worker_runtime(
         extensions: extensions(),
         startup_snapshot: startup_snapshot(),
         create_params: Some(heap::limits_now()),
+        module_loader,
         ..Default::default()
     });
     uncaught::listen(runtime.v8_isolate());

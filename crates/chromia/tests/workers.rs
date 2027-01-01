@@ -1,0 +1,175 @@
+//! Workers that are modules, and when workers end.
+
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use chromia::stealth::presets::chrome_160_macos;
+use chromia::{Page, WaitForOptions};
+use serde_json::{Value, json};
+
+/// Starts a worker that asks for `/alive` as long as it lives.
+const START_WORKER: &str = "<script>
+    const code = `setInterval(() => fetch('${location.origin}/alive'), 20)`;
+    new Worker(URL.createObjectURL(new Blob([code])));
+</script>";
+
+/// How often a worker that `page` starts asks for `/alive` while the page is
+/// open, and after that.
+async fn times_alive(page: &'static str, is_loaded: bool) -> (usize, usize) {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let server = common::serve(move |path| {
+        match path {
+            "/alive" => _ = count.fetch_add(1, Ordering::Relaxed),
+            "/worker" => return START_WORKER.into(),
+            "/slow.js" => std::thread::sleep(Duration::from_secs(20)),
+            _ => return page.into(),
+        }
+        String::new()
+    });
+    let load = Page::navigate(&server, chrome_160_macos(), 1);
+    let loaded = tokio::time::timeout(Duration::from_secs(2), load).await;
+    assert_eq!(loaded.is_ok(), is_loaded);
+    drop(loaded);
+    let while_open = asked.load(Ordering::Relaxed);
+
+    // Requests that are on their way still come.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    asked.store(0, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    (while_open, asked.load(Ordering::Relaxed))
+}
+
+#[tokio::test]
+async fn workers_end_with_the_document_that_started_them() {
+    let (while_open, after) = times_alive("<iframe src='/worker'></iframe>", true).await;
+    assert!(while_open > 0, "the worker of the frame did not start");
+    assert_eq!(after, 0, "a worker of a frame");
+}
+
+#[tokio::test]
+async fn workers_end_when_a_page_is_given_up_while_it_loads() {
+    let page = concat!(
+        "<script>
+            const code = `setInterval(() => fetch('${location.origin}/alive'), 20)`;
+            new Worker(URL.createObjectURL(new Blob([code])));
+            const late = document.createElement('script');
+            late.src = '/slow.js';
+            document.head.append(late);
+        </script>",
+        "<script>fetch('/slow.js')</script>",
+    );
+    let (while_open, after) = times_alive(page, false).await;
+    assert!(while_open > 0, "the worker did not start");
+    assert_eq!(after, 0);
+}
+
+/// Starts a worker for each file, sends it "1" and "2", and keeps its answers.
+const ASK_MODULES: &str = "<!DOCTYPE html><script>
+    const answers = {};
+    const ask = (name, address, type = 'module') => {
+        answers[name] = [];
+        const worker = new Worker(address, { type });
+        worker.onmessage = ({ data }) => answers[name].push(data.replaceAll(location.origin, ''));
+        worker.postMessage('1');
+        worker.postMessage('2');
+    };
+    for (const name of ['import', 'chain', 'address', 'timer', 'fetch', 'dynamic', 'message', 'never', 'missing'])
+        ask(name, `/modules/${name}.mjs`);
+    ask('classic', '/modules/classic.js', 'classic');
+    const code = `
+        import { one } from '${location.origin}/modules/one.mjs';
+        onmessage = ({ data }) => postMessage('reply to ' + data);
+        postMessage('got ' + one);
+        import('./one.mjs').catch((error) => postMessage(String(error)));`;
+    ask('blob', URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+</script>";
+
+fn module(path: &str) -> String {
+    let code = match path {
+        "/modules/one.mjs" => return "export const one = 1;".into(),
+        "/modules/deep/two.mjs" => {
+            return "import { one } from '../one.mjs'; export const two = one + 1;".into();
+        }
+        "/modules/data.json" => return "{\"one\": 1}".into(),
+        "/modules/nothing.mjs" => return "this is no script".into(),
+        "/modules/import.mjs" => "import { one } from './one.mjs'; postMessage('got ' + one);",
+        "/modules/chain.mjs" => "import { two } from './deep/two.mjs'; postMessage('got ' + two);",
+        "/modules/address.mjs" => "postMessage(import.meta.url); postMessage(location.href);",
+        "/modules/timer.mjs" => {
+            "postMessage('before');
+             await new Promise((resolve) => setTimeout(resolve, 300));
+             postMessage('after');"
+        }
+        "/modules/fetch.mjs" => {
+            "const { one } = await (await fetch('data.json')).json();
+             postMessage('got ' + one);"
+        }
+        "/modules/dynamic.mjs" => {
+            "const { one } = await import('./one.mjs');
+             postMessage('got ' + one);"
+        }
+        "/modules/message.mjs" => {
+            "const first = await new Promise((resolve) => {
+                 onmessage = ({ data }) => resolve(data);
+             });
+             postMessage('got ' + first);"
+        }
+        "/modules/never.mjs" => "await new Promise(() => {}); postMessage('wrong');",
+        "/modules/missing.mjs" => "import './nothing.mjs'; postMessage('wrong');",
+        "/modules/classic.js" => {
+            "import('./one.mjs').then(({ one }) => postMessage('got ' + one));"
+        }
+        _ => return ASK_MODULES.into(),
+    };
+    format!("onmessage = ({{ data }}) => postMessage('reply to ' + data);\n{code}")
+}
+
+/// The answers are those of Chrome 159. What needs the network comes in any
+/// order with the replies.
+#[tokio::test]
+async fn modules_import_and_wait() {
+    let server = common::serve(module);
+    let page = Page::navigate(&server, chrome_160_macos(), 1).await;
+    let mut page = page.unwrap();
+    let all_are_there = "Object.entries(answers).every(([name, { length }]) =>
+        length >= ({ address: 4, message: 1, missing: 0, never: 2, timer: 4, blob: 4 }[name] ?? 3))";
+    let options = WaitForOptions {
+        function: Some(all_are_there.into()),
+        timeout_ms: Some(5_000),
+        ..WaitForOptions::default()
+    };
+    // What is missing shows below.
+    let _ = page.wait_for(&options).await;
+    let answers = page
+        .evaluate(
+            "for (const name of ['fetch', 'dynamic', 'classic', 'blob']) answers[name].sort();
+             JSON.stringify(answers)",
+        )
+        .unwrap();
+    let answers: Value = serde_json::from_str(&answers).unwrap();
+    assert_eq!(
+        answers,
+        json!({
+            "import": ["got 1", "reply to 1", "reply to 2"],
+            "chain": ["got 2", "reply to 1", "reply to 2"],
+            "address": ["/modules/address.mjs", "/modules/address.mjs", "reply to 1", "reply to 2"],
+            "timer": ["before", "reply to 1", "reply to 2", "after"],
+            "fetch": ["got 1", "reply to 1", "reply to 2"],
+            "dynamic": ["got 1", "reply to 1", "reply to 2"],
+            "message": ["got 1"],
+            "never": ["reply to 1", "reply to 2"],
+            "missing": [],
+            "classic": ["got 1", "reply to 1", "reply to 2"],
+            "blob": [
+                "TypeError: Failed to resolve module specifier './one.mjs'",
+                "got 1",
+                "reply to 1",
+                "reply to 2",
+            ],
+        })
+    );
+}

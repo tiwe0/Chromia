@@ -7,11 +7,12 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use deno_core::{ExternalOpsTracker, JsRuntime, OpState, V8TaskSpawner, v8};
+use deno_core::{JsRuntime, OpState, V8TaskSpawner, v8};
 use tokio::sync::Notify;
 
 use super::tasks::{self, Task};
 use super::{PRIV_OP_TIMER_SLEEP, PRIV_UNREF_OP, TimerRegistry};
+use crate::js_runtime::busy::Busy;
 use crate::js_runtime::webidl::store::WebIdlStore;
 
 /// The time of an alarm, and a number for those with the same time.
@@ -20,22 +21,6 @@ pub(super) type Key = (Instant, u64);
 struct Alarm {
     task: Task,
     _busy: Option<Busy>,
-}
-
-/// As long as there is one, the event loop is not idle.
-struct Busy(ExternalOpsTracker);
-
-impl Busy {
-    fn new(work: &ExternalOpsTracker) -> Self {
-        work.ref_op();
-        Self(work.clone())
-    }
-}
-
-impl Drop for Busy {
-    fn drop(&mut self) {
-        self.0.unref_op();
-    }
 }
 
 /// What the op that sleeps looks at.
@@ -105,10 +90,7 @@ pub(super) fn set(
     task: Task,
 ) -> Option<Key> {
     start(scope, registry)?;
-    let _busy = busy.then(|| {
-        let op_state = JsRuntime::op_state_from(scope);
-        Busy::new(&op_state.borrow().external_ops_tracker)
-    });
+    let _busy = busy.then(|| Busy::new(&JsRuntime::op_state_from(scope).borrow()));
     let clock = &mut registry.borrow_mut().clock;
     let key = (time, clock.next_number);
     clock.next_number += 1;

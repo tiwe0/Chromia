@@ -402,18 +402,6 @@ pub struct Page {
 
 impl Drop for Page {
     fn drop(&mut self) {
-        // Reap any Workers this page's V8 isolate spawned but never
-        // explicitly `worker.terminate()`'d from JS. Without this,
-        // each orphan worker keeps a 64 MB stack OS thread + child
-        // JsRuntime heap alive for the rest of the process — the
-        // dominant memory leak observed in the cold-sweep RSS curve
-        // (cnn / bloomberg / youtube / discord / udemy and ~8 others
-        // produce >15 MB step-ups that never reclaim).
-        {
-            let op_state = self.event_loop.runtime_mut().op_state();
-            let mut state = op_state.borrow_mut();
-            crate::js_runtime::extensions::worker_ext::drain_owned_workers(&mut state);
-        }
         // Drop children (newer isolates) before parent (older isolate)
         // V8 requires reverse drop order
         while self.children.pop().is_some() {}
@@ -1390,7 +1378,7 @@ impl Page {
     ///   (`__resetPageGlobals()` in `cleanup_bootstrap.js`) — everything
     ///   added since the engine marked its baseline.
     /// - Workers the page spawned but never `terminate()`d
-    ///   (`drain_owned_workers`), which `Page::drop` also does.
+    ///   (`worker_ext::end_own_workers`).
     /// - `_chromia.__pendingNavigation` — spurious value left by the
     ///   `location.href = …` setter inside the previous build.
     /// - `_chromia.__fetchLog` — DevTools-style network log; must
@@ -1417,19 +1405,11 @@ impl Page {
         runtime.reset_webidl_for_reuse();
         runtime.reset_internal_page_state();
         runtime.restore_page_handlers();
-        // Reap Workers the OUTGOING page spawned but never terminated. The
-        // warm path reuses this isolate across navs, so — unlike the cold
-        // `Page::drop` path, which already calls this — orphan Workers would
-        // otherwise accumulate (64 MB stack + child JsRuntime EACH), driving
-        // the single-process pool runaway (GATE_PERFORMANCE §5: 1.7 GB RSS,
-        // stuck ~site 104). Mirrors the Drop reaper so warm reuse holds steady
-        // RSS across hundreds of navigations. Timers
-        // (`timers::reset_for_reuse`) and child isolates (`children.clear`)
-        // are already handled on the warm path; Workers were the gap.
+        // A new page would end the workers and blobs of this one by itself.
         {
             let op_state = self.event_loop.runtime_mut().op_state();
             let mut state = op_state.borrow_mut();
-            crate::js_runtime::extensions::worker_ext::drain_owned_workers(&mut state);
+            crate::js_runtime::extensions::worker_ext::end_own_workers(&mut state);
             crate::js_runtime::extensions::worker_ext::revoke_own_blobs(&mut state);
             #[cfg(feature = "debug")]
             if let Some(dom_state) = state.try_borrow_mut::<crate::js_runtime::state::DomState>() {

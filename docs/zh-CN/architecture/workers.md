@@ -28,13 +28,14 @@ Worker 能力由 `crates/chromia/src/` 下多个高内聚模块协同提供：
 1. **脚本来源解析**：
    - `blob:` URL 直接从进程内 `BlobRegistry`（`op_blob_fetch_text` / `get_blob_bytes`）读取。
    - `http:` / `https:` URL 通过当前实例的 `HttpClient` 拉取（完整继承 TLS 指纹、代理与 Cookie）。
+   - 模块 Worker（`type: "module"`）会加载其静态 `import` 与 `import()` 的模块，并支持顶层 `await`；模块加载期间到达的消息会被保留。
 2. **线程与 Isolate 启动（`op_worker_spawn`）**：
    - 启动独立 OS 线程，创建自己的 `deno_core::JsRuntime`。
    - 仅安装 `[Exposed=(Window,Worker)]` 原生 WebIDL 接口（`is_worker = true`）：`self`、`WorkerLocation`（`self.location.href`/`origin`）、`WorkerNavigator`、`fetch()`、`XMLHttpRequest` / `WebSocket` / `EventSource`、`BroadcastChannel`、`IndexedDB`、`CacheStorage`、`WebCrypto`、`Streams`、`OffscreenCanvas`、`WebGL`、`WebGPU`、`MediaSource`、`URL`、`Blob`/`File`、定时器、`requestAnimationFrame`、`structuredClone`、`WebAssembly` 与 `importScripts()`。
    - 严格排除 `[Exposed=Window]` 专属接口（`Document`、`HTMLElement`、`Window`、`Storage`、`History`、`MutationObserver`、`ResizeObserver`、`IntersectionObserver`、`MediaDevices`、`RTCPeerConnection` 等），保持与 Chrome 148/160 一致的 Worker 全局面。
 3. **结构化克隆跨线程传输**：
    - 两个方向各有一条 `tokio` 通道。两侧都休眠到消息到达，因此空闲的 Worker 不消耗 CPU；空闲两秒后它会归还垃圾占用的内存。
-   - 关闭通道即结束 Worker：`terminate()`、`self.close()` 以及页面结束也会终止永不返回的脚本。
+   - 关闭通道即结束 Worker：`terminate()`，以及启动它的页面、iframe 或 Worker 结束时，也会终止永不返回的脚本。与 Chrome 一致，`self.close()` 会让调用它的脚本先执行完。
    - 序列化直接委托原生 Rust `webidl::clone_encoding::{serialize_wire_envelope, deserialize_wire_envelope}`，无任何 JS 桥接钩子。
    - 父侧消息泵在空闲 `250 ms` 宽限期后自动 unref，并带暖复用 `generation` 守卫，确保孤儿 Worker 既不卡住 `run_until_idle`，也不会跨越 `Page::reset_for_reuse` 泄漏。
 

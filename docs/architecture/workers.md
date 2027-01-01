@@ -28,13 +28,14 @@ When page JavaScript calls `new Worker(url, opts)` or `new SharedWorker(url, opt
 1. **Script resolution**:
    - `blob:` URLs resolve directly from the in-process `BlobRegistry` (`op_blob_fetch_text` / `get_blob_bytes`).
    - `http:` / `https:` URLs are fetched via the instance's `HttpClient` (preserving TLS fingerprint, proxy, and cookies).
+   - Module workers (`type: "module"`) load what they import, statically or with `import()`, and may `await` at their top level; messages that arrive while the imports load are kept.
 2. **Thread & isolate spawn (`op_worker_spawn`)**:
    - Spawns a dedicated OS thread with its own `deno_core::JsRuntime`.
    - Installs `[Exposed=(Window,Worker)]` native WebIDL interfaces only (`is_worker = true`): `self`, `WorkerLocation` (`self.location.href`/`origin`), `WorkerNavigator`, `fetch()`, `XMLHttpRequest` / `WebSocket` / `EventSource`, `BroadcastChannel`, `IndexedDB`, `CacheStorage`, `WebCrypto`, `Streams`, `OffscreenCanvas`, `WebGL`, `WebGPU`, `MediaSource`, `URL`, `Blob`/`File`, `Timers`, `requestAnimationFrame`, `structuredClone`, `WebAssembly`, and `importScripts()`.
    - Strictly excludes `[Exposed=Window]`-only interfaces (`Document`, `HTMLElement`, `Window`, `Storage`, `History`, `MutationObserver`, `ResizeObserver`, `IntersectionObserver`, `MediaDevices`, `RTCPeerConnection`, etc.) so worker realm parity matches Chrome 148/160.
 3. **Structured-clone wire transport**:
    - Messages cross the thread boundary via one `tokio` channel in each direction. Both sides sleep until a message arrives, so a worker that has nothing to do costs no CPU time, and after two seconds without work it gives back the memory of its garbage.
-   - Closing the channel ends the worker: `terminate()`, `self.close()` and the end of the page also end a script that would never return.
+   - Closing the channel ends the worker: `terminate()` and the end of the page, frame or worker that started it also end a script that would never return. `self.close()` lets the script that calls it finish, as in Chrome.
    - Wire serialization delegates directly to native Rust `webidl::clone_encoding::{serialize_wire_envelope, deserialize_wire_envelope}` (zero JS bridge hooks).
    - Idle parent pumps unref after a `250 ms` grace window and carry warm-reuse generation guards so orphan workers never pin `run_until_idle` or leak across `Page::reset_for_reuse`.
 

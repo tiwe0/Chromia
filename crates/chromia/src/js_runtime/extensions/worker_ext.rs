@@ -325,10 +325,7 @@ pub fn op_worker_spawn(
         scripts: Arc::clone(&scripts),
     };
     worker_registry().insert(worker_id, slot);
-    // Track this worker as owned by the current isolate so
-    // `drain_owned_workers` (called from `Page::drop`) can reap it
-    // if the page never explicitly called `worker.terminate()`.
-    owned.spawned_ids.borrow_mut().push(worker_id);
+    owned.0.borrow_mut().push(worker_id);
 
     let worker = NewWorker {
         id: worker_id,
@@ -337,6 +334,7 @@ pub fn op_worker_spawn(
         is_module,
         is_shared,
         is_secure_context,
+        address: url.clone(),
         profile,
         client: parent_fetch_client,
         messages,
@@ -382,12 +380,9 @@ pub fn op_worker_terminate(#[smi] worker_id: i32) {
     terminate_worker_inner(worker_id as u32);
 }
 
-/// Synchronous terminate, callable from non-V8 contexts (notably
-/// `Page::drop` reaping orphan workers a page never explicitly
-/// terminated). Ends the script that the worker runs, and its thread, which
-/// releases its stack and its `JsRuntime`. Does nothing for a worker that has
-/// ended already.
-pub fn terminate_worker_inner(worker_id: u32) {
+/// Ends the script that the worker runs, and its thread, which releases its
+/// stack and its `JsRuntime`. Does nothing for a worker that has ended already.
+fn terminate_worker_inner(worker_id: u32) {
     let slot = worker_registry().remove(&worker_id);
     if let Some(WorkerSlot {
         to_worker, scripts, ..
@@ -398,33 +393,24 @@ pub fn terminate_worker_inner(worker_id: u32) {
     }
 }
 
-/// Reaper for `Page::drop` — terminates every worker spawned by a
-/// page's V8 isolate. Without this, workers created via `new Worker(blob)`
-/// keep their OS thread + child `JsRuntime` alive for the lifetime of
-/// the process, leaking ~30 MB per worker. Pages that explicitly call
-/// `worker.terminate()` from JS pre-drained the list, so this is a no-op
-/// for well-behaved pages and a critical reap for sites that don't
-/// (cnn / bloomberg / youtube / discord / udemy — the 13 sites driving
-/// the +15 MB step-ups in the cold-sweep RSS curve).
-pub fn drain_owned_workers(state: &mut OpState) {
-    let ids: Vec<u32> = state
-        .try_borrow::<WorkerOwnership>()
-        .map(|o| std::mem::take(&mut *o.spawned_ids.borrow_mut()))
-        .unwrap_or_default();
-    for id in ids {
-        terminate_worker_inner(id);
+/// The workers that a page, a frame or another worker has started. Most scripts
+/// never end them, so they end together with their creator: each takes a thread
+/// and memory of its own.
+#[derive(Default)]
+pub struct WorkerOwnership(RefCell<Vec<u32>>);
+
+impl Drop for WorkerOwnership {
+    fn drop(&mut self) {
+        for id in self.0.take() {
+            terminate_worker_inner(id);
+        }
     }
 }
 
-/// Per-`JsRuntime` set of worker IDs spawned by this isolate. Populated
-/// by `op_worker_spawn`; drained by `drain_owned_workers` at `Page::drop`.
-/// `RefCell` because deno_core's `#[op2]` macro requires all `#[state]`
-/// parameters on a single op be either all `&` or all `&mut` — we need
-/// `&DomState` + `&StealthState` (immutable) so the only way to mutate
-/// this third state from inside the op is via interior mutability.
-#[derive(Default)]
-pub struct WorkerOwnership {
-    pub spawned_ids: RefCell<Vec<u32>>,
+/// End the workers of a page that is over, for a runtime that goes on with
+/// another one.
+pub(crate) fn end_own_workers(state: &mut OpState) {
+    state.put(WorkerOwnership::default());
 }
 
 /// Wait for the next message of a worker. The result is empty once the worker
