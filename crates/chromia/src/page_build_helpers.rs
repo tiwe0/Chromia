@@ -727,8 +727,7 @@ pub(crate) async fn execute_build_scripts(
             crate::page_spa::set_current_script(event_loop, Some(script.node_id));
             if let Err(e) = event_loop.execute_script_with_name(&code, name) {
                 tracing::warn!(script = %name, error = %e, "Script execution error");
-                #[cfg(feature = "debug")]
-                crate::page_diagnostics::record_script_error(event_loop, name, &e);
+                event_loop.note_failure(name, &e);
             }
             crate::page_spa::set_current_script(event_loop, None);
         }
@@ -768,10 +767,7 @@ pub(crate) async fn execute_build_scripts(
 
         let id_t0 = sc_prof.then(Instant::now);
         if let Err(e) = drain_ready_between_scripts(event_loop).await {
-            #[cfg(feature = "debug")]
-            crate::page_diagnostics::record_script_error(event_loop, name, &e);
-            #[cfg(not(feature = "debug"))]
-            let _ = e;
+            event_loop.note_failure(name, &e);
         }
         if let Some(t0) = id_t0 {
             prof_interleave_us += t0.elapsed().as_micros() as u64;

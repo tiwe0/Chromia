@@ -20,6 +20,7 @@ use deno_core::{JsRuntime, v8};
 
 use super::builder::{define_on_global, v8_str};
 use super::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::internal_state::with_internal_state_mut;
 use crate::js_runtime::state::{ConsoleLevel, ConsoleMessage, DomState};
 
 const MAX_FORMAT_DEPTH: usize = 3;
@@ -460,6 +461,9 @@ fn console_error_cb<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
+    if (0..args.length()).any(|i| args.get(i).is_native_error()) {
+        with_internal_state_mut(scope, |state| state.has_failed = true);
+    }
     let msg = format_args(scope, &args, 0);
     push_console_message(scope, ConsoleLevel::Error, msg);
 }

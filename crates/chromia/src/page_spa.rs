@@ -269,8 +269,7 @@ pub(crate) fn scan_meta_refresh(event_loop: &mut BrowserEventLoop) {
 
 /// Evaluate a `<script type="module">` (external or inline) using side-module
 /// loading so 1st, 2nd, and Nth module scripts all execute cleanly in the same
-/// V8 isolate. Bounded by `timeout` and wired into `#[cfg(feature = "debug")]`
-/// script-error diagnostics.
+/// V8 isolate, within `timeout`.
 pub(crate) async fn eval_module_script(
     event_loop: &mut BrowserEventLoop,
     doc_url: &str,
@@ -294,17 +293,12 @@ pub(crate) async fn eval_module_script(
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             tracing::warn!(script = %name, error = %e, "{label} ES module eval error");
-            #[cfg(feature = "debug")]
-            crate::page_diagnostics::record_script_error(event_loop, name, &e);
+            event_loop.note_failure(name, &e);
         }
         Err(_) => {
             tracing::warn!(script = %name, "{label} ES module eval timed out — continuing");
-            #[cfg(feature = "debug")]
-            crate::page_diagnostics::record_script_error(
-                event_loop,
-                name,
-                &format!("ES module eval timed out ({}ms)", timeout.as_millis()),
-            );
+            let message = format!("ES module eval timed out ({}ms)", timeout.as_millis());
+            event_loop.note_failure(name, &message);
         }
     }
 }

@@ -3229,8 +3229,7 @@ impl Page {
                 && let Err(e) = event_loop.run_until_idle(build_drain).await
             {
                 tracing::warn!(error = %e, "Event loop error during run");
-                #[cfg(feature = "debug")]
-                crate::page_diagnostics::record_script_error(&mut event_loop, url, &e);
+                event_loop.note_failure(url, &e);
             }
         }
         mark!("build-phase run_until_idle");

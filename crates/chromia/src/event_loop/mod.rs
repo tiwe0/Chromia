@@ -2,6 +2,7 @@
 //! timer scheduling, requestAnimationFrame, and idle detection.
 
 use crate::js_runtime::BrowserJsRuntime;
+use crate::js_runtime::internal_state::{with_op_state, with_op_state_mut};
 use crate::v8_deadline::{self, DEFAULT_LIMIT, V8ActionGuard};
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,12 @@ impl BrowserEventLoop {
     pub fn is_settled(&mut self) -> bool {
         let (ops, timers, _) = capture_pending(&mut self.runtime);
         ops + timers == 0
+    }
+
+    /// Whether a request is under way, however old, or anything else that the
+    /// page hears of when it is done.
+    pub(crate) fn waits_for_answers(&mut self) -> bool {
+        capture_pending(&mut self.runtime).0 > 0
     }
 
     /// Whether the last [`Self::run_until_idle`] did not have to give up.
@@ -312,12 +319,26 @@ impl BrowserEventLoop {
         } else {
             tracing::debug!(%error, "Uncaught error in a page");
         }
+        let address = self.runtime.address();
+        self.note_failure(address.as_deref().unwrap_or("page"), error);
+    }
+
+    /// Take note of an error that ended the script `name`, for
+    /// [`Self::has_failed`] and `Page::diagnostics`.
+    pub(crate) fn note_failure(&mut self, name: &str, error: &dyn std::fmt::Display) {
+        let op_state = self.runtime.op_state();
+        with_op_state_mut(&op_state, |state| state.has_failed = true);
         #[cfg(feature = "debug")]
-        {
-            let url = self.runtime.address();
-            let url = url.as_deref().unwrap_or("page");
-            crate::page_diagnostics::record_script_error(self, url, error);
-        }
+        crate::page_diagnostics::record_script_error(self, name, error);
+        #[cfg(not(feature = "debug"))]
+        let _ = (name, error);
+    }
+
+    /// Whether something went wrong in the scripts of the page, or if they have
+    /// been stopped.
+    pub(crate) fn has_failed(&mut self) -> bool {
+        let op_state = self.runtime.op_state();
+        with_op_state(&op_state, |state| state.has_failed || state.js_terminated) == Some(true)
     }
 
     /// Execute a script in the runtime, for at most 30 seconds.

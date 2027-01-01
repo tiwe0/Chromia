@@ -131,6 +131,9 @@ pub struct CspViolationEntry {
 #[derive(Debug, Clone)]
 pub struct InternalPageState {
     pub script_errors: VecDeque<String>,
+    /// Whether an error of a script was not caught, or written to the console as
+    /// frameworks do with those that they catch.
+    pub has_failed: bool,
     pub fetch_log: VecDeque<InternalFetchLogEntry>,
     pub cookie_writes: VecDeque<CookieWriteEntry>,
     /// JS-visible (`!HttpOnly`) document cookies mirrored from the Rust jar
@@ -160,6 +163,7 @@ impl Default for InternalPageState {
     fn default() -> Self {
         Self {
             script_errors: VecDeque::new(),
+            has_failed: false,
             fetch_log: VecDeque::new(),
             cookie_writes: VecDeque::new(),
             js_cookies: BTreeMap::new(),
@@ -181,6 +185,7 @@ impl InternalPageState {
     /// Clear all per-document buffers and flags for warm isolate reuse.
     pub fn reset_for_reuse(&mut self) {
         self.script_errors.clear();
+        self.has_failed = false;
         self.fetch_log.clear();
         self.cookie_writes.clear();
         self.js_cookies.clear();
@@ -215,6 +220,7 @@ impl InternalPageState {
     }
 
     pub fn push_script_error(&mut self, msg: String) {
+        self.has_failed = true;
         if msg.is_empty() {
             return;
         }

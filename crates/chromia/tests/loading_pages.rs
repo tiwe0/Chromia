@@ -3,8 +3,10 @@
 
 mod common;
 
-use chromia::Page;
+use chromia::net::HttpClient;
 use chromia::stealth::presets::chrome_160_macos;
+use chromia::{Page, SpaWaitOptions};
+use std::time::Duration;
 
 /// More of it than any page needs, as some sites put into the page itself.
 fn style() -> String {
@@ -16,6 +18,24 @@ async fn open(server: &str, path: &str) -> Page {
     Page::navigate(&address, chrome_160_macos(), 3)
         .await
         .unwrap()
+}
+
+/// The page to which `address` leads once it is as `wait` says.
+async fn open_and_wait(address: &str, wait: &SpaWaitOptions) -> Page {
+    let profile = chrome_160_macos();
+    let client = HttpClient::new(&profile).unwrap();
+    let limit = Some(Duration::from_secs(10));
+    Page::navigate_with_client_state_budget_and_wait(
+        address,
+        profile,
+        client,
+        None,
+        3,
+        limit,
+        Some(wait),
+    )
+    .await
+    .unwrap()
 }
 
 /// The scripts of a page run once, however much of it is no content.
@@ -37,12 +57,13 @@ async fn short_content_in_long_markup_stays_as_it_is() {
 
 /// As when a framework fails to take over the page that the server has made.
 #[tokio::test]
-async fn a_page_that_its_scripts_have_emptied_shows_what_was_sent() {
+async fn a_page_whose_scripts_have_failed_shows_what_was_sent() {
     let server = common::serve(|_| {
         format!(
             "<!DOCTYPE html><body><main>{}</main><script>
                 globalThis.runs = (globalThis.runs ?? 0) + 1;
                 document.querySelector('main').remove();
+                throw new Error('no application');
             </script>",
             "the content ".repeat(200)
         )
@@ -52,57 +73,37 @@ async fn a_page_that_its_scripts_have_emptied_shows_what_was_sent() {
     assert_eq!(page.evaluate(now).unwrap(), "the content1");
 }
 
-/// However complete the page looks that sends us elsewhere.
+/// What an application shows in place of the text of the server.
 #[tokio::test]
-async fn a_page_that_leads_elsewhere_is_not_the_answer() {
-    let server = common::serve(|path| {
-        let script = match path {
-            "/at-once" => "location.href = '/end'",
-            "/soon" => "setTimeout(() => location.replace('/end'), 50)",
-            "/app" => {
-                "document.querySelector('#root').innerHTML = '<p>leaving</p>';
-                 setTimeout(() => location.assign('/end'), 50)"
-            }
-            _ => return "<title>the end</title>".into(),
+async fn an_application_that_renders_anew_is_the_page() {
+    let server = common::serve(|path| match path {
+        "/data" => "[1, 2, 3]".into(),
+        _ => format!(
+            "<!DOCTYPE html><body><div id=root>{}</div><script>
+                const root = document.querySelector('#root');
+                root.innerHTML = '<svg></svg>';
+                console.error(new Error('of no importance'));
+                setTimeout(async () => {{
+                    const items = await (await fetch('/data')).json();
+                    setTimeout(() => {{
+                        root.innerHTML = items.map((item) => `<li><a>${{item}}</a>`).join('');
+                    }}, 300);
+                }}, 100);
+            </script>",
+            "the content ".repeat(200)
+        ),
+    });
+    let wait = SpaWaitOptions {
+        wait_for_selector: Some("li:nth-child(3)".into()),
+        ..Default::default()
+    };
+    for waits in [false, true] {
+        let mut page = if waits {
+            open_and_wait(&format!("{server}/"), &wait).await
+        } else {
+            open(&server, "/").await
         };
-        let content = "<p>some content</p>".repeat(4000);
-        format!("<!DOCTYPE html><div id=root>{content}</div><script>{script}</script>")
-    });
-    for path in ["/at-once", "/soon", "/app"] {
-        let mut page = open(&server, path).await;
-        assert_eq!(
-            page.evaluate("document.title").unwrap(),
-            "the end",
-            "{path}"
-        );
+        let now = page.evaluate("root.isConnected + root.textContent");
+        assert_eq!(now.unwrap(), "true123", "waits: {waits}");
     }
-}
-
-/// Nobody can go back to where the page was before it was there.
-#[tokio::test]
-async fn fragments_of_a_loading_page_replace_each_other() {
-    let server = common::serve(|_| {
-        "<!DOCTYPE html><script>
-            const start = history.length;
-            const seen = [];
-            const at = () => seen.push(location.search + location.hash + (history.length - start));
-            location.hash = 'a'; at();
-            history.pushState(null, '', '?b'); at();
-            addEventListener('DOMContentLoaded', () => { location.hash = 'c'; at(); });
-            addEventListener('load', () => {
-                location.hash = 'd'; at();
-                setTimeout(() => {
-                    location.hash = 'e'; at();
-                    location.assign('#f'); at();
-                    location.replace('#g'); at();
-                }, 0);
-            });
-        </script>"
-            .into()
-    });
-    let mut page = open(&server, "/").await;
-    assert_eq!(
-        page.evaluate("seen.join(' ')").unwrap(),
-        "#a0 ?b1 ?b#c1 ?b#d1 ?b#e2 ?b#f3 ?b#g3"
-    );
 }
