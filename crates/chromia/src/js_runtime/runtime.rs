@@ -287,15 +287,12 @@ pub fn create_runtime_with_signals(
     let nav_signal = NavSignal::new();
 
     // Insert states into OpState
-    let initial_base_url = options.base_url.as_ref().map(|u| u.as_str().to_string());
     runtime.op_state().borrow_mut().put(state);
     runtime.op_state().borrow_mut().put(module_document);
     runtime
         .op_state()
         .borrow_mut()
-        .put(crate::js_runtime::internal_state::InternalPageState::new(
-            initial_base_url,
-        ));
+        .put(crate::js_runtime::internal_state::InternalPageState::default());
     runtime.op_state().borrow_mut().put(TimerState::new());
     runtime.op_state().borrow_mut().put(PerfState::new());
     runtime

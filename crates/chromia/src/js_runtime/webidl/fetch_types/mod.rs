@@ -10,12 +10,11 @@ mod response_statics;
 pub(crate) use body_consume::{ConsumeKind, PreparedBody, consume_body_as};
 
 use super::blob::blob_bytes_and_type;
-use super::builder::{
-    get_opt_bool, get_opt_string, get_prop, throw_type_error, to_rust_string, v8_str,
-};
+use super::builder::{get_opt_bool, get_prop, throw_type_error, to_rust_string, v8_str};
 use super::form_data::{FormDataData, is_blob_value, serialize_multipart};
 use super::headers::{HeadersData, new_headers_object};
 use super::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::navigation::resolve_url;
 use deno_core::v8;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -345,30 +344,21 @@ pub(crate) fn clone_wrapper_headers<'s>(
     new_headers_object(scope, cloned)
 }
 
-/// Resolve `raw` against the current document's `location.href` when present
-/// (matching WHATWG Fetch URL resolution for `new Request(url)` and
-/// `Response.redirect(url)`).
-pub(crate) fn resolve_url_against_location(
-    scope: &mut v8::PinScope,
-    raw: &str,
-) -> Result<url::Url, String> {
-    let global = scope.get_current_context().global(scope);
-    let base_href = get_prop(scope, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|loc| get_opt_string(scope, loc, "href"));
-    if let Some(base_str) = base_href
-        && !base_str.is_empty()
-        && base_str != "about:blank"
-        && let Ok(base) = url::Url::parse(&base_str)
-    {
-        if raw.is_empty() {
-            return Ok(base);
-        }
-        return base
-            .join(raw)
-            .map_err(|e| format!("Failed to parse URL from {raw}: {e}"));
+/// The address that `fetch()`, `new Request()` and others mean with `written`,
+/// or what is wrong with it.
+pub(crate) fn request_url(scope: &mut v8::PinScope, written: &str) -> Result<url::Url, String> {
+    resolve_url(scope, written).ok_or_else(|| format!("Failed to parse URL from {written}"))
+}
+
+/// [`request_url`] for a request, which cannot carry a password there.
+pub(crate) fn url_to_request(scope: &mut v8::PinScope, written: &str) -> Result<url::Url, String> {
+    let url = request_url(scope, written)?;
+    if url.username().is_empty() && url.password().is_none() {
+        return Ok(url);
     }
-    url::Url::parse(raw).map_err(|e| format!("Failed to parse URL from {raw}: {e}"))
+    Err(format!(
+        "Request cannot be constructed from a URL that includes credentials: {url}"
+    ))
 }
 
 /// Helper to read `Rc<RefCell<T>>` with standard `Illegal invocation` throw.

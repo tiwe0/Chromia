@@ -13,13 +13,13 @@ use crate::dom::NodeId;
 use crate::js_runtime::extensions::fetch_ext::{FetchState, fetch_client};
 use crate::js_runtime::extensions::worker_ext::get_blob_bytes;
 use crate::js_runtime::webidl::blob::{new_file, new_file_list};
-use crate::js_runtime::webidl::builder::reflect::resolve_reflected_url;
 use crate::js_runtime::webidl::builder::{get_prop, to_rust_string};
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom};
 use crate::js_runtime::webidl::dom::forms::validity::is_disabled_or_in_disabled_fieldset;
 use crate::js_runtime::webidl::dom::forms::{input_type_of, set_input_files_native};
 use crate::js_runtime::webidl::dom::wrapper::try_node_id;
 use crate::js_runtime::webidl::events::new_event;
+use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::net::download::{DownloadInput, DownloadInterceptor, decode_data_url_for_download};
 use crate::net::{HttpClient, intercept_hooks};
 use crate::page::Page;
@@ -623,10 +623,12 @@ pub(crate) fn trigger_anchor_download(
         return;
     }
 
-    let resolved = resolve_reflected_url(scope, trimmed);
-    if !(resolved.starts_with("http://") || resolved.starts_with("https://")) {
+    let Some(resolved) = resolve_url(scope, trimmed)
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(String::from)
+    else {
         return;
-    }
+    };
     let Some(http_client) = client else {
         return;
     };

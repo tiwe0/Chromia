@@ -111,8 +111,9 @@ pub(super) fn read_profile_f64(
         .unwrap_or(default)
 }
 
-pub(super) fn is_worker_realm(scope: &v8::PinScope) -> bool {
-    !WebIdlStore::is_registered(scope, InterfaceId::Window)
+/// Whether the isolate runs a worker instead of a page, which has a `Location`.
+pub(crate) fn is_worker_realm(scope: &v8::PinScope) -> bool {
+    !WebIdlStore::is_registered(scope, InterfaceId::Location)
 }
 
 pub(super) fn define_global_fn(

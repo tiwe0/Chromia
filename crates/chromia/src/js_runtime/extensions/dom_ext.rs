@@ -1055,17 +1055,6 @@ pub fn op_dom_get_stylesheet_rules(state: &mut OpState, #[smi] index: i32) -> Ve
 
 #[op2]
 #[string]
-pub fn op_dom_get_base_url(state: &mut OpState) -> String {
-    let state = state.borrow::<DomState>();
-    state
-        .base_url
-        .as_ref()
-        .map(|u| u.to_string())
-        .unwrap_or_else(|| "about:blank".to_string())
-}
-
-#[op2]
-#[string]
 pub fn op_dom_storage_get(
     state: &mut OpState,
     #[string] area: String,
@@ -1439,7 +1428,6 @@ deno_core::extension!(
         op_dom_get_stylesheet_rules,
         op_dom_attach_shadow,
         op_dom_get_shadow_root,
-        op_dom_get_base_url,
         op_dom_storage_get,
         op_dom_storage_set,
         op_dom_storage_remove,

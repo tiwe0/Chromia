@@ -9,7 +9,7 @@
 
 use crate::dom::NodeId;
 use crate::dom::node::QualName;
-use crate::js_runtime::webidl::builder::reflect::{parse_html_u32, resolve_reflected_url};
+use crate::js_runtime::webidl::builder::reflect::parse_html_u32;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, ReflectAttr, define_on_global, make_resolved_promise, require_construct_call,
     to_rust_string, v8_str,
@@ -20,6 +20,7 @@ use crate::js_runtime::webidl::dom::arena_ops::{
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
 use crate::js_runtime::webidl::dom::html_element::computed_bounding_rect;
 use crate::js_runtime::webidl::dom::{DomNodeState, try_node_id, wrap_node};
+use crate::js_runtime::webidl::navigation::{address_in_attribute, resolve_url};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
@@ -28,12 +29,8 @@ use deno_core::v8;
 // ---------------------------------------------------------------------------
 
 fn parsed_link_url(scope: &mut v8::PinScope, id: u32) -> Option<url::Url> {
-    let raw = with_dom(scope, |dom| get_attr(dom, id, "href")).flatten()?;
-    let resolved = resolve_reflected_url(scope, &raw);
-    if resolved.is_empty() {
-        return None;
-    }
-    url::Url::parse(&resolved).ok()
+    let written = with_dom(scope, |dom| get_attr(dom, id, "href")).flatten()?;
+    resolve_url(scope, &written)
 }
 
 fn link_get_href<'s>(
@@ -44,11 +41,8 @@ fn link_get_href<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let raw = with_dom(scope, |dom| get_attr(dom, id, "href"))
-        .flatten()
-        .unwrap_or_default();
-    let resolved = resolve_reflected_url(scope, &raw);
-    if let Some(s) = v8_str(scope, &resolved) {
+    let address = address_in_attribute(scope, id, "href");
+    if let Some(s) = v8_str(scope, &address) {
         rv.set(s.into());
     }
 }
@@ -552,11 +546,12 @@ fn img_get_current_src<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let raw = with_dom(scope, |dom| get_attr(dom, id, "src"))
-        .flatten()
-        .unwrap_or_default();
-    let resolved = resolve_reflected_url(scope, &raw);
-    if let Some(s) = v8_str(scope, &resolved) {
+    let src = with_dom(scope, |dom| get_attr(dom, id, "src")).flatten();
+    let address = match src.as_deref().unwrap_or_default().trim() {
+        "" => String::new(),
+        _ => address_in_attribute(scope, id, "src"),
+    };
+    if let Some(s) = v8_str(scope, &address) {
         rv.set(s.into());
     }
 }

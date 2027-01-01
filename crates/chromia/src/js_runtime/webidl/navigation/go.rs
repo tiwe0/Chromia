@@ -3,10 +3,12 @@
 use deno_core::{JsRuntime, v8};
 use url::{Position, Url};
 
-use super::location::{current_href, set_href};
+use super::location::set_href;
 use super::navigation_api::notify_entry_change;
 use super::navigation_api_entry::snapshot_current_entry;
-use super::{HistoryEntry, get_or_create_history_state, put_entry, state_of_current_entry};
+use super::{
+    HistoryEntry, current_href, get_or_create_history_state, put_entry, state_of_current_entry,
+};
 use crate::js_runtime::extensions::nav_ext::NavSignal;
 use crate::js_runtime::internal_state::{PendingNavigation, set_pending_navigation};
 use crate::js_runtime::webidl::builder::get_private;

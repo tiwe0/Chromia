@@ -11,7 +11,7 @@ use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom};
-use crate::js_runtime::webidl::dom::spa_loader;
+use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::js_runtime::webidl::{events, timers};
 use deno_core::v8;
@@ -404,8 +404,10 @@ fn eval_image_load_cb<'s>(
         return;
     }
 
-    let doc_href = spa_loader::current_location_href(scope);
-    let Some(full_url) = crate::script_runner::resolve_http_url(&doc_href, trimmed) else {
+    let Some(full_url) = resolve_url(scope, trimmed)
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(String::from)
+    else {
         settle_image(scope, el, None);
         return;
     };

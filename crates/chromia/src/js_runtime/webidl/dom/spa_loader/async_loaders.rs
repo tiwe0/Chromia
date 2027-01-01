@@ -9,14 +9,14 @@ use super::super::wrapper::try_node_id;
 use super::ordered_queue::{complete_ordered_script, enqueue_ordered_script};
 use super::{
     OP_FETCH_RESOURCE_ASYNC, PRIV_DYNAMIC_IMPORT_FN, SpaLoaderState, adjust_pending_scripts,
-    current_generation, current_location_href, eval_classic_script, is_current_generation,
-    resolve_url_against_location,
+    current_generation, eval_classic_script, is_current_generation,
 };
 use crate::js_runtime::extensions::fetch_ext;
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, set_private, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::events;
+use crate::js_runtime::webidl::navigation::{current_href, resolve_url};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
@@ -130,7 +130,7 @@ fn drain_and_dispatch_csp_violations(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
     let doc_obj =
         get_prop(scope, global, "document").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
-    let doc_uri = current_location_href(scope);
+    let doc_uri = current_href(scope);
     let spv_ctor = WebIdlStore::get_constructor(scope, InterfaceId::SecurityPolicyViolationEvent);
     let Some(ev_type) = v8_str(scope, "securitypolicyviolation") else {
         return;
@@ -513,7 +513,7 @@ pub(super) fn run_async_classic_script(
     is_async: bool,
     nonce: &str,
 ) {
-    let referer = current_location_href(scope);
+    let referer = current_href(scope);
     if is_async {
         let Some(url_v) = v8_str(scope, full_url) else {
             return;
@@ -722,8 +722,11 @@ pub(super) fn load_dynamic_stylesheet(
         .loaded_stylesheet_links
         .insert(node_id);
 
-    let full_url = resolve_url_against_location(scope, href_trimmed);
-    let referer = current_location_href(scope);
+    let Some(full_url) = resolve_url(scope, href_trimmed).map(String::from) else {
+        schedule_script_event(scope, link_el, "error");
+        return;
+    };
+    let referer = current_href(scope);
     let gen_v: v8::Local<v8::Value> =
         v8::Number::new(scope, current_generation(scope) as f64).into();
     let data = v8::Array::new_with_elements(scope, &[link_el.into(), gen_v]);

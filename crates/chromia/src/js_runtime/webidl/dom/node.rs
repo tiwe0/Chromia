@@ -9,7 +9,7 @@
 
 use super::arena_ops::{
     child_node_ids, is_connected, is_in_active_document, mark_children_and_maybe_style_dirty,
-    mark_node_style_and_maybe_style_epoch_dirty, node_type, with_dom, with_dom_mut, with_dom_state,
+    mark_node_style_and_maybe_style_epoch_dirty, node_type, with_dom, with_dom_mut,
 };
 use super::attr::{
     attr_node_name, clone_attr_state, copy_attr, is_attr, read_attr_value, write_attr_value,
@@ -29,8 +29,9 @@ use super::spa_loader;
 use super::wrapper::{emit_child_list_mo, get_or_create_document, try_node_id, wrap_node};
 use crate::dom::NodeId;
 use crate::dom::node::{Node, NodeData};
-use crate::js_runtime::webidl::builder::{InterfaceBuilder, get_prop, to_rust_string, v8_str};
+use crate::js_runtime::webidl::builder::{InterfaceBuilder, to_rust_string, v8_str};
 use crate::js_runtime::webidl::collections::new_node_list;
+use crate::js_runtime::webidl::navigation::base_url;
 use crate::js_runtime::webidl::observers::{
     DirectMutation, has_active_mutation_observers, notify_mutation_direct,
 };
@@ -137,23 +138,8 @@ fn node_get_base_uri<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let global = scope.get_current_context().global(scope);
-    if let Some(loc_val) = get_prop(scope, global, "location")
-        && let Ok(loc) = v8::Local::<v8::Object>::try_from(loc_val)
-        && let Some(href_val) = get_prop(scope, loc, "href")
-        && href_val.is_string()
-    {
-        rv.set(href_val);
-        return;
-    }
-    let fallback = with_dom_state(scope, |ds| {
-        ds.base_url
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_else(|| "about:blank".to_string())
-    })
-    .unwrap_or_else(|| "about:blank".to_string());
-    if let Some(s) = v8_str(scope, &fallback) {
+    let base = base_url(scope);
+    if let Some(s) = v8_str(scope, base.as_str()) {
         rv.set(s.into());
     }
 }

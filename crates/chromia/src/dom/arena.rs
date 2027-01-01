@@ -1,5 +1,6 @@
 use crate::dom::hosts::Templates;
 use crate::dom::node::*;
+use html5ever::local_name;
 use std::collections::HashSet;
 
 /// Arena-allocated DOM tree. All nodes live in a flat Vec, referenced by NodeId.
@@ -8,6 +9,8 @@ pub struct Dom {
     free_list: Vec<NodeId>,
     /// Which fragments are the content of `<template>` elements.
     pub(super) templates: Templates,
+    /// The `<base>` elements, wherever they are.
+    pub(super) bases: Vec<NodeId>,
     /// Grows with every change.
     pub(super) version: u64,
 }
@@ -20,6 +23,7 @@ impl Dom {
             nodes: vec![Some(doc_node)],
             free_list: Vec::new(),
             templates: Templates::default(),
+            bases: Vec::new(),
             version: 0,
         }
     }
@@ -68,7 +72,12 @@ impl Dom {
     }
 
     pub fn create_element(&mut self, name: QualName, attrs: Vec<Attribute>) -> NodeId {
-        self.allocate(NodeData::Element(ElementData::new(name, attrs)))
+        let is_base = name.is_html() && name.local.0 == local_name!("base");
+        let id = self.allocate(NodeData::Element(ElementData::new(name, attrs)));
+        if is_base {
+            self.bases.push(id);
+        }
+        id
     }
 
     pub fn create_text(&mut self, text: String) -> NodeId {
@@ -249,6 +258,7 @@ impl Dom {
         let slot = self.nodes.get_mut(id.index());
         if slot.and_then(Option::take).is_some() {
             self.templates.forget(id);
+            self.bases.retain(|base| *base != id);
             self.free_list.push(id);
         }
     }

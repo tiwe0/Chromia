@@ -7,6 +7,7 @@
 use super::super::spa_loader;
 use crate::js_runtime::script_cache;
 use crate::js_runtime::webidl::builder::{get_prop, to_rust_string, v8_str};
+use crate::js_runtime::webidl::navigation;
 use crate::js_runtime::webidl::{clone_encoding, events};
 use deno_core::v8;
 
@@ -72,22 +73,8 @@ fn deliver_message_cb<'s>(
 }
 
 fn read_window_origin(scope: &mut v8::PinScope, win: v8::Local<v8::Object>) -> String {
-    v8::tc_scope!(let tc, scope);
-    if let Some(loc_origin) = get_prop(tc, win, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|l| get_prop(tc, l, "origin"))
-        .and_then(|v| to_rust_string(tc, v))
-        .filter(|s| !s.is_empty() && s != "null")
-    {
-        return loc_origin;
-    }
-    if let Some(win_origin) = get_prop(tc, win, "origin")
-        .and_then(|v| to_rust_string(tc, v))
-        .filter(|s| !s.is_empty())
-    {
-        return win_origin;
-    }
-    "null".to_string()
+    navigation::in_window(scope, win, navigation::origin)
+        .map_or_else(|| "null".to_string(), |origin| origin.ascii_serialization())
 }
 
 fn origin_matches_target(target_origin: &str, dest_origin: &str) -> bool {

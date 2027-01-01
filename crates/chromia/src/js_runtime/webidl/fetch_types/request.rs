@@ -9,7 +9,7 @@ use super::{
     BodyState, ConsumeKind, HEADERS_PRIVATE_KEY, PreparedBody, SIGNAL_PRIVATE_KEY,
     STREAM_PRIVATE_KEY, clone_wrapper_headers, consume_body_as, content_type_from_wrapper,
     create_and_cache_body_stream, extract_body, get_private_obj, is_stream_locked, require_rc,
-    resolve_url_against_location, set_private_obj, tee_body_stream,
+    set_private_obj, tee_body_stream, url_to_request,
 };
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_opt_bool, get_opt_string, get_prop, require_construct_call,
@@ -254,20 +254,13 @@ fn request_ctor<'s>(
         let Some(raw_url) = to_rust_string(scope, input) else {
             return;
         };
-        let parsed = match resolve_url_against_location(scope, &raw_url) {
+        let parsed = match url_to_request(scope, &raw_url) {
             Ok(u) => u,
             Err(msg) => {
                 throw_type_error(scope, &format!("Failed to construct 'Request': {msg}"));
                 return;
             }
         };
-        if !parsed.username().is_empty() || parsed.password().is_some() {
-            throw_type_error(
-                scope,
-                "Failed to construct 'Request': Request cannot be constructed from a URL that includes credentials.",
-            );
-            return;
-        }
         (
             parsed.to_string(),
             "GET".to_string(),

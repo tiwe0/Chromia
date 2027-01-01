@@ -5,7 +5,6 @@
 //! structs inside [`MediaModuleState`] (zero `v8::Global` GC cycles).
 
 use crate::dom::NodeId;
-use crate::js_runtime::webidl::builder::reflect::resolve_reflected_url;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, ReflectAttr, delete_private, get_private, make_resolved_promise, set_private,
     throw_dom_exception, throw_type_error, to_rust_string, v8_str,
@@ -18,6 +17,7 @@ use crate::js_runtime::webidl::media_rtc::{
     attach_media_source_to_element, attached_media_source_duration, can_play_media_type,
     detach_media_source_from_element, is_media_type_supported, lookup_media_source_url,
 };
+use crate::js_runtime::webidl::navigation::{address_in_attribute, resolve_url};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 use std::collections::HashMap;
@@ -196,11 +196,8 @@ fn lookup_ms_for_url<'s>(
     if let Some(ms) = lookup_media_source_url(scope, trimmed) {
         return Some(ms);
     }
-    let resolved = resolve_reflected_url(scope, trimmed);
-    if resolved != trimmed {
-        return lookup_media_source_url(scope, &resolved);
-    }
-    None
+    let address = resolve_url(scope, trimmed)?;
+    lookup_media_source_url(scope, address.as_str())
 }
 
 /// WHATWG HTML §4.8.11.5 / W3C MSE §2.4.1 media resource selection for
@@ -271,7 +268,7 @@ fn run_media_resource_selection(
         if let Some(ms_obj) = lookup_ms_for_url(scope, &src)
             && attach_media_source_to_element(scope, media_el, media_node_id, ms_obj)
         {
-            let resolved = resolve_reflected_url(scope, &src);
+            let resolved = resolve_url(scope, &src).map_or(src, Into::into);
             with_media_state_mut(scope, |s| {
                 s.elements.entry(media_node_id).or_default().current_src = resolved;
             });
@@ -312,7 +309,7 @@ fn media_get_current_src<'s>(
         .flatten()
         .unwrap_or_default();
     let resolved = if !raw.trim().is_empty() {
-        resolve_reflected_url(scope, &raw)
+        address_in_attribute(scope, id, "src")
     } else {
         with_media_state(scope, |s| {
             s.elements

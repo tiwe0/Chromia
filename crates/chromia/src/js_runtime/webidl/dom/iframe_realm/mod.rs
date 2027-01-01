@@ -18,17 +18,16 @@ mod load;
 mod mirror_msg;
 mod realm_init;
 
-use super::arena_ops::{get_attr, has_attr, with_dom};
+use super::arena_ops::{get_attr, with_dom};
 use super::document::iframe_doc::{
     PRIV_DOC_DEFAULT_VIEW, root_document_id, set_iframe_document_html,
 };
 use super::wrapper::{get_cached_wrapper, is_iframe_doc, try_node_id, wrap_node};
 use crate::dom::NodeId;
-use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
-};
+use crate::js_runtime::webidl::builder::{delete_private, get_private, set_private, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
+use frame_bridge::FrameSrcClass;
 
 pub(super) const PRIV_IFRAME_CW: &str = "__bo_iframe_cw__";
 pub(super) const PRIV_IFRAME_CD: &str = "__bo_iframe_cd__";
@@ -36,93 +35,6 @@ pub(super) const PRIV_IFRAME_ANCHOR: &str = "__bo_iframe_anchor__";
 const PRIV_IFRAME_SRCDOC_PROC: &str = "__bo_iframe_srcdoc_proc__";
 pub(super) const PRIV_IFRAME_LOADED_SRC: &str = "__bo_iframe_loaded_src__";
 pub(super) const PRIV_IFRAME_IS_XO: &str = "__bo_iframe_is_xo__";
-
-// ---------------------------------------------------------------------------
-// Origin classification & cross-origin `SecurityError` `v8::Proxy`
-// ---------------------------------------------------------------------------
-
-fn extract_http_origin(u: &str) -> String {
-    if let Ok(parsed) = url::Url::parse(u)
-        && matches!(parsed.scheme(), "http" | "https")
-    {
-        return parsed.origin().ascii_serialization().to_ascii_lowercase();
-    }
-    "null".to_string()
-}
-
-fn read_iframe_raw_src(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::Object>) -> String {
-    if let Some(id) = try_node_id(scope, iframe_el.into())
-        && let Some(attr) = with_dom(scope, |dom| get_attr(dom, id, "src")).flatten()
-    {
-        return attr;
-    }
-    String::new()
-}
-
-fn read_parent_location_href(
-    scope: &mut v8::PinScope,
-    parent_win: v8::Local<v8::Object>,
-) -> String {
-    v8::tc_scope!(let tc, scope);
-    get_prop(tc, parent_win, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|l| get_prop(tc, l, "href"))
-        .and_then(|v| to_rust_string(tc, v))
-        .unwrap_or_default()
-}
-
-pub(super) enum IframeSrcClass {
-    BlankOrInline,
-    SameOriginUrl(String),
-    CrossOrigin { parent_origin: String },
-}
-
-pub(super) fn classify_iframe_src(
-    scope: &mut v8::PinScope,
-    parent_win: v8::Local<v8::Object>,
-    iframe_el: v8::Local<v8::Object>,
-) -> IframeSrcClass {
-    if let Some(id) = try_node_id(scope, iframe_el.into())
-        && with_dom(scope, |dom| has_attr(dom, id, "srcdoc")).unwrap_or(false)
-    {
-        return IframeSrcClass::BlankOrInline;
-    }
-    let raw = read_iframe_raw_src(scope, iframe_el);
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return IframeSrcClass::BlankOrInline;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower == "about:blank" || lower == "about:srcdoc" || lower.starts_with("javascript:") {
-        return IframeSrcClass::BlankOrInline;
-    }
-
-    let parent_href = read_parent_location_href(scope, parent_win);
-    let parent_origin = extract_http_origin(&parent_href);
-
-    let resolved = if trimmed.contains(':')
-        && trimmed.split(':').next().is_some_and(|s| {
-            !s.is_empty()
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-        }) {
-        trimmed.to_string()
-    } else if let Ok(base) = url::Url::parse(&parent_href) {
-        base.join(trimmed)
-            .map(String::from)
-            .unwrap_or_else(|_| trimmed.to_string())
-    } else {
-        trimmed.to_string()
-    };
-
-    let src_origin = extract_http_origin(&resolved);
-    // Opaque origins ("null", e.g. `data:` inside `about:blank`) are NEVER same-origin.
-    if src_origin != "null" && src_origin == parent_origin {
-        IframeSrcClass::SameOriginUrl(resolved)
-    } else {
-        IframeSrcClass::CrossOrigin { parent_origin }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Core `HTMLIFrameElement` accessors (`contentWindow`, `contentDocument`, `srcdoc`)
@@ -262,7 +174,8 @@ pub(super) fn get_iframe_content_window_with_html<'s>(
         return Some(v8::null(scope).into());
     }
     let parent_win = owner_window_of(scope, iframe_el);
-    let src_class = classify_iframe_src(scope, parent_win, iframe_el);
+    let src_class = try_node_id(scope, iframe_el.into())
+        .and_then(|id| frame_bridge::classify_iframe_node(scope, id))?;
 
     if let Some(existing_cw) = get_private(scope, iframe_el, PRIV_IFRAME_CW)
         && existing_cw.is_object()
@@ -270,8 +183,8 @@ pub(super) fn get_iframe_content_window_with_html<'s>(
         let was_xo = get_private(scope, iframe_el, PRIV_IFRAME_IS_XO)
             .map(|v| v.boolean_value(scope))
             .unwrap_or(false);
-        if let IframeSrcClass::CrossOrigin { parent_origin } = src_class {
-            if !was_xo && let Some(proxy) = load::make_cross_origin_proxy(scope, &parent_origin) {
+        if !src_class.is_same_origin() {
+            if !was_xo && let Some(proxy) = load::make_cross_origin_proxy(scope, parent_win) {
                 set_private(scope, iframe_el, PRIV_IFRAME_CW, proxy.into());
                 set_private(scope, iframe_el, PRIV_IFRAME_CD, v8::null(scope).into());
                 delete_private(scope, iframe_el, PRIV_IFRAME_ANCHOR);
@@ -288,7 +201,7 @@ pub(super) fn get_iframe_content_window_with_html<'s>(
             return Some(existing_cw);
         }
         let src_changed = match &src_class {
-            IframeSrcClass::SameOriginUrl(cur_url) => {
+            FrameSrcClass::SameOriginUrl(cur_url) => {
                 let loaded = get_private(scope, iframe_el, PRIV_IFRAME_LOADED_SRC)
                     .filter(|v| v.is_string())
                     .map(|v| v.to_rust_string_lossy(scope))
@@ -311,8 +224,8 @@ pub(super) fn get_iframe_content_window_with_html<'s>(
     }
 
     // Fresh materialization
-    if let IframeSrcClass::CrossOrigin { parent_origin } = src_class {
-        let proxy = load::make_cross_origin_proxy(scope, &parent_origin)?;
+    if !src_class.is_same_origin() {
+        let proxy = load::make_cross_origin_proxy(scope, parent_win)?;
         set_private(scope, iframe_el, PRIV_IFRAME_CW, proxy.into());
         set_private(scope, iframe_el, PRIV_IFRAME_CD, v8::null(scope).into());
         set_private(
@@ -326,7 +239,7 @@ pub(super) fn get_iframe_content_window_with_html<'s>(
 
     let initial_srcdoc = get_iframe_srcdoc(scope, iframe_el);
     let same_origin_src = match &src_class {
-        IframeSrcClass::SameOriginUrl(u) => Some(u.as_str()),
+        FrameSrcClass::SameOriginUrl(u) => Some(u.as_str()),
         _ => None,
     };
 

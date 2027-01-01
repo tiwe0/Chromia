@@ -15,7 +15,7 @@
 #[path = "module_prefetch.rs"]
 pub(crate) mod prefetch;
 
-use crate::dom::Dom;
+use crate::dom::{Dom, NodeId};
 use crate::js_runtime::script_cache;
 use crate::net::HttpClient;
 use crate::stealth::StealthProfile;
@@ -54,14 +54,24 @@ pub(crate) struct ModuleDocument(Rc<RefCell<Document>>);
 
 #[derive(Default)]
 struct Document {
-    address: Option<String>,
+    /// Without its fragment, and only if it is on the web.
+    address: Option<url::Url>,
+    /// What addresses in the document are relative to.
+    base: Option<url::Url>,
     import_map: ParsedImportMap,
 }
 
 impl ModuleDocument {
     /// From now on the modules belong to `dom`, a document at `address`.
     pub(crate) fn enter(&self, dom: &Dom, address: Option<&str>) {
-        let base = address.and_then(|address| url::Url::parse(address).ok());
+        let mut address = address.and_then(|address| url::Url::parse(address).ok());
+        let base = address.clone().map(|address| {
+            let base = dom.base_url(NodeId::DOCUMENT, &address);
+            base.unwrap_or(address)
+        });
+        if let Some(address) = &mut address {
+            address.set_fragment(None);
+        }
         let mut import_map = ParsedImportMap::default();
         if let Some(base) = &base {
             for json in crate::script_runner::find_import_maps(dom) {
@@ -69,13 +79,30 @@ impl ModuleDocument {
             }
         }
         *self.0.borrow_mut() = Document {
-            address: base.filter(is_http).map(Into::into),
+            address: address.filter(is_http),
+            base: base.filter(is_http),
             import_map,
         };
     }
 
     fn address(&self) -> Option<String> {
-        self.0.borrow().address.clone()
+        self.0.borrow().address.clone().map(Into::into)
+    }
+
+    /// What the specifiers in the code at `referrer` are relative to. Code in the
+    /// document has its address, or none that V8 knows, such as `<anonymous>`.
+    fn base_of(&self, referrer: &str) -> String {
+        let document = self.0.borrow();
+        let is_own = |address: &url::Url| {
+            let mut address = address.clone();
+            address.set_fragment(None);
+            !is_http(&address) || document.address.as_ref() == Some(&address)
+        };
+        let base = match url::Url::parse(referrer) {
+            Ok(address) if !is_own(&address) => None,
+            _ => document.base.as_ref(),
+        };
+        base.map_or_else(|| referrer.to_string(), ToString::to_string)
     }
 
     fn resolve(
@@ -324,15 +351,7 @@ impl ModuleLoader for BrowserModuleLoader {
                 .map_err(|e| ModuleLoaderError::generic(format!("invalid data: module URI: {e}")));
         }
 
-        // Prefer a valid HTTP(S) referrer; fall back to the document when V8
-        // supplies `<anonymous>`, `""`, `ext:...`, or an opaque base.
-        let effective_referrer = match is_http_url(referrer) {
-            true => referrer.to_string(),
-            false => self
-                .document
-                .address()
-                .unwrap_or_else(|| referrer.to_string()),
-        };
+        let effective_referrer = self.document.base_of(referrer);
 
         // Check the import maps of the document before falling back to standard
         // URL / relative resolution.

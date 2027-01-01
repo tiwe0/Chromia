@@ -3,7 +3,7 @@
 
 use super::super::arena_ops::{
     child_element_ids, get_attr, is_ancestor_or_self, mark_layout_and_maybe_style_dirty,
-    replace_children_with_text, with_dom, with_dom_mut, with_dom_state,
+    replace_children_with_text, with_dom, with_dom_mut,
 };
 use super::super::html_element::set_reflected_attr;
 use super::super::spa_loader;
@@ -16,6 +16,7 @@ use crate::js_runtime::webidl::builder::{
     get_private, get_prop, throw_dom_exception, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::cssom::get_or_create_document_stylesheets_for_doc;
+use crate::js_runtime::webidl::navigation::{self, current_href, in_window};
 use deno_core::v8;
 
 fn iframe_default_view<'s>(
@@ -213,21 +214,6 @@ pub(super) fn doc_get_doctype<'s>(
     }
 }
 
-pub(super) fn current_location_href(scope: &mut v8::PinScope) -> String {
-    let global = scope.get_current_context().global(scope);
-    if let Some(loc_val) = get_prop(scope, global, "location")
-        && let Ok(loc) = v8::Local::<v8::Object>::try_from(loc_val)
-        && let Some(href_val) = get_prop(scope, loc, "href")
-        && let Some(s) = to_rust_string(scope, href_val)
-        && !s.is_empty()
-    {
-        return s;
-    }
-    with_dom_state(scope, |ds| ds.base_url.as_ref().map(ToString::to_string))
-        .flatten()
-        .unwrap_or_else(|| "about:blank".to_string())
-}
-
 pub(super) fn doc_get_url<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -237,19 +223,22 @@ pub(super) fn doc_get_url<'s>(
         return;
     };
     let href = if doc_id == NodeId::DOCUMENT.to_raw() {
-        current_location_href(scope)
+        current_href(scope)
     } else if let Some(cw) = iframe_default_view(scope, args.this()) {
-        get_prop(scope, cw, "location")
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            .and_then(|loc| get_prop(scope, loc, "href"))
-            .and_then(|v| to_rust_string(scope, v))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "about:blank".to_string())
+        in_window(scope, cw, current_href).unwrap_or_default()
     } else {
         "about:blank".to_string()
     };
     if let Some(s) = v8_str(scope, &href) {
         rv.set(s.into());
+    }
+}
+
+/// The host in the origin of the document, if it has one.
+fn current_host(scope: &mut v8::PinScope) -> String {
+    match navigation::origin(scope) {
+        url::Origin::Tuple(_, host, _) => host.to_string(),
+        url::Origin::Opaque(_) => String::new(),
     }
 }
 
@@ -263,23 +252,7 @@ pub(super) fn doc_get_domain<'s>(
     };
     if doc_id != NodeId::DOCUMENT.to_raw() {
         let host = iframe_default_view(scope, args.this())
-            .and_then(|cw| {
-                let loc = get_prop(scope, cw, "location")
-                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())?;
-                let h = get_prop(scope, loc, "hostname")
-                    .and_then(|v| to_rust_string(scope, v))
-                    .unwrap_or_default();
-                if !h.is_empty() {
-                    return Some(h);
-                }
-                // `about:blank` inherits its creator document's domain.
-                get_prop(scope, cw, "parent")
-                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                    .and_then(|p| get_prop(scope, p, "location"))
-                    .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                    .and_then(|l| get_prop(scope, l, "hostname"))
-                    .and_then(|v| to_rust_string(scope, v))
-            })
+            .and_then(|window| in_window(scope, window, current_host))
             .unwrap_or_default();
         if let Some(s) = v8_str(scope, &host) {
             rv.set(s.into());
@@ -295,12 +268,7 @@ pub(super) fn doc_get_domain<'s>(
         }
         return;
     }
-    let global = scope.get_current_context().global(scope);
-    let host = get_prop(scope, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|loc| get_prop(scope, loc, "hostname"))
-        .and_then(|v| to_rust_string(scope, v))
-        .unwrap_or_default();
+    let host = current_host(scope);
     if let Some(s) = v8_str(scope, &host) {
         rv.set(s.into());
     }

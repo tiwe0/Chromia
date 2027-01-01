@@ -8,13 +8,16 @@
 use super::{MAX_FETCH_BODY_BYTES, abort_reason_or_default};
 use crate::js_runtime::webidl::abort;
 use crate::js_runtime::webidl::blob::blob_bytes_and_type;
-use crate::js_runtime::webidl::builder::{get_opt_string, get_prop, to_rust_string, try_get_prop};
+use crate::js_runtime::webidl::builder::{to_rust_string, try_get_prop};
+use crate::js_runtime::webidl::fetch_types::url_to_request;
 use crate::js_runtime::webidl::form_data::{FormDataData, is_blob_value, serialize_multipart};
 use crate::js_runtime::webidl::headers::{
     HeadersData, is_valid_header_name, populate_headers_from_init,
 };
+use crate::js_runtime::webidl::navigation;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::js_runtime::webidl::url as webidl_url;
+use crate::js_runtime::webidl::window_env::is_worker_realm;
 use deno_core::v8;
 
 /// Structured parse failure converted to a rejected Promise by `fetch_cb`.
@@ -75,51 +78,13 @@ fn normalize_method(raw: &str) -> Result<String, String> {
 }
 
 fn resolve_fetch_url(scope: &mut v8::PinScope, raw: &str) -> Result<(String, FetchScheme), String> {
-    let parsed = if raw.starts_with("http://")
-        || raw.starts_with("https://")
-        || raw.starts_with("data:")
-        || raw.starts_with("blob:")
-    {
-        url::Url::parse(raw).map_err(|e| format!("Failed to parse URL from {raw}: {e}"))?
-    } else {
-        let global = scope.get_current_context().global(scope);
-        let mut base_href = get_prop(scope, global, "location")
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            .and_then(|loc| get_opt_string(scope, loc, "href"));
-        if base_href
-            .as_deref()
-            .is_none_or(|s| s.is_empty() || s == "about:blank" || s == "javascript:;")
-        {
-            base_href = get_prop(scope, global, "parent")
-                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                .and_then(|parent| get_prop(scope, parent, "location"))
-                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-                .and_then(|loc| get_opt_string(scope, loc, "href"))
-                .filter(|s| !s.is_empty() && s != "about:blank" && s != "javascript:;")
-                .or_else(|| crate::js_runtime::internal_state::base_url(scope));
-        }
-        if let Some(base_str) = base_href.filter(|s| !s.is_empty() && s != "about:blank") {
-            if let Ok(base) = url::Url::parse(&base_str) {
-                if raw.is_empty() {
-                    base
-                } else {
-                    base.join(raw)
-                        .map_err(|e| format!("Failed to parse URL from {raw}: {e}"))?
-                }
-            } else {
-                url::Url::parse(raw).map_err(|e| format!("Failed to parse URL from {raw}: {e}"))?
-            }
-        } else {
-            url::Url::parse(raw).map_err(|e| format!("Failed to parse URL from {raw}: {e}"))?
-        }
-    };
-
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err(
-            "Failed to execute 'fetch': Request cannot be constructed from a URL that includes credentials."
-                .to_string(),
-        );
-    }
+    let parsed = url_to_request(scope, raw).map_err(|message| {
+        let place = match is_worker_realm(scope) {
+            true => "WorkerGlobalScope",
+            false => "Window",
+        };
+        format!("Failed to execute 'fetch' on '{place}': {message}")
+    })?;
 
     let scheme = match parsed.scheme() {
         "http" | "https" => FetchScheme::Http,
@@ -568,27 +533,8 @@ pub(super) fn parse_fetch_args<'s>(
 }
 
 fn attach_page_origin_header(scope: &mut v8::PinScope, headers: &mut HeadersData) {
-    let global = scope.get_current_context().global(scope);
-    let Some(loc) =
-        get_prop(scope, global, "location").and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        return;
-    };
-    if let Some(orig) = get_opt_string(scope, loc, "origin")
-        && !orig.is_empty()
-        && orig != "null"
-    {
-        let _ = headers.set("x-chromia-origin", &orig);
-        return;
-    }
-    if let Some(href) = get_opt_string(scope, loc, "href")
-        && !href.is_empty()
-        && href != "about:blank"
-        && let Ok(parsed) = url::Url::parse(&href)
-    {
-        let orig = parsed.origin().ascii_serialization();
-        if !orig.is_empty() && orig != "null" {
-            let _ = headers.set("x-chromia-origin", &orig);
-        }
+    let origin = navigation::origin(scope);
+    if origin.is_tuple() {
+        let _ = headers.set("x-chromia-origin", &origin.ascii_serialization());
     }
 }

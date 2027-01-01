@@ -14,13 +14,13 @@ use deno_core::v8;
 use super::shared::{
     MAX_FRAME_BYTES, NetApisRegistry, PRIV_OP_SSE_CLOSE, PRIV_OP_SSE_CONNECT, PRIV_OP_SSE_RECV,
     arm_grace_unref, current_generation, fire_message_event, fire_simple_event, get_event_handler,
-    get_net_op, mark_grace_settled, resolve_url_against_location, set_event_handler,
-    url_origin_string,
+    get_net_op, mark_grace_settled, set_event_handler, url_origin_string,
 };
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_prop, require_construct_call, throw_dom_exception, throw_type_error,
     to_rust_string, try_get_opt_bool, v8_str,
 };
+use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 const ES_CONNECTING: u16 = 0;
@@ -354,18 +354,15 @@ fn es_ctor<'s>(
         with_credentials = wc.unwrap_or(false);
     }
 
-    let resolved_url = match resolve_url_against_location(scope, &raw_url) {
-        Ok(u) => u,
-        Err(_) => {
-            throw_dom_exception(
-                scope,
-                &format!(
-                    "Failed to construct 'EventSource': Cannot open an EventSource to '{raw_url}'. The URL is invalid."
-                ),
-                "SyntaxError",
-            );
-            return;
-        }
+    let Some(resolved_url) = resolve_url(scope, &raw_url).map(String::from) else {
+        throw_dom_exception(
+            scope,
+            &format!(
+                "Failed to construct 'EventSource': Cannot open an EventSource to '{raw_url}'. The URL is invalid."
+            ),
+            "SyntaxError",
+        );
+        return;
     };
     let origin = url_origin_string(&resolved_url);
     let generation = current_generation(scope);

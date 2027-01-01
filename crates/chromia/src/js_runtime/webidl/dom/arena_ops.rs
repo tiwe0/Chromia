@@ -37,14 +37,6 @@ pub(crate) fn with_dom_mut<R>(scope: &v8::PinScope, f: impl FnOnce(&mut Dom) -> 
     Some(f(&mut dom_state.dom))
 }
 
-/// Borrow `DomState` immutably inside a short-lived scope.
-pub(crate) fn with_dom_state<R>(scope: &v8::PinScope, f: impl FnOnce(&DomState) -> R) -> Option<R> {
-    let op_state = JsRuntime::op_state_from(scope);
-    let borrowed = op_state.borrow();
-    let dom_state = borrowed.try_borrow::<DomState>()?;
-    Some(f(dom_state))
-}
-
 /// Borrow `DomState` mutably inside a short-lived scope.
 pub(crate) fn with_dom_state_mut<R>(
     scope: &v8::PinScope,

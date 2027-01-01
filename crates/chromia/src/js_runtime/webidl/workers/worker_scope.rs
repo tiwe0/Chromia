@@ -27,6 +27,7 @@ use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, install_template_on_global, set_private,
     throw_type_error, to_rust_string, v8_str,
 };
+use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::js_runtime::webidl::{events, navigator};
 
@@ -186,28 +187,11 @@ fn wgs_import_scripts<'s>(
     if !require_worker_global(scope, args.this()) {
         return;
     }
-    let base_href = ensure_worker_location(scope)
-        .and_then(|loc| {
-            WebIdlStore::with_state::<WorkerLocationState, _>(
-                scope,
-                loc.into(),
-                InterfaceId::WorkerLocation,
-                |st| st.href.clone(),
-            )
-        })
-        .unwrap_or_default();
-
     for i in 0..args.length() {
         let Some(raw) = to_rust_string(scope, args.get(i)) else {
             return;
         };
-        let resolved = if raw.starts_with("blob:") || raw.starts_with("data:") {
-            raw
-        } else if let Ok(base) = url::Url::parse(&base_href) {
-            base.join(&raw).map(String::from).unwrap_or(raw)
-        } else {
-            url::Url::parse(&raw).map(String::from).unwrap_or(raw)
-        };
+        let resolved = resolve_url(scope, &raw).map_or(raw, String::from);
         if !(resolved.starts_with("blob:")
             || resolved.starts_with("data:")
             || resolved.starts_with("http://")

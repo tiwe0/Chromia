@@ -1,13 +1,12 @@
 //! `document.cookie`, `document.{open,close,write,writeln}`, selection,
 //! fullscreen, and viewport point queries for native V8 `Document` (Wave 3B).
 
-use super::super::arena_ops::{child_element_ids, with_dom, with_dom_mut, with_dom_state};
+use super::super::arena_ops::{child_element_ids, with_dom, with_dom_mut};
 use super::super::markup::{Language, parse};
 use super::super::node_mutations::{Place, exchange, notify_subtree_inserted};
 use super::super::spa_loader;
 use super::super::wrapper::{try_node_id, wrap_node};
 use super::iframe_doc::root_document_id;
-use super::props::current_location_href;
 use super::{find_first_tag_id, require_doc_id};
 use crate::dom::node::QualName;
 use crate::dom::{Dom, NodeId};
@@ -16,6 +15,7 @@ use crate::js_runtime::webidl::builder::{
     get_private, get_prop, make_resolved_promise, set_private, throw_type_error, to_rust_string,
     v8_str,
 };
+use crate::js_runtime::webidl::navigation::current_href;
 use crate::js_runtime::webidl::range::get_window_selection;
 use deno_core::v8;
 
@@ -48,13 +48,7 @@ pub(super) fn doc_set_cookie<'s>(
     let Some(raw) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let mut url = current_location_href(scope);
-    if (url == "about:blank" || url == "javascript:;" || url.is_empty())
-        && let Some(base) =
-            with_dom_state(scope, |ds| ds.base_url.as_ref().map(ToString::to_string)).flatten()
-    {
-        url = base;
-    }
+    let url = current_href(scope);
     let truncated: String = raw.chars().take(300).collect();
     crate::js_runtime::internal_state::push_cookie_write(scope, truncated, url.clone());
 

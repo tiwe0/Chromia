@@ -473,7 +473,7 @@ pub(super) fn install_input(scope: &mut v8::PinScope) {
             ReflectAttr::bool_attr("defaultChecked", "checked"),
             ReflectAttr::str_attr("dirName", "dirname"),
             ReflectAttr::bool("disabled"),
-            ReflectAttr::url_attr("formAction", "formaction"),
+            ReflectAttr::action_url("formAction", "formaction"),
             ReflectAttr::str_attr("formEnctype", "formenctype"),
             ReflectAttr::str_attr("formMethod", "formmethod"),
             ReflectAttr::bool_attr("formNoValidate", "formnovalidate"),

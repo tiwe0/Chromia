@@ -14,13 +14,14 @@
 mod async_loaders;
 mod ordered_queue;
 
-use super::arena_ops::{is_in_active_document, with_dom, with_dom_mut, with_dom_state};
+use super::arena_ops::{is_in_active_document, with_dom, with_dom_mut};
 use super::html_elements;
 use super::wrapper::{try_node_id, wrap_node};
 use crate::dom::{Dom, NodeId, ScriptKind};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, get_prop, set_private, to_rust_string, v8_str, was_ended,
+    delete_private, get_private, set_private, v8_str, was_ended,
 };
+use crate::js_runtime::webidl::navigation::{current_href, resolve_url};
 use crate::js_runtime::webidl::store::WebIdlStore;
 use crate::js_runtime::{internal_state, script_cache};
 use deno_core::v8;
@@ -103,47 +104,6 @@ pub(crate) fn sync_fetch_text(scope: &mut v8::PinScope, url: &str, referer: &str
         .filter(|v| v.is_string())
         .map(|v| v.to_rust_string_lossy(tc))
         .unwrap_or_default()
-}
-
-pub(super) fn current_location_href(scope: &mut v8::PinScope) -> String {
-    let global = scope.get_current_context().global(scope);
-    v8::tc_scope!(let tc, scope);
-    get_prop(tc, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|l| get_prop(tc, l, "href"))
-        .and_then(|v| to_rust_string(tc, v))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "about:blank".to_string())
-}
-
-pub(super) fn resolve_url_against_location(scope: &mut v8::PinScope, raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    for prefix in [
-        "http:",
-        "https:",
-        "data:",
-        "blob:",
-        "javascript:",
-        "about:",
-        "mailto:",
-        "tel:",
-        "view-source:",
-    ] {
-        if lower.starts_with(prefix) {
-            return trimmed.to_string();
-        }
-    }
-    let base = current_location_href(scope);
-    if let Ok(base_url) = url::Url::parse(&base)
-        && let Ok(joined) = base_url.join(trimmed)
-    {
-        return joined.into();
-    }
-    trimmed.to_string()
 }
 
 pub(super) fn eval_classic_script(
@@ -295,7 +255,10 @@ fn run_script(
         async_loaders::schedule_script_event(scope, element, "error");
         return;
     }
-    let url = resolve_url_against_location(scope, &source);
+    let Some(url) = resolve_url(scope, &source).map(String::from) else {
+        async_loaders::schedule_script_event(scope, element, "error");
+        return;
+    };
     if script.is_module {
         async_loaders::load_dynamic_module(scope, element, Some(&url), None);
     } else if RECURSIVE_TRACKERS.iter().any(|p| url.contains(p)) {
@@ -339,7 +302,7 @@ fn run_sync_script(
         st.sync_fetch_in_flight.insert(base_url.clone());
         st.sync_eval_depth += 1;
     }
-    let referer = current_location_href(scope);
+    let referer = current_href(scope);
     let code = sync_fetch_text(scope, url, &referer);
     if !code.is_empty() {
         eval_classic_script(scope, element, &code, url);
@@ -350,18 +313,6 @@ fn run_sync_script(
     let mut st = state_rc.borrow_mut();
     st.sync_fetch_in_flight.remove(&base_url);
     st.sync_eval_depth = st.sync_eval_depth.saturating_sub(1);
-}
-
-/// Synchronize per-page internal SPA loader state (`base_url`, pending script
-/// counter) in Rust `OpState` without exposing any JS-visible globals.
-pub(crate) fn install_post_bootstrap(scope: &mut v8::PinScope) {
-    internal_state::set_pending_scripts(scope, 0);
-    if internal_state::base_url(scope).is_none()
-        && let Some(base) =
-            with_dom_state(scope, |ds| ds.base_url.as_ref().map(ToString::to_string)).flatten()
-    {
-        internal_state::set_base_url(scope, Some(base));
-    }
 }
 
 /// Capture pristine `Deno.core` ops ahead of native cleanup and initialize

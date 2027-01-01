@@ -132,6 +132,13 @@ pub(super) fn ensure_worker_location<'s>(
     Some(loc)
 }
 
+/// What `location.href` is in the worker of `scope`.
+pub(crate) fn href_of_worker(scope: &mut v8::PinScope) -> Option<String> {
+    let location = ensure_worker_location(scope)?;
+    let href = |state: &WorkerLocationState| state.href.clone();
+    WebIdlStore::with_state(scope, location.into(), InterfaceId::WorkerLocation, href)
+}
+
 pub(super) fn install_worker_location(scope: &mut v8::PinScope) {
     InterfaceBuilder::illegal_constructor(scope, InterfaceId::WorkerLocation)
         .getter("href", wl_href)

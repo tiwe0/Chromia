@@ -8,10 +8,13 @@
 //! - Uses GC-collectable `v8::Function::builder` data arrays + per-element
 //!   `PRIV_IFRAME_LOAD_GEN` deduplication (zero `v8::Global` strong roots).
 
-use super::{IframeSrcClass, classify_iframe_src, get_iframe_content_window, is_iframe_connected};
+use super::frame_bridge::{self, FrameSrcClass};
+use super::{get_iframe_content_window, is_iframe_connected};
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, set_private, throw_dom_exception, v8_str,
 };
+use crate::js_runtime::webidl::dom::try_node_id;
+use crate::js_runtime::webidl::navigation;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::js_runtime::webidl::{events, timers};
 use deno_core::v8;
@@ -98,10 +101,12 @@ fn set_proxy_trap(
 
 pub(super) fn make_cross_origin_proxy<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    parent_origin: &str,
+    parent_win: v8::Local<v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    let origin = navigation::in_window(scope, parent_win, navigation::origin)?;
     let msg = format!(
-        "Blocked a frame with origin \"{parent_origin}\" from accessing a cross-origin frame."
+        "Blocked a frame with origin \"{}\" from accessing a cross-origin frame.",
+        origin.ascii_serialization()
     );
     let msg_v: v8::Local<v8::Value> = v8_str(scope, &msg)?.into();
     let target = v8::Object::new(scope);
@@ -153,6 +158,13 @@ fn next_load_gen(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::Object>) -> 
     next
 }
 
+/// Whether the frame has no address to load.
+fn is_inline(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::Object>) -> bool {
+    let class = try_node_id(scope, iframe_el.into())
+        .and_then(|id| frame_bridge::classify_iframe_node(scope, id));
+    matches!(class, Some(FrameSrcClass::SameOriginInline { .. }))
+}
+
 fn dispatch_iframe_load_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -192,10 +204,7 @@ fn dispatch_iframe_load_cb<'s>(
     if current_gen != expected_gen {
         return;
     }
-    if !matches!(
-        classify_iframe_src(cs, parent_win, iframe_el),
-        IframeSrcClass::BlankOrInline
-    ) {
+    if !is_inline(cs, iframe_el) {
         return;
     }
 
@@ -238,10 +247,7 @@ pub(super) fn schedule_iframe_load(
     if !is_iframe_connected(scope, iframe_el) {
         return;
     }
-    if !matches!(
-        classify_iframe_src(scope, parent_win, iframe_el),
-        IframeSrcClass::BlankOrInline
-    ) {
+    if !is_inline(scope, iframe_el) {
         return;
     }
 

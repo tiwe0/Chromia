@@ -23,6 +23,8 @@ mod worker_location;
 mod worker_parity;
 mod worker_scope;
 
+pub(crate) use worker_location::href_of_worker;
+
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, install_template_on_global, set_private,
     throw_type_error, v8_str,
@@ -95,34 +97,6 @@ pub(super) fn set_handler_slot(
     } else {
         delete_private(scope, obj, priv_key);
     }
-}
-
-pub(super) fn current_location_href(scope: &mut v8::PinScope) -> String {
-    let global = scope.get_current_context().global(scope);
-    v8::tc_scope!(let tc, scope);
-    get_prop(tc, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|l| get_prop(tc, l, "href"))
-        .and_then(|v| v.to_string(tc))
-        .map(|s| s.to_rust_string_lossy(tc))
-        .unwrap_or_default()
-}
-
-pub(super) fn resolve_worker_url(scope: &mut v8::PinScope, raw: &str) -> String {
-    if raw.starts_with("blob:") || raw.starts_with("data:") {
-        return raw.to_string();
-    }
-    let base = current_location_href(scope);
-    if !base.is_empty()
-        && base != "about:blank"
-        && let Ok(b) = url::Url::parse(&base)
-        && let Ok(u) = b.join(raw)
-    {
-        return u.into();
-    }
-    url::Url::parse(raw)
-        .map(String::from)
-        .unwrap_or_else(|_| raw.to_string())
 }
 
 fn percent_decode(input: &str) -> Vec<u8> {

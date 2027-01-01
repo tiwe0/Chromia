@@ -30,12 +30,13 @@ pub struct ScriptInfo {
     pub node_id: u32,
 }
 
-/// The scripts of a document that was just parsed, in document order. They
-/// count as started from now on, so nothing runs them a second time.
-pub fn find_scripts(dom: &mut Dom) -> Vec<ScriptInfo> {
+/// The scripts of the document at `address`, which was just parsed, in document
+/// order. They count as started from now on, so nothing runs them a second time.
+pub fn find_scripts(dom: &mut Dom, address: &str) -> Vec<ScriptInfo> {
+    let absolute = dom.absolute_addresses(address);
     let scripts: Vec<_> = dom
         .shadow_including(NodeId::DOCUMENT)
-        .filter_map(|node| script_info(dom, node.id, node.as_element()?))
+        .filter_map(|node| script_info(dom, node.id, node.as_element()?, &absolute))
         .collect();
     for (index, script) in scripts.iter().enumerate() {
         dom.start_script(NodeId::from_raw(script.node_id));
@@ -47,7 +48,12 @@ pub fn find_scripts(dom: &mut Dom) -> Vec<ScriptInfo> {
     scripts
 }
 
-fn script_info(dom: &Dom, id: NodeId, element: &ElementData) -> Option<ScriptInfo> {
+fn script_info(
+    dom: &Dom,
+    id: NodeId,
+    element: &ElementData,
+    absolute: impl Fn(&str) -> String,
+) -> Option<ScriptInfo> {
     if !element.is_script() || element.script_started {
         return None;
     }
@@ -57,7 +63,7 @@ fn script_info(dom: &Dom, id: NodeId, element: &ElementData) -> Option<ScriptInf
         // The runtime takes these with `find_import_maps`.
         ScriptKind::ImportMap => return None,
     };
-    let src = element.script_source().map(str::to_string);
+    let src = element.script_source().map(absolute);
     let code = match src {
         Some(_) => String::new(),
         None => dom.text_content(id),
@@ -663,14 +669,16 @@ mod tests {
             <script>window.classic = 1;</script>
         </head><body></body></html>"#;
         let mut dom = crate::html_parser::parse_html(html);
-        let found = find_scripts(&mut dom);
+        let found = find_scripts(&mut dom, "https://a.example/deep/link");
         assert_eq!(found.len(), 5);
+        assert_eq!(found[0].src.as_deref(), Some("https://a.example/legacy.js"));
         assert!(found[0].is_nomodule && !found[0].is_module);
         assert!(found[1].is_nomodule && !found[1].is_module);
         assert!(!found[2].is_nomodule && found[2].is_module);
         assert!(!found[3].is_nomodule && found[3].is_module);
         assert!(!found[4].is_nomodule && !found[4].is_module);
-        assert!(find_scripts(&mut dom).is_empty(), "they run only once");
+        let again = find_scripts(&mut dom, "https://a.example/deep/link");
+        assert!(again.is_empty(), "they run only once");
     }
 
     #[test]

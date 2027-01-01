@@ -12,8 +12,8 @@ use deno_core::v8;
 
 use super::shared::{
     MAX_FRAME_BYTES, PRIV_OP_WS_SEND, copy_buffer_source_bytes, current_generation,
-    fire_close_event, get_event_handler, get_net_op, resolve_url_against_location,
-    schedule_macrotask, set_event_handler, url_origin_string,
+    fire_close_event, get_event_handler, get_net_op, schedule_macrotask, set_event_handler,
+    url_origin_string,
 };
 use super::websocket_io::{close_ws_id_with_reason, start_ws_connect};
 use crate::js_runtime::webidl::blob;
@@ -21,6 +21,7 @@ use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_prop, require_construct_call, throw_dom_exception, throw_type_error,
     to_rust_string, v8_str,
 };
+use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 pub(super) const WS_CONNECTING: u16 = 0;
@@ -75,15 +76,15 @@ fn is_valid_subprotocol_token(s: &str) -> bool {
 }
 
 /// Normalize & validate `WebSocket(url)` per WHATWG WebSockets §9.3:
-/// resolves relative URLs against `location.href`, upgrades `http:`->`ws:` and
+/// resolves relative URLs against the base URL, upgrades `http:`->`ws:` and
 /// `https:`->`wss:`, rejects fragments `#` and non-ws/wss schemes with
 /// `SyntaxError`.
 fn parse_websocket_url(scope: &mut v8::PinScope, raw: &str) -> Result<String, String> {
-    let resolved = resolve_url_against_location(scope, raw)?;
-    let mut parsed = url::Url::parse(&resolved).map_err(|e| e.to_string())?;
-    if parsed.fragment().is_some() {
+    let mut parsed =
+        resolve_url(scope, raw).ok_or_else(|| format!("The URL '{raw}' is invalid."))?;
+    if let Some(fragment) = parsed.fragment() {
         return Err(format!(
-            "The URL '{raw}' contains a fragment identifier ('#'). Fragment identifiers are not allowed in WebSocket URLs."
+            "The URL contains a fragment identifier ('{fragment}'). Fragment identifiers are not allowed in WebSocket URLs."
         ));
     }
     match parsed.scheme() {

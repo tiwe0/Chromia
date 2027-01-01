@@ -21,6 +21,7 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::events;
 use crate::js_runtime::webidl::form_data::{self, FormDataData};
+use crate::js_runtime::webidl::navigation;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 /// Hard cap for serialized XHR request bodies (64 MiB).
@@ -362,44 +363,14 @@ pub(super) fn fire_close_event(
 // Location / URL / Origin helpers
 // ---------------------------------------------------------------------------
 
-pub(super) fn current_location_href(scope: &mut v8::PinScope) -> Option<String> {
-    let global = scope.get_current_context().global(scope);
-    v8::tc_scope!(let tc, scope);
-    let loc_val = get_prop(tc, global, "location")?;
-    let loc_obj = v8::Local::<v8::Object>::try_from(loc_val).ok()?;
-    let href_val = get_prop(tc, loc_obj, "href")?;
-    if href_val.is_undefined() || href_val.is_null() {
-        return None;
-    }
-    let href = href_val.to_string(tc)?.to_rust_string_lossy(tc);
-    if href.is_empty() || href == "about:blank" || href == "javascript:;" {
-        return None;
-    }
-    Some(href)
-}
-
+/// The origin of the document or worker, `""` if it has none.
 pub(super) fn current_origin(scope: &mut v8::PinScope) -> String {
-    let global = scope.get_current_context().global(scope);
-    v8::tc_scope!(let tc, scope);
-    if let Some(loc_val) = get_prop(tc, global, "location")
-        && let Ok(loc_obj) = v8::Local::<v8::Object>::try_from(loc_val)
-        && let Some(orig_val) = get_prop(tc, loc_obj, "origin")
-        && let Some(s) = orig_val.to_string(tc)
-    {
-        let orig = s.to_rust_string_lossy(tc);
-        if !orig.is_empty() && orig != "null" && orig != "undefined" {
-            return orig;
-        }
+    let origin = navigation::origin(scope);
+    if origin.is_tuple() {
+        origin.ascii_serialization()
+    } else {
+        String::new()
     }
-    if let Some(href) = current_location_href(tc)
-        && let Ok(parsed) = url::Url::parse(&href)
-    {
-        let orig = parsed.origin().ascii_serialization();
-        if orig != "null" {
-            return orig;
-        }
-    }
-    String::new()
 }
 
 pub(super) fn url_origin_string(raw: &str) -> String {
@@ -410,27 +381,6 @@ pub(super) fn url_origin_string(raw: &str) -> String {
         }
         Err(_) => String::new(),
     }
-}
-
-/// Resolve `raw_url` against the current realm's `location.href`.
-pub(super) fn resolve_url_against_location(
-    scope: &mut v8::PinScope,
-    raw_url: &str,
-) -> Result<String, String> {
-    if let Ok(abs) = url::Url::parse(raw_url) {
-        return Ok(abs.to_string());
-    }
-    if let Some(base_str) = current_location_href(scope) {
-        if raw_url.is_empty() {
-            return Ok(base_str);
-        }
-        if let Ok(base) = url::Url::parse(&base_str)
-            && let Ok(joined) = base.join(raw_url)
-        {
-            return Ok(joined.to_string());
-        }
-    }
-    Err(format!("Invalid URL '{raw_url}'"))
 }
 
 // ---------------------------------------------------------------------------

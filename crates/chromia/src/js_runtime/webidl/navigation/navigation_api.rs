@@ -10,7 +10,6 @@
 //!   `window.navigation`, `window.history`, and `window.location` stay 100%
 //!   synchronized automatically.
 
-use super::location;
 use super::navigation_api_entry::{
     get_or_create_entry_wrapper, ncece_ctor, ncece_get_from, ncece_get_nav_type,
     new_current_entry_change_event, nhe_get_id, nhe_get_index, nhe_get_key, nhe_get_ondispose,
@@ -19,7 +18,7 @@ use super::navigation_api_entry::{
 use super::navigation_api_ops::{
     nav_back, nav_forward, nav_navigate, nav_reload, nav_traverse_to, nav_update_current_entry,
 };
-use super::{HistoryEntry, HistoryState, get_or_create_history_state};
+use super::{HistoryEntry, HistoryState, current_href, get_or_create_history_state};
 use crate::js_runtime::webidl::builder::{
     clear_global_private_map, define_on_global, delete_private, get_or_create_global_private_map,
     get_private, get_prop, illegal_constructor_cb, set_private, v8_str,
@@ -75,7 +74,7 @@ pub(super) fn delete_nav_state_values(scope: &mut v8::PinScope, ids: &[u32]) {
 }
 
 pub(super) fn sync_initial_url(scope: &mut v8::PinScope, st: &mut HistoryState) {
-    let cur_href = location::current_href(scope);
+    let cur_href = current_href(scope);
     if cur_href != "about:blank"
         && st.entries.len() == 1
         && st.index == 0

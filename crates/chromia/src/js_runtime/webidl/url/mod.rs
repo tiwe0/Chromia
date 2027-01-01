@@ -20,6 +20,7 @@ use super::builder::{
 };
 use super::media_rtc;
 use super::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::navigation;
 
 /// Isolate-scoped handle to `Deno.core.ops.{op_blob_register, op_blob_revoke}`
 /// captured during `install(scope)` BEFORE `cleanup_bootstrap.js` strips
@@ -131,18 +132,6 @@ fn random_uuid_v4() -> String {
         b[14],
         b[15]
     )
-}
-
-/// Read `globalThis.location.origin` (defaulting to `"null"` when unavailable).
-fn current_location_origin(scope: &mut v8::PinScope) -> String {
-    let global = scope.get_current_context().global(scope);
-    let origin = get_prop(scope, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|loc| get_prop(scope, loc, "origin"))
-        .filter(|v| v.is_string())
-        .map(|v| v.to_rust_string_lossy(scope))
-        .filter(|s| !s.is_empty());
-    origin.unwrap_or_else(|| "null".to_string())
 }
 
 // ============================================================================
@@ -264,7 +253,7 @@ fn url_create_object_url<'s>(
     if WebIdlStore::is_instance(scope, arg, InterfaceId::MediaSource)
         && let Ok(ms_obj) = v8::Local::<v8::Object>::try_from(arg)
     {
-        let origin = current_location_origin(scope);
+        let origin = navigation::origin(scope).ascii_serialization();
         let blob_url = format!("blob:{origin}/{}", random_uuid_v4());
         media_rtc::register_media_source_url(scope, &blob_url, ms_obj);
         if let Some(out) = v8_str(scope, &blob_url) {
@@ -300,7 +289,7 @@ fn url_create_object_url<'s>(
         return;
     };
 
-    let origin = current_location_origin(scope);
+    let origin = navigation::origin(scope).ascii_serialization();
     let blob_url = format!("blob:{origin}/{}", random_uuid_v4());
 
     // Register bytes into the Rust BlobRegistry via the captured deno_core op.

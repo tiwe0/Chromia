@@ -143,7 +143,6 @@ pub struct InternalPageState {
     pub perf_resource_entries: VecDeque<PerfResourceEntry>,
     pub csp_violations: VecDeque<CspViolationEntry>,
     pub keep_long_timers_refed: bool,
-    pub base_url: Option<String>,
     /// Set to `true` whenever a `V8DeadlineWatcher` actually fired
     /// `terminate_execution()` on this isolate so callers avoid resuming
     /// corrupted mid-render React/JS execution contexts.
@@ -157,12 +156,6 @@ pub struct InternalPageState {
 
 impl Default for InternalPageState {
     fn default() -> Self {
-        Self::new(None)
-    }
-}
-
-impl InternalPageState {
-    pub fn new(base_url: Option<String>) -> Self {
         Self {
             script_errors: VecDeque::new(),
             fetch_log: VecDeque::new(),
@@ -174,13 +167,14 @@ impl InternalPageState {
             perf_resource_entries: VecDeque::new(),
             csp_violations: VecDeque::new(),
             keep_long_timers_refed: false,
-            base_url,
             js_terminated: false,
             has_been_user_active: false,
             last_user_activation: None,
         }
     }
+}
 
+impl InternalPageState {
     /// Clear all per-document buffers and flags for warm isolate reuse.
     pub fn reset_for_reuse(&mut self) {
         self.script_errors.clear();
@@ -193,7 +187,6 @@ impl InternalPageState {
         self.perf_resource_entries.clear();
         self.csp_violations.clear();
         self.keep_long_timers_refed = false;
-        self.base_url = None;
         self.js_terminated = false;
         self.has_been_user_active = false;
         self.last_user_activation = None;
@@ -462,14 +455,6 @@ pub fn set_keep_long_timers_refed(scope: &v8::PinScope, keep: bool) {
     with_internal_state_mut(scope, |s| s.keep_long_timers_refed = keep);
 }
 
-pub fn base_url(scope: &v8::PinScope) -> Option<String> {
-    with_internal_state(scope, |s| s.base_url.clone()).flatten()
-}
-
-pub fn set_base_url(scope: &v8::PinScope, url: Option<String>) {
-    with_internal_state_mut(scope, |s| s.base_url = url);
-}
-
 pub fn is_js_terminated(scope: &v8::PinScope) -> bool {
     with_internal_state(scope, |s| s.js_terminated).unwrap_or(false)
 }
@@ -499,7 +484,7 @@ mod tests {
 
     #[test]
     fn bounded_buffers_and_reset_work_cleanly() {
-        let mut st = InternalPageState::new(Some("https://example.com/".to_string()));
+        let mut st = InternalPageState::default();
         for i in 0..(MAX_INTERNAL_SCRIPT_ERRORS + 10) {
             st.push_script_error(format!("err-{i}"));
         }
@@ -537,6 +522,5 @@ mod tests {
         assert!(!st.js_terminated);
         assert!(!st.has_been_user_active());
         assert!(!st.is_user_activation_active());
-        assert!(st.base_url.is_none());
     }
 }

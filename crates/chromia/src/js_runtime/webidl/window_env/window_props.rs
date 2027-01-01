@@ -15,6 +15,7 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::clone_encoding::structured_clone_value;
 use crate::js_runtime::webidl::events;
+use crate::js_runtime::webidl::navigation;
 use deno_core::v8;
 
 fn win_self_get<'s>(
@@ -132,13 +133,8 @@ fn win_origin<'s>(
     _a: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let global = scope.get_current_context().global(scope);
-    let out = get_prop(scope, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|l| get_prop(scope, l, "origin"))
-        .and_then(|v| to_rust_string(scope, v))
-        .unwrap_or_else(|| "null".to_string());
-    if let Some(s) = v8_str(scope, &out) {
+    let origin = navigation::origin(scope).ascii_serialization();
+    if let Some(s) = v8_str(scope, &origin) {
         rv.set(s.into());
     }
 }
@@ -458,16 +454,10 @@ fn win_post_message_cb<'s>(
     let Some(cloned) = structured_clone_value(scope, msg, clone_opts) else {
         return;
     };
-    let global = scope.get_current_context().global(scope);
-    let own_origin = get_prop(scope, global, "location")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        .and_then(|l| get_prop(scope, l, "origin"))
-        .and_then(|v| to_rust_string(scope, v))
-        .unwrap_or_default();
+    let own_origin = navigation::origin(scope).ascii_serialization();
     if let Some(ref to) = target_origin
         && to != "*"
         && to != "/"
-        && !own_origin.is_empty()
         && to != &own_origin
     {
         return;

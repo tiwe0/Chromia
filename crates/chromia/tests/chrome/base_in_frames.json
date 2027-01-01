@@ -1,0 +1,83 @@
+{
+  "blank, no base": {
+    "baseURI": "/a/b/c?q=1#f",
+    "a": "/a/b/x",
+    "URL": "about:blank",
+    "href": "about:blank",
+    "origin": "the same",
+    "request": "/a/b/r",
+    "fromHere": "/a/b/y"
+  },
+  "srcdoc, no base": {
+    "baseURI": "/a/b/c?q=1#f",
+    "a": "/a/b/x",
+    "URL": "about:srcdoc",
+    "href": "about:srcdoc",
+    "origin": "the same",
+    "request": "/a/b/r",
+    "fromHere": "/a/b/y"
+  },
+  "blank": {
+    "baseURI": "/app/",
+    "a": "/app/x",
+    "URL": "about:blank",
+    "href": "about:blank",
+    "origin": "the same",
+    "request": "/app/r",
+    "fromHere": "/app/y"
+  },
+  "about:blank": {
+    "baseURI": "/app/",
+    "a": "/app/x",
+    "URL": "about:blank",
+    "href": "about:blank",
+    "origin": "the same",
+    "request": "/app/r",
+    "fromHere": "/app/y"
+  },
+  "srcdoc": {
+    "baseURI": "/app/",
+    "a": "/app/x",
+    "URL": "about:srcdoc",
+    "href": "about:srcdoc",
+    "origin": "the same",
+    "request": "/app/r",
+    "fromHere": "/app/y"
+  },
+  "srcdoc with a base": {
+    "baseURI": "/app/inner/",
+    "a": "/app/inner/x",
+    "URL": "about:srcdoc",
+    "href": "about:srcdoc",
+    "origin": "the same",
+    "request": "/app/inner/r",
+    "fromHere": "/app/inner/y"
+  },
+  "srcdoc with its own origin": {
+    "baseURI": "https://b.example/inner/",
+    "a": "https://b.example/inner/x",
+    "URL": "about:srcdoc",
+    "href": "about:srcdoc",
+    "origin": "the same",
+    "request": "https://b.example/inner/r",
+    "fromHere": "https://b.example/inner/y"
+  },
+  "blank after the base is gone": {
+    "baseURI": "/app/",
+    "a": "/app/x",
+    "URL": "about:blank",
+    "href": "about:blank",
+    "origin": "the same",
+    "request": "/app/r",
+    "fromHere": "/app/y"
+  },
+  "srcdoc after the base is gone": {
+    "baseURI": "/app/",
+    "a": "/app/x",
+    "URL": "about:srcdoc",
+    "href": "about:srcdoc",
+    "origin": "the same",
+    "request": "/app/r",
+    "fromHere": "/app/y"
+  }
+}

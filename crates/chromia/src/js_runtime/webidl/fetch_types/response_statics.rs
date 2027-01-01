@@ -3,7 +3,7 @@
 //! inspecting native `Response` objects from Wave 6 `fetch()` and `Cache`.
 
 use super::response::{ResponseData, is_null_body_status, parse_response_init};
-use super::{BodyState, HEADERS_PRIVATE_KEY, resolve_url_against_location, set_private_obj};
+use super::{BodyState, HEADERS_PRIVATE_KEY, request_url, set_private_obj};
 use crate::js_runtime::webidl::builder::{
     get_prop, throw_range_error, throw_type_error, to_rust_string,
 };
@@ -62,7 +62,7 @@ pub(super) fn response_static_redirect<'s>(
     let Some(raw_url) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let parsed = match resolve_url_against_location(scope, &raw_url) {
+    let parsed = match request_url(scope, &raw_url) {
         Ok(u) => u,
         Err(msg) => {
             throw_type_error(

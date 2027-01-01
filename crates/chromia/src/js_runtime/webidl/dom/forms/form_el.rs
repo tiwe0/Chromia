@@ -13,13 +13,12 @@ use super::validity::{
     check_validity_common, is_disabled_or_in_disabled_fieldset, reset_descendant_controls,
 };
 use crate::js_runtime::internal_state::PendingNavigation;
-use crate::js_runtime::webidl::builder::reflect::resolve_reflected_url;
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, ReflectAttr, get_private, get_prop, set_private, throw_dom_exception,
-    throw_type_error, to_rust_string, v8_str,
+    InterfaceBuilder, ReflectAttr, get_private, set_private, throw_dom_exception, throw_type_error,
+    to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::collections::{new_form_controls_collection, new_radio_node_list};
-use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom, with_dom_state};
+use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
 use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
 use crate::js_runtime::webidl::events::{dispatch_event_on, new_event};
@@ -29,22 +28,13 @@ use deno_core::v8;
 
 const PRIV_FORM_ELEMENTS: &str = "__bo_form_elements__";
 
-fn current_doc_href(scope: &mut v8::PinScope) -> String {
-    let global = scope.get_current_context().global(scope);
-    let from_loc = {
-        v8::tc_scope!(let tc, scope);
-        get_prop(tc, global, "location")
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            .and_then(|loc| get_prop(tc, loc, "href"))
-            .and_then(|v| v.to_string(tc))
-            .map(|s| s.to_rust_string_lossy(tc))
-            .filter(|s| !s.is_empty())
-    };
-    from_loc
-        .or_else(|| {
-            with_dom_state(scope, |ds| ds.base_url.as_ref().map(|u| u.to_string())).flatten()
-        })
-        .unwrap_or_default()
+/// Where the form `id` goes: to the document itself without an `action`.
+fn action_of(scope: &mut v8::PinScope, id: u32) -> String {
+    let action = with_dom(scope, |dom| get_attr(dom, id, "action")).flatten();
+    match action.as_deref().unwrap_or_default().trim() {
+        "" => navigation::current_href(scope),
+        _ => navigation::address_in_attribute(scope, id, "action"),
+    }
 }
 
 fn form_get_action<'s>(
@@ -55,15 +45,8 @@ fn form_get_action<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let raw = with_dom(scope, |dom| get_attr(dom, id, "action"))
-        .flatten()
-        .unwrap_or_default();
-    let resolved = if raw.trim().is_empty() {
-        current_doc_href(scope)
-    } else {
-        resolve_reflected_url(scope, &raw)
-    };
-    if let Some(s) = v8_str(scope, &resolved) {
+    let action = action_of(scope, id);
+    if let Some(s) = v8_str(scope, &action) {
         rv.set(s.into());
     }
 }
@@ -198,15 +181,7 @@ fn form_get_length<'s>(
 }
 
 fn submit_form_impl(scope: &mut v8::PinScope, form_id: u32) {
-    let base = current_doc_href(scope);
-    let raw_action = with_dom(scope, |dom| get_attr(dom, form_id, "action"))
-        .flatten()
-        .unwrap_or_default();
-    let action = if raw_action.trim().is_empty() {
-        base.clone()
-    } else {
-        resolve_reflected_url(scope, &raw_action)
-    };
+    let action = action_of(scope, form_id);
     let method = with_dom(scope, |dom| get_attr(dom, form_id, "method"))
         .flatten()
         .as_deref()
@@ -273,13 +248,7 @@ fn submit_form_impl(scope: &mut v8::PinScope, form_id: u32) {
     let encoded = serializer.finish();
 
     let (final_url, final_body) = if method == "GET" {
-        let base_parsed = url::Url::parse(&base).ok();
-        let target_url = if let Some(bu) = base_parsed {
-            bu.join(&action).or_else(|_| url::Url::parse(&action))
-        } else {
-            url::Url::parse(&action)
-        };
-        let url_str = match target_url {
+        let url_str = match url::Url::parse(&action) {
             Ok(mut u) => {
                 if !encoded.is_empty() {
                     let mut q = u.query_pairs_mut();

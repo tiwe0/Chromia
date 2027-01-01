@@ -5,6 +5,7 @@
 //! per-context `v8::Private` `v8::Map` on `globalThis`, so cyclic JS state
 //! graphs are traced and reclaimed cleanly by V8 GC (zero `v8::Global` roots).
 
+mod address;
 mod go;
 mod location;
 mod location_members;
@@ -12,8 +13,11 @@ mod navigation_api;
 mod navigation_api_entry;
 mod navigation_api_ops;
 
+pub(crate) use address::{
+    address_in_attribute, base_url, current_href, current_url, in_window, origin, resolve_url,
+};
 pub(crate) use go::{go_to, leave};
-pub(crate) use location::{address_of_page, current_href, set_context_location_url};
+pub(crate) use location::{address_of_page, set_context_location_url};
 
 use crate::js_runtime::internal_state::PendingNavigation;
 use crate::js_runtime::webidl::builder::{
@@ -418,7 +422,7 @@ fn mutate_state_entry<'s>(
     // Backfill the initial entry URL when `HistoryState` was created (or reset)
     // before `Page::navigate` / `location.href = ...` set the document URL, so
     // `history.back()` returns `location` to the initial document URL.
-    let pre_href = location::current_href(scope);
+    let pre_href = current_href(scope);
     if pre_href != "about:blank" {
         let mut st = rc.borrow_mut();
         if st.entries.len() == 1 && st.index == 0 && st.entries[0].url == "about:blank" {
@@ -507,7 +511,7 @@ fn hist_go<'s>(
         return;
     }
     if delta == 0 {
-        let here = location::current_href(scope);
+        let here = current_href(scope);
         leave(scope, PendingNavigation::assign(here, "reload"));
     } else {
         go::traverse_later(scope, delta);
@@ -527,7 +531,7 @@ fn get_or_create_history<'s>(
     {
         return Some(obj);
     }
-    let initial_url = location::current_href(scope);
+    let initial_url = current_href(scope);
     let state = Rc::new(RefCell::new(HistoryState::new(initial_url)));
     let inst = WebIdlStore::new_instance(scope, InterfaceId::History, state)?;
     set_private(scope, global, PRIV_HISTORY_INST, inst.into());

@@ -97,7 +97,7 @@ pub fn get_snapshot() -> &'static [u8] {
             let op_state = runtime.op_state();
             let mut op_state = op_state.borrow_mut();
             op_state.put(DomState::new(Dom::new()));
-            op_state.put(InternalPageState::new(None));
+            op_state.put(InternalPageState::default());
             op_state.put(TimerState::new());
             op_state.put(PerfState::new());
             op_state.put(BehaviorRngState::from_env_or_random());

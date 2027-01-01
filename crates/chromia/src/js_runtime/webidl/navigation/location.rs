@@ -9,6 +9,7 @@
 //!   on the `Location` `instance_template` as non-configurable own properties.
 //! - What its setters and methods do is in [`super::go`].
 
+use super::address::resolve_url;
 use super::go_to;
 use super::location_members::{
     loc_assign, loc_get_ancestor_origins, loc_get_hash, loc_get_host, loc_get_hostname,
@@ -17,7 +18,6 @@ use super::location_members::{
     loc_set_pathname, loc_set_port, loc_set_protocol, loc_set_search, loc_to_string, loc_value_of,
 };
 use crate::js_runtime::state::DomState;
-use crate::js_runtime::webidl::builder::reflect::resolve_url;
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, set_private, throw_dom_exception, to_rust_string, v8_str,
 };
@@ -175,14 +175,11 @@ pub(super) fn get_or_create_location<'s>(
     Some(inst)
 }
 
-/// Read the current context's `location.href` without triggering JS getters.
-pub(crate) fn current_href(scope: &mut v8::PinScope) -> String {
-    let Some(inst) = get_or_create_location(scope) else {
-        return "about:blank".to_string();
-    };
-    loc_state(scope, inst.into())
-        .map(|rc| rc.borrow().href.clone())
-        .unwrap_or_else(|| "about:blank".to_string())
+/// What `location.href` is in the window of `scope`.
+pub(super) fn href_of_window(scope: &mut v8::PinScope) -> Option<String> {
+    let location = get_or_create_location(scope)?;
+    let state = loc_state(scope, location.into())?;
+    Some(state.borrow().href.clone())
 }
 
 /// Change the address of the document, which stays.
@@ -200,6 +197,7 @@ pub(super) fn silent_update_from_history(
     scope: &mut v8::PinScope,
     url_arg: &str,
 ) -> Result<String, String> {
+    let resolved = resolve_url(scope, url_arg);
     let Some(inst) = get_or_create_location(scope) else {
         return Ok(url_arg.to_string());
     };
@@ -213,11 +211,7 @@ pub(super) fn silent_update_from_history(
     if st.origin == "null" {
         return Ok(url_arg.to_string());
     }
-    let base =
-        url::Url::parse(&st.href).map_err(|e| format!("Invalid base URL '{}': {e}", st.href))?;
-    let resolved = base
-        .join(url_arg)
-        .map_err(|e| format!("Invalid URL '{url_arg}': {e}"))?;
+    let resolved = resolved.ok_or_else(|| format!("Invalid URL '{url_arg}'"))?;
     let target_origin = resolved.origin().ascii_serialization();
     if target_origin != st.origin {
         return Err(format!(

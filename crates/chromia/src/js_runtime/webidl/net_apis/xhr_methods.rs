@@ -7,7 +7,6 @@ use deno_core::v8;
 
 use super::shared::{
     current_generation, fire_progress_event, fire_simple_event, is_worker_isolate,
-    resolve_url_against_location,
 };
 use super::xhr::{
     PRIV_XHR_CACHED_RESPONSE, PRIV_XHR_CACHED_XML, XHR_DONE, XHR_HEADERS_RECEIVED, XHR_LOADING,
@@ -18,6 +17,7 @@ use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, set_private, throw_dom_exception, throw_type_error,
     to_rust_string, v8_str,
 };
+use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 fn is_valid_http_token(s: &str) -> bool {
@@ -297,21 +297,13 @@ pub(super) fn xhr_open<'s>(
     } else {
         true
     };
-    let resolved_url = match resolve_url_against_location(scope, &raw_url) {
-        Ok(u) => u,
-        Err(_) => {
-            if raw_url.contains("://") && url::Url::parse(&raw_url).is_err() {
-                throw_dom_exception(
-                    scope,
-                    &format!(
-                        "Failed to execute 'open' on 'XMLHttpRequest': Invalid URL '{raw_url}'."
-                    ),
-                    "SyntaxError",
-                );
-                return;
-            }
-            raw_url
-        }
+    let Some(resolved_url) = resolve_url(scope, &raw_url).map(String::from) else {
+        throw_dom_exception(
+            scope,
+            "Failed to execute 'open' on 'XMLHttpRequest': Invalid URL",
+            "SyntaxError",
+        );
+        return;
     };
 
     let this = args.this();

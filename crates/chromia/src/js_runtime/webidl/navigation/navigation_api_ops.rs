@@ -10,7 +10,8 @@ use super::navigation_api::{
 };
 use super::navigation_api_entry::{get_or_create_entry_wrapper, snapshot_current_entry};
 use super::{
-    HistoryEntry, clone_history_state, get_or_create_history_state, go_to, leave, put_entry,
+    HistoryEntry, clone_history_state, current_href, get_or_create_history_state, go_to, leave,
+    put_entry, resolve_url,
 };
 use crate::js_runtime::internal_state::PendingNavigation;
 use crate::js_runtime::webidl::builder::{
@@ -125,17 +126,9 @@ pub(super) fn nav_navigate<'s>(
         return;
     };
     let prev_entry = snapshot_current_entry(scope);
-    let cur_href = location::current_href(scope);
+    let cur_href = current_href(scope);
 
-    let resolved = if cur_href != "about:blank" {
-        url::Url::parse(&cur_href)
-            .ok()
-            .and_then(|b| b.join(&raw_url).ok())
-            .or_else(|| url::Url::parse(&raw_url).ok())
-    } else {
-        url::Url::parse(&raw_url).ok()
-    };
-    let Some(parsed_url) = resolved else {
+    let Some(parsed_url) = resolve_url(scope, &raw_url) else {
         if let Some(res) = make_rejected_nav_result(
             scope,
             &format!("Failed to execute 'navigate' on 'Navigation': Invalid URL '{raw_url}'."),
@@ -240,7 +233,7 @@ pub(super) fn nav_reload<'s>(
         delete_nav_state_values(scope, &[old_nsid]);
         store_nav_state_value(scope, entry.nav_state_id, sv);
     }
-    let href = location::current_href(scope);
+    let href = current_href(scope);
     leave(scope, PendingNavigation::assign(href, "reload"));
     if let Some(entry_obj) = get_or_create_entry_wrapper(scope, &entry) {
         notify_entry_change(scope, Some("reload"), prev_entry);

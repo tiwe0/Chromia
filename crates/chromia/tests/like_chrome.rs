@@ -153,4 +153,27 @@ like_chrome! {
         "go(-2)",
         "go(1000)",
     ];
+    base on PAGE, different: [
+        "invalid", // counts as none
+    ];
+    base_in_frames on PAGE, different: [
+        // Chrome remembers the base that the page had when it made the frame.
+        "blank after the base is gone",
+        "srcdoc after the base is gone",
+    ];
+    address_attributes on PAGE, different: [
+        // Chrome writes them completed, `http://[/`.
+        "form.action invalid",
+        "input.formAction invalid",
+        "button.formAction invalid",
+    ];
+    invalid_addresses on PAGE, different: [
+        "serviceWorker",
+        "caches", // no "Failed to execute …"
+        "caches.add",
+        "import",
+        "cookieStore",
+        "navigation",
+        "registerProtocolHandler",
+    ];
 }

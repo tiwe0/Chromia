@@ -507,8 +507,8 @@ impl Page {
         profile: crate::stealth::StealthProfile,
     ) -> Result<Self, deno_core::error::AnyError> {
         let mut dom = crate::html_parser::parse_html(html);
-        let scripts = script_runner::find_scripts(&mut dom);
-        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
+        let scripts = script_runner::find_scripts(&mut dom, url);
+        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom, url);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
         let runtime = BrowserJsRuntime::try_with_options(
@@ -560,8 +560,8 @@ impl Page {
     /// V8 isolate creation and bootstrap script execution.
     pub fn reload_html(&mut self, html: &str, url: &str) {
         let mut dom = crate::html_parser::parse_html(html);
-        let scripts = script_runner::find_scripts(&mut dom);
-        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
+        let scripts = script_runner::find_scripts(&mut dom, url);
+        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom, url);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
         // Swap DOM in existing runtime (no new V8 isolate needed)
@@ -629,8 +629,8 @@ impl Page {
         }
 
         // Find scripts and stylesheets before handing DOM to runtime
-        let scripts = script_runner::find_scripts(&mut dom);
-        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
+        let scripts = script_runner::find_scripts(&mut dom, url);
+        let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom, url);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
         let runtime = BrowserJsRuntime::try_with_options(
@@ -725,7 +725,7 @@ impl Page {
             let state = dom_ref.op_state();
             let state = state.borrow();
             let dom_state = state.borrow::<crate::js_runtime::state::DomState>();
-            iframe::find_iframes(&dom_state.dom)
+            iframe::find_iframes(&dom_state.dom, url)
         };
         for iframe_info in &iframes {
             if let Some(srcdoc) = &iframe_info.srcdoc {
@@ -755,7 +755,7 @@ impl Page {
             let state = dom_ref.op_state();
             let state = state.borrow();
             let dom_state = state.borrow::<crate::js_runtime::state::DomState>();
-            iframe::find_iframes(&dom_state.dom)
+            iframe::find_iframes(&dom_state.dom, url)
         };
         for info in &iframes {
             if let Some(srcdoc) = &info.srcdoc {
@@ -824,7 +824,7 @@ impl Page {
             let state = dom_ref.op_state();
             let state = state.borrow();
             let dom_state = state.borrow::<crate::js_runtime::state::DomState>();
-            iframe::find_iframes(&dom_state.dom)
+            iframe::find_iframes(&dom_state.dom, base_url)
         };
         let already: Vec<_> = self.children.iter().map(|c| c.node_id).collect();
         let mut materialized = 0usize;
@@ -1547,9 +1547,9 @@ impl Page {
         }
         wmark!("CSP set");
 
-        let scripts_meta = script_runner::find_scripts(&mut dom);
+        let scripts_meta = script_runner::find_scripts(&mut dom, &resp_url);
         let (stylesheet_entries, resource_hints) =
-            stylesheet_collector::collect_head_resources(&dom);
+            stylesheet_collector::collect_head_resources(&dom, &resp_url);
 
         // Parallel fetch external CSS + external scripts. Mirrors the
         // cold build path; we only inline the bits we actually need
@@ -3150,9 +3150,9 @@ impl Page {
         }
         let (scripts, stylesheet_entries, resource_hints) = {
             let mut _p_collect = crate::perf_profile::PhaseGuard::start("build_collect_resources");
-            let scripts = script_runner::find_scripts(&mut dom);
+            let scripts = script_runner::find_scripts(&mut dom, url);
             let (stylesheet_entries, resource_hints) =
-                stylesheet_collector::collect_head_resources(&dom);
+                stylesheet_collector::collect_head_resources(&dom, url);
             _p_collect.set_detail_with(|| {
                 format!(
                     "html_bytes={} scripts={} stylesheets={} hints={}/{}/{}",
@@ -3534,7 +3534,7 @@ impl Page {
             let state = dom_ref.op_state();
             let state = state.borrow();
             let dom_state = state.borrow::<crate::js_runtime::state::DomState>();
-            iframe::find_iframes(&dom_state.dom)
+            iframe::find_iframes(&dom_state.dom, url)
         };
         _p_iframes.set_detail_with(|| format!("iframes={}", iframes.len()));
         for info in &iframes {

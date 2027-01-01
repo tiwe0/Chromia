@@ -10,6 +10,7 @@
 //! - Traversal ([`walk`]), HTML and XML serialization without per-node allocation
 
 pub mod arena;
+mod base;
 mod copy;
 pub mod element;
 mod hosts;

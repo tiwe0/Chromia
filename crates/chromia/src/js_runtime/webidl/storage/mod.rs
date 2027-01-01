@@ -15,9 +15,10 @@ use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, set_private, throw_dom_exception, throw_type_error,
     to_rust_string, v8_str,
 };
+use crate::js_runtime::webidl::navigation::address_of_page;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::tab_context::{StorageSetOutcome, TabContextBinding, normalize_origin};
-use deno_core::{JsRuntime, v8};
+use deno_core::{JsRuntime, OpState, v8};
 use std::collections::HashMap;
 
 /// 5 MiB per storage area in UTF-16 code units (matching Chrome and legacy JS shim).
@@ -63,29 +64,26 @@ fn bucket_of(scope: &v8::PinScope, obj: v8::Local<v8::Object>) -> Option<Storage
     WebIdlStore::with_state::<StorageBucket, _>(scope, obj.into(), InterfaceId::Storage, |b| *b)
 }
 
-fn shared_local_binding(scope: &v8::PinScope) -> Option<(TabContextBinding, String, String)> {
-    let op_state = JsRuntime::op_state_from(scope);
-    let borrowed = op_state.borrow();
-    let binding = borrowed.try_borrow::<TabContextBinding>()?.clone();
-    let base_url = borrowed
-        .try_borrow::<DomState>()
-        .and_then(|d| d.base_url.as_ref().map(|u| u.as_str().to_string()));
-    drop(borrowed);
-    let (url, origin) = match base_url {
-        Some(u) => {
-            let o = normalize_origin(&u);
-            (u, o)
+/// The tab of the page, and the address and origin of the page, if its storage
+/// is the one that the tabs of a browser context share.
+pub(crate) fn shared_storage(op_state: &OpState) -> Option<(TabContextBinding, String, String)> {
+    let binding = op_state.try_borrow::<TabContextBinding>()?;
+    let (url, origin) = match address_of_page(op_state) {
+        Some(url) => {
+            let origin = normalize_origin(&url);
+            (url, origin)
         }
-        None => binding
-            .context
-            .get_inbox(&binding.tab_id)
-            .map(|i| (i.url(), i.origin()))
-            .unwrap_or_else(|| (String::new(), "null".to_string())),
+        None => {
+            let tab = binding.context.get_inbox(&binding.tab_id)?;
+            (tab.url(), tab.origin())
+        }
     };
-    if origin.is_empty() || origin == "null" {
-        return None;
-    }
-    Some((binding, url, origin))
+    let has_origin = !origin.is_empty() && origin != "null";
+    has_origin.then(|| (binding.clone(), url, origin))
+}
+
+fn shared_local_binding(scope: &v8::PinScope) -> Option<(TabContextBinding, String, String)> {
+    shared_storage(&JsRuntime::op_state_from(scope).borrow())
 }
 
 fn with_bucket<R>(

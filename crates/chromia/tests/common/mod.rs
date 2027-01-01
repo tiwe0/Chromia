@@ -4,9 +4,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
-/// Serve HTML from this machine until the process ends. `answer` gets the path
-/// with its query, like `/shop?page=2`, and may take its time. Returns the
-/// address without a path.
+/// Serve pages, scripts (`*.js`) and style sheets (`*.css`) from this machine
+/// until the process ends. `answer` gets the path with its query, like
+/// `/shop?page=2`, and may take its time. Returns the address without a path.
 pub fn serve(answer: impl Fn(&str) -> String + Send + Sync + 'static) -> String {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", server.local_addr().unwrap());
@@ -24,11 +24,17 @@ fn reply(mut stream: TcpStream, answer: impl Fn(&str) -> String) {
     let mut request = BufReader::new(&stream).lines().map_while(Result::ok);
     let first = request.next().unwrap_or_default();
     request.find(|line| line.is_empty());
-    let body = answer(first.split(' ').nth(1).unwrap_or_default());
+    let path = first.split(' ').nth(1).unwrap_or_default();
+    let kind = match path.rsplit('.').next() {
+        Some("js") => "text/javascript",
+        Some("css") => "text/css",
+        _ => "text/html",
+    };
+    let body = answer(path);
     // The browser may not want it any more.
     let _ = write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\n\
          Content-Length: {}\r\n\r\n{body}",
         body.len()
     );

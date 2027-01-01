@@ -26,8 +26,6 @@ use std::rc::Rc;
 use deno_core::{JsRuntime, v8};
 
 use super::PRIV_WIN_PARENT;
-use crate::js_runtime::state::DomState;
-use crate::js_runtime::webidl::builder::reflect::resolve_url;
 use crate::js_runtime::webidl::builder::{
     clear_global_private_map, delete_private, get_or_create_global_private_map, get_private,
     get_prop, set_private, throw_dom_exception, throw_type_error, to_rust_string,
@@ -37,9 +35,9 @@ use crate::js_runtime::webidl::clone_encoding::{
     deserialize_from_bytes, serialize_to_bytes, structured_clone_value,
 };
 use crate::js_runtime::webidl::events;
-use crate::js_runtime::webidl::navigation::go_to;
+use crate::js_runtime::webidl::navigation::{self, go_to, resolve_url};
 use crate::js_runtime::webidl::store::{INTERNAL_FIELD_COUNT, InterfaceId, WebIdlStore};
-use crate::tab_context::{MAX_CROSS_TAB_PAYLOAD_BYTES, TabContextBinding, TabId, normalize_origin};
+use crate::tab_context::{MAX_CROSS_TAB_PAYLOAD_BYTES, TabContextBinding, TabId};
 
 const PRIV_WIN_PROXY_CTOR: &str = "__chromia_win_proxy_ctor__";
 const PRIV_WIN_PROXY_CACHE: &str = "__chromia_win_proxy_cache__";
@@ -86,57 +84,9 @@ fn target_tab_id_of(scope: &v8::PinScope, obj: v8::Local<v8::Object>) -> Option<
     })
 }
 
-fn read_location_prop(scope: &mut v8::PinScope, prop: &str) -> Option<String> {
-    let global = scope.get_current_context().global(scope);
-    v8::tc_scope!(let tc, scope);
-    let loc = v8::Local::<v8::Object>::try_from(get_prop(tc, global, "location")?).ok()?;
-    let val = get_prop(tc, loc, prop)?;
-    if val.is_undefined() || val.is_null() {
-        return None;
-    }
-    Some(val.to_string(tc)?.to_rust_string_lossy(tc))
-}
-
-/// Read this window's current document URL (preferring `location.href`, falling
-/// back to `DomState.base_url` or `TabInbox::url`).
-fn current_document_href(scope: &mut v8::PinScope) -> Option<String> {
-    if let Some(href) = read_location_prop(scope, "href")
-        && !href.is_empty()
-        && href != "about:blank"
-        && href != "javascript:;"
-    {
-        return Some(href);
-    }
-    let op_state_rc = JsRuntime::op_state_from(scope);
-    let op_state = op_state_rc.borrow();
-    if let Some(base) = op_state
-        .try_borrow::<DomState>()
-        .and_then(|d| d.base_url.as_ref())
-    {
-        return Some(base.as_str().to_string());
-    }
-    op_state
-        .try_borrow::<TabContextBinding>()
-        .and_then(|b| b.context.get_inbox(&b.tab_id))
-        .map(|inbox| inbox.url())
-        .filter(|u| !u.is_empty() && u != "about:blank")
-}
-
-/// Read this window's normalized origin (`"scheme://host[:port]"` or `"null"`).
+/// The origin of this window, as other windows see it.
 fn current_window_origin(scope: &mut v8::PinScope) -> String {
-    if let Some(orig) = read_location_prop(scope, "origin")
-        && !orig.is_empty()
-        && orig != "undefined"
-    {
-        return orig;
-    }
-    if let Some(href) = current_document_href(scope) {
-        return normalize_origin(&href);
-    }
-    current_tab_binding(scope)
-        .and_then(|b| b.context.get_inbox(&b.tab_id))
-        .map(|i| i.origin())
-        .unwrap_or_else(|| "null".to_string())
+    navigation::origin(scope).ascii_serialization()
 }
 
 // ---------------------------------------------------------------------------

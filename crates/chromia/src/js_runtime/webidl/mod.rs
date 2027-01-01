@@ -317,9 +317,6 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
 
     canvas::install_post_bootstrap(scope);
     media_rtc::install_post_bootstrap(scope);
-    if WebIdlStore::is_registered(scope, store::InterfaceId::Document) {
-        dom::spa_loader::install_post_bootstrap(scope);
-    }
 }
 
 /// Clear transient per-document native WebIDL state (event listeners,

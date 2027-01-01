@@ -508,24 +508,8 @@ impl BrowserJsRuntime {
     pub fn get_local_storage(&mut self) -> std::collections::HashMap<String, String> {
         let state = self.inner.op_state();
         let state = state.borrow();
-        if let Some(binding) = state.try_borrow::<crate::tab_context::TabContextBinding>() {
-            let origin = state
-                .try_borrow::<DomState>()
-                .and_then(|d| {
-                    d.base_url
-                        .as_ref()
-                        .map(|u| crate::tab_context::normalize_origin(u.as_str()))
-                })
-                .or_else(|| {
-                    binding
-                        .context
-                        .get_inbox(&binding.tab_id)
-                        .map(|i| i.origin())
-                })
-                .unwrap_or_else(|| "null".to_string());
-            if !origin.is_empty() && origin != "null" {
-                return binding.context.local_storage().snapshot_origin(&origin);
-            }
+        if let Some((tab, _, origin)) = webidl::storage::shared_storage(&state) {
+            return tab.context.local_storage().snapshot_origin(&origin);
         }
         state.borrow::<DomState>().local_storage()
     }
@@ -534,33 +518,10 @@ impl BrowserJsRuntime {
     pub fn set_local_storage(&mut self, entries: std::collections::HashMap<String, String>) {
         let state = self.inner.op_state();
         let mut state = state.borrow_mut();
-        if let Some(binding) = state
-            .try_borrow::<crate::tab_context::TabContextBinding>()
-            .cloned()
-        {
-            let origin = state
-                .try_borrow::<DomState>()
-                .and_then(|d| {
-                    d.base_url
-                        .as_ref()
-                        .map(|u| crate::tab_context::normalize_origin(u.as_str()))
-                })
-                .or_else(|| {
-                    binding
-                        .context
-                        .get_inbox(&binding.tab_id)
-                        .map(|i| i.origin())
-                })
-                .unwrap_or_else(|| "null".to_string());
-            if !origin.is_empty() && origin != "null" {
-                binding
-                    .context
-                    .local_storage()
-                    .replace_origin(&origin, entries);
-                return;
-            }
+        match webidl::storage::shared_storage(&state) {
+            Some((tab, _, origin)) => tab.context.local_storage().replace_origin(&origin, entries),
+            None => state.borrow_mut::<DomState>().set_local_storage(entries),
         }
-        state.borrow_mut::<DomState>().set_local_storage(entries);
     }
 
     /// Export all in-memory IndexedDB databases, stores, indexes, and records as JSON.
@@ -678,11 +639,6 @@ impl BrowserJsRuntime {
     pub fn set_js_terminated(&mut self, terminated: bool) {
         let op_state = self.inner.op_state();
         internal_state::with_op_state_mut(&op_state, |s| s.js_terminated = terminated);
-    }
-
-    pub fn set_internal_base_url(&mut self, url: Option<String>) {
-        let op_state = self.inner.op_state();
-        internal_state::with_op_state_mut(&op_state, |s| s.base_url = url);
     }
 
     pub fn replace_js_cookies(&mut self, cookies: std::collections::HashMap<String, String>) {

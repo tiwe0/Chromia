@@ -328,7 +328,7 @@ pub(super) fn install_other_controls(scope: &mut v8::PinScope) {
         .inherit(InterfaceId::HtmlElement)
         .reflect_attrs(&[
             ReflectAttr::bool("disabled"),
-            ReflectAttr::url_attr("formAction", "formaction"),
+            ReflectAttr::action_url("formAction", "formaction"),
             ReflectAttr::str_attr("formEnctype", "formenctype"),
             ReflectAttr::str_attr("formMethod", "formmethod"),
             ReflectAttr::bool_attr("formNoValidate", "formnovalidate"),

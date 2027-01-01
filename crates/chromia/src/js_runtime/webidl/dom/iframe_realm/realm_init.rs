@@ -20,7 +20,7 @@ use super::mirror_msg::{eval_html_scripts_in_child, install_bidirectional_post_m
 use super::register_nested_iframe;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::native_fns::new_frame_context;
-use crate::js_runtime::webidl::builder::{get_prop, set_private, to_rust_string, v8_str};
+use crate::js_runtime::webidl::builder::{get_prop, set_private, v8_str};
 use crate::js_runtime::webidl::{self, navigation, window_env};
 use deno_core::{JsRuntime, v8};
 
@@ -30,7 +30,6 @@ struct ParentSnapshot<'s> {
     parent_win: v8::Local<'s, v8::Object>,
     top_win: v8::Local<'s, v8::Object>,
     parent_href: String,
-    parent_origin: String,
     is_secure: bool,
 }
 
@@ -58,26 +57,7 @@ fn capture_parent_snapshot<'s>(
     parent_win: v8::Local<'s, v8::Object>,
 ) -> ParentSnapshot<'s> {
     let top_win = resolve_top_window(scope, parent_win);
-    let (parent_href, parent_origin) = {
-        v8::tc_scope!(let tc, scope);
-        let loc = get_prop(tc, parent_win, "location")
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
-        let href = loc
-            .and_then(|l| get_prop(tc, l, "href"))
-            .and_then(|v| to_rust_string(tc, v))
-            .unwrap_or_default();
-        let origin = loc
-            .and_then(|l| get_prop(tc, l, "origin"))
-            .and_then(|v| to_rust_string(tc, v))
-            .filter(|s| !s.is_empty() && s != "null")
-            .or_else(|| {
-                get_prop(tc, parent_win, "origin")
-                    .and_then(|v| to_rust_string(tc, v))
-                    .filter(|s| !s.is_empty())
-            })
-            .unwrap_or_else(|| "null".to_string());
-        (href, origin)
-    };
+    let parent_href = navigation::in_window(scope, parent_win, navigation::current_href);
 
     let is_secure = {
         let op_state_rc = JsRuntime::op_state_from(scope);
@@ -91,8 +71,7 @@ fn capture_parent_snapshot<'s>(
     ParentSnapshot {
         parent_win,
         top_win,
-        parent_href,
-        parent_origin,
+        parent_href: parent_href.unwrap_or_default(),
         is_secure,
     }
 }
@@ -221,17 +200,6 @@ const WINDOW_ON_HANDLERS: &[&str] = &[
     "onwheel",
 ];
 
-fn set_enum_prop(
-    cs: &mut v8::PinScope,
-    obj: v8::Local<v8::Object>,
-    name: &str,
-    val: v8::Local<v8::Value>,
-) {
-    if let Some(k) = v8_str(cs, name) {
-        let _ = obj.define_own_property(cs, k.into(), val, v8::PropertyAttribute::NONE);
-    }
-}
-
 /// Create and initialize a full native child `v8::Context` for a same-origin
 /// `<iframe>` element, optionally reusing `preloaded_html` for a same-origin
 /// `src` iframe so Wave IV enumeration and async targeting never issue
@@ -276,7 +244,7 @@ pub(super) fn create_same_origin_realm_with_html<'s>(
         webidl::stealth_cleanup::purge_internal_globals(cs);
 
         // 3. Wire iframe-specific frame-tree slots (`parent`, `top`, `frameElement`,
-        //    `name`, `origin`) without redefining non-configurable `window`/`top`.
+        //    `name`) without redefining non-configurable `window`/`top`.
         set_private(
             cs,
             child_global,
@@ -297,15 +265,6 @@ pub(super) fn create_same_origin_realm_with_html<'s>(
         );
         if let (Some(k), Some(v)) = (v8_str(cs, "name"), v8_str(cs, &iframe_name)) {
             let _ = child_global.set(cs, k.into(), v.into());
-        }
-
-        // Inherit parent origin for `about:blank` / `srcdoc` iframes so
-        // `cw.origin` matches Chrome 148 & `postMessage` targetOrigin checks.
-        if same_origin_src.is_none()
-            && snap.parent_origin != "null"
-            && let Some(os) = v8_str(cs, &snap.parent_origin)
-        {
-            set_enum_prop(cs, child_global, "origin", os.into());
         }
 
         // 4. Standard `on*` event handler slots (null) & bidirectional postMessage.

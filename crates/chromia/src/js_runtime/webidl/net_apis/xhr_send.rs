@@ -8,10 +8,10 @@ use deno_core::v8;
 
 use super::shared::{
     MAX_BODY_BYTES, PRIV_OP_BLOB_FETCH, PRIV_OP_COOKIE_GET, PRIV_OP_FETCH, PRIV_OP_XHR_SYNC,
-    copy_buffer_source_bytes, current_generation, current_location_href, current_origin,
-    fire_progress_event, fire_simple_event, get_net_op, perf_now, record_fetch_error,
-    record_fetch_log, record_perf_entry, schedule_bg_timeout, schedule_macrotask,
-    serialize_xhr_body, unref_op_promise,
+    copy_buffer_source_bytes, current_generation, current_origin, fire_progress_event,
+    fire_simple_event, get_net_op, perf_now, record_fetch_error, record_fetch_log,
+    record_perf_entry, schedule_bg_timeout, schedule_macrotask, serialize_xhr_body,
+    unref_op_promise,
 };
 use super::xhr::{
     PRIV_XHR_CACHED_RESPONSE, PRIV_XHR_CACHED_XML, PRIV_XHR_PENDING_PROMISE, XHR_DONE,
@@ -20,6 +20,7 @@ use super::xhr::{
 use crate::js_runtime::webidl::builder::{
     delete_private, get_prop, set_private, throw_dom_exception, v8_str,
 };
+use crate::js_runtime::webidl::navigation;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
 fn sync_cookies_cb<'s>(
@@ -40,9 +41,7 @@ fn sync_cookies_cb<'s>(
 }
 
 fn trigger_cookie_sync(scope: &mut v8::PinScope) {
-    let Some(page_href) = current_location_href(scope) else {
-        return;
-    };
+    let page_href = navigation::current_href(scope);
     if !page_href.starts_with("http://") && !page_href.starts_with("https://") {
         return;
     }

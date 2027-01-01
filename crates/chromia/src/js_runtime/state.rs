@@ -23,6 +23,7 @@ pub const MAX_SCRIPT_ERROR_HISTORY: usize = 200;
 pub struct DomState {
     pub dom: Dom,
     pub layout_engine: LayoutEngine,
+    /// Where the first document comes from. Its `location` starts with it.
     pub base_url: Option<url::Url>,
     /// Console output capture
     pub console_output: Vec<ConsoleMessage>,

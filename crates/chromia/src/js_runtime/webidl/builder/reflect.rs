@@ -8,12 +8,12 @@
 use super::spec::{Callback, Member};
 use super::{InterfaceBuilder, get_private, set_private, throw_type_error, to_rust_string, v8_str};
 use crate::js_runtime::webidl::collections::new_dom_token_list;
-use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom, with_dom_state};
+use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom};
 use crate::js_runtime::webidl::dom::element_attrs::{
     remove_attribute_internal, set_attribute_internal,
 };
 use crate::js_runtime::webidl::dom::try_node_id;
-use crate::js_runtime::webidl::navigation;
+use crate::js_runtime::webidl::navigation::{address_in_attribute, current_href};
 use deno_core::v8;
 use std::borrow::Cow;
 
@@ -24,8 +24,11 @@ pub enum ReflectKind {
     Str,
     /// String reflection with fallback when attribute is missing.
     StrDefault(&'static str),
-    /// URL reflection: resolves non-empty attribute against current base URL.
+    /// URL reflection: the address that the attribute means, `""` if missing.
     Url,
+    /// The same for where a form goes, which is the document's own address if
+    /// the attribute is missing or empty.
+    ActionUrl,
     /// Boolean attribute reflection: `hasAttribute(attr)` / `setAttribute(attr, "")` / `removeAttribute`.
     Bool,
     /// Nullable string reflection: `getAttribute(attr)` (`null` if missing; setting `null`/`undefined` removes).
@@ -88,6 +91,14 @@ impl ReflectAttr {
             prop,
             attr,
             kind: ReflectKind::Url,
+        }
+    }
+
+    pub const fn action_url(prop: &'static str, attr: &'static str) -> Self {
+        Self {
+            prop,
+            attr,
+            kind: ReflectKind::ActionUrl,
         }
     }
 
@@ -154,33 +165,6 @@ impl ReflectAttr {
             kind: ReflectKind::TokenList,
         }
     }
-}
-
-/// Resolve an attribute URL string against the current context's `location.href`
-/// (falling back to `DomState.base_url`), returning `""` when empty.
-pub fn resolve_reflected_url(scope: &mut v8::PinScope, raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    let url = resolve_url(scope, trimmed);
-    url.map_or_else(|| raw.to_string(), Into::into)
-}
-
-/// The address that a script or an attribute means with `written`.
-pub(crate) fn resolve_url(scope: &mut v8::PinScope, written: &str) -> Option<url::Url> {
-    let base = document_base_url(scope);
-    let options = url::Url::options();
-    options.base_url(base.as_ref()).parse(written).ok()
-}
-
-/// What relative addresses in the document of `scope` are relative to.
-pub(crate) fn document_base_url(scope: &mut v8::PinScope) -> Option<url::Url> {
-    let href = navigation::current_href(scope);
-    if href != "about:blank" {
-        return url::Url::parse(&href).ok();
-    }
-    with_dom_state(scope, |state| state.base_url.clone()).flatten()
 }
 
 /// Parse an HTML signed integer per WHATWG HTML §2.4.4.2.
@@ -286,11 +270,27 @@ fn reflect_get_url<'s>(
         return;
     };
     let attr = data_str(scope, args.data());
-    let raw = with_dom(scope, |dom| get_attr(dom, id, &attr))
-        .flatten()
-        .unwrap_or_default();
-    let resolved = resolve_reflected_url(scope, &raw);
-    if let Some(s) = v8_str(scope, &resolved) {
+    let address = address_in_attribute(scope, id, &attr);
+    if let Some(s) = v8_str(scope, &address) {
+        rv.set(s.into());
+    }
+}
+
+fn reflect_get_action_url<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue,
+) {
+    let Some(id) = try_node_id(scope, args.this().into()) else {
+        return;
+    };
+    let attr = data_str(scope, args.data());
+    let written = with_dom(scope, |dom| get_attr(dom, id, &attr)).flatten();
+    let address = match written.as_deref() {
+        None | Some("") => current_href(scope),
+        Some(_) => address_in_attribute(scope, id, &attr),
+    };
+    if let Some(s) = v8_str(scope, &address) {
         rv.set(s.into());
     }
 }
@@ -570,6 +570,7 @@ impl ReflectAttr {
             ReflectKind::Str => pair(reflect_get_str, reflect_set_str),
             ReflectKind::StrDefault(_) => pair(reflect_get_str_default, reflect_set_str_encoded),
             ReflectKind::Url => pair(reflect_get_url, reflect_set_str),
+            ReflectKind::ActionUrl => pair(reflect_get_action_url, reflect_set_str),
             ReflectKind::Bool => pair(reflect_get_bool, reflect_set_bool),
             ReflectKind::NullableStr => pair(reflect_get_nullable_str, reflect_set_nullable_str),
             ReflectKind::Long(_) => pair(reflect_get_long, reflect_set_long),
@@ -588,6 +589,7 @@ impl ReflectAttr {
             ReflectKind::Double(default) => format!("{attr}\0{default}").into(),
             ReflectKind::Str
             | ReflectKind::Url
+            | ReflectKind::ActionUrl
             | ReflectKind::Bool
             | ReflectKind::NullableStr
             | ReflectKind::TokenList => attr.into(),

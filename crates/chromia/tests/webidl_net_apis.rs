@@ -433,8 +433,8 @@ async fn xhr_async_sync_response_types_headers_abort_and_timeout() {
             globalThis.__r.retryRsAfterAbort = xre.readyState;
             globalThis.__r.retryLoadEndSync = retryLoadEndFromAbort;
 
-            // Cross-origin Set-Cookie must NOT leak into current page's InternalPageState.js_cookies
-            globalThis.location = {{ href: 'http://app.example/page', origin: 'http://app.example' }};
+            // Cross-origin Set-Cookie (this page is about:blank) must NOT leak into
+            // current page's InternalPageState.js_cookies
             const xck = new XMLHttpRequest();
             xck.open('GET', '{base}/set-cookie', true);
             xck.onload = () => {{ globalThis.__r.crossCk = !('__jsCookies' in globalThis); }};

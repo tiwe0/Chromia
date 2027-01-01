@@ -26,6 +26,15 @@ async fn settle(event_loop: &mut BrowserEventLoop, limit: Duration) {
     }
 }
 
+/// A script or style sheet of a frame. Many servers send a page instead of a
+/// file they do not have.
+async fn fetch_text(client: &crate::net::HttpClient, address: &str) -> Option<String> {
+    let address = crate::script_runner::resolve_http_url(address, address)?;
+    let response = client.get(&address).await.ok()?;
+    let text = response.ok().then(|| response.text())?;
+    (!text.trim_start().starts_with("<!")).then_some(text)
+}
+
 /// Info about an iframe found in the DOM.
 pub struct IframeInfo {
     pub node_id: NodeId,
@@ -55,8 +64,9 @@ impl ChildIframe {
         client: &crate::net::HttpClient,
     ) -> Result<Self, deno_core::error::AnyError> {
         let mut dom = crate::html_parser::parse_html(html);
-        let scripts = crate::script_runner::find_scripts(&mut dom);
-        let stylesheet_entries = crate::stylesheet_collector::find_stylesheets(&dom);
+        let scripts = crate::script_runner::find_scripts(&mut dom, "about:srcdoc");
+        let stylesheet_entries =
+            crate::stylesheet_collector::find_stylesheets(&dom, "about:srcdoc");
         let stylesheets = crate::stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
         let runtime = BrowserJsRuntime::try_with_options(
@@ -148,8 +158,8 @@ impl ChildIframe {
         }
 
         let mut dom = crate::html_parser::parse_html(&html);
-        let scripts = crate::script_runner::find_scripts(&mut dom);
-        let stylesheet_entries = crate::stylesheet_collector::find_stylesheets(&dom);
+        let scripts = crate::script_runner::find_scripts(&mut dom, url);
+        let stylesheet_entries = crate::stylesheet_collector::find_stylesheets(&dom, url);
 
         // Fetch external stylesheets
         let mut stylesheets = Vec::new();
@@ -158,31 +168,8 @@ impl ChildIframe {
                 crate::stylesheet_collector::StylesheetEntry::Inline(css) => {
                     stylesheets.push(css.clone());
                 }
-                crate::stylesheet_collector::StylesheetEntry::External(href) => {
-                    let full_url = if href.starts_with("http") {
-                        href.clone()
-                    } else if href.starts_with('/') {
-                        if let Ok(base) = url::Url::parse(url) {
-                            format!(
-                                "{}://{}{}",
-                                base.scheme(),
-                                base.host_str().unwrap_or(""),
-                                href
-                            )
-                        } else {
-                            continue;
-                        }
-                    } else {
-                        continue;
-                    };
-                    if let Ok(resp) = client.get(&full_url).await
-                        && resp.ok()
-                    {
-                        let text = resp.text();
-                        if !text.trim_start().starts_with("<!") {
-                            stylesheets.push(text);
-                        }
-                    }
+                crate::stylesheet_collector::StylesheetEntry::External(address) => {
+                    stylesheets.extend(fetch_text(client, address).await);
                 }
             }
         }
@@ -205,35 +192,12 @@ impl ChildIframe {
 
         // Execute scripts, fetching external ones
         for (i, script) in scripts.iter().enumerate() {
-            let code = if let Some(src) = &script.src {
-                let full_url = if src.starts_with("http") {
-                    src.clone()
-                } else if src.starts_with('/') {
-                    if let Ok(base) = url::Url::parse(url) {
-                        format!(
-                            "{}://{}{}",
-                            base.scheme(),
-                            base.host_str().unwrap_or(""),
-                            src
-                        )
-                    } else {
-                        continue;
-                    }
-                } else {
-                    continue;
-                };
-                match client.get(&full_url).await {
-                    Ok(resp) if resp.ok() => {
-                        let text = resp.text();
-                        if text.trim_start().starts_with("<!") {
-                            continue;
-                        }
-                        text
-                    }
-                    _ => continue,
-                }
-            } else {
-                script.code.clone()
+            let code = match &script.src {
+                Some(address) => match fetch_text(client, address).await {
+                    Some(code) => code,
+                    None => continue,
+                },
+                None => script.code.clone(),
             };
 
             if code.trim().is_empty() {
@@ -337,14 +301,20 @@ impl Drop for ChildIframeStack {
     }
 }
 
-/// Find all `<iframe>` elements in the DOM.
-pub fn find_iframes(dom: &Dom) -> Vec<IframeInfo> {
+/// Find all `<iframe>` elements of the document at `address`.
+pub fn find_iframes(dom: &Dom, address: &str) -> Vec<IframeInfo> {
     let mut iframes = Vec::new();
-    collect_iframes(dom, NodeId::DOCUMENT, &mut iframes);
+    let absolute = dom.absolute_addresses(address);
+    collect_iframes(dom, NodeId::DOCUMENT, &absolute, &mut iframes);
     iframes
 }
 
-fn collect_iframes(dom: &Dom, node_id: NodeId, iframes: &mut Vec<IframeInfo>) {
+fn collect_iframes(
+    dom: &Dom,
+    node_id: NodeId,
+    absolute: &impl Fn(&str) -> String,
+    iframes: &mut Vec<IframeInfo>,
+) {
     let children = dom.children(node_id);
     for child_id in children {
         if let Some(node) = dom.get(child_id) {
@@ -360,14 +330,14 @@ fn collect_iframes(dom: &Dom, node_id: NodeId, iframes: &mut Vec<IframeInfo>) {
                     .attrs
                     .iter()
                     .find(|a| a.name.local == "src")
-                    .map(|a| a.value.clone());
+                    .map(|a| absolute(&a.value));
                 iframes.push(IframeInfo {
                     node_id: child_id,
                     srcdoc,
                     src,
                 });
             }
-            collect_iframes(dom, child_id, iframes);
+            collect_iframes(dom, child_id, absolute, iframes);
         }
     }
 }
