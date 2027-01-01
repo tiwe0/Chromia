@@ -4,6 +4,8 @@
 //! wiring.
 
 use crate::event_loop::BrowserEventLoop;
+use crate::js_runtime::extensions::stealth_ext::StealthState;
+use crate::js_runtime::webidl;
 use crate::page::Page;
 use crate::page_persistence::NavBudget;
 use crate::script_runner::{self, ScriptInfo};
@@ -195,6 +197,22 @@ impl SpaWaitOptions {
 pub(crate) fn begin_first_document(event_loop: &mut BrowserEventLoop, url: &str) {
     set_location(event_loop, url);
     event_loop.runtime_mut().mark_globals_baseline();
+}
+
+/// Prepare a runtime for another document: set its address, and give it the
+/// interfaces that only a secure context has, or take them away.
+pub(crate) fn begin_next_document(event_loop: &mut BrowserEventLoop, url: &str) {
+    let is_secure = crate::page::is_secure_url(url);
+    let runtime = event_loop.runtime_mut();
+    if let Some(state) = runtime
+        .op_state()
+        .borrow_mut()
+        .try_borrow_mut::<StealthState>()
+    {
+        state.is_secure_context = is_secure;
+    }
+    runtime.with_scope(|scope| webidl::apply_secure_context(scope, is_secure));
+    set_location(event_loop, url);
 }
 
 /// Set the address of the document without loading it. The setter of

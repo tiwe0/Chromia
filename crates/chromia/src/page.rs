@@ -586,7 +586,7 @@ impl Page {
         iframe::drop_children_lifo(&mut self.children);
 
         self.url = url.to_string();
-        crate::page_spa::set_location(&mut self.event_loop, url);
+        crate::page_spa::begin_next_document(&mut self.event_loop, url);
 
         // Execute inline scripts in document order
         for (i, script) in scripts.iter().enumerate() {
@@ -1729,7 +1729,7 @@ impl Page {
             build_deadline,
         );
 
-        crate::page_spa::set_location(&mut self.event_loop, &resp_url);
+        crate::page_spa::begin_next_document(&mut self.event_loop, &resp_url);
 
         // Refresh `document.cookie` for the new origin from the client's jar.
         crate::page_persistence::sync_js_cookies_from_client(

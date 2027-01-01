@@ -349,6 +349,33 @@ async fn reset_is_idempotent_across_many_reuses() {
     }
 }
 
+/// A pooled page starts at `about:blank`, which is no secure context. What it
+/// shows to scripts has to follow the address, in both directions.
+#[tokio::test]
+async fn a_secure_context_goes_with_the_address() {
+    const SECURE: &str = "[
+        isSecureContext, 'caches' in window, 'subtle' in Crypto.prototype,
+        'ClipboardItem' in window, 'WebTransport' in window, 'GPUDevice' in window,
+        'serviceWorker' in navigator, 'mediaDevices' in navigator,
+    ].join()";
+    let mut page = Page::from_html(BLANK, None::<StealthProfile>)
+        .await
+        .unwrap();
+    let insecure = page.evaluate(SECURE).unwrap();
+    assert_eq!(insecure, ["false"; 8].join(","));
+    for (address, expected) in [
+        ("https://a.test/", "true"),
+        ("https://b.test/", "true"),
+        ("http://a.test/", "false"),
+        ("http://localhost/", "true"),
+    ] {
+        page.reset_for_reuse();
+        page.reload_html(BLANK, address);
+        let now = page.evaluate(SECURE).unwrap();
+        assert_eq!(now, [expected; 8].join(","), "{address}");
+    }
+}
+
 /// An init script runs once, when the page is created. What it has made of an
 /// interface stays for all the documents of the page.
 #[tokio::test]
