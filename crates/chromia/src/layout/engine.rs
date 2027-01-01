@@ -119,6 +119,11 @@ impl LayoutEngine {
         }
     }
 
+    /// The document of the last layout pass.
+    pub(crate) fn document(&self) -> NodeId {
+        self.last_root_doc
+    }
+
     /// Number of incremental layout passes completed by this engine.
     pub fn incremental_pass_count(&self) -> u64 {
         self.incremental_passes

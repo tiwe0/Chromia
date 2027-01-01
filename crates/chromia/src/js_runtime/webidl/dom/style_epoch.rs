@@ -11,7 +11,7 @@
 use super::arena_ops::{subtree_contains_tag, with_dom_state_mut};
 use crate::dom::node::NodeData;
 use crate::dom::{Dom, NodeId};
-use crate::js_runtime::state::{DomState, root_document_id};
+use crate::js_runtime::state::DomState;
 use deno_core::v8;
 
 /// Maximum ancestor walk depth for [`node_or_ancestor_is_style`].
@@ -82,15 +82,60 @@ pub(crate) fn mark_layout_and_maybe_style_dirty(
     });
 }
 
+/// Where a changed node is, as far as style and layout are concerned.
+pub(crate) struct Place {
+    /// The document that it is in, or was in at the last layout.
+    pub(crate) document: NodeId,
+    /// Whether it is a `<style>` or in one.
+    in_style: bool,
+}
+
+impl Place {
+    /// `None` if style and layout have nothing to do with the node `id`: it is not
+    /// in a document, not even through the hosts of shadow trees, and there are no
+    /// boxes from the time when it was in one. With those it may come back to its
+    /// place before the next layout.
+    pub(crate) fn of(state: &DomState, id: NodeId) -> Option<Self> {
+        let (mut in_style, mut in_own_tree, mut has_boxes) = (false, true, false);
+        let mut document = state.layout_engine.document();
+        let mut id = id;
+        for _ in 0..MAX_ANCESTOR_WALK {
+            let node = state.dom.get(id)?;
+            has_boxes |= state.layout_engine.meta_ref(id).is_some();
+            let above = match &node.data {
+                NodeData::Document => {
+                    document = id;
+                    break;
+                }
+                NodeData::ShadowRoot { host, .. } => {
+                    in_own_tree = false;
+                    Some(*host)
+                }
+                NodeData::Element(el) => {
+                    in_style |= in_own_tree && el.name.local.eq_ignore_ascii_case("style");
+                    node.parent
+                }
+                _ => node.parent,
+            };
+            match above {
+                Some(above) => id = above,
+                None if has_boxes => break,
+                None => return None,
+            }
+        }
+        Some(Self { document, in_style })
+    }
+}
+
 /// Style and layout after a change of the children of `parent`. `has_style` tells
-/// whether there is a `<style>` in the trees that came or left. Changes outside of
-/// a document concern neither of them.
+/// whether there is a `<style>` in the trees that came or left. Trees that scripts
+/// build outside of a document concern neither of them.
 pub(super) fn children_changed(state: &mut DomState, parent: u32, has_style: bool) {
     let parent_id = NodeId::from_raw(parent);
-    if root_document_id(&state.dom, parent_id).is_none() {
+    let Some(place) = Place::of(state, parent_id) else {
         return;
-    }
-    if has_style || node_or_ancestor_is_style(&state.dom, parent) {
+    };
+    if has_style || place.in_style {
         state.bump_style_epoch();
         state.layout_engine.mark_dirty();
     } else if is_shadow_root(&state.dom, parent) {
@@ -106,10 +151,10 @@ pub(super) fn children_changed(state: &mut DomState, parent: u32, has_style: boo
 pub(crate) fn mark_node_style_and_maybe_style_epoch_dirty(scope: &v8::PinScope, node_id: u32) {
     let _ = with_dom_state_mut(scope, |ds| {
         let nid = NodeId::from_raw(node_id);
-        if root_document_id(&ds.dom, nid).is_none() {
+        let Some(place) = Place::of(ds, nid) else {
             return;
-        }
-        if node_or_ancestor_is_style(&ds.dom, node_id) {
+        };
+        if place.in_style {
             ds.bump_style_epoch();
             ds.layout_engine.mark_dirty();
         } else {

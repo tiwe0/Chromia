@@ -27,6 +27,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Modules**: `blob:` and JSON modules, imports in workers, Chrome's error messages, an import map for each page.
 - **Waiting**: `wait_for` took a function that throws, or an `async` one, for true. Pages with a large head and a short body were returned without what their scripts had done.
 - **WebSockets** end when the server has answered, with its code and reason. A server that closes gets an answer.
+- **Layout** missed what scripts changed in an element that they had taken out of the page and put back at the same place.
 
 ### Changed
 - `Page::url()` returns a `String`, and the address that scripts have set.

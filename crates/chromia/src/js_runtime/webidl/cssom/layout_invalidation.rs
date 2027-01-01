@@ -11,7 +11,8 @@
 
 use super::style_engine::{DeclList, normalize_css_name, split_top_level};
 use crate::dom::NodeId;
-use crate::js_runtime::state::{DomState, root_document_id};
+use crate::js_runtime::state::DomState;
+use crate::js_runtime::webidl::dom::style_epoch::Place;
 use deno_core::{JsRuntime, v8};
 use std::borrow::Cow;
 
@@ -201,7 +202,7 @@ fn is_intrinsic_layout_attr(attr_lower: &str, tag_lower: &str) -> bool {
 }
 
 /// Mark `LayoutEngine` dirty after an element attribute mutation ONLY if the
-/// attribute actually changed on a connected element AND can affect layout
+/// attribute actually changed on an element with a [`Place`] AND can affect layout
 /// (layout-affecting inline `style` delta, intrinsic HTML/SVG layout attribute,
 /// or an attribute referenced by a layout-affecting CSS selector in the
 /// element's document). Also bumps `DomState::style_epoch` when a `<style>`
@@ -221,17 +222,14 @@ pub(crate) fn maybe_mark_layout_dirty_for_attr(
     let Some(ds) = op_state.try_borrow_mut::<DomState>() else {
         return;
     };
-    // Any attribute mutation (including paint-only `style` or `[data-*]` on
-    // connected or detached elements) invalidates cached computed styles.
-    ds.bump_computed_style_epoch();
     let id = NodeId::from_raw(node_id);
-    let Some(root_doc) = root_document_id(&ds.dom, id) else {
+    let Some(Place { document, .. }) = Place::of(ds, id) else {
         return;
     };
     let (dirty, style_sheet_meta) = if attr_lower == "style" {
         (
             style_attr_affects_layout(old_val, new_val)
-                || ds.attr_affects_layout(root_doc, "style"),
+                || ds.attr_affects_layout(document, "style"),
             false,
         )
     } else {
@@ -248,7 +246,7 @@ pub(crate) fn maybe_mark_layout_dirty_for_attr(
         }
         (
             is_intrinsic_layout_attr(attr_lower, &tag_lower)
-                || ds.attr_affects_layout(root_doc, attr_lower),
+                || ds.attr_affects_layout(document, attr_lower),
             is_style_meta,
         )
     };

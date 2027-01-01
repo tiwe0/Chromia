@@ -15,6 +15,7 @@ use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::state::{DomState, root_document_id};
 use crate::js_runtime::webidl::dom::arena_ops::{set_attr, with_dom_mut};
 use crate::js_runtime::webidl::dom::element_attrs::report_attribute_change;
+use crate::js_runtime::webidl::dom::style_epoch::Place;
 use crate::js_runtime::webidl::dom::wrapper::wrap_node;
 use crate::layout::fast_hash::FastMap;
 use deno_core::{JsRuntime, v8};
@@ -306,7 +307,8 @@ pub(super) fn read_inline_decls(scope: &mut v8::PinScope, node_id: i32) -> DeclL
 
 /// Write `decls` as the `style` attribute of an element, and report that.
 /// Layout is only invalidated if a layout-affecting declaration (or `--*`
-/// custom property, or a CSS `[style]` selector) changed on a connected element.
+/// custom property, or a CSS `[style]` selector) changed on an element with a
+/// [`Place`].
 pub(super) fn write_inline_decls(scope: &mut v8::PinScope, node_id: i32, decls: &DeclList) {
     let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::WriteInlineDecls);
     let Ok(id) = u32::try_from(node_id) else {
@@ -321,8 +323,8 @@ pub(super) fn write_inline_decls(scope: &mut v8::PinScope, node_id: i32, decls: 
     if let Some(ds) = JsRuntime::op_state_from(scope)
         .borrow_mut()
         .try_borrow_mut::<DomState>()
-        && let Some(root_doc) = root_document_id(&ds.dom, NodeId::from_raw(id))
-        && (layout_changed || ds.attr_affects_layout(root_doc, "style"))
+        && let Some(place) = Place::of(ds, NodeId::from_raw(id))
+        && (layout_changed || ds.attr_affects_layout(place.document, "style"))
     {
         ds.layout_engine.mark_node_style_dirty(NodeId::from_raw(id));
     }
