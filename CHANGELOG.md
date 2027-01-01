@@ -6,6 +6,32 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Performance
+- **Less work for each page**: WebIDL interfaces are created when a script first reads them, style sheets are parsed when something asks for a style, a document is parsed and classified once, and a DOM node takes 80 bytes instead of 216. V8 uses compressed pointers on macOS and Linux x64, so the heaps of a process share 4 GB there (default limit of a page: 2 GB).
+- **Compiled scripts are kept**: pages of a session start from the code that V8 compiled for an earlier one. All sessions share it once three of them have brought the script.
+- **Idle pages give back memory** after two seconds and take no CPU time. Workers sleep until a message arrives, all timers of a page wait in one clock, and one thread watches the deadlines of all pages.
+- **Pages are ready sooner**: requests that hang, polling timers and endless animations no longer hold up a navigation for 16 s, and waits end when the condition is met instead of at the next poll.
+
+### Security
+- Pages could write to the standard output of `chromia-mcp`, and so send answers in the name of the server.
+- The sanitizer of the preview let scripts and event handlers through that were hidden in end tags and comments.
+- The V8 snapshot cache trusted any file with the right name in the shared directory for temporary files, and could be one of an older version.
+
+### Fixed
+- **One page no longer ends or blocks the others**: scripts that never end or that use up their memory are stopped wherever they run, and so are workers whose page is gone. Pages with 100,000 nested elements, a list of 150,000 items or a rejected promise in a frame no longer end the process.
+- **Challenge look-alikes**: a plain "403 Forbidden" page kept a core busy until the timeout. It is returned after 0.24 s.
+- **Changes of a document as in Chrome**: markup is parsed for the element that it is written into, declared shadow trees and XML are supported, and every way to change a tree informs observers, custom elements and waiting scripts, in the order of the standard. `TreeWalker` and `NodeIterator` follow the standard, which sanitizers such as DOMPurify rely on.
+- **State that scripts attach to elements** (properties, `on…` handlers, fields of custom elements) survives a garbage collection.
+- **Addresses as in Chrome**: `<base href>`, `popstate` and `hashchange`, `history.back()`, `location.hash`, `document.baseURI`.
+- **Timers as in Chrome**: each callback is a task with its own microtasks, nested timers wait at least 4 ms, and all animation frames of a window come together.
+- **Modules**: `blob:` and JSON modules, imports in workers, Chrome's error messages, an import map for each page.
+- **Waiting**: `wait_for` took a function that throws, or an `async` one, for true. Pages with a large head and a short body were returned without what their scripts had done.
+
+### Changed
+- `Page::url()` returns a `String`, and the address that scripts have set.
+- `stylesheet_collector::{find_stylesheets, collect_head_resources}` and `iframe::find_iframes` take the address of the page and return absolute addresses. `ChildIframe::{from_url, from_srcdoc}` take a limit for the scripts of the frame.
+- Gone, as nothing used them any more: `module_loader::{set_document_url, current_document_url, register_import_map_json}`, `internal_state::{base_url, set_base_url}` and the ops of the old timers.
+
 ## [0.3.3] - 2027-01-01
 
 > Major native page-load, layout, Canvas 2D, and RPC latency release delivering `29×` faster live `POST /evaluate_json` RPC on logged-in `x.com/home` (`55.16 ms → 1.89 ms`), `26.6×` faster Canvas 2D `fillText`, `4.8×` faster heavy SPA scroll loops than Chrome 159, and a permanent zero-overhead opt-in profiler (`CHROMIA_PROFILE`).
