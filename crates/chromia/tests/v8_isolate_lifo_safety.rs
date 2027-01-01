@@ -6,7 +6,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chromia::host::manager::{CreateInstanceRequest, CreateTabRequest, InstanceManager};
+use chromia::host::manager::{
+    CreateInstanceRequest, CreateTabRequest, InstanceManager, NavigateOptions,
+};
 use chromia::net::HttpClient;
 use chromia::protocol::server::CdpServer;
 use chromia::stealth::presets::chrome_160_linux;
@@ -313,9 +315,11 @@ async fn instance_manager_tab_worker_repeated_navigate_cancel_and_tabs_lifo() {
             &id,
             &tab_id,
             &format!("{base_url}/two"),
-            1,
-            Some(Duration::from_millis(250)),
-            None,
+            NavigateOptions {
+                max_iterations: 1,
+                timeout: Some(Duration::from_millis(250)),
+                ..Default::default()
+            },
         )
         .await;
     assert!(slow.is_err());

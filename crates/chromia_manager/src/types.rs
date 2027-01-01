@@ -321,7 +321,9 @@ pub struct InstanceListResponse {
     pub total: usize,
 }
 
-/// Request body for `POST /api/v1/instances/{id}/navigate`.
+/// Request body for `POST /api/v1/instances/{id}/navigate` and
+/// `POST /api/v1/instances/{id}/tabs/{tab_id}/navigate`, and the parameters of
+/// WebSocket `page.navigate` and `tab.navigate`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NavigateRequest {
     pub url: String,
@@ -344,6 +346,13 @@ pub struct NavigateRequest {
     /// `wait_for_network_idle_ms` (default `0`; e.g. `2` for `networkidle2`).
     #[serde(default)]
     pub network_idle_max_inflight: Option<usize>,
+    /// Whether `html` of the response holds the page (default), or nothing.
+    #[serde(default = "default_true")]
+    pub include_html: bool,
+    /// Whether `text` of the response holds the text of the page (default), or
+    /// nothing.
+    #[serde(default = "default_true")]
+    pub include_text: bool,
 }
 
 /// Response body for `POST /api/v1/instances/{id}/navigate` and WebSocket `page.navigate`.
@@ -586,5 +595,6 @@ mod tests {
         .unwrap();
         assert_eq!(nav.wait_for_network_idle_ms, Some(300));
         assert_eq!(nav.network_idle_max_inflight, Some(2));
+        assert!(nav.include_html && nav.include_text);
     }
 }

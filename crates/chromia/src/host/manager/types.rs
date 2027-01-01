@@ -6,7 +6,7 @@ use std::time::Duration;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
-use crate::host::HostError;
+use crate::host::{Contents, HostError};
 use crate::net::geo_probe::{GeoInfo, GeoProbeConfig};
 use crate::net::{BandwidthSnapshot, NetworkRulesConfig, ResourceType};
 use crate::page_spa::SpaWaitOptions;
@@ -119,6 +119,58 @@ impl Default for CreateTabRequest {
             timeout: None,
             wait: None,
         }
+    }
+}
+
+/// How a tab goes to an address, for
+/// [`super::TabHandle::navigate_with_options`] and the like.
+#[derive(Debug, Clone)]
+pub struct NavigateOptions {
+    /// How many documents may follow each other when a page leads on to another.
+    pub max_iterations: u8,
+    /// Wall-clock limit of it all, `wait` included.
+    pub timeout: Option<Duration>,
+    /// What to wait for after the load.
+    pub wait: Option<SpaWaitOptions>,
+    /// What the returned snapshot holds of the page.
+    pub contents: Contents,
+}
+
+impl Default for NavigateOptions {
+    fn default() -> Self {
+        Self {
+            max_iterations: 5,
+            timeout: None,
+            wait: None,
+            contents: Contents::ALL,
+        }
+    }
+}
+
+impl NavigateOptions {
+    /// Refuses values that cannot be meant.
+    pub(super) fn validate(&self) -> Result<(), HostError> {
+        let refused = |why: &str| Err(HostError::InvalidConfig(why.into()));
+        if self.timeout == Some(Duration::ZERO) {
+            return refused("navigation timeout must be greater than zero");
+        }
+        if self.max_iterations == 0 {
+            return refused("max_iterations must be at least 1");
+        }
+        let Some(wait) = &self.wait else {
+            return Ok(());
+        };
+        let is_blank = |text: &Option<String>| text.as_ref().is_some_and(|s| s.trim().is_empty());
+        if is_blank(&wait.wait_for_selector) {
+            return refused("wait_for_selector must not be empty");
+        }
+        if is_blank(&wait.wait_for_function) {
+            return refused("wait_for_function must not be empty");
+        }
+        if wait.wait_for_network_idle_ms == Some(0) {
+            return refused("wait_for_network_idle_ms must be greater than zero");
+        }
+        Ok(())
     }
 }
 

@@ -6,14 +6,13 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 use chromia::host::{
     ClickOptions, ClickResult, CreateInstanceRequest, HoverOptions, HoverResult, InstanceHandle,
-    InstanceManager, KeyModifier, MAX_PRESS_REPEAT, NetworkRulesConfig, PageSnapshot, PressOptions,
-    PressResult, ResourceType, ScrollOptions, ScrollResult, SelectOptionOptions,
-    SelectOptionResult, SpaWaitOptions, StealthProfile, TypeOptions, TypeResult, WaitForOptions,
-    WaitForResult,
+    InstanceManager, KeyModifier, MAX_PRESS_REPEAT, NavigateOptions, NetworkRulesConfig,
+    PageSnapshot, PressOptions, PressResult, ResourceType, ScrollOptions, ScrollResult,
+    SelectOptionOptions, SelectOptionResult, StealthProfile, TypeOptions, TypeResult,
+    WaitForOptions, WaitForResult,
 };
 use chromia::profile_store::{FsProfileStore, ProfileConfig, ProfileStoreError};
 use pyo3::exceptions::PyValueError;
@@ -193,19 +192,15 @@ pub(crate) fn exec_tab_navigate(
     session: &Arc<BrowserSession>,
     tab_id: &str,
     url: &str,
-    max_iterations: u8,
-    timeout: Option<Duration>,
-    wait: Option<SpaWaitOptions>,
+    options: NavigateOptions,
 ) -> PyResult<PageSnapshot> {
     session.ensure_open()?;
     let rt = tokio_rt()?;
     let handle = Arc::clone(&session.handle);
     let tid = tab_id.to_string();
     let url = url.to_string();
-    py.detach(move || {
-        rt.block_on(handle.tab_navigate_with_options(&tid, &url, max_iterations, timeout, wait))
-    })
-    .map_err(host_err_to_py)
+    py.detach(move || rt.block_on(handle.tab_navigate_with_options(&tid, &url, options)))
+        .map_err(host_err_to_py)
 }
 
 /// Shared tab-targeted JS evaluate runner releasing the GIL.

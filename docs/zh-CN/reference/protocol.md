@@ -38,6 +38,8 @@ Chromia（`0.3.4`，**AGPL-3.0-or-later** / [商业 OEM 许可](../../../COMMERC
 
 `/navigate` 在页面安静下来时返回：单个请求最多等 5 秒，整个页面最多等 8 秒（[计入哪些工作](../architecture/event-loop.md#页面何时算安静)）。加载数据需要更久的应用，要配合 `wait_for_selector`、`wait_for_function` 或 `wait_for_network_idle_ms` 才是完整的。
 
+`navigate` 返回页面的地址、标题、判定结果、HTML 与文本。不需要后两项时，请求中加上 `"include_html": false` 或 `"include_text": false`，对应字段返回空字符串。对长文章页面可节省五分之一的 CPU 时间。
+
 安全与中间件（`crates/chromia_manager/src/lib.rs`、`auth.rs`）：支持可选 Bearer Token 认证（`--api-token` / `CHROMIA_API_TOKEN`），保护所有 `/api/v1/*` 与 `/ws*` 端点并保持 `GET /health` 公开，内置 CORS、请求追踪与统一 JSON 错误格式。
 
 ### 可选 `--features debug` 嵌入式调试面板（`/ui`）

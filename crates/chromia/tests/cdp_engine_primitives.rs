@@ -12,7 +12,7 @@ use chromia::cdp::{
     CallArgument, CallFunctionOnParams, CdpEventOut, CdpTabCmd, CdpTabResponse, EvaluateParams,
     EvaluateResult, GetPropertiesParams, KeyEventParams, MouseEventParams, ViewportOverride,
 };
-use chromia::host::manager::{CreateInstanceRequest, InstanceManager, TabHandle};
+use chromia::host::manager::{CreateInstanceRequest, InstanceManager, NavigateOptions, TabHandle};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -652,7 +652,7 @@ async fn cdp_tab_handle_reentrant_binding_init_scripts_viewport_and_link_nav() {
         run_t(&tab, cmd).await;
     }
 
-    tab.navigate_with_options(&base_url, 2, Some(Duration::from_secs(10)), None)
+    tab.navigate_with_options(&base_url, NavigateOptions::default())
         .await
         .unwrap();
     assert_eq!(tab.evaluate("window.__initRan").await.unwrap(), "yes");

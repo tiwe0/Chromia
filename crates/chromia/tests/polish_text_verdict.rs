@@ -10,7 +10,9 @@
 //!    exactly once (no double-nesting), and production navigation emits zero
 //!    ungated `[navigate]` / `[V8DeadlineWatcher]` lines on stderr.
 
-use chromia::host::{CreateInstanceRequest, HostError, InstanceManager, SpaWaitOptions};
+use chromia::host::{
+    CreateInstanceRequest, HostError, InstanceManager, NavigateOptions, SpaWaitOptions,
+};
 use chromia::net::HttpClient;
 use chromia::stealth::presets;
 use chromia::{ChallengeVerdict, Page};
@@ -224,9 +226,11 @@ async fn timeout_messages_avoid_double_nesting_and_separate_eval_timeout() {
         .navigate_with_options(
             &inst.instance_id,
             &format!("http://{addr}/tarpit"),
-            3,
-            Some(Duration::from_millis(350)),
-            None,
+            NavigateOptions {
+                max_iterations: 3,
+                timeout: Some(Duration::from_millis(350)),
+                ..Default::default()
+            },
         )
         .await
         .expect_err("pre-commit tarpit should time out");
@@ -246,12 +250,15 @@ async fn timeout_messages_avoid_double_nesting_and_separate_eval_timeout() {
         .navigate_with_options(
             &inst.instance_id,
             &format!("http://{addr}/example-static"),
-            3,
-            Some(Duration::from_millis(900)),
-            Some(SpaWaitOptions {
-                wait_for_selector: Some("#never-exists".to_string()),
+            NavigateOptions {
+                max_iterations: 3,
+                timeout: Some(Duration::from_millis(900)),
+                wait: Some(SpaWaitOptions {
+                    wait_for_selector: Some("#never-exists".to_string()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
+            },
         )
         .await
         .expect_err("post-commit selector wait should time out");

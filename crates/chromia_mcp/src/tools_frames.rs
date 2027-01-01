@@ -5,7 +5,8 @@
 use chromia::host::{EngineHandle, FrameTarget, HostError};
 use serde_json::{Value, json};
 
-use crate::{profile_from_name, tool_err, tool_text};
+use crate::tools_interact::maybe_navigate;
+use crate::{tool_err, tool_text};
 
 /// JSON Schema describing the optional `frame` object accepted by `evaluate`,
 /// `click`, `type`, `scroll`, and `wait_for`.
@@ -73,16 +74,8 @@ pub(crate) fn handle_frame_tool(
     if name != "list_frames" {
         return None;
     }
-    if let Some(url) = args
-        .get("url")
-        .and_then(|u| u.as_str())
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-    {
-        let profile = profile_from_name(args.get("profile").and_then(|p| p.as_str()));
-        if let Err(e) = engine.navigate(url, profile, 5) {
-            return Some(tool_err(id, format!("navigation failed: {e}")));
-        }
+    if let Err(message) = maybe_navigate(engine, args) {
+        return Some(tool_err(id, message));
     }
     match engine.list_frames() {
         Ok(frames) => Some(tool_text(

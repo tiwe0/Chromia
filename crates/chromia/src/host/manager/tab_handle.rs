@@ -9,9 +9,9 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::host::manager::tab_handle_cdp::TabCdpCmd;
 use crate::host::manager::tab_worker_locator::TabLocatorCmd;
-use crate::host::manager::types::TabInfo;
+use crate::host::manager::types::{NavigateOptions, TabInfo};
 use crate::host::thread::PageThread;
-use crate::host::{HostError, PageSnapshot};
+use crate::host::{Contents, HostError, PageSnapshot};
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
 use crate::page_extract::{ExtractResult, ExtractSpec};
@@ -22,7 +22,6 @@ use crate::page_interact::{
     ScrollResult, SelectOptionOptions, SelectOptionResult, TypeOptions, TypeResult, WaitForOptions,
     WaitForResult,
 };
-use crate::page_spa::SpaWaitOptions;
 use crate::tab_context::TabInbox;
 
 /// Shared shutdown & cancellation coordination state between a [`TabHandle`]
@@ -78,9 +77,7 @@ pub(super) struct TabMetaSnapshot {
 pub(super) enum TabCmd {
     Navigate {
         url: String,
-        max_iter: u8,
-        timeout: Option<Duration>,
-        wait: Option<SpaWaitOptions>,
+        options: NavigateOptions,
         reply: Option<oneshot::Sender<Result<PageSnapshot, HostError>>>,
     },
     LoadBlank {
@@ -280,30 +277,18 @@ impl TabHandle {
         }
     }
 
-    /// Navigate this tab to `url` with optional wall-clock `timeout` and
-    /// optional post-navigation [`SpaWaitOptions`].
+    /// Navigate this tab to `url`.
     pub async fn navigate_with_options(
         &self,
         url: &str,
-        max_iter: u8,
-        timeout: Option<Duration>,
-        wait: Option<SpaWaitOptions>,
+        options: NavigateOptions,
     ) -> Result<PageSnapshot, HostError> {
-        if timeout == Some(Duration::ZERO) {
-            return Err(HostError::InvalidConfig(
-                "navigation timeout must be greater than zero".into(),
-            ));
-        }
-        if let Some(ref opts) = wait {
-            validate_spa_wait_options(opts)?;
-        }
+        options.validate()?;
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(TabCmd::Navigate {
                 url: url.to_string(),
-                max_iter,
-                timeout,
-                wait,
+                options,
                 reply: Some(reply),
             })
             .map_err(|_| HostError::Disconnected)?;
@@ -327,9 +312,12 @@ impl TabHandle {
     pub(super) fn enqueue_background_navigate(&self, url: String, max_iter: u8) {
         let _ = self.tx.send(TabCmd::Navigate {
             url,
-            max_iter,
-            timeout: Some(Duration::from_secs(30)),
-            wait: None,
+            options: NavigateOptions {
+                max_iterations: max_iter,
+                timeout: Some(Duration::from_secs(30)),
+                wait: None,
+                contents: Contents::NONE,
+            },
             reply: None,
         });
     }
@@ -735,31 +723,4 @@ impl Drop for TabHandle {
             thread.join_in_background();
         }
     }
-}
-
-pub(super) fn validate_spa_wait_options(opts: &SpaWaitOptions) -> Result<(), HostError> {
-    if opts
-        .wait_for_selector
-        .as_deref()
-        .is_some_and(|s| s.trim().is_empty())
-    {
-        return Err(HostError::InvalidConfig(
-            "wait_for_selector must not be empty".into(),
-        ));
-    }
-    if opts
-        .wait_for_function
-        .as_deref()
-        .is_some_and(|s| s.trim().is_empty())
-    {
-        return Err(HostError::InvalidConfig(
-            "wait_for_function must not be empty".into(),
-        ));
-    }
-    if opts.wait_for_network_idle_ms == Some(0) {
-        return Err(HostError::InvalidConfig(
-            "wait_for_network_idle_ms must be greater than zero".into(),
-        ));
-    }
-    Ok(())
 }

@@ -3,7 +3,8 @@
 //! browser page and native Rust Σ-Λ humanize engine.
 
 use crate::tools_frames::{frame_param_schema, parse_optional_frame_target};
-use crate::{profile_from_name, tool_err, tool_text};
+use crate::tools_locator_parse::navigate_if_supplied;
+use crate::{tool_err, tool_text};
 use chromia::host::{
     ClickOptions, EngineHandle, HostError, MAX_INTERACT_TIMEOUT_MS, MAX_TYPE_TEXT_LEN, MouseButton,
     ScrollOptions, TypeOptions, WaitForOptions,
@@ -103,18 +104,9 @@ pub(crate) fn format_host_err(action: &str, err: HostError) -> String {
 }
 
 pub(crate) fn maybe_navigate(engine: &EngineHandle, args: &Value) -> Result<(), String> {
-    if let Some(url) = args
-        .get("url")
-        .and_then(|u| u.as_str())
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-    {
-        let profile = profile_from_name(args.get("profile").and_then(|p| p.as_str()));
-        engine
-            .navigate(url, profile, 5)
-            .map_err(|e| format!("navigation failed: {e}"))?;
-    }
-    Ok(())
+    let text = |name: &str| args.get(name).and_then(|value| value.as_str());
+    let url = text("url").map(str::trim).filter(|url| !url.is_empty());
+    navigate_if_supplied(engine, url, text("profile"))
 }
 
 pub(crate) fn parse_optional_bool(args: &Value, key: &str, default: bool) -> Result<bool, String> {

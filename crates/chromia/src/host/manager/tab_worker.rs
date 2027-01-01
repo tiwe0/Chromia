@@ -22,7 +22,8 @@ use crate::host::manager::tab_worker_cdp::{
 use crate::host::manager::tab_worker_frames::handle_frame_cmd;
 use crate::host::manager::tab_worker_interact::{InteractCtx, handle_interact_cmd};
 use crate::host::manager::tab_worker_locator::handle_tab_locator_or_extract_cmd;
-use crate::host::{HostError, PageSnapshot, close_without_memory, idle};
+use crate::host::manager::types::NavigateOptions;
+use crate::host::{Contents, HostError, PageSnapshot, close_without_memory, idle};
 use crate::net::HttpClient;
 use crate::net::proxy::redact_raw_proxy_url;
 use crate::page_persistence::BeforeCommitHook;
@@ -126,9 +127,13 @@ pub(super) fn tab_thread_loop(
                     TabCmd::Shutdown => break 'outer,
                     TabCmd::Navigate {
                         url,
-                        max_iter,
-                        timeout,
-                        wait,
+                        options:
+                            NavigateOptions {
+                                max_iterations,
+                                timeout,
+                                wait,
+                                contents,
+                            },
                         mut reply,
                     } => {
                         if reply.as_ref().is_some_and(|r| r.is_closed()) {
@@ -163,7 +168,7 @@ pub(super) fn tab_thread_loop(
                             profile: cdp_state.effective_profile(&profile),
                             client: client.clone(),
                             binding: binding.clone(),
-                            max_iter,
+                            max_iter: max_iterations,
                             timeout,
                             wait,
                             before_commit,
@@ -241,7 +246,7 @@ pub(super) fn tab_thread_loop(
                                         // and `/tabs` stay inspectable on the partial render.
                                         pump_cross_tab_events(&mut outcome.page, &meta, &binding).await;
                                         cdp_state.on_page_committed(&mut outcome.page);
-                                        let snap = snapshot_and_record(&mut outcome.page, &meta, &binding);
+                                        let snap = snapshot_and_record(&mut outcome.page, contents, &meta, &binding);
                                         current = Some(outcome.page);
 
                                         if let Some(wait_err) = outcome.wait_error {
@@ -314,7 +319,7 @@ pub(super) fn tab_thread_loop(
                                 Ok(Ok(mut page)) => {
                                     pump_cross_tab_events(&mut page, &meta, &binding).await;
                                     cdp_state.on_page_committed(&mut page);
-                                    let snap = snapshot_and_record(&mut page, &meta, &binding);
+                                    let snap = snapshot_and_record(&mut page, Contents::ALL, &meta, &binding);
                                     current = Some(page);
                                     Ok(snap)
                                 }
@@ -471,7 +476,7 @@ pub(super) fn tab_thread_loop(
                         let res = match current.as_mut() {
                             Some(page) => {
                                 pump_cross_tab_events(page, &meta, &binding).await;
-                                Ok(snapshot_and_record(page, &meta, &binding))
+                                Ok(snapshot_and_record(page, Contents::ALL, &meta, &binding))
                             }
                             None => Err(HostError::NoPage),
                         };
@@ -625,18 +630,11 @@ pub(super) async fn pump_cross_tab_events(
 
 fn snapshot_and_record(
     page: &mut crate::Page,
+    contents: Contents,
     meta: &RwLock<TabMetaSnapshot>,
     binding: &TabContextBinding,
 ) -> PageSnapshot {
-    let verdict = page.challenge_verdict();
-    let snap = PageSnapshot {
-        url: page.url(),
-        title: page.title(),
-        html: page.content(),
-        text: page.text_content(),
-        verdict: verdict.as_str().to_string(),
-        is_challenge: verdict.is_challenge(),
-    };
+    let snap = PageSnapshot::of(page, contents);
     binding
         .context
         .update_tab_location(&binding.tab_id, &snap.url);

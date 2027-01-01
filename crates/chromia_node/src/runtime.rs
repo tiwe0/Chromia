@@ -19,8 +19,8 @@ use serde_json::Value;
 use crate::convert::{
     ClickOpts, EvaluateOptions, HoverOpts, NavigateOptions, PressOpts, ScrollOpts,
     SelectOptionOpts, TypeOpts, WaitForOpts, build_query_html_js, build_select_option_options,
-    build_spa_wait, parse_key_modifiers, parse_max_iterations, parse_mouse_button,
-    parse_press_repeat, parse_timeout_ms, to_json_value, validate_press_key,
+    parse_key_modifiers, parse_mouse_button, parse_press_repeat, parse_timeout_ms, to_json_value,
+    validate_press_key,
 };
 use crate::errors::{
     closed_err, display_to_napi, host_err_to_napi, invalid_arg, store_err_to_napi,
@@ -198,18 +198,10 @@ pub(crate) async fn exec_tab_navigate(
     options: Option<NavigateOptions>,
 ) -> Result<PageSnapshot> {
     session.ensure_open()?;
-    let opts = options.unwrap_or_default();
-    let max_iter = parse_max_iterations(opts.max_iterations)?;
-    let timeout = parse_timeout_ms(opts.timeout_ms, "navigation")?;
-    let wait = build_spa_wait(
-        opts.wait_for_selector,
-        opts.wait_for_function,
-        opts.wait_for_network_idle_ms,
-        opts.network_idle_max_inflight,
-    );
+    let options = options.unwrap_or_default().for_host()?;
     session
         .handle
-        .tab_navigate_with_options(&tab_id, &url, max_iter, timeout, wait)
+        .tab_navigate_with_options(&tab_id, &url, options)
         .await
         .map_err(host_err_to_napi)
 }

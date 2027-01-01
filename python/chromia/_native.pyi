@@ -313,6 +313,8 @@ class Tab(_FrameHost):
         wait_for_function: Optional[str] = None,
         wait_for_network_idle_ms: Optional[int] = None,
         network_idle_max_inflight: Optional[int] = None,
+        include_html: bool = True,
+        include_text: bool = True,
     ) -> Page: ...
     def snapshot(self) -> Page: ...
     def activate(self) -> TabInfo: ...
@@ -345,6 +347,8 @@ class Browser(_FrameHost):
         wait_for_function: Optional[str] = None,
         wait_for_network_idle_ms: Optional[int] = None,
         network_idle_max_inflight: Optional[int] = None,
+        include_html: bool = True,
+        include_text: bool = True,
     ) -> Page: ...
     def new_tab(
         self,

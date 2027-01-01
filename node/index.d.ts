@@ -288,6 +288,10 @@ export interface NavigateOptions {
   waitForFunction?: string;
   waitForNetworkIdleMs?: number;
   networkIdleMaxInflight?: number;
+  /** Whether `page.html` holds the page (default), or nothing. */
+  includeHtml?: boolean;
+  /** Whether `page.text` holds the text of the page (default), or nothing. */
+  includeText?: boolean;
 }
 
 export interface EvaluateOptions {

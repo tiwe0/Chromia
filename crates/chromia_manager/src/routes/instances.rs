@@ -14,7 +14,9 @@ use crate::types::{
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use chromia::host::{CreateInstanceRequest as EngineCreateInstanceRequest, SpaWaitOptions};
+use chromia::host::{
+    Contents, CreateInstanceRequest as EngineCreateInstanceRequest, NavigateOptions, SpaWaitOptions,
+};
 use chromia::net::geo_probe::GeoProbeConfig;
 use chromia::profile_store::PersistedState;
 use std::time::Duration;
@@ -155,32 +157,42 @@ pub async fn navigate_instance_impl(
     id: &str,
     req: NavigateRequest,
 ) -> Result<NavigateResponse, ApiError> {
-    let url = req.url.trim();
-    validate_http_url(url, "invalid_url")?;
-    let max_iterations = match req.max_iterations {
-        Some(0) => {
-            return Err(ApiError::bad_request(
-                "invalid_max_iterations",
-                "max_iterations must be at least 1",
-            ));
-        }
-        Some(n) => n,
-        None => DEFAULT_MAX_ITERATIONS,
-    };
-
-    let timeout = resolve_nav_timeout(req.timeout_ms, state.config.default_nav_timeout_ms)?;
-    let wait_opts = build_spa_wait_options(
-        req.wait_for_selector,
-        req.wait_for_function,
-        req.wait_for_network_idle_ms,
-        req.network_idle_max_inflight,
-    )?;
-
+    let (url, options) = read_navigate_request(state, req)?;
     let snap = state
         .instances
-        .navigate_with_options(id, url, max_iterations, timeout, wait_opts)
+        .navigate_with_options(id, &url, options)
         .await?;
     Ok(NavigateResponse::from(snap))
+}
+
+/// Checks a request to navigate: the address, and how to go there.
+pub(crate) fn read_navigate_request(
+    state: &AppState,
+    req: NavigateRequest,
+) -> Result<(String, NavigateOptions), ApiError> {
+    let url = req.url.trim().to_string();
+    validate_http_url(&url, "invalid_url")?;
+    if req.max_iterations == Some(0) {
+        return Err(ApiError::bad_request(
+            "invalid_max_iterations",
+            "max_iterations must be at least 1",
+        ));
+    }
+    let options = NavigateOptions {
+        max_iterations: req.max_iterations.unwrap_or(DEFAULT_MAX_ITERATIONS),
+        timeout: resolve_nav_timeout(req.timeout_ms, state.config.default_nav_timeout_ms)?,
+        wait: build_spa_wait_options(
+            req.wait_for_selector,
+            req.wait_for_function,
+            req.wait_for_network_idle_ms,
+            req.network_idle_max_inflight,
+        )?,
+        contents: Contents {
+            html: req.include_html,
+            text: req.include_text,
+        },
+    };
+    Ok((url, options))
 }
 
 pub(crate) fn build_spa_wait_options(

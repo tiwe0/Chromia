@@ -4,7 +4,7 @@
 //! or proxy configuration for subsequent `fetch()` / `wait_for_spa()` calls.
 
 use chromia::dom::node::NodeId;
-use chromia::host::manager::{CreateInstanceRequest, InstanceManager};
+use chromia::host::manager::{CreateInstanceRequest, InstanceManager, NavigateOptions};
 use chromia::iframe::ChildIframe;
 use chromia::net::HttpClient;
 use chromia::profile_store::{PersistedCookie, PersistedState};
@@ -186,9 +186,12 @@ async fn iframe_srcdoc_and_src_preserve_cookie_jar_with_and_without_spa_wait() {
         .navigate_with_options(
             "iframe-cookie-inst",
             &server.url("/page-with-iframes"),
-            1,
-            Some(Duration::from_secs(10)),
-            Some(wait),
+            NavigateOptions {
+                max_iterations: 1,
+                timeout: Some(Duration::from_secs(10)),
+                wait: Some(wait),
+                ..Default::default()
+            },
         )
         .await
         .expect("authenticated post-iframe fetch must succeed with SpaWaitOptions");
@@ -219,9 +222,11 @@ async fn iframe_srcdoc_and_src_preserve_cookie_jar_with_and_without_spa_wait() {
         .navigate_with_options(
             "iframe-cookie-inst",
             &server.url("/page-with-iframes"),
-            1,
-            Some(Duration::from_secs(10)),
-            None,
+            NavigateOptions {
+                max_iterations: 1,
+                timeout: Some(Duration::from_secs(10)),
+                ..Default::default()
+            },
         )
         .await
         .expect("default navigate with iframes");

@@ -205,20 +205,7 @@ async fn execute_method(
         "page.navigate" => {
             let p: WsNavigateParams = parse_params(params)?;
             let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
-            let resp = navigate_instance_impl(
-                state,
-                &inst_id,
-                NavigateRequest {
-                    url: p.url,
-                    max_iterations: p.max_iterations,
-                    timeout_ms: p.timeout_ms,
-                    wait_for_selector: p.wait_for_selector,
-                    wait_for_function: p.wait_for_function,
-                    wait_for_network_idle_ms: p.wait_for_network_idle_ms,
-                    network_idle_max_inflight: p.network_idle_max_inflight,
-                },
-            )
-            .await?;
+            let resp = navigate_instance_impl(state, &inst_id, p.request).await?;
             to_json_value(resp)
         }
 
@@ -340,21 +327,7 @@ async fn execute_method(
             let p: WsTabNavigateParams = parse_params(params)?;
             let inst_id = resolve_instance_id(bound_instance_id, p.instance_id.as_deref())?;
             let tab_id = require_tab_id(p.tab_id.as_deref())?;
-            let resp = navigate_tab_impl(
-                state,
-                &inst_id,
-                &tab_id,
-                NavigateRequest {
-                    url: p.url,
-                    max_iterations: p.max_iterations,
-                    timeout_ms: p.timeout_ms,
-                    wait_for_selector: p.wait_for_selector,
-                    wait_for_function: p.wait_for_function,
-                    wait_for_network_idle_ms: p.wait_for_network_idle_ms,
-                    network_idle_max_inflight: p.network_idle_max_inflight,
-                },
-            )
-            .await?;
+            let resp = navigate_tab_impl(state, &inst_id, &tab_id, p.request).await?;
             to_json_value(resp)
         }
 
@@ -580,19 +553,8 @@ struct WsTabNavigateParams {
     instance_id: Option<String>,
     #[serde(default)]
     tab_id: Option<String>,
-    url: String,
-    #[serde(default)]
-    max_iterations: Option<u8>,
-    #[serde(default)]
-    timeout_ms: Option<u64>,
-    #[serde(default)]
-    wait_for_selector: Option<String>,
-    #[serde(default)]
-    wait_for_function: Option<String>,
-    #[serde(default)]
-    wait_for_network_idle_ms: Option<u64>,
-    #[serde(default)]
-    network_idle_max_inflight: Option<usize>,
+    #[serde(flatten)]
+    request: NavigateRequest,
 }
 
 #[derive(Debug, Deserialize)]
@@ -625,19 +587,8 @@ struct WsTabQueryParams {
 struct WsNavigateParams {
     #[serde(default, alias = "id")]
     instance_id: Option<String>,
-    url: String,
-    #[serde(default)]
-    max_iterations: Option<u8>,
-    #[serde(default)]
-    timeout_ms: Option<u64>,
-    #[serde(default)]
-    wait_for_selector: Option<String>,
-    #[serde(default)]
-    wait_for_function: Option<String>,
-    #[serde(default)]
-    wait_for_network_idle_ms: Option<u64>,
-    #[serde(default)]
-    network_idle_max_inflight: Option<usize>,
+    #[serde(flatten)]
+    request: NavigateRequest,
 }
 
 #[derive(Debug, Deserialize)]

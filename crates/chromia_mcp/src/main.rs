@@ -33,7 +33,7 @@ mod tools_locator;
 mod tools_locator_parse;
 mod tools_locator_schema;
 
-use chromia::host::{EngineHandle, HostError, MAX_INTERACT_TIMEOUT_MS, StealthProfile};
+use chromia::host::{Contents, EngineHandle, HostError, MAX_INTERACT_TIMEOUT_MS, StealthProfile};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::time::Duration;
@@ -250,9 +250,10 @@ pub(crate) fn handle_tool_call(engine: &EngineHandle, id: Value, params: &Value)
                 .get("format")
                 .and_then(|f| f.as_str())
                 .unwrap_or("text");
-            match engine.navigate(url, profile, 5) {
+            let html = fmt == "html";
+            match engine.navigate_for(Contents { html, text: !html }, url, profile, 5) {
                 Ok(s) => {
-                    let body = if fmt == "html" { s.html } else { s.text };
+                    let body = if html { s.html } else { s.text };
                     tool_text(
                         id,
                         format!(
@@ -295,10 +296,8 @@ pub(crate) fn handle_tool_call(engine: &EngineHandle, id: Value, params: &Value)
                 Ok(f) => f,
                 Err(msg) => return tool_err(id, msg),
             };
-            if let Some(target_url) = url
-                && let Err(e) = engine.navigate(target_url, profile, 5)
-            {
-                return tool_err(id, format!("navigation failed: {e}"));
+            if let Err(message) = tools_interact::maybe_navigate(engine, &args) {
+                return tool_err(id, message);
             }
             let res = if let Some(target) = frame {
                 engine.frame_evaluate(target, js, await_promise, timeout)
@@ -322,7 +321,11 @@ pub(crate) fn handle_tool_call(engine: &EngineHandle, id: Value, params: &Value)
             let Some(url) = url else {
                 return tool_err(id, "missing required argument: url".into());
             };
-            match engine.navigate(url, profile, 5) {
+            let contents = Contents {
+                html: true,
+                text: false,
+            };
+            match engine.navigate_for(contents, url, profile, 5) {
                 Ok(s) => tool_text(
                     id,
                     json!({

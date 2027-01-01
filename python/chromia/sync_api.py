@@ -261,6 +261,7 @@ class Tab(_SyncFrameHostMixin):
         wait_for_selector: Optional[str] = None, wait_for_function: Optional[str] = None,
         wait_for_network_idle_ms: Optional[int] = None,
         network_idle_max_inflight: Optional[int] = None,
+        include_html: bool = True, include_text: bool = True,
     ) -> Page:
         return Page(
             self._native.navigate(
@@ -268,6 +269,7 @@ class Tab(_SyncFrameHostMixin):
                 wait_for_selector=wait_for_selector, wait_for_function=wait_for_function,
                 wait_for_network_idle_ms=wait_for_network_idle_ms,
                 network_idle_max_inflight=network_idle_max_inflight,
+                include_html=include_html, include_text=include_text,
             )
         )
 
@@ -310,6 +312,7 @@ class Browser(_SyncFrameHostMixin):
         wait_for_selector: Optional[str] = None, wait_for_function: Optional[str] = None,
         wait_for_network_idle_ms: Optional[int] = None,
         network_idle_max_inflight: Optional[int] = None,
+        include_html: bool = True, include_text: bool = True,
     ) -> Page:
         return Page(
             self._native.navigate(
@@ -317,6 +320,7 @@ class Browser(_SyncFrameHostMixin):
                 wait_for_selector=wait_for_selector, wait_for_function=wait_for_function,
                 wait_for_network_idle_ms=wait_for_network_idle_ms,
                 network_idle_max_inflight=network_idle_max_inflight,
+                include_html=include_html, include_text=include_text,
             )
         )
 

@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use chromia::host::{
-    ApiHeaderMode, KeyModifier, MAX_PRESS_REPEAT, MouseButton, NetworkRulesConfig, ResourceType,
-    SelectOptionOptions, SpaWaitOptions, StealthProfile, UrlPattern, WsDirectionFilter,
-    stealth::presets,
+    self, ApiHeaderMode, Contents, KeyModifier, MAX_PRESS_REPEAT, MouseButton, NetworkRulesConfig,
+    ResourceType, SelectOptionOptions, SpaWaitOptions, StealthProfile, UrlPattern,
+    WsDirectionFilter, stealth::presets,
 };
 use napi::Result;
 use napi_derive::napi;
@@ -55,6 +55,30 @@ pub struct NavigateOptions {
     pub wait_for_function: Option<String>,
     pub wait_for_network_idle_ms: Option<u32>,
     pub network_idle_max_inflight: Option<u32>,
+    /// Whether `page.html` holds the page (default), or nothing.
+    pub include_html: Option<bool>,
+    /// Whether `page.text` holds the text of the page (default), or nothing.
+    pub include_text: Option<bool>,
+}
+
+impl NavigateOptions {
+    /// Checks the options and hands them to the engine.
+    pub(crate) fn for_host(self) -> Result<host::NavigateOptions> {
+        Ok(host::NavigateOptions {
+            max_iterations: parse_max_iterations(self.max_iterations)?,
+            timeout: parse_timeout_ms(self.timeout_ms, "navigation")?,
+            wait: build_spa_wait(
+                self.wait_for_selector,
+                self.wait_for_function,
+                self.wait_for_network_idle_ms,
+                self.network_idle_max_inflight,
+            ),
+            contents: Contents {
+                html: self.include_html.unwrap_or(true),
+                text: self.include_text.unwrap_or(true),
+            },
+        })
+    }
 }
 
 /// Options passed to `evaluate`.

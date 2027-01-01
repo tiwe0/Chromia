@@ -53,6 +53,8 @@ if (page.verdict === Verdict.PASS) {
 }
 ```
 
+`page.html` 与 `page.text` 保存页面加载完成时的内容。不需要时使用选项 `includeHtml: false` 与 `includeText: false`，两者为空，长页面可节省 CPU 时间。
+
 若运行环境尚未启用 Explicit Resource Management（`await using`），可使用 `try { ... } finally { await browser.close(); }` 释放实例。
 
 ## 3. 多标签页、Cookie 管理与持久化档案

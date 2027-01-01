@@ -57,6 +57,10 @@ with Browser(
     tab2.close()
 ```
 
+`page.html` and `page.text` hold the page as it was after the load. If you do not
+need them, `navigate(..., include_html=False, include_text=False)` leaves them
+empty, which saves CPU time on long pages.
+
 ## 3. Asyncio API (`AsyncBrowser`, `AsyncTab`, `AsyncPage`, `AsyncFrame`)
 
 Every blocking Rust call releases the Python GIL (`py.detach`), and the async

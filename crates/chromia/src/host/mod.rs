@@ -21,8 +21,6 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use serde::{Deserialize, Serialize};
-
 use crate::net::proxy::redact_raw_proxy_url;
 use crate::page_persistence::BeforeCommitHook;
 
@@ -30,6 +28,7 @@ mod frames;
 mod idle;
 mod locator;
 pub mod manager;
+mod snapshot;
 mod thread;
 
 use thread::PageThread;
@@ -83,23 +82,9 @@ pub use crate::page_spa::SpaWaitOptions;
 pub use crate::stealth::{self, StealthProfile};
 pub use manager::{
     CreateInstanceRequest, CreateTabRequest, InstanceHandle, InstanceInfo, InstanceManager,
-    TabHandle, TabInfo, V8_THREAD_STACK_SIZE,
+    NavigateOptions, TabHandle, TabInfo, V8_THREAD_STACK_SIZE,
 };
-
-/// A `Send` snapshot of a rendered page (the `Page` itself stays on the engine
-/// thread).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PageSnapshot {
-    pub url: String,
-    pub title: String,
-    pub html: String,
-    pub text: String,
-    /// Honest outcome tag: `pass`, `thin-shell`, `render-incomplete`,
-    /// `edge-block`, `sensor-fail`, `challenge-incomplete`.
-    pub verdict: String,
-    /// Whether `verdict` is one of the challenge classes.
-    pub is_challenge: bool,
-}
+pub use snapshot::{Contents, PageSnapshot};
 
 /// Errors surfaced across the channel boundary (all `Send`).
 #[derive(Debug, thiserror::Error)]
@@ -220,6 +205,7 @@ enum Cmd {
         url: String,
         profile: Box<StealthProfile>,
         max_iter: u8,
+        contents: Contents,
         reply: Sender<Result<PageSnapshot, HostError>>,
     },
     Evaluate {
@@ -365,6 +351,17 @@ impl EngineHandle {
         profile: StealthProfile,
         max_iter: u8,
     ) -> Result<PageSnapshot, HostError> {
+        self.navigate_for(Contents::ALL, url, profile, max_iter)
+    }
+
+    /// [`Self::navigate`] with a snapshot that only holds these contents.
+    pub fn navigate_for(
+        &self,
+        contents: Contents,
+        url: &str,
+        profile: StealthProfile,
+        max_iter: u8,
+    ) -> Result<PageSnapshot, HostError> {
         let (reply, rx) = channel();
         self.tx
             .lock()
@@ -373,6 +370,7 @@ impl EngineHandle {
                 url: url.to_string(),
                 profile: Box::new(profile),
                 max_iter,
+                contents,
                 reply,
             })
             .map_err(|_| HostError::Disconnected)?;
@@ -604,6 +602,7 @@ fn engine_loop(rx: Receiver<Cmd>) {
                         url,
                         profile,
                         max_iter,
+                        contents,
                         reply,
                     } => {
                         // Move any previously loaded `Page` into a pre-commit
@@ -637,15 +636,7 @@ fn engine_loop(rx: Receiver<Cmd>) {
                                     pending_prev.borrow().is_none(),
                                     "before_commit must drop prior Page before creating a new V8 isolate"
                                 );
-                                let verdict = page.challenge_verdict();
-                                let snap = PageSnapshot {
-                                    url: page.url(),
-                                    title: page.title(),
-                                    html: page.content(),
-                                    text: page.text_content(),
-                                    verdict: verdict.as_str().to_string(),
-                                    is_challenge: verdict.is_challenge(),
-                                };
+                                let snap = PageSnapshot::of(&mut page, contents);
                                 current = Some(page);
                                 Ok(snap)
                             }

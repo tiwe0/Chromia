@@ -327,12 +327,15 @@ class AsyncTab(_AsyncFrameHostMixin):
         wait_for_function: Optional[str] = None,
         wait_for_network_idle_ms: Optional[int] = None,
         network_idle_max_inflight: Optional[int] = None,
+        include_html: bool = True,
+        include_text: bool = True,
     ) -> AsyncPage:
         page = await _run(
             self._native.navigate, url, max_iterations, timeout_ms=timeout_ms,
             wait_for_selector=wait_for_selector, wait_for_function=wait_for_function,
             wait_for_network_idle_ms=wait_for_network_idle_ms,
             network_idle_max_inflight=network_idle_max_inflight,
+            include_html=include_html, include_text=include_text,
         )
         return AsyncPage(page)
 
@@ -421,6 +424,8 @@ class AsyncBrowser(_AsyncFrameHostMixin):
         wait_for_function: Optional[str] = None,
         wait_for_network_idle_ms: Optional[int] = None,
         network_idle_max_inflight: Optional[int] = None,
+        include_html: bool = True,
+        include_text: bool = True,
     ) -> AsyncPage:
         b = await self._ensure_open()
         page = await _run(
@@ -428,6 +433,7 @@ class AsyncBrowser(_AsyncFrameHostMixin):
             wait_for_selector=wait_for_selector, wait_for_function=wait_for_function,
             wait_for_network_idle_ms=wait_for_network_idle_ms,
             network_idle_max_inflight=network_idle_max_inflight,
+            include_html=include_html, include_text=include_text,
         )
         return AsyncPage(page)
 

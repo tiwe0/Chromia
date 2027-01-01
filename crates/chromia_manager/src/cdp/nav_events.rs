@@ -10,7 +10,7 @@ use crate::cdp::state::{CdpConnState, SessionState};
 use crate::routes::DEFAULT_MAX_ITERATIONS;
 use crate::routes::instances::resolve_nav_timeout;
 use chromia::cdp::{CdpEventOut, CdpTabCmd, CdpTabResponse, ExecutionContextDesc};
-use chromia::host::CaptureQuery;
+use chromia::host::{CaptureQuery, Contents, NavigateOptions};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -256,12 +256,18 @@ pub async fn perform_navigation(
             Err(e) => Err(e),
         }
     } else if is_http {
-        let timeout = resolve_nav_timeout(None, conn.app.config.default_nav_timeout_ms)
-            .map_err(CdpErrorObj::from)?;
-        session
-            .tab
-            .navigate_with_options(url, DEFAULT_MAX_ITERATIONS, timeout, None)
-            .await
+        let options = NavigateOptions {
+            max_iterations: DEFAULT_MAX_ITERATIONS,
+            timeout: resolve_nav_timeout(None, conn.app.config.default_nav_timeout_ms)
+                .map_err(CdpErrorObj::from)?,
+            // `Network.getResponseBody` answers with the HTML.
+            contents: Contents {
+                html: network_enabled,
+                text: false,
+            },
+            ..Default::default()
+        };
+        session.tab.navigate_with_options(url, options).await
     } else {
         return Err(CdpErrorObj::invalid_params(format!(
             "unsupported navigation URL scheme: '{url}'"

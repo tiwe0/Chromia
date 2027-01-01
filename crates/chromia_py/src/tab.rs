@@ -6,7 +6,7 @@ use chromia::host::TabInfo as HostTabInfo;
 use pyo3::prelude::*;
 
 use crate::browser_files::exec_tab_set_input_files;
-use crate::convert::{build_spa_wait, parse_timeout_ms, serialize_to_py};
+use crate::convert::{build_navigate_options, build_spa_wait, serialize_to_py};
 use crate::errors::host_err_to_py;
 use crate::frame::{Frame, FrameInfo, build_frame_target, exec_list_frames};
 use crate::locator::LocatorCtx;
@@ -126,7 +126,7 @@ impl_pymethods_with_locator!(Tab {
     }
 
     /// Navigate this tab to `url` and return a [`Page`] bound to this tab.
-    #[pyo3(signature = (url, max_iterations=5, *, timeout_ms=None, wait_for_selector=None, wait_for_function=None, wait_for_network_idle_ms=None, network_idle_max_inflight=None))]
+    #[pyo3(signature = (url, max_iterations=5, *, timeout_ms=None, wait_for_selector=None, wait_for_function=None, wait_for_network_idle_ms=None, network_idle_max_inflight=None, include_html=true, include_text=true))]
     fn navigate(
         &self,
         py: Python<'_>,
@@ -137,23 +137,18 @@ impl_pymethods_with_locator!(Tab {
         wait_for_function: Option<String>,
         wait_for_network_idle_ms: Option<u64>,
         network_idle_max_inflight: Option<usize>,
+        include_html: bool,
+        include_text: bool,
     ) -> PyResult<Page> {
-        let timeout = parse_timeout_ms(timeout_ms, "navigation")?;
         let wait = build_spa_wait(
             wait_for_selector,
             wait_for_function,
             wait_for_network_idle_ms,
             network_idle_max_inflight,
         );
-        let snap = exec_tab_navigate(
-            py,
-            &self.session,
-            &self.tab_id,
-            url,
-            max_iterations,
-            timeout,
-            wait,
-        )?;
+        let options =
+            build_navigate_options(max_iterations, timeout_ms, wait, include_html, include_text)?;
+        let snap = exec_tab_navigate(py, &self.session, &self.tab_id, url, options)?;
         Ok(Page {
             session: Arc::clone(&self.session),
             tab_id: self.tab_id.clone(),

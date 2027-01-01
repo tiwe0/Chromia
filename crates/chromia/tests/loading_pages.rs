@@ -3,7 +3,7 @@
 
 mod common;
 
-use chromia::host::{CreateInstanceRequest, CreateTabRequest, InstanceManager};
+use chromia::host::{CreateInstanceRequest, CreateTabRequest, InstanceManager, NavigateOptions};
 use chromia::net::HttpClient;
 use chromia::stealth::presets::chrome_160_macos;
 use chromia::{Page, SpaWaitOptions};
@@ -59,8 +59,12 @@ async fn a_tab_keeps_its_page_when_nobody_answers() {
         wait_for_function: Some("document.title === 'second'".into()),
         ..Default::default()
     };
-    let limit = Some(Duration::from_secs(5));
-    let answer = tab.navigate_with_options(&server, 3, limit, Some(wait));
+    let options = NavigateOptions {
+        timeout: Some(Duration::from_secs(5)),
+        wait: Some(wait),
+        ..Default::default()
+    };
+    let answer = tab.navigate_with_options(&server, options);
     let error = answer.await.unwrap_err().to_string();
     assert!(error.contains("refused"), "{error}");
     assert_eq!(tab.evaluate("document.title").await.unwrap(), "first");

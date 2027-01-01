@@ -12,7 +12,9 @@ use chromia::cdp::{
     NodeDesc,
 };
 use chromia::host::HostError;
-use chromia::host::manager::{CreateInstanceRequest, CreateTabRequest, InstanceManager};
+use chromia::host::manager::{
+    CreateInstanceRequest, CreateTabRequest, InstanceManager, NavigateOptions,
+};
 use chromia::stealth::presets::chrome_160_macos;
 use chromia::{Page, WaitForOptions};
 use serde_json::{Value, json};
@@ -160,8 +162,7 @@ async fn a_late_script_leads_to_another_page() {
     let host = hosts.get_instance(&host).await.unwrap();
     let tab = host.create_tab(CreateTabRequest::default()).await.unwrap();
     let tab = host.get_tab(&tab.tab_id).unwrap();
-    let limit = Some(Duration::from_secs(10));
-    let page = tab.navigate_with_options(&server, 1, limit, None);
+    let page = tab.navigate_with_options(&server, NavigateOptions::default());
     page.await.unwrap();
     let (client, mut events) = unbounded_channel();
     tab.set_cdp_event_sink(Some(client)).unwrap();

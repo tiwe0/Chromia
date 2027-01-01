@@ -43,7 +43,6 @@ use crate::net::geo_probe::{self, GeoProbeConfig};
 use crate::net::proxy::{ProxyConfig, ResolvedProxy};
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
-use crate::page_spa::SpaWaitOptions;
 use crate::profile_store::{FsProfileStore, PersistedState, ProfileStorageBackend};
 use crate::stealth::generator::FingerprintGenerator;
 use crate::tab_context::{DEFAULT_MAX_TABS, SharedBrowserContext};
@@ -51,7 +50,8 @@ use crate::tab_context::{DEFAULT_MAX_TABS, SharedBrowserContext};
 pub use handle::InstanceHandle;
 pub use tab_handle::TabHandle;
 pub use types::{
-    CreateInstanceRequest, CreateTabRequest, InstanceInfo, TabInfo, V8_THREAD_STACK_SIZE,
+    CreateInstanceRequest, CreateTabRequest, InstanceInfo, NavigateOptions, TabInfo,
+    V8_THREAD_STACK_SIZE,
 };
 use types::{generate_instance_id, map_store_err, validate_instance_id};
 
@@ -486,12 +486,12 @@ impl InstanceManager {
         max_iter: u8,
         timeout: Option<Duration>,
     ) -> Result<PageSnapshot, HostError> {
-        self.navigate_with_options(instance_id, url, max_iter, timeout, None)
+        self.require_instance(instance_id)?
+            .navigate_with_timeout(url, max_iter, timeout)
             .await
     }
 
-    /// Navigate `instance_id` to `url` with an optional wall-clock `timeout`
-    /// and optional post-navigation [`SpaWaitOptions`].
+    /// Navigate `instance_id` to `url` as told in [`NavigateOptions`].
     ///
     /// Timeout (`HostError::Timeout`), caller future drop, and
     /// [`Self::destroy_instance`] cleanly cancel both the navigation and any
@@ -500,12 +500,10 @@ impl InstanceManager {
         &self,
         instance_id: &str,
         url: &str,
-        max_iter: u8,
-        timeout: Option<Duration>,
-        wait: Option<SpaWaitOptions>,
+        options: NavigateOptions,
     ) -> Result<PageSnapshot, HostError> {
         self.require_instance(instance_id)?
-            .navigate_with_options(url, max_iter, timeout, wait)
+            .navigate_with_options(url, options)
             .await
     }
 
@@ -599,18 +597,16 @@ impl InstanceManager {
             .await
     }
 
-    /// Navigate `tab_id` inside `instance_id` with optional `timeout` and [`SpaWaitOptions`].
+    /// Navigate `tab_id` inside `instance_id` as told in [`NavigateOptions`].
     pub async fn tab_navigate_with_options(
         &self,
         instance_id: &str,
         tab_id: &str,
         url: &str,
-        max_iter: u8,
-        timeout: Option<Duration>,
-        wait: Option<SpaWaitOptions>,
+        options: NavigateOptions,
     ) -> Result<PageSnapshot, HostError> {
         self.require_instance(instance_id)?
-            .tab_navigate_with_options(tab_id, url, max_iter, timeout, wait)
+            .tab_navigate_with_options(tab_id, url, options)
             .await
     }
 
