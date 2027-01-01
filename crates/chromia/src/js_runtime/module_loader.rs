@@ -15,6 +15,7 @@
 #[path = "module_prefetch.rs"]
 pub(crate) mod prefetch;
 
+use crate::js_runtime::script_cache;
 use crate::net::HttpClient;
 use crate::stealth::StealthProfile;
 use deno_core::error::ModuleLoaderError;
@@ -24,6 +25,7 @@ use deno_core::{
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -589,14 +591,19 @@ impl ModuleLoader for BrowserModuleLoader {
                 crate::perf_profile::OpKind::EsModuleFetch,
                 code.len() as u64,
             );
-            Ok(ModuleSource::new(
-                ModuleType::JavaScript,
-                ModuleSourceCode::String(code.into()),
-                &spec,
-                None,
-            ))
+            Ok(script_cache::module_source(code, &spec))
         };
         ModuleLoadResponse::Async(Box::pin(fut))
+    }
+
+    fn code_cache_ready(
+        &self,
+        _specifier: ModuleSpecifier,
+        number: u64,
+        code: &[u8],
+    ) -> Pin<Box<dyn Future<Output = ()>>> {
+        script_cache::keep_module_code(number, code);
+        Box::pin(std::future::ready(()))
     }
 }
 

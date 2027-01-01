@@ -17,6 +17,7 @@
 //! - Strictly bounded (`MAX_ENTRIES = 64`, `MAX_ENTRY_BYTES = 4 MiB`,
 //!   `MAX_TOTAL_BYTES = 16 MiB`, `ENTRY_TTL = 30 s`).
 
+use crate::js_runtime::script_cache;
 use crate::net::HttpClient;
 use crate::net::cookies::CookieJar;
 use std::collections::HashMap;
@@ -373,12 +374,7 @@ pub(crate) fn try_sync_response(
                 code.len() as u64,
             );
             Ok(deno_core::ModuleLoadResponse::Sync(Ok(
-                deno_core::ModuleSource::new(
-                    deno_core::ModuleType::JavaScript,
-                    deno_core::ModuleSourceCode::String(code.into()),
-                    spec,
-                    None,
-                ),
+                script_cache::module_source(code, spec),
             )))
         }
         PrefetchLookup::Pending(waiter) => Err(Some(waiter)),
@@ -401,12 +397,7 @@ pub(crate) async fn await_pending(
         crate::perf_profile::OpKind::EsModuleFetch,
         code.len() as u64,
     );
-    Some(deno_core::ModuleSource::new(
-        deno_core::ModuleType::JavaScript,
-        deno_core::ModuleSourceCode::String(code.into()),
-        spec,
-        None,
-    ))
+    Some(script_cache::module_source(code, spec))
 }
 
 #[cfg(test)]

@@ -18,11 +18,11 @@ use super::arena_ops::{is_in_active_document, with_dom, with_dom_mut, with_dom_s
 use super::html_elements;
 use super::wrapper::{try_node_id, wrap_node};
 use crate::dom::{Dom, NodeId, ScriptKind};
-use crate::js_runtime::internal_state;
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::WebIdlStore;
+use crate::js_runtime::{internal_state, script_cache};
 use deno_core::v8;
 use ordered_queue::OrderedScriptEntry;
 use std::collections::{HashSet, VecDeque};
@@ -160,7 +160,7 @@ pub(super) fn eval_classic_script(
     } else {
         set_current_script(scope, script_el.into());
     }
-    if let Some(src) = v8_str(scope, code) {
+    {
         v8::tc_scope!(let tc, scope);
         let hp_en = crate::perf_profile::ops_enabled();
         let c_t0 = hp_en.then(std::time::Instant::now);
@@ -170,7 +170,7 @@ pub(super) fn eval_classic_script(
                 crate::perf_profile::OpKind::DynScriptCompile,
                 code.len() as u64,
             );
-            v8::Script::compile(tc, src, None)
+            script_cache::compile(tc, code, None)
         };
         let compile_us = c_t0.map(|t| t.elapsed().as_micros() as u64).unwrap_or(0);
         let r_t0 = hp_en.then(std::time::Instant::now);

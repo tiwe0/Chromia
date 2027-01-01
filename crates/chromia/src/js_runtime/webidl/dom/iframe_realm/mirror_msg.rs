@@ -5,6 +5,7 @@
 //! leaks: every callback uses GC-collectable `v8::Function::builder`.
 
 use super::super::spa_loader;
+use crate::js_runtime::script_cache;
 use crate::js_runtime::webidl::builder::{get_prop, to_rust_string, v8_str};
 use crate::js_runtime::webidl::{clone_encoding, events};
 use deno_core::v8;
@@ -291,11 +292,8 @@ fn extract_html_attr(attrs: &str, name: &str) -> Option<String> {
 }
 
 fn eval_snippet_in_child(cs: &mut v8::PinScope, code: &str) {
-    let Some(src) = v8_str(cs, code) else {
-        return;
-    };
     v8::tc_scope!(let tc, cs);
-    if let Some(script) = v8::Script::compile(tc, src, None) {
+    if let Some(script) = script_cache::compile(tc, code, None) {
         let _ = script.run(tc);
     }
 }

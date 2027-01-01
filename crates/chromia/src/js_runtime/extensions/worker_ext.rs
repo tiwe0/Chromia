@@ -11,6 +11,7 @@
 //! blob: URL via `URL.createObjectURL`).
 
 use crate::js_runtime::extensions::stealth_ext::StealthState;
+use crate::js_runtime::script_cache;
 use crate::js_runtime::state::DomState;
 use deno_core::{OpState, op2, v8};
 use std::cell::RefCell;
@@ -389,8 +390,7 @@ pub fn op_worker_spawn(
                 // Execute the worker script inside the worker's isolate.
                 // Module workers go through `load_main_es_module_from_code`
                 // so top-level `import.meta` and module-scoped evaluation
-                // work the way sites expect. Classic workers stick with
-                // the direct `execute_script` path.
+                // work the way sites expect.
                 if is_module {
                     let specifier = deno_core::ModuleSpecifier::parse(&format!(
                         "worker-oxide://{worker_id}/main.mjs"
@@ -417,8 +417,16 @@ pub fn op_worker_spawn(
                             tracing::error!(worker_id = worker_id, error = %e, "worker module load error");
                         }
                     }
-                } else if let Err(e) = runtime.execute_script("<anonymous>", script) {
-                    tracing::warn!(worker_id = worker_id, error = %e, "worker script error");
+                } else {
+                    let __ctx = runtime.main_context();
+                    v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
+                    v8::tc_scope!(let scope, scope);
+                    let compiled = script_cache::compile(scope, &script, None);
+                    if compiled.and_then(|script| script.run(scope)).is_none() {
+                        let error = scope.exception().unwrap_or_else(|| v8::null(scope).into());
+                        let error = error.to_rust_string_lossy(scope);
+                        tracing::warn!(worker_id = worker_id, error = %error, "worker script error");
+                    }
                 }
 
                 if is_shared {
@@ -438,6 +446,11 @@ pub fn op_worker_spawn(
                         tokio::time::timeout(std::time::Duration::from_millis(25), fut).await;
                     match tick {
                         Ok(Ok(())) => {
+                            {
+                                let __ctx = runtime.main_context();
+                                v8::scope_with_context!(scope, runtime.v8_isolate(), __ctx);
+                                script_cache::keep_new_code(scope);
+                            }
                             // All pending work done — yield briefly and check
                             // again for incoming parent messages / terminate.
                             tokio::time::sleep(std::time::Duration::from_millis(5)).await;

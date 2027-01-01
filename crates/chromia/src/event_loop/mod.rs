@@ -456,6 +456,8 @@ impl BrowserEventLoop {
             dump_profile(&label, &rows, total, reason);
         }
 
+        self.runtime
+            .with_scope(crate::js_runtime::script_cache::keep_new_code);
         outcome
     }
 

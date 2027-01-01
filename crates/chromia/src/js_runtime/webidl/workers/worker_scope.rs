@@ -21,6 +21,7 @@ use super::{
     resolve_worker_script, serialize_wire_json, set_handler_slot, validate_transfer_arg,
 };
 use crate::js_runtime::extensions::stealth_ext::StealthState;
+use crate::js_runtime::script_cache;
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, install_template_on_global, set_private,
     throw_type_error, to_rust_string, v8_str,
@@ -229,10 +230,7 @@ fn wgs_import_scripts<'s>(
             }
             return;
         }
-        let Some(src) = v8_str(scope, &code) else {
-            return;
-        };
-        let Some(script) = v8::Script::compile(scope, src, None) else {
+        let Some(script) = script_cache::compile(scope, &code, None) else {
             return;
         };
         if script.run(scope).is_none() {

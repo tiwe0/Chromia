@@ -7,6 +7,7 @@ pub mod internal_state;
 pub mod module_loader;
 pub mod native_fns;
 pub mod runtime;
+pub(crate) mod script_cache;
 pub mod snapshot;
 mod snapshot_cache;
 pub mod state;
@@ -206,9 +207,6 @@ impl BrowserJsRuntime {
         // the scope/context we build always match the thread-current isolate.
         let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
         deno_core::v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
-        let source = deno_core::v8::String::new(scope, code)
-            .ok_or_else(|| deno_core::error::AnyError::msg("failed to create V8 string"))?;
-
         let mut script_origin = None;
         if let Some(n) = name {
             let n_v8 = deno_core::v8::String::new(scope, n).unwrap();
@@ -229,8 +227,8 @@ impl BrowserJsRuntime {
         }
 
         deno_core::v8::tc_scope!(let tc_scope, scope);
-        let script = deno_core::v8::Script::compile(tc_scope, source, script_origin.as_ref())
-            .ok_or_else(|| {
+        let script =
+            script_cache::compile(tc_scope, code, script_origin.as_ref()).ok_or_else(|| {
                 let exception = match tc_scope.exception() {
                     Some(exc) => exc,
                     None => return deno_core::error::AnyError::msg("script compilation failed"),
