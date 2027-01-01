@@ -244,6 +244,11 @@ fn dump_profile(label: &str, rows: &[TickRow], total: Duration, reason: IdleReas
     let _ = writeln!(w, "================================================\n");
 }
 
+/// How many uncaught errors one run of the event loop survives. A page with more
+/// of them repeats itself, and so does V8 once a deadline has passed: it then
+/// fails every script before the first statement.
+const MAX_UNCAUGHT_ERRORS: u32 = 100;
+
 /// The browser event loop. Drives JS execution, timers, and async ops.
 pub struct BrowserEventLoop {
     runtime: BrowserJsRuntime,
@@ -267,6 +272,10 @@ impl BrowserEventLoop {
     ///
     /// "Idle" means deno_core's event loop has no more pending work
     /// (no timers, no unresolved promises, no pending async ops).
+    ///
+    /// An uncaught error ends the callback that throws it, and nothing else.
+    /// Errors are logged, and the last one is returned if there are more than
+    /// 100.
     ///
     /// **Nav short-circuit (gap: challenge-vendor 5-second retry window):** if JS
     /// sets `globalThis.__pendingNavigation` (via `location.href = ...`,
@@ -309,6 +318,7 @@ impl BrowserEventLoop {
             Vec::new()
         };
         let mut tick_idx: u32 = 0;
+        let mut uncaught_errors: u32 = 0;
 
         let outcome: Result<IdleReason, deno_core::error::AnyError> = loop {
             // Check timeout
@@ -393,7 +403,13 @@ impl BrowserEventLoop {
                     // Event loop completed all work
                     break Ok(IdleReason::AllWorkDone);
                 }
-                Ok(Err(e)) => break Err(e),
+                Ok(Err(error)) => {
+                    uncaught_errors += 1;
+                    if uncaught_errors > MAX_UNCAUGHT_ERRORS {
+                        break Err(error);
+                    }
+                    tracing::debug!(%error, "uncaught error in a page");
+                }
                 Err(_timeout) => {
                     // Tick timed out — event loop still has pending work.
                     // Continue looping (and re-check nav_pending at the top).
@@ -646,6 +662,39 @@ mod tests {
             .execute_script("document.querySelector('#output').textContent")
             .unwrap();
         assert_eq!(result, "12");
+    }
+
+    #[tokio::test]
+    async fn goes_on_after_uncaught_errors() {
+        let mut evloop = create_loop();
+        evloop
+            .execute_script(
+                r#"Promise.reject(new Error('a promise'));
+                setTimeout(() => { throw new Error('a timer'); }, 0);
+                setTimeout(() => {
+                    document.querySelector('#output').textContent = 'done';
+                }, 20);"#,
+            )
+            .unwrap();
+        let reason = evloop.run_until_idle(Duration::from_secs(5)).await.unwrap();
+        assert_eq!(reason, IdleReason::AllWorkDone);
+        let output = "document.querySelector('#output').textContent";
+        assert_eq!(evloop.execute_script(output).unwrap(), "done");
+    }
+
+    /// Once a deadline has passed, V8 fails every script until somebody allows
+    /// it to go on. Nothing is left to wait for then.
+    #[tokio::test]
+    async fn stops_when_scripts_are_terminated() {
+        let mut evloop = create_loop();
+        evloop
+            .execute_script("(function again() { setTimeout(again, 1); })()")
+            .unwrap();
+        evloop.runtime_mut().isolate_handle().terminate_execution();
+        let started = Instant::now();
+        let outcome = evloop.run_until_idle(Duration::from_secs(5)).await;
+        assert!(outcome.is_err() || started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(1), "{outcome:?}");
     }
 
     #[tokio::test]

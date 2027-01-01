@@ -729,7 +729,9 @@ impl Page {
         // beacons + setInterval polling otherwise prevent "idle" indefinitely.
         // 8s comfortably covers a fast PoW (<1s), a turnstile-style
         // widget (2-4s), and most JS-heavy first-paint flows.
-        event_loop.run_until_idle(Duration::from_secs(8)).await?;
+        if let Err(error) = event_loop.run_until_idle(Duration::from_secs(8)).await {
+            tracing::warn!(%error, "event loop error");
+        }
 
         // Process <iframe srcdoc="..."> elements
         // Parse srcdoc HTML and execute scripts within an isolated scope
