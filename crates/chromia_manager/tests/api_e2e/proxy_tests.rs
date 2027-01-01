@@ -1,4 +1,4 @@
-//! E2E tests for `chromia_server` server-wide `default_proxy`, `direct: true`
+//! E2E tests for `chromia_manager` server-wide `default_proxy`, `direct: true`
 //! opt-out, per-instance & per-profile proxy precedence, and credential redaction.
 
 use crate::fixtures::{TestServer, http_json, spawn_mock_target_server};

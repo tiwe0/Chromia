@@ -6,10 +6,10 @@ against headless Chrome.
 
 ## Quick Start
 
-Build a release `chromia-server` binary first:
+Build a release `chromia-manager` binary first:
 
 ```bash
-cargo build --release -p chromia_server
+cargo build --release -p chromia_manager
 ```
 
 Run deterministic offline scenarios (`A`, `B`, `D`) against Chromia and compare
@@ -46,7 +46,7 @@ python3 benchmarks/chromia_bench.py \
 ```
 
 Enable built-in `CHROMIA_PROFILE=full` instrumentation on spawned
-`chromia-server` processes:
+`chromia-manager` processes:
 
 ```bash
 python3 benchmarks/chromia_bench.py --mode chromia-only --scenarios B --runs 1 --profile
@@ -98,8 +98,8 @@ host with `--out baseline_local.json` and pass `--baseline baseline_local.json`.
 ## 快速使用（简体中文）
 
 ```bash
-# 1. 构建 Release 版 chromia-server
-cargo build --release -p chromia_server
+# 1. 构建 Release 版 chromia-manager
+cargo build --release -p chromia_manager
 
 # 2. 运行离线确定性基准（A/B/D）并与 v0.3.3 基线对比
 python3 benchmarks/chromia_bench.py \

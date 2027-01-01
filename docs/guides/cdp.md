@@ -57,7 +57,7 @@ CDP domains:
 See [reference/protocol.md](../reference/protocol.md) for the exact command coverage and framing
 details.
 
-## 4. When to Use CDP vs Native SDKs & `chromia-server`
+## 4. When to Use CDP vs Native SDKs & `chromia-manager`
 
 In `0.2.1`, Chromia ships first-class native SDKs and a dedicated REST/WebSocket
 control plane alongside CDP:
@@ -67,10 +67,10 @@ control plane alongside CDP:
 | **Python SDK (`pip install chromia`)** | Sync & `asyncio` scripts, `eval_json`, `capture()`, `capture_ws()`, `Frame`, `set_input_files` | [getting-started/python.md](../getting-started/python.md) |
 | **Node.js SDK (`npm install chromia-browser`)** | Native `napi-rs` bindings (CJS/ESM/TS), zero HTTP/CDP overhead | [getting-started/node.md](../getting-started/node.md) |
 | **Rust in-process (`chromia`)** | Lowest overhead, `Page`, `InstanceManager`, `ChallengeSolver` | [getting-started/rust.md](../getting-started/rust.md) |
-| **Control Plane (`chromia-server`)** | Multi-tenant REST + WS JSON-RPC + `--features debug` Web Inspector `/ui` | [crates/chromia_server/README.md](../../crates/chromia_server/README.md) · [api/openapi.yaml](../api/openapi.yaml) |
+| **Control Plane (`chromia-manager`)** | Multi-tenant REST + WS JSON-RPC + `--features debug` Web Inspector `/ui` | [crates/chromia_manager/README.md](../../crates/chromia_manager/README.md) · [api/openapi.yaml](../api/openapi.yaml) |
 | **MCP Server (`chromia-mcp`)** | AI agents / LLM tool integration | [../../crates/chromia_mcp/README.md](../../crates/chromia_mcp/README.md) |
 | **CDP Server (`CdpServer`)** | Migrating existing Puppeteer/Playwright code with minimal edits | [reference/protocol.md](../reference/protocol.md) |
 
 > **Tip:** To inspect live DOM, console, fetches, layout wireframes, and HTML
-> previews visually, build `chromia-server` with `--features debug` and open
+> previews visually, build `chromia-manager` with `--features debug` and open
 > `http://127.0.0.1:8787/ui` — see [guides/debugging.md](debugging.md).

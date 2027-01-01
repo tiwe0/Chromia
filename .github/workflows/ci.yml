@@ -54,7 +54,7 @@ jobs:
             fi
           done
       - run: cargo clippy --all-targets --workspace -- -D warnings
-      - run: cargo clippy --all-targets -p chromia -p chromia_server --features chromia/debug,chromia_server/debug -- -D warnings
+      - run: cargo clippy --all-targets -p chromia -p chromia_manager --features chromia/debug,chromia_manager/debug -- -D warnings
 
   test:
     name: Test (${{ matrix.os }}, ${{ matrix.rust }})

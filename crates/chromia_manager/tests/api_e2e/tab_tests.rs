@@ -1,4 +1,4 @@
-//! End-to-end multi-tab `BrowserContext` tests for `chromia_server`:
+//! End-to-end multi-tab `BrowserContext` tests for `chromia_manager`:
 //! - REST `/api/v1/instances/{id}/tabs` lifecycle, `max_tabs` 429 guard, 404 errors,
 //!   shared cookies + live `localStorage` / `StorageEvent` synchronization, and unified state export.
 //! - WebSocket `tab.*` JSON RPC protocol on both `/ws` and `/ws/instances/{id}`.

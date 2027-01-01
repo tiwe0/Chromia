@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from _bench_clients import CdpSession, ChromeInstance, ChromiaServerClient
+from _bench_clients import CdpSession, ChromeInstance, ChromiaManagerClient
 from _bench_proc import PeakSampler, median_val, percentile, snapshot_tree
 
 B3_EXTRACT_JS = """(() => [...document.querySelectorAll('.product-card')].map(c => ({
@@ -64,8 +64,8 @@ def run_scenario_a(
     enable_profile: bool = False,
 ) -> Dict[str, Any]:
     print("\n=== Scenario A: Cold Start & Idle ===", flush=True)
-    out: Dict[str, Any] = {"chromia_server": {"runs": []}}
-    engines = ["chromia_server"]
+    out: Dict[str, Any] = {"chromia_manager": {"runs": []}}
+    engines = ["chromia_manager"]
 
     if mode == "compare-chrome" and chrome_bin is not None:
         out["chrome159"] = {"runs": []}
@@ -94,7 +94,7 @@ def run_scenario_a(
                 ch.stop()
 
     for _ in range(runs):
-        cs = ChromiaServerClient(
+        cs = ChromiaManagerClient(
             chromia_bin,
             max_instances=4,
             no_system_proxy=True,
@@ -124,7 +124,7 @@ def run_scenario_a(
             }
             if enable_profile:
                 entry["profile_lines"] = cs.emit_sanitized_profile_summary("A")
-            out["chromia_server"]["runs"].append(entry)
+            out["chromia_manager"]["runs"].append(entry)
         finally:
             cs.stop()
 
@@ -291,7 +291,7 @@ def run_scenario_b(
         _run_b_chrome(chrome_bin, base_url, runs, out)
 
     # Chromia B1
-    cs = ChromiaServerClient(chromia_bin, max_instances=8, no_system_proxy=True, enable_profile=enable_profile)
+    cs = ChromiaManagerClient(chromia_bin, max_instances=8, no_system_proxy=True, enable_profile=enable_profile)
     try:
         cs.start()
         assert cs.proc is not None
@@ -315,7 +315,7 @@ def run_scenario_b(
                 b1_runs.append({"nav_ms": nav_ms, "extract_ms": ex_ms, "info": r2["result"], "proc": ps.summary()})
             finally:
                 cs.destroy_instance(iid)
-        out["B1"]["chromia_server"] = {
+        out["B1"]["chromia_manager"] = {
             "runs": b1_runs,
             "summary": {
                 "nav_ms": median_val([r["nav_ms"] for r in b1_runs]),
@@ -331,7 +331,7 @@ def run_scenario_b(
         cs.stop()
 
     # Chromia B2
-    cs = ChromiaServerClient(chromia_bin, max_instances=8, no_system_proxy=True, enable_profile=enable_profile)
+    cs = ChromiaManagerClient(chromia_bin, max_instances=8, no_system_proxy=True, enable_profile=enable_profile)
     try:
         cs.start()
         assert cs.proc is not None
@@ -375,7 +375,7 @@ def run_scenario_b(
                 })
             finally:
                 cs.destroy_instance(iid)
-        out["B2"]["chromia_server"] = {
+        out["B2"]["chromia_manager"] = {
             "runs": b2_runs,
             "summary": {
                 "nav_ms": median_val([r["nav_ms"] for r in b2_runs]),
@@ -395,7 +395,7 @@ def run_scenario_b(
         cs.stop()
 
     # Chromia B3 (evaluate_json + native /extract)
-    cs = ChromiaServerClient(chromia_bin, max_instances=8, no_system_proxy=True, enable_profile=enable_profile)
+    cs = ChromiaManagerClient(chromia_bin, max_instances=8, no_system_proxy=True, enable_profile=enable_profile)
     try:
         cs.start()
         assert cs.proc is not None
@@ -437,7 +437,7 @@ def run_scenario_b(
             finally:
                 cs.destroy_instance(iid)
 
-        out["B3"]["chromia_server"] = {
+        out["B3"]["chromia_manager"] = {
             "js_runs": b3_js_runs,
             "native_runs": b3_nat_runs,
             "summary": {
@@ -482,8 +482,8 @@ def run_scenario_c(
     out: Dict[str, Any] = {}
 
     for key, url in sites:
-        out[key] = {"url": url, "chromia_server": {"runs": []}}
-        engines = ["chromia_server"]
+        out[key] = {"url": url, "chromia_manager": {"runs": []}}
+        engines = ["chromia_manager"]
 
         if mode == "compare-chrome" and chrome_bin is not None:
             out[key]["chrome159"] = {"runs": []}
@@ -512,7 +512,7 @@ def run_scenario_c(
             finally:
                 ch.stop()
 
-        cs = ChromiaServerClient(chromia_bin, max_instances=4, enable_profile=enable_profile)
+        cs = ChromiaManagerClient(chromia_bin, max_instances=4, enable_profile=enable_profile)
         try:
             cs.start()
             assert cs.proc is not None
@@ -529,7 +529,7 @@ def run_scenario_c(
                         )
                         wall_ms = round((time.perf_counter() - t_n) * 1000.0, 2)
                         if st != 200:
-                            out[key]["chromia_server"]["runs"].append({
+                            out[key]["chromia_manager"]["runs"].append({
                                 "wall_ms": wall_ms,
                                 "gated": True,
                                 "error": f"HTTP {st}",
@@ -539,7 +539,7 @@ def run_scenario_c(
                         _, r_m = cs.api("POST", f"/api/v1/instances/{iid}/evaluate_json", {"script": PUBLIC_META_JS})
                     info = r_m.get("result") or {"title": "", "nodes": 0, "textLen": 0}
                     gated = bool(nav.get("is_challenge")) or _looks_gated(info.get("title", ""))
-                    out[key]["chromia_server"]["runs"].append({
+                    out[key]["chromia_manager"]["runs"].append({
                         "wall_ms": wall_ms,
                         "verdict": nav.get("verdict"),
                         "gated": gated,
@@ -585,8 +585,8 @@ def run_scenario_d(
     print("\n=== Scenario D: Multi-Tab Concurrency Scaling (N = 1, 5, 10, 20) ===", flush=True)
     ns = [1, 5, 10, 20]
     out: Dict[str, Any] = {
-        "chromia_server_tabs": {},
-        "chromia_server_instances": {},
+        "chromia_manager_tabs": {},
+        "chromia_manager_instances": {},
     }
 
     if mode == "compare-chrome" and chrome_bin is not None:
@@ -637,9 +637,9 @@ def run_scenario_d(
             finally:
                 ch.stop()
 
-    # Chromia Server Multi-Tab (1 instance, N open tabs)
+    # Chromia Manager Multi-Tab (1 instance, N open tabs)
     for n in ns:
-        cs = ChromiaServerClient(chromia_bin, max_instances=4, no_system_proxy=True, enable_profile=enable_profile)
+        cs = ChromiaManagerClient(chromia_bin, max_instances=4, no_system_proxy=True, enable_profile=enable_profile)
         try:
             cs.start()
             assert cs.proc is not None
@@ -674,7 +674,7 @@ def run_scenario_d(
                 time.sleep(0.3)
                 steady = snapshot_tree(cs.proc.pid)
             ps_sum = ps.summary()
-            out["chromia_server_tabs"][str(n)] = {
+            out["chromia_manager_tabs"][str(n)] = {
                 "n": n,
                 "wall_ms": wall_ms,
                 "pages_per_sec": round(n / max(0.001, wall_ms / 1000.0), 2),
@@ -689,14 +689,14 @@ def run_scenario_d(
                 "thread_count": steady["thread_count"],
                 "cpu_total_ms": ps_sum["cpu_total_ms"],
             }
-            print(f"  D chromia_server_tabs N={n:2d}: {out['chromia_server_tabs'][str(n)]}", flush=True)
+            print(f"  D chromia_manager_tabs N={n:2d}: {out['chromia_manager_tabs'][str(n)]}", flush=True)
             cs.destroy_instance(iid)
         finally:
             cs.stop()
 
-    # Chromia Server Multi-Instance (N isolated V8 instances in 1 server process)
+    # Chromia Manager Multi-Instance (N isolated V8 instances in 1 manager process)
     for n in ns:
-        cs = ChromiaServerClient(
+        cs = ChromiaManagerClient(
             chromia_bin,
             max_instances=max(24, n + 4),
             no_system_proxy=True,
@@ -730,7 +730,7 @@ def run_scenario_d(
                 time.sleep(0.3)
                 steady = snapshot_tree(cs.proc.pid)
             ps_sum = ps.summary()
-            out["chromia_server_instances"][str(n)] = {
+            out["chromia_manager_instances"][str(n)] = {
                 "n": n,
                 "wall_ms": wall_ms,
                 "pages_per_sec": round(n / max(0.001, wall_ms / 1000.0), 2),
@@ -745,7 +745,7 @@ def run_scenario_d(
                 "thread_count": steady["thread_count"],
                 "cpu_total_ms": ps_sum["cpu_total_ms"],
             }
-            print(f"  D chromia_server_inst N={n:2d}: {out['chromia_server_instances'][str(n)]}", flush=True)
+            print(f"  D chromia_manager_inst N={n:2d}: {out['chromia_manager_instances'][str(n)]}", flush=True)
             for iid in iids:
                 cs.destroy_instance(iid)
         finally:

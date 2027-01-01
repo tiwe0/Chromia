@@ -153,23 +153,23 @@ pip install chromia
 npm install chromia-browser
 ```
 
-**Rust (`chromia-server` / `chromia-mcp`)**
+**Rust (`chromia-manager` / `chromia-mcp`)**
 ```bash
-cargo install --git https://github.com/tiwe0/Chromia chromia_server chromia_mcp
+cargo install --git https://github.com/tiwe0/Chromia chromia_manager chromia_mcp
 ```
 
-Or download a pre-built slim production binary (`chromia-server` or `chromia-mcp`,
+Or download a pre-built slim production binary (`chromia-manager` or `chromia-mcp`,
 bundled with `LICENSE`, `COMMERCIAL_LICENSE.md`, and `THIRD_PARTY_NOTICES.md`) for Linux, macOS, or Windows
 from the assets below and verify against `SHA256SUMS.txt`.
 
 ### Prebuilt Binaries (Slim Production — Default Features)
-| Platform | Architecture | `chromia-server` | `chromia-mcp` |
-|----------|-------------|------------------|---------------|
-| Linux | x86_64 (glibc) | `chromia-server-x86_64-unknown-linux-gnu.tar.gz` | `chromia-mcp-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux | ARM64 (glibc) | `chromia-server-aarch64-unknown-linux-gnu.tar.gz` | `chromia-mcp-aarch64-unknown-linux-gnu.tar.gz` |
-| macOS | ARM64 (Apple Silicon) | `chromia-server-aarch64-apple-darwin.tar.gz` | `chromia-mcp-aarch64-apple-darwin.tar.gz` |
-| macOS | x86_64 (Intel) | `chromia-server-x86_64-apple-darwin.tar.gz` | `chromia-mcp-x86_64-apple-darwin.tar.gz` |
-| Windows | x86_64 (MSVC) | `chromia-server-x86_64-pc-windows-msvc.tar.gz` | `chromia-mcp-x86_64-pc-windows-msvc.tar.gz` |
+| Platform | Architecture | `chromia-manager` | `chromia-mcp` |
+|----------|-------------|-------------------|---------------|
+| Linux | x86_64 (glibc) | `chromia-manager-x86_64-unknown-linux-gnu.tar.gz` | `chromia-mcp-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux | ARM64 (glibc) | `chromia-manager-aarch64-unknown-linux-gnu.tar.gz` | `chromia-mcp-aarch64-unknown-linux-gnu.tar.gz` |
+| macOS | ARM64 (Apple Silicon) | `chromia-manager-aarch64-apple-darwin.tar.gz` | `chromia-mcp-aarch64-apple-darwin.tar.gz` |
+| macOS | x86_64 (Intel) | `chromia-manager-x86_64-apple-darwin.tar.gz` | `chromia-mcp-x86_64-apple-darwin.tar.gz` |
+| Windows | x86_64 (MSVC) | `chromia-manager-x86_64-pc-windows-msvc.tar.gz` | `chromia-mcp-x86_64-pc-windows-msvc.tar.gz` |
 
 ### Changelog
 See [CHANGELOG.md](https://github.com/tiwe0/Chromia/blob/main/CHANGELOG.md) for full details.

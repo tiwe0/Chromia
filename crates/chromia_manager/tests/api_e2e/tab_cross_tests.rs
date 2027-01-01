@@ -1,5 +1,5 @@
 //! Cross-tab `BroadcastChannel` and user-activated `window.open()` /
-//! `opener.postMessage()` end-to-end REST tests for `chromia_server`.
+//! `opener.postMessage()` end-to-end REST tests for `chromia_manager`.
 
 use crate::fixtures::{TestServer, http_json};
 use crate::tab_tests::spawn_multi_tab_target_server;

@@ -393,10 +393,10 @@ impl ServerConfig {
     /// Formats CLI usage text.
     pub fn usage() -> &'static str {
         "\
-chromia-server — Chromia HTTP REST + WebSocket control plane
+chromia-manager — Chromia HTTP REST + WebSocket control plane
 
 USAGE:
-  chromia-server [OPTIONS]
+  chromia-manager [OPTIONS]
 
 OPTIONS:
   --bind <ADDR>           Bind address (env: CHROMIA_BIND, default: 127.0.0.1:8787)

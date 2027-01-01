@@ -1,7 +1,7 @@
 //! Hermetic test server, HTTP/WS RPC helpers, and local HTML fixture server
 //! for `locator_extract_e2e`.
 
-use chromia_server::{AppState, ServerConfig, serve_on_listener};
+use chromia_manager::{AppState, ServerConfig, serve_on_listener};
 use futures_util::{SinkExt, StreamExt};
 use http::{Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full};
@@ -26,7 +26,7 @@ impl TempDir {
     pub(crate) fn new(prefix: &str) -> Self {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "chromia_server_locator_e2e_{prefix}_{}_{}",
+            "chromia_manager_locator_e2e_{prefix}_{}_{}",
             std::process::id(),
             seq
         ));

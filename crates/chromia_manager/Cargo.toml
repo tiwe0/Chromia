@@ -1,5 +1,5 @@
 [package]
-name = "chromia_server"
+name = "chromia_manager"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,11 +22,11 @@ categories = [
 readme = "README.md"
 
 [lib]
-name = "chromia_server"
+name = "chromia_manager"
 path = "src/lib.rs"
 
 [[bin]]
-name = "chromia-server"
+name = "chromia-manager"
 path = "src/main.rs"
 
 [features]

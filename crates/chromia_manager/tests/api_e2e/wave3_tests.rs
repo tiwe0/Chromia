@@ -1,4 +1,4 @@
-//! Wave 3 end-to-end tests for `chromia_server`:
+//! Wave 3 end-to-end tests for `chromia_manager`:
 //! - REST & WebSocket `evaluate` / `tab.evaluate` with `await_promise` (`awaitPromise` alias),
 //!   rejected Promise handling, `timeout_ms` validation/timeout, and tab-state preservation.
 //! - Pre-commit and post-commit (`wait_for_spa`) navigation timeout tab-state preservation

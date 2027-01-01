@@ -5,7 +5,7 @@
 #![cfg(feature = "debug")]
 
 use crate::fixtures::{TestServer, http_json, http_raw_response};
-use chromia_server::debug_ui::UI_CONTENT_SECURITY_POLICY;
+use chromia_manager::debug_ui::UI_CONTENT_SECURITY_POLICY;
 use futures_util::{SinkExt, StreamExt};
 use http::{Method, StatusCode};
 use serde_json::{Value, json};

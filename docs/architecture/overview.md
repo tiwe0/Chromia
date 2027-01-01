@@ -6,7 +6,7 @@ Chromia is a from-scratch headless browser engine written in **Rust 2024 Edition
 
 - **Repository**: `https://github.com/tiwe0/Chromia`
 - **License**: Dual-licensed under **GNU AGPL v3.0 or later** (`AGPL-3.0-or-later`, root [`LICENSE`](../../LICENSE)) and a **Commercial / OEM License** ([`COMMERCIAL_LICENSE.md`](../../COMMERCIAL_LICENSE.md)); upstream `browser_oxide` MIT / Apache-2.0 notices are preserved verbatim in [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md). Third-party dependencies remain strictly permissive (mechanically enforced by [`deny.toml`](../../deny.toml)).
-- **Packages**: Rust engine `chromia`, REST/WS control plane `chromia-server`, MCP server `chromia-mcp`, Python SDK (`pip install chromia`, PyPI `0.3.4`), and Node.js N-API SDK (`npm install chromia-browser`, npm `0.3.4`).
+- **Packages**: Rust engine `chromia`, REST/WS control plane `chromia-manager`, MCP server `chromia-mcp`, Python SDK (`pip install chromia`, PyPI `0.3.4`), and Node.js N-API SDK (`npm install chromia-browser`, npm `0.3.4`).
 
 Chromia renders through modern anti-bot stacks from a clean-room TLS + fingerprint + V8 engine with **no per-vendor bypass code** in the tree (see [`SCOPE.md`](../../SCOPE.md) and [`reference/benchmark.md`](../reference/benchmark.md) for measured corpus pass rates and standing gaps such as Kasada).
 
@@ -26,7 +26,7 @@ Chromia renders through modern anti-bot stacks from a clean-room TLS + fingerpri
 
 ```text
 Chromia/
-├── Cargo.toml                     # Root workspace (chromia, chromia_server, chromia_mcp)
+├── Cargo.toml                     # Root workspace (chromia, chromia_manager, chromia_mcp)
 ├── deny.toml                      # License, advisory, and source enforcement
 ├── crates/
 │   ├── chromia/                   # Core browser engine crate
@@ -56,7 +56,7 @@ Chromia/
 │   │       ├── stealth/           # Chrome 160 primary presets, Bayesian generator, Σ-Λ behavior
 │   │       ├── protocol/          # CDP protocol adapter
 │   │       └── pool.rs            # Warm single-thread PagePool (`reset_for_reuse`)
-│   ├── chromia_server/            # HTTP REST + WebSocket JSON-RPC control plane (`chromia-server`)
+│   ├── chromia_manager/           # HTTP REST + WebSocket JSON-RPC control plane (`chromia-manager`)
 │   ├── chromia_mcp/               # Model Context Protocol server (`chromia-mcp`, 16 tools)
 │   ├── chromia_py/                # Standalone PyO3 abi3-py38 native extension workspace
 │   └── chromia_node/              # Standalone napi-rs native addon workspace
@@ -75,7 +75,7 @@ Chromia/
 ## High-Level Data Flow
 
 ```text
-  Caller (Rust API / Python SDK / Node.js SDK / chromia-server REST & WS / chromia-mcp)
+  Caller (Rust API / Python SDK / Node.js SDK / chromia-manager REST & WS / chromia-mcp)
                                       │
                                       ▼
                 host::InstanceManager / InstanceHandle / TabHandle
@@ -124,7 +124,7 @@ Every crate below is verified directly against `crates/chromia/Cargo.toml` (`0.3
 
 ## Optional Cargo Features (`crates/chromia`)
 
-- `debug` (off by default): Enables `Page::diagnostics`, bounded console/error history, and in `chromia_server` unlocks the embedded Debug Web Inspector (`/ui`) and diagnostic/preview routes.
+- `debug` (off by default): Enables `Page::diagnostics`, bounded console/error history, and in `chromia_manager` unlocks the embedded Debug Web Inspector (`/ui`) and diagnostic/preview routes.
 - `blocker` (off by default): Enables the `adblock` filter engine (`net/blocker.rs`).
 - `webgl-render` (off by default): Links the `glow` software-GL backend for full WebGL pixel readback.
 

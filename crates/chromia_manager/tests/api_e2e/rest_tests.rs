@@ -1,7 +1,7 @@
 //! Full REST API lifecycle & cross-restart persistence end-to-end tests.
 
 use crate::fixtures::{TestServer, http_json, spawn_mock_geoip_server, spawn_mock_target_server};
-use chromia_server::SERVER_VERSION;
+use chromia_manager::SERVER_VERSION;
 use http::{Method, StatusCode};
 use serde_json::json;
 

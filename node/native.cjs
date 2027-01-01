@@ -127,7 +127,7 @@ function loadNativeBinding(opts = {}) {
   }
 
   const hint = isLinuxMusl(platform, opts)
-    ? ` Prebuilt Linux binaries require GNU glibc (${target.pkgName}); musl libc (e.g. Alpine Linux) is not supported. Use a glibc-based Linux distribution or connect to chromia-server over REST/WebSocket.`
+    ? ` Prebuilt Linux binaries require GNU glibc (${target.pkgName}); musl libc (e.g. Alpine Linux) is not supported. Use a glibc-based Linux distribution or connect to chromia-manager over REST/WebSocket.`
     : ` Ensure optionalDependencies were not disabled (e.g. avoid --omit=optional) or install ${target.pkgName}.`;
 
   const loadErr = new Error(

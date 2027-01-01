@@ -2,7 +2,7 @@
   <img src="../../assets/logo.png" alt="Chromia" width="96" />
 </p>
 
-# `chromia_server` (`v0.3.4`)
+# `chromia_manager` (`v0.3.4`)
 
 Versioned HTTP REST (`/api/v1`) + WebSocket JSON-RPC (`/ws` & `/ws/instances/{id}`)
 multi-instance control plane for **Chromia**, covering persistent profiles,
@@ -30,7 +30,7 @@ CLI flags override environment variables.
 | `CHROMIA_NAV_TIMEOUT_MS` | `--nav-timeout-ms <MS>` | `30000` | Default per-navigation timeout in ms (`1..=86400000`) |
 | `CHROMIA_DEFAULT_PROXY` / `CHROMIA_PROXY` | `--default-proxy <URL>` | *(auto-detect)* | Explicit server-wide default proxy unless overridden or `direct: true` |
 | `CHROMIA_NO_SYSTEM_PROXY=1` | `--no-system-proxy` | *(auto-detect)* | Disable ambient `HTTP(S)_PROXY`/`ALL_PROXY` and OS system proxy discovery |
-| `RUST_LOG` | — | `chromia_server=info,tower_http=info` | Tracing filter |
+| `RUST_LOG` | — | `chromia_manager=info,tower_http=info` | Tracing filter |
 
 Launch the server:
 
@@ -39,7 +39,7 @@ CHROMIA_BIND=127.0.0.1:8787 \
 CHROMIA_DATA_DIR=/var/lib/chromia \
 CHROMIA_MAX_INSTANCES=16 \
 CHROMIA_API_TOKEN=super-secret-token \
-cargo run --release -p chromia_server --bin chromia-server
+cargo run --release -p chromia_manager --bin chromia-manager
 ```
 
 ## Authentication & Error Format
@@ -141,7 +141,7 @@ Disabled by default (`GET /health` reports `"debug_enabled": false` and
 debugging:
 
 ```bash
-cargo run -p chromia_server --features debug --bin chromia-server -- \
+cargo run -p chromia_manager --features debug --bin chromia-manager -- \
   --bind 127.0.0.1:8787 --data-dir ./.chromia_data
 ```
 

@@ -2,7 +2,7 @@
 //! mock GeoIP server, and mock target application server.
 
 use chromia::net::proxy::ProxyConfig;
-use chromia_server::{AppState, ServerConfig, serve_on_listener};
+use chromia_manager::{AppState, ServerConfig, serve_on_listener};
 use http::{Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -28,7 +28,7 @@ impl TempDir {
     pub(crate) fn new(prefix: &str) -> Self {
         let id = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "chromia_server_{prefix}_{}_{}",
+            "chromia_manager_{prefix}_{}_{}",
             std::process::id(),
             id
         ));

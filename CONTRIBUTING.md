@@ -47,7 +47,7 @@ standalone workspaces excluded from root `cargo build --workspace`:
 | Path | Package / Artifact | Role |
 | --- | --- | --- |
 | `crates/chromia` | `chromia` (`rlib`) | Core engine: DOM, HTML/CSS, Taffy layout, V8 158 native WebIDL, BoringSSL networking, stealth, multi-tab host, CDP. |
-| `crates/chromia_server` | `chromia-server` | REST (`/api/v1`) + WebSocket (`/ws`) control plane + opt-in `--features debug` `/ui`. |
+| `crates/chromia_manager` | `chromia-manager` | REST (`/api/v1`) + WebSocket (`/ws`) control plane + opt-in `--features debug` `/ui`. |
 | `crates/chromia_mcp` | `chromia-mcp` | Stdio JSON-RPC 2.0 MCP server (11 tools). |
 | `crates/chromia_py` + `python/` | `chromia` (PyO3 `abi3-py38`) | Standalone Python SDK workspace (`pip install chromia`). |
 | `crates/chromia_node` + `node/` | `chromia-browser` (`napi-rs`) | Standalone Node.js / TypeScript SDK workspace (`npm install chromia-browser`). |
@@ -67,7 +67,7 @@ standalone workspaces excluded from root `cargo build --workspace`:
 # Root workspace
 cargo fmt --all -- --check
 cargo clippy --all-targets --workspace -- -D warnings
-cargo clippy --all-targets -p chromia -p chromia_server --features chromia/debug,chromia_server/debug -- -D warnings
+cargo clippy --all-targets -p chromia -p chromia_manager --features chromia/debug,chromia_manager/debug -- -D warnings
 cargo test --workspace -- --test-threads=1 --skip connect_invalid_host
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
 cargo deny check all
@@ -110,7 +110,7 @@ See [`AGENTS.md`](AGENTS.md) for the full contributor contract:
 Both PyPI (`chromia`, `.github/workflows/pypi.yml`) and npm (`chromia-browser`
 + 5 platform packages, `.github/workflows/npm.yml`) publish automatically via
 GitHub Actions **OIDC Trusted Publishing** with provenance attestations, and
-GitHub Releases ship 5-platform `chromia-server` + `chromia-mcp` binaries
+GitHub Releases ship 5-platform `chromia-manager` + `chromia-mcp` binaries
 (`.github/workflows/release.yml`). Keep all version manifests synchronized (`Cargo.toml`, `pyproject.toml`,
 `crates/chromia_py/Cargo.toml`, `python/chromia/__init__.py`,
 `crates/chromia_node/Cargo.toml`, `crates/chromia_node/src/lib.rs`,

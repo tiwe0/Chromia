@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from _bench_clients import ChromeInstance, ChromiaServerClient
+from _bench_clients import ChromeInstance, ChromiaManagerClient
 from _bench_proc import CLEANUP, PeakSampler, median_val
 
 _X_METRICS_JS = """(() => {
@@ -239,7 +239,7 @@ def run_scenario_e(
         if mode == "compare-chrome" and chrome_bin is not None:
             out["chrome159"] = _run_e_chrome(chrome_bin, raw_cookies)
 
-        cs = ChromiaServerClient(
+        cs = ChromiaManagerClient(
             chromia_bin,
             max_instances=4,
             data_dir=tmp_profiles,
@@ -279,7 +279,7 @@ def run_scenario_e(
                 nav_proc = ps_nav.summary()
 
                 if hydrated.get("is_login") or hydrated.get("article_count", 0) == 0:
-                    out["chromia_server"] = {
+                    out["chromia_manager"] = {
                         "status": "auth_or_hydration_failed",
                         "nav_wall_ms": nav_wall_ms,
                         "verdict": nav.get("verdict"),
@@ -351,7 +351,7 @@ def run_scenario_e(
                             "cpu_ms": ps_pr.summary()["cpu_total_ms"],
                         })
 
-                    out["chromia_server"] = {
+                    out["chromia_manager"] = {
                         "status": "ok",
                         "verdict": nav.get("verdict"),
                         "navigate_hydrate": {"wall_ms": nav_wall_ms, "metrics": hydrated, "proc": nav_proc},

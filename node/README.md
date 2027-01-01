@@ -15,7 +15,7 @@ Prebuilt native `.node` binaries are distributed automatically via `optionalDepe
 - **Linux x86_64 glibc** (`chromia-browser-linux-x64-gnu`)
 - **Linux ARM64 glibc** (`chromia-browser-linux-arm64-gnu`)
 
-> **Linux note**: Prebuilt Linux binaries target GNU glibc (`x86_64` glibc 2.35+, `aarch64` glibc 2.39+). On Alpine Linux (musl), use a glibc container or connect to the `chromia-server` HTTP/WebSocket daemon. You can also override the addon path via `CHROMIA_NODE_NATIVE_PATH`.
+> **Linux note**: Prebuilt Linux binaries target GNU glibc (`x86_64` glibc 2.35+, `aarch64` glibc 2.39+). On Alpine Linux (musl), use a glibc container or connect to the `chromia-manager` HTTP/WebSocket daemon. You can also override the addon path via `CHROMIA_NODE_NATIVE_PATH`.
 
 ## Quickstart
 

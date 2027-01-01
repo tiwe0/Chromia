@@ -21,7 +21,7 @@ info:
     url: https://github.com/tiwe0/Chromia/blob/main/LICENSE
 servers:
   - url: http://127.0.0.1:8787
-    description: Default local chromia-server bind address
+    description: Default local chromia-manager bind address
 security:
   - BearerAuth: []
 tags:

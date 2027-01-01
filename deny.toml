@@ -7,7 +7,7 @@
 # CI enforces this via the `deny` job in .github/workflows/ci.yml.
 #
 # Policy summary:
-#   - Licenses: workspace crates (`chromia`, `chromia_mcp`, `chromia_server`)
+#   - Licenses: workspace crates (`chromia`, `chromia_mcp`, `chromia_manager`)
 #     use `AGPL-3.0-or-later` (dual-licensed with Commercial / OEM License;
 #     excepted per-crate below); third-party dependencies remain strictly
 #     permissive (MIT, Apache-2.0, BSD-3, ISC, Zlib, Unicode,
@@ -80,7 +80,7 @@ allow = [
 ]
 
 # Per-crate exceptions. First-party workspace crates (`chromia`, `chromia_mcp`,
-# `chromia_server`) are licensed under `AGPL-3.0-or-later` (dual-licensed with
+# `chromia_manager`) are licensed under `AGPL-3.0-or-later` (dual-licensed with
 # Commercial / OEM License, see `COMMERCIAL_LICENSE.md`) while third-party deps
 # stay strictly permissive-only so commercial dual-licensing remains clean.
 # MPL-2.0 is *file-scope* copyleft: only modified MPL-licensed source files
@@ -89,7 +89,7 @@ exceptions = [
   # First-party workspace crates licensed under AGPL-3.0-or-later (root `LICENSE`).
   { name = "chromia", allow = ["AGPL-3.0-or-later"] },
   { name = "chromia_mcp", allow = ["AGPL-3.0-or-later"] },
-  { name = "chromia_server", allow = ["AGPL-3.0-or-later"] },
+  { name = "chromia_manager", allow = ["AGPL-3.0-or-later"] },
   # cooked-waker is pulled in by deno_core 0.415. We do not vendor
   # or modify it, just link against it. Removing requires forking the
   # V8 stack. Re-evaluate on every deno_core bump.

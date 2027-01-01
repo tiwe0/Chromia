@@ -4,12 +4,12 @@
 
 Chromia（`0.3.4`，**AGPL-3.0-or-later** / [商业 OEM 许可](../../../COMMERCIAL_LICENSE.md)，见根目录 [`LICENSE`](../../../LICENSE)）提供两套清晰的自动化协议：
 
-1. **Chromia 控制平面（`chromia-server`）**——主力生产协议：版本化 HTTP REST（`/api/v1`）与 WebSocket JSON-RPC（`/ws`、`/ws/instances/{id}`），完整覆盖多标签页、原生 V8 `evaluate_json`、零 `eval` 批量 `extract`、Playwright 风格 `Locator` 与防 ABA `ElementHandle`、Σ-Λ 拟人化交互、网络抓包/拦截/Mock、WebSocket 抓包、文件上传/下载与统一 `iframe` 定位。
+1. **Chromia 控制平面（`chromia-manager`）**——主力生产协议：版本化 HTTP REST（`/api/v1`）与 WebSocket JSON-RPC（`/ws`、`/ws/instances/{id}`），完整覆盖多标签页、原生 V8 `evaluate_json`、零 `eval` 批量 `extract`、Playwright 风格 `Locator` 与防 ABA `ElementHandle`、Σ-Λ 拟人化交互、网络抓包/拦截/Mock、WebSocket 抓包、文件上传/下载与统一 `iframe` 定位。
 2. **内置 CDP 兼容服务（`chromia::protocol::CdpServer`）**——进程内 Chrome DevTools Protocol WebSocket 服务，提供轻量级 Puppeteer/Playwright 兼容能力，且规避 Chromium 的 `Runtime.enable` 检测泄漏。
 
 > 如需零网络开销的原生嵌入式调用，可直接使用 Rust crate（`chromia`）、Python SDK（`pip install chromia`）或 Node.js N-API SDK（`npm install chromia-browser`）。
 
-## 1. Chromia 控制平面（`crates/chromia_server/`）
+## 1. Chromia 控制平面（`crates/chromia_manager/`）
 
 控制平面由机器校验的正式协议规范定义：
 
@@ -36,11 +36,11 @@ Chromia（`0.3.4`，**AGPL-3.0-or-later** / [商业 OEM 许可](../../../COMMERC
 | **统一 `iframe` 定位** | `GET /frames`（页面与标签页级），页面、标签页、`evaluate_json`、`extract`、`locator/*` 与 `handle/*` 路由均支持可选 `frame?: FrameTarget`（`404 frame_not_found`） | `page.frames`, `tab.frames`，以及各帧能力方法的可选 `frame` 参数 |
 | **可选调试面板（`--features debug`）** | `GET /ui`, `GET /ui/assets/{file}`, `GET /diagnostics`, `GET /preview`（页面与标签页级） | `debug.diagnostics`, `tab.diagnostics` |
 
-安全与中间件（`crates/chromia_server/src/lib.rs`、`auth.rs`）：支持可选 Bearer Token 认证（`--api-token` / `CHROMIA_API_TOKEN`），保护所有 `/api/v1/*` 与 `/ws*` 端点并保持 `GET /health` 公开，内置 CORS、请求追踪与统一 JSON 错误格式。
+安全与中间件（`crates/chromia_manager/src/lib.rs`、`auth.rs`）：支持可选 Bearer Token 认证（`--api-token` / `CHROMIA_API_TOKEN`），保护所有 `/api/v1/*` 与 `/ws*` 端点并保持 `GET /health` 公开，内置 CORS、请求追踪与统一 JSON 错误格式。
 
 ### 可选 `--features debug` 嵌入式调试面板（`/ui`）
 
-使用 `--features debug` 编译 `chromia_server` 时启用内置 Web Inspector（`crates/chromia_server/src/debug_ui/mod.rs` 与 `routes/debug.rs`）：
+使用 `--features debug` 编译 `chromia_manager` 时启用内置 Web Inspector（`crates/chromia_manager/src/debug_ui/mod.rs` 与 `routes/debug.rs`）：
 
 - `GET /ui`、`GET /ui/` 及白名单静态资源 `GET /ui/assets/{file}`（`styles.css`、`app.js`、`tabs.js`、`inspector.js`、`preview.js`、`logo.png`、`favicon.png`）全部通过 `include_str!`/`include_bytes!` 编译进二进制（零宿主机文件系统访问），并附带严格 CSP（`default-src 'self'; script-src 'self'; ...`）、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer` 与 `Cache-Control: no-store` 响应头。
 - 受保护的诊断 API 仍受 Bearer 鉴权保护。在默认生产构建（未开启 `debug` 特性）中，`/ui` 与诊断路由会被完全编译移除。详见 [`guides/debugging.md`](../guides/debugging.md)。

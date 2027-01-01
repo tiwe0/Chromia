@@ -6,21 +6,21 @@
 
 ## 1. 生产环境零标准错误输出策略
 
-默认生产构建的 `chromia` 与 `chromia-server` 坚持**零冗余 stderr 输出**与**零 JS 全局变量泄漏**：
+默认生产构建的 `chromia` 与 `chromia-manager` 坚持**零冗余 stderr 输出**与**零 JS 全局变量泄漏**：
 
 - 脚本错误、`fetch()`/`XMLHttpRequest` 日志以及 `document.cookie` 写入记录全部保存在纯 Rust `InternalPageState`（`OpState`）中，绝不污染 `window`/`globalThis`。
 - 详细运行期追踪为**显式按需启用**，通过环境变量（[reference/configuration.md](../reference/configuration.md)）或编译期 `--features debug` 控制。
 
 ## 2. 内置调试 Web 检查器（`--features debug` `/ui`）
 
-为 `chromia-server` 开启 `--features debug` 即可启用内置 Debug Web Inspector UI 与结构化诊断接口（默认生产构建完全不编译，零额外开销）：
+为 `chromia-manager` 开启 `--features debug` 即可启用内置 Debug Web Inspector UI 与结构化诊断接口（默认生产构建完全不编译，零额外开销）：
 
 ```bash
-cargo run --release -p chromia_server --features debug -- --bind 127.0.0.1:8787
+cargo run --release -p chromia_manager --features debug -- --bind 127.0.0.1:8787
 # 在本地浏览器打开 http://127.0.0.1:8787/ui
 ```
 
-仅在 `debug` feature 下编译的路由（`crates/chromia_server/src/routes/debug.rs` 与 `debug_ui/`）：
+仅在 `debug` feature 下编译的路由（`crates/chromia_manager/src/routes/debug.rs` 与 `debug_ui/`）：
 
 - `GET /ui`（及 `/ui/assets/{file}`）：内嵌静态 Web 检查器页面（严格 CSP、零磁盘读取）。
 - `GET /api/v1/instances/{id}/diagnostics?max_boxes=250`（及 `/tabs/{tab_id}/diagnostics`）：返回 `DiagnosticsSnapshot`，包含 `url`、`title`、`ready_state`、`verdict`、`is_challenge`、`console_logs`、`script_errors`、`fetch_log`、`cookie_writes`、`dom_stats`、`viewport` 及有界 `layout_boxes`（上限 `MAX_LAYOUT_BOXES = 500`，自动脱敏代理凭据）。

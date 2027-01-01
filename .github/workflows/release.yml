@@ -1,6 +1,6 @@
 name: Release binaries (GitHub Release)
 
-# Builds slim default-feature production binaries (`chromia-server` and
+# Builds slim default-feature production binaries (`chromia-manager` and
 # `chromia-mcp` — without `--features debug`) across all 5 target platforms,
 # packages AGPL-3.0-or-later / Commercial dual-license `.tar.gz` archives
 # (`LICENSE` + `COMMERCIAL_LICENSE.md` + `THIRD_PARTY_NOTICES.md`), generates
@@ -55,13 +55,13 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libfreetype6-dev cmake clang libclang-dev
-      - name: Build slim production binaries (chromia-server + chromia-mcp)
+      - name: Build slim production binaries (chromia-manager + chromia-mcp)
         env:
           TARGET: ${{ matrix.target }}
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release -p chromia_server -p chromia_mcp --target "$TARGET"
+          cargo build --release -p chromia_manager -p chromia_mcp --target "$TARGET"
       - name: Package release archives
         env:
           TARGET: ${{ matrix.target }}
@@ -70,7 +70,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          for bin in chromia-server chromia-mcp; do
+          for bin in chromia-manager chromia-mcp; do
             stage="stage-${bin}-${TARGET}"
             rm -rf "$stage"
             mkdir -p "$stage"

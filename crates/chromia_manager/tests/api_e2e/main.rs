@@ -1,4 +1,4 @@
-//! End-to-end integration tests for `chromia_server`.
+//! End-to-end integration tests for `chromia_manager`.
 //!
 //! Spins up:
 //! - the real `axum` control plane server on `127.0.0.1:0`

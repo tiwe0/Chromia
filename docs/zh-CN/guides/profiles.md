@@ -71,7 +71,7 @@ let profile = StealthProfile::load_from_file("crates/chromia/profiles/chrome_160
 
 `chromia::profile_store::FsProfileStore` 实现了 **1 个配置 = 1 份固定指纹 + 磁盘持久化隔离状态**（`cookies`、`localStorage`、`IndexedDB`）模型，并采用原子落盘写入：
 
-- 向 `InstanceManager`、`chromia-server`、Python `Browser(profile_id=..., data_dir=...)` 或 Node.js `Browser.launch({ profileId, dataDir })` 传入 `profile_id` 与 `data_dir`。
+- 向 `InstanceManager`、`chromia-manager`、Python `Browser(profile_id=..., data_dir=...)` 或 Node.js `Browser.launch({ profileId, dataDir })` 传入 `profile_id` 与 `data_dir`。
 - 再次以相同 `profile_id` 启动时，会自动恢复保存的 `StealthProfile` 与 `PersistedState`（并发重复打开会被 `HostError::ProfileInUse` 拦截）。
 - 在同一运行实例内部，多标签 **`SharedBrowserContext`** 让全部标签（默认上限 `32`，最大 `64`）共享同一份 `StealthProfile`、`CookieJar`、实时 `localStorage` + `StorageEvent`、`IndexedDB`、`BroadcastChannel`、`SubresourceCache`（`64 MiB` LRU）以及 `HttpClient`/代理，而不同实例之间严格隔离。
 

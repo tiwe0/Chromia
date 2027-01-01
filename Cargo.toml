@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/chromia", "crates/chromia_mcp", "crates/chromia_server"]
+members = ["crates/chromia", "crates/chromia_mcp", "crates/chromia_manager"]
 # chromia_py and chromia_node are STANDALONE workspaces (own [workspace] in
 # their Cargo.toml), excluded here so `cargo build --workspace` for the engine
 # skips the Python/Node cdylib targets; they build directly against prebuilt V8
@@ -36,7 +36,7 @@ doc_lazy_continuation = "allow"
 doc_overindented_list_items = "allow"
 
 [workspace.dependencies]
-# The single engine crate — depended on by chromia_mcp and chromia_server. Explicit
+# The single engine crate — depended on by chromia_mcp and chromia_manager. Explicit
 # version pinned to the workspace version so cargo-deny's `wildcards =
 # "deny"` rule doesn't trip on path-only `version = "*"` resolution.
 chromia = { version = "0.3.4", path = "crates/chromia" }

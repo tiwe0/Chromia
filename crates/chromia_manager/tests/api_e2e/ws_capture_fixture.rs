@@ -1,5 +1,5 @@
 //! Local HTTP/1.1 + RFC 6455 WebSocket target server fixture for Wave II
-//! `chromia_server` end-to-end tests.
+//! `chromia_manager` end-to-end tests.
 
 use futures_util::{SinkExt, StreamExt};
 use std::sync::Arc;

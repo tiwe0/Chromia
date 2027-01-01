@@ -33,7 +33,7 @@ Chromia implements a full headless browser pipeline directly in Rust for AI agen
 flowchart TB
     subgraph Clients["Control Planes & SDKs"]
         RS["Rust Library (chromia)"]
-        SRV["Control Server (chromia-server: REST + WS + /ui)"]
+        SRV["Control Plane Manager (chromia-manager: REST + WS + /ui)"]
         MCP["MCP Server (chromia-mcp: stdio JSON-RPC 2.0)"]
         PY["Python SDK (chromia: PyO3 Sync + AsyncBrowser)"]
         NODE["Node.js SDK (chromia-browser: napi-rs)"]
@@ -71,7 +71,7 @@ flowchart TB
 | Crate | Path | Binary / Artifact | Role |
 | --- | --- | --- | --- |
 | `chromia` | `crates/chromia` | Library (`rlib`) | Core browser engine: DOM, CSS, layout, V8 WebIDL, BoringSSL networking, stealth, multi-tab host, and CDP server. |
-| `chromia_server` | `crates/chromia_server` | `chromia-server` | Versioned HTTP REST (`/api/v1`) + WebSocket (`/ws`) multi-instance control plane and opt-in Debug Web Inspector (`/ui`). |
+| `chromia_manager` | `crates/chromia_manager` | `chromia-manager` | Versioned HTTP REST (`/api/v1`) + WebSocket (`/ws`) multi-instance control plane and opt-in Debug Web Inspector (`/ui`). |
 | `chromia_mcp` | `crates/chromia_mcp` | `chromia-mcp` | Stdio JSON-RPC 2.0 Model Context Protocol server exposing 16 browser navigation, structured extraction, locator, and interaction tools for AI agents. |
 | `chromia_py` | `crates/chromia_py` | `chromia._native` (`cdylib`) | Standalone PyO3 workspace (`abi3-py38`, excluded from root workspace) providing `Browser`, `AsyncBrowser`, `Tab`, `Page`, `Frame`, `Locator`, `ElementHandle`, `Profile`, `Verdict`, native V8 `eval_json` / `evaluate_json`, batch `extract`, and scoped `capture()` / `capture_ws()`. |
 | `chromia_node` | `crates/chromia_node` | `chromia-browser` (`.node`) | Standalone `napi-rs` Node.js / TypeScript native addon (`node/`, excluded from root workspace) exposing async `Browser`, `Tab`, `Page`, `Frame`, `Locator`, `ElementHandle`, native V8 `evalJson` / `evaluateJson`, batch `extract`, `withCapture`, `withWsCapture`, file uploads & downloads. |
@@ -80,7 +80,7 @@ flowchart TB
 
 | Feature | Crate(s) | Default | Description |
 | --- | --- | --- | --- |
-| `debug` | `chromia`, `chromia_server` | Off | Enables `Page::diagnostics`, bounded console/fetch/error telemetry, `/diagnostics` & `/preview` endpoints, and the embedded Web Inspector UI at `/ui`. |
+| `debug` | `chromia`, `chromia_manager` | Off | Enables `Page::diagnostics`, bounded console/fetch/error telemetry, `/diagnostics` & `/preview` endpoints, and the embedded Web Inspector UI at `/ui`. |
 | `webgl-render` | `chromia` | Off | Links `glow` + system `OSMesa` software OpenGL for full WebGL pixel rendering. |
 | `blocker` | `chromia` | Off | Enables optional in-engine ad/tracker filtering via Brave's `adblock` crate (MPL-2.0). |
 
@@ -162,14 +162,14 @@ Run the bundled example:
 cargo run --release -p chromia --example getting_started -- https://example.com
 ```
 
-### 2. Control Plane Server (`chromia-server`)
+### 2. Control Plane Manager (`chromia-manager`)
 
 ```bash
 # Production build (default bind: 127.0.0.1:8787)
-cargo run --release -p chromia_server -- --bind 127.0.0.1:8787 --data-dir ./.chromia_data
+cargo run --release -p chromia_manager -- --bind 127.0.0.1:8787 --data-dir ./.chromia_data
 
 # Optional: enable the embedded Debug Web Inspector UI at http://127.0.0.1:8787/ui
-cargo run --release -p chromia_server --features debug -- --bind 127.0.0.1:8787
+cargo run --release -p chromia_manager --features debug -- --bind 127.0.0.1:8787
 ```
 
 ```bash
@@ -259,7 +259,7 @@ Register in any MCP client (Claude Desktop, Claude Code, Cursor):
 
 ## API Reference
 
-### `chromia-server` CLI Flags & Environment Variables
+### `chromia-manager` CLI Flags & Environment Variables
 
 | CLI Flag | Environment Variable | Default | Description |
 | --- | --- | --- | --- |

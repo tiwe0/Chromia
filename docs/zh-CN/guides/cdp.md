@@ -50,7 +50,7 @@ Playwright 同样可通过 `chromium.connectOverCDP('ws://127.0.0.1:9222')` 接�
 
 详细协议覆盖与帧格式见 [reference/protocol.md](../reference/protocol.md)。
 
-## 4. 何时使用 CDP、原生 SDK 与 `chromia-server`
+## 4. 何时使用 CDP、原生 SDK 与 `chromia-manager`
 
 在 `0.2.1` 中，Chromia 除 CDP 外已正式提供一等原生 SDK 与控制面服务：
 
@@ -59,8 +59,8 @@ Playwright 同样可通过 `chromium.connectOverCDP('ws://127.0.0.1:9222')` 接�
 | **Python SDK（`pip install chromia`）** | 同步与 `asyncio` 脚本、`eval_json`、`capture()`、`capture_ws()`、`Frame`、`set_input_files` | [getting-started/python.md](../getting-started/python.md) |
 | **Node.js SDK（`npm install chromia-browser`）** | 原生 `napi-rs` 绑定（CJS/ESM/TS），零 HTTP/CDP 开销 | [getting-started/node.md](../getting-started/node.md) |
 | **Rust 进程内（`chromia`）** | 最低开销，直接访问 `Page`、`InstanceManager` 与 `ChallengeSolver` | [getting-started/rust.md](../getting-started/rust.md) |
-| **控制面服务（`chromia-server`）** | 多租户 REST + WS JSON-RPC + `--features debug` Web 检查器 `/ui` | [crates/chromia_server/README.md](../../../crates/chromia_server/README.md) · [api/openapi.yaml](../../api/openapi.yaml) |
+| **控制面服务（`chromia-manager`）** | 多租户 REST + WS JSON-RPC + `--features debug` Web 检查器 `/ui` | [crates/chromia_manager/README.md](../../../crates/chromia_manager/README.md) · [api/openapi.yaml](../../api/openapi.yaml) |
 | **MCP 服务（`chromia-mcp`）** | AI Agent / LLM 工具集成 | [crates/chromia_mcp/README.md](../../../crates/chromia_mcp/README.md) |
 | **CDP 服务（`CdpServer`）** | 以最小改动迁移既有 Puppeteer/Playwright 代码 | [reference/protocol.md](../reference/protocol.md) |
 
-> **提示**：如需可视化查看实时 DOM、控制台、请求、布局线框图与 HTML 预览，请使用 `--features debug` 启动 `chromia-server` 并访问 `http://127.0.0.1:8787/ui`（详见 [guides/debugging.md](debugging.md)）。
+> **提示**：如需可视化查看实时 DOM、控制台、请求、布局线框图与 HTML 预览，请使用 `--features debug` 启动 `chromia-manager` 并访问 `http://127.0.0.1:8787/ui`（详见 [guides/debugging.md](debugging.md)）。

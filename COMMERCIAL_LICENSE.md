@@ -28,7 +28,7 @@ If you want to embed, bundle, modify, or operate Chromia in a proprietary produc
 
 Common scenarios requiring a Commercial / OEM License include:
 
-- **Browser-as-a-Service (BaaS) & Cloud Browser Platforms**: Offering Chromia (including `chromia`, `chromia-server`, `chromia-mcp`, or SDK bindings) as a hosted service or cloud infrastructure product
+- **Browser-as-a-Service (BaaS) & Cloud Browser Platforms**: Offering Chromia (including `chromia`, `chromia-manager`, `chromia-mcp`, or SDK bindings) as a hosted service or cloud infrastructure product
 - **Proprietary SaaS & Commercial AI Agent Platforms**: Embedding Chromia inside closed-source AI agent runtimes, workflow automation platforms, or commercial web data / scraping services
 - **Closed-Source Enterprise & OEM Distributions**: Bundling Chromia into proprietary desktop, server, appliance, or enterprise software products without releasing derivative source code under AGPL-3.0
 

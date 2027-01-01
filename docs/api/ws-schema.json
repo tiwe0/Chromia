@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://chromia.dev/schemas/ws-rpc-v1.schema.json",
   "title": "Chromia WebSocket JSON-RPC Protocol",
-  "description": "Formal wire schema for chromia-server WebSocket endpoints (`/ws` multiplexed and `/ws/instances/{id}` instance-scoped) covering multi-tab lifecycle, native evaluate_json/extract/locator/handle RPCs, humanized interactions, HTTP/WebSocket capture, base64 file uploads, downloads, and unified iframe targeting. Auth accepts `Authorization: Bearer <token>` or `?token=<percent-encoded-token>`. Shared parameter definitions live in `docs/api/ws-schema-defs.json` and `docs/api/ws-schema-locator.json`.",
+  "description": "Formal wire schema for chromia-manager WebSocket endpoints (`/ws` multiplexed and `/ws/instances/{id}` instance-scoped) covering multi-tab lifecycle, native evaluate_json/extract/locator/handle RPCs, humanized interactions, HTTP/WebSocket capture, base64 file uploads, downloads, and unified iframe targeting. Auth accepts `Authorization: Bearer <token>` or `?token=<percent-encoded-token>`. Shared parameter definitions live in `docs/api/ws-schema-defs.json` and `docs/api/ws-schema-locator.json`.",
   "x-protocol": {
     "version": "0.3.4",
     "license": "AGPL-3.0-or-later",

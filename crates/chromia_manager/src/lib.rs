@@ -365,7 +365,7 @@ pub async fn serve(config: ServerConfig) -> Result<(), ServerError> {
         .map(ProxyConfig::redacted_url)
         .unwrap_or_else(|| "none".to_string());
     tracing::info!(
-        "chromia-server v{} listening on http://{} (data_dir={}, max_instances={}, nav_timeout_ms={:?}, default_proxy={}, auth={})",
+        "chromia-manager v{} listening on http://{} (data_dir={}, max_instances={}, nav_timeout_ms={:?}, default_proxy={}, auth={})",
         SERVER_VERSION,
         local_addr,
         state.config.data_dir.display(),

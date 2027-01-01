@@ -82,7 +82,7 @@ and [reference/stealth.md](../reference/stealth.md) for every field and validati
 fingerprint + persistent on-disk state** model (`cookies`, `localStorage`,
 `IndexedDB`) with atomic filesystem writes:
 
-- Pass `profile_id` and `data_dir` to `InstanceManager`, `chromia-server`,
+- Pass `profile_id` and `data_dir` to `InstanceManager`, `chromia-manager`,
   Python `Browser(profile_id=..., data_dir=...)`, or Node.js
   `Browser.launch({ profileId, dataDir })`.
 - Re-opening the same `profile_id` restores the exact saved `StealthProfile`
