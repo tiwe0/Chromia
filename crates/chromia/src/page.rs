@@ -2324,8 +2324,8 @@ impl Page {
                     }
                     let step = Duration::from_millis(200)
                         .min(deadline.saturating_duration_since(std::time::Instant::now()));
-                    let _ = page.event_loop().run_until_idle(step).await;
-                    let _ = page
+                    page.event_loop().run_for(step).await;
+                    let new_frames = page
                         .rematerialize_iframes(&current_url, &client, &profile)
                         .await;
                     pending_nav = page.event_loop().runtime_mut().take_pending_navigation();
@@ -2421,6 +2421,10 @@ impl Page {
                             }
                             break;
                         }
+                    }
+                    // A page where nothing goes on any more stays what it is.
+                    if new_frames == 0 && page.event_loop().is_settled() {
+                        break;
                     }
                 }
                 if _poll_watcher.is_some_and(V8DeadlineWatcher::stop_and_was_fired) {
@@ -2878,7 +2882,7 @@ impl Page {
                     while std::time::Instant::now() < dd_deadline {
                         let step = Duration::from_millis(250)
                             .min(dd_deadline.saturating_duration_since(std::time::Instant::now()));
-                        let _ = page.event_loop().run_until_idle(step).await;
+                        page.event_loop().run_for(step).await;
                         if let Some(p) = parsed_cur.as_ref() {
                             let now = client.cookies_for_url(p).await.unwrap_or_default();
                             // FP-D3: require a genuine solve (cookie +
@@ -2895,6 +2899,9 @@ impl Page {
                                 }
                                 break;
                             }
+                        }
+                        if page.event_loop().is_settled() {
+                            break;
                         }
                     }
                     if _dd_watcher.is_some_and(V8DeadlineWatcher::stop_and_was_fired) {

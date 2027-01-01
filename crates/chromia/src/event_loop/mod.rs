@@ -268,6 +268,33 @@ impl BrowserEventLoop {
         Self { runtime }
     }
 
+    /// Run for all of `duration`, or until a script navigates.
+    ///
+    /// For callers that wait for what the page does in the background, such as
+    /// long timers and workers. [`Self::run_until_idle`] returns at once when
+    /// only that is left, so calling it in a loop keeps a core busy.
+    pub async fn run_for(&mut self, duration: Duration) {
+        const PAUSE: Duration = Duration::from_millis(25);
+        let end = Instant::now() + duration;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.runtime.nav_pending() {
+                return;
+            }
+            let _ = self.run_until_idle(left).await;
+            let left = end.saturating_duration_since(Instant::now());
+            tokio::time::sleep(PAUSE.min(left)).await;
+        }
+    }
+
+    /// Whether nothing can happen in this page any more without input: it has no
+    /// timer, no request and no other operation under way, not even one that
+    /// [`Self::run_until_idle`] does not wait for.
+    pub fn is_settled(&mut self) -> bool {
+        let (ops, timers, intervals, _) = capture_pending(&mut self.runtime);
+        ops + timers + intervals == 0
+    }
+
     /// Run the event loop until idle, timeout, or a JS-triggered navigation.
     ///
     /// "Idle" means deno_core's event loop has no more pending work
@@ -680,6 +707,24 @@ mod tests {
         assert_eq!(reason, IdleReason::AllWorkDone);
         let output = "document.querySelector('#output').textContent";
         assert_eq!(evloop.execute_script(output).unwrap(), "done");
+    }
+
+    #[tokio::test]
+    async fn run_for_waits_for_long_timers_without_work() {
+        let mut evloop = create_loop();
+        assert!(evloop.is_settled());
+        let script = "setTimeout(() => { document.title = 'late'; }, 2100)";
+        evloop.execute_script(script).unwrap();
+        // Nothing here keeps the page busy, and yet something will happen.
+        let started = Instant::now();
+        evloop.run_until_idle(Duration::from_secs(5)).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(!evloop.is_settled());
+
+        evloop.run_for(Duration::from_millis(2300)).await;
+        assert!(started.elapsed() >= Duration::from_millis(2300));
+        assert_eq!(evloop.execute_script("document.title").unwrap(), "late");
+        assert!(evloop.is_settled());
     }
 
     /// Once a deadline has passed, V8 fails every script until somebody allows
