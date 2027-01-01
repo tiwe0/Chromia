@@ -318,7 +318,7 @@ pub(super) fn notify_subtree_disconnected(
     if !was_connected {
         return;
     }
-    iframe_realm::unregister_removed_iframes(scope, removed_id);
+    iframe_realm::close_frames_in(scope, removed_id);
     let ces = with_dom(scope, |dom| collect_custom_elements(dom, removed_id)).unwrap_or_default();
     for ce_id in ces {
         if let Some(el) = wrap_node(scope, ce_id) {

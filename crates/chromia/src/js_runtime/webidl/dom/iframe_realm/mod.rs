@@ -26,6 +26,7 @@ use super::wrapper::{get_cached_wrapper, is_iframe_doc, try_node_id, wrap_node};
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{delete_private, get_private, set_private, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::{timers, window_env};
 use deno_core::v8;
 use frame_bridge::FrameSrcClass;
 
@@ -74,7 +75,14 @@ pub(super) fn is_iframe_connected(scope: &v8::PinScope, iframe_el: v8::Local<v8:
         .is_some_and(|doc_id| doc_id == NodeId::DOCUMENT.to_raw() || is_iframe_doc(scope, doc_id))
 }
 
-fn clear_iframe_realm_slots(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::Object>) {
+/// Take leave of the window in a frame, and of the frames in it. Their timers and
+/// messages do not arrive any more.
+fn close_frame(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::Object>) {
+    if let Some(window) = context_of_frame(scope, iframe_el) {
+        let scope = &mut v8::ContextScope::new(scope, window);
+        window_env::close(scope);
+        stop_frame(scope, iframe_el);
+    }
     delete_private(scope, iframe_el, PRIV_IFRAME_CW);
     delete_private(scope, iframe_el, PRIV_IFRAME_CD);
     delete_private(scope, iframe_el, PRIV_IFRAME_ANCHOR);
@@ -82,6 +90,25 @@ fn clear_iframe_realm_slots(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::O
     delete_private(scope, iframe_el, PRIV_IFRAME_SRCDOC_PROC);
     delete_private(scope, iframe_el, PRIV_IFRAME_LOADED_SRC);
     delete_private(scope, iframe_el, load::PRIV_IFRAME_LOAD_GEN);
+}
+
+/// End what the scripts of a frame have begun. `scope` is in its window.
+fn stop_frame(scope: &mut v8::PinScope, iframe_el: v8::Local<v8::Object>) {
+    timers::forget_all(scope);
+    let document = get_private(scope, iframe_el, PRIV_IFRAME_CD);
+    if let Some(document) = document.and_then(|document| try_node_id(scope, document)) {
+        close_frames_in(scope, document);
+    }
+}
+
+/// The context of the scripts in a frame, if it is one of this isolate.
+fn context_of_frame<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    iframe_el: v8::Local<v8::Object>,
+) -> Option<v8::Local<'s, v8::Context>> {
+    let anchor = get_private(scope, iframe_el, PRIV_IFRAME_ANCHOR)?;
+    let anchor = v8::Local::<v8::Object>::try_from(anchor).ok()?;
+    anchor.get_creation_context(scope)
 }
 
 /// Read `iframe.srcdoc` from the underlying DOM attribute.
@@ -112,19 +139,18 @@ fn apply_srcdoc_into_existing_realm(
         set_private(scope, iframe_el, PRIV_IFRAME_SRCDOC_PROC, s.into());
     }
 
+    let Some(window) = context_of_frame(scope, iframe_el) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, window);
+    stop_frame(scope, iframe_el);
     if let Some(doc_obj) = get_private(scope, iframe_el, PRIV_IFRAME_CD)
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
     {
         set_iframe_document_html(scope, doc_obj, new_srcdoc);
     }
-
-    if !new_srcdoc.is_empty()
-        && let Some(anchor) = get_private(scope, iframe_el, PRIV_IFRAME_ANCHOR)
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-        && let Some(child_ctx) = anchor.get_creation_context(scope)
-    {
-        let cs = &mut v8::ContextScope::new(scope, child_ctx);
-        mirror_msg::eval_html_scripts_in_child(cs, new_srcdoc, None);
+    if !new_srcdoc.is_empty() {
+        mirror_msg::eval_html_scripts_in_child(scope, new_srcdoc, None);
     }
 }
 
@@ -142,7 +168,7 @@ pub(crate) fn on_iframe_srcdoc_set<'s>(
         {
             // `srcdoc` overrides a prior cross-origin `src`: drop stale XO proxy so
             // the next `contentWindow`/`contentDocument` materializes a fresh realm.
-            clear_iframe_realm_slots(scope, iframe_el);
+            close_frame(scope, iframe_el);
         } else {
             apply_srcdoc_into_existing_realm(scope, iframe_el, new_srcdoc);
         }
@@ -213,7 +239,7 @@ pub(super) fn get_iframe_content_window_with_html<'s>(
         if was_xo || src_changed {
             // Transitioned from cross-origin or mutated same-origin `src`:
             // drop stale realm slots and materialize a fresh realm below.
-            clear_iframe_realm_slots(scope, iframe_el);
+            close_frame(scope, iframe_el);
         } else {
             let cur_srcdoc = get_iframe_srcdoc(scope, iframe_el);
             if !cur_srcdoc.is_empty() {
@@ -286,22 +312,16 @@ pub(crate) fn get_iframe_content_document<'s>(
 // Lifecycle hooks (removal GC cleanup & append `load` event scheduling)
 // ---------------------------------------------------------------------------
 
-fn clear_removed_iframe_slots(scope: &mut v8::PinScope, removed_id: u32) {
-    for id in collect_iframe_node_ids(scope, removed_id) {
+/// Close the frames in the tree below `root`, which has left the page.
+pub(crate) fn close_frames_in(scope: &mut v8::PinScope, root: u32) {
+    for id in collect_iframe_node_ids(scope, root) {
         if let Some(obj) = get_cached_wrapper(scope, id) {
-            clear_iframe_realm_slots(scope, obj);
+            close_frame(scope, obj);
         }
     }
 }
 
-/// Clear realm slots on any `<iframe>` elements within `removed_id` so
-/// detached iframe realms are eligible for immediate V8 GC.
-pub(crate) fn unregister_removed_iframes(scope: &mut v8::PinScope, removed_id: u32) {
-    clear_removed_iframe_slots(scope, removed_id);
-}
-
-/// Clear realm slots on any nested `<iframe>` elements within `removed_id`
-/// inside an outer iframe document.
+/// [`close_frames_in`] for a tree that has left the document of a frame.
 pub(crate) fn unregister_nested_iframes(
     scope: &mut v8::PinScope,
     iframe_doc_id: u32,
@@ -310,7 +330,7 @@ pub(crate) fn unregister_nested_iframes(
     if iframe_doc_id == NodeId::DOCUMENT.to_raw() || !is_iframe_doc(scope, iframe_doc_id) {
         return;
     }
-    clear_removed_iframe_slots(scope, removed_id);
+    close_frames_in(scope, removed_id);
 }
 
 fn collect_iframe_node_ids(scope: &v8::PinScope, root_id: u32) -> Vec<u32> {

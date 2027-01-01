@@ -34,6 +34,7 @@ use super::builder::{
     to_rust_string, v8_str,
 };
 use super::store::WebIdlStore;
+use super::window_env::is_closed;
 use crate::js_runtime::extensions::timer_ext::{TimerInfo, TimerState};
 
 const UNREF_THRESHOLD_MS: i32 = 2000;
@@ -155,6 +156,13 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
     WebIdlStore::register_context_hook(scope, install_timers_in_context);
 }
 
+/// Forget the timers and callbacks of the window that `scope` is in.
+pub(crate) fn forget_all(scope: &mut v8::PinScope) {
+    clear_global_private_map(scope, PRIV_TIMER_CBS);
+    clear_global_private_map(scope, PRIV_RAF_CBS);
+    clear_global_private_map(scope, PRIV_RIC_CBS);
+}
+
 /// Bump timer generation and clear all pending JS callback maps on warm reuse.
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     if let Some(rc) = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope) {
@@ -165,9 +173,7 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
         reg.cancelled_rics.clear();
         reg.tasks.clear();
     }
-    clear_global_private_map(scope, PRIV_TIMER_CBS);
-    clear_global_private_map(scope, PRIV_RAF_CBS);
-    clear_global_private_map(scope, PRIV_RIC_CBS);
+    forget_all(scope);
 
     let op_state = JsRuntime::op_state_from(scope);
     let mut borrowed = op_state.borrow_mut();
@@ -438,6 +444,9 @@ fn schedule_timer_common<'s>(
         }
     };
     let id = tick.id;
+    if is_closed(scope) {
+        return Some(id);
+    }
 
     if let Some(map) = get_or_create_global_private_map(scope, PRIV_TIMER_CBS) {
         let id_key = v8::Integer::new(scope, id);

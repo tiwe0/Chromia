@@ -177,6 +177,11 @@ like_chrome! {
         "navigation",
         "registerProtocolHandler",
     ];
+    frames_gone on PAGE, different: [
+        // Listeners of the frame are still called if somebody fires the event.
+        "event in it",
+        "event in its document",
+    ];
     modules on PAGE, different: [
         "syntax error", // followed by the place, " at data:…:1:1"
         "static import of a name that is missing",

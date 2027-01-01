@@ -25,7 +25,7 @@ use std::rc::Rc;
 
 use deno_core::{JsRuntime, v8};
 
-use super::PRIV_WIN_PARENT;
+use super::{PRIV_WIN_PARENT, is_closed};
 use crate::js_runtime::webidl::builder::{
     clear_global_private_map, delete_private, get_or_create_global_private_map, get_private,
     get_prop, set_private, throw_dom_exception, throw_type_error, to_rust_string,
@@ -696,7 +696,8 @@ pub(super) fn win_closed_get<'s>(
     _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue,
 ) {
-    let closed = current_tab_binding(scope).is_some_and(|b| b.context.is_tab_closed(&b.tab_id));
+    let closed = is_closed(scope)
+        || current_tab_binding(scope).is_some_and(|b| b.context.is_tab_closed(&b.tab_id));
     rv.set_bool(closed);
 }
 

@@ -38,6 +38,7 @@ pub use window_apis::new_event_counts;
 pub(crate) const PRIV_WIN_TOP: &str = "__chromia_win_top__";
 pub(crate) const PRIV_WIN_PARENT: &str = "__chromia_win_parent__";
 pub(crate) const PRIV_WIN_FRAME_ELEMENT: &str = "__chromia_win_frame_el__";
+const PRIV_WIN_CLOSED: &str = "__chromia_win_closed__";
 const PRIV_WIN_SCROLL_X: &str = "__chromia_win_scroll_x__";
 const PRIV_WIN_SCROLL_Y: &str = "__chromia_win_scroll_y__";
 const PRIV_WIN_NAME: &str = "__chromia_win_name__";
@@ -109,6 +110,19 @@ pub(super) fn read_profile_f64(
         .and_then(|s| s.profile.as_ref())
         .map(f)
         .unwrap_or(default)
+}
+
+/// Take note that `scope` is in the window of a frame that has left the page.
+pub(crate) fn close(scope: &mut v8::PinScope) {
+    let window = scope.get_current_context().global(scope);
+    let closed = v8::Boolean::new(scope, true);
+    set_private(scope, window, PRIV_WIN_CLOSED, closed.into());
+}
+
+/// Whether `scope` is in a window that was [closed](close).
+pub(crate) fn is_closed(scope: &mut v8::PinScope) -> bool {
+    let window = scope.get_current_context().global(scope);
+    get_private(scope, window, PRIV_WIN_CLOSED).is_some_and(|closed| closed.is_true())
 }
 
 /// Whether the isolate runs a worker instead of a page, which has a `Location`.

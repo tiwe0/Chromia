@@ -8,7 +8,7 @@ use super::super::spa_loader;
 use crate::js_runtime::script_cache;
 use crate::js_runtime::webidl::builder::{get_prop, to_rust_string, v8_str};
 use crate::js_runtime::webidl::navigation;
-use crate::js_runtime::webidl::{clone_encoding, events};
+use crate::js_runtime::webidl::{clone_encoding, events, window_env};
 use deno_core::v8;
 
 // ---------------------------------------------------------------------------
@@ -47,6 +47,9 @@ fn deliver_message_cb<'s>(
         return;
     };
     let ts = &mut v8::ContextScope::new(scope, target_ctx);
+    if window_env::is_closed(ts) {
+        return;
+    }
     let global = target_ctx.global(ts);
     let Some(me_ctor) = get_prop(ts, global, "MessageEvent")
         .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())

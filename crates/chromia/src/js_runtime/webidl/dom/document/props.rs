@@ -17,6 +17,7 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::cssom::get_or_create_document_stylesheets_for_doc;
 use crate::js_runtime::webidl::navigation::{self, current_href, in_window};
+use crate::js_runtime::webidl::window_env::is_closed;
 use deno_core::v8;
 
 fn iframe_default_view<'s>(
@@ -580,7 +581,9 @@ pub(super) fn doc_get_default_view<'s>(
             .map(|c| c.global(scope))
             .unwrap_or_else(|| scope.get_current_context().global(scope));
         rv.set(win.into());
-    } else if let Some(cw) = iframe_default_view(scope, args.this()) {
+    } else if let Some(cw) = iframe_default_view(scope, args.this())
+        .filter(|&window| in_window(scope, window, |scope| is_closed(scope)) != Some(true))
+    {
         rv.set(cw.into());
     } else {
         rv.set_null();

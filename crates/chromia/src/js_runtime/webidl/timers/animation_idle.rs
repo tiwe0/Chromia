@@ -13,6 +13,7 @@ use crate::js_runtime::webidl::builder::{
     try_get_opt_u32,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::window_env::is_closed;
 
 const RAF_MEAN_MS: f64 = 16.67;
 const RAF_SIGMA_MS: f64 = 0.5;
@@ -206,6 +207,9 @@ fn schedule_raf_impl<'s>(
             .round() as i32;
         (id, reg.generation, delay)
     };
+    if is_closed(scope) {
+        return Some(id);
+    }
 
     if let Some(map) = get_or_create_global_private_map(scope, PRIV_RAF_CBS) {
         let id_key = v8::Integer::new_from_unsigned(scope, id);
@@ -380,6 +384,10 @@ fn request_idle_callback_cb<'s>(
         reg.cancelled_rics.remove(&id);
         (id, reg.generation)
     };
+    if is_closed(scope) {
+        rv.set_uint32(id);
+        return;
+    }
 
     if let Some(map) = get_or_create_global_private_map(scope, PRIV_RIC_CBS) {
         let id_key = v8::Integer::new_from_unsigned(scope, id);
