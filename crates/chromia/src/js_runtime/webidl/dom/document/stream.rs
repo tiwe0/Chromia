@@ -5,10 +5,10 @@ use super::super::arena_ops::{child_element_ids, with_dom, with_dom_mut};
 use super::super::markup::{Language, parse};
 use super::super::node_mutations::{Place, Way, exchange};
 use super::super::spa_loader;
-use super::super::wrapper::try_node_id;
+use super::super::wrapper::{try_node_id, wrap_node};
 use super::iframe_doc::root_document_id;
 use super::{find_first_tag_id, require_doc_id};
-use crate::dom::node::QualName;
+use crate::dom::node::{NodeData, QualName};
 use crate::dom::{Dom, NodeId};
 use crate::html_parser::{Allowed, NewScripts};
 use crate::js_runtime::webidl::builder::{
@@ -105,7 +105,15 @@ pub(super) fn doc_noop<'s>(
     let _ = require_doc_id(scope, args.this());
 }
 
+/// The last node that a script has written behind itself, and on a `<head>` the
+/// last one in the body that came from a script in the head.
 const PRIV_DOC_WRITE_LAST_ID: &str = "__chromia_doc_write_last_id__";
+
+/// The elements that the parser leaves in the head.
+const OF_HEAD: [&str; 11] = [
+    "base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style",
+    "template", "title",
+];
 
 /// The `<body>` of the document `doc_id`, which gets one if it has none.
 pub(in crate::js_runtime::webidl::dom) fn body_of(dom: &mut Dom, doc_id: u32) -> u32 {
@@ -155,18 +163,12 @@ fn doc_write_impl(
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
     let place = script.and_then(|script| {
         let id = try_node_id(scope, script.into())?;
-        let last = get_private(scope, script, PRIV_DOC_WRITE_LAST_ID);
-        let last = last.and_then(|v| v.uint32_value(scope));
+        let parent = with_dom(scope, |dom| {
+            let is_here = root_document_id(dom, id) == Some(doc_id);
+            dom.get(NodeId::from_raw(id))?.parent.filter(|_| is_here)
+        })??;
+        let previous = last_written(scope, script, parent.to_raw()).unwrap_or(id);
         with_dom(scope, |dom| {
-            let parent = dom.get(NodeId::from_raw(id))?.parent?;
-            if root_document_id(dom, id) != Some(doc_id) {
-                return None;
-            }
-            let is_sibling = |id: &u32| {
-                let node = dom.get(NodeId::from_raw(*id));
-                node.is_some_and(|node| node.parent == Some(parent))
-            };
-            let previous = last.filter(is_sibling).unwrap_or(id);
             Some(Place {
                 previous: Some(previous),
                 ..Place::of(dom, previous)?
@@ -193,14 +195,99 @@ fn doc_write_impl(
         ..Allowed::default()
     };
     let language = Language::of(scope, doc_id);
-    let Some(nodes) = parse(scope, Some(place.parent), language, &html, allowed) else {
+    let Some(mut nodes) = parse(scope, Some(place.parent), language, &html, allowed) else {
         return;
     };
+    let head = is_page.then(|| head_at(scope, place.parent)).flatten();
+    let of_body = match head {
+        Some(head) => nodes.split_off(count_of_head(scope, head, &nodes)),
+        None => Vec::new(),
+    };
     if let (Some(script), Some(&last)) = (script, nodes.last()) {
-        let last = v8::Integer::new_from_unsigned(scope, last);
-        set_private(scope, script, PRIV_DOC_WRITE_LAST_ID, last.into());
+        set_last_written(scope, script, last);
     }
-    exchange(scope, place, &[], &nodes, Way::Parser);
+    if !nodes.is_empty() {
+        exchange(scope, place, &[], &nodes, Way::Parser);
+    }
+    if let Some(head) = head
+        && !of_body.is_empty()
+    {
+        write_into_body(scope, doc_id, head, &of_body);
+    }
+}
+
+fn set_last_written(scope: &mut v8::PinScope, by: v8::Local<v8::Object>, last: u32) {
+    let last = v8::Integer::new_from_unsigned(scope, last);
+    set_private(scope, by, PRIV_DOC_WRITE_LAST_ID, last.into());
+}
+
+/// The last node that `by` has written, if it still is a child of `parent`.
+fn last_written(scope: &mut v8::PinScope, by: v8::Local<v8::Object>, parent: u32) -> Option<u32> {
+    let last = get_private(scope, by, PRIV_DOC_WRITE_LAST_ID)?.uint32_value(scope)?;
+    let is_child = with_dom(scope, |dom| {
+        let node = dom.get(NodeId::from_raw(last));
+        node.is_some_and(|node| node.parent == Some(NodeId::from_raw(parent)))
+    });
+    is_child?.then_some(last)
+}
+
+/// The node `id` if it is a `<head>`.
+fn head_at<'s>(scope: &mut v8::PinScope<'s, '_>, id: u32) -> Option<v8::Local<'s, v8::Object>> {
+    let is_head = with_dom(scope, |dom| {
+        let node = dom.get(NodeId::from_raw(id));
+        node.and_then(|node| node.as_element())
+            .is_some_and(|el| el.name.is_written("head"))
+    });
+    is_head?.then(|| wrap_node(scope, id)).flatten()
+}
+
+/// How many of the nodes that a script in `head` has written belong there. The
+/// first one that may not be in it closes it for everything that comes later.
+fn count_of_head(scope: &mut v8::PinScope, head: v8::Local<v8::Object>, nodes: &[u32]) -> usize {
+    let is_closed = get_private(scope, head, PRIV_DOC_WRITE_LAST_ID);
+    if is_closed.is_some_and(|last| last.is_uint32()) {
+        return 0;
+    }
+    let may_be_in_head = |dom: &Dom, id: u32| match dom.get(NodeId::from_raw(id)).map(|n| &n.data) {
+        Some(NodeData::Element(el)) => {
+            let of_head = |name| el.name.is_written(name);
+            OF_HEAD.into_iter().any(of_head)
+        }
+        Some(NodeData::Text(text)) => text.trim_ascii().is_empty(),
+        _ => true,
+    };
+    with_dom(scope, |dom| {
+        nodes
+            .iter()
+            .take_while(|&&id| may_be_in_head(dom, id))
+            .count()
+    })
+    .unwrap_or(nodes.len())
+}
+
+/// Put what scripts in `head` have written for the body at its start, one after
+/// the other.
+fn write_into_body(
+    scope: &mut v8::PinScope,
+    doc_id: u32,
+    head: v8::Local<v8::Object>,
+    nodes: &[u32],
+) {
+    let Some(body) = with_dom_mut(scope, |dom| body_of(dom, doc_id)) else {
+        return;
+    };
+    let last = last_written(scope, head, body);
+    let place = with_dom(scope, |dom| {
+        let next = match last {
+            Some(last) => dom.get(NodeId::from_raw(last))?.next_sibling,
+            None => dom.get(NodeId::from_raw(body))?.first_child,
+        };
+        Some(Place::before(dom, body, next.map(NodeId::to_raw)))
+    });
+    if let (Some(place), Some(&last)) = (place.flatten(), nodes.last()) {
+        set_last_written(scope, head, last);
+        exchange(scope, place, &[], nodes, Way::Parser);
+    }
 }
 
 pub(super) fn doc_write<'s>(
