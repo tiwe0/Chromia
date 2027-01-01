@@ -516,6 +516,7 @@ impl Page {
             BrowserRuntimeOptions {
                 stealth_profile: Some(profile.clone()),
                 stylesheets,
+                base_url: url::Url::parse(url).ok(),
                 is_secure_context: is_secure_url(url),
                 ..Default::default()
             },
@@ -638,6 +639,7 @@ impl Page {
             BrowserRuntimeOptions {
                 stealth_profile: profile.clone(),
                 stylesheets,
+                base_url: url::Url::parse(url).ok(),
                 is_secure_context: is_secure_url(url),
                 ..Default::default()
             },

@@ -11,18 +11,26 @@
 //! CSP `script-src-elem` enforcement, 30 s fetch timeout, and RAII
 //! `active_fetch_count` tracking for `wait_for_network_idle_ms`) and decodes
 //! `data:` modules inline via `script_runner` with the 16 MiB pre-allocation cap.
+//!
+//! Errors say what Chrome says, as pages look for these words to load a new
+//! version of themselves. The reason is in the log.
 
 #[path = "module_prefetch.rs"]
 pub(crate) mod prefetch;
 
 use crate::dom::{Dom, NodeId};
+use crate::js_runtime::extensions::fetch_ext::check_csp;
+use crate::js_runtime::extensions::worker_ext::get_blob_bytes;
 use crate::js_runtime::script_cache;
 use crate::net::HttpClient;
+use crate::net::csp::Directive;
+use crate::script_runner::{decode_data_uri, is_data_uri, is_js_mime};
 use crate::stealth::StealthProfile;
 use deno_core::error::ModuleLoaderError;
 use deno_core::{
     ModuleLoadOptions, ModuleLoadReferrer, ModuleLoadResponse, ModuleLoader, ModuleSource,
-    ModuleSourceCode, ModuleSpecifier, ModuleType, ResolutionKind, resolve_import,
+    ModuleSourceCode, ModuleSpecifier, ModuleType, RequestedModuleType, ResolutionKind,
+    resolve_import,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -300,6 +308,26 @@ fn is_http_url(candidate: &str) -> bool {
     url::Url::parse(candidate).is_ok_and(|url| is_http(&url))
 }
 
+/// The error of an import whose specifier means no address.
+fn not_resolved(specifier: &str, kind: &ResolutionKind) -> ModuleLoaderError {
+    ModuleLoaderError::type_error(match kind {
+        ResolutionKind::DynamicImport => {
+            format!("Failed to resolve module specifier '{specifier}'")
+        }
+        _ => format!(
+            "Failed to resolve module specifier \"{specifier}\". Relative references must \
+             start with either \"/\", \"./\", or \"../\"."
+        ),
+    })
+}
+
+/// The error of an import that no module came for.
+fn not_loaded(address: &ModuleSpecifier) -> ModuleLoaderError {
+    ModuleLoaderError::type_error(format!(
+        "Failed to fetch dynamically imported module: {address}"
+    ))
+}
+
 /// Fetches ES-module sources through chromia's active HTTP session.
 pub struct BrowserModuleLoader {
     profile: StealthProfile,
@@ -334,19 +362,11 @@ impl BrowserModuleLoader {
         self.document = document;
         self
     }
-}
 
-impl ModuleLoader for BrowserModuleLoader {
-    fn resolve(
-        &self,
-        specifier: &str,
-        referrer: &str,
-        _kind: ResolutionKind,
-    ) -> Result<ModuleSpecifier, ModuleLoaderError> {
-        let trimmed = specifier.trim();
-
+    /// The address that the code at `referrer` means with `trimmed`.
+    fn find(&self, trimmed: &str, referrer: &str) -> Result<ModuleSpecifier, ModuleLoaderError> {
         // Inline `data:` module URLs must never be joined onto the referrer.
-        if crate::script_runner::is_data_uri(trimmed) {
+        if is_data_uri(trimmed) {
             return ModuleSpecifier::parse(trimmed)
                 .map_err(|e| ModuleLoaderError::generic(format!("invalid data: module URI: {e}")));
         }
@@ -356,45 +376,57 @@ impl ModuleLoader for BrowserModuleLoader {
         // Check the import maps of the document before falling back to standard
         // URL / relative resolution.
         if let Some(mapped) = self.document.resolve(trimmed, &effective_referrer)? {
-            return match mapped.scheme() {
-                "http" | "https" | "data" | "blob" => Ok(mapped),
-                other => Err(ModuleLoaderError::generic(format!(
-                    "unsupported ES module scheme '{other}:' for importmap target '{trimmed}'"
-                ))),
-            };
+            return Ok(mapped);
         }
 
-        let resolved = if trimmed.starts_with("//") {
+        if trimmed.starts_with("//") {
             let base = url::Url::parse(&effective_referrer).map_err(|e| {
                 ModuleLoaderError::generic(format!(
                     "cannot resolve protocol-relative specifier '{trimmed}': {e}"
                 ))
             })?;
             base.join(trimmed)
-                .map_err(|e| ModuleLoaderError::generic(e.to_string()))?
+                .map_err(|e| ModuleLoaderError::generic(e.to_string()))
         } else {
             resolve_import(trimmed, &effective_referrer)
-                .map_err(|e| ModuleLoaderError::generic(e.to_string()))?
-        };
-
-        // Block unsafe/local schemes (e.g. `file:`, `ftp:`, `javascript:`) at
-        // resolution time so dynamic imports can never probe local files.
-        match resolved.scheme() {
-            "http" | "https" | "data" | "blob" => Ok(resolved),
-            other => Err(ModuleLoaderError::generic(format!(
-                "unsupported ES module scheme '{other}:' for '{trimmed}'"
-            ))),
+                .map_err(|e| ModuleLoaderError::generic(e.to_string()))
         }
     }
 
-    fn load(
+    fn request(
         &self,
         module_specifier: &ModuleSpecifier,
         maybe_referrer: Option<&ModuleLoadReferrer>,
-        _options: ModuleLoadOptions,
+        wants_json: bool,
     ) -> ModuleLoadResponse {
+        let refused = |why: String| ModuleLoadResponse::Sync(Err(ModuleLoaderError::generic(why)));
         let spec = module_specifier.clone();
         let url = module_specifier.to_string();
+
+        // CSP `script-src-elem` (`parser_inserted = false`) holds for dynamic and
+        // static ES module dependencies, wherever they come from.
+        if let Err(violated) = check_csp(Directive::ScriptSrcElem, &spec, None, false) {
+            return refused(format!("it violates the CSP directive \"{violated}\""));
+        }
+        if is_data_uri(&url) {
+            return match decode_data_uri(&url) {
+                Some(data) => {
+                    let module = source(&spec, data.body, &data.content_type, wants_json);
+                    ModuleLoadResponse::Sync(module)
+                }
+                None => refused("it is no data, or too much".into()),
+            };
+        }
+        if url.starts_with("blob:") {
+            return match get_blob_bytes(&url) {
+                Some((text, kind)) => {
+                    let text = String::from_utf8_lossy(&text).into_owned();
+                    ModuleLoadResponse::Sync(source(&spec, text, &kind, wants_json))
+                }
+                None => refused("there is no such blob".into()),
+            };
+        }
+
         let profile = self.profile.clone();
         let client = self.client.clone();
         let referer = maybe_referrer
@@ -403,64 +435,10 @@ impl ModuleLoader for BrowserModuleLoader {
             .or_else(|| self.document.address())
             .unwrap_or_else(|| url.clone());
 
-        // `data:` modules: decode inline via `script_runner` (enforces 16 MiB
-        // pre-allocation cap, forgiving base64 / percent-decoding, and
-        // `script-src-elem` CSP with `parser_inserted = false`).
-        if crate::script_runner::is_data_uri(&url) {
-            return match crate::script_runner::resolve_data_script_with_csp(&url, None, false) {
-                crate::script_runner::DataScriptResolution::Decoded(code) => {
-                    ModuleLoadResponse::Sync(Ok(ModuleSource::new(
-                        ModuleType::JavaScript,
-                        ModuleSourceCode::String(code.into()),
-                        &spec,
-                        None,
-                    )))
-                }
-                crate::script_runner::DataScriptResolution::BlockedByCsp(violated) => {
-                    tracing::debug!(url = %url, directive = %violated, "[csp] refused data module");
-                    ModuleLoadResponse::Sync(Err(ModuleLoaderError::generic(format!(
-                        "Refused to load module '{url}' because it violates CSP directive \"{violated}\""
-                    ))))
-                }
-                crate::script_runner::DataScriptResolution::Rejected
-                | crate::script_runner::DataScriptResolution::NotDataUri => {
-                    ModuleLoadResponse::Sync(Err(ModuleLoaderError::generic(
-                        "invalid, non-JS, or oversized data: module URI",
-                    )))
-                }
-            };
-        }
-
-        // `blob:` modules: return an empty module rather than aborting the drain.
-        if url.starts_with("blob:") {
-            return ModuleLoadResponse::Sync(Ok(ModuleSource::new(
-                ModuleType::JavaScript,
-                ModuleSourceCode::String(String::new().into()),
-                &spec,
-                None,
-            )));
-        }
-
         // Only validated HTTP(S) URLs may be fetched over the network.
         let Some(clean_url) = crate::script_runner::resolve_http_url(&referer, &url) else {
-            return ModuleLoadResponse::Sync(Err(ModuleLoaderError::generic(format!(
-                "refused to load non-HTTP(S) or malformed module URL '{url}'"
-            ))));
+            return refused("it is not on the web".into());
         };
-
-        // Enforce CSP `script-src-elem` (`parser_inserted = false`) on dynamic
-        // and static ES module dependency fetches.
-        if let Err(violated) = crate::js_runtime::extensions::fetch_ext::check_csp(
-            crate::net::csp::Directive::ScriptSrcElem,
-            &spec,
-            None,
-            false,
-        ) {
-            tracing::debug!(url = %clean_url, directive = %violated, "[csp] refused module");
-            return ModuleLoadResponse::Sync(Err(ModuleLoaderError::generic(format!(
-                "Refused to load module '{clean_url}' because it violates CSP directive \"{violated}\""
-            ))));
-        }
 
         // Fast-path check against per-client prefetched ES modules (strictly
         // AFTER `resolve_http_url` and CSP `script-src-elem` validation above).
@@ -501,14 +479,79 @@ impl ModuleLoader for BrowserModuleLoader {
                     resp.status
                 )));
             }
-            let code = resp.text();
             crate::perf_profile::record_op_bytes(
                 crate::perf_profile::OpKind::EsModuleFetch,
-                code.len() as u64,
+                resp.body.len() as u64,
             );
-            Ok(script_cache::module_source(code, &spec))
+            let kind = resp.headers.get("content-type").map_or("", String::as_str);
+            source(&spec, resp.text(), kind, wants_json)
         };
         ModuleLoadResponse::Async(Box::pin(fut))
+    }
+}
+
+/// The module in an answer of the type `kind`. A server that sends its home page
+/// for a script it does not have must not make a module of it.
+fn source(
+    address: &ModuleSpecifier,
+    text: String,
+    kind: &str,
+    wants_json: bool,
+) -> Result<ModuleSource, ModuleLoaderError> {
+    let essence = kind.split(';').next().unwrap_or_default().trim();
+    let essence = essence.to_ascii_lowercase();
+    let is_json =
+        matches!(&*essence, "application/json" | "text/json") || essence.ends_with("+json");
+    match wants_json {
+        true if is_json => Ok(ModuleSource::new(
+            ModuleType::Json,
+            ModuleSourceCode::String(text.into()),
+            address,
+            None,
+        )),
+        false if is_js_mime(&essence) => Ok(script_cache::module_source(text, address)),
+        _ => Err(ModuleLoaderError::generic(format!(
+            "it is of type '{kind}'"
+        ))),
+    }
+}
+
+impl ModuleLoader for BrowserModuleLoader {
+    fn resolve(
+        &self,
+        specifier: &str,
+        referrer: &str,
+        kind: ResolutionKind,
+    ) -> Result<ModuleSpecifier, ModuleLoaderError> {
+        let address = self.find(specifier.trim(), referrer).map_err(|why| {
+            tracing::debug!(specifier, referrer, %why, "[module] not resolved");
+            not_resolved(specifier, &kind)
+        })?;
+        // Dynamic imports must never find out which local files there are.
+        match address.scheme() {
+            "http" | "https" | "data" | "blob" => Ok(address),
+            _ => Err(not_loaded(&address)),
+        }
+    }
+
+    fn load(
+        &self,
+        module_specifier: &ModuleSpecifier,
+        maybe_referrer: Option<&ModuleLoadReferrer>,
+        options: ModuleLoadOptions,
+    ) -> ModuleLoadResponse {
+        let address = module_specifier.clone();
+        let failed = move |why: ModuleLoaderError| {
+            tracing::debug!(%address, %why, "[module] not loaded");
+            not_loaded(&address)
+        };
+        let wants_json = matches!(options.requested_module_type, RequestedModuleType::Json);
+        match self.request(module_specifier, maybe_referrer, wants_json) {
+            ModuleLoadResponse::Sync(module) => ModuleLoadResponse::Sync(module.map_err(failed)),
+            ModuleLoadResponse::Async(module) => {
+                ModuleLoadResponse::Async(Box::pin(async { module.await.map_err(failed) }))
+            }
+        }
     }
 
     fn code_cache_ready(

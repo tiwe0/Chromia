@@ -139,12 +139,9 @@ pub fn is_data_uri(src: &str) -> bool {
         .is_some_and(|b| b.eq_ignore_ascii_case(b"data:"))
 }
 
-/// Returns `true` if `mime` is either empty (RFC 2397 default) or a WHATWG
-/// JavaScript MIME type essence (ASCII case-insensitive).
-fn is_js_data_mime(mime: &str) -> bool {
-    if mime.is_empty() {
-        return true;
-    }
+/// Returns `true` if `mime` is a WHATWG JavaScript MIME type essence (ASCII
+/// case-insensitive).
+pub(crate) fn is_js_mime(mime: &str) -> bool {
     matches!(
         mime.to_ascii_lowercase().as_str(),
         "application/ecmascript"
@@ -199,7 +196,8 @@ fn decode_data_uri_bounded(
 
     let mut meta_parts = meta.split(';').map(str::trim);
     let mime = meta_parts.next().unwrap_or("");
-    if require_js_mime && !is_js_data_mime(mime) {
+    // Without a type it is text (RFC 2397), which a classic script may be.
+    if require_js_mime && !mime.is_empty() && !is_js_mime(mime) {
         return None;
     }
     let mut is_base64 = false;

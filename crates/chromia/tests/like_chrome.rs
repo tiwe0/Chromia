@@ -5,6 +5,7 @@
 //! into the script, run the script in Chrome and save the answer.
 
 use chromia::Page;
+use chromia::stealth::presets::chrome_160_macos;
 use serde_json::{Map, Value};
 use std::time::Duration;
 
@@ -12,7 +13,8 @@ const PAGE: &str = "<!DOCTYPE html><html><head></head><body></body></html>";
 
 /// The answers to `script`, which may return a promise, on the page `html`.
 async fn ask(html: &str, script: &str) -> Map<String, Value> {
-    let mut page = Page::from_html_with_url(html, "http://127.0.0.1/", None)
+    let profile = Some(chrome_160_macos());
+    let mut page = Page::from_html_with_url(html, "http://127.0.0.1/", profile)
         .await
         .expect("the page loads");
     let answers = page
@@ -171,9 +173,14 @@ like_chrome! {
         "serviceWorker",
         "caches", // no "Failed to execute …"
         "caches.add",
-        "import",
         "cookieStore",
         "navigation",
         "registerProtocolHandler",
+    ];
+    modules on PAGE, different: [
+        "syntax error", // followed by the place, " at data:…:1:1"
+        "static import of a name that is missing",
+        "static bare import", // like the one of `import()`, without an explanation
+        "static import of nothing", // names the module that is missing
     ];
 }
