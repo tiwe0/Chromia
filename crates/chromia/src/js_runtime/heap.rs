@@ -122,10 +122,15 @@ pub(crate) fn check_room() -> Result<(), AnyError> {
     )))
 }
 
+/// A heap is only cleaned up if it has grown by this and by a quarter.
+const MIN_GROWTH: usize = 512 << 10;
+
 /// Watches the heap of an isolate.
 pub(crate) struct Heap {
     limit: usize,
     is_full: Rc<Cell<bool>>,
+    /// Its size after it was cleaned up.
+    clean: usize,
     /// The part of [`IN_USE`] that is this heap.
     counted: usize,
 }
@@ -145,6 +150,7 @@ impl Heap {
         let mut heap = Self {
             limit: runtime.v8_isolate().get_heap_statistics().heap_size_limit(),
             is_full,
+            clean: 0,
             counted: 0,
         };
         heap.count(runtime.v8_isolate());
@@ -209,6 +215,23 @@ impl BrowserJsRuntime {
         self.heap.count(self.inner.v8_isolate());
     }
 
+    /// Collect garbage if there may be much since the last time.
+    pub(crate) fn clean_up(&mut self) {
+        let clean = self.heap.clean;
+        if self.heap_size() < clean + MIN_GROWTH.max(clean / 4) {
+            return;
+        }
+        self.collect_garbage();
+        self.heap.clean = self.heap_size();
+        self.count_heap();
+    }
+
+    /// How much memory the heap takes.
+    fn heap_size(&mut self) -> usize {
+        let statistics = self.inner.v8_isolate().get_heap_statistics();
+        statistics.total_physical_size()
+    }
+
     /// V8's `used_heap_size` for this isolate, in bytes.
     ///
     /// Intended for monitoring warm reuse: pair with [`Self::collect_garbage`]
@@ -229,7 +252,10 @@ impl BrowserJsRuntime {
     /// that is free then.
     pub fn collect_garbage(&mut self) {
         let _guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        self.inner.v8_isolate().low_memory_notification();
+        let isolate = self.inner.v8_isolate();
+        // No script is running that still wants the target of a `WeakRef`.
+        isolate.clear_kept_objects();
+        isolate.low_memory_notification();
     }
 }
 

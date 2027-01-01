@@ -28,6 +28,7 @@ use crate::net::proxy::redact_raw_proxy_url;
 use crate::page_persistence::BeforeCommitHook;
 
 mod frames;
+mod idle;
 mod locator;
 pub mod manager;
 
@@ -571,10 +572,7 @@ fn close_without_memory(current: &mut Option<crate::Page>) -> bool {
 /// The engine thread's main loop. Owns the live `Page` and a current-thread
 /// runtime + `LocalSet` (required because the engine spawns `!Send` tasks).
 fn engine_loop(rx: Receiver<Cmd>) {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("failed to build engine runtime");
+    let rt = crate::event_loop::runtime_of_thread().expect("failed to build engine runtime");
     let local = tokio::task::LocalSet::new();
 
     local.block_on(
@@ -582,10 +580,10 @@ fn engine_loop(rx: Receiver<Cmd>) {
         Box::pin(async move {
             let mut current: Option<crate::Page> = None;
 
-            // Blocking recv() between commands is fine: this thread does nothing
-            // else, and during a navigate `.await` the LocalSet drives the engine's
-            // own tasks. Commands are processed strictly one at a time.
-            while let Ok(cmd) = rx.recv() {
+            // Blocking between commands is fine: this thread does nothing else,
+            // and during a navigate `.await` the LocalSet drives the engine's own
+            // tasks. Commands are processed strictly one at a time.
+            while let Some(cmd) = idle::next(&rx, current.as_mut()) {
                 match cmd {
                     Cmd::Shutdown => {
                         drop(current.take());

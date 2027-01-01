@@ -164,10 +164,7 @@ pub fn op_worker_sync_fetch(#[string] url: String) -> String {
 
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
-        let rt = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
+        let rt = match crate::event_loop::runtime_of_thread() {
             Ok(rt) => rt,
             Err(_) => {
                 let _ = tx.send(String::new());
@@ -361,10 +358,7 @@ pub fn op_worker_spawn(
                 crate::js_runtime::extensions::fetch_ext::set_fetch_client(c);
             }
 
-            let rt = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
+            let rt = match crate::event_loop::runtime_of_thread() {
                 Ok(rt) => rt,
                 Err(e) => {
                     tracing::error!(worker_id = worker_id, error = %e, "worker tokio build error");

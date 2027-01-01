@@ -36,6 +36,10 @@ Chromia 在单个 Rust 进程内以**数十 MB** 级别内存完成页面渲染�
 
 在 macOS 与 Linux x64（glibc）上，V8 使用指针压缩，同一进程的所有堆共享 4 GB，详见[配置参考](../reference/configuration.md#v8-堆内存限制)。
 
+### 空闲页面（`host/idle.rs`）
+
+Server 或 MCP 宿主中的页面等待下一条命令超过 2 秒时，会回收垃圾并归还栈中未使用的部分。每次只需几毫秒，页面内存再次增长后才会重复。
+
 ### V8 158 启动快照（`js_runtime/snapshot.rs`）
 
 - **默认开启**（`should_use_snapshot() == true`），直接从预初始化快照恢复运行时状态，大幅降低冷启动开销。

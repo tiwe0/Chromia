@@ -5,6 +5,7 @@
 //! `tokio::select!` awaiting either a host [`TabCmd`], shutdown signal, or a
 //! race-free [`TabInbox::wait_for_event`] wake when another tab dispatches a
 //! `StorageEvent`, `BroadcastChannel` message, or `WindowProxy.postMessage`.
+//! After two seconds without one, it gives back memory once.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -18,7 +19,7 @@ use crate::host::manager::tab_handle::{ShutdownChannel, TabCmd, TabMetaSnapshot}
 use crate::host::manager::tab_worker_frames::handle_frame_cmd;
 use crate::host::manager::tab_worker_interact::{InteractCtx, handle_interact_cmd};
 use crate::host::manager::tab_worker_locator::handle_tab_locator_or_extract_cmd;
-use crate::host::{HostError, PageSnapshot, close_without_memory};
+use crate::host::{HostError, PageSnapshot, close_without_memory, idle};
 use crate::net::HttpClient;
 use crate::net::proxy::redact_raw_proxy_url;
 use crate::page_persistence::BeforeCommitHook;
@@ -52,10 +53,7 @@ pub(super) fn tab_thread_loop(
     // Ensure thread-local fetch client is installed before any Page exists.
     crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("failed to build tab Tokio runtime");
+    let rt = crate::event_loop::runtime_of_thread().expect("failed to build tab Tokio runtime");
     let local = tokio::task::LocalSet::new();
 
     // Heap-box the outer loop future so its state machine lives on the heap.
@@ -66,6 +64,7 @@ pub(super) fn tab_thread_loop(
         &rt,
         Box::pin(async move {
             let mut current: Option<crate::Page> = None;
+            let mut is_clean = true;
 
             'outer: loop {
                 if shutdown.is_signaled() || inbox.is_closed() {
@@ -86,9 +85,18 @@ pub(super) fn tab_thread_loop(
                         if let Some(page) = current.as_mut() {
                             pump_cross_tab_events(page, &meta, &binding).await;
                         }
+                        is_clean = false;
+                        continue 'outer;
+                    }
+                    _ = tokio::time::sleep(idle::PATIENCE), if !is_clean => {
+                        if let Some(page) = current.as_mut() {
+                            idle::clean_up(page);
+                        }
+                        is_clean = true;
                         continue 'outer;
                     }
                 };
+                is_clean = false;
 
                 match cmd {
                     TabCmd::Shutdown => break 'outer,

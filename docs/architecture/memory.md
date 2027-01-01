@@ -36,6 +36,10 @@ Across the 126-site anti-bot corpus, Chromia's **median per-page RSS is ~79 MB**
 
 On macOS and on Linux x64 with glibc, V8 uses compressed pointers, and the heaps of a process share 4 GB. See [configuration](../reference/configuration.md#v8-heap-limits).
 
+### Idle Pages (`host/idle.rs`)
+
+When a page of the server or of the MCP host has waited for its next command for two seconds, it collects garbage and gives back the unused part of its stack. This takes a few milliseconds and is only done again after the page has grown.
+
 ### V8 158 Startup Snapshots (`js_runtime/snapshot.rs`)
 
 - **Enabled by default** (`should_use_snapshot() == true`), restoring pre-initialized runtime state instead of re-bootstrapping from scratch.

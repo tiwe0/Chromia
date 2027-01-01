@@ -146,10 +146,7 @@ impl Drop for ParallelPager {
 /// Worker thread main. Holds its own tokio runtime; processes jobs in
 /// receive order until the channel is closed.
 fn worker_main(rx: mpsc::Receiver<Job>) {
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let rt = match crate::event_loop::runtime_of_thread() {
         Ok(rt) => rt,
         Err(e) => {
             tracing::error!(error = %e, "[pager-worker] failed to build tokio runtime");

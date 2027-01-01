@@ -244,7 +244,7 @@ pub(crate) struct BudgetedLayoutTree {
 impl BudgetedLayoutTree {
     pub(crate) fn new() -> Self {
         Self {
-            nodes: Vec::with_capacity(64),
+            nodes: Vec::new(),
             free_slots: Vec::new(),
             steps: 0,
             max_steps: DEFAULT_MAX_LAYOUT_STEPS,

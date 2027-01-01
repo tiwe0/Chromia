@@ -249,6 +249,15 @@ fn dump_profile(label: &str, rows: &[TickRow], total: Duration, reason: IdleReas
 /// fails every script before the first statement.
 const MAX_UNCAUGHT_ERRORS: u32 = 100;
 
+/// The Tokio runtime of a thread that runs the scripts of a page or a worker.
+pub(crate) fn runtime_of_thread() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        // By default there is room for 1,024 events, which takes 32 KB.
+        .max_io_events_per_tick(64)
+        .build()
+}
+
 /// The browser event loop. Drives JS execution, timers, and async ops.
 pub struct BrowserEventLoop {
     runtime: BrowserJsRuntime,
