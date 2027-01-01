@@ -5,16 +5,13 @@
 //! [`super::blink_props`], while active and registered `--*` custom properties
 //! are appended in sorted order.
 
-use super::adopted::collect_adopted_rules_for_doc;
+use super::adopted::collect_adopted_sheets_for_doc;
 use super::blink_props::{
     BLINK_COMPUTED_COUNT, BLINK_STANDARD_PROPS, BLINK_WEBKIT_PROPS, blink_computed_prop_at,
 };
 use super::css_namespace::{list_registered_property_names, lookup_registered_property};
-use super::style_engine::{
-    ComputedPseudo, DeclList, collect_doc_at_properties, read_element_context,
-    selector_matches_target,
-};
-use crate::dom::{DomElement, NodeId};
+use super::style_engine::{ComputedPseudo, DeclList, read_element_context};
+use crate::dom::NodeId;
 use crate::js_runtime::state::DomState;
 use deno_core::{JsRuntime, v8};
 use std::collections::BTreeSet;
@@ -43,9 +40,8 @@ fn collect_active_custom_props(
         ComputedPseudo::None => None,
         ComputedPseudo::Valid(name) => Some(name.as_str()),
     };
-    let (root_doc, _ctx, media_env) = read_element_context(scope, node_id)?;
-    let (adopted_rules, adopted_at_props) =
-        collect_adopted_rules_for_doc(scope, root_doc, &media_env);
+    let (root_doc, _connected, _ctx, media_env) = read_element_context(scope, node_id)?;
+    let adopted = collect_adopted_sheets_for_doc(scope, root_doc, &media_env);
     let reg_names = list_registered_property_names(scope);
 
     let mut custom = BTreeSet::new();
@@ -56,44 +52,21 @@ fn collect_active_custom_props(
             custom.insert(name);
         }
     }
-    for def in &adopted_at_props {
-        if def.initial_value.is_some() {
-            custom.insert(def.name.clone());
-        }
-    }
 
     let op_state_rc = JsRuntime::op_state_from(scope);
     let mut op_state = op_state_rc.borrow_mut();
     let ds = op_state.try_borrow_mut::<DomState>()?;
-    for def in collect_doc_at_properties(ds, root_doc) {
-        if def.initial_value.is_some() {
-            custom.insert(def.name);
-        }
-    }
 
     let id = NodeId::from_raw(node_id as u32);
-    ds.ensure_doc_rules(root_doc, &media_env);
-    let doc_rules = ds
-        .doc_rules_cache
-        .get(&root_doc.to_raw())
-        .map(|entry| entry.2.as_slice())
-        .unwrap_or(&[]);
-
-    if let Some(dom_el) = DomElement::new(&ds.dom, id) {
-        for rule in doc_rules.iter().chain(adopted_rules.iter()) {
-            if rule.declarations.keys().any(|k| k.starts_with("--"))
-                && rule
-                    .selectors
-                    .iter()
-                    .any(|sel| selector_matches_target(&dom_el, sel, target_pseudo))
-            {
-                for name in rule.declarations.keys() {
-                    if name.starts_with("--") {
-                        custom.insert(name.clone());
-                    }
-                }
+    if let Some((cssom_idx, at_props)) =
+        ds.ensure_cssom_index_with_adopted(root_doc, &media_env, &adopted.sheets, adopted.sig)
+    {
+        for def in at_props.iter() {
+            if def.initial_value.is_some() {
+                custom.insert(def.name.to_string());
             }
         }
+        cssom_idx.collect_matching_custom_props(&ds.dom, id, target_pseudo, &mut custom);
     }
 
     if target_pseudo.is_none()

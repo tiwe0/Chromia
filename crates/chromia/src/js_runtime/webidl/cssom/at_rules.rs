@@ -21,7 +21,7 @@ use super::rules::{
     PRIV_RULE_PARENT_SHEET, new_css_rule_list, parse_rule_slice,
 };
 use super::style_engine::DeclList;
-use crate::css_parser::ast::{AtRule, Block, ComponentValue, Rule};
+use crate::css_parser::ast::{AtRule, Block, ComponentValue};
 use crate::css_parser::token::TokenKind;
 use crate::js_runtime::webidl::builder::set_private;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -29,19 +29,19 @@ use deno_core::v8;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Parsed `@property` descriptor used by `style_engine` to supply custom
-/// property `inherits` semantics and `initial-value` fallbacks.
-#[derive(Debug, Clone)]
-pub(super) struct AtPropertyDef {
-    pub name: String,
-    pub syntax: String,
-    pub inherits: bool,
-    pub initial_value: Option<String>,
+/// Parsed `@property` descriptor used by `style_engine` and `sheet_cache` to
+/// supply custom property `inherits` semantics and `initial-value` fallbacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AtPropertyDef {
+    pub(crate) name: String,
+    pub(crate) syntax: String,
+    pub(crate) inherits: bool,
+    pub(crate) initial_value: Option<String>,
 }
 
 /// Serialize a CSS `ComponentValue` slice preserving `SimpleBlock` delimiters
 /// (`(...)`, `[...]`, `{...}`) for `@media`, `@supports`, and `@layer` preludes.
-pub(super) fn component_values_to_css(values: &[ComponentValue<'_>]) -> String {
+pub(crate) fn component_values_to_css(values: &[ComponentValue<'_>]) -> String {
     let mut s = String::new();
     for v in values {
         match v {
@@ -104,7 +104,7 @@ pub(super) fn component_values_to_css(values: &[ComponentValue<'_>]) -> String {
 
 /// Extract a valid `@property` descriptor from an [`AtRule`], returning `None`
 /// if the rule does not conform to CSS Properties & Values Level 1.
-pub(super) fn parse_at_property_def(at: &AtRule<'_>) -> Option<AtPropertyDef> {
+pub(crate) fn parse_at_property_def(at: &AtRule<'_>) -> Option<AtPropertyDef> {
     if !at.name.eq_ignore_ascii_case("property") {
         return None;
     }
@@ -183,37 +183,6 @@ pub(super) fn parse_at_property_def(at: &AtRule<'_>) -> Option<AtPropertyDef> {
         inherits,
         initial_value,
     })
-}
-
-/// Extract all valid `@property` definitions from a CSS stylesheet string
-/// (including nested `@layer` blocks), in source order.
-pub(super) fn extract_at_property_rules(css_text: &str, out: &mut Vec<AtPropertyDef>) {
-    if !css_text.contains("@property") && !css_text.contains("@PROPERTY") {
-        return;
-    }
-    let (sheet, _) = crate::css_parser::parse_stylesheet(css_text);
-    collect_at_properties_from_rules(&sheet.rules, out, 0);
-}
-
-fn collect_at_properties_from_rules(
-    rules: &[Rule<'_>],
-    out: &mut Vec<AtPropertyDef>,
-    depth: usize,
-) {
-    if depth > 16 {
-        return;
-    }
-    for rule in rules {
-        if let Rule::At(at) = rule {
-            if let Some(def) = parse_at_property_def(at) {
-                out.push(def);
-            } else if at.name.eq_ignore_ascii_case("layer")
-                && let Some(Block::RuleList(inner)) = &at.block
-            {
-                collect_at_properties_from_rules(inner, out, depth + 1);
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
