@@ -12,7 +12,7 @@ use super::forms;
 use super::iframe_realm;
 use super::markup::Language;
 use super::placement::{Call, Spot};
-use super::spa_loader;
+use super::spa_loader::{self, Turn};
 use super::style_epoch::children_changed;
 use super::wrapper::{
     emit_child_list_mo, get_owner_doc, has_owner_docs, is_iframe_doc, register_xml_doc, wrap_node,
@@ -76,6 +76,8 @@ pub(super) enum Way {
     Method,
     /// `document.write()`: each script runs before the parser goes on.
     Parser,
+    /// A document that is not complete yet: nothing in it starts.
+    Draft,
     /// `moveBefore()`: frames and scripts do not notice it.
     Move,
 }
@@ -180,7 +182,9 @@ pub(super) fn exchange(scope: &mut v8::PinScope, place: Place, old: &[u32], new:
             }
         }
         if in_script {
-            outside_of_method(scope, |scope| spa_loader::load(scope, place.parent, false));
+            outside_of_method(scope, |scope| {
+                spa_loader::load(scope, place.parent, Turn::Loaded);
+            });
         }
     });
 }
@@ -217,25 +221,51 @@ fn enter_page(scope: &mut v8::PinScope, parts: &Parts, way: Way) {
         match (way, part) {
             (Way::Method, Part::CustomElement) => lifecycle::connected(scope, id, true),
             (Way::Move, Part::CustomElement) => lifecycle::moved(scope, id, true),
-            (Way::Parser, _) => start(scope, part, id, way),
+            (Way::Parser, _) => start(scope, part, id, Turn::Now),
             _ => {}
         }
     }
     if way == Way::Method {
         for &(part, id) in &parts.list {
             if part != Part::CustomElement {
-                start(scope, part, id, way);
+                start(scope, part, id, Turn::Loaded);
             }
         }
     }
 }
 
+/// Start everything in the page, whose document is complete now. Its scripts run
+/// one after the other, those with `defer` after the rest.
+pub(super) fn start_page(scope: &mut v8::PinScope) {
+    let has_custom_elements = reactions::are_possible(scope);
+    let parts = with_dom(scope, |dom| {
+        let page = NodeId::DOCUMENT.to_raw();
+        let mut parts = Parts::of(dom, &[page], has_custom_elements).list;
+        parts.sort_by_key(|&(_, id)| is_deferred(dom, id));
+        parts
+    });
+    with_reactions(scope, |scope| {
+        for (part, id) in parts.unwrap_or_default() {
+            start(scope, part, id, Turn::InOrder);
+        }
+    });
+}
+
+fn is_deferred(dom: &Dom, id: u32) -> bool {
+    let element = dom.get(NodeId::from_raw(id)).and_then(|n| n.as_element());
+    element.is_some_and(|el| {
+        let has = |name| el.attribute(name).is_some();
+        el.is_script() && has("src") && has("defer") && !has("async")
+    })
+}
+
 /// Let a part of the page do what it does when it comes there.
-fn start(scope: &mut v8::PinScope, part: Part, id: u32, way: Way) {
+fn start(scope: &mut v8::PinScope, part: Part, id: u32, turn: Turn) {
     outside_of_method(scope, |scope| match part {
+        Part::CustomElement if turn == Turn::InOrder => lifecycle::completed(scope, id),
         Part::CustomElement => lifecycle::connected(scope, id, true),
         Part::Frame => iframe_realm::frame_came(scope, NodeId::DOCUMENT.to_raw(), id),
-        Part::Loadable => spa_loader::load(scope, id, way == Way::Parser),
+        Part::Loadable => spa_loader::load(scope, id, turn),
     });
 }
 

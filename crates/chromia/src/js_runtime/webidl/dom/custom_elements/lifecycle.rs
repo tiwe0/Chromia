@@ -113,6 +113,16 @@ fn upgrade_element(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) {
     }
 }
 
+/// The element `id` was in the page already when that became complete: it is
+/// upgraded unless a script has done that.
+pub(crate) fn completed(scope: &mut v8::PinScope, id: u32) {
+    if let Some(el) = wrap_node(scope, id)
+        && definition_of(scope, el).is_none()
+    {
+        upgrade_element(scope, el);
+    }
+}
+
 /// The element `id` came into a document. If that has a window, it is upgraded
 /// unless it is already.
 pub(crate) fn connected(scope: &mut v8::PinScope, id: u32, has_window: bool) {

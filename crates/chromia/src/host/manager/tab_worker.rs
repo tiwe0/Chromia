@@ -82,7 +82,7 @@ pub(super) fn tab_thread_loop(
                     cdp_state.on_page_crashed();
                 }
 
-                let has_pending_cdp = cdp_state.has_pending_evals();
+                let is_cdp_waiting = cdp_state.is_waiting(current.as_mut());
                 let cmd = tokio::select! {
                     biased;
                     _ = shutdown.wait() => break 'outer,
@@ -90,7 +90,7 @@ pub(super) fn tab_thread_loop(
                         Some(cmd) => cmd,
                         None => break 'outer,
                     },
-                    _ = tokio::time::sleep(Duration::from_millis(10)), if has_pending_cdp => {
+                    _ = tokio::time::sleep(Duration::from_millis(10)), if is_cdp_waiting => {
                         let env = CdpWorkerEnv {
                             profile: &profile,
                             client: &client,

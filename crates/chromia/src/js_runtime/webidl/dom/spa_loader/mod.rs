@@ -13,6 +13,7 @@
 
 mod async_loaders;
 mod ordered_queue;
+pub(crate) mod written_document;
 
 use super::arena_ops::{is_in_active_document, with_dom, with_dom_mut};
 use super::html_elements;
@@ -25,7 +26,7 @@ use crate::js_runtime::webidl::navigation::{current_href, resolve_url};
 use crate::js_runtime::webidl::store::WebIdlStore;
 use crate::js_runtime::{internal_state, script_cache};
 use deno_core::v8;
-use ordered_queue::OrderedScriptEntry;
+use ordered_queue::{Line, OrderedScriptEntry};
 use std::collections::{HashSet, VecDeque};
 
 const PRIV_CURRENT_SCRIPT: &str = "__bo_current_script__";
@@ -53,6 +54,7 @@ pub(super) struct SpaLoaderState {
     pub(super) loaded_stylesheet_links: HashSet<u32>,
     ordered_scripts: VecDeque<OrderedScriptEntry>,
     next_ordered_slot: u64,
+    loading: Option<written_document::Loading>,
 }
 
 pub(super) fn current_generation(scope: &v8::PinScope) -> u64 {
@@ -67,6 +69,9 @@ pub(super) fn is_current_generation(scope: &v8::PinScope, captured_gen: f64) -> 
 
 pub(super) fn adjust_pending_scripts(scope: &mut v8::PinScope, delta: i32) {
     internal_state::adjust_pending_scripts(scope, delta);
+    if delta < 0 {
+        written_document::look(scope);
+    }
 }
 
 /// Read the active classic `<script>` element wrapper for `document.currentScript`.
@@ -157,10 +162,20 @@ pub(super) fn eval_classic_script(
 // Scripts and stylesheets that scripts put into the page
 // ---------------------------------------------------------------------------
 
+/// When a script runs that came into the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Turn {
+    /// At once, or when its source is loaded. That waits for the sources before
+    /// it unless it is `async`.
+    Loaded,
+    /// Before anything else goes on, as the scripts of `document.write()`.
+    Now,
+    /// When all scripts before it in its document have run, unless it is `async`.
+    InOrder,
+}
+
 /// Run the `<script>` or load the `<link>` `id`, which came into the page.
-/// `sync` is for the scripts of `document.write()`, which the next ones wait
-/// for.
-pub(crate) fn load(scope: &mut v8::PinScope, id: u32, sync: bool) {
+pub(crate) fn load(scope: &mut v8::PinScope, id: u32, turn: Turn) {
     // A script that ran before may have taken it out again.
     if !with_dom(scope, |dom| is_in_active_document(dom, id)).unwrap_or(false) {
         return;
@@ -176,7 +191,7 @@ pub(crate) fn load(scope: &mut v8::PinScope, id: u32, sync: bool) {
     };
     state_rc.borrow_mut().load_depth += 1;
     match with_dom_mut(scope, |dom| Script::start(dom, NodeId::from_raw(id))) {
-        Some(Some(script)) => run_script(scope, element, id, script, sync),
+        Some(Some(script)) => run_script(scope, element, id, script, turn),
         _ => async_loaders::load_dynamic_stylesheet(scope, element, id),
     }
     let mut st = state_rc.borrow_mut();
@@ -190,7 +205,7 @@ pub(crate) fn script_changed(scope: &mut v8::PinScope, id: u32) {
         element.is_some_and(|el| el.is_script() && !el.script_started)
     });
     if is_waiting == Some(true) {
-        load(scope, id, false);
+        load(scope, id, Turn::Loaded);
     }
 }
 
@@ -241,11 +256,13 @@ fn run_script(
     element: v8::Local<v8::Object>,
     id: u32,
     script: Script,
-    sync: bool,
+    turn: Turn,
 ) {
     let Some(source) = script.source else {
         if script.is_module {
             async_loaders::load_dynamic_module(scope, element, None, Some(&script.code));
+        } else if turn == Turn::InOrder {
+            ordered_queue::run_in_order(scope, element, script.code);
         } else {
             eval_classic_script(scope, element, &script.code, "inline");
         }
@@ -263,11 +280,15 @@ fn run_script(
         async_loaders::load_dynamic_module(scope, element, Some(&url), None);
     } else if RECURSIVE_TRACKERS.iter().any(|p| url.contains(p)) {
         async_loaders::schedule_script_event(scope, element, "load");
-    } else if sync {
+    } else if turn == Turn::Now {
         run_sync_script(scope, element, &url, &script.nonce);
     } else {
-        let is_async = html_elements::is_script_async(scope, id);
-        async_loaders::run_async_classic_script(scope, element, &url, is_async, &script.nonce);
+        let line = match turn {
+            _ if html_elements::is_script_async(scope, id) => None,
+            Turn::InOrder => Some(Line::Document),
+            _ => Some(Line::Added),
+        };
+        async_loaders::load_classic_script(scope, element, &url, line, &script.nonce);
     }
 }
 
@@ -294,7 +315,7 @@ fn run_sync_script(
         return;
     }
     if over_depth {
-        async_loaders::run_async_classic_script(scope, element, url, true, nonce);
+        async_loaders::load_classic_script(scope, element, url, None, nonce);
         return;
     }
     {
@@ -332,6 +353,7 @@ pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
         st.sync_eval_depth = 0;
         st.load_depth = 0;
         st.loaded_stylesheet_links.clear();
+        st.loading = None;
     }
     ordered_queue::reset_ordered_queue(scope);
     crate::js_runtime::extensions::fetch_ext::reset_sync_fetch_count();

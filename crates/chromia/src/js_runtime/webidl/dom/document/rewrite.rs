@@ -1,29 +1,28 @@
-//! Another document in the place of that of the page, for `document.open()`,
-//! `write()` and `close()` of a page under CDP.
+//! A new document in place of the one that the page shows: what
+//! `document.open()`, `write()` and `close()` do for clients of the DevTools
+//! protocol.
 
 use deno_core::v8;
 
-use super::iframe_doc::alloc_detached_document_node;
 use crate::dom::NodeId;
 use crate::html_parser::{Allowed, NewScripts, parse_html_into};
 use crate::js_runtime::webidl::dom::arena_ops::{child_node_ids, with_dom_mut, with_dom_state_mut};
+use crate::js_runtime::webidl::dom::document::iframe_doc::alloc_detached_document_node;
 use crate::js_runtime::webidl::dom::node_mutations::{Place, Way, exchange};
+use crate::js_runtime::webidl::dom::spa_loader::written_document;
 
 /// Take everything out of the page.
 pub(crate) fn empty_page(scope: &mut v8::PinScope) {
+    written_document::forget(scope);
     put_into_page(scope, &[]);
 }
 
-/// Show the document `html` instead of what the page shows. Its scripts run
-/// now, in their order, or never.
-pub(crate) fn show_document(scope: &mut v8::PinScope, html: &str, runs_scripts: bool) {
+/// Show `html`, what has been written of a document so far. No script, frame,
+/// style sheet or custom element in it starts before [`written_document::start`].
+pub(crate) fn show_draft(scope: &mut v8::PinScope, html: &str) {
     let allowed = Allowed {
         scripting: true,
-        new_scripts: if runs_scripts {
-            NewScripts::All
-        } else {
-            NewScripts::None
-        },
+        new_scripts: NewScripts::All,
         shadow_roots: true,
     };
     let nodes = with_dom_mut(scope, |dom| {
@@ -46,5 +45,5 @@ fn put_into_page(scope: &mut v8::PinScope, nodes: &[u32]) {
         child_node_ids(&state.dom, page)
     });
     let old = old.unwrap_or_default();
-    exchange(scope, Place::inside(page), &old, nodes, Way::Parser);
+    exchange(scope, Place::inside(page), &old, nodes, Way::Draft);
 }

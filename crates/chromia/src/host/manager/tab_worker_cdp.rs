@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::cdp::runtime::{
     PendingEvalHandle, StartEvalOutcome, add_binding, apply_user_agent_override,
-    apply_viewport_override, cancel_pending_eval, crash_of, create_isolated_world,
+    apply_viewport_override, cancel_pending_eval, crash_of, create_isolated_world, is_loading,
     list_execution_contexts, next_context_id_on_page, poll_pending_eval, remove_binding,
     run_script_in_isolated_world, start_call_function_on, start_evaluate,
 };
@@ -89,10 +89,10 @@ impl Default for CdpTabState {
 }
 
 impl CdpTabState {
-    /// Returns `true` when at least one `awaitPromise: true` CDP evaluation is
-    /// still awaiting settlement (enables the short pump branch in `tab_worker`).
-    pub(super) fn has_pending_evals(&self) -> bool {
-        !self.pending_evals.is_empty()
+    /// Whether the client waits for the page: for a promise, or for a document
+    /// that it has written (enables the short pump branch in `tab_worker`).
+    pub(super) fn is_waiting(&self, current: Option<&mut Page>) -> bool {
+        !self.pending_evals.is_empty() || current.is_some_and(is_loading)
     }
 
     /// The page has used up its memory and is closed.
@@ -348,15 +348,16 @@ async fn check_and_follow_navigation(
     }
 }
 
-/// Poll all pending `awaitPromise: true` CDP evaluations after pumping the
-/// event loop for one bounded tick (never blocking incoming `TabCmd`s).
+/// Poll all pending `awaitPromise: true` CDP evaluations, after pumping the
+/// event loop for one bounded tick if `pump_event_loop` says so (never blocking
+/// incoming `TabCmd`s).
 pub(super) async fn poll_pending_cdp_evals(
     current: &mut Option<Page>,
     cdp: &mut CdpTabState,
     env: &CdpWorkerEnv<'_>,
     pump_event_loop: bool,
 ) {
-    if cdp.pending_evals.is_empty() {
+    if cdp.pending_evals.is_empty() && !pump_event_loop {
         return;
     }
     let Some(page) = current.as_mut() else {

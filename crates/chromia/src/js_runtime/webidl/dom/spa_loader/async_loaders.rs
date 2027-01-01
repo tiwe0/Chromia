@@ -6,7 +6,7 @@
 use super::super::arena_ops::{get_attr, has_attr, is_in_active_document, with_dom};
 use super::super::document::iframe_doc::add_dynamic_stylesheet;
 use super::super::wrapper::try_node_id;
-use super::ordered_queue::{complete_ordered_script, enqueue_ordered_script};
+use super::ordered_queue::{Line, complete_ordered_script, enqueue_ordered_script};
 use super::{
     OP_FETCH_RESOURCE_ASYNC, PRIV_DYNAMIC_IMPORT_FN, SpaLoaderState, adjust_pending_scripts,
     current_generation, eval_classic_script, is_current_generation,
@@ -506,15 +506,17 @@ fn ordered_script_fail_cb<'s>(
     complete_ordered_script(scope, slot_f as u64, gen_f as u64, Err(()));
 }
 
-pub(super) fn run_async_classic_script(
+/// Load a classic script and run it: when the scripts before it in its `line`
+/// have run, or as soon as it is there if it has none.
+pub(super) fn load_classic_script(
     scope: &mut v8::PinScope,
     script_el: v8::Local<v8::Object>,
     full_url: &str,
-    is_async: bool,
+    line: Option<Line>,
     nonce: &str,
 ) {
     let referer = current_href(scope);
-    if is_async {
+    let Some(line) = line else {
         let Some(url_v) = v8_str(scope, full_url) else {
             return;
         };
@@ -544,11 +546,12 @@ pub(super) fn run_async_classic_script(
         adjust_pending_scripts(scope, -1);
         schedule_script_event(scope, script_el, "error");
         return;
-    }
+    };
 
-    // Ordered dynamic script (`script.async === false`): fetch immediately in
+    // Ordered script (such as `script.async === false`): fetch immediately in
     // parallel over HTTP/2, execute strictly in DOM insertion order.
-    let Some((slot_id, generation)) = enqueue_ordered_script(scope, script_el, full_url) else {
+    let place = enqueue_ordered_script(scope, line, script_el, full_url);
+    let Some((slot_id, generation)) = place else {
         schedule_script_event(scope, script_el, "error");
         return;
     };
