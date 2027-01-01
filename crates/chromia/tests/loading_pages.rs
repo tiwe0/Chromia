@@ -3,6 +3,7 @@
 
 mod common;
 
+use chromia::host::{CreateInstanceRequest, CreateTabRequest, InstanceManager};
 use chromia::net::HttpClient;
 use chromia::stealth::presets::chrome_160_macos;
 use chromia::{Page, SpaWaitOptions};
@@ -36,6 +37,33 @@ async fn open_and_wait(address: &str, wait: &SpaWaitOptions) -> Page {
     )
     .await
     .unwrap()
+}
+
+/// A tab shows its page until another one is there, also if that one never comes.
+#[tokio::test]
+async fn a_tab_keeps_its_page_when_nobody_answers() {
+    let server = common::serve(|_| {
+        "<title>first</title><script>
+            setTimeout(() => { location.href = 'http://127.0.0.1:1/'; }, 500);
+        </script>"
+            .into()
+    });
+    let hosts = InstanceManager::new(1);
+    let request = CreateInstanceRequest::default();
+    let info = hosts.create_instance(request).await.unwrap();
+    let host = hosts.get_instance(&info.instance_id).await.unwrap();
+    let tab = host.create_tab(CreateTabRequest::default()).await.unwrap();
+    let tab = host.get_tab(&tab.tab_id).unwrap();
+
+    let wait = SpaWaitOptions {
+        wait_for_function: Some("document.title === 'second'".into()),
+        ..Default::default()
+    };
+    let limit = Some(Duration::from_secs(5));
+    let answer = tab.navigate_with_options(&server, 3, limit, Some(wait));
+    let error = answer.await.unwrap_err().to_string();
+    assert!(error.contains("refused"), "{error}");
+    assert_eq!(tab.evaluate("document.title").await.unwrap(), "first");
 }
 
 /// The scripts of a page run once, however much of it is no content.
@@ -169,6 +197,44 @@ async fn a_page_that_leads_elsewhere_is_not_the_answer() {
             "the end",
             "{path}"
         );
+    }
+}
+
+/// A page stays where it is if it leads to a file or to nothing at all.
+#[tokio::test]
+async fn a_page_stays_until_another_one_comes() {
+    let server = common::serve_raw(|path| match path {
+        "/nothing" => common::raw("204 No Content", ""),
+        "/file" => {
+            let head = "200 OK\r\nContent-Type: text/html\r\nContent-Disposition: attachment";
+            common::raw(head, "<title>the file</title>")
+        }
+        "/archive" => common::raw("200 OK\r\nContent-Type: application/zip", "PK"),
+        from => {
+            let to = from.trim_start_matches("/to");
+            let script = format!(
+                "setTimeout(() => {{ location.href = '{to}' }}, 20);
+                 setTimeout(() => {{ document.title = 'done' }}, 500)"
+            );
+            common::raw(
+                "200 OK\r\nContent-Type: text/html",
+                &format!("<title>on the way</title><p>text</p><script>{script}</script>"),
+            )
+        }
+    });
+    let wait = SpaWaitOptions {
+        wait_for_function: Some("document.title === 'done'".into()),
+        ..Default::default()
+    };
+    for path in ["/to/nothing", "/to/file", "/to/archive"] {
+        for waits in [false, true] {
+            let mut page = match waits {
+                true => open_and_wait(&format!("{server}{path}"), &wait).await,
+                false => open(&server, path).await,
+            };
+            let now = "document.title + location.pathname";
+            assert_eq!(page.evaluate(now).unwrap(), format!("done{path}"));
+        }
     }
 }
 

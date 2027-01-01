@@ -5,9 +5,33 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
 /// Serve pages, scripts (`*.js`, `*.mjs`), style sheets (`*.css`) and data
-/// (`*.json`) from this machine until the process ends. `answer` gets the path with its query, like
-/// `/shop?page=2`, and may take its time. Returns the address without a path.
+/// (`*.json`) from this machine until the process ends. `answer` gets the path
+/// with its query, like `/shop?page=2`, and may take its time. Returns the
+/// address without a path.
 pub fn serve(answer: impl Fn(&str) -> String + Send + Sync + 'static) -> String {
+    serve_raw(move |path| {
+        let kind = match path.rsplit('.').next() {
+            Some("js" | "mjs") => "text/javascript",
+            Some("css") => "text/css",
+            Some("json") => "application/json",
+            _ => "text/html",
+        };
+        let head = format!("200 OK\r\nContent-Type: {kind}");
+        raw(&head, &answer(path))
+    })
+}
+
+/// An answer with a status and headers of its own, such as
+/// `204 No Content\r\nX-Name: value`.
+pub fn raw(head: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {head}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// The same as [`serve`], with answers made by [`raw`].
+pub fn serve_raw(answer: impl Fn(&str) -> String + Send + Sync + 'static) -> String {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", server.local_addr().unwrap());
     let answer = Arc::new(answer);
@@ -24,19 +48,7 @@ fn reply(mut stream: TcpStream, answer: impl Fn(&str) -> String) {
     let mut request = BufReader::new(&stream).lines().map_while(Result::ok);
     let first = request.next().unwrap_or_default();
     request.find(|line| line.is_empty());
-    let path = first.split(' ').nth(1).unwrap_or_default();
-    let kind = match path.rsplit('.').next() {
-        Some("js" | "mjs") => "text/javascript",
-        Some("css") => "text/css",
-        Some("json") => "application/json",
-        _ => "text/html",
-    };
-    let body = answer(path);
+    let answer = answer(first.split(' ').nth(1).unwrap_or_default());
     // The browser may not want it any more.
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\n\
-         Content-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
+    let _ = stream.write_all(answer.as_bytes());
 }

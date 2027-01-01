@@ -2912,9 +2912,9 @@ impl Page {
             };
 
             origin_carry.capture_page_state(&mut page, iter_origin);
-            drop(page);
 
             if let Some(html) = v8_refetched {
+                drop(page);
                 if debug_nav {
                     eprintln!(
                         "[navigate] iter={} USING V8-fetched body ({} bytes)",
@@ -2963,7 +2963,7 @@ impl Page {
                             10,
                         ),
                     )
-                    .await?
+                    .await
             } else {
                 let same_origin = {
                     let a = url::Url::parse(&current_url).ok();
@@ -2989,9 +2989,11 @@ impl Page {
                             "same-origin reload",
                             client.get_follow_exact_headers(&next_url, &reload_hdrs, 10),
                         )
-                        .await?;
+                        .await;
 
-                    if debug_nav && (resp.status == 498 || resp.status == 403 || resp.status == 429)
+                    if debug_nav
+                        && let Ok(resp) = &resp
+                        && (resp.status == 498 || resp.status == 403 || resp.status == 429)
                     {
                         eprintln!("[navigate] reload response headers ({}):", resp.status);
                         for (k, v) in &resp.headers {
@@ -3002,9 +3004,25 @@ impl Page {
                 } else {
                     budget
                         .run_http("pending GET navigation", client.get_follow(&next_url, 10))
-                        .await?
+                        .await
                 }
             };
+            // The page stays until there is another one for it.
+            let resp = match resp {
+                Ok(resp) => resp,
+                Err(error) => return Ok(NavigateTabOutcome::timed_out(page, error)),
+            };
+            if !crate::page_spa::brings_document(&resp) {
+                let wait = init_cfg.wait.as_ref();
+                let limit = match wait {
+                    Some(_) => {
+                        compute_spa_wait_budget(explicit_nav_budget, nav_started_at.elapsed())
+                    }
+                    None => budget.iteration_drain_timeout(),
+                };
+                return Ok(Box::pin(page.stay(wait, limit)).await);
+            }
+            drop(page);
             current_html = resp.text();
             current_url = resp.url.clone();
             last_accept_ch_upgrade = resp.accept_ch_upgrade;
