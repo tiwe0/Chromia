@@ -1,10 +1,14 @@
-//! Standardized HTTP REST + WebSocket control plane server for Chromia.
+//! Standardized HTTP REST, WebSocket, and Chrome DevTools Protocol (CDP)
+//! control plane server for Chromia.
 //!
-//! Exposes a clean, versioned `/api/v1` REST API and `/ws` / `/ws/instances/{id}`
-//! WebSocket JSON RPC protocol backed by [`FsProfileStore`], [`FingerprintGenerator`],
+//! Exposes a clean, versioned `/api/v1` REST API, `/ws` / `/ws/instances/{id}`
+//! WebSocket JSON-RPC protocol, and browser-level multiplexed CDP endpoints
+//! (`/json/*`, `/devtools/browser`, `/devtools/page/{target_id}`, and
+//! `/cdp/instances/{id}`) backed by [`FsProfileStore`], [`FingerprintGenerator`],
 //! and [`InstanceManager`].
 
 pub mod auth;
+pub mod cdp;
 pub mod config;
 #[cfg(feature = "debug")]
 pub mod debug_ui;
@@ -31,8 +35,13 @@ use chromia::net::geo_probe::GeoProbeConfig;
 use chromia::net::proxy::ProxyConfig;
 use chromia::profile_store::{FsProfileStore, ProfileStoreError};
 use chromia::stealth::generator::FingerprintGenerator;
+use std::collections::HashSet;
+use std::collections::hash_map::RandomState;
 use std::future::Future;
-use std::sync::Arc;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tower_http::cors::{Any, CorsLayer};
@@ -58,7 +67,35 @@ pub struct AppState {
     pub generator: Arc<FingerprintGenerator>,
     pub auth: AuthConfig,
     pub config: Arc<ServerConfig>,
+    cdp_browser_id: Arc<str>,
+    cdp_private_instances: Arc<RwLock<HashSet<String>>>,
     shutdown_tx: Arc<watch::Sender<bool>>,
+}
+
+static CDP_BROWSER_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn generate_cdp_browser_id() -> Arc<str> {
+    let seq = CDP_BROWSER_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut h1 = RandomState::new().build_hasher();
+    h1.write_u64(seq);
+    h1.write_u64(nanos);
+    let hi = h1.finish();
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(hi ^ 0x9e37_79b9_7f4a_7c15);
+    h2.write_u64(std::process::id() as u64);
+    let lo = h2.finish();
+    Arc::from(format!(
+        "{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}",
+        (hi >> 32) as u32,
+        ((hi >> 16) & 0xffff) as u16,
+        (hi & 0x0fff) as u16,
+        (((lo >> 48) & 0x3fff) | 0x8000) as u16,
+        lo & 0x0000_ffff_ffff_ffff,
+    ))
 }
 
 impl AppState {
@@ -85,8 +122,37 @@ impl AppState {
             generator: Arc::new(FingerprintGenerator::default_bayesian()),
             auth,
             config: Arc::new(config),
+            cdp_browser_id: generate_cdp_browser_id(),
+            cdp_private_instances: Arc::new(RwLock::new(HashSet::new())),
             shutdown_tx: Arc::new(shutdown_tx),
         })
+    }
+
+    /// Stable synthetic browser target ID exposed by `/json/version` and
+    /// `Target.getTargetInfo` for this server instance.
+    pub fn cdp_browser_id(&self) -> &str {
+        &self.cdp_browser_id
+    }
+
+    pub(crate) fn mark_cdp_private_instance(&self, instance_id: &str) {
+        self.cdp_private_instances
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(instance_id.to_string());
+    }
+
+    pub(crate) fn unmark_cdp_private_instance(&self, instance_id: &str) {
+        self.cdp_private_instances
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(instance_id);
+    }
+
+    pub(crate) fn is_cdp_private_instance(&self, instance_id: &str) -> bool {
+        self.cdp_private_instances
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(instance_id)
     }
 
     /// Returns the optional server-wide default proxy configured via CLI/env/system.
@@ -323,6 +389,20 @@ pub fn build_router(state: AppState) -> Router {
         // WebSocket control protocol
         .route("/ws", get(ws::ws_multiplex_handler))
         .route("/ws/instances/{id}", get(ws::ws_instance_handler))
+        // Chrome DevTools Protocol (CDP) HTTP discovery & WebSocket endpoints
+        .route("/json", get(cdp::http_json_list))
+        .route("/json/", get(cdp::http_json_list))
+        .route("/json/list", get(cdp::http_json_list))
+        .route("/json/list/", get(cdp::http_json_list))
+        .route("/json/version", get(cdp::http_json_version))
+        .route("/json/version/", get(cdp::http_json_version))
+        .route("/json/new", get(cdp::http_json_new).put(cdp::http_json_new))
+        .route("/json/close/{target_id}", get(cdp::http_json_close))
+        .route("/json/activate/{target_id}", get(cdp::http_json_activate))
+        .route("/devtools/browser", get(cdp::ws_browser_handler))
+        .route("/devtools/browser/{id}", get(cdp::ws_browser_handler))
+        .route("/devtools/page/{target_id}", get(cdp::ws_page_handler))
+        .route("/cdp/instances/{id}", get(cdp::ws_instance_cdp_handler))
         .route_layer(middleware::from_fn_with_state(
             state.auth.clone(),
             require_bearer_auth,

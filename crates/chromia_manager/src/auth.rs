@@ -61,26 +61,43 @@ fn extract_bearer_header(req: &Request) -> Option<&str> {
     if token.is_empty() { None } else { Some(token) }
 }
 
-/// Extracts and percent-decodes `?token=<token>` from query parameters (allowed for
-/// WebSocket upgrade routes where browser clients cannot attach custom Authorization headers).
-fn extract_ws_query_token(req: &Request) -> Option<String> {
-    let path = req.uri().path();
-    if path != "/ws" && !path.starts_with("/ws/") {
-        return None;
-    }
-    let query = req.uri().query()?;
+/// Returns `true` for WebSocket and CDP discovery/endpoint paths where
+/// `?token=<token>` query-string authentication is permitted alongside
+/// `Authorization: Bearer` (REST `/api/v1/*` remains strictly Bearer-header only).
+fn is_query_token_allowed_path(path: &str) -> bool {
+    path == "/ws"
+        || path.starts_with("/ws/")
+        || path == "/json"
+        || path.starts_with("/json/")
+        || path.starts_with("/devtools/")
+        || path.starts_with("/cdp/")
+}
+
+/// Extracts the raw (still percent-encoded) `token` query parameter value if
+/// present, non-empty, and valid UTF-8 after percent-decoding.
+pub(crate) fn extract_raw_query_token(query: Option<&str>) -> Option<&str> {
+    let query = query?;
     for pair in query.split('&') {
         if let Some((key, val)) = pair.split_once('=')
             && key == "token"
             && !val.is_empty()
+            && percent_decode_utf8(val).is_some_and(|d| !d.is_empty())
         {
-            let decoded = percent_decode_utf8(val)?;
-            if !decoded.is_empty() {
-                return Some(decoded);
-            }
+            return Some(val);
         }
     }
     None
+}
+
+/// Extracts and percent-decodes `?token=<token>` from query parameters on
+/// allowed WebSocket and CDP paths where clients cannot always attach custom
+/// Authorization headers.
+fn extract_query_token(req: &Request) -> Option<String> {
+    if !is_query_token_allowed_path(req.uri().path()) {
+        return None;
+    }
+    let raw = extract_raw_query_token(req.uri().query())?;
+    percent_decode_utf8(raw).filter(|d| !d.is_empty())
 }
 
 /// RFC 3986 percent-decoding into UTF-8 (handles `%2B`, `%2F`, `%3D`, etc. for
@@ -132,11 +149,11 @@ pub async fn require_bearer_auth(
         return ApiError::unauthorized("invalid bearer token").into_response();
     }
 
-    if let Some(token) = extract_ws_query_token(&req) {
+    if let Some(token) = extract_query_token(&req) {
         if auth.verify(&token) {
             return next.run(req).await;
         }
-        return ApiError::unauthorized("invalid websocket token").into_response();
+        return ApiError::unauthorized("invalid query token").into_response();
     }
 
     ApiError::unauthorized("missing Authorization: Bearer <token> header").into_response()
@@ -177,5 +194,53 @@ mod tests {
         assert!(percent_decode_utf8("truncated%2").is_none());
         assert!(percent_decode_utf8("invalid%ZZhex").is_none());
         assert!(percent_decode_utf8("bad%FFutf8").is_none());
+    }
+
+    #[test]
+    fn query_token_path_allowlist_covers_ws_and_cdp_but_not_rest_api() {
+        for allowed in [
+            "/ws",
+            "/ws/instances/inst-1",
+            "/json",
+            "/json/",
+            "/json/version",
+            "/json/version/",
+            "/json/list",
+            "/json/new",
+            "/devtools/browser",
+            "/devtools/browser/abc",
+            "/devtools/page/inst-1.tab-1",
+            "/cdp/instances/inst-1",
+        ] {
+            assert!(
+                is_query_token_allowed_path(allowed),
+                "expected query token allowed on {allowed}"
+            );
+        }
+        for denied in [
+            "/api/v1/profiles",
+            "/api/v1/instances",
+            "/api/v1/instances/1/state",
+            "/health",
+            "/ui",
+            "/ws2",
+            "/json2",
+        ] {
+            assert!(
+                !is_query_token_allowed_path(denied),
+                "expected query token denied on {denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn extract_raw_query_token_preserves_encoded_value_and_rejects_malformed() {
+        assert_eq!(
+            extract_raw_query_token(Some("foo=1&token=abc%2Bdef%3D&bar=2")),
+            Some("abc%2Bdef%3D")
+        );
+        assert_eq!(extract_raw_query_token(Some("token=")), None);
+        assert_eq!(extract_raw_query_token(Some("token=bad%ZZ")), None);
+        assert_eq!(extract_raw_query_token(None), None);
     }
 }

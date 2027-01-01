@@ -36,7 +36,8 @@ pub struct ServerConfig {
     /// Optional GeoIP probe endpoints overriding engine defaults.
     /// When empty, engine default GeoIP endpoints are used.
     pub geo_probe_endpoints: Vec<String>,
-    /// Optional Bearer authentication token for `/api/v1/*` and `/ws*` endpoints.
+    /// Optional Bearer authentication token for `/api/v1/*`, `/ws*`, `/json*`,
+    /// `/devtools/*`, and `/cdp/*` endpoints.
     pub api_token: Option<String>,
     /// Default navigation timeout in milliseconds when a navigate request omits `timeout_ms`.
     pub default_nav_timeout_ms: Option<u64>,
@@ -393,7 +394,7 @@ impl ServerConfig {
     /// Formats CLI usage text.
     pub fn usage() -> &'static str {
         "\
-chromia-manager — Chromia HTTP REST + WebSocket control plane
+chromia-manager — Chromia HTTP REST, WebSocket & CDP control plane
 
 USAGE:
   chromia-manager [OPTIONS]
