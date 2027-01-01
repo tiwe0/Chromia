@@ -73,7 +73,6 @@ pub(crate) fn compute_scroll_size(
     is_doc_root: bool,
     fixed_taffy_nodes: &DenseBitSet,
     scroll_clip_axes: &[u8],
-    step_limit: usize,
 ) -> (f64, f64) {
     let Some(layout) = tree.layout(taffy_id) else {
         return (0.0, 0.0);
@@ -85,12 +84,7 @@ pub(crate) fn compute_scroll_size(
         .filter(|&cid| !(is_doc_root && fixed_taffy_nodes.contains(usize::from(cid))))
         .map(|c| (c, 0.0f32, 0.0f32, true, true))
         .collect();
-    let mut steps = 0usize;
     while let Some((cid, ox, oy, contrib_x, contrib_y)) = stack.pop() {
-        steps += 1;
-        if steps > step_limit {
-            break;
-        }
         let Some(cl) = tree.layout(cid) else {
             continue;
         };

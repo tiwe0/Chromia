@@ -14,6 +14,28 @@ fn attr(name: &str, value: &str) -> Attribute {
     }
 }
 
+/// A page may be larger than what the layout has time for. It is laid out as far
+/// as the time goes then, and a query still gets an answer.
+#[test]
+fn a_page_of_more_than_100_000_elements_has_a_layout() {
+    let mut dom = Dom::new();
+    let html = dom.create_element(QualName::new("html"), vec![]);
+    dom.append_child(NodeId::DOCUMENT, html);
+    let body = dom.create_element(QualName::new("body"), vec![]);
+    dom.append_child(html, body);
+    let mut first = None;
+    for _ in 0..150_000 {
+        let item = dom.create_element(QualName::new("li"), vec![attr("style", "height: 10px")]);
+        dom.append_child(body, item);
+        first.get_or_insert(item);
+    }
+
+    let mut engine = LayoutEngine::new(Viewport::new(1920.0, 1080.0));
+    engine.compute(&dom);
+    let rect = engine.get_bounding_rect(&dom, first.expect("the first item"));
+    assert!(rect.width > 0.0 && rect.height > 0.0, "{rect:?}");
+}
+
 /// Build a 30-level nested alternating `display: flex` column/row tree with
 /// `flex-wrap`, `flex-shrink`, `min-width: 0`, `min-height: 0`, padding, and
 /// text leaves — the exact shape that triggers exponential cache-slot thrashing

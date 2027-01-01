@@ -12,13 +12,6 @@ use crate::layout::rules::LayoutRule;
 use crate::layout::viewport::Viewport;
 use taffy::prelude::*;
 
-/// Step limit for the iterative DOM walk in `build_node`. A correct DOM has
-/// at most `nodes.len()` unique ids; if the walker takes more steps than this
-/// it is iterating a cycle and we panic with a clear message rather than
-/// running until OS abort. 100K is several orders of magnitude beyond any
-/// real document.
-pub(crate) const LAYOUT_BUILD_LIMIT: usize = 100_000;
-
 /// The layout engine. Converts a DOM + styles into positioned elements.
 pub struct LayoutEngine {
     pub(crate) tree: BudgetedLayoutTree,
@@ -121,7 +114,7 @@ impl LayoutEngine {
     pub fn mark_children_dirty(&mut self, parent_id: NodeId) {
         self.dirty = true;
         self.generation = self.generation.wrapping_add(1);
-        if !self.dirty_full {
+        if !self.dirty_full && self.dirty_children.last() != Some(&parent_id) {
             self.dirty_children.push(parent_id);
         }
     }
@@ -327,7 +320,6 @@ impl LayoutEngine {
             Some(taffy_id) == self.root_taffy,
             &self.fixed_taffy_nodes,
             &self.scroll_clip_axes,
-            LAYOUT_BUILD_LIMIT,
         )
     }
 
