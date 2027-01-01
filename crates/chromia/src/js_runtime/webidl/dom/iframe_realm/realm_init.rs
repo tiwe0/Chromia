@@ -19,6 +19,7 @@ use super::super::wrapper::{PRIV_WIN_DOCUMENT, try_node_id};
 use super::mirror_msg::{eval_html_scripts_in_child, install_bidirectional_post_message};
 use super::register_nested_iframe;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
+use crate::js_runtime::native_fns::new_frame_context;
 use crate::js_runtime::webidl::builder::{get_prop, set_private, to_rust_string, v8_str};
 use crate::js_runtime::webidl::{self, navigation, window_env};
 use deno_core::{JsRuntime, v8};
@@ -259,10 +260,7 @@ pub(super) fn create_same_origin_realm_with_html<'s>(
         .and_then(|id| with_dom(scope, |dom| has_attr(dom, id, "srcdoc")))
         .unwrap_or(false);
 
-    let child_ctx = v8::Context::new(scope, v8::ContextOptions::default());
-    let parent_tok = scope.get_current_context().get_security_token(scope);
-    child_ctx.set_security_token(parent_tok);
-
+    let child_ctx = new_frame_context(scope);
     let (child_global, iframe_doc, anchor) = {
         let cs = &mut v8::ContextScope::new(scope, child_ctx);
         let anchor = v8::Object::new(cs);

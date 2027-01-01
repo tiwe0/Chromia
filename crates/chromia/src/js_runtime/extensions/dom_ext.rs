@@ -1191,16 +1191,7 @@ pub fn op_create_child_realm<'s>(
         }
     }
 
-    // Create the child context (vanilla v8::Context — full native intrinsics).
-    let child_ctx = v8::Context::new(scope, v8::ContextOptions::default());
-
-    // Copy parent's security token to child so V8 treats the contexts as
-    // same-origin (about:blank inherits the parent origin in Chrome).
-    // Without this, accessing child-realm objects from the parent scope
-    // throws "TypeError: no access" via V8's cross-context security check.
-    let parent_ctx = scope.get_current_context();
-    let parent_tok = parent_ctx.get_security_token(scope);
-    child_ctx.set_security_token(parent_tok);
+    let child_ctx = crate::js_runtime::native_fns::new_frame_context(scope);
 
     // Set up the child context.  Returns None on any fatal V8 allocation
     // failure (extremely rare); the outer code falls back to undefined.

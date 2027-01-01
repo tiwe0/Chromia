@@ -25,7 +25,7 @@
 //! function it is non-constructable, `.prototype`-less, and source-less:
 //! the class-extends / NoSideEffectsToString leak is structurally gone.
 
-use deno_core::v8;
+use deno_core::{CONTEXT_STATE_SLOT_INDEX, MODULE_MAP_SLOT_INDEX, v8};
 use std::collections::HashMap;
 
 const PRIV_NATIVE_TAG: &str = "__chromia_native__";
@@ -203,6 +203,29 @@ pub fn get_js_global_symbol<'s>(
     v8::Local::<v8::Symbol>::try_from(res).ok()
 }
 
+/// A context for a frame of the same origin as the page whose context is
+/// entered.
+///
+/// deno_core keeps the state of its event loop in the context. V8 calls it with
+/// the context of the frame, for each promise that is rejected there and each
+/// `import()`, and it does not check whether the state is there.
+pub(crate) fn new_frame_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::Context> {
+    let page = scope.get_current_context();
+    let frame = v8::Context::new(scope, v8::ContextOptions::default());
+    let token = page.get_security_token(scope);
+    frame.set_security_token(token);
+    for slot in [CONTEXT_STATE_SLOT_INDEX, MODULE_MAP_SLOT_INDEX] {
+        let state = page.get_aligned_pointer_from_embedder_data(slot);
+        // SAFETY: deno_core has stored the pointer in such a slot itself, so it
+        // is aligned. It frees the state when the runtime is dropped, and no
+        // JavaScript runs in any context of the isolate from then on.
+        unsafe { frame.set_aligned_pointer_in_embedder_data(slot, state) };
+    }
+    frame
+}
+
 /// Create a GENUINE child realm — a second `v8::Context` in the same
 /// isolate, exactly what Chrome does per iframe (the primitive
 /// deno_core itself uses, `jsruntime.rs:2048`). The child
@@ -224,9 +247,7 @@ pub fn create_child_realm(
     // intrinsic set + its own global. (Real Chrome exposes native
     // builtins/prototype-chains/ctor-names per realm — all native here;
     // DOM host shims are a later delegation step.)
-    let ctx = v8::Context::new(scope, v8::ContextOptions::default());
-    let parent_tok = scope.get_current_context().get_security_token(scope);
-    ctx.set_security_token(parent_tok);
+    let ctx = new_frame_context(scope);
     let global = {
         let cscope = &mut v8::ContextScope::new(scope, ctx);
         crate::js_runtime::webidl::install_in_current_context(cscope);

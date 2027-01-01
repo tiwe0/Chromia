@@ -219,6 +219,28 @@ async fn a_frame_survives_the_errors_of_its_scripts() {
     }
 }
 
+/// The scripts of a frame of the same origin run in a context of their own in
+/// the isolate of the page. Each of these used to end the process.
+#[tokio::test]
+async fn errors_in_a_realm_of_the_page_are_harmless() {
+    for script in [
+        "Promise.reject(1).catch(() => 0)",
+        "Promise.reject(new Error('x'))",
+        "(async () => { undefined.x })()",
+        "setTimeout(() => { throw new Error('x') })",
+        "import('/missing.js').catch(() => 0)",
+    ] {
+        let html = format!(
+            "<!DOCTYPE html><iframe id=f srcdoc=\"<p>frame</p><script>{script}</script>\"></iframe>
+            <script>document.querySelector('#f').contentDocument.body</script>"
+        );
+        let profile = None::<chromia::stealth::StealthProfile>;
+        let mut page = Page::from_html(&html, profile).await.unwrap();
+        let text = "document.querySelector('#f').contentDocument.querySelector('p').textContent";
+        assert_eq!(page.evaluate(text).unwrap(), "frame", "{script}");
+    }
+}
+
 #[tokio::test]
 async fn frames_with_nothing_to_do_do_not_hold_up_the_page() {
     let base = serve(|path| match path {
