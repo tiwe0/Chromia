@@ -82,6 +82,21 @@
   });
   await check('go(1000000)', () => history.go(1e6));
   await check('go(4294967295)', () => history.go(4294967295));
+  // There are 50 entries now, the first goes for each new one.
+  await check('back, push, when it is full', () => {
+    history.back();
+    push('x');
+  });
+  await check('go(-2), push, back', () => {
+    history.go(-2);
+    push('x');
+    history.back();
+  });
+  await check('go(-2), replace, back', () => {
+    history.go(-2);
+    history.replaceState('x', '', '?x');
+    history.back();
+  });
   history.replaceState(null, '', here);
   return JSON.stringify(answers);
 })()

@@ -284,10 +284,8 @@ pub(super) fn nav_traverse_to<'s>(
     let Some(key) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let target_idx = get_or_create_history_state(scope).and_then(|rc| {
-        let st = rc.borrow();
-        st.entries.iter().position(|e| e.nav_key == key)
-    });
+    let history = get_or_create_history_state(scope);
+    let target_idx = history.and_then(|history| history.borrow().index_of(&key));
     match target_idx {
         Some(idx) => {
             if let Some(res) = traverse_to_index(scope, args.this(), idx) {

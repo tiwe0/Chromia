@@ -13,8 +13,8 @@ use crate::js_runtime::extensions::nav_ext::NavSignal;
 use crate::js_runtime::internal_state::{
     PendingNavigation, is_loaded, is_user_activation_active, set_pending_navigation,
 };
-use crate::js_runtime::webidl::builder::get_private;
-use crate::js_runtime::webidl::events::{dispatch_event_on, mark_event_trusted};
+use crate::js_runtime::webidl::builder::{get_private, v8_str};
+use crate::js_runtime::webidl::events;
 use crate::js_runtime::webidl::events_ui::{new_hash_change_event, new_pop_state_event};
 use crate::js_runtime::webidl::timers::schedule_macrotask;
 use crate::js_runtime::webidl::window_env::PRIV_WIN_PARENT;
@@ -81,16 +81,15 @@ pub(super) fn traverse(scope: &mut v8::PinScope<'_, '_>, index: usize) {
     };
     let previous = snapshot_current_entry(scope);
     let url = {
-        let mut history = history.borrow_mut();
-        history
-            .heading_for
-            .take_if(|heading_for| *heading_for == index);
+        let history = &mut *history.borrow_mut();
         let Some(entry) = history.entries.get(index) else {
             return;
         };
-        let url = entry.url.clone();
+        history
+            .heading_for
+            .take_if(|heading_for| *heading_for == entry.nav_key);
         history.index = index;
-        url
+        entry.url.clone()
     };
     let here = current_href(scope);
     if let Ok(url) = Url::parse(&url) {
@@ -109,26 +108,34 @@ pub(super) fn traverse_later(scope: &mut v8::PinScope<'_, '_>, delta: i32) {
         args: v8::FunctionCallbackArguments<'_>,
         _rv: v8::ReturnValue,
     ) {
-        if let Some(index) = args.data().uint32_value(scope) {
-            traverse(scope, index as usize);
+        let nav_key = args.data().to_rust_string_lossy(scope);
+        let history = get_or_create_history_state(scope);
+        let index = history.and_then(|history| history.borrow().index_of(&nav_key));
+        if let Some(index) = index {
+            traverse(scope, index);
         }
     }
     let Some(history) = get_or_create_history_state(scope) else {
         return;
     };
-    let index = {
-        let mut history = history.borrow_mut();
-        let from = history.heading_for.unwrap_or(history.index);
-        let index = from.checked_add_signed(delta as isize);
-        let is_there = |&index: &usize| index < history.entries.len() && index != history.index;
-        let Some(index) = index.filter(is_there) else {
+    let (index, nav_key) = {
+        let history = &mut *history.borrow_mut();
+        let heading_for = history.heading_for.as_deref();
+        let from = heading_for.and_then(|nav_key| history.index_of(nav_key));
+        let index = from
+            .unwrap_or(history.index)
+            .checked_add_signed(delta as isize)
+            .filter(|&index| index != history.index);
+        let Some((index, entry)) =
+            index.and_then(|index| Some((index, history.entries.get(index)?)))
+        else {
             return;
         };
-        history.heading_for = Some(index);
-        index
+        history.heading_for = Some(entry.nav_key.clone());
+        (index, entry.nav_key.clone())
     };
-    let data = v8::Integer::new_from_unsigned(scope, index as u32).into();
-    let task = v8::Function::builder(run).data(data).build(scope);
+    let data = v8_str(scope, &nav_key).map(Into::into);
+    let task = data.and_then(|data| v8::Function::builder(run).data(data).build(scope));
     if !task.is_some_and(|task| schedule_macrotask(scope, task)) {
         traverse(scope, index);
     }
@@ -164,7 +171,6 @@ fn tell(scope: &mut v8::PinScope<'_, '_>, old: &str, new: &str) {
 }
 
 fn fire(scope: &mut v8::PinScope<'_, '_>, event: v8::Local<'_, v8::Object>) {
-    mark_event_trusted(scope, event.into());
     let window = scope.get_current_context().global(scope);
-    dispatch_event_on(scope, window, event);
+    events::fire(scope, window, event);
 }

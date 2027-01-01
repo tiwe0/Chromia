@@ -136,5 +136,34 @@
     "popstate ?c \"c\"",
     "entries 0",
     "around ?a \"a\" | ?c \"c\""
+  ],
+  "back, push, when it is full": [
+    "at once ?x \"x\"",
+    "popstate ?b \"b\"",
+    "then ?b \"b\"",
+    "popstate ?a \"a\"",
+    "popstate ?c \"c\"",
+    "entries 0",
+    "around ?a \"a\" | ?c \"c\""
+  ],
+  "go(-2), push, back": [
+    "at once ?x \"x\"",
+    "popstate ?a \"a\"",
+    "popstate ?c \"c\"",
+    "then ?c \"c\"",
+    "popstate ?b \"b\"",
+    "popstate ?x \"x\"",
+    "entries 0",
+    "around ?b \"b\" | ?x \"x\""
+  ],
+  "go(-2), replace, back": [
+    "at once ?x \"x\"",
+    "popstate ?a \"a\"",
+    "popstate start \"start\"",
+    "then start \"start\"",
+    "popstate ?x \"x\"",
+    "popstate ?a \"a\"",
+    "entries 0",
+    "around ?x \"x\" | ?a \"a\""
   ]
 }

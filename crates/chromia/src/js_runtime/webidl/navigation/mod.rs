@@ -146,8 +146,9 @@ pub(super) struct HistoryState {
     next_nav_state_id: u32,
     pub(super) entries: Vec<HistoryEntry>,
     pub(super) index: usize,
-    /// The entry that `back()` and the like go to after the scripts that run now.
-    heading_for: Option<usize>,
+    /// The `nav_key` of the entry that `back()` and the like go to after the
+    /// scripts that run now. Its place may change until then.
+    heading_for: Option<String>,
     scroll_restoration: ScrollRestoration,
     recent_mutations: VecDeque<Instant>,
 }
@@ -163,6 +164,12 @@ impl HistoryState {
             scroll_restoration: ScrollRestoration::Auto,
             recent_mutations: VecDeque::new(),
         }
+    }
+
+    /// The place of the entry with this `nav_key`, if it is still there.
+    pub(super) fn index_of(&self, nav_key: &str) -> Option<usize> {
+        let mut entries = self.entries.iter();
+        entries.position(|entry| entry.nav_key == nav_key)
     }
 
     fn alloc_state_id(&mut self) -> u32 {
@@ -254,7 +261,7 @@ fn store_state_value(scope: &mut v8::PinScope, state_id: u32, val: v8::Local<v8:
 const MAX_ENTRIES: usize = 50;
 
 /// Make `entry` the current one, after the last one or in its place. What came
-/// after that is gone then.
+/// after that is gone then, and `back()` counts from the new one.
 pub(super) fn put_entry(
     scope: &mut v8::PinScope,
     history: &RefCell<HistoryState>,
@@ -274,6 +281,7 @@ pub(super) fn put_entry(
                 gone.push(history.entries.remove(0));
             }
             history.index = history.entries.len() - 1;
+            history.heading_for = None;
             gone
         }
     };
