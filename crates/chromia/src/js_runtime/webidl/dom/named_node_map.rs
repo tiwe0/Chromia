@@ -20,6 +20,7 @@ use super::attr::{
     AttrState, attach_attr, clone_attr_state, detach_attr, new_owned_attr, read_attr_value,
 };
 use super::element_attrs::{change_attribute, parse_nullable_ns};
+use super::names::attribute_meant;
 use crate::dom::{Attribute, ElementData, NodeId, QualName};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, get_prop, set_private, throw_dom_exception, throw_type_error,
@@ -325,6 +326,7 @@ fn nnm_get_named_item<'s>(
         rv.set_null();
         return;
     };
+    let name = attribute_meant(scope, nid, name);
     match find_attr_object(scope, el, nid, |el| el.attribute_written(&name)) {
         Some(attr) => rv.set(attr.into()),
         None => rv.set_null(),
@@ -417,11 +419,12 @@ fn nnm_remove_named_item<'s>(
     let (Some(nid), Some(el)) = (nnm_node_id(scope, this), nnm_owner_el(scope, this)) else {
         return;
     };
+    let meant = attribute_meant(scope, nid, name.clone());
     let attr = remove_item(
         scope,
         el,
         nid,
-        |el| el.attribute_written(&name),
+        |el| el.attribute_written(&meant),
         &name,
         caller,
     );
@@ -528,6 +531,7 @@ fn nnm_named_getter<'s>(
     let (Some(nid), Some(el)) = (nnm_node_id(scope, holder), nnm_owner_el(scope, holder)) else {
         return v8::Intercepted::kNo;
     };
+    let name = attribute_meant(scope, nid, name);
     if let Some(attr) = find_attr_object(scope, el, nid, |el| el.attribute_written(&name)) {
         rv.set(attr.into());
         return v8::Intercepted::kYes;
@@ -549,7 +553,10 @@ fn nnm_named_query<'s>(
         return v8::Intercepted::kNo;
     }
     let exists = nnm_node_id(scope, args.holder())
-        .and_then(|nid| with_dom(scope, |dom| has_attr(dom, nid, &name)))
+        .and_then(|nid| {
+            let name = attribute_meant(scope, nid, name);
+            with_dom(scope, |dom| has_attr(dom, nid, &name))
+        })
         .unwrap_or(false);
     if exists {
         // READ_ONLY (1) | DONT_ENUM (2) = 3: visible to getOwnPropertyNames, not Object.keys.

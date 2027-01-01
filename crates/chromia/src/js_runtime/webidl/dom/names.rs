@@ -98,8 +98,24 @@ fn is_qualified_name(
     false
 }
 
-/// The name that a script writes as `name` and puts into the namespace `ns`.
-/// Throws and returns `None` if that is no name.
+/// The attribute that scripts mean by `name`. On HTML elements of HTML
+/// documents they may write it in capitals.
+pub(super) fn attribute_meant(scope: &v8::PinScope, element: u32, name: String) -> String {
+    if !name.bytes().any(|b| b.is_ascii_uppercase()) {
+        return name;
+    }
+    let is_html = with_dom(scope, |dom| {
+        let element = dom.get(NodeId::from_raw(element))?.as_element()?;
+        Some(element.name.is_html())
+    });
+    match is_html.flatten() == Some(true) && !in_xml_document(scope, element) {
+        true => name.to_ascii_lowercase(),
+        false => name, // such as `viewBox`
+    }
+}
+
+/// The name that a script writes as `name` and puts into the namespace `ns`,
+/// for an attribute. Throws and returns `None` if that is no name.
 pub(super) fn name_in_namespace(
     scope: &mut v8::PinScope,
     ns: Option<&str>,
@@ -133,11 +149,7 @@ pub(super) fn element_name(
     caller: &str,
 ) -> Option<QualName> {
     let found = name_in_namespace(scope, ns, name, forbidden_in_element, caller)?;
-    Some(match ns {
-        Some(_) => found,
-        // `None` would be the namespace of HTML.
-        None => QualName::with_ns("", found.local),
-    })
+    Some(found.for_element())
 }
 
 #[cfg(test)]

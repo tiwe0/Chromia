@@ -148,15 +148,9 @@ impl Writer {
             match (known, own_prefix) {
                 (Some(known), _) => Some(known),
                 (None, Some(own)) => {
-                    let declares_it = |attr: &Attribute| {
-                        attr.name.ns.as_deref() == Some(XMLNS_NS)
-                            && attr.name.prefix.is_some()
-                            && attr.name.local == own
-                    };
-                    let prefix = if el.attrs.iter().any(declares_it) {
-                        self.generate_prefix()
-                    } else {
-                        own.to_string()
+                    let prefix = match el.attribute_written(&format!("xmlns:{own}")) {
+                        Some(_) => self.generate_prefix(),
+                        None => own.to_string(),
                     };
                     self.scope.declare(&prefix, ns);
                     added = Some(format!("xmlns:{prefix}"));
@@ -182,7 +176,8 @@ impl Writer {
             self.attribute(&added, ns);
         }
         for attr in &el.attrs {
-            let is_default = is_declaration(attr) && attr.name.prefix.is_none();
+            // Only if it is one for the parser too, and not just called so.
+            let is_default = attr.name.is(Some(XMLNS_NS), "xmlns") && attr.name.prefix.is_none();
             if !(is_default && drops_default && attr.value != ns) {
                 self.write_attribute(attr);
             }

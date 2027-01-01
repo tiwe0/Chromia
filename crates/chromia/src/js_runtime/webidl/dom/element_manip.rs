@@ -193,7 +193,7 @@ pub(super) fn el_query_selector<'s>(
         rv.set_null();
         return;
     };
-    match with_dom(scope, |dom| query_selector_in_root(dom, nid, &sel, true)) {
+    match query_selector_in_root(scope, nid, &sel, true) {
         Some(Ok(ids)) => match ids.first().and_then(|&id| wrap_node(scope, id)) {
             Some(obj) => rv.set(obj.into()),
             None => rv.set_null(),
@@ -223,7 +223,7 @@ pub(super) fn el_query_selector_all<'s>(
         }
         return;
     };
-    match with_dom(scope, |dom| query_selector_in_root(dom, nid, &sel, false)) {
+    match query_selector_in_root(scope, nid, &sel, false) {
         Some(Ok(ids)) => {
             let items = wrap_ids_values(scope, &ids);
             if let Some(nl) = new_node_list(scope, &items) {
@@ -257,7 +257,7 @@ pub(super) fn el_matches<'s>(
         rv.set_bool(false);
         return;
     };
-    match with_dom(scope, |dom| element_matches_selector(dom, nid, &sel)) {
+    match element_matches_selector(scope, nid, &sel) {
         Some(Ok(matched)) => rv.set_bool(matched),
         Some(Err(_)) => throw_dom_exception(
             scope,
@@ -293,13 +293,14 @@ pub(super) fn el_closest<'s>(
         rv.set_null();
         return;
     };
+    let in_xml = in_xml_document(scope, nid);
     let found = with_dom(scope, |dom| {
         let scope_mode = ScopeMode::Element(NodeId::from_raw(nid));
         let mut cur = Some(NodeId::from_raw(nid));
         for _ in 0..10_000 {
             let Some(cid) = cur else { break };
             if let Some(el) = DomElement::with_scope_mode(dom, cid, scope_mode)
-                && matches_any(&el, &selectors)
+                && matches_any(&el.in_xml(in_xml), &selectors)
             {
                 return Some(cid.to_raw());
             }

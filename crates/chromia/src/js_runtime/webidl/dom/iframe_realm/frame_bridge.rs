@@ -212,10 +212,8 @@ pub(crate) fn query_iframe_in_doc(
     doc_id: u32,
     selector: &str,
 ) -> Result<Option<u32>, String> {
-    let res = with_dom(scope, |dom| {
-        query_selector_in_root(dom, doc_id, selector, true)
-    })
-    .ok_or_else(|| "DOM unavailable".to_string())?;
+    let res = query_selector_in_root(scope, doc_id, selector, true)
+        .ok_or_else(|| "DOM unavailable".to_string())?;
     let matched = res.map_err(|e| format!("invalid CSS selector '{selector}': {e}"))?;
     let Some(nid) = matched.into_iter().next() else {
         return Ok(None);

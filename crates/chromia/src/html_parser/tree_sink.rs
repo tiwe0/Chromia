@@ -281,6 +281,16 @@ impl TreeSink for DomTreeSink<'_> {
 
     fn set_quirks_mode(&self, _mode: QuirksMode) {}
 
+    fn is_mathml_annotation_xml_integration_point(&self, target: &NodeId) -> bool {
+        let element = self.dom().get(*target).and_then(|node| node.as_element());
+        let encoding = element.and_then(|el| el.attribute("encoding"));
+        encoding.is_some_and(|encoding| {
+            ["text/html", "application/xhtml+xml"]
+                .iter()
+                .any(|html| html.eq_ignore_ascii_case(encoding))
+        })
+    }
+
     fn append_before_sibling(&self, sibling: &NodeId, child: NodeOrText<NodeId>) {
         let dom = self.dom_mut();
         let parent = match dom.get(*sibling).and_then(|n| n.parent) {

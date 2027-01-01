@@ -19,7 +19,7 @@ use super::named_node_map::{
     evict_cached_attr, find_attr_object, get_or_create_named_node_map,
     remove_attr_node_from_element, set_attr_node_on_element,
 };
-use super::names::{forbidden_in_attribute, name_in_namespace};
+use super::names::{attribute_meant, forbidden_in_attribute, name_in_namespace};
 use super::wrapper::try_node_id;
 use crate::dom::{Attribute, Name, NodeId, QualName};
 use crate::js_runtime::webidl::builder::{
@@ -58,7 +58,7 @@ pub(super) fn parse_nullable_ns(
     Some(Some(ns).filter(|ns| !ns.is_empty()))
 }
 
-/// Set the attribute that scripts call `name` (`setAttribute()`).
+/// Set the attribute that is called `name`.
 pub(crate) fn set_attribute_internal(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
@@ -72,8 +72,8 @@ pub(crate) fn set_attribute_internal(
     }
 }
 
-/// Remove the attribute that scripts call `name` (`removeAttribute()`).
-/// Returns its value, `None` if there is no such attribute.
+/// Remove the attribute that is called `name`. Returns its value, `None` if
+/// there is no such attribute.
 pub(crate) fn remove_attribute_internal(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
@@ -340,8 +340,10 @@ pub(super) fn el_get_attribute<'s>(
     let Some(name) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let val = try_node_id(scope, args.this().into())
-        .and_then(|nid| with_dom(scope, |dom| get_attr(dom, nid, &name)).flatten());
+    let val = try_node_id(scope, args.this().into()).and_then(|nid| {
+        let name = attribute_meant(scope, nid, name);
+        with_dom(scope, |dom| get_attr(dom, nid, &name)).flatten()
+    });
     match val {
         Some(v) => {
             if let Some(s) = v8_str(scope, &v) {
@@ -404,6 +406,7 @@ pub(super) fn el_set_attribute<'s>(
     }
     let this = args.this();
     if let Some(nid) = try_node_id(scope, this.into()) {
+        let name = attribute_meant(scope, nid, name);
         set_attribute_internal(scope, this, nid, &name, value);
     }
 }
@@ -454,6 +457,7 @@ pub(super) fn el_remove_attribute<'s>(
     };
     let this = args.this();
     if let Some(nid) = try_node_id(scope, this.into()) {
+        let name = attribute_meant(scope, nid, name);
         let _ = remove_attribute_internal(scope, this, nid, &name);
     }
 }
@@ -502,7 +506,10 @@ pub(super) fn el_has_attribute<'s>(
         return;
     };
     let has = try_node_id(scope, args.this().into())
-        .and_then(|nid| with_dom(scope, |dom| has_attr(dom, nid, &name)))
+        .and_then(|nid| {
+            let name = attribute_meant(scope, nid, name);
+            with_dom(scope, |dom| has_attr(dom, nid, &name))
+        })
         .unwrap_or(false);
     rv.set_bool(has);
 }
@@ -558,6 +565,7 @@ pub(super) fn el_toggle_attribute<'s>(
         rv.set_bool(false);
         return;
     };
+    let name = attribute_meant(scope, nid, name);
     let exists = with_dom(scope, |dom| has_attr(dom, nid, &name)).unwrap_or(false);
     match force {
         Some(true) => {
@@ -604,6 +612,7 @@ pub(super) fn el_get_attribute_node<'s>(
         rv.set_null();
         return;
     };
+    let name = attribute_meant(scope, nid, name);
     match find_attr_object(scope, this, nid, |el| el.attribute_written(&name)) {
         Some(attr) => rv.set(attr.into()),
         None => rv.set_null(),

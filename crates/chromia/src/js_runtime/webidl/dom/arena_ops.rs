@@ -4,6 +4,7 @@
 //! dropped BEFORE returning to V8/JS execution — never hold a `DomState` borrow
 //! across JS callbacks, MutationObserver delivery, or custom-element hooks.
 
+use super::document::iframe_doc::in_xml_document;
 use crate::css_selectors::{SelectorList, matches_any, parse_selector_list};
 use crate::dom::element::{DomElement, ScopeMode};
 use crate::dom::node::{Attribute, ElementData, NodeData, QualName};
@@ -215,15 +216,12 @@ pub(crate) fn has_attr(dom: &Dom, node_id: u32, name: &str) -> bool {
         .is_some()
 }
 
-/// The name of the attribute that scripts call `name`: of the one that exists,
+/// The name of the attribute that is called `name`: of the one that exists,
 /// else of the one that `setAttribute()` adds.
 pub(crate) fn attr_name(dom: &Dom, node_id: u32, name: &str) -> Option<QualName> {
     let elem = dom.get(NodeId::from_raw(node_id))?.as_element()?;
-    Some(match elem.attribute_written(name) {
-        Some(attr) => attr.name.clone(),
-        None if elem.name.is_html() => QualName::new(name.to_ascii_lowercase()),
-        None => QualName::new(name), // such as `viewBox`
-    })
+    let existing = elem.attribute_written(name);
+    Some(existing.map_or_else(|| QualName::new(name), |attr| attr.name.clone()))
 }
 
 /// Set an attribute on `node_id`. Returns `Some(old_value)` when `node_id` is
@@ -269,7 +267,7 @@ pub(crate) fn list_attr_names(dom: &Dom, node_id: u32) -> Vec<String> {
 fn walk_selector_matches(
     dom: &Dom,
     root: NodeId,
-    scope_mode: ScopeMode,
+    (scope_mode, in_xml): (ScopeMode, bool),
     selectors: &SelectorList,
     first_only: bool,
     out: &mut Vec<u32>,
@@ -282,13 +280,14 @@ fn walk_selector_matches(
             return;
         }
         if let Some(el) = DomElement::with_scope_mode(dom, cid, scope_mode) {
-            if matches_any(&el, selectors) {
+            if matches_any(&el.in_xml(in_xml), selectors) {
                 out.push(cid.to_raw());
                 if first_only {
                     return;
                 }
             }
-            walk_selector_matches(dom, cid, scope_mode, selectors, first_only, out, visited);
+            let mode = (scope_mode, in_xml);
+            walk_selector_matches(dom, cid, mode, selectors, first_only, out, visited);
             if first_only && !out.is_empty() {
                 return;
             }
@@ -302,47 +301,57 @@ fn walk_selector_matches(
 /// `DocumentFragment`, or `ShadowRoot`). Returns `Err(msg)` on invalid CSS
 /// selector syntax.
 pub(crate) fn query_selector_in_root(
-    dom: &Dom,
+    scope: &v8::PinScope,
     root_id: u32,
     selector_str: &str,
     first_only: bool,
-) -> Result<Vec<u32>, String> {
+) -> Option<Result<Vec<u32>, String>> {
     let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::QuerySelector);
-    let selectors = parse_selector_list(selector_str).map_err(|e| format!("{e:?}"))?;
-    let root_nid = NodeId::from_raw(root_id);
-    let scope_mode = match dom.get(root_nid).map(|n| &n.data) {
-        Some(NodeData::Element(_)) => ScopeMode::Element(root_nid),
-        Some(NodeData::Document) => ScopeMode::DocumentRoot,
-        _ => ScopeMode::None,
+    let selectors = match parse_selector_list(selector_str) {
+        Ok(selectors) => selectors,
+        Err(e) => return Some(Err(format!("{e:?}"))),
     };
-    let mut out = Vec::new();
-    let mut visited = 0usize;
-    walk_selector_matches(
-        dom,
-        root_nid,
-        scope_mode,
-        &selectors,
-        first_only,
-        &mut out,
-        &mut visited,
-    );
-    Ok(out)
+    let root_nid = NodeId::from_raw(root_id);
+    let in_xml = in_xml_document(scope, root_id);
+    with_dom(scope, |dom| {
+        let scope_mode = match dom.get(root_nid).map(|n| &n.data) {
+            Some(NodeData::Element(_)) => ScopeMode::Element(root_nid),
+            Some(NodeData::Document) => ScopeMode::DocumentRoot,
+            _ => ScopeMode::None,
+        };
+        let mut out = Vec::new();
+        let mut visited = 0usize;
+        walk_selector_matches(
+            dom,
+            root_nid,
+            (scope_mode, in_xml),
+            &selectors,
+            first_only,
+            &mut out,
+            &mut visited,
+        );
+        Ok(out)
+    })
 }
 
 /// Check whether element `el_id` matches `selector_str`. Returns `Err(msg)` on
 /// invalid CSS selector syntax.
 pub(crate) fn element_matches_selector(
-    dom: &Dom,
+    scope: &v8::PinScope,
     el_id: u32,
     selector_str: &str,
-) -> Result<bool, String> {
+) -> Option<Result<bool, String>> {
     let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::ElementMatches);
-    let selectors = parse_selector_list(selector_str).map_err(|e| format!("{e:?}"))?;
-    let nid = NodeId::from_raw(el_id);
-    let Some(el) = DomElement::with_scope_mode(dom, nid, ScopeMode::Element(nid)) else {
-        return Ok(false);
+    let selectors = match parse_selector_list(selector_str) {
+        Ok(selectors) => selectors,
+        Err(e) => return Some(Err(format!("{e:?}"))),
     };
-    Ok(matches_any(&el, &selectors))
+    let nid = NodeId::from_raw(el_id);
+    let in_xml = in_xml_document(scope, el_id);
+    with_dom(scope, |dom| {
+        let el = DomElement::with_scope_mode(dom, nid, ScopeMode::Element(nid));
+        Ok(el.is_some_and(|el| matches_any(&el.in_xml(in_xml), &selectors)))
+    })
 }
 
 /// The elements below `root` that `is_wanted` accepts, in tree order.

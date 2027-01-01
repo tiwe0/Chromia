@@ -179,7 +179,7 @@ fn df_query_selector<'s>(
     let Some(sel) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let res = with_dom(scope, |dom| query_selector_in_root(dom, id, &sel, true));
+    let res = query_selector_in_root(scope, id, &sel, true);
     match res {
         Some(Ok(hits)) => match hits.first().and_then(|&hid| wrap_node(scope, hid)) {
             Some(obj) => rv.set(obj.into()),
@@ -220,7 +220,7 @@ fn df_query_selector_all<'s>(
     let Some(sel) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let res = with_dom(scope, |dom| query_selector_in_root(dom, id, &sel, false));
+    let res = query_selector_in_root(scope, id, &sel, false);
     match res {
         Some(Ok(hits)) => {
             let items: Vec<v8::Local<v8::Value>> = hits

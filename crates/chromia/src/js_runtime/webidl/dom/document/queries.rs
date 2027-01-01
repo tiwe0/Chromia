@@ -207,7 +207,7 @@ pub(crate) fn doc_query_selector<'s>(
     let Some(sel) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let res = with_dom(scope, |dom| query_selector_in_root(dom, doc_id, &sel, true));
+    let res = query_selector_in_root(scope, doc_id, &sel, true);
     match res {
         Some(Ok(ids)) => match ids.first().and_then(|&id| wrap_node(scope, id)) {
             Some(obj) => rv.set(obj.into()),
@@ -242,9 +242,7 @@ pub(crate) fn doc_query_selector_all<'s>(
     let Some(sel) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let res = with_dom(scope, |dom| {
-        query_selector_in_root(dom, doc_id, &sel, false)
-    });
+    let res = query_selector_in_root(scope, doc_id, &sel, false);
     match res {
         Some(Ok(ids)) => {
             if let Some(nl) = make_doc_node_list(scope, &ids) {

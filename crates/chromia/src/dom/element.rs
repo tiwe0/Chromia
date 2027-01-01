@@ -127,11 +127,13 @@ pub enum ScopeMode {
 ///
 /// This is a lightweight handle: it borrows the `Dom` and holds a `NodeId`.
 /// Created on-the-fly for selector matching.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct DomElement<'a> {
     pub dom: &'a Dom,
     pub id: NodeId,
     scope_mode: ScopeMode,
+    /// Whether it is in an XML document, where the case of names matters.
+    in_xml: bool,
 }
 
 impl<'a> DomElement<'a> {
@@ -147,10 +149,21 @@ impl<'a> DomElement<'a> {
                 dom,
                 id,
                 scope_mode,
+                in_xml: false,
             })
         } else {
             None
         }
+    }
+
+    /// The same element of an XML document if `in_xml`, or of an HTML document.
+    pub(crate) fn in_xml(self, in_xml: bool) -> Self {
+        Self { in_xml, ..self }
+    }
+
+    /// Another element of the same tree.
+    fn relative(&self, id: NodeId) -> Self {
+        Self { id, ..*self }
     }
 
     pub fn node_id(&self) -> NodeId {
@@ -184,8 +197,14 @@ impl<'a> Element for DomElement<'a> {
 
     fn is_named(&self, name: &str) -> bool {
         let own = &self.element_data().name;
-        // Only the names of HTML are the same in any case.
-        own.local == name || (own.is_html() && own.local.eq_ignore_ascii_case(name))
+        if self.in_xml {
+            return own.local == name;
+        }
+        // HTML has small letters in all names. Those of other elements are in
+        // selectors as the parser wants them, such as `foreignobject`.
+        let is_never_meant =
+            || own.is_html() && own.local.contains(|c: char| c.is_ascii_uppercase());
+        own.local.eq_ignore_ascii_case(name) && !is_never_meant()
     }
 
     fn namespace(&self) -> Option<&str> {
@@ -215,11 +234,7 @@ impl<'a> Element for DomElement<'a> {
         loop {
             let parent = self.dom.get(parent_id)?;
             if parent.is_element() {
-                return Some(DomElement {
-                    dom: self.dom,
-                    id: parent_id,
-                    scope_mode: self.scope_mode,
-                });
+                return Some(self.relative(parent_id));
             }
             parent_id = parent.parent?;
         }
@@ -230,11 +245,7 @@ impl<'a> Element for DomElement<'a> {
         loop {
             let sib = self.dom.get(sib_id)?;
             if sib.is_element() {
-                return Some(DomElement {
-                    dom: self.dom,
-                    id: sib_id,
-                    scope_mode: self.scope_mode,
-                });
+                return Some(self.relative(sib_id));
             }
             sib_id = sib.prev_sibling?;
         }
@@ -245,11 +256,7 @@ impl<'a> Element for DomElement<'a> {
         loop {
             let sib = self.dom.get(sib_id)?;
             if sib.is_element() {
-                return Some(DomElement {
-                    dom: self.dom,
-                    id: sib_id,
-                    scope_mode: self.scope_mode,
-                });
+                return Some(self.relative(sib_id));
             }
             sib_id = sib.next_sibling?;
         }
@@ -260,11 +267,7 @@ impl<'a> Element for DomElement<'a> {
         loop {
             let child = self.dom.get(child_id)?;
             if child.is_element() {
-                return Some(DomElement {
-                    dom: self.dom,
-                    id: child_id,
-                    scope_mode: self.scope_mode,
-                });
+                return Some(self.relative(child_id));
             }
             child_id = child.next_sibling?;
         }
@@ -275,11 +278,7 @@ impl<'a> Element for DomElement<'a> {
         loop {
             let child = self.dom.get(child_id)?;
             if child.is_element() {
-                return Some(DomElement {
-                    dom: self.dom,
-                    id: child_id,
-                    scope_mode: self.scope_mode,
-                });
+                return Some(self.relative(child_id));
             }
             child_id = child.prev_sibling?;
         }
@@ -311,9 +310,8 @@ impl<'a> Element for DomElement<'a> {
 
     fn with_self_as_scope(&self) -> Self {
         Self {
-            dom: self.dom,
-            id: self.id,
             scope_mode: ScopeMode::Element(self.id),
+            ..*self
         }
     }
 

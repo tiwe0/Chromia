@@ -58,6 +58,7 @@ impl QualName {
         }
     }
 
+    /// The name of an element in the namespace `ns`, which is empty for none.
     pub fn with_ns(ns: impl Into<Name>, local: impl Into<Name>) -> Self {
         Self {
             ns: Some(ns.into()).filter(|ns| *ns != HTML_NS),
@@ -65,28 +66,29 @@ impl QualName {
         }
     }
 
-    /// The name that is written as `name`, maybe with a prefix.
-    pub fn with_prefix(ns: impl Into<Name>, name: &str) -> Self {
-        match name.split_once(':') {
-            Some((prefix, local)) => Self {
-                prefix: Some(prefix.into()),
-                ..Self::with_ns(ns, local)
-            },
-            None => Self::with_ns(ns, name),
+    /// The same name for an element instead of an attribute.
+    pub fn for_element(self) -> Self {
+        Self {
+            prefix: self.prefix,
+            ..Self::with_ns(self.ns.unwrap_or_else(|| "".into()), self.local)
         }
     }
 
-    /// The name that scripts write as `name` and put into the namespace `ns`.
-    /// `None` if the prefix belongs to another namespace.
+    /// The name that scripts write as `name` and put into the namespace `ns`,
+    /// for an attribute. `None` if the prefix belongs to another namespace.
     pub fn in_namespace(ns: Option<&str>, name: &str) -> Option<Self> {
-        let prefix = name.split_once(':').map(|(prefix, _)| prefix);
+        let (prefix, local) = match name.split_once(':') {
+            Some((prefix, local)) => (Some(prefix), local),
+            None => (None, name),
+        };
         let is_declaration = name == "xmlns" || prefix == Some("xmlns");
         let fits = (prefix.is_none() || ns.is_some())
             && (prefix != Some("xml") || ns == Some(XML_NS))
             && is_declaration == (ns == Some(XMLNS_NS));
-        fits.then(|| match ns {
-            Some(ns) => Self::with_prefix(ns, name),
-            None => Self::new(name),
+        fits.then(|| Self {
+            ns: ns.map(Name::from),
+            prefix: prefix.map(Name::from),
+            local: local.into(),
         })
     }
 
@@ -200,14 +202,9 @@ impl ElementData {
         }
     }
 
-    /// The attribute that scripts call `name`, with its prefix. They may write
-    /// it in capitals if the element is one of HTML.
+    /// The attribute that is called `name`, with its prefix.
     pub fn attribute_written(&self, name: &str) -> Option<&Attribute> {
-        let name = match self.name.is_html() && name.bytes().any(|b| b.is_ascii_uppercase()) {
-            true => Cow::Owned(name.to_ascii_lowercase()),
-            false => Cow::Borrowed(name),
-        };
-        self.attrs.iter().find(|attr| attr.name.is_written(&name))
+        self.attrs.iter().find(|attr| attr.name.is_written(name))
     }
 
     /// Value of the attribute `name`, which has no namespace.

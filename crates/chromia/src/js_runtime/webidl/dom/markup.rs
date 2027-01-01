@@ -322,10 +322,11 @@ pub(super) fn el_insert_adjacent_html<'s>(
         throw_dom_exception(scope, &message, "NoModificationAllowedError");
         return;
     };
-    let is_context = |node: &Node| node.is_element() && !is_root_element(node);
+    let language = Language::of(scope, id);
+    let is_context = |node: &Node| node.is_element() && (language.is_xml || !is_root_element(node));
     let change = Change {
         context: Some(place.parent).filter(|&id| is_a(scope, id, is_context)),
-        language: Language::of(scope, id),
+        language,
         place,
         old: &[],
         caller,
@@ -466,6 +467,18 @@ pub(super) fn get_html<'s>(
 // `Range.createContextualFragment()`
 // ---------------------------------------------------------------------------
 
+/// The root element of the document of `id` if that is an SVG image, where it
+/// takes the place of the `<body>`.
+fn svg_root(scope: &v8::PinScope, id: u32) -> Option<u32> {
+    let document = node_document_id(scope, id)?;
+    let is_image = xml_content_type(scope, document) == Some("image/svg+xml");
+    let root = with_dom(scope, |dom| {
+        let children = dom.child_elements(NodeId::from_raw(document));
+        children.first().map(|root| root.to_raw())
+    });
+    root.flatten().filter(|_| is_image)
+}
+
 /// A fragment with the nodes of `markup` for the place of `start`, the node
 /// that a range starts in. Its scripts run as soon as they are in a page.
 pub(crate) fn contextual_fragment<'s>(
@@ -482,7 +495,7 @@ pub(crate) fn contextual_fragment<'s>(
         let is_context = element.is_element() && !is_root_element(element);
         is_context.then(|| element.id.to_raw())
     });
-    let context = context.flatten();
+    let context = context.flatten().or_else(|| svg_root(scope, start));
     let language = Language::of(scope, start);
     let allowed = Allowed {
         new_scripts: true,

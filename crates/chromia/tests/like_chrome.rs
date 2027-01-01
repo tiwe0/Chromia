@@ -117,6 +117,7 @@ like_chrome! {
         "doctype with entities", // entities of the document itself
         "doc properties",        // the address and the encoding
     ];
+    xml_documents on PAGE, different: [];
     placement on PAGE, different: [
         // Methods of `Range` report the errors of those that they call.
         "insertNode document",

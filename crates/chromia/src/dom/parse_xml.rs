@@ -31,18 +31,25 @@ impl Dom {
     }
 
     /// Parse `source` as the content of the element `context` of an XML
-    /// document. Returns the new nodes, which have no parent yet, or `None` if
-    /// they are not well-formed.
+    /// document, or of a `<body>` without one. Returns the new nodes, which
+    /// have no parent yet, or `None` if they are not well-formed.
     pub(crate) fn parse_xml_fragment(
         &mut self,
         context: Option<NodeId>,
         source: &str,
     ) -> Option<Vec<NodeId>> {
+        let element = context.and_then(|id| self.get(id)?.as_element());
+        if element.is_some_and(|el| matches!(el.name.local.as_str(), "script" | "style")) {
+            // Chrome takes it as it is, so that nothing has to be escaped.
+            let text = Some(source).filter(|text| !text.is_empty());
+            let text = text.map(|text| self.create_text(text.to_string()));
+            return Some(text.into_iter().collect());
+        }
         let source = with_plain_newlines(source);
-        let prefixes = self.prefixes_in_scope(context);
+        let namespaces = self.namespaces_in_scope(context);
         let root = self.create_document_fragment();
         let mut parser = Parser::new(self, root, &source);
-        parser.prefixes = prefixes;
+        parser.namespaces = namespaces;
         let is_right =
             parser.content().is_ok() && parser.rest().is_empty() && parser.open.len() == 1; // only `root`
         let nodes = self.children(root);
@@ -53,9 +60,13 @@ impl Dom {
         is_right.then_some(nodes)
     }
 
-    /// The namespaces that prefixes stand for inside the element `id`.
-    fn prefixes_in_scope(&self, id: Option<NodeId>) -> Prefixes {
-        let mut prefixes = Prefixes::new();
+    /// The namespaces that prefixes stand for inside the element `id`, or in a
+    /// `<body>` without one.
+    fn namespaces_in_scope(&self, id: Option<NodeId>) -> Namespaces {
+        let mut namespaces = Namespaces::default();
+        if id.is_none() {
+            namespaces.declare("", HTML_NS);
+        }
         let mut above = id;
         while let Some(node) = above.and_then(|id| self.get(id)) {
             if let Some(el) = node.as_element() {
@@ -67,13 +78,14 @@ impl Dom {
                     None => Some(("", attr.value.as_str())),
                 });
                 for (prefix, ns) in declared.chain([(prefix, own)]) {
-                    let prefix = prefix.to_string();
-                    prefixes.entry(prefix).or_insert_with(|| ns.to_string());
+                    if namespaces.of(prefix).is_none() {
+                        namespaces.declare(prefix, ns);
+                    }
                 }
             }
             above = node.parent;
         }
-        prefixes
+        namespaces
     }
 
     /// Put a description of the error where Chrome does: first into the root
@@ -120,8 +132,37 @@ impl Dom {
     }
 }
 
-/// Namespaces by prefix. The empty prefix stands for elements without one.
-type Prefixes = HashMap<String, String>;
+/// The namespaces that prefixes stand for. The empty prefix stands for elements
+/// without one.
+#[derive(Default)]
+struct Namespaces {
+    /// What each prefix means, and before that, what it means further outside.
+    by_prefix: HashMap<Name, Vec<Name>>,
+    /// The prefixes in the order of their declarations.
+    declared: Vec<Name>,
+}
+
+impl Namespaces {
+    fn of(&self, prefix: &str) -> Option<&Name> {
+        self.by_prefix.get(&Name::from(prefix))?.last()
+    }
+
+    fn declare(&mut self, prefix: &str, ns: &str) {
+        let prefix = Name::from(prefix);
+        let meanings = self.by_prefix.entry(prefix.clone()).or_default();
+        meanings.push(ns.into());
+        self.declared.push(prefix);
+    }
+
+    /// Forget all declarations but the first `count`.
+    fn keep(&mut self, count: usize) {
+        for prefix in self.declared.drain(count..) {
+            if let Some(meanings) = self.by_prefix.get_mut(&prefix) {
+                meanings.pop();
+            }
+        }
+    }
+}
 
 struct XmlError {
     at: usize,
@@ -135,9 +176,9 @@ struct Parser<'a> {
     source: &'a str,
     at: usize,
     /// The root and the elements that are open in it, with their names in the
-    /// source and what the prefixes meant outside, if they declare some.
-    open: Vec<(NodeId, &'a str, Option<Prefixes>)>,
-    prefixes: Prefixes,
+    /// source and the number of namespaces that are declared outside of them.
+    open: Vec<(NodeId, &'a str, usize)>,
+    namespaces: Namespaces,
     /// An error in the use of namespaces does not stop the parser.
     first_error: Option<XmlError>,
     /// Entities that the document type defines are those of HTML.
@@ -150,8 +191,8 @@ impl<'a> Parser<'a> {
             dom,
             source,
             at: 0,
-            open: vec![(root, "", None)],
-            prefixes: Prefixes::new(),
+            open: vec![(root, "", 0)],
+            namespaces: Namespaces::default(),
             first_error: None,
             is_xhtml: false,
         }
@@ -475,9 +516,7 @@ impl<'a> Parser<'a> {
                 "Opening and ending tag mismatch: {opened} line {line} and {name}"
             ));
         }
-        if let Some(outer) = outer {
-            self.prefixes = outer;
-        }
+        self.namespaces.keep(outer);
         Ok(())
     }
 
@@ -491,7 +530,8 @@ impl<'a> Parser<'a> {
             return self.error("Excessive node nesting.");
         }
         let attrs = self.attributes()?;
-        let outer = self.declare(&attrs);
+        let outer = self.namespaces.declared.len();
+        self.declare(&attrs);
         let name = self.element_name(tag);
         let attrs = self.named_attributes(tag, attrs)?;
         let has_end_tag = !self.take("/");
@@ -509,8 +549,8 @@ impl<'a> Parser<'a> {
         if has_end_tag {
             let place = self.place_for_children(node);
             self.open.push((place, tag, outer));
-        } else if let Some(outer) = outer {
-            self.prefixes = outer;
+        } else {
+            self.namespaces.keep(outer);
         }
         Ok(())
     }
@@ -572,9 +612,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Take over the namespaces that the attributes of an element declare.
-    /// Returns what the prefixes meant before, if that changes.
-    fn declare(&mut self, attrs: &[(&'a str, String)]) -> Option<Prefixes> {
-        let mut outer = None;
+    fn declare(&mut self, attrs: &[(&'a str, String)]) {
         for (name, ns) in attrs {
             let prefix = match name.strip_prefix("xmlns") {
                 Some("") => "",
@@ -589,10 +627,8 @@ impl<'a> Parser<'a> {
                 self.note_error(format!("{name}: Empty XML namespace is not allowed"));
                 continue;
             }
-            outer.get_or_insert_with(|| self.prefixes.clone());
-            self.prefixes.insert(prefix.to_string(), ns.clone());
+            self.namespaces.declare(prefix, ns);
         }
-        outer
     }
 
     /// The prefix and the rest of a name, if it is one that namespaces allow.
@@ -615,7 +651,7 @@ impl<'a> Parser<'a> {
         match prefix {
             "xml" => Some(XML_NS),
             "xmlns" => Some(XMLNS_NS),
-            _ => self.prefixes.get(prefix).map(String::as_str),
+            _ => self.namespaces.of(prefix).map(Name::as_str),
         }
     }
 
@@ -662,8 +698,9 @@ impl<'a> Parser<'a> {
                 ));
             };
             let name = QualName {
+                ns: Some(ns.into()),
                 prefix: Some(prefix.into()),
-                ..QualName::with_ns(ns, local)
+                local: local.into(),
             };
             if prefix == "xmlns" {
                 if local != "xmlns" && !value.is_empty() {

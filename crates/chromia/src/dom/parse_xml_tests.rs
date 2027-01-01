@@ -147,6 +147,39 @@ fn a_fragment_sees_the_prefixes_around_it() {
 }
 
 #[test]
+fn a_prefix_gets_its_outer_meaning_back() {
+    let dom = parse(
+        "<p:a xmlns:p=\"urn:1\"><p:b xmlns:p=\"urn:2\"><p:c xmlns:p=\"urn:3\"/><p:d/></p:b><p:e/></p:a>",
+    );
+    for (tag, ns) in [("a", 1), ("b", 2), ("c", 3), ("d", 2), ("e", 1)] {
+        let id = dom.get_elements_by_tag_name(NodeId::DOCUMENT, tag)[0];
+        let element = dom.get(id).and_then(|n| n.as_element());
+        let ns = format!("urn:{ns}");
+        assert_eq!(
+            element.expect("an element").name.ns.as_deref(),
+            Some(&*ns),
+            "{tag}"
+        );
+    }
+}
+
+/// With a copy of all namespaces for each of them, this took 1.5 GB.
+#[test]
+fn every_element_can_declare_a_namespace() {
+    let n = MAX_DEPTH - 1;
+    let start: String = (0..n)
+        .map(|i| format!("<p{i}:a xmlns:p{i}=\"urn:{i}\">"))
+        .collect();
+    let end: String = (0..n).rev().map(|i| format!("</p{i}:a>")).collect();
+    let started = std::time::Instant::now();
+    let dom = parse(&format!("{start}<p0:b/>{end}"));
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    let inner = dom.get_elements_by_tag_name(NodeId::DOCUMENT, "b")[0];
+    let element = dom.get(inner).and_then(|n| n.as_element());
+    assert!(element.expect("an element").name.is(Some("urn:0"), "b"));
+}
+
+#[test]
 fn deep_documents_do_not_overflow_the_stack() {
     let deep = |n: usize| format!("{}{}", "<a>".repeat(n), "</a>".repeat(n));
     assert_eq!(error(&deep(MAX_DEPTH)), "");

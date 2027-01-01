@@ -1,12 +1,13 @@
+use crate::dom::hosts::Templates;
 use crate::dom::node::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// Arena-allocated DOM tree. All nodes live in a flat Vec, referenced by NodeId.
 pub struct Dom {
     nodes: Vec<Option<Node>>,
     free_list: Vec<NodeId>,
-    /// Fragments with the content of `<template>` elements.
-    pub(super) template_contents: HashMap<NodeId, NodeId>,
+    /// Which fragments are the content of `<template>` elements.
+    pub(super) templates: Templates,
     /// Grows with every change.
     pub(super) version: u64,
 }
@@ -18,7 +19,7 @@ impl Dom {
         Self {
             nodes: vec![Some(doc_node)],
             free_list: Vec::new(),
-            template_contents: HashMap::new(),
+            templates: Templates::default(),
             version: 0,
         }
     }
@@ -247,7 +248,7 @@ impl Dom {
         self.detach(id);
         let slot = self.nodes.get_mut(id.index());
         if slot.and_then(Option::take).is_some() {
-            self.template_contents.remove(&id);
+            self.templates.forget(id);
             self.free_list.push(id);
         }
     }

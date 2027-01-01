@@ -1,8 +1,37 @@
 //! Trees that hang on an element of another tree: the shadow tree of a host and
 //! the content of a `<template>`.
 
+use std::collections::HashMap;
+
 use super::arena::Dom;
 use super::node::{ElementData, Node, NodeData, NodeId};
+
+/// Which fragment is the content of which `<template>`.
+#[derive(Default)]
+pub(super) struct Templates {
+    contents: HashMap<NodeId, NodeId>,
+    /// The same the other way round.
+    templates: HashMap<NodeId, NodeId>,
+}
+
+impl Templates {
+    fn set(&mut self, template: NodeId, content: NodeId) {
+        if let Some(old) = self.contents.insert(template, content) {
+            self.templates.remove(&old);
+        }
+        self.templates.insert(content, template);
+    }
+
+    /// Forget the node `id`, a `<template>` or the content of one.
+    pub(super) fn forget(&mut self, id: NodeId) {
+        if let Some(content) = self.contents.remove(&id) {
+            self.templates.remove(&content);
+        }
+        if let Some(template) = self.templates.remove(&id) {
+            self.contents.remove(&template);
+        }
+    }
+}
 
 /// Whether a tag can be that of a custom element
 /// (<https://html.spec.whatwg.org/#valid-custom-element-name>).
@@ -97,32 +126,29 @@ impl Dom {
     /// The fragment with the content of a `<template>`. One that a script made
     /// has none until something asks for it.
     pub fn template_content(&self, template: NodeId) -> Option<NodeId> {
-        self.template_contents.get(&template).copied()
+        self.templates.contents.get(&template).copied()
     }
 
     /// Make `fragment` the content of a `<template>`.
     pub fn set_template_content(&mut self, template: NodeId, fragment: NodeId) {
         self.version += 1;
-        self.template_contents.insert(template, fragment);
+        self.templates.set(template, fragment);
     }
 
     /// The `<template>` whose content is the fragment `id`.
     pub(crate) fn template_of(&self, id: NodeId) -> Option<NodeId> {
         if !matches!(self.get(id)?.data, NodeData::DocumentFragment) {
-            return None;
+            return None; // such as a shadow root that was declared by one
         }
-        let mut contents = self.template_contents.iter();
-        contents
-            .find(|(_, content)| **content == id)
-            .map(|(t, _)| *t)
+        self.templates.templates.get(&id).copied()
     }
 
     /// The first child of `node` in its markup. That of a `<template>` is in
-    /// its content.
+    /// its content, even if scripts put other children into the element.
     pub(super) fn first_child_in_markup(&self, node: &Node) -> Option<NodeId> {
-        match self.template_content(node.id) {
-            Some(fragment) => self.get(fragment)?.first_child,
-            None => node.first_child,
+        match node.as_element().is_some_and(ElementData::is_template) {
+            true => self.get(self.template_content(node.id)?)?.first_child,
+            false => node.first_child,
         }
     }
 
@@ -136,7 +162,7 @@ impl Dom {
         let holds_something = |node: &Node| {
             node.first_child.is_some()
                 || node.as_element().is_some_and(|el| el.shadow_root.is_some())
-                || self.template_contents.contains_key(&outer)
+                || self.template_content(outer).is_some()
         };
         if !self.get(outer).is_some_and(holds_something) {
             return false; // such as every new node
@@ -195,5 +221,26 @@ mod tests {
         assert_eq!(dom.children(outer), [template]);
         assert_eq!(dom.children(content), [inside]);
         assert!(dom.children(inside).is_empty());
+    }
+
+    #[test]
+    fn a_template_and_its_content_know_each_other() {
+        let mut dom = Dom::new();
+        let template = element(&mut dom, NodeId::DOCUMENT, "template");
+        let [old, new, other] = [0; 3].map(|_| dom.create_document_fragment());
+        dom.set_template_content(template, old);
+        dom.set_template_content(template, new);
+        assert_eq!(dom.template_content(template), Some(new));
+        assert_eq!(dom.template_of(new), Some(template));
+        assert_eq!(dom.template_of(old), None);
+        assert_eq!(dom.template_of(other), None);
+
+        dom.remove(template);
+        assert_eq!(dom.template_of(new), None);
+        let template = element(&mut dom, NodeId::DOCUMENT, "template");
+        assert_eq!(dom.template_content(template), None);
+        dom.set_template_content(template, other);
+        dom.remove(other);
+        assert_eq!(dom.template_content(template), None);
     }
 }
