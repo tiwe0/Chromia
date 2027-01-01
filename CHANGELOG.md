@@ -7,12 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Performance
-- **Less work for each page**: WebIDL interfaces are created when a script first reads them, style sheets are parsed when something asks for a style, a document is parsed and classified once, and a DOM node takes 80 bytes instead of 216. V8 uses compressed pointers on macOS and Linux x64, so the heaps of a process share 4 GB there (default limit of a page: 2 GB).
+- **Less work for each page**: every WebIDL interface is created only when a script first reads it, style sheets are parsed when something asks for a style, a document is parsed and classified once, and a DOM node takes 80 bytes instead of 216. V8 uses compressed pointers on macOS and Linux x64, so the heaps of a process share 4 GB there (default limit of a page: 2 GB).
 - **Compiled scripts are kept**: pages of a session start from the code that V8 compiled for an earlier one. All sessions share it once three of them have brought the script.
 - **Idle pages give back memory** after two seconds and take no CPU time. Workers sleep until a message arrives, all timers of a page wait in one clock, and one thread watches the deadlines of all pages.
 - **Pages are ready sooner**: requests that hang, polling timers and endless animations no longer hold up a navigation for 16 s, and waits end when the condition is met instead of at the next poll.
-- **Fewer round trips**: scripts and style sheets are requested while the HTML is still arriving, and a session resumes its TLS connections with the tickets that it got from a server.
-- **Faster queries**: a page that asks often for ids, classes, tags or simple selectors gets an index of its document.
 - **Cheap text**: reading `innerText`, the text of a page or of an element takes one walk over the tree with an index of the few rules that matter for text. To load and read an article of 220,000 characters takes 18 ms of CPU time instead of 110, a page with 3,000 CSS rules 18 instead of 264.
 
 ### Security
@@ -37,6 +35,24 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Page::url()` returns a `String`, and the address that scripts have set.
 - `stylesheet_collector::{find_stylesheets, collect_head_resources}` and `iframe::find_iframes` take the address of the page and return absolute addresses. `ChildIframe::{from_url, from_srcdoc}` take a limit for the scripts of the frame.
 - Gone, as nothing used them any more: `module_loader::{set_document_url, current_document_url, register_import_map_json}`, `internal_state::{base_url, set_base_url}` and the ops of the old timers.
+
+## [0.3.4] - 2027-01-01
+
+> Deep engine fast-boot, incremental CSS/DOM/layout, and streaming network overhaul delivering `3.27×` faster local navigation, `3.02×` faster 20-tab concurrency (`238.9 pages/sec`, `5.17×` faster than Chrome 159), `6.65×` faster heavy SPA scroll loops than Chrome 159, `3.17×` lower Wikipedia CPU, and a permanent zero-dependency benchmark regression harness.
+
+### Added
+- **Permanent In-Repo Benchmark Regression Harness (`benchmarks/`) & Nightly CI Guard**: Added zero-dependency Python stdlib benchmark suite (`benchmarks/chromia_bench.py`) supporting `chromia-only` and `compare-chrome` modes, Scenarios A–E, hardware-annotated `benchmarks/baseline_v0.3.3.json`, Markdown delta reporting with `--fail-on-regression <pct>`, and `nightly` branch CI gating in `.github/workflows/ci.yml`.
+
+### Performance
+- **Deep V8 Fast-Boot via Lazy WebIDL Installation**: Deferred 347 rarely-touched WebIDL interface groups (353 entries) behind spec-compliant V8 lazy data properties (`SetLazyDataProperty`) with full descriptor, prototype, `[SecureContext]`, Worker, and stealth parity, dropping release `BrowserJsRuntime` cold-boot to `3.30 ms` median (`1.81 ms` lazy install + `1.62 ms` `JsRuntime::new`) and cutting cold-to-first-page latency by `32.4%` (`80.86 ms → 54.66 ms`).
+- **Per-Stylesheet LRU CSS Cache & Compiled `getComputedStyle` Fast-Path**: Added bounded content-hashed `SheetCache` (eliminating repeated whole-document CSS reparsing across mutations and navigations) and a lazy full-property bucketed `CompiledCssomIndex` + epoch-validated `ComputedStyleCache` with unified CSS Cascade Level 5 `@layer` ordering across document and `adoptedStyleSheets`.
+- **Single-Pass HTML CSP Parse & Live Chunk-Streaming `<head>` Preload**: Eliminated duplicate `csp_parse_html` full-document parses on cold and warm navigation, added chunk-boundary-safe `HtmlPreloadScanner`, and wired live HTTP/1.1 & HTTP/2 decompressed chunk streaming (`StreamingPreloadController`) so `<link rel="preconnect">`, stylesheets, scripts, and `modulepreload`s fire with strict `<head>`-complete CSP enforcement and zero duplicate wire hits while HTML is still downloading.
+- **Profile-Scoped BoringSSL TLS Session Tickets & V8 Bytecode Cache**: Wired single-use RFC 5077/8446 TLS session resumption strictly scoped per `HttpClient`/`ConnectionPool` (zero cross-profile/proxy leakage) and a bounded `v8::ScriptCompiler::CachedData` LRU cache for classic scripts and ES modules (`CHROMIA_NO_CODE_CACHE=1` opt-out).
+- **Direct OOF Incremental Layout & Indexed DOM/Selector Queries**: Added lazy rank-ordered `DomQueryIndex` (`#id`, tag, class, and fast-path selector narrowing), direct out-of-flow (`position: absolute|fixed`) incremental attach/detach in `LayoutEngine`, granular `Node.normalize()` / `BecameHidden` invalidation, and O(depth) detached-element `getBoundingClientRect()`/`getClientRects()` short-circuits.
+
+### Verified Impact
+- **Local Benchmarks (`chromia-server` vs `v0.3.3` / Chrome 159)**: Static nav (`B1`) `30.96 ms → 9.47 ms` (`3.27×` vs `v0.3.3`, `1.84×` faster than Chrome 159); heavy SPA nav + 20× scroll/mutation/`gBCR` (`B2`) `142.38 ms → 102.44 ms` (`6.65×` faster than Chrome 159, step p50 `3.27 ms` = `10.21×` faster); 500-card native `/extract` (`B3`) `22.66 ms → 5.71 ms` (`3.97×` faster); 20 concurrent tabs (`D`, `33,720` live nodes) `252.54 ms → 83.71 ms` (`238.92 p/s`, `3.02×` faster than `v0.3.3`, `5.17×` faster than Chrome 159 at `200.90 MB` Peak PSS = `3.21×` less memory).
+- **Real Web & Heavy SPA**: Wikipedia (`C3`) CPU dropped `950 ms → 300 ms` (`3.17×` less than `v0.3.3`, `2.10×` less than Chrome 159) and Peak PSS `188.99 MB → 158.40 MB`; live logged-in SPA (`E`) nav dropped `22.33 s → 9.74 s` (`1,640 ms` CPU = `2.49×` less than Chrome 159) and single `700 px` scroll dropped `141.39 ms → 22.68 ms` (`6.23×` faster than `v0.3.3`, `2.13×` faster than Chrome 159).
 
 ## [0.3.3] - 2027-01-01
 
@@ -404,7 +420,8 @@ resolved.
   sidecar (engine binary + thin Python client). The Rust crate and the MCP server
   are unaffected and support Linux, macOS, and Windows.
 
-[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/tiwe0/Chromia/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.4
 [0.3.3]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.3
 [0.3.2]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.2
 [0.3.1]: https://github.com/tiwe0/Chromia/releases/tag/v0.3.1

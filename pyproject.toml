@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "chromia"
-version = "0.3.3"
+version = "0.3.4"
 description = "Chromia — stealth headless browser engine in Rust (Python bindings) — real HTML/CSS/DOM/JS, own BoringSSL TLS, native fingerprint, no Chromium"
 readme = "python/README.md"
 requires-python = ">=3.8"

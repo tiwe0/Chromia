@@ -215,6 +215,13 @@ def build_fixtures() -> Dict[str, bytes]:
     }
 
 
+class _HighBacklogThreadingHTTPServer(http.server.ThreadingHTTPServer):
+    """Avoid Linux 1 s TCP SYN retransmit when 20+ concurrent tabs burst onto localhost."""
+
+    request_queue_size = 128
+    allow_reuse_address = True
+
+
 class BenchHttpServer:
     """Thread-per-request local HTTP fixture server bound to 127.0.0.1:0."""
 
@@ -244,7 +251,7 @@ class BenchHttpServer:
             def log_message(self, *args: Any) -> None:
                 pass
 
-        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.srv = _HighBacklogThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = int(self.srv.server_address[1])
         self.base = f"http://127.0.0.1:{self.port}"
         self._thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
