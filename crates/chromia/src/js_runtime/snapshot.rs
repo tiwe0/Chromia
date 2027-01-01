@@ -64,8 +64,7 @@ pub(crate) fn startup_snapshot() -> Option<&'static [u8]> {
 /// pools pay the snapshot build cost once instead of every spawn.
 pub fn get_snapshot() -> &'static [u8] {
     RUNTIME_SNAPSHOT.get_or_init(|| {
-        let (heap_initial, heap_max) = crate::js_runtime::heap::limits();
-        let cached = snapshot_cache::path(&extensions(), (heap_initial, heap_max));
+        let cached = snapshot_cache::path(&extensions());
         if let Some(path) = &cached
             && let Some(snapshot) = snapshot_cache::load(path)
         {
@@ -87,11 +86,6 @@ pub fn get_snapshot() -> &'static [u8] {
 
         let runtime = JsRuntimeForSnapshot::new(RuntimeOptions {
             extensions: extensions(),
-            // Match runtime.rs's resolved heap limits so the snapshot
-            // deserializes into an identically-configured V8 heap.
-            create_params: Some(
-                deno_core::v8::CreateParams::default().heap_limits(heap_initial, heap_max),
-            ),
             ..Default::default()
         });
 

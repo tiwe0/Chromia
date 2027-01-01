@@ -21,12 +21,12 @@ const CHECKSUM_LEN: usize = size_of::<u64>();
 ///
 /// `CHROMIA_SNAPSHOT_CACHE` names another directory than the default one, and
 /// `CHROMIA_NO_SNAPSHOT_CACHE` switches the cache off.
-pub(super) fn path(extensions: &[Extension], heap_limits: (usize, usize)) -> Option<PathBuf> {
+pub(super) fn path(extensions: &[Extension]) -> Option<PathBuf> {
     if std::env::var_os("CHROMIA_NO_SNAPSHOT_CACHE").is_some() {
         return None;
     }
     let exe = std::env::current_exe().and_then(fs::metadata).ok()?;
-    let build = build_id(&exe, extensions, heap_limits);
+    let build = build_id(&exe, extensions);
     let dir = match std::env::var_os("CHROMIA_SNAPSHOT_CACHE") {
         Some(dir) => PathBuf::from(dir),
         None => private_directory(&std::env::temp_dir())?,
@@ -40,9 +40,9 @@ pub(super) fn path(extensions: &[Extension], heap_limits: (usize, usize)) -> Opt
 /// check that it is the table of this program. The executable does not tell:
 /// for the Python and Node packages it is the interpreter, which stays the same
 /// when the package is updated.
-fn build_id(exe: &Metadata, extensions: &[Extension], heap_limits: (usize, usize)) -> u64 {
+fn build_id(exe: &Metadata, extensions: &[Extension]) -> u64 {
     let mut id = DefaultHasher::new();
-    (exe.len(), exe.modified().ok(), heap_limits).hash(&mut id);
+    (exe.len(), exe.modified().ok()).hash(&mut id);
     (env!("CARGO_PKG_VERSION"), v8::V8::get_version()).hash(&mut id);
     std::env::consts::ARCH.hash(&mut id); // a Mac can run either
     for op in extensions.iter().flat_map(|extension| &*extension.ops) {
@@ -205,10 +205,8 @@ mod tests {
     fn another_set_of_ops_gets_another_file() {
         let exe = std::env::current_exe().and_then(fs::metadata).expect("exe");
         let all = crate::js_runtime::runtime::extensions();
-        let id = |extensions: &[Extension], heap| build_id(&exe, extensions, heap);
-        assert_eq!(id(&all, (1, 2)), id(&all, (1, 2)));
-        assert_ne!(id(&all, (1, 2)), id(&all[1..], (1, 2)));
-        assert_ne!(id(&all, (1, 2)), id(&all, (1, 3)));
+        assert_eq!(build_id(&exe, &all), build_id(&exe, &all));
+        assert_ne!(build_id(&exe, &all), build_id(&exe, &all[1..]));
     }
 
     #[cfg(unix)]

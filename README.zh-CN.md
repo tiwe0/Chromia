@@ -86,7 +86,7 @@ flowchart TB
 ## 核心工程能力
 
 ### 渲染管线、V8 运行时与零 JS 原生 WebIDL
-- **V8 158 与启动快照**：基于 `deno_core` 0.415（`v8` 158.1），默认开启启动快照（进程内 `OnceLock` + 跨进程原子磁盘缓存，按构建、V8 版本与堆限额自动失效；可通过 `CHROMIA_NO_SNAPSHOT=1` 或 `CHROMIA_NO_SNAPSHOT_CACHE=1` 关闭）。
+- **V8 158 与启动快照**：基于 `deno_core` 0.415（`v8` 158.1），默认开启启动快照（进程内 `OnceLock` + 跨进程原子磁盘缓存，按构建与 V8 版本自动失效；可通过 `CHROMIA_NO_SNAPSHOT=1` 或 `CHROMIA_NO_SNAPSHOT_CACHE=1` 关闭）。
 - **零 JS 原生 WebIDL**：全部浏览器 Web API（`DOM`、`CSSOM`、`Events`、`Fetch`、`Streams`、`WebCrypto`、`Canvas 2D`、`WebGL`、`WebGPU`、`AudioContext`、`IndexedDB`、`Storage`、`CacheStorage`、`Workers`、`Observers`、`Range/Selection`、`Intl`）均直接在 Rust/V8 层注册，**`crates/chromia/src` 下不存在任何 `.js` 文件**。
 - **零全局污染内部状态**：页面诊断日志、待执行导航、脚本异常历史、`document.cookie` 写入记录与 CSP 违规事件均存储于 `OpState` 中的纯 Rust `InternalPageState`（`globalThis`/`window` 上无任何非标准属性残留）。
 - **受预算保护的布局树**：自研 CSS 词法/选择器/值/级联模块配合基于 `taffy` 0.12 的 `BudgetedLayoutTree`——为每个节点提供 64 项关联测量缓存以消除深层嵌套 Flex 的指数级回溯，并强制执行 `120,000` 次缓存未命中步数、`120 ms` 时长与 `96` 层递归深度硬上限。

@@ -511,7 +511,7 @@ impl Page {
         let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
-        let runtime = BrowserJsRuntime::with_options(
+        let runtime = BrowserJsRuntime::try_with_options(
             dom,
             BrowserRuntimeOptions {
                 stealth_profile: Some(profile.clone()),
@@ -519,7 +519,7 @@ impl Page {
                 is_secure_context: is_secure_url(url),
                 ..Default::default()
             },
-        );
+        )?;
         let mut event_loop = BrowserEventLoop::new(runtime);
 
         crate::page_spa::begin_first_document(&mut event_loop, url);
@@ -633,7 +633,7 @@ impl Page {
         let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
-        let runtime = BrowserJsRuntime::with_options(
+        let runtime = BrowserJsRuntime::try_with_options(
             dom,
             BrowserRuntimeOptions {
                 stealth_profile: profile.clone(),
@@ -641,7 +641,7 @@ impl Page {
                 is_secure_context: is_secure_url(url),
                 ..Default::default()
             },
-        );
+        )?;
         let mut event_loop = BrowserEventLoop::new(runtime);
 
         crate::page_spa::begin_first_document(&mut event_loop, url);
@@ -3375,7 +3375,7 @@ impl Page {
                 let ss_b: usize = stylesheets.iter().map(String::len).sum();
                 format!("init_css={} ({}KB)", stylesheets.len(), ss_b / 1024)
             });
-            let runtime = BrowserJsRuntime::with_options(
+            let runtime = BrowserJsRuntime::try_with_options(
                 dom,
                 crate::tab_context::PageRuntimeBuild {
                     url,

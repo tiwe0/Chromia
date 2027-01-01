@@ -106,6 +106,12 @@ tracing = "0.1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Compressed pointers almost halve the heap of a page. These are the targets for
+# which the `v8` crate has such a library; keep them equal to those of
+# `HAS_COMPRESSED_POINTERS` in `js_runtime/heap.rs`.
+[target.'cfg(any(target_os = "macos", all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))'.dependencies]
+deno_core = { version = "0.415", features = ["v8_enable_pointer_compression"] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
 serde_json = "1"

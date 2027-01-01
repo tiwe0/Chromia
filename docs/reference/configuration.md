@@ -60,12 +60,18 @@ or for benchmark fairness.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `CHROMIA_HEAP_MAX_MB` | `4096` (4 GB) | Limit of the V8 heap of a page, in MiB. The right value is a property of your deployment, not of the engine: a 512 MB container and a 64 GB host want very different numbers. |
-| `CHROMIA_HEAP_INITIAL_MB` | `1024` (1 GB) | Size of a heap before its first full garbage collection, in MiB. With a low value, V8 collects garbage again and again while a script that allocates hundreds of megabytes is running. |
+| `CHROMIA_HEAP_MAX_MB` | `2048` (2 GB) | Limit of the V8 heap of a page, in MiB. The right value is a property of your deployment, not of the engine: a 512 MB container and a 64 GB host want very different numbers. |
+| `CHROMIA_HEAP_INITIAL_MB` | `512` | Size of a heap before its first full garbage collection, in MiB. With a low value, V8 collects garbage again and again while a script that allocates hundreds of megabytes is running. |
 
 When a page reaches its limit, its scripts are stopped for good and the call
 returns an error. All other pages of the process go on. The server and the MCP
 host then close the page; navigate to go on in the same tab.
+
+On macOS and on Linux x64 with glibc, V8 uses compressed pointers. Heaps are
+almost half as large, and those of all pages and workers of a process share 4 GB.
+While less than 1.5 GB of them are free, no new page is opened. Start another
+process to open more. Elsewhere there is no such limit, and the defaults are
+twice as high.
 
 Unparseable or zero values are ignored with a warning and the default is used —
 a typo should not take down a scrape. An initial larger than the ceiling is

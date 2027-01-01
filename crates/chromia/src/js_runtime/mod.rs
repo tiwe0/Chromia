@@ -116,6 +116,16 @@ impl BrowserJsRuntime {
         }
     }
 
+    /// Like [`Self::with_options`], but refuses if the other pages have left no
+    /// room in this process for the memory of one more.
+    pub(crate) fn try_with_options(
+        dom: Dom,
+        options: BrowserRuntimeOptions,
+    ) -> Result<Self, deno_core::error::AnyError> {
+        heap::check_room()?;
+        Ok(Self::with_options(dom, options))
+    }
+
     pub(crate) fn flush_cpu_profile(&mut self, stage: &str, keep_running: bool) {
         if let Some(mut prof) = self.cpu_profiler.take() {
             let _enter = IsolateEnterGuard::enter(self.inner.v8_isolate());

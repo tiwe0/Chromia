@@ -306,7 +306,7 @@ impl Page {
             }
         };
 
-        let runtime = BrowserJsRuntime::with_options(
+        let runtime = BrowserJsRuntime::try_with_options(
             dom,
             BrowserRuntimeOptions {
                 base_url: url::Url::parse(url).ok(),

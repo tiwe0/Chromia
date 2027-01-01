@@ -31,13 +31,15 @@ Across the 126-site anti-bot corpus, Chromia's **median per-page RSS is ~79 MB**
 
 | Environment Variable | Default | Effect |
 |---|---:|---|
-| `CHROMIA_HEAP_MAX_MB` | `4096` | Limit of the heap of a page (`DEFAULT_HEAP_MAX_MB`). A page that reaches it is stopped alone, and the other pages go on. |
-| `CHROMIA_HEAP_INITIAL_MB` | `1024` | Size of a heap before its first full garbage collection (`DEFAULT_HEAP_INITIAL_MB`). |
+| `CHROMIA_HEAP_MAX_MB` | `2048` | Limit of the heap of a page (`DEFAULT_HEAP_MAX_MB`). A page that reaches it is stopped alone, and the other pages go on. |
+| `CHROMIA_HEAP_INITIAL_MB` | `512` | Size of a heap before its first full garbage collection (`DEFAULT_HEAP_INITIAL_MB`). |
+
+On macOS and on Linux x64 with glibc, V8 uses compressed pointers, and the heaps of a process share 4 GB. See [configuration](../reference/configuration.md#v8-heap-limits).
 
 ### V8 158 Startup Snapshots (`js_runtime/snapshot.rs`)
 
 - **Enabled by default** (`should_use_snapshot() == true`), restoring pre-initialized runtime state instead of re-bootstrapping from scratch.
-- Cached on disk keyed by executable size + mtime, Chromia and V8 versions, op table and `(heap_initial, heap_max)` (`CHROMIA_SNAPSHOT_CACHE`, disable disk cache via `CHROMIA_NO_SNAPSHOT_CACHE`, opt out of snapshots via `CHROMIA_NO_SNAPSHOT=1` or `CHROMIA_USE_SNAPSHOT=0`).
+- Cached on disk keyed by executable size + mtime, Chromia and V8 versions, and op table (`CHROMIA_SNAPSHOT_CACHE`, disable disk cache via `CHROMIA_NO_SNAPSHOT_CACHE`, opt out of snapshots via `CHROMIA_NO_SNAPSHOT=1` or `CHROMIA_USE_SNAPSHOT=0`).
 
 ---
 

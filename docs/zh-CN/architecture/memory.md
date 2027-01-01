@@ -31,13 +31,15 @@ Chromia 在单个 Rust 进程内以**数十 MB** 级别内存完成页面渲染�
 
 | 环境变量 | 默认值 | 说明 |
 |---|---:|---|
-| `CHROMIA_HEAP_MAX_MB` | `4096` | 单个页面的堆上限（`DEFAULT_HEAP_MAX_MB`）。达到上限的页面只停止它自己，其他页面不受影响。 |
-| `CHROMIA_HEAP_INITIAL_MB` | `1024` | 第一次完整垃圾回收之前的堆大小（`DEFAULT_HEAP_INITIAL_MB`）。 |
+| `CHROMIA_HEAP_MAX_MB` | `2048` | 单个页面的堆上限（`DEFAULT_HEAP_MAX_MB`）。达到上限的页面只停止它自己，其他页面不受影响。 |
+| `CHROMIA_HEAP_INITIAL_MB` | `512` | 第一次完整垃圾回收之前的堆大小（`DEFAULT_HEAP_INITIAL_MB`）。 |
+
+在 macOS 与 Linux x64（glibc）上，V8 使用指针压缩，同一进程的所有堆共享 4 GB，详见[配置参考](../reference/configuration.md#v8-堆内存限制)。
 
 ### V8 158 启动快照（`js_runtime/snapshot.rs`）
 
 - **默认开启**（`should_use_snapshot() == true`），直接从预初始化快照恢复运行时状态，大幅降低冷启动开销。
-- 磁盘缓存以当前可执行文件大小 + 修改时间、Chromia 与 V8 版本、op 表和 `(heap_initial, heap_max)` 为键自动失效（可用 `CHROMIA_SNAPSHOT_CACHE` 指定目录、`CHROMIA_NO_SNAPSHOT_CACHE` 关闭磁盘缓存，或用 `CHROMIA_NO_SNAPSHOT=1` / `CHROMIA_USE_SNAPSHOT=0` 关闭快照）。
+- 磁盘缓存以当前可执行文件大小 + 修改时间、Chromia 与 V8 版本和 op 表为键自动失效（可用 `CHROMIA_SNAPSHOT_CACHE` 指定目录、`CHROMIA_NO_SNAPSHOT_CACHE` 关闭磁盘缓存，或用 `CHROMIA_NO_SNAPSHOT=1` / `CHROMIA_USE_SNAPSHOT=0` 关闭快照）。
 
 ---
 

@@ -3,21 +3,47 @@
 //! When an isolate has used up its heap, V8 ends the whole process, and with it
 //! all other pages. So shortly before that the scripts of the page are stopped
 //! for good. Its document can still be read.
+//!
+//! Compressed pointers almost halve the heap of a page. In return, the heaps of
+//! all isolates of a process have to fit into 4 GB together, so pages are only
+//! created while there is room for them.
 
 use super::{BrowserJsRuntime, IsolateEnterGuard};
 use deno_core::error::AnyError;
 use deno_core::{JsRuntime, v8};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MIB: usize = 1 << 20;
+
+/// Whether V8 was built with compressed pointers. `Cargo.toml` asks for that on
+/// the same targets.
+const HAS_COMPRESSED_POINTERS: bool = cfg!(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    ),
+));
+
+/// What the heaps of all isolates can take together.
+const ROOM: usize = if HAS_COMPRESSED_POINTERS {
+    4096 * MIB
+} else {
+    usize::MAX
+};
 
 /// By how much a heap may grow beyond its limit until its scripts have stopped.
 /// The largest object of V8 has 1 GB, and there is no way to refuse one.
 const SPARE: usize = 1024 * MIB;
 
+/// No page is created when less than this is free.
+const MIN_FREE: usize = SPARE + 512 * MIB;
+
 /// Default limit of a V8 heap, in MiB. Overridable via `CHROMIA_HEAP_MAX_MB`.
-pub const DEFAULT_HEAP_MAX_MB: usize = 4096;
+pub const DEFAULT_HEAP_MAX_MB: usize = if HAS_COMPRESSED_POINTERS { 2048 } else { 4096 };
 
 /// Default size of a V8 heap before its first full garbage collection, in MiB.
 /// Overridable via `CHROMIA_HEAP_INITIAL_MB`.
@@ -25,7 +51,7 @@ pub const DEFAULT_HEAP_MAX_MB: usize = 4096;
 /// A heavy fingerprint probe allocates hundreds of megabytes in a single pass,
 /// and with a lower value V8 spends its time on collecting garbage again and
 /// again while the heap grows.
-pub const DEFAULT_HEAP_INITIAL_MB: usize = 1024;
+pub const DEFAULT_HEAP_INITIAL_MB: usize = if HAS_COMPRESSED_POINTERS { 512 } else { 1024 };
 
 /// The `(initial, max)` limits of a V8 heap in bytes, with the environment as
 /// `lookup` sees it.
@@ -69,10 +95,39 @@ pub(crate) fn limits() -> (usize, usize) {
     resolve_heap_limits_with_lookup(|key| std::env::var(key).ok())
 }
 
+/// The limits of an isolate that is created now, so that it alone cannot use up
+/// the room that the others have left.
+pub(crate) fn limits_now() -> v8::CreateParams {
+    let (initial, max) = limits();
+    let max = max.min(free_room().saturating_sub(SPARE).max(64 * MIB));
+    v8::CreateParams::default().heap_limits(initial.min(max), max)
+}
+
+/// What the heaps of all isolates of the process take.
+static IN_USE: AtomicUsize = AtomicUsize::new(0);
+
+fn free_room() -> usize {
+    ROOM.saturating_sub(IN_USE.load(Ordering::Relaxed))
+}
+
+/// Refuse a new page if the process has no room for its scripts.
+pub(crate) fn check_room() -> Result<(), AnyError> {
+    if free_room() >= MIN_FREE {
+        return Ok(());
+    }
+    Err(AnyError::msg(format!(
+        "no room for another page: the scripts of the open ones use {} of the {} MB of this process",
+        IN_USE.load(Ordering::Relaxed) / MIB,
+        ROOM / MIB,
+    )))
+}
+
 /// Watches the heap of an isolate.
 pub(crate) struct Heap {
     limit: usize,
     is_full: Rc<Cell<bool>>,
+    /// The part of [`IN_USE`] that is this heap.
+    counted: usize,
 }
 
 impl Heap {
@@ -87,10 +142,13 @@ impl Heap {
                 limit + SPARE
             }
         });
-        Self {
+        let mut heap = Self {
             limit: runtime.v8_isolate().get_heap_statistics().heap_size_limit(),
             is_full,
-        }
+            counted: 0,
+        };
+        heap.count(runtime.v8_isolate());
+        heap
     }
 
     /// The reason if the scripts were stopped for good.
@@ -101,6 +159,20 @@ impl Heap {
                 self.limit / MIB
             ))
         })
+    }
+
+    /// Take note of the present size.
+    pub(crate) fn count(&mut self, isolate: &mut v8::Isolate) {
+        let size = isolate.get_heap_statistics().total_heap_size();
+        IN_USE.fetch_add(size, Ordering::Relaxed);
+        IN_USE.fetch_sub(self.counted, Ordering::Relaxed);
+        self.counted = size;
+    }
+}
+
+impl Drop for Heap {
+    fn drop(&mut self) {
+        IN_USE.fetch_sub(self.counted, Ordering::Relaxed);
     }
 }
 
@@ -132,6 +204,11 @@ impl BrowserJsRuntime {
         self.heap.error()
     }
 
+    /// Take note of how much memory the scripts use now.
+    pub(crate) fn count_heap(&mut self) {
+        self.heap.count(self.inner.v8_isolate());
+    }
+
     /// V8's `used_heap_size` for this isolate, in bytes.
     ///
     /// Intended for monitoring warm reuse: pair with [`Self::collect_garbage`]
@@ -155,3 +232,7 @@ impl BrowserJsRuntime {
         self.inner.v8_isolate().low_memory_notification();
     }
 }
+
+#[cfg(test)]
+#[path = "heap_tests.rs"]
+mod tests;

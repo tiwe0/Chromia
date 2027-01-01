@@ -67,7 +67,7 @@ impl ChildIframe {
         let stylesheet_entries = crate::stylesheet_collector::find_stylesheets(&dom);
         let stylesheets = crate::stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
-        let runtime = BrowserJsRuntime::with_options(
+        let runtime = BrowserJsRuntime::try_with_options(
             dom,
             BrowserRuntimeOptions {
                 stealth_profile: Some(profile.clone()),
@@ -75,7 +75,7 @@ impl ChildIframe {
                 http_client: Some(client.clone()),
                 ..Default::default()
             },
-        );
+        )?;
         let mut event_loop = BrowserEventLoop::new(runtime);
 
         // Execute scripts in the child's own V8 context. W2.7 — Chrome
@@ -206,7 +206,7 @@ impl ChildIframe {
             options.stealth_profile = Some(profile.clone());
         }
 
-        let runtime = BrowserJsRuntime::with_options(dom, options);
+        let runtime = BrowserJsRuntime::try_with_options(dom, options)?;
         let mut event_loop = BrowserEventLoop::new(runtime);
 
         let _doc_url = DocUrlGuard::push(url);

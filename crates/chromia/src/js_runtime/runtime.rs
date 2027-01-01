@@ -262,9 +262,6 @@ pub fn create_runtime_with_signals(
         options.is_secure_context,
     );
 
-    let (heap_initial, heap_max) = heap::limits();
-    let create_params = v8::CreateParams::default().heap_limits(heap_initial, heap_max);
-
     // Must outlive the `JsRuntime::new` call below — deno_core captures the
     // current tokio handle during isolate registration. See
     // `ensure_tokio_context`.
@@ -273,7 +270,7 @@ pub fn create_runtime_with_signals(
     let mut runtime = JsRuntime::new(RuntimeOptions {
         extensions: extensions(),
         startup_snapshot: options.startup_snapshot.or_else(startup_snapshot),
-        create_params: Some(create_params),
+        create_params: Some(heap::limits_now()),
         // Enables postMessage transfer of SharedArrayBuffer between isolates.
         // The SAB *constructor* is always exposed by V8; we gate transfer
         // separately on `cross_origin_isolated`.
@@ -431,6 +428,7 @@ pub fn create_worker_runtime(
     let mut runtime = JsRuntime::new(RuntimeOptions {
         extensions: extensions(),
         startup_snapshot: startup_snapshot(),
+        create_params: Some(heap::limits_now()),
         ..Default::default()
     });
 

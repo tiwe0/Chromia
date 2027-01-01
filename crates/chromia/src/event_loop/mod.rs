@@ -461,6 +461,7 @@ impl BrowserEventLoop {
 
         self.runtime
             .with_scope(crate::js_runtime::script_cache::keep_new_code);
+        self.runtime.count_heap();
         outcome
     }
 
