@@ -155,15 +155,16 @@ pub(super) fn exchange(scope: &mut v8::PinScope, place: Place, old: &[u32], new:
         return;
     };
     let page = NodeId::DOCUMENT.to_raw();
-    if let Some(document) = document.filter(|&document| document != page) {
-        for &id in old {
-            set_subtree_owner_doc(scope, id, document);
-        }
-    }
+    // The document that they belong to, in which their tree need not be.
     let owner = match document {
         None if has_owner_docs(scope) => node_document_id(scope, place.parent),
         document => document,
     };
+    if let Some(owner) = owner.filter(|&owner| owner != page) {
+        for &id in old {
+            set_subtree_owner_doc(scope, id, owner);
+        }
+    }
     emit_child_list_mo(scope, place.parent, new, old, place.previous, place.next);
 
     with_reactions(scope, |scope| {
@@ -175,7 +176,7 @@ pub(super) fn exchange(scope: &mut v8::PinScope, place: Place, old: &[u32], new:
             if document == page {
                 enter_page(scope, &came, way);
             } else {
-                enter_other_document(scope, document, &came);
+                enter_other_document(scope, document, &came, way);
             }
         }
         if in_script {
@@ -215,7 +216,7 @@ fn enter_page(scope: &mut v8::PinScope, parts: &Parts, way: Way) {
     for &(part, id) in &parts.list {
         match (way, part) {
             (Way::Method, Part::CustomElement) => lifecycle::connected(scope, id, true),
-            (Way::Move, Part::CustomElement) => lifecycle::moved(scope, id),
+            (Way::Move, Part::CustomElement) => lifecycle::moved(scope, id, true),
             (Way::Parser, _) => start(scope, part, id, way),
             _ => {}
         }
@@ -239,11 +240,12 @@ fn start(scope: &mut v8::PinScope, part: Part, id: u32, way: Way) {
 }
 
 /// The document of a frame, or one without a window, where no script ever runs.
-fn enter_other_document(scope: &mut v8::PinScope, document: u32, parts: &Parts) {
+fn enter_other_document(scope: &mut v8::PinScope, document: u32, parts: &Parts, way: Way) {
     let has_window = is_iframe_doc(scope, document);
     for &(part, id) in &parts.list {
         match part {
-            Part::CustomElement => lifecycle::connected(scope, id, false),
+            Part::CustomElement if way == Way::Move => lifecycle::moved(scope, id, has_window),
+            Part::CustomElement => lifecycle::connected(scope, id, has_window),
             Part::Frame if has_window => iframe_realm::frame_came(scope, document, id),
             Part::Loadable if !has_window => {
                 let _ = with_dom_mut(scope, |dom| dom.retire_script(NodeId::from_raw(id)));

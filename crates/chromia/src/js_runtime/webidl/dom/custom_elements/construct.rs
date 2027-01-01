@@ -14,7 +14,7 @@ use crate::js_runtime::webidl::builder::{
     get_private, get_prop, set_private, throw_dom_exception, throw_type_error, v8_str, was_ended,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, attrs_of, is_in_active_document, with_dom, with_dom_mut, with_dom_state_mut,
+    HTML_NS, attrs_of, is_connected, with_dom, with_dom_mut, with_dom_state_mut,
 };
 use crate::js_runtime::webidl::dom::document::iframe_doc::node_document_id;
 use crate::js_runtime::webidl::dom::wrapper::{
@@ -77,7 +77,7 @@ pub(super) fn upgrade(
     // It hears of what it is now, and not of what its constructor changes.
     let (attrs, is_connected) = with_dom(scope, |dom| {
         let attrs = attrs_of(dom, node_id).to_vec();
-        (attrs, is_in_active_document(dom, node_id))
+        (attrs, is_connected(dom, node_id))
     })
     .unwrap_or_default();
 

@@ -14,8 +14,7 @@ pub(crate) mod reactions;
 pub(crate) use construct::{construct_html_element, create};
 
 use super::tag_dispatch::is_potential_custom_element_name;
-use super::wrapper::try_node_id;
-use crate::dom::NodeId;
+use super::wrapper::{document_of_window, try_node_id};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, get_prop, set_private, throw_dom_exception, throw_type_error,
     to_rust_string, try_get_opt_string, try_get_prop, v8_str,
@@ -398,7 +397,8 @@ fn cer_define<'s>(
     reactions::prepare(scope);
 
     if get_private(scope, reg, PRIV_CER_IS_GLOBAL).is_some_and(|v| v.is_true()) {
-        lifecycle::upgrade_subtree(scope, reg, NodeId::DOCUMENT.to_raw(), Some(&name));
+        let document = document_of_window(scope);
+        lifecycle::upgrade_subtree(scope, reg, document, Some(&name));
     }
 
     if let Some(pending) = get_map(scope, reg, PRIV_CER_PENDING)

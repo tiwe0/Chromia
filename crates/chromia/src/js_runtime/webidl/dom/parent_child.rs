@@ -8,11 +8,12 @@ use deno_core::v8;
 
 use super::arena_ops::{node_type, with_dom, with_dom_mut};
 use super::custom_elements::reactions::with_reactions;
+use super::document::iframe_doc::node_document_id;
 use super::node_mutations::{
     self, Place, Way, exchange, insert, next_of, parent_of, replace, replace_all, take,
 };
 use super::placement::{Call, Spot};
-use super::wrapper::try_node_id;
+use super::wrapper::{set_owner_doc, try_node_id};
 use crate::dom::NodeId;
 use crate::dom::node::NodeData;
 use crate::js_runtime::webidl::builder::to_rust_string;
@@ -55,6 +56,11 @@ fn put_args(
         return;
     };
     let id = fragment.to_raw();
+    // So that nothing goes through the page on its way to another document.
+    let document = try_node_id(scope, args.this().into());
+    if let Some(document) = document.and_then(|this| node_document_id(scope, this)) {
+        set_owner_doc(scope, id, document);
+    }
     with_reactions(scope, |scope| {
         if !nodes
             .iter()

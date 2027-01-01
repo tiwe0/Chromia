@@ -113,9 +113,9 @@ fn upgrade_element(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) {
     }
 }
 
-/// The element `id` came into a document. In that of the page it is upgraded if
-/// it is not yet.
-pub(crate) fn connected(scope: &mut v8::PinScope, id: u32, in_page: bool) {
+/// The element `id` came into a document. If that has a window, it is upgraded
+/// unless it is already.
+pub(crate) fn connected(scope: &mut v8::PinScope, id: u32, has_window: bool) {
     let Some(el) = wrap_node(scope, id) else {
         return;
     };
@@ -123,7 +123,7 @@ pub(crate) fn connected(scope: &mut v8::PinScope, id: u32, in_page: bool) {
         Some(def) if has_callback(scope, def, PRIV_DEF_CONNECTED) => {
             enqueue(scope, el, Reaction::Connected);
         }
-        None if in_page => upgrade_element(scope, el),
+        None if has_window => upgrade_element(scope, el),
         _ => {}
     }
 }
@@ -139,7 +139,7 @@ pub(crate) fn disconnected(scope: &mut v8::PinScope, id: u32) {
 }
 
 /// `moveBefore()` moved the element `id`.
-pub(crate) fn moved(scope: &mut v8::PinScope, id: u32) {
+pub(crate) fn moved(scope: &mut v8::PinScope, id: u32, has_window: bool) {
     if let Some(el) = get_cached_wrapper(scope, id)
         && let Some(def) = definition_of(scope, el)
         && has_callback(scope, def, PRIV_DEF_MOVED)
@@ -148,7 +148,7 @@ pub(crate) fn moved(scope: &mut v8::PinScope, id: u32) {
         return;
     }
     disconnected(scope, id);
-    connected(scope, id, true);
+    connected(scope, id, has_window);
 }
 
 /// The element `id` went from the document `from` to the document `to`.

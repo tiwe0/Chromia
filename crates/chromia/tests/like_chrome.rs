@@ -201,6 +201,7 @@ like_chrome! {
         // Chrome loses the place of the iterator.
         "createNodeIterator: filter that asks again",
     ];
+    other_documents on PAGE, different: [];
     tree_odds on PAGE, different: [
         "append(x, doctype)", // names the fragment in the message
     ];
