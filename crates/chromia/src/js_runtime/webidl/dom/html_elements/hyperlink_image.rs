@@ -14,11 +14,10 @@ use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, ReflectAttr, define_on_global, make_resolved_promise, require_construct_call,
     to_rust_string, v8_str,
 };
-use crate::js_runtime::webidl::dom::arena_ops::{
-    HTML_NS, get_attr, replace_children_with_text, with_dom, with_dom_mut,
-};
+use crate::js_runtime::webidl::dom::arena_ops::{HTML_NS, get_attr, with_dom, with_dom_mut};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
 use crate::js_runtime::webidl::dom::html_element::computed_bounding_rect;
+use crate::js_runtime::webidl::dom::node_mutations::set_text;
 use crate::js_runtime::webidl::dom::{DomNodeState, try_node_id, wrap_node};
 use crate::js_runtime::webidl::navigation::{address_in_attribute, resolve_url};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -465,7 +464,7 @@ fn anchor_set_text<'s>(
     let Some(txt) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    replace_children_with_text(scope, id, txt);
+    set_text(scope, id, txt);
 }
 
 fn attach_hyperlink_utils<'s, 'p, 'i>(

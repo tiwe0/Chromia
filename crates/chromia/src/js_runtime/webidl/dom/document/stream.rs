@@ -10,7 +10,7 @@ use super::iframe_doc::root_document_id;
 use super::{find_first_tag_id, require_doc_id};
 use crate::dom::node::QualName;
 use crate::dom::{Dom, NodeId};
-use crate::html_parser::Allowed;
+use crate::html_parser::{Allowed, NewScripts};
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, make_resolved_promise, set_private, throw_type_error, to_rust_string,
     v8_str,
@@ -183,7 +183,11 @@ fn doc_write_impl(
         return;
     };
     let allowed = Allowed {
-        new_scripts: is_page,
+        new_scripts: if is_page {
+            NewScripts::All
+        } else {
+            NewScripts::None
+        },
         // Only the parser of the page makes them, not that of a later write.
         shadow_roots: script.is_some(),
         ..Allowed::default()

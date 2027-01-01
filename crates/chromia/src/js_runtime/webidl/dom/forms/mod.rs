@@ -22,8 +22,8 @@ pub(crate) use select_option::{
     select_set_selected_index,
 };
 pub(crate) use state::{
-    FormControlStore, collect_form_listed_ids, collect_select_option_ids, input_type_of,
-    is_input_checked, select_selected_index, set_input_checked,
+    FormControlStore, collapse_spaces, collect_form_listed_ids, collect_select_option_ids,
+    copy_what_was_typed, input_type_of, is_input_checked, select_selected_index, set_input_checked,
 };
 
 use crate::js_runtime::webidl::builder::{get_prop, v8_str};

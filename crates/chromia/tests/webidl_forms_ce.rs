@@ -707,7 +707,9 @@ async fn round1_review_regressions() {
         const firstValAfterObjBefore = rsel.options[0].value;
         const beforeThrowErr = catchErr(() => rsel.add(new Option('C', 'c'), { valueOf() { throw new RangeError('b'); } }));
         rsel.options.length = 25000;
-        const cappedLen = rsel.options.length;
+        const lengthened = rsel.options.length;
+        rsel.options.length = 100001; // Chrome ignores more than 100,000
+        const cappedLen = [lengthened, rsel.options.length];
 
         return {
             setLog, nonIterErr, throwIterErr, symItemErr, failedNotRegistered,
@@ -754,5 +756,5 @@ async fn round1_review_regressions() {
     assert_eq!(res["stepAnyDownErr"], "InvalidStateError");
     assert_eq!(res["firstValAfterObjBefore"], "a");
     assert_eq!(res["beforeThrowErr"], "RangeError");
-    assert_eq!(res["cappedLen"], 10000);
+    assert_eq!(res["cappedLen"], serde_json::json!([25000, 25000]));
 }

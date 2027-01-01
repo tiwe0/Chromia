@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use deno_core::v8;
 
-use super::arena_ops::{with_dom, with_dom_mut};
+use super::arena_ops::{node_type, with_dom, with_dom_mut};
 use super::custom_elements::lifecycle::notify_moved;
 use super::node_mutations::{
     self, Moving, Place, insert, next_of, parent_of, replace, replace_all,
@@ -17,34 +17,56 @@ use crate::dom::NodeId;
 use crate::dom::node::NodeData;
 use crate::js_runtime::webidl::builder::to_rust_string;
 
-/// The nodes and strings that a script passed, as one node: a fragment unless
-/// it is exactly one (<https://dom.spec.whatwg.org/#converting-nodes-into-a-node>).
-fn node_of_args(
+/// Call `put` with the nodes and strings that a script passed, as one node: a
+/// fragment unless it is exactly one
+/// (<https://dom.spec.whatwg.org/#converting-nodes-into-a-node>).
+/// `put` returns whether the node could go where the script wants it.
+fn put_args(
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
     call: Call,
-) -> Option<u32> {
+    put: impl FnOnce(&mut v8::PinScope, u32) -> bool,
+) {
     let mut nodes = Vec::with_capacity(args.length() as usize);
     for index in 0..args.length() {
         let value = args.get(index);
         nodes.push(match try_node_id(scope, value) {
             Some(id) => id,
             None => {
-                let text = to_rust_string(scope, value)?;
-                with_dom_mut(scope, |dom| dom.create_text(text).to_raw())?
+                let Some(text) = to_rust_string(scope, value) else {
+                    return;
+                };
+                let Some(text) = with_dom_mut(scope, |dom| dom.create_text(text)) else {
+                    return;
+                };
+                text.to_raw()
             }
         });
     }
     if let [node] = nodes[..] {
-        return Some(node);
-    }
-    let fragment = with_dom_mut(scope, |dom| dom.create_document_fragment().to_raw())?;
-    for node in nodes {
-        if !insert(scope, fragment, node, None, call) {
-            return None;
+        let is_itself = try_node_id(scope, args.this().into()) == Some(node);
+        // What is in a fragment already stays there.
+        if !is_itself || with_dom(scope, |dom| node_type(dom, node)) != Some(11) {
+            put(scope, node);
         }
+        return;
     }
-    Some(fragment)
+    let Some(fragment) = with_dom_mut(scope, |dom| dom.create_document_fragment()) else {
+        return;
+    };
+    let id = fragment.to_raw();
+    if !nodes
+        .iter()
+        .all(|&node| insert(scope, id, node, None, call))
+        || !put(scope, id)
+    {
+        // The script does not know this fragment, so nothing stays in it.
+        let _ = with_dom_mut(scope, |dom| {
+            for child in dom.children(fragment) {
+                dom.detach(child);
+            }
+        });
+    }
 }
 
 /// The next sibling of `id` in one direction that the script did not pass too.
@@ -80,9 +102,9 @@ pub(super) fn append<'s>(
         return;
     };
     let call = Call::on(this, "append");
-    if let Some(node) = node_of_args(scope, &args, call) {
-        insert(scope, this, node, None, call);
-    }
+    put_args(scope, &args, call, |scope, node| {
+        insert(scope, this, node, None, call)
+    });
 }
 
 pub(super) fn prepend<'s>(
@@ -94,10 +116,10 @@ pub(super) fn prepend<'s>(
         return;
     };
     let call = Call::on(this, "prepend");
-    if let Some(node) = node_of_args(scope, &args, call) {
+    put_args(scope, &args, call, |scope, node| {
         let first = first_child(scope, this);
-        insert(scope, this, node, first, call);
-    }
+        insert(scope, this, node, first, call)
+    });
 }
 
 pub(super) fn replace_children<'s>(
@@ -109,9 +131,9 @@ pub(super) fn replace_children<'s>(
         return;
     };
     let call = Call::on(this, "replaceChildren");
-    if let Some(node) = node_of_args(scope, &args, call) {
-        replace_all(scope, this, node, call);
-    }
+    put_args(scope, &args, call, |scope, node| {
+        replace_all(scope, this, node, call)
+    });
 }
 
 /// Move a node inside its tree without taking it out: frames keep their
@@ -153,9 +175,14 @@ pub(super) fn move_before<'s>(
         call.throw(scope, "HierarchyRequestError", reason);
         return;
     }
-    if !call.allows(scope, this, node, Spot::Before(next)) || next == Some(node) {
+    if !call.allows(scope, this, node, Spot::Before(next)) {
         return;
     }
+    let next = if next == Some(node) {
+        next_of(scope, node)
+    } else {
+        next
+    };
     let moving = Moving::start(scope, node);
     if let Some(place) = with_dom(scope, |dom| Place::before(dom, this, next))
         && moving.arrive(scope, place, &[])
@@ -181,13 +208,13 @@ pub(super) fn before<'s>(
     };
     let previous = sibling_that_stays(scope, &args, this, |place| place.previous);
     let call = Call::on(this, "before");
-    if let Some(node) = node_of_args(scope, &args, call) {
+    put_args(scope, &args, call, |scope, node| {
         let next = match previous {
             Some(previous) => next_of(scope, previous),
             None => first_child(scope, parent),
         };
-        insert(scope, parent, node, next, call);
-    }
+        insert(scope, parent, node, next, call)
+    });
 }
 
 pub(super) fn after<'s>(
@@ -203,9 +230,9 @@ pub(super) fn after<'s>(
     };
     let next = sibling_that_stays(scope, &args, this, |place| place.next);
     let call = Call::on(this, "after");
-    if let Some(node) = node_of_args(scope, &args, call) {
-        insert(scope, parent, node, next, call);
-    }
+    put_args(scope, &args, call, |scope, node| {
+        insert(scope, parent, node, next, call)
+    });
 }
 
 pub(super) fn replace_with<'s>(
@@ -221,14 +248,13 @@ pub(super) fn replace_with<'s>(
     };
     let next = sibling_that_stays(scope, &args, this, |place| place.next);
     let call = Call::on(this, "replaceWith");
-    let Some(node) = node_of_args(scope, &args, call) else {
-        return;
-    };
-    if parent_of(scope, this) == Some(parent) {
-        replace(scope, parent, this, node, call);
-    } else {
-        insert(scope, parent, node, next, call);
-    }
+    put_args(scope, &args, call, |scope, node| {
+        if parent_of(scope, this) == Some(parent) {
+            replace(scope, parent, this, node, call)
+        } else {
+            insert(scope, parent, node, next, call)
+        }
+    });
 }
 
 pub(super) fn remove<'s>(

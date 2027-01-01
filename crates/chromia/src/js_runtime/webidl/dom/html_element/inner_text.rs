@@ -6,14 +6,11 @@ use crate::css_selectors::matches_selector;
 use crate::dom::node::{NodeData, QualName};
 use crate::dom::{Dom, DomElement, NodeId};
 use crate::js_runtime::state::DomState;
-use crate::js_runtime::webidl::builder::{throw_dom_exception, to_rust_string, v8_str};
-use crate::js_runtime::webidl::dom::arena_ops::{
-    child_node_ids, mark_children_and_maybe_style_dirty, with_dom, with_dom_mut, with_dom_state_mut,
-};
-use crate::js_runtime::webidl::dom::wrapper::wrap_node;
-use crate::js_runtime::webidl::observers::{
-    DirectMutation, has_active_mutation_observers, notify_mutation_direct,
-};
+use crate::js_runtime::webidl::builder::{to_rust_string, v8_str};
+use crate::js_runtime::webidl::dom::arena_ops::{with_dom, with_dom_mut, with_dom_state_mut};
+use crate::js_runtime::webidl::dom::node_mutations::{Place, fill, replace};
+use crate::js_runtime::webidl::dom::placement::Call;
+use crate::js_runtime::webidl::dom::text_runs::merge_ends;
 use deno_core::v8;
 
 fn is_skip_inner_text_tag(tag_upper: &str) -> bool {
@@ -430,46 +427,8 @@ pub(super) fn html_set_inner_text<'s>(
         };
         s
     };
-    let old_kids = with_dom(scope, |dom| child_node_ids(dom, id)).unwrap_or_default();
-    let new_kids = with_dom_mut(scope, |dom| {
-        let tid = NodeId::from_raw(id);
-        for &cid in &old_kids {
-            dom.detach(NodeId::from_raw(cid));
-        }
-        let created = build_text_and_br_nodes(dom, &text);
-        for &cid in &created {
-            dom.append_child(tid, NodeId::from_raw(cid));
-        }
-        created
-    })
-    .unwrap_or_default();
-    mark_children_and_maybe_style_dirty(scope, &[id], &old_kids, &[]);
-
-    if has_active_mutation_observers(scope) && (!old_kids.is_empty() || !new_kids.is_empty()) {
-        let added = new_kids
-            .iter()
-            .filter_map(|&cid| wrap_node(scope, cid).map(Into::into))
-            .collect();
-        let removed = old_kids
-            .iter()
-            .filter_map(|&cid| wrap_node(scope, cid).map(Into::into))
-            .collect();
-        notify_mutation_direct(
-            scope,
-            DirectMutation {
-                record_type: "childList",
-                target_node_id: id as i32,
-                target: this.into(),
-                added_nodes: added,
-                removed_nodes: removed,
-                previous_sibling: None,
-                next_sibling: None,
-                attribute_name: None,
-                attribute_namespace: None,
-                old_value: None,
-            },
-        );
-    }
+    let new = with_dom_mut(scope, |dom| build_text_and_br_nodes(dom, &text));
+    fill(scope, id, new.unwrap_or_default());
 }
 
 pub(super) fn html_set_outer_text<'s>(
@@ -490,28 +449,25 @@ pub(super) fn html_set_outer_text<'s>(
         };
         s
     };
-    let parent_id = with_dom(scope, |dom| {
-        dom.get(NodeId::from_raw(id))
-            .and_then(|n| n.parent)
-            .map(NodeId::to_raw)
-    })
-    .flatten();
-    let Some(pid) = parent_id else {
-        throw_dom_exception(
-            scope,
-            "Failed to set the 'outerText' property on 'HTMLElement': This element has no parent node.",
-            "NoModificationAllowedError",
-        );
+    let call = Call::setter("HTMLElement", "outerText");
+    let Some(place) = with_dom(scope, |dom| Place::of(dom, id)).flatten() else {
+        let reason = "The element has no parent.";
+        call.throw(scope, "NoModificationAllowedError", reason);
         return;
     };
-    let _ = with_dom_mut(scope, |dom| {
-        let tid = NodeId::from_raw(id);
-        let p = NodeId::from_raw(pid);
-        let created = build_text_and_br_nodes(dom, &text);
-        for cid in created {
-            dom.insert_before(p, NodeId::from_raw(cid), tid);
+    let new = with_dom_mut(scope, |dom| {
+        if !text.contains(['\n', '\r']) {
+            return dom.create_text(text).to_raw();
         }
-        dom.detach(tid);
+        let fragment = dom.create_document_fragment();
+        for node in build_text_and_br_nodes(dom, &text) {
+            dom.append_child(fragment, NodeId::from_raw(node));
+        }
+        fragment.to_raw()
     });
-    mark_children_and_maybe_style_dirty(scope, &[pid], &[id], &[]);
+    if let Some(new) = new
+        && replace(scope, place.parent, id, new, call)
+    {
+        merge_ends(scope, place.previous, place.next);
+    }
 }

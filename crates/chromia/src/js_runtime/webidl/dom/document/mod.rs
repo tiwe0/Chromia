@@ -12,12 +12,12 @@ mod stream;
 pub(crate) mod timeline_html;
 mod traversal;
 
-use super::arena_ops::{HTML_NS, mark_children_and_maybe_style_dirty, with_dom, with_dom_mut};
+use super::arena_ops::{HTML_NS, with_dom, with_dom_mut};
 use super::custom_elements;
 use super::element_attrs::{change_attribute, parse_nullable_ns};
 use super::markup::Language;
 use super::names::{element_name, forbidden_in_attribute, forbidden_in_element, name_in_namespace};
-use super::node_mutations::copy_node;
+use super::node_mutations::{copy_node, remove};
 use super::parent_child;
 use super::placement::Call;
 use super::wrapper::{
@@ -31,9 +31,6 @@ use crate::js_runtime::webidl::builder::{
     to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::events::new_event;
-use crate::js_runtime::webidl::observers::{
-    DirectMutation, has_active_mutation_observers, notify_mutation_direct,
-};
 use crate::js_runtime::webidl::range::new_range;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -53,7 +50,7 @@ pub(super) fn require_doc_id(scope: &mut v8::PinScope, this: v8::Local<v8::Objec
 pub(super) fn find_first_tag_id(dom: &Dom, doc_id: u32, tag: &str) -> Option<u32> {
     dom.find_element(NodeId::from_raw(doc_id), &|node| {
         node.as_element()
-            .is_some_and(|el| el.name.local.eq_ignore_ascii_case(tag))
+            .is_some_and(|el| el.name.is_html() && el.name.local == tag)
     })
     .map(NodeId::to_raw)
 }
@@ -447,19 +444,15 @@ fn doc_import_node<'s>(
         );
         return;
     };
-    let is_doc_or_shadow = with_dom(scope, |dom| {
-        matches!(
-            dom.get(NodeId::from_raw(src_id)).map(|n| &n.data),
-            Some(NodeData::Document | NodeData::ShadowRoot { .. })
-        )
-    })
-    .unwrap_or(false);
-    if is_doc_or_shadow {
-        throw_dom_exception(
-            scope,
-            "Failed to execute 'importNode' on 'Document': The node provided is a Document or ShadowRoot, which may not be imported.",
-            "NotSupportedError",
-        );
+    let refusal = with_dom(scope, |dom| match dom.get(NodeId::from_raw(src_id))?.data {
+        NodeData::Document => Some("The node provided is a document, which may not be imported."),
+        NodeData::ShadowRoot { .. } => {
+            Some("The node provided is a shadow root, which may not be imported.")
+        }
+        _ => None,
+    });
+    if let Some(reason) = refusal.flatten() {
+        Call::on(doc_id, "importNode").throw(scope, "NotSupportedError", reason);
         return;
     }
     let Some(copy) = copy_node(scope, src_id, deep, Some(doc_id)) else {
@@ -514,59 +507,26 @@ fn doc_adopt_node<'s>(
         );
         return;
     };
-    let is_doc_or_shadow = with_dom(scope, |dom| {
-        matches!(
-            dom.get(NodeId::from_raw(nid)).map(|n| &n.data),
-            Some(NodeData::Document | NodeData::ShadowRoot { .. })
-        )
-    })
-    .unwrap_or(false);
-    if is_doc_or_shadow {
-        throw_dom_exception(
-            scope,
-            "Failed to execute 'adoptNode' on 'Document': The node provided is a Document or ShadowRoot, which may not be adopted.",
-            "NotSupportedError",
-        );
+    let call = Call::on(doc_id, "adoptNode");
+    let refusal = with_dom(scope, |dom| match dom.get(NodeId::from_raw(nid))?.data {
+        NodeData::Document => {
+            let reason = "The node provided is of type '#document', which may not be adopted.";
+            Some(("NotSupportedError", reason))
+        }
+        NodeData::ShadowRoot { .. } => {
+            let reason = "The node provided is a shadow root, which may not be adopted.";
+            Some(("HierarchyRequestError", reason))
+        }
+        _ => None,
+    });
+    if let Some((name, reason)) = refusal.flatten() {
+        call.throw(scope, name, reason);
         return;
     }
-    let old_parent = with_dom_mut(scope, |dom| {
-        let id = NodeId::from_raw(nid);
-        let parent = dom.get(id).and_then(|n| n.parent).map(NodeId::to_raw);
-        if parent.is_some() {
-            dom.detach(id);
-        }
-        parent
-    })
-    .flatten();
-    if let Some(pid) = old_parent {
-        mark_children_and_maybe_style_dirty(scope, &[pid], &[nid], &[]);
-        if has_active_mutation_observers(scope)
-            && let Some(p_obj) = wrap_node(scope, pid)
-        {
-            notify_mutation_direct(
-                scope,
-                DirectMutation {
-                    record_type: "childList",
-                    target_node_id: pid as i32,
-                    target: p_obj.into(),
-                    added_nodes: Vec::new(),
-                    removed_nodes: vec![node_val],
-                    previous_sibling: None,
-                    next_sibling: None,
-                    attribute_name: None,
-                    attribute_namespace: None,
-                    old_value: None,
-                },
-            );
-        }
-    }
+    remove(scope, nid);
     set_subtree_owner_doc(scope, nid, doc_id);
     rv.set(node_val);
 }
-
-// ---------------------------------------------------------------------------
-// ParentNode mutation methods (`append`, `prepend`, `replaceChildren`)
-// ---------------------------------------------------------------------------
 
 /// Install native `Document`, `HTMLDocument`, and main-window `window.document`.
 pub(super) fn install(scope: &mut v8::PinScope) {

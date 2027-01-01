@@ -14,13 +14,14 @@ use super::node::legacy_null_to_empty_string;
 use super::node_mutations::{
     Place, exchange, notify_subtree_disconnected, notify_subtree_inserted,
 };
+use super::text_runs::merge_ends;
 use super::wrapper::{
     get_or_create_template_content_id, is_iframe_doc, set_owner_doc, try_node_id, wrap_node,
     xml_content_type,
 };
 use crate::dom::node::{Node, NodeData};
 use crate::dom::{HtmlWriter, NodeId};
-use crate::html_parser::{Allowed, parse_fragment};
+use crate::html_parser::{Allowed, NewScripts, parse_fragment};
 use crate::js_runtime::webidl::builder::{
     collect_iterable, throw_dom_exception, throw_type_error, to_rust_string, try_get_opt_bool,
     try_get_prop, v8_str,
@@ -287,6 +288,7 @@ pub(super) fn el_set_outer_html<'s>(
         caller,
     };
     change.make(scope, &markup, false);
+    merge_ends(scope, place.previous, place.next);
 }
 
 pub(super) fn el_insert_adjacent_html<'s>(
@@ -498,7 +500,7 @@ pub(crate) fn contextual_fragment<'s>(
     let context = context.flatten().or_else(|| svg_root(scope, start));
     let language = Language::of(scope, start);
     let allowed = Allowed {
-        new_scripts: true,
+        new_scripts: NewScripts::Html,
         ..Allowed::default()
     };
     let Some(nodes) = parse(scope, context, language, markup, allowed) else {

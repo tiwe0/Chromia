@@ -66,7 +66,7 @@ Modern SPAs (Next.js, Webpack, Vite, TikTok, X) dynamically append `<script src=
 2. **HTML-spec ordered execution (`spa_loader/ordered_queue.rs`)**:
    - `<script async>` executes as soon as its fetch resolves.
    - `<script async=false>` (WHATWG HTML §4.12.1.1) fetches in parallel but drains strictly in DOM insertion order via `OrderedScriptEntry` in `SpaLoaderState`, storing `HTMLScriptElement` references in a `v8::Private` `v8::Map` (`PRIV_ORDERED_SCRIPT_ELS`) and dropping all `RefCell` borrows before evaluating scripts or firing `load` / `error` events.
-3. **Safety caps**: Recursion depth is capped (`MAX_SYNC_EVAL_DEPTH = 4`, `MAX_NODE_INSERT_DEPTH = 64`) to protect against pathological self-inserting scripts.
+3. **Safety caps**: Recursion depth is capped (`MAX_SYNC_EVAL_DEPTH = 4`, `MAX_LOAD_DEPTH = 64`) to protect against pathological self-inserting scripts.
 
 ---
 

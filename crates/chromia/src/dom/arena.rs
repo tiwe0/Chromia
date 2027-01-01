@@ -303,6 +303,9 @@ impl Dom {
     // --- Phase 2: Methods for JS integration ---
 
     /// Set text content: remove all children, add a single text node.
+    ///
+    /// The children are freed and nobody hears of it. Scripts may hold them, so
+    /// their setters go through `webidl::dom::node_mutations` instead.
     pub fn set_text_content(&mut self, id: NodeId, text: &str) {
         // Remove all children
         let children: Vec<NodeId> = self.children(id);

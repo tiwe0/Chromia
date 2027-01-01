@@ -8,25 +8,22 @@
 //! to `attr::{is_attr, attr_node_name, read_attr_value, write_attr_value}`.
 
 use super::arena_ops::{
-    child_node_ids, is_connected, is_in_active_document, mark_children_and_maybe_style_dirty,
-    mark_node_style_and_maybe_style_epoch_dirty, node_type, with_dom, with_dom_mut,
+    child_node_ids, is_connected, mark_node_style_and_maybe_style_epoch_dirty, node_type, with_dom,
+    with_dom_mut,
 };
 use super::attr::{
     attr_node_name, clone_attr_state, copy_attr, is_attr, read_attr_value, write_attr_value,
 };
 use super::document::iframe_doc::resolve_owner_document;
 use super::names::node_name;
-use super::node_mutations::{
-    clone_node, insert, notify_subtree_disconnected, parent_of, remove, replace,
-};
+use super::node_mutations::{clone_node, insert, parent_of, remove, replace, set_text};
 use super::node_queries::{
     node_compare_document_position, node_contains, node_get_root_node, node_is_default_namespace,
     node_is_equal_node, node_is_same_node, node_lookup_namespace_uri, node_lookup_prefix,
-    node_normalize,
 };
 use super::placement::{Call, NO_PARENT};
-use super::spa_loader;
-use super::wrapper::{emit_child_list_mo, get_or_create_document, try_node_id, wrap_node};
+use super::text_runs;
+use super::wrapper::{get_or_create_document, try_node_id, wrap_node};
 use crate::dom::NodeId;
 use crate::dom::node::{Node, NodeData};
 use crate::js_runtime::webidl::builder::{InterfaceBuilder, to_rust_string, v8_str};
@@ -52,12 +49,7 @@ pub(crate) fn legacy_null_to_empty_string(
 
 /// Mutate a `Text` / `Comment` / `ProcessingInstruction` node's string payload
 /// IN-PLACE in `DomState.dom` and emit a direct Rust `"characterData"` MO record.
-pub(crate) fn set_char_data_in_place(
-    scope: &mut v8::PinScope,
-    target_obj: v8::Local<v8::Object>,
-    node_id: u32,
-    new_data: String,
-) {
+pub(crate) fn set_char_data_in_place(scope: &mut v8::PinScope, node_id: u32, new_data: String) {
     let old_opt = with_dom_mut(scope, |dom| {
         let node = dom.get_mut(NodeId::from_raw(node_id))?;
         match &mut node.data {
@@ -72,13 +64,15 @@ pub(crate) fn set_char_data_in_place(
     .flatten();
     if let Some(old_val) = old_opt {
         mark_node_style_and_maybe_style_epoch_dirty(scope, node_id);
-        if has_active_mutation_observers(scope) {
+        if has_active_mutation_observers(scope)
+            && let Some(target) = wrap_node(scope, node_id)
+        {
             notify_mutation_direct(
                 scope,
                 DirectMutation {
                     record_type: "characterData",
                     target_node_id: node_id as i32,
-                    target: target_obj.into(),
+                    target: target.into(),
                     added_nodes: Vec::new(),
                     removed_nodes: Vec::new(),
                     previous_sibling: None,
@@ -354,7 +348,7 @@ fn node_set_node_value<'s>(
     let Some(id) = try_node_id(scope, this.into()) else {
         return;
     };
-    set_char_data_in_place(scope, this, id, val);
+    set_char_data_in_place(scope, id, val);
 }
 
 fn node_get_text_content<'s>(
@@ -415,32 +409,8 @@ fn node_set_text_content<'s>(
     };
     let nt = with_dom(scope, |dom| node_type(dom, id)).unwrap_or(0);
     match nt {
-        3 | 7 | 8 => set_char_data_in_place(scope, this, id, val),
-        1 | 11 => {
-            let was_conn = with_dom(scope, |dom| is_in_active_document(dom, id)).unwrap_or(false);
-            let (old_kids, new_tid) = with_dom_mut(scope, |dom| {
-                let nid = NodeId::from_raw(id);
-                let olds: Vec<u32> = dom.children(nid).into_iter().map(NodeId::to_raw).collect();
-                for &cid in &olds {
-                    dom.detach(NodeId::from_raw(cid));
-                }
-                let added = if !val.is_empty() {
-                    let t = dom.create_text(val);
-                    dom.append_child(nid, t);
-                    Some(t.to_raw())
-                } else {
-                    None
-                };
-                (olds, added)
-            })
-            .unwrap_or_default();
-            mark_children_and_maybe_style_dirty(scope, &[id], &old_kids, &[]);
-            for &cid in &old_kids {
-                notify_subtree_disconnected(scope, cid, was_conn);
-            }
-            emit_child_list_mo(scope, id, new_tid.as_slice(), &old_kids, None, None);
-            spa_loader::script_changed(scope, id);
-        }
+        3 | 7 | 8 => set_char_data_in_place(scope, id, val),
+        1 | 11 => set_text(scope, id, val),
         _ => {}
     }
 }
@@ -622,7 +592,7 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .method("compareDocumentPosition", node_compare_document_position, 1)
         .method("isSameNode", node_is_same_node, 1)
         .method("isEqualNode", node_is_equal_node, 1)
-        .method("normalize", node_normalize, 0)
+        .method("normalize", text_runs::normalize, 0)
         .method("lookupPrefix", node_lookup_prefix, 1)
         .method("lookupNamespaceURI", node_lookup_namespace_uri, 1)
         .method("isDefaultNamespace", node_is_default_namespace, 1)

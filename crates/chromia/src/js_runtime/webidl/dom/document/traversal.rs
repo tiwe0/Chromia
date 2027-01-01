@@ -19,7 +19,10 @@ use crate::js_runtime::webidl::dom::document::{
 };
 use crate::js_runtime::webidl::dom::element_attrs::parse_nullable_ns;
 use crate::js_runtime::webidl::dom::names::element_name;
+use crate::js_runtime::webidl::dom::node_mutations::remove;
+use crate::js_runtime::webidl::dom::placement::Call;
 use crate::js_runtime::webidl::dom::wrapper::{register_xml_doc, try_node_id, wrap_node};
+use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
 const PRIV_DOC_IMPL: &str = "__bo_doc_impl__";
@@ -95,11 +98,18 @@ fn impl_create_document<'s>(
         };
         Some(name)
     };
-    let doctype_id = if args.length() >= 3 && !args.get(2).is_null_or_undefined() {
+    let doctype_id = if args.get(2).is_null_or_undefined() {
+        None
+    } else if WebIdlStore::is_instance(scope, args.get(2), InterfaceId::DocumentType) {
         try_node_id(scope, args.get(2))
     } else {
-        None
+        let call = Call::method("DOMImplementation", "createDocument");
+        call.throw_type_error(scope, "parameter 3 is not of type 'DocumentType'.");
+        return;
     };
+    if let Some(doctype) = doctype_id {
+        remove(scope, doctype);
+    }
     let content_type = match ns.as_deref() {
         Some(HTML_NS) => "application/xhtml+xml",
         Some(SVG_NS) => "image/svg+xml",

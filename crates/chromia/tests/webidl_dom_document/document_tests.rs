@@ -338,7 +338,7 @@ async fn document_props_cookie_stream_warm_reuse_and_cyclic_gc() {
     assert_eq!(res["htmlDirAttr"], "rtl");
     assert_eq!(res["designModeAfter"], "on");
     assert_eq!(res["domainAfter"], "custom.example");
-    assert_eq!(res["badBodyErr"], "HierarchyRequestError");
+    assert_eq!(res["badBodyErr"], "TypeError");
 
     let ck_both = res["ckBoth"].as_str().unwrap();
     assert!(ck_both.contains("a=1") && ck_both.contains("b=two"));
@@ -503,7 +503,7 @@ async fn round1_review_regressions() {
         const subHtml = document.implementation.createHTMLDocument('sub');
         const subActiveIsOwnBody = subHtml.activeElement === subHtml.body;
 
-        // #11b: adoptNode rejects Document/ShadowRoot with NotSupportedError & adopts Attr
+        // #11b: adoptNode rejects Document/ShadowRoot & adopts Attr
         const shHost = document.createElement('div');
         const sr = shHost.attachShadow({ mode: 'open' });
         const adoptDocErr = errName(() => document.adoptNode(document));
@@ -565,7 +565,7 @@ async fn round1_review_regressions() {
     assert_eq!(res["subActiveIsOwnBody"], true);
 
     assert_eq!(res["adoptDocErr"], "NotSupportedError");
-    assert_eq!(res["adoptShadowErr"], "NotSupportedError");
+    assert_eq!(res["adoptShadowErr"], "HierarchyRequestError");
     assert_eq!(res["attrAdopt"]["sameObj"], true);
     assert_eq!(res["attrAdopt"]["valKept"], true);
     assert_eq!(res["attrAdopt"]["ownerNull"], true);

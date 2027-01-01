@@ -9,8 +9,9 @@
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{InterfaceBuilder, ReflectAttr, to_rust_string, v8_str};
 use crate::js_runtime::webidl::collections::new_html_collection;
-use crate::js_runtime::webidl::dom::arena_ops::{get_attr, replace_children_with_text, with_dom};
+use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
+use crate::js_runtime::webidl::dom::node_mutations::set_text;
 use crate::js_runtime::webidl::dom::{try_node_id, wrap_node};
 use crate::js_runtime::webidl::navigation::current_url;
 use crate::js_runtime::webidl::store::InterfaceId;
@@ -263,7 +264,7 @@ fn title_get_text<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let text = with_dom(scope, |dom| dom.text_content(NodeId::from_raw(id))).unwrap_or_default();
+    let text = with_dom(scope, |dom| dom.child_text(NodeId::from_raw(id))).unwrap_or_default();
     if let Some(s) = v8_str(scope, &text) {
         rv.set(s.into());
     }
@@ -280,7 +281,7 @@ fn title_set_text<'s>(
     let Some(text) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    replace_children_with_text(scope, id, text);
+    set_text(scope, id, text);
 }
 
 fn track_get_ready_state<'s>(

@@ -18,7 +18,7 @@ use super::super::wrapper::{
 };
 use crate::dom::node::NodeData;
 use crate::dom::{Dom, NodeId};
-use crate::html_parser::{Allowed, parse_html_into};
+use crate::html_parser::{Allowed, NewScripts, parse_html_into};
 use crate::js_runtime::webidl::builder::{set_private, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -228,28 +228,24 @@ pub(crate) fn on_detached_from_doc(
     }
 }
 
-/// Register nested `<iframe>` subtrees attached inside an iframe's native
-/// `HTMLDocument`, keeping nested `outer.contentWindow[0]` / `.length` in sync
-/// without leaking nested frames into the main window's `window[N]`.
-pub(crate) fn notify_iframe_tree_inserted(scope: &mut v8::PinScope, inserted_ids: &[u32]) {
+/// What has to happen when nodes come into another document than the page:
+/// frames in a frame get their windows, and scripts in a document without a
+/// window will never run.
+pub(crate) fn notify_inserted_elsewhere(scope: &mut v8::PinScope, inserted_ids: &[u32]) {
     for &id in inserted_ids {
-        let info = with_dom(scope, |dom| {
-            let doc_id = root_document_id(dom, id)?;
-            if doc_id == NodeId::DOCUMENT.to_raw() {
-                return None;
-            }
-            let has_iframe = subtree_contains_tag(dom, id, "iframe");
-            Some((doc_id, has_iframe))
-        })
-        .flatten();
-        let Some((doc_id, true)) = info else {
+        let document = with_dom(scope, |dom| root_document_id(dom, id)).flatten();
+        let Some(document) = document.filter(|&id| id != NodeId::DOCUMENT.to_raw()) else {
             continue;
         };
-        if !is_iframe_doc(scope, doc_id) {
+        if !is_iframe_doc(scope, document) {
+            let _ = with_dom_mut(scope, |dom| dom.retire_scripts(NodeId::from_raw(id)));
             continue;
         }
-        if let (Some(doc_obj), Some(node_obj)) = (wrap_node(scope, doc_id), wrap_node(scope, id)) {
-            iframe_realm::register_nested_iframe(scope, doc_obj, node_obj);
+        let has_iframe = with_dom(scope, |dom| subtree_contains_tag(dom, id, "iframe"));
+        if has_iframe == Some(true)
+            && let (Some(document), Some(node)) = (wrap_node(scope, document), wrap_node(scope, id))
+        {
+            iframe_realm::register_nested_iframe(scope, document, node);
         }
     }
 }
@@ -263,7 +259,7 @@ fn populate_document_from_html(dom: &mut Dom, doc_id: u32, html: &str) {
     }
     let allowed = Allowed {
         scripting: true,
-        new_scripts: false,
+        new_scripts: NewScripts::None,
         shadow_roots: true,
     };
     parse_html_into(dom, target, html, allowed);

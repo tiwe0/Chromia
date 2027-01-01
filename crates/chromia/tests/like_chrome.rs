@@ -136,8 +136,7 @@ like_chrome! {
     move_before on PAGE, different: [
         "focus lost by insertBefore",
     ];
-    /// These methods change the tree without a record.
-    mutation_records on PAGE, different: ["outerText", "normalize", "select add", "table row"];
+    mutation_records on PAGE, different: [];
     custom_elements on PAGE, different: [
         // `adoptedCallback` is never called.
         "innerHTML, detached node moved into a template",
@@ -187,5 +186,12 @@ like_chrome! {
         "static import of a name that is missing",
         "static bare import", // like the one of `import()`, without an explanation
         "static import of nothing", // names the module that is missing
+    ];
+    tree_setters on PAGE, different: [
+        // Scripts run before the callbacks of custom elements.
+        "document.body =",
+    ];
+    tree_odds on PAGE, different: [
+        "append(x, doctype)", // names the fragment in the message
     ];
 }

@@ -1,0 +1,827 @@
+{
+  "textContent": [
+    "out",
+    "P + -C-E",
+    "<p></p>"
+  ],
+  "textContent the same": [
+    "",
+    "P +#text -#text",
+    "<p>a</p>"
+  ],
+  "textContent of one text": [
+    "false",
+    "P +#text -#text",
+    "<p>b</p>"
+  ],
+  "textContent of nothing": [
+    "",
+    "",
+    "<p></p>"
+  ],
+  "innerText of one text": [
+    "false",
+    "P +#text -#text",
+    "<p>b</p>"
+  ],
+  "innerText the same": [
+    "",
+    "P +#text -#text",
+    "<p>a</p>"
+  ],
+  "innerText of one element": [
+    "out",
+    "P +#text -B",
+    "<p>a</p>"
+  ],
+  "innerText of two": [
+    "out out",
+    "P +#text -B,C-E",
+    "<p>a</p>"
+  ],
+  "innerText of nothing": [
+    "",
+    "",
+    "<p></p>"
+  ],
+  "innerText of one text, empty": [
+    "",
+    "P + -#text",
+    "<p></p>"
+  ],
+  "innerText": [
+    "out",
+    "P + -C-E",
+    "<p></p>"
+  ],
+  "innerText lines": [
+    "out",
+    "P +#text,BR,#text,BR,#text -#text,C-E",
+    "<p>a<br>b<br>c</p>"
+  ],
+  "innerText null": [
+    "out",
+    "P + -#text,C-E",
+    "<p></p>"
+  ],
+  "outerText": [
+    "out",
+    "P +#text -B, x ~, P + -#text, a ~, P + -#text",
+    "<p>axc</p>"
+  ],
+  "outerText lines": [
+    "out",
+    "P +#text,BR,#text -B, a ~, P + -#text",
+    "<p>ax<br>y<i></i></p>"
+  ],
+  "outerText empty": [
+    "out",
+    "P +#text -B,  ~, P + -#text, a ~, P + -#text",
+    "<p>ac</p>"
+  ],
+  "outerText without parent": [
+    "NoModificationAllowedError: Failed to set the 'outerText' property on 'HTMLElement': The element has no parent.",
+    "",
+    "<p></p>"
+  ],
+  "outerHTML between texts": [
+    "out 1",
+    "P +#text -B, x ~, P + -#text, a ~, P + -#text",
+    "<p>axc</p>"
+  ],
+  "outerHTML of an element between texts": [
+    "out 3",
+    "P +I -B",
+    "<p>a<i>x</i>c</p>"
+  ],
+  "outerHTML empty": [
+    "out 1",
+    "P + -B, a ~, P + -#text",
+    "<p>ac</p>"
+  ],
+  "outerHTML text and element": [
+    "out 3",
+    "P +#text,I,#text -B, y ~, P + -#text, a ~, P + -#text",
+    "<p>ax<i></i>yc</p>"
+  ],
+  "adoptNode": [
+    "out true",
+    "DIV + -P",
+    ""
+  ],
+  "adoptNode of a script": [
+    "",
+    "",
+    "<p></p>"
+  ],
+  "normalize": [
+    "3",
+    "P +#text,#text,I,#text,#text,#text -, a ~, P + -#text, P + -#text, P + -#text, c ~, P + -#text",
+    "<p>ab<i></i>cd</p>"
+  ],
+  "table.deleteRow(0)": [
+    "out",
+    "TBODY + -TR",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.deleteRow(-1)": [
+    "out",
+    "TBODY + -TR",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.deleteRow(1)": [
+    "IndexSizeError: Failed to execute 'deleteRow' on 'HTMLTableElement': The index provided (1) is greater than the number of rows in the table (1).",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.deleteRow(-2)": [
+    "IndexSizeError: Failed to execute 'deleteRow' on 'HTMLTableElement': The index provided (-2) is less than the minimum bound (-1).",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.deleteRow(5)": [
+    "IndexSizeError: Failed to execute 'deleteRow' on 'HTMLTableElement': The index provided (5) is greater than the number of rows in the table (1).",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.deleteRow(-1) without rows": [
+    "",
+    "",
+    "<table></table>"
+  ],
+  "table.insertRow(0)": [
+    "TR",
+    "TBODY +TR -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr></tr><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.insertRow(-1)": [
+    "TR",
+    "TBODY +TR -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr><tr></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.insertRow(1)": [
+    "TR",
+    "TBODY +TR -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr><tr></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.insertRow(3)": [
+    "IndexSizeError: Failed to execute 'insertRow' on 'HTMLTableElement': The index provided (3) is greater than the number of rows in the table (1).",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.insertRow(-2)": [
+    "IndexSizeError: Failed to execute 'insertRow' on 'HTMLTableElement': The index provided (-2) is less than the minimum bound (-1).",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.insertRow() in an empty table": [
+    "TR",
+    "TABLE +TBODY -",
+    "<table><tbody><tr></tr></tbody></table>"
+  ],
+  "table.insertRow() in an empty body": [
+    "TR",
+    "TBODY +TR -",
+    "<table><tbody><tr></tr></tbody><tfoot></tfoot></table>"
+  ],
+  "table.insertRow() after the foot": [
+    "TR",
+    "TFOOT +TR -",
+    "<table><tbody></tbody><tfoot><tr></tr><tr></tr></tfoot></table>"
+  ],
+  "row.deleteCell(0)": [
+    "out",
+    "TR + -TD",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "row.deleteCell(-1)": [
+    "out",
+    "TR + -TD",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "row.deleteCell(1)": [
+    "IndexSizeError: Failed to execute 'deleteCell' on 'HTMLTableRowElement': The value provided (1) is outside the range [0, 1).",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "row.deleteCell(-2)": [
+    "IndexSizeError: Failed to execute 'deleteCell' on 'HTMLTableRowElement': The value provided (-2) is outside the range [0, 1).",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "row.insertCell(0)": [
+    "TD",
+    "TR +TD -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td></td><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "row.insertCell(-1)": [
+    "TD",
+    "TR +TD -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td><td></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "row.insertCell(1)": [
+    "TD",
+    "TR +TD -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td><td></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "row.insertCell(2)": [
+    "IndexSizeError: Failed to execute 'insertCell' on 'HTMLTableRowElement': The value provided (2) is outside the range [-1, 1].",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "row.insertCell(-2)": [
+    "IndexSizeError: Failed to execute 'insertCell' on 'HTMLTableRowElement': The value provided (-2) is outside the range [-1, 1].",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "tbody.deleteRow(0)": [
+    "out",
+    "TBODY + -TR",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "tbody.deleteRow(-1)": [
+    "out",
+    "TBODY + -TR",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "tbody.deleteRow(1)": [
+    "IndexSizeError: Failed to execute 'deleteRow' on 'HTMLTableSectionElement': The index provided (1) is outside the range [-1, 1].",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "tbody.deleteRow(-2)": [
+    "IndexSizeError: Failed to execute 'deleteRow' on 'HTMLTableSectionElement': The index provided (-2) is outside the range [-1, 1].",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "tbody.insertRow(0)": [
+    "TR",
+    "TBODY +TR -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr></tr><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "tbody.insertRow(-1)": [
+    "TR",
+    "TBODY +TR -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr><tr></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "tbody.insertRow(1)": [
+    "TR",
+    "TBODY +TR -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr><tr></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "tbody.insertRow(2)": [
+    "IndexSizeError: Failed to execute 'insertRow' on 'HTMLTableSectionElement': The index provided (2) is outside the range [-1, 1].",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "tbody.insertRow(-2)": [
+    "IndexSizeError: Failed to execute 'insertRow' on 'HTMLTableSectionElement': The index provided (-2) is outside the range [-1, 1].",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.deleteCaption": [
+    "out",
+    "TABLE + -CAPTION",
+    "<table><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.deleteTHead": [
+    "out",
+    "TABLE + -THEAD",
+    "<table><caption><c-e></c-e></caption><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.deleteTFoot": [
+    "out",
+    "TABLE + -TFOOT",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody></table>"
+  ],
+  "table.caption = null": [
+    "out",
+    "TABLE + -CAPTION",
+    "<table><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.caption = new": [
+    "out",
+    "TABLE + -CAPTION, TABLE +CAPTION -",
+    "<table><caption></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.caption = itself": [
+    "out in",
+    "TABLE + -CAPTION, TABLE +CAPTION -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.caption = first": [
+    "",
+    "TABLE +CAPTION -",
+    "<table><caption></caption><colgroup></colgroup><tbody></tbody></table>"
+  ],
+  "table.caption = wrong": [
+    "TypeError: Failed to set the 'caption' property on 'HTMLTableElement': Failed to convert value to 'HTMLTableCaptionElement'.",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.caption = div": [
+    "TypeError: Failed to set the 'caption' property on 'HTMLTableElement': Failed to convert value to 'HTMLTableCaptionElement'.",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.caption = text": [
+    "TypeError: Failed to set the 'caption' property on 'HTMLTableElement': Failed to convert value to 'HTMLTableCaptionElement'.",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.tHead = null": [
+    "out",
+    "TABLE + -THEAD",
+    "<table><caption><c-e></c-e></caption><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.tHead = new": [
+    "out",
+    "TABLE + -THEAD, TABLE +THEAD -",
+    "<table><caption><c-e></c-e></caption><thead></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.tHead = itself": [
+    "out in",
+    "TABLE + -THEAD, TABLE +THEAD -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.tHead = first": [
+    "",
+    "TABLE +THEAD -",
+    "<table><colgroup></colgroup><thead></thead><tbody></tbody></table>"
+  ],
+  "table.tHead = wrong": [
+    "HierarchyRequestError: Failed to set the 'tHead' property on 'HTMLTableElement': Not a thead element.",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.tHead = div": [
+    "TypeError: Failed to set the 'tHead' property on 'HTMLTableElement': Failed to convert value to 'HTMLTableSectionElement'.",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.tHead = text": [
+    "TypeError: Failed to set the 'tHead' property on 'HTMLTableElement': Failed to convert value to 'HTMLTableSectionElement'.",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.tFoot = null": [
+    "out",
+    "TABLE + -TFOOT",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody></table>"
+  ],
+  "table.tFoot = new": [
+    "out",
+    "TABLE + -TFOOT, TABLE +TFOOT -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot></tfoot></table>"
+  ],
+  "table.tFoot = itself": [
+    "out in",
+    "TABLE + -TFOOT, TABLE +TFOOT -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.tFoot = first": [
+    "",
+    "TABLE +TFOOT -",
+    "<table><colgroup></colgroup><tbody></tbody><tfoot></tfoot></table>"
+  ],
+  "table.tFoot = wrong": [
+    "HierarchyRequestError: Failed to set the 'tFoot' property on 'HTMLTableElement': Not a tfoot element.",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.tFoot = div": [
+    "TypeError: Failed to set the 'tFoot' property on 'HTMLTableElement': Failed to convert value to 'HTMLTableSectionElement'.",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.tFoot = text": [
+    "TypeError: Failed to set the 'tFoot' property on 'HTMLTableElement': Failed to convert value to 'HTMLTableSectionElement'.",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.tHead = its ancestor": [
+    "out HierarchyRequestError: Failed to set the 'tHead' property on 'HTMLTableElement': The new child element contains the parent.",
+    "TABLE + -THEAD",
+    "<table><thead><tr><td><table></table></td></tr></thead></table>"
+  ],
+  "table.caption = its ancestor": [
+    "out HierarchyRequestError: Failed to set the 'caption' property on 'HTMLTableElement': The new child element contains the parent.",
+    "TABLE + -CAPTION",
+    "<table><caption><table></table></caption></table>"
+  ],
+  "table.createCaption": [
+    "CAPTION",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.createCaption in an empty table": [
+    "CAPTION",
+    "TABLE +CAPTION -",
+    "<table><caption></caption></table>"
+  ],
+  "table.createCaption before others": [
+    "CAPTION",
+    "TABLE +CAPTION -",
+    "<table><caption></caption><colgroup></colgroup><tbody></tbody><tfoot></tfoot></table>"
+  ],
+  "table.createTHead": [
+    "THEAD",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.createTHead in an empty table": [
+    "THEAD",
+    "TABLE +THEAD -",
+    "<table><thead></thead></table>"
+  ],
+  "table.createTHead before others": [
+    "THEAD",
+    "TABLE +THEAD -",
+    "<table><colgroup></colgroup><thead></thead><tbody></tbody><tfoot></tfoot></table>"
+  ],
+  "table.createTFoot": [
+    "TFOOT",
+    "",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.createTFoot in an empty table": [
+    "TFOOT",
+    "TABLE +TFOOT -",
+    "<table><tfoot></tfoot></table>"
+  ],
+  "table.createTFoot before others": [
+    "TFOOT",
+    "",
+    "<table><colgroup></colgroup><tbody></tbody><tfoot></tfoot></table>"
+  ],
+  "table.createTBody": [
+    "TBODY",
+    "TABLE +TBODY -",
+    "<table><caption><c-e></c-e></caption><thead><c-e></c-e></thead><tbody><tr><td><c-e></c-e></td></tr></tbody><tbody></tbody><tfoot><c-e></c-e></tfoot></table>"
+  ],
+  "table.createTBody in an empty table": [
+    "TBODY",
+    "TABLE +TBODY -",
+    "<table><tbody></tbody></table>"
+  ],
+  "table.createTBody before others": [
+    "TBODY",
+    "TABLE +TBODY -",
+    "<table><colgroup></colgroup><tbody></tbody><tbody></tbody><tfoot></tfoot></table>"
+  ],
+  "option.text": [
+    "out",
+    "OPTION +#text -#text,C-E",
+    "<select><option>x</option></select>"
+  ],
+  "select.length = 0": [
+    "out",
+    "SELECT + -OPTION",
+    "<select></select>"
+  ],
+  "select.length = 3": [
+    "",
+    "SELECT +OPTION -, SELECT +OPTION -",
+    "<select><option>a<c-e></c-e></option><option></option><option></option></select>"
+  ],
+  "select.length = 1": [
+    "out",
+    "OPTGROUP + -OPTION, SELECT + -OPTION",
+    "<select><option>a<c-e></c-e></option><optgroup></optgroup></select>"
+  ],
+  "select.length too large": [
+    "1",
+    "",
+    "<select><option>a</option></select>"
+  ],
+  "options.length = 0": [
+    "out",
+    "SELECT + -OPTION",
+    "<select></select>"
+  ],
+  "select.remove(0)": [
+    "out",
+    "SELECT + -OPTION",
+    "<select></select>"
+  ],
+  "select.remove(7)": [
+    "",
+    "",
+    "<select><option>a<c-e></c-e></option></select>"
+  ],
+  "select.remove()": [
+    "out",
+    "DIV + -SELECT",
+    ""
+  ],
+  "options.add": [
+    "",
+    "SELECT +OPTION -",
+    "<select><option>q</option></select>"
+  ],
+  "options.add before a number": [
+    "",
+    "SELECT +OPTION -",
+    "<select><option>a</option><option>q</option><option>b</option></select>"
+  ],
+  "options.add before an element": [
+    "",
+    "SELECT +OPTION -",
+    "<select><option>a</option><option>q</option><option>b</option></select>"
+  ],
+  "options.add in a group": [
+    "NotFoundError: Failed to execute 'add' on 'HTMLSelectElement': The node before which the new node is to be inserted is not a child of this node.",
+    "",
+    "<select><optgroup><option>a</option></optgroup></select>"
+  ],
+  "options.add before a number in a group": [
+    "",
+    "OPTGROUP +OPTION -",
+    "<select><optgroup><option>q</option><option>a</option></optgroup></select>"
+  ],
+  "options.add before no number": [
+    "",
+    "SELECT +OPTION -, SELECT +OPTION -",
+    "<select><option>a</option><option>q</option><option>r</option></select>"
+  ],
+  "options.add selected": [
+    "1",
+    "SELECT +OPTION -",
+    "<select><option selected=\"\">a</option><option value=\"q\" selected=\"\">q</option></select>"
+  ],
+  "options.add before itself": [
+    "out in",
+    "SELECT + -OPTION, SELECT +OPTION -",
+    "<select><option>a<c-e></c-e></option><option>b</option></select>"
+  ],
+  "options.add before a stranger": [
+    "NotFoundError: Failed to execute 'add' on 'HTMLSelectElement': The node before which the new node is to be inserted is not a child of this node.",
+    "",
+    "<select><option>a</option></select>"
+  ],
+  "options.add div": [
+    "TypeError: Failed to execute 'add' on 'HTMLSelectElement': The provided value is not of type '(HTMLOptGroupElement or HTMLOptionElement)'.",
+    "",
+    "<select></select>"
+  ],
+  "options.add its parent": [
+    "HierarchyRequestError: Failed to execute 'add' on 'HTMLSelectElement': The new child element contains the parent.",
+    "",
+    "<optgroup><select></select></optgroup>"
+  ],
+  "options[0] =": [
+    "out",
+    "SELECT + -OPTION, SELECT +OPTION -",
+    "<select><option>q</option></select>"
+  ],
+  "options[2] =": [
+    "",
+    "SELECT +OPTION -, SELECT +OPTION -",
+    "<select><option>a<c-e></c-e></option><option></option><option>q</option></select>"
+  ],
+  "options[1] = in a group": [
+    "out NotFoundError: Failed to set an indexed property [1] on 'HTMLOptionsCollection': The node before which the new node is to be inserted is not a child of this node.",
+    "SELECT + -OPTION",
+    "<select><option>a</option><optgroup><option>c</option></optgroup></select>"
+  ],
+  "options[0] = the next": [
+    "out",
+    "SELECT + -OPTION, SELECT + -OPTION, SELECT +OPTION -",
+    "<select><option>b</option></select>"
+  ],
+  "options[100001] =": [
+    "0",
+    "",
+    "<select></select>"
+  ],
+  "options[0] = undefined": [
+    "out",
+    "SELECT + -OPTION",
+    "<select></select>"
+  ],
+  "select[0] =": [
+    "out",
+    "SELECT + -OPTION, SELECT +OPTION -",
+    "<select><option>q</option></select>"
+  ],
+  "options[0] = null": [
+    "out",
+    "SELECT + -OPTION",
+    "<select></select>"
+  ],
+  "options[0] = itself": [
+    "out in",
+    "SELECT + -OPTION, SELECT +OPTION -",
+    "<select><option>a<c-e></c-e></option></select>"
+  ],
+  "options[0] = div": [
+    "TypeError: Failed to set an indexed property [0] on 'HTMLOptionsCollection': parameter 2 is not of type 'HTMLOptionElement'.",
+    "",
+    "<select><option>a<c-e></c-e></option></select>"
+  ],
+  "select[0] = div": [
+    "TypeError: Failed to set an indexed property [0] on 'HTMLSelectElement': parameter 2 is not of type 'HTMLOptionElement'.",
+    "",
+    "<select><option>a<c-e></c-e></option></select>"
+  ],
+  "collection: add(div)": [
+    "TypeError: Failed to execute 'add' on 'HTMLOptionsCollection': The provided value is not of type '(HTMLOptGroupElement or HTMLOptionElement)'.",
+    "",
+    "<select></select>"
+  ],
+  "collection: add()": [
+    "TypeError: Failed to execute 'add' on 'HTMLOptionsCollection': 1 argument required, but only 0 present.",
+    "",
+    "<select></select>"
+  ],
+  "select.add()": [
+    "TypeError: Failed to execute 'add' on 'HTMLSelectElement': 1 argument required, but only 0 present.",
+    "",
+    "<select></select>"
+  ],
+  "collection: add before a stranger": [
+    "NotFoundError: Failed to execute 'add' on 'HTMLOptionsCollection': The node before which the new node is to be inserted is not a child of this node.",
+    "",
+    "<select><option>a</option></select>"
+  ],
+  "textarea.defaultValue": [
+    "in out",
+    "TEXTAREA +C-E -, TEXTAREA +#text -C-E",
+    "<textarea>x</textarea>"
+  ],
+  "output.value": [
+    "out",
+    "OUTPUT +#text -#text,C-E",
+    "<output>x</output>"
+  ],
+  "output.value, the same": [
+    "",
+    "",
+    "<output>a<c-e></c-e></output>"
+  ],
+  "output.defaultValue": [
+    "out",
+    "OUTPUT +#text -#text,C-E",
+    "<output>x</output>"
+  ],
+  "output reset": [
+    "out",
+    "OUTPUT +#text -#text,C-E, OUTPUT +#text -#text",
+    "<form><output>a</output></form>"
+  ],
+  "title.text": [
+    "",
+    "TITLE +#text -#text",
+    "<title>x</title>"
+  ],
+  "a.text": [
+    "out",
+    "A +#text -C-E",
+    "<a>x</a>"
+  ],
+  "a.text empty": [
+    "out",
+    "A + -C-E",
+    "<a></a>"
+  ],
+  "script.text": [
+    "out",
+    "SCRIPT +#text -C-E",
+    "<script type=\"x\">x</script>"
+  ],
+  "script.textContent runs": [
+    "script",
+    "P +SCRIPT -, SCRIPT +#text -",
+    "<p><script>ran()</script></p>"
+  ],
+  "script.innerText runs": [
+    "script",
+    "P +SCRIPT -, SCRIPT +#text -",
+    "<p><script>ran()</script></p>"
+  ],
+  "script.text runs": [
+    "script",
+    "P +SCRIPT -, SCRIPT +#text -",
+    "<p><script>ran()</script></p>"
+  ],
+  "script with a child element": [
+    "ran();",
+    "P +SCRIPT -",
+    "<p><script><b>ran();</b></script></p>"
+  ],
+  "script with text and a child element": [
+    "script script",
+    "P +SCRIPT -",
+    "<p><script>ran();<b>ran();</b>ran()</script></p>"
+  ],
+  "script with an empty src": [
+    "",
+    "P +SCRIPT -, SCRIPT +#text -",
+    "<p><script src=\"\">ran()</script></p>"
+  ],
+  "script.text of mixed content": [
+    "[\" one \\n two  three \",null]",
+    "P +SCRIPT -",
+    "<p><script type=\"x\"> one \n two <b> in b </b><!--comment--><script type=\"x\"> in script </script> three </script></p>"
+  ],
+  "title.text of mixed content": [
+    "[\" one \\n two  three \",null]",
+    "P +TITLE -",
+    "<p><title> one \n two <b> in b </b><!--comment--><script type=\"x\"> in script </script> three </title></p>"
+  ],
+  "a.text of mixed content": [
+    "[\" one \\n two  in b  in script  three \",null]",
+    "P +A -",
+    "<p><a type=\"x\"> one \n two <b> in b </b><!--comment--><script type=\"x\"> in script </script> three </a></p>"
+  ],
+  "option.text of mixed content": [
+    "[\"one two in b three\",null]",
+    "P +OPTION -",
+    "<p><option> one \n two <b> in b </b><!--comment--><script type=\"x\"> in script </script> three </option></p>"
+  ],
+  "textarea.value of mixed content": [
+    "[\" one \\n two  three \",\" one \\n two  three \"]",
+    "P +TEXTAREA -",
+    "<p><textarea> one \n two <b> in b </b><!--comment--><script type=\"x\"> in script </script> three </textarea></p>"
+  ],
+  "output.value of mixed content": [
+    "[\" one \\n two  in b  in script  three \",\" one \\n two  in b  in script  three \"]",
+    "P +OUTPUT -",
+    "<p><output> one \n two <b> in b </b><!--comment--><script type=\"x\"> in script </script> three </output></p>"
+  ],
+  "style.textContent of mixed content": [
+    "[\" one \\n two  in b  in script  three \",null]",
+    "P +STYLE -",
+    "<p><style type=\"x\"> one \n two <b> in b </b><!--comment--><script type=\"x\"> in script </script> three </style></p>"
+  ],
+  "document.title is read": [
+    "\"one two three \"",
+    "TITLE +#text,B,#text -#text",
+    "<p></p>"
+  ],
+  "document.title of an svg": [
+    "",
+    "HEAD + -TITLE, HEAD +TITLE -",
+    "<svg><title>in svg</title></svg>"
+  ],
+  "document.title": [
+    "",
+    "TITLE +#text -#text,B,#text",
+    "<p></p>"
+  ],
+  "document.title again": [
+    "",
+    "TITLE +#text -#text",
+    "<p></p>"
+  ],
+  "document.title without title": [
+    "",
+    "HEAD + -TITLE, HEAD +TITLE -, TITLE +#text -",
+    "<p></p>"
+  ],
+  "body of a document without elements": [
+    "HierarchyRequestError: Failed to set the 'body' property on 'Document': No document element exists.",
+    "",
+    "<p></p>"
+  ],
+  "body of a document without body": [
+    "<html><body></body></html>",
+    "",
+    "<p></p>"
+  ],
+  "title of a document without head": [
+    "<html><body></body></html>",
+    "",
+    "<p></p>"
+  ],
+  "document.body =": [
+    "script in",
+    "HTML +BODY -BODY",
+    true
+  ],
+  "document.body = itself": [
+    "",
+    "",
+    true
+  ],
+  "document.body = frameset": [
+    "",
+    "HTML +FRAMESET -BODY",
+    true
+  ],
+  "document.body = div": [
+    "HierarchyRequestError: Failed to set the 'body' property on 'Document': The new body element is of type 'DIV'. It must be either a 'BODY' or 'FRAMESET' element.",
+    "",
+    false
+  ],
+  "document.body = null": [
+    "HierarchyRequestError: Failed to set the 'body' property on 'Document': The 1st argument provided is either null, or an invalid HTMLElement object.",
+    "",
+    false
+  ],
+  "document.body = text": [
+    "TypeError: Failed to set the 'body' property on 'Document': Failed to convert value to 'HTMLElement'.",
+    "",
+    false
+  ]
+}

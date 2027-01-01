@@ -1,4 +1,4 @@
-use super::Allowed;
+use super::{Allowed, NewScripts};
 use crate::dom::node::*;
 use crate::dom::{Dom, Name};
 use html5ever::Attribute as H5Attribute;
@@ -172,7 +172,12 @@ impl TreeSink for DomTreeSink<'_> {
             dom.set_template_content(id, content);
         }
         if let Some(el) = dom.get_mut(id).and_then(|n| n.as_element_mut()) {
-            el.script_started = el.is_script() && !self.allowed.new_scripts;
+            let may_run = match self.allowed.new_scripts {
+                NewScripts::None => false,
+                NewScripts::Html => el.name.is_html(),
+                NewScripts::All => true,
+            };
+            el.script_started = el.is_script() && !may_run;
         }
         id
     }

@@ -1,9 +1,9 @@
-//! Query, comparison, normalization, and namespace-lookup methods for native
+//! Query, comparison, and namespace-lookup methods for native
 //! `Node` (`getRootNode`, `contains`, `compareDocumentPosition`, `isSameNode`,
-//! `isEqualNode`, `normalize`, `lookupPrefix`, `lookupNamespaceURI`,
+//! `isEqualNode`, `lookupPrefix`, `lookupNamespaceURI`,
 //! `isDefaultNamespace`).
 
-use super::arena_ops::{is_ancestor_or_self, mark_layout_dirty, with_dom, with_dom_mut};
+use super::arena_ops::{is_ancestor_or_self, with_dom};
 use super::attr::{clone_attr_state, is_attr, read_attr_value};
 use super::placement::Call;
 use super::wrapper::{try_node_id, wrap_node};
@@ -342,51 +342,6 @@ pub(super) fn node_is_equal_node<'s>(
     })
     .unwrap_or(false);
     rv.set_bool(eq);
-}
-
-fn normalize_recursive(dom: &mut Dom, parent_id: NodeId, depth: usize) {
-    if depth > 256 {
-        return;
-    }
-    let kids = dom.children(parent_id);
-    let mut prev_text: Option<NodeId> = None;
-    for cid in kids {
-        let is_text = matches!(dom.get(cid).map(|n| &n.data), Some(NodeData::Text(_)));
-        if is_text {
-            let cur_text = dom
-                .get(cid)
-                .and_then(|n| n.as_text())
-                .unwrap_or("")
-                .to_string();
-            if cur_text.is_empty() {
-                dom.detach(cid);
-            } else if let Some(prev_id) = prev_text {
-                if let Some(NodeData::Text(s)) = dom.get_mut(prev_id).map(|n| &mut n.data) {
-                    s.push_str(&cur_text);
-                }
-                dom.detach(cid);
-            } else {
-                prev_text = Some(cid);
-            }
-        } else {
-            prev_text = None;
-            normalize_recursive(dom, cid, depth + 1);
-        }
-    }
-}
-
-pub(super) fn node_normalize<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Some(id) = try_node_id(scope, args.this().into()) else {
-        return;
-    };
-    let _ = with_dom_mut(scope, |dom| {
-        normalize_recursive(dom, NodeId::from_raw(id), 0);
-    });
-    mark_layout_dirty(scope);
 }
 
 /// The argument of a method that looks for a namespace. `None` if reading it

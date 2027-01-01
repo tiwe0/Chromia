@@ -110,29 +110,6 @@ pub(crate) fn mark_children_and_maybe_style_dirty(
     });
 }
 
-/// Granular dirty hook for node moves/replacements that may detach a node from
-/// `old_parent` before inserting under `new_parent`.
-///
-/// Marks `old_parent` **before** `new_parent` when `old_parent != Some(new_parent)`
-/// so `LayoutEngine`'s incremental pass frees the moved node's old cache slots
-/// first and builds it cleanly under `new_parent` without escalating.
-pub(crate) fn mark_move_children_dirty(
-    scope: &v8::PinScope,
-    old_parent: Option<u32>,
-    new_parent: u32,
-    removed: &[u32],
-    added: &[u32],
-) {
-    match old_parent {
-        Some(op) if op != new_parent => {
-            mark_children_and_maybe_style_dirty(scope, &[op, new_parent], removed, added);
-        }
-        _ => {
-            mark_children_and_maybe_style_dirty(scope, &[new_parent], removed, added);
-        }
-    }
-}
-
 /// Granular style/character-data dirty hook for a single `node_id` (e.g.
 /// in-place `Text` mutation): bumps `style_epoch` + full `mark_dirty()` when
 /// inside `<style>`, otherwise calls `LayoutEngine::mark_node_style_dirty`.
@@ -144,35 +121,6 @@ pub(crate) fn mark_node_style_and_maybe_style_epoch_dirty(scope: &v8::PinScope, 
         } else {
             ds.layout_engine
                 .mark_node_style_dirty(NodeId::from_raw(node_id));
-        }
-    });
-}
-
-/// Replace all direct children of `id` with a single optional `Text` node,
-/// marking `id`'s children dirty incrementally (or bumping `style_epoch` +
-/// full `mark_dirty()` if any removed child subtree contained `<style>` or `id`
-/// is/inside `<style>` or a `ShadowRoot`).
-pub(crate) fn replace_children_with_text(scope: &v8::PinScope, id: u32, text: String) {
-    let _ = with_dom_state_mut(scope, |ds| {
-        let nid = NodeId::from_raw(id);
-        let mut affects_style = node_or_ancestor_is_style(&ds.dom, id);
-        for child in ds.dom.children(nid) {
-            if !affects_style && subtree_contains_tag(&ds.dom, child.to_raw(), "style") {
-                affects_style = true;
-            }
-            ds.dom.detach(child);
-        }
-        if !text.is_empty() {
-            let t = ds.dom.create_text(text);
-            ds.dom.append_child(nid, t);
-        }
-        if affects_style {
-            ds.bump_style_epoch();
-            ds.layout_engine.mark_dirty();
-        } else if is_shadow_root(&ds.dom, id) {
-            ds.layout_engine.mark_dirty();
-        } else {
-            ds.layout_engine.mark_children_dirty(nid);
         }
     });
 }

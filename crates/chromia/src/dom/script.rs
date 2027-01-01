@@ -2,7 +2,7 @@
 //! (<https://html.spec.whatwg.org/multipage/scripting.html#prepare-the-script-element>).
 
 use super::arena::Dom;
-use super::node::{ElementData, NodeId};
+use super::node::{ElementData, Node, NodeId};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
@@ -64,6 +64,33 @@ impl ElementData {
 }
 
 impl Dom {
+    /// The code in the script element `id`: its texts, without those of other
+    /// elements in it.
+    pub(crate) fn child_text(&self, id: NodeId) -> String {
+        let next = |id: &NodeId| self.get(*id)?.next_sibling;
+        let children = std::iter::successors(self.get(id).and_then(|n| n.first_child), next);
+        children
+            .filter_map(|child| self.get(child)?.as_text())
+            .collect()
+    }
+
+    /// Count the scripts at and below `root` that have something to run as
+    /// started, in a document where none runs.
+    pub(crate) fn retire_scripts(&mut self, root: NodeId) {
+        let is_ready = |node: &&Node| {
+            let has_code = |el: &ElementData| {
+                let is_new = el.is_script() && !el.script_started && el.script_kind().is_some();
+                is_new && (el.script_source().is_some() || !self.child_text(node.id).is_empty())
+            };
+            node.as_element().is_some_and(has_code)
+        };
+        let scripts = self.shadow_including(root).filter(is_ready);
+        let scripts: Vec<NodeId> = scripts.map(|node| node.id).collect();
+        for script in scripts {
+            self.start_script(script);
+        }
+    }
+
     /// Whether the script element `id` may run now. It may only once, however
     /// often something moves it.
     pub(crate) fn start_script(&mut self, id: NodeId) -> bool {

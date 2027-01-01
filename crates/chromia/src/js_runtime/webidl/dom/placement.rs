@@ -10,12 +10,27 @@ use crate::dom::node::{Node, NodeData};
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::webidl::builder::{throw_dom_exception, throw_type_error};
 
-/// The method that a script called, for the messages of exceptions.
+/// What a script did, for the messages of exceptions.
 #[derive(Clone, Copy)]
 pub(crate) struct Call {
-    name: &'static str,
-    /// The node whose interface has the method. `None` for those of `Node`.
-    of: Option<u32>,
+    action: Action,
+    target: Target,
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Method(&'static str),
+    Setter(&'static str),
+    /// `object[index] = value`.
+    Item(u32),
+}
+
+/// The interface that has the method or the property.
+#[derive(Clone, Copy)]
+enum Target {
+    Interface(&'static str),
+    /// The one of this node.
+    Node(u32),
 }
 
 /// A place among the children of a node.
@@ -40,24 +55,66 @@ enum Refusal {
 impl Call {
     /// A method of `Node`.
     pub(crate) fn node(name: &'static str) -> Self {
-        Self { name, of: None }
+        Self::method("Node", name)
     }
 
     /// A method that the node `id` has because of its own interface.
     pub(crate) fn on(id: u32, name: &'static str) -> Self {
-        Self { name, of: Some(id) }
+        Self {
+            action: Action::Method(name),
+            target: Target::Node(id),
+        }
+    }
+
+    pub(crate) fn method(interface: &'static str, name: &'static str) -> Self {
+        Self {
+            action: Action::Method(name),
+            target: Target::Interface(interface),
+        }
+    }
+
+    pub(crate) fn setter(interface: &'static str, property: &'static str) -> Self {
+        Self {
+            action: Action::Setter(property),
+            target: Target::Interface(interface),
+        }
+    }
+
+    /// `object[index] = value`.
+    pub(crate) fn item(interface: &'static str, index: u32) -> Self {
+        Self {
+            action: Action::Item(index),
+            target: Target::Interface(interface),
+        }
     }
 
     fn message(self, scope: &v8::PinScope, reason: &str) -> String {
-        let interface = self.of.map_or("Node", |id| interface_of(scope, id));
-        let name = self.name;
-        format!("Failed to execute '{name}' on '{interface}': {reason}")
+        let interface = match self.target {
+            Target::Interface(name) => name,
+            Target::Node(id) => interface_of(scope, id),
+        };
+        match self.action {
+            Action::Method(name) => {
+                format!("Failed to execute '{name}' on '{interface}': {reason}")
+            }
+            Action::Setter(name) => {
+                format!("Failed to set the '{name}' property on '{interface}': {reason}")
+            }
+            Action::Item(index) => {
+                format!("Failed to set an indexed property [{index}] on '{interface}': {reason}")
+            }
+        }
     }
 
     /// Throw a `DOMException` of the type `name`.
     pub(crate) fn throw(self, scope: &mut v8::PinScope, name: &str, reason: &str) {
         let message = self.message(scope, reason);
         throw_dom_exception(scope, &message, name);
+    }
+
+    pub(crate) fn throw_type_error(self, scope: &mut v8::PinScope, reason: &str) {
+        let message = self.message(scope, reason);
+        throw_type_error(scope, &message);
     }
 
     /// Whether a script passed `count` arguments. Throws if not.
@@ -71,8 +128,7 @@ impl Call {
         if given < count {
             let plural = if count == 1 { "" } else { "s" };
             let reason = format!("{count} argument{plural} required, but only {given} present.");
-            let message = self.message(scope, &reason);
-            throw_type_error(scope, &message);
+            self.throw_type_error(scope, &reason);
         }
         given >= count
     }
@@ -87,8 +143,7 @@ impl Call {
         let id = try_node_id(scope, args.get(index));
         if id.is_none() {
             let reason = format!("parameter {} is not of type 'Node'.", index + 1);
-            let message = self.message(scope, &reason);
-            throw_type_error(scope, &message);
+            self.throw_type_error(scope, &reason);
         }
         id
     }

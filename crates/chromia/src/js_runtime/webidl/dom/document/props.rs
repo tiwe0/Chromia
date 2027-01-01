@@ -1,22 +1,22 @@
 //! Structural, URL, metadata, visibility, and active-element properties for
 //! native V8 `Document` (Wave 3B).
 
-use super::super::arena_ops::{
-    child_element_ids, get_attr, is_ancestor_or_self, mark_layout_and_maybe_style_dirty,
-    replace_children_with_text, with_dom, with_dom_mut,
-};
+use super::super::arena_ops::{child_element_ids, get_attr, is_ancestor_or_self, with_dom};
+use super::super::forms::collapse_spaces;
 use super::super::html_element::set_reflected_attr;
+use super::super::names::node_name;
+use super::super::node_mutations::{insert, insert_new, replace, set_text};
+use super::super::placement::Call;
 use super::super::spa_loader;
 use super::super::wrapper::{DomWrapperCache, try_node_id, wrap_node, xml_content_type};
 use super::iframe_doc::PRIV_DOC_DEFAULT_VIEW;
 use super::{find_first_tag_id, queries, require_doc_id};
-use crate::dom::NodeId;
-use crate::dom::node::{NodeData, QualName};
-use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, throw_dom_exception, to_rust_string, v8_str,
-};
+use crate::dom::node::NodeData;
+use crate::dom::{Dom, NodeId};
+use crate::js_runtime::webidl::builder::{get_private, get_prop, to_rust_string, v8_str};
 use crate::js_runtime::webidl::cssom::get_or_create_document_stylesheets_for_doc;
 use crate::js_runtime::webidl::navigation::{self, current_href, in_window};
+use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::js_runtime::webidl::window_env::is_closed;
 use deno_core::v8;
 
@@ -58,6 +58,22 @@ pub(super) fn doc_get_head<'s>(
     }
 }
 
+/// The `<body>` or `<frameset>` of a document, a child of its `<html>`.
+fn find_body(dom: &Dom, document: u32) -> Option<u32> {
+    let is_html = |id: &NodeId, tags: &[&str]| {
+        let element = dom.get(*id).and_then(|node| node.as_element());
+        element.is_some_and(|el| el.name.is_html() && tags.contains(&&*el.name.local))
+    };
+    let next = |id: &NodeId| dom.get(*id)?.next_sibling;
+    let root = child_element_ids(dom, document).first().copied();
+    let root = root
+        .map(NodeId::from_raw)
+        .filter(|root| is_html(root, &["html"]))?;
+    let mut children = std::iter::successors(dom.get(root)?.first_child, next);
+    let body = children.find(|child| is_html(child, &["body", "frameset"]));
+    body.map(NodeId::to_raw)
+}
+
 pub(super) fn doc_get_body<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -66,11 +82,7 @@ pub(super) fn doc_get_body<'s>(
     let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
     };
-    let body = with_dom(scope, |dom| {
-        find_first_tag_id(dom, doc_id, "body")
-            .or_else(|| find_first_tag_id(dom, doc_id, "frameset"))
-    })
-    .flatten();
+    let body = with_dom(scope, |dom| find_body(dom, doc_id)).flatten();
     match body.and_then(|id| wrap_node(scope, id)) {
         Some(obj) => rv.set(obj.into()),
         None => rv.set_null(),
@@ -85,60 +97,45 @@ pub(super) fn doc_set_body<'s>(
     let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
     };
-    let Some(new_id) = try_node_id(scope, args.get(0)) else {
-        throw_dom_exception(
-            scope,
-            "Failed to set the 'body' property on 'Document': The new body element is not of type 'HTMLElement'.",
-            "HierarchyRequestError",
-        );
+    let call = Call::setter("Document", "body");
+    let value = args.get(0);
+    if value.is_null_or_undefined() {
+        let reason = "The 1st argument provided is either null, or an invalid HTMLElement object.";
+        call.throw(scope, "HierarchyRequestError", reason);
+        return;
+    }
+    let new = try_node_id(scope, value)
+        .filter(|_| WebIdlStore::is_instance(scope, value, InterfaceId::HtmlElement));
+    let Some(new) = new else {
+        call.throw_type_error(scope, "Failed to convert value to 'HTMLElement'.");
         return;
     };
-    let outcome = with_dom_mut(scope, |dom| {
-        let valid_tag = dom
-            .get(NodeId::from_raw(new_id))
-            .and_then(|n| n.as_element())
-            .is_some_and(|e| {
-                e.name.local.eq_ignore_ascii_case("body")
-                    || e.name.local.eq_ignore_ascii_case("frameset")
-            });
-        if !valid_tag {
-            return Err(
-                "Failed to set the 'body' property on 'Document': The new body element must be a 'BODY' or 'FRAMESET' element.",
-            );
+    let tag = node_name(scope, new).unwrap_or_default();
+    if !matches!(tag.to_ascii_lowercase().as_str(), "body" | "frameset") {
+        let reason = format!(
+            "The new body element is of type '{tag}'. It must be either a 'BODY' or 'FRAMESET' element."
+        );
+        call.throw(scope, "HierarchyRequestError", &reason);
+        return;
+    }
+    let [root, old] = with_dom(scope, |dom| {
+        let root = child_element_ids(dom, doc_id).first().copied();
+        [root, find_body(dom, doc_id)]
+    })
+    .unwrap_or_default();
+    match (root, old) {
+        (_, Some(old)) if old == new => {}
+        (None, _) => call.throw(
+            scope,
+            "HierarchyRequestError",
+            "No document element exists.",
+        ),
+        (Some(root), Some(old)) => {
+            replace(scope, root, old, new, call);
         }
-        let Some(html_id) = child_element_ids(dom, doc_id).first().copied() else {
-            return Err(
-                "Failed to set the 'body' property on 'Document': The document has no document element.",
-            );
-        };
-        if is_ancestor_or_self(dom, new_id, html_id) {
-            return Err(
-                "Failed to set the 'body' property on 'Document': The new body element contains the document element.",
-            );
+        (Some(root), None) => {
+            insert(scope, root, new, None, call);
         }
-        let old_body = find_first_tag_id(dom, doc_id, "body")
-            .or_else(|| find_first_tag_id(dom, doc_id, "frameset"));
-        if old_body == Some(new_id) {
-            return Ok(None);
-        }
-        dom.detach(NodeId::from_raw(new_id));
-        if let Some(ob) = old_body {
-            dom.insert_before(
-                NodeId::from_raw(html_id),
-                NodeId::from_raw(new_id),
-                NodeId::from_raw(ob),
-            );
-            dom.detach(NodeId::from_raw(ob));
-        } else {
-            dom.append_child(NodeId::from_raw(html_id), NodeId::from_raw(new_id));
-        }
-        Ok(Some(old_body))
-    });
-    match outcome {
-        Some(Ok(Some(Some(ob)))) => mark_layout_and_maybe_style_dirty(scope, &[], &[ob], &[new_id]),
-        Some(Ok(Some(None))) => mark_layout_and_maybe_style_dirty(scope, &[], &[], &[new_id]),
-        Some(Ok(None)) | None => {}
-        Some(Err(msg)) => throw_dom_exception(scope, msg, "HierarchyRequestError"),
     }
 }
 
@@ -152,10 +149,10 @@ pub(super) fn doc_get_title<'s>(
     };
     let title = with_dom(scope, |dom| {
         find_first_tag_id(dom, doc_id, "title")
-            .map(|tid| dom.text_content(NodeId::from_raw(tid)))
+            .map(|tid| dom.child_text(NodeId::from_raw(tid)))
             .unwrap_or_default()
-    })
-    .unwrap_or_default();
+    });
+    let title = collapse_spaces(&title.unwrap_or_default());
     if let Some(s) = v8_str(scope, &title) {
         rv.set(s.into());
     }
@@ -172,20 +169,15 @@ pub(super) fn doc_set_title<'s>(
     let Some(new_title) = to_rust_string(scope, args.get(0)) else {
         return;
     };
-    let title_id = with_dom_mut(scope, |dom| {
-        if let Some(tid) = find_first_tag_id(dom, doc_id, "title") {
-            Some(tid)
-        } else if let Some(head_id) = find_first_tag_id(dom, doc_id, "head") {
-            let t = dom.create_element(QualName::new("title"), Vec::new());
-            dom.append_child(NodeId::from_raw(head_id), t);
-            Some(t.to_raw())
-        } else {
-            None
-        }
-    })
-    .flatten();
-    if let Some(tid) = title_id {
-        replace_children_with_text(scope, tid, new_title);
+    let first = |scope: &v8::PinScope, tag: &str| {
+        with_dom(scope, |dom| find_first_tag_id(dom, doc_id, tag)).flatten()
+    };
+    let title = first(scope, "title").or_else(|| {
+        let head = first(scope, "head")?;
+        insert_new(scope, head, "title", None)
+    });
+    if let Some(title) = title {
+        set_text(scope, title, new_title);
     }
 }
 
@@ -582,7 +574,7 @@ pub(super) fn doc_get_default_view<'s>(
             .unwrap_or_else(|| scope.get_current_context().global(scope));
         rv.set(win.into());
     } else if let Some(cw) = iframe_default_view(scope, args.this())
-        .filter(|&window| in_window(scope, window, |scope| is_closed(scope)) != Some(true))
+        .filter(|&window| in_window(scope, window, is_closed) != Some(true))
     {
         rv.set(cw.into());
     } else {

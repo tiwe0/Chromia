@@ -14,7 +14,8 @@ use crate::js_runtime::webidl::builder::reflect::{parse_html_f64, parse_html_i32
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, set_private, throw_type_error, to_rust_string, v8_str,
 };
-use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom, with_dom_mut};
+use crate::js_runtime::webidl::dom::arena_ops::{get_attr, has_attr, with_dom};
+use crate::js_runtime::webidl::dom::node_mutations::set_text;
 use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
 use crate::js_runtime::webidl::events::{dispatch_event_on, new_event};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -547,12 +548,8 @@ pub(crate) fn reset_descendant_controls(scope: &mut v8::PinScope, form_id: u32) 
     for fid in file_input_ids {
         super::input_el::clear_input_files_if_wrapped(scope, fid);
     }
-    if !outputs_to_restore.is_empty() {
-        let _ = with_dom_mut(scope, |dom| {
-            for (oid, orig) in outputs_to_restore {
-                dom.set_text_content(NodeId::from_raw(oid), &orig);
-            }
-        });
+    for (output, text) in outputs_to_restore {
+        set_text(scope, output, text);
     }
 }
 

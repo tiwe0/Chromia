@@ -51,7 +51,7 @@ Chromia 未直接使用 `taffy::TaffyTree`，而是在自定义扁平 Arena 结�
 - **`LayoutEngine`（`engine.rs`）**：
   - 仅在 JS 或原生交互查询几何信息且布局脏时按需重算（`needs_layout_for(root_doc, rules_len)`）。
   - 通过单调递增的 `generation: u64`（每次 `mark_dirty()` 或 `set_viewport(...)` 自增）精确触发单文档 CSS 规则缓存失效。
-  - 同时支持主文档（`compute_with_rules`）与嵌套 iframe 文档（`compute_for_root_with_rules(dom, root_doc, rules)`），具备 `<!DOCTYPE ...>` 怪异模式检测与 `LAYOUT_BUILD_LIMIT = 100_000` 构建防成环上限。
+  - 同时支持主文档（`compute_with_rules`）与嵌套 iframe 文档（`compute_for_root_with_rules(dom, root_doc, rules)`），具备 `<!DOCTYPE ...>` 怪异模式检测。
 - **`Viewport`（`viewport.rs`）**：
   ```rust
   pub struct Viewport {

@@ -51,7 +51,7 @@ Chromia implements `taffy`'s low-level tree traits (`LayoutPartialTree`, `Layout
 - **`LayoutEngine` (`engine.rs`)**:
   - Computes lazily when JS or native interactions query geometry (`needs_layout_for(root_doc, rules_len)`).
   - Tracks a monotonic `generation: u64` incremented on `mark_dirty()` and `set_viewport(...)` so per-document stylesheet caches invalidate cleanly.
-  - Supports both the main document (`compute_with_rules`) and nested iframe documents (`compute_for_root_with_rules(dom, root_doc, rules)`), with quirks-mode detection (`<!DOCTYPE ...>`) and `LAYOUT_BUILD_LIMIT = 100_000` cycle protection during DOM-to-tree construction.
+  - Supports both the main document (`compute_with_rules`) and nested iframe documents (`compute_for_root_with_rules(dom, root_doc, rules)`), with quirks-mode detection (`<!DOCTYPE ...>`).
 - **`Viewport` (`viewport.rs`)**:
   ```rust
   pub struct Viewport {

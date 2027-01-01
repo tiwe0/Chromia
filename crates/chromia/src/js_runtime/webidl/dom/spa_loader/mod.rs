@@ -221,7 +221,7 @@ impl Script {
         let is_for_others = !is_module && element.attribute("nomodule").is_some();
         let code = match source {
             Some(_) => String::new(),
-            None => dom.text_content(id),
+            None => dom.child_text(id),
         };
         if source.is_none() && code.is_empty() {
             return None;

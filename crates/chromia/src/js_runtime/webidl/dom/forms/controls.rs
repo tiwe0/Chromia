@@ -20,8 +20,9 @@ use super::validity::{
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{InterfaceBuilder, ReflectAttr, to_rust_string, v8_str};
 use crate::js_runtime::webidl::collections::new_html_collection;
-use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom, with_dom_mut};
+use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
+use crate::js_runtime::webidl::dom::node_mutations::set_text;
 use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
 use crate::js_runtime::webidl::store::InterfaceId;
 use deno_core::v8;
@@ -122,7 +123,7 @@ fn ta_get_default_value<'s>(
     mut rv: v8::ReturnValue,
 ) {
     if let Some(id) = try_node_id(s, a.this().into()) {
-        let val = with_dom(s, |dom| dom.text_content(NodeId::from_raw(id))).unwrap_or_default();
+        let val = with_dom(s, |dom| dom.child_text(NodeId::from_raw(id))).unwrap_or_default();
         if let Some(st) = v8_str(s, &val) {
             rv.set(st.into());
         }
@@ -135,7 +136,7 @@ fn ta_set_default_value<'s>(
     _: v8::ReturnValue,
 ) {
     if let (Some(id), Some(val)) = (try_node_id(s, a.this().into()), to_rust_string(s, a.get(0))) {
-        let _ = with_dom_mut(s, |dom| dom.set_text_content(NodeId::from_raw(id), &val));
+        set_text(s, id, val);
     }
 }
 

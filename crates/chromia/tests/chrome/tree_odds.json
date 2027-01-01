@@ -1,0 +1,459 @@
+{
+  "cloneNode: typed text": [
+    "typed|false|false|",
+    "",
+    ""
+  ],
+  "cloneNode: text that was not typed": [
+    "b|false|false|b",
+    "",
+    ""
+  ],
+  "cloneNode: typed text stays": [
+    "a|false|false|b",
+    "",
+    ""
+  ],
+  "cloneNode: checkbox": [
+    "on|true|true| true",
+    "",
+    ""
+  ],
+  "cloneNode: checkbox by attribute": [
+    "on|true|false| false",
+    "",
+    ""
+  ],
+  "cloneNode: unchecked": [
+    "on|false|false|",
+    "",
+    ""
+  ],
+  "cloneNode: textarea": [
+    "typed  ",
+    "",
+    ""
+  ],
+  "cloneNode: textarea deep": [
+    "typed a",
+    "",
+    ""
+  ],
+  "cloneNode: option": [
+    "false",
+    "",
+    ""
+  ],
+  "cloneNode: select": [
+    "0",
+    "",
+    ""
+  ],
+  "cloneNode: validity": [
+    "",
+    "",
+    ""
+  ],
+  "cloneNode: selection": [
+    "0 0",
+    "",
+    ""
+  ],
+  "importNode: typed text": [
+    "typed|false|false|",
+    "",
+    ""
+  ],
+  "importNode: text that was not typed": [
+    "b|false|false|b",
+    "",
+    ""
+  ],
+  "importNode: typed text stays": [
+    "a|false|false|b",
+    "",
+    ""
+  ],
+  "importNode: checkbox": [
+    "on|true|true| true",
+    "",
+    ""
+  ],
+  "importNode: checkbox by attribute": [
+    "on|true|false| false",
+    "",
+    ""
+  ],
+  "importNode: unchecked": [
+    "on|false|false|",
+    "",
+    ""
+  ],
+  "importNode: textarea": [
+    "typed  ",
+    "",
+    ""
+  ],
+  "importNode: textarea deep": [
+    "typed a",
+    "",
+    ""
+  ],
+  "importNode: option": [
+    "false",
+    "",
+    ""
+  ],
+  "importNode: select": [
+    "0",
+    "",
+    ""
+  ],
+  "importNode: validity": [
+    "",
+    "",
+    ""
+  ],
+  "importNode: selection": [
+    "0 0",
+    "",
+    ""
+  ],
+  "importNode of the parent: typed text": [
+    "typed|false|false|",
+    "",
+    ""
+  ],
+  "importNode of the parent: text that was not typed": [
+    "b|false|false|b",
+    "",
+    ""
+  ],
+  "importNode of the parent: typed text stays": [
+    "a|false|false|b",
+    "",
+    ""
+  ],
+  "importNode of the parent: checkbox": [
+    "on|true|true| true",
+    "",
+    ""
+  ],
+  "importNode of the parent: checkbox by attribute": [
+    "on|true|false| false",
+    "",
+    ""
+  ],
+  "importNode of the parent: unchecked": [
+    "on|false|false|",
+    "",
+    ""
+  ],
+  "importNode of the parent: textarea": [
+    "typed a a",
+    "",
+    ""
+  ],
+  "importNode of the parent: textarea deep": [
+    "typed a",
+    "",
+    ""
+  ],
+  "importNode of the parent: option": [
+    "false",
+    "",
+    ""
+  ],
+  "importNode of the parent: select": [
+    "0",
+    "",
+    ""
+  ],
+  "importNode of the parent: validity": [
+    "",
+    "",
+    ""
+  ],
+  "importNode of the parent: selection": [
+    "0 0",
+    "",
+    ""
+  ],
+  "script in another document, then here": [
+    "",
+    "P +SCRIPT -",
+    "<p><script>ran()</script></p>"
+  ],
+  "script of another document": [
+    "script",
+    "P +SCRIPT -",
+    "<p><script>ran()</script></p>"
+  ],
+  "empty script in another document, then here": [
+    "script",
+    "P +SCRIPT -, SCRIPT +#text -",
+    "<p><script>ran()</script></p>"
+  ],
+  "script of a DOMParser": [
+    "",
+    "P +SCRIPT -",
+    "<p><script>ran()</script></p>"
+  ],
+  "script of a DOMParser, copied": [
+    "",
+    "P +SCRIPT -",
+    "<p><script>ran()</script></p>"
+  ],
+  "script of a template": [
+    "",
+    "P +SCRIPT -",
+    "<p><script>ran()</script></p>"
+  ],
+  "script of a template, copied": [
+    "",
+    "P +SCRIPT -",
+    "<p><script>ran()</script></p>"
+  ],
+  "script put into a template": [
+    "script",
+    "P +SCRIPT -",
+    "<p><script>ran()</script></p>"
+  ],
+  "script of a fragment": [
+    "script",
+    "P +SCRIPT -",
+    "<p><script>ran()</script></p>"
+  ],
+  "script of a fragment in a template": [
+    "script",
+    "P +SCRIPT -",
+    "<p><script>ran()</script></p>"
+  ],
+  "svg script of a fragment": [
+    "",
+    "P +svg -",
+    "<p><svg><script>ran()</script></svg></p>"
+  ],
+  "svg script": [
+    "script",
+    "P +script -",
+    "<p><script>ran()</script></p>"
+  ],
+  "svg script of innerHTML": [
+    "",
+    "P +svg -",
+    "<p><svg><script>ran()</script></svg></p>"
+  ],
+  "svg script of innerHTML, copied": [
+    "",
+    "P +DIV -",
+    "<p><div><svg><script>ran()</script></svg></div></p>"
+  ],
+  "script that ran, copied": [
+    "script",
+    "P +SCRIPT -, P +SCRIPT -",
+    "<p><script>ran()</script><script>ran()</script></p>"
+  ],
+  "script of innerHTML, copied": [
+    "",
+    "P +DIV -",
+    "<p><div><script>ran()</script></div></p>"
+  ],
+  "src empty": [
+    "",
+    "P +SCRIPT -",
+    "<p><script src=\"\"></script></p>"
+  ],
+  "src empty, then text": [
+    "error",
+    "P +SCRIPT -, SCRIPT +#text -",
+    "<p><script src=\"\">ran()</script></p>"
+  ],
+  "src empty and text, before": [
+    "error",
+    "P +SCRIPT -",
+    "<p><script src=\"\">ran()</script></p>"
+  ],
+  "src empty, then a real one": [
+    "script load",
+    "P +SCRIPT -",
+    "<p><script src=\"data:text/javascript,ran()\"></script></p>"
+  ],
+  "src empty at first, then a real one": [
+    "error",
+    "P +SCRIPT -",
+    "<p><script src=\"data:text/javascript,ran()\"></script></p>"
+  ],
+  "src empty, removed, then text": [
+    "script",
+    "P +SCRIPT -, SCRIPT +#text -",
+    "<p><script>ran()</script></p>"
+  ],
+  "src of blanks": [
+    "error",
+    "P +SCRIPT -",
+    "<p><script src=\" \"></script></p>"
+  ],
+  "text, then type": [
+    "",
+    "P +SCRIPT -",
+    "<p><script type=\"\">ran()</script></p>"
+  ],
+  "comment in a script": [
+    "script",
+    "P +SCRIPT -, SCRIPT +#comment -, SCRIPT +#text -",
+    "<p><script><!--ran()-->ran()</script></p>"
+  ],
+  "script of two texts": [
+    "1",
+    "P +SCRIPT -",
+    "<p><script>ran(1)</script></p>"
+  ],
+  "texts put into a script one by one": [
+    "1 2",
+    "P +SCRIPT -, SCRIPT +#text,#text -",
+    "<p><script>ran(1);ran(2)</script></p>"
+  ],
+  "data of a text in a script": [
+    "",
+    "P +SCRIPT -",
+    "<p><script>ran()</script></p>"
+  ],
+  "empty fragment into itself": "",
+  "empty fragment into itself by appendChild": "HierarchyRequestError: Failed to execute 'appendChild' on 'Node': The new child element contains the parent.",
+  "fragment into itself": "",
+  "fragment before itself": "HierarchyRequestError: Failed to execute 'insertBefore' on 'Node': The new child element contains the parent.",
+  "fragment: replaceChildren(itself)": "",
+  "failed replaceWith": "HierarchyRequestError <a><b></b></a>,null,null,A",
+  "failed append": "HierarchyRequestError <a><b></b></a>,null",
+  "failed before": "HierarchyRequestError <a><b></b></a>,null",
+  "failed append(x, ancestor) in the page": [
+    "HierarchyRequestError: Failed to execute 'append' on 'Element': The new child element contains the parent.",
+    "P + -I, DIV + -P",
+    ""
+  ],
+  "failed prepend(x, ancestor) in the page": [
+    "HierarchyRequestError: Failed to execute 'prepend' on 'Element': The new child element contains the parent.",
+    "P + -I, DIV + -P",
+    ""
+  ],
+  "failed replaceChildren(x, ancestor) in the page": [
+    "HierarchyRequestError: Failed to execute 'replaceChildren' on 'Element': The new child element contains the parent.",
+    "P + -I, DIV + -P",
+    ""
+  ],
+  "failed before(x, ancestor) in the page": [
+    "HierarchyRequestError: Failed to execute 'before' on 'Element': The new child element contains the parent.",
+    "P + -I, DIV + -P",
+    ""
+  ],
+  "failed after(x, ancestor) in the page": [
+    "HierarchyRequestError: Failed to execute 'after' on 'Element': The new child element contains the parent.",
+    "P + -I, DIV + -P",
+    ""
+  ],
+  "failed replaceWith(x, ancestor) in the page": [
+    "HierarchyRequestError: Failed to execute 'replaceWith' on 'Element': The new child element contains the parent.",
+    "P + -I, DIV + -P",
+    ""
+  ],
+  "document.append(two elements)": [
+    "HierarchyRequestError: Failed to execute 'append' on 'Document': Only one element on document allowed.",
+    "P + -A, P + -B",
+    "<p></p>"
+  ],
+  "append(x, doctype)": [
+    "HierarchyRequestError: Failed to execute 'append' on 'Element': Nodes of type 'html' may not be inserted inside nodes of type 'A'.",
+    "P + -B, #document + -html",
+    "<p><a></a></p>"
+  ],
+  "append(fragment, x)": [
+    "",
+    "P +A,B,I -",
+    "<p><a></a><b></b><i></i></p>"
+  ],
+  "append(fragment) with its parent": [
+    "HierarchyRequestError: Failed to execute 'append' on 'Element': The new child element contains the parent.",
+    "DIV + -P",
+    ""
+  ],
+  "replaceChildren(own child)": [
+    "",
+    "P +I -B,I",
+    "<p><i></i></p>"
+  ],
+  "replaceChildren()": [
+    "",
+    "P + -B,I",
+    "<p></p>"
+  ],
+  "replaceWith(itself)": [
+    "",
+    "P + -B, P +B -",
+    "<p><b></b><i></i></p>"
+  ],
+  "replaceWith(itself, text)": [
+    "",
+    "P + -B, P +B,#text -",
+    "<p><b></b>x<i></i></p>"
+  ],
+  "replaceWith(next)": [
+    "",
+    "P + -I, P +I -B",
+    "<p><i></i></p>"
+  ],
+  "before(itself)": [
+    "",
+    "P + -I, P +I -",
+    "<p><b></b><i></i></p>"
+  ],
+  "after(next)": [
+    "",
+    "P + -I, P +I -",
+    "<p><b></b><i></i></p>"
+  ],
+  "insertBefore(x, x)": [
+    "B",
+    "P + -B, P +B -",
+    "<p><b></b><i></i></p>"
+  ],
+  "replaceChild(x, x)": [
+    "B",
+    "P + -B, P +B -",
+    "<p><b></b><i></i></p>"
+  ],
+  "moveBefore(x, x)": [
+    "",
+    "P + -B, P +B -",
+    "<p><b></b><i></i></p>"
+  ],
+  "moveBefore(x, next)": [
+    "",
+    "P + -B, P +B -",
+    "<p><b></b><i></i></p>"
+  ],
+  "moveBefore(last, null)": [
+    "",
+    "P + -I, P +I -",
+    "<p><b></b><i></i></p>"
+  ],
+  "moveBefore(first, null)": [
+    "",
+    "P + -B, P +B -",
+    "<p><i></i><b></b></p>"
+  ],
+  "adoptNode(shadow root)": "HierarchyRequestError: Failed to execute 'adoptNode' on 'Document': The node provided is a shadow root, which may not be adopted.",
+  "adoptNode(document)": "NotSupportedError: Failed to execute 'adoptNode' on 'Document': The node provided is of type '#document', which may not be adopted.",
+  "adoptNode()": "TypeError: Failed to execute 'adoptNode' on 'Document': 1 argument required, but only 0 present.",
+  "adoptNode(text)": "TypeError: Failed to execute 'adoptNode' on 'Document': parameter 1 is not of type 'Node'.",
+  "importNode(shadow root)": "NotSupportedError: Failed to execute 'importNode' on 'Document': The node provided is a shadow root, which may not be imported.",
+  "importNode(document)": "NotSupportedError: Failed to execute 'importNode' on 'Document': The node provided is a document, which may not be imported.",
+  "createDocument(null, x, element)": "true TypeError: Failed to execute 'createDocument' on 'DOMImplementation': parameter 3 is not of type 'DocumentType'.",
+  "createDocument(null, x, doctype)": "true,true,2",
+  "createDocument(null, x, doctype of the page)": "true,null,2",
+  "annotation-xml": "<math><annotation-xml></annotation-xml></math><p>x</p>",
+  "annotation-xml html": "<math><annotation-xml encoding=\"text/html\"><p>x</p></annotation-xml></math>",
+  "annotation-xml xhtml": "<math><annotation-xml encoding=\"Application/XHTML+xml\"><p>x</p></annotation-xml></math>",
+  "annotation-xml svg": "<math><annotation-xml encoding=\"text/html\"><svg><a></a></svg></annotation-xml></math>",
+  "in annotation-xml html": "<p>x</p><svg></svg><p>y</p>,http://www.w3.org/1999/xhtml"
+}

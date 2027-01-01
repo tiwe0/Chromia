@@ -17,10 +17,19 @@ pub(crate) struct Allowed {
     /// Whether scripts run in the document. Where they do not, `<noscript>`
     /// holds elements instead of text.
     pub scripting: bool,
-    /// Whether that includes the scripts in this markup.
-    pub new_scripts: bool,
+    /// Which scripts in this markup run as soon as they are in a page.
+    pub new_scripts: NewScripts,
     /// Whether `<template shadowrootmode>` makes a shadow root.
     pub shadow_roots: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum NewScripts {
+    #[default]
+    None,
+    /// Those of HTML, but not those of an `<svg>`, as in a fragment.
+    Html,
+    All,
 }
 
 impl Allowed {
@@ -35,7 +44,7 @@ impl Allowed {
 pub fn parse_html(html: &str) -> Dom {
     let page = Allowed {
         scripting: true,
-        new_scripts: true,
+        new_scripts: NewScripts::All,
         shadow_roots: true,
     };
     let mut dom = Dom::new();

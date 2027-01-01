@@ -1,21 +1,23 @@
 //! Changes of a tree: how nodes come into it, leave it and are copied, and who
-//! hears of it.
+//! hears of it. Every method and property that lets a script change a tree has
+//! to use these functions, and not those of `Dom`.
 
 use super::arena_ops::{
-    child_node_ids, collect_custom_elements, is_in_active_document,
+    HTML_NS, child_node_ids, collect_custom_elements, is_in_active_document,
     mark_children_and_maybe_style_dirty, with_dom, with_dom_mut,
 };
 use super::custom_elements;
 use super::document::iframe_doc::{
-    node_document_id, notify_iframe_tree_inserted, on_detached_from_doc, owner_doc_id,
+    node_document_id, notify_inserted_elsewhere, on_detached_from_doc, owner_doc_id,
     root_document_id, set_subtree_owner_doc,
 };
+use super::forms;
 use super::iframe_realm;
 use super::markup::Language;
 use super::placement::{Call, Spot};
 use super::spa_loader;
 use super::wrapper::{emit_child_list_mo, register_xml_doc, wrap_node, xml_content_type};
-use crate::dom::node::NodeData;
+use crate::dom::node::{NodeData, QualName};
 use crate::dom::{Dom, NodeId};
 use crate::perf_profile::{self, OpKind};
 use deno_core::v8;
@@ -104,6 +106,14 @@ pub(super) struct Moving {
 }
 
 impl Moving {
+    /// Nodes that were made right now.
+    fn new(nodes: Vec<u32>) -> Self {
+        Self {
+            nodes,
+            from_page: false,
+        }
+    }
+
     pub(super) fn start(scope: &mut v8::PinScope, node: u32) -> Self {
         let inside = with_dom(scope, |dom| {
             let is_fragment = matches!(
@@ -136,6 +146,15 @@ impl Moving {
             }
         }
         in_page
+    }
+
+    /// Like `arrive`, and tell custom elements, frames and scripts of it.
+    fn settle(self, scope: &mut v8::PinScope, place: Place, old: &[u32]) {
+        let in_page = self.arrive(scope, place, old);
+        for &id in old {
+            notify_subtree_disconnected(scope, id, in_page);
+        }
+        self.finish(scope);
     }
 
     /// Tell custom elements, frames and scripts of the way.
@@ -171,14 +190,38 @@ pub(super) fn insert(
         return true;
     }
     if let Some(place) = with_dom(scope, |dom| Place::before(dom, parent, next)) {
-        moving.arrive(scope, place, &[]);
+        moving.settle(scope, place, &[]);
     }
-    moving.finish(scope);
     true
+}
+
+/// Put a new element of HTML into `parent` before `next` or after the last
+/// child.
+pub(super) fn insert_new(
+    scope: &mut v8::PinScope,
+    parent: u32,
+    tag: &str,
+    next: Option<u32>,
+) -> Option<u32> {
+    let _hp = perf_profile::scope(OpKind::DomTreeMut);
+    let new = new_element(scope, tag)?;
+    let place = with_dom(scope, |dom| Place::before(dom, parent, next))?;
+    Moving::new(vec![new]).settle(scope, place, &[]);
+    Some(new)
+}
+
+/// An element of HTML that is in no tree yet.
+pub(super) fn new_element(scope: &v8::PinScope, tag: &str) -> Option<u32> {
+    let name = QualName::with_ns(HTML_NS, tag);
+    with_dom_mut(scope, |dom| dom.create_element(name, Vec::new()).to_raw())
 }
 
 pub(super) fn next_of(scope: &v8::PinScope, id: u32) -> Option<u32> {
     with_dom(scope, |dom| Place::of(dom, id))??.next
+}
+
+pub(super) fn previous_of(scope: &v8::PinScope, id: u32) -> Option<u32> {
+    with_dom(scope, |dom| Place::of(dom, id))??.previous
 }
 
 /// Take `node` out of its tree.
@@ -208,27 +251,46 @@ pub(super) fn replace(
     }
     let moving = Moving::start(scope, node);
     if let Some(place) = with_dom(scope, |dom| Place::of(dom, old)).flatten() {
-        let in_page = moving.arrive(scope, place, &[old]);
-        notify_subtree_disconnected(scope, old, in_page);
+        moving.settle(scope, place, &[old]);
     }
-    moving.finish(scope);
     true
 }
 
 /// Put `node`, or what is in it if it is a fragment, in the place of all
-/// children of `parent`. Throws if it may not go there.
-pub(super) fn replace_all(scope: &mut v8::PinScope, parent: u32, node: u32, call: Call) {
+/// children of `parent`. Throws and returns false if it may not go there.
+pub(super) fn replace_all(scope: &mut v8::PinScope, parent: u32, node: u32, call: Call) -> bool {
     let _hp = perf_profile::scope(OpKind::DomTreeMut);
     if !call.allows(scope, parent, node, Spot::Before(None)) {
-        return;
+        return false;
     }
-    let moving = Moving::start(scope, node);
+    let mut old = with_dom(scope, |dom| child_node_ids(dom, parent)).unwrap_or_default();
+    let moving = if old.contains(&node) {
+        // It goes with the others and comes back alone.
+        Moving::new(vec![node])
+    } else {
+        let moving = Moving::start(scope, node);
+        old.retain(|id| !moving.nodes.contains(id));
+        moving
+    };
+    moving.settle(scope, Place::inside(parent), &old);
+    true
+}
+
+/// Put `new`, nodes that were made right now, in the place of all children of
+/// `parent`.
+pub(super) fn fill(scope: &mut v8::PinScope, parent: u32, new: Vec<u32>) {
+    let _hp = perf_profile::scope(OpKind::DomTreeMut);
     let old = with_dom(scope, |dom| child_node_ids(dom, parent)).unwrap_or_default();
-    let in_page = moving.arrive(scope, Place::inside(parent), &old);
-    for id in old {
-        notify_subtree_disconnected(scope, id, in_page);
+    if !old.is_empty() || !new.is_empty() {
+        Moving::new(new).settle(scope, Place::inside(parent), &old);
     }
-    moving.finish(scope);
+}
+
+/// Make `text` the only child of `parent`, or nothing if it is empty.
+pub(super) fn set_text(scope: &mut v8::PinScope, parent: u32, text: String) {
+    let new = (!text.is_empty()).then(|| with_dom_mut(scope, |dom| dom.create_text(text)));
+    let new = new.flatten().map(NodeId::to_raw);
+    fill(scope, parent, new.into_iter().collect());
 }
 
 // ---------------------------------------------------------------------------
@@ -300,7 +362,7 @@ pub(super) fn notify_subtree_inserted(
     if let Some(parent) = inserted_ids.first().and_then(|&id| parent_of(scope, id)) {
         spa_loader::script_changed(scope, parent);
     }
-    notify_iframe_tree_inserted(scope, inserted_ids);
+    notify_inserted_elsewhere(scope, inserted_ids);
 }
 
 pub(super) fn parent_of(scope: &v8::PinScope, id: u32) -> Option<u32> {
@@ -356,8 +418,14 @@ pub(super) fn copy_node(
     deep: bool,
     owner: Option<u32>,
 ) -> Option<u32> {
-    let copy = with_dom_mut(scope, |dom| dom.copy(NodeId::from_raw(source), deep))??;
+    let mut fields = Vec::new();
+    let copy = with_dom_mut(scope, |dom| {
+        dom.copy(NodeId::from_raw(source), deep, |field, copy| {
+            fields.push((field.to_raw(), copy.to_raw()));
+        })
+    })??;
     let copy = copy.to_raw();
+    forms::copy_what_was_typed(scope, &fields);
     if let Some(owner) = owner {
         set_subtree_owner_doc(scope, copy, owner);
     }

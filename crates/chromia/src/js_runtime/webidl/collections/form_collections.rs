@@ -28,6 +28,7 @@ use crate::js_runtime::webidl::dom::forms::{
     select_remove_option, select_selected_index, select_set_index_item, select_set_length,
     select_set_selected_index, set_input_checked,
 };
+use crate::js_runtime::webidl::dom::placement::Call;
 use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -274,18 +275,13 @@ fn opts_add<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    if args.length() < 1 {
-        throw_type_error(
-            scope,
-            "Failed to execute 'add' on 'HTMLOptionsCollection': 1 argument required, but only 0 present.",
-        );
-        return;
+    let call = Call::method("HTMLOptionsCollection", "add");
+    if call.has_args(scope, &args, 1)
+        && let Some(sel_id) = opts_select_id(scope, args.this())
+    {
+        let before = (args.length() >= 2).then(|| args.get(1));
+        select_add_option(scope, sel_id, args.get(0), before, call);
     }
-    let Some(sel_id) = opts_select_id(scope, args.this()) else {
-        return;
-    };
-    let before = (args.length() >= 2).then(|| args.get(1));
-    select_add_option(scope, sel_id, args.get(0), before);
 }
 
 fn opts_remove<'s>(
@@ -319,7 +315,8 @@ fn opts_indexed_setter<'s>(
     let Some(sel_id) = opts_select_id(scope, args.holder()) else {
         return v8::Intercepted::kNo;
     };
-    select_set_index_item(scope, sel_id, index, value);
+    let call = Call::item("HTMLOptionsCollection", index);
+    select_set_index_item(scope, sel_id, index, value, call);
     v8::Intercepted::kYes
 }
 

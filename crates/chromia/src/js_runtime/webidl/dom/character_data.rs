@@ -93,7 +93,7 @@ fn cd_set_data<'s>(
     let Some(val) = legacy_null_to_empty_string(scope, args.get(0)) else {
         return;
     };
-    set_char_data_in_place(scope, this, id, val);
+    set_char_data_in_place(scope, id, val);
 }
 
 fn cd_get_length<'s>(
@@ -223,7 +223,7 @@ fn cd_append_data<'s>(
     };
     let mut updated = read_char_data(scope, id);
     updated.push_str(&extra);
-    set_char_data_in_place(scope, this, id, updated);
+    set_char_data_in_place(scope, id, updated);
 }
 
 fn cd_insert_data<'s>(
@@ -261,7 +261,7 @@ fn cd_insert_data<'s>(
         );
         return;
     };
-    set_char_data_in_place(scope, this, id, updated);
+    set_char_data_in_place(scope, id, updated);
 }
 
 fn cd_delete_data<'s>(
@@ -299,7 +299,7 @@ fn cd_delete_data<'s>(
         );
         return;
     };
-    set_char_data_in_place(scope, this, id, updated);
+    set_char_data_in_place(scope, id, updated);
 }
 
 fn cd_replace_data<'s>(
@@ -340,7 +340,7 @@ fn cd_replace_data<'s>(
         );
         return;
     };
-    set_char_data_in_place(scope, this, id, updated);
+    set_char_data_in_place(scope, id, updated);
 }
 
 // ---------------------------------------------------------------------------
@@ -448,7 +448,7 @@ fn text_split_text<'s>(
     let head = String::from_utf16_lossy(&units[..off]);
     let tail = String::from_utf16_lossy(&units[off..]);
 
-    set_char_data_in_place(scope, this, id, head);
+    set_char_data_in_place(scope, id, head);
 
     let Some(new_id) = with_dom_mut(scope, |dom| dom.create_text(tail).to_raw()) else {
         return;

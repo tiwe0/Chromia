@@ -66,7 +66,7 @@ Tokio 运行时
 2. **HTML 规范有序执行队列（`spa_loader/ordered_queue.rs`）**：
    - `<script async>` 下载完成即刻执行。
    - `<script async=false>`（WHATWG HTML §4.12.1.1）并行下载但严格按 DOM 插入顺序出队执行：`SpaLoaderState` 仅存纯 POD 的 `OrderedScriptEntry`，`HTMLScriptElement` 包装对象存于 `v8::Private` `v8::Map`（`PRIV_ORDERED_SCRIPT_ELS`），且在执行脚本或派发 `load` / `error` 事件前释放全部 `RefCell` 借用，防止重入冲突。
-3. **安全上限**：递归深度受限于 `MAX_SYNC_EVAL_DEPTH = 4` 与 `MAX_NODE_INSERT_DEPTH = 64`，防范自插入脚本死循环。
+3. **安全上限**：递归深度受限于 `MAX_SYNC_EVAL_DEPTH = 4` 与 `MAX_LOAD_DEPTH = 64`，防范自插入脚本死循环。
 
 ---
 

@@ -507,7 +507,8 @@ async fn slice_a_anchor_media_canvas_script_dialog_slot_and_tables() {
             && c0.colSpan === 1;
         tbl.deleteRow(1);
         const tableAfterDel = tbl.rows.length === 2;
-        // Ancestor-cycle rejection leaves existing section and ancestor intact
+        // Like in Chrome, the old section is out of the table before it turns
+        // out that the new one holds the table.
         const cycleCheck = (tag, prop, createFn) => {
             const outer = document.createElement(tag);
             const inner = document.createElement('table');
@@ -516,7 +517,7 @@ async fn slice_a_anchor_media_canvas_script_dialog_slot_and_tables() {
             let err = '';
             try { inner[prop] = outer; } catch (e) { err = e.name; }
             return err === 'HierarchyRequestError'
-                && inner[prop] === existing
+                && inner[prop] === null && existing.parentNode === null
                 && inner.parentNode === outer
                 && outer.firstChild === inner;
         };

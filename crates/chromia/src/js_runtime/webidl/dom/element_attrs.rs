@@ -126,7 +126,7 @@ pub(crate) fn change_attribute(
     report_attribute_change(scope, el, node_id, name, old.as_deref(), value.as_deref());
     if is_html("src") {
         super::html_elements::notify_media_src_changed(scope, el, node_id);
-        if value.is_some() {
+        if value.as_deref().is_some_and(|src| !src.is_empty()) {
             super::spa_loader::script_changed(scope, node_id);
         }
     }
