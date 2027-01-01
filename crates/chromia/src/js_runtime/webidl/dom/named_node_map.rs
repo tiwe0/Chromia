@@ -39,7 +39,7 @@ struct NamedNodeMapState {
 fn attr_cache_key(name: &QualName) -> String {
     match &name.ns {
         Some(uri) => format!("{uri}\0{}", name.local),
-        None => name.local.clone(),
+        None => name.local.to_string(),
     }
 }
 

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 /// Arena-allocated DOM tree. All nodes live in a flat Vec, referenced by NodeId.
 pub struct Dom {
     nodes: Vec<Option<Node>>,
-    free_list: Vec<usize>,
+    free_list: Vec<NodeId>,
     /// Fragments with the content of `<template>` elements.
     pub(super) template_contents: HashMap<NodeId, NodeId>,
 }
@@ -27,12 +27,12 @@ impl Dom {
 
     /// Get a reference to a node by ID.
     pub fn get(&self, id: NodeId) -> Option<&Node> {
-        self.nodes.get(id.0).and_then(|n| n.as_ref())
+        self.nodes.get(id.index()).and_then(|n| n.as_ref())
     }
 
     /// Get a mutable reference to a node by ID.
     pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
-        self.nodes.get_mut(id.0).and_then(|n| n.as_mut())
+        self.nodes.get_mut(id.index()).and_then(|n| n.as_mut())
     }
 
     /// Total number of live nodes.
@@ -47,12 +47,11 @@ impl Dom {
     // --- Node creation ---
 
     pub(super) fn allocate(&mut self, data: NodeData) -> NodeId {
-        if let Some(idx) = self.free_list.pop() {
-            let id = NodeId(idx);
-            self.nodes[idx] = Some(Node::new(id, data));
+        if let Some(id) = self.free_list.pop() {
+            self.nodes[id.index()] = Some(Node::new(id, data));
             id
         } else {
-            let id = NodeId(self.nodes.len());
+            let id = NodeId::from_raw(self.nodes.len() as u32);
             self.nodes.push(Some(Node::new(id, data)));
             id
         }
@@ -100,9 +99,9 @@ impl Dom {
 
     pub fn create_doctype(&mut self, name: String, public_id: String, system_id: String) -> NodeId {
         self.allocate(NodeData::DocumentType {
-            name,
-            public_id,
-            system_id,
+            name: name.into(),
+            public_id: public_id.into(),
+            system_id: system_id.into(),
         })
     }
 
@@ -116,7 +115,7 @@ impl Dom {
     /// skipped mutation rather than a process abort or a stack overflow.
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) {
         // Both ids must reference live arena nodes. The JS shim returns
-        // NodeId(u32::MAX) (-1 cast) for non-Node values; treat unknown ids
+        // `u32::MAX` (-1 cast) for non-Node values; treat unknown ids
         // as a silent no-op rather than partially wiring the link list.
         if self.get(parent).is_none() || self.get(child).is_none() {
             return;
@@ -237,10 +236,10 @@ impl Dom {
     /// Remove a node from the arena entirely (recycles its slot).
     pub fn remove(&mut self, id: NodeId) {
         self.detach(id);
-        if id.0 < self.nodes.len() {
-            self.nodes[id.0] = None;
+        let slot = self.nodes.get_mut(id.index());
+        if slot.and_then(Option::take).is_some() {
             self.template_contents.remove(&id);
-            self.free_list.push(id.0);
+            self.free_list.push(id);
         }
     }
 
@@ -641,7 +640,7 @@ mod tests {
 
         // Slot recycled
         let b = dom.create_element(QualName::new("b"), vec![]);
-        assert_eq!(b.0, a.0); // reused slot
+        assert_eq!(b, a); // reused slot
     }
 
     #[test]

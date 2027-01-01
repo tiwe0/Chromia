@@ -174,7 +174,7 @@ impl Writer {
 
         let name = match prefix {
             Some(prefix) => format!("{prefix}:{local}"),
-            None => local.clone(),
+            None => local.to_string(),
         };
         self.out.push('<');
         self.out.push_str(&name);

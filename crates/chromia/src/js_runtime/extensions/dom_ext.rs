@@ -49,7 +49,7 @@ pub fn op_dom_get_tag_name(state: &mut OpState, #[smi] node_id: i32) -> String {
         .dom
         .get(id)
         .and_then(|n| n.as_element())
-        .map(|e| e.name.local.clone())
+        .map(|e| e.name.local.to_string())
         .unwrap_or_default()
 }
 
@@ -135,7 +135,7 @@ pub fn op_dom_get_attribute_names(state: &mut OpState, #[smi] node_id: i32) -> V
         .dom
         .get(id)
         .and_then(|n| n.as_element())
-        .map(|e| e.attrs.iter().map(|a| a.name.local.clone()).collect())
+        .map(|e| e.attrs.iter().map(|a| a.name.local.to_string()).collect())
         .unwrap_or_default()
 }
 

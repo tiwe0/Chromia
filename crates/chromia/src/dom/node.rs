@@ -1,22 +1,33 @@
 use std::borrow::Cow;
+use std::num::NonZeroU32;
+
+use super::name::Name;
 
 /// Opaque, lightweight handle to a node in the DOM arena.
 /// Copy + Eq + Hash so it can be used as a key/value everywhere.
+///
+/// Holds the number of the node plus one, so that an `Option<NodeId>` is no
+/// larger. Every node has five of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct NodeId(pub(crate) usize);
+pub struct NodeId(NonZeroU32);
 
 impl NodeId {
     /// The document node is always at index 0.
-    pub const DOCUMENT: NodeId = NodeId(0);
+    pub const DOCUMENT: NodeId = NodeId(NonZeroU32::MIN);
 
     /// Create a NodeId from a raw u32 (for JS interop).
-    pub fn from_raw(v: u32) -> Self {
-        Self(v as usize)
+    pub const fn from_raw(v: u32) -> Self {
+        Self(NonZeroU32::MIN.saturating_add(v))
     }
 
     /// Get the raw u32 value (for JS interop).
-    pub fn to_raw(self) -> u32 {
-        self.0 as u32
+    pub const fn to_raw(self) -> u32 {
+        self.0.get() - 1
+    }
+
+    /// The place of the node in the arena.
+    pub(super) const fn index(self) -> usize {
+        self.to_raw() as usize
     }
 }
 
@@ -31,15 +42,15 @@ pub(super) const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
 pub struct QualName {
     /// `None` for HTML elements and for attributes without a namespace. An
     /// element of an XML document that is in no namespace has an empty one.
-    pub ns: Option<String>,
+    pub ns: Option<Name>,
     /// Such as `xlink` in `xlink:href`.
-    pub prefix: Option<Box<str>>,
-    pub local: String,
+    pub prefix: Option<Name>,
+    pub local: Name,
 }
 
 impl QualName {
     /// The name of an HTML element or of an attribute without a namespace.
-    pub fn new(local: impl Into<String>) -> Self {
+    pub fn new(local: impl Into<Name>) -> Self {
         Self {
             ns: None,
             prefix: None,
@@ -47,15 +58,15 @@ impl QualName {
         }
     }
 
-    pub fn with_ns(ns: impl Into<String>, local: impl Into<String>) -> Self {
+    pub fn with_ns(ns: impl Into<Name>, local: impl Into<Name>) -> Self {
         Self {
-            ns: Some(ns.into()).filter(|ns: &String| ns != HTML_NS),
+            ns: Some(ns.into()).filter(|ns| *ns != HTML_NS),
             ..Self::new(local)
         }
     }
 
     /// The name that is written as `name`, maybe with a prefix.
-    pub fn with_prefix(ns: impl Into<String>, name: &str) -> Self {
+    pub fn with_prefix(ns: impl Into<Name>, name: &str) -> Self {
         match name.split_once(':') {
             Some((prefix, local)) => Self {
                 prefix: Some(prefix.into()),
@@ -104,7 +115,7 @@ impl QualName {
     pub fn is_written(&self, name: &str) -> bool {
         match &self.prefix {
             Some(prefix) => name.split_once(':') == Some((prefix, &self.local)),
-            None => name == self.local,
+            None => self.local == name,
         }
     }
 
@@ -146,9 +157,9 @@ impl Attribute {
 pub enum NodeData {
     Document,
     DocumentType {
-        name: String,
-        public_id: String,
-        system_id: String,
+        name: Box<str>,
+        public_id: Box<str>,
+        system_id: Box<str>,
     },
     Element(ElementData),
     Text(String),
@@ -305,5 +316,18 @@ impl Node {
             NodeData::Text(t) => Some(t),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page can have thousands of them.
+    #[test]
+    fn nodes_are_small() {
+        assert_eq!(size_of::<Option<NodeId>>(), 4);
+        assert_eq!(size_of::<Attribute>(), 48);
+        assert_eq!(size_of::<Option<Node>>(), 80);
     }
 }

@@ -1,14 +1,12 @@
 use super::Allowed;
-use crate::dom::Dom;
 use crate::dom::node::*;
+use crate::dom::{Dom, Name};
 use html5ever::Attribute as H5Attribute;
-use html5ever::ExpandedName;
 use html5ever::QualName as H5QualName;
-use html5ever::tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
+use html5ever::tree_builder::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::{LocalName, Namespace, local_name, ns};
 use std::borrow::Cow;
 use std::cell::{RefCell, UnsafeCell};
-use std::collections::HashMap;
 
 /// TreeSink implementation that builds a tree in a chromia DOM.
 ///
@@ -21,10 +19,10 @@ use std::collections::HashMap;
 /// thread for the lifetime of the parse. html5ever calls `TreeSink`
 /// methods serially from that thread — never concurrently, never
 /// reentrantly — and the references handed out by `dom()` / `dom_mut()`
-/// / `names()` / `names_mut()` are never aliased across an html5ever
-/// callback boundary (each callback grabs a fresh borrow, uses it,
-/// drops it before returning). So even though we hand out `&mut` from
-/// `&self`, no two live references to the inner data ever overlap.
+/// are never aliased across an html5ever callback boundary (each callback
+/// grabs a fresh borrow, uses it, drops it before returning). So even
+/// though we hand out `&mut` from `&self`, no two live references to the
+/// inner data ever overlap.
 ///
 /// `UnsafeCell` is *not* `Sync`, so the type system already prevents
 /// cross-thread use. The remaining obligation is single-threaded
@@ -33,10 +31,6 @@ pub struct DomTreeSink<'d> {
     dom: UnsafeCell<&'d mut Dom>,
     /// The node that the document goes below.
     root: NodeId,
-    /// Maps NodeId → original html5ever QualName so elem_name() can return
-    /// proper ExpandedName references (required for SVG/MathML integration points
-    /// and doctype processing).
-    names: UnsafeCell<HashMap<NodeId, H5QualName>>,
     allowed: Allowed,
     /// The templates that became shadow roots, which are in no tree.
     used_templates: RefCell<Vec<NodeId>>,
@@ -47,16 +41,9 @@ impl<'d> DomTreeSink<'d> {
         Self {
             dom: UnsafeCell::new(dom),
             root,
-            names: UnsafeCell::new(HashMap::new()),
             allowed,
             used_templates: RefCell::default(),
         }
-    }
-
-    /// Tell the parser the name of a node that it did not create.
-    pub fn with_name(self, id: NodeId, name: H5QualName) -> Self {
-        self.names_mut().insert(id, name);
-        self
     }
 
     fn dom(&self) -> &Dom {
@@ -80,44 +67,50 @@ impl<'d> DomTreeSink<'d> {
         // SAFETY: see `DomTreeSink` doc comment.
         unsafe { &mut *self.dom.get() }
     }
-
-    fn names(&self) -> &HashMap<NodeId, H5QualName> {
-        // SAFETY: see `DomTreeSink` doc comment.
-        unsafe { &*self.names.get() }
-    }
-
-    #[allow(
-        clippy::mut_from_ref,
-        reason = "single-threaded non-reentrant parser; &mut-from-&self is sound (see DomTreeSink SAFETY)"
-    )]
-    fn names_mut(&self) -> &mut HashMap<NodeId, H5QualName> {
-        // SAFETY: see `DomTreeSink` doc comment.
-        unsafe { &mut *self.names.get() }
-    }
 }
 
-fn convert_qualname(name: &H5QualName) -> QualName {
+fn convert_qualname(name: H5QualName) -> QualName {
     let is_named = |text: &&str| !text.is_empty();
     QualName {
         ns: Some(&*name.ns)
             .filter(|ns| is_named(ns) && name.ns != ns!(html))
-            .map(str::to_string),
-        prefix: name.prefix.as_deref().filter(is_named).map(Box::from),
-        local: name.local.to_string(),
+            .map(Name::from),
+        prefix: name.prefix.as_deref().filter(is_named).map(Name::from),
+        local: name.local.into(),
     }
 }
 
 /// The name that the parser knows an element by.
-pub(super) fn parser_name(name: &QualName) -> H5QualName {
-    let ns = name.ns.as_deref().map_or(ns!(html), Namespace::from);
-    H5QualName::new(None, ns, LocalName::from(name.local.as_str()))
+#[derive(Debug)]
+pub struct ParserName {
+    ns: Namespace,
+    local: LocalName,
+}
+
+impl From<&QualName> for ParserName {
+    fn from(name: &QualName) -> Self {
+        Self {
+            ns: name.ns.as_deref().map_or(ns!(html), Namespace::from),
+            local: name.local.0.clone(),
+        }
+    }
+}
+
+impl ElemName for ParserName {
+    fn ns(&self) -> &Namespace {
+        &self.ns
+    }
+
+    fn local_name(&self) -> &LocalName {
+        &self.local
+    }
 }
 
 fn convert_attrs(attrs: Vec<H5Attribute>) -> Vec<Attribute> {
     attrs
         .into_iter()
         .map(|a| Attribute {
-            name: convert_qualname(&a.name),
+            name: convert_qualname(a.name),
             value: a.value.to_string(),
         })
         .collect()
@@ -138,7 +131,7 @@ impl TreeSink for DomTreeSink<'_> {
     type Handle = NodeId;
     type Output = ();
     type ElemName<'a>
-        = ExpandedName<'a>
+        = ParserName
     where
         Self: 'a;
 
@@ -154,20 +147,15 @@ impl TreeSink for DomTreeSink<'_> {
         self.root
     }
 
-    fn elem_name<'a>(&'a self, target: &'a NodeId) -> ExpandedName<'a> {
-        if let Some(qn) = self.names().get(target) {
-            ExpandedName {
-                ns: &qn.ns,
-                local: &qn.local,
-            }
-        } else {
-            // Fallback for nodes not in our map (e.g. document node)
-            static NS: markup5ever::Namespace = ns!(html);
-            static LOCAL: markup5ever::LocalName = local_name!("");
-            ExpandedName {
-                ns: &NS,
-                local: &LOCAL,
-            }
+    fn elem_name<'a>(&'a self, target: &'a NodeId) -> ParserName {
+        let element = self.dom().get(*target).and_then(|node| node.as_element());
+        match element {
+            Some(element) => ParserName::from(&element.name),
+            // Such as the document.
+            None => ParserName {
+                ns: ns!(html),
+                local: local_name!(""),
+            },
         }
     }
 
@@ -178,7 +166,7 @@ impl TreeSink for DomTreeSink<'_> {
         flags: ElementFlags,
     ) -> NodeId {
         let dom = self.dom_mut();
-        let id = dom.create_element(convert_qualname(&name), convert_attrs(attrs));
+        let id = dom.create_element(convert_qualname(name), convert_attrs(attrs));
         if flags.template {
             let content = dom.create_document_fragment();
             dom.set_template_content(id, content);
@@ -186,7 +174,6 @@ impl TreeSink for DomTreeSink<'_> {
         if let Some(el) = dom.get_mut(id).and_then(|n| n.as_element_mut()) {
             el.script_started = el.is_script() && !self.allowed.new_scripts;
         }
-        self.names_mut().insert(id, name);
         id
     }
 

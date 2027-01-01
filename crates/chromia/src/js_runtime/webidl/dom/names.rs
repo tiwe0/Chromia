@@ -24,7 +24,7 @@ pub(super) fn node_name(scope: &v8::PinScope, id: u32) -> Option<String> {
             NodeData::DocumentFragment | NodeData::ShadowRoot { .. } => {
                 "#document-fragment".to_string()
             }
-            NodeData::DocumentType { name, .. } => name.clone(),
+            NodeData::DocumentType { name, .. } => name.to_string(),
             NodeData::ProcessingInstruction { target, .. } => target.clone(),
         })
     })?

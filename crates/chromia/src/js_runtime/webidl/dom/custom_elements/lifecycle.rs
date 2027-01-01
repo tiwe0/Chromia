@@ -392,8 +392,8 @@ pub(super) fn upgrade_subtree(
                 let name = &node.as_element()?.name;
                 let is_wanted = name.is_html()
                     && name.local.contains('-')
-                    && only_tag.is_none_or(|tag| tag == name.local);
-                is_wanted.then(|| (node.id.to_raw(), name.local.clone()))
+                    && only_tag.is_none_or(|tag| name.local == tag);
+                is_wanted.then(|| (node.id.to_raw(), name.local.to_string()))
             })
             .collect()
     })

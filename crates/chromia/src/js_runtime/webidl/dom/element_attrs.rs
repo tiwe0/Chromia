@@ -21,7 +21,7 @@ use super::named_node_map::{
 };
 use super::names::{forbidden_in_attribute, name_in_namespace};
 use super::wrapper::try_node_id;
-use crate::dom::{Attribute, NodeId, QualName};
+use crate::dom::{Attribute, Name, NodeId, QualName};
 use crate::js_runtime::webidl::builder::{
     get_private, set_private, throw_dom_exception, throw_type_error, to_rust_string, v8_str,
 };
@@ -154,8 +154,8 @@ pub(crate) fn report_attribute_change(
                 removed_nodes: Vec::new(),
                 previous_sibling: None,
                 next_sibling: None,
-                attribute_name: Some(name.local.clone()),
-                attribute_namespace: name.ns.clone(),
+                attribute_name: Some(name.local.to_string()),
+                attribute_namespace: name.ns.as_deref().map(String::from),
                 old_value: old.map(str::to_string),
             },
         );
@@ -479,7 +479,7 @@ pub(super) fn el_remove_attribute_ns<'s>(
     let this = args.this();
     if let Some(nid) = try_node_id(scope, this.into()) {
         let name = QualName {
-            ns,
+            ns: ns.map(Name::from),
             ..QualName::new(local)
         };
         change_attribute(scope, this, nid, &name, None);

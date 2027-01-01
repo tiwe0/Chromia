@@ -155,7 +155,7 @@ pub(crate) fn mint_element_handle(
     let mint_tag = with_dom(scope, |dom| {
         dom.get(NodeId::from_raw(node_id))
             .and_then(|n| n.as_element())
-            .map(|e| e.name.local.clone())
+            .map(|e| e.name.local.to_string())
     })
     .flatten()
     .unwrap_or_default();

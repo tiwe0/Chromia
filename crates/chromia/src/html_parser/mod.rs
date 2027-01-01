@@ -4,7 +4,7 @@
 
 mod tree_sink;
 
-use crate::dom::{Dom, NodeId};
+use crate::dom::{Dom, NodeId, QualName};
 use html5ever::driver::parse_fragment_for_element;
 use html5ever::tendril::TendrilSink;
 use html5ever::{ParseOpts, parse_document};
@@ -62,20 +62,18 @@ pub(crate) fn parse_fragment(
 ) -> Vec<NodeId> {
     // The standard has the nodes below an `<html>` element, which gets lost.
     let root = dom.create_document_fragment();
-    let (context, name) = match context.and_then(|id| Some((id, dom.get(id)?.as_element()?))) {
-        Some((id, element)) => (id, tree_sink::parser_name(&element.name)),
-        None => (
-            root,
-            tree_sink::parser_name(&crate::dom::QualName::new("body")),
-        ),
+    let body = match context {
+        Some(_) => None,
+        None => Some(dom.create_element(QualName::new("body"), Vec::new())),
     };
+    let context = context.or(body).unwrap_or(root);
     let is_form = |id: &NodeId| {
         let element = dom.get(*id).and_then(|n| n.as_element());
         element.is_some_and(|el| el.name.is_html() && el.name.local == "form")
     };
     let up = |id: &NodeId| dom.get(*id)?.parent;
     let form = std::iter::successors(Some(context), up).find(is_form);
-    let sink = DomTreeSink::new(dom, root, allowed).with_name(context, name);
+    let sink = DomTreeSink::new(dom, root, allowed);
     parse_fragment_for_element(sink, allowed.options(), context, allowed.scripting, form)
         .from_utf8()
         .one(html.as_bytes());
@@ -85,8 +83,9 @@ pub(crate) fn parse_fragment(
     for &node in &nodes {
         dom.detach(node);
     }
-    html.into_iter().for_each(|html| dom.remove(html));
-    dom.remove(root);
+    for id in html.into_iter().chain(body).chain([root]) {
+        dom.remove(id);
+    }
     nodes
 }
 

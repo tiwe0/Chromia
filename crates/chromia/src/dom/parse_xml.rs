@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use markup5ever::data::NAMED_ENTITIES;
 
 use super::arena::Dom;
+use super::name::Name;
 use super::node::{Attribute, HTML_NS, NodeId, QualName, XML_NS, XMLNS_NS};
 
 /// Elements may be this deep in each other, as in Chrome.
@@ -622,7 +623,7 @@ impl<'a> Parser<'a> {
         let (prefix, local) = self.split(tag);
         match self.namespace(prefix.unwrap_or_default()) {
             Some(ns) => QualName {
-                prefix: prefix.map(Box::from),
+                prefix: prefix.map(Name::from),
                 ..QualName::with_ns(ns, local)
             },
             None => {

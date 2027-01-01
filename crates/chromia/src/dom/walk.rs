@@ -227,6 +227,6 @@ mod tests {
 
     #[test]
     fn a_missing_root_is_empty() {
-        assert_eq!(Dom::new().preorder(NodeId(99)).count(), 0);
+        assert_eq!(Dom::new().preorder(NodeId::from_raw(99)).count(), 0);
     }
 }
