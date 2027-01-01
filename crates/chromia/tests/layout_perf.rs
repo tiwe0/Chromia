@@ -183,3 +183,34 @@ async fn x_like_nested_flex_timeline_get_bounding_client_rect_stays_fast() {
     assert!(parsed["leafW"].as_f64().unwrap_or(0.0) > 0.0);
     assert!(parsed["leafH"].as_f64().unwrap_or(0.0) > 0.0);
 }
+
+/// Neither the depth nor the size of a page ends the process or hides a part of
+/// the page.
+#[tokio::test]
+async fn deep_and_large_pages() {
+    let html = "<!DOCTYPE html><html><body></body></html>";
+    let mut page = chromia::Page::from_html(html, None).await.expect("a page");
+    let answer = page
+        .evaluate_with_options(
+            r#"(() => {
+                const top = document.createElement('div');
+                let deepest = top;
+                for (let i = 0; i < 15; i++) {
+                    let at = top.cloneNode(true);
+                    deepest.append(at);
+                    while (at.firstChild) at = at.firstChild;
+                    deepest = at;
+                }
+                deepest.id = 'deepest';
+                document.body.append(top);
+                const deep = document.querySelector('#deepest') === deepest && deepest.getBoundingClientRect().x >= 0;
+                document.body.innerHTML = '<i></i>'.repeat(200001) + '<b id="last"></b>';
+                return [deep, document.querySelectorAll('i').length, document.querySelector('#last').nodeName].join();
+            })()"#,
+            false,
+            Duration::from_secs(60),
+        )
+        .await
+        .expect("an answer");
+    assert_eq!(answer, "true,200001,B");
+}

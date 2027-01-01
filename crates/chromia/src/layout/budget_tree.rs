@@ -22,10 +22,10 @@ use std::time::{Duration, Instant};
 use taffy::prelude::*;
 use taffy::{
     BlockContext, CacheTree, DetailedGridInfo, LayoutBlockContainer, LayoutFlexboxContainer,
-    LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree, MaybeResolve, RequestedAxis,
-    RoundTree, RunMode, SizingMode, TraversePartialTree, TraverseTree, compute_block_layout,
-    compute_cached_layout, compute_flexbox_layout, compute_grid_layout, compute_hidden_layout,
-    compute_leaf_layout, compute_root_layout, round_layout,
+    LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree, MaybeResolve, Point,
+    RequestedAxis, RoundTree, RunMode, SizingMode, TraversePartialTree, TraverseTree,
+    compute_block_layout, compute_cached_layout, compute_flexbox_layout, compute_grid_layout,
+    compute_hidden_layout, compute_leaf_layout, compute_root_layout,
 };
 
 /// Maximum distinct `RunMode::ComputeSize` measurements retained per node.
@@ -428,7 +428,7 @@ impl BudgetedLayoutTree {
         self.budget_exceeded = false;
 
         compute_root_layout(self, root_id, available_space);
-        round_layout(self, root_id);
+        self.round(root_id);
         self.last_budget_exceeded = self.budget_exceeded;
 
         if self.budget_exceeded {
@@ -437,6 +437,45 @@ impl BudgetedLayoutTree {
                 nodes = self.nodes.len(),
                 "incremental layout budget reached; returned bounded fallback boxes"
             );
+        }
+    }
+
+    /// Move all boxes to whole pixels like `taffy::round_layout`, which calls
+    /// itself for each level of the page.
+    fn round(&mut self, root: NodeId) {
+        let mut open = vec![(root, Point::ZERO)];
+        while let Some((id, parent)) = open.pop() {
+            let node = &mut self.nodes[usize::from(id)];
+            let exact = node.unrounded_layout;
+            // Edges are rounded where they are on the page, so that boxes that
+            // touch each other still do.
+            let start = parent + exact.location;
+            let end = Point {
+                x: start.x + exact.size.width,
+                y: start.y + exact.size.height,
+            };
+            let from = |start: f32, width: f32| (start + width).round() - start.round();
+            let to = |end: f32, width: f32| end.round() - (end - width).round();
+            let edges = |exact: Rect<f32>| Rect {
+                left: from(start.x, exact.left),
+                right: to(end.x, exact.right),
+                top: from(start.y, exact.top),
+                bottom: to(end.y, exact.bottom),
+            };
+            let size = |exact: Size<f32>| Size {
+                width: from(start.x, exact.width),
+                height: from(start.y, exact.height),
+            };
+            node.final_layout = Layout {
+                location: exact.location.map(f32::round),
+                size: size(exact.size),
+                content_size: size(exact.content_size),
+                scrollbar_size: exact.scrollbar_size.map(f32::round),
+                border: edges(exact.border),
+                padding: edges(exact.padding),
+                ..exact
+            };
+            open.extend(node.children.iter().map(|&child| (child, start)));
         }
     }
 
@@ -460,7 +499,7 @@ impl BudgetedLayoutTree {
         self.budget_exceeded = false;
 
         compute_root_layout(self, root_id, available_space);
-        round_layout(self, root_id);
+        self.round(root_id);
         self.last_budget_exceeded = self.budget_exceeded;
 
         if self.budget_exceeded {
