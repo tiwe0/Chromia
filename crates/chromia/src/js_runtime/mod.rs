@@ -721,6 +721,7 @@ fn fire_document_lifecycle_in_scope(scope: &mut v8::PinScope) {
         dispatch_trusted_lifecycle_event(scope, doc, "readystatechange", false);
     }
     dispatch_trusted_lifecycle_event(scope, global, "load", false);
+    internal_state::set_loaded(scope);
 }
 
 fn doc_lifecycle_macrotask_cb<'s>(

@@ -156,6 +156,7 @@ like_chrome! {
         "go(-2)",
         "go(1000)",
     ];
+    history on PAGE, different: [];
     base on PAGE, different: [
         "invalid", // counts as none
     ];

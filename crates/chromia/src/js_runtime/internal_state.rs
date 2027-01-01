@@ -138,6 +138,8 @@ pub struct InternalPageState {
     /// Stored in a `BTreeMap` for deterministic `document.cookie` formatting.
     pub js_cookies: BTreeMap<String, String>,
     pub document_ready_state: String,
+    /// Whether the document has fired `load`.
+    pub is_loaded: bool,
     pub pending_navigation: Option<PendingNavigation>,
     pub pending_scripts: usize,
     pub perf_resource_entries: VecDeque<PerfResourceEntry>,
@@ -162,6 +164,7 @@ impl Default for InternalPageState {
             cookie_writes: VecDeque::new(),
             js_cookies: BTreeMap::new(),
             document_ready_state: "loading".to_string(),
+            is_loaded: false,
             pending_navigation: None,
             pending_scripts: 0,
             perf_resource_entries: VecDeque::new(),
@@ -182,6 +185,7 @@ impl InternalPageState {
         self.cookie_writes.clear();
         self.js_cookies.clear();
         self.document_ready_state = "loading".to_string();
+        self.is_loaded = false;
         self.pending_navigation = None;
         self.pending_scripts = 0;
         self.perf_resource_entries.clear();
@@ -471,6 +475,16 @@ pub fn record_user_activation(scope: &v8::PinScope) {
 /// Returns `true` when HTML5 transient user activation is active (< 5s since gesture).
 pub fn is_user_activation_active(scope: &v8::PinScope) -> bool {
     with_internal_state(scope, InternalPageState::is_user_activation_active).unwrap_or(false)
+}
+
+/// Whether the document has fired `load`.
+pub(crate) fn is_loaded(scope: &v8::PinScope) -> bool {
+    with_internal_state(scope, |state| state.is_loaded).unwrap_or(false)
+}
+
+/// The document has fired `load`.
+pub(crate) fn set_loaded(scope: &v8::PinScope) {
+    with_internal_state_mut(scope, |state| state.is_loaded = true);
 }
 
 /// Returns `true` when HTML5 sticky user activation has been triggered on this document.

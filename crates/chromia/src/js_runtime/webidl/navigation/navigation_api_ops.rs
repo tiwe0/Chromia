@@ -262,7 +262,7 @@ fn traverse_to_index<'s>(
         );
     }
     if target_idx != index {
-        traverse(scope, target_idx as i64 - index as i64);
+        traverse(scope, target_idx);
         fire_nav_success(scope, nav_obj);
     }
     let entry_obj = snapshot_current_entry(scope)?;

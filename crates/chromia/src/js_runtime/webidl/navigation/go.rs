@@ -10,7 +10,9 @@ use super::{
     HistoryEntry, current_href, get_or_create_history_state, put_entry, state_of_current_entry,
 };
 use crate::js_runtime::extensions::nav_ext::NavSignal;
-use crate::js_runtime::internal_state::{PendingNavigation, set_pending_navigation};
+use crate::js_runtime::internal_state::{
+    PendingNavigation, is_loaded, is_user_activation_active, set_pending_navigation,
+};
 use crate::js_runtime::webidl::builder::get_private;
 use crate::js_runtime::webidl::events::{dispatch_event_on, mark_event_trusted};
 use crate::js_runtime::webidl::events_ui::{new_hash_change_event, new_pop_state_event};
@@ -19,13 +21,18 @@ use crate::js_runtime::webidl::window_env::PRIV_WIN_PARENT;
 
 /// Go to `url` as `location.assign()` does, or as `location.replace()` if `kind`
 /// says so. The document stays if `url` leads to a part of it.
+///
+/// There is no way back to where the page was while it was still loading, unless
+/// the user has done something.
 pub(crate) fn go_to(scope: &mut v8::PinScope<'_, '_>, url: &Url, kind: &str) {
     let here = current_href(scope);
     let stays = url.fragment().is_some()
         && Url::parse(&here)
             .is_ok_and(|here| here[..Position::AfterQuery] == url[..Position::AfterQuery]);
     if stays {
-        go_to_fragment(scope, &here, url, kind == "replace");
+        let is_loading = !is_in_frame(scope) && !is_loaded(scope);
+        let is_replace = kind == "replace" || is_loading && !is_user_activation_active(scope);
+        go_to_fragment(scope, &here, url, is_replace);
     } else {
         leave(scope, PendingNavigation::assign(url.as_str(), kind));
     }
@@ -33,8 +40,7 @@ pub(crate) fn go_to(scope: &mut v8::PinScope<'_, '_>, url: &Url, kind: &str) {
 
 /// Ask for another document. Until it is there, this one and its address stay.
 pub(crate) fn leave(scope: &mut v8::PinScope<'_, '_>, navigation: PendingNavigation) {
-    let window = scope.get_current_context().global(scope);
-    if get_private(scope, window, PRIV_WIN_PARENT).is_some_and(|parent| parent.is_object()) {
+    if is_in_frame(scope) {
         tracing::debug!(url = %navigation.url, "a frame cannot load another document yet");
         return;
     }
@@ -43,6 +49,11 @@ pub(crate) fn leave(scope: &mut v8::PinScope<'_, '_>, navigation: PendingNavigat
     if let Some(signal) = op_state.borrow().try_borrow::<NavSignal>() {
         signal.raise();
     }
+}
+
+fn is_in_frame(scope: &mut v8::PinScope<'_, '_>) -> bool {
+    let window = scope.get_current_context().global(scope);
+    get_private(scope, window, PRIV_WIN_PARENT).is_some_and(|parent| parent.is_object())
 }
 
 fn go_to_fragment(scope: &mut v8::PinScope<'_, '_>, here: &str, url: &Url, is_replace: bool) {
@@ -63,21 +74,21 @@ fn go_to_fragment(scope: &mut v8::PinScope<'_, '_>, here: &str, url: &Url, is_re
     tell(scope, here, url.as_str());
 }
 
-/// Go `delta` entries on in the history, or back. Those after the last and
-/// before the first are not there.
-pub(super) fn traverse(scope: &mut v8::PinScope<'_, '_>, delta: i64) {
+/// Go to the entry `index` of the history, if there is one.
+pub(super) fn traverse(scope: &mut v8::PinScope<'_, '_>, index: usize) {
     let Some(history) = get_or_create_history_state(scope) else {
         return;
     };
     let previous = snapshot_current_entry(scope);
     let url = {
         let mut history = history.borrow_mut();
-        let index = usize::try_from(history.index as i64 + delta).ok();
-        let Some((index, url)) =
-            index.and_then(|index| Some((index, history.entries.get(index)?.url.clone())))
-        else {
+        history
+            .heading_for
+            .take_if(|heading_for| *heading_for == index);
+        let Some(entry) = history.entries.get(index) else {
             return;
         };
+        let url = entry.url.clone();
         history.index = index;
         url
     };
@@ -89,20 +100,37 @@ pub(super) fn traverse(scope: &mut v8::PinScope<'_, '_>, delta: i64) {
     tell(scope, &here, &url);
 }
 
-/// Like [`traverse`], but after the scripts that run now.
+/// Go `delta` entries on in the history, or back, after the scripts that run now.
+/// The entry is the one that is there now, whatever they still add. Two calls go
+/// one after the other, unless the second leads back to where the page is.
 pub(super) fn traverse_later(scope: &mut v8::PinScope<'_, '_>, delta: i32) {
     fn run(
         scope: &mut v8::PinScope<'_, '_>,
         args: v8::FunctionCallbackArguments<'_>,
         _rv: v8::ReturnValue,
     ) {
-        let delta = args.data().integer_value(scope).unwrap_or(0);
-        traverse(scope, delta);
+        if let Some(index) = args.data().uint32_value(scope) {
+            traverse(scope, index as usize);
+        }
     }
-    let data = v8::Integer::new(scope, delta).into();
+    let Some(history) = get_or_create_history_state(scope) else {
+        return;
+    };
+    let index = {
+        let mut history = history.borrow_mut();
+        let from = history.heading_for.unwrap_or(history.index);
+        let index = from.checked_add_signed(delta as isize);
+        let is_there = |&index: &usize| index < history.entries.len() && index != history.index;
+        let Some(index) = index.filter(is_there) else {
+            return;
+        };
+        history.heading_for = Some(index);
+        index
+    };
+    let data = v8::Integer::new_from_unsigned(scope, index as u32).into();
     let task = v8::Function::builder(run).data(data).build(scope);
     if !task.is_some_and(|task| schedule_macrotask(scope, task)) {
-        traverse(scope, i64::from(delta));
+        traverse(scope, index);
     }
 }
 

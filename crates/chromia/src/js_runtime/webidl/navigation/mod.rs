@@ -146,6 +146,8 @@ pub(super) struct HistoryState {
     next_nav_state_id: u32,
     pub(super) entries: Vec<HistoryEntry>,
     pub(super) index: usize,
+    /// The entry that `back()` and the like go to after the scripts that run now.
+    heading_for: Option<usize>,
     scroll_restoration: ScrollRestoration,
     recent_mutations: VecDeque<Instant>,
 }
@@ -157,6 +159,7 @@ impl HistoryState {
             next_nav_state_id: 1,
             entries: vec![HistoryEntry::new(initial_url)],
             index: 0,
+            heading_for: None,
             scroll_restoration: ScrollRestoration::Auto,
             recent_mutations: VecDeque::new(),
         }
@@ -205,6 +208,7 @@ impl HistoryState {
         self.entries
             .push(HistoryEntry::new("about:blank".to_string()));
         self.index = 0;
+        self.heading_for = None;
         self.scroll_restoration = ScrollRestoration::Auto;
         self.recent_mutations.clear();
     }

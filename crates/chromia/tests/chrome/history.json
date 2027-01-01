@@ -1,0 +1,140 @@
+{
+  "nothing": [
+    "at once ?c \"c\"",
+    "then ?c \"c\"",
+    "popstate ?b \"b\"",
+    "popstate ?d \"d\"",
+    "entries 0",
+    "around ?b \"b\" | ?d \"d\""
+  ],
+  "back": [
+    "at once ?c \"c\"",
+    "popstate ?b \"b\"",
+    "then ?b \"b\"",
+    "popstate ?a \"a\"",
+    "popstate ?c \"c\"",
+    "entries 0",
+    "around ?a \"a\" | ?c \"c\""
+  ],
+  "back, back": [
+    "at once ?c \"c\"",
+    "popstate ?b \"b\"",
+    "popstate ?a \"a\"",
+    "then ?a \"a\"",
+    "popstate start \"start\"",
+    "popstate ?b \"b\"",
+    "entries 0",
+    "around start \"start\" | ?b \"b\""
+  ],
+  "back, forward": [
+    "at once ?c \"c\"",
+    "popstate ?b \"b\"",
+    "then ?b \"b\"",
+    "popstate ?a \"a\"",
+    "popstate ?c \"c\"",
+    "entries 0",
+    "around ?a \"a\" | ?c \"c\""
+  ],
+  "back, push": [
+    "at once ?x \"x\"",
+    "popstate ?b \"b\"",
+    "then ?b \"b\"",
+    "popstate ?a \"a\"",
+    "popstate ?c \"c\"",
+    "entries 0",
+    "around ?a \"a\" | ?c \"c\""
+  ],
+  "back, replace": [
+    "at once ?x \"x\"",
+    "popstate ?b \"b\"",
+    "then ?b \"b\"",
+    "popstate ?a \"a\"",
+    "popstate ?x \"x\"",
+    "entries 0",
+    "around ?a \"a\" | ?x \"x\""
+  ],
+  "back, hash": [
+    "popstate ?c#x null",
+    "at once ?c#x null",
+    "popstate ?b \"b\"",
+    "hashchange ?b \"b\"",
+    "then ?b \"b\"",
+    "popstate ?a \"a\"",
+    "popstate ?c \"c\"",
+    "entries 0",
+    "around ?a \"a\" | ?c \"c\""
+  ],
+  "push, back": [
+    "at once ?x \"x\"",
+    "popstate ?c \"c\"",
+    "then ?c \"c\"",
+    "popstate ?b \"b\"",
+    "popstate ?x \"x\"",
+    "entries 0",
+    "around ?b \"b\" | ?x \"x\""
+  ],
+  "hash, back": [
+    "popstate ?c#x null",
+    "at once ?c#x null",
+    "hashchange ?c#x null",
+    "popstate ?c \"c\"",
+    "hashchange ?c \"c\"",
+    "then ?c \"c\"",
+    "popstate ?b \"b\"",
+    "popstate ?c#x null",
+    "entries 0",
+    "around ?b \"b\" | ?c#x null"
+  ],
+  "go(-2), back": [
+    "at once ?c \"c\"",
+    "popstate ?a \"a\"",
+    "popstate start \"start\"",
+    "then start \"start\"",
+    "popstate ?c#x null",
+    "popstate ?a \"a\"",
+    "entries 0",
+    "around ?c#x null | ?a \"a\""
+  ],
+  "go(1), forward": [
+    "at once ?c \"c\"",
+    "popstate ?d \"d\"",
+    "then ?d \"d\"",
+    "popstate ?c \"c\"",
+    "entries 0",
+    "around ?c \"c\" | ?c \"c\""
+  ],
+  "go(5)": [
+    "at once ?c \"c\"",
+    "then ?c \"c\"",
+    "popstate ?b \"b\"",
+    "popstate ?d \"d\"",
+    "entries 0",
+    "around ?b \"b\" | ?d \"d\""
+  ],
+  "go(5), back": [
+    "at once ?c \"c\"",
+    "popstate ?b \"b\"",
+    "then ?b \"b\"",
+    "popstate ?a \"a\"",
+    "popstate ?c \"c\"",
+    "entries 0",
+    "around ?a \"a\" | ?c \"c\""
+  ],
+  "go(1000000)": [
+    "at once ?c \"c\"",
+    "then ?c \"c\"",
+    "popstate ?b \"b\"",
+    "popstate ?d \"d\"",
+    "entries 0",
+    "around ?b \"b\" | ?d \"d\""
+  ],
+  "go(4294967295)": [
+    "at once ?c \"c\"",
+    "popstate ?b \"b\"",
+    "then ?b \"b\"",
+    "popstate ?a \"a\"",
+    "popstate ?c \"c\"",
+    "entries 0",
+    "around ?a \"a\" | ?c \"c\""
+  ]
+}
