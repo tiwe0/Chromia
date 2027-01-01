@@ -1,12 +1,13 @@
-//! ES6 `HTMLElement` construction stack (`construct_html_element`) and direct
-//! Rust custom element upgrade & lifecycle notification hooks
-//! (`upgrade_element`, `notify_connected`, `notify_disconnected`,
-//! `notify_attr_changed`, `upgrade_subtree`).
+//! The constructor of `HTMLElement` for custom elements
+//! ([`construct_html_element`]), and what custom elements hear: that they are
+//! defined now, came into the page or left it, or that an attribute changed.
 
+use super::reactions::{self, Reaction, enqueue, with_reactions};
 use super::{
-    PRIV_CE_DEF, PRIV_CE_UPGRADED, PRIV_CER_BY_CTOR, PRIV_CER_BY_NAME, PRIV_DEF_ATTR_CHANGED,
-    PRIV_DEF_CONNECTED, PRIV_DEF_CTOR, PRIV_DEF_DISCONNECTED, PRIV_DEF_MOVED, PRIV_DEF_NAME,
-    PRIV_DEF_OBSERVED, PRIV_DEF_PROTO, PRIV_DEF_STACK, get_map, get_or_create_window_registry,
+    PRIV_CE_DEF, PRIV_CE_UPGRADED, PRIV_CER_BY_CTOR, PRIV_CER_BY_NAME, PRIV_DEF_ADOPTED,
+    PRIV_DEF_ATTR_CHANGED, PRIV_DEF_CONNECTED, PRIV_DEF_CTOR, PRIV_DEF_DISCONNECTED,
+    PRIV_DEF_MOVED, PRIV_DEF_NAME, PRIV_DEF_OBSERVED, PRIV_DEF_PROTO, PRIV_DEF_STACK, get_map,
+    get_or_create_window_registry,
 };
 use crate::dom::NodeId;
 use crate::dom::node::QualName;
@@ -18,8 +19,9 @@ use crate::js_runtime::webidl::dom::arena_ops::{
 };
 use crate::js_runtime::webidl::dom::markup::Language;
 use crate::js_runtime::webidl::dom::wrapper::{
-    DomNodeState, cache_wrapper, try_node_id, wrap_node,
+    DomNodeState, cache_wrapper, get_cached_wrapper, try_node_id, wrap_node,
 };
+use crate::js_runtime::webidl::events::dispatch::report_listener_exception;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
@@ -38,7 +40,26 @@ fn call_lifecycle_fn(
     };
     v8::tc_scope!(let tc, scope);
     let _ = cb.call(tc, el.into(), argv);
-    was_ended(tc);
+    if !was_ended(tc)
+        && let Some(error) = tc.exception()
+    {
+        report_listener_exception(tc, error);
+    }
+}
+
+fn has_callback(scope: &mut v8::PinScope, def: v8::Local<v8::Object>, slot: &str) -> bool {
+    get_private(scope, def, slot).is_some_and(|callback| callback.is_function())
+}
+
+/// The definition of a custom element, unless it is still an unknown one.
+fn definition_of<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    el: v8::Local<v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if !get_private(scope, el, PRIV_CE_UPGRADED)?.is_true() {
+        return None;
+    }
+    v8::Local::<v8::Object>::try_from(get_private(scope, el, PRIV_CE_DEF)?).ok()
 }
 
 fn observed_includes(
@@ -63,7 +84,8 @@ fn observed_includes(
     false
 }
 
-pub(super) fn upgrade_element_with_def(
+/// Make an element what its definition says.
+fn upgrade(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
     node_id: u32,
@@ -88,6 +110,13 @@ pub(super) fn upgrade_element_with_def(
         return;
     };
 
+    // It hears of what it is now, and not of what its constructor changes.
+    let (attrs, is_connected) = with_dom(scope, |dom| {
+        let attrs = attrs_of(dom, node_id).to_vec();
+        (attrs, is_in_active_document(dom, node_id))
+    })
+    .unwrap_or_default();
+
     // Push `el` onto this definition's per-definition construction stack,
     // saving the prior prototype so any failed upgrade restores it cleanly.
     let prev_proto = el.get_prototype(scope);
@@ -98,7 +127,11 @@ pub(super) fn upgrade_element_with_def(
     let constructed_ok = {
         v8::tc_scope!(let tc, scope);
         let res = ctor.new_instance(tc, &[]);
-        was_ended(tc);
+        if !was_ended(tc)
+            && let Some(error) = tc.exception()
+        {
+            report_listener_exception(tc, error);
+        }
         !tc.has_caught() && res.is_some_and(|r| r.strict_equals(el.into()))
     };
 
@@ -119,18 +152,22 @@ pub(super) fn upgrade_element_with_def(
     set_private(scope, el, PRIV_CE_UPGRADED, t.into());
     set_private(scope, el, PRIV_CE_DEF, def.into());
 
-    // Fire initial `attributeChangedCallback` for any existing observed attributes.
-    if get_private(scope, def, PRIV_DEF_ATTR_CHANGED).is_some_and(|v| v.is_function()) {
-        let attrs = with_dom(scope, |dom| attrs_of(dom, node_id).to_vec()).unwrap_or_default();
+    let mut reactions = Vec::new();
+    if has_callback(scope, def, PRIV_DEF_ATTR_CHANGED) {
         for attr in attrs {
-            notify_attr_changed(scope, el, &attr.name, None, Some(&attr.value));
+            if observed_includes(scope, def, &attr.name.local) {
+                reactions.push(Reaction::AttributeChanged {
+                    name: attr.name,
+                    old: None,
+                    new: Some(attr.value),
+                });
+            }
         }
     }
-
-    // Fire `connectedCallback` if already connected to the active document.
-    if with_dom(scope, |dom| is_in_active_document(dom, node_id)).unwrap_or(false) {
-        call_lifecycle_fn(scope, el, def, PRIV_DEF_CONNECTED, &[]);
+    if is_connected {
+        reactions.push(Reaction::Connected);
     }
+    reactions::enqueue_first(scope, node_id, reactions);
 }
 
 /// Native `HTMLElement` constructor implementing the WHATWG HTML §4.13.2
@@ -252,8 +289,10 @@ pub(crate) fn construct_html_element<'s>(
 
 /// Upgrade a single DOM element if its lowercase tag is defined in the current
 /// realm's `window.customElements` registry.
-pub fn upgrade_element(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) {
-    if get_private(scope, el, PRIV_CE_UPGRADED).is_some_and(|v| v.is_true()) {
+pub(crate) fn upgrade_element(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) {
+    if !reactions::are_possible(scope)
+        || get_private(scope, el, PRIV_CE_UPGRADED).is_some_and(|v| v.is_true())
+    {
         return;
     }
     let Some(node_id) = try_node_id(scope, el.into()) else {
@@ -283,95 +322,137 @@ pub fn upgrade_element(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) {
         .get(scope, key.into())
         .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
     {
-        upgrade_element_with_def(scope, el, node_id, def);
+        let def = v8::Global::new(scope, def);
+        enqueue(scope, el, Reaction::Upgrade(def));
     }
 }
 
-/// Fire `connectedCallback` on an upgraded custom element (upgrading first if
-/// the element is a defined custom element not yet upgraded).
-pub fn notify_connected(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) {
-    if !get_private(scope, el, PRIV_CE_UPGRADED).is_some_and(|v| v.is_true()) {
-        upgrade_element(scope, el);
+/// The element `id` came into a document. In that of the page it is upgraded if
+/// it is not yet.
+pub(crate) fn connected(scope: &mut v8::PinScope, id: u32, in_page: bool) {
+    let Some(el) = wrap_node(scope, id) else {
         return;
-    }
-    if let Some(def) =
-        get_private(scope, el, PRIV_CE_DEF).and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    {
-        call_lifecycle_fn(scope, el, def, PRIV_DEF_CONNECTED, &[]);
-    }
-}
-
-/// Fire `disconnectedCallback` on an upgraded custom element.
-pub fn notify_disconnected(scope: &mut v8::PinScope, el: v8::Local<v8::Object>) {
-    if !get_private(scope, el, PRIV_CE_UPGRADED).is_some_and(|v| v.is_true()) {
-        return;
-    }
-    if let Some(def) =
-        get_private(scope, el, PRIV_CE_DEF).and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    {
-        call_lifecycle_fn(scope, el, def, PRIV_DEF_DISCONNECTED, &[]);
-    }
-}
-
-/// Tell the custom elements at and below `root` that `moveBefore()` moved them.
-pub(crate) fn notify_moved(scope: &mut v8::PinScope, root: u32) {
-    let elements = with_dom(scope, |dom| collect_custom_elements(dom, root));
-    for id in elements.unwrap_or_default() {
-        let Some(el) = wrap_node(scope, id) else {
-            continue;
-        };
-        let def = get_private(scope, el, PRIV_CE_DEF)
-            .and_then(|def| v8::Local::<v8::Object>::try_from(def).ok())
-            .filter(|def| {
-                get_private(scope, *def, PRIV_DEF_MOVED).is_some_and(|f| f.is_function())
-            });
-        match def {
-            Some(def) => call_lifecycle_fn(scope, el, def, PRIV_DEF_MOVED, &[]),
-            None => {
-                notify_disconnected(scope, el);
-                notify_connected(scope, el);
-            }
+    };
+    match definition_of(scope, el) {
+        Some(def) if has_callback(scope, def, PRIV_DEF_CONNECTED) => {
+            enqueue(scope, el, Reaction::Connected);
         }
+        None if in_page => upgrade_element(scope, el),
+        _ => {}
     }
 }
 
-/// Fire `attributeChangedCallback(name, oldVal, newVal)` on an upgraded custom
-/// element when `name` is in its `observedAttributes`.
-pub fn notify_attr_changed(
+/// The element `id` left its document.
+pub(crate) fn disconnected(scope: &mut v8::PinScope, id: u32) {
+    if let Some(el) = get_cached_wrapper(scope, id)
+        && let Some(def) = definition_of(scope, el)
+        && has_callback(scope, def, PRIV_DEF_DISCONNECTED)
+    {
+        enqueue(scope, el, Reaction::Disconnected);
+    }
+}
+
+/// `moveBefore()` moved the element `id`.
+pub(crate) fn moved(scope: &mut v8::PinScope, id: u32) {
+    if let Some(el) = get_cached_wrapper(scope, id)
+        && let Some(def) = definition_of(scope, el)
+        && has_callback(scope, def, PRIV_DEF_MOVED)
+    {
+        enqueue(scope, el, Reaction::Moved);
+        return;
+    }
+    disconnected(scope, id);
+    connected(scope, id, true);
+}
+
+/// The element `id` went from the document `from` to the document `to`.
+pub(crate) fn adopted(scope: &mut v8::PinScope, id: u32, from: u32, to: u32) {
+    if let Some(el) = get_cached_wrapper(scope, id)
+        && let Some(def) = definition_of(scope, el)
+        && has_callback(scope, def, PRIV_DEF_ADOPTED)
+    {
+        enqueue(scope, el, Reaction::Adopted { from, to });
+    }
+}
+
+/// The attribute `name` of an element changed.
+pub(crate) fn attribute_changed(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
     name: &QualName,
-    old_val: Option<&str>,
-    new_val: Option<&str>,
+    old: Option<&str>,
+    new: Option<&str>,
 ) {
-    if !get_private(scope, el, PRIV_CE_UPGRADED).is_some_and(|v| v.is_true()) {
+    if reactions::are_possible(scope)
+        && let Some(def) = definition_of(scope, el)
+        && observed_includes(scope, def, &name.local)
+    {
+        let reaction = Reaction::AttributeChanged {
+            name: name.clone(),
+            old: old.map(str::to_string),
+            new: new.map(str::to_string),
+        };
+        enqueue(scope, el, reaction);
+    }
+}
+
+/// Tell the element `id` of something that has happened to it.
+pub(super) fn tell(
+    scope: &mut v8::PinScope,
+    el: v8::Local<v8::Object>,
+    id: u32,
+    reaction: Reaction,
+) {
+    if let Reaction::Upgrade(def) = reaction {
+        let def = v8::Local::new(scope, def);
+        upgrade(scope, el, id, def);
         return;
     }
-    let Some(def) =
-        get_private(scope, el, PRIV_CE_DEF).and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
+    let Some(def) = definition_of(scope, el) else {
         return;
     };
-    if !observed_includes(scope, def, &name.local) {
-        return;
+    match reaction {
+        Reaction::Upgrade(_) => {}
+        Reaction::Connected => call_lifecycle_fn(scope, el, def, PRIV_DEF_CONNECTED, &[]),
+        Reaction::Disconnected => call_lifecycle_fn(scope, el, def, PRIV_DEF_DISCONNECTED, &[]),
+        Reaction::Moved => call_lifecycle_fn(scope, el, def, PRIV_DEF_MOVED, &[]),
+        Reaction::Adopted { from, to } => {
+            if let (Some(from), Some(to)) = (wrap_node(scope, from), wrap_node(scope, to)) {
+                let args = [from.into(), to.into()];
+                call_lifecycle_fn(scope, el, def, PRIV_DEF_ADOPTED, &args);
+            }
+        }
+        Reaction::AttributeChanged { name, old, new } => {
+            let args = [
+                Some(name.local.as_str()),
+                old.as_deref(),
+                new.as_deref(),
+                name.ns.as_deref(),
+            ];
+            let args = args.map(|text| {
+                let text = text.and_then(|text| v8_str(scope, text));
+                text.map_or_else(|| v8::null(scope).into(), v8::Local::<v8::Value>::from)
+            });
+            call_lifecycle_fn(scope, el, def, PRIV_DEF_ATTR_CHANGED, &args);
+        }
     }
-    let args = [Some(&*name.local), old_val, new_val, name.ns.as_deref()].map(|text| {
-        let text = text.and_then(|text| v8_str(scope, text));
-        text.map_or_else(|| v8::null(scope).into(), v8::Local::<v8::Value>::from)
-    });
-    call_lifecycle_fn(scope, el, def, PRIV_DEF_ATTR_CHANGED, &args);
 }
 
 /// Upgrade the custom elements in the trees `roots` that the page defines.
 pub(crate) fn upgrade_all(scope: &mut v8::PinScope, roots: &[u32]) {
-    for &root in roots {
-        let elements = with_dom(scope, |dom| collect_custom_elements(dom, root));
-        for id in elements.unwrap_or_default() {
-            if let Some(element) = wrap_node(scope, id) {
-                upgrade_element(scope, element);
+    if !reactions::are_possible(scope) {
+        return;
+    }
+    with_reactions(scope, |scope| {
+        for &root in roots {
+            let elements = with_dom(scope, |dom| collect_custom_elements(dom, root));
+            for id in elements.unwrap_or_default() {
+                if let Some(element) = wrap_node(scope, id) {
+                    upgrade_element(scope, element);
+                }
             }
         }
-    }
+    });
 }
 
 /// Upgrade matching descendants under `root_id` in tree order using `reg`. The
@@ -401,16 +482,19 @@ pub(super) fn upgrade_subtree(
     })
     .unwrap_or_default();
 
-    for (cid, tag) in candidates {
-        let Some(key) = v8_str(scope, &tag) else {
-            continue;
-        };
-        if let Some(def) = by_name
-            .get(scope, key.into())
-            .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            && let Some(el) = wrap_node(scope, cid)
-        {
-            upgrade_element_with_def(scope, el, cid, def);
+    with_reactions(scope, |scope| {
+        for (cid, tag) in candidates {
+            let Some(key) = v8_str(scope, &tag) else {
+                continue;
+            };
+            if let Some(def) = by_name
+                .get(scope, key.into())
+                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
+                && let Some(el) = wrap_node(scope, cid)
+            {
+                let def = v8::Global::new(scope, def);
+                enqueue(scope, el, Reaction::Upgrade(def));
+            }
         }
-    }
+    });
 }

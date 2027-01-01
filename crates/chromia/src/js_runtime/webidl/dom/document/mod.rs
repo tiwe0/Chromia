@@ -17,7 +17,7 @@ use super::custom_elements;
 use super::element_attrs::{change_attribute, parse_nullable_ns};
 use super::markup::Language;
 use super::names::{element_name, forbidden_in_attribute, forbidden_in_element, name_in_namespace};
-use super::node_mutations::{copy_node, remove};
+use super::node_mutations::{adopt, copy_node};
 use super::parent_child;
 use super::placement::Call;
 use super::wrapper::{
@@ -36,7 +36,6 @@ use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 use iframe_doc::{
     alloc_detached_document_node, install_window_document_accessor, new_detached_document,
-    set_subtree_owner_doc,
 };
 
 pub(super) fn require_doc_id(scope: &mut v8::PinScope, this: v8::Local<v8::Object>) -> Option<u32> {
@@ -523,8 +522,7 @@ fn doc_adopt_node<'s>(
         call.throw(scope, name, reason);
         return;
     }
-    remove(scope, nid);
-    set_subtree_owner_doc(scope, nid, doc_id);
+    adopt(scope, nid, doc_id);
     rv.set(node_val);
 }
 

@@ -25,7 +25,6 @@ use super::document::iframe_doc::{
 use super::wrapper::{get_cached_wrapper, is_iframe_doc, try_node_id, wrap_node};
 use crate::dom::NodeId;
 use crate::js_runtime::webidl::builder::{delete_private, get_private, set_private, v8_str};
-use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::js_runtime::webidl::{timers, window_env};
 use deno_core::v8;
 use frame_bridge::FrameSrcClass;
@@ -312,25 +311,34 @@ pub(crate) fn get_iframe_content_document<'s>(
 // Lifecycle hooks (removal GC cleanup & append `load` event scheduling)
 // ---------------------------------------------------------------------------
 
-/// Close the frames in the tree below `root`, which has left the page.
-pub(crate) fn close_frames_in(scope: &mut v8::PinScope, root: u32) {
-    for id in collect_iframe_node_ids(scope, root) {
-        if let Some(obj) = get_cached_wrapper(scope, id) {
-            close_frame(scope, obj);
-        }
+/// The `<iframe>` `id` came into `document`, that of the page or of a frame.
+pub(crate) fn frame_came(scope: &mut v8::PinScope, document: u32, id: u32) {
+    let window = if document == NodeId::DOCUMENT.to_raw() {
+        Some(scope.get_current_context().global(scope))
+    } else {
+        wrap_node(scope, document)
+            .and_then(|document| get_private(scope, document, PRIV_DOC_DEFAULT_VIEW))
+            .and_then(|window| v8::Local::<v8::Object>::try_from(window).ok())
+    };
+    if let Some(window) = window
+        && let Some(frame) = wrap_node(scope, id)
+    {
+        load::schedule_iframe_load(scope, window, frame);
     }
 }
 
-/// [`close_frames_in`] for a tree that has left the document of a frame.
-pub(crate) fn unregister_nested_iframes(
-    scope: &mut v8::PinScope,
-    iframe_doc_id: u32,
-    removed_id: u32,
-) {
-    if iframe_doc_id == NodeId::DOCUMENT.to_raw() || !is_iframe_doc(scope, iframe_doc_id) {
-        return;
+/// The `<iframe>` `id` left its document.
+pub(crate) fn frame_left(scope: &mut v8::PinScope, id: u32) {
+    if let Some(frame) = get_cached_wrapper(scope, id) {
+        close_frame(scope, frame);
     }
-    close_frames_in(scope, removed_id);
+}
+
+/// Close the frames in the tree below `root`, which has left its document.
+pub(crate) fn close_frames_in(scope: &mut v8::PinScope, root: u32) {
+    for id in collect_iframe_node_ids(scope, root) {
+        frame_left(scope, id);
+    }
 }
 
 fn collect_iframe_node_ids(scope: &v8::PinScope, root_id: u32) -> Vec<u32> {
@@ -360,29 +368,6 @@ fn collect_iframe_node_ids(scope: &v8::PinScope, root_id: u32) -> Vec<u32> {
         out
     })
     .unwrap_or_default()
-}
-
-/// Schedule async `load` events for any connected `<iframe>` elements within
-/// `node_obj` appended into the main document (`window[0..N]` and
-/// `window.length` update live via `WindowProperties` in `window_chrome.rs`).
-pub(crate) fn register_appended_iframes(scope: &mut v8::PinScope, node_obj: v8::Local<v8::Object>) {
-    let win = scope.get_current_context().global(scope);
-    let Some(root_id) = try_node_id(scope, node_obj.into()) else {
-        if WebIdlStore::is_instance(scope, node_obj.into(), InterfaceId::HtmlIFrameElement)
-            && is_iframe_connected(scope, node_obj)
-        {
-            load::schedule_iframe_load(scope, win, node_obj);
-        }
-        return;
-    };
-    let ids = collect_iframe_node_ids(scope, root_id);
-    for id in ids {
-        if let Some(ifr) = wrap_node(scope, id)
-            && is_iframe_connected(scope, ifr)
-        {
-            load::schedule_iframe_load(scope, win, ifr);
-        }
-    }
 }
 
 /// Schedule async `load` events for any connected nested `<iframe>` elements

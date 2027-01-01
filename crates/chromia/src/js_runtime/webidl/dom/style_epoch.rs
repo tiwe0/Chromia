@@ -11,6 +11,7 @@
 use super::arena_ops::{subtree_contains_tag, with_dom_state_mut};
 use crate::dom::node::NodeData;
 use crate::dom::{Dom, NodeId};
+use crate::js_runtime::state::DomState;
 use deno_core::v8;
 
 /// Maximum ancestor walk depth for [`node_or_ancestor_is_style`].
@@ -81,33 +82,19 @@ pub(crate) fn mark_layout_and_maybe_style_dirty(
     });
 }
 
-/// Granular child-list mutation dirty hook:
-/// - If any parent is inside `<style>` or any `removed`/`added` subtree
-///   contains `<style>`, bumps `style_epoch` and forces full `mark_dirty()`.
-/// - If `parents` is empty or includes a `ShadowRoot`, forces full
-///   `mark_dirty()`.
-/// - Otherwise queues `LayoutEngine::mark_children_dirty(parent)` for every
-///   parent in `parents` (preserving the persistent Taffy tree).
-pub(crate) fn mark_children_and_maybe_style_dirty(
-    scope: &v8::PinScope,
-    parents: &[u32],
-    removed: &[u32],
-    added: &[u32],
-) {
-    let _ = with_dom_state_mut(scope, |ds| {
-        if mutation_affects_style(&ds.dom, parents, removed, added) {
-            ds.bump_style_epoch();
-            ds.layout_engine.mark_dirty();
-            return;
-        }
-        if parents.is_empty() || parents.iter().any(|&pid| is_shadow_root(&ds.dom, pid)) {
-            ds.layout_engine.mark_dirty();
-            return;
-        }
-        for &pid in parents {
-            ds.layout_engine.mark_children_dirty(NodeId::from_raw(pid));
-        }
-    });
+/// Style and layout after a change of the children of `parent`. `has_style` tells
+/// whether there is a `<style>` in the trees that came or left.
+pub(super) fn children_changed(state: &mut DomState, parent: u32, has_style: bool) {
+    if has_style || node_or_ancestor_is_style(&state.dom, parent) {
+        state.bump_style_epoch();
+        state.layout_engine.mark_dirty();
+    } else if is_shadow_root(&state.dom, parent) {
+        state.layout_engine.mark_dirty();
+    } else {
+        state
+            .layout_engine
+            .mark_children_dirty(NodeId::from_raw(parent));
+    }
 }
 
 /// Granular style/character-data dirty hook for a single `node_id` (e.g.

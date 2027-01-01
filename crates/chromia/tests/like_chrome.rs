@@ -138,10 +138,8 @@ like_chrome! {
     ];
     mutation_records on PAGE, different: [];
     custom_elements on PAGE, different: [
-        // `adoptedCallback` is never called.
+        // The content of a template has no document of its own.
         "innerHTML, detached node moved into a template",
-        "other document",
-        "removal in a callback", // callbacks run at once instead of in a queue
     ];
     scripts_in_markup on include_str!("chrome/scripts_in_markup.html"), different: [
         "image by innerHTML", // `onload` and `onerror` in markup
@@ -187,9 +185,10 @@ like_chrome! {
         "static bare import", // like the one of `import()`, without an explanation
         "static import of nothing", // names the module that is missing
     ];
-    tree_setters on PAGE, different: [
-        // Scripts run before the callbacks of custom elements.
-        "document.body =",
+    tree_setters on PAGE, different: [];
+    tree_order on PAGE, different: [
+        "a callback that throws", // no `error` event at the window
+        "script and frame",       // a frame has its window too early
     ];
     tree_odds on PAGE, different: [
         "append(x, doctype)", // names the fragment in the message

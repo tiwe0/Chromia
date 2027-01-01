@@ -3,7 +3,7 @@
 
 use super::super::arena_ops::{child_element_ids, with_dom, with_dom_mut};
 use super::super::markup::{Language, parse};
-use super::super::node_mutations::{Place, exchange, notify_subtree_inserted};
+use super::super::node_mutations::{Place, Way, exchange};
 use super::super::spa_loader;
 use super::super::wrapper::{try_node_id, wrap_node};
 use super::iframe_doc::root_document_id;
@@ -200,8 +200,7 @@ fn doc_write_impl(
         let last = v8::Integer::new_from_unsigned(scope, last);
         set_private(scope, script, PRIV_DOC_WRITE_LAST_ID, last.into());
     }
-    exchange(scope, place, &[], &nodes);
-    notify_subtree_inserted(scope, &nodes, true);
+    exchange(scope, place, &[], &nodes, Way::Parser);
 }
 
 pub(super) fn doc_write<'s>(

@@ -428,7 +428,7 @@ pub(super) fn html_set_inner_text<'s>(
         s
     };
     let new = with_dom_mut(scope, |dom| build_text_and_br_nodes(dom, &text));
-    fill(scope, id, new.unwrap_or_default());
+    fill(scope, id, &new.unwrap_or_default());
 }
 
 pub(super) fn html_set_outer_text<'s>(

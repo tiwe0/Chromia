@@ -13,7 +13,7 @@
 //!   cycle-free private-map listener storage, DOM capture/target/bubble
 //!   dispatch, `AbortSignal` listener removal, and warm-reuse cleanup.
 
-mod dispatch;
+pub(crate) mod dispatch;
 mod subclasses;
 mod target;
 

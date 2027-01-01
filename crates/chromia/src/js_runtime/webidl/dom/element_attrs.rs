@@ -160,7 +160,7 @@ pub(crate) fn report_attribute_change(
             },
         );
     }
-    custom_elements::lifecycle::notify_attr_changed(scope, el, name, old, new);
+    custom_elements::lifecycle::attribute_changed(scope, el, name, old, new);
 }
 
 // ============================================================================

@@ -7,9 +7,9 @@ use std::collections::HashSet;
 use deno_core::v8;
 
 use super::arena_ops::{node_type, with_dom, with_dom_mut};
-use super::custom_elements::lifecycle::notify_moved;
+use super::custom_elements::reactions::with_reactions;
 use super::node_mutations::{
-    self, Moving, Place, insert, next_of, parent_of, replace, replace_all,
+    self, Place, Way, exchange, insert, next_of, parent_of, replace, replace_all, take,
 };
 use super::placement::{Call, Spot};
 use super::wrapper::try_node_id;
@@ -55,18 +55,20 @@ fn put_args(
         return;
     };
     let id = fragment.to_raw();
-    if !nodes
-        .iter()
-        .all(|&node| insert(scope, id, node, None, call))
-        || !put(scope, id)
-    {
-        // The script does not know this fragment, so nothing stays in it.
-        let _ = with_dom_mut(scope, |dom| {
-            for child in dom.children(fragment) {
-                dom.detach(child);
-            }
-        });
-    }
+    with_reactions(scope, |scope| {
+        if !nodes
+            .iter()
+            .all(|&node| insert(scope, id, node, None, call))
+            || !put(scope, id)
+        {
+            // The script does not know this fragment, so nothing stays in it.
+            let _ = with_dom_mut(scope, |dom| {
+                for child in dom.children(fragment) {
+                    dom.detach(child);
+                }
+            });
+        }
+    });
 }
 
 /// The next sibling of `id` in one direction that the script did not pass too.
@@ -183,11 +185,9 @@ pub(super) fn move_before<'s>(
     } else {
         next
     };
-    let moving = Moving::start(scope, node);
-    if let Some(place) = with_dom(scope, |dom| Place::before(dom, this, next))
-        && moving.arrive(scope, place, &[])
-    {
-        notify_moved(scope, node);
+    let nodes = take(scope, node, Way::Move);
+    if let Some(place) = with_dom(scope, |dom| Place::before(dom, this, next)) {
+        exchange(scope, place, &[], &nodes, Way::Move);
     }
 }
 

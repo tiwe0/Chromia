@@ -155,6 +155,13 @@ pub fn has_xml_docs(scope: &v8::PinScope) -> bool {
         .is_some_and(|c| !c.xml_docs.is_empty())
 }
 
+/// Whether there are nodes that belong to another document than the page.
+pub fn has_owner_docs(scope: &v8::PinScope) -> bool {
+    scope
+        .get_slot::<DomWrapperCache>()
+        .is_some_and(|c| !c.owner_docs.is_empty())
+}
+
 /// `contentType` of the `XMLDocument` `doc_id`, `None` for other documents.
 pub fn xml_content_type(scope: &v8::PinScope, doc_id: u32) -> Option<&'static str> {
     let cache = scope.get_slot::<DomWrapperCache>()?;

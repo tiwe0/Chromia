@@ -19,7 +19,7 @@ use deno_core::v8;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-fn report_listener_exception(scope: &mut v8::PinScope, exc: v8::Local<v8::Value>) {
+pub(crate) fn report_listener_exception(scope: &mut v8::PinScope, exc: v8::Local<v8::Value>) {
     let msg = exc
         .to_string(scope)
         .map(|s| s.to_rust_string_lossy(scope))

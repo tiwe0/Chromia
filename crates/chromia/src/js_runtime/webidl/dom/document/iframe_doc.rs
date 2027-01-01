@@ -212,44 +212,6 @@ pub(crate) fn set_subtree_owner_doc(scope: &mut v8::PinScope, root_id: u32, doc_
     }
 }
 
-/// Preserve `ownerDocument` for a subtree detached from a non-main document and
-/// unregister any nested `<iframe>` elements from that iframe document's
-/// `contentWindow` frame registry.
-pub(crate) fn on_detached_from_doc(
-    scope: &mut v8::PinScope,
-    removed_id: u32,
-    prev_doc: Option<u32>,
-) {
-    if let Some(pd) = prev_doc
-        && pd != NodeId::DOCUMENT.to_raw()
-    {
-        set_subtree_owner_doc(scope, removed_id, pd);
-        iframe_realm::unregister_nested_iframes(scope, pd, removed_id);
-    }
-}
-
-/// What has to happen when nodes come into another document than the page:
-/// frames in a frame get their windows, and scripts in a document without a
-/// window will never run.
-pub(crate) fn notify_inserted_elsewhere(scope: &mut v8::PinScope, inserted_ids: &[u32]) {
-    for &id in inserted_ids {
-        let document = with_dom(scope, |dom| root_document_id(dom, id)).flatten();
-        let Some(document) = document.filter(|&id| id != NodeId::DOCUMENT.to_raw()) else {
-            continue;
-        };
-        if !is_iframe_doc(scope, document) {
-            let _ = with_dom_mut(scope, |dom| dom.retire_scripts(NodeId::from_raw(id)));
-            continue;
-        }
-        let has_iframe = with_dom(scope, |dom| subtree_contains_tag(dom, id, "iframe"));
-        if has_iframe == Some(true)
-            && let (Some(document), Some(node)) = (wrap_node(scope, document), wrap_node(scope, id))
-        {
-            iframe_realm::register_nested_iframe(scope, document, node);
-        }
-    }
-}
-
 /// Parse `html` into the document `doc_id` of a frame, in the place of what it
 /// holds. The frame runs the scripts of its document itself.
 fn populate_document_from_html(dom: &mut Dom, doc_id: u32, html: &str) {

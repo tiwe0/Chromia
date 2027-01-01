@@ -8,12 +8,11 @@ use deno_core::v8;
 
 use super::arena_ops::{with_dom, with_dom_mut};
 use super::custom_elements::lifecycle::upgrade_all;
+use super::custom_elements::reactions::with_reactions;
 use super::document::iframe_doc::{node_document_id, tree_root_info};
 use super::element_manip::parse_adjacent_pos;
 use super::node::legacy_null_to_empty_string;
-use super::node_mutations::{
-    Place, exchange, notify_subtree_disconnected, notify_subtree_inserted,
-};
+use super::node_mutations::{Place, Way, exchange};
 use super::text_runs::merge_ends;
 use super::wrapper::{
     get_or_create_template_content_id, is_iframe_doc, set_owner_doc, try_node_id, wrap_node,
@@ -102,16 +101,12 @@ impl Change<'_> {
             ..Allowed::default()
         };
         match parse(scope, self.context, self.language, markup, allowed) {
-            Some(new) => {
-                let in_page = exchange(scope, self.place, self.old, &new);
-                if self.language.scripting && !in_page {
+            Some(new) => with_reactions(scope, |scope| {
+                if self.language.scripting {
                     upgrade_all(scope, &new);
                 }
-                notify_subtree_inserted(scope, &new, false);
-                for &id in self.old {
-                    notify_subtree_disconnected(scope, id, in_page);
-                }
-            }
+                exchange(scope, self.place, self.old, &new, Way::Method);
+            }),
             None => throw_invalid_xml(scope, self.caller),
         }
     }

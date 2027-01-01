@@ -2,21 +2,22 @@
 //! hears of it. Every method and property that lets a script change a tree has
 //! to use these functions, and not those of `Dom`.
 
-use super::arena_ops::{
-    HTML_NS, child_node_ids, collect_custom_elements, is_in_active_document,
-    mark_children_and_maybe_style_dirty, with_dom, with_dom_mut,
-};
-use super::custom_elements;
+use super::arena_ops::{HTML_NS, child_node_ids, with_dom, with_dom_mut, with_dom_state_mut};
+use super::custom_elements::lifecycle;
+use super::custom_elements::reactions::{self, outside_of_method, with_reactions};
 use super::document::iframe_doc::{
-    node_document_id, notify_inserted_elsewhere, on_detached_from_doc, owner_doc_id,
-    root_document_id, set_subtree_owner_doc,
+    node_document_id, owner_doc_id, root_document_id, set_subtree_owner_doc,
 };
 use super::forms;
 use super::iframe_realm;
 use super::markup::Language;
 use super::placement::{Call, Spot};
 use super::spa_loader;
-use super::wrapper::{emit_child_list_mo, register_xml_doc, wrap_node, xml_content_type};
+use super::style_epoch::children_changed;
+use super::wrapper::{
+    emit_child_list_mo, get_owner_doc, has_owner_docs, is_iframe_doc, register_xml_doc, wrap_node,
+    xml_content_type,
+};
 use crate::dom::node::{NodeData, QualName};
 use crate::dom::{Dom, NodeId};
 use crate::perf_profile::{self, OpKind};
@@ -65,15 +66,69 @@ impl Place {
 }
 
 // ---------------------------------------------------------------------------
-// Insert, remove, replace
+// One change, and who hears of it
 // ---------------------------------------------------------------------------
 
-/// Put `new` into the tree instead of `old`, the nodes that are at `place`.
-/// Returns whether this place is in the page. The caller tells custom elements,
-/// frames and scripts of it.
-pub(super) fn exchange(scope: &mut v8::PinScope, place: Place, old: &[u32], new: &[u32]) -> bool {
-    let parent = NodeId::from_raw(place.parent);
-    let (in_page, document) = with_dom_mut(scope, |dom| {
+/// How nodes get to another place.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Way {
+    /// By a method or property.
+    Method,
+    /// `document.write()`: each script runs before the parser goes on.
+    Parser,
+    /// `moveBefore()`: frames and scripts do not notice it.
+    Move,
+}
+
+/// What hears of it when a tree comes into the page or leaves it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    CustomElement,
+    Frame,
+    /// A script that has not run yet, or a link to a stylesheet.
+    Loadable,
+}
+
+/// The parts of some trees, in their order.
+#[derive(Default)]
+struct Parts {
+    list: Vec<(Part, u32)>,
+    has_style: bool,
+}
+
+impl Parts {
+    fn of(dom: &Dom, roots: &[u32], has_custom_elements: bool) -> Self {
+        let mut parts = Self::default();
+        for &root in roots {
+            for node in dom.shadow_including(NodeId::from_raw(root)) {
+                let Some(el) = node.as_element() else {
+                    continue;
+                };
+                let (is_html, tag) = (el.name.is_html(), &el.name.local);
+                let part = if is_html && *tag == "iframe" {
+                    Part::Frame
+                } else if (is_html && *tag == "link") || (el.is_script() && !el.script_started) {
+                    Part::Loadable
+                } else if has_custom_elements && is_html && tag.contains('-') {
+                    Part::CustomElement
+                } else {
+                    parts.has_style |= *tag == "style";
+                    continue;
+                };
+                parts.list.push((part, node.id.to_raw()));
+            }
+        }
+        parts
+    }
+}
+
+/// Put `new` into the tree instead of `old`, the nodes that are at `place`, and
+/// tell everybody of it.
+pub(super) fn exchange(scope: &mut v8::PinScope, place: Place, old: &[u32], new: &[u32], way: Way) {
+    let has_custom_elements = reactions::are_possible(scope);
+    let changed = with_dom_state_mut(scope, |state| {
+        let dom = &mut state.dom;
+        let parent = NodeId::from_raw(place.parent);
         for &id in old {
             dom.detach(NodeId::from_raw(id));
         }
@@ -84,86 +139,142 @@ pub(super) fn exchange(scope: &mut v8::PinScope, place: Place, old: &[u32], new:
                 None => dom.append_child(parent, id),
             }
         }
-        (
-            is_in_active_document(dom, place.parent),
-            root_document_id(dom, place.parent),
-        )
-    })
-    .unwrap_or_default();
-    for &id in old {
-        on_detached_from_doc(scope, id, document);
-    }
-    mark_children_and_maybe_style_dirty(scope, &[place.parent], old, new);
-    emit_child_list_mo(scope, place.parent, new, old, place.previous, place.next);
-    in_page
-}
-
-/// Nodes that have left the place where they were, for another one.
-pub(super) struct Moving {
-    /// The node, or what was in it if it is a fragment.
-    pub nodes: Vec<u32>,
-    from_page: bool,
-}
-
-impl Moving {
-    /// Nodes that were made right now.
-    fn new(nodes: Vec<u32>) -> Self {
-        Self {
-            nodes,
-            from_page: false,
-        }
-    }
-
-    pub(super) fn start(scope: &mut v8::PinScope, node: u32) -> Self {
-        let inside = with_dom(scope, |dom| {
-            let is_fragment = matches!(
-                dom.get(NodeId::from_raw(node))?.data,
-                NodeData::DocumentFragment | NodeData::ShadowRoot { .. }
-            );
-            is_fragment.then(|| child_node_ids(dom, node))
-        });
-        let (place, nodes) = match inside.flatten() {
-            Some(nodes) => (Some(Place::inside(node)), nodes),
-            None => {
-                let place = with_dom(scope, |dom| Place::of(dom, node));
-                (place.flatten(), vec![node])
-            }
-        };
-        let from_page = match place {
-            Some(place) if !nodes.is_empty() => exchange(scope, place, &nodes, &[]),
-            _ => false,
-        };
-        Self { nodes, from_page }
-    }
-
-    /// Put the nodes into the tree instead of `old`, the nodes that are at
-    /// `place`. Returns whether this place is in the page.
-    pub(super) fn arrive(&self, scope: &mut v8::PinScope, place: Place, old: &[u32]) -> bool {
-        let in_page = exchange(scope, place, old, &self.nodes);
-        if let Some(document) = node_document_id(scope, place.parent) {
-            for &id in &self.nodes {
-                set_subtree_owner_doc(scope, id, document);
-            }
-        }
-        in_page
-    }
-
-    /// Like `arrive`, and tell custom elements, frames and scripts of it.
-    fn settle(self, scope: &mut v8::PinScope, place: Place, old: &[u32]) {
-        let in_page = self.arrive(scope, place, old);
+        let gone = Parts::of(dom, old, has_custom_elements);
+        let came = Parts::of(dom, new, has_custom_elements);
+        let document = root_document_id(dom, place.parent);
+        // A script that was empty runs as soon as there is something in it.
+        let parent = dom.get(parent).and_then(|node| node.as_element());
+        let in_script = parent.is_some_and(|el| el.is_script() && !el.script_started);
+        children_changed(state, place.parent, gone.has_style || came.has_style);
+        (document, gone, came, in_script && !new.is_empty())
+    });
+    let Some((document, gone, came, in_script)) = changed else {
+        return;
+    };
+    let page = NodeId::DOCUMENT.to_raw();
+    if let Some(document) = document.filter(|&document| document != page) {
         for &id in old {
-            notify_subtree_disconnected(scope, id, in_page);
+            set_subtree_owner_doc(scope, id, document);
         }
-        self.finish(scope);
     }
+    let owner = match document {
+        None if has_owner_docs(scope) => node_document_id(scope, place.parent),
+        document => document,
+    };
+    emit_child_list_mo(scope, place.parent, new, old, place.previous, place.next);
 
-    /// Tell custom elements, frames and scripts of the way.
-    fn finish(self, scope: &mut v8::PinScope) {
-        for &id in &self.nodes {
-            notify_subtree_disconnected(scope, id, self.from_page);
+    with_reactions(scope, |scope| {
+        if let Some(owner) = owner {
+            give_to(scope, owner, new, &came);
         }
-        notify_subtree_inserted(scope, &self.nodes, false);
+        if let Some(document) = document {
+            leave(scope, &gone, way);
+            if document == page {
+                enter_page(scope, &came, way);
+            } else {
+                enter_other_document(scope, document, &came);
+            }
+        }
+        if in_script {
+            outside_of_method(scope, |scope| spa_loader::load(scope, place.parent, false));
+        }
+    });
+}
+
+/// The trees `nodes`, which have these parts, belong to `document` now.
+fn give_to(scope: &mut v8::PinScope, document: u32, nodes: &[u32], parts: &Parts) {
+    for &(part, id) in &parts.list {
+        let from = get_owner_doc(scope, id).unwrap_or(NodeId::DOCUMENT.to_raw());
+        if part == Part::CustomElement && from != document {
+            lifecycle::adopted(scope, id, from, document);
+        }
     }
+    for &id in nodes {
+        set_subtree_owner_doc(scope, id, document);
+    }
+}
+
+fn leave(scope: &mut v8::PinScope, parts: &Parts, way: Way) {
+    if way == Way::Move {
+        return;
+    }
+    for &(part, id) in &parts.list {
+        match part {
+            Part::CustomElement => lifecycle::disconnected(scope, id),
+            Part::Frame => iframe_realm::frame_left(scope, id),
+            Part::Loadable => {}
+        }
+    }
+}
+
+fn enter_page(scope: &mut v8::PinScope, parts: &Parts, way: Way) {
+    let _hp = perf_profile::scope(OpKind::DomNotifyInserted);
+    for &(part, id) in &parts.list {
+        match (way, part) {
+            (Way::Method, Part::CustomElement) => lifecycle::connected(scope, id, true),
+            (Way::Move, Part::CustomElement) => lifecycle::moved(scope, id),
+            (Way::Parser, _) => start(scope, part, id, way),
+            _ => {}
+        }
+    }
+    if way == Way::Method {
+        for &(part, id) in &parts.list {
+            if part != Part::CustomElement {
+                start(scope, part, id, way);
+            }
+        }
+    }
+}
+
+/// Let a part of the page do what it does when it comes there.
+fn start(scope: &mut v8::PinScope, part: Part, id: u32, way: Way) {
+    outside_of_method(scope, |scope| match part {
+        Part::CustomElement => lifecycle::connected(scope, id, true),
+        Part::Frame => iframe_realm::frame_came(scope, NodeId::DOCUMENT.to_raw(), id),
+        Part::Loadable => spa_loader::load(scope, id, way == Way::Parser),
+    });
+}
+
+/// The document of a frame, or one without a window, where no script ever runs.
+fn enter_other_document(scope: &mut v8::PinScope, document: u32, parts: &Parts) {
+    let has_window = is_iframe_doc(scope, document);
+    for &(part, id) in &parts.list {
+        match part {
+            Part::CustomElement => lifecycle::connected(scope, id, false),
+            Part::Frame if has_window => iframe_realm::frame_came(scope, document, id),
+            Part::Loadable if !has_window => {
+                let _ = with_dom_mut(scope, |dom| dom.retire_script(NodeId::from_raw(id)));
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Insert, remove, replace
+// ---------------------------------------------------------------------------
+
+/// Take `node`, or what is in it if it is a fragment, away from where it is.
+/// Returns the nodes that can go to another place now.
+pub(super) fn take(scope: &mut v8::PinScope, node: u32, way: Way) -> Vec<u32> {
+    let inside = with_dom(scope, |dom| {
+        let is_fragment = matches!(
+            dom.get(NodeId::from_raw(node))?.data,
+            NodeData::DocumentFragment | NodeData::ShadowRoot { .. }
+        );
+        is_fragment.then(|| child_node_ids(dom, node))
+    });
+    let (place, nodes) = match inside.flatten() {
+        Some(nodes) => (Some(Place::inside(node)), nodes),
+        None => {
+            let place = with_dom(scope, |dom| Place::of(dom, node));
+            (place.flatten(), vec![node])
+        }
+    };
+    if let Some(place) = place.filter(|_| !nodes.is_empty()) {
+        exchange(scope, place, &nodes, &[], way);
+    }
+    nodes
 }
 
 /// Insert `node`, or what is in it if it is a fragment, into `parent` before
@@ -185,13 +296,13 @@ pub(super) fn insert(
     } else {
         next
     };
-    let moving = Moving::start(scope, node);
-    if moving.nodes.is_empty() {
-        return true;
-    }
-    if let Some(place) = with_dom(scope, |dom| Place::before(dom, parent, next)) {
-        moving.settle(scope, place, &[]);
-    }
+    with_reactions(scope, |scope| {
+        let nodes = take(scope, node, Way::Method);
+        let place = with_dom(scope, |dom| Place::before(dom, parent, next));
+        if let Some(place) = place.filter(|_| !nodes.is_empty()) {
+            exchange(scope, place, &[], &nodes, Way::Method);
+        }
+    });
     true
 }
 
@@ -206,7 +317,7 @@ pub(super) fn insert_new(
     let _hp = perf_profile::scope(OpKind::DomTreeMut);
     let new = new_element(scope, tag)?;
     let place = with_dom(scope, |dom| Place::before(dom, parent, next))?;
-    Moving::new(vec![new]).settle(scope, place, &[]);
+    exchange(scope, place, &[], &[new], Way::Method);
     Some(new)
 }
 
@@ -228,9 +339,18 @@ pub(super) fn previous_of(scope: &v8::PinScope, id: u32) -> Option<u32> {
 pub(super) fn remove(scope: &mut v8::PinScope, node: u32) {
     let _hp = perf_profile::scope(OpKind::DomTreeMut);
     if let Some(place) = with_dom(scope, |dom| Place::of(dom, node)).flatten() {
-        let from_page = exchange(scope, place, &[node], &[]);
-        notify_subtree_disconnected(scope, node, from_page);
+        exchange(scope, place, &[node], &[], Way::Method);
     }
+}
+
+/// Take `node` out of its tree, and make it a node of `document`.
+pub(super) fn adopt(scope: &mut v8::PinScope, node: u32, document: u32) {
+    with_reactions(scope, |scope| {
+        remove(scope, node);
+        let has_custom_elements = reactions::are_possible(scope);
+        let parts = with_dom(scope, |dom| Parts::of(dom, &[node], has_custom_elements));
+        give_to(scope, document, &[node], &parts.unwrap_or_default());
+    });
 }
 
 /// Put `node`, or what is in it if it is a fragment, in the place of `old`, a
@@ -249,10 +369,12 @@ pub(super) fn replace(
     if old == node {
         return insert(scope, parent, node, Some(node), call);
     }
-    let moving = Moving::start(scope, node);
-    if let Some(place) = with_dom(scope, |dom| Place::of(dom, old)).flatten() {
-        moving.settle(scope, place, &[old]);
-    }
+    with_reactions(scope, |scope| {
+        let nodes = take(scope, node, Way::Method);
+        if let Some(place) = with_dom(scope, |dom| Place::of(dom, old)).flatten() {
+            exchange(scope, place, &[old], &nodes, Way::Method);
+        }
+    });
     true
 }
 
@@ -263,26 +385,26 @@ pub(super) fn replace_all(scope: &mut v8::PinScope, parent: u32, node: u32, call
     if !call.allows(scope, parent, node, Spot::Before(None)) {
         return false;
     }
-    let mut old = with_dom(scope, |dom| child_node_ids(dom, parent)).unwrap_or_default();
-    let moving = if old.contains(&node) {
-        // It goes with the others and comes back alone.
-        Moving::new(vec![node])
-    } else {
-        let moving = Moving::start(scope, node);
-        old.retain(|id| !moving.nodes.contains(id));
-        moving
-    };
-    moving.settle(scope, Place::inside(parent), &old);
+    with_reactions(scope, |scope| {
+        let old = with_dom(scope, |dom| child_node_ids(dom, parent)).unwrap_or_default();
+        let new = if old.contains(&node) {
+            // It goes with the others and comes back alone.
+            vec![node]
+        } else {
+            take(scope, node, Way::Method)
+        };
+        exchange(scope, Place::inside(parent), &old, &new, Way::Method);
+    });
     true
 }
 
 /// Put `new`, nodes that were made right now, in the place of all children of
 /// `parent`.
-pub(super) fn fill(scope: &mut v8::PinScope, parent: u32, new: Vec<u32>) {
+pub(super) fn fill(scope: &mut v8::PinScope, parent: u32, new: &[u32]) {
     let _hp = perf_profile::scope(OpKind::DomTreeMut);
     let old = with_dom(scope, |dom| child_node_ids(dom, parent)).unwrap_or_default();
     if !old.is_empty() || !new.is_empty() {
-        Moving::new(new).settle(scope, Place::inside(parent), &old);
+        exchange(scope, Place::inside(parent), &old, new, Way::Method);
     }
 }
 
@@ -290,103 +412,12 @@ pub(super) fn fill(scope: &mut v8::PinScope, parent: u32, new: Vec<u32>) {
 pub(super) fn set_text(scope: &mut v8::PinScope, parent: u32, text: String) {
     let new = (!text.is_empty()).then(|| with_dom_mut(scope, |dom| dom.create_text(text)));
     let new = new.flatten().map(NodeId::to_raw);
-    fill(scope, parent, new.into_iter().collect());
-}
-
-// ---------------------------------------------------------------------------
-// Who hears of it
-// ---------------------------------------------------------------------------
-
-/// What has to happen when a tree comes into the page.
-#[derive(Default)]
-struct Newcomers {
-    custom_elements: Vec<u32>,
-    has_iframe: bool,
-    /// Scripts that have not run yet, and links to stylesheets.
-    loadable: Vec<u32>,
-}
-
-impl Newcomers {
-    fn of(dom: &Dom, root: u32) -> Self {
-        let mut found = Self::default();
-        for node in dom.shadow_including(NodeId::from_raw(root)) {
-            let Some(el) = node.as_element() else {
-                continue;
-            };
-            let is_html = el.name.is_html();
-            if is_html && el.name.local.contains('-') {
-                found.custom_elements.push(node.id.to_raw());
-            } else if is_html && el.name.local == "iframe" {
-                found.has_iframe = true;
-            } else if (is_html && el.name.local == "link") || (el.is_script() && !el.script_started)
-            {
-                found.loadable.push(node.id.to_raw());
-            }
-        }
-        found
-    }
-}
-
-/// Fire post-insertion ecosystem hooks (custom element `connectedCallback`,
-/// iframe `window[N]` registration, and dynamic `<script>` / `<link>` loading)
-/// for each node ID in `inserted_ids` when connected to the active document,
-/// plus nested-iframe registration for native iframe documents.
-pub(super) fn notify_subtree_inserted(
-    scope: &mut v8::PinScope,
-    inserted_ids: &[u32],
-    sync_scripts: bool,
-) {
-    let _hp = perf_profile::scope(OpKind::DomNotifyInserted);
-    for &id in inserted_ids {
-        let found = with_dom(scope, |dom| {
-            is_in_active_document(dom, id).then(|| Newcomers::of(dom, id))
-        });
-        let Some(found) = found.flatten() else {
-            continue;
-        };
-        for id in found.custom_elements {
-            if let Some(el) = wrap_node(scope, id) {
-                custom_elements::lifecycle::notify_connected(scope, el);
-            }
-        }
-        if found.has_iframe
-            && let Some(obj) = wrap_node(scope, id)
-        {
-            iframe_realm::register_appended_iframes(scope, obj);
-        }
-        for id in found.loadable {
-            spa_loader::load(scope, id, sync_scripts);
-        }
-    }
-    // A script that was empty runs as soon as there is something in it.
-    if let Some(parent) = inserted_ids.first().and_then(|&id| parent_of(scope, id)) {
-        spa_loader::script_changed(scope, parent);
-    }
-    notify_inserted_elsewhere(scope, inserted_ids);
+    fill(scope, parent, new.as_slice());
 }
 
 pub(super) fn parent_of(scope: &v8::PinScope, id: u32) -> Option<u32> {
     let parent = with_dom(scope, |dom| dom.get(NodeId::from_raw(id))?.parent)?;
     parent.map(NodeId::to_raw)
-}
-
-/// Fire `disconnectedCallback` for any custom elements inside `removed_id`
-/// when `removed_id` was previously connected to the document.
-pub(super) fn notify_subtree_disconnected(
-    scope: &mut v8::PinScope,
-    removed_id: u32,
-    was_connected: bool,
-) {
-    if !was_connected {
-        return;
-    }
-    iframe_realm::close_frames_in(scope, removed_id);
-    let ces = with_dom(scope, |dom| collect_custom_elements(dom, removed_id)).unwrap_or_default();
-    for ce_id in ces {
-        if let Some(el) = wrap_node(scope, ce_id) {
-            custom_elements::lifecycle::notify_disconnected(scope, el);
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -403,7 +434,7 @@ pub(super) fn clone_node<'s>(
     let in_page = Language::of(scope, source).scripting;
     let copy = copy_node(scope, source, deep, owner)?;
     if in_page {
-        custom_elements::lifecycle::upgrade_all(scope, &[copy]);
+        lifecycle::upgrade_all(scope, &[copy]);
     }
     if let Some(content_type) = xml_content_type(scope, source) {
         register_xml_doc(scope, copy, content_type);

@@ -7,7 +7,8 @@
 //! lives in `v8::Private` slots on V8 objects so V8's GC collects cycles cleanly
 //! across navigations, warm reuse, scoped registries, and child iframe realms.
 
-pub mod lifecycle;
+pub(crate) mod lifecycle;
+pub(crate) mod reactions;
 
 pub(crate) use lifecycle::construct_html_element;
 
@@ -394,6 +395,7 @@ fn cer_define<'s>(
 
     let _ = by_name.set(scope, name_v.into(), def.into());
     let _ = by_ctor.set(scope, ctor.into(), def.into());
+    reactions::prepare(scope);
 
     if get_private(scope, reg, PRIV_CER_IS_GLOBAL).is_some_and(|v| v.is_true()) {
         lifecycle::upgrade_subtree(scope, reg, NodeId::DOCUMENT.to_raw(), Some(&name));

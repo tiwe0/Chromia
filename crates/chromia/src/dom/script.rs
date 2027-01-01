@@ -74,20 +74,16 @@ impl Dom {
             .collect()
     }
 
-    /// Count the scripts at and below `root` that have something to run as
-    /// started, in a document where none runs.
-    pub(crate) fn retire_scripts(&mut self, root: NodeId) {
-        let is_ready = |node: &&Node| {
-            let has_code = |el: &ElementData| {
-                let is_new = el.is_script() && !el.script_started && el.script_kind().is_some();
-                is_new && (el.script_source().is_some() || !self.child_text(node.id).is_empty())
-            };
-            node.as_element().is_some_and(has_code)
+    /// Count the element `id` as started if it is a script with something to run.
+    /// It came into a document where none runs.
+    pub(crate) fn retire_script(&mut self, id: NodeId) {
+        let has_code = |el: &ElementData| {
+            let is_new = el.is_script() && !el.script_started && el.script_kind().is_some();
+            is_new && (el.script_source().is_some() || !self.child_text(id).is_empty())
         };
-        let scripts = self.shadow_including(root).filter(is_ready);
-        let scripts: Vec<NodeId> = scripts.map(|node| node.id).collect();
-        for script in scripts {
-            self.start_script(script);
+        let element = self.get(id).and_then(Node::as_element);
+        if element.is_some_and(has_code) {
+            self.start_script(id);
         }
     }
 
