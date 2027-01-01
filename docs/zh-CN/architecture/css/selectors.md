@@ -6,7 +6,7 @@ Chromia 的 CSS 选择器解析器、匹配引擎与特异度计算器位于 `ch
 
 ## 许可证与依赖考量
 
-作为 Chromia 的组成部分（**MITNC-1.1**，见根目录 [`LICENSE`](../../../../LICENSE)；上游 `browser_oxide` 的 MIT/Apache-2.0 声明保留在 [`THIRD_PARTY_NOTICES.md`](../../../../THIRD_PARTY_NOTICES.md)），本模块在 [`css_parser`](parser.md) 之上以纯安全 Rust 从零构建，从而避免引入 Servo `selectors`（MPL-2.0）等依赖（`deny.toml` 仅允许宽松许可第三方依赖）。
+作为 Chromia 的组成部分（采用 **AGPL-3.0-or-later** / 商业 OEM 双重许可，见根目录 [`LICENSE`](../../../../LICENSE) 与 [`COMMERCIAL_LICENSE.md`](../../../../COMMERCIAL_LICENSE.md)；上游 `browser_oxide` 的 MIT/Apache-2.0 声明保留在 [`THIRD_PARTY_NOTICES.md`](../../../../THIRD_PARTY_NOTICES.md)），本模块在 [`css_parser`](parser.md) 之上以纯安全 Rust 从零构建，从而避免引入 Servo `selectors`（MPL-2.0）等依赖（`deny.toml` 仅允许宽松许可第三方依赖）。
 
 ## 规范范围
 

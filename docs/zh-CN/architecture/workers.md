@@ -2,7 +2,7 @@
 
 > **语言**：[English](../../architecture/workers.md) | 简体中文
 
-Chromia 提供基于真实独立 OS 线程的多线程 Web Workers，以及与 Chrome 兼容的 `SharedWorker`、`ServiceWorker`、`BroadcastChannel` 和 `BlobRegistry` 实现 —— 全部遵循 **MITNC-1.1**（[`LICENSE`](../../../LICENSE)），零 JS 引导文件，并严格满足 V8 `158.1.0` Isolate 弱引用释放规范。
+Chromia 提供基于真实独立 OS 线程的多线程 Web Workers，以及与 Chrome 兼容的 `SharedWorker`、`ServiceWorker`、`BroadcastChannel` 和 `BlobRegistry` 实现 —— 全部采用 **AGPL-3.0-or-later**（[`LICENSE`](../../../LICENSE)）与商业 / OEM（[`COMMERCIAL_LICENSE.md`](../../../COMMERCIAL_LICENSE.md)）双重许可，零 JS 引导文件，并严格满足 V8 `158.1.0` Isolate 弱引用释放规范。
 
 ---
 

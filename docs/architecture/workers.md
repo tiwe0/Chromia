@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/architecture/workers.md)
 
-Chromia provides real multi-threaded Web Workers alongside Chrome-compatible `SharedWorker`, `ServiceWorker`, `BroadcastChannel`, and `BlobRegistry` implementations — all under **MITNC-1.1** (`LICENSE`) with zero JS bootstrap files and strict V8 `158.1.0` isolate-disposal safety.
+Chromia provides real multi-threaded Web Workers alongside Chrome-compatible `SharedWorker`, `ServiceWorker`, `BroadcastChannel`, and `BlobRegistry` implementations — all dual-licensed under **AGPL-3.0-or-later** ([`LICENSE`](../../LICENSE)) and Commercial / OEM ([`COMMERCIAL_LICENSE.md`](../../COMMERCIAL_LICENSE.md)) with zero JS bootstrap files and strict V8 `158.1.0` isolate-disposal safety.
 
 ---
 

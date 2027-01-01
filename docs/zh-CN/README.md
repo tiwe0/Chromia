@@ -5,7 +5,7 @@
 欢迎来到 Chromia 文档中心——一款基于 Rust 编写的原生隐身无头浏览器引擎（Rust 2024 Edition、MSRV 1.91、V8 158 / `deno_core` 0.415、BoringSSL 4.15、零 JS 100% 原生 WebIDL），提供 Python、Node.js、REST/WebSocket、MCP 与 CDP 多端接口。
 
 > **代码仓库**：[`tiwe0/Chromia`](https://github.com/tiwe0/Chromia) ·
-> **许可证**：[MITNC-1.1](../../LICENSE)（`LicenseRef-MITNC-1.1`，源码可用；上游 `browser_oxide` 声明完整保留于 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)）
+> **许可证**：[AGPL-3.0-or-later](../../LICENSE) / [商业 OEM 许可](../../COMMERCIAL_LICENSE.md)（上游 `browser_oxide` 声明完整保留于 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)）
 
 ## 目录结构
 

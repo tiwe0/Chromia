@@ -119,8 +119,10 @@ GitHub Releases ship 5-platform `chromia-server` + `chromia-mcp` binaries
 
 ## License
 
-By contributing, you agree that your contributions are licensed under the
-**MIT + No Capture License (`MITNC-1.1`, `LicenseRef-MITNC-1.1`)**
-([`LICENSE`](LICENSE)), matching the project license, unless explicitly stated
-otherwise in your PR. Upstream `browser_oxide` MIT and Apache-2.0 notices are
-preserved verbatim in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+By contributing, you agree that your contributions may be dual-licensed under
+the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)**
+([`LICENSE`](LICENSE)) and the **Commercial / OEM License**
+([`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md)), matching the project
+licensing model, unless explicitly stated otherwise in your PR. Upstream
+`browser_oxide` MIT and Apache-2.0 notices are preserved verbatim in
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

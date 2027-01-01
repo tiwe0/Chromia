@@ -400,7 +400,7 @@ test('version parity holds across Cargo.toml, chromia_node, node/package.json, a
   assert.equal(mainPkg.version, rootVer, 'node/package.json version mismatch');
   assert.equal(VERSION, rootVer, 'node/index.cjs VERSION mismatch');
   assert.equal(mainPkg.name, 'chromia-browser');
-  assert.equal(mainPkg.license, 'SEE LICENSE IN LICENSE');
+  assert.equal(mainPkg.license, 'AGPL-3.0-or-later');
 
   const triples = ['darwin-arm64', 'darwin-x64', 'win32-x64-msvc', 'linux-x64-gnu', 'linux-arm64-gnu'];
   for (const triple of triples) {
@@ -409,7 +409,7 @@ test('version parity holds across Cargo.toml, chromia_node, node/package.json, a
     const expectedName = `chromia-browser-${triple}`;
     assert.equal(pkg.name, expectedName);
     assert.equal(pkg.version, rootVer, `${pkgPath} version mismatch`);
-    assert.equal(pkg.license, 'SEE LICENSE IN LICENSE');
+    assert.equal(pkg.license, 'AGPL-3.0-or-later');
     assert.equal(pkg.main, `chromia-browser.${triple}.node`);
     if (triple.startsWith('linux-')) {
       assert.deepEqual(pkg.libc, ['glibc'], `${pkgPath} must declare libc: ["glibc"]`);

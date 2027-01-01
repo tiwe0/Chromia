@@ -2,7 +2,7 @@
 
 > **语言**：[English](../../architecture/canvas.md) | 简体中文
 
-Chromia 的图形渲染、字体排印、WebGL 与音频指纹引擎位于 `chromia` crate 内部的 `crates/chromia/src/canvas/`（采用 **MITNC-1.1** 许可证，见根目录 [`LICENSE`](../../../LICENSE)；上游 `browser_oxide` 的 MIT/Apache-2.0 声明保留在 [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)；所有第三方渲染/塑形依赖均遵循 `deny.toml` 宽松许可策略）。
+Chromia 的图形渲染、字体排印、WebGL 与音频指纹引擎位于 `chromia` crate 内部的 `crates/chromia/src/canvas/`（采用 **AGPL-3.0-or-later** / 商业 OEM 双重许可，见根目录 [`LICENSE`](../../../LICENSE) 与 [`COMMERCIAL_LICENSE.md`](../../../COMMERCIAL_LICENSE.md)；上游 `browser_oxide` 的 MIT/Apache-2.0 声明保留在 [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)；所有第三方渲染/塑形依赖均遵循 `deny.toml` 宽松许可策略）。
 
 现代反爬系统（Cloudflare Turnstile、DataDome、Akamai、CreepJS）会执行真实 Canvas 2D 图形与文字绘制，通过 `getImageData()` / `toDataURL()` 校验像素数据、多次重绘检测随机噪声一致性、探测 WebGL 参数与着色器精度，并对 `OfflineAudioContext` 波形做哈希。Chromia 执行真实 CPU 渲染与数字信号处理，而非返回虚假静态哈希。
 

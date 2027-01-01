@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../../zh-CN/architecture/css/values.md)
 
-Chromia's CSS property value parser lives inside the `chromia` crate at `crates/chromia/src/css_values/` (licensed under **MITNC-1.1**, root [`LICENSE`](../../../LICENSE); zero MPL/GPL third-party dependencies per `deny.toml`).
+Chromia's CSS property value parser lives inside the `chromia` crate at `crates/chromia/src/css_values/` (dual-licensed under **AGPL-3.0-or-later** / Commercial OEM, root [`LICENSE`](../../../LICENSE) and [`COMMERCIAL_LICENSE.md`](../../../COMMERCIAL_LICENSE.md); zero MPL/GPL third-party dependencies per `deny.toml`).
 
 It sits between [`css_parser`](parser.md) (syntax tokens / component values) and [`css_cascade`](cascade.md) + [`layout`](../layout.md) (computed values and Taffy box styles).
 

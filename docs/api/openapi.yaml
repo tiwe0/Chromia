@@ -17,7 +17,7 @@ info:
     are specified in `docs/api/ws-schema.json`. `Debug` endpoints (`x-feature-gate: debug`) plus
     `/ui` require `--features debug`.
   license:
-    name: LicenseRef-MITNC-1.1
+    name: AGPL-3.0-or-later
     url: https://github.com/tiwe0/Chromia/blob/main/LICENSE
 servers:
   - url: http://127.0.0.1:8787

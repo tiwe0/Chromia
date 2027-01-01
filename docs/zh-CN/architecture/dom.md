@@ -2,7 +2,7 @@
 
 > **语言**：[English](../../architecture/dom.md) | 简体中文
 
-Chromia 的 DOM 实现在单一 `chromia` 引擎 crate 内部（`crates/chromia/src/dom/` 与 `crates/chromia/src/dom_text.rs`），采用 **MITNC-1.1** 许可证（见根目录 [`LICENSE`](../../../LICENSE)；上游 `browser_oxide` 的 MIT/Apache-2.0 版权声明保留于 [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)）。HTML 解析采用宽松许可的 `html5ever 0.39` 与 `markup5ever 0.39`（MIT/Apache-2.0）。
+Chromia 的 DOM 实现在单一 `chromia` 引擎 crate 内部（`crates/chromia/src/dom/` 与 `crates/chromia/src/dom_text.rs`），采用 **AGPL-3.0-or-later** / 商业 OEM 双重许可（见根目录 [`LICENSE`](../../../LICENSE) 与 [`COMMERCIAL_LICENSE.md`](../../../COMMERCIAL_LICENSE.md)；上游 `browser_oxide` 的 MIT/Apache-2.0 版权声明保留于 [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)）。HTML 解析采用宽松许可的 `html5ever 0.39` 与 `markup5ever 0.39`（MIT/Apache-2.0）。
 
 所有核心子系统——HTML 解析器、CSS 选择器匹配器、布局引擎、V8 原生 WebIDL 绑定、Σ-Λ 拟人化交互动作与可见文本提取——都直接在该 Arena 上运行。
 

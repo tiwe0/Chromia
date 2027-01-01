@@ -177,7 +177,7 @@ jobs:
           node_name="chromia-browser.${TRIPLE}.node"
           cp "$src" "node/npm/${TRIPLE}/${node_name}"
           cp "$src" "node/${node_name}"
-          cp LICENSE THIRD_PARTY_NOTICES.md "node/npm/${TRIPLE}/"
+          cp LICENSE COMMERCIAL_LICENSE.md THIRD_PARTY_NOTICES.md "node/npm/${TRIPLE}/"
       - name: Run unit tests
         shell: bash
         run: node --test node/tests/sdk.test.mjs
@@ -262,9 +262,9 @@ jobs:
             bin="staged-binaries/chromia-browser.${triple}.node"
             test -f "$bin"
             cp "$bin" "node/npm/${triple}/chromia-browser.${triple}.node"
-            cp LICENSE THIRD_PARTY_NOTICES.md "node/npm/${triple}/"
+            cp LICENSE COMMERCIAL_LICENSE.md THIRD_PARTY_NOTICES.md "node/npm/${triple}/"
           done
-          cp LICENSE THIRD_PARTY_NOTICES.md node/
+          cp LICENSE COMMERCIAL_LICENSE.md THIRD_PARTY_NOTICES.md node/
           ls -lh node/npm/*/*.node
           echo "All 5 platform binaries staged for chromia-browser@${EXPECTED_VERSION}"
       - name: Publish platform binary packages first (OIDC Trusted Publishing)

@@ -1,12 +1,15 @@
 # Third-Party Notices
 
-Chromia (`https://github.com/tiwe0/Chromia`) is licensed under the **MIT + No
-Capture License (`MITNC-1.1`, `LicenseRef-MITNC-1.1`)** — see [`LICENSE`](LICENSE).
+Chromia (`https://github.com/tiwe0/Chromia`) is dual-licensed under the **GNU
+Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** — see
+[`LICENSE`](LICENSE) — and a **Commercial / OEM License** — see
+[`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md).
 
-Per Section 1 and the third-party code policy of `MITNC-1.1`, `MITNC-1.1` applies
-to Chromia's original work and modifications; all upstream copyright and license
-notices from [`yfedoseev/browser_oxide`](https://github.com/yfedoseev/browser_oxide)
-are preserved verbatim below.
+`AGPL-3.0-or-later` (or a separate Commercial / OEM License) applies to
+Chromia's original work and modifications; upstream components originating from
+[`yfedoseev/browser_oxide`](https://github.com/yfedoseev/browser_oxide) remain
+licensed under the MIT and Apache-2.0 licenses, and all upstream copyright and
+license notices are preserved verbatim below.
 
 ---
 

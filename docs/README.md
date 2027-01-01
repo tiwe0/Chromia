@@ -8,8 +8,8 @@ Zero-JS 100% native WebIDL) with Python, Node.js, REST/WebSocket, MCP, and CDP
 interfaces.
 
 > **Repository:** [`tiwe0/Chromia`](https://github.com/tiwe0/Chromia) ·
-> **License:** [MITNC-1.1](../LICENSE) (`LicenseRef-MITNC-1.1`, source-available;
-> upstream notices in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md))
+> **License:** [AGPL-3.0-or-later](../LICENSE) / [Commercial OEM License](../COMMERCIAL_LICENSE.md)
+> (upstream notices in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md))
 
 ## Directory Structure
 

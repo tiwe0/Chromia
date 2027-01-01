@@ -67,13 +67,14 @@ through due to low classifier confidence; aligning it to a genuine Firefox NSS
 ClientHello made that single site stricter while improving global consistency.
 Optimize the **whole identity** and route across presets ([guides/profiles.md](profiles.md)).
 
-## Licensing note (`MITNC-1.1`)
+## Licensing note (`AGPL-3.0-or-later` / Commercial OEM)
 
-Chromia `0.2.1` is source-available under **MITNC-1.1** (`LicenseRef-MITNC-1.1`,
-see [../../LICENSE](../../LICENSE)), with upstream `browser_oxide` MIT/Apache-2.0
-notices preserved verbatim in [../../THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md).
-Third-party crate dependencies remain strictly permissive (enforced in CI via
-`deny.toml`).
+Chromia is dual-licensed under **GNU AGPL v3.0 or later** (`AGPL-3.0-or-later`,
+see [../../LICENSE](../../LICENSE)) and a **Commercial / OEM License** (see
+[../../COMMERCIAL_LICENSE.md](../../COMMERCIAL_LICENSE.md)), with upstream
+`browser_oxide` MIT/Apache-2.0 notices preserved verbatim in
+[../../THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md). Third-party crate
+dependencies remain strictly permissive (enforced in CI via `deny.toml`).
 
 ## Practical tips
 

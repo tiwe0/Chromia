@@ -159,7 +159,7 @@ cargo install --git https://github.com/tiwe0/Chromia chromia_server chromia_mcp
 ```
 
 Or download a pre-built slim production binary (`chromia-server` or `chromia-mcp`,
-bundled with `LICENSE` and `THIRD_PARTY_NOTICES.md`) for Linux, macOS, or Windows
+bundled with `LICENSE`, `COMMERCIAL_LICENSE.md`, and `THIRD_PARTY_NOTICES.md`) for Linux, macOS, or Windows
 from the assets below and verify against `SHA256SUMS.txt`.
 
 ### Prebuilt Binaries (Slim Production — Default Features)

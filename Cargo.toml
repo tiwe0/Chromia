@@ -11,7 +11,7 @@ exclude = ["crates/chromia_py", "crates/chromia_node"]
 [workspace.package]
 version = "0.3.4"
 edition = "2024"
-license-file = "LICENSE"
+license = "AGPL-3.0-or-later"
 authors = ["Yury Fedoseev"]
 repository = "https://github.com/tiwe0/Chromia"
 rust-version = "1.91"

@@ -2,7 +2,7 @@
 
 > **语言**：[English](../../../architecture/css/values.md) | 简体中文
 
-Chromia 的 CSS 属性值解析器位于 `chromia` crate 内部的 `crates/chromia/src/css_values/`（采用 **MITNC-1.1** 许可证，见根目录 [`LICENSE`](../../../../LICENSE)；依据 `deny.toml` 零 MPL/GPL 第三方依赖）。
+Chromia 的 CSS 属性值解析器位于 `chromia` crate 内部的 `crates/chromia/src/css_values/`（采用 **AGPL-3.0-or-later** / 商业 OEM 双重许可，见根目录 [`LICENSE`](../../../../LICENSE) 与 [`COMMERCIAL_LICENSE.md`](../../../../COMMERCIAL_LICENSE.md)；依据 `deny.toml` 零 MPL/GPL 第三方依赖）。
 
 它衔接 [`css_parser`](parser.md)（语法记号与组件值）与 [`css_cascade`](cascade.md)、[`layout`](../layout.md)（计算样式与 Taffy 盒模型样式）。
 

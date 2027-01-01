@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/architecture/dom.md)
 
-Chromia's DOM lives inside the single `chromia` engine crate (`crates/chromia/src/dom/` and `crates/chromia/src/dom_text.rs`), licensed under **MITNC-1.1** (see root [`LICENSE`](../../LICENSE); upstream `browser_oxide` MIT/Apache-2.0 notices are preserved in [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)). HTML parsing uses permissive MIT/Apache-2.0 `html5ever 0.39` and `markup5ever 0.39`.
+Chromia's DOM lives inside the single `chromia` engine crate (`crates/chromia/src/dom/` and `crates/chromia/src/dom_text.rs`), dual-licensed under **AGPL-3.0-or-later** / Commercial OEM (see root [`LICENSE`](../../LICENSE) and [`COMMERCIAL_LICENSE.md`](../../COMMERCIAL_LICENSE.md); upstream `browser_oxide` MIT/Apache-2.0 notices are preserved in [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)). HTML parsing uses permissive MIT/Apache-2.0 `html5ever 0.39` and `markup5ever 0.39`.
 
 Every subsystem — HTML parser, CSS selector matcher, layout engine, V8 native WebIDL bindings, Σ-Λ humanize actions, and visible text extraction — operates directly on this arena.
 

@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/architecture/layout.md)
 
-Chromia's layout engine lives inside the `chromia` crate at `crates/chromia/src/layout/` (licensed under **MITNC-1.1**, root [`LICENSE`](../../LICENSE)). It uses permissive MIT-licensed **`taffy 0.12`** for CSS Block, Flexbox, and Grid box computation so `getBoundingClientRect()`, `offset*`, `client*`, `scroll*`, `ResizeObserver`, `IntersectionObserver`, and Σ-Λ click/hover coordinate resolution return realistic geometry without running a GPU compositor.
+Chromia's layout engine lives inside the `chromia` crate at `crates/chromia/src/layout/` (dual-licensed under **AGPL-3.0-or-later** / Commercial OEM, root [`LICENSE`](../../LICENSE) and [`COMMERCIAL_LICENSE.md`](../../COMMERCIAL_LICENSE.md)). It uses permissive MIT-licensed **`taffy 0.12`** for CSS Block, Flexbox, and Grid box computation so `getBoundingClientRect()`, `offset*`, `client*`, `scroll*`, `ResizeObserver`, `IntersectionObserver`, and Σ-Λ click/hover coordinate resolution return realistic geometry without running a GPU compositor.
 
 ## Module Layout (`0.2.1`)
 

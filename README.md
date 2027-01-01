@@ -13,11 +13,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/the-shop/mitnc/blob/v1.1/LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red.svg" alt="License: MITNC-1.1" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-blue.svg" alt="License: AGPL-3.0-or-later" /></a>
+  <a href="COMMERCIAL_LICENSE.md"><img src="https://img.shields.io/badge/Commercial-OEM%20License-green.svg" alt="Commercial / OEM License" /></a>
 </p>
 
 <p align="center">
-  Rust 2024 · MSRV 1.91 · V8 158 (<code>deno_core</code> 0.415) · BoringSSL (<code>boring2</code> 4.15) · MITNC-1.1 (Source-Available)
+  Rust 2024 · MSRV 1.91 · V8 158 (<code>deno_core</code> 0.415) · BoringSSL (<code>boring2</code> 4.15) · AGPL-3.0-or-later / Commercial OEM Dual-License
 </p>
 
 ---
@@ -375,9 +376,10 @@ Chromia builds upon and extends the upstream [`browser_oxide`](https://github.co
 
 ## License
 
-Chromia is licensed under the **MIT + No Capture License (`MITNC-1.1`, `LicenseRef-MITNC-1.1`)** ([`LICENSE`](LICENSE)) — a source-available license (not OSI Open Source):
+Chromia is dual-licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** and a **Commercial / OEM License**:
 
-- **Chromia (`MITNC-1.1`)**: [`LICENSE`](LICENSE)
-- **Upstream `browser_oxide` notices (MIT / Apache-2.0)**: preserved verbatim in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
+- **Open Source (`AGPL-3.0-or-later`)**: [`LICENSE`](LICENSE) — free for open-source projects, research, personal use, and AGPL-compliant deployments.
+- **Commercial / OEM License**: [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) — available for embedding Chromia into proprietary SaaS, cloud browser platforms (BaaS), AI agent / scraping platforms, or closed-source enterprise distributions without AGPL source-disclosure obligations.
+- **Upstream `browser_oxide` notices (MIT / Apache-2.0)**: preserved verbatim in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 Enabling the optional `blocker` feature adds Brave's `adblock` crate (MPL-2.0, file-scope copyleft, disabled by default).

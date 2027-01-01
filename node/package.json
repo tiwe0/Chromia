@@ -2,7 +2,7 @@
   "name": "chromia-browser",
   "version": "0.3.4",
   "description": "Native Node.js bindings (napi-rs) for Chromia — stealth headless browser in Rust with BoringSSL TLS and native fingerprints, no Chromium or CDP",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "AGPL-3.0-or-later",
   "author": "Ivory <contact@ivory.cafe>",
   "homepage": "https://github.com/tiwe0/Chromia#readme",
   "repository": {
@@ -48,6 +48,7 @@
     "native.cjs",
     "sugar.cjs",
     "LICENSE",
+    "COMMERCIAL_LICENSE.md",
     "THIRD_PARTY_NOTICES.md",
     "README.md"
   ],

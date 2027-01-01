@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/reference/protocol.md)
 
-Chromia (`0.3.4`, **MITNC-1.1**, root [`LICENSE`](../../LICENSE)) exposes two distinct automation protocols:
+Chromia (`0.3.4`, **AGPL-3.0-or-later** / [Commercial OEM](../../COMMERCIAL_LICENSE.md), root [`LICENSE`](../../LICENSE)) exposes two distinct automation protocols:
 
 1. **Chromia Control Plane (`chromia-server`)** — the primary production API: versioned HTTP REST (`/api/v1`) and WebSocket JSON-RPC (`/ws`, `/ws/instances/{id}`) with full multi-tab, native V8 `evaluate_json`, zero-eval batch `extract`, Playwright-style `Locator` & ABA-proof `ElementHandle`, Σ-Λ humanization, network capture/mocking, WebSocket capture, file upload/download, and unified `iframe` targeting.
 2. **Embedded CDP Compatibility Server (`chromia::protocol::CdpServer`)** — an in-process Chrome DevTools Protocol WebSocket server for lightweight Puppeteer/Playwright compatibility without Chromium's `Runtime.enable` leak.

@@ -190,7 +190,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `chromia::stealth::presets::*` 内置 Chrome 160（`chrome_160_{macos,windows,linux,ru,cn,de,jp}`、`pixel_9_pro_chrome_160`）、Firefox 135（`firefox_135_{macos,windows,linux}`）与 Safari iOS 18（`iphone_15_pro_safari_18`），并保留向后兼容的 `chrome_148_*` 别名。也可通过 `StealthProfile::load_from_file` 加载自定义 YAML/JSON（示例见 [`crates/chromia/profiles/chrome_160_macos.yaml`](../../../crates/chromia/profiles/chrome_160_macos.yaml)），或使用 `chromia::stealth::generator::FingerprintGenerator` 采样一致性指纹。
 
-Chromia 采用 **MITNC-1.1**（`LicenseRef-MITNC-1.1`）许可，详见 [`LICENSE`](../../../LICENSE) 与 [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)。
+Chromia 采用 **GNU AGPL v3.0 或更高版本**（`AGPL-3.0-or-later`，见 [`LICENSE`](../../../LICENSE)）与 **商业 / OEM 许可**（见 [`COMMERCIAL_LICENSE.md`](../../../COMMERCIAL_LICENSE.md)）双重许可；上游 `browser_oxide` 的 MIT 与 Apache-2.0 声明保留于 [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)。
 
 ## 下一步阅读
 

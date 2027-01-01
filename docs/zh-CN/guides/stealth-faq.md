@@ -31,9 +31,9 @@ Chromia 的核心判断在于：当指纹特征是专用 Rust 浏览器引擎的
 
 孤立地“强化”某一层反而可能适得其反。早期 Firefox 配置曾将 Firefox UA 搭配 Chrome TLS 握手，某 Akamai 租户反而因分类器置信度不足将其放行；在对齐为真实 Firefox NSS ClientHello 后，该单一站点更严格了，但全局一致性更健康，且通过跨配置路由（[guides/profiles.md](profiles.md)）依旧可以稳定渲染。结论：优化**整体身份**，而非单一维度。
 
-## 许可证说明（`MITNC-1.1`）
+## 许可证说明（`AGPL-3.0-or-later` / 商业 OEM 双重许可）
 
-Chromia `0.2.1` 采用 **MITNC-1.1**（`LicenseRef-MITNC-1.1`，源码可用，详见 [LICENSE](../../../LICENSE)），并在 [THIRD_PARTY_NOTICES.md](../../../THIRD_PARTY_NOTICES.md) 中完整保留上游 `browser_oxide` 的 MIT / Apache-2.0 声明。第三方依赖继续严格保持宽松开源许可（由 CI 中的 `deny.toml` 强制校验）。
+Chromia 采用 **GNU AGPL v3.0 或更高版本**（`AGPL-3.0-or-later`，详见 [LICENSE](../../../LICENSE)）与 **商业 / OEM 许可**（详见 [COMMERCIAL_LICENSE.md](../../../COMMERCIAL_LICENSE.md)）双重许可，并在 [THIRD_PARTY_NOTICES.md](../../../THIRD_PARTY_NOTICES.md) 中完整保留上游 `browser_oxide` 的 MIT / Apache-2.0 声明。第三方依赖继续严格保持宽松开源许可（由 CI 中的 `deny.toml` 强制校验）。
 
 ## 实用建议
 

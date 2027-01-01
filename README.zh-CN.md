@@ -13,11 +13,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/the-shop/mitnc/blob/v1.1/LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.1-red.svg" alt="License: MITNC-1.1" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--or--later-blue.svg" alt="License: AGPL-3.0-or-later" /></a>
+  <a href="COMMERCIAL_LICENSE.md"><img src="https://img.shields.io/badge/Commercial-OEM%20License-green.svg" alt="Commercial / OEM License" /></a>
 </p>
 
 <p align="center">
-  Rust 2024 · MSRV 1.91 · V8 158（<code>deno_core</code> 0.415）· BoringSSL（<code>boring2</code> 4.15）· MITNC-1.1（源码可用）
+  Rust 2024 · MSRV 1.91 · V8 158（<code>deno_core</code> 0.415）· BoringSSL（<code>boring2</code> 4.15）· AGPL-3.0-or-later / 商业 OEM 双重许可
 </p>
 
 ---
@@ -375,9 +376,10 @@ Chromia 在上游 [`browser_oxide`](https://github.com/yfedoseev/browser_oxide) 
 
 ## 许可证
 
-Chromia 采用 **MIT + No Capture License（`MITNC-1.1`，`LicenseRef-MITNC-1.1`）**（[`LICENSE`](LICENSE)）—— 源码可用许可（非 OSI 开源许可）：
+Chromia 采用 **GNU Affero General Public License v3.0 或更高版本（`AGPL-3.0-or-later`）** 与 **商业 / OEM 许可（Commercial / OEM License）** 双重许可模式：
 
-- **Chromia（`MITNC-1.1`）**：[`LICENSE`](LICENSE)
-- **上游 `browser_oxide` 许可声明（MIT / Apache-2.0）**：完整原文保留于 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
+- **开源许可（`AGPL-3.0-or-later`）**：[`LICENSE`](LICENSE) — 适用于开源项目、科研、个人使用以及遵循 AGPL 条款的部署。
+- **商业 / OEM 许可**：[`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) — 面向希望将 Chromia 嵌入专有 SaaS、云浏览器平台（BaaS）、商业 AI Agent / 抓取平台或闭源企业发行的组织，豁免 AGPL 源码公开义务。
+- **上游 `browser_oxide` 许可声明（MIT / Apache-2.0）**：完整原文保留于 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 启用可选的 `blocker` 特性后会引入 Brave 的 `adblock` crate（MPL-2.0 文件级著佐权协议，默认关闭）。

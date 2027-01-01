@@ -6,7 +6,7 @@ Chromia 的 CSS 词法分析器与语法解析器位于 `chromia` crate 内部�
 
 ## 许可证与依赖考量
 
-Chromia 本体采用 **MITNC-1.1** 源码可用许可证（见根目录 [`LICENSE`](../../../../LICENSE)，上游 `browser_oxide` 的 MIT/Apache-2.0 声明保留在 [`THIRD_PARTY_NOTICES.md`](../../../../THIRD_PARTY_NOTICES.md)），同时 `deny.toml` 要求所有第三方依赖仅使用宽松许可证（MIT、Apache-2.0、BSD、ISC、Zlib、Unicode-3.0）。采用纯安全 Rust 从零实现 CSS 语法解析，可避免引入 Servo `cssparser`（MPL-2.0）等弱著佐权依赖。
+Chromia 本体采用 **GNU AGPL v3.0 或更高版本**（`AGPL-3.0-or-later`，见根目录 [`LICENSE`](../../../../LICENSE)）与 **商业 / OEM 许可**（[`COMMERCIAL_LICENSE.md`](../../../../COMMERCIAL_LICENSE.md)）双重许可，上游 `browser_oxide` 的 MIT/Apache-2.0 声明保留在 [`THIRD_PARTY_NOTICES.md`](../../../../THIRD_PARTY_NOTICES.md)；同时 `deny.toml` 要求所有第三方依赖仅使用宽松许可证（MIT、Apache-2.0、BSD、ISC、Zlib、Unicode-3.0）。采用纯安全 Rust 从零实现 CSS 语法解析，可避免引入 Servo `cssparser`（MPL-2.0）等弱著佐权依赖，确保商业双重许可干净合规。
 
 ## 规范范围
 

@@ -5,7 +5,7 @@
 Chromia 是基于 **Rust 2024 Edition**（MSRV `1.91`）从零构建的无头浏览器引擎，内置 V8 `158.1.0`（`deno_core 0.415`）、自研 BoringSSL TLS + HTTP/1.1/2/3 网络栈，以及 100% 原生零 JS WebIDL 接口层（`crates/chromia/src/` 下 `0` 个 `.js` 引导文件）。
 
 - **代码仓库**：`https://github.com/tiwe0/Chromia`
-- **许可证**：**MITNC-1.1**（`LicenseRef-MITNC-1.1`，见根目录 [`LICENSE`](../../../LICENSE)）；上游 `browser_oxide` 的 MIT / Apache-2.0 声明完整保留在 [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)。所有第三方依赖均保持宽松许可（由 [`deny.toml`](../../../deny.toml) 强制校验）。
+- **许可证**：采用 **GNU AGPL v3.0 或更高版本**（`AGPL-3.0-or-later`，见根目录 [`LICENSE`](../../../LICENSE)）与 **商业 / OEM 许可**（见 [`COMMERCIAL_LICENSE.md`](../../../COMMERCIAL_LICENSE.md)）双重许可；上游 `browser_oxide` 的 MIT / Apache-2.0 声明完整保留在 [`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md)。所有第三方依赖均保持宽松许可（由 [`deny.toml`](../../../deny.toml) 强制校验）。
 - **发行包**：Rust 引擎 crate `chromia`、REST/WS 控制面服务 `chromia-server`、MCP 服务 `chromia-mcp`、Python SDK（`pip install chromia`，PyPI `0.3.4`）以及 Node.js N-API SDK（`npm install chromia-browser`，npm `0.3.4`）。
 
 Chromia 通过自研 TLS + 指纹 + V8 引擎原生渲染受现代反爬系统保护的页面，代码库中**不包含任何针对特定反爬厂商的绕过代码**（实测通过率与 Kasada 等已知差距见 [`SCOPE.md`](../../../SCOPE.md) 与 [`reference/benchmark.md`](../reference/benchmark.md)）。

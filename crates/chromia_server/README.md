@@ -151,5 +151,7 @@ server-sanitized HTML previews.
 
 ## License
 
-Licensed under **MITNC-1.1** (`LicenseRef-MITNC-1.1`, source-available; see
-[`LICENSE`](../../LICENSE) and [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)).
+Dual-licensed under **GNU AGPL v3.0 or later (`AGPL-3.0-or-later`)** and a
+**Commercial / OEM License** (see [`LICENSE`](../../LICENSE),
+[`COMMERCIAL_LICENSE.md`](../../COMMERCIAL_LICENSE.md), and
+[`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md)).

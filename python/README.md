@@ -136,4 +136,4 @@ Complete PEP 561 type stubs ship inside `chromia/_native.pyi` (`py.typed`).
 For full engine architecture, REST/WebSocket control plane, and benchmarks, see
 the [repository docs](https://github.com/tiwe0/Chromia/tree/main/docs).
 
-Licensed under **[MIT + No Capture License (`MITNC-1.1`)](https://github.com/tiwe0/Chromia/blob/main/LICENSE)** (`LicenseRef-MITNC-1.1`, source-available). Upstream `browser_oxide` MIT and Apache-2.0 notices are preserved in [`THIRD_PARTY_NOTICES.md`](https://github.com/tiwe0/Chromia/blob/main/THIRD_PARTY_NOTICES.md).
+Dual-licensed under **[GNU AGPL v3.0 or later (`AGPL-3.0-or-later`)](https://github.com/tiwe0/Chromia/blob/main/LICENSE)** and a **[Commercial / OEM License](https://github.com/tiwe0/Chromia/blob/main/COMMERCIAL_LICENSE.md)**. Upstream `browser_oxide` MIT and Apache-2.0 notices are preserved in [`THIRD_PARTY_NOTICES.md`](https://github.com/tiwe0/Chromia/blob/main/THIRD_PARTY_NOTICES.md).
