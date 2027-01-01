@@ -26,6 +26,8 @@ Tokio 运行时
               └── SpaWaitOptions（wait_for_selector + 容忍 SSE 的 networkidle）
 ```
 
+每个定时器回调、每条消息都是**独立任务**：它留下的微任务会在下一个任务开始前执行完，与 Chrome 一致。引擎触发的同一事件的各个监听器目前仍连续执行，它们的微任务在最后一个监听器之后才运行。
+
 ---
 
 ## 原生定时器与内部宏任务（`webidl/timers/mod.rs`）
@@ -34,12 +36,13 @@ Tokio 运行时
 
 ### 用户定时器与负数内部宏任务
 
-- **用户定时器**（`setTimeout`、`setInterval`）分配单调递增正整数 ID（`1, 2, ...`）；`setInterval` 延迟下限钳制为 `>= 4 ms`。
-- **引擎内部宏任务**（`timers::schedule_macrotask`、`timers::schedule_bg_timeout`）通过 `TimerRegistry::alloc_internal_id` 分配**负整数 ID（`-1, -2, ...`）**。由于 `clearTimeout` / `clearInterval` 会直接忽略 `id <= 0`，页面脚本既无法取消引擎内部宏任务，也无法通过用户定时器 ID 间隔探测内部调度活动。
+- **用户定时器**（`setTimeout`、`setInterval`）分配单调递增正整数 ID（`1, 2, ...`）。最短延迟遵循 Chrome 的规则：起初没有下限，连续嵌套超过 5 层后为 4 ms。
+- **引擎内部宏任务**（`timers::schedule_macrotask`）有自己的队列（`timers/tasks.rs`），既不占用定时器，也不需要 ID。
+- **引擎后台定时器**（`timers::schedule_bg_timeout`）通过 `TimerRegistry::alloc_internal_id` 分配**负整数 ID（`-1, -2, ...`）**。由于 `clearTimeout` / `clearInterval` 会直接忽略 `id <= 0`，页面脚本既无法取消它们，也无法通过用户定时器 ID 间隔探测内部调度活动。
 - **Unref 策略**：
   - `setTimeout` 延迟 `>= 2000 ms` 时自动 unref，除非处于 `InternalPageState.keep_long_timers_refed` 模式（如挑战等待阶段）。
   - `setInterval` 仅保持第 0 拍 ref（`< 2000 ms`），后续周期自动 unref，避免轮询定时器永久卡住 `run_until_idle`。
-  - `schedule_macrotask` 始终保持 ref（`0 ms`）以确保 `run_until_idle` 完整排空引擎事件；`schedule_bg_timeout` 始终 unref，用于后台泵循环。
+  - `schedule_macrotask` 始终计为未完成的工作，以确保 `run_until_idle` 完整排空引擎事件；`schedule_bg_timeout` 始终 unref，用于后台泵循环。
 
 ### 接入内部宏任务队列的子系统
 

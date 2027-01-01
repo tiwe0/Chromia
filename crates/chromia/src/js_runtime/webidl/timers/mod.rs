@@ -5,7 +5,8 @@
 //! `requestIdleCallback`/`cancelIdleCallback`/`IdleDeadline`).
 //!
 //! Safety & GC invariants:
-//! - Zero `unsafe`, zero `#[allow(`, zero `v8::Global` GC-cycle roots.
+//! - Zero `unsafe`, zero `#[allow(`. Callbacks are only held by a `v8::Global`
+//!   once they are due, see [`schedule_macrotask`].
 //! - Pristine `Deno.core.ops.op_timer_sleep` & `Deno.core.unrefOpPromise` are
 //!   captured into `v8::Private` slots on `globalThis` before
 //!   `cleanup_bootstrap.js` deletes `Deno`, and propagated into child iframe
@@ -18,8 +19,11 @@
 //!   `__bgSetTimeout` always unrefs.
 
 mod animation_idle;
+mod tasks;
 
-use std::collections::HashSet;
+pub use tasks::schedule_macrotask;
+
+use std::collections::{HashSet, VecDeque};
 
 use deno_core::{JsRuntime, v8};
 use rand::rngs::StdRng;
@@ -34,14 +38,19 @@ use crate::js_runtime::extensions::timer_ext::{TimerInfo, TimerState};
 
 const UNREF_THRESHOLD_MS: i32 = 2000;
 
+/// When more timers than this have started each other, or an interval has run
+/// more often, the next one waits for at least [`MIN_NESTED_DELAY_MS`].
+const MAX_NESTING: u32 = 5;
+const MIN_NESTED_DELAY_MS: i32 = 4;
+
 pub(super) const PRIV_OP_TIMER_SLEEP: &str = "__bo_timer_sleep_op__";
 pub(super) const PRIV_UNREF_OP: &str = "__bo_timer_unref_op__";
 pub(super) const PRIV_TIMER_CBS: &str = "__bo_timer_cbs__";
 pub(super) const PRIV_RAF_CBS: &str = "__bo_raf_cbs__";
 pub(super) const PRIV_RIC_CBS: &str = "__bo_ric_cbs__";
 
-/// Pure-POD per-isolate timer generation, ID counters, cancel sets, and seeded
-/// Box-Muller Gaussian RNG state for RAF cadence jitter.
+/// Per-isolate timer generation, ID counters, cancel sets, tasks that are due,
+/// and seeded Box-Muller Gaussian RNG state for RAF cadence jitter.
 pub(super) struct TimerRegistry {
     pub(super) generation: u64,
     pub(super) next_timer_id: i32,
@@ -54,6 +63,19 @@ pub(super) struct TimerRegistry {
     pub(super) gauss_spare: Option<f64>,
     pub(super) rng: StdRng,
     pub(super) is_worker: bool,
+    /// How many timers in a row have led to the task that runs now.
+    nesting: u32,
+    /// The callbacks that run next, see [`schedule_macrotask`].
+    tasks: VecDeque<v8::Global<v8::Function>>,
+}
+
+/// The delay of a timer that is started at this level of [`MAX_NESTING`].
+fn nested_delay(delay_ms: i32, nesting: u32) -> i32 {
+    delay_ms.max(if nesting > MAX_NESTING {
+        MIN_NESTED_DELAY_MS
+    } else {
+        0
+    })
 }
 
 impl TimerRegistry {
@@ -74,6 +96,8 @@ impl TimerRegistry {
             gauss_spare: None,
             rng: StdRng::seed_from_u64(seed),
             is_worker,
+            nesting: 0,
+            tasks: VecDeque::new(),
         }
     }
 
@@ -139,6 +163,7 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
         reg.cancelled_timers.clear();
         reg.cancelled_rafs.clear();
         reg.cancelled_rics.clear();
+        reg.tasks.clear();
     }
     clear_global_private_map(scope, PRIV_TIMER_CBS);
     clear_global_private_map(scope, PRIV_RAF_CBS);
@@ -219,16 +244,6 @@ pub fn cancel_all_timers_native(scope: &mut v8::PinScope) {
     reset_for_reuse(scope);
 }
 
-/// Schedule a ref'd 0ms macrotask purely via Rust/`v8::Private` (never exposes
-/// `globalThis.__bgSetTimeout`, keeps `run_until_idle` alive until fired, and
-/// cancels automatically on `timers::reset_for_reuse`).
-pub fn schedule_macrotask(
-    scope: &mut v8::PinScope<'_, '_>,
-    cb: v8::Local<'_, v8::Function>,
-) -> bool {
-    schedule_native_timeout(scope, cb, 0, false).is_some()
-}
-
 /// Schedule an unref'd background timeout purely via Rust/`v8::Private`
 /// (replaces legacy `globalThis.__bgSetTimeout` for background humanize and
 /// worker pump loops).
@@ -236,15 +251,6 @@ pub fn schedule_bg_timeout(
     scope: &mut v8::PinScope<'_, '_>,
     cb: v8::Local<'_, v8::Function>,
     delay_ms: i32,
-) -> Option<i32> {
-    schedule_native_timeout(scope, cb, delay_ms, true)
-}
-
-fn schedule_native_timeout(
-    scope: &mut v8::PinScope<'_, '_>,
-    cb: v8::Local<'_, v8::Function>,
-    delay_ms: i32,
-    force_unref: bool,
 ) -> Option<i32> {
     let clamped_delay = delay_ms.max(0);
     let extra_arr = v8::Array::new(scope, 0);
@@ -264,7 +270,14 @@ fn schedule_native_timeout(
         let _ = map.set(scope, id_key.into(), entry.into());
     }
 
-    if !schedule_timer_tick(scope, id, generation, false, clamped_delay, force_unref) {
+    let tick = Tick {
+        id,
+        generation,
+        is_interval: false,
+        delay_ms: clamped_delay,
+        nesting: 0,
+    };
+    if !schedule_timer_tick(scope, tick, true) {
         if let Some(map) = get_or_create_global_private_map(scope, PRIV_TIMER_CBS) {
             let id_key = v8::Integer::new(scope, id);
             let _ = map.delete(scope, id_key.into());
@@ -279,11 +292,12 @@ fn is_keep_long_timers_refed(scope: &mut v8::PinScope) -> bool {
     crate::js_runtime::internal_state::keep_long_timers_refed(scope)
 }
 
+/// Run `callback` as a task after `delay_ms`.
 pub(super) fn sleep_and_attach(
     scope: &mut v8::PinScope,
     delay_ms: i32,
     force_unref: bool,
-    on_fulfilled: v8::Local<v8::Function>,
+    callback: v8::Local<v8::Function>,
 ) -> bool {
     let global = scope.get_current_context().global(scope);
     let Some(sleep_fn) = WebIdlStore::get_captured_fn(scope, PRIV_OP_TIMER_SLEEP) else {
@@ -301,8 +315,12 @@ pub(super) fn sleep_and_attach(
     if should_unref && let Some(unref_fn) = WebIdlStore::get_captured_fn(scope, PRIV_UNREF_OP) {
         let _ = unref_fn.call(scope, global.into(), &[promise.into()]);
     }
-    let _ = promise.then(scope, on_fulfilled);
-    true
+    v8::Function::builder(tasks::schedule_data_cb)
+        .data(callback.into())
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)
+        .and_then(|on_due| promise.then(scope, on_due))
+        .is_some()
 }
 
 fn compile_string_callback<'s>(
@@ -321,33 +339,56 @@ fn compile_string_callback<'s>(
     v8::Local::<v8::Function>::try_from(v8::Local::<v8::Value>::from(compiled)).ok()
 }
 
-fn schedule_timer_tick(
-    scope: &mut v8::PinScope,
+/// One run of the callback of a timer.
+#[derive(Clone, Copy)]
+struct Tick {
     id: i32,
     generation: u64,
     is_interval: bool,
     delay_ms: i32,
-    force_unref: bool,
-) -> bool {
-    let payload = v8::Array::new(scope, 4);
-    let id_v = v8::Integer::new(scope, id);
-    let gen_v = v8::Number::new(scope, generation as f64);
-    let iv_v = v8::Boolean::new(scope, is_interval);
-    let ms_v = v8::Integer::new(scope, delay_ms);
-    payload.set_index(scope, 0, id_v.into());
-    payload.set_index(scope, 1, gen_v.into());
-    payload.set_index(scope, 2, iv_v.into());
-    payload.set_index(scope, 3, ms_v.into());
+    /// How many timers in a row lead to this run, including this one.
+    nesting: u32,
+}
 
-    if let Some(on_fire) = v8::Function::builder(timer_fire_cb)
+impl Tick {
+    fn to_v8<'s>(self, scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
+        let elements = [
+            v8::Integer::new(scope, self.id).into(),
+            v8::Number::new(scope, self.generation as f64).into(),
+            v8::Boolean::new(scope, self.is_interval).into(),
+            v8::Integer::new(scope, self.delay_ms).into(),
+            v8::Integer::new_from_unsigned(scope, self.nesting).into(),
+        ];
+        v8::Array::new_with_elements(scope, &elements).into()
+    }
+
+    fn from_v8(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Option<Self> {
+        let elements = v8::Local::<v8::Array>::try_from(value).ok()?;
+        Some(Self {
+            id: elements.get_index(scope, 0)?.int32_value(scope)?,
+            generation: elements.get_index(scope, 1)?.number_value(scope)? as u64,
+            is_interval: elements.get_index(scope, 2)?.boolean_value(scope),
+            delay_ms: elements.get_index(scope, 3)?.int32_value(scope)?,
+            nesting: elements.get_index(scope, 4)?.uint32_value(scope)?,
+        })
+    }
+}
+
+fn schedule_timer_tick(scope: &mut v8::PinScope, tick: Tick, force_unref: bool) -> bool {
+    let data = tick.to_v8(scope);
+    let Some(on_fire) = v8::Function::builder(timer_fire_cb)
         .length(0)
-        .data(payload.into())
+        .data(data)
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
-    {
-        return sleep_and_attach(scope, delay_ms, force_unref, on_fire);
+    else {
+        return false;
+    };
+    if tick.delay_ms == 0 && !force_unref {
+        // No clock is needed, which ticks only once per millisecond.
+        return schedule_macrotask(scope, on_fire);
     }
-    false
+    sleep_and_attach(scope, tick.delay_ms, force_unref, on_fire)
 }
 
 fn schedule_timer_common<'s>(
@@ -372,11 +413,6 @@ fn schedule_timer_common<'s>(
     } else {
         0
     };
-    let delay_ms = if is_interval {
-        raw_delay.max(4)
-    } else {
-        raw_delay.max(0)
-    };
 
     let extra_len = (args.length() - 2).max(0);
     let extra_arr = v8::Array::new(scope, extra_len);
@@ -388,13 +424,20 @@ fn schedule_timer_common<'s>(
     entry.set_index(scope, 0, cb.into());
     entry.set_index(scope, 1, extra_arr.into());
 
-    let (id, generation) = {
+    let tick = {
         let rc = WebIdlStore::clone_module_rc(scope, || TimerRegistry::new(false))?;
         let mut reg = rc.borrow_mut();
         let id = reg.alloc_timer_id();
         reg.cancelled_timers.remove(&id);
-        (id, reg.generation)
+        Tick {
+            id,
+            generation: reg.generation,
+            is_interval,
+            delay_ms: nested_delay(raw_delay, reg.nesting),
+            nesting: reg.nesting.saturating_add(1),
+        }
     };
+    let id = tick.id;
 
     if let Some(map) = get_or_create_global_private_map(scope, PRIV_TIMER_CBS) {
         let id_key = v8::Integer::new(scope, id);
@@ -409,14 +452,14 @@ fn schedule_timer_common<'s>(
             ts.pending.insert(
                 id,
                 TimerInfo {
-                    delay_ms: delay_ms as u64,
+                    delay_ms: tick.delay_ms as u64,
                     is_interval,
                 },
             );
         }
     }
 
-    schedule_timer_tick(scope, id, generation, is_interval, delay_ms, force_unref);
+    schedule_timer_tick(scope, tick, force_unref);
     Some(id)
 }
 
@@ -426,29 +469,21 @@ fn timer_fire_cb<'s>(
     _rv: v8::ReturnValue,
 ) {
     let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::TimerFireCb);
-    let Ok(payload) = v8::Local::<v8::Array>::try_from(args.data()) else {
+    let Some(tick) = Tick::from_v8(scope, args.data()) else {
         return;
     };
-    let id = payload
-        .get_index(scope, 0)
-        .and_then(|v| v.int32_value(scope))
-        .unwrap_or(0);
-    let generation = payload
-        .get_index(scope, 1)
-        .and_then(|v| v.number_value(scope))
-        .unwrap_or(-1.0) as u64;
-    let is_interval = payload
-        .get_index(scope, 2)
-        .map(|v| v.boolean_value(scope))
-        .unwrap_or(false);
-    let delay_ms = payload
-        .get_index(scope, 3)
-        .and_then(|v| v.int32_value(scope))
-        .unwrap_or(0);
+    let Tick {
+        id,
+        generation,
+        is_interval,
+        ..
+    } = tick;
 
     let still_live = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope)
         .map(|rc| {
-            let reg = rc.borrow();
+            let mut reg = rc.borrow_mut();
+            // Until the end of this task, see `tasks::run`.
+            reg.nesting = tick.nesting;
             reg.generation == generation && !reg.cancelled_timers.contains(&id)
         })
         .unwrap_or(false);
@@ -522,7 +557,12 @@ fn timer_fire_cb<'s>(
             // when not on a challenge page so infinite <2000ms intervals do not
             // pin `run_until_idle` forever.
             let unref_next = !is_keep_long_timers_refed(scope);
-            schedule_timer_tick(scope, id, generation, true, delay_ms, unref_next);
+            let next = Tick {
+                delay_ms: nested_delay(tick.delay_ms, tick.nesting),
+                nesting: tick.nesting.saturating_add(1),
+                ..tick
+            };
+            schedule_timer_tick(scope, next, unref_next);
         } else {
             let _ = map.delete(scope, id_key.into());
             let op_state = JsRuntime::op_state_from(scope);

@@ -26,6 +26,8 @@ Tokio Runtime
               └── SpaWaitOptions (wait_for_selector + SSE-tolerant networkidle)
 ```
 
+Each callback of a timer and each message is a **task of its own**: the microtasks it leaves run before the next one starts, as in Chrome. The listeners of one event that the engine fires still run in one go, and the microtasks of all of them after the last one.
+
 ---
 
 ## Native Timers & Internal Macrotasks (`webidl/timers/mod.rs`)
@@ -34,12 +36,13 @@ All timer callbacks and arguments live inside per-context `v8::Private` `v8::Map
 
 ### User Timers vs. Negative Internal Macrotasks
 
-- **User timers** (`setTimeout`, `setInterval`) receive positive monotonic IDs (`1, 2, ...`). `setInterval` clamps delays to `>= 4 ms`.
-- **Internal browser macrotasks** (`timers::schedule_macrotask`, `timers::schedule_bg_timeout`) receive **negative IDs (`-1, -2, ...`)** via `TimerRegistry::alloc_internal_id`. Because `clearTimeout` / `clearInterval` ignore `id <= 0`, page scripts cannot cancel engine macrotasks or detect internal scheduling through gaps in user timer IDs.
+- **User timers** (`setTimeout`, `setInterval`) receive positive monotonic IDs (`1, 2, ...`). They follow Chrome's rule for the shortest delay: none at first, and 4 ms once more than five timers in a row have led to the running task.
+- **Internal macrotasks** (`timers::schedule_macrotask`) wait in a queue of their own (`timers/tasks.rs`) and need neither a timer nor an ID.
+- **Background timers of the engine** (`timers::schedule_bg_timeout`) receive **negative IDs (`-1, -2, ...`)** via `TimerRegistry::alloc_internal_id`. Because `clearTimeout` / `clearInterval` ignore `id <= 0`, page scripts cannot cancel them or detect internal scheduling through gaps in user timer IDs.
 - **Unref heuristics**:
   - `setTimeout` unrefs delays `>= 2000 ms` unless `InternalPageState.keep_long_timers_refed` is active (e.g., challenge wait mode).
   - `setInterval` keeps tick 0 ref'd (`< 2000 ms`) and unrefs subsequent recurring ticks so polling loops do not pin `run_until_idle` indefinitely.
-  - `schedule_macrotask` is always ref'd (`0 ms`) so `run_until_idle` drains engine-queued events cleanly before returning, while `schedule_bg_timeout` always unrefs background pumps.
+  - `schedule_macrotask` always counts as work, so `run_until_idle` drains engine-queued events cleanly before returning, while `schedule_bg_timeout` always unrefs background pumps.
 
 ### Subsystems Using Internal Macrotasks
 
