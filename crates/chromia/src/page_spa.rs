@@ -9,7 +9,6 @@ use crate::js_runtime::module_loader::ModuleDocument;
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::webidl;
 use crate::page::Page;
-use crate::page_frames::FrameError;
 use crate::page_persistence::NavBudget;
 use crate::page_wait::Conditions;
 use crate::script_runner::{self, ScriptInfo};
@@ -380,7 +379,7 @@ impl Page {
 
         let missing = match met {
             Some(Ok(())) => return Ok(()),
-            Some(Err(error)) => FrameError::from(error).to_string(),
+            Some(Err(error)) => error.to_string(),
             None if !opts.has_explicit_predicate() => return Ok(()),
             None => conditions.names(false).join(", "),
         };

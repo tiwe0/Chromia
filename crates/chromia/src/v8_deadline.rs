@@ -32,7 +32,7 @@ struct Armed {
     /// Those to come, earliest first.
     scripts: BTreeMap<Key, Script>,
     /// Those that have passed.
-    expired: BTreeMap<Key, IsolateHandle>,
+    expired: BTreeMap<Key, Script>,
     next_serial: u64,
     /// The process that the thread runs in, 0 before the first deadline. One
     /// that was forked from it has a copy of everything here but the thread.
@@ -104,9 +104,9 @@ impl Watchdog {
         let passed = armed
             .scripts
             .extract_if(.., |_, script| script.thread == thread);
-        let passed: Vec<_> = passed.map(|(key, script)| (key, script.isolate)).collect();
-        for (_, isolate) in &passed {
-            isolate.terminate_execution();
+        let passed: Vec<_> = passed.collect();
+        for (_, script) in &passed {
+            script.isolate.terminate_execution();
         }
         armed.expired.extend(passed);
         self.earlier.notify_one();
@@ -122,12 +122,12 @@ impl Watchdog {
                 && first.key().0 <= now
             {
                 let (key, script) = first.remove_entry();
-                armed.expired.insert(key, script.isolate);
+                armed.expired.insert(key, script);
             }
             // Terminate under the lock: once `disarm` has returned, a watcher
             // cannot fire any more.
-            for isolate in armed.expired.values() {
-                isolate.terminate_execution();
+            for script in armed.expired.values() {
+                script.isolate.terminate_execution();
             }
 
             let next = armed.scripts.keys().next().map(|&(expiry, _)| expiry);
@@ -151,6 +151,14 @@ impl Watchdog {
 /// End the scripts that `thread` runs now, as if their deadlines had passed.
 pub(crate) fn end_scripts_of(thread: ThreadId) {
     WATCHDOG.expire(thread);
+}
+
+/// Whether a deadline of this thread has passed that has not been stopped yet.
+/// All its scripts are ended until then.
+pub(crate) fn is_over() -> bool {
+    let thread = std::thread::current().id();
+    let armed = WATCHDOG.lock();
+    armed.expired.values().any(|script| script.thread == thread)
 }
 
 /// RAII guard that fires `terminate_execution` on a V8 isolate after a

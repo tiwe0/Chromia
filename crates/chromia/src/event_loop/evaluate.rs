@@ -215,7 +215,8 @@ fn forget_promise(scope: &mut v8::PinScope<'_, '_>) {
     delete_private(scope, page, PROMISE);
 }
 
-fn text(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> String {
+/// `value` as the caller reads it.
+pub(crate) fn text(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<'_, v8::Value>) -> String {
     v8::tc_scope!(let scope, scope);
     let text = value
         .to_string(scope)

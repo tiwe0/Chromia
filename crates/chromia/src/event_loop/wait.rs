@@ -5,8 +5,9 @@ use std::mem;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use super::{BrowserEventLoop, LAST_SCRIPT, MAX_UNCAUGHT_ERRORS};
+use super::{BrowserEventLoop, LAST_SCRIPT};
 use crate::js_runtime::BrowserJsRuntime;
+use crate::v8_deadline;
 
 /// How often to look again if nothing happens in the page. Time passes, and
 /// messages of other tabs do not wake us.
@@ -34,18 +35,18 @@ impl BrowserEventLoop {
         }
         let started = Instant::now();
         let mut next_check = started;
-        let mut errors = 0;
+        let mut has_failed = false;
         let found = loop {
             self.runtime.drain_cross_tab_events();
             let turn = self.runtime.run_what_is_due().await;
             if let Err(error) = &turn {
-                errors += 1;
-                self.note_uncaught(error, errors == 1);
+                self.note_uncaught(error, !has_failed);
+                has_failed = true;
             }
 
             let now = Instant::now();
             let is_over = now - started >= limit
-                || errors > MAX_UNCAUGHT_ERRORS
+                || turn.is_err() && v8_deadline::is_over()
                 || self.runtime.memory_error().is_some();
             let pause = if is_over || now >= next_check {
                 let found = check(&mut self.runtime);
@@ -58,9 +59,11 @@ impl BrowserEventLoop {
                 next_check - now
             };
 
-            // More may be due after an error.
             if turn.is_ok() {
                 woken(pause.min(limit.saturating_sub(started.elapsed()))).await;
+            } else {
+                // More may be due after an error.
+                tokio::task::yield_now().await;
             }
         };
         self.after_run();
@@ -175,13 +178,17 @@ mod tests {
         assert!(turns > 100, "{turns}");
     }
 
+    /// A page that goes on is waited for, however many of its scripts fail.
     #[tokio::test]
-    async fn gives_up_when_every_script_fails() {
+    async fn goes_on_when_every_script_fails() {
         let mut evloop = event_loop();
-        let script = "setTimeout(function again() { setTimeout(again, 0); throw 1; }, 0)";
+        let script = "let calls = 0;
+            setInterval(() => {
+                if (++calls === 200) document.title = 'late';
+                throw new Error(calls);
+            }, 0)";
         evloop.execute_script(script).unwrap();
-        let started = Instant::now();
-        evloop.run_until(LONG, |_| -> Option<()> { None }).await;
-        assert!(started.elapsed() < LONG / 2);
+        let limit = Duration::from_secs(30);
+        assert!(evloop.run_until(limit, title_is("late")).await.is_some());
     }
 }

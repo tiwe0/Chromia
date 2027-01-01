@@ -2,7 +2,7 @@
 //! timer scheduling, requestAnimationFrame, and idle detection.
 
 use crate::js_runtime::BrowserJsRuntime;
-use crate::v8_deadline::V8ActionGuard;
+use crate::v8_deadline::{self, V8ActionGuard};
 use std::time::{Duration, Instant};
 
 pub(crate) mod evaluate;
@@ -11,11 +11,6 @@ mod wait;
 
 use evaluate::DEFAULT_LIMIT;
 use profile::{OP_NAME_TOTALS, TickRow, capture_pending, dump_profile, profile_enabled};
-
-/// How many uncaught errors one run of the event loop survives. A page with more
-/// of them repeats itself, and so does V8 once a deadline has passed: it then
-/// fails every script before the first statement.
-const MAX_UNCAUGHT_ERRORS: u32 = 100;
 
 /// How long a script may still run when the time for the event loop is over. One
 /// that never ends would keep the page and a core for ever.
@@ -124,7 +119,7 @@ impl BrowserEventLoop {
             Vec::new()
         };
         let mut tick_idx: u32 = 0;
-        let mut uncaught_errors: u32 = 0;
+        let mut has_failed = false;
 
         let outcome: Result<IdleReason, deno_core::error::AnyError> = loop {
             // Check timeout
@@ -213,11 +208,12 @@ impl BrowserEventLoop {
                     break Ok(IdleReason::AllWorkDone);
                 }
                 Ok(Err(error)) => {
-                    uncaught_errors += 1;
-                    if uncaught_errors > MAX_UNCAUGHT_ERRORS {
-                        break Err(error);
+                    self.note_uncaught(&error, !has_failed);
+                    has_failed = true;
+                    if v8_deadline::is_over() {
+                        break Err(error); // as every other script would
                     }
-                    self.note_uncaught(&error, uncaught_errors == 1);
+                    tokio::task::yield_now().await;
                 }
                 Err(_timeout) => {
                     // Tick timed out — event loop still has pending work.
