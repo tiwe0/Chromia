@@ -1939,6 +1939,7 @@ impl Page {
         let mut origin_carry = crate::page_persistence::NavOriginCarry::new(initial_state);
         let mut last_accept_ch_upgrade = accept_ch_upgrade;
         let mut accept_ch_retry_done = false;
+        let mut cookie_retry_done = false;
 
         // Wall-clock budget for this entire navigate_with_init call.
         // Default 50 s leaves headroom under the antibot_smoke 60 s wrapper.
@@ -2555,9 +2556,16 @@ impl Page {
                         eprintln!("[seccpt-trace] post-bundle cookie={secck} __fetchLog={fl}");
                     }
 
-                    let mut should_retry = (cookies_after != cookies_before
-                        && !cookies_after.is_empty())
-                        || (last_accept_ch_upgrade && !accept_ch_retry_done);
+                    // A plain "403 Forbidden" page looks like a challenge too,
+                    // and may well count visits in a cookie.
+                    let may_retry = !cookie_retry_done
+                        || started_as_interstitial_challenge
+                        || started_as_seccpt_challenge
+                        || started_as_managed_challenge
+                        || started_as_awswaf_challenge;
+                    let mut should_retry =
+                        (may_retry && cookies_after != cookies_before && !cookies_after.is_empty())
+                            || (last_accept_ch_upgrade && !accept_ch_retry_done);
 
                     // If a solver already reported the challenge solved
                     // this iteration, DON'T retry just because a cookie
@@ -2567,6 +2575,7 @@ impl Page {
                     }
 
                     if should_retry {
+                        cookie_retry_done = true;
                         if last_accept_ch_upgrade {
                             accept_ch_retry_done = true;
                         }
