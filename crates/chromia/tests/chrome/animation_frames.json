@@ -1,0 +1,80 @@
+{
+  "in the order of the calls": [
+    "later",
+    "a",
+    "a then",
+    "b",
+    "b then",
+    "c",
+    "c then",
+    "d",
+    "d then",
+    "e",
+    "e then",
+    "f",
+    "f then"
+  ],
+  "one time for all": [
+    "true true"
+  ],
+  "the next frame is for new calls": [
+    "a",
+    "b",
+    "c true"
+  ],
+  "cancelled before": [
+    "b"
+  ],
+  "cancelled by the one before": [
+    "a",
+    "c"
+  ],
+  "cancelled by a microtask of the one before": [
+    "c"
+  ],
+  "cancelled by itself and by the one after": [
+    "a",
+    "b"
+  ],
+  "cancelled for the next frame": [
+    "other"
+  ],
+  "odd numbers to cancel": [
+    "undefined",
+    "undefined",
+    "undefined",
+    "undefined",
+    "undefined",
+    "undefined",
+    "undefined",
+    "undefined",
+    "a"
+  ],
+  "this and arguments": [
+    "true 1 number",
+    "true false"
+  ],
+  "numbers go up": [
+    "true 1 1"
+  ],
+  "the same function twice": [
+    "called",
+    "called"
+  ],
+  "wrong arguments": [
+    "TypeError: Failed to execute 'requestAnimationFrame' on 'Window': 1 argument required, but only 0 present.",
+    "TypeError: Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'.",
+    "TypeError: Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'.",
+    "TypeError: Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'.",
+    "TypeError: Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'.",
+    "TypeError: Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'."
+  ],
+  "errors": [
+    "a",
+    "b"
+  ],
+  "a timer between two frames": [
+    "timer",
+    "frame"
+  ]
+}

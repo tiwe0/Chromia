@@ -50,18 +50,31 @@ pub(super) fn schedule_data_cb<'s>(
 }
 
 fn run(scope: &mut v8::PinScope, callback: &v8::Global<v8::Function>) {
-    {
-        let callback = v8::Local::new(scope, callback);
+    let callback = v8::Local::new(scope, callback);
+    call(scope, callback, &[]);
+}
+
+/// Call `callback` of a page, report the error that it throws, and run the
+/// microtasks that it leaves. Returns false if it was ended because it ran for
+/// too long.
+pub(super) fn call(
+    scope: &mut v8::PinScope,
+    callback: v8::Local<v8::Function>,
+    args: &[v8::Local<v8::Value>],
+) -> bool {
+    let was_ended = {
         let receiver = v8::undefined(scope).into();
         v8::tc_scope!(let scope, scope);
-        if callback.call(scope, receiver, &[]).is_none() && !scope.has_terminated() {
-            let error = scope.exception();
+        let was_ended = callback.call(scope, receiver, args).is_none() && scope.has_terminated();
+        if !was_ended && let Some(error) = scope.exception() {
             scope.reset();
             // The event loop reports rejections that nobody handles.
-            if let (Some(error), Some(promise)) = (error, v8::PromiseResolver::new(scope)) {
+            if let Some(promise) = v8::PromiseResolver::new(scope) {
                 promise.reject(scope, error);
             }
         }
-    }
+        was_ended
+    };
     scope.perform_microtask_checkpoint();
+    !was_ended
 }

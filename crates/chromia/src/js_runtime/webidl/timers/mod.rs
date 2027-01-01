@@ -18,7 +18,8 @@
 //!   ref'ed (`< 2000ms`) and unrefs subsequent ticks unless `__keepLongTimersRefed`;
 //!   `__bgSetTimeout` always unrefs.
 
-mod animation_idle;
+mod animation_frame;
+mod idle;
 mod tasks;
 
 pub use tasks::schedule_macrotask;
@@ -47,7 +48,6 @@ const MIN_NESTED_DELAY_MS: i32 = 4;
 pub(super) const PRIV_OP_TIMER_SLEEP: &str = "__bo_timer_sleep_op__";
 pub(super) const PRIV_UNREF_OP: &str = "__bo_timer_unref_op__";
 pub(super) const PRIV_TIMER_CBS: &str = "__bo_timer_cbs__";
-pub(super) const PRIV_RAF_CBS: &str = "__bo_raf_cbs__";
 pub(super) const PRIV_RIC_CBS: &str = "__bo_ric_cbs__";
 
 /// Per-isolate timer generation, ID counters, cancel sets, tasks that are due,
@@ -59,7 +59,6 @@ pub(super) struct TimerRegistry {
     pub(super) next_raf_id: u32,
     pub(super) next_ric_id: u32,
     pub(super) cancelled_timers: HashSet<i32>,
-    pub(super) cancelled_rafs: HashSet<u32>,
     pub(super) cancelled_rics: HashSet<u32>,
     pub(super) gauss_spare: Option<f64>,
     pub(super) rng: StdRng,
@@ -92,7 +91,6 @@ impl TimerRegistry {
             next_raf_id: 1,
             next_ric_id: 1,
             cancelled_timers: HashSet::new(),
-            cancelled_rafs: HashSet::new(),
             cancelled_rics: HashSet::new(),
             gauss_spare: None,
             rng: StdRng::seed_from_u64(seed),
@@ -150,7 +148,7 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
         rc.borrow_mut().is_worker = is_worker;
     }
     if !is_worker {
-        animation_idle::install_idle_deadline_interface(scope);
+        idle::install_interface(scope);
     }
     install_timers_in_context(scope);
     WebIdlStore::register_context_hook(scope, install_timers_in_context);
@@ -159,7 +157,7 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
 /// Forget the timers and callbacks of the window that `scope` is in.
 pub(crate) fn forget_all(scope: &mut v8::PinScope) {
     clear_global_private_map(scope, PRIV_TIMER_CBS);
-    clear_global_private_map(scope, PRIV_RAF_CBS);
+    animation_frame::forget_all(scope);
     clear_global_private_map(scope, PRIV_RIC_CBS);
 }
 
@@ -169,7 +167,6 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
         let mut reg = rc.borrow_mut();
         reg.generation = reg.generation.wrapping_add(1);
         reg.cancelled_timers.clear();
-        reg.cancelled_rafs.clear();
         reg.cancelled_rics.clear();
         reg.tasks.clear();
     }
@@ -229,19 +226,23 @@ fn install_timers_in_context(scope: &mut v8::PinScope) {
     define_global_fn(scope, "clearTimeout", clear_timeout_cb, 0, true);
     define_global_fn(scope, "clearInterval", clear_interval_cb, 0, true);
     define_global_fn(scope, "queueMicrotask", queue_microtask_cb, 1, true);
-    animation_idle::install_animation_frame_fns(scope);
+    animation_frame::install(scope);
 
     let is_worker = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope)
         .map(|rc| rc.borrow().is_worker)
         .unwrap_or(false);
     if !is_worker {
-        animation_idle::install_window_animation_and_idle(scope);
+        animation_frame::install_webkit_names(scope);
+        idle::install_functions(scope);
     }
 }
 
 /// Sample one Gaussian RAF cadence delay (ms) natively in Rust.
 pub fn sample_raf_jitter_ms(scope: &mut v8::PinScope) -> f64 {
-    animation_idle::sample_raf_delay_ms(scope)
+    match WebIdlStore::clone_module_rc(scope, || TimerRegistry::new(false)) {
+        Some(registry) => animation_frame::sample_delay_ms(&mut registry.borrow_mut()),
+        None => 0.0,
+    }
 }
 
 /// Cancel all pending timers, rAF, and rIC callbacks natively in Rust

@@ -178,6 +178,7 @@ like_chrome! {
         "navigation",
         "registerProtocolHandler",
     ];
+    animation_frames on PAGE, different: [];
     frames_gone on PAGE, different: [
         // Listeners of the frame are still called if somebody fires the event.
         "event in it",
