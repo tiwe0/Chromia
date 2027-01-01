@@ -566,6 +566,13 @@ pub fn handle_tab_event(conn: &CdpConnState, session: &SessionState, event: CdpE
                 ));
             }
         }
+        CdpEventOut::TargetCrashed => {
+            conn.send_event(CdpEventMsg::session(
+                sid,
+                "Inspector.targetCrashed",
+                json!({}),
+            ));
+        }
         CdpEventOut::NavigatedWithinDocument { url } => {
             let page_enabled = {
                 let mut g = session.flags.write().unwrap_or_else(|e| e.into_inner());

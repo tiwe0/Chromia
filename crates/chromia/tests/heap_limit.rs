@@ -9,6 +9,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use chromia::Page;
+use chromia::cdp::{CdpEventOut, CdpTabCmd, EvaluateParams};
+use chromia::host::manager::TabHandle;
 use chromia::host::{CreateInstanceRequest, CreateTabRequest, HostError, InstanceManager};
 
 const SECONDS: Duration = Duration::from_secs(20);
@@ -97,17 +99,12 @@ async fn pages_with_background_work() {
     assert_eq!(page.evaluate("window.done").unwrap(), "true");
 }
 
-#[test]
-fn a_host_closes_such_a_page() {
-    in_a_small_process("host_with_two_tabs");
-}
-
-#[tokio::test]
-#[ignore = "helper process of a_host_closes_such_a_page"]
-async fn host_with_two_tabs() {
+/// Serve a page that uses up its memory and one that does not. Returns the
+/// addresses of both.
+fn serve() -> (String, String) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = |path: &str| format!("http://{}/{path}", server.local_addr().unwrap());
-    let (good, bad) = (url("good"), url("bad"));
+    let both = (url("good"), url("bad"));
     std::thread::spawn(move || {
         for stream in server.incoming() {
             let mut stream = stream.unwrap();
@@ -126,7 +123,18 @@ async fn host_with_two_tabs() {
             );
         }
     });
+    both
+}
 
+#[test]
+fn a_host_closes_such_a_page() {
+    in_a_small_process("host_with_two_tabs");
+}
+
+#[tokio::test]
+#[ignore = "helper process of a_host_closes_such_a_page"]
+async fn host_with_two_tabs() {
+    let (good, bad) = serve();
     let hosts = InstanceManager::new(1);
     let info = hosts
         .create_instance(CreateInstanceRequest::default())
@@ -152,4 +160,55 @@ async fn host_with_two_tabs() {
     }
     let title = host.tab_evaluate(&other.tab_id, "document.title").await;
     assert_eq!(title.unwrap(), "good");
+}
+
+#[test]
+fn clients_of_the_debugging_protocol_hear_of_it() {
+    in_a_small_process("crashes_under_a_client");
+}
+
+/// The answer of a client's `expression`, awaited, as an error.
+async fn error_of(tab: &TabHandle, expression: &str) -> String {
+    let params = EvaluateParams {
+        expression: expression.into(),
+        await_promise: true,
+        ..Default::default()
+    };
+    let answer = tab.cdp_call(CdpTabCmd::RuntimeEvaluate(params)).await;
+    answer.map_or_else(|error| error.to_string(), |answer| format!("{answer:?}"))
+}
+
+#[tokio::test]
+#[ignore = "helper process of clients_of_the_debugging_protocol_hear_of_it"]
+async fn crashes_under_a_client() {
+    let (good, _) = serve();
+    let hosts = InstanceManager::new(1);
+    let request = CreateInstanceRequest::default();
+    let info = hosts.create_instance(request).await.unwrap();
+    let host = hosts.get_instance(&info.instance_id).await.unwrap();
+    let tab = host.create_tab(CreateTabRequest::default()).await.unwrap();
+    let tab = host.get_tab(&tab.tab_id).unwrap();
+    let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+    tab.set_cdp_event_sink(Some(sender)).unwrap();
+
+    let at_once = ENDLESS[0].to_owned();
+    let later = format!("new Promise(() => setTimeout(() => {{ {at_once} }}, 50))");
+    for endless in [at_once, later] {
+        host.tab_navigate(tab.id(), &good, 1).await.unwrap();
+        let (waiting, error) = tokio::join!(
+            error_of(&tab, "new Promise(() => {})"),
+            error_of(&tab, &endless)
+        );
+        assert!(waiting.contains("Target crashed"), "{waiting}");
+        assert!(error.contains("used up their 64 MB"), "{error}");
+        let next = error_of(&tab, "document.title").await;
+        assert!(next.contains("Target crashed"), "{next}");
+
+        let events = std::iter::from_fn(|| events.try_recv().ok());
+        let crashes = events.filter(|event| matches!(event, CdpEventOut::TargetCrashed));
+        assert_eq!(crashes.count(), 1);
+    }
+    host.tab_navigate(tab.id(), &good, 1).await.unwrap();
+    let title = error_of(&tab, "document.title").await;
+    assert!(title.contains("good"), "{title}");
 }

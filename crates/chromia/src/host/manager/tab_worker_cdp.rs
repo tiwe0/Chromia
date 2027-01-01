@@ -15,9 +15,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::cdp::runtime::{
     PendingEvalHandle, StartEvalOutcome, add_binding, apply_user_agent_override,
-    apply_viewport_override, cancel_pending_eval, create_isolated_world, list_execution_contexts,
-    next_context_id_on_page, poll_pending_eval, remove_binding, run_script_in_isolated_world,
-    start_call_function_on, start_evaluate,
+    apply_viewport_override, cancel_pending_eval, crash_of, create_isolated_world,
+    list_execution_contexts, next_context_id_on_page, poll_pending_eval, remove_binding,
+    run_script_in_isolated_world, start_call_function_on, start_evaluate,
 };
 use crate::cdp::{
     CdpEventOut, CdpInitScript, CdpTabCmd, CdpTabResponse, ExecutionContextDesc, ViewportOverride,
@@ -67,6 +67,8 @@ pub(super) struct CdpTabState {
     pending_evals: Vec<PendingTabCdpEval>,
     /// The address of the page that the client knows.
     known_url: String,
+    /// Whether the page has used up its memory, and there is no other one yet.
+    has_crashed: bool,
 }
 
 impl Default for CdpTabState {
@@ -81,6 +83,7 @@ impl Default for CdpTabState {
             next_context_id: 1,
             pending_evals: Vec::new(),
             known_url: String::new(),
+            has_crashed: false,
         }
     }
 }
@@ -90,6 +93,13 @@ impl CdpTabState {
     /// still awaiting settlement (enables the short pump branch in `tab_worker`).
     pub(super) fn has_pending_evals(&self) -> bool {
         !self.pending_evals.is_empty()
+    }
+
+    /// The page has used up its memory and is closed.
+    pub(super) fn on_page_crashed(&mut self) {
+        self.abort_pending_evals(None, HostError::Engine("Target crashed".into()));
+        self.has_crashed = true;
+        self.emit_event(CdpEventOut::TargetCrashed);
     }
 
     /// Clone `base` with any active CDP viewport and user-agent overrides applied.
@@ -174,6 +184,7 @@ impl CdpTabState {
         );
 
         self.known_url = page.url();
+        self.has_crashed = false;
         let default_id = self.next_context_id;
         self.next_context_id += 1;
         page.init_cdp_default_context(default_id);
@@ -241,6 +252,9 @@ async fn ensure_page_loaded(
 ) -> Result<(), HostError> {
     if current.is_some() {
         return Ok(());
+    }
+    if cdp.has_crashed {
+        return Err(HostError::Engine("Target crashed".into()));
     }
     let profile = cdp.effective_profile(env.profile);
     let init_scripts = cdp.main_world_init_scripts();
@@ -659,6 +673,7 @@ async fn handle_cdp_call(
                 }
                 rest => {
                     let res = page.execute_cdp_cmd(rest).await;
+                    let res = crash_of(page).map_or(res, Err);
                     if res.is_ok() && !env.shutdown.is_signaled() && !env.inbox.is_closed() {
                         flush_post_command(page, env.meta, env.binding).await;
                     }

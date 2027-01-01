@@ -636,4 +636,7 @@ pub enum CdpEventOut {
     NavigatedWithinDocument {
         url: String,
     },
+    /// The scripts of the page were stopped for good, and the page is closed.
+    /// The next navigation makes a new one.
+    TargetCrashed,
 }

@@ -77,6 +77,10 @@ pub(super) fn tab_thread_loop(
                 if shutdown.is_signaled() || inbox.is_closed() {
                     break 'outer;
                 }
+                if close_without_memory(&mut current) {
+                    clear_tab_meta(&meta, &binding);
+                    cdp_state.on_page_crashed();
+                }
 
                 let has_pending_cdp = cdp_state.has_pending_evals();
                 let cmd = tokio::select! {
@@ -493,10 +497,6 @@ pub(super) fn tab_thread_loop(
                         };
                         let _ = reply.send(res);
                     }
-                }
-
-                if close_without_memory(&mut current) {
-                    clear_tab_meta(&meta, &binding);
                 }
             }
 

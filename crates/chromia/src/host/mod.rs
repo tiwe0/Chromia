@@ -567,7 +567,7 @@ impl Drop for EngineHandle {
 }
 
 /// Close a page whose scripts were stopped as they used up their memory: it is
-/// of no use, and the memory is missing elsewhere.
+/// of no use, and the memory is missing elsewhere. Returns whether it was.
 fn close_without_memory(current: &mut Option<crate::Page>) -> bool {
     let Some(page) = current.as_mut() else {
         return false;

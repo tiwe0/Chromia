@@ -45,6 +45,21 @@ impl StartEvalOutcome {
     fn settled(res: Result<EvaluateResult, HostError>) -> Self {
         Self::Settled(Box::new(res))
     }
+
+    /// This, or the error if it was the end of `page`.
+    fn unless_crashed(self, page: &mut Page) -> Self {
+        match crash_of(page) {
+            Some(error) => Self::settled(Err(error)),
+            None => self,
+        }
+    }
+}
+
+/// The error for clients whose page is of no use any more, as its scripts were
+/// stopped for good.
+pub(crate) fn crash_of(page: &mut Page) -> Option<HostError> {
+    let reason = page.memory_error()?;
+    Some(HostError::Engine(format!("Target crashed: {reason}")))
 }
 
 type V8EvalErr<'s> = (
@@ -432,7 +447,7 @@ pub(crate) fn start_evaluate(page: &mut Page, params: &EvaluateParams) -> StartE
 
     let _ = watcher.stop_and_was_fired();
     page.event_loop.runtime_mut().cancel_terminate_execution();
-    outcome
+    outcome.unless_crashed(page)
 }
 
 /// Start `Runtime.callFunctionOn` synchronously.
@@ -573,7 +588,7 @@ pub(crate) fn start_call_function_on(
 
     let _ = watcher.stop_and_was_fired();
     page.event_loop.runtime_mut().cancel_terminate_execution();
-    outcome
+    outcome.unless_crashed(page)
 }
 
 /// Poll one stashed pending Promise handle. Returns `Some(res)` and deletes the
@@ -582,6 +597,9 @@ pub(crate) fn poll_pending_eval(
     page: &mut Page,
     handle: &PendingEvalHandle,
 ) -> Option<Result<EvaluateResult, HostError>> {
+    if let Some(error) = crash_of(page) {
+        return Some(Err(error));
+    }
     page.event_loop.runtime_mut().with_scope(|scope| {
         let Some(promise) = get_pending_promise(scope, handle.eval_id) else {
             return Some(Err(HostError::Engine("pending CDP promise missing".into())));
