@@ -46,8 +46,8 @@ const PRIV_ELEMENT_TYPED: &str = "__chromia_humanize_typed__";
 /// = 24 ms ≈ 42 Hz), matching realistic display-frame coalescing while ensuring
 /// every intra-stroke step stays strictly under 25 ms even on long strokes.
 const AMBIENT_SAMPLE_STRIDE: usize = 3;
-/// Delay (ms) before the single unref'd navigation probe checks whether the
-/// document flipped into challenge mode (`keep_long_timers_refed`).
+/// Delay (ms) before the ambient cycle starts in a document that is an anti-bot
+/// challenge (`keep_long_timers_refed`).
 const CHALLENGE_PROBE_DELAY_MS: f64 = 60.0;
 /// Idle pause (ms) after scrolls before starting the next ambient cycle.
 const AMBIENT_CYCLE_PAUSE_MS: u64 = 2_000;
@@ -510,15 +510,22 @@ fn init_humanize_base(scope: &mut v8::PinScope) -> Option<u64> {
 ///
 /// Seeds the private historical `__bo_input_events` tap + `last_pos` and binds
 /// the `focusin` keystroke listener synchronously with **zero** DOM
-/// `mousemove`/`pointermove`/`wheel` dispatches, then schedules a single
-/// lightweight unref'd probe that starts the ~60 Hz Sigma-Lognormal ambient
-/// cycle **only** if the page enters anti-bot challenge mode
-/// (`keep_long_timers_refed`).
+/// `mousemove`/`pointermove`/`wheel` dispatches.
+/// [`start_soon_for_challenge`] starts the ambient cycle if the page needs it.
 pub(crate) fn install_for_navigation(scope: &mut v8::PinScope) {
-    let Some(generation) = init_humanize_base(scope) else {
+    if init_humanize_base(scope).is_some() {
+        seed_historical_coords(scope, false);
+    }
+}
+
+/// Start the ~60 Hz Sigma-Lognormal ambient cycle shortly after a document
+/// turned out to be an anti-bot challenge (`keep_long_timers_refed`), if the
+/// humanizer is installed.
+pub(crate) fn start_soon_for_challenge(scope: &mut v8::PinScope) {
+    if WebIdlStore::try_clone_module_rc::<HumanizeState>(scope).is_none() {
         return;
-    };
-    seed_historical_coords(scope, false);
+    }
+    let generation = current_generation(scope);
     let gen_v = v8::Number::new(scope, generation as f64);
     if let Some(cb) = v8::Function::builder(challenge_probe_cb)
         .data(gen_v.into())

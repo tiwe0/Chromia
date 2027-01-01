@@ -22,6 +22,14 @@ const MAX_MODULEPRELOADS: usize = 16;
 const MAX_PRELOAD_SCRIPTS: usize = 12;
 const MAX_PRELOAD_STYLES: usize = 8;
 
+/// Treat the document as an anti-bot challenge: the navigation waits for its
+/// long timers, and the pointer moves now and then.
+pub(crate) fn enter_challenge_mode(event_loop: &mut BrowserEventLoop) {
+    let runtime = event_loop.runtime_mut();
+    runtime.set_keep_long_timers_refed(true);
+    runtime.with_scope(crate::stealth::humanize::start_soon_for_challenge);
+}
+
 /// Log known anti-bot vendor response markers for post-run observability.
 pub(crate) fn log_challenge_response_markers(resp: &crate::net::Response) {
     if let Some(waf) = resp.headers.get("x-amzn-waf-action") {

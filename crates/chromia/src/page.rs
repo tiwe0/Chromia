@@ -3427,7 +3427,7 @@ impl Page {
             || html.contains("sec-cpt-if")
             || crate::classify::is_managed_challenge_doc(html);
         if doc_is_challenge {
-            event_loop.runtime_mut().set_keep_long_timers_refed(true);
+            crate::page_build_helpers::enter_challenge_mode(&mut event_loop);
         }
 
         // Execute scripts in document order using pre-fetched code.
