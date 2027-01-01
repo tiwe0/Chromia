@@ -477,6 +477,9 @@ impl ModuleLoader for BrowserModuleLoader {
         _options: ModuleLoadOptions,
     ) -> ModuleLoadResponse {
         let spec = module_specifier.clone();
+        if let Some(staged) = crate::js_runtime::code_cache::take_staged_module_response(&spec) {
+            return staged;
+        }
         let url = module_specifier.to_string();
         let profile = self.profile.clone();
         let client = self.client.clone();
@@ -492,12 +495,9 @@ impl ModuleLoader for BrowserModuleLoader {
         if crate::script_runner::is_data_uri(&url) {
             return match crate::script_runner::resolve_data_script_with_csp(&url, None, false) {
                 crate::script_runner::DataScriptResolution::Decoded(code) => {
-                    ModuleLoadResponse::Sync(Ok(ModuleSource::new(
-                        ModuleType::JavaScript,
-                        ModuleSourceCode::String(code.into()),
-                        &spec,
-                        None,
-                    )))
+                    ModuleLoadResponse::Sync(Ok(
+                        crate::js_runtime::code_cache::make_js_module_source(&spec, code),
+                    ))
                 }
                 crate::script_runner::DataScriptResolution::BlockedByCsp(violated) => {
                     tracing::debug!(url = %url, directive = %violated, "[csp] refused data module");
@@ -548,7 +548,12 @@ impl ModuleLoader for BrowserModuleLoader {
         // Fast-path check against per-client prefetched ES modules (strictly
         // AFTER `resolve_http_url` and CSP `script-src-elem` validation above).
         let pending_waiter = match prefetch::try_sync_response(client.as_ref(), &clean_url, &spec) {
-            Ok(sync_resp) => return sync_resp,
+            Ok(mut sync_resp) => {
+                if let ModuleLoadResponse::Sync(Ok(ref mut src)) = sync_resp {
+                    crate::js_runtime::code_cache::attach_module_code_cache(src, &spec);
+                }
+                return sync_resp;
+            }
             Err(waiter) => waiter,
         };
 
@@ -559,7 +564,8 @@ impl ModuleLoader for BrowserModuleLoader {
         let fut = async move {
             let _active_guard = active_guard;
             let _hp_mod = crate::perf_profile::scope(crate::perf_profile::OpKind::EsModuleFetch);
-            if let Some(src) = prefetch::await_pending(pending_waiter, &spec).await {
+            if let Some(mut src) = prefetch::await_pending(pending_waiter, &spec).await {
+                crate::js_runtime::code_cache::attach_module_code_cache(&mut src, &spec);
                 return Ok(src);
             }
             let client = client.ok_or_else(|| {
@@ -589,14 +595,25 @@ impl ModuleLoader for BrowserModuleLoader {
                 crate::perf_profile::OpKind::EsModuleFetch,
                 code.len() as u64,
             );
-            Ok(ModuleSource::new(
-                ModuleType::JavaScript,
-                ModuleSourceCode::String(code.into()),
-                &spec,
-                None,
+            Ok(crate::js_runtime::code_cache::make_js_module_source(
+                &spec, code,
             ))
         };
         ModuleLoadResponse::Async(Box::pin(fut))
+    }
+
+    fn code_cache_ready(
+        &self,
+        module_specifier: ModuleSpecifier,
+        hash: u64,
+        code_cache: &[u8],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
+        crate::js_runtime::code_cache::store_module_code_cache(&module_specifier, hash, code_cache);
+        Box::pin(async {})
+    }
+
+    fn purge_and_prevent_code_cache(&self, module_specifier: &str) {
+        crate::js_runtime::code_cache::purge_module_code_cache(module_specifier);
     }
 }
 

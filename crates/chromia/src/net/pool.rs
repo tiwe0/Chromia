@@ -342,17 +342,25 @@ impl<T: Clone> SingleFlightPool<T> {
 }
 
 /// Connection pool for HTTP/2 multiplexing with per-`(host, port)` single-flight
-/// connect coalescing and generation-guarded eviction.
+/// connect coalescing, generation-guarded eviction, and a profile-scoped
+/// [`crate::net::tls::session_cache::TlsSessionCache`].
 #[derive(Clone)]
 pub struct ConnectionPool {
     pool: SingleFlightPool<SendRequest<Bytes>>,
+    tls_sessions: Arc<crate::net::tls::session_cache::TlsSessionCache>,
 }
 
 impl ConnectionPool {
     pub fn new() -> Self {
         Self {
             pool: SingleFlightPool::new(),
+            tls_sessions: Arc::new(crate::net::tls::session_cache::TlsSessionCache::default()),
         }
+    }
+
+    /// Return this pool's profile-scoped TLS session ticket cache.
+    pub fn tls_sessions(&self) -> Arc<crate::net::tls::session_cache::TlsSessionCache> {
+        Arc::clone(&self.tls_sessions)
     }
 
     /// Try to get an existing HTTP/2 sender for the given host.

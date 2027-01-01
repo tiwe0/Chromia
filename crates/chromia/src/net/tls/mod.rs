@@ -6,6 +6,7 @@
 //! algorithms, extensions, and certificate compression — all in the exact
 //! order that produces the correct JA3/JA4 fingerprint.
 
+pub mod session_cache;
 #[cfg(test)]
 mod tests;
 
@@ -14,12 +15,18 @@ use crate::stealth::ua_ch::CHROME_MAJOR;
 use crate::stealth::{DeviceClass, StealthProfile};
 use boring2::ssl::{
     CertCompressionAlgorithm, ConnectConfiguration, SslConnector, SslCurve, SslMethod, SslOptions,
-    SslVersion,
+    SslSession, SslSessionCacheMode, SslVersion,
 };
 use boring2::x509::X509;
 use boring2::x509::store::X509StoreBuilder;
 use foreign_types::ForeignTypeRef;
 use rand::prelude::SliceRandom;
+use session_cache::{
+    ALPN_SIG_H2_H1, ConnectorSessionBinding, TlsSessionCache, TlsSessionKey,
+    ctx_session_binding_index, ssl_session_key_index,
+};
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_boring2::SslStream;
 
@@ -363,6 +370,36 @@ fn shuffled_chrome_extension_permutation() -> Vec<u8> {
 /// and `"chrome_147_android"` (identical BoringSSL ClientHello compatibility),
 /// plus Firefox 135 (NSS) and Safari iOS 18.
 pub fn chrome_connector(profile: &StealthProfile) -> Result<SslConnector, NetError> {
+    chrome_connector_with_session_cache(profile, None, None)
+}
+
+/// Build an `SslConnector` matching `profile`, optionally wired to a
+/// per-`HttpClient` [`TlsSessionCache`] for profile-scoped RFC 5077 / TLS 1.3
+/// PSK session resumption (skipped for Safari iOS which sets `NO_TICKET`).
+pub fn chrome_connector_with_session_cache(
+    profile: &StealthProfile,
+    session_cache: Option<Arc<TlsSessionCache>>,
+    proxy_sig: Option<String>,
+) -> Result<SslConnector, NetError> {
+    chrome_connector_inner(profile, session_cache, proxy_sig, None)
+}
+
+#[cfg(test)]
+pub(super) fn chrome_connector_with_session_cache_and_ca(
+    profile: &StealthProfile,
+    session_cache: Option<Arc<TlsSessionCache>>,
+    proxy_sig: Option<String>,
+    extra_ca: X509,
+) -> Result<SslConnector, NetError> {
+    chrome_connector_inner(profile, session_cache, proxy_sig, Some(extra_ca))
+}
+
+fn chrome_connector_inner(
+    profile: &StealthProfile,
+    session_cache: Option<Arc<TlsSessionCache>>,
+    proxy_sig: Option<String>,
+    extra_ca: Option<X509>,
+) -> Result<SslConnector, NetError> {
     // Per-device_class branching.
     //  - Desktop / Android: shared Chrome cipher/sigalg/extension config
     //    (covers chrome_160[_android], chrome_148[_android], chrome_147[_android]).
@@ -491,6 +528,31 @@ pub fn chrome_connector(profile: &StealthProfile) -> Result<SslConnector, NetErr
     // (vs sending it with a stale ticket).
     if is_safari_ios {
         builder.set_options(SslOptions::NO_TICKET);
+    } else if let Some(ref cache) = session_cache {
+        builder
+            .set_session_cache_mode(SslSessionCacheMode::CLIENT | SslSessionCacheMode::NO_INTERNAL);
+        let cache_for_cb = Arc::clone(cache);
+        builder.set_new_session_callback(move |ssl, session| {
+            let Some(key_idx) = ssl_session_key_index() else {
+                return;
+            };
+            let Some(key) = ssl.ex_data(key_idx).cloned() else {
+                return;
+            };
+            if let Ok(der) = session.to_der() {
+                let ttl = Duration::from_secs(u64::from(session.timeout()).max(1));
+                cache_for_cb.store_ticket(key, der, ttl);
+            }
+        });
+        if let Some(ctx_idx) = ctx_session_binding_index() {
+            builder.set_ex_data(
+                ctx_idx,
+                ConnectorSessionBinding {
+                    cache: Arc::clone(cache),
+                    proxy_sig: proxy_sig.unwrap_or_else(|| "direct".to_string()),
+                },
+            );
+        }
     }
 
     // Load Mozilla root certificates into the certificate store
@@ -500,9 +562,15 @@ pub fn chrome_connector(profile: &StealthProfile) -> Result<SslConnector, NetErr
             .map_err(|e| NetError::Tls(format!("failed to parse root cert: {e}")))?;
         let _ = cert_store.add_cert(x509);
     }
+    if let Some(ca) = extra_ca {
+        let _ = cert_store.add_cert(ca);
+    }
     builder.set_cert_store(cert_store.build());
 
     let connector = builder.build();
+    if !is_safari_ios && let Some(cache) = session_cache {
+        cache.bind_ctx(connector.context().as_ptr() as usize);
+    }
 
     // Extension order:
     //  - Chrome: per-handshake Fisher-Yates shuffle of all 16 desktop extensions
@@ -622,22 +690,76 @@ pub async fn connect_tls(
     domain: &str,
     stream: TcpStream,
 ) -> Result<SslStream<TcpStream>, NetError> {
+    let is_proxied = ctx_session_binding_index()
+        .and_then(|idx| connector.context().ex_data(idx))
+        .is_some_and(|b| b.proxy_sig != "direct");
+    let port = if is_proxied {
+        443
+    } else {
+        stream.peer_addr().map(|a| a.port()).unwrap_or(443)
+    };
+    connect_tls_for_target(connector, profile, domain, port, stream).await
+}
+
+/// Establish a TLS connection to `(domain, target_port)` using `connector`,
+/// applying profile-scoped session ticket resumption when bound.
+pub async fn connect_tls_for_target(
+    connector: &SslConnector,
+    profile: &StealthProfile,
+    domain: &str,
+    target_port: u16,
+    stream: TcpStream,
+) -> Result<SslStream<TcpStream>, NetError> {
     let config = configure_connection(connector, profile, domain)?;
     let sni_domain = domain.trim_start_matches('[').trim_end_matches(']');
+    let mut ssl = config
+        .into_ssl(sni_domain)
+        .map_err(|e| NetError::Tls(format!("TLS setup failed: {e}")))?;
+
+    let is_safari_ios = profile.device_class == DeviceClass::MobileIOS;
+    if !is_safari_ios
+        && let Some(ctx_idx) = ctx_session_binding_index()
+        && let Some(binding) = connector.context().ex_data(ctx_idx)
+    {
+        let key = TlsSessionKey::new(
+            sni_domain,
+            target_port,
+            ALPN_SIG_H2_H1,
+            binding.proxy_sig.clone(),
+            profile,
+        );
+        if let Some(key_idx) = ssl_session_key_index() {
+            ssl.set_ex_data(key_idx, key.clone());
+        }
+        let ctx_ptr = connector.context().as_ptr() as usize;
+        if binding.cache.matches_ctx(ctx_ptr)
+            && let Some(der) = binding.cache.take_ticket(&key)
+            && let Ok(session) = SslSession::from_der(&der)
+        {
+            // SAFETY: `session` was deserialized via `SslSession::from_der`
+            // from a ticket captured exclusively by this connector's own
+            // `SslContext` (`matches_ctx(ctx_ptr)` verified above), and `ssl`
+            // is a freshly created pre-handshake `Ssl` owned by that same
+            // `connector`.
+            let _ = unsafe { ssl.set_session(&session) };
+        }
+    }
 
     let tls_t0 = crate::perf_profile::ops_enabled().then(std::time::Instant::now);
-    let tls_stream = tokio_boring2::connect(config, sni_domain, stream)
+    let tls_stream = tokio_boring2::SslStreamBuilder::new(ssl, stream)
+        .connect()
         .await
         .map_err(|e| NetError::Tls(format!("TLS handshake failed: {e}")))?;
     if let Some(t0) = tls_t0 {
         let alpn = negotiated_alpn(&tls_stream)
             .map(|b| String::from_utf8_lossy(b).into_owned())
             .unwrap_or_else(|| "none".to_string());
+        let resumed = u8::from(tls_stream.ssl().session_reused());
         crate::perf_profile::record_net_connect(
             domain,
             "tls",
             t0.elapsed().as_micros() as u64,
-            format!("alpn={alpn}"),
+            format!("alpn={alpn} resumed={resumed}"),
         );
     }
     Ok(tls_stream)

@@ -2,6 +2,7 @@
 //!
 //! MIT/Apache-2.0 licensed. Part of the chromia project.
 
+pub mod code_cache;
 pub mod extensions;
 pub mod internal_state;
 pub mod module_loader;
@@ -30,6 +31,8 @@ pub struct BrowserJsRuntime {
     /// Monotonic creation sequence tracked on the current OS thread's V8
     /// isolate stack so containers like [`crate::PagePool`] preserve LIFO drop.
     isolate_seq: u64,
+    /// True when `BrowserModuleLoader` is installed (i.e. stealth profile set).
+    has_module_loader: bool,
 }
 
 impl Drop for BrowserJsRuntime {
@@ -105,12 +108,14 @@ impl BrowserJsRuntime {
         if options.startup_snapshot.is_none() && snapshot::should_use_snapshot() {
             options.startup_snapshot = Some(snapshot::get_snapshot());
         }
+        let has_module_loader = options.stealth_profile.is_some();
         let (mut inner, nav_signal) = create_runtime_with_signals(dom, options);
         Self {
             cpu_profiler: crate::perf_profile_cpu::V8CpuProfilerHandle::start(&mut inner),
             inner,
             nav_signal,
             isolate_seq: runtime::register_thread_isolate(),
+            has_module_loader,
         }
     }
 
@@ -208,58 +213,7 @@ impl BrowserJsRuntime {
         // the scope/context we build always match the thread-current isolate.
         let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
         deno_core::v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
-        let source = deno_core::v8::String::new(scope, code)
-            .ok_or_else(|| deno_core::error::AnyError::msg("failed to create V8 string"))?;
-
-        let mut script_origin = None;
-        if let Some(n) = name {
-            let n_v8 = deno_core::v8::String::new(scope, n).unwrap();
-            let resource_name = n_v8.into();
-            script_origin = Some(deno_core::v8::ScriptOrigin::new(
-                scope,
-                resource_name,
-                0,
-                0,
-                false,
-                0,
-                None,
-                false,
-                false,
-                false,
-                None,
-            ));
-        }
-
-        deno_core::v8::tc_scope!(let tc_scope, scope);
-        let script = deno_core::v8::Script::compile(tc_scope, source, script_origin.as_ref())
-            .ok_or_else(|| {
-                let exception = match tc_scope.exception() {
-                    Some(exc) => exc,
-                    None => return deno_core::error::AnyError::msg("script compilation failed"),
-                };
-                let msg = exception
-                    .to_string(tc_scope)
-                    .map(|s| s.to_rust_string_lossy(tc_scope))
-                    .unwrap_or_default();
-                deno_core::error::AnyError::msg(msg)
-            })?;
-        match script.run(tc_scope) {
-            Some(value) => Ok(value
-                .to_string(tc_scope)
-                .map(|s| s.to_rust_string_lossy(tc_scope))
-                .unwrap_or_default()),
-            None => {
-                let exception = match tc_scope.exception() {
-                    Some(exc) => exc,
-                    None => return Err(deno_core::error::AnyError::msg("script execution failed")),
-                };
-                let msg = exception
-                    .to_string(tc_scope)
-                    .map(|s| s.to_rust_string_lossy(tc_scope))
-                    .unwrap_or_default();
-                Err(deno_core::error::AnyError::msg(msg))
-            }
-        }
+        code_cache::compile_and_run_classic_script(scope, code, name)
     }
 
     /// Run the V8 event loop until all pending work is done.
@@ -298,7 +252,9 @@ impl BrowserJsRuntime {
     /// P2 — load + evaluate an INLINE ES module. `specifier` must be a unique
     /// URL whose path is the document URL (e.g. `https://site/p#oxide-mod-3`) so
     /// relative `import`s resolve against the document while staying distinct
-    /// from other inline modules on the page.
+    /// from other inline modules on the page. Routes cache-eligible modules
+    /// (`>= MIN_SCRIPT_BYTES`) through `BrowserModuleLoader` so V8 bytecode
+    /// caching (`SourceCodeCacheInfo` + `code_cache_ready`) applies.
     pub async fn load_eval_module_code(
         &mut self,
         specifier: &str,
@@ -310,10 +266,17 @@ impl BrowserJsRuntime {
         // v8-149: see `run_event_loop` — module loading drives V8 and must
         // target this runtime's isolate, not a more-recently-entered child's.
         let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        let mod_id = self
-            .inner
-            .load_side_es_module_from_code(&spec, code)
-            .await?;
+        let mod_id = if self.has_module_loader
+            && code_cache::is_enabled()
+            && code.len() >= code_cache::MIN_SCRIPT_BYTES
+        {
+            let _staged = code_cache::StagedModuleGuard::stage(spec.as_str(), code);
+            self.inner.load_side_es_module(&spec).await?
+        } else {
+            self.inner
+                .load_side_es_module_from_code(&spec, code)
+                .await?
+        };
         self.eval_module(mod_id).await
     }
 
