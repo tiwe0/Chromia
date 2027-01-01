@@ -8,6 +8,7 @@ pub mod extensions;
 pub(crate) mod heap;
 pub mod internal_state;
 pub mod module_loader;
+mod modules;
 pub mod native_fns;
 pub mod runtime;
 pub(crate) mod script_cache;
@@ -22,6 +23,7 @@ use crate::v8_deadline::RunningScripts;
 use crate::{dom::Dom, stealth::StealthProfile};
 use deno_core::{JsRuntime, v8};
 use extensions::nav_ext::NavSignal;
+use modules::outcome_of;
 use runtime::{BrowserRuntimeOptions, create_runtime_with_signals};
 use state::{ConsoleMessage, DomState};
 
@@ -244,10 +246,10 @@ impl BrowserJsRuntime {
         // the long note in `execute_script`. Without this, sites that spawn
         // iframes/workers crash with the scope.rs "not the same Isolate" panic.
         let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        self.inner
-            .run_event_loop(deno_core::PollEventLoopOptions::default())
-            .await
-            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))
+        let turns = self
+            .inner
+            .run_event_loop(deno_core::PollEventLoopOptions::default());
+        outcome_of(turns.await)
     }
 
     /// Run the scripts that are due now. The task that calls this is woken when
@@ -262,66 +264,7 @@ impl BrowserJsRuntime {
                 std::task::Poll::Pending => Ok(()),
             })
         });
-        let turn = turn.await;
-        turn.map_err(|error| deno_core::error::AnyError::msg(error.to_string()))
-    }
-
-    /// P2 — load + evaluate an EXTERNAL ES module (`<script type="module" src>`).
-    /// The configured `BrowserModuleLoader` fetches the import graph on demand;
-    /// we drive the event loop so those async fetches + top-level async work
-    /// resolve. Returns Err for the caller to log — a throwing/failing module
-    /// must NOT blank the page (matches classic-script handling).
-    pub async fn load_eval_module_url(
-        &mut self,
-        url: &str,
-    ) -> Result<(), deno_core::error::AnyError> {
-        let spec = deno_core::ModuleSpecifier::parse(url)
-            .map_err(|e| deno_core::error::AnyError::msg(format!("module url {url}: {e}")))?;
-        // v8-149: see `run_event_loop` — module loading drives V8 and must
-        // target this runtime's isolate, not a more-recently-entered child's.
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        let mod_id = self.inner.load_side_es_module(&spec).await?;
-        self.eval_module(mod_id).await
-    }
-
-    /// P2 — load + evaluate an INLINE ES module. `specifier` must be a unique
-    /// URL whose path is the document URL (e.g. `https://site/p#oxide-mod-3`) so
-    /// relative `import`s resolve against the document while staying distinct
-    /// from other inline modules on the page.
-    pub async fn load_eval_module_code(
-        &mut self,
-        specifier: &str,
-        code: String,
-    ) -> Result<(), deno_core::error::AnyError> {
-        let spec = deno_core::ModuleSpecifier::parse(specifier).map_err(|e| {
-            deno_core::error::AnyError::msg(format!("inline module spec {specifier}: {e}"))
-        })?;
-        // v8-149: see `run_event_loop` — module loading drives V8 and must
-        // target this runtime's isolate, not a more-recently-entered child's.
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        let mod_id = self
-            .inner
-            .load_side_es_module_from_code(&spec, code)
-            .await?;
-        self.eval_module(mod_id).await
-    }
-
-    async fn eval_module(
-        &mut self,
-        mod_id: deno_core::ModuleId,
-    ) -> Result<(), deno_core::error::AnyError> {
-        // v8-149: see `run_event_loop` — mod_evaluate + the loop drive run on
-        // this runtime's isolate; re-enter it in case a child is current.
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        let eval = self.inner.mod_evaluate(mod_id);
-        // Drive the loop so the loader's async fetches + any top-level await
-        // resolve, THEN await the module's evaluation result.
-        self.inner
-            .run_event_loop(deno_core::PollEventLoopOptions::default())
-            .await
-            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
-        eval.await
-            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))
+        outcome_of(turn.await)
     }
 
     /// Clear per-document native WebIDL state (event listeners, `History`

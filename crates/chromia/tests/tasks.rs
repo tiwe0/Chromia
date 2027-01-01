@@ -158,8 +158,11 @@ fn comes_to_rest() -> bool {
 #[tokio::test]
 async fn a_worker_that_waits_takes_no_time() {
     let mut page = page().await;
-    let script = "Promise.all(Array.from({ length: 5 }, () => new Promise((done) => {
-        worker('postMessage(1)').onmessage = done;
+    let script = "Promise.all([
+        'postMessage(1)',
+        'import(`data:text/javascript,postMessage(1); await new Promise(() => {})`)',
+    ].map((script) => new Promise((done) => {
+        worker(script).onmessage = done;
     }))).then(String)";
     resolve(&mut page, script).await;
     assert!(comes_to_rest());

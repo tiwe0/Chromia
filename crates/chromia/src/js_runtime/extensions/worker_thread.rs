@@ -1,8 +1,8 @@
 //! The thread of a worker. It runs the script of the worker, then whatever its
 //! messages, timers and requests bring, and sleeps in between.
 
-use std::future::{Future, poll_fn};
-use std::pin::{Pin, pin};
+use std::future::poll_fn;
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
@@ -14,9 +14,9 @@ use deno_core::{JsRuntime, ModuleLoader, ModuleSpecifier, PollEventLoopOptions, 
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::worker_ext::is_closing;
-use crate::js_runtime::busy::Busy;
 use crate::js_runtime::heap::Heap;
 use crate::js_runtime::module_loader::{BrowserModuleLoader, ModuleDocument};
+use crate::js_runtime::modules::only_waits;
 use crate::js_runtime::runtime::worker_runtime;
 use crate::js_runtime::{script_cache, webidl};
 use crate::net::HttpClient;
@@ -95,7 +95,6 @@ impl NewWorker {
         let mut worker = Worker {
             id: self.id,
             has_failed: false,
-            module: None,
             heap,
             runtime,
         };
@@ -135,16 +134,8 @@ struct Worker {
     id: u32,
     /// Whether an error has been logged already.
     has_failed: bool,
-    /// The module of the worker while it waits for something at its top level.
-    module: Option<Module>,
     heap: Heap,
     runtime: JsRuntime,
-}
-
-struct Module {
-    evaluation: Pin<Box<dyn Future<Output = Result<(), CoreError>>>>,
-    /// It may wait for a message, of which the event loop does not know.
-    _busy: Busy,
 }
 
 impl Drop for Worker {
@@ -204,11 +195,9 @@ impl Worker {
             }
         };
         match loaded {
-            Ok(module) => {
-                let _busy = Busy::new(&self.runtime.op_state().borrow());
-                let evaluation = Box::pin(self.runtime.mod_evaluate(module));
-                self.module = Some(Module { evaluation, _busy });
-            }
+            // What it throws comes out of the event loop, and nobody waits for what
+            // it awaits at its top level.
+            Ok(module) => drop(self.runtime.mod_evaluate(module)),
             Err(error) => self.note_error(&error.to_string()),
         }
         early
@@ -254,18 +243,11 @@ impl Worker {
     async fn run_until_error(&mut self) -> Option<CoreError> {
         poll_fn(|cx| {
             let options = PollEventLoopOptions::default();
-            let polled = self.runtime.poll_event_loop(cx, options);
-            if let Some(module) = &mut self.module
-                && let Poll::Ready(result) = module.evaluation.as_mut().poll(cx)
-            {
-                self.module = None;
-                if let Err(error) = result {
+            match self.runtime.poll_event_loop(cx, options) {
+                Poll::Ready(Err(error)) if !only_waits(&error) => {
                     return Poll::Ready(Some(error));
                 }
-            }
-            match polled {
-                Poll::Ready(Err(error)) => return Poll::Ready(Some(error)),
-                Poll::Ready(Ok(())) => self.with_scope(script_cache::keep_new_code),
+                Poll::Ready(_) => self.with_scope(script_cache::keep_new_code),
                 Poll::Pending => {}
             }
             if is_closing() {
