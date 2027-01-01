@@ -2172,40 +2172,14 @@ impl Page {
             // CHL markers always continue iterating (cookie-delta retry path
             // below kicks in). Tiny-body responses also continue (challenges
             // often start as <50 KB stubs).
-            let mut is_chl = page.is_anti_bot_challenge();
-            if iter == start_iter {
-                let body_len = page.look().body_len;
-
-                // SSR-preservation. Client hydration can CLEAR the server-
-                // rendered DOM and then fail to rebuild it headless, collapsing
-                // a full SSR page to an empty body. Seen on shopify: its inline
-                // `<script type="module">` (React Router 7 / Remix) hydrates,
-                // wipes the 410 KB SSR body, then never finishes the client
-                // render → body=0. Running the module made us STRICTLY worse
-                // than ignoring it (the SSR HTML was already the full page).
-                // When the rendered body is below the pass floor but the server
-                // HTML carried a substantial document, the SSR content IS the
-                // page: rebuild the static server DOM via reload_html (the
-                // destructive inline module re-throws under classic eval and is
-                // skipped, so the SSR body survives). Gated on !challenge (the
-                // challenge-solve path owns small bodies) and a large server
-                // HTML (challenge stubs are tiny) — and we only KEEP the restore
-                // if it actually yields a passing body, so a genuinely-thin page
-                // is never falsely inflated.
-                if !is_chl && body_len < 15_000 && current_html.len() > 50_000 {
-                    let limit = budget.clamp_timeout(crate::page_spa::RESTORE_BUDGET);
-                    let restored = page.restore_html(&current_html, &current_url, limit).await;
-                    if restored >= 15_000 {
-                        tracing::debug!(
-                            body_len,
-                            restored,
-                            "[navigate] SSR-preservation restored server DOM"
-                        );
-                        return Ok(NavigateTabOutcome::ok(page));
-                    }
-                    is_chl = page.is_anti_bot_challenge();
+            //
+            // A page that wants to go elsewhere is not the one to return.
+            let is_chl = page.is_anti_bot_challenge();
+            if iter == start_iter && !page.event_loop().runtime().nav_pending() {
+                if !is_chl && page.restore_if_emptied(&current_html) {
+                    return Ok(NavigateTabOutcome::ok(page));
                 }
-
+                let body_len = page.look().body_len;
                 if !is_chl && body_len > 50 * 1024 {
                     let ready_state = page
                         .event_loop()

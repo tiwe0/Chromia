@@ -108,7 +108,7 @@ pub(super) fn doc_noop<'s>(
 const PRIV_DOC_WRITE_LAST_ID: &str = "__chromia_doc_write_last_id__";
 
 /// The `<body>` of the document `doc_id`, which gets one if it has none.
-fn body_of(dom: &mut Dom, doc_id: u32) -> u32 {
+pub(in crate::js_runtime::webidl::dom) fn body_of(dom: &mut Dom, doc_id: u32) -> u32 {
     if let Some(body) = find_first_tag_id(dom, doc_id, "body") {
         return body;
     }

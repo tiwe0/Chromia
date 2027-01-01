@@ -46,6 +46,7 @@ pub mod page_interact_advanced;
 pub mod page_locator;
 mod page_look;
 mod page_persistence;
+mod page_restore;
 pub mod page_spa;
 mod page_verdict;
 mod page_wait;

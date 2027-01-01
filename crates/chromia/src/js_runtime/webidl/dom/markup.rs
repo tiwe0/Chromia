@@ -10,6 +10,7 @@ use super::arena_ops::{with_dom, with_dom_mut};
 use super::custom_elements::lifecycle::upgrade_all;
 use super::custom_elements::reactions::with_reactions;
 use super::document::iframe_doc::{node_document_id, tree_root_info};
+use super::document::stream::body_of;
 use super::element_manip::parse_adjacent_pos;
 use super::node::legacy_null_to_empty_string;
 use super::node_mutations::{Place, Way, exchange};
@@ -110,6 +111,23 @@ impl Change<'_> {
             None => throw_invalid_xml(scope, self.caller),
         }
     }
+}
+
+/// Make `markup` the content of the page, which gets a `<body>` for it if it has
+/// none. Scripts in there do not run.
+pub(crate) fn show_in_body(scope: &mut v8::PinScope, markup: &str) {
+    let document = NodeId::DOCUMENT.to_raw();
+    let Some(body) = with_dom_mut(scope, |dom| body_of(dom, document)) else {
+        return;
+    };
+    let change = Change {
+        context: Some(body),
+        language: Language::of(scope, body),
+        place: Place::inside(body),
+        old: &child_ids(scope, body),
+        caller: "Failed to restore the page",
+    };
+    change.make(scope, markup, true);
 }
 
 fn throw_invalid_xml(scope: &mut v8::PinScope, caller: &str) {

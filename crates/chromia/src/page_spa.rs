@@ -30,10 +30,6 @@ pub const SPA_WAIT_BUDGET_HEADROOM: Duration = Duration::from_millis(350);
 /// an explicit caller navigation budget is provided.
 pub(crate) const DEFAULT_BUILD_BUDGET: Duration = Duration::from_millis(25_000);
 
-/// How long the scripts of a page may run when [`Page::restore_html`] shows it
-/// again.
-pub(crate) const RESTORE_BUDGET: Duration = Duration::from_secs(2);
-
 /// Compute the wall-clock budget for [`Page::wait_for_spa`] from an optional
 /// outer `nav_budget` and elapsed time since navigation began.
 ///
@@ -325,21 +321,6 @@ impl Page {
             .drain_and_dispatch_csp_violations()
     }
 
-    /// Show `html` again after the scripts of the page have removed its content.
-    /// Scripts run once more, for at most `limit`, as they may have hung the
-    /// first time. Returns the length of the `<body>` after that. Stopping them
-    /// here does not count as `js_terminated`, which ends every later wait.
-    pub(crate) async fn restore_html(&mut self, html: &str, url: &str, limit: Duration) -> usize {
-        let isolate = self.event_loop.runtime_mut().isolate_handle();
-        let watcher = V8DeadlineWatcher::new(isolate, limit);
-        self.reload_html(html, url);
-        let settle = Duration::from_millis(200);
-        let _ = self.event_loop.run_until_idle(settle).await;
-        watcher.stop_and_was_fired();
-        self.event_loop.runtime_mut().cancel_terminate_execution();
-        self.look().body_len
-    }
-
     /// Go on with a page that has just been loaded until it meets the conditions
     /// in `opts`, for `budget` at most.
     ///
@@ -448,28 +429,6 @@ mod tests {
             }),
             DEFAULT_BUILD_BUDGET
         );
-    }
-
-    /// Scripts may be why the page lost its content. They must not hold up the
-    /// page for longer than the limit either.
-    #[tokio::test]
-    async fn a_restored_page_does_not_wait_for_endless_scripts() {
-        let mut page = Page::from_html("<body></body>", None).await.unwrap();
-        let html = "<body><p>the content</p><script>for (;;) {}</script></body>";
-        let started = Instant::now();
-        let limit = Duration::from_millis(300);
-        let length = page.restore_html(html, "http://a.test/", limit).await;
-        assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(length > "<p>the content</p>".len());
-        // Scripts work again after that, and so does waiting for them.
-        let add_later = "setTimeout(() => document.querySelector('p').id = 'late', 100)";
-        page.evaluate(add_later).unwrap();
-        let late = SpaWaitOptions {
-            wait_for_selector: Some("#late".into()),
-            ..Default::default()
-        };
-        let waited = page.wait_for_spa(&late, Duration::from_secs(5)).await;
-        waited.unwrap();
     }
 
     #[test]
