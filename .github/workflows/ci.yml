@@ -270,6 +270,9 @@ jobs:
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v4
       - uses: obi1kenobi/cargo-semver-checks-action@7272cc2caa468d3e009a2b0a9cc366839348237b # v2
+        with:
+          # The one crate on crates.io. The action fails on any other.
+          package: chromia
 
   coverage:
     name: Code coverage (informational)
