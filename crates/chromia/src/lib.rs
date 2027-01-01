@@ -4,6 +4,7 @@
 
 // --- merged engine modules ---
 pub mod canvas;
+pub mod cdp;
 pub mod css_cascade;
 pub mod css_parser;
 pub mod css_selectors;

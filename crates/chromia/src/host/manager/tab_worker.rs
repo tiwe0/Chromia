@@ -14,6 +14,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::host::manager::tab_handle::{ShutdownChannel, TabCmd, TabMetaSnapshot};
+use crate::host::manager::tab_worker_cdp::{
+    CdpNavArgs, CdpTabState, CdpWorkerEnv, build_html_page, handle_tab_cdp_cmd,
+    navigate_with_init_scripts, poll_pending_cdp_evals,
+};
 use crate::host::manager::tab_worker_frames::handle_frame_cmd;
 use crate::host::manager::tab_worker_interact::{InteractCtx, handle_interact_cmd};
 use crate::host::manager::tab_worker_locator::handle_tab_locator_or_extract_cmd;
@@ -23,7 +27,7 @@ use crate::net::proxy::redact_raw_proxy_url;
 use crate::page_persistence::BeforeCommitHook;
 use crate::page_spa::SpaWaitOptions;
 use crate::stealth::StealthProfile;
-use crate::tab_context::{NavigateTabOutcome, TabContextBinding, TabInbox, TabNavOptions};
+use crate::tab_context::{NavigateTabOutcome, TabContextBinding, TabInbox};
 
 /// Maximum zero-sleep microtask + cross-tab flush rounds after a completed
 /// host command or incoming cross-tab wake. Bounds self-ping-pong loops while
@@ -65,12 +69,14 @@ pub(super) fn tab_thread_loop(
         &rt,
         Box::pin(async move {
             let mut current: Option<crate::Page> = None;
+            let mut cdp_state = CdpTabState::default();
 
             'outer: loop {
                 if shutdown.is_signaled() || inbox.is_closed() {
                     break 'outer;
                 }
 
+                let has_pending_cdp = cdp_state.has_pending_evals();
                 let cmd = tokio::select! {
                     biased;
                     _ = shutdown.wait() => break 'outer,
@@ -78,6 +84,18 @@ pub(super) fn tab_thread_loop(
                         Some(cmd) => cmd,
                         None => break 'outer,
                     },
+                    _ = tokio::time::sleep(Duration::from_millis(10)), if has_pending_cdp => {
+                        let env = CdpWorkerEnv {
+                            profile: &profile,
+                            client: &client,
+                            binding: &binding,
+                            inbox: &inbox,
+                            meta: &meta,
+                            shutdown: &shutdown,
+                        };
+                        poll_pending_cdp_evals(&mut current, &mut cdp_state, &env, true).await;
+                        continue 'outer;
+                    }
                     _ = inbox.wait_for_event(), if current.is_some() => {
                         if inbox.is_closed() {
                             break 'outer;
@@ -127,13 +145,14 @@ pub(super) fn tab_thread_loop(
                         let safe_url = redact_raw_proxy_url(&url);
                         let mut nav_task = spawn_nav_task(SpawnNavArgs {
                             url,
-                            profile: profile.clone(),
+                            profile: cdp_state.effective_profile(&profile),
                             client: client.clone(),
                             binding: binding.clone(),
                             max_iter,
                             timeout,
                             wait,
                             before_commit,
+                            init_scripts: cdp_state.main_world_init_scripts(),
                         });
 
                         let mut should_exit = false;
@@ -206,6 +225,7 @@ pub(super) fn tab_thread_loop(
                                         // `/evaluate`, `/diagnostics`, `/content`,
                                         // and `/tabs` stay inspectable on the partial render.
                                         pump_cross_tab_events(&mut outcome.page, &meta, &binding).await;
+                                        cdp_state.on_page_committed(&mut outcome.page);
                                         let snap = snapshot_and_record(&mut outcome.page, &meta, &binding);
                                         current = Some(outcome.page);
 
@@ -260,9 +280,10 @@ pub(super) fn tab_thread_loop(
                         }
                         let mut blank_task = spawn_blank_task(
                             url,
-                            profile.clone(),
+                            cdp_state.effective_profile(&profile),
                             client.clone(),
                             binding.clone(),
+                            cdp_state.main_world_init_scripts(),
                         );
                         let res = tokio::select! {
                             biased;
@@ -277,6 +298,7 @@ pub(super) fn tab_thread_loop(
                             join_res = &mut blank_task => match join_res {
                                 Ok(Ok(mut page)) => {
                                     pump_cross_tab_events(&mut page, &meta, &binding).await;
+                                    cdp_state.on_page_committed(&mut page);
                                     let snap = snapshot_and_record(&mut page, &meta, &binding);
                                     current = Some(page);
                                     Ok(snap)
@@ -396,6 +418,19 @@ pub(super) fn tab_thread_loop(
                             break 'outer;
                         }
                     }
+                    TabCmd::Cdp(cdp_cmd) => {
+                        let env = CdpWorkerEnv {
+                            profile: &profile,
+                            client: &client,
+                            binding: &binding,
+                            inbox: &inbox,
+                            meta: &meta,
+                            shutdown: &shutdown,
+                        };
+                        if handle_tab_cdp_cmd(&mut current, &mut cdp_state, &env, cdp_cmd).await {
+                            break 'outer;
+                        }
+                    }
                     cmd @ (TabCmd::EvaluateJson { .. }
                     | TabCmd::Extract { .. }
                     | TabCmd::Locator(_)) => {
@@ -457,7 +492,8 @@ pub(super) fn tab_thread_loop(
                 }
             }
 
-            // Explicitly drop the Page inside the V8 thread before exit.
+            // Explicitly cancel pending CDP evals and drop the Page inside the V8 thread.
+            cdp_state.abort_pending_evals(current.as_mut(), HostError::Cancelled);
             drop(current.take());
         }),
     );
@@ -472,6 +508,7 @@ struct SpawnNavArgs {
     timeout: Option<Duration>,
     wait: Option<SpaWaitOptions>,
     before_commit: BeforeCommitHook,
+    init_scripts: Vec<String>,
 }
 
 #[inline(never)]
@@ -488,21 +525,20 @@ fn spawn_nav_task(
             timeout,
             wait,
             before_commit,
+            init_scripts,
         } = args;
-        crate::Page::navigate_with_tab_context_with_options(
-            &url,
+        navigate_with_init_scripts(CdpNavArgs {
+            url,
             profile,
             client,
             binding,
-            TabNavOptions {
-                max_iterations: max_iter,
-                nav_budget: timeout,
-                wait_opts: wait.as_ref(),
-                before_commit: Some(before_commit),
-            },
-        )
+            max_iter,
+            timeout,
+            wait,
+            before_commit,
+            init_scripts,
+        })
         .await
-        .map_err(|e| e.to_string())
     })
 }
 
@@ -512,17 +548,30 @@ fn spawn_blank_task(
     profile: StealthProfile,
     client: HttpClient,
     binding: TabContextBinding,
+    init_scripts: Vec<String>,
 ) -> tokio::task::JoinHandle<Result<crate::Page, String>> {
     tokio::task::spawn_local(async move {
-        crate::Page::from_html_with_tab_context(
-            "<!DOCTYPE html><html><head></head><body></body></html>",
-            &url,
-            Some(profile),
-            Some(client),
-            binding,
-        )
-        .await
-        .map_err(|e| e.to_string())
+        if init_scripts.is_empty() {
+            crate::Page::from_html_with_tab_context(
+                "<!DOCTYPE html><html><head></head><body></body></html>",
+                &url,
+                Some(profile),
+                Some(client),
+                binding,
+            )
+            .await
+            .map_err(|e| e.to_string())
+        } else {
+            build_html_page(
+                "<!DOCTYPE html><html><head></head><body></body></html>",
+                &url,
+                profile,
+                client,
+                binding,
+                init_scripts,
+            )
+            .await
+        }
     })
 }
 

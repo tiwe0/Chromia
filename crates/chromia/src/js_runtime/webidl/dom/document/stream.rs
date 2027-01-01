@@ -326,10 +326,10 @@ pub(super) fn doc_get_selection<'s>(
     }
 }
 
-fn point_in_viewport(
+fn parse_viewport_point(
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
-) -> Option<bool> {
+) -> Option<Option<(f64, f64)>> {
     if args.length() < 2 {
         throw_type_error(
             scope,
@@ -340,7 +340,7 @@ fn point_in_viewport(
     let x = args.get(0).number_value(scope)?;
     let y = args.get(1).number_value(scope)?;
     if !x.is_finite() || !y.is_finite() {
-        return Some(false);
+        return Some(None);
     }
     let global = scope.get_current_context().global(scope);
     let w = get_prop(scope, global, "innerWidth")
@@ -349,7 +349,11 @@ fn point_in_viewport(
     let h = get_prop(scope, global, "innerHeight")
         .and_then(|v| v.number_value(scope))
         .unwrap_or(0.0);
-    Some(x >= 0.0 && y >= 0.0 && x < w && y < h)
+    if x >= 0.0 && y >= 0.0 && x < w && y < h {
+        Some(Some((x, y)))
+    } else {
+        Some(None)
+    }
 }
 
 pub(super) fn doc_element_from_point<'s>(
@@ -360,19 +364,15 @@ pub(super) fn doc_element_from_point<'s>(
     let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
     };
-    let Some(in_vp) = point_in_viewport(scope, &args) else {
+    let Some(pt_opt) = parse_viewport_point(scope, &args) else {
         return;
     };
-    if !in_vp {
+    let Some((x, y)) = pt_opt else {
         rv.set_null();
         return;
-    }
-    let target = with_dom(scope, |dom| {
-        find_first_tag_id(dom, doc_id, "body")
-            .or_else(|| child_element_ids(dom, doc_id).first().copied())
-    })
-    .flatten();
-    match target.and_then(|id| wrap_node(scope, id)) {
+    };
+    let hits = crate::cdp::dom_geom::hit_test_elements_at_point_in_doc(scope, doc_id, x, y);
+    match hits.into_iter().next() {
         Some(obj) => rv.set(obj.into()),
         None => rv.set_null(),
     }
@@ -386,19 +386,16 @@ pub(super) fn doc_elements_from_point<'s>(
     let Some(doc_id) = require_doc_id(scope, args.this()) else {
         return;
     };
-    let Some(in_vp) = point_in_viewport(scope, &args) else {
+    let Some(pt_opt) = parse_viewport_point(scope, &args) else {
         return;
     };
-    if !in_vp {
+    let Some((x, y)) = pt_opt else {
         rv.set(v8::Array::new(scope, 0).into());
         return;
-    }
-    let target = with_dom(scope, |dom| find_first_tag_id(dom, doc_id, "body")).flatten();
-    let arr = match target.and_then(|id| wrap_node(scope, id)) {
-        Some(obj) => v8::Array::new_with_elements(scope, &[obj.into()]),
-        None => v8::Array::new(scope, 0),
     };
-    rv.set(arr.into());
+    let hits = crate::cdp::dom_geom::hit_test_elements_at_point_in_doc(scope, doc_id, x, y);
+    let vals: Vec<v8::Local<v8::Value>> = hits.into_iter().map(Into::into).collect();
+    rv.set(v8::Array::new_with_elements(scope, &vals).into());
 }
 
 pub(super) fn doc_exit_fullscreen<'s>(
