@@ -25,8 +25,8 @@ fn large_unique_stylesheet(prefix: &str, rule_count: usize) -> String {
     css
 }
 
-/// Unchanged large stylesheets must hit the content-addressed LRU cache when a
-/// sibling `<style>` is appended/edited AND across separate pages/tabs.
+/// Unchanged large stylesheets must not be parsed again when a sibling `<style>`
+/// is appended/edited, nor by every session that brings them.
 #[tokio::test]
 async fn per_stylesheet_cache_reuses_unchanged_sheets_across_mutations_and_pages() {
     let big_css = large_unique_stylesheet("n2reuse", 1500);
@@ -59,7 +59,6 @@ async fn per_stylesheet_cache_reuses_unchanged_sheets_across_mutations_and_pages
 
     // Inject 4 dynamic `<style>` blocks: `big_css` must NOT re-parse on any of them.
     let misses_before_dyn = after_p1.misses;
-    let hits_before_dyn = after_p1.hits;
     let dyn_colors = page1
         .evaluate(
             r#"JSON.stringify((() => {
@@ -82,39 +81,31 @@ async fn per_stylesheet_cache_reuses_unchanged_sheets_across_mutations_and_pages
         r#"[["rgb(12, 34, 56)","0.2"],["rgb(12, 34, 56)","0.3"],["rgb(12, 34, 56)","0.4"],["rgb(12, 34, 56)","0.5"]]"#
     );
     let after_dyn = global_sheet_cache_stats();
-    // Only the 4 brand-new tiny `<style>` blocks missed; `big_css` + prior dyn
-    // blocks hit on every refresh (at least 1+2+3+4 = 10 hits).
+    // Only the 4 brand-new tiny `<style>` blocks missed. The document has
+    // `big_css` and the prior ones at hand.
     assert_eq!(
         after_dyn.misses - misses_before_dyn,
         4,
         "only the 4 newly injected <style> blocks should miss: before={after_p1:?} after={after_dyn:?}"
     );
-    assert!(
-        after_dyn.hits - hits_before_dyn >= 10,
-        "unchanged sheets must hit cache on every style_epoch bump: before={after_p1:?} after={after_dyn:?}"
-    );
 
-    // A second page with the exact same `big_css` must incur 0 new misses.
-    let misses_before_p2 = after_dyn.misses;
-    let hits_before_p2 = after_dyn.hits;
-    let mut page2 = Page::from_html_with_url(&html, "https://cache2.example/", None)
-        .await
-        .expect("build page2");
-    assert_eq!(
-        page2
-            .evaluate("getComputedStyle(document.getElementById('t')).paddingLeft")
-            .unwrap(),
-        "8px"
-    );
-    let after_p2 = global_sheet_cache_stats();
-    assert_eq!(
-        after_p2.misses, misses_before_p2,
-        "second page sharing identical stylesheet must have 0 cache misses"
-    );
-    assert!(
-        after_p2.hits > hits_before_p2,
-        "second page must hit cached ParsedStylesheet"
-    );
+    // Each of these pages is a session of its own. The first ones parse
+    // `big_css` themselves, or they could tell what others have loaded. All
+    // later ones share it.
+    let mut misses = Vec::new();
+    for _ in 0..4 {
+        let before = global_sheet_cache_stats();
+        let mut page = Page::from_html_with_url(&html, "https://cache2.example/", None)
+            .await
+            .expect("build another page");
+        assert_eq!(
+            page.evaluate("getComputedStyle(document.getElementById('t')).paddingLeft")
+                .unwrap(),
+            "8px"
+        );
+        misses.push(global_sheet_cache_stats().misses - before.misses);
+    }
+    assert_eq!(misses, [1, 1, 0, 0]);
 }
 
 /// Identical `<style>` text appearing twice or moved in DOM order must share
@@ -177,25 +168,29 @@ async fn media_queries_re_evaluate_across_profiles_while_reusing_cached_sheet() 
     desktop.inner_height = 900;
     desktop.prefers_color_scheme = "light".to_string();
 
-    let mut page_desktop =
-        Page::from_html_with_url(&html, "https://mq-desktop.example/", Some(desktop))
-            .await
-            .expect("desktop page");
-    let d_json: serde_json::Value = serde_json::from_str(
-        &page_desktop
-            .evaluate(
-                r#"JSON.stringify({
-                    color: getComputedStyle(document.getElementById('m')).color,
-                    width: getComputedStyle(document.getElementById('m')).width,
-                    bg: getComputedStyle(document.getElementById('m')).backgroundColor,
-                })"#,
-            )
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(d_json["color"], "rgb(1, 2, 3)");
-    assert_eq!(d_json["width"], "900px");
-    assert_eq!(d_json["bg"], "white");
+    // All sessions share the sheet once three of them have brought it.
+    for _ in 0..3 {
+        let profile = Some(desktop.clone());
+        let mut page_desktop =
+            Page::from_html_with_url(&html, "https://mq-desktop.example/", profile)
+                .await
+                .expect("desktop page");
+        let d_json: serde_json::Value = serde_json::from_str(
+            &page_desktop
+                .evaluate(
+                    r#"JSON.stringify({
+                        color: getComputedStyle(document.getElementById('m')).color,
+                        width: getComputedStyle(document.getElementById('m')).width,
+                        bg: getComputedStyle(document.getElementById('m')).backgroundColor,
+                    })"#,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(d_json["color"], "rgb(1, 2, 3)");
+        assert_eq!(d_json["width"], "900px");
+        assert_eq!(d_json["bg"], "white");
+    }
 
     let stats_before_mobile = global_sheet_cache_stats();
     let mut mobile_dark = chrome_160_windows();

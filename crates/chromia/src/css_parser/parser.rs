@@ -1,3 +1,4 @@
+use crate::css_parser::MAX_NESTING;
 use crate::css_parser::ast::*;
 use crate::css_parser::error::ParseError;
 use crate::css_parser::source::SourceLocation;
@@ -8,6 +9,8 @@ use crate::css_parser::tokenizer::Tokenizer;
 pub struct Parser<'a> {
     tokens: Vec<Token<'a>>,
     pos: usize,
+    /// How many brackets around the current token are open.
+    nesting: usize,
     errors: Vec<ParseError>,
 }
 
@@ -30,6 +33,7 @@ impl<'a> Parser<'a> {
         Self {
             tokens,
             pos: 0,
+            nesting: 0,
             errors: Vec::new(),
         }
     }
@@ -79,6 +83,39 @@ impl<'a> Parser<'a> {
 
     fn skip_whitespace(&mut self) {
         while matches!(self.current_kind(), TokenKind::Whitespace) {
+            self.advance();
+        }
+    }
+
+    /// Read what is inside of a bracket that was just opened. Too far down it
+    /// is passed over, and `read` finds nothing.
+    fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        if self.nesting >= MAX_NESTING {
+            self.skip_to_closing_bracket();
+        }
+        self.nesting += 1;
+        let inside = read(self);
+        self.nesting -= 1;
+        inside
+    }
+
+    fn skip_to_closing_bracket(&mut self) {
+        let mut open = 0usize;
+        loop {
+            match self.current_kind() {
+                TokenKind::Eof => return,
+                TokenKind::OpenCurly
+                | TokenKind::OpenSquare
+                | TokenKind::OpenParen
+                | TokenKind::Function(_) => open += 1,
+                TokenKind::CloseCurly | TokenKind::CloseSquare | TokenKind::CloseParen => {
+                    if open == 0 {
+                        return;
+                    }
+                    open -= 1;
+                }
+                _ => {}
+            }
             self.advance();
         }
     }
@@ -142,7 +179,7 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::OpenCurly => {
                     self.advance(); // {
-                    let block = self.consume_at_rule_block(name);
+                    let block = self.nested(|parser| parser.consume_at_rule_block(name));
                     // Consume closing }
                     if matches!(self.current_kind(), TokenKind::CloseCurly) {
                         self.advance();
@@ -195,7 +232,7 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::OpenCurly => {
                     self.advance(); // {
-                    let (declarations, rules) = self.consume_block_contents();
+                    let (declarations, rules) = self.nested(Self::consume_block_contents);
                     // Consume closing }
                     if matches!(self.current_kind(), TokenKind::CloseCurly) {
                         self.advance();
@@ -341,25 +378,24 @@ impl<'a> Parser<'a> {
         };
         self.advance(); // opening token
 
+        SimpleBlock {
+            token: opening,
+            value: self.nested(|parser| parser.consume_values_until(&closing)),
+            loc,
+        }
+    }
+
+    /// Consume values up to the token that closes them, and that token.
+    fn consume_values_until(&mut self, closing: &TokenKind<'a>) -> Vec<ComponentValue<'a>> {
         let mut value = Vec::new();
-        loop {
-            if *self.current_kind() == closing {
+        while !self.is_eof() {
+            if self.current_kind() == closing {
                 self.advance();
-                return SimpleBlock {
-                    token: opening,
-                    value,
-                    loc,
-                };
-            }
-            if self.is_eof() {
-                return SimpleBlock {
-                    token: opening,
-                    value,
-                    loc,
-                };
+                break;
             }
             value.push(self.consume_component_value());
         }
+        value
     }
 
     /// Consume a function (§5.4.8).
@@ -371,28 +407,10 @@ impl<'a> Parser<'a> {
         };
         self.advance(); // function token (includes consumed `(`)
 
-        let mut arguments = Vec::new();
-        loop {
-            match self.current_kind() {
-                TokenKind::CloseParen => {
-                    self.advance();
-                    return CssFunction {
-                        name,
-                        arguments,
-                        loc,
-                    };
-                }
-                TokenKind::Eof => {
-                    return CssFunction {
-                        name,
-                        arguments,
-                        loc,
-                    };
-                }
-                _ => {
-                    arguments.push(self.consume_component_value());
-                }
-            }
+        CssFunction {
+            name,
+            arguments: self.nested(|parser| parser.consume_values_until(&TokenKind::CloseParen)),
+            loc,
         }
     }
 }
@@ -457,6 +475,41 @@ fn check_and_strip_important(value: &mut Vec<ComponentValue<'_>>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nesting_without_end_takes_no_stack() {
+        let levels = [
+            "(",
+            "[",
+            "{",
+            "f(",
+            "a{",
+            "a{b:(",
+            "a{b:{",
+            "@media x{",
+            "@media x{a{",
+            "@x (",
+        ];
+        for level in levels {
+            let css = format!("a{{b:c}}{}", level.repeat(100_000));
+            let (stylesheet, _) = Parser::parse_stylesheet(&css);
+            assert!(!stylesheet.rules.is_empty(), "{level}");
+            let css = format!("a:b;{}", level.repeat(100_000));
+            let (declarations, _) = Parser::parse_declaration_list(&css);
+            assert!(!declarations.is_empty(), "{level}");
+        }
+    }
+
+    #[test]
+    fn css_goes_on_behind_what_is_nested_too_deep() {
+        let deep = format!("{}1{}", "(f[".repeat(1000), "])".repeat(1000));
+        let css = format!("a{{b:{deep};c:d}}e{{f:g}}");
+        let (stylesheet, _) = Parser::parse_stylesheet(&css);
+        let [Rule::Qualified(first), Rule::Qualified(_)] = &stylesheet.rules[..] else {
+            panic!("two rules: {:?}", stylesheet.rules.len());
+        };
+        assert_eq!(first.declarations.len(), 2);
+    }
 
     #[test]
     fn parse_simple_rule() {

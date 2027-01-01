@@ -139,7 +139,7 @@ fn the_oldest_scripts_make_room() {
 #[test]
 fn sessions_share_only_what_several_have_brought() {
     let mut cache = Cache::default();
-    let clients: Vec<HttpClient> = (0..ENOUGH + 2).map(|_| new_session()).collect();
+    let clients: Vec<HttpClient> = (0..ENOUGH_SESSIONS + 2).map(|_| new_session()).collect();
     let sessions: Vec<Session> = clients.iter().map(HttpClient::session).collect();
     assert!(clients[0].session().ptr_eq(&sessions[0]));
     assert!(!sessions[0].ptr_eq(&sessions[1]));
@@ -151,7 +151,7 @@ fn sessions_share_only_what_several_have_brought() {
     let text = cache.share(key(0), first, "a").address();
     assert!(cache.meet(key(0), first).0.is_some());
 
-    let (strangers, late) = others.split_at(ENOUGH - 1);
+    let (strangers, late) = others.split_at(ENOUGH_SESSIONS - 1);
     for stranger in strangers {
         for times in 1..3 {
             assert_eq!(cache.meet(key(0), stranger), (None, times));

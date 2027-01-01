@@ -13,7 +13,7 @@
 //! several of them have brought it.
 
 use crate::js_runtime::extensions::fetch_ext::{self, FetchState};
-use crate::net::{HttpClient, Session};
+use crate::net::{ENOUGH_SESSIONS, HttpClient, Session};
 use deno_core::{
     JsRuntime, ModuleSource, ModuleSourceCode, ModuleSpecifier, ModuleType, SourceCodeCacheInfo, v8,
 };
@@ -29,8 +29,6 @@ const MIN_LEN: usize = 4096;
 const MAX_CODE: usize = 32 << 20;
 /// How many scripts are remembered.
 const MAX_SCRIPTS: usize = 4096;
-/// How many sessions must have brought a script until others share it.
-const ENOUGH: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
@@ -60,7 +58,7 @@ struct Kept {
 }
 
 enum Owners {
-    /// At most [`ENOUGH`], each with what it has brought itself.
+    /// At most [`ENOUGH_SESSIONS`], each with what it has brought itself.
     Sessions(Vec<(Session, Kept)>),
     All(Kept),
 }
@@ -219,7 +217,7 @@ impl Known {
     /// What `session` may have of the script.
     fn of(&mut self, session: &Session) -> &mut Kept {
         if let Owners::Sessions(owners) = &mut self.owners
-            && owners.len() >= ENOUGH
+            && owners.len() >= ENOUGH_SESSIONS
             && !owners.iter().any(|(owner, _)| owner.ptr_eq(session))
         {
             let kept = owners.drain(..).map(|(_, kept)| kept);

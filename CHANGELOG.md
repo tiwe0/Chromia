@@ -18,6 +18,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Pages could write to the standard output of `chromia-mcp`, and so send answers in the name of the server.
 - The sanitizer of the preview let scripts and event handlers through that were hidden in end tags and comments.
 - The V8 snapshot cache trusted any file with the right name in the shared directory for temporary files, and could be one of an older version.
+- One style sheet with endless nesting, or with a cascade layer whose name has very many parts, ended the whole process. CSS nests up to 100 levels now, and what is deeper is left out.
+- The cache of style sheets told a page from the time a sheet took whether another session had loaded it. All sessions share a sheet once three of them have brought it. The limit of 16 MB holds for the memory that sheets take, and no longer for the length of their text.
 - A selector with many parts kept a core busy for ever, and neither a timeout nor the end of the session stopped it. Matching takes linear time now.
 
 ### Fixed

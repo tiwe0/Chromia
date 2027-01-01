@@ -57,20 +57,16 @@ pub struct DomState {
     /// `root_doc_id -> (style_epoch, media_env_key, rules)`.
     /// Keeps main-document and iframe-document stylesheets strictly isolated.
     pub doc_rules_cache: HashMap<u32, (u64, u64, Vec<CachedRule>)>,
-    /// Raw CSS input snapshot `(media_env_key, active_css_texts)` corresponding
-    /// to `doc_rules_cache`, allowing `ensure_doc_rules` to skip re-parsing
-    /// unchanged stylesheets when a `<style>` mutation leaves effective CSS
-    /// unchanged.
-    doc_rules_sources: HashMap<u32, (u64, Vec<String>)>,
     /// Evaluated active rules (shared via `Arc<ParsedStyleRule>`) per root
     /// document in exact DOM order, with the indexes compiled from them.
-    /// Replaced only when `doc_rules_sources` changes.
+    /// Replaced only when the text of a sheet or `media_env_key` changes.
     doc_rules: HashMap<u32, DocumentRules>,
     /// Lazy per-document full-property CSSOM selector index cache (both
     /// document-only and unified document + `adoptedStyleSheets`).
     doc_cssom_cache: DocCssomCache,
-    /// Ordered cached `Arc<ParsedStylesheet>`s per root document for unified
-    /// document + `adoptedStyleSheets` `@layer` evaluation.
+    /// Ordered cached `Arc<ParsedStylesheet>`s per root document, to parse only
+    /// the sheets that change, and for unified document + `adoptedStyleSheets`
+    /// `@layer` evaluation.
     doc_parsed_sheets: HashMap<u32, Arc<[Arc<ParsedStylesheet>]>>,
     /// Cached `@property` descriptors extracted from active document sheets.
     doc_at_properties: HashMap<u32, Arc<[ParsedAtProperty]>>,
@@ -168,7 +164,6 @@ impl DomState {
             cached_rules: Vec::new(),
             has_cached_rules: false,
             doc_rules_cache: HashMap::new(),
-            doc_rules_sources: HashMap::new(),
             doc_rules: HashMap::new(),
             doc_cssom_cache: DocCssomCache::default(),
             doc_parsed_sheets: HashMap::new(),
@@ -237,7 +232,6 @@ impl DomState {
         self.forget_cached_rules();
         self.bump_style_epoch();
         self.doc_rules_cache.clear();
-        self.doc_rules_sources.clear();
         self.doc_rules.clear();
         self.doc_cssom_cache.clear();
         self.doc_parsed_sheets.clear();
@@ -337,32 +331,33 @@ impl DomState {
             crate::perf_profile::record_op_hit(crate::perf_profile::OpKind::EnsureDocRulesHit);
             return;
         }
-        let active_sources = self.collect_active_sources_for_doc(root_doc, media_env);
-        let sources_unchanged = self
-            .doc_rules_sources
-            .get(&key)
-            .is_some_and(|(src_sig, prev)| *src_sig == media_sig && *prev == active_sources);
-        if sources_unchanged
+        let mut sources = self.collect_active_sources_for_doc(root_doc, media_env);
+        sources.retain(|css_text| !css_text.trim().is_empty());
+        let earlier = self.doc_parsed_sheets.get(&key).map_or(&[][..], |s| &s[..]);
+        let is_unchanged =
+            (sources.iter().map(String::as_str)).eq(earlier.iter().map(|sheet| &*sheet.source));
+        if is_unchanged
             && self.doc_rules.contains_key(&key)
             && let Some(entry) = self.doc_rules_cache.get_mut(&key)
+            && entry.1 == media_sig
         {
             entry.0 = epoch;
-            entry.1 = media_sig;
             return;
         }
 
         let (parsed_sheets, eval) = {
             let _hp =
                 crate::perf_profile::scope(crate::perf_profile::OpKind::EnsureDocRulesParseCss);
-            let mut css_bytes = 0u64;
-            let mut parsed_sheets = Vec::with_capacity(active_sources.len());
-            for css_text in &active_sources {
-                css_bytes += css_text.len() as u64;
-                parsed_sheets.push(get_or_parse_stylesheet(css_text));
-            }
+            // Most changes add a sheet or edit one. The others are at hand.
+            let parsed_sheets: Vec<_> = (sources.iter())
+                .map(|css_text| {
+                    let own = earlier.iter().find(|sheet| *sheet.source == **css_text);
+                    own.map_or_else(|| get_or_parse_stylesheet(css_text), Arc::clone)
+                })
+                .collect();
             crate::perf_profile::record_op_bytes(
                 crate::perf_profile::OpKind::EnsureDocRulesParseCss,
-                css_bytes,
+                sources.iter().map(|css_text| css_text.len() as u64).sum(),
             );
             let eval = evaluate_document_sheets(&parsed_sheets, media_env);
             (parsed_sheets, eval)
@@ -370,8 +365,6 @@ impl DomState {
 
         self.rules_version_seq = self.rules_version_seq.wrapping_add(1).max(1);
         let ver = self.rules_version_seq;
-        self.doc_rules_sources
-            .insert(key, (media_sig, active_sources));
         self.doc_parsed_sheets.insert(key, Arc::from(parsed_sheets));
         self.doc_at_properties.insert(key, eval.at_properties);
         self.doc_rules

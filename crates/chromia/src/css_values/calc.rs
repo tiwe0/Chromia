@@ -25,9 +25,14 @@ use crate::css_values::types::length::{
     AngleUnit, CalcExpr, CalcValue, LengthUnit, NumericConstant, RoundStrategy,
 };
 
+/// How many tokens a sum may have. Each operator makes the expression one level
+/// deeper, and each level takes stack when it is evaluated.
+const MAX_SUM_TOKENS: usize = 1000;
+
 #[derive(Debug)]
 pub enum CalcParseError {
     Empty,
+    TooLong,
     UnexpectedToken(String),
     UnknownFunction(String),
     WrongArity {
@@ -42,6 +47,7 @@ impl std::fmt::Display for CalcParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Empty => write!(f, "empty calc() arguments"),
+            Self::TooLong => write!(f, "too many operators"),
             Self::UnexpectedToken(s) => write!(f, "unexpected token: {s}"),
             Self::UnknownFunction(s) => write!(f, "unknown math function: {s}"),
             Self::WrongArity {
@@ -263,6 +269,9 @@ fn split_top_level_commas<'a>(tokens: &'a [ComponentValue<'a>]) -> Vec<&'a [Comp
 fn parse_sum<'a>(tokens: &[&'a ComponentValue<'a>]) -> Result<CalcExpr, CalcParseError> {
     if tokens.is_empty() {
         return Err(CalcParseError::Empty);
+    }
+    if tokens.len() > MAX_SUM_TOKENS {
+        return Err(CalcParseError::TooLong);
     }
     let mut pos = 0usize;
     let mut left = parse_product(tokens, &mut pos)?;
@@ -682,6 +691,22 @@ mod resolve_tests {
 
     fn ctx() -> CalcContext {
         CalcContext::default()
+    }
+
+    #[test]
+    fn expressions_without_end_take_no_stack() {
+        const MANY: usize = 100_000;
+        let expressions = [
+            format!("calc({}1px{})", "(".repeat(MANY), ")".repeat(MANY)),
+            format!("{}1px{}", "calc(".repeat(MANY), ")".repeat(MANY)),
+            format!("{}1px{}", "min(".repeat(MANY), ")".repeat(MANY)),
+            format!("calc({}1px)", "- ".repeat(MANY)),
+            format!("calc(1px{})", " + 1px".repeat(MANY)),
+            format!("calc(1px{})", " * 1".repeat(MANY)),
+        ];
+        for expression in expressions {
+            assert_eq!(resolve_computed_value(&expression, &ctx()), expression);
+        }
     }
 
     #[test]

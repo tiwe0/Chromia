@@ -51,7 +51,7 @@ pub use policy::{
     MAX_URL_PATTERN_LEN, MockPayload, MockResponseRule, NetworkPolicy, PolicyDecision, PolicyError,
     ResourceType, UrlPattern, infer_resource_type,
 };
-pub(crate) use session::Session;
+pub(crate) use session::{ENOUGH_SESSIONS, Session};
 pub use subresource_cache::{
     CachedSubresource, DEFAULT_IMMUTABLE_TTL_SECS, DEFAULT_SUBRESOURCE_CACHE_MAX_BYTES,
     MAX_CACHE_TTL_SECS, MAX_SUBRESOURCE_CACHE_ENTRIES, MAX_SUBRESOURCE_CACHE_ENTRY_BYTES,
