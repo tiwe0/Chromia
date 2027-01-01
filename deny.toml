@@ -87,16 +87,26 @@ allow = [
 # need to stay MPL. Each entry MUST cite its reason.
 exceptions = [
   # First-party workspace crates licensed under AGPL-3.0-or-later (root `LICENSE`).
-  { name = "chromia", allow = ["AGPL-3.0-or-later"] },
-  { name = "chromia_mcp", allow = ["AGPL-3.0-or-later"] },
-  { name = "chromia_manager", allow = ["AGPL-3.0-or-later"] },
+  { name = "chromia", allow = [
+    "AGPL-3.0-or-later",
+  ] },
+  { name = "chromia_mcp", allow = [
+    "AGPL-3.0-or-later",
+  ] },
+  { name = "chromia_manager", allow = [
+    "AGPL-3.0-or-later",
+  ] },
   # cooked-waker is pulled in by deno_core 0.415. We do not vendor
   # or modify it, just link against it. Removing requires forking the
   # V8 stack. Re-evaluate on every deno_core bump.
-  { name = "cooked-waker", allow = ["MPL-2.0"] },
+  { name = "cooked-waker", allow = [
+    "MPL-2.0",
+  ] },
   # adblock is the engine behind the optional `blocker` feature in the
   # `net` crate (off by default). Default builds do not pull it.
-  { name = "adblock", allow = ["MPL-2.0"] },
+  { name = "adblock", allow = [
+    "MPL-2.0",
+  ] },
 ]
 
 # Explicit clarifications for crates whose license metadata is non-SPDX or
