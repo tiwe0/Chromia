@@ -7,14 +7,15 @@
 //! Also hosts a process-global BlobRegistry so that `URL.createObjectURL(blob)`
 //! produces a blob: URL whose source text can be resolved when a worker is
 //! spawned from it (a common pattern: scripts build an inline worker from a
-//! blob: URL via `URL.createObjectURL`).
+//! blob: URL via `URL.createObjectURL`). What a page registers leaves it again
+//! together with the page.
 
 use super::worker_thread::{NewWorker, Scripts};
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::state::DomState;
 use deno_core::{OpState, op2};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -28,17 +29,36 @@ struct BlobEntry {
     content_type: String,
 }
 
+#[derive(Default)]
 struct BlobRegistry {
     blobs: HashMap<String, BlobEntry>,
 }
 
-fn blob_registry() -> &'static Mutex<BlobRegistry> {
+fn blob_registry() -> MutexGuard<'static, BlobRegistry> {
     static INST: OnceLock<Mutex<BlobRegistry>> = OnceLock::new();
-    INST.get_or_init(|| {
-        Mutex::new(BlobRegistry {
-            blobs: HashMap::new(),
-        })
-    })
+    INST.get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The `blob:` addresses that a page or worker has made and not revoked. They
+/// are only valid as long as it is there, most scripts never revoke them.
+#[derive(Default)]
+struct OwnBlobs(HashSet<String>);
+
+impl Drop for OwnBlobs {
+    fn drop(&mut self) {
+        let mut registry = blob_registry();
+        for url in &self.0 {
+            registry.blobs.remove(url);
+        }
+    }
+}
+
+/// Revoke the `blob:` addresses of a page that is over, for a runtime that goes
+/// on with another one.
+pub(crate) fn revoke_own_blobs(state: &mut OpState) {
+    state.try_take::<OwnBlobs>();
 }
 
 /// Register a blob's bytes + MIME type under a blob: URL. Called from
@@ -46,6 +66,7 @@ fn blob_registry() -> &'static Mutex<BlobRegistry> {
 /// field; may be empty string for unspecified blobs.
 #[op2(fast)]
 pub fn op_blob_register(
+    state: &mut OpState,
     #[string] url: String,
     #[buffer] data: &[u8],
     #[string] content_type: String,
@@ -59,8 +80,11 @@ pub fn op_blob_register(
         content_type = %content_type,
         "op_blob_register"
     );
-    let mut reg = blob_registry().lock().unwrap_or_else(|e| e.into_inner());
-    reg.blobs.insert(
+    if !state.has::<OwnBlobs>() {
+        state.put(OwnBlobs::default());
+    }
+    state.borrow_mut::<OwnBlobs>().0.insert(url.clone());
+    blob_registry().blobs.insert(
         url,
         BlobEntry {
             data: data.to_vec(),
@@ -75,8 +99,7 @@ pub fn op_blob_register(
 #[op2]
 #[string]
 pub fn op_blob_fetch_text(#[string] url: String) -> String {
-    let reg = blob_registry().lock().unwrap_or_else(|e| e.into_inner());
-    match reg.blobs.get(&url) {
+    match blob_registry().blobs.get(&url) {
         Some(entry) => String::from_utf8_lossy(&entry.data).to_string(),
         None => String::new(),
     }
@@ -98,8 +121,8 @@ pub struct JsBlobResponse {
 /// Look up raw bytes and MIME content-type for a registered `blob:` URL from
 /// native Rust code (used by `op_blob_fetch_bytes` and `op_fetch_resource_async`).
 pub fn get_blob_bytes(url: &str) -> Option<(Vec<u8>, String)> {
-    let reg = blob_registry().lock().unwrap_or_else(|e| e.into_inner());
-    reg.blobs
+    blob_registry()
+        .blobs
         .get(url)
         .map(|entry| (entry.data.clone(), entry.content_type.clone()))
 }
@@ -125,9 +148,11 @@ pub fn op_blob_fetch_bytes(#[string] url: String) -> JsBlobResponse {
 }
 
 #[op2(fast)]
-pub fn op_blob_revoke(#[string] url: String) {
-    let mut reg = blob_registry().lock().unwrap_or_else(|e| e.into_inner());
-    reg.blobs.remove(&url);
+pub fn op_blob_revoke(state: &mut OpState, #[string] url: String) {
+    if let Some(own) = state.try_borrow_mut::<OwnBlobs>() {
+        own.0.remove(&url);
+    }
+    blob_registry().blobs.remove(&url);
 }
 
 /// Synchronous HTTP(S) fetch for worker `importScripts(url)`. Classic

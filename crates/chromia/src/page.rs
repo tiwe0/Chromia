@@ -1430,6 +1430,7 @@ impl Page {
             let op_state = self.event_loop.runtime_mut().op_state();
             let mut state = op_state.borrow_mut();
             crate::js_runtime::extensions::worker_ext::drain_owned_workers(&mut state);
+            crate::js_runtime::extensions::worker_ext::revoke_own_blobs(&mut state);
             #[cfg(feature = "debug")]
             if let Some(dom_state) = state.try_borrow_mut::<crate::js_runtime::state::DomState>() {
                 dom_state.clear_debug_history();
