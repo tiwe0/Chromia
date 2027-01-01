@@ -1,0 +1,108 @@
+//! Scripts that never end cost neither the page nor a thread for ever.
+
+use std::time::{Duration, Instant};
+
+use chromia::Page;
+use chromia::host::{CreateInstanceRequest, EngineHandle, InstanceManager};
+use chromia::stealth::presets::chrome_160_macos;
+
+mod common;
+
+/// Scripts that call others which never end, or which call two more each.
+const ENDLESS: &[&str] = &[
+    "for (const i of [1, 2, 3]) addEventListener('x', () => { while (true); });
+     dispatchEvent(new Event('x'))",
+    "addEventListener('x', () => {
+         dispatchEvent(new Event('x'));
+         dispatchEvent(new Event('x'));
+     });
+     dispatchEvent(new Event('x'))",
+    "customElements.define('x-a', class extends HTMLElement {
+         connectedCallback() { while (true); }
+     });
+     document.body.innerHTML = '<x-a></x-a><x-a></x-a><x-a></x-a>'",
+    "customElements.define('x-a', class extends HTMLElement {
+         connectedCallback() {
+             this.append(document.createElement('x-a'));
+             this.append(document.createElement('x-a'));
+         }
+     });
+     document.body.innerHTML = '<x-a></x-a>'",
+    "customElements.define('x-a', class extends HTMLElement {
+         constructor() {
+             super();
+             this.cloneNode(true);
+             this.cloneNode(true);
+         }
+     });
+     document.createElement('x-a')",
+    "window.start = () => {
+         for (const i of [1, 2]) {
+             const script = document.createElement('script');
+             script.text = 'start()';
+             document.body.append(script);
+         }
+     };
+     start()",
+];
+
+#[tokio::test]
+async fn all_that_a_script_calls_ends_with_it() {
+    for script in ENDLESS {
+        let html = Page::from_html("<p>text</p>", Some(chrome_160_macos()));
+        let mut page = html.await.unwrap();
+        let started = Instant::now();
+        let limit = Duration::from_millis(500);
+        let result = page.evaluate_with_options(script, false, limit).await;
+        let took = started.elapsed();
+        let error = result.expect_err(script).to_string();
+        assert!(chromia::is_eval_timeout_error(&error), "{script}: {error}");
+        assert!(took < Duration::from_secs(3), "{script}: {took:?}");
+        assert_eq!(page.evaluate("1 + 1").unwrap(), "2", "{script}");
+    }
+}
+
+/// The page goes on with this after the script that starts it.
+const TIMER: &str = "setTimeout(() => { while (true); }, 0); 1";
+
+#[tokio::test]
+async fn an_endless_timer_is_stopped_after_a_while() {
+    let mut page = Page::from_html("", Some(chrome_160_macos())).await.unwrap();
+    assert_eq!(page.evaluate(TIMER).unwrap(), "1");
+    let started = Instant::now();
+    let _ = page
+        .event_loop()
+        .run_until_idle(Duration::from_millis(50))
+        .await;
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(15), "{took:?}");
+    assert_eq!(page.evaluate("1 + 1").unwrap(), "2");
+}
+
+#[tokio::test]
+async fn a_tab_with_an_endless_timer_can_be_closed() {
+    let hosts = InstanceManager::new(1);
+    let request = CreateInstanceRequest::default();
+    let info = hosts.create_instance(request).await.unwrap();
+    let id = info.instance_id.as_str();
+    let url = common::serve(|_| String::new());
+    hosts.navigate(id, &url, 1).await.unwrap();
+    let evaluate = hosts.evaluate(id, TIMER);
+    let _ = tokio::time::timeout(Duration::from_secs(1), evaluate).await;
+    let started = Instant::now();
+    hosts.destroy_instance(id, false).await.unwrap();
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+#[test]
+fn an_engine_with_an_endless_timer_can_be_dropped() {
+    let engine = EngineHandle::spawn();
+    let url = common::serve(|_| String::new());
+    engine.navigate(&url, chrome_160_macos(), 1).unwrap();
+    assert_eq!(engine.evaluate(TIMER).unwrap(), "1");
+    let started = Instant::now();
+    drop(engine);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}

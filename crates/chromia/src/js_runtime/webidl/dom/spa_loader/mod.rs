@@ -19,7 +19,7 @@ use super::html_elements;
 use super::wrapper::{try_node_id, wrap_node};
 use crate::dom::{Dom, NodeId, ScriptKind};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
+    delete_private, get_private, get_prop, set_private, to_rust_string, v8_str, was_ended,
 };
 use crate::js_runtime::webidl::store::WebIdlStore;
 use crate::js_runtime::{internal_state, script_cache};
@@ -182,7 +182,8 @@ pub(super) fn eval_classic_script(
         if hp_en {
             crate::perf_profile::record_dyn_script(label, code.len(), compile_us, run_us);
         }
-        if ran.is_none()
+        if !was_ended(tc)
+            && ran.is_none()
             && tc.has_caught()
             && let Some(exc) = tc.exception()
         {

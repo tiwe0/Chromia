@@ -11,7 +11,7 @@ use super::{
 use crate::dom::NodeId;
 use crate::dom::node::QualName;
 use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, set_private, throw_dom_exception, throw_type_error, v8_str,
+    get_private, get_prop, set_private, throw_dom_exception, throw_type_error, v8_str, was_ended,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{
     HTML_NS, attrs_of, collect_custom_elements, is_in_active_document, with_dom, with_dom_mut,
@@ -38,6 +38,7 @@ fn call_lifecycle_fn(
     };
     v8::tc_scope!(let tc, scope);
     let _ = cb.call(tc, el.into(), argv);
+    was_ended(tc);
 }
 
 fn observed_includes(
@@ -97,6 +98,7 @@ pub(super) fn upgrade_element_with_def(
     let constructed_ok = {
         v8::tc_scope!(let tc, scope);
         let res = ctor.new_instance(tc, &[]);
+        was_ended(tc);
         !tc.has_caught() && res.is_some_and(|r| r.strict_equals(el.into()))
     };
 

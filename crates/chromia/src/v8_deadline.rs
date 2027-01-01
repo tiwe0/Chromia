@@ -3,9 +3,14 @@
 //! One thread serves every isolate in the process and sleeps until the earliest
 //! deadline. Guarding a script therefore costs one map insert and one map
 //! remove, and stopping a watcher never waits for a thread to wake up.
+//!
+//! V8 ends one call from native code. What called it goes on, for example with
+//! the next listener of an event, and that may never end either. So after its
+//! deadline a page is ended again and again, until its watcher is stopped.
 
 use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use deno_core::v8::IsolateHandle;
@@ -13,9 +18,21 @@ use deno_core::v8::IsolateHandle;
 /// When a deadline expires, and a serial number that keeps keys unique.
 type Key = (Instant, u64);
 
-/// Deadlines that have neither fired nor been stopped, earliest first.
+/// How long scripts can go on after their deadline until they are ended again.
+const AGAIN: Duration = Duration::from_millis(10);
+
+struct Script {
+    isolate: IsolateHandle,
+    /// The thread that runs it.
+    thread: ThreadId,
+}
+
+/// Deadlines that have not been stopped.
 struct Armed {
-    isolates: BTreeMap<Key, IsolateHandle>,
+    /// Those to come, earliest first.
+    scripts: BTreeMap<Key, Script>,
+    /// Those that have passed.
+    expired: BTreeMap<Key, IsolateHandle>,
     next_serial: u64,
     /// The process that the thread runs in, 0 before the first deadline. One
     /// that was forked from it has a copy of everything here but the thread.
@@ -34,7 +51,8 @@ impl Watchdog {
     const fn of_process(process: u32) -> Self {
         Self {
             armed: Mutex::new(Armed {
-                isolates: BTreeMap::new(),
+                scripts: BTreeMap::new(),
+                expired: BTreeMap::new(),
                 next_serial: 0,
                 process,
             }),
@@ -53,7 +71,8 @@ impl Watchdog {
         let process = std::process::id();
         if armed.process != process {
             // The isolates of the other process run there.
-            armed.isolates.clear();
+            armed.scripts.clear();
+            armed.expired.clear();
             let thread = std::thread::Builder::new().name("v8-deadline".to_string());
             if let Err(error) = thread.spawn(|| self.run()) {
                 drop(armed);
@@ -65,8 +84,9 @@ impl Watchdog {
 
         let key = (expiry, armed.next_serial);
         armed.next_serial += 1;
-        armed.isolates.insert(key, isolate);
-        if armed.isolates.keys().next() == Some(&key) {
+        let thread = std::thread::current().id();
+        armed.scripts.insert(key, Script { isolate, thread });
+        if armed.scripts.keys().next() == Some(&key) {
             self.earlier.notify_one();
         }
         Some(key)
@@ -74,7 +94,22 @@ impl Watchdog {
 
     /// Disarm `key`. Returns `true` if it had already fired.
     fn disarm(&self, key: Key) -> bool {
-        self.lock().isolates.remove(&key).is_none()
+        let mut armed = self.lock();
+        armed.scripts.remove(&key).is_none() && armed.expired.remove(&key).is_some()
+    }
+
+    /// Let all deadlines of `thread` pass now.
+    fn expire(&self, thread: ThreadId) {
+        let mut armed = self.lock();
+        let passed = armed
+            .scripts
+            .extract_if(.., |_, script| script.thread == thread);
+        let passed: Vec<_> = passed.map(|(key, script)| (key, script.isolate)).collect();
+        for (_, isolate) in &passed {
+            isolate.terminate_execution();
+        }
+        armed.expired.extend(passed);
+        self.earlier.notify_one();
     }
 
     /// The thread. It must not run code of others, such as a subscriber of log
@@ -83,16 +118,21 @@ impl Watchdog {
         let mut armed = self.lock();
         loop {
             let now = Instant::now();
-            // Terminate under the lock: once `disarm` has returned, a watcher
-            // that had not fired cannot fire any more.
-            while let Some(first) = armed.isolates.first_entry()
+            while let Some(first) = armed.scripts.first_entry()
                 && first.key().0 <= now
             {
-                first.remove().terminate_execution();
+                let (key, script) = first.remove_entry();
+                armed.expired.insert(key, script.isolate);
+            }
+            // Terminate under the lock: once `disarm` has returned, a watcher
+            // cannot fire any more.
+            for isolate in armed.expired.values() {
+                isolate.terminate_execution();
             }
 
-            let next = armed.isolates.keys().next().map(|&(expiry, _)| expiry);
-            armed = match next {
+            let next = armed.scripts.keys().next().map(|&(expiry, _)| expiry);
+            let again = (!armed.expired.is_empty()).then(|| now + AGAIN);
+            armed = match next.into_iter().chain(again).min() {
                 Some(expiry) => {
                     self.earlier
                         .wait_timeout(armed, expiry.saturating_duration_since(now))
@@ -106,6 +146,11 @@ impl Watchdog {
             };
         }
     }
+}
+
+/// End the scripts that `thread` runs now, as if their deadlines had passed.
+pub(crate) fn end_scripts_of(thread: ThreadId) {
+    WATCHDOG.expire(thread);
 }
 
 /// RAII guard that fires `terminate_execution` on a V8 isolate after a
@@ -143,7 +188,7 @@ impl V8DeadlineWatcher {
     /// (for non-blocking mid-loop checks while the watcher is still running).
     pub(crate) fn was_fired(&self) -> bool {
         self.key
-            .is_some_and(|key| !WATCHDOG.lock().isolates.contains_key(&key))
+            .is_some_and(|key| !WATCHDOG.lock().scripts.contains_key(&key))
     }
 
     /// Stop the watcher and report whether it had fired. Once this returns, it
@@ -255,6 +300,44 @@ mod tests {
 
             isolate.cancel_terminate_execution();
             assert!(runtime.execute_script("", "1 + 1").is_ok());
+        });
+    }
+
+    #[test]
+    fn ends_every_script_until_it_is_stopped() {
+        with_runtime(|runtime, isolate| {
+            let watcher = V8DeadlineWatcher::new(isolate.clone(), SOON);
+            let started = Instant::now();
+            for _ in 0..5 {
+                assert!(runtime.execute_script("", "for (;;) {}").is_err());
+                isolate.cancel_terminate_execution(); // as V8 does at times
+            }
+            assert!(started.elapsed() < FAR / 2);
+            assert!(watcher.stop_and_was_fired());
+
+            isolate.cancel_terminate_execution();
+            let script = "const end = Date.now() + 50; while (Date.now() < end) {}";
+            assert!(runtime.execute_script("", script).is_ok());
+        });
+    }
+
+    #[test]
+    fn scripts_of_a_thread_can_be_ended() {
+        with_runtime(|runtime, isolate| {
+            let watcher = V8DeadlineWatcher::new(isolate, FAR);
+            let thread = std::thread::current().id();
+            let started = Instant::now();
+            let other = std::thread::spawn(move || {
+                end_scripts_of(std::thread::current().id());
+                std::thread::sleep(SOON);
+                end_scripts_of(thread);
+                started.elapsed()
+            });
+            assert!(runtime.execute_script("", "for (;;) {}").is_err());
+            let took = started.elapsed();
+            assert!(took < FAR / 2);
+            assert!(took >= SOON && other.join().is_ok_and(|ended| ended >= SOON));
+            assert!(watcher.stop_and_was_fired());
         });
     }
 

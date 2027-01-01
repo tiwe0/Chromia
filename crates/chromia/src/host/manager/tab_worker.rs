@@ -316,9 +316,7 @@ pub(super) fn tab_thread_loop(
                         sync_http_cookies(page, &client).await;
                         pump_cross_tab_events(page, &meta, &binding).await;
                         if !await_promise && timeout.is_none() {
-                            let out = page
-                                .evaluate(&js)
-                                .map_err(|e| HostError::Engine(e.to_string()));
+                            let out = page.evaluate(&js).map_err(HostError::of_evaluate);
                             if out.is_ok() && !shutdown.is_signaled() && !inbox.is_closed() {
                                 flush_post_command(page, &meta, &binding).await;
                             }
@@ -338,14 +336,9 @@ pub(super) fn tab_thread_loop(
                                     biased;
                                     _ = shutdown.wait() => EvalSelect::Shutdown,
                                     _ = reply.closed() => EvalSelect::CallerClosed,
-                                    res = &mut eval_fut => EvalSelect::Done(res.map_err(|e| {
-                                        let msg = e.to_string();
-                                        if crate::is_eval_timeout_error(&msg) {
-                                            HostError::EvaluateTimeout(msg)
-                                        } else {
-                                            HostError::Engine(msg)
-                                        }
-                                    })),
+                                    res = &mut eval_fut => {
+                                        EvalSelect::Done(res.map_err(HostError::of_evaluate))
+                                    }
                                 }
                             };
                             match outcome {

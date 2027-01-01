@@ -38,6 +38,21 @@ pub fn throw_dom_exception(scope: &mut v8::PinScope, msg: &str, name: &str) {
     }
 }
 
+/// Whether the function that was called under `scope` has been ended because it
+/// ran for too long.
+///
+/// V8 ends only the innermost script, and the one that called us would go on. It
+/// is ended here too, and with it all that would still be called in between.
+pub(crate) fn was_ended(
+    scope: &v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>,
+) -> bool {
+    let ended = scope.has_terminated();
+    if ended {
+        scope.terminate_execution();
+    }
+    ended
+}
+
 /// Guard for WebIDL constructors: verifies `args.is_construct_call()` and
 /// throws Chrome's standard `TypeError` if invoked without `new`.
 pub fn require_construct_call(

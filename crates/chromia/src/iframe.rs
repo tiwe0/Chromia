@@ -10,8 +10,8 @@ use crate::js_runtime::BrowserJsRuntime;
 use crate::js_runtime::runtime::BrowserRuntimeOptions;
 use crate::js_runtime::webidl::builder::delete_private;
 use crate::page_eval::{
-    InitialEvalJsonOutcome, PollPromiseJsonOutcome, poll_stashed_promise_json,
-    resolve_eval_timeout, run_initial_eval_json,
+    DEFAULT_EVAL_TIMEOUT, InitialEvalJsonOutcome, PollPromiseJsonOutcome,
+    poll_stashed_promise_json, run_initial_eval_json,
 };
 use crate::page_frames::DocUrlGuard;
 use crate::page_frames_eval::PENDING_FRAME_EVAL_PROMISE_KEY;
@@ -301,7 +301,7 @@ impl ChildIframe {
         await_promise: bool,
         timeout: Option<Duration>,
     ) -> Result<serde_json::Value, String> {
-        let effective_timeout = resolve_eval_timeout(await_promise, timeout);
+        let effective_timeout = timeout.unwrap_or(DEFAULT_EVAL_TIMEOUT);
         let url_guard = DocUrlGuard::push(&self.url);
 
         let t0 = Instant::now();

@@ -15,7 +15,8 @@ use crate::host::manager::tab_handle::{
     ShutdownChannel, TabHandle, TabMetaSnapshot, validate_spa_wait_options,
 };
 use crate::host::manager::tab_worker::tab_thread_loop;
-use crate::host::manager::types::{CreateTabRequest, InstanceInfo, TabInfo, V8_THREAD_STACK_SIZE};
+use crate::host::manager::types::{CreateTabRequest, InstanceInfo, TabInfo};
+use crate::host::thread::PageThread;
 use crate::host::{HostError, PageSnapshot};
 use crate::net::HttpClient;
 use crate::net::geo_probe::GeoInfo;
@@ -129,21 +130,18 @@ impl InstanceInner {
         let thread_meta = Arc::clone(&meta);
         let thread_shutdown = Arc::clone(&shutdown);
 
-        let thread = std::thread::Builder::new()
-            .name(thread_name)
-            .stack_size(V8_THREAD_STACK_SIZE)
-            .spawn(move || {
-                tab_thread_loop(
-                    profile,
-                    client,
-                    binding,
-                    thread_inbox,
-                    thread_meta,
-                    thread_shutdown,
-                    rx,
-                );
-            })
-            .map_err(|e| HostError::Engine(format!("failed to spawn tab thread: {e}")))?;
+        let thread = PageThread::spawn(thread_name, move || {
+            tab_thread_loop(
+                profile,
+                client,
+                binding,
+                thread_inbox,
+                thread_meta,
+                thread_shutdown,
+                rx,
+            );
+        })
+        .map_err(|e| HostError::Engine(format!("failed to spawn tab thread: {e}")))?;
 
         Ok(Arc::new(TabHandle {
             tab_id,

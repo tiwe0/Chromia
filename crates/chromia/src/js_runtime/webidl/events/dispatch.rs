@@ -12,7 +12,7 @@ use super::target::{
 };
 use super::{EventState, PRIV_EV_CURRENT_TARGET, PRIV_EV_PATH, PRIV_EV_TARGET};
 use crate::js_runtime::webidl::builder::{
-    delete_private, get_prop, set_private, throw_dom_exception, throw_type_error,
+    delete_private, get_prop, set_private, throw_dom_exception, throw_type_error, was_ended,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -47,6 +47,9 @@ fn fire_listeners_on(
             let res = handler_fn.call(tc, target.into(), &[event_obj.into()]);
             if let Some(t) = t0 {
                 *js_listener_us += t.elapsed().as_micros() as u64;
+            }
+            if was_ended(tc) {
+                return;
             }
             if tc.has_caught() {
                 if let Some(exc) = tc.exception() {
@@ -85,6 +88,9 @@ fn fire_listeners_on(
             if let Some(t) = t0 {
                 *js_listener_us += t.elapsed().as_micros() as u64;
             }
+            if was_ended(tc) {
+                return;
+            }
             if tc.has_caught()
                 && let Some(exc) = tc.exception()
             {
@@ -98,6 +104,9 @@ fn fire_listeners_on(
             let _ = he_fn.call(tc, cb_obj.into(), &[event_obj.into()]);
             if let Some(t) = t0 {
                 *js_listener_us += t.elapsed().as_micros() as u64;
+            }
+            if was_ended(tc) {
+                return;
             }
             if tc.has_caught()
                 && let Some(exc) = tc.exception()

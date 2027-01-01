@@ -77,12 +77,13 @@ Tokio 运行时
 
 ## 抢占守卫与事件循环分析
 
-### `V8DeadlineWatcher` 与 `V8ActionGuard`（`page_spa.rs`）
+### `V8DeadlineWatcher` 与 `V8ActionGuard`（`v8_deadline.rs`）
 
-- **`V8DeadlineWatcher`**：启动轻量守卫线程以 `<= 20 ms` 粒度轮询取消标记；若超时前未被释放，即调用 `v8::IsolateHandle::terminate_execution()`。`stop_and_was_fired()` 会先 join 线程再读取 `fired`，彻底消除检查竞态。
+- **`V8DeadlineWatcher`**：整个进程共用一个守卫线程，它休眠到最早的截止时间，因此守卫一段脚本只需一次映射插入和一次移除。截止时间过后，每 10 ms 调用一次 `v8::IsolateHandle::terminate_execution()`，直到守卫被停止：V8 每次只结束一个调用，而下一个监听器或定时器同样可能永不结束。`stop_and_was_fired()` 返回之后，守卫不会再触发。
+- **每段脚本都有时限**：`evaluate` 及其所有变体默认 30 s（调用方可另行指定）；`run_until_idle` 时间用完后仍在运行的脚本最多再跑 10 s。关闭标签页或引擎会结束其中残留的脚本，因此页面里的死循环不会一直占住线程。
 - **`V8ActionGuard`**：面向离散交互（`click`、`type_text`、`scroll`、`hover`、`press`、`select_option`、`set_input_files`）与 iframe 操作的作用域 RAII 守卫，无论正常完成还是异步 Future 被取消/丢弃，都会停止守卫并调用 `cancel_terminate_execution()`，不会污染 `InternalPageState.js_terminated`。
 
-### 性能分析（`event_loop/mod.rs`）
+### 性能分析（`event_loop/profile.rs`）
 
 设置 `CHROMIA_EVENT_LOOP_PROFILE=1`（可选搭配 `CHROMIA_EVENT_LOOP_PROFILE_LABEL`）即可按 tick 采集微秒级耗时与 `deno_core` `RuntimeActivity` 计数（异步 op、定时器、间歇定时器、未关闭资源）并在退出时输出直方图摘要。未启用时通过 `OnceLock` 缓存，零额外开销。
 

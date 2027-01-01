@@ -1,30 +1,15 @@
 //! A page that waits for its next command gives back memory.
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::time::Duration;
 
 use chromia::host::{CreateInstanceRequest, CreateTabRequest, EngineHandle, InstanceManager};
 use chromia::stealth::presets::chrome_160_macos;
 
+mod common;
+
 /// The address of a page with a title.
 fn serve() -> String {
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/", server.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in server.incoming() {
-            let mut stream = stream.unwrap();
-            let _ = stream.read(&mut [0; 4096]);
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close";
-            let body = "<title>page</title>";
-            let _ = write!(
-                stream,
-                "{head}\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            );
-        }
-    });
-    url
+    common::serve(|_| "<title>page</title>".into())
 }
 
 /// Leaves garbage behind, and a way to see whether it is still there.

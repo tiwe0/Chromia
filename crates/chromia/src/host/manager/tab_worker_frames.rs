@@ -7,7 +7,6 @@
 //! error, timeout, or caller cancellation.
 
 use std::future::Future;
-use std::time::Duration;
 
 use tokio::sync::oneshot;
 
@@ -123,11 +122,7 @@ pub(super) async fn handle_frame_cmd(
                 return false;
             };
             let was_term = prepare_frame_op(page, ctx).await;
-            let eval_timeout = timeout.unwrap_or(if await_promise {
-                crate::DEFAULT_EVAL_TIMEOUT
-            } else {
-                Duration::ZERO
-            });
+            let eval_timeout = timeout.unwrap_or(crate::DEFAULT_EVAL_TIMEOUT);
             let outcome = race_frame_op(
                 page.frame_evaluate(&target, &js, await_promise, eval_timeout),
                 ctx.shutdown,

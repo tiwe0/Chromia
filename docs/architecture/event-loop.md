@@ -77,12 +77,13 @@ Modern SPAs (Next.js, Webpack, Vite, TikTok, X) dynamically append `<script src=
 
 ## Preemption Guards & Event-Loop Profiling
 
-### `V8DeadlineWatcher` & `V8ActionGuard` (`page_spa.rs`)
+### `V8DeadlineWatcher` & `V8ActionGuard` (`v8_deadline.rs`)
 
-- **`V8DeadlineWatcher`**: Spawns a lightweight watcher thread polling cancellation at `<= 20 ms` granularity; if the deadline expires before drop, it invokes `v8::IsolateHandle::terminate_execution()`. Calling `stop_and_was_fired()` joins the watcher before inspecting `fired`, eliminating check-before-drop races.
+- **`V8DeadlineWatcher`**: One thread serves all isolates of the process and sleeps until the earliest deadline, so guarding a script costs one map insert and one remove. Once a deadline has passed, it invokes `v8::IsolateHandle::terminate_execution()` every 10 ms until the watcher is stopped: V8 ends one call only, and the next listener or timer might never end either. After `stop_and_was_fired()` has returned, the watcher cannot fire any more.
+- **Every script has a limit**: 30 s for `evaluate` and all its variants unless the caller sets another one, and 10 s for what still runs when the time of `run_until_idle` is over. Closing a tab or an engine ends the scripts that are left, so an endless loop in a page never keeps a thread.
 - **`V8ActionGuard`**: Scoped RAII wrapper used by discrete interactions (`click`, `type_text`, `scroll`, `hover`, `press`, `select_option`, `set_input_files`) and iframe operations. It always stops the watcher and calls `cancel_terminate_execution()` on both normal return and async future cancellation/drop without poisoning `InternalPageState.js_terminated`.
 
-### Profiling (`event_loop/mod.rs`)
+### Profiling (`event_loop/profile.rs`)
 
 Set `CHROMIA_EVENT_LOOP_PROFILE=1` (and optionally `CHROMIA_EVENT_LOOP_PROFILE_LABEL`) to record per-tick wall-clock microseconds and `deno_core` `RuntimeActivity` counts (pending async ops, timers, intervals, open resources) and print a summary histogram at exit. Zero overhead when unset (cached via `OnceLock`).
 

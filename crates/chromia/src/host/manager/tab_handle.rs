@@ -3,13 +3,13 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::host::manager::tab_worker_locator::TabLocatorCmd;
 use crate::host::manager::types::TabInfo;
+use crate::host::thread::PageThread;
 use crate::host::{HostError, PageSnapshot};
 #[cfg(feature = "debug")]
 use crate::page_diagnostics::DiagnosticsSnapshot;
@@ -223,7 +223,7 @@ pub struct TabHandle {
     pub(super) inbox: Arc<TabInbox>,
     pub(super) tx: mpsc::UnboundedSender<TabCmd>,
     pub(super) shutdown: Arc<ShutdownChannel>,
-    pub(super) thread: Mutex<Option<JoinHandle<()>>>,
+    pub(super) thread: Mutex<Option<PageThread>>,
 }
 
 impl std::fmt::Debug for TabHandle {
@@ -345,9 +345,8 @@ impl TabHandle {
     /// Evaluate JavaScript against this tab's live page with optional Promise
     /// awaiting and optional wall-clock `timeout`.
     ///
-    /// When `await_promise` is `true` and `timeout` is `None`, defaults to
-    /// [`crate::DEFAULT_EVAL_TIMEOUT`] (30 s). Rejects `Some(Duration::ZERO)`
-    /// with [`HostError::InvalidConfig`].
+    /// Without a `timeout`, the limit is [`crate::DEFAULT_EVAL_TIMEOUT`] (30 s).
+    /// Rejects `Some(Duration::ZERO)` with [`HostError::InvalidConfig`].
     pub async fn evaluate_with_options(
         &self,
         js: &str,
@@ -719,14 +718,9 @@ impl TabHandle {
     /// thread asynchronously without blocking a Tokio worker thread.
     pub(super) async fn shutdown_and_join(&self) {
         self.signal_shutdown();
-        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(handle) = handle
-            && handle.thread().id() != std::thread::current().id()
-        {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = handle.join();
-            })
-            .await;
+        let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(thread) = thread {
+            let _ = tokio::task::spawn_blocking(move || thread.join()).await;
         }
     }
 }
@@ -734,11 +728,9 @@ impl TabHandle {
 impl Drop for TabHandle {
     fn drop(&mut self) {
         self.signal_shutdown();
-        let handle = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(handle) = handle
-            && handle.thread().id() != std::thread::current().id()
-        {
-            let _ = handle.join();
+        let thread = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(thread) = thread {
+            thread.join();
         }
     }
 }

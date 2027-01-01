@@ -12,8 +12,8 @@ use crate::page_persistence::V8DeadlineWatcher;
 use deno_core::v8;
 use std::time::{Duration, Instant};
 
-/// Default wall-clock timeout for Promise-awaiting JavaScript evaluation
-/// (used by CDP `Runtime.evaluate` with `awaitPromise: true` and host callers).
+/// How long a script that is evaluated may take, with the promise that is waited
+/// for, when the caller sets no limit.
 pub const DEFAULT_EVAL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Brief grace margin added to the async Promise poll loop's
@@ -33,17 +33,6 @@ const PENDING_EVAL_PROMISE_KEY: &str = "chromia::eval_pending_promise";
 /// while executing JS or awaiting a Promise.
 pub fn is_eval_timeout_error(err: &str) -> bool {
     err.contains("evaluate timed out")
-}
-
-/// Resolve an optional evaluation timeout: explicit durations are preserved,
-/// Promise-awaiting calls default to [`DEFAULT_EVAL_TIMEOUT`], and sync calls
-/// without an explicit timeout use `Duration::ZERO` (no deadline watcher).
-pub(crate) fn resolve_eval_timeout(await_promise: bool, timeout: Option<Duration>) -> Duration {
-    match timeout {
-        Some(d) => d,
-        None if await_promise => DEFAULT_EVAL_TIMEOUT,
-        None => Duration::ZERO,
-    }
 }
 
 pub(crate) enum JsonConvertOutcome {
@@ -381,11 +370,11 @@ impl Page {
         self.event_loop.runtime_mut().cancel_terminate_execution();
 
         match initial {
-            InitialEvalOutcome::Settled(res) => {
+            InitialEvalOutcome::Settled(res) if !sync_fired => {
                 return res.map_err(deno_core::error::AnyError::msg);
             }
-            InitialEvalOutcome::Terminated => {
-                let _ = sync_fired;
+            // A script can return although one that it called was ended.
+            InitialEvalOutcome::Settled(_) | InitialEvalOutcome::Terminated => {
                 return Err(deno_core::error::AnyError::msg(self.why_stopped(format!(
                     "evaluate timed out after {}ms",
                     timeout.as_millis()
@@ -518,7 +507,7 @@ impl Page {
         if let Some(reason) = self.memory_error() {
             return Err(reason.to_string());
         }
-        let effective_timeout = resolve_eval_timeout(await_promise, timeout);
+        let effective_timeout = timeout.unwrap_or(DEFAULT_EVAL_TIMEOUT);
         crate::js_runtime::module_loader::set_document_url(&self.url);
         self.event_loop.runtime_mut().drain_cross_tab_events();
 

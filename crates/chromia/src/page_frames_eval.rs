@@ -16,8 +16,8 @@ use crate::js_runtime::webidl::builder::{
 use crate::js_runtime::webidl::dom::iframe_realm::frame_bridge;
 use crate::page::Page;
 use crate::page_eval::{
-    InitialEvalJsonOutcome, PollPromiseJsonOutcome, is_eval_timeout_error,
-    poll_stashed_promise_json, resolve_eval_timeout, run_initial_eval_json,
+    DEFAULT_EVAL_TIMEOUT, InitialEvalJsonOutcome, PollPromiseJsonOutcome, is_eval_timeout_error,
+    poll_stashed_promise_json, run_initial_eval_json,
 };
 use crate::page_frames::{DocUrlGuard, FrameError, FrameTarget, ResolvedFrame};
 use crate::page_spa::V8ActionGuard;
@@ -333,7 +333,7 @@ impl Page {
                 });
         }
 
-        let effective_timeout = resolve_eval_timeout(await_promise, timeout);
+        let effective_timeout = timeout.unwrap_or(DEFAULT_EVAL_TIMEOUT);
         let url_guard = DocUrlGuard::push(resolved.url());
         let t0 = Instant::now();
         let sync_guard = (!effective_timeout.is_zero())

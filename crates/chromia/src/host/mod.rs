@@ -20,7 +20,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +30,9 @@ mod frames;
 mod idle;
 mod locator;
 pub mod manager;
+mod thread;
+
+use thread::PageThread;
 
 pub use crate::net::{
     ApiHeaderMode, ApiRequestError, ApiRequestOptions, ApiResponse, BandwidthMeter,
@@ -148,6 +150,18 @@ pub enum HostError {
     Locator(#[from] LocatorError),
     #[error("{0}")]
     Extract(#[from] ExtractError),
+}
+
+impl HostError {
+    /// For the message of a script that could not be evaluated.
+    fn of_evaluate(message: impl ToString) -> Self {
+        let message = message.to_string();
+        if crate::is_eval_timeout_error(&message) {
+            Self::EvaluateTimeout(message)
+        } else {
+            Self::Engine(message)
+        }
+    }
 }
 
 impl From<InteractError> for HostError {
@@ -328,17 +342,14 @@ pub struct EngineHandle {
     // can sit behind an `Arc` shared by the Python `Browser`/`Page` objects and
     // be borrowed across `Python::allow_threads`.
     tx: Mutex<Sender<Cmd>>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<PageThread>,
 }
 
 impl EngineHandle {
     /// Spawn the dedicated engine thread and return a handle to it.
     pub fn spawn() -> Self {
         let (tx, rx) = channel::<Cmd>();
-        let thread = std::thread::Builder::new()
-            .name("chromia-engine".into())
-            .stack_size(V8_THREAD_STACK_SIZE)
-            .spawn(move || engine_loop(rx))
+        let thread = PageThread::spawn("chromia-engine".into(), move || engine_loop(rx))
             .expect("failed to spawn chromia engine thread");
         EngineHandle {
             tx: Mutex::new(tx),
@@ -549,8 +560,8 @@ impl Drop for EngineHandle {
         if let Ok(tx) = self.tx.lock() {
             let _ = tx.send(Cmd::Shutdown);
         }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        if let Some(thread) = self.thread.take() {
+            thread.join();
         }
     }
 }
@@ -654,21 +665,14 @@ fn engine_loop(rx: Receiver<Cmd>) {
                         reply,
                     } => {
                         let res = match current.as_mut() {
-                            Some(p) if !await_promise && timeout.is_none() => p
-                                .evaluate(&js)
-                                .map_err(|e| HostError::Engine(e.to_string())),
+                            Some(p) if !await_promise && timeout.is_none() => {
+                                p.evaluate(&js).map_err(HostError::of_evaluate)
+                            }
                             Some(p) => {
                                 let eval_timeout = timeout.unwrap_or(crate::DEFAULT_EVAL_TIMEOUT);
                                 p.evaluate_with_options(&js, await_promise, eval_timeout)
                                     .await
-                                    .map_err(|e| {
-                                        let msg = e.to_string();
-                                        if crate::is_eval_timeout_error(&msg) {
-                                            HostError::EvaluateTimeout(msg)
-                                        } else {
-                                            HostError::Engine(msg)
-                                        }
-                                    })
+                                    .map_err(HostError::of_evaluate)
                             }
                             None => Err(HostError::NoPage),
                         };
@@ -681,19 +685,10 @@ fn engine_loop(rx: Receiver<Cmd>) {
                         reply,
                     } => {
                         let res = match current.as_mut() {
-                            Some(p) if !await_promise && timeout.is_none() => {
-                                p.evaluate_json(&js).map_err(HostError::Engine)
-                            }
                             Some(p) => p
                                 .evaluate_json_with_options(&js, await_promise, timeout)
                                 .await
-                                .map_err(|msg| {
-                                    if crate::is_eval_timeout_error(&msg) {
-                                        HostError::EvaluateTimeout(msg)
-                                    } else {
-                                        HostError::Engine(msg)
-                                    }
-                                }),
+                                .map_err(HostError::of_evaluate),
                             None => Err(HostError::NoPage),
                         };
                         let _ = reply.send(res);

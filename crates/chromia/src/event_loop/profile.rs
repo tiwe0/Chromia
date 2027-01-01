@@ -1,0 +1,242 @@
+//! Profiler of the event loop (env-gated, near-zero overhead when disabled).
+//!
+//! Enable with `CHROMIA_EVENT_LOOP_PROFILE=1`. When active, every
+//! `run_until_idle` invocation captures per-tick wall-clock plus the
+//! deno_core RuntimeActivity snapshot (pending async ops, timers, intervals,
+//! resources) and dumps a histogram + per-tick CSV to stderr at exit.
+//!
+//! Used to root-cause SPA hydration timeouts where the page body remains
+//! near-empty after the nav budget elapses.
+
+use std::time::Duration;
+
+use super::IdleReason;
+use crate::js_runtime::BrowserJsRuntime;
+
+#[derive(Clone, Copy, Default, Debug)]
+pub(super) struct TickRow {
+    pub(super) tick: u32,
+    pub(super) wall_us: u64, // tick wall-clock duration (microseconds)
+    pub(super) pending_async_ops: u32, // in-flight ops (op_fetch, op_sleep, ...)
+    pub(super) pending_timers: u32, // setTimeout entries
+    pub(super) pending_intervals: u32, // setInterval entries
+    pub(super) pending_resources: u32, // open ResourceTable handles
+    pub(super) timed_out: bool, // tick hit its 100ms slice ceiling without idling
+}
+
+#[inline(always)]
+pub(super) fn profile_enabled() -> bool {
+    // Cached after first call — env var lookups are syscalls on every tick
+    // when nested in run_until_idle, which would itself perturb the timing
+    // we're measuring. Read once per process.
+    use std::sync::OnceLock;
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        matches!(
+            std::env::var("CHROMIA_EVENT_LOOP_PROFILE").as_deref(),
+            Ok("1") | Ok("true") | Ok("yes")
+        )
+    })
+}
+
+/// Per-op-name aggregate so the profile dump can name the dominant op.
+/// Stored in a thread-local because dump_profile takes only `rows` and we
+/// don't want to bloat TickRow with a HashMap. Reset at start of each
+/// `run_until_idle` invocation.
+pub(super) type OpNameMap = std::collections::HashMap<&'static str, u64>;
+
+thread_local! {
+    pub(super) static OP_NAME_TOTALS: std::cell::RefCell<OpNameMap> =
+        std::cell::RefCell::new(OpNameMap::new());
+}
+
+/// Capture the current pending-task counts from the underlying deno_core
+/// runtime. Cheap-ish: walks 3-4 small Vecs and clones the activity
+/// snapshot. Only called when profiling is enabled.
+pub(super) fn capture_pending(runtime: &mut BrowserJsRuntime) -> (u32, u32, u32, u32) {
+    use deno_core::stats::{RuntimeActivity, RuntimeActivityStatsFilter};
+    let factory = runtime.inner().runtime_activity_stats_factory();
+    let stats = factory.capture(&RuntimeActivityStatsFilter::all());
+    let snap = stats.dump();
+    let mut ops = 0u32;
+    let mut timers = 0u32;
+    let mut intervals = 0u32;
+    let mut resources = 0u32;
+    OP_NAME_TOTALS.with(|m| {
+        let mut m = m.borrow_mut();
+        for a in snap.active.iter() {
+            match a {
+                RuntimeActivity::AsyncOp(_, _, name) => {
+                    ops += 1;
+                    *m.entry(*name).or_insert(0) += 1;
+                }
+                RuntimeActivity::Timer(..) => timers += 1,
+                RuntimeActivity::Interval(..) => intervals += 1,
+                RuntimeActivity::Resource(..) => resources += 1,
+            }
+        }
+    });
+    (ops, timers, intervals, resources)
+}
+
+/// Pretty-print a sequence of `TickRow`s to stderr as a profile dump.
+/// Sections: header, top-N slowest ticks, growth check (quadratic
+/// detector), and CSV tail for offline analysis.
+pub(super) fn dump_profile(label: &str, rows: &[TickRow], total: Duration, reason: IdleReason) {
+    use std::io::Write;
+    let stderr = std::io::stderr();
+    let mut w = stderr.lock();
+
+    let _ = writeln!(w, "\n========== CHROMIA EVENT-LOOP PROFILE ==========");
+    let _ = writeln!(w, "label              : {}", label);
+    let _ = writeln!(w, "reason             : {:?}", reason);
+    let _ = writeln!(w, "total wall (ms)    : {}", total.as_millis());
+    let _ = writeln!(w, "ticks              : {}", rows.len());
+    if rows.is_empty() {
+        let _ = writeln!(w, "(no ticks recorded — instantaneous idle)");
+        let _ = writeln!(w, "================================================\n");
+        return;
+    }
+
+    let total_us: u64 = rows.iter().map(|r| r.wall_us).sum();
+    let timed_out: usize = rows.iter().filter(|r| r.timed_out).count();
+    let max_tick = rows.iter().max_by_key(|r| r.wall_us).copied().unwrap();
+    let avg_us = total_us / rows.len() as u64;
+
+    let _ = writeln!(w, "total tick us      : {}", total_us);
+    let _ = writeln!(w, "avg tick us        : {}", avg_us);
+    let _ = writeln!(w, "ticks-timed-out    : {}", timed_out);
+    let _ = writeln!(
+        w,
+        "max tick           : #{} {}us pending(ops={}, timers={}, intervals={}, res={})",
+        max_tick.tick,
+        max_tick.wall_us,
+        max_tick.pending_async_ops,
+        max_tick.pending_timers,
+        max_tick.pending_intervals,
+        max_tick.pending_resources,
+    );
+
+    // Top-10 slowest ticks
+    let mut sorted = rows.to_vec();
+    sorted.sort_unstable_by_key(|r| std::cmp::Reverse(r.wall_us));
+    let _ = writeln!(w, "\n--- top-10 slowest ticks ---");
+    let _ = writeln!(
+        w,
+        "  tick   wall_us  ops  timers  intervals  res  timed_out"
+    );
+    for r in sorted.iter().take(10) {
+        let _ = writeln!(
+            w,
+            "  {:5}  {:>7}  {:>3}  {:>6}  {:>9}  {:>3}  {}",
+            r.tick,
+            r.wall_us,
+            r.pending_async_ops,
+            r.pending_timers,
+            r.pending_intervals,
+            r.pending_resources,
+            r.timed_out,
+        );
+    }
+
+    // Pending-task histogram across all ticks
+    let max_ops = rows.iter().map(|r| r.pending_async_ops).max().unwrap_or(0);
+    let max_timers = rows.iter().map(|r| r.pending_timers).max().unwrap_or(0);
+    let max_intervals = rows.iter().map(|r| r.pending_intervals).max().unwrap_or(0);
+    let final_row = rows.last().copied().unwrap();
+    let _ = writeln!(w, "\n--- pending-task envelope ---");
+    let _ = writeln!(w, "  max async-ops   : {}", max_ops);
+    let _ = writeln!(w, "  max timers      : {}", max_timers);
+    let _ = writeln!(w, "  max intervals   : {}", max_intervals);
+    let _ = writeln!(
+        w,
+        "  final pending   : ops={} timers={} intervals={} res={}",
+        final_row.pending_async_ops,
+        final_row.pending_timers,
+        final_row.pending_intervals,
+        final_row.pending_resources,
+    );
+
+    // Quadratic / monotonic-growth detector. We chunk into quartiles and
+    // compare avg pending counts per quartile — if Q4 > 4 × Q1 it's a
+    // strong sign of unbounded accumulation (Promise.then bombs,
+    // MutationObserver flooding, runaway IntersectionObserver, ...).
+    let n = rows.len();
+    if n >= 8 {
+        let q = n / 4;
+        let avg_ops = |slice: &[TickRow]| -> f64 {
+            slice
+                .iter()
+                .map(|r| r.pending_async_ops as u64)
+                .sum::<u64>() as f64
+                / slice.len() as f64
+        };
+        let avg_t = |slice: &[TickRow]| -> f64 {
+            slice.iter().map(|r| r.pending_timers as u64).sum::<u64>() as f64 / slice.len() as f64
+        };
+        let q1_ops = avg_ops(&rows[..q]);
+        let q4_ops = avg_ops(&rows[n - q..]);
+        let q1_t = avg_t(&rows[..q]);
+        let q4_t = avg_t(&rows[n - q..]);
+        let _ = writeln!(w, "\n--- growth detector (quartile averages) ---");
+        let _ = writeln!(
+            w,
+            "  ops    Q1={:.1}  Q4={:.1}  ratio={:.2}x",
+            q1_ops,
+            q4_ops,
+            if q1_ops > 0.0 { q4_ops / q1_ops } else { 0.0 }
+        );
+        let _ = writeln!(
+            w,
+            "  timers Q1={:.1}  Q4={:.1}  ratio={:.2}x",
+            q1_t,
+            q4_t,
+            if q1_t > 0.0 { q4_t / q1_t } else { 0.0 }
+        );
+        if (q1_ops > 0.0 && q4_ops / q1_ops > 4.0) || (q1_t > 0.0 && q4_t / q1_t > 4.0) {
+            let _ = writeln!(
+                w,
+                "  WARNING: pending-task count > 4x growth Q1→Q4 — likely runaway scheduler"
+            );
+        }
+    }
+
+    // Top op names — names of the ops that were observed pending across
+    // all ticks (counts are sum of "snapshot pending count" — i.e. an op
+    // that stayed pending for N ticks contributes N). High-count names
+    // identify the chain that's keeping is_pending=true.
+    OP_NAME_TOTALS.with(|m| {
+        let m = m.borrow();
+        if !m.is_empty() {
+            let mut v: Vec<(&&'static str, &u64)> = m.iter().collect();
+            v.sort_unstable_by_key(|(_, c)| std::cmp::Reverse(**c));
+            let _ = writeln!(
+                w,
+                "\n--- pending-op name breakdown (sum of per-tick pending counts) ---"
+            );
+            for (name, count) in v.iter().take(15) {
+                let _ = writeln!(w, "  {:>8}  {}", count, name);
+            }
+        }
+    });
+
+    // CSV tail for offline crunching (paste into a spreadsheet / Pandas).
+    let _ = writeln!(
+        w,
+        "\n--- per-tick CSV (tick,wall_us,ops,timers,intervals,res,timed_out) ---"
+    );
+    for r in rows.iter() {
+        let _ = writeln!(
+            w,
+            "EL-CSV,{},{},{},{},{},{},{}",
+            r.tick,
+            r.wall_us,
+            r.pending_async_ops,
+            r.pending_timers,
+            r.pending_intervals,
+            r.pending_resources,
+            if r.timed_out { 1 } else { 0 },
+        );
+    }
+    let _ = writeln!(w, "================================================\n");
+}
