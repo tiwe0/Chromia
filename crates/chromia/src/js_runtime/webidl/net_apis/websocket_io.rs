@@ -14,21 +14,25 @@ use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{get_prop, v8_str};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
+/// Forget a connection that the page does not listen to any more.
 pub(super) fn close_ws_id(scope: &mut v8::PinScope, ws_id: i32) {
-    close_ws_id_with_reason(scope, ws_id, 1000, "");
+    if let Some(reg_rc) = WebIdlStore::try_clone_module_rc::<NetApisRegistry>(scope) {
+        reg_rc.borrow_mut().active_ws_ids.remove(&ws_id);
+    }
+    send_close(scope, ws_id, 1000, "", false);
 }
 
-pub(super) fn close_ws_id_with_reason(
+/// Tell the server that the page closes the connection. If the page still
+/// `listens`, the answer of the server reaches it like a message.
+pub(super) fn send_close(
     scope: &mut v8::PinScope,
     ws_id: i32,
     code: u16,
     reason: &str,
+    listens: bool,
 ) {
     if ws_id < 0 {
         return;
-    }
-    if let Some(reg_rc) = WebIdlStore::try_clone_module_rc::<NetApisRegistry>(scope) {
-        reg_rc.borrow_mut().active_ws_ids.remove(&ws_id);
     }
     if let Some(close_fn) = get_net_op(scope, PRIV_OP_WS_CLOSE)
         && let Some(reason_v) = v8_str(scope, reason)
@@ -36,11 +40,17 @@ pub(super) fn close_ws_id_with_reason(
         let global = scope.get_current_context().global(scope);
         let id_v = v8::Integer::new(scope, ws_id);
         let code_v = v8::Integer::new_from_unsigned(scope, u32::from(code));
+        let listens_v = v8::Boolean::new(scope, listens);
         v8::tc_scope!(let tc, scope);
         let _ = close_fn.call(
             tc,
             global.into(),
-            &[id_v.into(), code_v.into(), reason_v.into()],
+            &[
+                id_v.into(),
+                code_v.into(),
+                reason_v.into(),
+                listens_v.into(),
+            ],
         );
     }
 }
@@ -175,10 +185,7 @@ fn ws_connect_ok_cb<'s>(
             reg_rc.borrow_mut().active_ws_ids.insert(id);
         }
         fire_simple_event(scope, ws_obj, "open");
-        let still_open = rc.borrow().ready_state == WS_OPEN;
-        if still_open {
-            schedule_ws_recv(scope, ws_obj, id);
-        }
+        schedule_ws_recv(scope, ws_obj, id);
     } else {
         rc.borrow_mut().ready_state = WS_CLOSED;
         fire_simple_event(scope, ws_obj, "error");
@@ -251,18 +258,18 @@ fn ws_recv_ok_cb<'s>(
     else {
         return;
     };
-    let (ws_id, origin, binary_type, active) = {
+    let (ws_id, origin, binary_type, ready_state) = {
         let st = rc.borrow();
+        if st.generation != current_generation(scope) || st.ready_state == WS_CLOSED {
+            return;
+        }
         (
             st.ws_id,
             st.origin.clone(),
             st.binary_type.clone(),
-            st.generation == current_generation(scope) && st.ready_state == WS_OPEN,
+            st.ready_state,
         )
     };
-    if !active {
-        return;
-    }
 
     let Ok(res_obj) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
         return;
@@ -283,8 +290,13 @@ fn ws_recv_ok_cb<'s>(
             st.ready_state = WS_CLOSED;
             st.ws_id = -1;
         }
-        close_ws_id_with_reason(scope, ws_id, code, &reason);
+        close_ws_id(scope, ws_id);
         fire_close_event(scope, ws_obj, was_clean, code, &reason);
+        return;
+    }
+    if ready_state == WS_CLOSING {
+        // Messages that come after `close()` are not for the page.
+        schedule_ws_recv(scope, ws_obj, ws_id);
         return;
     }
 
@@ -319,11 +331,11 @@ fn ws_recv_ok_cb<'s>(
         fire_message_event(scope, ws_obj, "message", dv.into(), &origin, "");
     }
 
-    let still_open = {
+    let goes_on = {
         let st = rc.borrow();
-        st.generation == current_generation(scope) && st.ready_state == WS_OPEN && st.ws_id >= 0
+        st.generation == current_generation(scope) && st.ready_state != WS_CLOSED
     };
-    if still_open {
+    if goes_on {
         schedule_ws_recv(scope, ws_obj, ws_id);
     }
 }
@@ -355,7 +367,7 @@ fn ws_recv_err_cb<'s>(
     };
     let ws_id = {
         let mut st = rc.borrow_mut();
-        if st.generation != current_generation(scope) || st.ready_state >= WS_CLOSING {
+        if st.generation != current_generation(scope) || st.ready_state == WS_CLOSED {
             return;
         }
         st.ready_state = WS_CLOSED;

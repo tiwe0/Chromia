@@ -216,7 +216,11 @@ async fn spawn_ws_echo_server() -> String {
                                 break;
                             }
                         }
-                        Message::Close(_) => break,
+                        Message::Close(_) => {
+                            // Sends the answer, without which the end is not clean.
+                            let _ = ws.flush().await;
+                            break;
+                        }
                         _ => {}
                     }
                 }

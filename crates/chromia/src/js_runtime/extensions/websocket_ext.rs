@@ -10,7 +10,15 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
+
+/// The code of a page that closes without one. It is never sent.
+pub(crate) const NO_CODE: u16 = 1005;
+
+/// How long a server may take to answer when a page closes the connection, as
+/// measured in Chrome.
+const CLOSE_PATIENCE: Duration = Duration::from_secs(60);
 
 // Global WS connection store keyed by positive connection IDs so synchronous
 // send/close ops and background recv/send tasks share connection handles
@@ -22,7 +30,7 @@ lazy_static::lazy_static! {
 enum WsOutgoing {
     Text(String),
     Binary(Vec<u8>),
-    Close { code: u16, reason: String },
+    Close(Option<(u16, String)>),
 }
 
 enum WsIncoming {
@@ -46,7 +54,8 @@ struct WsConnContext {
 struct WsConnHandle {
     outgoing: mpsc::UnboundedSender<WsOutgoing>,
     ctx: Arc<WsConnContext>,
-    close_notify: Arc<Notify>,
+    /// The page has closed, and the server has to answer now.
+    closing: Arc<Notify>,
 }
 
 #[derive(Clone)]
@@ -252,6 +261,7 @@ pub async fn op_ws_connect(
             let (in_tx, in_rx) = mpsc::unbounded_channel::<WsIncoming>();
             let closed_flag = Arc::new(AtomicBool::new(false));
             let close_notify = Arc::new(Notify::new());
+            let closing = Arc::new(Notify::new());
 
             let (id, ctx) = {
                 let mut store = WS_CONNECTIONS.lock().unwrap_or_else(|e| e.into_inner());
@@ -268,7 +278,7 @@ pub async fn op_ws_connect(
                     WsConnHandle {
                         outgoing: out_tx,
                         ctx: Arc::clone(&ctx),
-                        close_notify: Arc::clone(&close_notify),
+                        closing: Arc::clone(&closing),
                     },
                 );
                 store.incoming.insert(
@@ -296,23 +306,32 @@ pub async fn op_ws_connect(
                                 break;
                             }
                         }
-                        WsOutgoing::Close { code, reason } => {
-                            let frame = CloseFrame {
+                        WsOutgoing::Close(why) => {
+                            let frame = why.map(|(code, reason)| CloseFrame {
                                 code: code.into(),
                                 reason: reason.into(),
-                            };
-                            let _ = sink.send(Message::Close(Some(frame))).await;
-                            let _ = sink.close().await;
+                            });
+                            let _ = sink.send(Message::Close(frame)).await;
                             break;
                         }
                     }
                 }
+                // If the server has closed the connection, this is our answer.
+                let _ = sink.close().await;
             });
 
             // Incoming frame reader task (server -> JS).
             tokio::spawn(async move {
                 let mut sent_close = false;
-                while let Some(item) = stream.next().await {
+                let too_late = async {
+                    closing.notified().await;
+                    tokio::time::sleep(CLOSE_PATIENCE).await;
+                };
+                tokio::pin!(too_late);
+                while let Some(item) = tokio::select! {
+                    item = stream.next() => item,
+                    () = &mut too_late => None,
+                } {
                     match item {
                         Ok(Message::Text(text)) => {
                             let text_str = text.to_string();
@@ -336,7 +355,7 @@ pub async fn op_ws_connect(
                                     let p = format_close_payload(c, &r);
                                     (c, r, p)
                                 }
-                                None => (1000u16, String::new(), String::new()),
+                                None => (NO_CODE, String::new(), String::new()),
                             };
                             record_frame(
                                 &ctx,
@@ -473,31 +492,38 @@ pub async fn op_ws_recv(#[smi] id: i32) -> Result<WsRecvResult, deno_error::JsEr
     }
 }
 
-/// Close a WebSocket connection with an optional RFC 6455 close code and reason.
+/// Close a connection with a code and a reason of RFC 6455, or with
+/// [`NO_CODE`]. If the page still `listens`, `op_ws_recv` goes on until the
+/// server has answered, because that answer is what the page gets to hear.
 #[op2(fast)]
-pub fn op_ws_close(#[smi] id: i32, #[smi] code: u16, #[string] reason: &str) {
+pub fn op_ws_close(#[smi] id: i32, #[smi] code: u16, #[string] reason: &str, listens: bool) {
     let (active, recv) = {
         let mut store = WS_CONNECTIONS.lock().unwrap_or_else(|e| e.into_inner());
-        (store.active.remove(&id), store.incoming.remove(&id))
+        let recv = if listens {
+            None
+        } else {
+            store.incoming.remove(&id)
+        };
+        (store.active.remove(&id), recv)
     };
     if let Some(slot) = recv {
         slot.closed.store(true, Ordering::Release);
         slot.close_notify.notify_waiters();
     }
     if let Some(handle) = active {
-        let effective_code = if code == 0 { 1000 } else { code };
-        let payload = format_close_payload(effective_code, reason);
+        let why = (code != NO_CODE).then(|| (code, reason.to_string()));
+        let payload = why
+            .as_ref()
+            .map(|(code, reason)| format_close_payload(*code, reason))
+            .unwrap_or_default();
         record_frame(
             &handle.ctx,
             WsDirection::Outbound,
             WsOpcode::Close,
             payload.as_bytes(),
         );
-        let _ = handle.outgoing.send(WsOutgoing::Close {
-            code: effective_code,
-            reason: reason.to_string(),
-        });
-        handle.close_notify.notify_waiters();
+        let _ = handle.outgoing.send(WsOutgoing::Close(why));
+        handle.closing.notify_one();
     }
 }
 
