@@ -3,10 +3,11 @@
 //! `isEqualNode`, `normalize`, `lookupPrefix`, `lookupNamespaceURI`,
 //! `isDefaultNamespace`).
 
-use super::arena_ops::{
-    HTML_NS, SVG_NS, is_ancestor_or_self, mark_layout_dirty, with_dom, with_dom_mut,
-};
+use super::arena_ops::{HTML_NS, SVG_NS, is_ancestor_or_self, with_dom, with_dom_mut};
 use super::attr::{clone_attr_state, is_attr, read_attr_value};
+use super::style_epoch::{
+    mark_children_and_maybe_style_dirty, mark_node_style_and_maybe_style_epoch_dirty,
+};
 use super::wrapper::{try_node_id, wrap_node};
 use crate::dom::node::NodeData;
 use crate::dom::{Dom, NodeId};
@@ -349,12 +350,19 @@ pub(super) fn node_is_equal_node<'s>(
     rv.set_bool(eq);
 }
 
-fn normalize_recursive(dom: &mut Dom, parent_id: NodeId, depth: usize) {
+fn normalize_recursive(
+    dom: &mut Dom,
+    parent_id: NodeId,
+    depth: usize,
+    dirty_parents: &mut Vec<u32>,
+    dirty_texts: &mut Vec<u32>,
+) {
     if depth > 256 {
         return;
     }
     let kids = dom.children(parent_id);
     let mut prev_text: Option<NodeId> = None;
+    let mut mutated_here = false;
     for cid in kids {
         let is_text = matches!(dom.get(cid).map(|n| &n.data), Some(NodeData::Text(_)));
         if is_text {
@@ -365,18 +373,24 @@ fn normalize_recursive(dom: &mut Dom, parent_id: NodeId, depth: usize) {
                 .to_string();
             if cur_text.is_empty() {
                 dom.detach(cid);
+                mutated_here = true;
             } else if let Some(prev_id) = prev_text {
                 if let Some(NodeData::Text(s)) = dom.get_mut(prev_id).map(|n| &mut n.data) {
                     s.push_str(&cur_text);
                 }
                 dom.detach(cid);
+                dirty_texts.push(prev_id.to_raw());
+                mutated_here = true;
             } else {
                 prev_text = Some(cid);
             }
         } else {
             prev_text = None;
-            normalize_recursive(dom, cid, depth + 1);
+            normalize_recursive(dom, cid, depth + 1, dirty_parents, dirty_texts);
         }
+    }
+    if mutated_here {
+        dirty_parents.push(parent_id.to_raw());
     }
 }
 
@@ -388,10 +402,19 @@ pub(super) fn node_normalize<'s>(
     let Some(id) = try_node_id(scope, args.this().into()) else {
         return;
     };
-    let _ = with_dom_mut(scope, |dom| {
-        normalize_recursive(dom, NodeId::from_raw(id), 0);
-    });
-    mark_layout_dirty(scope);
+    let (dirty_parents, dirty_texts) = with_dom_mut(scope, |dom| {
+        let mut parents = Vec::new();
+        let mut texts = Vec::new();
+        normalize_recursive(dom, NodeId::from_raw(id), 0, &mut parents, &mut texts);
+        (parents, texts)
+    })
+    .unwrap_or_default();
+    if !dirty_parents.is_empty() {
+        mark_children_and_maybe_style_dirty(scope, &dirty_parents, &[], &[]);
+    }
+    for tid in dirty_texts {
+        mark_node_style_and_maybe_style_epoch_dirty(scope, tid);
+    }
 }
 
 fn element_ns_of(dom: &Dom, id: u32) -> Option<&'static str> {

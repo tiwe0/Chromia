@@ -25,6 +25,9 @@ use crate::layout::resolve::ResolveContext;
 use crate::layout::rule_index::{CompiledLayoutRuleIndex, TreeResolveInput};
 use crate::layout::rules::is_non_rendered_tag;
 
+#[path = "engine_oof.rs"]
+mod oof;
+
 struct IncStageState {
     rebuilt_nodes: FastSet<u32>,
     handled_style: FastSet<u32>,
@@ -273,8 +276,8 @@ impl LayoutEngine {
                             }
                         }
                         RestyleOutcome::BecameHidden => {
-                            if meta.has_escaped_out_of_flow_descendant
-                                || meta.attach_parent != meta.dom_parent
+                            if meta.attach_parent == meta.dom_parent
+                                && meta.has_escaped_out_of_flow_descendant
                             {
                                 return false;
                             }
@@ -390,13 +393,20 @@ impl LayoutEngine {
                 let Some(om) = self.meta_ref(old_cid) else {
                     return false;
                 };
-                if om.has_escaped_out_of_flow_descendant
-                    || om.attach_parent != Some(parent_id)
-                    || oof_prefix.contains_key(&usize::from(om.taffy_id))
-                {
-                    return false;
+                if om.attach_parent != Some(parent_id) {
+                    if oof_prefix.contains_key(&usize::from(om.taffy_id))
+                        || !self.detach_direct_oof_child(parent_id, old_cid)
+                    {
+                        return false;
+                    }
+                } else {
+                    if om.has_escaped_out_of_flow_descendant
+                        || oof_prefix.contains_key(&usize::from(om.taffy_id))
+                    {
+                        return false;
+                    }
+                    self.free_cached_subtree(old_cid);
                 }
-                self.free_cached_subtree(old_cid);
             }
         }
 
@@ -523,13 +533,20 @@ impl LayoutEngine {
                                     }
                                 }
                                 RestyleOutcome::BecameHidden => {
-                                    if cm.has_escaped_out_of_flow_descendant
-                                        || !is_direct_taffy
-                                        || oof_prefix.contains_key(&usize::from(cm.taffy_id))
-                                    {
-                                        return false;
+                                    if !is_direct_taffy {
+                                        if oof_prefix.contains_key(&usize::from(cm.taffy_id))
+                                            || !self.detach_direct_oof_child(parent_id, cid)
+                                        {
+                                            return false;
+                                        }
+                                    } else {
+                                        if cm.has_escaped_out_of_flow_descendant
+                                            || oof_prefix.contains_key(&usize::from(cm.taffy_id))
+                                        {
+                                            return false;
+                                        }
+                                        self.free_cached_subtree(cid);
                                     }
-                                    self.free_cached_subtree(cid);
                                     state.handled_style.insert(cid.to_raw());
                                 }
                                 RestyleOutcome::Escalate => return false,
@@ -544,9 +561,15 @@ impl LayoutEngine {
                             parent_cands: &pm.child_parent_cands,
                         };
                         match self.build_new_subtree(pass, cid, &anchor, &mut state.rebuilt_nodes) {
-                            Ok(Some(new_tid)) => {
+                            Ok(Some((new_tid, None))) => {
                                 new_direct_dom_children.push(cid);
                                 new_direct_taffy_children.push(new_tid);
+                            }
+                            Ok(Some((new_tid, Some(ap)))) => {
+                                if !self.attach_direct_oof_child(parent_id, ap, new_tid) {
+                                    return false;
+                                }
+                                new_direct_dom_children.push(cid);
                             }
                             Ok(None) => {}
                             Err(()) => return false,
@@ -701,32 +724,6 @@ impl LayoutEngine {
             }
         }
         false
-    }
-
-    fn free_cached_subtree(&mut self, root_node: NodeId) {
-        let mut stack = vec![root_node];
-        let mut root_taffy = None;
-        while let Some(nid) = stack.pop() {
-            let raw = nid.to_raw() as usize;
-            if let Some(meta) = self.node_meta.get_mut(raw).and_then(Option::take) {
-                if root_taffy.is_none() {
-                    root_taffy = Some(meta.taffy_id);
-                }
-                if raw < self.dom_to_taffy.len() {
-                    self.dom_to_taffy[raw] = None;
-                }
-                self.fixed_subtree_nodes.remove(raw);
-                let tidx = usize::from(meta.taffy_id);
-                self.fixed_taffy_nodes.remove(tidx);
-                if tidx < self.scroll_clip_axes.len() {
-                    self.scroll_clip_axes[tidx] = 0;
-                }
-                stack.extend(meta.direct_dom_children);
-            }
-        }
-        if let Some(tid) = root_taffy {
-            self.tree.remove_subtree_slots(tid);
-        }
     }
 
     fn record_new_text_meta(

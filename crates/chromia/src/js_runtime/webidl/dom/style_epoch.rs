@@ -11,6 +11,7 @@
 use super::arena_ops::{subtree_contains_tag, with_dom_state_mut};
 use crate::dom::node::NodeData;
 use crate::dom::{Dom, NodeId};
+use crate::js_runtime::state::root_document_id;
 use deno_core::v8;
 
 /// Maximum ancestor walk depth for [`node_or_ancestor_is_style`].
@@ -82,12 +83,16 @@ pub(crate) fn mark_layout_and_maybe_style_dirty(
 }
 
 /// Granular child-list mutation dirty hook:
-/// - If any parent is inside `<style>` or any `removed`/`added` subtree
-///   contains `<style>`, bumps `style_epoch` and forces full `mark_dirty()`.
-/// - If `parents` is empty or includes a `ShadowRoot`, forces full
+/// - If `parents` is non-empty and NONE of them are connected to a `Document`
+///   (e.g. off-DOM `DocumentFragment` / jQuery `buildFragment` mutations),
+///   skips layout dirtying and `style_epoch` bumps completely so off-DOM work
+///   never overflows `dirty_children` into a spurious `layout_full`.
+/// - If any connected parent is inside `<style>` or any `removed`/`added`
+///   subtree contains `<style>`, bumps `style_epoch` and forces full `mark_dirty()`.
+/// - If `parents` is empty or includes a connected `ShadowRoot`, forces full
 ///   `mark_dirty()`.
 /// - Otherwise queues `LayoutEngine::mark_children_dirty(parent)` for every
-///   parent in `parents` (preserving the persistent Taffy tree).
+///   connected parent in `parents` (preserving the persistent Taffy tree).
 pub(crate) fn mark_children_and_maybe_style_dirty(
     scope: &v8::PinScope,
     parents: &[u32],
@@ -95,16 +100,31 @@ pub(crate) fn mark_children_and_maybe_style_dirty(
     added: &[u32],
 ) {
     let _ = with_dom_state_mut(scope, |ds| {
-        if mutation_affects_style(&ds.dom, parents, removed, added) {
+        if parents.is_empty() {
+            if mutation_affects_style(&ds.dom, parents, removed, added) {
+                ds.bump_style_epoch();
+            }
+            ds.layout_engine.mark_dirty();
+            return;
+        }
+        let connected: Vec<u32> = parents
+            .iter()
+            .copied()
+            .filter(|&pid| root_document_id(&ds.dom, NodeId::from_raw(pid)).is_some())
+            .collect();
+        if connected.is_empty() {
+            return;
+        }
+        if mutation_affects_style(&ds.dom, &connected, removed, added) {
             ds.bump_style_epoch();
             ds.layout_engine.mark_dirty();
             return;
         }
-        if parents.is_empty() || parents.iter().any(|&pid| is_shadow_root(&ds.dom, pid)) {
+        if connected.iter().any(|&pid| is_shadow_root(&ds.dom, pid)) {
             ds.layout_engine.mark_dirty();
             return;
         }
-        for &pid in parents {
+        for pid in connected {
             ds.layout_engine.mark_children_dirty(NodeId::from_raw(pid));
         }
     });
@@ -138,12 +158,15 @@ pub(crate) fn mark_move_children_dirty(
 /// inside `<style>`, otherwise calls `LayoutEngine::mark_node_style_dirty`.
 pub(crate) fn mark_node_style_and_maybe_style_epoch_dirty(scope: &v8::PinScope, node_id: u32) {
     let _ = with_dom_state_mut(scope, |ds| {
+        let nid = NodeId::from_raw(node_id);
+        if root_document_id(&ds.dom, nid).is_none() {
+            return;
+        }
         if node_or_ancestor_is_style(&ds.dom, node_id) {
             ds.bump_style_epoch();
             ds.layout_engine.mark_dirty();
         } else {
-            ds.layout_engine
-                .mark_node_style_dirty(NodeId::from_raw(node_id));
+            ds.layout_engine.mark_node_style_dirty(nid);
         }
     });
 }
@@ -151,13 +174,15 @@ pub(crate) fn mark_node_style_and_maybe_style_epoch_dirty(scope: &v8::PinScope, 
 /// Replace all direct children of `id` with a single optional `Text` node,
 /// marking `id`'s children dirty incrementally (or bumping `style_epoch` +
 /// full `mark_dirty()` if any removed child subtree contained `<style>` or `id`
-/// is/inside `<style>` or a `ShadowRoot`).
+/// is/inside `<style>` or a `ShadowRoot`). Detached nodes skip layout dirtying.
 pub(crate) fn replace_children_with_text(scope: &v8::PinScope, id: u32, text: String) {
     let _ = with_dom_state_mut(scope, |ds| {
         let nid = NodeId::from_raw(id);
-        let mut affects_style = node_or_ancestor_is_style(&ds.dom, id);
+        let connected = root_document_id(&ds.dom, nid).is_some();
+        let mut affects_style = connected && node_or_ancestor_is_style(&ds.dom, id);
         for child in ds.dom.children(nid) {
-            if !affects_style && subtree_contains_tag(&ds.dom, child.to_raw(), "style") {
+            if connected && !affects_style && subtree_contains_tag(&ds.dom, child.to_raw(), "style")
+            {
                 affects_style = true;
             }
             ds.dom.detach(child);
@@ -165,6 +190,9 @@ pub(crate) fn replace_children_with_text(scope: &v8::PinScope, id: u32, text: St
         if !text.is_empty() {
             let t = ds.dom.create_text(text);
             ds.dom.append_child(nid, t);
+        }
+        if !connected {
+            return;
         }
         if affects_style {
             ds.bump_style_epoch();

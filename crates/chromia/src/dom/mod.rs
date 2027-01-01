@@ -10,6 +10,7 @@
 
 pub mod arena;
 pub mod element;
+pub mod index;
 pub mod node;
 
 pub use arena::Dom;

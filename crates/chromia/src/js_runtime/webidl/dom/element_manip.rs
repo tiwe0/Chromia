@@ -631,10 +631,10 @@ pub(super) fn el_get_elements_by_tag_name<'s>(
     let ids = try_node_id(scope, args.this().into())
         .and_then(|nid| {
             with_dom(scope, |dom| {
-                let star = tag == "*";
-                walk_descendant_elements(dom, nid, |el| {
-                    star || el.name.local.eq_ignore_ascii_case(&tag)
-                })
+                dom.get_elements_by_tag_name(NodeId::from_raw(nid), &tag)
+                    .into_iter()
+                    .map(NodeId::to_raw)
+                    .collect::<Vec<_>>()
             })
         })
         .unwrap_or_default();
@@ -710,20 +710,10 @@ pub(super) fn el_get_elements_by_class_name<'s>(
         try_node_id(scope, args.this().into())
             .and_then(|nid| {
                 with_dom(scope, |dom| {
-                    walk_descendant_elements(dom, nid, |el| {
-                        let Some(cls) = el
-                            .attrs
-                            .iter()
-                            .find(|a| a.name.local.eq_ignore_ascii_case("class"))
-                            .map(|a| a.value.as_str())
-                        else {
-                            return false;
-                        };
-                        needed.iter().all(|req| {
-                            cls.split(['\t', '\n', '\x0C', '\r', ' '])
-                                .any(|tok| tok == *req)
-                        })
-                    })
+                    dom.get_elements_by_class_names(NodeId::from_raw(nid), &needed)
+                        .into_iter()
+                        .map(NodeId::to_raw)
+                        .collect::<Vec<_>>()
                 })
             })
             .unwrap_or_default()

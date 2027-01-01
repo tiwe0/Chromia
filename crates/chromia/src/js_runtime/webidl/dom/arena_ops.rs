@@ -5,7 +5,7 @@
 //! across JS callbacks, MutationObserver delivery, or custom-element hooks.
 
 use super::wrapper::{get_template_content_id, set_template_content_id};
-use crate::css_selectors::{SelectorList, matches_any, parse_selector_list};
+use crate::css_selectors::{matches_any, parse_selector_list};
 use crate::dom::element::{DomElement, ScopeMode};
 use crate::dom::node::{Attribute, NodeData, QualName};
 use crate::dom::{Dom, NodeId};
@@ -409,40 +409,10 @@ pub(crate) fn list_attrs(dom: &Dom, node_id: u32) -> Vec<(String, Option<String>
 // Selector & Tree Queries (works uniformly on Document, Element, Fragment, ShadowRoot)
 // ---------------------------------------------------------------------------
 
-fn walk_selector_matches(
-    dom: &Dom,
-    root: NodeId,
-    scope_mode: ScopeMode,
-    selectors: &SelectorList,
-    first_only: bool,
-    out: &mut Vec<u32>,
-    visited: &mut usize,
-) {
-    let mut cur = dom.get(root).and_then(|n| n.first_child);
-    while let Some(cid) = cur {
-        *visited += 1;
-        if *visited > MAX_WALK {
-            return;
-        }
-        if let Some(el) = DomElement::with_scope_mode(dom, cid, scope_mode) {
-            if matches_any(&el, selectors) {
-                out.push(cid.to_raw());
-                if first_only {
-                    return;
-                }
-            }
-            walk_selector_matches(dom, cid, scope_mode, selectors, first_only, out, visited);
-            if first_only && !out.is_empty() {
-                return;
-            }
-        }
-        cur = dom.get(cid).and_then(|n| n.next_sibling);
-    }
-}
-
 /// Run CSS `querySelector` (`first_only = true`) or `querySelectorAll`
 /// (`first_only = false`) under ANY root (`Document`, `Element`,
-/// `DocumentFragment`, or `ShadowRoot`). Returns `Err(msg)` on invalid CSS
+/// `DocumentFragment`, or `ShadowRoot`). Uses `DomQueryIndex` fast paths when
+/// `root_id` belongs to `NodeId::DOCUMENT`. Returns `Err(msg)` on invalid CSS
 /// selector syntax.
 pub(crate) fn query_selector_in_root(
     dom: &Dom,
@@ -451,25 +421,7 @@ pub(crate) fn query_selector_in_root(
     first_only: bool,
 ) -> Result<Vec<u32>, String> {
     let _hp = crate::perf_profile::scope(crate::perf_profile::OpKind::QuerySelector);
-    let selectors = parse_selector_list(selector_str).map_err(|e| format!("{e:?}"))?;
-    let root_nid = NodeId::from_raw(root_id);
-    let scope_mode = match dom.get(root_nid).map(|n| &n.data) {
-        Some(NodeData::Element(_)) => ScopeMode::Element(root_nid),
-        Some(NodeData::Document) => ScopeMode::DocumentRoot,
-        _ => ScopeMode::None,
-    };
-    let mut out = Vec::new();
-    let mut visited = 0usize;
-    walk_selector_matches(
-        dom,
-        root_nid,
-        scope_mode,
-        &selectors,
-        first_only,
-        &mut out,
-        &mut visited,
-    );
-    Ok(out)
+    dom.query_selector_in_root_indexed(NodeId::from_raw(root_id), selector_str, first_only)
 }
 
 /// Check whether element `el_id` matches `selector_str`. Returns `Err(msg)` on
@@ -490,41 +442,8 @@ pub(crate) fn element_matches_selector(
 
 /// Find the first descendant element of `root_id` with `id == target` in tree order.
 pub(crate) fn find_element_by_id_in_root(dom: &Dom, root_id: u32, target: &str) -> Option<u32> {
-    if target.is_empty() {
-        return None;
-    }
-    let mut stack = Vec::new();
-    if let Some(root) = dom.get(NodeId::from_raw(root_id)) {
-        let mut child = root.last_child;
-        while let Some(cid) = child {
-            stack.push(cid);
-            child = dom.get(cid).and_then(|c| c.prev_sibling);
-        }
-    }
-    let mut visited = 0usize;
-    while let Some(nid) = stack.pop() {
-        visited += 1;
-        if visited > MAX_WALK {
-            break;
-        }
-        let Some(node) = dom.get(nid) else {
-            continue;
-        };
-        if let Some(el) = node.as_element()
-            && el
-                .attrs
-                .iter()
-                .any(|a| a.name.local.eq_ignore_ascii_case("id") && a.value == target)
-        {
-            return Some(nid.to_raw());
-        }
-        let mut child = node.last_child;
-        while let Some(cid) = child {
-            stack.push(cid);
-            child = dom.get(cid).and_then(|c| c.prev_sibling);
-        }
-    }
-    None
+    dom.find_element_by_id_in_root(NodeId::from_raw(root_id), target)
+        .map(NodeId::to_raw)
 }
 
 // ---------------------------------------------------------------------------
