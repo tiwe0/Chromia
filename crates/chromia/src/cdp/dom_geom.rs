@@ -133,19 +133,20 @@ fn describe_node_recursive(
         _ => (String::new(), String::new(), None, None),
     };
 
-    let next_d = if depth_rem < 0 { -1 } else { depth_rem - 1 };
+    // A client always hears that there is a shadow root or the content of a
+    // template. Only `pierce` goes on into a shadow root, which counts as on the
+    // level of its host.
+    let inside_d = if pierce { depth_rem } else { 0 };
     let shadow_root = dom
         .shadow_root_of(nid)
-        .filter(|_| pierce && depth_rem != 0)
-        .and_then(|root| describe_node_recursive(scope, dom, root, url, next_d, pierce, budget));
+        .and_then(|root| describe_node_recursive(scope, dom, root, url, inside_d, pierce, budget));
     let shadow_root_type = match &node.data {
         NodeData::ShadowRoot { mode, .. } => Some(mode.as_str().to_string()),
         _ => None,
     };
     let template_content = dom
         .template_content(nid)
-        .filter(|_| depth_rem != 0)
-        .and_then(|inside| describe_node_recursive(scope, dom, inside, url, next_d, pierce, budget))
+        .and_then(|content| describe_node_recursive(scope, dom, content, url, 0, pierce, budget))
         .map(Box::new);
 
     let children_ids = dom.children(nid);
@@ -157,7 +158,8 @@ fn describe_node_recursive(
         _ => None,
     };
 
-    let children = if depth_rem != 0 && !children_ids.is_empty() {
+    let children = if depth_rem != 0 && child_node_count.is_some() {
+        let next_d = if depth_rem < 0 { -1 } else { depth_rem - 1 };
         let mut out = Vec::with_capacity(children_ids.len());
         for cid in children_ids {
             let child = describe_node_recursive(scope, dom, cid, url, next_d, pierce, budget);

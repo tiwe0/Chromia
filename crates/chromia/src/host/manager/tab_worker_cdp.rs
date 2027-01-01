@@ -3,8 +3,9 @@
 //! click/JS-triggered navigation follow.
 //!
 //! Keeps `tab_worker.rs` strictly below 800 lines while guaranteeing zero
-//! deadlock on re-entrant Playwright `page.exposeFunction` binding callbacks
-//! and zero idle polling when no CDP Promises are pending.
+//! deadlock on re-entrant Playwright `page.exposeFunction` binding callbacks.
+//! The page is only polled while a client waits for it, see
+//! [`CdpTabState::is_waiting`].
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -402,6 +403,9 @@ pub(super) async fn poll_pending_cdp_evals(
 
     if any_settled {
         refresh_live_meta(page, env.meta, env.binding);
+    }
+    // The page may have led to another one while it went on.
+    if any_settled || pump_event_loop {
         check_and_follow_navigation(current, cdp, env).await;
     }
 }

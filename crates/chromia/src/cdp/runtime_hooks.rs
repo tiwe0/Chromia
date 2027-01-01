@@ -1,6 +1,6 @@
 //! Zero-footprint native V8 CDP `console.*` and `Document.prototype.{open,write,writeln,close}`
-//! hooks emitting `CdpEventOut::ConsoleApiCalled` and `CdpEventOut::DocumentContentUpdated`
-//! (supporting Playwright's `page.setContent(html)` without leaking any main-window properties).
+//! hooks emitting `CdpEventOut::ConsoleApiCalled` and how far a written document is:
+//! `DocumentOpened`, `DocumentParsed` and `DocumentContentUpdated` (supporting Playwright's `page.setContent(html)` without leaking any main-window properties).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -108,6 +108,8 @@ fn cdp_doc_open_cb<'s>(
         if let Some(empty) = v8_str(scope, "") {
             set_private(scope, this, PRIV_DOC_WRITE_BUF, empty.into());
         }
+        let url = current_href(scope);
+        emit_cdp_event(scope, CdpEventOut::DocumentOpened { url });
         rv.set(this.into());
         return;
     }
@@ -191,6 +193,7 @@ fn cdp_doc_close_cb<'s>(
     if was_opened {
         written_document::start(scope, document_goes_on);
     } else if !written_document::is_loading(scope) {
+        emit_cdp_event(scope, CdpEventOut::DocumentParsed);
         tell_of_new_content(scope, this);
     }
 }
@@ -224,8 +227,9 @@ fn document_goes_on(scope: &mut v8::PinScope, progress: Progress) {
             let _ = dispatch_event_on(scope, target, ev);
         }
     }
-    if progress == Progress::Loaded {
-        tell_of_new_content(scope, document);
+    match progress {
+        Progress::Parsed => emit_cdp_event(scope, CdpEventOut::DocumentParsed),
+        Progress::Loaded => tell_of_new_content(scope, document),
     }
 }
 

@@ -621,6 +621,13 @@ pub enum CdpEventOut {
         execution_context_id: i64,
         timestamp: f64,
     },
+    /// `document.open()` has begun a new document in the page.
+    DocumentOpened {
+        url: String,
+    },
+    /// The scripts of that document have run, except for the `async` ones.
+    DocumentParsed,
+    /// The document that `document.close()` has completed is loaded.
     DocumentContentUpdated {
         url: String,
         title: String,
