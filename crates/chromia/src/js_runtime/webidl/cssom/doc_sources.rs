@@ -304,9 +304,9 @@ pub(crate) fn collect_active_sources(
             }
         }
     } else {
-        for u in 0..inp.stylesheets.len() {
+        for (u, sheet) in inp.stylesheets.iter().enumerate() {
             if is_unowned(u) {
-                out.push(inp.stylesheets[u].clone());
+                out.push(sheet.clone());
             }
         }
         out.extend(live_resolved.into_iter().map(|(_, css)| css));
