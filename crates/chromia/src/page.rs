@@ -2122,7 +2122,11 @@ impl Page {
                     init_cfg.has_spa_wait && !page.is_anti_bot_challenge(),
                 );
                 let _p_iter_drain = crate::perf_profile::PhaseGuard::start("loop_iter_drain");
-                if !drain_timeout.is_zero()
+                // A page that did not come to rest while it was built, because a
+                // request hangs for example, would not do so now either.
+                let may_rest = page.event_loop().came_to_rest() || page.is_anti_bot_challenge();
+                if may_rest
+                    && !drain_timeout.is_zero()
                     && let Err(e) = page.event_loop().run_until_idle(drain_timeout).await
                 {
                     tracing::warn!(error = %e, "navigate event loop error");

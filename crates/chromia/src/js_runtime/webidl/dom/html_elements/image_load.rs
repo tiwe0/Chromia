@@ -12,6 +12,7 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, with_dom};
 use crate::js_runtime::webidl::navigation::resolve_url;
+use crate::js_runtime::webidl::net_apis::{done_waiting, wait_for_request};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::js_runtime::webidl::{events, timers};
 use deno_core::v8;
@@ -263,26 +264,28 @@ fn read_content_type_header(scope: &mut v8::PinScope, resp: v8::Local<v8::Object
     String::new()
 }
 
+/// The image that a request was for, unless it wants another one by now.
+fn image_of<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    data: v8::Local<'s, v8::Value>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let data = v8::Local::<v8::Array>::try_from(data).ok()?;
+    if let Ok(waiting) = data.get_index(scope, 2)?.try_cast::<v8::Array>() {
+        done_waiting(scope, waiting);
+    }
+    let image = data.get_index(scope, 0)?.try_cast::<v8::Object>().ok()?;
+    let number = data.get_index(scope, 1)?.uint32_value(scope)?;
+    (current_img_gen(scope, image) == number).then_some(image)
+}
+
 fn img_fetch_ok_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Ok(cfg) = v8::Local::<v8::Array>::try_from(args.data()) else {
+    let Some(el) = image_of(scope, args.data()) else {
         return;
     };
-    let Some(el) = cfg
-        .get_index(scope, 0)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        return;
-    };
-    let Some(expected_gen) = cfg.get_index(scope, 1).and_then(|v| v.uint32_value(scope)) else {
-        return;
-    };
-    if current_img_gen(scope, el) != expected_gen {
-        return;
-    }
 
     let Ok(resp) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
         settle_image(scope, el, None);
@@ -335,21 +338,9 @@ fn img_fetch_err_cb<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    let Ok(cfg) = v8::Local::<v8::Array>::try_from(args.data()) else {
+    let Some(el) = image_of(scope, args.data()) else {
         return;
     };
-    let Some(el) = cfg
-        .get_index(scope, 0)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-    else {
-        return;
-    };
-    let Some(expected_gen) = cfg.get_index(scope, 1).and_then(|v| v.uint32_value(scope)) else {
-        return;
-    };
-    if current_img_gen(scope, el) != expected_gen {
-        return;
-    }
     settle_image(scope, el, None);
 }
 
@@ -460,8 +451,10 @@ fn eval_image_load_cb<'s>(
         return;
     };
 
+    let waiting = v8::Array::new_with_elements(scope, &[promise.into()]);
+    wait_for_request(scope, waiting);
     let gen_v = v8::Integer::new_from_unsigned(scope, expected_gen);
-    let cb_data = v8::Array::new_with_elements(scope, &[el.into(), gen_v.into()]);
+    let cb_data = v8::Array::new_with_elements(scope, &[el.into(), gen_v.into(), waiting.into()]);
     let (Some(on_ok), Some(on_err)) = (
         v8::Function::builder(img_fetch_ok_cb)
             .length(1)

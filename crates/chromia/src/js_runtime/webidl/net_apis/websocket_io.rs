@@ -5,9 +5,9 @@ use base64::Engine as _;
 use deno_core::v8;
 
 use super::shared::{
-    MAX_FRAME_BYTES, NetApisRegistry, PRIV_OP_WS_CLOSE, PRIV_OP_WS_CONNECT, PRIV_OP_WS_RECV,
-    arm_grace_unref, current_generation, fire_close_event, fire_message_event, fire_simple_event,
-    get_net_op, mark_grace_settled,
+    IDLE_UNREF_GRACE_MS, MAX_FRAME_BYTES, NetApisRegistry, PRIV_OP_WS_CLOSE, PRIV_OP_WS_CONNECT,
+    PRIV_OP_WS_RECV, current_generation, done_waiting, fire_close_event, fire_message_event,
+    fire_simple_event, get_net_op, wait_at_most,
 };
 use super::websocket::{WS_CLOSED, WS_CLOSING, WS_OPEN, WebSocketState};
 use crate::js_runtime::webidl::blob;
@@ -61,7 +61,7 @@ pub(super) fn start_ws_connect(
     if let Some(raw_p) = conn_fn.call(tc, global.into(), &[url_v.into()])
         && let Ok(promise) = v8::Local::<v8::Promise>::try_from(raw_p)
     {
-        let grace_state = arm_grace_unref(tc, raw_p);
+        let grace_state = wait_at_most(tc, raw_p, IDLE_UNREF_GRACE_MS);
         let cb_data = v8::Array::new_with_elements(tc, &[ws_obj.into(), grace_state.into()]);
         if let (Some(on_ok), Some(on_err)) = (
             v8::Function::builder(ws_connect_ok_cb)
@@ -92,7 +92,7 @@ fn schedule_ws_recv(scope: &mut v8::PinScope, ws_obj: v8::Local<v8::Object>, ws_
     let Ok(promise) = v8::Local::<v8::Promise>::try_from(raw_p) else {
         return;
     };
-    let grace_state = arm_grace_unref(scope, raw_p);
+    let grace_state = wait_at_most(scope, raw_p, IDLE_UNREF_GRACE_MS);
     let cb_data = v8::Array::new_with_elements(scope, &[ws_obj.into(), grace_state.into()]);
     let Some(on_ok) = v8::Function::builder(ws_recv_ok_cb)
         .length(1)
@@ -125,7 +125,7 @@ fn ws_connect_ok_cb<'s>(
         .get_index(scope, 1)
         .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
     {
-        mark_grace_settled(scope, gs);
+        done_waiting(scope, gs);
     }
     let Some(ws_obj) = cb_data
         .get_index(scope, 0)
@@ -198,7 +198,7 @@ fn ws_connect_err_cb<'s>(
         .get_index(scope, 1)
         .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
     {
-        mark_grace_settled(scope, gs);
+        done_waiting(scope, gs);
     }
     let Some(ws_obj) = cb_data
         .get_index(scope, 0)
@@ -238,7 +238,7 @@ fn ws_recv_ok_cb<'s>(
         .get_index(scope, 1)
         .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
     {
-        mark_grace_settled(scope, gs);
+        done_waiting(scope, gs);
     }
     let Some(ws_obj) = cb_data
         .get_index(scope, 0)
@@ -340,7 +340,7 @@ fn ws_recv_err_cb<'s>(
         .get_index(scope, 1)
         .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
     {
-        mark_grace_settled(scope, gs);
+        done_waiting(scope, gs);
     }
     let Some(ws_obj) = cb_data
         .get_index(scope, 0)

@@ -10,7 +10,7 @@ use super::shared::{
 };
 use super::xhr::{
     PRIV_XHR_CACHED_RESPONSE, PRIV_XHR_CACHED_XML, XHR_DONE, XHR_HEADERS_RECEIVED, XHR_LOADING,
-    XHR_OPENED, XHR_UNSENT, XhrState, unref_and_clear_pending_promise,
+    XHR_OPENED, XHR_UNSENT, XhrState, stop_waiting,
 };
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{
@@ -347,7 +347,7 @@ pub(super) fn xhr_open<'s>(
         st.ready_state = XHR_OPENED;
         !was_opened
     };
-    unref_and_clear_pending_promise(scope, this);
+    stop_waiting(scope, this);
     delete_private(scope, this, PRIV_XHR_CACHED_RESPONSE);
     delete_private(scope, this, PRIV_XHR_CACHED_XML);
     if fire_rsc {
@@ -493,7 +493,7 @@ pub(super) fn xhr_abort<'s>(
             (false, seq)
         }
     };
-    unref_and_clear_pending_promise(scope, this);
+    stop_waiting(scope, this);
     delete_private(scope, this, PRIV_XHR_CACHED_RESPONSE);
     delete_private(scope, this, PRIV_XHR_CACHED_XML);
     if fire_abort_sequence {

@@ -455,7 +455,7 @@ fn ws_close<'s>(
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
     {
-        schedule_macrotask(scope, cb, 0);
+        schedule_macrotask(scope, cb);
     }
 }
 

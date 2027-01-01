@@ -12,6 +12,10 @@ async fn time_to_load(script: &str) -> Duration {
     let page = format!("<!DOCTYPE html><p>content</p><script>{script}</script>");
     let server = common::serve(move |path| match path {
         "/data" => "data".into(),
+        "/never" => {
+            std::thread::sleep(Duration::from_secs(20));
+            "".into()
+        }
         _ => page.clone(),
     });
     let started = Instant::now();
@@ -52,6 +56,38 @@ async fn loops_do_not_keep_a_page_loading() {
         let took = time_to_load(script).await;
         assert!(took < Duration::from_millis(3500), "{script}: {took:?}");
     }
+}
+
+/// A server lets such a request hang until it has something to say.
+#[tokio::test]
+async fn requests_that_hang_do_not_keep_a_page_loading() {
+    let took = time_to_load(
+        "fetch('/never');
+         const request = new XMLHttpRequest();
+         request.open('GET', '/never');
+         request.send();
+         new Image().src = '/never'",
+    );
+    let took = took.await;
+    assert!(took < Duration::from_millis(6500), "{took:?}");
+}
+
+#[tokio::test]
+async fn nobody_waits_for_requests_that_are_given_up() {
+    let took = time_to_load(
+        "const giveUp = new AbortController();
+         fetch('/never', { signal: giveUp.signal }).catch(() => {});
+         const request = new XMLHttpRequest();
+         request.open('GET', '/never');
+         request.send();
+         const other = new XMLHttpRequest();
+         other.open('GET', '/never');
+         other.timeout = 100;
+         other.send();
+         setTimeout(() => { giveUp.abort(); request.abort(); }, 50)",
+    );
+    let took = took.await;
+    assert!(took < Duration::from_millis(1500), "{took:?}");
 }
 
 #[tokio::test]

@@ -28,6 +28,8 @@ pub(crate) fn runtime_of_thread() -> std::io::Result<tokio::runtime::Runtime> {
 /// The browser event loop. Drives JS execution, timers, and async ops.
 pub struct BrowserEventLoop {
     runtime: BrowserJsRuntime,
+    /// Whether the last run ended because nothing was left to do.
+    came_to_rest: bool,
 }
 
 /// Why the event loop stopped.
@@ -41,7 +43,10 @@ pub enum IdleReason {
 
 impl BrowserEventLoop {
     pub fn new(runtime: BrowserJsRuntime) -> Self {
-        Self { runtime }
+        Self {
+            runtime,
+            came_to_rest: true,
+        }
     }
 
     /// Whether nothing can happen in this page any more without input: it has no
@@ -50,6 +55,11 @@ impl BrowserEventLoop {
     pub fn is_settled(&mut self) -> bool {
         let (ops, timers, _) = capture_pending(&mut self.runtime);
         ops + timers == 0
+    }
+
+    /// Whether the last [`Self::run_until_idle`] did not have to give up.
+    pub(crate) fn came_to_rest(&self) -> bool {
+        self.came_to_rest
     }
 
     /// Run the event loop until idle, timeout, or a JS-triggered navigation.
@@ -85,6 +95,7 @@ impl BrowserEventLoop {
         let guard = self.guard(timeout.saturating_add(LAST_SCRIPT));
         let outcome = self.run_turns(timeout).await;
         guard.finish();
+        self.came_to_rest = matches!(outcome, Ok(IdleReason::AllWorkDone));
         outcome
     }
 

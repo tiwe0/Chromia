@@ -28,7 +28,6 @@ pub(super) const PRIV_OP_FETCH: &str = "__bo_fetch_op_fetch__";
 pub(super) const PRIV_OP_BLOB_FETCH: &str = "__bo_fetch_op_blob__";
 pub(super) const PRIV_OP_COOKIE_GET: &str = "__bo_fetch_op_cookie_get__";
 pub(super) const PRIV_OP_DRAIN_CSP: &str = "__bo_fetch_op_drain_csp__";
-pub(super) const PRIV_UNREF_OP: &str = "__bo_fetch_unref_op__";
 const PRIV_ORIG_PROMISE: &str = "__bo_fetch_orig_promise__";
 
 /// Upper bound (64 MiB) on serialized HTTP/blob fetch payloads to prevent
@@ -62,7 +61,6 @@ fn capture_fetch_ops(scope: &mut v8::PinScope) {
     WebIdlStore::capture_deno_op(scope, PRIV_OP_BLOB_FETCH, "op_blob_fetch_bytes");
     WebIdlStore::capture_deno_op(scope, PRIV_OP_COOKIE_GET, "op_cookie_get");
     WebIdlStore::capture_deno_op(scope, PRIV_OP_DRAIN_CSP, "op_drain_csp_violations");
-    WebIdlStore::capture_deno_core_fn(scope, PRIV_UNREF_OP, "unrefOpPromise");
 }
 
 fn install_fetch_in_context(scope: &mut v8::PinScope) {

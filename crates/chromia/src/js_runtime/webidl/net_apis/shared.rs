@@ -15,6 +15,8 @@ use std::collections::{HashMap, HashSet};
 use base64::Engine as _;
 use deno_core::v8;
 
+use crate::js_runtime::extensions::fetch_ext::LONG_POLL_EXEMPT_AGE;
+use crate::js_runtime::internal_state;
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, set_private, throw_dom_exception, v8_str,
@@ -128,31 +130,15 @@ pub(super) fn get_net_op<'s>(
     WebIdlStore::get_captured_fn(scope, priv_key)
 }
 
-/// Unref a raw `deno_core` op Promise via captured `Deno.core.unrefOpPromise`.
-pub(super) fn unref_op_promise(scope: &mut v8::PinScope, promise: v8::Local<v8::Value>) {
+/// The page no longer waits for the op of `promise`.
+pub(in crate::js_runtime::webidl) fn unref_op_promise(
+    scope: &mut v8::PinScope,
+    promise: v8::Local<v8::Value>,
+) {
     if let Some(unref_fn) = get_net_op(scope, PRIV_UNREF_OP) {
         let global = scope.get_current_context().global(scope);
         v8::tc_scope!(let tc, scope);
         let _ = unref_fn.call(tc, global.into(), &[promise]);
-    }
-}
-
-fn delayed_unref_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(arr) = v8::Local::<v8::Array>::try_from(args.data()) else {
-        return;
-    };
-    let settled = arr
-        .get_index(scope, 1)
-        .is_some_and(|v| v.boolean_value(scope));
-    if settled {
-        return;
-    }
-    if let Some(p) = arr.get_index(scope, 0) {
-        unref_op_promise(scope, p);
     }
 }
 
@@ -167,53 +153,65 @@ pub(super) fn schedule_bg_timeout(
     let _ = crate::js_runtime::webidl::timers::schedule_bg_timeout(scope, cb, delay_ms);
 }
 
-/// Schedule a background grace timer (`IDLE_UNREF_GRACE_MS`) that unrefs `raw_p`
-/// unless `state_arr[1]` has been set to `true` (settled). Returns `state_arr`
-/// so the promise settlement handler can mark `state_arr[1] = true`.
-pub(super) fn arm_grace_unref<'s>(
+/// The page waits for the op of `promise`, but for no more than `limit_ms`. The
+/// box is for [`done_waiting`].
+pub(super) fn wait_at_most<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    raw_p: v8::Local<'s, v8::Value>,
+    promise: v8::Local<'s, v8::Value>,
+    limit_ms: i32,
 ) -> v8::Local<'s, v8::Array> {
-    let false_v = v8::Boolean::new(scope, false);
-    let state_arr = v8::Array::new_with_elements(scope, &[raw_p, false_v.into()]);
-    if let Some(cb) = v8::Function::builder(delayed_unref_cb)
-        .length(0)
-        .data(state_arr.into())
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    {
-        schedule_bg_timeout(scope, cb, IDLE_UNREF_GRACE_MS);
-    }
-    state_arr
+    let waiting = v8::Array::new_with_elements(scope, &[promise]);
+    limit_wait(scope, waiting, limit_ms);
+    waiting
 }
 
-/// Mark a grace-unref state pair returned by [`arm_grace_unref`] as settled.
-pub(super) fn mark_grace_settled(scope: &mut v8::PinScope, state_arr: v8::Local<v8::Array>) {
-    let true_v = v8::Boolean::new(scope, true);
-    state_arr.set_index(scope, 1, true_v.into());
-}
-
-/// Schedule a ref'd user-visible macrotask natively via `timers::schedule_macrotask`
-/// (falling back to `enqueue_microtask` in bare runtimes).
-pub(super) fn schedule_macrotask(
-    scope: &mut v8::PinScope,
-    cb: v8::Local<v8::Function>,
-    delay_ms: i32,
-) {
-    if delay_ms <= 0 {
-        if !crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb) {
-            scope.enqueue_microtask(cb);
+/// The same for the promise that is in the box `waiting` after `limit_ms`.
+fn limit_wait(scope: &mut v8::PinScope, waiting: v8::Local<v8::Array>, limit_ms: i32) {
+    fn end<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        args: v8::FunctionCallbackArguments<'s>,
+        _rv: v8::ReturnValue,
+    ) {
+        let promise = v8::Local::<v8::Array>::try_from(args.data())
+            .ok()
+            .and_then(|waiting| waiting.get_index(scope, 0))
+            .filter(|promise| promise.is_promise());
+        if let Some(promise) = promise {
+            unref_op_promise(scope, promise);
         }
-        return;
     }
-    let global = scope.get_current_context().global(scope);
-    if let Some(sched_fn) = get_prop(scope, global, "setTimeout")
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-    {
-        let ms = v8::Integer::new(scope, delay_ms);
-        v8::tc_scope!(let tc, scope);
-        let _ = sched_fn.call(tc, global.into(), &[cb.into(), ms.into()]);
-    } else if !crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb) {
+    let end = v8::Function::builder(end)
+        .data(waiting.into())
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope);
+    if let Some(end) = end {
+        schedule_bg_timeout(scope, end, limit_ms);
+    }
+}
+
+/// The page waits for a request whose promise is in the box `waiting`, but not if
+/// the server lets it hang on purpose until it has something to say.
+pub(in crate::js_runtime::webidl) fn wait_for_request(
+    scope: &mut v8::PinScope,
+    waiting: v8::Local<v8::Array>,
+) {
+    if !internal_state::keep_long_timers_refed(scope) {
+        limit_wait(scope, waiting, LONG_POLL_EXEMPT_AGE.as_millis() as i32);
+    }
+}
+
+/// The op has an answer. Takes the promise out of the box, which would keep it.
+pub(in crate::js_runtime::webidl) fn done_waiting(
+    scope: &mut v8::PinScope,
+    waiting: v8::Local<v8::Array>,
+) {
+    let nothing = v8::undefined(scope);
+    waiting.set_index(scope, 0, nothing.into());
+}
+
+/// Call `cb` as a task (as a microtask in bare runtimes).
+pub(super) fn schedule_macrotask(scope: &mut v8::PinScope, cb: v8::Local<v8::Function>) {
+    if !crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb) {
         scope.enqueue_microtask(cb);
     }
 }

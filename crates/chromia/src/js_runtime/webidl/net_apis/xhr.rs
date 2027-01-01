@@ -14,7 +14,8 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::shared::{
-    current_generation, get_event_handler, is_worker_isolate, set_event_handler, unref_op_promise,
+    current_generation, done_waiting, get_event_handler, is_worker_isolate, set_event_handler,
+    unref_op_promise,
 };
 use super::xhr_methods::{
     xhr_abort, xhr_get_all_response_headers, xhr_get_response, xhr_get_response_header,
@@ -48,19 +49,22 @@ const PRIV_XHR_ONREADYSTATECHANGE: &str = "__bo_xhr_onreadystatechange__";
 const PRIV_XHR_UPLOAD: &str = "__bo_xhr_upload__";
 pub(super) const PRIV_XHR_CACHED_RESPONSE: &str = "__bo_xhr_cached_response__";
 pub(super) const PRIV_XHR_CACHED_XML: &str = "__bo_xhr_cached_xml__";
-pub(super) const PRIV_XHR_PENDING_PROMISE: &str = "__bo_xhr_pending_promise__";
+/// The box with the promise of the request, see `shared::wait_for_request`.
+pub(super) const PRIV_XHR_WAITING: &str = "__bo_xhr_waiting__";
 
-/// Unref and clear any in-flight `op_fetch` promise stored on `xhr_obj`
-/// (called on `abort()`, `open()` re-init, and `timeout` so aborted/timed-out
-/// requests never pin the event loop).
-pub(super) fn unref_and_clear_pending_promise(
-    scope: &mut v8::PinScope,
-    xhr_obj: v8::Local<v8::Object>,
-) {
-    if let Some(p) = get_private(scope, xhr_obj, PRIV_XHR_PENDING_PROMISE) {
-        delete_private(scope, xhr_obj, PRIV_XHR_PENDING_PROMISE);
-        unref_op_promise(scope, p);
+/// The page no longer waits for the request of `xhr_obj`: it has an answer, has
+/// taken too long, or was given up.
+pub(super) fn stop_waiting(scope: &mut v8::PinScope, xhr_obj: v8::Local<v8::Object>) {
+    let waiting = get_private(scope, xhr_obj, PRIV_XHR_WAITING)
+        .and_then(|waiting| v8::Local::<v8::Array>::try_from(waiting).ok());
+    let Some(waiting) = waiting else {
+        return;
+    };
+    delete_private(scope, xhr_obj, PRIV_XHR_WAITING);
+    if let Some(promise) = waiting.get_index(scope, 0) {
+        unref_op_promise(scope, promise);
     }
+    done_waiting(scope, waiting);
 }
 
 /// Unit marker stored in `WebIdlStore` for `XMLHttpRequestUpload`.

@@ -12,9 +12,9 @@ use std::rc::Rc;
 use deno_core::v8;
 
 use super::shared::{
-    MAX_FRAME_BYTES, NetApisRegistry, PRIV_OP_SSE_CLOSE, PRIV_OP_SSE_CONNECT, PRIV_OP_SSE_RECV,
-    arm_grace_unref, current_generation, fire_message_event, fire_simple_event, get_event_handler,
-    get_net_op, mark_grace_settled, set_event_handler, url_origin_string,
+    IDLE_UNREF_GRACE_MS, MAX_FRAME_BYTES, NetApisRegistry, PRIV_OP_SSE_CLOSE, PRIV_OP_SSE_CONNECT,
+    PRIV_OP_SSE_RECV, current_generation, done_waiting, fire_message_event, fire_simple_event,
+    get_event_handler, get_net_op, set_event_handler, url_origin_string, wait_at_most,
 };
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_prop, require_construct_call, throw_dom_exception, throw_type_error,
@@ -67,7 +67,7 @@ fn schedule_sse_recv(scope: &mut v8::PinScope, es_obj: v8::Local<v8::Object>, ss
     let Ok(promise) = v8::Local::<v8::Promise>::try_from(raw_p) else {
         return;
     };
-    let grace_state = arm_grace_unref(scope, raw_p);
+    let grace_state = wait_at_most(scope, raw_p, IDLE_UNREF_GRACE_MS);
     let cb_data = v8::Array::new_with_elements(scope, &[es_obj.into(), grace_state.into()]);
     let Some(on_ok) = v8::Function::builder(sse_recv_ok_cb)
         .length(1)
@@ -100,7 +100,7 @@ fn sse_connect_ok_cb<'s>(
         .get_index(scope, 1)
         .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
     {
-        mark_grace_settled(scope, gs);
+        done_waiting(scope, gs);
     }
     let Some(es_obj) = cb_data
         .get_index(scope, 0)
@@ -168,7 +168,7 @@ fn sse_connect_err_cb<'s>(
         .get_index(scope, 1)
         .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
     {
-        mark_grace_settled(scope, gs);
+        done_waiting(scope, gs);
     }
     let Some(es_obj) = cb_data
         .get_index(scope, 0)
@@ -207,7 +207,7 @@ fn sse_recv_ok_cb<'s>(
         .get_index(scope, 1)
         .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
     {
-        mark_grace_settled(scope, gs);
+        done_waiting(scope, gs);
     }
     let Some(es_obj) = cb_data
         .get_index(scope, 0)
@@ -294,7 +294,7 @@ fn sse_recv_err_cb<'s>(
         .get_index(scope, 1)
         .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
     {
-        mark_grace_settled(scope, gs);
+        done_waiting(scope, gs);
     }
     let Some(es_obj) = cb_data
         .get_index(scope, 0)
@@ -387,7 +387,7 @@ fn es_ctor<'s>(
         if let Some(raw_p) = conn_fn.call(tc, global.into(), &[url_v.into()])
             && let Ok(promise) = v8::Local::<v8::Promise>::try_from(raw_p)
         {
-            let grace_state = arm_grace_unref(tc, raw_p);
+            let grace_state = wait_at_most(tc, raw_p, IDLE_UNREF_GRACE_MS);
             let cb_data = v8::Array::new_with_elements(tc, &[this.into(), grace_state.into()]);
             if let (Some(on_ok), Some(on_err)) = (
                 v8::Function::builder(sse_connect_ok_cb)

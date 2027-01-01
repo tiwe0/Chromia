@@ -11,11 +11,11 @@ use super::shared::{
     copy_buffer_source_bytes, current_generation, current_origin, fire_progress_event,
     fire_simple_event, get_net_op, perf_now, record_fetch_error, record_fetch_log,
     record_perf_entry, schedule_bg_timeout, schedule_macrotask, serialize_xhr_body,
-    unref_op_promise,
+    wait_for_request,
 };
 use super::xhr::{
-    PRIV_XHR_CACHED_RESPONSE, PRIV_XHR_CACHED_XML, PRIV_XHR_PENDING_PROMISE, XHR_DONE,
-    XHR_HEADERS_RECEIVED, XHR_LOADING, XHR_OPENED, XhrState,
+    PRIV_XHR_CACHED_RESPONSE, PRIV_XHR_CACHED_XML, PRIV_XHR_WAITING, XHR_DONE,
+    XHR_HEADERS_RECEIVED, XHR_LOADING, XHR_OPENED, XhrState, stop_waiting,
 };
 use crate::js_runtime::webidl::builder::{
     delete_private, get_prop, set_private, throw_dom_exception, v8_str,
@@ -104,7 +104,7 @@ fn finish_xhr_success(
         st.raw_bytes = payload.raw_bytes;
         st.ready_state = XHR_HEADERS_RECEIVED;
     }
-    delete_private(scope, xhr_obj, PRIV_XHR_PENDING_PROMISE);
+    stop_waiting(scope, xhr_obj);
     delete_private(scope, xhr_obj, PRIV_XHR_CACHED_RESPONSE);
     delete_private(scope, xhr_obj, PRIV_XHR_CACHED_XML);
 
@@ -160,7 +160,7 @@ fn finish_xhr_error(
         st.resp_headers.clear();
         st.ready_state = XHR_DONE;
     }
-    delete_private(scope, xhr_obj, PRIV_XHR_PENDING_PROMISE);
+    stop_waiting(scope, xhr_obj);
     delete_private(scope, xhr_obj, PRIV_XHR_CACHED_RESPONSE);
     delete_private(scope, xhr_obj, PRIV_XHR_CACHED_XML);
 
@@ -381,9 +381,6 @@ fn xhr_timeout_cb<'s>(
                     && st.generation == current_generation(scope)
             });
     if still_in_flight {
-        if let Some(raw_p) = cb_data.get_index(scope, 2) {
-            unref_op_promise(scope, raw_p);
-        }
         finish_xhr_error(scope, xhr_obj, expected_seq, "timeout");
     }
 }
@@ -684,7 +681,7 @@ pub(super) fn xhr_send<'s>(
             .constructor_behavior(v8::ConstructorBehavior::Throw)
             .build(scope)
         {
-            schedule_macrotask(scope, cb, 0);
+            schedule_macrotask(scope, cb);
         }
         return;
     }
@@ -739,11 +736,13 @@ pub(super) fn xhr_send<'s>(
         finish_xhr_error(scope, this, expected_seq, "error");
         return;
     };
-    set_private(scope, this, PRIV_XHR_PENDING_PROMISE, promise.into());
+    let waiting = v8::Array::new_with_elements(scope, &[promise.into()]);
+    wait_for_request(scope, waiting);
+    set_private(scope, this, PRIV_XHR_WAITING, waiting.into());
 
     if timeout_ms > 0 {
         let seq_v = v8::Number::new(scope, expected_seq as f64);
-        let td = v8::Array::new_with_elements(scope, &[this.into(), seq_v.into(), promise.into()]);
+        let td = v8::Array::new_with_elements(scope, &[this.into(), seq_v.into()]);
         if let Some(t_cb) = v8::Function::builder(xhr_timeout_cb)
             .length(0)
             .data(td.into())

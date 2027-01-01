@@ -13,14 +13,14 @@ use super::telemetry::{
     FetchTelemetryRecord, perf_now, record_fetch_telemetry, sync_cookies_then_resolve,
 };
 use super::{
-    MAX_FETCH_BODY_BYTES, PRIV_OP_FETCH, PRIV_UNREF_OP, abort_reason_or_default, make_deferred,
-    reject_deferred,
+    MAX_FETCH_BODY_BYTES, PRIV_OP_FETCH, abort_reason_or_default, make_deferred, reject_deferred,
 };
 use crate::js_runtime::webidl::abort;
 use crate::js_runtime::webidl::builder::{
     get_opt_f64, get_opt_string, get_prop, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::headers::HeadersData;
+use crate::js_runtime::webidl::net_apis::{done_waiting, unref_op_promise, wait_for_request};
 use crate::js_runtime::webidl::store::{NativeResponseSpec, WebIdlStore};
 use base64::Engine as _;
 use deno_core::v8;
@@ -301,25 +301,12 @@ fn is_sse_headers_obj(scope: &mut v8::PinScope, headers_obj: v8::Local<v8::Objec
         .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"))
 }
 
-fn unref_op_promise_val(scope: &mut v8::PinScope, promise_val: v8::Local<v8::Value>) {
-    if promise_val.is_undefined() || promise_val.is_null() {
-        return;
-    }
-    let Some(unref_fn) = WebIdlStore::get_captured_fn(scope, PRIV_UNREF_OP) else {
-        return;
-    };
-    let global = scope.get_current_context().global(scope);
-    v8::tc_scope!(let tc, scope);
-    let _ = unref_fn.call(tc, global.into(), &[promise_val]);
-}
-
 fn clear_op_promise_slot(scope: &mut v8::PinScope, cb_data: v8::Local<v8::Array>) {
     if let Some(Ok(slot)) = cb_data
         .get_index(scope, 7)
         .map(v8::Local::<v8::Array>::try_from)
     {
-        let undef = v8::undefined(scope).into();
-        let _ = slot.set_index(scope, 0, undef);
+        done_waiting(scope, slot);
     }
 }
 
@@ -444,7 +431,7 @@ fn start_op_fetch(scope: &mut v8::PinScope, params: OpFetchStart<'_>) {
     };
 
     if is_settled(scope, settled_box) {
-        unref_op_promise_val(scope, op_promise.into());
+        unref_op_promise(scope, op_promise.into());
         return;
     }
     let _ = op_promise_slot.set_index(scope, 0, op_promise.into());
@@ -452,7 +439,9 @@ fn start_op_fetch(scope: &mut v8::PinScope, params: OpFetchStart<'_>) {
     // unref their deno_core op promise so they run asynchronously without
     // pinning `BrowserEventLoop::run_until_idle` during navigation/hydration.
     if is_sse_headers_obj(scope, headers_obj) {
-        unref_op_promise_val(scope, op_promise.into());
+        unref_op_promise(scope, op_promise.into());
+    } else {
+        wait_for_request(scope, op_promise_slot);
     }
 
     let start_num = v8::Number::new(scope, start_ms);
@@ -570,10 +559,9 @@ fn on_midflight_abort_cb<'s>(
         .map(v8::Local::<v8::Array>::try_from)
     {
         if let Some(op_p) = slot.get_index(scope, 0) {
-            unref_op_promise_val(scope, op_p);
+            unref_op_promise(scope, op_p);
         }
-        let undef = v8::undefined(scope).into();
-        let _ = slot.set_index(scope, 0, undef);
+        done_waiting(scope, slot);
     }
     let reason = data
         .get_index(scope, 2)

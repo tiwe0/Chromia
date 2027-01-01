@@ -442,12 +442,11 @@ pub async fn op_fetch(
         PolicyDecision::Allow => {}
     }
 
-    // Apply a 30-second hard timeout so hanging connections (e.g. a server
-    // that black-holes requests it dislikes) don't hold the V8 event loop
-    // open indefinitely. SSE (`Accept: text/event-stream`) and long-poll
-    // fetches open ≥ LONG_POLL_EXEMPT_AGE do not deadlock `networkidle`.
+    // Servers let a request hang until they have news, or drop those that they
+    // dislike. The page waits for neither for longer than LONG_POLL_EXEMPT_AGE,
+    // but both end at some time, as in Chrome.
     let _active_fetch_guard = track_active_js_fetch(is_sse_request_headers(&extra_headers));
-    let fetch_timeout = std::time::Duration::from_secs(30);
+    let fetch_timeout = std::time::Duration::from_secs(300);
     let resp_result = tokio::time::timeout(
         fetch_timeout,
         client.send_fetch_with_meta(
