@@ -120,20 +120,6 @@ impl ChallengeVerdict {
     }
 }
 
-/// Shared structural anti-bot challenge classifier.
-///
-/// FP-B1: this is now a thin delegate to the single canonical classifier
-/// [`crate::classify::engine_classify`] so `page.rs`, `holistic_sweep`,
-/// and the audit harness can never disagree about the same body again.
-/// The per-marker / per-gate logic (and its rationale — weak markers
-/// only count stub-sized, etc.) lives there as the single source of
-/// truth; this wrapper keeps the four navigate-loop call sites stable.
-fn body_has_challenge_marker(body: &str) -> bool {
-    crate::classify::engine_classify(body)
-        .verdict
-        .is_challenge()
-}
-
 /// Public-engine interstitial detector for one challenge vendor.
 ///
 /// Identifies a `rt:'i'` interstitial document by the
@@ -479,8 +465,7 @@ impl Page {
     /// Delegates to the shared structural classifier so the
     /// false-positive tightening applies everywhere.
     pub fn is_anti_bot_challenge(&mut self) -> bool {
-        let body = self.content();
-        body_has_challenge_marker(&body)
+        self.look().class.verdict.is_challenge()
     }
 
     /// Typed page outcome.
@@ -2178,7 +2163,7 @@ impl Page {
             // often start as <50 KB stubs).
             let mut is_chl = page.is_anti_bot_challenge();
             if iter == start_iter {
-                let body_len = crate::dom_text::body_html_len(&mut page);
+                let body_len = page.look().body_len;
 
                 // SSR-preservation. Client hydration can CLEAR the server-
                 // rendered DOM and then fail to rebuild it headless, collapsing

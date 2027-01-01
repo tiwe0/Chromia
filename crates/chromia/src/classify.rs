@@ -3,7 +3,7 @@
 //! Before this module there were **three divergent classifiers** that
 //! tagged the same body differently depending on which one you asked:
 //!
-//! - `page.rs::body_has_challenge_marker` — ungated strong markers,
+//! - `page.rs::is_anti_bot_challenge` — ungated strong markers,
 //!   weak markers gated `< 50 KB`, edge/sensor split at `50 KB`,
 //!   render-incomplete `< 5 KB`.
 //! - `holistic_sweep.rs::classify` — interstitial gate `< 30 KB`,

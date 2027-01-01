@@ -192,21 +192,21 @@ pub(crate) fn extract_page_visible_text(page: &mut Page) -> String {
         .unwrap_or_default()
 }
 
+/// The document element (`<html>`), or the document if it has none.
+pub(crate) fn document_element(dom: &Dom) -> NodeId {
+    let is_element = |id: &NodeId| dom.get(*id).is_some_and(|node| node.as_element().is_some());
+    let children = dom.children(NodeId::DOCUMENT);
+    children
+        .into_iter()
+        .find(is_element)
+        .unwrap_or(NodeId::DOCUMENT)
+}
+
 /// Serialize the document element (`<html>`, matching
 /// `document.documentElement.outerHTML`) directly from the Rust DOM arena
 /// without executing any JavaScript in V8's main world.
 pub(crate) fn serialize_document_element_html(dom: &Dom) -> String {
-    let mut child = dom.get(NodeId::DOCUMENT).and_then(|n| n.first_child);
-    while let Some(cid) = child {
-        let Some(node) = dom.get(cid) else {
-            break;
-        };
-        if matches!(node.data, NodeData::Element(_)) {
-            return dom.serialize_html(cid);
-        }
-        child = node.next_sibling;
-    }
-    dom.serialize_inner_html(NodeId::DOCUMENT)
+    dom.serialize_html(document_element(dom))
 }
 
 /// Serialize `page`'s full HTML directly from the Rust DOM arena (zero V8
@@ -218,23 +218,6 @@ pub(crate) fn serialize_page_html(page: &mut Page) -> String {
         .try_borrow::<crate::js_runtime::state::DomState>()
         .map(|ds| serialize_document_element_html(&ds.dom))
         .unwrap_or_default()
-}
-
-/// `document.body.outerHTML.length`, without building the string in V8. `0`
-/// without a body, which may also be a `<frameset>`.
-pub(crate) fn body_html_len(page: &mut Page) -> usize {
-    let op_state = page.event_loop().runtime_mut().op_state();
-    let state = op_state.borrow();
-    let Some(ds) = state.try_borrow::<crate::js_runtime::state::DomState>() else {
-        return 0;
-    };
-    let body = ds.dom.preorder(NodeId::DOCUMENT).find(|node| {
-        node.as_element()
-            .is_some_and(|el| matches!(el.name.local.as_str(), "body" | "frameset"))
-    });
-    body.map_or(0, |body| {
-        ds.dom.serialize_html(body.id).encode_utf16().count()
-    })
 }
 
 #[cfg(test)]

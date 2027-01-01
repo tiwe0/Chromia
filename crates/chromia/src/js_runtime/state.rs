@@ -91,6 +91,8 @@ pub struct DomState {
     pub csp_origin: Option<url::Url>,
     /// Resource timings for performance.getEntriesByType('resource')
     pub resource_timings: Vec<crate::net::TimingStats>,
+    /// What was seen at the document when it had this version.
+    pub(crate) last_look: Option<(u64, crate::page_look::Look)>,
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +146,7 @@ impl DomState {
             csp_policy: None,
             csp_origin: None,
             resource_timings: Vec::new(),
+            last_look: None,
         }
     }
 

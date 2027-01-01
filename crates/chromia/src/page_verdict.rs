@@ -227,8 +227,7 @@ fn collect_dom_verdict_signals(dom: &Dom) -> DomVerdictSignals {
 /// [`ChallengeVerdict::Pass`] without misclassifying unhydrated SPA shells,
 /// errored/terminated builds, or anti-bot challenges.
 pub(crate) fn classify_page_verdict(page: &mut Page) -> ChallengeVerdict {
-    let html = page.content();
-    let base = crate::classify::engine_classify(&html).verdict;
+    let base = page.look().class.verdict;
     if !matches!(
         base,
         ChallengeVerdict::ThinShell | ChallengeVerdict::RenderIncomplete

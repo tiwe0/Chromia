@@ -3,7 +3,6 @@
 //! multi-module ES script evaluation, and `document.currentScript` lifecycle
 //! wiring.
 
-use crate::dom_text::body_html_len;
 use crate::event_loop::BrowserEventLoop;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl;
@@ -369,7 +368,7 @@ impl Page {
             self.event_loop.runtime_mut().set_js_terminated(true);
         }
         self.event_loop.runtime_mut().cancel_terminate_execution();
-        body_html_len(self)
+        self.look().body_len
     }
 
     /// Pump the page's event loop until all conditions configured in `opts`

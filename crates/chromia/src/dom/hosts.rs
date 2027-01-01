@@ -102,6 +102,7 @@ impl Dom {
 
     /// Make `fragment` the content of a `<template>`.
     pub fn set_template_content(&mut self, template: NodeId, fragment: NodeId) {
+        self.version += 1;
         self.template_contents.insert(template, fragment);
     }
 

@@ -3,6 +3,7 @@
 //! <https://html.spec.whatwg.org/multipage/parsing.html#serialising-html-fragments>
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use super::arena::Dom;
 use super::node::{ElementData, NodeData, NodeId, ShadowOptions, ShadowRootMode};
@@ -30,6 +31,18 @@ impl Dom {
     pub fn serialize_inner_html(&self, id: NodeId) -> String {
         HtmlWriter::new(self).inner(id)
     }
+
+    /// Serialize a node with its children, and tell which part of that is the
+    /// node `inner`. The part is empty if `inner` is not there.
+    pub(crate) fn serialize_around(
+        &self,
+        id: NodeId,
+        inner: Option<NodeId>,
+    ) -> (String, Range<usize>) {
+        let mut out = String::new();
+        let part = HtmlWriter::new(self).write(id, true, inner, &mut out);
+        (out, part)
+    }
 }
 
 impl<'a> HtmlWriter<'a> {
@@ -46,18 +59,27 @@ impl<'a> HtmlWriter<'a> {
     /// The markup of a node with its children.
     pub fn outer(&self, id: NodeId) -> String {
         let mut out = String::new();
-        self.write(id, true, &mut out);
+        self.write(id, true, None, &mut out);
         out
     }
 
     /// The markup of the children of a node.
     pub fn inner(&self, id: NodeId) -> String {
         let mut out = String::new();
-        self.write(id, false, &mut out);
+        self.write(id, false, None, &mut out);
         out
     }
 
-    fn write(&self, root: NodeId, with_root: bool, out: &mut String) {
+    /// Write `root` with its children, or only these. Returns where in `out` the
+    /// element `watched` is.
+    fn write(
+        &self,
+        root: NodeId,
+        with_root: bool,
+        watched: Option<NodeId>,
+        out: &mut String,
+    ) -> Range<usize> {
+        let mut part = 0..0;
         // The tree of `root` and the shadow trees that are open in it.
         let mut trees = vec![self.dom.edges_in_markup(root)];
         // How many templates are open.
@@ -72,6 +94,9 @@ impl<'a> HtmlWriter<'a> {
             };
             let (Edge::Open(node) | Edge::Close(node)) = edge;
             let is_written = with_root || node.id != root;
+            if watched == Some(node.id) && matches!(edge, Edge::Open(_)) {
+                part = out.len()..out.len();
+            }
             match (edge, &node.data) {
                 (Edge::Open(_), NodeData::Element(el)) => {
                     templates += usize::from(el.is_template());
@@ -100,7 +125,11 @@ impl<'a> HtmlWriter<'a> {
                 }
                 _ => {}
             }
+            if watched == Some(node.id) && matches!(edge, Edge::Close(_)) {
+                part.end = out.len();
+            }
         }
+        part
     }
 
     /// Write the start tag of the shadow tree of `host` if it is wanted.
@@ -215,23 +244,35 @@ fn write_shadow_start_tag(mode: ShadowRootMode, options: ShadowOptions, out: &mu
 }
 
 fn write_escaped(text: &str, in_attribute: bool, out: &mut String) {
+    /// How many bytes are looked at together, as most text needs no escape.
+    const STEP: usize = 16;
     let bytes = text.as_bytes();
     let mut written = 0;
-    for (i, &byte) in bytes.iter().enumerate() {
-        let (start, entity) = match byte {
-            b'&' => (i, "&amp;"),
-            b'<' => (i, "&lt;"),
-            b'>' => (i, "&gt;"),
-            b'"' if in_attribute => (i, "&quot;"),
-            // U+00A0, the no-break space, is C2 A0 in UTF-8.
-            0xA0 if i > 0 && bytes[i - 1] == 0xC2 => (i - 1, "&nbsp;"),
-            _ => continue,
-        };
-        out.push_str(&text[written..start]);
-        out.push_str(entity);
-        written = i + 1;
+    for (chunk, start) in bytes.chunks(STEP).zip((0..).step_by(STEP)) {
+        if !chunk.iter().fold(false, |any, b| any | may_need_escape(*b)) {
+            continue;
+        }
+        for (&byte, i) in chunk.iter().zip(start..) {
+            let (start, entity) = match byte {
+                b'&' => (i, "&amp;"),
+                b'<' => (i, "&lt;"),
+                b'>' => (i, "&gt;"),
+                b'"' if in_attribute => (i, "&quot;"),
+                // U+00A0, the no-break space, is C2 A0 in UTF-8.
+                0xA0 if i > 0 && bytes[i - 1] == 0xC2 => (i - 1, "&nbsp;"),
+                _ => continue,
+            };
+            out.push_str(&text[written..start]);
+            out.push_str(entity);
+            written = i + 1;
+        }
     }
     out.push_str(&text[written..]);
+}
+
+/// Without branches, so that the compiler can test many bytes at once.
+fn may_need_escape(byte: u8) -> bool {
+    (byte == b'&') | (byte == b'<') | (byte == b'>') | (byte == b'"') | (byte == 0xA0)
 }
 
 #[cfg(test)]

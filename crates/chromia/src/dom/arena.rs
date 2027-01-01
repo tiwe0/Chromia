@@ -7,6 +7,8 @@ pub struct Dom {
     free_list: Vec<NodeId>,
     /// Fragments with the content of `<template>` elements.
     pub(super) template_contents: HashMap<NodeId, NodeId>,
+    /// Grows with every change.
+    pub(super) version: u64,
 }
 
 impl Dom {
@@ -17,7 +19,13 @@ impl Dom {
             nodes: vec![Some(doc_node)],
             free_list: Vec::new(),
             template_contents: HashMap::new(),
+            version: 0,
         }
+    }
+
+    /// A number that is another one after every change.
+    pub(crate) fn version(&self) -> u64 {
+        self.version
     }
 
     /// Get the document node ID.
@@ -32,6 +40,7 @@ impl Dom {
 
     /// Get a mutable reference to a node by ID.
     pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.version += 1;
         self.nodes.get_mut(id.index()).and_then(|n| n.as_mut())
     }
 
