@@ -210,6 +210,35 @@ async fn a_worker_waits_for_a_page_that_stands_still() {
 }
 
 /// What the script of a worker leaves to do comes before the first message.
+/// What ends the scripts of a worker is no end for the searches of its page.
+#[tokio::test]
+async fn a_page_searches_on_while_its_worker_ends() {
+    let server = common::serve(|path| match path {
+        "/worker.js" => "postMessage(0); importScripts('/slow.js');".into(),
+        "/slow.js" => {
+            std::thread::sleep(Duration::from_secs(3));
+            String::new()
+        }
+        _ => format!(
+            "<ul>{}</ul><p class=last>last</p>",
+            "<li><b data-n=1>x</b></li>".repeat(3_000)
+        ),
+    });
+    let page = Page::navigate(&server, chrome_160_macos(), 1).await;
+    let mut page = page.unwrap();
+    let start = "new Promise((done) => {
+        globalThis.worker = new Worker('/worker.js');
+        worker.onmessage = () => { worker.terminate(); done(); };
+    })";
+    page.evaluate_with_options(start, true, Duration::from_secs(5))
+        .await
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let search = "document.querySelectorAll('li b[data-n]:not(.x)').length
+        + ' ' + document.body.matches(':has(.last)')";
+    assert_eq!(page.evaluate(search).unwrap(), "3000 true");
+}
+
 #[tokio::test]
 async fn a_worker_is_ready_for_its_first_message() {
     let mut page = Page::from_html("", Some(chrome_160_macos())).await.unwrap();

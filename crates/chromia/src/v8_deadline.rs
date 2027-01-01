@@ -161,10 +161,10 @@ impl Watchdog {
         Some((armed, serial))
     }
 
-    fn arm(&'static self, expiry: Instant, isolate: IsolateHandle) -> Option<Key> {
+    fn arm(&'static self, expiry: Instant, script: Script) -> Option<Key> {
         let (mut armed, serial) = self.with_thread()?;
         let key = (expiry, serial);
-        armed.scripts.insert(key, Script::of_this_thread(isolate));
+        armed.scripts.insert(key, script);
         if armed.scripts.keys().next() == Some(&key) {
             self.earlier.notify_one();
         }
@@ -334,14 +334,24 @@ pub(crate) struct V8DeadlineWatcher {
 }
 
 impl V8DeadlineWatcher {
+    /// For the scripts that this thread runs in `isolate`.
     pub(crate) fn new(isolate: IsolateHandle, deadline: Duration) -> Self {
+        Self::of(Script::of_this_thread(isolate), deadline)
+    }
+
+    /// One that has passed already, for the scripts that `thread` runs in `isolate`.
+    pub(crate) fn passed(thread: ThreadId, isolate: IsolateHandle) -> Self {
+        Self::of(Script { isolate, thread }, Duration::ZERO)
+    }
+
+    fn of(script: Script, deadline: Duration) -> Self {
         let started_at = Instant::now();
         Self {
             started_at,
             deadline,
             key: started_at
                 .checked_add(deadline)
-                .and_then(|expiry| WATCHDOG.arm(expiry, isolate)),
+                .and_then(|expiry| WATCHDOG.arm(expiry, script)),
         }
     }
 
@@ -621,7 +631,7 @@ mod tests {
         with_runtime(|runtime, isolate| {
             let in_any_case = V8DeadlineWatcher::new(isolate.clone(), FAR);
             let started = Instant::now();
-            let key = COPY.arm(started + SOON, isolate);
+            let key = COPY.arm(started + SOON, Script::of_this_thread(isolate));
             assert!(runtime.execute_script("", "for (;;) {}").is_err());
             assert!(started.elapsed() < FAR / 2);
             assert!(key.is_some_and(|key| COPY.disarm(key)));
@@ -646,9 +656,9 @@ mod tests {
 
             let for_long = "{ const end = Date.now() + 200; while (Date.now() < end) {} }";
             let running = limit.start();
-            let key = STRICT.arm(Instant::now() + FAR, isolate).unwrap();
+            let key = STRICT.arm(Instant::now() + FAR, Script::of_this_thread(isolate));
             assert!(runtime.execute_script("", for_long).is_ok());
-            assert!(!STRICT.disarm(key));
+            assert!(key.is_some_and(|key| !STRICT.disarm(key)));
             drop(running);
         });
     }

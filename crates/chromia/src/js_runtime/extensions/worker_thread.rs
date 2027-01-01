@@ -6,6 +6,7 @@ use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
+use std::thread::ThreadId;
 use std::time::Duration;
 
 use deno_core::error::CoreError;
@@ -28,7 +29,8 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// Ends the scripts of a worker from another thread.
 #[derive(Default)]
 pub(super) struct Scripts {
-    isolate: OnceLock<v8::IsolateHandle>,
+    /// The thread of the worker and its isolate.
+    running: OnceLock<(ThreadId, v8::IsolateHandle)>,
     ended: OnceLock<V8DeadlineWatcher>,
 }
 
@@ -37,9 +39,9 @@ impl Scripts {
     /// messages to the worker must be closed before, for a worker that has no
     /// isolate yet looks at it.
     pub(super) fn end(&self) {
-        if let Some(isolate) = self.isolate.get() {
+        if let Some((thread, isolate)) = self.running.get() {
             self.ended
-                .get_or_init(|| V8DeadlineWatcher::new(isolate.clone(), Duration::ZERO));
+                .get_or_init(|| V8DeadlineWatcher::passed(*thread, isolate.clone()));
         }
     }
 }
@@ -98,7 +100,10 @@ impl NewWorker {
             runtime,
         };
         let isolate = worker.runtime.v8_isolate().thread_safe_handle();
-        let _ = self.scripts.isolate.set(isolate);
+        let _ = self
+            .scripts
+            .running
+            .set((std::thread::current().id(), isolate));
 
         worker.with_scope(|scope| {
             webidl::workers::install_worker_realm(scope, &self.name, self.is_shared);
