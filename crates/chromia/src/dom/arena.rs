@@ -1,7 +1,9 @@
+use crate::dom::cursors::Cursor;
 use crate::dom::hosts::Templates;
 use crate::dom::node::*;
 use html5ever::local_name;
 use std::collections::HashSet;
+use std::rc::Weak;
 
 /// Arena-allocated DOM tree. All nodes live in a flat Vec, referenced by NodeId.
 pub struct Dom {
@@ -11,6 +13,8 @@ pub struct Dom {
     pub(super) templates: Templates,
     /// The `<base>` elements, wherever they are.
     pub(super) bases: Vec<NodeId>,
+    /// The `NodeIterator`s of scripts.
+    pub(super) cursors: Vec<Weak<Cursor>>,
     /// Grows with every change.
     pub(super) version: u64,
 }
@@ -24,6 +28,7 @@ impl Dom {
             free_list: Vec::new(),
             templates: Templates::default(),
             bases: Vec::new(),
+            cursors: Vec::new(),
             version: 0,
         }
     }

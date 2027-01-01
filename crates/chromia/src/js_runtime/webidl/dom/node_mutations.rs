@@ -130,6 +130,9 @@ pub(super) fn exchange(scope: &mut v8::PinScope, place: Place, old: &[u32], new:
         let dom = &mut state.dom;
         let parent = NodeId::from_raw(place.parent);
         for &id in old {
+            dom.move_cursors_out_of(NodeId::from_raw(id));
+        }
+        for &id in old {
             dom.detach(NodeId::from_raw(id));
         }
         for &id in new {

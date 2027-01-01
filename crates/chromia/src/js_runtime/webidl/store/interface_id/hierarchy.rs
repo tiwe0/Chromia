@@ -356,7 +356,7 @@ impl InterfaceId {
                 | 496..=500
                 | 502
                 | 507..=508
-                | 511..=512
+                | 511..=515
         ) || matches!(
             self,
             Self::History

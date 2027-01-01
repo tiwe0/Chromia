@@ -580,4 +580,9 @@ pub enum InterfaceId {
     // === Web Animations (`document.timeline`) ===
     AnimationTimeline = 511,
     DocumentTimeline = 512,
+
+    // === DOM traversal & `document.implementation` (513..=515) ===
+    TreeWalker = 513,
+    NodeIterator = 514,
+    DomImplementation = 515,
 }

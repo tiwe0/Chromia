@@ -12,6 +12,7 @@
 pub mod arena;
 mod base;
 mod copy;
+pub(crate) mod cursors;
 pub mod element;
 mod hosts;
 mod name;

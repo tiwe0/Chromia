@@ -40,6 +40,7 @@ pub(crate) mod svg_elements;
 pub mod tag_dispatch;
 pub(crate) mod template_iframe;
 mod text_runs;
+mod traversal;
 pub(crate) mod wrapper;
 mod wrapper_life;
 
@@ -78,6 +79,7 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
 
     // 5. Document -> HTMLDocument (+ canonical window.document)
     document::install(scope);
+    traversal::install(scope);
 }
 
 /// Install all Wave 8 native DOM interfaces (`272..=424`, all `[Exposed=Window]`

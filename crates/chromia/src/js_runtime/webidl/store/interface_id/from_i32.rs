@@ -518,6 +518,9 @@ impl InterfaceId {
             510 => Some(Self::FileList),
             511 => Some(Self::AnimationTimeline),
             512 => Some(Self::DocumentTimeline),
+            513 => Some(Self::TreeWalker),
+            514 => Some(Self::NodeIterator),
+            515 => Some(Self::DomImplementation),
             _ => None,
         }
     }

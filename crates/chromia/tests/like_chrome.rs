@@ -197,6 +197,10 @@ like_chrome! {
         "a callback that throws", // no `error` event at the window
         "script and frame",       // a frame has its window too early
     ];
+    traversal on PAGE, different: [
+        // Chrome loses the place of the iterator.
+        "createNodeIterator: filter that asks again",
+    ];
     tree_odds on PAGE, different: [
         "append(x, doctype)", // names the fragment in the message
     ];

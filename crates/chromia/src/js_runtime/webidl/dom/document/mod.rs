@@ -6,11 +6,11 @@
 //! nodes carry POD `DomNodeState { node_id }`.
 
 pub(crate) mod iframe_doc;
+mod implementation;
 mod props;
 mod queries;
 pub(super) mod stream;
 pub(crate) mod timeline_html;
-mod traversal;
 
 use super::arena_ops::{HTML_NS, with_dom, with_dom_mut};
 use super::custom_elements;
@@ -20,6 +20,7 @@ use super::names::{element_name, forbidden_in_attribute, forbidden_in_element, n
 use super::node_mutations::{adopt, copy_node};
 use super::parent_child;
 use super::placement::Call;
+use super::traversal;
 use super::wrapper::{
     DomNodeState, cache_wrapper, get_or_create_document, set_owner_doc, try_node_id, wrap_node,
     xml_content_type,
@@ -543,8 +544,8 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .method("createAttributeNS", doc_create_attribute_ns, 2)
         .method("createRange", doc_create_range, 0)
         .method("createEvent", doc_create_event, 1)
-        .method("createTreeWalker", traversal::doc_create_tree_walker, 1)
-        .method("createNodeIterator", traversal::doc_create_node_iterator, 1)
+        .method("createTreeWalker", traversal::create_tree_walker, 1)
+        .method("createNodeIterator", traversal::create_node_iterator, 1)
         .method("importNode", doc_import_node, 1)
         .method("adoptNode", doc_adopt_node, 1)
         // Queries
@@ -591,7 +592,7 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .getter("plugins", queries::doc_get_embeds)
         .getter("all", queries::doc_get_all)
         .getter("styleSheets", props::doc_get_style_sheets)
-        .getter("implementation", traversal::doc_get_implementation)
+        .getter("implementation", implementation::of_document)
         // Metadata, URL, Visibility, Fullscreen, Cookie
         .getter("URL", props::doc_get_url)
         .getter("documentURI", props::doc_get_url)
@@ -646,6 +647,7 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .inherit(InterfaceId::Document)
         .finish();
 
+    implementation::install(scope);
     timeline_html::install(scope);
 
     // Install canonical `[LegacyUnforgeable]` `window.document` on the main
