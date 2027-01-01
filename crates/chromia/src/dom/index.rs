@@ -3,8 +3,8 @@
 //!
 //! # Architecture & Spec Guarantees
 //! - **Zero parse overhead**: starts unbuilt (`built == false`), so HTML
-//!   parsing pays a single branch per tree mutation and builds the index in one
-//!   cache-friendly pre-order DFS pass on the first query.
+//!   parsing pays a single branch per tree mutation. The index is built in one
+//!   cache-friendly pre-order DFS pass when queries have cost as much without it.
 //! - **Strict main-document scoping**: indexes ONLY nodes reachable via
 //!   `first_child`/`next_sibling` from `NodeId::DOCUMENT`. `ShadowRoot`
 //!   subtrees, `<template>.content` fragments, detached subtrees, and
@@ -38,6 +38,8 @@ const MAX_TREE_DEPTH: usize = 10_000;
 /// Maximum incremental subtree attach size before deferring to a single linear
 /// lazy rebuild on the next query.
 const MAX_INCREMENTAL_ATTACH_NODES: usize = 256;
+/// Building the index costs about as much as looking at every node so often.
+const LOOKS_PER_INDEX: usize = 8;
 /// Maximum pending attribute-dirty elements before deferring to a lazy rebuild.
 const MAX_DIRTY_ELEMENTS: usize = 512;
 /// Initial pre-order rank stride (`2^32` gap between adjacent nodes).
@@ -66,6 +68,8 @@ impl Filed {
 #[derive(Debug, Default)]
 pub(crate) struct DomQueryIndex {
     built: bool,
+    /// How many nodes queries have looked at while there was no index.
+    looked_at: usize,
     in_main_doc: DenseBitSet,
     ranks: Vec<u64>,
     pub(super) by_id: FastMap<Box<str>, Vec<NodeId>>,
@@ -86,6 +90,21 @@ impl DomQueryIndex {
         self.built
     }
 
+    /// Whether queries have cost as much as an index for `nodes` nodes.
+    pub(super) fn is_due(&self, nodes: usize) -> bool {
+        self.looked_at >= nodes.saturating_mul(LOOKS_PER_INDEX)
+    }
+
+    /// A query has looked at so many nodes, one after the other.
+    pub(super) fn looked_at(&mut self, nodes: usize) {
+        self.looked_at = self.looked_at.saturating_add(nodes);
+    }
+
+    /// Forget everything until it is worth it again.
+    fn give_up(&mut self) {
+        *self = Self::default();
+    }
+
     /// Record a potential attribute edit on `node` from `Dom::get_mut`, before
     /// it happens. O(1) (~2 ns) when unbuilt or off-document.
     #[inline]
@@ -101,18 +120,8 @@ impl DomQueryIndex {
         };
         self.dirty.entry(node.id).or_insert_with(|| Filed::of(el));
         if self.dirty.len() > MAX_DIRTY_ELEMENTS {
-            self.built = false;
+            self.give_up();
         }
-    }
-
-    fn clear_storage(&mut self) {
-        let cap = self.ranks.len();
-        self.in_main_doc.clear_zeroed(cap);
-        self.dirty.clear();
-        self.ranks.clear();
-        self.by_id.clear();
-        self.by_tag.clear();
-        self.by_class.clear();
     }
 
     #[inline]
@@ -130,7 +139,7 @@ impl DomQueryIndex {
 
     /// Build the index in a single pre-order DFS pass over `NodeId::DOCUMENT`.
     fn rebuild(&mut self, dom: &Dom) {
-        self.clear_storage();
+        self.give_up();
         self.ranks.resize(dom.raw_node_capacity(), 0);
         for (order, node) in (1..).zip(dom.preorder(NodeId::DOCUMENT)) {
             let rank = order << RANK_SHIFT;
@@ -242,7 +251,7 @@ impl DomQueryIndex {
         let Some((lo, hi)) = gap.filter(|(lo, hi)| {
             count < most && hi.checked_sub(*lo).is_some_and(|gap| gap > count as u64)
         }) else {
-            self.built = false;
+            self.give_up();
             return;
         };
         let step = ((hi - lo) / (count as u64 + 1)).clamp(1, MAX_INSERT_STEP);

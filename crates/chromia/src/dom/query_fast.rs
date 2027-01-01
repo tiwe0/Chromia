@@ -12,10 +12,6 @@ use crate::layout::fast_hash::split_ascii_whitespace;
 use std::borrow::Cow;
 use std::cell::RefMut;
 
-/// Below a node with fewer nodes than this, a walk is faster than building the
-/// index.
-const WORTH_AN_INDEX: usize = 256;
-
 /// What an element must have: the parts of a selector like `a.b.c#d`.
 #[derive(Default)]
 struct Wanted<'a> {
@@ -155,14 +151,13 @@ impl Dom {
     }
 
     /// What the index knows about the elements below `root`. `None` if `root` is
-    /// not in the page (a fragment, a shadow tree, another document), and for
-    /// so few nodes that a walk is faster.
+    /// not in the page (a fragment, a shadow tree, another document), and as long
+    /// as the index would cost more than all walks so far.
     fn below(&self, root: NodeId) -> Option<Below<'_>> {
         let mut index = self.index.try_borrow_mut().ok()?;
         if !index.is_built() {
-            let parents = std::iter::successors(Some(root), |id| self.get(*id)?.parent);
-            if parents.last() != Some(NodeId::DOCUMENT)
-                || self.preorder(root).nth(WORTH_AN_INDEX).is_none()
+            let mut parents = std::iter::successors(Some(root), |id| self.get(*id)?.parent);
+            if !index.is_due(self.raw_node_capacity()) || !parents.any(|id| id == NodeId::DOCUMENT)
             {
                 return None;
             }
@@ -179,22 +174,34 @@ impl Dom {
             el.is_some_and(|el| wanted.is(el))
         };
         let most = if first_only { 1 } else { usize::MAX };
-        let below = self.below(root);
-        match below.as_ref().and_then(|below| below.candidates(wanted)) {
-            Some(ids) => ids
-                .iter()
-                .copied()
-                .filter(|id| is_wanted(*id))
-                .take(most)
-                .collect(),
-            None => self
-                .preorder(root)
-                .skip(1)
-                .map(|node| node.id)
-                .filter(|id| is_wanted(*id))
-                .take(most)
-                .collect(),
+        if let Some(below) = self.below(root)
+            && let Some(ids) = below.candidates(wanted)
+        {
+            let ids = ids.iter().copied().filter(|id| is_wanted(*id));
+            return ids.take(most).collect();
         }
+        self.walk(root, |ids| {
+            ids.filter(|id| is_wanted(*id)).take(most).collect()
+        })
+    }
+
+    /// Give `select` all nodes below `root` in tree order, and take note of how
+    /// many it looked at.
+    fn walk<T>(
+        &self,
+        root: NodeId,
+        select: impl FnOnce(&mut dyn Iterator<Item = NodeId>) -> T,
+    ) -> T {
+        let mut nodes = 0;
+        let mut ids = self.preorder(root).skip(1).map(|node| {
+            nodes += 1;
+            node.id
+        });
+        let selected = select(&mut ids);
+        if let Ok(mut index) = self.index.try_borrow_mut() {
+            index.looked_at(nodes);
+        }
+        selected
     }
 
     /// Find the first element in `NodeId::DOCUMENT` with matching `id` in
@@ -280,8 +287,9 @@ impl Dom {
         first_only: bool,
         in_xml: bool,
     ) -> Vec<u32> {
-        let ids = self.preorder(root).skip(1).map(|node| node.id);
-        self.select(root, ids, selectors, first_only, in_xml)
+        self.walk(root, |ids| {
+            self.select(root, ids, selectors, first_only, in_xml)
+        })
     }
 
     fn select(
@@ -310,12 +318,40 @@ impl Dom {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{LOOKS_PER_INDEX, MAX_DIRTY_ELEMENTS};
     use super::*;
+    use crate::dom::node::{Attribute, QualName};
 
     /// Tag, id and classes that `selector` stands for.
     fn parts(selector: &str) -> Option<(Option<String>, Option<&str>, Vec<&str>)> {
         let wanted = Wanted::parse(selector)?;
         Some((wanted.tag.map(Cow::into_owned), wanted.id, wanted.classes))
+    }
+
+    #[test]
+    fn a_few_queries_need_no_index() {
+        let items: String = (0..100).map(|i| format!("<p id=p{i}>")).collect();
+        let mut dom = crate::html_parser::parse_html(&items);
+        let last = dom.get_element_by_id("p99").unwrap();
+        assert!(!dom.index.borrow().is_built());
+
+        for _ in 0..LOOKS_PER_INDEX + 1 {
+            assert_eq!(dom.get_element_by_id("p99"), Some(last));
+        }
+        assert!(dom.index.borrow().is_built());
+
+        // Too much has changed to keep it.
+        for i in 0..MAX_DIRTY_ELEMENTS + 1 {
+            let p = dom.create_element(QualName::new("p"), vec![]);
+            dom.append_child(last, p);
+            dom.get_mut(p).unwrap().as_element_mut().unwrap().attrs = vec![Attribute {
+                name: QualName::new("id"),
+                value: format!("new{i}"),
+            }];
+        }
+        assert!(!dom.index.borrow().is_built());
+        assert!(dom.get_element_by_id("new0").is_some());
+        assert!(!dom.index.borrow().is_built());
     }
 
     #[test]
