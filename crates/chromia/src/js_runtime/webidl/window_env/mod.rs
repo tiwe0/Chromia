@@ -460,9 +460,6 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     window_proxy::reset_for_reuse(scope);
     window_chrome::reset_for_reuse(scope);
 
-    let flags = read_stealth_flags(scope);
-    apply_secure_context(scope, flags.is_secure);
-
     if !is_worker_realm(scope)
         && let Some(ctor) = WebIdlStore::get_constructor(scope, InterfaceId::Window)
         && get_prop(scope, global, "Window").is_none_or(|v| v.is_undefined())

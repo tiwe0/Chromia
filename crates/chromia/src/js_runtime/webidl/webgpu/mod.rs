@@ -344,13 +344,10 @@ pub fn install(scope: &mut v8::PinScope<'_, '_>, _is_worker: bool) {
     webgpu_context_hook(scope);
 }
 
-/// Reset per-page cached `navigator.gpu` singleton and re-sync `[SecureContext]`
-/// exposure on warm page reuse.
+/// Reset per-page cached `navigator.gpu` singleton on warm page reuse.
 pub fn reset_for_reuse(scope: &mut v8::PinScope<'_, '_>) {
     let global = scope.get_current_context().global(scope);
     delete_private(scope, global, PRIV_WIN_GPU);
-    let (is_secure, _) = read_secure_and_ios(scope);
-    apply_secure_context(scope, is_secure);
 }
 
 /// Create a native `GPUCanvasContext` bound to `canvas_obj` (`HTMLCanvasElement`

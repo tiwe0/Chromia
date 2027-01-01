@@ -374,6 +374,9 @@ async fn a_secure_context_goes_with_the_address() {
         let now = page.evaluate(SECURE).unwrap();
         assert_eq!(now, [expected; 8].join(","), "{address}");
     }
+    // One module adds the methods to the interface of another.
+    let methods = "Object.keys(StorageBucketManager.prototype).sort().join()";
+    assert_eq!(page.evaluate(methods).unwrap(), "delete,keys,open");
 }
 
 /// An init script runs once, when the page is created. What it has made of an
@@ -381,17 +384,37 @@ async fn a_secure_context_goes_with_the_address() {
 #[tokio::test]
 async fn interfaces_changed_by_an_init_script_survive_a_reset() {
     let init = "window.WebSocket = class extends WebSocket { static patched = 1 };
-                window.RTCPeerConnection = undefined;";
+                window.RTCPeerConnection = undefined;
+                delete window.WebTransport;
+                window.LanguageModel = window.CacheStorage = function mine() {};
+                Object.defineProperty(navigator, 'mediaDevices', { value: 'mine' });";
     let options = BrowserRuntimeOptions {
         init_scripts: vec![init.into()],
         ..Default::default()
     };
     let mut runtime = BrowserJsRuntime::with_options(Dom::new(), options);
     runtime.mark_globals_baseline();
+    runtime.remove_page_globals();
     runtime.reset_webidl_for_reuse();
-    runtime.reset_page_globals();
     let found = runtime
-        .execute_script("[WebSocket.patched, typeof RTCPeerConnection].join()", None)
+        .execute_script(
+            "[WebSocket.patched, typeof RTCPeerConnection, typeof WebTransport,
+              LanguageModel.name, CacheStorage.name, navigator.mediaDevices].join()",
+            None,
+        )
         .unwrap();
-    assert_eq!(found, "1,undefined");
+    assert_eq!(found, "1,undefined,undefined,mine,mine,mine");
+}
+
+/// Showing the content again is no new page: an init script does not run again.
+#[tokio::test]
+async fn interfaces_stay_as_they_are_on_the_same_site() {
+    let mut page = Page::from_html_with_url(BLANK, "https://a.test/", None::<StealthProfile>)
+        .await
+        .unwrap();
+    let change = "delete window.WebTransport; window.LanguageModel = function mine() {};";
+    page.evaluate(change).unwrap();
+    page.reload_html(BLANK, "https://a.test/");
+    let found = "[typeof WebTransport, LanguageModel.name].join()";
+    assert_eq!(page.evaluate(found).unwrap(), "undefined,mine");
 }

@@ -209,11 +209,8 @@ pub fn install(scope: &mut v8::PinScope<'_, '_>, is_worker: bool) {
     cache_storage_context_hook(scope);
 }
 
-/// Clear per-page cached responses & `cookieStore.onchange`, and re-sync
-/// `[SecureContext]` exposure on warm page reuse.
+/// Clear per-page cached responses & `cookieStore.onchange` on warm page reuse.
 pub fn reset_for_reuse(scope: &mut v8::PinScope<'_, '_>) {
     cache_store::reset_store(scope);
     cookie_store::reset_cookie_store_handler(scope, PRIV_WIN_COOKIE_STORE);
-    let is_secure = read_is_secure_context(scope);
-    apply_secure_context(scope, is_secure);
 }

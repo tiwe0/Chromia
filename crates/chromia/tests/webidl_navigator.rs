@@ -647,7 +647,7 @@ async fn child_iframe_realm_warm_reuse_and_cyclic_gc_reclamation() {
             .is_secure_context = false;
         let ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
-        webidl::navigator::reset_for_reuse(scope);
+        webidl::reset_for_reuse(scope);
     }
     let after_insec = eval_json(
         &mut rt,
@@ -663,7 +663,7 @@ async fn child_iframe_realm_warm_reuse_and_cyclic_gc_reclamation() {
             .is_secure_context = true;
         let ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
-        webidl::navigator::reset_for_reuse(scope);
+        webidl::reset_for_reuse(scope);
     }
     let after_reset = eval_async_json(
         &mut rt,

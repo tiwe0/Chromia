@@ -59,14 +59,6 @@ fn is_worker_realm(scope: &v8::PinScope) -> bool {
         .unwrap_or_else(|| WebIdlStore::is_registered(scope, InterfaceId::WorkerGlobalScope))
 }
 
-fn read_is_secure_context(scope: &v8::PinScope) -> bool {
-    let op_state_rc = deno_core::JsRuntime::op_state_from(scope);
-    let borrowed = op_state_rc.borrow();
-    borrowed
-        .try_borrow::<crate::js_runtime::extensions::stealth_ext::StealthState>()
-        .is_none_or(|s| s.is_secure_context)
-}
-
 pub(super) fn current_pump_generation(scope: &v8::PinScope) -> u64 {
     WebIdlStore::try_clone_module_rc::<WorkerPumpState>(scope)
         .map(|rc| rc.borrow().generation)
@@ -394,14 +386,12 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
 }
 
 /// Reset transient per-document Wave 9 Slice D state on warm page reuse:
-/// advance pump generation, drop the cached `ServiceWorkerContainer` singleton
-/// (preventing cross-navigation handler/`ready` Promise leaks), and re-apply
-/// `[SecureContext]` gating for the incoming navigation.
+/// advance pump generation and drop the cached `ServiceWorkerContainer`
+/// singleton (preventing cross-navigation handler/`ready` Promise leaks).
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     if let Some(rc) = WebIdlStore::try_clone_module_rc::<WorkerPumpState>(scope) {
         let mut st = rc.borrow_mut();
         st.generation = st.generation.wrapping_add(1);
     }
     service_worker::clear_service_worker_container(scope);
-    apply_secure_context(scope, read_is_secure_context(scope));
 }

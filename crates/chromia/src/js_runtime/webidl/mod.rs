@@ -225,8 +225,9 @@ pub fn install_wave10(scope: &mut v8::PinScope, is_worker: bool) {
 /// + full WebGPU surface, Wave 9 Window/Navigator/Worker secure surfaces, and
 /// Wave 10 table-driven surface stubs).
 pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
-    apply_secure_context_to_new_realm(scope, is_secure);
+    // The modules add members to some interfaces of `surface_stubs`.
     surface_stubs::apply_secure_context(scope, is_secure);
+    apply_secure_context_to_new_realm(scope, is_secure);
 }
 
 /// Like [`apply_secure_context`], for a realm with new interfaces. Those of
@@ -319,26 +320,23 @@ pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
     if WebIdlStore::is_registered(scope, store::InterfaceId::Document) {
         dom::spa_loader::install_post_bootstrap(scope);
     }
-
-    // Apply `[SecureContext]` gating across all native WebIDL subsystems
-    // (matching `StealthState.is_secure_context`).
-    let is_secure = {
-        let op_state_rc = deno_core::JsRuntime::op_state_from(scope);
-        let op_state = op_state_rc.borrow();
-        op_state
-            .try_borrow::<crate::js_runtime::extensions::stealth_ext::StealthState>()
-            .map(|s| s.is_secure_context)
-            .unwrap_or(true)
-    };
-    apply_secure_context_to_new_realm(scope, is_secure);
 }
 
 /// Clear transient per-document native WebIDL state (event listeners,
 /// `History` stack/`scrollRestoration`, Observer registries, `Performance`
 /// user marks/measures/observers, `Selection`, CSSOM computed-style cache, and
 /// `SpeechSynthesis`) when a pooled `Page` is reset for warm reuse.
+///
+/// Also undoes what the last page has done to the interfaces, except on a page
+/// with an init script: that may have changed them too, and does not run again.
+/// If the page is no secure context as it was then, or the other way round, the
+/// interfaces that depend on it are nevertheless set.
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
-    stealth_cleanup::restore_interfaces(scope);
+    let is_secure = stealth_cleanup::read_stealth_flags(scope).0;
+    let kept = stealth_cleanup::kept_interfaces(scope);
+    if kept.is_none() {
+        stealth_cleanup::restore_interfaces(scope);
+    }
     events::reset_for_reuse(scope);
     console::reset_for_reuse(scope);
     timers::reset_for_reuse(scope);
@@ -350,7 +348,6 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     speech::reset_for_reuse(scope);
     dom::reset_for_reuse(scope);
     dom::reset_wave8_for_reuse(scope);
-    events_ui::reset_for_reuse(scope);
     crypto::reset_for_reuse(scope);
     fetch_fn::reset_for_reuse(scope);
     net_apis::reset_for_reuse(scope);
@@ -365,6 +362,9 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     intl_date::reset_for_reuse(scope);
     workers::reset_for_reuse(scope);
     surface_stubs::reset_for_reuse(scope);
+    if kept != Some(is_secure) {
+        apply_secure_context(scope, is_secure);
+    }
     stealth_cleanup::reset_for_reuse(scope);
     crate::stealth::humanize::reset_buffer(scope);
 }

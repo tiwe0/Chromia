@@ -662,6 +662,4 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
             delete_private(scope, nav, key);
         }
     }
-    let is_secure = read_is_secure_context(scope);
-    apply_secure_context(scope, is_secure);
 }

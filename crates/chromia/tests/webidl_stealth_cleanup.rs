@@ -317,7 +317,8 @@ async fn ios_device_permissions_and_globals_baseline_reaper_warm_reuse() {
     let removed = {
         let ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
-        webidl::stealth_cleanup::reset_page_globals(scope)
+        webidl::stealth_cleanup::restore_page_handlers(scope);
+        webidl::stealth_cleanup::remove_page_globals(scope)
     };
     let res = eval_json(
         &mut rt,
@@ -344,7 +345,7 @@ async fn ios_device_permissions_and_globals_baseline_reaper_warm_reuse() {
         let ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
         webidl::stealth_cleanup::run_cleanup(scope, false);
-        webidl::stealth_cleanup::reset_page_globals(scope)
+        webidl::stealth_cleanup::remove_page_globals(scope)
     };
     let after_second = eval_json(
         &mut rt,
@@ -385,7 +386,8 @@ async fn ios_device_permissions_and_globals_baseline_reaper_warm_reuse() {
         );
         let ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
-        total_removed += webidl::stealth_cleanup::reset_page_globals(scope);
+        total_removed += webidl::stealth_cleanup::remove_page_globals(scope);
+        webidl::stealth_cleanup::restore_page_handlers(scope);
     }
     let handlers_cleared = eval_json(
         &mut rt,

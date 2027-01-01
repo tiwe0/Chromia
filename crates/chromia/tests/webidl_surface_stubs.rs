@@ -274,7 +274,7 @@ async fn surface_stubs_secure_context_warm_reuse_ios_pruning_worker_and_child_re
     {
         let ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
-        webidl::surface_stubs::reset_for_reuse(scope);
+        webidl::reset_for_reuse(scope);
     }
     let r_sec = eval_json(
         &mut rt,

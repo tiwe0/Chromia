@@ -1411,9 +1411,11 @@ impl Page {
     ///   These are the expensive bits we're reusing.
     pub fn reset_for_reuse(&mut self) {
         self.clear_pending_eval_promise();
-        self.event_loop.runtime_mut().reset_webidl_for_reuse();
-        self.event_loop.runtime_mut().reset_internal_page_state();
-        let _ = self.event_loop.runtime_mut().reset_page_globals();
+        let runtime = self.event_loop.runtime_mut();
+        runtime.remove_page_globals();
+        runtime.reset_webidl_for_reuse();
+        runtime.reset_internal_page_state();
+        runtime.restore_page_handlers();
         // Reap Workers the OUTGOING page spawned but never terminated. The
         // warm path reuses this isolate across navs, so — unlike the cold
         // `Page::drop` path, which already calls this — orphan Workers would

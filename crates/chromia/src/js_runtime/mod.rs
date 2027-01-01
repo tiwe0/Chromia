@@ -328,13 +328,14 @@ impl BrowserJsRuntime {
         webidl::stealth_cleanup::mark_globals_baseline(scope);
     }
 
-    /// Delete all page-added globals and restore baseline `on*` handlers purely
-    /// in Rust/`v8::Private`.
-    pub fn reset_page_globals(&mut self) -> u32 {
-        let __ctx = self.inner.main_context();
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
-        webidl::stealth_cleanup::reset_page_globals(scope)
+    /// Delete all page-added globals purely in Rust/`v8::Private`.
+    pub fn remove_page_globals(&mut self) -> u32 {
+        self.with_scope(webidl::stealth_cleanup::remove_page_globals)
+    }
+
+    /// Restore baseline `on*` handlers purely in Rust/`v8::Private`.
+    pub fn restore_page_handlers(&mut self) {
+        self.with_scope(webidl::stealth_cleanup::restore_page_handlers);
     }
 
     /// Set or clear `document.currentScript` natively in Rust without any JS

@@ -271,7 +271,8 @@ async fn wave10_zero_internal_leaks_and_warm_reuse_baseline_sweep() {
         None,
     )
     .expect("inject page leak");
-    rt.reset_page_globals();
+    rt.remove_page_globals();
+    rt.restore_page_handlers();
     let sweep_raw = rt
         .execute_script(
             r#"JSON.stringify({

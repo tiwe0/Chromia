@@ -203,19 +203,20 @@ pub(crate) fn begin_first_document(event_loop: &mut BrowserEventLoop, url: &str)
     event_loop.runtime_mut().mark_globals_baseline();
 }
 
-/// Prepare a runtime for another document: set its address, and give it the
-/// interfaces that only a secure context has, or take them away.
+/// Prepare a runtime for another document: set its address and, if the last
+/// one was a secure context and this is none or the other way round, its
+/// interfaces. Otherwise they stay as the scripts have left them.
 pub(crate) fn begin_next_document(event_loop: &mut BrowserEventLoop, url: &str) {
     let is_secure = crate::page::is_secure_url(url);
     let runtime = event_loop.runtime_mut();
-    if let Some(state) = runtime
+    let was_secure = runtime
         .op_state()
         .borrow_mut()
         .try_borrow_mut::<StealthState>()
-    {
-        state.is_secure_context = is_secure;
+        .map(|state| std::mem::replace(&mut state.is_secure_context, is_secure));
+    if was_secure != Some(is_secure) {
+        runtime.with_scope(|scope| webidl::apply_secure_context(scope, is_secure));
     }
-    runtime.with_scope(|scope| webidl::apply_secure_context(scope, is_secure));
     set_location(event_loop, url);
 }
 

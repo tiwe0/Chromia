@@ -519,18 +519,15 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
     }
     let flags = read_realm_flags(scope);
     apply_gating_impl(scope, is_secure, flags.is_ios);
-}
-
-/// Re-synchronize `[SecureContext]` & profile-gated surface stubs on warm page
-/// reuse (`Page::reset_for_reuse`).
-pub fn reset_for_reuse(scope: &mut v8::PinScope) {
-    if scope.get_slot::<SurfaceStubCache>().is_none() {
-        return;
-    }
-    let flags = read_realm_flags(scope);
-    apply_gating_impl(scope, flags.is_secure, flags.is_ios);
     if !is_worker_isolate(scope) {
         install_cached_fn(scope, "NodeFilter", |c| c.node_filter.as_ref(), false);
+    }
+}
+
+/// Put the `on*` slots of the window back on warm page reuse
+/// (`Page::reset_for_reuse`).
+pub fn reset_for_reuse(scope: &mut v8::PinScope) {
+    if !is_worker_isolate(scope) {
         install_window_on_handlers(scope);
     }
 }

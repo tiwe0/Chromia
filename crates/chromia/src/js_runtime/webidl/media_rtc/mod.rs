@@ -272,7 +272,4 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
     delete_private(scope, global, media_capabilities::PRIV_NAV_MEDIA_CAPS);
     let is_worker = is_worker_realm(scope);
     attach_navigator_accessors(scope, is_worker);
-    if !is_worker {
-        apply_secure_context(scope, read_is_secure_context(scope));
-    }
 }

@@ -502,7 +502,7 @@ async fn slice_a_child_realm_warm_reuse_and_cyclic_gc() {
     {
         let ctx = rt.main_context();
         v8::scope_with_context!(scope, rt.v8_isolate(), &ctx);
-        webidl::window_env::reset_for_reuse(scope);
+        webidl::reset_for_reuse(scope);
     }
     let after_reset = eval_json(
         &mut rt,
@@ -584,7 +584,7 @@ async fn slice_a_round1_coi_warm_reuse_exceptions_and_insecure_notifications() {
     {
         let ctx = rt_coi.main_context();
         v8::scope_with_context!(scope, rt_coi.v8_isolate(), &ctx);
-        webidl::window_env::reset_for_reuse(scope);
+        webidl::reset_for_reuse(scope);
     }
     let r1 = eval_json(
         &mut rt_coi,
@@ -619,7 +619,7 @@ async fn slice_a_round1_coi_warm_reuse_exceptions_and_insecure_notifications() {
     {
         let ctx = rt_coi.main_context();
         v8::scope_with_context!(scope, rt_coi.v8_isolate(), &ctx);
-        webidl::window_env::reset_for_reuse(scope);
+        webidl::reset_for_reuse(scope);
     }
     let r2 = eval_json(
         &mut rt_coi,

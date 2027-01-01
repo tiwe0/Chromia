@@ -78,15 +78,3 @@ pub fn apply_secure_context(scope: &mut v8::PinScope, is_secure: bool) {
         }
     }
 }
-
-/// Re-apply `[SecureContext]` gating for device sensor events on warm reuse.
-pub fn reset_for_reuse(scope: &mut v8::PinScope) {
-    let is_secure = {
-        let op_state_rc = deno_core::JsRuntime::op_state_from(scope);
-        let borrowed = op_state_rc.borrow();
-        borrowed
-            .try_borrow::<crate::js_runtime::extensions::stealth_ext::StealthState>()
-            .is_none_or(|s| s.is_secure_context)
-    };
-    apply_secure_context(scope, is_secure);
-}

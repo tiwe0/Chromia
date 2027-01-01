@@ -96,7 +96,7 @@ impl Default for StealthCleanupState {
     }
 }
 
-fn read_stealth_flags(scope: &v8::PinScope) -> (bool, bool) {
+pub(super) fn read_stealth_flags(scope: &v8::PinScope) -> (bool, bool) {
     let op_state_rc = JsRuntime::op_state_from(scope);
     let borrowed = op_state_rc.borrow();
     borrowed
@@ -488,17 +488,21 @@ fn baseline_keys<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v
 /// replaced some, and it does not run again.
 pub(crate) fn keep_interfaces(scope: &mut v8::PinScope) {
     let global = scope.get_current_context().global(scope);
-    let keep = v8::Boolean::new(scope, true);
-    set_private(scope, global, PRIV_KEEP_INTERFACES, keep.into());
+    let is_secure = read_stealth_flags(scope).0;
+    let is_secure = v8::Boolean::new(scope, is_secure);
+    set_private(scope, global, PRIV_KEEP_INTERFACES, is_secure.into());
 }
 
-/// Put the interfaces back that the last page has replaced or deleted. What
-/// depends on the address of the page, `[SecureContext]`, is left to the modules.
-pub(super) fn restore_interfaces(scope: &mut v8::PinScope) {
+/// Whether the page was a secure context when its init script ran, if it has one.
+pub(super) fn kept_interfaces(scope: &mut v8::PinScope) -> Option<bool> {
     let global = scope.get_current_context().global(scope);
-    if get_private(scope, global, PRIV_KEEP_INTERFACES).is_some_and(|keep| keep.is_true()) {
-        return;
-    }
+    let was_secure = get_private(scope, global, PRIV_KEEP_INTERFACES)?;
+    was_secure.is_boolean().then(|| was_secure.is_true())
+}
+
+/// Put the interfaces back that the last page has replaced or deleted. Those
+/// that only a secure context has are left to `apply_secure_context`.
+pub(super) fn restore_interfaces(scope: &mut v8::PinScope) {
     WebIdlStore::begin_page(scope);
     let Some(baseline) = baseline_keys(scope) else {
         return;
@@ -512,10 +516,12 @@ pub(super) fn restore_interfaces(scope: &mut v8::PinScope) {
     }
 }
 
-/// Delete all page-added string + symbol properties on `globalThis` not in the
-/// marked baseline and restore mutated `on*` handlers on `globalThis` and
-/// `document`. Returns the number of deleted properties.
-pub fn reset_page_globals(scope: &mut v8::PinScope) -> u32 {
+/// Delete all string + symbol properties of `globalThis` that are not in the
+/// marked baseline. Returns their number.
+///
+/// This comes before `webidl::reset_for_reuse`: a page that was no secure
+/// context at first has got interfaces after the baseline, and may need them.
+pub fn remove_page_globals(scope: &mut v8::PinScope) -> u32 {
     let global = scope.get_current_context().global(scope);
     let Some(seen) = baseline_keys(scope) else {
         return 0;
@@ -535,6 +541,14 @@ pub fn reset_page_globals(scope: &mut v8::PinScope) -> u32 {
             }
         }
     }
+    removed
+}
+
+/// Give the `on*` handlers of `globalThis` and `document` the values that they
+/// had at the baseline. This comes after `webidl::reset_for_reuse`, which
+/// removes them.
+pub fn restore_page_handlers(scope: &mut v8::PinScope) {
+    let global = scope.get_current_context().global(scope);
     if let Some(win_on) = get_private(scope, global, PRIV_BASELINE_WIN_ON)
         .and_then(|v| v8::Local::<v8::Map>::try_from(v).ok())
     {
@@ -547,7 +561,6 @@ pub fn reset_page_globals(scope: &mut v8::PinScope) -> u32 {
     ) {
         restore_on_handlers(scope, doc, doc_on);
     }
-    removed
 }
 
 fn purge_on_target(scope: &mut v8::PinScope, target: v8::Local<v8::Object>) {

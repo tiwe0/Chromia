@@ -302,7 +302,7 @@ async fn wave9_sw_warm_reuse_secure_roundtrip_and_async_rejections() {
             .is_secure_context = false;
         let ctx = inner.main_context();
         v8::scope_with_context!(scope, inner.v8_isolate(), &ctx);
-        webidl::workers::reset_for_reuse(scope);
+        webidl::reset_for_reuse(scope);
     }
     let after_insec = eval_rt_async_json(
         &mut rt,
@@ -323,7 +323,7 @@ async fn wave9_sw_warm_reuse_secure_roundtrip_and_async_rejections() {
             .is_secure_context = true;
         let ctx = inner.main_context();
         v8::scope_with_context!(scope, inner.v8_isolate(), &ctx);
-        webidl::workers::reset_for_reuse(scope);
+        webidl::reset_for_reuse(scope);
     }
     let after_sec = eval_rt_async_json(
         &mut rt,
