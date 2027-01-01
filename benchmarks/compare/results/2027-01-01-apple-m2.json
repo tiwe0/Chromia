@@ -1,0 +1,232 @@
+{
+  "date": "2027-01-01",
+  "machine": {
+    "cpu": "Apple M2",
+    "cores": 8,
+    "memory_gb": 16,
+    "system": "macOS 15.6.1"
+  },
+  "rounds": 3,
+  "browsers": {
+    "chromia": {
+      "start_ms": 23.47,
+      "pages": {
+        "static": {
+          "latency_ms": 3.59,
+          "cpu_ms": 9,
+          "memory_mb": {
+            "20": 55
+          },
+          "idle_cpu_percent": 0,
+          "processes": 1
+        },
+        "article": {
+          "latency_ms": 12.3,
+          "cpu_ms": 15.5,
+          "memory_mb": {
+            "20": 83.3
+          },
+          "idle_cpu_percent": 0,
+          "processes": 1
+        },
+        "shop": {
+          "latency_ms": 11,
+          "cpu_ms": 25.6,
+          "memory_mb": {
+            "1": 18.3,
+            "10": 53.8,
+            "25": 113,
+            "50": 212.2
+          },
+          "idle_cpu_percent": 0,
+          "processes": 1
+        }
+      },
+      "version": "0.3.3",
+      "empty_mb": 4.3,
+      "step_ms": 0.84,
+      "crawl": {
+        "pages": 300,
+        "parallel": 25,
+        "seconds": 0.8,
+        "failed": 0
+      }
+    },
+    "chromia-0.3.3": {
+      "start_ms": 27.53,
+      "pages": {
+        "static": {
+          "latency_ms": 12.64,
+          "cpu_ms": 12,
+          "memory_mb": {
+            "20": 187.5
+          },
+          "idle_cpu_percent": 0,
+          "processes": 1
+        },
+        "article": {
+          "latency_ms": 40.79,
+          "cpu_ms": 38.5,
+          "memory_mb": {
+            "20": 241
+          },
+          "idle_cpu_percent": 0,
+          "processes": 1
+        },
+        "shop": {
+          "latency_ms": 27.45,
+          "cpu_ms": 30.6,
+          "memory_mb": {
+            "1": 28.3,
+            "10": 142.1,
+            "25": 332,
+            "50": 642.9
+          },
+          "idle_cpu_percent": 0,
+          "processes": 1
+        }
+      },
+      "version": "0.3.3",
+      "empty_mb": 4.3,
+      "step_ms": 1.22,
+      "crawl": {
+        "pages": 300,
+        "parallel": 25,
+        "seconds": 2.16,
+        "failed": 0
+      }
+    },
+    "lightpanda": {
+      "start_ms": 31.86,
+      "pages": {
+        "static": {
+          "latency_ms": 3.06,
+          "cpu_ms": 3,
+          "memory_mb": {
+            "20": 56.5
+          },
+          "idle_cpu_percent": 0.4,
+          "processes": 1
+        },
+        "article": {
+          "latency_ms": 8.52,
+          "cpu_ms": 8,
+          "memory_mb": {
+            "20": 76.9
+          },
+          "idle_cpu_percent": 0.4,
+          "processes": 1
+        },
+        "shop": {
+          "latency_ms": 12.66,
+          "cpu_ms": 15,
+          "memory_mb": {
+            "1": 17.9,
+            "10": 55.6,
+            "25": 121.6,
+            "50": 231.2
+          },
+          "idle_cpu_percent": 0.8,
+          "processes": 1
+        }
+      },
+      "version": "Lightpanda/1.0",
+      "empty_mb": 8.3,
+      "step_ms": 0.65,
+      "crawl": {
+        "pages": 300,
+        "parallel": 25,
+        "seconds": 0.57,
+        "failed": 0
+      }
+    },
+    "obscura": {
+      "start_ms": 21.99,
+      "pages": {
+        "static": {
+          "latency_ms": 5.72,
+          "cpu_ms": 3.5,
+          "memory_mb": {
+            "20": 89.2
+          },
+          "idle_cpu_percent": 0,
+          "processes": 1
+        },
+        "article": {
+          "latency_ms": 16.82,
+          "cpu_ms": 26.5,
+          "memory_mb": {
+            "20": 218.3
+          },
+          "idle_cpu_percent": 0,
+          "processes": 1
+        },
+        "shop": {
+          "latency_ms": 16.41,
+          "cpu_ms": 20.6,
+          "memory_mb": {
+            "1": 25.3,
+            "10": 94.7,
+            "25": 212.5,
+            "50": 401
+          },
+          "idle_cpu_percent": 0,
+          "processes": 1
+        }
+      },
+      "version": "Chrome/143.0.0.0",
+      "empty_mb": 8.8,
+      "step_ms": 6.04,
+      "crawl": {
+        "pages": 300,
+        "parallel": 25,
+        "seconds": 0.99,
+        "failed": 0
+      }
+    },
+    "chrome-shell": {
+      "start_ms": 130.24,
+      "pages": {
+        "static": {
+          "latency_ms": 32.2,
+          "cpu_ms": 56,
+          "memory_mb": {
+            "20": 439
+          },
+          "idle_cpu_percent": 0,
+          "processes": 23
+        },
+        "article": {
+          "latency_ms": 56.25,
+          "cpu_ms": 96,
+          "memory_mb": {
+            "20": 808.6
+          },
+          "idle_cpu_percent": 0.2,
+          "processes": 23
+        },
+        "shop": {
+          "latency_ms": 45,
+          "cpu_ms": 102,
+          "memory_mb": {
+            "1": 64.2,
+            "10": 400.5,
+            "25": 960.2,
+            "50": 1895.3
+          },
+          "idle_cpu_percent": 4.4,
+          "processes": 53
+        }
+      },
+      "version": "HeadlessChrome/159.0.8154.112",
+      "empty_mb": 22.5,
+      "step_ms": 0.73,
+      "crawl": {
+        "pages": 300,
+        "parallel": 25,
+        "seconds": 5.87,
+        "failed": 0
+      }
+    }
+  }
+}

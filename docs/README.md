@@ -18,7 +18,7 @@ docs/
 ├── getting-started/    # Quickstart guides by SDK (python, node, rust)
 ├── guides/             # Practical workflows (profiles, interactions, network/files, challenges, cdp, debugging, stealth-faq)
 ├── architecture/       # Engine internals (overview, networking, js-runtime, event-loop, workers, memory, dom, layout, canvas, css/)
-├── reference/          # Reference specs & benchmarks (configuration, stealth, protocol, benchmark)
+├── reference/          # Reference specs & benchmarks (configuration, stealth, protocol, performance, benchmark)
 ├── api/                # Machine-readable OpenAPI 3.1 & WebSocket JSON-RPC 2.0 schemas (shared)
 └── zh-CN/              # Exact 1:1 Simplified Chinese mirror
 ```
@@ -56,6 +56,7 @@ docs/
 
 - [reference/configuration.md](reference/configuration.md) — Environment variables (`CHROMIA_NAV_BUDGET_MS`, `CHROMIA_HOST_BUDGET_MS`, `CHROMIA_HEAP_MAX_MB`, `CHROMIA_PROXY`, trace/profiling flags)
 - [reference/stealth.md](reference/stealth.md) — Full `StealthProfile` field reference, Bayesian generator, proxy isolation, Σ-Λ behavior model, and `validate()` rules
+- [reference/performance.md](reference/performance.md) — Memory, CPU time and speed compared with Chrome, Lightpanda and Obscura
 - [reference/benchmark.md](reference/benchmark.md) — 126-site anti-bot corpus methodology & historical cleanroom results, per-instance cross-tab `SubresourceCache` specs, reproducibility
 
 ---

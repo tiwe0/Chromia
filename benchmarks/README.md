@@ -4,6 +4,8 @@ Permanent, zero-dependency (Python 3 stdlib only), zero-PII benchmark suite for
 tracking Chromia performance across commits and optionally comparing head-to-head
 against headless Chrome.
 
+[compare/](compare/README.md) compares Chromia with Chrome, Lightpanda and Obscura.
+
 ## Quick Start
 
 Build a release `chromia-manager` binary first:

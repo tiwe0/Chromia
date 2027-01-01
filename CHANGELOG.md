@@ -6,6 +6,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **A benchmark** (`benchmarks/compare/`) that measures memory, CPU time and latency of Chromia, Chrome, Lightpanda and Obscura on the same pages. The results are in `docs/reference/performance.md`.
+
 ### Performance
 - **Less work for each page**: every WebIDL interface is created only when a script first reads it, style sheets are parsed when something asks for a style, a document is parsed and classified once, and a DOM node takes 80 bytes instead of 216. V8 uses compressed pointers on macOS and Linux x64, so the heaps of a process share 4 GB there (default limit of a page: 2 GB). Build without the Cargo feature `pointer-compression` for a process that needs more.
 - **Compiled scripts are kept**: pages of a session start from the code that V8 compiled for an earlier one, and so do the modules that they begin with. All sessions share it once three of them have brought the script.
