@@ -54,7 +54,7 @@ async fn finish_frame_op<T>(
     match outcome {
         FrameSelect::Shutdown => {
             page.cancel_all_frame_terminations();
-            page.clear_pending_frame_eval_promise();
+            page.clear_pending_eval_promise();
             if !was_terminated {
                 page.event_loop().runtime_mut().set_js_terminated(false);
             }
@@ -63,7 +63,7 @@ async fn finish_frame_op<T>(
         }
         FrameSelect::CallerClosed => {
             page.cancel_all_frame_terminations();
-            page.clear_pending_frame_eval_promise();
+            page.clear_pending_eval_promise();
             if !was_terminated {
                 page.event_loop().runtime_mut().set_js_terminated(false);
             }

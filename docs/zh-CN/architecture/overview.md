@@ -32,8 +32,10 @@ Chromia/
 │   ├── chromia/                   # 核心浏览器引擎 crate
 │   │   └── src/
 │   │       ├── page.rs            # Page 生命周期与导航入口
-│   │       ├── page_spa.rs        # SpaWaitOptions、V8DeadlineWatcher、V8ActionGuard
-│   │       ├── page_eval.rs       # 支持 Promise 等待与原生 V8 JSON 序列化的 JS 求值（v8::Private）
+│   │       ├── page_spa.rs        # SpaWaitOptions：导航后的等待
+│   │       ├── page_wait.rs       # 等待选择器、函数或网络静默
+│   │       ├── v8_deadline.rs     # V8DeadlineWatcher、V8ActionGuard：结束运行过久的脚本
+│   │       ├── page_eval.rs       # 支持 Promise 等待与原生 V8 JSON 序列化的 JS 求值
 │   │       ├── page_locator/      # 无状态 Locator、防 ABA ElementHandle 与 Σ-Λ 交互
 │   │       ├── page_extract/      # 零 eval 单次批量结构化 DOM 提取
 │   │       ├── page_interact*.rs  # Σ-Λ 拟人交互：click/type/scroll/wait_for/hover/press/select_option

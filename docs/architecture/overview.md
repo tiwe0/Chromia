@@ -32,8 +32,10 @@ Chromia/
 │   ├── chromia/                   # Core browser engine crate
 │   │   └── src/
 │   │       ├── page.rs            # Page lifecycle & navigation entrypoints
-│   │       ├── page_spa.rs        # SpaWaitOptions, V8DeadlineWatcher, V8ActionGuard
-│   │       ├── page_eval.rs       # Promise-awaiting JS & native V8 JSON evaluation (v8::Private)
+│   │       ├── page_spa.rs        # SpaWaitOptions: waiting after a navigation
+│   │       ├── page_wait.rs       # Waiting for a selector, a function or a quiet network
+│   │       ├── v8_deadline.rs     # V8DeadlineWatcher, V8ActionGuard: ends scripts that run too long
+│   │       ├── page_eval.rs       # Promise-awaiting JS & native V8 JSON evaluation
 │   │       ├── page_locator/      # Stateless Locator, ABA-proof ElementHandle & Σ-Λ actions
 │   │       ├── page_extract/      # Zero-eval single-shot batch structured DOM extraction
 │   │       ├── page_interact*.rs  # Σ-Λ click/type/scroll/wait_for/hover/press/select_option

@@ -95,9 +95,10 @@ crates/chromia/src/js_runtime/
 
 - 直接将 `InputFilePayload` 注入原生 `HTMLInputElement` 状态，暴露标准 `File` + `FileList` 对象（`name`、`type`、`size`、`lastModified`、`text()`、`arrayBuffer()`）、`C:\fakepath\<name>` 虚拟路径 `.value` 以及可信 `input` + `change` 事件。
 
-### 异步 Promise 求值与执行抢占（`page_eval.rs`、`page_spa.rs`）
+### 异步 Promise 求值与执行抢占（`event_loop/evaluate.rs`、`page_eval.rs`）
 
-- `Page::evaluate_with_options(js, await_promise, timeout)` 原生编译并执行 JS；当 `await_promise` 为 `true` 且返回待定 `v8::Promise` 时，句柄暂存在固定的 `v8::Private` 槽（`chromia::eval_pending_promise`，所有退出路径均清理）中，同时驱动事件循环直至 Promise 落定或达到 `timeout`（默认 `30s`）。
+- `Page::evaluate_with_options(js, await_promise, timeout)` 原生编译并执行 JS，最长运行 `timeout`（默认 `30s`）。当 `await_promise` 为 `true` 且返回 `v8::Promise` 时，Promise 保存在固定的 `v8::Private` 槽（`chromia::eval_pending_promise`，所有退出路径均清理）中，页面继续运行，Promise 一落定就返回其值。
+- 页面、同源 frame 与隔离 frame 中的求值（文本或 JSON）共用同一份代码。
 - 死循环脚本或失控监听器会由 `V8DeadlineWatcher` / `V8ActionGuard` 抢占中止（`isolate.terminate_execution()`，退出或析构时调用 `cancel_terminate_execution()` 恢复干净状态）。
 
 ---

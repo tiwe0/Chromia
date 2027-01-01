@@ -28,6 +28,8 @@ Tokio Runtime
 
 Each callback of a timer and each message is a **task of its own**: the microtasks it leaves run before the next one starts, as in Chrome. The listeners of one event that the engine fires still run in one go, and the microtasks of all of them after the last one.
 
+Everything that waits for a page, such as an awaited promise, a selector or a quiet network, goes through `BrowserEventLoop::run_until` (`event_loop/wait.rs`). It looks again whenever something has happened in the page, at the latest after 25 ms, so an answer does not wait for the next round of a polling loop.
+
 ---
 
 ## Native Timers & Internal Macrotasks (`webidl/timers/mod.rs`)
@@ -72,7 +74,7 @@ Modern SPAs (Next.js, Webpack, Vite, TikTok, X) dynamically append `<script src=
 
 `Page::wait_for_spa` and `SpaWaitOptions` wait explicitly for post-navigation hydration without hanging on persistent connections:
 
-- **`wait_for_selector`**: Polls until a CSS selector matches in the live DOM.
+- **`wait_for_selector`**: Waits until a CSS selector matches in the live DOM.
 - **`wait_for_network_idle_ms`**: Requires the quiet window to elapse while pending dynamic `<script>` fetches are `0` AND active short-lived non-SSE `fetch()` / XHR calls stay at or below `network_idle_max_inflight` (`None` / `Some(0)` = `networkidle0`, `Some(2)` = `networkidle2`).
 - **SSE & long-poll tolerance**: `fetch_ext::track_active_js_fetch(is_sse)` tracks `Accept: text/event-stream` and long-poll streams separately so open Server-Sent Events or streaming endpoints never stall `networkidle`.
 

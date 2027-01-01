@@ -154,7 +154,6 @@ async fn finish_op<T>(
             page.cancel_all_frame_terminations();
             if clear_eval_slots {
                 page.clear_pending_eval_promise();
-                page.clear_pending_frame_eval_promise();
             }
             if !was_terminated {
                 page.event_loop().runtime_mut().set_js_terminated(false);
@@ -166,7 +165,6 @@ async fn finish_op<T>(
             page.cancel_all_frame_terminations();
             if clear_eval_slots {
                 page.clear_pending_eval_promise();
-                page.clear_pending_frame_eval_promise();
             }
             if !was_terminated {
                 page.event_loop().runtime_mut().set_js_terminated(false);

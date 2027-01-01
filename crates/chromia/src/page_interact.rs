@@ -3,7 +3,8 @@
 //! (`stealth::humanize::actions`).
 
 use crate::page::Page;
-use crate::page_spa::{SpaWaitOptions, V8ActionGuard};
+use crate::page_frames::FrameError;
+use crate::page_spa::V8ActionGuard;
 use crate::stealth::humanize::actions::{self, ActionError};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
@@ -223,6 +224,21 @@ impl From<ActionError> for InteractError {
     }
 }
 
+impl From<FrameError> for InteractError {
+    fn from(err: FrameError) -> Self {
+        match err {
+            FrameError::InvalidTarget(msg) | FrameError::InvalidOptions(msg) => {
+                Self::InvalidOptions(msg)
+            }
+            FrameError::ElementNotFound(msg) => Self::ElementNotFound(msg),
+            FrameError::WaitTimeout(msg) => Self::WaitTimeout(msg),
+            FrameError::FrameNotFound(msg)
+            | FrameError::EvaluateTimeout(msg)
+            | FrameError::Engine(msg) => Self::Engine(msg),
+        }
+    }
+}
+
 pub(crate) fn validate_selector(selector: &str) -> Result<&str, InteractError> {
     let s = selector.trim();
     if s.is_empty() {
@@ -255,24 +271,10 @@ impl Page {
         selector: &str,
         timeout: Option<Duration>,
     ) -> Result<(), InteractError> {
-        let Some(budget) = timeout else {
-            return Ok(());
-        };
-        let opts = SpaWaitOptions {
-            wait_for_selector: Some(selector.to_string()),
-            ..Default::default()
-        };
-        let was_terminated = self.event_loop.runtime_mut().is_js_terminated();
-        let res = self.wait_for_spa(&opts, budget).await;
-        if !was_terminated {
-            self.event_loop.runtime_mut().set_js_terminated(false);
+        if let Some(limit) = timeout {
+            self.wait_for_element(None, selector, limit).await?;
         }
-        res.map_err(|_| {
-            InteractError::ElementNotFound(format!(
-                "element not found for selector '{selector}' within {}ms",
-                budget.as_millis()
-            ))
-        })
+        Ok(())
     }
 
     pub(crate) fn pause_ambient_humanize(&mut self) {
@@ -614,74 +616,7 @@ impl Page {
         &mut self,
         opts: &WaitForOptions,
     ) -> Result<WaitForResult, InteractError> {
-        let selector = match opts.selector.as_deref() {
-            Some(s) => Some(validate_selector(s)?.to_string()),
-            None => None,
-        };
-        let function = match opts.function.as_deref() {
-            Some(f) if f.trim().is_empty() => {
-                return Err(InteractError::InvalidOptions(
-                    "function must be non-empty".to_string(),
-                ));
-            }
-            Some(f) => Some(f.to_string()),
-            None => None,
-        };
-        if let Some(0) = opts.network_idle_ms {
-            return Err(InteractError::InvalidOptions(
-                "network_idle_ms must be greater than 0".to_string(),
-            ));
-        }
-        if selector.is_none() && function.is_none() && opts.network_idle_ms.is_none() {
-            return Err(InteractError::InvalidOptions(
-                "at least one of selector, function, or network_idle_ms must be set".to_string(),
-            ));
-        }
-        let budget = validate_timeout_ms(opts.timeout_ms)?
-            .unwrap_or_else(|| Duration::from_millis(DEFAULT_WAIT_FOR_TIMEOUT_MS));
-
-        let spa_opts = SpaWaitOptions {
-            wait_for_selector: selector.clone(),
-            wait_for_function: function.clone(),
-            wait_for_network_idle_ms: opts.network_idle_ms,
-            network_idle_max_inflight: opts.network_idle_max_inflight,
-        };
-        let started = Instant::now();
-        self.event_loop.runtime_mut().drain_cross_tab_events();
-        let was_terminated = self.event_loop.runtime_mut().is_js_terminated();
-        let wait_res = self.wait_for_spa_inner(&spa_opts, budget, true).await;
-        if !was_terminated {
-            self.event_loop.runtime_mut().set_js_terminated(false);
-        }
-        wait_res.map_err(|e| {
-            let msg = e.to_string();
-            let reason = msg
-                .split_once('(')
-                .and_then(|(_, rest)| rest.strip_suffix(')'))
-                .map(str::trim)
-                .unwrap_or("condition not met");
-            InteractError::WaitTimeout(format!(
-                "wait_for timed out after {}ms: {reason}",
-                budget.as_millis()
-            ))
-        })?;
-        self.event_loop.runtime_mut().drain_cross_tab_events();
-
-        let mut matched_parts = Vec::new();
-        if let Some(s) = selector {
-            matched_parts.push(format!("selector '{s}'"));
-        }
-        if function.is_some() {
-            matched_parts.push("function".to_string());
-        }
-        if let Some(ms) = opts.network_idle_ms {
-            matched_parts.push(format!("network_idle({ms}ms)"));
-        }
-        Ok(WaitForResult {
-            matched: true,
-            elapsed_ms: started.elapsed().as_millis() as u64,
-            reason: matched_parts.join(" + "),
-        })
+        Ok(self.wait_for_conditions(None, opts).await?)
     }
 
     /// Synchronous native Σ-Λ click helper backing legacy [`Page::human_click`].

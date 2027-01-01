@@ -137,54 +137,26 @@ impl Page {
         timeout: Duration,
         not_found_err: bool,
     ) -> Result<u64, LocatorError> {
-        let t0 = Instant::now();
-        let mut guard = (!timeout.is_zero())
-            .then(|| V8ActionGuard::new(self.locator_isolate_handle(realm), timeout));
-        loop {
-            if self.try_in_locator_scope(realm, |s| check_locator_wait_state(s, query, state))? {
-                let _ = guard.take().is_some_and(V8ActionGuard::finish);
-                self.cancel_locator_terminate(realm);
-                return Ok(t0.elapsed().as_millis() as u64);
-            }
-            let rem = timeout.saturating_sub(t0.elapsed());
-            if rem.is_zero() || guard.as_ref().is_some_and(V8ActionGuard::was_fired) {
-                let _ = guard.take().is_some_and(V8ActionGuard::finish);
-                self.cancel_locator_terminate(realm);
-                if self
-                    .try_in_locator_scope(realm, |s| check_locator_wait_state(s, query, state))?
-                {
-                    return Ok(t0.elapsed().as_millis() as u64);
-                }
-                return if not_found_err {
-                    Err(LocatorError::NotFound(format!(
-                        "locator '{}' matched 0 elements within {}ms",
-                        query.describe(),
-                        timeout.as_millis()
-                    )))
-                } else {
-                    Err(LocatorError::WaitTimeout(format!(
-                        "locator '{}' did not reach {:?} within {}ms",
-                        query.describe(),
-                        state,
-                        timeout.as_millis()
-                    )))
-                };
-            }
-            let tick_t0 = Instant::now();
-            self.pump_locator_event_loop(realm, Duration::from_millis(50).min(rem))
-                .await;
-            let elapsed = tick_t0.elapsed();
-            let rem_after = timeout.saturating_sub(t0.elapsed());
-            if elapsed < Duration::from_millis(20) && !rem_after.is_zero() {
-                tokio::time::sleep(
-                    Duration::from_millis(20)
-                        .saturating_sub(elapsed)
-                        .min(rem_after),
-                )
-                .await;
-            } else {
-                tokio::task::yield_now().await;
-            }
+        let started = Instant::now();
+        let reached = self.wait_in(
+            realm.frame(),
+            timeout,
+            |scope| match check_locator_wait_state(scope, query, state) {
+                Ok(true) => Some(Ok(())),
+                Ok(false) => None,
+                Err(error) => Some(Err(error)),
+            },
+        );
+        let locator = query.describe();
+        let limit = timeout.as_millis();
+        match reached.await? {
+            Some(reached) => reached.map(|()| started.elapsed().as_millis() as u64),
+            None if not_found_err => Err(LocatorError::NotFound(format!(
+                "locator '{locator}' matched 0 elements within {limit}ms"
+            ))),
+            None => Err(LocatorError::WaitTimeout(format!(
+                "locator '{locator}' did not reach {state:?} within {limit}ms"
+            ))),
         }
     }
 

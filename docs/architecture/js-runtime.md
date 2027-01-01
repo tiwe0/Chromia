@@ -95,9 +95,10 @@ Any new isolate slot storing `v8::Weak<T>` **must** be registered in `dispose_is
 
 - Injects `InputFilePayload` directly into native `HTMLInputElement` state, exposing genuine `File` + `FileList` objects (`name`, `type`, `size`, `lastModified`, `text()`, `arrayBuffer()`), synthetic `C:\fakepath\<name>` `.value`, and trusted `input` + `change` events.
 
-### Promise-Awaiting Evaluation & Preemption (`page_eval.rs`, `page_spa.rs`)
+### Promise-Awaiting Evaluation & Preemption (`event_loop/evaluate.rs`, `page_eval.rs`)
 
-- `Page::evaluate_with_options(js, await_promise, timeout)` compiles and runs JS natively via V8; when `await_promise` is `true` and the result is a pending `v8::Promise`, the handle is stashed in a constant `v8::Private` slot (`chromia::eval_pending_promise`, cleaned on every exit path) while the event loop pumps until settlement or `timeout` (default `30s`).
+- `Page::evaluate_with_options(js, await_promise, timeout)` compiles and runs JS natively via V8, for `timeout` at most (default `30s`). When `await_promise` is `true` and the result is a `v8::Promise`, the promise is kept in a constant `v8::Private` slot (`chromia::eval_pending_promise`, cleaned on every exit path) while the page goes on, and its value is returned as soon as it is settled.
+- The same code evaluates in the page, in same-origin frames and in isolated frames, as text or as JSON.
 - CPU-bound scripts and runaway listeners are preempted via `V8DeadlineWatcher` / `V8ActionGuard` (`isolate.terminate_execution()` + `cancel_terminate_execution()` on clean exit or drop).
 
 ---

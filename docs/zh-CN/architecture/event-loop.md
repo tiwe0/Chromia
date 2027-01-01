@@ -28,6 +28,8 @@ Tokio 运行时
 
 每个定时器回调、每条消息都是**独立任务**：它留下的微任务会在下一个任务开始前执行完，与 Chrome 一致。引擎触发的同一事件的各个监听器目前仍连续执行，它们的微任务在最后一个监听器之后才运行。
 
+所有等待页面的操作（等待 Promise、选择器、网络静默）都经过 `BrowserEventLoop::run_until`（`event_loop/wait.rs`）：页面中一有动静就重新检查，最迟间隔 25 ms，因此结果不必等到下一轮轮询才返回。
+
 ---
 
 ## 原生定时器与内部宏任务（`webidl/timers/mod.rs`）
@@ -72,7 +74,7 @@ Tokio 运行时
 
 `Page::wait_for_spa` 与 `SpaWaitOptions` 提供显式水合等待原语，不会因长连接而挂死：
 
-- **`wait_for_selector`**：轮询等待目标 CSS 选择器出现在实时 DOM 中。
+- **`wait_for_selector`**：等待目标 CSS 选择器出现在实时 DOM 中。
 - **`wait_for_network_idle_ms`**：要求静默窗口内待处理动态 `<script>` 拉取数为 `0`，且短生命周期非 SSE 的 `fetch()` / XHR 并发数不超过 `network_idle_max_inflight`（`None` / `Some(0)` 对应 `networkidle0`，`Some(2)` 对应 `networkidle2`）。
 - **SSE 与长轮询容忍**：`fetch_ext::track_active_js_fetch(is_sse)` 单独跟踪 `Accept: text/event-stream` 与长轮询流，确保常驻 SSE 流不会阻塞 `networkidle`。
 

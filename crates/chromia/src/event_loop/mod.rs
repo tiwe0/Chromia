@@ -5,8 +5,11 @@ use crate::js_runtime::BrowserJsRuntime;
 use crate::v8_deadline::V8ActionGuard;
 use std::time::{Duration, Instant};
 
+pub(crate) mod evaluate;
 mod profile;
+mod wait;
 
+use evaluate::DEFAULT_LIMIT;
 use profile::{OP_NAME_TOTALS, TickRow, capture_pending, dump_profile, profile_enabled};
 
 /// How many uncaught errors one run of the event loop survives. A page with more
@@ -17,9 +20,6 @@ const MAX_UNCAUGHT_ERRORS: u32 = 100;
 /// How long a script may still run when the time for the event loop is over. One
 /// that never ends would keep the page and a core for ever.
 const LAST_SCRIPT: Duration = Duration::from_secs(10);
-
-/// For a script that comes without a limit.
-const DEFAULT_LIMIT: Duration = crate::DEFAULT_EVAL_TIMEOUT;
 
 /// The Tokio runtime of a thread that runs the scripts of a page or a worker.
 pub(crate) fn runtime_of_thread() -> std::io::Result<tokio::runtime::Runtime> {
@@ -47,25 +47,6 @@ pub enum IdleReason {
 impl BrowserEventLoop {
     pub fn new(runtime: BrowserJsRuntime) -> Self {
         Self { runtime }
-    }
-
-    /// Run for all of `duration`, or until a script navigates.
-    ///
-    /// For callers that wait for what the page does in the background, such as
-    /// long timers and workers. [`Self::run_until_idle`] returns at once when
-    /// only that is left, so calling it in a loop keeps a core busy.
-    pub async fn run_for(&mut self, duration: Duration) {
-        const PAUSE: Duration = Duration::from_millis(25);
-        let end = Instant::now() + duration;
-        loop {
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() || self.runtime.nav_pending() {
-                return;
-            }
-            let _ = self.run_until_idle(left).await;
-            let left = end.saturating_duration_since(Instant::now());
-            tokio::time::sleep(PAUSE.min(left)).await;
-        }
     }
 
     /// Whether nothing can happen in this page any more without input: it has no
@@ -351,14 +332,11 @@ impl BrowserEventLoop {
     ) -> Result<String, deno_core::error::AnyError> {
         let guard = self.guard(DEFAULT_LIMIT);
         let result = self.runtime.execute_script(code, name);
-        if !guard.finish() {
-            return result;
+        if guard.finish() {
+            let ended = self.ended("evaluate timed out", DEFAULT_LIMIT);
+            return Err(deno_core::error::AnyError::msg(ended.into_message()));
         }
-        // The reason is the memory if it is used up, and else the time.
-        Err(self.runtime.memory_error().unwrap_or_else(|| {
-            let limit = DEFAULT_LIMIT.as_millis();
-            deno_core::error::AnyError::msg(format!("evaluate timed out after {limit}ms"))
-        }))
+        result
     }
 
     /// P2 — execute an EXTERNAL ES module (`<script type="module" src>`) via the

@@ -48,6 +48,7 @@ mod page_look;
 mod page_persistence;
 pub mod page_spa;
 mod page_verdict;
+mod page_wait;
 pub mod parallel;
 pub mod pool;
 mod script_runner;

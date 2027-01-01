@@ -19,6 +19,7 @@ use deno_core::v8;
 use serde::{Deserialize, Serialize};
 
 use crate::dom::node::NodeId;
+use crate::event_loop::BrowserEventLoop;
 use crate::js_runtime::internal_state::PendingNavigation;
 use crate::js_runtime::webidl::dom::iframe_realm::frame_bridge::{self, FrameSrcClass};
 use crate::page::Page;
@@ -583,6 +584,24 @@ impl Page {
         }
     }
 
+    /// The event loop that `frame` runs in, or the page itself for `None`, and
+    /// the way from there to the frame if they share their scripts.
+    pub(crate) fn event_loop_of<'a>(
+        &mut self,
+        frame: Option<&'a ResolvedFrame>,
+    ) -> Option<(&mut BrowserEventLoop, &'a [u32])> {
+        match frame {
+            None => Some((&mut self.event_loop, &[])),
+            Some(ResolvedFrame::SameOrigin { iframe_chain, .. }) => {
+                Some((&mut self.event_loop, iframe_chain))
+            }
+            Some(ResolvedFrame::CrossOrigin { child_idx, .. }) => {
+                let child = self.children.get_mut(*child_idx)?;
+                Some((&mut child.event_loop, &[]))
+            }
+        }
+    }
+
     pub(crate) async fn pump_frame_event_loop(&mut self, resolved: &ResolvedFrame, step: Duration) {
         let _url_guard = DocUrlGuard::push(resolved.url());
         match resolved {
@@ -599,17 +618,6 @@ impl Page {
                     tracing::debug!(error = %e, "cross-origin frame event loop error");
                 }
             }
-        }
-    }
-
-    pub(crate) fn frame_pending_scripts(&mut self, resolved: &ResolvedFrame) -> usize {
-        match resolved {
-            ResolvedFrame::SameOrigin { .. } => self.event_loop.runtime_mut().pending_scripts(),
-            ResolvedFrame::CrossOrigin { child_idx, .. } => self
-                .children
-                .get_mut(*child_idx)
-                .map(|c| c.event_loop.runtime_mut().pending_scripts())
-                .unwrap_or(0),
         }
     }
 

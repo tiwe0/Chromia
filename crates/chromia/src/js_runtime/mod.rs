@@ -232,6 +232,22 @@ impl BrowserJsRuntime {
             .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))
     }
 
+    /// Run the scripts that are due now. The task that calls this is woken when
+    /// there is more.
+    pub(crate) async fn run_what_is_due(&mut self) -> Result<(), deno_core::error::AnyError> {
+        let options = deno_core::PollEventLoopOptions::default();
+        let turn = std::future::poll_fn(|cx| {
+            let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
+            let turn = self.inner.poll_event_loop(cx, options);
+            std::task::Poll::Ready(match turn {
+                std::task::Poll::Ready(result) => result,
+                std::task::Poll::Pending => Ok(()),
+            })
+        });
+        let turn = turn.await;
+        turn.map_err(|error| deno_core::error::AnyError::msg(error.to_string()))
+    }
+
     /// P2 — load + evaluate an EXTERNAL ES module (`<script type="module" src>`).
     /// The configured `BrowserModuleLoader` fetches the import graph on demand;
     /// we drive the event loop so those async fetches + top-level async work

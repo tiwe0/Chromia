@@ -23,6 +23,14 @@ pub(crate) enum LocatorRealm {
 }
 
 impl LocatorRealm {
+    /// `None` is the page itself.
+    pub(crate) fn frame(&self) -> Option<&ResolvedFrame> {
+        match self {
+            Self::Main => None,
+            Self::Frame(frame) => Some(frame),
+        }
+    }
+
     pub(crate) fn viewport_offset(&self) -> (f64, f64) {
         match self {
             Self::Main => (0.0, 0.0),
@@ -82,14 +90,6 @@ impl Page {
         match realm {
             LocatorRealm::Main => self.event_loop.runtime_mut().isolate_handle(),
             LocatorRealm::Frame(resolved) => self.frame_isolate_handle(resolved),
-        }
-    }
-
-    /// Cancel any active V8 termination flag on `realm`'s isolate.
-    pub(crate) fn cancel_locator_terminate(&mut self, realm: &LocatorRealm) {
-        match realm {
-            LocatorRealm::Main => self.event_loop.runtime_mut().cancel_terminate_execution(),
-            LocatorRealm::Frame(resolved) => self.cancel_frame_terminate(resolved),
         }
     }
 
