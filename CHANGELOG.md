@@ -11,7 +11,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Compiled scripts are kept**: pages of a session start from the code that V8 compiled for an earlier one. All sessions share it once three of them have brought the script.
 - **Idle pages give back memory** after two seconds and take no CPU time. Workers sleep until a message arrives, all timers of a page wait in one clock, and one thread watches the deadlines of all pages.
 - **Pages are ready sooner**: requests that hang, polling timers and endless animations no longer hold up a navigation for 16 s, and waits end when the condition is met instead of at the next poll.
-- **Long lists**: `tr:nth-child(even)` in a table of 10,000 rows takes 4 ms instead of 680.
+- **Long lists**: `tr:nth-child(even)` in a table of 10,000 rows takes 4 ms instead of 680, and emptying a list of 100,000 items 12 ms instead of 760.
 - **Cheap text**: reading `innerText`, the text of a page or of an element takes one walk over the tree with an index of the few rules that matter for text. To load and read an article of 220,000 characters takes 18 ms of CPU time instead of 110, a page with 3,000 CSS rules 18 instead of 264.
 
 ### Security

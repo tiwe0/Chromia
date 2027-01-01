@@ -358,6 +358,45 @@ mod tests {
     }
 
     #[test]
+    fn a_few_changes_keep_the_index_and_many_do_not() {
+        const DOCUMENT: NodeId = NodeId::DOCUMENT;
+        let list = |length| {
+            let dom = crate::html_parser::parse_html(&"<p class=i>item".repeat(length));
+            for _ in 0..LOOKS_PER_INDEX + 2 {
+                assert_eq!(dom.get_elements_by_class_name(DOCUMENT, "i").len(), length);
+            }
+            assert!(dom.index.borrow().is_built());
+            dom
+        };
+
+        // One by one from the start, as `removeChild(firstChild)` does.
+        let mut dom = list(5_000);
+        for (gone, item) in dom
+            .get_elements_by_class_name(DOCUMENT, "i")
+            .iter()
+            .enumerate()
+        {
+            assert!(gone > 10 || dom.index.borrow().is_built());
+            dom.detach(*item);
+        }
+        assert!(!dom.index.borrow().is_built());
+        assert!(dom.get_elements_by_class_name(DOCUMENT, "i").is_empty());
+
+        // With a query after each, there is no cheaper way.
+        let mut dom = list(500);
+        while let Some(first) = dom.get_elements_by_class_name(DOCUMENT, "i").first() {
+            assert!(dom.index.borrow().is_built());
+            dom.detach(*first);
+        }
+
+        // All at once.
+        let mut dom = list(5_000);
+        let body = dom.get_elements_by_tag_name(DOCUMENT, "body")[0];
+        dom.detach(body);
+        assert!(!dom.index.borrow().is_built());
+    }
+
+    #[test]
     fn simple_selectors_need_no_parser() {
         let tag = |name: &str| Some(name.to_string());
         assert_eq!(parts(" DIV\n"), Some((tag("div"), None, vec![])));

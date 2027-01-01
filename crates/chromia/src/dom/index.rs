@@ -35,9 +35,13 @@ use std::borrow::Cow;
 
 /// Maximum ancestor/descendant chain walk before deferring to rebuild/walk.
 const MAX_TREE_DEPTH: usize = 10_000;
-/// Maximum incremental subtree attach size before deferring to a single linear
-/// lazy rebuild on the next query.
-const MAX_INCREMENTAL_ATTACH_NODES: usize = 256;
+/// Maximum size of a subtree that comes or goes before deferring to a single
+/// linear lazy rebuild on the next query.
+const MAX_INCREMENTAL_NODES: usize = 256;
+/// How many entries of its lists, for each node of the page, the index moves
+/// between two queries before it is cheaper to build it anew. To take all items
+/// out of a long list would move the rest of it every time.
+const MOVES_PER_NODE: usize = 64;
 /// Building the index costs about as much as looking at every node so often.
 const LOOKS_PER_INDEX: usize = 8;
 /// Maximum pending attribute-dirty elements before deferring to a lazy rebuild.
@@ -78,6 +82,8 @@ pub(crate) struct DomQueryIndex {
     /// The elements that may have changed since the last query, with what they
     /// were called before.
     dirty: FastMap<NodeId, Filed>,
+    /// How many entries of the lists have moved since the last query.
+    moved: usize,
 }
 
 impl DomQueryIndex {
@@ -103,6 +109,11 @@ impl DomQueryIndex {
     /// Forget everything until it is worth it again.
     fn give_up(&mut self) {
         *self = Self::default();
+    }
+
+    /// Whether keeping up with the changes costs more than starting again.
+    fn is_too_costly(&self) -> bool {
+        self.moved > self.ranks.len().saturating_mul(MOVES_PER_NODE)
     }
 
     /// Record a potential attribute edit on `node` from `Dom::get_mut`, before
@@ -156,13 +167,13 @@ impl DomQueryIndex {
             return;
         };
         if let Some(tag) = tag_of(el) {
-            insert_sorted(&mut self.by_tag, &tag, node.id, rank, &self.ranks);
+            self.moved += insert_sorted(&mut self.by_tag, &tag, node.id, rank, &self.ranks);
         }
         if let Some(id) = id_of(el) {
-            insert_sorted(&mut self.by_id, id, node.id, rank, &self.ranks);
+            self.moved += insert_sorted(&mut self.by_id, id, node.id, rank, &self.ranks);
         }
         for class in classes_of(el) {
-            insert_sorted(&mut self.by_class, class, node.id, rank, &self.ranks);
+            self.moved += insert_sorted(&mut self.by_class, class, node.id, rank, &self.ranks);
         }
     }
 
@@ -172,6 +183,7 @@ impl DomQueryIndex {
         } else if !self.dirty.is_empty() {
             self.flush_dirty_elements(dom);
         }
+        self.moved = 0;
     }
 
     /// Reconcile `#id` and `.class` buckets for elements mutated via `Dom::get_mut`.
@@ -204,7 +216,11 @@ impl DomQueryIndex {
         if !self.built || !self.in_main_doc.contains(root.index()) {
             return;
         }
-        for node in dom.preorder(root) {
+        for (before, node) in dom.preorder(root).enumerate() {
+            if before == MAX_INCREMENTAL_NODES || self.is_too_costly() {
+                self.give_up();
+                return;
+            }
             self.in_main_doc.remove(node.id.index());
             self.unfile(node);
         }
@@ -220,22 +236,22 @@ impl DomQueryIndex {
             return;
         };
         if let Some(tag) = tag_of(el) {
-            remove_sorted(&mut self.by_tag, &tag, node.id, &self.ranks);
+            self.moved += remove_sorted(&mut self.by_tag, &tag, node.id, &self.ranks);
         }
         if let Some(old) = self.dirty.remove(&node.id) {
             if let Some(id) = &old.id {
-                remove_sorted(&mut self.by_id, id, node.id, &self.ranks);
+                self.moved += remove_sorted(&mut self.by_id, id, node.id, &self.ranks);
             }
             for class in &old.classes {
-                remove_sorted(&mut self.by_class, class, node.id, &self.ranks);
+                self.moved += remove_sorted(&mut self.by_class, class, node.id, &self.ranks);
             }
             return;
         }
         if let Some(id) = id_of(el) {
-            remove_sorted(&mut self.by_id, id, node.id, &self.ranks);
+            self.moved += remove_sorted(&mut self.by_id, id, node.id, &self.ranks);
         }
         for class in classes_of(el) {
-            remove_sorted(&mut self.by_class, class, node.id, &self.ranks);
+            self.moved += remove_sorted(&mut self.by_class, class, node.id, &self.ranks);
         }
     }
 
@@ -245,11 +261,13 @@ impl DomQueryIndex {
         if !self.built || !self.in_main_doc.contains(parent.index()) {
             return;
         }
-        let most = MAX_INCREMENTAL_ATTACH_NODES + 1;
+        let most = MAX_INCREMENTAL_NODES + 1;
         let count = dom.preorder(child).take(most).count();
         let gap = self.ranks_around(dom, parent, child);
         let Some((lo, hi)) = gap.filter(|(lo, hi)| {
-            count < most && hi.checked_sub(*lo).is_some_and(|gap| gap > count as u64)
+            count < most
+                && !self.is_too_costly()
+                && hi.checked_sub(*lo).is_some_and(|gap| gap > count as u64)
         }) else {
             self.give_up();
             return;
@@ -382,13 +400,14 @@ pub(super) fn has_class(el: &ElementData, class: &str) -> bool {
     classes_of(el).any(|own| own == class)
 }
 
+/// Returns how many entries had to move.
 fn insert_sorted(
     map: &mut FastMap<Box<str>, Vec<NodeId>>,
     key: &str,
     nid: NodeId,
     rank: u64,
     ranks: &[u64],
-) {
+) -> usize {
     let vec = if let Some(v) = map.get_mut(key) {
         v
     } else {
@@ -398,18 +417,25 @@ fn insert_sorted(
     // Most elements come after all others.
     if vec.last().is_none_or(is_before) {
         vec.push(nid);
-        return;
+        return 0;
     }
     let pos = vec.partition_point(is_before);
     // An element may have the same class twice.
     if vec.get(pos).copied() != Some(nid) {
         vec.insert(pos, nid);
     }
+    vec.len() - pos
 }
 
-fn remove_sorted(map: &mut FastMap<Box<str>, Vec<NodeId>>, key: &str, nid: NodeId, ranks: &[u64]) {
+/// Returns how many entries had to move.
+fn remove_sorted(
+    map: &mut FastMap<Box<str>, Vec<NodeId>>,
+    key: &str,
+    nid: NodeId,
+    ranks: &[u64],
+) -> usize {
     let Some(vec) = map.get_mut(key) else {
-        return;
+        return 0;
     };
     let rank = ranks.get(nid.index()).copied().unwrap_or(0);
     let pos = vec.partition_point(|&n| ranks.get(n.index()).copied().unwrap_or(0) < rank);
@@ -418,7 +444,9 @@ fn remove_sorted(map: &mut FastMap<Box<str>, Vec<NodeId>>, key: &str, nid: NodeI
     } else {
         debug_assert!(!vec.contains(&nid), "{nid:?} is at another place");
     }
+    let moved = vec.len() - pos;
     if vec.is_empty() {
         map.remove(key);
     }
+    moved
 }
