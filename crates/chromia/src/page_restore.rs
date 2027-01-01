@@ -15,9 +15,6 @@ use crate::v8_deadline::V8ActionGuard;
 /// screen.
 const MIN_TEXT: usize = 1000;
 
-/// A page is empty if this part of the text is left, or less.
-const LEFT: usize = 20;
-
 /// How long the scripts of custom elements may run that come with the content.
 const LIMIT: Duration = Duration::from_secs(2);
 
@@ -26,28 +23,27 @@ impl Page {
     /// `html` in it, which the server has sent. Scripts in there do not run
     /// again. Returns whether that was so.
     ///
-    /// A page that works shows what it wants to show, however little that is. One
-    /// that is not at rest may fill itself yet, in the elements that it has.
+    /// A page that shows anything at all is left alone: "You are signed out." may
+    /// be all that it wants to say, and some script fails on most pages. One that
+    /// is not at rest may fill itself yet, in the elements that it has.
     pub(crate) fn restore_if_emptied(&mut self, html: &str) -> bool {
         // No page has more text than markup.
-        let enough = html.len() / LEFT;
         if html.len() < MIN_TEXT
             || !self.event_loop().has_failed()
             || !self.event_loop().came_to_rest()
             || self.event_loop().waits_for_answers()
-            || self.text_in_body(enough) >= enough
+            || self.shows_something()
         {
             return false;
         }
         let sent = parse_html(html);
-        let text = text_in_body(&sent, usize::MAX);
         let Some(body) = body(&sent) else {
             return false;
         };
-        if text < MIN_TEXT || self.text_in_body(text) > text / LEFT {
+        if !shows(&sent, MIN_TEXT) {
             return false;
         }
-        tracing::debug!(text, "scripts have failed, showing what was sent");
+        tracing::debug!("scripts have failed, showing what was sent");
 
         let content = sent.serialize_inner_html(body);
         let runtime = self.event_loop().runtime_mut();
@@ -57,11 +53,11 @@ impl Page {
         true
     }
 
-    fn text_in_body(&mut self, enough: usize) -> usize {
+    fn shows_something(&mut self) -> bool {
         let op_state = self.event_loop().runtime_mut().op_state();
         let op_state = op_state.borrow();
         let state = op_state.try_borrow::<DomState>();
-        state.map_or(0, |state| text_in_body(&state.dom, enough))
+        state.is_some_and(|state| shows(&state.dom, 1))
     }
 }
 
@@ -83,11 +79,13 @@ fn is_more_than_text(node: &Node) -> bool {
         return false;
     };
     match element.name.local.as_str() {
-        "a" | "button" | "canvas" | "embed" | "input" | "object" | "select" | "textarea"
-        | "video" => true,
+        "a" | "audio" | "button" | "canvas" | "embed" | "input" | "math" | "meter" | "object"
+        | "progress" | "select" | "textarea" | "video" => true,
         // Advertisers and statistics hide theirs.
-        "iframe" => !is_hidden(element),
-        _ => element.attribute("contenteditable").is_some(),
+        "iframe" | "img" | "svg" => !is_hidden(element),
+        _ => ["contenteditable", "role", "tabindex"]
+            .iter()
+            .any(|name| element.attribute(name).is_some()),
     }
 }
 
@@ -103,16 +101,16 @@ fn is_hidden(element: &ElementData) -> bool {
         || is_dot("height")
 }
 
-/// How many characters a reader finds in the body, without white space, or some
-/// number from `enough` on. Something else to use is always enough.
-fn text_in_body(dom: &Dom, enough: usize) -> usize {
+/// Whether a reader finds something to use or to look at in the body, or so many
+/// `characters` that are no white space.
+fn shows(dom: &Dom, characters: usize) -> bool {
     let Some(body) = body(dom) else {
-        return 0;
+        return false;
     };
     let mut count = 0;
     for node in dom.shadow_including(body) {
         if is_more_than_text(node) {
-            return enough;
+            return true;
         }
         let parent = node.parent.and_then(|parent| dom.get(parent));
         if let Some(text) = node.as_text()
@@ -120,40 +118,51 @@ fn text_in_body(dom: &Dom, enough: usize) -> usize {
         {
             count += text.chars().filter(|c| !c.is_whitespace()).count();
         }
-        if count >= enough {
-            break;
+        if count >= characters {
+            return true;
         }
     }
-    count
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn text(html: &str) -> usize {
-        text_in_body(&parse_html(html), 100)
-    }
-
     #[test]
     fn what_a_reader_finds() {
-        assert_eq!(text("<title>title</title>"), 0);
-        assert_eq!(text("<p>four <b>5</b>\n</p>"), 5);
-        assert_eq!(
-            text("<script>1</script><style>2</style><noscript>3</noscript>"),
-            0
-        );
-        assert_eq!(text("<template>1</template>"), 0);
-        assert_eq!(
-            text("<div><template shadowrootmode=open>in a shadow tree</template></div>"),
-            13
-        );
-        assert!(text(&"a".repeat(1000)) >= 100);
-        for other in ["input", "canvas", "iframe", "div contenteditable"] {
-            assert!(text(&format!("<{other}>")) >= 100, "{other}");
+        for (html, characters) in [
+            ("<title>title</title>", 0),
+            ("<p>four <b>5</b>\n</p>", 5),
+            (
+                "<script>1</script><style>2</style><noscript>3</noscript>",
+                0,
+            ),
+            ("<template>1</template>", 0),
+            (
+                "<div><template shadowrootmode=open>in a shadow tree</template></div>",
+                13,
+            ),
+        ] {
+            let dom = parse_html(html);
+            assert_eq!(shows(&dom, characters.max(1)), characters > 0, "{html}");
+            assert!(!shows(&dom, characters + 1), "{html}");
         }
-        for hidden in ["hidden", "width=1 height=1", "style='display: none'"] {
-            assert_eq!(text(&format!("<iframe {hidden}></iframe>")), 0, "{hidden}");
+        for (element, is_seen) in [
+            ("input", true),
+            ("canvas", true),
+            ("iframe", true),
+            ("img src=x", true),
+            ("img src=x width=1 height=1", false),
+            ("svg", true),
+            ("svg style='display: none'", false),
+            ("iframe hidden", false),
+            ("div", false),
+            ("div contenteditable", true),
+            ("div role=button", true),
+        ] {
+            let dom = parse_html(&format!("<body><{element}>"));
+            assert_eq!(shows(&dom, 1000), is_seen, "{element}");
         }
     }
 
@@ -183,7 +192,8 @@ mod tests {
     #[tokio::test]
     async fn an_emptied_page_shows_what_was_sent() {
         let text = "the content ".repeat(200);
-        for (left, failure) in ["", "Loading…", "", "Loading…"].iter().zip(FAILURES) {
+        let empty = ["", " ", "<div class=spinner></div>", "<div id=app></div>"];
+        for (left, failure) in empty.iter().zip(FAILURES) {
             let (mut page, was_empty) = page(&text, left, failure).await;
             assert!(was_empty, "{failure}");
             let now = page.evaluate("document.querySelector('main').textContent");
@@ -210,12 +220,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_page_with_other_content_stays() {
+    async fn a_page_that_shows_something_stays() {
         let text = "the content ".repeat(200);
-        let other = "something else ".repeat(10);
         for (text, left) in [
-            (&*text, &*other),
+            (&*text, "You are signed out."),
             (&*text, "<button>Log in</button>"),
+            (&*text, "<img alt='a picture'>"),
             ("Please wait.", ""),
             ("", "done"),
         ] {
