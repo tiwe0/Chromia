@@ -66,7 +66,8 @@ impl Running {
         if since <= Self::TOO_LONG {
             return since == Self::TOO_LONG;
         }
-        clock().saturating_sub(since) >= limit.as_millis() as u64
+        // Both times are rounded down.
+        clock().saturating_sub(since) > limit.as_millis() as u64
             && !have_deadline()
             && self
                 .0
