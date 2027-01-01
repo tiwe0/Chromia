@@ -52,7 +52,7 @@ When a page of the server or of the MCP host has waited for its next command for
 `PagePool` reuses warm `Page` isolates across navigations on a thread (skipping isolate creation and bootstrap). Before handing out a pooled page, `PagePool::acquire` calls `page.reset_for_reuse()` followed by `page.reload_html(...)`.
 
 `webidl::reset_for_reuse` clears every per-document transient structure so steady-state heap remains flat instead of growing per navigation:
-- Event listeners, timers/rAF/rIC callback maps (bumping `TimerRegistry.generation`), and orphan worker pumps
+- Event listeners, all timers, animation frames and idle callbacks, and orphan worker pumps
 - `MutationObserver` / `ResizeObserver` / `IntersectionObserver` registries and `Performance` buffers
 - DOM wrapper cache, custom element registries, CSSOM computed-style cache, `Selection`, `History`
 - `MediaSourceUrlRegistry` + realm `PRIV_MS_BLOB_URLS` map, `FontFaceSet`, `Canvas`/`WebGL`/`WebGPU` transient state, and `humanize` mouse/hover buffers

@@ -183,3 +183,28 @@ async fn an_endless_worker_ends_with_its_page() {
     drop(page);
     assert!(comes_to_rest());
 }
+
+/// Libraries replace `setTimeout()` to follow what an application does.
+#[tokio::test]
+async fn the_engine_does_not_call_the_timers_of_a_page() {
+    let mut page = Page::from_html(
+        "<!DOCTYPE html><video></video><script>
+            const calls = [];
+            for (const name of ['setTimeout', 'setInterval', 'queueMicrotask']) {
+                window[name] = () => calls.push(name);
+            }
+            const ended = [];
+            AbortSignal.timeout(5).onabort = (event) => ended.push(event.target.reason.name);
+            scheduler.postTask(() => ended.push('task'), { delay: 10 });
+            const video = document.querySelector('video');
+            video.cancelVideoFrameCallback(video.requestVideoFrameCallback(() => ended.push('no')));
+            video.requestVideoFrameCallback(() => ended.push('frame'));
+        </script>",
+        None,
+    )
+    .await
+    .unwrap();
+    page.event_loop().run_for(Duration::from_millis(100)).await;
+    let seen = page.evaluate("JSON.stringify([calls, ended])").unwrap();
+    assert_eq!(seen, r#"[[],["TimeoutError","task","frame"]]"#);
+}

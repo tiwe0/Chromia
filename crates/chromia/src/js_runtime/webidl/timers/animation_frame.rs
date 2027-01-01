@@ -1,13 +1,14 @@
 //! `requestAnimationFrame()`: everything that a window has asked for runs in its
 //! next frame, one after the other and with the same time.
 
+use std::time::{Duration, Instant};
+
 use deno_core::v8;
 
-use super::tasks::call;
-use super::{TimerRegistry, define_global_fn, sleep_and_attach};
+use super::tasks::{Action, Task, call};
+use super::{TimerRegistry, clock, define_global_fn, is_busy};
 use crate::js_runtime::webidl::builder::{get_private, set_private, throw_type_error};
 use crate::js_runtime::webidl::performance::read_now_ms;
-use crate::js_runtime::webidl::store::WebIdlStore;
 use crate::js_runtime::webidl::window_env::is_closed;
 
 const MEAN_MS: f64 = 16.67;
@@ -89,12 +90,11 @@ fn request<'s>(
         return None;
     };
 
-    let registry = WebIdlStore::clone_module_rc(scope, || TimerRegistry::new(false))?;
+    let registry = TimerRegistry::of(scope)?;
     let id = {
         let mut registry = registry.borrow_mut();
-        let id = registry.next_raf_id.max(1);
-        registry.next_raf_id = id.checked_add(1).unwrap_or(1);
-        id
+        registry.last_frame = registry.last_frame.checked_add(1).unwrap_or(1);
+        registry.last_frame
     };
     if is_closed(scope) {
         return Some(id);
@@ -108,8 +108,16 @@ fn request<'s>(
         && let Some(run) = v8::Function::builder(run_frame).build(scope)
     {
         set_frame(scope, PRIV_NEXT, Some(callbacks));
-        let delay = sample_delay_ms(&mut registry.borrow_mut()).round() as i32;
-        sleep_and_attach(scope, delay, false, run);
+        let delay = sample_delay_ms(&mut registry.borrow_mut()).round() as u64;
+        let now = Instant::now();
+        let due = now + Duration::from_millis(delay);
+        let chain = registry.borrow().chain_at(now);
+        let busy = is_busy(scope, chain, due);
+        let task = Task {
+            action: Action::Call(v8::Global::new(scope, run)),
+            chain: Some(chain),
+        };
+        clock::set(scope, &registry, due, busy, task);
     }
     Some(id)
 }
@@ -128,6 +136,7 @@ fn run_frame<'s>(
     set_frame(scope, PRIV_CURRENT, Some(callbacks));
     let now = read_now_ms(scope, 0.0);
     let now = v8::Number::new(scope, now).into();
+    let receiver = v8::undefined(scope).into();
     let entries = callbacks.as_array(scope); // a key, its value, the next key, …
     for index in (0..entries.length()).step_by(2) {
         v8::scope!(let scope, scope);
@@ -138,7 +147,7 @@ fn run_frame<'s>(
         let callback = callbacks.get(scope, key);
         let callback = callback.and_then(|value| v8::Local::<v8::Function>::try_from(value).ok());
         if let Some(callback) = callback
-            && !call(scope, callback, &[now])
+            && !call(scope, callback, receiver, &[now])
         {
             break;
         }

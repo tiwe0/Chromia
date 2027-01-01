@@ -52,7 +52,7 @@ Server 或 MCP 宿主中的页面等待下一条命令超过 2 秒时，会回�
 `PagePool` 在单线程内复用已预热的 `Page` Isolate，跳过 Isolate 创建与初始化成本。每次借出页面前，`PagePool::acquire` 均会先执行 `page.reset_for_reuse()` 再调用 `page.reload_html(...)`。
 
 `webidl::reset_for_reuse` 会彻底清理上一文档留下的全部瞬态结构，防止常驻进程堆随导航次数增长：
-- 事件监听器、定时器/rAF/rIC 回调表（同时递增 `TimerRegistry.generation`）与孤儿 Worker 消息泵
+- 事件监听器、所有定时器、动画帧与空闲回调，以及孤儿 Worker 消息泵
 - `MutationObserver` / `ResizeObserver` / `IntersectionObserver` 注册表与 `Performance` 缓冲
 - DOM 包装器缓存、自定义元素注册表、CSSOM 计算样式缓存、`Selection` 与 `History`
 - `MediaSourceUrlRegistry` 与 realm `PRIV_MS_BLOB_URLS` 表、`FontFaceSet`、`Canvas`/`WebGL`/`WebGPU` 瞬态状态及 `humanize` 鼠标/悬停状态缓冲

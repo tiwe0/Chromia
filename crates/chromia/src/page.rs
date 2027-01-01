@@ -1423,8 +1423,8 @@ impl Page {
         // otherwise accumulate (64 MB stack + child JsRuntime EACH), driving
         // the single-process pool runaway (GATE_PERFORMANCE §5: 1.7 GB RSS,
         // stuck ~site 104). Mirrors the Drop reaper so warm reuse holds steady
-        // RSS across hundreds of navigations. Timers (`__cancelAllTimers` +
-        // `replace_dom` TimerState reset) and child isolates (`children.clear`)
+        // RSS across hundreds of navigations. Timers
+        // (`timers::reset_for_reuse`) and child isolates (`children.clear`)
         // are already handled on the warm path; Workers were the gap.
         {
             let op_state = self.event_loop.runtime_mut().op_state();
@@ -1709,7 +1709,7 @@ impl Page {
         self.reset_for_reuse();
         wmark!("reset_for_reuse");
 
-        // Swap DOM (also resets `TimerState` Rust-side).
+        // Swap DOM.
         self.event_loop.runtime_mut().replace_dom(dom, stylesheets);
         iframe::drop_children_lifo(&mut self.children);
         self.url = resp_url.clone();

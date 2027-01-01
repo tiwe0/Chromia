@@ -340,7 +340,7 @@ pub(super) fn start_parent_pump(
             .data(timer_data.into())
             .constructor_behavior(v8::ConstructorBehavior::Throw)
             .build(scope)
-            && crate::js_runtime::webidl::timers::schedule_bg_timeout(scope, cb, 250).is_none()
+            && !crate::js_runtime::webidl::timers::schedule_bg_timeout(scope, cb, 250)
             && let Some(unref_fn) = WebIdlStore::get_captured_fn(scope, CORE_UNREF_OP_PROMISE)
         {
             v8::tc_scope!(let tc, scope);

@@ -2,7 +2,7 @@
 
 > **Language**: English | [简体中文](../zh-CN/architecture/event-loop.md)
 
-Chromia builds a browser-accurate task, microtask, and hydration scheduler directly on top of **`deno_core 0.415`** + **Tokio**, with native V8 timers, negative internal macrotask IDs, a parallel HTTP/2 dynamic script loader, SSE-tolerant `networkidle`, and deterministic V8 preemption guards.
+Chromia builds a browser-accurate task, microtask, and hydration scheduler directly on top of **`deno_core 0.415`** + **Tokio**, with one native clock for all timers, a parallel HTTP/2 dynamic script loader, SSE-tolerant `networkidle`, and deterministic V8 preemption guards.
 
 ---
 
@@ -12,11 +12,11 @@ Chromia builds a browser-accurate task, microtask, and hydration scheduler direc
 Tokio Runtime
   └── BrowserEventLoop (crates/chromia/src/event_loop/mod.rs)
         ├── deno_core::JsRuntime event loop (V8 microtasks + async ops + Promises)
-        ├── Native Timers (webidl/timers/mod.rs)
-        │     ├── User setTimeout / setInterval (positive IDs 1, 2, ...)
-        │     ├── Internal macrotasks (negative IDs -1, -2, ... — invisible to clearTimeout)
-        │     ├── requestAnimationFrame (Box-Muller Gaussian cadence jitter)
-        │     └── requestIdleCallback / IdleDeadline
+        ├── Native Timers (webidl/timers/)
+        │     ├── One clock per isolate (clock.rs), one queue of tasks (tasks.rs)
+        │     ├── setTimeout / setInterval (timeouts.rs)
+        │     ├── requestAnimationFrame (animation_frame.rs, Gaussian cadence jitter)
+        │     └── requestIdleCallback / IdleDeadline (idle.rs)
         ├── Dynamic SPA Script Loader (webidl/dom/spa_loader/)
         │     ├── Parallel async H2 fetches (`op_fetch_resource_async`)
         │     └── Insertion-ordered execution queue (`<script async=false>`)
@@ -32,29 +32,32 @@ Everything that waits for a page, such as an awaited promise, a selector or a qu
 
 ---
 
-## Native Timers & Internal Macrotasks (`webidl/timers/mod.rs`)
+## Timers & Tasks (`webidl/timers/`)
 
-All timer callbacks and arguments live inside per-context `v8::Private` `v8::Map`s (`PRIV_TIMER_CBS`, `PRIV_RAF_CBS`, `PRIV_RIC_CBS`) with zero `v8::Global` cycles and zero JS-visible globals. Pristine `Deno.core.ops.op_timer_sleep` and `Deno.core.unrefOpPromise` are captured into `v8::Private` slots before `Deno` is stripped and inherited by child iframe realms.
+- **One clock** (`clock.rs`). All timers of an isolate are kept in one ordered map in Rust, and one op sleeps until the first of them is due. Starting a timer costs one insert and clearing it one remove, after which nothing is left of it.
+- **One queue of tasks** (`tasks.rs`). Whatever is due runs there in the order of its time, each callback as a task of its own.
+- **Chrome's shortest delay.** There is none at first, and 4 ms once more than five timers in a row have led to the running task. An interval keeps its rhythm however long its callback takes.
+- **The engine's own work is invisible.** `timers::schedule_macrotask` and `timers::schedule_bg_timeout` use the queue and the clock without a number that a page could see or clear.
 
-### User Timers vs. Negative Internal Macrotasks
+### When a page is quiet
 
-- **User timers** (`setTimeout`, `setInterval`) receive positive monotonic IDs (`1, 2, ...`). They follow Chrome's rule for the shortest delay: none at first, and 4 ms once more than five timers in a row have led to the running task.
-- **Internal macrotasks** (`timers::schedule_macrotask`) wait in a queue of their own (`timers/tasks.rs`) and need neither a timer nor an ID.
-- **Background timers of the engine** (`timers::schedule_bg_timeout`) receive **negative IDs (`-1, -2, ...`)** via `TimerRegistry::alloc_internal_id`. Because `clearTimeout` / `clearInterval` ignore `id <= 0`, page scripts cannot cancel them or detect internal scheduling through gaps in user timer IDs.
-- **Unref heuristics**:
-  - `setTimeout` unrefs delays `>= 2000 ms` unless `InternalPageState.keep_long_timers_refed` is active (e.g., challenge wait mode).
-  - `setInterval` keeps tick 0 ref'd (`< 2000 ms`) and unrefs subsequent recurring ticks so polling loops do not pin `run_until_idle` indefinitely.
-  - `schedule_macrotask` always counts as work, so `run_until_idle` drains engine-queued events cleanly before returning, while `schedule_bg_timeout` always unrefs background pumps.
+`run_until_idle` returns as soon as nothing is under way that leads to content:
 
-### Subsystems Using Internal Macrotasks
+- **Timers count for two seconds.** A timer, animation frame or idle callback keeps the page busy if it is due less than 2 s after the first of the timers that have started each other. Content that appears in steps is waited for, and a loop that polls or draws for ever is not. Later runs of an interval never count. Pages that wait for a challenge are the exception (`InternalPageState.keep_long_timers_refed`).
+- **Requests count for five seconds** (`fetch_ext::LONG_POLL_EXEMPT_AGE`), since servers let some of them hang until they have news. Event streams do not count at all, and sockets only for the first 250 ms.
+- **Eight seconds are the limit** for a page that does not come to rest at all.
 
-Multiple WebIDL subsystems schedule asynchronous delivery onto `timers::schedule_macrotask` (falling back to microtasks only in bare unit-test isolates without timers):
+What did not count goes on all the same while something else waits for the page.
+
+### Subsystems that use the queue
+
+Several subsystems deliver through `timers::schedule_macrotask` (and through microtasks only in bare unit-test isolates without timers):
 
 - **`ResizeObserver` & `IntersectionObserver`** (`webidl/observers/mod.rs`) — Initial observation delivery runs on a macrotask so `.observe()` inside a React `useLayoutEffect` / commit phase never re-enters synchronously in the same microtask checkpoint (preventing React Error #327).
 - **`window.postMessage` & `MessagePort` / `MessageChannel`** (`webidl/messaging/`, `window_env/`) — Delivers structured-cloned `MessageEvent`s asynchronously across tasks and realms.
 - **W3C MSE (`MediaSource` / `SourceBuffer` / `SourceBufferList`)** (`webidl/media_rtc/`) — Fires trusted `sourceopen`, `sourceended`, `sourceclose`, `addsourcebuffer`, `removesourcebuffer`, `updatestart` → `update` → `updateend`, and `abort` events in strict FIFO task order with generation / `op_seq` guards.
 
-On `Page::reset_for_reuse`, `timers::reset_for_reuse` increments `TimerRegistry.generation`, clears all private callback maps, and clears `TimerState`, automatically discarding any in-flight timers or macrotasks from the outgoing document.
+`Page::reset_for_reuse` empties the clock and the queue (`timers::reset_for_reuse`), so nothing of the old document runs in the next one.
 
 ---
 
@@ -90,7 +93,7 @@ Modern SPAs (Next.js, Webpack, Vite, TikTok, X) dynamically append `<script src=
 
 ### Profiling (`event_loop/profile.rs`)
 
-Set `CHROMIA_EVENT_LOOP_PROFILE=1` (and optionally `CHROMIA_EVENT_LOOP_PROFILE_LABEL`) to record per-tick wall-clock microseconds and `deno_core` `RuntimeActivity` counts (pending async ops, timers, intervals, open resources) and print a summary histogram at exit. Zero overhead when unset (cached via `OnceLock`).
+Set `CHROMIA_EVENT_LOOP_PROFILE=1` (and optionally `CHROMIA_EVENT_LOOP_PROFILE_LABEL`) to record per-tick wall-clock microseconds and `deno_core` activity (pending async ops, timers, open resources) and print a summary histogram at exit. Zero overhead when unset (cached via `OnceLock`).
 
 ---
 

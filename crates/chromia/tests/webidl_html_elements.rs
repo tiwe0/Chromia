@@ -21,7 +21,7 @@ use chromia::js_runtime::extensions::layout_ext::layout_extension;
 use chromia::js_runtime::extensions::nav_ext::{NavSignal, nav_extension};
 use chromia::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
 use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
-use chromia::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
+use chromia::js_runtime::extensions::timer_ext::timer_extension;
 use chromia::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::state::DomState;
@@ -59,7 +59,6 @@ fn make_test_runtime(profile: Option<StealthProfile>, is_worker: bool) -> JsRunt
     let mut dom_state = DomState::new(Dom::new());
     dom_state = dom_state.with_base_url(url::Url::parse("https://example.test/dir/page").unwrap());
     rt.op_state().borrow_mut().put(dom_state);
-    rt.op_state().borrow_mut().put(TimerState::new());
     rt.op_state().borrow_mut().put(PerfState::new());
     rt.op_state().borrow_mut().put(NavSignal::new());
     rt.op_state()

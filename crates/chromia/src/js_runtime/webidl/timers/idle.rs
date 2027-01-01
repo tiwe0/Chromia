@@ -1,16 +1,23 @@
 //! `requestIdleCallback()`, `cancelIdleCallback()` and `IdleDeadline`, which only
 //! windows have.
 
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use deno_core::v8;
 
-use super::{PRIV_RIC_CBS, TimerRegistry, define_global_fn, sleep_and_attach};
-use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, get_or_create_global_private_map, throw_type_error, try_get_opt_u32,
-};
+use super::tasks::{self, Action, Task};
+use super::{TimerRegistry, clock, define_global_fn, is_busy};
+use crate::js_runtime::webidl::builder::{InterfaceBuilder, throw_type_error, try_get_opt_u32};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::js_runtime::webidl::window_env::is_closed;
+
+/// What a page does when it has nothing else to do.
+pub(super) struct IdleCallback {
+    /// The one whose function was called.
+    pub(super) window: v8::Global<v8::Context>,
+    callback: v8::Global<v8::Function>,
+}
 
 /// Backing state for native `IdleDeadline` (`didTimeout`, `timeRemaining()`).
 struct IdleDeadlineState {
@@ -114,91 +121,53 @@ fn request_idle_callback_cb<'s>(
         }
     }
 
-    let (id, generation) = {
-        let Some(rc) = WebIdlStore::clone_module_rc(scope, || TimerRegistry::new(false)) else {
-            return;
-        };
-        let mut reg = rc.borrow_mut();
-        let id = reg.next_ric_id.max(1);
-        reg.next_ric_id = id.checked_add(1).unwrap_or(1);
-        reg.cancelled_rics.remove(&id);
-        (id, reg.generation)
+    let Some(registry) = TimerRegistry::of(scope) else {
+        return;
     };
+    let id = {
+        let mut registry = registry.borrow_mut();
+        registry.last_idle = registry.last_idle.checked_add(1).unwrap_or(1);
+        registry.last_idle
+    };
+    rv.set_uint32(id);
     if is_closed(scope) {
-        rv.set_uint32(id);
         return;
     }
+    let window = scope.get_current_context();
+    let callback = IdleCallback {
+        window: v8::Global::new(scope, window),
+        callback: v8::Global::new(scope, cb),
+    };
+    registry.borrow_mut().idle.insert(id, callback);
 
-    if let Some(map) = get_or_create_global_private_map(scope, PRIV_RIC_CBS) {
-        let id_key = v8::Integer::new_from_unsigned(scope, id);
-        let _ = map.set(scope, id_key.into(), cb.into());
-    }
-
-    let payload = v8::Array::new(scope, 2);
-    let id_v = v8::Integer::new_from_unsigned(scope, id);
-    let gen_v = v8::Number::new(scope, generation as f64);
-    payload.set_index(scope, 0, id_v.into());
-    payload.set_index(scope, 1, gen_v.into());
-
-    if let Some(on_fire) = v8::Function::builder(ric_fire_cb)
-        .length(0)
-        .data(payload.into())
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope)
-    {
-        let _ = sleep_and_attach(scope, 1, false, on_fire);
-    }
-    rv.set_uint32(id);
+    let now = Instant::now();
+    let due = now + Duration::from_millis(1);
+    let chain = registry.borrow().chain_at(now);
+    let busy = is_busy(scope, chain, due);
+    let task = Task {
+        action: Action::Idle(id),
+        chain: Some(chain),
+    };
+    clock::set(scope, &registry, due, busy, task);
 }
 
-fn ric_fire_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    let Ok(payload) = v8::Local::<v8::Array>::try_from(args.data()) else {
+/// Call the callback `id` if nobody has cancelled it.
+pub(super) fn ring(scope: &mut v8::PinScope, registry: &RefCell<TimerRegistry>, id: u32) {
+    let Some(idle) = registry.borrow_mut().idle.remove(&id) else {
         return;
     };
-    let id = payload
-        .get_index(scope, 0)
-        .and_then(|v| v.uint32_value(scope))
-        .unwrap_or(0);
-    let generation = payload
-        .get_index(scope, 1)
-        .and_then(|v| v.number_value(scope))
-        .unwrap_or(-1.0) as u64;
-
-    let still_live = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope)
-        .map(|rc| {
-            let reg = rc.borrow();
-            reg.generation == generation && !reg.cancelled_rics.contains(&id)
-        })
-        .unwrap_or(false);
-    if !still_live {
-        return;
-    }
-
-    let Some(map) = get_or_create_global_private_map(scope, PRIV_RIC_CBS) else {
-        return;
-    };
-    let id_key = v8::Integer::new_from_unsigned(scope, id);
-    let Some(cb_val) = map.get(scope, id_key.into()) else {
-        return;
-    };
-    let _ = map.delete(scope, id_key.into());
-    let Ok(cb_fn) = v8::Local::<v8::Function>::try_from(cb_val) else {
-        return;
-    };
-    let deadline_state = IdleDeadlineState {
+    let window = v8::Local::new(scope, &idle.window);
+    let scope = &mut v8::ContextScope::new(scope, window);
+    let deadline = IdleDeadlineState {
         did_timeout: false,
         deadline: Instant::now() + Duration::from_millis(50),
     };
-    let deadline_arg: v8::Local<v8::Value> =
-        WebIdlStore::new_instance(scope, InterfaceId::IdleDeadline, deadline_state)
-            .map(Into::into)
-            .unwrap_or_else(|| v8::undefined(scope).into());
-    let global = scope.get_current_context().global(scope);
-    let _ = cb_fn.call(scope, global.into(), &[deadline_arg]);
+    let deadline = WebIdlStore::new_instance(scope, InterfaceId::IdleDeadline, deadline);
+    if let Some(deadline) = deadline {
+        let callback = v8::Local::new(scope, &idle.callback);
+        let receiver = v8::undefined(scope).into();
+        tasks::call(scope, callback, receiver, &[deadline.into()]);
+    }
 }
 
 fn cancel_idle_callback_cb<'s>(
@@ -216,14 +185,7 @@ fn cancel_idle_callback_cb<'s>(
     let Some(id) = args.get(0).uint32_value(scope) else {
         return;
     };
-    if id == 0 {
-        return;
-    }
-    if let Some(rc) = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope) {
-        rc.borrow_mut().cancelled_rics.insert(id);
-    }
-    if let Some(map) = get_or_create_global_private_map(scope, PRIV_RIC_CBS) {
-        let id_key = v8::Integer::new_from_unsigned(scope, id);
-        let _ = map.delete(scope, id_key.into());
+    if let Some(registry) = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope) {
+        registry.borrow_mut().idle.remove(&id);
     }
 }

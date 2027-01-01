@@ -1,0 +1,94 @@
+{
+  "order": [
+    "at once",
+    "microtask",
+    "0",
+    "0 then",
+    "none",
+    "none then",
+    "0 again",
+    "0 again then",
+    "-5",
+    "-5 then",
+    "10",
+    "10 then",
+    "10 again",
+    "10 again then",
+    "20",
+    "20 then"
+  ],
+  "this and arguments": [
+    "true [1,\"two\",null,null,[3]]",
+    "true 0",
+    "true [\"interval\"]"
+  ],
+  "delays": [
+    "5 true",
+    "5.9 true",
+    "0x5 true",
+    "null true",
+    "undefined true",
+    "NaN true",
+    "Infinity true",
+    "-5 true",
+    " true",
+    "abc true",
+    "2147483648 true",
+    "4294967308 true",
+    "[object Object] true",
+    "7 true",
+    "true true"
+  ],
+  "code": [
+    "number true",
+    "later number 5",
+    "function undefined",
+    "number",
+    "object",
+    "interval"
+  ],
+  "cleared": [
+    "undefined",
+    "undefined",
+    "undefined",
+    "undefined",
+    "undefined",
+    "undefined",
+    "undefined",
+    "undefined",
+    "f"
+  ],
+  "cleared by others": [
+    "a",
+    "d",
+    "e"
+  ],
+  "intervals": [
+    "a 1",
+    "b",
+    "a 2",
+    "a 3",
+    "c 3"
+  ],
+  "an interval keeps its rhythm": [
+    "true"
+  ],
+  "numbers": [
+    "true 1 1"
+  ],
+  "wrong arguments": [
+    "TypeError: Failed to execute 'setTimeout' on 'Window': 1 argument required, but only 0 present.",
+    "TypeError: Failed to execute 'setInterval' on 'Window': 1 argument required, but only 0 present.",
+    "TypeError: Failed to execute 'setTimeout' on 'Window': Cannot convert a Symbol value to a string",
+    "TypeError: Failed to execute 'setTimeout' on 'Window': Cannot convert a Symbol value to a number",
+    "RangeError: no",
+    "TypeError: Failed to execute 'clearTimeout' on 'Window': Cannot convert a Symbol value to a number",
+    "TypeError: Failed to execute 'queueMicrotask' on 'Window': 1 argument required, but only 0 present.",
+    "TypeError: Failed to execute 'queueMicrotask' on 'Window': parameter 1 is not of type 'Function'."
+  ],
+  "idle callbacks": [
+    "a false true true",
+    "c true 1",
+    "d"
+  ]
+}

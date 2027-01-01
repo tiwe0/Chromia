@@ -6,7 +6,6 @@ use crate::js_runtime::extensions::nav_ext::NavSignal;
 use crate::js_runtime::extensions::perf_ext::PerfState;
 use crate::js_runtime::extensions::sse_ext::SseState;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
-use crate::js_runtime::extensions::timer_ext::TimerState;
 use crate::js_runtime::extensions::webgl_ext::WebGLState;
 use crate::js_runtime::extensions::websocket_ext::WebSocketState;
 use crate::js_runtime::extensions::worker_ext::WorkerOwnership;
@@ -98,7 +97,6 @@ pub fn get_snapshot() -> &'static [u8] {
             let mut op_state = op_state.borrow_mut();
             op_state.put(DomState::new(Dom::new()));
             op_state.put(InternalPageState::default());
-            op_state.put(TimerState::new());
             op_state.put(PerfState::new());
             op_state.put(BehaviorRngState::from_env_or_random());
             op_state.put(NavSignal::new());

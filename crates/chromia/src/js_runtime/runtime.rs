@@ -14,7 +14,7 @@ use crate::js_runtime::extensions::nav_ext::{NavSignal, nav_extension};
 use crate::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
 use crate::js_runtime::extensions::sse_ext::{SseState, sse_extension};
 use crate::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
-use crate::js_runtime::extensions::timer_ext::{TimerState, timer_extension};
+use crate::js_runtime::extensions::timer_ext::timer_extension;
 use crate::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
 use crate::js_runtime::extensions::websocket_ext::{WebSocketState, websocket_extension};
 use crate::js_runtime::extensions::worker_ext::worker_extension;
@@ -293,7 +293,6 @@ pub fn create_runtime_with_signals(
         .op_state()
         .borrow_mut()
         .put(crate::js_runtime::internal_state::InternalPageState::default());
-    runtime.op_state().borrow_mut().put(TimerState::new());
     runtime.op_state().borrow_mut().put(PerfState::new());
     runtime
         .op_state()
@@ -436,7 +435,6 @@ pub fn create_worker_runtime(
         .op_state()
         .borrow_mut()
         .put(crate::js_runtime::internal_state::InternalPageState::default());
-    runtime.op_state().borrow_mut().put(TimerState::new());
     runtime.op_state().borrow_mut().put(FetchState::new(None));
     runtime.op_state().borrow_mut().put(CanvasState::new());
     // PerfState is required by perf_extension's ops. Without it,

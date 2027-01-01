@@ -48,18 +48,19 @@ impl BrowserEventLoop {
     /// timer, no request and no other operation under way, not even one that
     /// [`Self::run_until_idle`] does not wait for.
     pub fn is_settled(&mut self) -> bool {
-        let (ops, timers, intervals, _) = capture_pending(&mut self.runtime);
-        ops + timers + intervals == 0
+        let (ops, timers, _) = capture_pending(&mut self.runtime);
+        ops + timers == 0
     }
 
     /// Run the event loop until idle, timeout, or a JS-triggered navigation.
     ///
-    /// "Idle" means deno_core's event loop has no more pending work
-    /// (no timers, no unresolved promises, no pending async ops).
+    /// "Idle" means deno_core's event loop has no more pending work (no request
+    /// and no other async op, and no timer that is due soon, see
+    /// [`crate::js_runtime::webidl::timers`]).
     ///
     /// An uncaught error ends the callback that throws it, and nothing else.
-    /// Errors are logged, and the last one is returned if there are more than
-    /// 100. So is the reason if the scripts of the page were stopped for good.
+    /// Errors are logged, and one is returned only if the scripts of the page
+    /// have been stopped.
     ///
     /// A script that runs on for more than ten seconds after `timeout` is ended.
     ///
@@ -184,13 +185,12 @@ impl BrowserEventLoop {
             // activity snapshot, ~10-50us per call on x.com-class loads.
             if profiling {
                 let elapsed = tick_t0.unwrap().elapsed().as_micros() as u64;
-                let (ops, timers, intervals, resources) = capture_pending(&mut self.runtime);
+                let (ops, timers, resources) = capture_pending(&mut self.runtime);
                 rows.push(TickRow {
                     tick: tick_idx,
                     wall_us: elapsed,
                     pending_async_ops: ops,
                     pending_timers: timers,
-                    pending_intervals: intervals,
                     pending_resources: resources,
                     timed_out: result.is_err(),
                 });

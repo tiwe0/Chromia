@@ -473,8 +473,6 @@ impl BrowserJsRuntime {
         dom_state.stylesheets = stylesheets;
         dom_state.stylesheets_changed();
         state.put(dom_state);
-        // Reset timer state (clear pending timers from old page)
-        state.put(extensions::timer_ext::TimerState::new());
     }
 
     /// Take the DOM out of the runtime (consumes self).

@@ -20,7 +20,7 @@ use crate::js_runtime::webidl::media_rtc::{
 use crate::js_runtime::webidl::navigation::{address_in_attribute, resolve_url};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const PRIV_MEDIA_SRC_OBJ: &str = "__bo_media_src_object__";
 
@@ -58,7 +58,7 @@ impl Default for MediaPlaybackState {
 pub(super) struct MediaModuleState {
     pub elements: HashMap<u32, MediaPlaybackState>,
     pub next_rvfc_id: u32,
-    pub pending_rvfc: HashMap<u32, i32>,
+    pub pending_rvfc: HashSet<u32>,
 }
 
 pub(super) fn with_media_state<R: Default>(

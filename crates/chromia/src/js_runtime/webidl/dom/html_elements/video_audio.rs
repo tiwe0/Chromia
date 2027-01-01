@@ -13,6 +13,7 @@ use crate::js_runtime::webidl::dom::arena_ops::{HTML_NS, with_dom_mut};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
 use crate::js_runtime::webidl::dom::{DomNodeState, try_node_id, wrap_node};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::timers;
 use deno_core::{JsRuntime, v8};
 
 fn is_gecko_ua(scope: &v8::PinScope) -> bool {
@@ -48,9 +49,9 @@ fn rvfc_timer_fire<'s>(
         .get_index(scope, 1)
         .and_then(|v| v.uint32_value(scope))
         .unwrap_or(0);
-    with_media_state_mut(scope, |s| {
-        s.pending_rvfc.remove(&rvfc_id);
-    });
+    if !with_media_state_mut(scope, |s| s.pending_rvfc.remove(&rvfc_id)) {
+        return; // cancelled
+    }
 
     let now_ms = {
         let global = scope.get_current_context().global(scope);
@@ -116,18 +117,8 @@ fn video_request_vfc<'s>(
     else {
         return;
     };
-    let global = scope.get_current_context().global(scope);
-    if let Some(st_fn) = get_prop(scope, global, "setTimeout")
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-    {
-        let delay = v8::Integer::new(scope, 16);
-        if let Some(handle_val) = st_fn.call(scope, global.into(), &[fire_fn.into(), delay.into()])
-            && let Some(handle) = handle_val.int32_value(scope)
-        {
-            with_media_state_mut(scope, |s| {
-                s.pending_rvfc.insert(id, handle);
-            });
-        }
+    if timers::schedule_timeout(scope, fire_fn, 16) {
+        with_media_state_mut(scope, |s| s.pending_rvfc.insert(id));
     }
     rv.set_uint32(id);
 }
@@ -143,16 +134,7 @@ fn video_cancel_vfc<'s>(
     let Some(id) = args.get(0).uint32_value(scope) else {
         return;
     };
-    let handle = with_media_state_mut(scope, |s| s.pending_rvfc.remove(&id));
-    if let Some(h) = handle {
-        let global = scope.get_current_context().global(scope);
-        if let Some(ct_fn) = get_prop(scope, global, "clearTimeout")
-            .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
-        {
-            let hv = v8::Integer::new(scope, h);
-            let _ = ct_fn.call(scope, global.into(), &[hv.into()]);
-        }
-    }
+    with_media_state_mut(scope, |s| s.pending_rvfc.remove(&id));
 }
 
 fn video_get_playback_quality<'s>(

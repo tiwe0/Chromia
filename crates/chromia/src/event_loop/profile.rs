@@ -2,8 +2,8 @@
 //!
 //! Enable with `CHROMIA_EVENT_LOOP_PROFILE=1`. When active, every
 //! `run_until_idle` invocation captures per-tick wall-clock plus the
-//! deno_core RuntimeActivity snapshot (pending async ops, timers, intervals,
-//! resources) and dumps a histogram + per-tick CSV to stderr at exit.
+//! deno_core RuntimeActivity snapshot (pending async ops, timers, resources)
+//! and dumps a histogram + per-tick CSV to stderr at exit.
 //!
 //! Used to root-cause SPA hydration timeouts where the page body remains
 //! near-empty after the nav budget elapses.
@@ -12,14 +12,14 @@ use std::time::Duration;
 
 use super::IdleReason;
 use crate::js_runtime::BrowserJsRuntime;
+use crate::js_runtime::webidl::timers;
 
 #[derive(Clone, Copy, Default, Debug)]
 pub(super) struct TickRow {
     pub(super) tick: u32,
     pub(super) wall_us: u64, // tick wall-clock duration (microseconds)
     pub(super) pending_async_ops: u32, // in-flight ops (op_fetch, op_sleep, ...)
-    pub(super) pending_timers: u32, // setTimeout entries
-    pub(super) pending_intervals: u32, // setInterval entries
+    pub(super) pending_timers: u32, // timers, animation frames, idle callbacks
     pub(super) pending_resources: u32, // open ResourceTable handles
     pub(super) timed_out: bool, // tick hit its 100ms slice ceiling without idling
 }
@@ -50,33 +50,33 @@ thread_local! {
         std::cell::RefCell::new(OpNameMap::new());
 }
 
-/// Capture the current pending-task counts from the underlying deno_core
-/// runtime. Cheap-ish: walks 3-4 small Vecs and clones the activity
+/// Capture how many ops, timers and resources are pending. Cheap-ish: walks 3-4 small Vecs and clones the activity
 /// snapshot. Only called when profiling is enabled.
-pub(super) fn capture_pending(runtime: &mut BrowserJsRuntime) -> (u32, u32, u32, u32) {
+pub(super) fn capture_pending(runtime: &mut BrowserJsRuntime) -> (u32, u32, u32) {
     use deno_core::stats::{RuntimeActivity, RuntimeActivityStatsFilter};
     let factory = runtime.inner().runtime_activity_stats_factory();
     let stats = factory.capture(&RuntimeActivityStatsFilter::all());
     let snap = stats.dump();
     let mut ops = 0u32;
-    let mut timers = 0u32;
-    let mut intervals = 0u32;
+    let timers = runtime.with_scope(timers::pending) as u32;
     let mut resources = 0u32;
     OP_NAME_TOTALS.with(|m| {
         let mut m = m.borrow_mut();
         for a in snap.active.iter() {
             match a {
+                // That of the clock sleeps for ever.
+                RuntimeActivity::AsyncOp(_, _, "op_timer_sleep") => {}
                 RuntimeActivity::AsyncOp(_, _, name) => {
                     ops += 1;
                     *m.entry(*name).or_insert(0) += 1;
                 }
-                RuntimeActivity::Timer(..) => timers += 1,
-                RuntimeActivity::Interval(..) => intervals += 1,
                 RuntimeActivity::Resource(..) => resources += 1,
+                // Those of Deno, which pages do not use.
+                RuntimeActivity::Timer(..) | RuntimeActivity::Interval(..) => {}
             }
         }
     });
-    (ops, timers, intervals, resources)
+    (ops, timers, resources)
 }
 
 /// Pretty-print a sequence of `TickRow`s to stderr as a profile dump.
@@ -108,12 +108,11 @@ pub(super) fn dump_profile(label: &str, rows: &[TickRow], total: Duration, reaso
     let _ = writeln!(w, "ticks-timed-out    : {}", timed_out);
     let _ = writeln!(
         w,
-        "max tick           : #{} {}us pending(ops={}, timers={}, intervals={}, res={})",
+        "max tick           : #{} {}us pending(ops={}, timers={}, res={})",
         max_tick.tick,
         max_tick.wall_us,
         max_tick.pending_async_ops,
         max_tick.pending_timers,
-        max_tick.pending_intervals,
         max_tick.pending_resources,
     );
 
@@ -121,19 +120,15 @@ pub(super) fn dump_profile(label: &str, rows: &[TickRow], total: Duration, reaso
     let mut sorted = rows.to_vec();
     sorted.sort_unstable_by_key(|r| std::cmp::Reverse(r.wall_us));
     let _ = writeln!(w, "\n--- top-10 slowest ticks ---");
-    let _ = writeln!(
-        w,
-        "  tick   wall_us  ops  timers  intervals  res  timed_out"
-    );
+    let _ = writeln!(w, "  tick   wall_us  ops  timers  res  timed_out");
     for r in sorted.iter().take(10) {
         let _ = writeln!(
             w,
-            "  {:5}  {:>7}  {:>3}  {:>6}  {:>9}  {:>3}  {}",
+            "  {:5}  {:>7}  {:>3}  {:>6}  {:>3}  {}",
             r.tick,
             r.wall_us,
             r.pending_async_ops,
             r.pending_timers,
-            r.pending_intervals,
             r.pending_resources,
             r.timed_out,
         );
@@ -142,19 +137,14 @@ pub(super) fn dump_profile(label: &str, rows: &[TickRow], total: Duration, reaso
     // Pending-task histogram across all ticks
     let max_ops = rows.iter().map(|r| r.pending_async_ops).max().unwrap_or(0);
     let max_timers = rows.iter().map(|r| r.pending_timers).max().unwrap_or(0);
-    let max_intervals = rows.iter().map(|r| r.pending_intervals).max().unwrap_or(0);
     let final_row = rows.last().copied().unwrap();
     let _ = writeln!(w, "\n--- pending-task envelope ---");
     let _ = writeln!(w, "  max async-ops   : {}", max_ops);
     let _ = writeln!(w, "  max timers      : {}", max_timers);
-    let _ = writeln!(w, "  max intervals   : {}", max_intervals);
     let _ = writeln!(
         w,
-        "  final pending   : ops={} timers={} intervals={} res={}",
-        final_row.pending_async_ops,
-        final_row.pending_timers,
-        final_row.pending_intervals,
-        final_row.pending_resources,
+        "  final pending   : ops={} timers={} res={}",
+        final_row.pending_async_ops, final_row.pending_timers, final_row.pending_resources,
     );
 
     // Quadratic / monotonic-growth detector. We chunk into quartiles and
@@ -223,17 +213,16 @@ pub(super) fn dump_profile(label: &str, rows: &[TickRow], total: Duration, reaso
     // CSV tail for offline crunching (paste into a spreadsheet / Pandas).
     let _ = writeln!(
         w,
-        "\n--- per-tick CSV (tick,wall_us,ops,timers,intervals,res,timed_out) ---"
+        "\n--- per-tick CSV (tick,wall_us,ops,timers,res,timed_out) ---"
     );
     for r in rows.iter() {
         let _ = writeln!(
             w,
-            "EL-CSV,{},{},{},{},{},{},{}",
+            "EL-CSV,{},{},{},{},{},{}",
             r.tick,
             r.wall_us,
             r.pending_async_ops,
             r.pending_timers,
-            r.pending_intervals,
             r.pending_resources,
             if r.timed_out { 1 } else { 0 },
         );

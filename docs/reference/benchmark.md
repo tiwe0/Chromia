@@ -71,8 +71,8 @@ Profile-split / flaky Akamai notes from the same sweep:
 ### Historical engine note (`deno_core 0.403` migration)
 
 Two regressions caught and fixed during the V8/deno_core migration remain
-baked into `0.2.1`: (1) `op_fetch` and `op_timer_sleep` use `async(deferred)`
-rather than `async(lazy)` to preserve async-settle cadence; (2)
+baked into `0.2.1`: (1) `op_fetch` uses `async(deferred)` rather than
+`async(lazy)` to preserve async-settle cadence; (2)
 `performance.memory` is quantized to 100 KB and stable per page; (3)
 `document.currentScript` resolves absolute `.src` URLs for PoW bundles.
 

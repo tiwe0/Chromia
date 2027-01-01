@@ -16,6 +16,7 @@ use super::builder::{
 use super::dom_exception::new_dom_exception;
 use super::events::{self, TargetKey};
 use super::store::{InterfaceId, WebIdlStore};
+use super::timers;
 use deno_core::v8;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -337,17 +338,12 @@ fn sig_static_timeout<'s>(
         return;
     };
 
-    // Schedule via `globalThis.setTimeout` so the timer integrates with
-    // `BrowserEventLoop` and is automatically cancelled by `__cancelAllTimers`.
-    let global = scope.get_current_context().global(scope);
-    if let Some(st_val) = get_prop(scope, global, "setTimeout")
-        && let Ok(st_fn) = v8::Local::<v8::Function>::try_from(st_val)
-        && let Some(cb) = v8::Function::builder(timeout_fire_cb)
-            .data(signal_obj.into())
-            .build(scope)
+    // The page waits for what the signal may end, and not for the signal.
+    if let Some(cb) = v8::Function::builder(timeout_fire_cb)
+        .data(signal_obj.into())
+        .build(scope)
     {
-        let delay = v8::Number::new(scope, ms);
-        let _ = st_fn.call(scope, global.into(), &[cb.into(), delay.into()]);
+        timers::schedule_bg_timeout(scope, cb, ms as i32);
     }
 
     rv.set(signal_obj.into());
