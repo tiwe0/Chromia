@@ -7,7 +7,7 @@ use chromia::host::{CreateInstanceRequest, CreateTabRequest, InstanceManager, Na
 use chromia::net::HttpClient;
 use chromia::stealth::presets::chrome_160_macos;
 use chromia::{Page, SpaWaitOptions};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// More of it than any page needs, as some sites put into the page itself.
 fn style() -> String {
@@ -356,13 +356,32 @@ async fn a_page_that_leads_to_no_document_stays() {
     }
 }
 
-/// Nobody follows a page for ever. The last one is loaded as well.
+/// Nobody follows a page for ever. The last one is loaded as well, and does not wait
+/// for what it has still asked for.
 #[tokio::test]
 async fn the_last_page_is_loaded_if_it_leads_elsewhere() {
-    let server = common::serve(|_| "<script>location.search += 1</script>".into());
+    let server = common::serve(|path| {
+        match path {
+        "/late.js" => {
+            std::thread::sleep(Duration::from_secs(20));
+            String::new()
+        }
+        _ => "<script>
+                document.head.append(Object.assign(document.createElement('script'), { src: '/late.js' }));
+                location.search += 1;
+            </script>"
+            .into(),
+    }
+    });
     let mut page = open(&server, "/").await;
     let now = page.evaluate("location.search + document.readyState");
     assert_eq!(now.unwrap(), "?11complete");
+    assert_eq!(page.event_loop().runtime_mut().pending_scripts(), 0);
+    let started = Instant::now();
+    let limit = Duration::from_secs(10);
+    page.event_loop().run_until_idle(limit).await.unwrap();
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
 }
 
 /// A tab goes on with its page after it has met a condition, but not for ever.

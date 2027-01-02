@@ -252,17 +252,19 @@ fn look(scope: &mut v8::PinScope) {
     }
 }
 
-/// The document counts as loaded, whatever is still missing. Returns `false` if it
-/// did so before, or if its scripts have not all run.
+/// The document counts as loaded, and nobody waits any more for what is still
+/// missing. Returns `false` if it did so before, or if its scripts have not all run.
 pub(crate) fn wait_no_longer(scope: &mut v8::PinScope) -> bool {
     let loading = with_loader(scope, |loader| {
         let loading = loader.loading.take_if(|loading| loading.is_parsed)?;
         loader.latest = None;
+        loader.missing.clear();
         Some(loading)
     });
     let Some(Loading { tell, .. }) = loading.flatten() else {
         return false;
     };
+    set_alarm(scope);
     tell(scope, Progress::Loaded);
     true
 }
