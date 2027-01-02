@@ -20,7 +20,7 @@ Tokio Runtime
         ├── Dynamic SPA Script Loader (webidl/dom/spa_loader/)
         │     ├── Scripts, modules and style sheets loaded side by side
         │     ├── What runs in order, in tasks of its own (ordered_queue.rs)
-        │     └── How far a written document is (progress.rs)
+        │     └── DOMContentLoaded and load (progress.rs)
         ├── Cross-Tab Event Drain (webidl::drain_cross_tab_events)
         └── Preemption & Hydration (page_spa.rs)
               ├── V8DeadlineWatcher / V8ActionGuard (terminate_execution)
@@ -45,7 +45,7 @@ Everything that waits for a page, such as an awaited promise, a selector or a qu
 `run_until_idle` returns as soon as nothing is under way that leads to content:
 
 - **Timers count for two seconds.** A timer, animation frame or idle callback keeps the page busy if it is due less than 2 s after the first of the timers that have started each other. Content that appears in steps is waited for, and a loop that polls or draws for ever is not. Later runs of an interval never count. Pages that wait for a challenge are the exception (`InternalPageState.keep_long_timers_refed`).
-- **Requests count for five seconds** (`fetch_ext::LONG_POLL_EXEMPT_AGE`), since servers let some of them hang until they have news.
+- **Requests count for five seconds** (`fetch_ext::LONG_POLL_EXEMPT_AGE`), since servers let some of them hang until they have news. So do the scripts and style sheets that scripts have added.
 - **Workers, sockets and event streams count for 250 ms**, from their start on and however much they have to say.
 - **Eight seconds are the limit** for a page that does not come to rest at all.
 
@@ -79,6 +79,7 @@ Applications put scripts, modules and style sheets into the page while they run.
 - **What runs in order stands in a line** (`ordered_queue.rs`): the scripts with `async = false` as they were added, and the scripts and sheets of a written document as in its markup. Each runs in a task of its own. An `async` script runs as soon as it is there, in a written document after the scripts before it, as the parser of a browser gets to it only then. A module is done when it has run as far as its first `await`.
 - **Scripts only wait for sheets that count**, and not for one that is for print, is an alternate one or has another `type`.
 - **An endless script costs the others time, but not their turn.** The watchdog ends it, and what is behind it runs in the next turn of the event loop.
+- **`load` comes when they are there** (`progress.rs`), also those that the added scripts have added themselves. What takes more than five seconds is not waited for, and nothing is once the navigation has to answer.
 - **Policies hold for all of them**: `script-src-elem` and `style-src-elem` for addresses; nonces, hashes, `'strict-dynamic'` and `'unsafe-inline'` for inline modules (`net/csp/inline.rs`).
 
 Scripts that come in through `document.write()` of a running script run before it goes on. How deep they may be nested is limited (`MAX_SYNC_EVAL_DEPTH = 4`, `MAX_LOAD_DEPTH = 64`).

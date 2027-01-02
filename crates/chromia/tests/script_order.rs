@@ -199,7 +199,7 @@ async fn in_documents_that_a_client_writes() {
 
 #[tokio::test]
 async fn in_pages() {
-    const DIFFERENT: [&str; 13] = [
+    const DIFFERENT: [&str; 11] = [
         // Deferred scripts, modules and `async` scripts run before the inline
         // scripts behind them.
         "async_and_defer",
@@ -212,9 +212,6 @@ async fn in_pages() {
         "sheet_before_deferred",
         // Without a client `document.open()` does not begin a new document yet.
         "opened_by_async",
-        // The `load` event does not wait for scripts that scripts have added.
-        "added_in_order",
-        "late_writers_in_the_head",
         // As in documents that are written.
         "inline_writers_in_the_head",
         "writers_in_the_head",

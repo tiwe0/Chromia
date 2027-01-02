@@ -28,7 +28,7 @@ use extensions::nav_ext::NavSignal;
 use modules::outcome_of;
 use runtime::{BrowserRuntimeOptions, create_runtime_with_signals};
 use state::{ConsoleMessage, DomState};
-use webidl::dom::document::lifecycle::{self, Progress};
+use webidl::dom::spa_loader::progress;
 
 /// A V8 JavaScript runtime with browser DOM bindings.
 pub struct BrowserJsRuntime {
@@ -326,18 +326,21 @@ impl BrowserJsRuntime {
         });
     }
 
-    /// Synchronously transition `document.readyState` through `'interactive'`
-    /// (`readystatechange` + `DOMContentLoaded`) and `'complete'`
-    /// (`readystatechange` + `load`) purely in Rust.
+    /// The scripts of the document have run. Transition `document.readyState` to
+    /// `'interactive'` (`readystatechange` + `DOMContentLoaded`), and to
+    /// `'complete'` (`readystatechange` + `load`) as soon as the scripts and style
+    /// sheets are there that they have added, purely in Rust.
     pub fn fire_document_lifecycle_events(&mut self) {
-        let __ctx = self.inner.main_context();
-        let _entered = self.enter();
-        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
-        fire_document_lifecycle_in_scope(scope);
+        self.with_scope(progress::scripts_have_run);
     }
 
-    /// Schedule the document lifecycle transitions (`interactive` ->
-    /// `DOMContentLoaded` -> `complete` -> `load`) on a ref'd 0ms macrotask
+    /// The document counts as loaded, whatever its scripts have added that is still
+    /// missing. Returns `false` if it did so before.
+    pub(crate) fn wait_no_longer_for_load(&mut self) -> bool {
+        self.with_scope(progress::wait_no_longer)
+    }
+
+    /// Like [`Self::fire_document_lifecycle_events`], but on a ref'd 0ms macrotask
     /// purely in Rust/V8 (zero `_chromia` JS global).
     pub fn schedule_document_lifecycle_events(&mut self) {
         let __ctx = self.inner.main_context();
@@ -648,15 +651,10 @@ impl BrowserJsRuntime {
     }
 }
 
-fn fire_document_lifecycle_in_scope(scope: &mut v8::PinScope) {
-    lifecycle::tell(scope, Progress::Parsed);
-    lifecycle::tell(scope, Progress::Loaded);
-}
-
 fn doc_lifecycle_macrotask_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     _args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    fire_document_lifecycle_in_scope(scope);
+    progress::scripts_have_run(scope);
 }

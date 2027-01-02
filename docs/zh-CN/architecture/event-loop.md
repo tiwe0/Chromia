@@ -20,7 +20,7 @@ Tokio 运行时
         ├── 动态 SPA 脚本加载器（webidl/dom/spa_loader/）
         │     ├── 脚本、模块与样式表并行加载
         │     ├── 需按顺序执行的内容，各为独立任务（ordered_queue.rs）
-        │     └── 写出的文档进行到哪一步（progress.rs）
+        │     └── DOMContentLoaded 与 load（progress.rs）
         ├── 跨标签事件排空（webidl::drain_cross_tab_events）
         └── 抢占守卫与水合等待（page_spa.rs）
               ├── V8DeadlineWatcher / V8ActionGuard（terminate_execution）
@@ -45,7 +45,7 @@ Tokio 运行时
 只要没有会带来内容的工作在进行，`run_until_idle` 就立即返回：
 
 - **定时器计 2 秒**。从一串互相启动的定时器中的第一个算起，2 秒内到期的定时器、动画帧或空闲回调才让页面保持忙碌。因此分步出现的内容会等到，永远轮询或绘制的循环不会。`setInterval` 的后续周期从不计入。等待挑战的页面例外（`InternalPageState.keep_long_timers_refed`）。
-- **请求计 5 秒**（`fetch_ext::LONG_POLL_EXEMPT_AGE`），因为服务器会让部分请求一直挂起到有消息为止。
+- **请求计 5 秒**（`fetch_ext::LONG_POLL_EXEMPT_AGE`），因为服务器会让部分请求一直挂起到有消息为止。脚本加入的脚本与样式表同样计 5 秒。
 - **Worker、WebSocket 与事件流计 250 ms**，从启动时算起，无论它们发送多少消息。
 - **上限为 8 秒**，适用于始终安静不下来的页面。
 
@@ -79,6 +79,7 @@ Worker、WebSocket 与事件流发来的消息各以独立任务送达页面，�
 - **需按顺序执行的内容排成一队**（`ordered_queue.rs`）：`async = false` 的脚本按加入的先后，写出的文档中的脚本与样式表按标记中的先后，各为独立任务。`async` 脚本到位即执行；在写出的文档中则排在它前面的脚本之后，因为浏览器的解析器那时才读到它。模块执行到第一个 `await` 即算完成。
 - **脚本只等待生效的样式表**，不等待用于打印的、备用的（alternate）或其他 `type` 的样式表。
 - **死循环的脚本只耽误其他脚本的时间，不会让它们失去机会**。守卫线程会结束它，排在后面的内容在事件循环的下一轮执行。
+- **它们全部到位后才触发 `load`**（`progress.rs`），包括被加入的脚本自己又加入的脚本。超过 5 秒的不再等待；导航必须返回时，什么都不再等待。
 - **内容安全策略对它们都有效**：地址受 `script-src-elem` 与 `style-src-elem` 约束；内联模块受 nonce、哈希、`'strict-dynamic'` 与 `'unsafe-inline'` 约束（`net/csp/inline.rs`）。
 
 正在执行的脚本用 `document.write()` 写入的脚本会立即执行，之后原脚本才继续。嵌套深度有上限（`MAX_SYNC_EVAL_DEPTH = 4`、`MAX_LOAD_DEPTH = 64`）。

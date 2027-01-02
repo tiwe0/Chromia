@@ -415,7 +415,8 @@ impl Page {
         // Drain any cross-tab events buffered before this tab finished setup,
         // then run microtasks/timers until idle.
         event_loop.runtime_mut().drain_cross_tab_events();
-        let _ = event_loop.run_until_idle(Duration::from_secs(8)).await;
+        let limit = Duration::from_secs(8);
+        let _ = crate::page_spa::come_to_rest(&mut event_loop, limit, None).await;
 
         Ok(Page {
             children: Vec::new(),

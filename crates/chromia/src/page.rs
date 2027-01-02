@@ -706,7 +706,8 @@ impl Page {
         // beacons + setInterval polling otherwise prevent "idle" indefinitely.
         // 8s comfortably covers a fast PoW (<1s), a turnstile-style
         // widget (2-4s), and most JS-heavy first-paint flows.
-        if let Err(error) = event_loop.run_until_idle(Duration::from_secs(8)).await {
+        let limit = Duration::from_secs(8);
+        if let Err(error) = crate::page_spa::come_to_rest(&mut event_loop, limit, None).await {
             tracing::warn!(%error, "event loop error");
         }
 
@@ -1764,7 +1765,7 @@ impl Page {
             Some(_build_watcher.remaining()),
             false,
         );
-        let _ = self.event_loop.run_until_idle(rest).await;
+        let _ = crate::page_spa::come_to_rest(&mut self.event_loop, rest, None).await;
         // Always stop the V8 deadline watcher BEFORE checking `fired` and
         // cancelling termination so no race window remains.
         if _build_watcher.stop_and_was_fired() {
@@ -3172,7 +3173,9 @@ impl Page {
                 && !_build_watcher
                     .as_ref()
                     .is_some_and(V8DeadlineWatcher::was_fired)
-                && let Err(e) = event_loop.run_until_idle(build_drain).await
+                && let wait = init_cfg.wait.as_ref()
+                && let Err(e) =
+                    crate::page_spa::come_to_rest(&mut event_loop, build_drain, wait).await
             {
                 tracing::warn!(error = %e, "Event loop error during run");
                 event_loop.note_failure(url, &e);

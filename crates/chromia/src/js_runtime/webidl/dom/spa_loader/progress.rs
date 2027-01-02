@@ -1,12 +1,12 @@
-//! How far a document is that `document.close()` has completed, and what it still
-//! waits for.
+//! How far the document in the page is, the one that came with it or one that
+//! `document.close()` has completed, and what it still waits for.
 
 use deno_core::v8;
 
 use super::{SpaLoaderState, modules, ordered_queue};
 use crate::js_runtime::internal_state::adjust_pending_scripts;
 use crate::js_runtime::webidl::dom::arena_ops::with_dom;
-use crate::js_runtime::webidl::dom::document::lifecycle::Progress;
+use crate::js_runtime::webidl::dom::document::lifecycle::{self, Progress};
 use crate::js_runtime::webidl::dom::node_mutations;
 use crate::js_runtime::webidl::store::WebIdlStore;
 use crate::js_runtime::webidl::timers;
@@ -29,17 +29,28 @@ pub(super) struct Wait(u64);
 /// it is. This does not wait for anything. Without modules and without scripts
 /// from elsewhere the document is loaded when it returns.
 pub(crate) fn start(scope: &mut v8::PinScope, tell: Tell) {
+    begin(scope, tell);
+    if let Some(document) = modules::document_of(scope) {
+        with_dom(scope, |dom| document.has_new_content(dom));
+    }
+    node_mutations::start_page(scope);
+    ordered_queue::after_scripts(scope, has_parsed);
+}
+
+/// The scripts in the document that came with the page have run. It is loaded as
+/// soon as those are there that they have added.
+pub(crate) fn scripts_have_run(scope: &mut v8::PinScope) {
+    begin(scope, lifecycle::tell);
+    ordered_queue::after_scripts(scope, has_parsed);
+}
+
+fn begin(scope: &mut v8::PinScope, tell: Tell) {
     if let Some(state) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default) {
         state.borrow_mut().loading = Some(Loading {
             tell,
             is_parsed: false,
         });
     }
-    if let Some(document) = modules::document_of(scope) {
-        with_dom(scope, |dom| document.has_new_content(dom));
-    }
-    node_mutations::start_page(scope);
-    ordered_queue::after_scripts(scope, has_parsed);
 }
 
 /// Another document comes: what the one in the page still waits for does not

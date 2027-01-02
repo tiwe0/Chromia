@@ -1,11 +1,11 @@
 //! Scripts that the scripts of a page put into it: what is loaded side by side,
-//! in which order they run, and what holds them up.
+//! in which order they run, what holds them up, and what waits for them.
 
 mod common;
 
 use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chromia::Page;
 use chromia::host::{CreateInstanceRequest, CreateTabRequest, InstanceManager};
@@ -26,6 +26,7 @@ const ADD: &str = "<!doctype html><script>
             script.addEventListener(kind, () => log.push(`${kind} ${src}`));
         document.head.append(script);
     };
+    addEventListener('load', () => log.push('loaded'));
 </script>";
 
 /// Lets nobody through before all are there.
@@ -61,6 +62,10 @@ fn serve(page: &'static str) -> String {
             "/a.js" => "log.push('a')".into(),
             "/throws.js" => "throw new Error('of throws')".into(),
             "/endless.js" => "while (true);".into(),
+            "/never.js" => {
+                std::thread::sleep(Duration::from_secs(60));
+                String::new()
+            }
             _ => String::new(),
         },
     })
@@ -87,6 +92,25 @@ async fn log_of(page: &mut Page, count: usize) -> Value {
         }})"
     );
     ask(page, &wait).await
+}
+
+/// The `load` event comes when everything is there that scripts have added until
+/// then, also in listeners and timers of each other. What takes more than five
+/// seconds is not waited for.
+#[tokio::test]
+async fn the_page_is_loaded_when_they_are_there() {
+    let added = "<script type=module></script>
+        <script>add('/a.js?1', { onload: () => setTimeout(() => add('/a.js?2')) })</script>";
+    let mut page = open(&serve(added)).await;
+    let log = ask(&mut page, "log").await;
+    assert_eq!(log, json!(["load /a.js?1", "load /a.js?2", "loaded"]));
+
+    let started = Instant::now();
+    let mut page = open(&serve("<script>add('/never.js'); add('/a.js')</script>")).await;
+    let took = started.elapsed();
+    let log = ask(&mut page, "[...log, document.readyState]").await;
+    assert_eq!(log, json!(["a", "load /a.js", "loaded", "complete"]));
+    assert!(took < Duration::from_secs(7), "{took:?}");
 }
 
 #[tokio::test]

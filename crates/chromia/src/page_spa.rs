@@ -3,7 +3,7 @@
 //! multi-module ES script evaluation, and `document.currentScript` lifecycle
 //! wiring.
 
-use crate::event_loop::BrowserEventLoop;
+use crate::event_loop::{BrowserEventLoop, IdleReason};
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::module_document::ModuleDocument;
 use crate::js_runtime::state::DomState;
@@ -12,7 +12,9 @@ use crate::page::Page;
 use crate::page_persistence::NavBudget;
 use crate::page_wait::Conditions;
 use crate::script_runner::{self, ScriptInfo};
+use crate::v8_deadline;
 pub(crate) use crate::v8_deadline::{V8ActionGuard, V8DeadlineWatcher};
+use deno_core::error::AnyError;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -120,6 +122,23 @@ pub(crate) fn resolve_build_drain_timeout(
         Some(rem) => capped.min(rem.saturating_sub(DRAIN_WATCHER_MARGIN)),
         None => capped,
     }
+}
+
+/// Run a page whose own scripts have run until it is quiet, for at most `limit`.
+/// Its document counts as loaded then, unless the page goes elsewhere or goes on
+/// because of a `wait`.
+pub(crate) async fn come_to_rest(
+    event_loop: &mut BrowserEventLoop,
+    limit: Duration,
+    wait: Option<&SpaWaitOptions>,
+) -> Result<IdleReason, AnyError> {
+    let end = event_loop.run_until_idle(limit).await;
+    let runtime = event_loop.runtime_mut();
+    let is_over = wait.is_none() && !runtime.nav_pending() && !v8_deadline::is_over();
+    if is_over && runtime.wait_no_longer_for_load() {
+        event_loop.drain_ready().await?;
+    }
+    end
 }
 
 /// Compute the per-iteration `run_until_idle` drain timeout inside the

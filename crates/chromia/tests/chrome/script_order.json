@@ -296,6 +296,20 @@
       "written": "inline, load bare, error missing, load broken, load name, m, parsed, loaded",
       "loaded": "inline, load bare, error missing, load broken, load name, m, parsed, loaded"
     },
+    "added_before_load": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><script type=module>log.push('m')</script><script >const add = (name, more = {}) => { const s = document.createElement('script'); Object.assign(s, { src: '/' + name + '.js', onload: () => log.push('load ' + name) }, more); document.head.append(s) }; add('late'); add('late_mod', { type: 'module' })</script>"
+      ],
+      "written": "inline, m, parsed, late mod, load late_mod, late, load late, loaded",
+      "loaded": "inline, m, parsed, late mod, load late_mod, late, load late, loaded"
+    },
+    "added_by_added": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><script >const add = (name, more = {}) => { const s = document.createElement('script'); Object.assign(s, { src: '/' + name + '.js', onload: () => log.push('load ' + name) }, more); document.head.append(s) }; add('late', { onload: () => { log.push('load late'); setTimeout(() => add('b')) } })</script>"
+      ],
+      "written": "inline, parsed, late, load late, b, load b, loaded",
+      "loaded": "inline, parsed, late, load late, b, load b, loaded"
+    },
     "added_writer": {
       "documents": [
         "<p>p</p><script >{ const s = document.createElement('script'); s.textContent = \"document.write('<b>b</b>')\"; document.head.append(s) }</script><i>i</i><script >log.push([...document.body.children].map((e) => e.localName).join(' '))</script>"
