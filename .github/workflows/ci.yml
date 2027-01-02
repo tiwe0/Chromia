@@ -16,6 +16,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: 1
   # Gating jobs: fmt, clippy (-D warnings), test, msrv, deny.
   # Clippy lint policy is centralised in the root Cargo.toml
@@ -127,8 +128,6 @@ jobs:
         # happened investigating #37. Streaming output unbuffered means the last
         # thing printed before an abort is the abort's own message.
         run: cargo test --workspace --no-fail-fast -- --test-threads=1 --nocapture
-        env:
-          CARGO_INCREMENTAL: "0"
 
       - name: Build examples
         run: cargo build --workspace --examples
