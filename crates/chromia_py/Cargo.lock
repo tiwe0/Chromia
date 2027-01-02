@@ -365,6 +365,7 @@ dependencies = [
  "lazy_static",
  "libc",
  "markup5ever",
+ "memchr",
  "percent-encoding",
  "png 0.17.16",
  "quinn",
