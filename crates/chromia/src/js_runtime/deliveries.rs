@@ -4,6 +4,7 @@
 //! whose listener is ended, because it takes too long, does not hold up those after
 //! it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::pending;
 use std::rc::Rc;
@@ -18,6 +19,7 @@ use tokio::sync::{Notify, Semaphore, watch};
 use super::busy::Busy;
 use super::internal_state::keep_long_timers_refed;
 use super::webidl::dom::wrapper::document_of_window;
+use super::webidl::timers;
 
 /// How long a page that loads waits for what a worker or connection has to say,
 /// from its start on.
@@ -38,6 +40,7 @@ type Receive<T> = Rc<dyn Fn(&mut v8::PinScope, T)>;
 /// Where the messages of one worker or connection go.
 pub(crate) struct Recipient<T> {
     tasks: V8TaskSpawner,
+    waiting: Rc<Waiting>,
     /// Fails once the window is gone.
     window: watch::Receiver<()>,
     context: Rc<v8::Global<v8::Context>>,
@@ -54,6 +57,7 @@ impl<T: 'static> Recipient<T> {
             Rc::clone(&self.context),
             Rc::clone(&self.receive),
         );
+        let is_awaited = self.waiting.goes_on();
         self.tasks.spawn(move |scope| {
             let _place = place;
             if window.has_changed().is_err() {
@@ -66,6 +70,9 @@ impl<T: 'static> Recipient<T> {
                 receive(scope, message);
             }
             scope.perform_microtask_checkpoint();
+            if is_awaited {
+                timers::wait_for_next_look(scope);
+            }
         });
     }
 }
@@ -83,12 +90,16 @@ impl Delivery {
 
 /// Keeps the event loop from being idle.
 struct Waiting {
-    busy: Option<Busy>,
+    busy: RefCell<Option<Busy>>,
     tasks: V8TaskSpawner,
 }
 
 impl Waiting {
-    fn end(&mut self) {
+    fn goes_on(&self) -> bool {
+        self.busy.borrow().is_some()
+    }
+
+    fn end(&self) {
         if self.busy.take().is_some() {
             // The event loop looks again only if something happens.
             self.tasks.spawn(|_| ());
@@ -105,7 +116,7 @@ impl Drop for Waiting {
 /// Give the window of `scope` what `send` brings, until that returns or the window
 /// is gone. Then `send` is dropped. `receive` runs for each message, in a task of
 /// its own. A page that loads waits for this, but only for as long as its
-/// `patience`.
+/// `patience`. If something comes until then, its timers get the chance to see it.
 pub(crate) fn deliver<T: 'static>(
     scope: &mut v8::PinScope,
     patience: Duration,
@@ -123,7 +134,7 @@ pub(crate) fn deliver<T: 'static>(
     let (busy, mut window) = {
         let state = JsRuntime::op_state_from(scope);
         let mut state = state.borrow_mut();
-        let busy = Some(Busy::new(&mut state));
+        let busy = RefCell::new(Some(Busy::new(&mut state)));
         if !state.has::<Windows>() {
             state.put(Windows::default());
         }
@@ -134,12 +145,13 @@ pub(crate) fn deliver<T: 'static>(
     };
 
     let start = move |tasks: V8TaskSpawner| {
-        let mut waiting = Waiting {
+        let waiting = Rc::new(Waiting {
             busy,
             tasks: tasks.clone(),
-        };
+        });
         let recipient = Recipient {
             tasks,
+            waiting: Rc::clone(&waiting),
             window: window.clone(),
             context,
             receive,

@@ -24,7 +24,8 @@ pub(super) type Key = (Instant, u64);
 
 struct Alarm {
     task: Task,
-    _busy: Option<Busy>,
+    /// Keeps the event loop from being idle until the alarm rings.
+    busy: Option<Busy>,
 }
 
 #[derive(Default)]
@@ -48,6 +49,16 @@ impl Clock {
     pub(super) fn of_page(&self) -> usize {
         let alarms = self.alarms.values();
         alarms.filter(|alarm| alarm.task.is_of_page()).count()
+    }
+
+    /// Let the event loop go on for every timer that is due until `time`. What belongs
+    /// to no chain is work in the background of the engine.
+    pub(super) fn wait_for_those_until(&mut self, time: Instant, mut busy: impl FnMut() -> Busy) {
+        for (_, alarm) in self.alarms.range_mut(..=(time, u64::MAX)) {
+            if alarm.task.chain.is_some() {
+                alarm.busy.get_or_insert_with(&mut busy);
+            }
+        }
     }
 
     pub(super) fn clear(&mut self) {
@@ -96,10 +107,10 @@ pub(super) fn set(
         clock.sleep = Some(start(scope));
     }
     let state = JsRuntime::op_state_from(scope);
-    let _busy = busy.then(|| Busy::new(&mut state.borrow_mut()));
+    let busy = busy.then(|| Busy::new(&mut state.borrow_mut()));
     let key = (time, clock.next_number);
     clock.next_number += 1;
-    clock.alarms.insert(key, Alarm { task, _busy });
+    clock.alarms.insert(key, Alarm { task, busy });
     clock.set_sleep();
     key
 }

@@ -109,6 +109,45 @@ async fn modules_that_wait_do_not_keep_a_page_loading() {
     }
 }
 
+/// Scripts that look for something from time to time do not keep a page loading. But
+/// they see what the page has waited for anyway.
+#[tokio::test]
+async fn who_looks_for_an_answer_sees_it() {
+    const ASK: [(&str, &str); 2] = [
+        (
+            "/fetch",
+            "fetch('/a.js').then((answer) => answer.text()).then(eval)",
+        ),
+        (
+            "/script",
+            "document.head.append(Object.assign(document.createElement('script'), { src: '/a.js' }))",
+        ),
+    ];
+    let server = common::serve(|path| match ASK.iter().find(|(way, _)| *way == path) {
+        Some((_, ask)) => format!(
+            "<!DOCTYPE html><p></p><script>
+                {ask};
+                setInterval(() => {{
+                    if (window.answer) document.querySelector('p').textContent = answer;
+                }}, 100);
+            </script>"
+        ),
+        None => {
+            std::thread::sleep(Duration::from_millis(2300));
+            "window.answer = 'an answer'".into()
+        }
+    });
+    for (way, _) in ASK {
+        let page = Page::navigate(&format!("{server}{way}"), chrome_160_macos(), 3).await;
+        let content = "document.querySelector('p').textContent";
+        assert_eq!(
+            page.unwrap().evaluate(content).unwrap(),
+            "an answer",
+            "{way}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_page_is_loaded_when_its_timers_have_run() {
     let server = common::serve(|_| {

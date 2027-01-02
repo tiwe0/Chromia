@@ -21,7 +21,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use deno_core::v8;
+use deno_core::{JsRuntime, v8};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
@@ -31,6 +31,7 @@ use self::tasks::{Action, Chain, Task};
 use self::timeouts::Timer;
 use super::builder::{throw_type_error, v8_str};
 use super::store::WebIdlStore;
+use crate::js_runtime::busy::Busy;
 use crate::js_runtime::internal_state::keep_long_timers_refed;
 
 /// What the windows of an isolate, or a worker, do later.
@@ -112,6 +113,20 @@ impl TimerRegistry {
 fn is_busy(scope: &v8::PinScope, chain: Chain, due: Instant) -> bool {
     const LOADING: Duration = Duration::from_secs(2);
     due.saturating_duration_since(chain.began) < LOADING || keep_long_timers_refed(scope)
+}
+
+/// Something has come that the page has waited for. Scripts that look for it from
+/// time to time get the chance to see it: the event loop goes on for what is due
+/// soon, also if it would not count any more, see [`is_busy`].
+pub(crate) fn wait_for_next_look(scope: &mut v8::PinScope) {
+    const SOON: Duration = Duration::from_millis(250);
+    let Some(registry) = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope) else {
+        return;
+    };
+    let state = JsRuntime::op_state_from(scope);
+    let mut state = state.borrow_mut();
+    let clock = &mut registry.borrow_mut().clock;
+    clock.wait_for_those_until(Instant::now() + SOON, || Busy::new(&mut state));
 }
 
 /// Define the functions in the current window or worker.

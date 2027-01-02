@@ -182,6 +182,7 @@ pub(super) fn has_come(scope: &mut v8::PinScope, wait: Wait) {
         return;
     };
     set_alarm(scope);
+    timers::wait_for_next_look(scope);
     if is_complete {
         look_later(scope);
     }

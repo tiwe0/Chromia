@@ -47,6 +47,7 @@ Everything that waits for a page, such as an awaited promise, a selector or a qu
 - **Timers count for two seconds.** A timer, animation frame or idle callback keeps the page busy if it is due less than 2 s after the first of the timers that have started each other. Content that appears in steps is waited for, and a loop that polls or draws for ever is not. Later runs of an interval never count. Pages that wait for a challenge are the exception (`InternalPageState.keep_long_timers_refed`).
 - **Requests count for five seconds** (`fetch_ext::LONG_POLL_EXEMPT_AGE`), since servers let some of them hang until they have news. So do modules, `import()`, and the scripts and style sheets that scripts have added. What is asked for ends with its page, so the next one does not wait for it.
 - **Workers, sockets and event streams count for 250 ms**, from their start on and however much they have to say.
+- **Who looks for an answer sees it.** When something has come that counted, the timers that are due within the next 250 ms count as well. So a loop that looks for an answer from time to time gets to show it.
 - **Eight seconds are the limit** for a page that does not come to rest at all.
 
 What did not count goes on all the same while something else waits for the page.
