@@ -649,3 +649,53 @@ async fn throwing_getter_recovery_and_shadow_host_visibility() {
     assert_eq!(vis_res.items["opacity_host"], false);
     assert_eq!(vis_res.items["visible_host"], true);
 }
+
+/// Elements, attributes and texts are read from the document itself: a page does not
+/// notice it, and cannot answer in its place.
+#[tokio::test]
+async fn scripts_of_the_page_do_not_notice_what_is_extracted() {
+    let html = r#"<!doctype html>
+<ul><li class="row" data-id="7">Seven <b>of</b> nine</li><li class="row" data-id="8">Eight</li></ul>
+<script>
+  var asked = 0;
+  var lie = () => { asked++; return null; };
+  for (const prototype of [Element.prototype, Document.prototype])
+    for (const name of ['querySelector', 'querySelectorAll']) prototype[name] = lie;
+  for (const name of ['getAttribute', 'hasAttribute', 'matches']) Element.prototype[name] = lie;
+  Object.defineProperty(Element.prototype, 'attributes', { get: lie });
+  Object.defineProperty(Node.prototype, 'textContent', { get: lie });
+  Object.defineProperty(HTMLElement.prototype, 'innerText', { get: lie });
+</script>"#;
+    let mut page = Page::from_html(html, Some(presets::chrome_160_macos()))
+        .await
+        .expect("page");
+
+    let none = Option::<String>::None;
+    let fields = BTreeMap::from([
+        ("id".into(), ExtractField::attr(none.clone(), "data-id")),
+        ("attrs".into(), ExtractField::attrs(none.clone())),
+        ("text".into(), ExtractField::text(none)),
+        ("bold".into(), ExtractField::text(Some("b"))),
+        ("has_bold".into(), ExtractField::exists("b")),
+    ]);
+    let spec = ExtractSpec {
+        base_selector: Some(".row".into()),
+        fields,
+        ..Default::default()
+    };
+    let result = page.extract(&spec).await.expect("extract");
+    assert_eq!(
+        result.items,
+        json!([
+            {
+                "id": "7", "attrs": { "class": "row", "data-id": "7" },
+                "text": "Seven of nine", "bold": "of", "has_bold": true,
+            },
+            {
+                "id": "8", "attrs": { "class": "row", "data-id": "8" },
+                "text": "Eight", "bold": null, "has_bold": false,
+            },
+        ])
+    );
+    assert_eq!(page.evaluate("asked").unwrap(), "0");
+}

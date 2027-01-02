@@ -18,6 +18,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Style sheets** are parsed in half the time: the 2.6 MB of a page of GitHub take 49 ms instead of 101. A declaration that a sheet repeats is read and kept once, and a page that gets one more sheet no longer parses the others again when they are too large for the cache. All pages share the selectors of a sheet.
 - **Pages with `:has()`** are laid out in parts like all others: a change restyles only the elements whose style may depend on it. A page with a rule such as `.a:has(+ .b)` was laid out anew after each change. To insert an element into a repository page of GitHub and to ask for a box takes 0.16 ms instead of 6.
 - **Cheap text**: reading `innerText`, the text of a page or of an element takes one walk over the tree with an index of the few rules that matter for text. To load and read an article of 220,000 characters takes 18 ms of CPU time instead of 110, a page with 3,000 CSS rules 18 instead of 264.
+- **Cheap extraction**: `extract` reads all texts that it is asked for in one walk. 500 cards with five fields each take 3.4 ms instead of 4.4.
 
 ### Security
 - Pages could write to the standard output of `chromia-mcp`, and so send answers in the name of the server.
@@ -53,6 +54,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Style sheets with mistakes** lose only what is wrong, as in Chrome. One `*zoom: 1`, a stray `;` or a surplus `}` took all following rules with it.
 - **Borders and long lengths**: a `border` with a part that is none, such as `1px solid 3`, is left out instead of taking away the one before it. `1e999px` is a very long length and no mistake.
 - **Computed values**: `margin: 0` gives `0px`, a transparent color `rgba(0, 0, 0, 0)`, and `margin: 0 auto` the pixels that the layout uses.
+- **Extraction** reads elements, attributes and texts from the document itself. Until now it called functions such as `querySelector()` that a page can replace, so scripts could notice it and answer in its place.
 - **Text as a person sees it**: `innerText`, the text of pages, of extracted fields and of located elements leave out what style sheets hide, show the content of shadow trees in its place, and have the lines of Chrome. `offsetParent` follows the standard. In a `style` attribute, `!important` wins over a later declaration.
 
 ### Changed

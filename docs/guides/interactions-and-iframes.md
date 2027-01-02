@@ -190,7 +190,9 @@ frame? }`) backed purely by private V8 identity slots (`v8::Private` + bounded
 
 `Page::extract(&ExtractSpec)` extracts structured JSON objects or multi-card
 arrays in a single native Rust/V8 pass — **zero** JS `eval`, **zero** round-trip
-selector loops, and **zero** leaked globals:
+selector loops, and **zero** leaked globals. Elements, attributes, and visible
+texts are read from the document itself: scripts of the page do not notice it, and
+cannot answer in its place:
 
 - **Top-Level Spec**: `base_selector?` (when set, returns an array of card
   objects in `items`; when omitted, returns a single object at document root),

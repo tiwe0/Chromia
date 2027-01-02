@@ -108,7 +108,7 @@ Chromia 底层同时运行两套 `iframe` 执行模型，并由同一套定位 A
 
 ## 6. 单次零 `eval` 批量结构化提取（`extract`）
 
-`Page::extract(&ExtractSpec)` 在单次原生 Rust/V8 遍历中直接提取单对象或多卡片数组——**零** JS `eval`、**零**多轮选择器往返、**零**全局泄漏：
+`Page::extract(&ExtractSpec)` 在单次原生 Rust/V8 遍历中直接提取单对象或多卡片数组——**零** JS `eval`、**零**多轮选择器往返、**零**全局泄漏。元素、属性与可见文本直接读自文档本身：页面脚本既察觉不到，也无法代为作答：
 
 - **顶层规格**：`base_selector?`（指定时在 `items` 中返回卡片对象数组；省略时以文档根为作用域返回单个对象）、`offset`（默认 `0`）、`limit?`、`frame?` 与 `fields`。
 - **13 种 `ExtractFieldKind`**：`text`（默认，即人看到的文本，不含页面隐藏的部分）、`raw_text`、`html`、`outer_html`、`attr`（需指定 `attribute`）、`attrs`、`value`、`exists`、`count`、`visible`、`bounding_box`、`nested`（上下文嵌套子对象）以及 `list`（上下文嵌套对象数组）。标量类型同时支持 `all: true` 与 `limit`。

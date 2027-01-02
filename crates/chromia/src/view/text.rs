@@ -16,7 +16,7 @@ struct Seen {
 }
 
 /// The text of everything that `steps` passes.
-pub(crate) fn text_of(steps: Rendered<'_>) -> String {
+pub(crate) fn text_of(steps: &mut Rendered<'_>) -> String {
     let mut lines = Lines::default();
     let mut seen = vec![Seen::default()];
     for step in steps {

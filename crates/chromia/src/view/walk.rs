@@ -100,10 +100,13 @@ struct Frame<'a> {
     scope: Scope,
     /// Length of `Rendered::candidates` without this element.
     candidates_before: usize,
+    /// Whether this is in a part of the page that is folded away.
+    is_folded: bool,
     pending: Pending,
 }
 
-/// Iterator over the rendered nodes below a root.
+/// Iterator over the rendered nodes below a root. It can go on from one root to the
+/// next, and then only looks up the styles of ancestors that it has not met yet.
 pub(crate) struct Rendered<'a> {
     dom: &'a Dom,
     tree: Tree,
@@ -122,30 +125,16 @@ pub(crate) struct Rendered<'a> {
 }
 
 impl<'a> Rendered<'a> {
-    /// Walk the children of `root`. `None` if the page does not show `root`.
-    pub(crate) fn below(
+    /// A walk over `document`, which begins with [`Self::go_to`].
+    pub(crate) fn of(
         dom: &'a Dom,
-        root: NodeId,
+        document: &'a Node,
         tree: Tree,
         rules: &Sheet,
         media: &'a MediaEnv,
-    ) -> Option<Self> {
-        let path = path_from_document(dom, root)?;
-        let mut walk = Self {
-            dom,
-            tree,
-            media,
-            ctx: ResolveContext::default(),
-            frames: Vec::new(),
-            base: 0,
-            candidates: Vec::new(),
-            shadow_sheets: HashMap::new(),
-            nested_slots: 0,
-            is_folded: false,
-            budget: WALK_LIMIT,
-        };
-        walk.frames.push(Frame {
-            node: dom.get(*path.first()?)?,
+    ) -> Self {
+        let document = Frame {
+            node: document,
             style: ReadStyle::INITIAL,
             inherited: ReadStyle::INITIAL,
             scope: Scope {
@@ -154,14 +143,45 @@ impl<'a> Rendered<'a> {
                 candidates: (0, 0),
             },
             candidates_before: 0,
+            is_folded: false,
             pending: Pending::None,
-        });
-        walk.descend(&path[1..])?;
-        walk.base = walk.frames.len();
-        if !walk.is_folded {
-            walk.visit_children();
+        };
+        Self {
+            dom,
+            tree,
+            media,
+            ctx: ResolveContext::default(),
+            frames: vec![document],
+            base: 1,
+            candidates: Vec::new(),
+            shadow_sheets: HashMap::new(),
+            nested_slots: 0,
+            is_folded: false,
+            budget: WALK_LIMIT,
         }
-        Some(walk)
+    }
+
+    /// Walk the children of `root` from now on. `None` if the page does not show
+    /// `root`, or if it is not in this document.
+    pub(crate) fn go_to(&mut self, root: NodeId) -> Option<()> {
+        let path = path_from_document(self.dom, root)?;
+        let known = self.frames[..self.base].iter().zip(&path);
+        let known = known
+            .take_while(|(frame, id)| frame.node.id == **id)
+            .count();
+        self.is_folded = self.frames[known.checked_sub(1)?].is_folded;
+        if let Some(frame) = self.frames.get(known) {
+            self.candidates.truncate(frame.candidates_before);
+            self.frames.truncate(known);
+        }
+        let found = self.descend(&path[known..]);
+        self.base = self.frames.len();
+        found?;
+        self.budget = WALK_LIMIT;
+        if !self.is_folded {
+            self.visit_children();
+        }
+        Some(())
     }
 
     /// Whether the root is in a part of the page that is folded away, such as
@@ -290,6 +310,7 @@ impl<'a> Rendered<'a> {
                 candidates: (before, self.candidates.len() - before),
             },
             candidates_before: before,
+            is_folded: self.is_folded,
             pending: Pending::None,
         });
         Some(style)
@@ -311,6 +332,7 @@ impl<'a> Rendered<'a> {
                 candidates: (before, 0),
             },
             candidates_before: before,
+            is_folded: self.is_folded,
             pending: Pending::Siblings(shadow.first_child),
         });
     }
@@ -425,7 +447,6 @@ impl<'a> Iterator for Rendered<'a> {
             let Some(node) = child else {
                 if self.frames.len() <= self.base {
                     // The children of the root itself are done.
-                    self.frames.clear();
                     return None;
                 }
                 let frame = self.frames.pop()?;

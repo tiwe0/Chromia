@@ -145,7 +145,8 @@ pub(crate) fn resolve_locator_all<'s>(
             next.retain(|&el| is_element_visible(scope, el));
         }
         if let Some(ref needle) = step.has_text {
-            next.retain(|&el| element_matches_text(scope, el, needle));
+            let mut texts = visible_texts(scope, &next).into_iter();
+            next.retain(|_| texts.next().is_some_and(|text| text.contains(needle)));
         }
         if let Some(nth) = step.nth {
             let len = next.len();
@@ -400,18 +401,24 @@ pub(crate) fn extract_element_visible_text(
     scope: &mut v8::PinScope,
     el: v8::Local<v8::Object>,
 ) -> String {
-    let text = try_node_id(scope, el.into())
-        .and_then(|node| crate::view::element_text(scope, node))
-        .or_else(|| {
-            let text = safe_get_prop(scope, el, "textContent")?;
-            to_rust_string(scope, text)
-        })
-        .unwrap_or_default();
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    visible_texts(scope, &[el]).pop().unwrap_or_default()
 }
 
-fn element_matches_text(scope: &mut v8::PinScope, el: v8::Local<v8::Object>, needle: &str) -> bool {
-    extract_element_visible_text(scope, el).contains(needle)
+/// The same for each of `elements`.
+fn visible_texts(scope: &mut v8::PinScope, elements: &[v8::Local<v8::Object>]) -> Vec<String> {
+    let nodes = elements.iter().map(|el| try_node_id(scope, (*el).into()));
+    let nodes: Vec<Option<u32>> = nodes.collect();
+    let known: Vec<u32> = nodes.iter().copied().flatten().collect();
+    let mut texts = crate::view::element_texts(scope, &known).into_iter();
+    let text_of = |(el, node): (&v8::Local<v8::Object>, &Option<u32>)| {
+        let text = node.and_then(|_| texts.next().flatten()).or_else(|| {
+            let text = safe_get_prop(scope, *el, "textContent")?;
+            to_rust_string(scope, text)
+        });
+        let text = text.unwrap_or_default();
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    elements.iter().zip(&nodes).map(text_of).collect()
 }
 
 pub(crate) fn read_element_attribute(

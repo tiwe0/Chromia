@@ -25,6 +25,9 @@ use crate::page::Page;
 use text::{compact, text_of};
 use walk::{Rendered, Tree, is_html};
 
+#[cfg(test)]
+mod tests;
+
 /// One document and the styles it is read with.
 struct Reader<'a> {
     dom: &'a Dom,
@@ -57,16 +60,30 @@ impl Reader<'_> {
 
     /// Walk what is below `node`, if the page shows it.
     fn below(&self, node: NodeId, tree: Tree) -> Option<Rendered<'_>> {
-        Rendered::below(self.dom, node, tree, &self.rules, &self.media)
+        let mut walk = self.walk(tree)?;
+        walk.go_to(node).map(|()| walk)
     }
 
-    /// Text below `node` as a person sees it. For an element that the page
-    /// does not show, its text all the same: the caller asked for it.
-    fn text(&self, node: NodeId) -> String {
-        match self.below(node, Tree::Flat) {
-            Some(steps) if !steps.is_folded() => compact(&text_of(steps)),
-            _ => compact(&self.dom.text_content(node)),
-        }
+    fn walk(&self, tree: Tree) -> Option<Rendered<'_>> {
+        let document = self.dom.get(self.document)?;
+        let walk = Rendered::of(self.dom, document, tree, &self.rules, &self.media);
+        Some(walk)
+    }
+
+    /// Text below each of `nodes` as a person sees it. For an element that the page
+    /// does not show, its text all the same: the caller asked for it. Elements with
+    /// the same ancestors cost the least.
+    fn texts(&self, nodes: impl IntoIterator<Item = NodeId>) -> impl Iterator<Item = String> {
+        let mut walk = self.walk(Tree::Flat);
+        nodes.into_iter().map(move |node| {
+            if let Some(steps) = &mut walk
+                && steps.go_to(node).is_some()
+                && !steps.is_folded()
+            {
+                return compact(&text_of(steps));
+            }
+            compact(&self.dom.text_content(node))
+        })
     }
 
     fn body(&self) -> NodeId {
@@ -84,8 +101,8 @@ pub(crate) fn inner_text(scope: &v8::PinScope, node: u32) -> String {
     let op_state = JsRuntime::op_state_from(scope);
     let has_window = |id: NodeId| id == NodeId::DOCUMENT || is_iframe_doc(scope, id.to_raw());
     Reader::with(&op_state, node, |reader| {
-        let steps = reader.below(node, Tree::Light)?;
-        has_window(reader.document).then(|| text_of(steps))
+        let mut steps = reader.below(node, Tree::Light)?;
+        has_window(reader.document).then(|| text_of(&mut steps))
     })
     .flatten()
     .unwrap_or_else(|| {
@@ -97,20 +114,38 @@ pub(crate) fn inner_text(scope: &v8::PinScope, node: u32) -> String {
     })
 }
 
-/// Text of the element `node` as a person reads it, `None` for a node that is
-/// not part of a document.
-pub(crate) fn element_text(scope: &v8::PinScope, node: u32) -> Option<String> {
-    let node = NodeId::from_raw(node);
+/// Text of each of the elements `nodes` as a person reads it, `None` for a node that
+/// is not part of a document. There are fewer if the scripts of the page must stop.
+pub(crate) fn element_texts(scope: &v8::PinScope, nodes: &[u32]) -> Vec<Option<String>> {
     let op_state = JsRuntime::op_state_from(scope);
-    Reader::with(&op_state, node, |reader| reader.text(node))
+    let mut texts = Vec::with_capacity(nodes.len());
+    while let Some(&first) = nodes.get(texts.len())
+        && !scope.is_execution_terminating()
+    {
+        let rest = nodes[texts.len()..]
+            .iter()
+            .map(|node| NodeId::from_raw(*node));
+        let read = Reader::with(&op_state, NodeId::from_raw(first), |reader| {
+            let is_here = |node: &NodeId| {
+                root_document_id(reader.dom, *node) == Some(reader.document)
+                    && !scope.is_execution_terminating()
+            };
+            texts.extend(reader.texts(rest.take_while(is_here)).map(Some));
+        });
+        if read.is_none() {
+            texts.push(None);
+        }
+    }
+    texts
 }
 
 /// Text of the page as a person reads it.
 pub(crate) fn page_text(page: &mut Page) -> String {
     let op_state = page.event_loop().runtime_mut().op_state();
     Reader::with(&op_state, NodeId::DOCUMENT, |reader| {
-        reader.text(reader.body())
+        reader.texts([reader.body()]).next()
     })
+    .flatten()
     .unwrap_or_default()
 }
 
