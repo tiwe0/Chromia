@@ -45,6 +45,8 @@ struct TimerRegistry {
     last_frame: u32,
     /// What is due, the next one first.
     tasks: VecDeque<Task>,
+    /// How many of them have to wait until the page has had a break.
+    put_off: usize,
     /// The timers that have led to the task that runs now.
     chain: Option<Chain>,
     gauss_spare: Option<f64>,
@@ -65,6 +67,7 @@ impl TimerRegistry {
             last_idle: 0,
             last_frame: 0,
             tasks: VecDeque::new(),
+            put_off: 0,
             chain: None,
             gauss_spare: None,
             rng: StdRng::seed_from_u64(seed),
@@ -205,6 +208,7 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
         registry.timers.clear();
         registry.idle.clear();
         registry.tasks.clear();
+        registry.put_off = 0;
         registry.chain = None;
     }
 }

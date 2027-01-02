@@ -37,6 +37,7 @@ Everything that waits for a page, such as an awaited promise, a selector or a qu
 
 - **One clock** (`clock.rs`). All timers of an isolate are kept in one ordered map in Rust, and one Tokio task sleeps until the first of them is due. The event loop does not count it, so a page with a timer for tomorrow can be idle. Starting a timer costs one insert and clearing it one remove, after which nothing is left of it.
 - **One queue of tasks** (`tasks.rs`). Whatever is due runs there in the order of its time, each callback as a task of its own.
+- **Breaks** (`js_runtime/breaks.rs`). A page whose tasks follow each other, such as the slices of React's scheduler, stops after 4 ms of work until Tokio has looked at the network and the clock. So answers, timers and limits come in between them. A longer task is the only one of its turn.
 - **Chrome's shortest delay.** There is none at first, and 4 ms once more than five timers in a row have led to the running task. An interval keeps its rhythm however long its callback takes.
 - **The engine's own work is invisible.** `timers::schedule_macrotask` and `timers::schedule_bg_timeout` use the queue and the clock without a number that a page could see or clear. So do `timers::act_next` and `timers::act_at`, for functions in Rust.
 

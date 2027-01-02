@@ -1,13 +1,15 @@
 //! The tasks of a page: each callback of a timer, a message or an event runs on
 //! its own, and the microtasks that it leaves run before the next one.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Instant;
 
 use deno_core::v8;
 
 use super::{Looks, TimerRegistry, idle, timeouts};
 use crate::js_runtime::deliveries::tasks_of;
-use crate::js_runtime::uncaught;
+use crate::js_runtime::{breaks, uncaught};
 
 /// Something that the page does later.
 pub(super) struct Task {
@@ -84,12 +86,40 @@ pub(super) fn schedule(scope: &mut v8::PinScope, task: Task) {
     }
 }
 
-/// Run the task that is due next. If the page has been replaced in the meantime, its
-/// tasks are gone.
+/// Run the task that is due next, unless the page needs a break.
 fn run_next(scope: &mut v8::PinScope) {
     let Some(registry) = TimerRegistry::of(scope) else {
         return;
     };
+    if breaks::has_time() {
+        return run_first(scope, &registry);
+    }
+    let put_off = {
+        let mut registry = registry.borrow_mut();
+        registry.put_off += 1;
+        registry.put_off
+    };
+    if put_off == 1 {
+        tasks_of(scope).spawn(go_on);
+    }
+}
+
+/// Run those that had to wait, as many as there is time for.
+fn go_on(scope: &mut v8::PinScope) {
+    let Some(registry) = TimerRegistry::of(scope) else {
+        return;
+    };
+    while registry.borrow().put_off > 0 {
+        if !breaks::has_time() {
+            return tasks_of(scope).spawn(go_on);
+        }
+        registry.borrow_mut().put_off -= 1;
+        run_first(scope, &registry);
+    }
+}
+
+/// If the page has been replaced in the meantime, its tasks are gone.
+fn run_first(scope: &mut v8::PinScope, registry: &Rc<RefCell<TimerRegistry>>) {
     let Some(task) = registry.borrow_mut().tasks.pop_front() else {
         return;
     };
@@ -104,8 +134,8 @@ fn run_next(scope: &mut v8::PinScope) {
             act(scope);
             scope.perform_microtask_checkpoint();
         }
-        Action::Timer(id) => timeouts::ring(scope, &registry, id),
-        Action::Idle(id) => idle::ring(scope, &registry, id),
+        Action::Timer(id) => timeouts::ring(scope, registry, id),
+        Action::Idle(id) => idle::ring(scope, registry, id),
     }
     registry.borrow_mut().chain = None;
 }
