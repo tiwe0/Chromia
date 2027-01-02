@@ -350,7 +350,7 @@ fn run_next(scope: &mut v8::PinScope, line: Line, runner: Runner) -> bool {
     // The watchdog ends every script now.
     if runner == Runner::Task {
         // But not for the sake of one that has called this one: there is none.
-        scope.cancel_terminate_execution();
+        v8_deadline::let_go_on(&scope.thread_safe_handle());
     }
     state.borrow_mut().scripts.push_front(rest);
     schedule(scope, line);

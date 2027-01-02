@@ -191,6 +191,22 @@ impl Watchdog {
         armed.scripts.remove(&key).is_none() && armed.expired.remove(&key).is_some()
     }
 
+    /// Let scripts of this thread go on that were ended, unless that was for good.
+    fn let_go_on(&self, isolate: &IsolateHandle) {
+        let thread = std::thread::current().id();
+        // The thread may be about to end them once more.
+        let armed = self.lock();
+        isolate.cancel_terminate_execution();
+        for Limited {
+            script, is_ended, ..
+        } in armed.limited.values()
+        {
+            if *is_ended && script.thread == thread {
+                script.isolate.terminate_execution();
+            }
+        }
+    }
+
     /// Let all deadlines of `thread` pass now, and end all its other scripts for
     /// good.
     fn expire(&self, thread: ThreadId) {
@@ -281,6 +297,12 @@ pub(crate) fn end_scripts_of(thread: ThreadId) {
     WATCHDOG.expire(thread);
 }
 
+/// Let the scripts of `isolate` go on that were ended. This thread must run them.
+/// Those that were ended for good stay so, without a moment in between.
+pub(crate) fn let_go_on(isolate: &IsolateHandle) {
+    WATCHDOG.let_go_on(isolate);
+}
+
 /// Whether a deadline of this thread has passed that has not been stopped yet.
 /// All its scripts are ended until then.
 pub(crate) fn is_over() -> bool {
@@ -369,7 +391,7 @@ impl V8DeadlineWatcher {
 
     /// Stop the watcher and report whether it had fired. Once this returns, it
     /// can no longer terminate the isolate, so there is no window between the
-    /// check and a following `cancel_terminate_execution()`.
+    /// check and a following [`let_go_on`].
     pub(crate) fn stop_and_was_fired(mut self) -> bool {
         let fired = self.key.take().is_some_and(|key| WATCHDOG.disarm(key));
         if fired {
@@ -463,16 +485,14 @@ impl Drop for Started {
     fn drop(&mut self) {
         if self.running.stop() {
             tracing::warn!("a script without a deadline ran for too long and was ended");
-            // The thread may be about to end it once more.
-            drop(self.watchdog.lock());
-            self.isolate.cancel_terminate_execution();
+            self.watchdog.let_go_on(&self.isolate);
         }
     }
 }
 
 /// Scoped RAII guard wrapping [`V8DeadlineWatcher`] for discrete interaction
-/// actions (`click`, `type_text`, `scroll`). Stops the watcher and calls
-/// `cancel_terminate_execution()` on both normal completion and async drop
+/// actions (`click`, `type_text`, `scroll`). Stops the watcher and lets the
+/// scripts go on ([`let_go_on`]) on both normal completion and async drop
 /// without poisoning `InternalPageState.js_terminated`.
 pub(crate) struct V8ActionGuard {
     watcher: Option<V8DeadlineWatcher>,
@@ -500,7 +520,7 @@ impl V8ActionGuard {
             .take()
             .is_some_and(V8DeadlineWatcher::stop_and_was_fired);
         if fired {
-            self.isolate.cancel_terminate_execution();
+            let_go_on(&self.isolate);
         }
         fired
     }
@@ -511,7 +531,7 @@ impl Drop for V8ActionGuard {
         if let Some(w) = self.watcher.take()
             && w.stop_and_was_fired()
         {
-            self.isolate.cancel_terminate_execution();
+            let_go_on(&self.isolate);
         }
     }
 }
@@ -678,6 +698,32 @@ mod tests {
             drop(limit);
             isolate.cancel_terminate_execution();
             assert!(runtime.execute_script("", "1 + 1").is_ok());
+        });
+    }
+
+    /// Scripts that have used up their memory must not run for a moment, whatever
+    /// else ends at the same time.
+    #[test]
+    fn scripts_that_are_ended_for_good_do_not_go_on() {
+        static DOZING: Watchdog = Watchdog::new(FAR, 0);
+        with_runtime(|runtime, isolate| {
+            runtime.execute_script("", "var turns = 0").unwrap();
+            let limit = ScriptLimit::of(&DOZING, isolate.clone());
+            let let_go_on: [&dyn Fn(); 2] = [&|| DOZING.let_go_on(&isolate), &|| {
+                let started = limit.start();
+                limit.running.0.store(Running::TOO_LONG, Ordering::Release);
+                drop(started);
+            }];
+            for let_go_on in let_go_on {
+                DOZING.lock().limited.values_mut().for_each(Limited::end);
+                let_go_on();
+                let endless = "for (;;) turns++";
+                assert!(runtime.execute_script("", endless).is_err());
+            }
+            drop(limit);
+            isolate.cancel_terminate_execution();
+            let did_not_run = "if (turns > 0) throw turns";
+            runtime.execute_script("", did_not_run).unwrap();
         });
     }
 

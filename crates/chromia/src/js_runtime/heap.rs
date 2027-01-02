@@ -13,7 +13,7 @@
 //! gigabytes in a single call can still end the process.
 
 use super::{BrowserJsRuntime, IsolateEnterGuard};
-use crate::v8_deadline::{RunningScripts, ScriptLimit};
+use crate::v8_deadline::{self, RunningScripts, ScriptLimit};
 use deno_core::error::AnyError;
 use deno_core::{JsRuntime, v8};
 use std::cell::Cell;
@@ -298,7 +298,7 @@ impl BrowserJsRuntime {
     /// Scripts that were stopped because they used up their memory stay stopped.
     pub fn cancel_terminate_execution(&mut self) {
         if self.heap.meter.used_up.get().is_none() {
-            self.inner.v8_isolate().cancel_terminate_execution();
+            v8_deadline::let_go_on(&self.isolate_handle());
         }
     }
 
