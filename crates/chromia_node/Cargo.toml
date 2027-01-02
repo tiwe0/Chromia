@@ -38,6 +38,15 @@ url = "2"
 [build-dependencies]
 napi-build = "2.8"
 
+# Preserve `file:line` panic backtraces on workspace code while stripping huge
+# third-party DWARF (V8/Skia/BoringSSL) from `target/debug`; override via
+# `CARGO_PROFILE_DEV_DEBUG=2` when full debugger locals are needed.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 opt-level = 3
 lto = "thin"
