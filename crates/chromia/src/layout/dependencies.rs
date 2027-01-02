@@ -195,6 +195,8 @@ pub(crate) struct Dependencies {
     /// The dependents of an element, by each id, class and attribute of it that
     /// may count for them.
     pub(super) by_key: ByKey,
+    /// Those for which it counts whether it is `:defined`.
+    pub(super) by_own_definition: Vec<u32>,
 
     has_rules: Vec<HasRule>,
     /// By what an element needs to count for a `:has()`.
@@ -212,6 +214,8 @@ pub(crate) struct Dependencies {
     /// Those that look at what is behind an element.
     pub(super) by_siblings: Vec<u32>,
 
+    /// There is a selector with `:dir()`, for which the texts in an element may count.
+    pub(super) ask_for_direction: bool,
     /// There is a selector that is nested too deep to be understood.
     pub(super) is_unclear: bool,
 }
@@ -245,6 +249,7 @@ impl Dependencies {
 
     /// Add the selector of a rule.
     pub(crate) fn add(&mut self, selector: &Selector) {
+        self.ask_for_direction |= asks_for_direction(selector);
         if is_simple(selector) {
             return;
         }
@@ -317,14 +322,26 @@ impl Dependencies {
     /// from what the masks show.
     fn add_keys(&mut self, compound: &CompoundSlice<'_>, reach: Reach, context: &Context<'_>) {
         let hidden = |simple: &&&SimpleSelector| context.depth > 0 || asks_for_part(simple);
-        let keys: Vec<_> = (compound.simples.iter().filter(hidden))
+        let mut keys: Vec<_> = (compound.simples.iter().filter(hidden))
             .filter_map(|simple| key_of(simple))
             .collect();
-        if !keys.is_empty() {
-            let dependents = self.add_dependents(reach, context.subject);
-            for key in &keys {
-                self.by_key.add(key, dependents);
-            }
+        let states = || {
+            compound
+                .simples
+                .iter()
+                .filter_map(|simple| state_of(simple))
+        };
+        keys.extend(states().flat_map(attributes_of));
+        let asks_for_definition = states().any(|state| *state == PseudoClass::Defined);
+        if keys.is_empty() && !asks_for_definition {
+            return;
+        }
+        let dependents = self.add_dependents(reach, context.subject);
+        for key in &keys {
+            self.by_key.add(key, dependents);
+        }
+        if asks_for_definition {
+            self.by_own_definition.push(dependents);
         }
     }
 
@@ -407,18 +424,24 @@ fn is_simple(selector: &Selector) -> bool {
         .components()
         .iter()
         .any(|component| match component {
-            Component::Simple(SimpleSelector::PseudoClass(class)) => matches!(
-                class,
-                Has(_)
-                    | Is(_)
-                    | Where(_)
-                    | Not(_)
-                    | NthChild(_, Some(_))
-                    | NthLastChild(_, Some(_))
-            ),
+            Component::Simple(SimpleSelector::PseudoClass(class)) => match class {
+                Has(_) | Is(_) | Where(_) | Not(_) | Defined => true,
+                NthChild(_, list) | NthLastChild(_, list) => list.is_some(),
+                _ => !class.attributes().is_empty(),
+            },
             Component::Simple(simple) => asks_for_part(simple),
             Component::Combinator(_) => false,
         })
+}
+
+fn asks_for_direction(selector: &Selector) -> bool {
+    let mut components = selector.components().iter();
+    components.any(|component| match component {
+        Component::Simple(SimpleSelector::PseudoClass(class)) => {
+            matches!(class, PseudoClass::Dir(_)) || class.selectors().any(asks_for_direction)
+        }
+        _ => false,
+    })
 }
 
 /// Whether it is about a part of the value of an attribute, as `[class*="col-"]`.
@@ -440,6 +463,19 @@ fn key_of(simple: &SimpleSelector) -> Option<AncestorKey> {
         }
         _ => None,
     }
+}
+
+fn state_of(simple: &SimpleSelector) -> Option<&PseudoClass> {
+    match simple {
+        SimpleSelector::PseudoClass(class) => Some(class),
+        _ => None,
+    }
+}
+
+/// The attributes that decide whether an element is in the state `class`.
+fn attributes_of(class: &PseudoClass) -> impl Iterator<Item = AncestorKey> {
+    let names = class.attributes().iter();
+    names.map(|name| AncestorKey::Attr(name.to_string()))
 }
 
 /// What a selector in `:has()` asks for.
@@ -488,12 +524,11 @@ impl Wishes {
         use PseudoClass::*;
 
         self.mentions.extend(key_of(simple).map(|key| (key, reach)));
-        let SimpleSelector::PseudoClass(class) = simple else {
+        let Some(class) = state_of(simple) else {
             return;
         };
-        let names = class.attributes().iter();
-        let keys = names.map(|name| AncestorKey::Attr(name.to_string()));
-        self.mentions.extend(keys.map(|key| (key, reach)));
+        self.mentions
+            .extend(attributes_of(class).map(|key| (key, reach)));
         match class {
             Is(list) | Where(list) | Not(list) => self.look_into(list, reach, depth),
             NthChild(_, list) | NthLastChild(_, list) => {

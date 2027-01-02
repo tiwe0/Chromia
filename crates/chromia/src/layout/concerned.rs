@@ -176,7 +176,11 @@ impl<'a> Search<'a> {
 
     /// The custom element `id` is `:defined` now.
     pub(super) fn after_definition(&mut self, id: NodeId) -> Result<(), TooMany> {
-        self.look_from(self.place_of(id), self.rules.by_definition.clone())
+        self.look_from(self.place_of(id), self.rules.by_definition.clone())?;
+        for &number in &self.rules.by_own_definition {
+            self.reach_from(number, id);
+        }
+        Ok(())
     }
 
     /// All elements that are concerned.

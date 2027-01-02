@@ -255,6 +255,19 @@ fn nothing_is_missed_between_two_layouts() {
              document.querySelector('u').className = 'x'",
             ["1", "9"],
         ),
+        // Texts that say in which direction they run.
+        (
+            "div:has(p:dir(rtl))",
+            "<section dir=auto><div id=a><p>text</p></div></section>",
+            "document.querySelector('p').firstChild.data = 'א'",
+            ["1", "9"],
+        ),
+        (
+            "p:dir(rtl) > b",
+            "<section dir=auto><i></i><p><b id=a></b></p></section>",
+            "document.querySelector('i').append('א')",
+            ["1", "9"],
+        ),
         // Without `:has()`.
         (
             "section:not(.closed) > b",
@@ -273,6 +286,30 @@ fn nothing_is_missed_between_two_layouts() {
             "<div lang=en><p><b id=a></b></p></div>",
             "document.querySelector('div').lang = 'de-AT'",
             ["1", "9"],
+        ),
+        (
+            "details:open > div > b",
+            "<details><summary></summary><div><b id=a></b></div></details>",
+            "document.querySelector('details').open = true",
+            ["1", "9"],
+        ),
+        (
+            "a:any-link + p b",
+            "<a></a><p><b id=a></b></p>",
+            "document.querySelector('a').href = '/'",
+            ["1", "9"],
+        ),
+        (
+            "a:any-link b",
+            "<a><p><b id=a></b></p></a>",
+            "document.querySelector('a').href = '/'",
+            ["1", "9"],
+        ),
+        (
+            "x-a:not(:defined) b",
+            "<x-a><p><b id=a></b></p></x-a>",
+            "customElements.define('x-a', class extends HTMLElement {})",
+            ["9", "1"],
         ),
         (
             "x-a:defined + p",

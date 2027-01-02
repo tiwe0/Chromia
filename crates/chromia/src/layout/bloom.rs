@@ -651,24 +651,12 @@ pub(crate) fn collect_referenced_attrs(selector: &Selector, out: &mut FastSet<Bo
             SimpleSelector::Attribute(attribute) => {
                 out.insert(attribute.name.to_ascii_lowercase().into_boxed_str());
             }
-            SimpleSelector::PseudoClass(pc) => match pc {
-                PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
-                    for s in list {
-                        collect_referenced_attrs(s, out);
-                    }
+            SimpleSelector::PseudoClass(class) => {
+                out.extend(class.attributes().iter().map(|&name| name.into()));
+                for selector in class.selectors() {
+                    collect_referenced_attrs(selector, out);
                 }
-                PseudoClass::Has(rel_list) => {
-                    for rel in rel_list {
-                        collect_referenced_attrs(&rel.selector, out);
-                    }
-                }
-                PseudoClass::NthChild(_, Some(list)) | PseudoClass::NthLastChild(_, Some(list)) => {
-                    for s in list {
-                        collect_referenced_attrs(s, out);
-                    }
-                }
-                _ => out.extend(pc.attributes().iter().map(|&name| name.into())),
-            },
+            }
             _ => {}
         }
     }

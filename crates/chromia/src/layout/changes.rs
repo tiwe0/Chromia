@@ -86,6 +86,7 @@ impl LayoutEngine {
         came: impl Iterator<Item = NodeId> + Clone,
     ) {
         self.parent_changed(gap.parent);
+        self.look_at_direction(dom, gap.parent);
         if !self.dependencies.include_has() && !self.changes.include_dependents {
             return;
         }
@@ -123,7 +124,16 @@ impl LayoutEngine {
     pub fn text_changed(&mut self, dom: &Dom, id: NodeId) {
         self.style_changed(id);
         if let Some(parent) = dom.get(id).and_then(|node| node.parent) {
+            self.look_at_direction(dom, parent);
             self.find_concerned(dom, |search| search.after_filling(parent));
+        }
+    }
+
+    /// The text in the element `id` is another one. If somebody asks for its direction,
+    /// the rules for everything in there may be others.
+    fn look_at_direction(&mut self, dom: &Dom, id: NodeId) {
+        if self.dependencies.ask_for_direction && dom.has_text_for_direction(id) {
+            self.mark_dirty();
         }
     }
 
