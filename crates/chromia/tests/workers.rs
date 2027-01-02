@@ -209,7 +209,6 @@ async fn a_worker_waits_for_a_page_that_stands_still() {
     assert!(page.wait_for(&wait).await.unwrap().matched);
 }
 
-/// What the script of a worker leaves to do comes before the first message.
 /// What ends the scripts of a worker is no end for the searches of its page.
 #[tokio::test]
 async fn a_page_searches_on_while_its_worker_ends() {
@@ -239,6 +238,7 @@ async fn a_page_searches_on_while_its_worker_ends() {
     assert_eq!(page.evaluate(search).unwrap(), "3000 true");
 }
 
+/// What the script of a worker leaves to do comes before the first message.
 #[tokio::test]
 async fn a_worker_is_ready_for_its_first_message() {
     let mut page = Page::from_html("", Some(chrome_160_macos())).await.unwrap();
