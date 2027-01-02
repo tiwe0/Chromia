@@ -30,6 +30,7 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::routing::{delete, get, post};
+use axum::serve::ListenerExt;
 use chromia::host::InstanceManager;
 use chromia::net::geo_probe::GeoProbeConfig;
 use chromia::net::proxy::ProxyConfig;
@@ -481,6 +482,13 @@ where
         let _ = shutdown_tx.send(true);
     };
 
+    // The system would hold small messages back until the client has confirmed the
+    // one before. On Linux that took 80 ms for each navigation over CDP.
+    let listener = listener.tap_io(|stream| {
+        if let Err(error) = stream.set_nodelay(true) {
+            tracing::debug!("small messages may be held back: {error}");
+        }
+    });
     let serve_result = axum::serve(listener, router)
         .with_graceful_shutdown(graceful)
         .await;
