@@ -135,9 +135,17 @@ pub struct ConnectLeaderGuard<T: Clone = SendRequest<Bytes>> {
 }
 
 impl<T: Clone> ConnectLeaderGuard<T> {
-    /// The connection of another leader, as soon as there is one. Whoever has lost
-    /// its patience may still be the slower one.
-    pub async fn outrun(&self) -> (T, u64) {
+    /// What `connect` brings, or the connection of another leader if there is one
+    /// earlier. Whoever has lost its patience may still be the slower one.
+    pub async fn race<C>(&self, connect: impl Future<Output = C>) -> Result<C, (T, u64)> {
+        tokio::select! {
+            biased;
+            connection = self.outrun() => Err(connection),
+            connected = connect => Ok(connected),
+        }
+    }
+
+    async fn outrun(&self) -> (T, u64) {
         loop {
             let notified = self.slot.notify.notified();
             tokio::pin!(notified);
@@ -366,23 +374,17 @@ impl<T: Clone> SingleFlightPool<T> {
         match self.acquire_connect_slot(host, port).await {
             ConnectSlot::Cached(val, generation) => Ok((val, generation)),
             ConnectSlot::LeaderFailed(msg) => Err(map_leader_err(msg)),
-            ConnectSlot::Leader(guard) => {
-                let connected = tokio::select! {
-                    biased;
-                    connection = guard.outrun() => return Ok(connection),
-                    connected = connect() => connected,
-                };
-                match connected {
-                    Ok(val) => {
-                        let generation = guard.finish(val.clone());
-                        Ok((val, generation))
-                    }
-                    Err(err) => {
-                        guard.finish_err(err.to_string());
-                        Err(err)
-                    }
+            ConnectSlot::Leader(guard) => match guard.race(connect()).await {
+                Err(connection) => Ok(connection),
+                Ok(Ok(val)) => {
+                    let generation = guard.finish(val.clone());
+                    Ok((val, generation))
                 }
-            }
+                Ok(Err(err)) => {
+                    guard.finish_err(err.to_string());
+                    Err(err)
+                }
+            },
         }
     }
 }
