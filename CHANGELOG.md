@@ -55,7 +55,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Style sheets with mistakes** lose only what is wrong, as in Chrome. One `*zoom: 1`, a stray `;` or a surplus `}` took all following rules with it.
 - **Borders and long lengths**: a `border` with a part that is none, such as `1px solid 3`, is left out instead of taking away the one before it. `1e999px` is a very long length and no mistake.
 - **Computed values**: `margin: 0` gives `0px`, a transparent color `rgba(0, 0, 0, 0)`, and `margin: 0 auto` the pixels that the layout uses.
-- **Extraction** reads elements, attributes and texts from the document itself. Until now it called functions such as `querySelector()` that a page can replace, so scripts could notice it and answer in its place.
+- **Extraction** reads elements, attributes and visible texts from the document itself. Until now it called functions such as `querySelector()` that a page can replace, so scripts could notice it and answer in its place. Markup, values and boxes are still asked of the elements.
 - **Text as a person sees it**: `innerText`, the text of pages, of extracted fields and of located elements leave out what style sheets hide, show the content of shadow trees in its place, and have the lines of Chrome. `offsetParent` follows the standard. In a `style` attribute, `!important` wins over a later declaration.
 
 ### Changed
