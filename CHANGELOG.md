@@ -44,6 +44,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Layout** missed what scripts changed in an element that they had taken out of the page and put back at the same place.
 - **Selectors as in Chrome**: rules with `:before` and `:after` were dropped together with all others of their list, such as `*, *:before, *:after { box-sizing: border-box }`. `:has(> x)`, `:lang()`, `:dir()`, `&`, lists with unknown parts in `:is()` and namespaces were wrong, and selectors such as `p]` were valid. All 558 selectors compared give the answers of Chrome 159, in queries and in style sheets.
 - **Style sheets with mistakes** lose only what is wrong, as in Chrome. One `*zoom: 1`, a stray `;` or a surplus `}` took all following rules with it.
+- **Borders and long lengths**: a `border` with a part that is none, such as `1px solid 3`, is left out instead of taking away the one before it. `1e999px` is a very long length and no mistake.
 - **Computed values**: `margin: 0` gives `0px`, a transparent color `rgba(0, 0, 0, 0)`, and `margin: 0 auto` the pixels that the layout uses.
 - **Text as a person sees it**: `innerText`, the text of pages, of extracted fields and of located elements leave out what style sheets hide, show the content of shadow trees in its place, and have the lines of Chrome. `offsetParent` follows the standard. In a `style` attribute, `!important` wins over a later declaration.
 

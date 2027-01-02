@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::slice;
 
-use crate::css_parser::{ComponentValue, lowercase};
+use crate::css_parser::{ComponentValue, TokenKind, lowercase};
 use crate::css_selectors::ast::Selector;
 use crate::css_values::parse::{parse_property, parts_of, try_ident};
 use crate::css_values::property::{CssValue, PropertyId};
@@ -261,18 +261,18 @@ pub(crate) fn compile_declaration(
         LayoutProp::Bottom => return compile_inset(2, value),
         LayoutProp::Left => return compile_inset(3, value),
         LayoutProp::Inset => return compile_inset_shorthand(value),
-        LayoutProp::Border => return Some(compile_border_shorthand(value, 0b1111)),
-        LayoutProp::BorderTop => return Some(compile_border_shorthand(value, 0b0001)),
-        LayoutProp::BorderRight => return Some(compile_border_shorthand(value, 0b0010)),
-        LayoutProp::BorderBottom => return Some(compile_border_shorthand(value, 0b0100)),
-        LayoutProp::BorderLeft => return Some(compile_border_shorthand(value, 0b1000)),
+        LayoutProp::Border => return compile_border_shorthand(value, 0b1111),
+        LayoutProp::BorderTop => return compile_border_shorthand(value, 0b0001),
+        LayoutProp::BorderRight => return compile_border_shorthand(value, 0b0010),
+        LayoutProp::BorderBottom => return compile_border_shorthand(value, 0b0100),
+        LayoutProp::BorderLeft => return compile_border_shorthand(value, 0b1000),
         LayoutProp::BorderWidth => {
-            let widths = parts_of(value).filter_map(parse_border_width).collect();
-            return on_all_sides(widths).map(CompiledDeclAction::BorderWidths);
+            let widths: Option<Vec<_>> = parts_of(value).map(parse_border_width).collect();
+            return on_all_sides(widths?).map(CompiledDeclAction::BorderWidths);
         }
         LayoutProp::BorderStyle => {
-            let styles = parts_of(value).filter_map(parse_border_style).collect();
-            return on_all_sides(styles).map(CompiledDeclAction::BorderStyles);
+            let styles: Option<Vec<_>> = parts_of(value).map(parse_border_style).collect();
+            return on_all_sides(styles?).map(CompiledDeclAction::BorderStyles);
         }
         LayoutProp::BorderTopStyle => return compile_border_style(0, value),
         LayoutProp::BorderRightStyle => return compile_border_style(1, value),
@@ -449,20 +449,41 @@ fn compile_border_style(side: usize, value: &[ComponentValue<'_>]) -> Option<Com
     is_alone.then_some(CompiledDeclAction::BorderStyles(styles))
 }
 
-fn compile_border_shorthand(value: &[ComponentValue<'_>], sides_mask: u8) -> CompiledDeclAction {
+/// A border has a width, a style and a color in any order, and not two widths or
+/// two styles.
+fn compile_border_shorthand(
+    value: &[ComponentValue<'_>],
+    sides_mask: u8,
+) -> Option<CompiledDeclAction> {
     let mut style: Option<bool> = None;
     let mut width: Option<Length> = None;
     for part in parts_of(value) {
-        if let Some(is_visible) = parse_border_style(part) {
-            style = Some(is_visible);
-        } else if width.is_none() {
-            width = parse_border_width(part);
+        let is_wrong = if let Some(is_visible) = parse_border_style(part) {
+            style.replace(is_visible).is_some()
+        } else if let Some(length) = parse_border_width(part) {
+            width.replace(length).is_some()
+        } else {
+            !may_be_color(part)
+        };
+        if is_wrong {
+            return None;
         }
     }
-    CompiledDeclAction::BorderShorthand {
+    Some(CompiledDeclAction::BorderShorthand {
         sides_mask,
         visible: style == Some(true),
         width,
+    })
+}
+
+/// Whether `part` looks like a color, or like `var()`, `inherit` and the like.
+fn may_be_color(part: &ComponentValue<'_>) -> bool {
+    match part {
+        ComponentValue::Token(token) => {
+            matches!(token.kind, TokenKind::Ident(_) | TokenKind::Hash { .. })
+        }
+        ComponentValue::Function(_) => true,
+        ComponentValue::SimpleBlock(_) => false,
     }
 }
 

@@ -72,6 +72,11 @@ like_chrome! {
         "style=\"@foo{x:y}color:blue\"",  // the attribute is only split at `;`
         "@namespace \"x\";",              // not supported
     ];
+    boxes on PAGE, different: [
+        "w\\69 dth:30px", // names and units with escapes are not known
+        "w\\69\r\ndth:30px",
+        "width:30\\70\r\nx",
+    ];
     conditions on PAGE, different: [];
     languages on PAGE, different: [];
     pseudo_elements on PAGE, different: [];

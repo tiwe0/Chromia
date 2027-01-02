@@ -119,6 +119,7 @@ assert_eq!(inline_decls.len(), 2);
 
 - **Forward-compatible recovery (§3.2)**: Malformed declarations, unknown at-rules, and unbalanced brackets are collected into `Vec<ParseError>` without aborting parsing of the rest of the stylesheet. A mistake ends where CSS Syntax 3 says: a declaration at the next `;` or at the end of its block, a rule at the end of its block. `crates/chromia/tests/chrome/sheet_errors.json` has what Chrome 159 keeps of 134 style sheets and `style` attributes with mistakes, and the engine keeps the same in all but five.
 - **Limited nesting**: Brackets and blocks nest up to 100 levels. What is deeper is passed over without recursion, so that no style sheet can use up the stack.
+- **Limited numbers**: As in Blink, a number ends at ±3.4e38 and a length at about 33.5 million pixels. `1e999px` is a very long length and not a mistake.
 - **Zero `unsafe`**: Pure safe Rust (`#![forbid]`-compatible style across Chromia's CSS pipeline); zero panics on adversarial/truncated inputs.
 - **Source tracking**: Every token, declaration, rule, and parse error carries a `SourceLocation`.
 

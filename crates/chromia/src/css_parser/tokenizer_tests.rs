@@ -193,6 +193,25 @@ fn ends_of_lines_are_white_space() {
 }
 
 #[test]
+fn numbers_have_an_end() {
+    let largest = f64::from(f32::MAX);
+    let long = format!("1{}", "0".repeat(400));
+    for (css, expected) in [
+        ("1e999", largest),
+        ("-1e999", -largest),
+        (&long, largest),
+        ("1e39", largest),
+        ("3e38", 3e38),
+        ("1e-999", 0.0),
+    ] {
+        let [TokenKind::Number { value, .. }] = tokenize(css)[..] else {
+            panic!("one number: {css}");
+        };
+        assert_eq!(value, expected, "{css}");
+    }
+}
+
+#[test]
 fn delimiters() {
     assert_eq!(tokenize("*"), vec![TokenKind::Delim('*')]);
     assert_eq!(tokenize(">"), vec![TokenKind::Delim('>')]);

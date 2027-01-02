@@ -19,9 +19,12 @@ impl Default for ResolveContext {
     }
 }
 
+/// The least and the largest length in pixels. Blink cuts all others down to them.
+const LIMITS: (f32, f32) = (-33_554_430.0, 33_554_428.0);
+
 /// Resolve a Length to absolute pixels.
 pub fn resolve_length(length: &Length, ctx: &ResolveContext) -> f32 {
-    match length {
+    let pixels = match length {
         Length::Px(v) => *v as f32,
         Length::Em(v) => *v as f32 * ctx.font_size,
         Length::Rem(v) => *v as f32 * ctx.root_font_size,
@@ -42,7 +45,8 @@ pub fn resolve_length(length: &Length, ctx: &ResolveContext) -> f32 {
         Length::Cqh(v) => *v as f32 * ctx.viewport_h / 100.0, // approximate
         Length::Calc(_) => 0.0,                           // TODO: evaluate calc expressions
         Length::Zero => 0.0,
-    }
+    };
+    pixels.clamp(LIMITS.0, LIMITS.1)
 }
 
 /// Resolve a LengthPercentage. Percentage resolves against `reference_size`.
@@ -119,6 +123,12 @@ mod tests {
     fn resolve_auto() {
         let lpa = LengthPercentageAuto::Auto;
         assert_eq!(resolve_length_percentage_auto(&lpa, &ctx(), 200.0), None);
+    }
+
+    #[test]
+    fn lengths_have_an_end() {
+        assert_eq!(resolve_length(&Length::Px(1e30), &ctx()), LIMITS.1);
+        assert_eq!(resolve_length(&Length::Em(-1e38), &ctx()), LIMITS.0);
     }
 
     #[test]

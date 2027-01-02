@@ -1,6 +1,9 @@
 use crate::css_parser::source::SourceInput;
 use crate::css_parser::token::{Token, TokenKind};
 
+/// The largest number of a style sheet. Blink cuts larger ones down to it.
+const LARGEST: f64 = f32::MAX as f64;
+
 /// CSS tokenizer per CSS Syntax Level 3 §4.
 ///
 /// Consumes a CSS input string and produces a stream of tokens.
@@ -334,6 +337,7 @@ impl<'a> Tokenizer<'a> {
 
         let repr = self.input.slice(start, self.input.pos());
         let value: f64 = repr.parse().unwrap_or(0.0);
+        let value = value.clamp(-LARGEST, LARGEST);
         // One that is too long is still an integer: the largest or smallest.
         let int_value = is_integer.then(|| repr.parse().unwrap_or(value as i64));
 
