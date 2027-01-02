@@ -3,11 +3,9 @@
 //! client of the page, and past a `window.fetch` of its own. Also the events that
 //! tell of them, and the errors of scripts.
 
-use std::pin::Pin;
 use std::time::Duration;
 
 use deno_core::{JsRuntime, v8};
-use tokio::time::timeout;
 
 use super::super::arena_ops::{get_attr, is_in_active_document, with_dom};
 use super::super::document::iframe_doc::add_dynamic_stylesheet;
@@ -17,7 +15,7 @@ use super::{SpaLoaderState, Writes, current_generation, is_current_generation};
 use crate::dom::Dom;
 use crate::js_runtime::deliveries::{Recipient, deliver, tasks_of};
 use crate::js_runtime::extensions::fetch_ext::{
-    self, LONG_POLL_EXEMPT_AGE, Resource, ResourceKind, client_of, tab_id_from_op_state,
+    self, Resource, ResourceKind, client_of, tab_id_from_op_state,
 };
 use crate::js_runtime::webidl::builder::{get_prop, to_rust_string, v8_str};
 use crate::js_runtime::webidl::cssom::media_query::{MediaEnv, eval_media_query_with_env};
@@ -296,9 +294,6 @@ pub(super) fn use_stylesheet(scope: &mut v8::PinScope, element: v8::Local<v8::Ob
 /// The text of a script or style sheet. An `Err` if it does not come.
 type Outcome = Result<String, ()>;
 
-/// A script or style sheet that is being loaded.
-type Loading = Pin<Box<dyn Future<Output = Outcome>>>;
-
 /// Load what stands at `place` and tell its line.
 fn load_resource(
     scope: &mut v8::PinScope,
@@ -321,28 +316,11 @@ fn load_resource(
         tasks_of(scope).spawn(move |scope| has_come(scope, place, outcome));
         return;
     }
-    // The page waits for a while, and hears of it when that was not long enough.
-    // What is still loaded then comes when it comes.
-    let ask = async move |page: Recipient<Result<Outcome, Loading>>| {
-        let mut answer: Loading = Box::pin(resource.load());
-        let outcome = timeout(LONG_POLL_EXEMPT_AGE, &mut answer).await;
-        page.give(outcome.map_err(|_| answer)).await;
-    };
-    deliver(
-        scope,
-        Duration::MAX,
-        ask,
-        move |scope, outcome| match outcome {
-            Ok(outcome) => has_come(scope, place, outcome),
-            Err(answer) => {
-                ordered_queue::takes_long(scope, place);
-                let ask = async move |page: Recipient<Outcome>| page.give(answer.await).await;
-                deliver(scope, Duration::ZERO, ask, move |scope, outcome| {
-                    has_come(scope, place, outcome);
-                });
-            }
-        },
-    );
+    // How long the page waits for it is decided in `progress`.
+    let ask = async move |page: Recipient<Outcome>| page.give(resource.load().await).await;
+    deliver(scope, Duration::ZERO, ask, move |scope, outcome| {
+        has_come(scope, place, outcome);
+    });
 }
 
 fn has_come(scope: &mut v8::PinScope, place: Place, outcome: Outcome) {

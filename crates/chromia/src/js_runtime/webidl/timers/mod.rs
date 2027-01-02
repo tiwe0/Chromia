@@ -264,6 +264,39 @@ pub fn schedule_bg_timeout(
     clock::set(scope, &registry, due, false, task);
 }
 
+/// Do `act` in the main window after the scripts that run now.
+pub(crate) fn act_next(scope: &mut v8::PinScope, act: fn(&mut v8::PinScope)) {
+    let task = Task {
+        action: Action::Engine(act),
+        chain: None,
+    };
+    tasks::schedule(scope, task);
+}
+
+/// Something that the engine does later, see [`act_at`].
+pub(crate) struct Alarm(clock::Key);
+
+/// Do `act` in the main window at `time`. The event loop goes on until then.
+pub(crate) fn act_at(
+    scope: &mut v8::PinScope,
+    time: Instant,
+    act: fn(&mut v8::PinScope),
+) -> Option<Alarm> {
+    let registry = TimerRegistry::of(scope)?;
+    let task = Task {
+        action: Action::Engine(act),
+        chain: None,
+    };
+    Some(Alarm(clock::set(scope, &registry, time, true, task)))
+}
+
+/// Do not do any more what `alarm` stands for.
+pub(crate) fn cancel(scope: &mut v8::PinScope, alarm: Alarm) {
+    if let Some(registry) = TimerRegistry::of(scope) {
+        registry.borrow_mut().clock.cancel(alarm.0);
+    }
+}
+
 fn queue_microtask_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,

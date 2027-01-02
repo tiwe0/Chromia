@@ -38,16 +38,31 @@ pub(crate) fn go_to(scope: &mut v8::PinScope<'_, '_>, url: &Url, kind: &str) {
     }
 }
 
-/// Ask for another document. Until it is there, this one and its address stay.
+/// Ask for another document. Until it is there, this one and its address stay. They
+/// stay for good if no document comes from there.
 pub(crate) fn leave(scope: &mut v8::PinScope<'_, '_>, navigation: PendingNavigation) {
     if is_in_frame(scope) {
         tracing::debug!(url = %navigation.url, "a frame cannot load another document yet");
+        return;
+    }
+    if !leads_to_document(&navigation.url) {
+        tracing::debug!(url = %navigation.url, "the page stays, as this leads to no document");
         return;
     }
     set_pending_navigation(scope, navigation);
     let op_state = JsRuntime::op_state_from(scope);
     if let Some(signal) = op_state.borrow().try_borrow::<NavSignal>() {
         signal.raise();
+    }
+}
+
+/// Whether a document comes from `url`, unlike from `javascript:void(0)`, `mailto:…`
+/// or the address of an application.
+fn leads_to_document(url: &str) -> bool {
+    match Url::parse(url) {
+        Ok(url) => matches!(url.scheme(), "http" | "https" | "about" | "blob"),
+        // It is a part of the address of the page.
+        Err(_) => true,
     }
 }
 

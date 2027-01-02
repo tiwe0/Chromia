@@ -16,12 +16,12 @@ use super::wrapper::{try_node_id, wrap_node};
 use crate::dom::{Dom, NodeId, ScriptKind};
 use crate::js_runtime::deliveries::tasks_of;
 use crate::js_runtime::extensions::fetch_ext;
+use crate::js_runtime::script_cache;
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, set_private, v8_str, was_ended,
 };
 use crate::js_runtime::webidl::navigation::{current_href, resolve_url};
 use crate::js_runtime::webidl::store::WebIdlStore;
-use crate::js_runtime::{internal_state, script_cache};
 use crate::net::csp::InlineScript;
 use deno_core::v8;
 use ordered_queue::{Line, Order, Step};
@@ -51,11 +51,9 @@ pub(super) struct SpaLoaderState {
     /// What runs in order, in the order in which it came.
     scripts: VecDeque<ordered_queue::Entry>,
     last_slot: u64,
-    /// The number of the document in the page, how much it waits for, and whom it
-    /// tells when that is there.
+    /// The number of the document in the page, and how far it is.
     document: u64,
-    missing: usize,
-    loading: Option<progress::Loading>,
+    loader: progress::Loader,
     writes: Writes,
     /// Whether a script has opened the document, see [`set_open`].
     is_open: bool,
@@ -481,6 +479,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
 
 /// Reset transient SPA loader state on warm page reuse (`Page::reset_for_reuse`).
 pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
+    progress::forget(scope);
     if let Some(rc) = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope) {
         let mut st = rc.borrow_mut();
         st.generation = st.generation.wrapping_add(1);
@@ -489,14 +488,10 @@ pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
         st.load_depth = 0;
         st.loaded_stylesheet_links.clear();
         st.scripts.clear();
-        st.document += 1;
-        st.missing = 0;
-        st.loading = None;
         st.writes = Writes::default();
         st.is_open = false;
     }
     fetch_ext::reset_sync_fetch_count();
     let global = scope.get_current_context().global(scope);
     delete_private(scope, global, PRIV_CURRENT_SCRIPT);
-    internal_state::set_pending_scripts(scope, 0);
 }

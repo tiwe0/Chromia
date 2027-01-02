@@ -50,7 +50,8 @@ impl Crowd {
 }
 
 /// Serve `page` at `/` and some scripts.
-fn serve(page: &'static str) -> String {
+fn serve(page: impl Into<String>) -> String {
+    let page = page.into();
     let crowd = Crowd::default();
     common::serve(move |path| match path.split_once('?') {
         Some(("/crowd.js", number)) => match crowd.join() {
@@ -95,8 +96,7 @@ async fn log_of(page: &mut Page, count: usize) -> Value {
 }
 
 /// The `load` event comes when everything is there that scripts have added until
-/// then, also in listeners and timers of each other. What takes more than five
-/// seconds is not waited for.
+/// then, also in listeners, promises and timers of each other.
 #[tokio::test]
 async fn the_page_is_loaded_when_they_are_there() {
     let added = "<script type=module></script>
@@ -105,12 +105,38 @@ async fn the_page_is_loaded_when_they_are_there() {
     let log = ask(&mut page, "log").await;
     assert_eq!(log, json!(["load /a.js?1", "load /a.js?2", "loaded"]));
 
-    let started = Instant::now();
-    let mut page = open(&serve("<script>add('/never.js'); add('/a.js')</script>")).await;
-    let took = started.elapsed();
-    let log = ask(&mut page, "[...log, document.readyState]").await;
-    assert_eq!(log, json!(["a", "load /a.js", "loaded", "complete"]));
-    assert!(took < Duration::from_secs(7), "{took:?}");
+    let added = "<script>document.addEventListener('DOMContentLoaded', async () => {
+        await null;
+        add('/a.js?3');
+    })</script>";
+    let mut page = open(&serve(added)).await;
+    let log = ask(&mut page, "log").await;
+    assert_eq!(log, json!(["load /a.js?3", "loaded"]));
+}
+
+/// The page waits for five seconds, and has the time to show what it begins then.
+#[tokio::test]
+async fn the_page_is_loaded_without_those_that_hang() {
+    for added in [
+        "add('/never.js')",
+        "add('/never.js', { type: 'module' })",
+        "add('/never.js', { async: false }); add('/throws.js', { async: false })",
+        "const module = document.createElement('script');
+         document.head.append(Object.assign(module, { type: 'module', text: `import '/never.js'` }))",
+    ] {
+        let page = "<script>addEventListener('load', async () => {
+            const answer = await fetch('/a.js');
+            log.push(await answer.text());
+        });";
+        let page = format!("{page} {added}; add('/a.js')</script>");
+        let started = Instant::now();
+        let mut page = open(&serve(page)).await;
+        let took = started.elapsed();
+        let log = ask(&mut page, "[...log, document.readyState]").await;
+        let expected = ["a", "load /a.js", "loaded", "log.push('a')", "complete"];
+        assert_eq!(log, json!(expected), "{added}");
+        assert!(took < Duration::from_secs(7), "{added}: {took:?}");
+    }
 }
 
 #[tokio::test]

@@ -19,6 +19,8 @@ pub(super) struct Task {
 pub(super) enum Action {
     /// A function without parameters.
     Call(v8::Global<v8::Function>),
+    /// Something that the engine does in the main window.
+    Engine(fn(&mut v8::PinScope)),
     /// The timer with this number, unless it has been cleared.
     Timer(i32),
     /// The idle callback with this number, likewise.
@@ -28,7 +30,7 @@ pub(super) enum Action {
 impl Task {
     /// Whether a script of the page has asked for this, and not the engine.
     pub(super) fn is_of_page(&self) -> bool {
-        !matches!(self.action, Action::Call(_))
+        !matches!(self.action, Action::Call(_) | Action::Engine(_))
     }
 }
 
@@ -84,6 +86,10 @@ fn run_next(scope: &mut v8::PinScope) {
             let callback = v8::Local::new(scope, callback);
             let receiver = v8::undefined(scope).into();
             call(scope, callback, receiver, &[]);
+        }
+        Action::Engine(act) => {
+            act(scope);
+            scope.perform_microtask_checkpoint();
         }
         Action::Timer(id) => timeouts::ring(scope, &registry, id),
         Action::Idle(id) => idle::ring(scope, &registry, id),

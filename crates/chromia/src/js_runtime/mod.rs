@@ -356,6 +356,13 @@ impl BrowserJsRuntime {
         self.with_scope(progress::scripts_have_run);
     }
 
+    /// The document counts as loaded after `time`, whatever its scripts have added
+    /// that is missing then.
+    pub(crate) fn wait_for_load_at_most(&mut self, time: std::time::Duration) {
+        let latest = std::time::Instant::now() + time;
+        self.with_scope(|scope| progress::load_by(scope, latest));
+    }
+
     /// The document counts as loaded, whatever its scripts have added that is still
     /// missing. Returns `false` if it did so before.
     pub(crate) fn wait_no_longer_for_load(&mut self) -> bool {
@@ -365,16 +372,7 @@ impl BrowserJsRuntime {
     /// Like [`Self::fire_document_lifecycle_events`], but on a ref'd 0ms macrotask
     /// purely in Rust/V8 (zero `_chromia` JS global).
     pub fn schedule_document_lifecycle_events(&mut self) {
-        let __ctx = self.inner.main_context();
-        let _entered = self.enter();
-        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
-        if let Some(cb) = v8::Function::builder(doc_lifecycle_macrotask_cb)
-            .length(0)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope)
-        {
-            webidl::timers::schedule_macrotask(scope, cb);
-        }
+        self.with_scope(|scope| webidl::timers::act_next(scope, progress::scripts_have_run));
     }
 
     /// Sample one Gaussian RAF cadence delay (ms) natively in Rust.
@@ -597,14 +595,9 @@ impl BrowserJsRuntime {
         internal_state::with_op_state_mut(&op_state, |s| s.pending_navigation = Some(nav));
     }
 
+    /// For how many scripts and style sheets that scripts have added the page waits.
     pub fn pending_scripts(&mut self) -> usize {
-        let op_state = self.inner.op_state();
-        internal_state::with_op_state(&op_state, |s| s.pending_scripts).unwrap_or(0)
-    }
-
-    pub fn set_pending_scripts(&mut self, count: usize) {
-        let op_state = self.inner.op_state();
-        internal_state::with_op_state_mut(&op_state, |s| s.pending_scripts = count);
+        self.with_scope(|scope| progress::missing(scope))
     }
 
     pub fn set_keep_long_timers_refed(&mut self, keep: bool) {
@@ -671,12 +664,4 @@ impl BrowserJsRuntime {
         )
         .unwrap_or_default()
     }
-}
-
-fn doc_lifecycle_macrotask_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    progress::scripts_have_run(scope);
 }
