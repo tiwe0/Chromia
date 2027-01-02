@@ -251,12 +251,12 @@ impl<'a> Parser<'a> {
 
         let start = self.current_location();
         let mut prelude = Vec::new();
-        while !matches!(
-            self.current_kind(),
-            TokenKind::Semicolon | TokenKind::Eof | TokenKind::OpenCurly
-        ) && !(in_block && matches!(self.current_kind(), TokenKind::CloseCurly))
-        {
-            prelude.push(self.consume_component_value());
+        loop {
+            match self.current_kind() {
+                TokenKind::Semicolon | TokenKind::Eof | TokenKind::OpenCurly => break,
+                TokenKind::CloseCurly if in_block => break,
+                _ => prelude.push(self.consume_component_value()),
+            }
         }
         let text = self.text_since(start);
         let block = match self.current_kind() {
