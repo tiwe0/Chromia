@@ -6,12 +6,12 @@
 //! milliseconds and more than a megabyte in every page. A page uses a few dozen
 //! interfaces, so the builder only writes down what each one has, and
 //! [`WebIdlStore::get_template`] makes the template when something first needs
-//! it. Pages with equal descriptions share them.
+//! it. All pages of the process share the descriptions.
 
 use super::reflect::ReflectAttr;
 use crate::js_runtime::webidl::store::{INTERNAL_FIELD_COUNT, InterfaceId, WebIdlStore};
 use deno_core::v8;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::OnceLock;
 
 /// An interface as its builder described it.
 #[derive(PartialEq)]
@@ -71,23 +71,33 @@ impl PartialEq for Callback {
     }
 }
 
+/// A description that stays for as long as the process.
+struct Known {
+    spec: InterfaceSpec,
+    /// Another one of the same interface. Windows and workers differ in some.
+    next: OnceLock<&'static Known>,
+}
+
 impl InterfaceSpec {
-    /// The same description, shared by all isolates of the process.
-    pub(super) fn share(self) -> Arc<Self> {
-        static SHARED: Mutex<Vec<Vec<Arc<InterfaceSpec>>>> = Mutex::new(Vec::new());
-        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-        let index = self.id as usize;
-        if shared.len() <= index {
-            shared.resize_with(index + 1, Vec::new);
+    /// The same description, which all isolates of the process share.
+    ///
+    /// Every page asks for each of its interfaces. Nothing that is known is ever
+    /// taken away, so many pages can start at once without waiting for each other.
+    pub(super) fn share(self) -> &'static Self {
+        static KNOWN: [OnceLock<&Known>; InterfaceId::COUNT] =
+            [const { OnceLock::new() }; InterfaceId::COUNT];
+        let mut place = &KNOWN[self.id as usize];
+        while let Some(known) = place.get() {
+            if known.spec == self {
+                return &known.spec;
+            }
+            place = &known.next;
         }
-        // Usually one per interface. Windows and workers differ in some.
-        let variants = &mut shared[index];
-        if let Some(known) = variants.iter().find(|known| ***known == self) {
-            return Arc::clone(known);
-        }
-        let spec = Arc::new(self);
-        variants.push(Arc::clone(&spec));
-        spec
+        let next = OnceLock::new();
+        let known = Box::leak(Box::new(Known { spec: self, next }));
+        // If another page was faster, this one keeps a copy of its own.
+        let _ = place.set(known);
+        &known.spec
     }
 
     /// Make the template of this interface in the current isolate.

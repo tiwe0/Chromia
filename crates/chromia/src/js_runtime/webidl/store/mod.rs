@@ -22,7 +22,6 @@ use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 /// Number of V8 internal fields reserved on every native WebIDL instance.
 pub const INTERNAL_FIELD_COUNT: usize = 2;
@@ -83,7 +82,7 @@ pub type NativeResponseInspectHook =
 /// A registered interface.
 enum RegisteredTemplate {
     /// Described by its builder. Nothing in this isolate has used it yet.
-    Recorded(Arc<InterfaceSpec>),
+    Recorded(&'static InterfaceSpec),
     Built(v8::Global<v8::FunctionTemplate>),
 }
 
@@ -198,7 +197,7 @@ impl WebIdlStore {
     pub(crate) fn register_spec(
         scope: &mut v8::PinScope,
         id: InterfaceId,
-        spec: Arc<InterfaceSpec>,
+        spec: &'static InterfaceSpec,
     ) {
         Self::register(scope, id, RegisteredTemplate::Recorded(spec));
     }
@@ -283,7 +282,7 @@ impl WebIdlStore {
         let store = scope.get_slot::<Self>()?;
         let spec = match store.templates.borrow().get(index)?.as_ref()? {
             RegisteredTemplate::Built(tmpl) => return Some(v8::Local::new(scope, tmpl)),
-            RegisteredTemplate::Recorded(spec) => Arc::clone(spec),
+            RegisteredTemplate::Recorded(spec) => *spec,
         };
         // Makes the templates of the parent interfaces too, by calling this.
         // It may collect garbage, which takes the store to free instances, so

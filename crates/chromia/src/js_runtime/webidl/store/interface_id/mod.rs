@@ -586,3 +586,8 @@ pub enum InterfaceId {
     NodeIterator = 514,
     DomImplementation = 515,
 }
+
+impl InterfaceId {
+    /// One more than the largest number. Change it with the last interface.
+    pub(crate) const COUNT: usize = Self::DomImplementation as usize + 1;
+}
