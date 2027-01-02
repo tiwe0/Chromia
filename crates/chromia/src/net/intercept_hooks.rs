@@ -7,6 +7,7 @@
 use super::capture::ExchangeInput;
 use super::download::is_download_response;
 use super::error::NetError;
+use super::lock::lock;
 use super::policy::{MockPayload, PolicyDecision, ResourceType, infer_resource_type};
 use super::subresource_cache::{
     CachedSubresource, MAX_SUBRESOURCE_CACHE_ENTRY_BYTES, is_cacheable_resource_type,
@@ -436,13 +437,12 @@ pub(crate) async fn post_bytes_with_exact_headers_direct(
         return early;
     }
 
-    let jar = client.cookies.lock().await;
-    if let Some(cookie_str) = jar.cookies_for(&parsed)
+    let cookies = lock(&client.cookies).cookies_for(&parsed);
+    if let Some(cookies) = cookies
         && !has_header(&hdrs, "cookie")
     {
-        hdrs.push(("cookie".to_string(), cookie_str));
+        hdrs.push(("cookie".to_string(), cookies));
     }
-    drop(jar);
 
     let started = Instant::now();
     let mut tcp_stream = client.connect_tcp(host, port).await?;
@@ -565,9 +565,9 @@ pub(crate) async fn dispatch_network_with_hooks(
         .unwrap_or_else(|| infer_type_from_headers(url, &hdrs));
     let parsed = Url::parse(url)?;
     if !has_header(&hdrs, "cookie") {
-        let jar = client.cookies.lock().await;
-        if let Some(cookie_str) = jar.cookies_for(&parsed) {
-            insert_before_priority(&mut hdrs, "cookie".to_string(), cookie_str);
+        let cookies = lock(&client.cookies).cookies_for(&parsed);
+        if let Some(cookies) = cookies {
+            insert_before_priority(&mut hdrs, "cookie".to_string(), cookies);
         }
     }
     if let Some(b) = body {

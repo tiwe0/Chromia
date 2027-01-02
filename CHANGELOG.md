@@ -26,6 +26,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 - **One page no longer ends or blocks the others**: scripts that never end or that use up their memory are stopped wherever they run, and so are workers and connections whose page is gone. A listener that is ended no longer silences its worker or socket for good, and synchronous requests end with their script. Pages with 100,000 nested elements, a list of 150,000 items or a rejected promise in a frame no longer end the process.
+- **Tabs of a session no longer wait for each other**: a module that a page had asked for could get the next turn for the cookies while the page stood still between two commands. Then all tabs of the session stopped answering for ever.
 - **Challenge look-alikes**: a plain "403 Forbidden" page kept a core busy until the timeout. It is returned after 0.24 s.
 - **Changes of a document as in Chrome**: markup is parsed for the element that it is written into, declared shadow trees and XML are supported, and every way to change a tree informs observers, custom elements and waiting scripts, in the order of the standard. What a script in the head writes with `document.write()` is shown in the body, and what an `async` or deferred script writes goes nowhere. `TreeWalker` and `NodeIterator` follow the standard, which sanitizers such as DOMPurify rely on.
 - **Documents that a client writes**, as `page.setContent()` of Playwright does, run their scripts and modules in the order of Chrome, each when the style sheets before it count. The client hears when the document is opened, parsed and loaded, and of shadow trees and templates in `DOM.describeNode`.
@@ -45,6 +46,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 - `Page::url()` returns a `String`, and the address that scripts have set.
+- `HttpClient::cookies()` and `SharedSession` hold a `std::sync::Mutex`, and `set_cookie_str_sync` and `set_shared_cookie_sync` always succeed, so they return nothing.
 - `stylesheet_collector::{find_stylesheets, collect_head_resources}` and `iframe::find_iframes` take the address of the page and return absolute addresses. `ChildIframe::{from_url, from_srcdoc}` take a limit for the scripts of the frame.
 - `css_selectors`: a `Selector` holds its parts in a boxed slice, `SimpleSelector::Attribute` in a box of its own, and `PseudoClass` has no `from_ident`. `nth` is private.
 - Gone, as nothing used them any more: `module_loader::{set_document_url, current_document_url, register_import_map_json}`, `internal_state::{base_url, set_base_url}` and the ops of the old timers.

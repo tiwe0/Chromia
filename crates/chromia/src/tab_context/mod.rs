@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::js_runtime::webidl::indexeddb::IdbState;
+use crate::net::lock::lock;
 use crate::net::{
     BandwidthMeter, DownloadInterceptor, HttpClient, NetworkInterceptor, SubresourceCache,
 };
@@ -543,11 +544,7 @@ impl SharedBrowserContext {
     /// `client` with all-origin shared `localStorage` (`L2`) and all-origin
     /// shared `IndexedDB` (`L3 → L4`).
     pub async fn export_persisted_state(&self, client: &HttpClient) -> PersistedState {
-        let cookies = {
-            let cookies_arc = client.cookies();
-            let jar = cookies_arc.lock().await;
-            jar.export_cookies()
-        };
+        let cookies = lock(&client.cookies()).export_cookies();
         let local_storage = self.local_storage.export_all();
         let indexed_db = self.indexed_db.export_all();
         PersistedState {
@@ -565,11 +562,7 @@ impl SharedBrowserContext {
         client: &HttpClient,
         state: &PersistedState,
     ) -> Result<(), String> {
-        {
-            let cookies_arc = client.cookies();
-            let mut jar = cookies_arc.lock().await;
-            jar.import_cookies(&state.cookies);
-        }
+        lock(&client.cookies()).import_cookies(&state.cookies);
         self.local_storage.import_merge(&state.local_storage);
         self.indexed_db.import_merge(&state.indexed_db)?;
         Ok(())

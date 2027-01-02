@@ -6,6 +6,7 @@
 
 use crate::event_loop::BrowserEventLoop;
 use crate::net::HttpClient;
+use crate::net::lock::lock;
 use crate::page::Page;
 use crate::page_spa::SpaWaitOptions;
 use crate::profile_store::{PersistedState, origin_key};
@@ -191,11 +192,7 @@ impl Page {
     /// Export live cookies (from `client`), `localStorage`, and `IndexedDB`
     /// merged with any other-origin entries preserved from initial/imported state.
     pub async fn export_persisted_state(&mut self, client: &HttpClient) -> PersistedState {
-        let cookies = {
-            let cookies_arc = client.cookies();
-            let jar = cookies_arc.lock().await;
-            jar.export_cookies()
-        };
+        let cookies = lock(&client.cookies()).export_cookies();
 
         let mut local_storage = self.persisted_origins.local_storage.clone();
         let mut indexed_db = self.persisted_origins.indexed_db.clone();
@@ -272,7 +269,7 @@ pub(crate) async fn restore_initial_cookies(
     if let Some(state) = initial_state
         && !state.cookies.is_empty()
     {
-        client.cookies().lock().await.import_cookies(&state.cookies);
+        lock(&client.cookies()).import_cookies(&state.cookies);
     }
 }
 
@@ -287,9 +284,8 @@ pub(crate) async fn sync_js_cookies_from_client(
 ) {
     let mut cookie_map: HashMap<String, String> = HashMap::new();
     if let Ok(parsed) = url::Url::parse(url) {
-        let cookies_arc = client.cookies();
-        let jar = cookies_arc.lock().await;
-        if let Some(raw) = jar.js_cookies_for(&parsed) {
+        let cookies = lock(&client.cookies()).js_cookies_for(&parsed);
+        if let Some(raw) = cookies {
             for pair in raw.split(';') {
                 if let Some((k, v)) = pair.split_once('=') {
                     let k = k.trim();

@@ -16,6 +16,7 @@ pub use sync_xhr::op_net_xhr_sync;
 
 use crate::js_runtime::state::DomState;
 use crate::net::intercept_hooks::{self, HookMeta};
+use crate::net::lock::lock;
 use crate::net::{PolicyDecision, ResourceType};
 use deno_core::OpState;
 use deno_core::op2;
@@ -516,9 +517,8 @@ pub async fn op_cookie_get(#[string] url: String) -> String {
     let Ok(parsed) = Url::parse(&url) else {
         return String::new();
     };
-    let cookies_arc = client.cookies();
-    let jar = cookies_arc.lock().await;
-    jar.js_cookies_for(&parsed).unwrap_or_default()
+    let cookies = lock(&client.cookies()).js_cookies_for(&parsed);
+    cookies.unwrap_or_default()
 }
 
 /// Set a cookie via a raw "name=value; path=/; ..." string, scoped to the URL's origin.
@@ -536,9 +536,7 @@ pub async fn op_cookie_set(#[string] url: String, #[string] cookie: String) {
 /// `document.cookie` setter, so a write issued in the last microtasks before
 /// `location.reload()` (e.g. a challenge token) was torn down before
 /// its future ran — the jar stayed empty and the reload re-fetched the stub.
-/// This sync op persists immediately via `try_lock` (the jar is never held
-/// across an await during synchronous JS execution); under genuine contention
-/// it falls back to spawning the async write so nothing is lost.
+/// This sync op persists immediately.
 #[op2(fast)]
 pub fn op_cookie_set_sync(#[string] url: String, #[string] cookie: String) {
     let Some(client) = FETCH_CLIENT.with(|c| c.borrow().clone()) else {
@@ -549,38 +547,29 @@ pub fn op_cookie_set_sync(#[string] url: String, #[string] cookie: String) {
         tracing::debug!(url = %url, "op_cookie_set_sync: bad url");
         return;
     };
-    let synced = client.set_cookie_str_sync(&parsed, &cookie);
+    client.set_cookie_str_sync(&parsed, &cookie);
     // Only mirror into the process-wide shared-session jar when the active
     // client is NOT isolated; isolated instances must never leak JS cookies
     // across environments into `shared_session()`.
-    let shared_synced = if !client.is_isolated() {
-        crate::net::set_shared_cookie_sync(&parsed, &cookie)
-    } else {
-        false
-    };
+    if !client.is_isolated() {
+        crate::net::set_shared_cookie_sync(&parsed, &cookie);
+    }
     if std::env::var("CHROMIA_COOKIE_TRACE").is_ok() {
         let for_url = if !client.is_isolated() {
-            crate::net::shared_session()
-                .cookies
-                .try_lock()
-                .ok()
-                .and_then(|j| j.cookies_for(&parsed))
-                .unwrap_or_default()
+            lock(&crate::net::shared_session().cookies).cookies_for(&parsed)
         } else {
-            String::new()
+            None
         };
         eprintln!(
-            "[cookie-set-sync] url={url} isolated={} synced={synced} shared={shared_synced} shared_for_url='{}' cookie={}",
+            "[cookie-set-sync] url={url} isolated={} shared_for_url='{}' cookie={}",
             client.is_isolated(),
-            for_url.chars().take(60).collect::<String>(),
+            for_url
+                .unwrap_or_default()
+                .chars()
+                .take(60)
+                .collect::<String>(),
             cookie.chars().take(50).collect::<String>()
         );
-    }
-    if !synced {
-        // Rare contention path: don't lose the write — defer to the async op.
-        tokio::task::spawn(async move {
-            client.set_cookie_str(&parsed, &cookie).await;
-        });
     }
 }
 

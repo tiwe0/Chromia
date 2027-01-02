@@ -16,6 +16,7 @@ pub(crate) use preloader::{LiveHtmlPreloader, csp_allows_subresource};
 use super::error::NetError;
 use super::h1_client::H1StreamEvent;
 use super::h2_client::H2StreamEvent;
+use super::lock::lock;
 use super::policy::ResourceType;
 use super::{
     HttpClient, Method, Response, TimingStats, compression, effective_port, h1_client, h2_client,
@@ -491,9 +492,9 @@ where
     }
 
     if !has_header(&hdrs, "cookie") {
-        let jar = client.cookies.lock().await;
-        if let Some(cookie_str) = jar.cookies_for(&parsed) {
-            insert_before_priority(&mut hdrs, "cookie".to_string(), cookie_str);
+        let cookies = lock(&client.cookies).cookies_for(&parsed);
+        if let Some(cookies) = cookies {
+            insert_before_priority(&mut hdrs, "cookie".to_string(), cookies);
         }
     }
 

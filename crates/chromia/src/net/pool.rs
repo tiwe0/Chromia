@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use http2::client::SendRequest;
 use tokio::sync::Notify;
+use tokio::time::{Instant as TokioInstant, timeout_at};
+
+use super::lock::lock;
 
 /// Connection idle timeout — 5 minutes to avoid reconnection churn during scraping sessions.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -29,6 +32,10 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Maximum wait rounds for a waiter when consecutive leaders are cancelled
 /// mid-connect or evicted before the waiter wakes.
 const MAX_WAITER_ROUNDS: usize = 4;
+
+/// How long the others wait for the leader until one of them connects as well.
+/// The leader may be in a tab whose scripts take all the time of its thread.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 /// A pooled connection entry tagged with its unique monotonic generation ID.
 struct PoolEntry<T> {
@@ -42,6 +49,8 @@ struct InFlightSlot {
     notify: Notify,
     done: AtomicBool,
     error: Mutex<Option<String>>,
+    /// When the last one began to connect.
+    began: Mutex<TokioInstant>,
 }
 
 impl InFlightSlot {
@@ -50,18 +59,31 @@ impl InFlightSlot {
             notify: Notify::new(),
             done: AtomicBool::new(false),
             error: Mutex::new(None),
+            began: Mutex::new(TokioInstant::now()),
         })
     }
 
-    /// Race-free wait until the leader signals completion (success, error, or
+    /// Race-free wait until a leader signals completion (success, error, or
     /// cancellation drop). Registers on `Notify` before checking `done`.
-    async fn wait_done(&self) {
+    ///
+    /// Returns `false` if that takes too long. Then the caller becomes another
+    /// leader for the same slot.
+    async fn wait_done(&self) -> bool {
         let notified = self.notify.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        if !self.done.load(Ordering::SeqCst) {
-            notified.await;
+        while !self.done.load(Ordering::SeqCst) {
+            let end = *lock(&self.began) + PATIENCE;
+            if timeout_at(end, notified.as_mut()).await.is_ok() {
+                return true;
+            }
+            let mut began = lock(&self.began);
+            if began.elapsed() >= PATIENCE {
+                *began = TokioInstant::now();
+                return false;
+            }
         }
+        true
     }
 }
 
@@ -268,7 +290,7 @@ impl<T: Clone> SingleFlightPool<T> {
 
     async fn acquire_connect_slot(&self, host: &str, port: u16) -> ConnectSlot<T> {
         let key = (host.to_string(), port);
-        for round in 0..=MAX_WAITER_ROUNDS {
+        for _ in 0..=MAX_WAITER_ROUNDS {
             let step = {
                 let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some((val, generation)) = state.get_live_and_touch(&key) {
@@ -291,17 +313,20 @@ impl<T: Clone> SingleFlightPool<T> {
                 SlotStep::Cached(val, generation) => return ConnectSlot::Cached(val, generation),
                 SlotStep::Leader(guard) => return ConnectSlot::Leader(guard),
                 SlotStep::Wait(slot) => {
-                    slot.wait_done().await;
-                    if let Some(err_msg) =
-                        slot.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
-                    {
-                        return ConnectSlot::LeaderFailed(err_msg);
+                    if !slot.wait_done().await {
+                        return ConnectSlot::Leader(ConnectLeaderGuard {
+                            inner: Arc::clone(&self.inner),
+                            key,
+                            slot,
+                            completed: false,
+                        });
                     }
-                    if round == MAX_WAITER_ROUNDS {
-                        let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some((val, generation)) = state.get_live_and_touch(&key) {
-                            return ConnectSlot::Cached(val, generation);
-                        }
+                    // One of two leaders may have failed.
+                    if let Some((val, generation)) = lock(&self.inner).get_live_and_touch(&key) {
+                        return ConnectSlot::Cached(val, generation);
+                    }
+                    if let Some(err_msg) = lock(&slot.error).clone() {
+                        return ConnectSlot::LeaderFailed(err_msg);
                     }
                 }
             }
@@ -570,6 +595,35 @@ mod tests {
             .expect("waiter promotes and succeeds");
         assert_eq!(val, 2);
         assert_eq!(connect_calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// The page of a leader may have endless scripts.
+    #[tokio::test(start_paused = true)]
+    async fn one_waiter_takes_over_from_a_leader_that_does_not_get_on() {
+        let pool: SingleFlightPool<usize> = SingleFlightPool::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let connect = |time: Duration| {
+            let (pool, calls) = (pool.clone(), Arc::clone(&calls));
+            tokio::spawn(async move {
+                let connect = || async move {
+                    let number = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    tokio::time::sleep(time).await;
+                    Ok::<usize, String>(number)
+                };
+                pool.get_or_connect("busy.example", 443, connect, |error| error)
+                    .await
+            })
+        };
+        let leader = connect(Duration::from_secs(60));
+        tokio::task::yield_now().await;
+        let others: Vec<_> = (0..8).map(|_| connect(Duration::from_secs(1))).collect();
+        let started = tokio::time::Instant::now();
+        for other in others {
+            assert_eq!(other.await.unwrap().unwrap().0, 2);
+        }
+        assert_eq!(started.elapsed().as_secs(), 4);
+        assert_eq!(leader.await.unwrap().unwrap().0, 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

@@ -11,6 +11,7 @@ use crate::js_runtime::webidl::events::{
 };
 use crate::js_runtime::webidl::navigation::current_href;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::net::lock::lock;
 use deno_core::v8;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -40,10 +41,9 @@ pub(super) fn read_all_cookies(scope: &mut v8::PinScope) -> Vec<CookieItem> {
         .as_ref()
         .is_some_and(|u| u.scheme().eq_ignore_ascii_case("https"));
 
-    if let (Some(client), Some(parsed)) = (fetch_client(), &parsed_url)
-        && let Ok(jar) = client.cookies().try_lock()
-        && let Some(raw) = jar.js_cookies_for(parsed)
-    {
+    let cookies = fetch_client().zip(parsed_url.as_ref());
+    let cookies = cookies.and_then(|(client, url)| lock(&client.cookies()).js_cookies_for(url));
+    if let (Some(raw), Some(parsed)) = (cookies, &parsed_url) {
         for pair in raw.split(';') {
             let trimmed = pair.trim();
             if trimmed.is_empty() {
@@ -148,9 +148,9 @@ pub(super) fn persist_cookie_to_net(scope: &mut v8::PinScope, raw_set_cookie: &s
         && url != "about:blank"
         && let (Some(client), Ok(parsed)) = (fetch_client(), Url::parse(&url))
     {
-        let _ = client.set_cookie_str_sync(&parsed, raw_set_cookie);
+        client.set_cookie_str_sync(&parsed, raw_set_cookie);
         if !client.is_isolated() {
-            let _ = crate::net::set_shared_cookie_sync(&parsed, raw_set_cookie);
+            crate::net::set_shared_cookie_sync(&parsed, raw_set_cookie);
         }
     }
 }

@@ -74,9 +74,9 @@ pub(super) fn doc_set_cookie<'s>(
             url::Url::parse(&url),
         )
     {
-        let _ = client.set_cookie_str_sync(&parsed, &raw);
+        client.set_cookie_str_sync(&parsed, &raw);
         if !client.is_isolated() {
-            let _ = crate::net::set_shared_cookie_sync(&parsed, &raw);
+            crate::net::set_shared_cookie_sync(&parsed, &raw);
         }
     }
 }

@@ -30,7 +30,7 @@ const MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const ENTRY_TTL: Duration = Duration::from_secs(30);
 
-type OwnerWeak = Weak<tokio::sync::Mutex<CookieJar>>;
+type OwnerWeak = Weak<Mutex<CookieJar>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct CacheKey {

@@ -2,8 +2,7 @@
 
 use super::HttpClient;
 use super::cookies::CookieJar;
-use std::sync::{Arc, Weak};
-use tokio::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 
 /// What the process keeps of a page, such as compiled scripts, may save time in
 /// another session only after that many have brought it. Otherwise one site could

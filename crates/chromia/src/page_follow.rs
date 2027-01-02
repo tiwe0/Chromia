@@ -10,6 +10,7 @@ use url::Url;
 use crate::Page;
 use crate::js_runtime::internal_state::{PendingNavigation, merge_js_cookies_str};
 use crate::net::headers::nav_headers_reload;
+use crate::net::lock::lock;
 use crate::net::{HttpClient, Response};
 use crate::page_persistence::NavBudget;
 use crate::page_spa::{SpaWaitOptions, brings_document, compute_spa_wait_budget};
@@ -127,7 +128,7 @@ impl Follower<'_> {
         let Ok(address) = Url::parse(&page.url()) else {
             return;
         };
-        let cookies = self.client.cookies().lock().await.js_cookies_for(&address);
+        let cookies = lock(&self.client.cookies()).js_cookies_for(&address);
         if let Some(cookies) = cookies {
             let runtime = page.event_loop.runtime_mut();
             runtime.with_scope(|scope| merge_js_cookies_str(scope, &cookies));

@@ -93,7 +93,7 @@ fn every_part_of_a_selector_has_its_weight() {
 #[test]
 fn a_session_does_not_see_what_few_others_have_loaded() {
     let jars: Vec<_> = (0..ENOUGH_SESSIONS + 1)
-        .map(|_| Arc::new(tokio::sync::Mutex::new(CookieJar::default())))
+        .map(|_| Arc::new(Mutex::new(CookieJar::default())))
         .collect();
     let mut cache = SheetCache::with_limits(8, 1 << 20, 1 << 20);
     let mut first = None;

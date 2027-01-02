@@ -29,10 +29,11 @@ use deno_core::error::ModuleLoaderError;
 use deno_core::{
     ModuleLoadOptions, ModuleLoadReferrer, ModuleLoadResponse, ModuleLoader, ModuleSource,
     ModuleSourceCode, ModuleSpecifier, ModuleType, RequestedModuleType, ResolutionKind,
-    resolve_import,
+    resolve_import, unsync,
 };
 use std::pin::Pin;
 use std::time::Duration;
+use tokio::task::AbortHandle;
 
 fn is_http_url(candidate: &str) -> bool {
     url::Url::parse(candidate).is_ok_and(|url| is_http(&url))
@@ -56,6 +57,26 @@ fn not_loaded(address: &ModuleSpecifier) -> ModuleLoaderError {
     ModuleLoaderError::type_error(format!(
         "Failed to fetch dynamically imported module: {address}"
     ))
+}
+
+/// Let `request` go on while nobody asks for its outcome, as the event loop of a
+/// page stands still between two commands. Other tabs may wait for the connection
+/// that it opens. It ends with the future that is returned.
+async fn on_its_own<T: 'static>(
+    request: impl Future<Output = Result<T, ModuleLoaderError>> + 'static,
+) -> Result<T, ModuleLoaderError> {
+    struct End(AbortHandle);
+
+    impl Drop for End {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    let request = unsync::spawn(request);
+    let _end = End(request.abort_handle());
+    let outcome = request.await;
+    outcome.unwrap_or_else(|error| Err(ModuleLoaderError::generic(error.to_string())))
 }
 
 /// Fetches ES-module sources through chromia's active HTTP session.
@@ -223,7 +244,7 @@ impl BrowserModuleLoader {
             let kind = resp.headers.get("content-type").map_or("", String::as_str);
             source(&spec, resp.text(), kind, wants_json, Some(&client))
         };
-        ModuleLoadResponse::Async(Box::pin(fut))
+        ModuleLoadResponse::Async(Box::pin(on_its_own(fut)))
     }
 }
 

@@ -5,13 +5,13 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
-use tokio::sync::Mutex;
 
 use crate::net::error::NetError;
+use crate::net::lock::lock;
 
 /// Default connection timeout.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -42,7 +42,7 @@ impl DnsCache {
     pub async fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, NetError> {
         // Check cache
         {
-            let cache = self.inner.lock().await;
+            let cache = lock(&self.inner);
             if let Some(entry) = cache.get(host)
                 && entry.resolved_at.elapsed() < DNS_TTL
             {
@@ -63,7 +63,7 @@ impl DnsCache {
 
         // Store in cache
         {
-            let mut cache = self.inner.lock().await;
+            let mut cache = lock(&self.inner);
             cache.insert(
                 host.to_string(),
                 DnsEntry {

@@ -485,7 +485,7 @@ async fn wave6_cookie_store_security_and_cache_add_atomicity_regressions() {
 
     // Verify the net CookieJar kept the persistent expiration (not session-only)
     // and never stored any injected/cross-domain cookies.
-    let persisted_cookies = client.cookies().lock().await.export_cookies();
+    let persisted_cookies = client.cookies().lock().unwrap().export_cookies();
     let persist_entry = persisted_cookies
         .iter()
         .find(|c| c.name == "persist_k")

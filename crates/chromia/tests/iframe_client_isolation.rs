@@ -371,7 +371,7 @@ async fn child_iframe_from_url_empty_html_without_stealth_profile_does_not_panic
     let client = HttpClient::new_isolated(&profile, None).expect("build isolated client");
     {
         let jar_arc = client.cookies();
-        let mut jar = jar_arc.lock().await;
+        let mut jar = jar_arc.lock().unwrap();
         jar.import_cookies(&auth_state("127.0.0.1").cookies);
     }
 
