@@ -1,4 +1,4 @@
-//! The text of selectors and conditions as CSSOM shows it.
+//! The texts of selectors and conditions as CSSOM shows them.
 
 use crate::css_parser::{TokenKind, Tokenizer, resolve_escapes};
 
@@ -30,6 +30,20 @@ pub(crate) fn plain(text: &str) -> String {
         }
         last = token.kind;
     }
+}
+
+/// `text` from its first token on, with one space for every white space. This is
+/// how the condition of `@supports` is shown.
+pub(crate) fn condition(text: &str) -> String {
+    let mut tokenizer = Tokenizer::new(text);
+    let start = loop {
+        let token = tokenizer.next_token();
+        if token.kind != TokenKind::Whitespace {
+            break token.loc.offset;
+        }
+    };
+    let parts: Vec<&str> = text[start..].split_ascii_whitespace().collect();
+    parts.join(" ")
 }
 
 /// Whether two tokens would become others without a comment between them, as

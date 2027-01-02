@@ -22,7 +22,7 @@ use super::rules::{
 };
 use super::style_engine::DeclList;
 use crate::css_parser::ast::{AtRule, Block, ComponentValue};
-use crate::css_parser::plain;
+use crate::css_parser::condition;
 use crate::css_parser::token::TokenKind;
 use crate::js_runtime::webidl::builder::set_private;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -318,7 +318,7 @@ pub(super) fn parse_at_rule_to_js<'s>(
             let Block::RuleList(inner) = at.block.as_ref()? else {
                 return None;
             };
-            let condition = plain(at.text);
+            let condition = condition(at.text);
             let state = Rc::new(RefCell::new(CssRuleState {
                 rule_type: 12,
                 selector_text: String::new(),

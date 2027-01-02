@@ -72,6 +72,7 @@ like_chrome! {
         "style=\"@foo{x:y}color:blue\"",  // the attribute is only split at `;`
         "@namespace \"x\";",              // not supported
     ];
+    conditions on PAGE, different: [];
     languages on PAGE, different: [];
     pseudo_elements on PAGE, different: [];
     names on PAGE, different: [];

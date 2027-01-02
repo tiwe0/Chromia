@@ -32,7 +32,7 @@ pub mod tokenizer;
 pub use ast::*;
 pub use error::ParseError;
 pub use parser::Parser;
-pub(crate) use plain::plain;
+pub(crate) use plain::{condition, plain};
 pub use source::SourceLocation;
 pub use token::{Token, TokenKind, resolve_escapes};
 pub use tokenizer::Tokenizer;
