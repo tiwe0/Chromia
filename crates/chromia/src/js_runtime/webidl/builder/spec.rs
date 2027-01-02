@@ -39,6 +39,8 @@ pub(super) enum Member {
         length: i32,
         /// Whether V8 throws `Illegal invocation` for a foreign `this`.
         checked: bool,
+        /// Whether `[Symbol.iterator]` is the same function.
+        is_iterator: bool,
     },
     Accessor {
         on: On,
@@ -152,18 +154,20 @@ impl<'s> Template<'s> {
                 callback,
                 length,
                 checked,
+                is_iterator,
             } => {
                 let signature = checked.then_some(self.signature);
-                let method = function(scope, name, callback, length, signature, None);
+                let method = function(scope, name, callback, length, signature, None).into();
                 let key = intern(scope, name).into();
-                let attr = v8::PropertyAttribute::NONE;
-                match on {
-                    On::Constructor => self.tmpl.set_with_attr(key, method.into(), attr),
-                    On::Prototype => {
-                        self.tmpl
-                            .prototype_template(scope)
-                            .set_with_attr(key, method.into(), attr)
-                    }
+                let prototype = self.tmpl.prototype_template(scope);
+                let holder: &v8::Template = match on {
+                    On::Constructor => &self.tmpl,
+                    On::Prototype => &prototype,
+                };
+                holder.set_with_attr(key, method, v8::PropertyAttribute::NONE);
+                if is_iterator {
+                    let key = v8::Symbol::get_iterator(scope).into();
+                    holder.set_with_attr(key, method, v8::PropertyAttribute::DONT_ENUM);
                 }
             }
             Member::Accessor {

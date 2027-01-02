@@ -22,8 +22,8 @@ mod spec;
 
 pub use helpers::*;
 pub(crate) use helpers::{
-    collect_iterable, define_interface_on_global, try_get_opt_bool, try_get_opt_f64,
-    try_get_opt_i32, try_get_opt_string, try_get_opt_u32, try_get_prop, was_ended,
+    collect_iterable, define_interface_on_global, named_constructor, try_get_opt_bool,
+    try_get_opt_f64, try_get_opt_i32, try_get_opt_string, try_get_opt_u32, try_get_prop, was_ended,
 };
 pub use reflect::{ReflectAttr, ReflectKind, parse_html_f64, parse_html_i32, parse_html_u32};
 
@@ -145,6 +145,23 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
             callback: Callback::new(cb),
             length,
             checked: true,
+            is_iterator: false,
+        })
+    }
+
+    /// Like [`Self::method`], for the one that `[Symbol.iterator]` is as well.
+    pub fn iterator_method(
+        self,
+        name: &'static str,
+        cb: impl v8::MapFnTo<v8::FunctionCallback>,
+    ) -> Self {
+        self.add(Member::Method {
+            on: On::Prototype,
+            name,
+            callback: Callback::new(cb),
+            length: 0,
+            checked: true,
+            is_iterator: true,
         })
     }
 
@@ -163,6 +180,7 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
             callback: Callback::new(cb),
             length,
             checked: false,
+            is_iterator: false,
         })
     }
 
@@ -211,6 +229,7 @@ impl<'s, 'p, 'i> InterfaceBuilder<'s, 'p, 'i> {
             callback: Callback::new(cb),
             length,
             checked: false,
+            is_iterator: false,
         })
     }
 

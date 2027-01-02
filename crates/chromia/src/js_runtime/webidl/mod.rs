@@ -265,56 +265,8 @@ pub fn install_in_current_context(scope: &mut v8::PinScope) {
     }
 }
 
-/// Post-install native integration run after Waves 1–10:
-/// - Stamps host-created `EventTarget` singletons (`navigator.mediaDevices`,
-///   `navigator.permissions`, `screen.orientation`, `visualViewport`,
-///   `cookieStore`, `documentPictureInPicture`) with the private host-brand
-///   key so native `EventTarget` methods accept them while rejecting plain
-///   objects.
-/// - Installs `__cancelAllListeners`, `__resetDomRegistries`, and Wave 7/8
-///   post-install hooks.
+/// What is left to do when everything else is there.
 pub fn install_post_bootstrap(scope: &mut v8::PinScope) {
-    let global = scope.get_current_context().global(scope);
-
-    // Stamp host-created EventTarget singletons (nested paths supported).
-    // Note: `performance` (Wave 2), `speechSynthesis` (Wave 3A), and
-    // `cookieStore` (Wave 6) are genuine native `EventTarget` subclasses, so
-    // they need no host-brand stamp.
-    const TOP_SINGLETONS: &[&str] = &["visualViewport", "documentPictureInPicture"];
-    for &name in TOP_SINGLETONS {
-        v8::tc_scope!(let tc, scope);
-        if let Some(val) = builder::get_prop(tc, global, name)
-            && let Ok(obj) = v8::Local::<v8::Object>::try_from(val)
-            && !WebIdlStore::is_instance(tc, obj.into(), store::InterfaceId::EventTarget)
-        {
-            WebIdlStore::mark_host_event_target(tc, obj);
-        }
-    }
-    const NESTED_SINGLETONS: &[(&str, &str)] = &[
-        ("navigator", "connection"),
-        ("navigator", "bluetooth"),
-        ("navigator", "serviceWorker"),
-        ("navigator", "permissions"),
-        ("navigator", "clipboard"),
-        ("navigator", "usb"),
-        ("navigator", "hid"),
-        ("navigator", "serial"),
-        ("navigator", "virtualKeyboard"),
-        ("navigator", "devicePosture"),
-        ("navigator", "windowControlsOverlay"),
-        ("screen", "orientation"),
-    ];
-    for &(parent, child) in NESTED_SINGLETONS {
-        v8::tc_scope!(let tc, scope);
-        if let Some(pval) = builder::get_prop(tc, global, parent)
-            && let Ok(pobj) = v8::Local::<v8::Object>::try_from(pval)
-            && let Some(cval) = builder::get_prop(tc, pobj, child)
-            && let Ok(cobj) = v8::Local::<v8::Object>::try_from(cval)
-        {
-            WebIdlStore::mark_host_event_target(tc, cobj);
-        }
-    }
-
     canvas::install_post_bootstrap(scope);
     media_rtc::install_post_bootstrap(scope);
 }

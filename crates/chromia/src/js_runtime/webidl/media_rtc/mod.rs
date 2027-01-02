@@ -180,11 +180,10 @@ fn attach_navigator_accessors(scope: &mut v8::PinScope, is_worker: bool) {
 
 fn media_rtc_context_hook(scope: &mut v8::PinScope) {
     let is_worker = is_worker_realm(scope);
-    font_face_set::context_hook(scope, is_worker);
+    font_face_set::install_fonts_accessors(scope, is_worker);
     if !is_worker {
         media_stream::install_window_aliases(scope);
         rtc_peer::install_window_aliases(scope);
-        rtc_events_stats::context_hook(scope);
     }
 }
 

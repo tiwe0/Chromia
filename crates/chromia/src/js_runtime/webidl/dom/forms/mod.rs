@@ -4,7 +4,7 @@
 //! Registers a per-context hook so both main window and child iframe realms
 //! bind `Array.prototype[Symbol.iterator]` onto `HTMLFormElement.prototype` and
 //! `HTMLSelectElement.prototype` and install the named `Option` constructor
-//! sharing `HTMLOptionElement.prototype` with zero per-realm template leaks.
+//! sharing `HTMLOptionElement.prototype`.
 
 mod controls;
 mod form_el;
@@ -26,30 +26,9 @@ pub(crate) use state::{
     copy_what_was_typed, input_type_of, is_input_checked, select_selected_index, set_input_checked,
 };
 
-use crate::js_runtime::webidl::builder::{get_prop, v8_str};
+use crate::js_runtime::webidl::builder::{define_lazy_on_global, get_prop, named_constructor};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
-
-/// Isolate-scoped cache holding ONE `v8::FunctionTemplate` for the named
-/// `Option` constructor so child iframe realms instantiate realm-distinct
-/// functions with zero template leaks.
-struct OptionCtorTemplate(v8::Global<v8::FunctionTemplate>);
-
-fn get_or_create_option_template<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> v8::Local<'s, v8::FunctionTemplate> {
-    if let Some(existing) = scope.get_slot::<OptionCtorTemplate>().map(|t| t.0.clone()) {
-        return v8::Local::new(scope, &existing);
-    }
-    let tmpl = v8::FunctionTemplate::builder(option_el::option_named_ctor)
-        .length(0)
-        .build(scope);
-    if let Some(name) = v8::String::new(scope, "Option") {
-        tmpl.set_class_name(name);
-    }
-    scope.set_slot(OptionCtorTemplate(v8::Global::new(scope, tmpl)));
-    tmpl
-}
 
 fn bind_proto_symbol_iterator(scope: &mut v8::PinScope, id: InterfaceId) {
     let global = scope.get_current_context().global(scope);
@@ -74,33 +53,22 @@ fn bind_proto_symbol_iterator(scope: &mut v8::PinScope, id: InterfaceId) {
     }
 }
 
+fn option_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _name: v8::Local<'s, v8::Name>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<v8::Value>,
+) {
+    let id = InterfaceId::HtmlOptionElement;
+    let constructor = option_el::option_named_ctor;
+    if let Some(option) = named_constructor(scope, &args, "Option", id, constructor) {
+        rv.set(option.into());
+    }
+}
+
 fn install_named_option_ctor(scope: &mut v8::PinScope) {
-    let Some(opt_proto) = WebIdlStore::get_prototype(scope, InterfaceId::HtmlOptionElement) else {
-        return;
-    };
-    let tmpl = get_or_create_option_template(scope);
-    let Some(opt_fn) = tmpl.get_function(scope) else {
-        return;
-    };
-    if let Some(pk) = v8_str(scope, "prototype") {
-        let _ = opt_fn.define_own_property(
-            scope,
-            pk.into(),
-            opt_proto.into(),
-            v8::PropertyAttribute::READ_ONLY
-                | v8::PropertyAttribute::DONT_ENUM
-                | v8::PropertyAttribute::DONT_DELETE,
-        );
-    }
-    let global = scope.get_current_context().global(scope);
-    if let Some(key) = v8_str(scope, "Option") {
-        let _ = global.define_own_property(
-            scope,
-            key.into(),
-            opt_fn.into(),
-            v8::PropertyAttribute::DONT_ENUM,
-        );
-    }
+    let none = v8::undefined(scope).into();
+    define_lazy_on_global(scope, "Option", option_getter, none);
 }
 
 fn install_forms_context_hook(scope: &mut v8::PinScope) {

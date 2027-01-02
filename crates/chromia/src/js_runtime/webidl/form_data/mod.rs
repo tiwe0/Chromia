@@ -12,8 +12,8 @@ pub use codec::{FormDataData, FormDataEntry, FormDataValue};
 pub(crate) use codec::{ParsedFormValue, is_blob_value, new_form_data_object, serialize_multipart};
 
 use super::builder::{
-    InterfaceBuilder, make_array_iterator, require_construct_call, set_symbol_iterator_alias,
-    throw_type_error, to_rust_string, v8_str,
+    InterfaceBuilder, make_array_iterator, require_construct_call, throw_type_error,
+    to_rust_string, v8_str,
 };
 use super::store::{InterfaceId, WebIdlStore};
 use codec::{delete_blob_slot, parse_entry_args, populate_from_form_element, set_blob_slot};
@@ -377,10 +377,6 @@ fn form_data_values<'s>(
     }
 }
 
-fn form_data_context_hook(scope: &mut v8::PinScope) {
-    set_symbol_iterator_alias(scope, InterfaceId::FormData, "entries");
-}
-
 /// Register the native `FormData` interface on the current isolate & context.
 pub fn install(scope: &mut v8::PinScope) {
     InterfaceBuilder::new(scope, InterfaceId::FormData, form_data_ctor, 0)
@@ -390,11 +386,9 @@ pub fn install(scope: &mut v8::PinScope) {
         .method("getAll", form_data_get_all, 1)
         .method("has", form_data_has, 1)
         .method("set", form_data_set, 2)
-        .method("entries", form_data_entries, 0)
+        .iterator_method("entries", form_data_entries)
         .method("forEach", form_data_for_each, 1)
         .method("keys", form_data_keys, 0)
         .method("values", form_data_values, 0)
         .finish();
-    form_data_context_hook(scope);
-    WebIdlStore::register_context_hook(scope, form_data_context_hook);
 }

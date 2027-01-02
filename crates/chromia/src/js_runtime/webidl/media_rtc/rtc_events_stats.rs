@@ -9,7 +9,7 @@ use deno_core::v8;
 
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, make_array_iterator, require_construct_call, set_private,
-    set_symbol_iterator_alias, throw_type_error, to_rust_string, try_get_opt_bool, try_get_prop,
+    throw_type_error, to_rust_string, try_get_opt_bool, try_get_prop,
 };
 use crate::js_runtime::webidl::events::{EventExtra, EventState, current_timestamp};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
@@ -477,17 +477,11 @@ pub(super) fn install(scope: &mut v8::PinScope) {
 
     InterfaceBuilder::illegal_constructor(scope, InterfaceId::RtcStatsReport)
         .getter("size", stats_get_size)
-        .method("entries", stats_entries, 0)
+        .iterator_method("entries", stats_entries)
         .method("forEach", stats_for_each, 1)
         .method("get", stats_get, 1)
         .method("has", stats_has, 1)
         .method("keys", stats_keys, 0)
         .method("values", stats_values, 0)
         .finish();
-    set_symbol_iterator_alias(scope, InterfaceId::RtcStatsReport, "entries");
-}
-
-/// Wire `[Symbol.iterator]` on `RTCStatsReport` in child Window realms too.
-pub(super) fn context_hook(scope: &mut v8::PinScope) {
-    set_symbol_iterator_alias(scope, InterfaceId::RtcStatsReport, "entries");
 }

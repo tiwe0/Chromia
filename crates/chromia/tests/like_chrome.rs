@@ -78,6 +78,7 @@ like_chrome! {
         "width:30\\70\r\nx",
     ];
     conditions on PAGE, different: [];
+    lazy_properties on PAGE, different: [];
     languages on PAGE, different: [];
     pseudo_elements on PAGE, different: [];
     names on PAGE, different: [];

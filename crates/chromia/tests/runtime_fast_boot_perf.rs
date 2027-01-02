@@ -348,10 +348,14 @@ fn lazy_rust_entrypoint_auto_materialization() {
             const sched = window.scheduler;
             const rect = document.body.getBoundingClientRect();
 
-            // Verify EventTarget host-brand stamp on navigator.permissions still works lazily.
-            EventTarget.prototype.addEventListener.call(perms, 'change', () => {});
+            // What Rust has made is an event target exactly if its interface is one.
+            const listen = EventTarget.prototype.addEventListener;
+            listen.call(mediaDev, 'devicechange', () => {});
+            let isRefused = false;
+            try { listen.call(perms, 'change', () => {}); } catch { isRefused = true; }
 
             const checks = [
+                isRefused,
                 ctx2d instanceof CanvasRenderingContext2D,
                 gl1 instanceof WebGLRenderingContext,
                 gl2 instanceof WebGL2RenderingContext,

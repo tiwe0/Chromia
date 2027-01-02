@@ -6,8 +6,8 @@ use super::media::{media_zero_u32, with_media_state_mut};
 use crate::dom::node::QualName;
 use crate::js_runtime::extensions::stealth_ext::StealthState;
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, ReflectAttr, define_on_global, get_prop, require_construct_call,
-    throw_type_error, to_rust_string, v8_str,
+    InterfaceBuilder, ReflectAttr, define_lazy_on_global, get_prop, named_constructor,
+    require_construct_call, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{HTML_NS, with_dom_mut};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
@@ -206,30 +206,21 @@ fn audio_named_ctor<'s>(
 
 /// Install the named `Audio` constructor in the current Window context
 /// (`Audio.prototype === HTMLAudioElement.prototype`, `Audio !== HTMLAudioElement`).
+fn audio_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _name: v8::Local<'s, v8::Name>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<v8::Value>,
+) {
+    let id = InterfaceId::HtmlAudioElement;
+    if let Some(audio) = named_constructor(scope, &args, "Audio", id, audio_named_ctor) {
+        rv.set(audio.into());
+    }
+}
+
 pub(super) fn install_audio_named_ctor(scope: &mut v8::PinScope) {
-    let Some(proto) = WebIdlStore::get_prototype(scope, InterfaceId::HtmlAudioElement) else {
-        return;
-    };
-    let Some(ctor) = v8::Function::builder(audio_named_ctor)
-        .length(0)
-        .build(scope)
-    else {
-        return;
-    };
-    if let Some(name) = v8_str(scope, "Audio") {
-        ctor.set_name(name);
-    }
-    if let Some(pk) = v8_str(scope, "prototype") {
-        let _ = ctor.define_own_property(
-            scope,
-            pk.into(),
-            proto.into(),
-            v8::PropertyAttribute::READ_ONLY
-                | v8::PropertyAttribute::DONT_ENUM
-                | v8::PropertyAttribute::DONT_DELETE,
-        );
-    }
-    define_on_global(scope, "Audio", ctor.into());
+    let none = v8::undefined(scope).into();
+    define_lazy_on_global(scope, "Audio", audio_getter, none);
 }
 
 /// Register native `HTMLVideoElement`, `HTMLAudioElement`, and the `Audio`

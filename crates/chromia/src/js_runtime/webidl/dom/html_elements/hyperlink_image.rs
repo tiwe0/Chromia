@@ -11,8 +11,8 @@ use crate::dom::NodeId;
 use crate::dom::node::QualName;
 use crate::js_runtime::webidl::builder::reflect::parse_html_u32;
 use crate::js_runtime::webidl::builder::{
-    InterfaceBuilder, ReflectAttr, define_on_global, make_resolved_promise, require_construct_call,
-    to_rust_string, v8_str,
+    InterfaceBuilder, ReflectAttr, define_lazy_on_global, make_resolved_promise, named_constructor,
+    require_construct_call, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::dom::arena_ops::{HTML_NS, get_attr, with_dom, with_dom_mut};
 use crate::js_runtime::webidl::dom::element_attrs::set_attribute_internal;
@@ -666,30 +666,21 @@ fn image_named_ctor<'s>(
 
 /// Install the named `Image` constructor in the current Window context
 /// (`Image.prototype === HTMLImageElement.prototype`, `Image !== HTMLImageElement`).
+fn image_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _name: v8::Local<'s, v8::Name>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<v8::Value>,
+) {
+    let id = InterfaceId::HtmlImageElement;
+    if let Some(image) = named_constructor(scope, &args, "Image", id, image_named_ctor) {
+        rv.set(image.into());
+    }
+}
+
 pub(super) fn install_image_named_ctor(scope: &mut v8::PinScope) {
-    let Some(proto) = WebIdlStore::get_prototype(scope, InterfaceId::HtmlImageElement) else {
-        return;
-    };
-    let Some(ctor) = v8::Function::builder(image_named_ctor)
-        .length(0)
-        .build(scope)
-    else {
-        return;
-    };
-    if let Some(name) = v8_str(scope, "Image") {
-        ctor.set_name(name);
-    }
-    if let Some(pk) = v8_str(scope, "prototype") {
-        let _ = ctor.define_own_property(
-            scope,
-            pk.into(),
-            proto.into(),
-            v8::PropertyAttribute::READ_ONLY
-                | v8::PropertyAttribute::DONT_ENUM
-                | v8::PropertyAttribute::DONT_DELETE,
-        );
-    }
-    define_on_global(scope, "Image", ctor.into());
+    let none = v8::undefined(scope).into();
+    define_lazy_on_global(scope, "Image", image_getter, none);
 }
 
 /// Register native `HTMLAnchorElement`, `HTMLAreaElement`, `HTMLImageElement`,

@@ -25,7 +25,7 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use crate::stealth::DeviceClass;
-use adapter::{AdapterInfoData, new_gpu_singleton, wire_setlike_iterators};
+use adapter::{AdapterInfoData, new_gpu_singleton};
 use deno_core::{JsRuntime, v8};
 use namespaces::{WEBGPU_GLOBAL_NAMES, install_namespaces};
 
@@ -313,7 +313,6 @@ pub fn apply_secure_context(scope: &mut v8::PinScope<'_, '_>, is_secure: bool) {
         for &id in WEBGPU_INTERFACE_IDS {
             let _ = install_template_on_global(scope, id);
         }
-        wire_setlike_iterators(scope);
         install_namespaces(scope);
     } else {
         for &name in WEBGPU_GLOBAL_NAMES {

@@ -318,6 +318,29 @@ pub fn define_lazy_on_global(
         .unwrap_or(false)
 }
 
+/// The value of a property that [`define_lazy_on_global`] defines: a constructor
+/// with a `name` of its own that makes instances of the interface `id`, as
+/// `Image` does for `HTMLImageElement`.
+pub(crate) fn named_constructor<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::PropertyCallbackArguments<'s>,
+    name: &str,
+    id: InterfaceId,
+    callback: impl v8::MapFnTo<v8::FunctionCallback>,
+) -> Option<v8::Local<'s, v8::Function>> {
+    let realm = args.holder().get_creation_context(scope)?;
+    let scope = &mut v8::ContextScope::new(scope, realm);
+    let prototype = WebIdlStore::get_prototype(scope, id)?;
+    let constructor = v8::Function::builder(callback).length(0).build(scope)?;
+    constructor.set_name(v8_str(scope, name)?);
+    let key = v8_str(scope, "prototype")?.into();
+    let attributes = v8::PropertyAttribute::READ_ONLY
+        | v8::PropertyAttribute::DONT_ENUM
+        | v8::PropertyAttribute::DONT_DELETE;
+    constructor.define_own_property(scope, key, prototype.into(), attributes)?;
+    Some(constructor)
+}
+
 /// Install a transient bootstrap factory/notify hook supporting BOTH
 /// non-snapshot startup AND snapshot-restore mode with zero global leaks:
 /// - If a one-shot binder `globalThis[binder_name]` already exists (snapshot
@@ -406,30 +429,6 @@ pub fn define_on_global(scope: &mut v8::PinScope, name: &str, value: v8::Local<v
 /// `globalThis` in the current context.
 pub fn install_template_on_global(scope: &mut v8::PinScope, id: InterfaceId) -> bool {
     !id.is_no_interface_object() && define_interface_on_global(scope, id.name(), id)
-}
-
-/// Alias `Ctor.prototype[Symbol.iterator] = Ctor.prototype[method_name]` in the
-/// current context (`{ writable: true, enumerable: false, configurable: true }`).
-pub fn set_symbol_iterator_alias(
-    scope: &mut v8::PinScope,
-    id: InterfaceId,
-    method_name: &str,
-) -> bool {
-    let Some(proto) = WebIdlStore::get_prototype(scope, id) else {
-        return false;
-    };
-    let Some(method) = get_prop(scope, proto, method_name) else {
-        return false;
-    };
-    let sym_iter = v8::Symbol::get_iterator(scope);
-    proto
-        .define_own_property(
-            scope,
-            sym_iter.into(),
-            method,
-            v8::PropertyAttribute::DONT_ENUM,
-        )
-        .unwrap_or(false)
 }
 
 /// Create a genuine native V8 iterator (`%ArrayIterator%`, inheriting from

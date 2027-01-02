@@ -15,8 +15,7 @@ use super::shared::{
 };
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, get_prop, make_array_iterator, make_rejected_promise,
-    make_resolved_promise, set_private, set_symbol_iterator_alias, throw_type_error,
-    to_rust_string, v8_str,
+    make_resolved_promise, set_private, throw_type_error, to_rust_string, v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -651,13 +650,6 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .method("forEach", ffs_for_each, 1)
         .method("has", ffs_has, 1)
         .method("keys", ffs_values, 0)
-        .method("values", ffs_values, 0)
+        .iterator_method("values", ffs_values)
         .finish();
-    set_symbol_iterator_alias(scope, InterfaceId::FontFaceSet, "values");
-}
-
-/// Wire `[Symbol.iterator]` and `fonts` accessor in child realms as well.
-pub(super) fn context_hook(scope: &mut v8::PinScope, is_worker: bool) {
-    set_symbol_iterator_alias(scope, InterfaceId::FontFaceSet, "values");
-    install_fonts_accessors(scope, is_worker);
 }

@@ -7,8 +7,8 @@ use super::device::new_gpu_device;
 use super::{make_rejected_type_error, profile_gpu_info, profile_preferred_canvas_format};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, get_private, illegal_constructor_cb, make_array_iterator,
-    make_resolved_promise, set_private, set_symbol_iterator_alias, throw_type_error,
-    to_rust_string, try_get_opt_string, v8_str,
+    make_resolved_promise, set_private, throw_type_error, to_rust_string, try_get_opt_string,
+    v8_str,
 };
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
@@ -606,13 +606,8 @@ fn install_setlike(scope: &mut v8::PinScope, id: InterfaceId) {
         .method("forEach", feat_for_each, 1)
         .method("has", feat_has, 1)
         .method("keys", feat_values, 0)
-        .method("values", feat_values, 0)
+        .iterator_method("values", feat_values)
         .finish();
-}
-
-pub(super) fn wire_setlike_iterators(scope: &mut v8::PinScope) {
-    set_symbol_iterator_alias(scope, InterfaceId::GpuSupportedFeatures, "values");
-    set_symbol_iterator_alias(scope, InterfaceId::WgslLanguageFeatures, "values");
 }
 
 pub(super) fn install(scope: &mut v8::PinScope) {
@@ -639,5 +634,4 @@ pub(super) fn install(scope: &mut v8::PinScope) {
     install_supported_limits(scope);
     install_setlike(scope, InterfaceId::GpuSupportedFeatures);
     install_setlike(scope, InterfaceId::WgslLanguageFeatures);
-    wire_setlike_iterators(scope);
 }
