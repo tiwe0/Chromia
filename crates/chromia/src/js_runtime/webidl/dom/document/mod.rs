@@ -7,6 +7,7 @@
 
 pub(crate) mod iframe_doc;
 mod implementation;
+pub(crate) mod lifecycle;
 mod props;
 mod queries;
 pub(crate) mod rewrite;
@@ -629,7 +630,7 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .getter_setter("cookie", stream::doc_get_cookie, stream::doc_set_cookie)
         // Stream, Editing, Selection & Point queries
         .method("open", stream::doc_open, 0)
-        .method("close", stream::doc_noop, 0)
+        .method("close", stream::doc_close, 0)
         .method("write", stream::doc_write, 0)
         .method("writeln", stream::doc_writeln, 0)
         .method("hasFocus", props::doc_get_true, 0)

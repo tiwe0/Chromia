@@ -91,10 +91,23 @@ pub(super) fn doc_open<'s>(
     mut rv: v8::ReturnValue,
 ) {
     let this = args.this();
-    if require_doc_id(scope, this).is_none() {
+    let Some(doc_id) = require_doc_id(scope, this) else {
         return;
+    };
+    if doc_id == NodeId::DOCUMENT.to_raw() {
+        spa_loader::set_open(scope, true);
     }
     rv.set(this.into());
+}
+
+pub(super) fn doc_close<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue,
+) {
+    if require_doc_id(scope, args.this()) == Some(NodeId::DOCUMENT.to_raw()) {
+        spa_loader::set_open(scope, false);
+    }
 }
 
 pub(super) fn doc_noop<'s>(
@@ -152,18 +165,17 @@ fn doc_write_impl(
     if append_newline {
         html.push('\n');
     }
-    if is_page && spa_loader::writes(scope) == Writes::Nowhere {
-        return;
-    }
-
-    // Per HTML §8.4.5, when `document.currentScript` is connected to this
-    // document, insert parsed nodes immediately after `currentScript` (or the
-    // tail of any prior `document.write()` from the same script) so inline
-    // table/cell scripts (e.g. `<td><script>document.write(...)</script></td>`)
-    // render in place instead of being dumped at the end of `<body>`.
-    let script = spa_loader::get_current_script(scope)
-        .filter(|_| is_page)
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
+    // Per HTML §8.4.5, when the script for which the parser waits is connected to
+    // this document, insert parsed nodes immediately after it (or the tail of any
+    // prior `document.write()` from the same script) so inline table/cell scripts
+    // (e.g. `<td><script>document.write(...)</script></td>`) render in place
+    // instead of being dumped at the end of `<body>`.
+    let script = match spa_loader::writes(scope) {
+        _ if !is_page => None,
+        Writes::Nowhere => return,
+        Writes::AtTheEnd => None,
+        Writes::Behind(script) => wrap_node(scope, script),
+    };
     let place = script.and_then(|script| {
         let id = try_node_id(scope, script.into())?;
         let parent = with_dom(scope, |dom| {

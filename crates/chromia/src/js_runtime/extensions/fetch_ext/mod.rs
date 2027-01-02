@@ -8,10 +8,8 @@ pub use active_tracker::{
     active_short_lived_fetch_count, is_sse_request_headers, track_active_fetch,
     track_active_js_fetch, track_active_resource,
 };
-pub use resource_async::{
-    MAX_ASYNC_RESOURCES_PER_PAGE, ResourceFetchResult, op_fetch_resource_async,
-    reset_async_resource_count,
-};
+pub use resource_async::{MAX_ASYNC_RESOURCES_PER_PAGE, reset_async_resource_count};
+pub(crate) use resource_async::{Resource, ResourceKind};
 pub use sync_xhr::op_net_xhr_sync;
 
 use crate::js_runtime::state::DomState;
@@ -29,7 +27,7 @@ use url::Url;
 
 use crate::net::csp::{Directive, InlineScript};
 
-pub(super) fn tab_id_from_op_state(state: &OpState) -> Option<String> {
+pub(crate) fn tab_id_from_op_state(state: &OpState) -> Option<String> {
     state
         .try_borrow::<crate::tab_context::TabContextBinding>()
         .map(|b| b.tab_id.clone())
@@ -761,7 +759,6 @@ deno_core::extension!(
     fetch_extension,
     ops = [
         op_fetch,
-        op_fetch_resource_async,
         op_cookie_get,
         op_cookie_set,
         op_cookie_set_sync,

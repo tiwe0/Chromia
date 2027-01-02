@@ -15,11 +15,10 @@ use crate::js_runtime::internal_state::set_document_ready_state;
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, set_private, to_rust_string, v8_str,
 };
+use crate::js_runtime::webidl::dom::document::lifecycle::{self, Progress};
 use crate::js_runtime::webidl::dom::document::rewrite::{empty_page, show_draft};
-use crate::js_runtime::webidl::dom::spa_loader::get_current_script;
-use crate::js_runtime::webidl::dom::spa_loader::written_document::{self, Progress};
+use crate::js_runtime::webidl::dom::spa_loader::{self, Writes, progress};
 use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
-use crate::js_runtime::webidl::events::{dispatch_event_on, mark_event_trusted, new_event};
 use crate::js_runtime::webidl::navigation::current_href;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -96,11 +95,13 @@ fn cdp_doc_open_cb<'s>(
     let this = args.this();
     let is_main_doc = try_node_id(scope, this.into()) == Some(NodeId::DOCUMENT.to_raw());
     if is_main_doc {
-        // A script of a document that is still parsed writes into that.
-        if written_document::is_loading(scope) && get_current_script(scope).is_some() {
+        // A script for which the parser waits writes into what that reads.
+        let writes = spa_loader::writes(scope);
+        if progress::is_parsing(scope) && matches!(writes, Writes::Behind(_)) {
             rv.set(this.into());
             return;
         }
+        spa_loader::set_open(scope, true);
         empty_page(scope);
         set_document_ready_state(scope, "loading");
         let yes = v8::Boolean::new(scope, true);
@@ -191,45 +192,22 @@ fn cdp_doc_close_cb<'s>(
     delete_private(scope, this, PRIV_DOC_WRITE_BUF);
 
     if was_opened {
-        written_document::start(scope, document_goes_on);
-    } else if !written_document::is_loading(scope) {
+        progress::start(scope, document_goes_on);
+    } else if !progress::is_loading(scope) {
         emit_cdp_event(scope, CdpEventOut::DocumentParsed);
         tell_of_new_content(scope, this);
     }
 }
 
 fn document_goes_on(scope: &mut v8::PinScope, progress: Progress) {
-    let Some(document) = wrap_node(scope, NodeId::DOCUMENT.to_raw()) else {
-        return;
-    };
-    let window = scope.get_current_context().global(scope);
-    let (state, events) = match progress {
-        Progress::Parsed => (
-            "interactive",
-            vec![
-                (document, "readystatechange", false),
-                (document, "DOMContentLoaded", true),
-                (window, "DOMContentLoaded", true),
-            ],
-        ),
-        Progress::Loaded => (
-            "complete",
-            vec![
-                (document, "readystatechange", false),
-                (window, "load", false),
-            ],
-        ),
-    };
-    set_document_ready_state(scope, state);
-    for (target, ev_type, bubbles) in events {
-        if let Some(ev) = new_event(scope, ev_type, bubbles, false) {
-            let _ = mark_event_trusted(scope, ev.into());
-            let _ = dispatch_event_on(scope, target, ev);
-        }
-    }
+    lifecycle::tell(scope, progress);
     match progress {
         Progress::Parsed => emit_cdp_event(scope, CdpEventOut::DocumentParsed),
-        Progress::Loaded => tell_of_new_content(scope, document),
+        Progress::Loaded => {
+            if let Some(document) = wrap_node(scope, NodeId::DOCUMENT.to_raw()) {
+                tell_of_new_content(scope, document);
+            }
+        }
     }
 }
 

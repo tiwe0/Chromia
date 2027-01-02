@@ -2,22 +2,25 @@
 //! those of a document that `document.close()` has completed.
 //!
 //! Everything is loaded at once, side by side. What runs in order stands in a
-//! [`Line`], and an `async` script has a line of its own. Scripts for which the
-//! page had to wait run in tasks of their own, as in a browser: the promises of
-//! the one before have gone on then.
+//! [`Line`]. Scripts for which the page had to wait run in tasks of their own, as
+//! in a browser: the promises of the one before have gone on then.
 //!
 //! A script that runs may put others into the page or write a new document. No
-//! borrow of [`SpaLoaderState`] is held meanwhile.
+//! borrow of [`SpaLoaderState`] is held meanwhile. If it takes too long, the
+//! watchdog ends it, and then every other script until this turn of the event
+//! loop is over. So the rest of its line waits for the next turn.
 
-use deno_core::v8;
+use std::mem::{replace, take};
+
+use deno_core::{unsync, v8};
+use tokio::sync::oneshot;
 
 use super::async_loaders::{fire_script_event, use_stylesheet};
-use super::{
-    SpaLoaderState, Writes, current_generation, eval_classic_script, modules, set_writes, tasks_of,
-};
-use super::{written_document as document, written_document::Wait};
+use super::progress::{self, Wait};
+use super::{SpaLoaderState, Writes, eval_classic_script, tasks_of};
 use crate::js_runtime::webidl::builder::v8_str;
 use crate::js_runtime::webidl::store::WebIdlStore;
+use crate::v8_deadline;
 
 /// The scripts that wait for each other.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,22 +29,36 @@ pub(super) enum Line {
     Added,
     /// Those of a document that `document.close()` has completed.
     Document,
-    /// The one at this place alone, as it is `async`.
+    /// The one at this place alone.
     Alone(u64),
 }
 
-/// What is at a place in a line.
+/// When something may run.
 #[derive(Clone, Copy)]
+pub(super) struct Order {
+    /// `None` for a line of its own.
+    pub(super) line: Option<Line>,
+    /// Nothing waits for it. It waits for the scripts before it in its line, as
+    /// the parser gets to it only then, but not for style sheets. Scripts that are
+    /// there go first, as the parser goes on until it has to wait.
+    pub(super) is_async: bool,
+}
+
+/// What is at a place in a line.
 pub(super) enum Step {
-    /// A classic script with its code in the element.
-    Inline,
+    /// A classic script with its code in the element, which hears nothing of it.
+    Inline(Writes),
     /// A classic script with a source. It hears whether that could be loaded.
     External(Writes),
-    /// A module, which is loaded when its turn has come.
-    Module { is_external: bool },
-    /// A module that is loaded or runs. The next one comes when it has run as far
-    /// as it comes by itself.
-    Running { is_external: bool },
+    /// A module that waits until this tells it that its turn has come.
+    Module(oneshot::Sender<()>),
+    /// A module that has been told. It begins in the next turn of the event loop,
+    /// unless something has to be loaded for it.
+    Called,
+    /// A module that has been told, but for which something is not there yet.
+    Loading,
+    /// A module that runs, or a script that has run. What is left is to tell of it.
+    Begun,
     /// A style sheet, for which the scripts behind it wait.
     Sheet,
     /// The end of the document.
@@ -52,8 +69,8 @@ pub(super) enum Step {
 #[derive(Clone, Copy)]
 pub(super) struct Place {
     slot: u64,
-    /// Which page it belongs to, as a page can be used again.
-    generation: u64,
+    /// The document that it belongs to.
+    document: u64,
 }
 
 impl Place {
@@ -66,9 +83,9 @@ impl Place {
         callback: impl v8::MapFnTo<v8::FunctionCallback>,
     ) -> Option<v8::Local<'s, v8::Function>> {
         let address = v8_str(scope, address)?;
-        let numbers = [self.slot, self.generation];
-        let [slot, generation] = numbers.map(|number| v8::Number::new(scope, number as f64));
-        let data = [slot.into(), generation.into(), address.into()];
+        let numbers = [self.slot, self.document];
+        let [slot, document] = numbers.map(|number| v8::Number::new(scope, number as f64));
+        let data = [slot.into(), document.into(), address.into()];
         let data = v8::Array::new_with_elements(scope, &data);
         v8::Function::builder(callback)
             .length(1)
@@ -86,7 +103,7 @@ impl Place {
         let number = |index| data.get_index(scope, index)?.number_value(scope);
         let place = Self {
             slot: number(0)? as u64,
-            generation: number(1)? as u64,
+            document: number(1)? as u64,
         };
         let address = data.get_index(scope, 2)?.to_rust_string_lossy(scope);
         Some((place, address))
@@ -96,34 +113,57 @@ impl Place {
 /// Something that stands in a line.
 pub(super) struct Entry {
     line: Line,
+    is_async: bool,
     slot: u64,
     step: Step,
-    /// `None` at the end of a document.
+    /// Who hears of it, if anybody does, and what an inline script stands in.
     element: Option<v8::Global<v8::Object>>,
     /// Where the code is, for messages.
     address: String,
-    /// The code, or the address of a module, as soon as it is there. An `Err` if
-    /// it does not come.
+    /// The code as soon as it is there. An `Err` if it does not come.
     outcome: Option<Result<String, ()>>,
-    wait: Wait,
+    /// `None` once the document does not wait for it any more.
+    wait: Option<Wait>,
 }
 
-/// Put a script or a sheet at the end of `line`, or into a line of its own.
+impl Entry {
+    fn is_ready(&self) -> bool {
+        self.outcome.is_some() || matches!(self.step, Step::Module(_))
+    }
+
+    /// The element and the text of a style sheet that counts from now on. Its
+    /// element hears of it when the scripts have run that have waited for it.
+    fn take_sheet(&mut self) -> Option<(v8::Global<v8::Object>, String)> {
+        self.step = Step::Begun;
+        self.is_async = true;
+        let css = self.outcome.as_mut()?.as_mut().ok()?;
+        Some((self.element.clone()?, take(css)))
+    }
+}
+
+fn entry_at(state: &mut SpaLoaderState, place: Place) -> Option<&mut Entry> {
+    let mut entries = state.scripts.iter_mut();
+    entries.find(|entry| entry.slot == place.slot)
+}
+
+/// Put a script or a sheet at the end of its line. `element` hears of it.
 pub(super) fn enqueue(
     scope: &mut v8::PinScope,
-    line: Option<Line>,
+    order: Order,
     step: Step,
     element: Option<v8::Local<v8::Object>>,
     address: &str,
 ) -> Option<Place> {
     let state = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default)?;
     let element = element.map(|element| v8::Global::new(scope, element));
-    let wait = document::wait(scope);
+    let is_end = matches!(step, Step::End(_));
+    let wait = (!is_end).then(|| progress::wait(scope));
     let mut state = state.borrow_mut();
     state.last_slot += 1;
     let slot = state.last_slot;
     state.scripts.push_back(Entry {
-        line: line.unwrap_or(Line::Alone(slot)),
+        line: order.line.unwrap_or(Line::Alone(slot)),
+        is_async: order.is_async,
         slot,
         step,
         element,
@@ -133,7 +173,7 @@ pub(super) fn enqueue(
     });
     Some(Place {
         slot,
-        generation: state.generation,
+        document: state.document,
     })
 }
 
@@ -148,18 +188,13 @@ enum Runner {
     Task,
 }
 
-impl Runner {
-    fn let_promises_go_on(self, scope: &mut v8::PinScope) {
-        if self == Self::Task {
-            scope.perform_microtask_checkpoint();
-        }
-    }
-}
-
 /// Call `next` when all scripts of the document have run.
 pub(super) fn after_scripts(scope: &mut v8::PinScope, next: fn(&mut v8::PinScope)) {
-    let line = Some(Line::Document);
-    if let Some(place) = enqueue(scope, line, Step::End(next), None, "") {
+    let order = Order {
+        line: Some(Line::Document),
+        is_async: false,
+    };
+    if let Some(place) = enqueue(scope, order, Step::End(next), None, "") {
         run_now(scope, place, String::new());
     }
 }
@@ -168,9 +203,7 @@ pub(super) fn after_scripts(scope: &mut v8::PinScope, next: fn(&mut v8::PinScope
 /// has waited for it.
 pub(super) fn run_now(scope: &mut v8::PinScope, place: Place, code: String) {
     if let Some(line) = arrived(scope, place, Ok(code)) {
-        while current_generation(scope) == place.generation && run_next(scope, line, Runner::Script)
-        {
-        }
+        while run_next(scope, line, Runner::Script) {}
     }
 }
 
@@ -178,7 +211,7 @@ pub(super) fn run_now(scope: &mut v8::PinScope, place: Place, code: String) {
 /// tasks.
 pub(super) fn run_later(scope: &mut v8::PinScope, place: Place, outcome: Result<String, ()>) {
     if let Some(line) = arrived(scope, place, outcome) {
-        schedule(scope, line, place.generation);
+        schedule(scope, line);
     }
 }
 
@@ -186,11 +219,7 @@ pub(super) fn run_later(scope: &mut v8::PinScope, place: Place, outcome: Result<
 fn arrived(scope: &mut v8::PinScope, place: Place, outcome: Result<String, ()>) -> Option<Line> {
     let state = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope)?;
     let mut state = state.borrow_mut();
-    if state.generation != place.generation {
-        return None;
-    }
-    let mut entries = state.scripts.iter_mut();
-    let entry = entries.find(|entry| entry.slot == place.slot)?;
+    let entry = entry_at(&mut state, place)?;
     if entry.outcome.is_some() {
         return None;
     }
@@ -198,106 +227,221 @@ fn arrived(scope: &mut v8::PinScope, place: Place, outcome: Result<String, ()>) 
     Some(entry.line)
 }
 
-fn schedule(scope: &mut v8::PinScope, line: Line, generation: u64) {
-    let tasks = tasks_of(scope);
-    tasks.spawn(move |scope| {
-        // No script runs now, also if the last one was ended in the middle.
-        set_writes(scope, Writes::IntoPage);
-        if current_generation(scope) == generation && run_next(scope, line, Runner::Task) {
-            Runner::Task.let_promises_go_on(scope);
-            schedule(scope, line, generation);
+/// What stands at `place` takes long. The document waits for it no more.
+pub(super) fn takes_long(scope: &mut v8::PinScope, place: Place) {
+    let wait = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope).and_then(|state| {
+        let mut state = state.borrow_mut();
+        entry_at(&mut state, place)?.wait.take()
+    });
+    if let Some(wait) = wait {
+        progress::has_come(scope, wait);
+    }
+}
+
+/// How far a module is.
+pub(super) enum Progress {
+    Waits,
+    Begun,
+    /// Another document has come before it has begun, or while it went on.
+    Forgotten,
+}
+
+pub(super) fn progress_of_module(scope: &mut v8::PinScope, place: Place) -> Progress {
+    let state = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope);
+    let Some(state) = state else {
+        return Progress::Forgotten;
+    };
+    let mut state = state.borrow_mut();
+    let document = state.document;
+    match entry_at(&mut state, place).map(|entry| &entry.step) {
+        Some(Step::Module(_) | Step::Called | Step::Loading) => Progress::Waits,
+        None if document != place.document => Progress::Forgotten,
+        _ => Progress::Begun,
+    }
+}
+
+/// The module at `place` runs from now on.
+pub(super) fn module_begins(state: &mut SpaLoaderState, place: Place) {
+    if let Some(entry) = entry_at(state, place) {
+        entry.step = Step::Begun;
+    }
+}
+
+/// Look in a task what can run in the line of `place`.
+pub(super) fn look_later(scope: &mut v8::PinScope, place: Place) {
+    let line = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope).and_then(|state| {
+        let mut state = state.borrow_mut();
+        Some(entry_at(&mut state, place)?.line)
+    });
+    if let Some(line) = line {
+        schedule(scope, line);
+    }
+}
+
+fn schedule(scope: &mut v8::PinScope, line: Line) {
+    tasks_of(scope).spawn(move |scope| {
+        if v8_deadline::must_stop() {
+            schedule(scope, line);
+        } else if run_next(scope, line, Runner::Task) {
+            scope.perform_microtask_checkpoint();
+            schedule(scope, line);
         }
     });
 }
 
-/// Run what comes next in `line`. Returns `false` if nothing is ready.
+/// The module `slot` in `line` has been called. If it has not begun after one turn
+/// of the event loop, the `async` scripts need not wait for it.
+fn look_whether_it_begins(scope: &mut v8::PinScope, line: Line, slot: u64) {
+    let tasks = tasks_of(scope);
+    let after_this_turn = tasks.clone();
+    tasks.spawn(move |_| {
+        unsync::spawn(async move {
+            after_this_turn.spawn(move |scope| {
+                let state = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope);
+                let is_loading = state.is_some_and(|state| {
+                    let scripts = &mut state.borrow_mut().scripts;
+                    let entry = scripts.iter_mut().find(|entry| entry.slot == slot);
+                    let called = entry.filter(|entry| matches!(entry.step, Step::Called));
+                    called.map(|entry| entry.step = Step::Loading).is_some()
+                });
+                if is_loading {
+                    schedule(scope, line);
+                }
+            });
+        });
+    });
+}
+
+/// Do what comes next in `line`. Returns `false` if nothing is ready.
 fn run_next(scope: &mut v8::PinScope, line: Line, runner: Runner) -> bool {
     let Some(state) = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope) else {
         return false;
     };
     let entry = {
         let mut state = state.borrow_mut();
-        let Some(index) = next_of(&state, line) else {
+        let Some(index) = next_of(&state, line, runner) else {
             return false;
         };
-        if let Step::Module { is_external } = state.scripts[index].step {
-            let entry = &mut state.scripts[index];
-            entry.step = Step::Running { is_external };
-            let address = entry.outcome.take().and_then(Result::ok);
-            let place = Place {
-                slot: entry.slot,
-                generation: state.generation,
-            };
+        let entry = &mut state.scripts[index];
+        if entry.outcome.is_none() {
+            let slot = entry.slot;
+            if let Step::Module(turn) = replace(&mut entry.step, Step::Called) {
+                let _ = turn.send(());
+            }
             drop(state);
-            modules::start(scope, place, &address.unwrap_or_default());
+            look_whether_it_begins(scope, line, slot);
+            return true;
+        }
+        if matches!(entry.step, Step::Sheet) {
+            let sheet = entry.take_sheet();
+            drop(state);
+            if let Some((element, css)) = sheet {
+                let element = v8::Local::new(scope, element);
+                use_stylesheet(scope, element, &css);
+            }
             return true;
         }
         state.scripts.remove(index)
     };
-    let Some(entry) = entry else {
-        return false;
+    let rest = entry.and_then(|entry| run(scope, entry, runner));
+    let Some(rest) = rest else {
+        return true;
     };
-    let element = entry.element.map(|element| v8::Local::new(scope, element));
-    match (entry.step, entry.outcome, element) {
-        (Step::End(next), ..) => next(scope),
-        (Step::Inline, Some(Ok(code)), Some(element)) => {
-            eval_classic_script(scope, element, &code, "inline", Writes::IntoPage);
-        }
-        (Step::External(writes), Some(Ok(code)), Some(element)) => {
-            let generation = current_generation(scope);
-            eval_classic_script(scope, element, &code, &entry.address, writes);
-            runner.let_promises_go_on(scope);
-            if current_generation(scope) == generation {
-                fire_script_event(scope, element, "load");
-            }
-        }
-        (Step::Running { is_external: true }, Some(Ok(_)), Some(element)) => {
-            fire_script_event(scope, element, "load");
-        }
-        (Step::Sheet, Some(Ok(css)), Some(element)) => {
-            use_stylesheet(scope, element, &css);
-            fire_script_event(scope, element, "load");
-        }
-        (Step::Inline | Step::Running { is_external: false }, ..) => {}
-        (_, _, Some(element)) => fire_script_event(scope, element, "error"),
-        _ => {}
+    // The watchdog ends every script now.
+    if runner == Runner::Task {
+        // But not for the sake of one that has called this one: there is none.
+        scope.cancel_terminate_execution();
     }
-    document::has_come(scope, entry.wait);
-    true
+    state.borrow_mut().scripts.push_front(rest);
+    schedule(scope, line);
+    false
 }
 
-/// The index of what can run next in `line`.
-fn next_of(state: &SpaLoaderState, line: Line) -> Option<usize> {
-    let mut sheets_are_missing = false;
-    for (index, entry) in state.scripts.iter().enumerate() {
-        if entry.line != line {
-            continue;
+/// Do what `entry` is there for, and tell of it. Returns what is left of it if the
+/// watchdog has ended that.
+fn run(scope: &mut v8::PinScope, mut entry: Entry, runner: Runner) -> Option<Entry> {
+    let element = entry.element.as_ref();
+    let element = element.map(|element| v8::Local::new(scope, element));
+    match (&entry.step, &entry.outcome, element) {
+        (Step::End(next), ..) => next(scope),
+        (Step::Inline(writes), Some(Ok(code)), Some(element)) => {
+            eval_classic_script(scope, element, code, &entry.address, Some(*writes));
+            entry.element = None;
         }
-        let is_ready = entry.outcome.is_some();
-        match entry.step {
-            // They count in the order of the document.
-            Step::Sheet if is_ready && !sheets_are_missing => return Some(index),
-            Step::Sheet => sheets_are_missing = true,
-            Step::End(_) => return is_ready.then_some(index),
-            _ => return (is_ready && !sheets_are_missing).then_some(index),
+        (Step::External(writes), Some(Ok(code)), Some(element)) => {
+            eval_classic_script(scope, element, code, &entry.address, Some(*writes));
         }
+        _ => {}
+    }
+    entry.step = Step::Begun;
+    if v8_deadline::must_stop() {
+        return Some(entry);
+    }
+    if let Some(element) = entry.element.take() {
+        if runner == Runner::Task {
+            scope.perform_microtask_checkpoint();
+        }
+        let is_there = matches!(entry.outcome, Some(Ok(_)));
+        let element = v8::Local::new(scope, element);
+        fire_script_event(scope, element, if is_there { "load" } else { "error" });
+        if v8_deadline::must_stop() {
+            return Some(entry);
+        }
+    }
+    if let Some(wait) = entry.wait {
+        progress::has_come(scope, wait);
     }
     None
 }
 
-/// Forget what the document still waits for, as another one comes.
+/// The index of what comes next in `line`, if that is ready. Only a task runs
+/// `async` scripts.
+fn next_of(state: &SpaLoaderState, line: Line, runner: Runner) -> Option<usize> {
+    let mut sheets_are_missing = false;
+    let mut first_async = None;
+    for (index, entry) in state.scripts.iter().enumerate() {
+        if entry.line != line {
+            continue;
+        }
+        let is_ready = entry.is_ready();
+        match entry.step {
+            _ if entry.is_async => {
+                let is_next = is_ready && first_async.is_none() && runner == Runner::Task;
+                first_async = is_next.then_some(index).or(first_async);
+            }
+            // They count in the order of the document.
+            Step::Sheet if is_ready && !sheets_are_missing => return Some(index),
+            Step::Sheet => sheets_are_missing = true,
+            Step::End(_) | Step::Begun if is_ready => return Some(index),
+            _ if is_ready && !sheets_are_missing => return Some(index),
+            // It is about to run.
+            Step::Called | Step::Begun => return None,
+            _ => break,
+        }
+    }
+    first_async
+}
+
+/// Forget what the document still waits for, as another one comes. The `async`
+/// scripts that the parser has got to run nevertheless.
 pub(super) fn forget_document(scope: &mut v8::PinScope) {
     let Some(state) = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope) else {
         return;
     };
     let mut forgotten = Vec::new();
-    state.borrow_mut().scripts.retain(|entry| {
-        if entry.line == Line::Document {
-            forgotten.push(entry.wait);
+    let mut is_reached = true;
+    state.borrow_mut().scripts.retain_mut(|entry| {
+        if entry.line != Line::Document {
+            return true;
         }
-        entry.line != Line::Document
+        is_reached &= entry.is_async || matches!(entry.step, Step::Sheet);
+        let stays = is_reached && entry.is_async;
+        if !stays {
+            forgotten.extend(entry.wait.take());
+        }
+        stays
     });
     for wait in forgotten {
-        document::has_come(scope, wait);
+        progress::has_come(scope, wait);
     }
 }

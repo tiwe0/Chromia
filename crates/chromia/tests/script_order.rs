@@ -12,11 +12,11 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use chromia::Page;
-use chromia::cdp::{CdpTabCmd, CdpTabResponse, EvaluateParams};
+use chromia::cdp::{CdpEventOut, CdpTabCmd, CdpTabResponse, EvaluateParams};
 use chromia::stealth::presets::chrome_160_macos;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 #[derive(Deserialize)]
 struct Site {
@@ -30,6 +30,17 @@ struct File {
     #[serde(default)]
     after: u64,
     body: String,
+}
+
+/// What Chrome does with a `<link>` of a document that a client has written.
+#[derive(Deserialize)]
+struct Link {
+    /// What is in `log` right after `document.close()`.
+    at_once: String,
+    /// What is in it when everything is loaded.
+    later: String,
+    /// Whether the text has the color of the sheet then.
+    counts: bool,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +126,51 @@ async fn check(page: &mut Page, name: &str, expected: &str, known: bool) -> Opti
     }
 }
 
+/// An empty page with a client of the debugging protocol. Without one
+/// `document.open()` does not begin a new document yet.
+async fn open_with_client(address: &str) -> (Page, UnboundedReceiver<CdpEventOut>) {
+    let page = Page::navigate(address, chrome_160_macos(), 1).await;
+    let mut page = page.expect("the page loads");
+    page.init_cdp_default_context(1);
+    let (client, events) = unbounded_channel();
+    page.set_cdp_event_sink(Some(client));
+    (page, events)
+}
+
+/// The sheets of `chrome/sheet_links.json`, by the attributes of their links: which
+/// are loaded, which count, and for which the scripts behind them wait.
+#[tokio::test]
+async fn links_to_sheets() {
+    let links: BTreeMap<String, Link> =
+        serde_json::from_str(include_str!("chrome/sheet_links.json")).expect("JSON");
+    let address = serve();
+    let mut wrong = Vec::new();
+    for (link, chrome) in links {
+        let (mut page, _events) = open_with_client(&address).await;
+        let document = json!(format!(
+            "<script>
+                document.addEventListener('DOMContentLoaded', () => log.push('parsed'));
+                document.addEventListener('load', () => log.push('sheet'), true);
+                addEventListener('load', () => log.push('loaded'));
+            </script>
+            <link {link} href=/s2.css><script>log.push('inline')</script><p>x</p>"
+        ));
+        let write = format!(
+            "document.open(); document.write({document}); document.close(); log.join(', ')"
+        );
+        let at_once = ask(&mut page, write).await;
+        let later = log_of(&mut page, &chrome.later, 5_000).await;
+        let counts = "getComputedStyle(document.querySelector('p')).color === 'rgb(4, 5, 6)'";
+        let counts = ask(&mut page, counts.into()).await;
+        let expected = json!([chrome.at_once, chrome.later, chrome.counts]);
+        let answer = json!([at_once, later, counts]);
+        if answer != expected {
+            wrong.push(format!("{link}\n  Chrome  {expected}\n  Chromia {answer}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[tokio::test]
 async fn in_documents_that_a_client_writes() {
     // Of what the parser of the page has read already, nothing gets into the body
@@ -123,12 +179,7 @@ async fn in_documents_that_a_client_writes() {
     let address = serve();
     let mut wrong = Vec::new();
     for (name, case) in site().cases {
-        let page = Page::navigate(&address, chrome_160_macos(), 1).await;
-        let mut page = page.expect("the page loads");
-        page.init_cdp_default_context(1);
-        // Without a client `document.open()` does not begin a new document yet.
-        let (client, _events) = unbounded_channel();
-        page.set_cdp_event_sink(Some(client));
+        let (mut page, _events) = open_with_client(&address).await;
         for document in &case.documents {
             let document = json!(document);
             let write = format!(
@@ -148,17 +199,22 @@ async fn in_documents_that_a_client_writes() {
 
 #[tokio::test]
 async fn in_pages() {
-    const DIFFERENT: [&str; 9] = [
+    const DIFFERENT: [&str; 13] = [
         // Deferred scripts, modules and `async` scripts run before the inline
         // scripts behind them.
         "async_and_defer",
+        "async_behind_script",
         "async_module",
-        "late_writers_in_the_head",
+        "async_modules",
         "module_events",
+        "modules_that_cannot_run",
         "order_of_modules",
         "sheet_before_deferred",
+        // Without a client `document.open()` does not begin a new document yet.
+        "opened_by_async",
         // The `load` event does not wait for scripts that scripts have added.
         "added_in_order",
+        "late_writers_in_the_head",
         // As in documents that are written.
         "inline_writers_in_the_head",
         "writers_in_the_head",

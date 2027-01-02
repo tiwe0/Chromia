@@ -3,12 +3,12 @@
 //!
 //! [`load`] is where an element comes in. [`async_loaders`] fetches what it names,
 //! [`modules`] runs modules, and [`ordered_queue`] holds the order in which all of
-//! them count. [`written_document`] tells how far a document is.
+//! them count. [`progress`] tells how far the document is.
 
 mod async_loaders;
 mod modules;
 mod ordered_queue;
-pub(crate) mod written_document;
+pub(crate) mod progress;
 
 use super::arena_ops::{is_in_active_document, with_dom, with_dom_mut};
 use super::html_elements;
@@ -23,13 +23,12 @@ use crate::js_runtime::webidl::store::WebIdlStore;
 use crate::js_runtime::{internal_state, script_cache};
 use crate::net::csp::InlineScript;
 use deno_core::{JsRuntime, V8TaskSpawner, v8};
-use ordered_queue::{Line, Step};
+use ordered_queue::{Line, Order, Step};
 use std::collections::{HashSet, VecDeque};
 
 const PRIV_CURRENT_SCRIPT: &str = "__bo_current_script__";
 
 const OP_NET_FETCH_SYNC: &str = "__bo_op_net_fetch_sync__";
-pub(super) const OP_FETCH_RESOURCE_ASYNC: &str = "__bo_op_fetch_resource_async__";
 
 const MAX_SYNC_EVAL_DEPTH: u32 = 4;
 const MAX_LOAD_DEPTH: u32 = 64;
@@ -55,9 +54,10 @@ pub(super) struct SpaLoaderState {
     /// tells when that is there.
     document: u64,
     missing: usize,
-    loading: Option<written_document::Loading>,
-    /// How many scripts run whose writing goes nowhere.
-    silent_scripts: u32,
+    loading: Option<progress::Loading>,
+    writes: Writes,
+    /// Whether a script has opened the document, see [`set_open`].
+    is_open: bool,
 }
 
 pub(super) fn current_generation(scope: &v8::PinScope) -> u64 {
@@ -114,10 +114,14 @@ pub(crate) fn sync_fetch_text(scope: &mut v8::PinScope, url: &str, referer: &str
 }
 
 /// Where a running script writes with `document.write()`.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Writes {
-    /// Behind itself, as the parser waits for it.
-    IntoPage,
+    /// Behind the script with this number, for which the parser waits. That may
+    /// have put the one that runs into the page.
+    Behind(u32),
+    /// At the end of the page, as the parser has read it: a timer or a listener.
+    #[default]
+    AtTheEnd,
     /// Nowhere, as the parser has not waited for it: an external script with
     /// `async` or `defer` or one that a script has added, or a module.
     Nowhere,
@@ -127,15 +131,30 @@ pub(crate) enum Writes {
 /// more.
 pub(crate) fn set_writes(scope: &mut v8::PinScope, writes: Writes) {
     if let Some(state) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default) {
-        state.borrow_mut().silent_scripts = u32::from(writes == Writes::Nowhere);
+        state.borrow_mut().writes = writes;
     }
 }
 
 /// Where `document.write()` goes now.
 pub(crate) fn writes(scope: &v8::PinScope) -> Writes {
-    match WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope) {
-        Some(state) if state.borrow().silent_scripts > 0 => Writes::Nowhere,
-        _ => Writes::IntoPage,
+    let state = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope);
+    state.map_or_else(Writes::default, |state| {
+        let state = state.borrow();
+        match state.writes {
+            Writes::Nowhere if state.is_open => Writes::AtTheEnd,
+            writes => writes,
+        }
+    })
+}
+
+/// A script has called `document.open()`. Until `document.close()` nothing is lost
+/// that scripts write. For a script that the parser waits for, both do nothing.
+pub(crate) fn set_open(scope: &mut v8::PinScope, is_open: bool) {
+    if let Some(state) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default) {
+        let mut state = state.borrow_mut();
+        if !matches!(state.writes, Writes::Behind(_)) {
+            state.is_open = is_open;
+        }
     }
 }
 
@@ -144,11 +163,12 @@ pub(crate) fn enter_script_of_markup(scope: &mut v8::PinScope, id: Option<u32>) 
     let element = id.and_then(|id| wrap_node(scope, id));
     let element = element.map_or_else(|| v8::null(scope).into(), Into::into);
     set_current_script(scope, element);
-    let is_late = id.and_then(|id| with_dom(scope, |dom| is_late(dom, NodeId::from_raw(id))));
-    let writes = match is_late {
-        Some(true) => Writes::Nowhere,
-        _ => Writes::IntoPage,
-    };
+    let writes = id.map_or_else(Writes::default, |id| {
+        match with_dom(scope, |dom| is_late(dom, NodeId::from_raw(id))) {
+            Some(true) => Writes::Nowhere,
+            _ => Writes::Behind(id),
+        }
+    });
     set_writes(scope, writes);
 }
 
@@ -161,18 +181,20 @@ fn is_late(dom: &Dom, id: NodeId) -> bool {
     })
 }
 
+/// Run `code` as the script `script_el`. Without `writes` it writes where the one
+/// that runs now does.
 fn eval_classic_script(
     scope: &mut v8::PinScope,
     script_el: v8::Local<v8::Object>,
     code: &str,
     label: &str,
-    writes: Writes,
+    writes: Option<Writes>,
 ) {
     let Some(state) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default) else {
         return;
     };
-    let is_silent = u32::from(writes == Writes::Nowhere);
-    state.borrow_mut().silent_scripts += is_silent;
+    let writes_before = state.borrow().writes;
+    state.borrow_mut().writes = writes.unwrap_or(writes_before);
     let prev = get_current_script(scope).unwrap_or_else(|| v8::null(scope).into());
     let id = try_node_id(scope, script_el.into()).map(NodeId::from_raw);
     let in_shadow_tree = id.and_then(|id| with_dom(scope, |dom| dom.in_shadow_tree(id)));
@@ -212,8 +234,7 @@ fn eval_classic_script(
         }
     }
     set_current_script(scope, prev);
-    let mut state = state.borrow_mut();
-    state.silent_scripts = state.silent_scripts.saturating_sub(is_silent);
+    state.borrow_mut().writes = writes_before;
 }
 
 // ---------------------------------------------------------------------------
@@ -266,6 +287,19 @@ pub(crate) fn script_changed(scope: &mut v8::PinScope, id: u32) {
         element.is_some_and(|el| el.is_script() && !el.script_started)
     });
     if is_waiting == Some(true) {
+        load(scope, id, Turn::Loaded);
+    }
+}
+
+/// The attribute `name` of the element `id` was `old` before. Load the style sheet
+/// of a `<link>` that had none to load then.
+pub(crate) fn link_changed(scope: &mut v8::PinScope, id: u32, name: &str, old: Option<&str>) {
+    let has_become_sheet = with_dom(scope, |dom| {
+        let element = dom.get(NodeId::from_raw(id)).and_then(|n| n.as_element());
+        element.is_some_and(|el| el.name.is_html() && el.name.local == "link")
+            && async_loaders::has_become_sheet(dom, id, name, old)
+    });
+    if has_become_sheet == Some(true) {
         load(scope, id, Turn::Loaded);
     }
 }
@@ -324,10 +358,11 @@ fn run_script(
 ) {
     let is_async = html_elements::is_script_async(scope, id);
     let line = match turn {
-        _ if is_async => None,
         Turn::InOrder => Some(Line::Document),
+        _ if is_async => None,
         _ => Some(Line::Added),
     };
+    let order = Order { line, is_async };
     let address = match script.source.as_deref() {
         None => None,
         Some(source) => {
@@ -346,43 +381,49 @@ fn run_script(
             is_of_markup: turn != Turn::Loaded,
         };
         if address.is_some() || fetch_ext::is_inline_script_allowed(inline) {
-            modules::load(scope, element, address, script.code, line);
+            modules::load(scope, element, address, script.code, order);
         } else {
             tasks_of(scope).spawn(async_loaders::tell_of_violations);
         }
         return;
     }
     let Some(address) = address else {
-        run_inline_script(scope, element, script.code, turn);
+        run_inline_script(scope, element, id, script.code, turn);
         return;
     };
     if RECURSIVE_TRACKERS.iter().any(|p| address.contains(p)) {
         async_loaders::schedule_script_event(scope, element, "load");
     } else if turn == Turn::Now && !is_async {
-        run_sync_script(scope, element, &address, &script.nonce);
+        run_sync_script(scope, element, id, address, script.nonce);
     } else {
         let writes = match turn {
-            Turn::InOrder if !script.is_late => Writes::IntoPage,
+            Turn::InOrder if !script.is_late => Writes::Behind(id),
             _ => Writes::Nowhere,
         };
-        let nonce = &script.nonce;
-        async_loaders::load_classic_script(scope, element, &address, line, writes, nonce);
+        async_loaders::load_classic_script(scope, element, address, order, writes, script.nonce);
     }
 }
 
 fn run_inline_script(
     scope: &mut v8::PinScope,
     element: v8::Local<v8::Object>,
+    id: u32,
     code: String,
     turn: Turn,
 ) {
     if turn != Turn::InOrder {
-        eval_classic_script(scope, element, &code, "inline", Writes::IntoPage);
+        // The parser waits for what has been written, and not for what a script
+        // puts into the page in another way.
+        let writes = (turn == Turn::Now).then_some(Writes::Behind(id));
+        eval_classic_script(scope, element, &code, "inline", writes);
         return;
     }
-    let line = Some(Line::Document);
-    let place = ordered_queue::enqueue(scope, line, Step::Inline, Some(element), "inline");
-    if let Some(place) = place {
+    let order = Order {
+        line: Some(Line::Document),
+        is_async: false,
+    };
+    let step = Step::Inline(Writes::Behind(id));
+    if let Some(place) = ordered_queue::enqueue(scope, order, step, Some(element), "inline") {
         ordered_queue::run_now(scope, place, code);
     }
 }
@@ -391,13 +432,14 @@ fn run_inline_script(
 fn run_sync_script(
     scope: &mut v8::PinScope,
     element: v8::Local<v8::Object>,
-    url: &str,
-    nonce: &str,
+    id: u32,
+    url: String,
+    nonce: String,
 ) {
     let Some(state_rc) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default) else {
         return;
     };
-    let base_url = url.split('?').next().unwrap_or(url).to_string();
+    let base_url = url.split('?').next().unwrap_or(&url).to_string();
     let (in_flight, over_depth) = {
         let st = state_rc.borrow();
         (
@@ -410,8 +452,11 @@ fn run_sync_script(
         return;
     }
     if over_depth {
-        let writes = Writes::Nowhere;
-        async_loaders::load_classic_script(scope, element, url, None, writes, nonce);
+        let order = Order {
+            line: None,
+            is_async: true,
+        };
+        async_loaders::load_classic_script(scope, element, url, order, Writes::Nowhere, nonce);
         return;
     }
     {
@@ -420,9 +465,9 @@ fn run_sync_script(
         st.sync_eval_depth += 1;
     }
     let referer = current_href(scope);
-    let code = sync_fetch_text(scope, url, &referer);
+    let code = sync_fetch_text(scope, &url, &referer);
     if !code.is_empty() {
-        eval_classic_script(scope, element, &code, url, Writes::IntoPage);
+        eval_classic_script(scope, element, &code, &url, Some(Writes::Behind(id)));
         async_loaders::fire_script_event(scope, element, "load");
     } else {
         async_loaders::fire_script_event(scope, element, "error");
@@ -437,7 +482,6 @@ fn run_sync_script(
 pub(crate) fn install(scope: &mut v8::PinScope) {
     let _ = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default);
     WebIdlStore::capture_deno_op(scope, OP_NET_FETCH_SYNC, "op_net_fetch_sync");
-    WebIdlStore::capture_deno_op(scope, OP_FETCH_RESOURCE_ASYNC, "op_fetch_resource_async");
 }
 
 /// Reset transient SPA loader state on warm page reuse (`Page::reset_for_reuse`).
@@ -453,7 +497,8 @@ pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
         st.document += 1;
         st.missing = 0;
         st.loading = None;
-        st.silent_scripts = 0;
+        st.writes = Writes::default();
+        st.is_open = false;
     }
     fetch_ext::reset_sync_fetch_count();
     let global = scope.get_current_context().global(scope);

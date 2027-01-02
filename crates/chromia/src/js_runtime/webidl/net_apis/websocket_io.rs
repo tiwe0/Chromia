@@ -9,7 +9,7 @@ use super::shared::{
     get_net_op,
 };
 use super::websocket::{WS_CLOSED, WS_CONNECTING, WS_OPEN, WebSocketState};
-use crate::js_runtime::deliveries::deliver;
+use crate::js_runtime::deliveries::{PATIENCE, deliver};
 use crate::js_runtime::extensions::websocket_ext::{self, GOING_AWAY, Placed, WsIncoming};
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::v8_str;
@@ -51,6 +51,7 @@ pub(super) fn connect(scope: &mut v8::PinScope, ws_obj: v8::Local<v8::Object>, w
     let ws_obj = v8::Global::new(scope, ws_obj);
     deliver(
         scope,
+        PATIENCE,
         async move |page| {
             let Some(mut connection) = websocket_ext::connect(hooks, url).await else {
                 page.give(News::Failed).await;

@@ -1,0 +1,112 @@
+{
+  "rel=stylesheet": {
+    "at_once": "",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": true
+  },
+  "rel='alternate stylesheet'": {
+    "at_once": "inline, parsed",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": false
+  },
+  "rel='alternate stylesheet' title=''": {
+    "at_once": "inline, parsed",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": false
+  },
+  "rel='alternate stylesheet' title=dark": {
+    "at_once": "inline, parsed",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": false
+  },
+  "rel='ALTERNATE StyleSheet' title=dark": {
+    "at_once": "inline, parsed",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": false
+  },
+  "rel=stylesheet title=light": {
+    "at_once": "",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": true
+  },
+  "rel=stylesheet type=text/css": {
+    "at_once": "",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": true
+  },
+  "rel=stylesheet type=TEXT/CSS": {
+    "at_once": "",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": true
+  },
+  "rel=stylesheet type=' text/css '": {
+    "at_once": "",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": true
+  },
+  "rel=stylesheet type='text/css; charset=utf-8'": {
+    "at_once": "",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": true
+  },
+  "rel=stylesheet type=''": {
+    "at_once": "",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": true
+  },
+  "rel=stylesheet type=' '": {
+    "at_once": "",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": true
+  },
+  "rel=stylesheet type=text/less": {
+    "at_once": "inline, parsed, loaded",
+    "later": "inline, parsed, loaded",
+    "counts": false
+  },
+  "rel=stylesheet type=text/x-css": {
+    "at_once": "inline, parsed, loaded",
+    "later": "inline, parsed, loaded",
+    "counts": false
+  },
+  "rel=stylesheet type='text/*'": {
+    "at_once": "inline, parsed, loaded",
+    "later": "inline, parsed, loaded",
+    "counts": false
+  },
+  "rel=stylesheet type=css": {
+    "at_once": "inline, parsed, loaded",
+    "later": "inline, parsed, loaded",
+    "counts": false
+  },
+  "rel=stylesheet media=print": {
+    "at_once": "inline, parsed",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": false
+  },
+  "rel=stylesheet media='('": {
+    "at_once": "inline, parsed",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": false
+  },
+  "rel=stylesheet media=' all '": {
+    "at_once": "",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": true
+  },
+  "rel=stylesheet disabled": {
+    "at_once": "inline, parsed, loaded",
+    "later": "inline, parsed, loaded",
+    "counts": false
+  },
+  "rel='alternate stylesheet' title=x disabled": {
+    "at_once": "inline, parsed, loaded",
+    "later": "inline, parsed, loaded",
+    "counts": false
+  },
+  "rel='icon stylesheet'": {
+    "at_once": "",
+    "later": "inline, parsed, sheet, loaded",
+    "counts": true
+  }
+}

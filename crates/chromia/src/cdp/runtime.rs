@@ -27,7 +27,7 @@ use crate::cdp::types::{
 };
 use crate::host::HostError;
 use crate::js_runtime::webidl::builder::v8_str;
-use crate::js_runtime::webidl::dom::spa_loader::written_document;
+use crate::js_runtime::webidl::dom::spa_loader::progress;
 use crate::page::Page;
 use crate::page_eval::DEFAULT_EVAL_TIMEOUT;
 use crate::page_persistence::V8DeadlineWatcher;
@@ -63,11 +63,11 @@ pub(crate) fn crash_of(page: &mut Page) -> Option<HostError> {
     Some(HostError::Engine(format!("Target crashed: {reason}")))
 }
 
-/// Whether the page shows a document written by a script that is not loaded yet.
+/// Whether the page shows a document that is not loaded yet.
 pub(crate) fn is_loading(page: &mut Page) -> bool {
     page.event_loop
         .runtime_mut()
-        .with_scope(|scope| written_document::is_loading(scope))
+        .with_scope(|scope| progress::is_loading(scope))
 }
 
 type V8EvalErr<'s> = (

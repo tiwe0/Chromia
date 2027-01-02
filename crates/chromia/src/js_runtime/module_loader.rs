@@ -52,11 +52,11 @@ fn not_resolved(specifier: &str, kind: &ResolutionKind) -> ModuleLoaderError {
     })
 }
 
-/// The error of an import that no module came for.
+/// How the error of an import begins that no module came for.
+pub(crate) const NOT_LOADED: &str = "Failed to fetch dynamically imported module: ";
+
 fn not_loaded(address: &ModuleSpecifier) -> ModuleLoaderError {
-    ModuleLoaderError::type_error(format!(
-        "Failed to fetch dynamically imported module: {address}"
-    ))
+    ModuleLoaderError::type_error(format!("{NOT_LOADED}{address}"))
 }
 
 /// Let `request` go on while nobody asks for its outcome, as the event loop of a
@@ -328,9 +328,15 @@ impl ModuleLoader for BrowserModuleLoader {
             not_loaded(&address)
         };
         if let Some(code) = self.document.take_code(module_specifier.as_str()) {
-            let code = ModuleSourceCode::String(code.into());
-            let module = ModuleSource::new(ModuleType::JavaScript, code, module_specifier, None);
-            return ModuleLoadResponse::Sync(Ok(module));
+            let text = ModuleSourceCode::String(code.text.into());
+            let module = ModuleSource::new(ModuleType::JavaScript, text, module_specifier, None);
+            return match code.turn {
+                None => ModuleLoadResponse::Sync(Ok(module)),
+                Some(turn) => ModuleLoadResponse::Async(Box::pin(async move {
+                    let never = |_| failed(ModuleLoaderError::generic("its turn never came"));
+                    turn.await.map(|()| module).map_err(never)
+                })),
+            };
         }
         let wants_json = matches!(options.requested_module_type, RequestedModuleType::Json);
         match self.request(module_specifier, maybe_referrer, wants_json) {

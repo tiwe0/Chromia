@@ -9,16 +9,16 @@ use crate::html_parser::{Allowed, NewScripts, parse_html_into};
 use crate::js_runtime::webidl::dom::arena_ops::{child_node_ids, with_dom_mut, with_dom_state_mut};
 use crate::js_runtime::webidl::dom::document::iframe_doc::alloc_detached_document_node;
 use crate::js_runtime::webidl::dom::node_mutations::{Place, Way, exchange};
-use crate::js_runtime::webidl::dom::spa_loader::written_document;
+use crate::js_runtime::webidl::dom::spa_loader::progress;
 
 /// Take everything out of the page.
 pub(crate) fn empty_page(scope: &mut v8::PinScope) {
-    written_document::forget(scope);
+    progress::forget(scope);
     put_into_page(scope, &[]);
 }
 
 /// Show `html`, what has been written of a document so far. No script, frame,
-/// style sheet or custom element in it starts before [`written_document::start`].
+/// style sheet or custom element in it starts before [`progress::start`].
 pub(crate) fn show_draft(scope: &mut v8::PinScope, html: &str) {
     let allowed = Allowed {
         scripting: true,

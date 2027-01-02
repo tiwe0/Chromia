@@ -62,7 +62,7 @@ impl BrowserJsRuntime {
     async fn run_module(&mut self, module: ModuleId) -> Result<(), AnyError> {
         self.with_scope(|scope| set_writes(scope, Writes::Nowhere));
         let end = self.inner.mod_evaluate(module);
-        self.with_scope(|scope| set_writes(scope, Writes::IntoPage));
+        self.with_scope(|scope| set_writes(scope, Writes::AtTheEnd));
         // What the module throws comes out of the event loop.
         self.run_what_is_due().await?;
         match end.now_or_never() {

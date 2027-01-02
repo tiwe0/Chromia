@@ -1,5 +1,5 @@
 //! Integration tests for parallel & ordered async dynamic `<script>` and
-//! `<link rel="stylesheet">` loading via shared-pool `op_fetch_resource_async`:
+//! `<link rel="stylesheet">` loading via the shared pool:
 //! 1. 55+ concurrent webpack-style chunks (`createElement('script')`, default
 //!    `async === true`) exceeding legacy `MAX_SYNC_FETCH_PER_PAGE = 30`.
 //! 2. Ordered dynamic scripts (`s.async = false`): parallel fetch + strict

@@ -124,7 +124,7 @@ pub struct JsBlobResponse {
 }
 
 /// Look up raw bytes and MIME content-type for a registered `blob:` URL from
-/// native Rust code (used by `op_blob_fetch_bytes` and `op_fetch_resource_async`).
+/// native Rust code (used by `op_blob_fetch_bytes` and `fetch_ext::Resource`).
 pub fn get_blob_bytes(url: &str) -> Option<(Vec<u8>, String)> {
     blob_registry()
         .blobs

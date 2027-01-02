@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use deno_core::error::ModuleLoaderError;
+use tokio::sync::oneshot;
 
 use super::import_map::{ParsedImportMap, parse_and_merge_import_map};
 use crate::dom::{Dom, NodeId};
@@ -33,10 +34,17 @@ struct Document {
     /// starts again, as V8 knows a module by its address for ever.
     count: u64,
     /// The code of those that have not been loaded yet, by their address.
-    code: HashMap<String, String>,
+    code: HashMap<String, Code>,
     /// What to do when one of them asks for an address, see
     /// [`ModuleDocument::starter`].
     signals: HashMap<String, Box<dyn FnOnce()>>,
+}
+
+/// The code of a module that has no address on the web.
+pub(super) struct Code {
+    pub(super) text: String,
+    /// It can be loaded only when this has come, if it is there.
+    pub(super) turn: Option<oneshot::Receiver<()>>,
 }
 
 impl Document {
@@ -59,14 +67,18 @@ impl Document {
     fn add(&mut self, kind: &str, code: String) -> String {
         self.count += 1;
         let address = format!("{}{kind}{}", self.address(), self.count);
+        let code = Code {
+            text: code,
+            turn: None,
+        };
         self.code.insert(address.clone(), code);
         address
     }
 
     /// The address of a module that calls `tell` when it runs.
-    fn add_signal(&mut self, tell: Box<dyn FnOnce()>) -> String {
+    fn add_signal(&mut self, tell: impl FnOnce() + 'static) -> String {
         let signal = self.add(START, "import.meta.resolve('')".into());
-        self.signals.insert(signal.clone(), tell);
+        self.signals.insert(signal.clone(), Box::new(tell));
         signal
     }
 
@@ -151,26 +163,31 @@ impl ModuleDocument {
         self.0.borrow_mut().add(INLINE, code)
     }
 
-    /// The address of a module that runs the one at `address`. It calls `begins`
-    /// right before, and `has_begun` when that has run as far as it comes by
-    /// itself, while the promise of an `import()` waits for everything that it
-    /// awaits. If the module throws until then, `has_begun` is not called.
+    /// The address of a module that runs the one at `address` once it `has_turn`.
+    /// It calls `begins` right before, and `waits` when that has run as far as it
+    /// comes by itself, while the promise of an `import()` waits for everything
+    /// that it awaits. If the module throws until then, `waits` is not called.
     ///
-    /// Modules that are imported side by side are run one after the other, and the
-    /// last does not wait for what the one before awaits. All that a module can
-    /// say to the engine without a word to the page is `import.meta.resolve()`.
+    /// Modules that are imported side by side are loaded at once, and run one after
+    /// the other when all of them are there. The last does not wait for what the
+    /// one before awaits. All that a module can say to the engine without a word to
+    /// the page is `import.meta.resolve()`.
     pub(crate) fn starter(
         &self,
         address: &str,
+        has_turn: oneshot::Receiver<()>,
         begins: impl FnOnce() + 'static,
-        has_begun: impl FnOnce() + 'static,
+        waits: impl FnOnce() + 'static,
     ) -> String {
         let mut document = self.0.borrow_mut();
-        let begins = document.add_signal(Box::new(begins));
-        let has_begun = document.add_signal(Box::new(has_begun));
-        let imports = [&begins, address, &has_begun].map(serde_json::Value::from);
-        let [begins, address, has_begun] = imports;
-        let code = format!("import {begins}; import {address}; import {has_begun};");
+        let begins = document.add_signal(begins);
+        if let Some(code) = document.code.get_mut(&begins) {
+            code.turn = Some(has_turn);
+        }
+        let waits = document.add_signal(waits);
+        let imports = [&begins, address, &waits].map(serde_json::Value::from);
+        let [begins, address, waits] = imports;
+        let code = format!("import {begins}; import {address}; import {waits};");
         document.add(START, code)
     }
 
@@ -195,7 +212,7 @@ impl ModuleDocument {
     }
 
     /// The code of the module at `address` if [`Self::add`] has been given it.
-    pub(super) fn take_code(&self, address: &str) -> Option<String> {
+    pub(super) fn take_code(&self, address: &str) -> Option<Code> {
         self.0.borrow_mut().code.remove(address)
     }
 }
@@ -217,8 +234,8 @@ mod tests {
         let second = document.add("go()".into());
         assert_ne!(first, second);
         assert!(document.has_given(&first) && document.has_given(&second));
-        assert_eq!(document.take_code(&first).as_deref(), Some("go()"));
-        assert_eq!(document.take_code(&first), None);
+        assert_eq!(document.take_code(&first).unwrap().text, "go()");
+        assert!(document.take_code(&first).is_none());
         assert!(!document.has_given("about:blank#module-3"));
         assert!(!document.has_given("file:///etc/passwd#module-1"));
 
@@ -232,20 +249,25 @@ mod tests {
     fn a_signal_is_given_once() {
         let document = ModuleDocument::default();
         let calls = Rc::new(Cell::new((0, 0)));
-        let (begins, has_begun) = (Rc::clone(&calls), Rc::clone(&calls));
+        let (begins, waits) = (Rc::clone(&calls), Rc::clone(&calls));
+        let (_turn, has_turn) = oneshot::channel();
         let starter = document.starter(
             r#"https://a.example/"x".js"#,
+            has_turn,
             move || begins.update(|(first, second)| (first + 1, second)),
-            move || has_begun.update(|(first, second)| (first, second + 1)),
+            move || waits.update(|(first, second)| (first, second + 1)),
         );
         let signals = ["about:blank#start-1", "about:blank#start-2"];
+        let has_turn = signals.map(|signal| document.take_code(signal).unwrap().turn.is_some());
+        assert_eq!(has_turn, [true, false]);
         let code = document.take_code(&starter).unwrap();
         let imports = [
             r#"import "about:blank#start-1";"#,
             r#"import "https://a.example/\"x\".js";"#,
             r#"import "about:blank#start-2";"#,
         ];
-        assert_eq!(code, imports.join(" "));
+        assert_eq!(code.text, imports.join(" "));
+        assert!(code.turn.is_none());
         assert!(document.is_starter(&starter) && !document.is_signal(&starter));
         assert!(signals.iter().all(|signal| document.has_given(signal)));
         assert!(document.is_signal(signals[0]) && !document.is_signal(signals[0]));

@@ -15,7 +15,7 @@ use super::shared::{
     MAX_FRAME_BYTES, fire_message_event, fire_simple_event, get_event_handler, set_event_handler,
     url_origin_string,
 };
-use crate::js_runtime::deliveries::deliver;
+use crate::js_runtime::deliveries::{PATIENCE, deliver};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, require_construct_call, throw_dom_exception, throw_type_error,
     to_rust_string, try_get_opt_bool, v8_str,
@@ -59,6 +59,7 @@ fn connect(
     let source = v8::Global::new(scope, source);
     deliver(
         scope,
+        PATIENCE,
         async move |page| {
             page.give(News::Opened).await;
             let events = tokio::select! {

@@ -18,8 +18,9 @@ Tokio 运行时
         │     ├── requestAnimationFrame（animation_frame.rs，高斯节奏抖动）
         │     └── requestIdleCallback / IdleDeadline（idle.rs）
         ├── 动态 SPA 脚本加载器（webidl/dom/spa_loader/）
-        │     ├── 并行异步 H2 拉取（`op_fetch_resource_async`）
-        │     └── 按 DOM 插入顺序执行的队列（`<script async=false>`）
+        │     ├── 脚本、模块与样式表并行加载
+        │     ├── 需按顺序执行的内容，各为独立任务（ordered_queue.rs）
+        │     └── 写出的文档进行到哪一步（progress.rs）
         ├── 跨标签事件排空（webidl::drain_cross_tab_events）
         └── 抢占守卫与水合等待（page_spa.rs）
               ├── V8DeadlineWatcher / V8ActionGuard（terminate_execution）
@@ -72,13 +73,15 @@ Worker、WebSocket 与事件流发来的消息各以独立任务送达页面，�
 
 ## 动态 SPA 脚本加载器（`webidl/dom/spa_loader/`）
 
-现代 SPA（Next.js、Webpack、Vite、TikTok、X）在水合阶段会动态插入大量 `<script src="...">`。Chromia 在不阻塞 V8 的前提下原生完成并行加载与规范执行：
+应用在运行时会向页面加入脚本、模块和样式表。加载器负责这些内容，也负责客户端用 `document.open()`、`write()`、`close()` 写出的文档中的脚本与样式表：
 
-1. **并行异步 H2 拉取**：JS 动态追加 `<script>` 时，`spa_loader` 经由共享的单飞 HTTP/2 连接池（与跨标签 `SubresourceCache`）并发发起 `op_fetch_resource_async`。
-2. **HTML 规范有序执行队列（`spa_loader/ordered_queue.rs`）**：
-   - `<script async>` 下载完成即刻执行。
-   - `<script async=false>`（WHATWG HTML §4.12.1.1）并行下载但严格按 DOM 插入顺序出队执行：`SpaLoaderState` 仅存纯 POD 的 `OrderedScriptEntry`，`HTMLScriptElement` 包装对象存于 `v8::Private` `v8::Map`（`PRIV_ORDERED_SCRIPT_ELS`），且在执行脚本或派发 `load` / `error` 事件前释放全部 `RefCell` 借用，防止重入冲突。
-3. **安全上限**：递归深度受限于 `MAX_SYNC_EVAL_DEPTH = 4` 与 `MAX_LOAD_DEPTH = 64`，防范自插入脚本死循环。
+- **全部同时加载**，经由页面自己的客户端以及同一会话各标签页共用的 `SubresourceCache`。模块连同它的所有依赖一起加载，不必等前面的模块执行完。
+- **需按顺序执行的内容排成一队**（`ordered_queue.rs`）：`async = false` 的脚本按加入的先后，写出的文档中的脚本与样式表按标记中的先后，各为独立任务。`async` 脚本到位即执行；在写出的文档中则排在它前面的脚本之后，因为浏览器的解析器那时才读到它。模块执行到第一个 `await` 即算完成。
+- **脚本只等待生效的样式表**，不等待用于打印的、备用的（alternate）或其他 `type` 的样式表。
+- **死循环的脚本只耽误其他脚本的时间，不会让它们失去机会**。守卫线程会结束它，排在后面的内容在事件循环的下一轮执行。
+- **内容安全策略对它们都有效**：地址受 `script-src-elem` 与 `style-src-elem` 约束；内联模块受 nonce、哈希、`'strict-dynamic'` 与 `'unsafe-inline'` 约束（`net/csp/inline.rs`）。
+
+正在执行的脚本用 `document.write()` 写入的脚本会立即执行，之后原脚本才继续。嵌套深度有上限（`MAX_SYNC_EVAL_DEPTH = 4`、`MAX_LOAD_DEPTH = 64`）。
 
 ---
 

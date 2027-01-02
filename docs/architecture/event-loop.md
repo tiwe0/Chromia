@@ -18,8 +18,9 @@ Tokio Runtime
         │     ├── requestAnimationFrame (animation_frame.rs, Gaussian cadence jitter)
         │     └── requestIdleCallback / IdleDeadline (idle.rs)
         ├── Dynamic SPA Script Loader (webidl/dom/spa_loader/)
-        │     ├── Parallel async H2 fetches (`op_fetch_resource_async`)
-        │     └── Insertion-ordered execution queue (`<script async=false>`)
+        │     ├── Scripts, modules and style sheets loaded side by side
+        │     ├── What runs in order, in tasks of its own (ordered_queue.rs)
+        │     └── How far a written document is (progress.rs)
         ├── Cross-Tab Event Drain (webidl::drain_cross_tab_events)
         └── Preemption & Hydration (page_spa.rs)
               ├── V8DeadlineWatcher / V8ActionGuard (terminate_execution)
@@ -72,13 +73,15 @@ What workers, WebSockets and event streams send reaches the page in tasks of its
 
 ## Dynamic SPA Script Loader (`webidl/dom/spa_loader/`)
 
-Modern SPAs (Next.js, Webpack, Vite, TikTok, X) dynamically append `<script src="...">` tags during hydration. Chromia handles this natively without blocking V8:
+Applications put scripts, modules and style sheets into the page while they run. The loader takes care of these, and of those in a document that a client writes with `document.open()`, `write()` and `close()`:
 
-1. **Parallel async H2 fetches**: When JS appends a dynamic `<script>` element, `spa_loader` dispatches `op_fetch_resource_async` concurrently over the shared single-flight HTTP/2 connection pool (and cross-tab `SubresourceCache`).
-2. **HTML-spec ordered execution (`spa_loader/ordered_queue.rs`)**:
-   - `<script async>` executes as soon as its fetch resolves.
-   - `<script async=false>` (WHATWG HTML §4.12.1.1) fetches in parallel but drains strictly in DOM insertion order via `OrderedScriptEntry` in `SpaLoaderState`, storing `HTMLScriptElement` references in a `v8::Private` `v8::Map` (`PRIV_ORDERED_SCRIPT_ELS`) and dropping all `RefCell` borrows before evaluating scripts or firing `load` / `error` events.
-3. **Safety caps**: Recursion depth is capped (`MAX_SYNC_EVAL_DEPTH = 4`, `MAX_LOAD_DEPTH = 64`) to protect against pathological self-inserting scripts.
+- **All of them are loaded at once**, through the client of the page and the `SubresourceCache` that its tabs share. A module is loaded with everything that it imports while the ones before it still run.
+- **What runs in order stands in a line** (`ordered_queue.rs`): the scripts with `async = false` as they were added, and the scripts and sheets of a written document as in its markup. Each runs in a task of its own. An `async` script runs as soon as it is there, in a written document after the scripts before it, as the parser of a browser gets to it only then. A module is done when it has run as far as its first `await`.
+- **Scripts only wait for sheets that count**, and not for one that is for print, is an alternate one or has another `type`.
+- **An endless script costs the others time, but not their turn.** The watchdog ends it, and what is behind it runs in the next turn of the event loop.
+- **Policies hold for all of them**: `script-src-elem` and `style-src-elem` for addresses; nonces, hashes, `'strict-dynamic'` and `'unsafe-inline'` for inline modules (`net/csp/inline.rs`).
+
+Scripts that come in through `document.write()` of a running script run before it goes on. How deep they may be nested is limited (`MAX_SYNC_EVAL_DEPTH = 4`, `MAX_LOAD_DEPTH = 64`).
 
 ---
 

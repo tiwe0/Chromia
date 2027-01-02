@@ -28,6 +28,7 @@ use extensions::nav_ext::NavSignal;
 use modules::outcome_of;
 use runtime::{BrowserRuntimeOptions, create_runtime_with_signals};
 use state::{ConsoleMessage, DomState};
+use webidl::dom::document::lifecycle::{self, Progress};
 
 /// A V8 JavaScript runtime with browser DOM bindings.
 pub struct BrowserJsRuntime {
@@ -647,36 +648,9 @@ impl BrowserJsRuntime {
     }
 }
 
-fn dispatch_trusted_lifecycle_event(
-    scope: &mut v8::PinScope,
-    target: v8::Local<v8::Object>,
-    ev_type: &str,
-    bubbles: bool,
-) {
-    if let Some(ev) = webidl::events::new_event(scope, ev_type, bubbles, false) {
-        let _ = webidl::events::mark_event_trusted(scope, ev.into());
-        let _ = webidl::events::dispatch_event_on(scope, target, ev);
-    }
-}
-
 fn fire_document_lifecycle_in_scope(scope: &mut v8::PinScope) {
-    let global = scope.get_current_context().global(scope);
-    let doc_opt = webidl::builder::get_prop(scope, global, "document")
-        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok());
-
-    internal_state::set_document_ready_state(scope, "interactive");
-    if let Some(doc) = doc_opt {
-        dispatch_trusted_lifecycle_event(scope, doc, "readystatechange", false);
-        dispatch_trusted_lifecycle_event(scope, doc, "DOMContentLoaded", true);
-    }
-    dispatch_trusted_lifecycle_event(scope, global, "DOMContentLoaded", true);
-
-    internal_state::set_document_ready_state(scope, "complete");
-    if let Some(doc) = doc_opt {
-        dispatch_trusted_lifecycle_event(scope, doc, "readystatechange", false);
-    }
-    dispatch_trusted_lifecycle_event(scope, global, "load", false);
-    internal_state::set_loaded(scope);
+    lifecycle::tell(scope, Progress::Parsed);
+    lifecycle::tell(scope, Progress::Loaded);
 }
 
 fn doc_lifecycle_macrotask_cb<'s>(

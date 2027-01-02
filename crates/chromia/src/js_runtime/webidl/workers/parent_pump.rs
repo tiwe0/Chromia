@@ -8,7 +8,7 @@ use deno_core::v8;
 
 use super::parent_workers::{PRIV_SW_BRIDGE, SharedWorkerState, WorkerState};
 use super::{OP_WORKER_POST, OP_WORKER_SPAWN, OP_WORKER_TERMINATE, deserialize_wire_json};
-use crate::js_runtime::deliveries::deliver;
+use crate::js_runtime::deliveries::{PATIENCE, deliver};
 use crate::js_runtime::extensions::worker_ext;
 use crate::js_runtime::webidl::builder::{get_private, get_prop, v8_str};
 use crate::js_runtime::webidl::events;
@@ -200,6 +200,7 @@ pub(super) fn listen(scope: &mut v8::PinScope, worker_obj: v8::Local<v8::Object>
     let worker_obj = v8::Global::new(scope, worker_obj);
     deliver(
         scope,
+        PATIENCE,
         async move |page| {
             while let Some(message) = worker.next().await {
                 page.give(message).await;

@@ -265,7 +265,7 @@ pub(crate) enum OpKind {
     TimerFireCb,
     RunEventLoopTick,
     OpFetch,
-    OpFetchResourceAsync,
+    ResourceFetch,
     OpNetFetchSync,
 }
 
@@ -305,7 +305,7 @@ impl OpKind {
             Self::TimerFireCb => "timer_fire_cb",
             Self::RunEventLoopTick => "run_event_loop_tick",
             Self::OpFetch => "op_fetch",
-            Self::OpFetchResourceAsync => "op_fetch_resource_async",
+            Self::ResourceFetch => "resource_fetch",
             Self::OpNetFetchSync => "op_net_fetch_sync",
         }
     }
@@ -342,7 +342,7 @@ impl OpKind {
         Self::TimerFireCb,
         Self::RunEventLoopTick,
         Self::OpFetch,
-        Self::OpFetchResourceAsync,
+        Self::ResourceFetch,
         Self::OpNetFetchSync,
     ];
 }

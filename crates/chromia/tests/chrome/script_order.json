@@ -59,6 +59,28 @@
     },
     "/start.js": {
       "body": "document.write('<u>u</u>'); log.push('wrote')"
+    },
+    "/config.js": {
+      "body": "log.push('config ' + window.config)"
+    },
+    "/late_mod.js": {
+      "after": 80,
+      "body": "log.push('late mod')"
+    },
+    "/needs_bare.js": {
+      "body": "import 'nothing'; log.push('needs bare')"
+    },
+    "/needs_missing.js": {
+      "body": "import '/nothing.js'; log.push('needs missing')"
+    },
+    "/needs_broken.js": {
+      "body": "import '/broken.js'; log.push('needs broken')"
+    },
+    "/needs_name.js": {
+      "body": "import { nothing } from '/mod.js'; log.push('needs name')"
+    },
+    "/open.js": {
+      "body": "document.open(); document.write('<h1>new</h1>'); document.close(); document.write('<b>more</b>'); setTimeout(() => log.push([...document.body.children].map((e) => e.localName).join(' ')), 50)"
     }
   },
   "cases": {
@@ -245,6 +267,55 @@
       ],
       "written": "p script b i script",
       "loaded": "p script b i script"
+    },
+    "async_behind_sheet": {
+      "documents": [
+        "<link rel=stylesheet href=/s.css><script >window.config = 7</script><script async src=/config.js></script>"
+      ],
+      "written": "config 7",
+      "loaded": "config 7"
+    },
+    "async_behind_script": {
+      "documents": [
+        "<script src=/late.js></script><script async src=/a.js></script><script >log.push('inline')</script>"
+      ],
+      "written": "late, inline, a",
+      "loaded": "late, inline, a"
+    },
+    "async_modules": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><script type=module async>log.push('async 1')</script><script type=module>log.push('m')</script><script type=module async>log.push('async 2')</script>"
+      ],
+      "written": "inline, m, parsed, async 1, async 2, loaded",
+      "loaded": "inline, m, parsed, async 1, async 2, loaded"
+    },
+    "modules_that_cannot_run": {
+      "documents": [
+        "<script >addEventListener('DOMContentLoaded', () => log.push('parsed')); addEventListener('load', () => log.push('loaded')); log.push('inline')</script><script type=module name=bare src=/needs_bare.js></script><script type=module name=missing src=/needs_missing.js></script><script type=module name=broken src=/needs_broken.js></script><script type=module name=name src=/needs_name.js></script><script type=module>log.push('m')</script><script>for (const s of document.querySelectorAll('[name]')) for (const t of ['load', 'error']) s.addEventListener(t, () => log.push(t + ' ' + s.getAttribute('name')))</script>"
+      ],
+      "written": "inline, load bare, error missing, load broken, load name, m, parsed, loaded",
+      "loaded": "inline, load bare, error missing, load broken, load name, m, parsed, loaded"
+    },
+    "added_writer": {
+      "documents": [
+        "<p>p</p><script >{ const s = document.createElement('script'); s.textContent = \"document.write('<b>b</b>')\"; document.head.append(s) }</script><i>i</i><script >log.push([...document.body.children].map((e) => e.localName).join(' '))</script>"
+      ],
+      "written": "p script b i script",
+      "loaded": "p script b i script"
+    },
+    "opened_by_blocking": {
+      "documents": [
+        "<p>p</p><script src=/open.js></script><i>i</i>"
+      ],
+      "written": "p script h1 b i",
+      "loaded": "p script h1 b i"
+    },
+    "opened_by_async": {
+      "documents": [
+        "<p>p</p><script async src=/open.js></script><i>i</i>"
+      ],
+      "written": "h1",
+      "loaded": "h1"
     }
   }
 }

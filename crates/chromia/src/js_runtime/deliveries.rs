@@ -1,7 +1,7 @@
 //! What reaches the scripts from outside: the messages of their workers and
-//! connections. Each one is a task of its own, like the callback of a timer. So
-//! one whose listener is ended, because it takes too long, does not hold up
-//! those after it.
+//! connections, and the scripts and style sheets that they load. Each one is a
+//! task of its own, like the callback of a timer. So one whose listener is ended,
+//! because it takes too long, does not hold up those after it.
 
 use std::collections::HashMap;
 use std::future::pending;
@@ -18,7 +18,7 @@ use super::webidl::dom::wrapper::document_of_window;
 
 /// How long a page that loads waits for what a worker or connection has to say,
 /// from its start on.
-const PATIENCE: Duration = Duration::from_millis(250);
+pub(crate) const PATIENCE: Duration = Duration::from_millis(250);
 
 /// How many messages of one sender may wait for the scripts. The others stay
 /// where they are.
@@ -89,9 +89,11 @@ impl Drop for Waiting {
 }
 
 /// Give the window of `scope` what `send` brings, until that returns or the window
-/// is gone. Then `send` is dropped. `receive` runs for each message.
+/// is gone. Then `send` is dropped. `receive` runs for each message. A page that
+/// loads waits for this, but only for as long as its `patience`.
 pub(crate) fn deliver<T: 'static>(
     scope: &mut v8::PinScope,
+    patience: Duration,
     send: impl AsyncFnOnce(Recipient<T>) + 'static,
     receive: impl Fn(&mut v8::PinScope, T) + 'static,
 ) {
@@ -126,7 +128,7 @@ pub(crate) fn deliver<T: 'static>(
     let delivery = async move {
         let lose_patience = async {
             if !is_patient {
-                tokio::time::sleep(PATIENCE).await;
+                tokio::time::sleep(patience).await;
                 waiting.end();
             }
             pending().await
@@ -144,7 +146,7 @@ pub(crate) fn deliver<T: 'static>(
     });
 }
 
-/// How many workers and connections may still send something.
+/// How many workers, connections and resources may still send something.
 pub(crate) fn under_way(state: &OpState) -> usize {
     let windows = state.try_borrow::<Windows>();
     windows.map_or(0, |windows| {

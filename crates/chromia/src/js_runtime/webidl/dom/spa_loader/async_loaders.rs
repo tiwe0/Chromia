@@ -3,16 +3,22 @@
 //! client of the page, and past a `window.fetch` of its own. Also the events that
 //! tell of them, and the errors of scripts.
 
-use deno_core::v8;
+use std::pin::Pin;
+use std::time::Duration;
 
-use super::super::arena_ops::{get_attr, has_attr, is_in_active_document, with_dom};
+use deno_core::{JsRuntime, v8};
+use tokio::time::timeout;
+
+use super::super::arena_ops::{get_attr, is_in_active_document, with_dom};
 use super::super::document::iframe_doc::add_dynamic_stylesheet;
 use super::super::wrapper::try_node_id;
-use super::ordered_queue::{self, Line, Place, Step};
-use super::{
-    OP_FETCH_RESOURCE_ASYNC, SpaLoaderState, Writes, current_generation, is_current_generation,
+use super::ordered_queue::{self, Line, Order, Place, Step};
+use super::{SpaLoaderState, Writes, current_generation, is_current_generation, tasks_of};
+use crate::dom::Dom;
+use crate::js_runtime::deliveries::{Recipient, deliver};
+use crate::js_runtime::extensions::fetch_ext::{
+    self, LONG_POLL_EXEMPT_AGE, Resource, ResourceKind, tab_id_from_op_state,
 };
-use crate::js_runtime::extensions::fetch_ext;
 use crate::js_runtime::webidl::builder::{get_prop, to_rust_string, v8_str};
 use crate::js_runtime::webidl::cssom::media_query::{MediaEnv, eval_media_query_with_env};
 use crate::js_runtime::webidl::events;
@@ -170,62 +176,83 @@ pub(super) fn tell_of_violations(scope: &mut v8::PinScope) {
     }
 }
 
-fn invoke_resource_async<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    full_url: &str,
-    referer: &str,
-    kind: &str,
-    nonce: &str,
-) -> Option<v8::Local<'s, v8::Promise>> {
-    let op_fn = WebIdlStore::get_captured_fn(scope, OP_FETCH_RESOURCE_ASYNC)?;
-    let (Some(u), Some(r), Some(k), Some(n)) = (
-        v8_str(scope, full_url),
-        v8_str(scope, referer),
-        v8_str(scope, kind),
-        v8_str(scope, nonce),
-    ) else {
-        return None;
-    };
-    let recv: v8::Local<v8::Value> = v8::undefined(scope).into();
-    v8::tc_scope!(let tc, scope);
-    let val = op_fn.call(tc, recv, &[u.into(), r.into(), k.into(), n.into()])?;
-    v8::Local::<v8::Promise>::try_from(val).ok()
-}
-
-/// Extract `(ok && !blocked, body)` from a `ResourceFetchResult` JS object.
-fn parse_resource_result(scope: &mut v8::PinScope, val: v8::Local<v8::Value>) -> Option<String> {
-    let obj = v8::Local::<v8::Object>::try_from(val).ok()?;
-    let ok = get_prop(scope, obj, "ok")
-        .map(|v| v.boolean_value(scope))
-        .unwrap_or(false);
-    let blocked = get_prop(scope, obj, "blocked")
-        .map(|v| v.boolean_value(scope))
-        .unwrap_or(false);
-    if !ok || blocked {
-        return None;
-    }
-    let body = get_prop(scope, obj, "body")
-        .filter(|v| v.is_string())
-        .map(|v| v.to_rust_string_lossy(scope))
-        .unwrap_or_default();
-    Some(body)
-}
-
-/// Load the classic script `address` of `element` and run it when the scripts
-/// before it in its `line` have run, or as soon as it is there if it has none.
+/// Load the classic script `address` of `element` and run it when its turn has
+/// come.
 pub(super) fn load_classic_script(
     scope: &mut v8::PinScope,
     element: v8::Local<v8::Object>,
-    address: &str,
-    line: Option<Line>,
+    address: String,
+    order: Order,
     writes: Writes,
-    nonce: &str,
+    nonce: String,
 ) {
     let step = Step::External(writes);
-    let place = ordered_queue::enqueue(scope, line, step, Some(element), address);
+    let place = ordered_queue::enqueue(scope, order, step, Some(element), &address);
     if let Some(place) = place {
-        load_resource(scope, place, address, "script", nonce);
+        load_resource(scope, place, address, ResourceKind::Script, nonce);
     }
+}
+
+/// A `<link>` that names a style sheet.
+struct SheetLink {
+    address: String,
+    nonce: String,
+    /// It counts only once a reader has picked it, and nobody does that here.
+    is_alternate: bool,
+    media: String,
+}
+
+impl SheetLink {
+    /// What the element `id` says. `None` if it is not in the page, or if a browser
+    /// does not load a sheet for it.
+    fn of(dom: &Dom, id: u32) -> Option<Self> {
+        let is_there = is_in_active_document(dom, id);
+        Self::with(|name| get_attr(dom, id, name)).filter(|_| is_there)
+    }
+
+    /// What an element with these attributes says.
+    fn with(attribute: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let text = |name| attribute(name).unwrap_or_default();
+        let rel = text("rel");
+        let has = |word: &str| {
+            let mut words = rel.split_ascii_whitespace();
+            words.any(|own| own.eq_ignore_ascii_case(word))
+        };
+        let address = text("href").trim().to_string();
+        let is_loaded = has("stylesheet")
+            && !address.is_empty()
+            && is_css(&text("type"))
+            && attribute("disabled").is_none();
+        is_loaded.then(|| Self {
+            address,
+            nonce: text("nonce"),
+            is_alternate: has("alternate"),
+            media: text("media"),
+        })
+    }
+
+    /// Whether the sheet counts for the page.
+    fn is_used(&self, scope: &mut v8::PinScope) -> bool {
+        let environment = MediaEnv::from_scope(scope);
+        let is_for_all = self.media.trim().is_empty();
+        !self.is_alternate && (is_for_all || eval_media_query_with_env(&environment, &self.media))
+    }
+}
+
+/// Whether `kind`, the `type` of a `<link>`, is that of style sheets.
+fn is_css(kind: &str) -> bool {
+    let name = kind.split(';').next().unwrap_or_default().trim();
+    name.is_empty() || name.eq_ignore_ascii_case("text/css")
+}
+
+/// Whether the `<link>` `id` names a style sheet now, but did not when its attribute
+/// `changed` was `old`.
+pub(super) fn has_become_sheet(dom: &Dom, id: u32, changed: &str, old: Option<&str>) -> bool {
+    let before = |name: &str| match name == changed {
+        true => old.map(String::from),
+        false => get_attr(dom, id, name),
+    };
+    SheetLink::of(dom, id).is_some() && SheetLink::with(before).is_none()
 }
 
 /// Load what the `<link>` `id` names if that is a style sheet. In a `line` the
@@ -239,87 +266,89 @@ pub(super) fn load_stylesheet(
     let Some(state) = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default) else {
         return;
     };
-    let link = with_dom(scope, |dom| {
-        let attribute = |name| get_attr(dom, id, name).unwrap_or_default();
-        let rel = attribute("rel");
-        let mut words = rel.split_ascii_whitespace();
-        let is_sheet = words.any(|word| word.eq_ignore_ascii_case("stylesheet"));
-        let href = attribute("href").trim().to_string();
-        (is_sheet && !href.is_empty()).then(|| (href, attribute("nonce")))
-    });
-    let Some((href, nonce)) = link.flatten() else {
+    let Some(link) = with_dom(scope, |dom| SheetLink::of(dom, id)).flatten() else {
         return;
     };
     if !state.borrow_mut().loaded_stylesheet_links.insert(id) {
         return;
     }
-    let Some(address) = resolve_url(scope, &href).map(String::from) else {
+    let Some(address) = resolve_url(scope, &link.address).map(String::from) else {
         schedule_script_event(scope, element, "error");
         return;
     };
-    // Nobody waits for a sheet that is not used.
-    let line = line.filter(|_| is_used(scope, id));
-    let place = ordered_queue::enqueue(scope, line, Step::Sheet, Some(element), &address);
+    let order = Order {
+        // Nobody waits for a sheet that is not used.
+        line: line.filter(|_| link.is_used(scope)),
+        is_async: false,
+    };
+    let place = ordered_queue::enqueue(scope, order, Step::Sheet, Some(element), &address);
     if let Some(place) = place {
-        load_resource(scope, place, &address, "style", &nonce);
+        load_resource(scope, place, address, ResourceKind::Style, link.nonce);
     }
 }
 
-/// Whether the style sheet of the `<link>` `id` counts.
-fn is_used(scope: &mut v8::PinScope, id: u32) -> bool {
-    let media = with_dom(scope, |dom| {
-        let is_on = is_in_active_document(dom, id) && !has_attr(dom, id, "disabled");
-        is_on.then(|| get_attr(dom, id, "media").unwrap_or_default())
-    });
-    media.flatten().is_some_and(|media| {
-        let environment = MediaEnv::from_scope(scope);
-        media.trim().is_empty() || eval_media_query_with_env(&environment, &media)
-    })
-}
-
-/// Use the style sheet that has come for the `<link>` `element`.
+/// Use the style sheet `css` that has come for the `<link>` `element`.
 pub(super) fn use_stylesheet(scope: &mut v8::PinScope, element: v8::Local<v8::Object>, css: &str) {
-    let id = try_node_id(scope, element.into());
-    if id.is_some_and(|id| is_used(scope, id)) {
+    let link = try_node_id(scope, element.into())
+        .and_then(|id| with_dom(scope, |dom| SheetLink::of(dom, id))?);
+    if link.is_some_and(|link| link.is_used(scope)) {
         add_dynamic_stylesheet(scope, css);
     }
 }
 
+/// The text of a script or style sheet. An `Err` if it does not come.
+type Outcome = Result<String, ()>;
+
+/// A script or style sheet that is being loaded.
+type Loading = Pin<Box<dyn Future<Output = Outcome>>>;
+
 /// Load what stands at `place` and tell its line.
-fn load_resource(scope: &mut v8::PinScope, place: Place, address: &str, kind: &str, nonce: &str) {
-    let referrer = current_href(scope);
-    let callbacks = (
-        place.callback(scope, address, has_come),
-        place.callback(scope, address, has_failed),
+fn load_resource(
+    scope: &mut v8::PinScope,
+    place: Place,
+    url: String,
+    kind: ResourceKind,
+    nonce: String,
+) {
+    let referer = current_href(scope);
+    let op_state = JsRuntime::op_state_from(scope);
+    let tab_id = tab_id_from_op_state(&op_state.borrow());
+    let resource = Resource {
+        kind,
+        url,
+        referer,
+        nonce,
+        tab_id,
+    };
+    if let Some(outcome) = resource.at_hand() {
+        tasks_of(scope).spawn(move |scope| has_come(scope, place, outcome));
+        return;
+    }
+    // The page waits for a while, and hears of it when that was not long enough.
+    // What is still loaded then comes when it comes.
+    let ask = async move |page: Recipient<Result<Outcome, Loading>>| {
+        let mut answer: Loading = Box::pin(resource.load());
+        let outcome = timeout(LONG_POLL_EXEMPT_AGE, &mut answer).await;
+        page.give(outcome.map_err(|_| answer)).await;
+    };
+    deliver(
+        scope,
+        Duration::MAX,
+        ask,
+        move |scope, outcome| match outcome {
+            Ok(outcome) => has_come(scope, place, outcome),
+            Err(answer) => {
+                ordered_queue::takes_long(scope, place);
+                let ask = async move |page: Recipient<Outcome>| page.give(answer.await).await;
+                deliver(scope, Duration::ZERO, ask, move |scope, outcome| {
+                    has_come(scope, place, outcome);
+                });
+            }
+        },
     );
-    let answer = invoke_resource_async(scope, address, &referrer, kind, nonce);
-    if let ((Some(has_come), Some(has_failed)), Some(answer)) = (callbacks, answer) {
-        v8::tc_scope!(let tc, scope);
-        let _ = answer.then2(tc, has_come, has_failed);
-    } else {
-        ordered_queue::run_later(scope, place, Err(()));
-    }
 }
 
-fn has_come<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
+fn has_come(scope: &mut v8::PinScope, place: Place, outcome: Outcome) {
     tell_of_violations(scope);
-    let outcome = parse_resource_result(scope, args.get(0)).ok_or(());
-    if let Some((place, _)) = Place::of(scope, &args) {
-        ordered_queue::run_later(scope, place, outcome);
-    }
-}
-
-fn has_failed<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    tell_of_violations(scope);
-    if let Some((place, _)) = Place::of(scope, &args) {
-        ordered_queue::run_later(scope, place, Err(()));
-    }
+    ordered_queue::run_later(scope, place, outcome);
 }

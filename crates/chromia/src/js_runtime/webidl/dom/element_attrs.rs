@@ -130,6 +130,10 @@ pub(crate) fn change_attribute(
             super::spa_loader::script_changed(scope, node_id);
         }
     }
+    let mut of_link = ["rel", "href", "type", "disabled"].into_iter();
+    if let Some(name) = of_link.find(|name| is_html(name)) {
+        super::spa_loader::link_changed(scope, node_id, name, old.as_deref());
+    }
     old
 }
 

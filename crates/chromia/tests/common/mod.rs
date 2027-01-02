@@ -12,7 +12,8 @@ use std::sync::Arc;
 /// address without a path.
 pub fn serve(answer: impl Fn(&str) -> String + Send + Sync + 'static) -> String {
     serve_raw(move |path| {
-        let kind = match path.rsplit('.').next() {
+        let file = path.split('?').next().unwrap_or_default();
+        let kind = match file.rsplit('.').next() {
             Some("js" | "mjs") => "text/javascript",
             Some("css") => "text/css",
             Some("json") => "application/json",
