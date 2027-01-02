@@ -69,6 +69,23 @@ async fn loops_do_not_keep_a_page_loading() {
     }
 }
 
+/// Every answer gives timers the chance to see it, but not to those that have asked
+/// for it again and again.
+#[tokio::test]
+async fn who_asks_whenever_it_looks_does_not_keep_a_page_loading() {
+    for ask in [
+        "fetch('/data')",
+        "fetch('data:,x')",
+        "const request = new XMLHttpRequest(); request.open('GET', '/data'); request.send()",
+        "navigator.sendBeacon('/data', 'x')",
+        "window.picture ??= new Image(); picture.src = '/data?' + Math.random()",
+        "document.head.append(Object.assign(document.createElement('script'), { src: 'data:,' }))",
+    ] {
+        let took = time_to_load(&format!("setInterval(() => {{ {ask} }}, 150)")).await;
+        assert!(took < Duration::from_millis(2000), "{ask}: {took:?}");
+    }
+}
+
 /// A server lets such a request hang until it has something to say.
 #[tokio::test]
 async fn requests_that_hang_do_not_keep_a_page_loading() {
@@ -155,6 +172,39 @@ async fn who_looks_for_an_answer_sees_it() {
             "{way}"
         );
     }
+}
+
+/// A page may need one library to ask for the next one.
+#[tokio::test]
+async fn who_looks_for_one_script_after_the_other_sees_both() {
+    let server = common::serve(|path| match path {
+        "/first.js" => {
+            std::thread::sleep(Duration::from_millis(2300));
+            "window.first = true".into()
+        }
+        "/second.js" => {
+            std::thread::sleep(Duration::from_millis(300));
+            "window.second = true".into()
+        }
+        _ => "<!DOCTYPE html><p></p><script>
+            const find = (name, found) => {
+                const script = document.createElement('script');
+                document.head.append(Object.assign(script, { src: `/${name}.js` }));
+                const timer = setInterval(() => {
+                    if (!window[name]) return;
+                    clearInterval(timer);
+                    found();
+                }, 100);
+            };
+            find('first', () => find('second', () => {
+                document.querySelector('p').textContent = 'both are there';
+            }));
+        </script>"
+            .into(),
+    });
+    let page = Page::navigate(&server, chrome_160_macos(), 3).await;
+    let content = "document.querySelector('p').textContent";
+    assert_eq!(page.unwrap().evaluate(content).unwrap(), "both are there");
 }
 
 /// The time that an answer takes does not count as one that timers wait.

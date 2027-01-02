@@ -9,19 +9,21 @@
 //! or until the window that they belong to is gone.
 
 mod animation_frame;
+mod cause;
 mod clock;
 mod idle;
 mod tasks;
 mod timeouts;
 
+pub(crate) use cause::{Cause, Looks};
 pub use tasks::schedule_macrotask;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use deno_core::{JsRuntime, v8};
+use deno_core::v8;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
@@ -31,7 +33,6 @@ use self::tasks::{Action, Chain, Task};
 use self::timeouts::Timer;
 use super::builder::{throw_type_error, v8_str};
 use super::store::WebIdlStore;
-use crate::js_runtime::busy::Busy;
 use crate::js_runtime::internal_state::keep_long_timers_refed;
 
 /// What the windows of an isolate, or a worker, do later.
@@ -111,58 +112,6 @@ impl TimerRegistry {
 fn is_busy(scope: &v8::PinScope, chain: Chain, due: Instant) -> bool {
     const LOADING: Duration = Duration::from_secs(2);
     due.saturating_duration_since(chain.began) < LOADING || keep_long_timers_refed(scope)
-}
-
-/// What a page has asked for, such as the answer to a request. It goes on with the
-/// chain of timers that has led there, as if it had come at once.
-pub(crate) struct Cause {
-    /// How old the chain was when the page asked.
-    age: Duration,
-    /// When it began, as seen from the first answer.
-    began: Cell<Option<Instant>>,
-}
-
-impl Cause {
-    /// The task that runs now.
-    pub(crate) fn of(scope: &mut v8::PinScope) -> Self {
-        let registry = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope);
-        let chain = registry.and_then(|registry| registry.borrow().chain);
-        Self {
-            age: chain.map_or(Duration::ZERO, |chain| chain.began.elapsed()),
-            began: Cell::new(None),
-        }
-    }
-
-    /// Do `work`, to which this has led.
-    pub(crate) fn go_on(&self, scope: &mut v8::PinScope, work: impl FnOnce(&mut v8::PinScope)) {
-        let began = self
-            .began
-            .get()
-            .unwrap_or_else(|| Instant::now() - self.age);
-        self.began.set(Some(began));
-        let set_chain = |scope: &mut v8::PinScope, chain| {
-            if let Some(registry) = TimerRegistry::of(scope) {
-                registry.borrow_mut().chain = chain;
-            }
-        };
-        set_chain(scope, Some(Chain::new(began)));
-        work(scope);
-        set_chain(scope, None);
-    }
-}
-
-/// Something has come that the page has waited for. Scripts that look for it from
-/// time to time get the chance to see it: the event loop goes on for what is due
-/// soon, also if it would not count any more, see [`is_busy`].
-pub(crate) fn wait_for_next_look(scope: &mut v8::PinScope) {
-    const SOON: Duration = Duration::from_millis(250);
-    let Some(registry) = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope) else {
-        return;
-    };
-    let state = JsRuntime::op_state_from(scope);
-    let mut state = state.borrow_mut();
-    let clock = &mut registry.borrow_mut().clock;
-    clock.wait_for_those_until(Instant::now() + SOON, || Busy::new(&mut state));
 }
 
 /// Define the functions in the current window or worker.

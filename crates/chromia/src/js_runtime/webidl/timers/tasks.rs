@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use deno_core::v8;
 
-use super::{TimerRegistry, idle, timeouts};
+use super::{Looks, TimerRegistry, idle, timeouts};
 use crate::js_runtime::deliveries::tasks_of;
 use crate::js_runtime::uncaught;
 
@@ -42,11 +42,17 @@ pub(super) struct Chain {
     pub(super) began: Instant,
     /// How many have started each other without anything between them.
     pub(super) timers: u32,
+    /// For what comes of it.
+    pub(super) looks: Looks,
 }
 
 impl Chain {
     pub(super) fn new(began: Instant) -> Self {
-        Self { began, timers: 0 }
+        Self {
+            began,
+            timers: 0,
+            looks: Looks::ALL,
+        }
     }
 
     /// With one more timer.
@@ -65,7 +71,7 @@ pub fn schedule_macrotask(scope: &mut v8::PinScope<'_, '_>, callback: v8::Local<
     let chain = registry.and_then(|registry| registry.borrow().chain);
     let task = Task {
         action: Action::Call(v8::Global::new(scope, callback)),
-        chain: chain.map(|chain| Chain::new(chain.began)),
+        chain: chain.map(|chain| Chain { timers: 0, ..chain }),
     };
     schedule(scope, task);
 }

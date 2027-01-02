@@ -16,7 +16,7 @@ use crate::js_runtime::webidl::dom::arena_ops::with_dom;
 use crate::js_runtime::webidl::dom::document::lifecycle::{self, Progress};
 use crate::js_runtime::webidl::dom::node_mutations;
 use crate::js_runtime::webidl::store::WebIdlStore;
-use crate::js_runtime::webidl::timers::{self, Alarm};
+use crate::js_runtime::webidl::timers::{self, Alarm, Looks};
 use crate::v8_deadline;
 
 /// How long a document waits for one script or style sheet.
@@ -36,14 +36,19 @@ struct Loading {
     is_written: bool,
 }
 
+/// What a document waits for.
+struct Missing {
+    since: Instant,
+    looks: Looks,
+}
+
 /// How far the document in the page is.
 #[derive(Default)]
 pub(super) struct Loader {
     /// `None` before its scripts have run, and after everybody has heard that it
     /// is loaded.
     loading: Option<Loading>,
-    /// What it waits for, and since when.
-    missing: BTreeMap<u64, Instant>,
+    missing: BTreeMap<u64, Missing>,
     last: u64,
     /// When it counts as loaded at the latest.
     latest: Option<Instant>,
@@ -62,8 +67,8 @@ impl Loader {
     /// When the document does not wait any longer for the first thing that is
     /// missing.
     fn next_alarm(&self) -> Option<Instant> {
-        let (_, &since) = self.missing.first_key_value()?;
-        let patience = since + PATIENCE;
+        let (_, first) = self.missing.first_key_value()?;
+        let patience = first.since + PATIENCE;
         Some(self.latest.map_or(patience, |latest| latest.min(patience)))
     }
 
@@ -72,7 +77,8 @@ impl Loader {
         if self.latest.is_some_and(|latest| latest <= now) {
             self.missing.clear();
         } else {
-            self.missing.retain(|_, since| *since + PATIENCE > now);
+            self.missing
+                .retain(|_, missing| missing.since + PATIENCE > now);
         }
     }
 }
@@ -163,9 +169,13 @@ pub(crate) fn missing(scope: &v8::PinScope) -> usize {
 /// The document waits for one thing more, until [`has_come`] or for as long as its
 /// patience lasts.
 pub(super) fn wait(scope: &mut v8::PinScope) -> Wait {
+    let missing = Missing {
+        since: Instant::now(),
+        looks: Looks::of(scope),
+    };
     let number = with_loader(scope, |loader| {
         loader.last += 1;
-        loader.missing.insert(loader.last, Instant::now());
+        loader.missing.insert(loader.last, missing);
         loader.last
     });
     set_alarm(scope);
@@ -174,15 +184,15 @@ pub(super) fn wait(scope: &mut v8::PinScope) -> Wait {
 
 /// What a document has waited for is there, or will not come.
 pub(super) fn has_come(scope: &mut v8::PinScope, wait: Wait) {
-    let is_complete = with_loader(scope, |loader| {
-        let was_missing = loader.missing.remove(&wait.0).is_some();
-        was_missing.then(|| loader.is_complete())
+    let found = with_loader(scope, |loader| {
+        let found = loader.missing.remove(&wait.0)?;
+        Some((found.looks, loader.is_complete()))
     });
-    let Some(is_complete) = is_complete.flatten() else {
+    let Some((looks, is_complete)) = found.flatten() else {
         return;
     };
     set_alarm(scope);
-    timers::wait_for_next_look(scope);
+    looks.wait_for_next(scope);
     if is_complete {
         look_later(scope);
     }

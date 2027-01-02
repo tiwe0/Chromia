@@ -19,7 +19,7 @@ use tokio::sync::{Notify, Semaphore, watch};
 use super::busy::Busy;
 use super::internal_state::keep_long_timers_refed;
 use super::webidl::dom::wrapper::document_of_window;
-use super::webidl::timers::{self, Cause};
+use super::webidl::timers::Cause;
 
 /// How long a page that loads waits for what a worker or connection has to say,
 /// from its start on.
@@ -75,7 +75,7 @@ impl<T: 'static> Recipient<T> {
                 scope.perform_microtask_checkpoint();
             });
             if is_awaited {
-                timers::wait_for_next_look(scope);
+                cause.looks.wait_for_next(scope);
             }
         });
     }
@@ -120,7 +120,8 @@ impl Drop for Waiting {
 /// Give the window of `scope` what `send` brings, until that returns or the window
 /// is gone. Then `send` is dropped. `receive` runs for each message, in a task of
 /// its own. A page that loads waits for this, but only for as long as its
-/// `patience`. If something comes until then, its timers get the chance to see it.
+/// `patience`. If something comes until then, its timers get the chance to see it,
+/// see [`Looks`](super::webidl::timers::Looks).
 pub(crate) fn deliver<T: 'static>(
     scope: &mut v8::PinScope,
     patience: Duration,
