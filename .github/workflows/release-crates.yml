@@ -149,8 +149,20 @@ jobs:
       - name: Prune built test executables before packaging
         # Reclaims 15-30 GB of test binaries before `cargo publish --dry-run`
         # compiles the tarball in `target/package/`, while preserving `.rlib`,
-        # `.rmeta`, and proc-macro `.so` artifacts for `Swatinem/rust-cache`.
-        run: find target/debug/deps -maxdepth 1 -type f -executable ! -name '*.so' ! -name '*.so.*' ! -name '*.dylib' ! -name '*.dll' -delete
+        # `.rmeta`, build scripts, and proc-macro `.so` artifacts for
+        # `Swatinem/rust-cache`. Handles both legacy (`target/debug/deps/`) and
+        # Rust 1.101+ (`target/debug/build/<pkg>/<hash>/out/`) Cargo layouts.
+        run: |
+          if [ -d target/debug/deps ]; then
+            find target/debug/deps -maxdepth 1 -type f -executable \
+              ! -name '*.so' ! -name '*.so.*' ! -name '*.dylib' ! -name '*.dll' -delete
+          fi
+          if [ -d target/debug/build ]; then
+            find target/debug/build -maxdepth 4 -path 'target/debug/build/chromia*/*/out/*' \
+              -type f -executable \
+              ! -name 'build-script-*' ! -name 'build_script_*' \
+              ! -name '*.so' ! -name '*.so.*' ! -name '*.dylib' ! -name '*.dll' -delete
+          fi
       - name: Package + verify (chromia)
         run: cargo publish -p chromia --dry-run
 
