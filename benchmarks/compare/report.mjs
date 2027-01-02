@@ -13,9 +13,10 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 
-/// In the order of the figure. Browsers that were not measured are left out.
+/// In the order of the table. Browsers that were not measured are left out.
 const BROWSERS = [
   ['chromia', 'Chromia'],
+  ['chromia-cdp', 'Chromia (CDP)'],
   ['lightpanda', 'Lightpanda'],
   ['obscura', 'Obscura'],
   ['chrome-shell', 'Chrome headless shell'],
@@ -68,7 +69,7 @@ const FONT =
   "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif";
 
 function figure(browsers, { text, line, ours, other }) {
-  const rows = BROWSERS.filter(([key]) => browsers[key]);
+  const rows = BROWSERS.filter(([key]) => browsers[key] && key !== 'chromia-cdp');
   const columnWidth = (WIDTH - NAMES - GAP * (COLUMNS.length - 1)) / COLUMNS.length;
   const height = TOP + rows.length * ROW + 2;
   const middle = (i) => TOP + i * ROW + ROW / 2;

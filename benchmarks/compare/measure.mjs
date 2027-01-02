@@ -46,7 +46,8 @@ function measured(root, look) {
   }
 }
 
-/// CPU seconds that the living processes have used so far.
+/// CPU seconds that the processes have used so far. On Linux this includes those
+/// that have ended, as far as their parent has noticed.
 export function cpuSeconds(root) {
   const sum = (values) => values.reduce((a, b) => a + b, 0);
   if (os.platform() !== 'linux') return measured(root, (rows) => sum(rows.map(([, , seconds]) => seconds)));
@@ -55,8 +56,11 @@ export function cpuSeconds(root) {
   return measured(root, (rows) =>
     sum(
       rows.map(([pid]) => {
-        const fields = readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ');
-        return (Number(fields[11]) + Number(fields[12])) / ticks;
+        // The name of a program may have brackets too. Behind it come the state
+        // and, from the twelfth on, `utime`, `stime`, `cutime` and `cstime`, see proc(5).
+        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+        const fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ');
+        return sum(fields.slice(11, 15).map(Number)) / ticks;
       }),
     ),
   );

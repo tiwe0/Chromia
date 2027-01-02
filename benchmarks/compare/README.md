@@ -7,6 +7,7 @@ cargo build --release -p chromia_manager
 cd benchmarks/compare && npm install
 node run.mjs results/mine.json \
   chromia=../../target/release/chromia-manager \
+  chromia-cdp=../../target/release/chromia-manager \
   chrome-shell=/path/to/chrome-headless-shell \
   lightpanda=/path/to/lightpanda \
   obscura=/path/to/obscura
@@ -47,4 +48,6 @@ Memory is what the system would get back if the browser ended: the physical foot
 
 Five seconds are enough for Chromia to clean up, which it does after two. Chrome goes on for longer: 20 shops shrink by another tenth within 40 seconds.
 
-Chromia is driven through its REST API, the others through the Chrome DevTools Protocol. The arguments of each browser are in [browsers.mjs](browsers.mjs). Lightpanda's server does not load style sheets unless it is told to. It is told to here, because its agent and the other browsers do so as well. `lightpanda-defaults=/path/to/lightpanda` measures it without them.
+On Linux, CPU time includes the helper processes of a browser that have ended. On macOS it does not.
+
+Chromia is driven through its REST API, and as `chromia-cdp` through the Chrome DevTools Protocol, like the others. The arguments of each browser are in [browsers.mjs](browsers.mjs). Lightpanda's server does not load style sheets unless it is told to. It is told to here, because its agent and the other browsers do so as well. `lightpanda-defaults=/path/to/lightpanda` measures it without them.

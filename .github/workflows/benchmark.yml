@@ -64,6 +64,7 @@ jobs:
           npm ci
           node run.mjs results/linux-x64.json \
             chromia=../../target/release/chromia-manager \
+            chromia-cdp=../../target/release/chromia-manager \
             chrome-shell=../../browsers/chrome-headless-shell-linux64/chrome-headless-shell \
             lightpanda=../../browsers/lightpanda \
             lightpanda-defaults=../../browsers/lightpanda \

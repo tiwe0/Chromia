@@ -7,8 +7,8 @@
 //   await session.close()
 //   await browser.stop()
 //
-// Chromia is driven through its REST API, all others through the Chrome
-// DevTools Protocol, without a library in between.
+// Chromia is driven through its REST API, and as `chromia-cdp` like all others
+// through the Chrome DevTools Protocol, without a library in between.
 
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -29,6 +29,7 @@ function freePort() {
   });
 }
 
+const chromia = (port, folder) => ['--bind', `127.0.0.1:${port}`, '--data-dir', folder, '--max-instances', '1000'];
 const lightpanda = (port) => ['serve', '--port', String(port), '--cdp-max-connections', '1000'];
 
 /// The arguments of each browser. Chrome gets those that Puppeteer passes, as
@@ -37,9 +38,10 @@ const lightpanda = (port) => ['serve', '--port', String(port), '--cdp-max-connec
 /// Lightpanda's server loads style sheets only if it is told to, and its agent
 /// always does. The others do too, so it is told to here.
 const ARGUMENTS = {
-  chromia: (port, folder) => ['--bind', `127.0.0.1:${port}`, '--data-dir', folder, '--max-instances', '1000'],
+  chromia,
+  'chromia-cdp': chromia,
   chrome: (port, folder) => [
-    '--headless=new',
+    '--headless',
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${folder}`,
     '--disable-background-networking',
@@ -140,7 +142,8 @@ async function connectRest(port) {
       return {
         evaluate,
         async load(url, ready) {
-          await send('POST', `${route}/navigate`, { url });
+          // The other browsers do not send their pages along either.
+          await send('POST', `${route}/navigate`, { url, include_html: false, include_text: false });
           if ((await evaluate(`String(${ready})`)) !== 'true') throw new Error(`${url} is not ready`);
         },
         close: () => send('DELETE', route),
