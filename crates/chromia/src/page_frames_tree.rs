@@ -341,7 +341,7 @@ impl Page {
         let borrowed = op_state.borrow();
         let client = borrowed
             .try_borrow::<FetchState>()
-            .and_then(|fs| fs.client.clone());
+            .and_then(FetchState::client);
         let profile = borrowed
             .try_borrow::<StealthState>()
             .and_then(|ss| ss.profile.clone())

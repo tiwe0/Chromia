@@ -39,10 +39,7 @@ fn new_session() -> HttpClient {
 
 async fn page_of(session: &HttpClient) -> Page {
     let mut page = Page::from_html("<body>", None).await.unwrap();
-    let state = page.event_loop().runtime_mut().op_state();
-    state
-        .borrow_mut()
-        .put(FetchState::new(Some(session.clone())));
+    page.event_loop().runtime_mut().set_http_client(session);
     page
 }
 

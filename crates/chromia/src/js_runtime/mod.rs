@@ -25,6 +25,7 @@ use crate::v8_deadline::RunningScripts;
 use crate::{dom::Dom, stealth::StealthProfile};
 use busy::Busy;
 use deno_core::{JsRuntime, v8};
+use extensions::fetch_ext::{FetchState, set_fetch_client};
 use extensions::nav_ext::NavSignal;
 use modules::outcome_of;
 use runtime::{BrowserRuntimeOptions, create_runtime_with_signals};
@@ -177,6 +178,15 @@ impl BrowserJsRuntime {
         let state = state.borrow();
         let modules = state.try_borrow::<module_document::ModuleDocument>();
         is_compiling || Busy::is_any(&state) || modules.is_some_and(|modules| modules.is_loading())
+    }
+
+    /// From now on the scripts of this page use `client`, as do runtimes of this
+    /// thread that have none of their own.
+    pub(crate) fn set_http_client(&mut self, client: &crate::net::HttpClient) {
+        let state = self.inner.op_state();
+        let state = state.borrow();
+        state.borrow::<FetchState>().set_client(client.clone());
+        set_fetch_client(client.clone());
     }
 
     /// Reset the pending-navigation flag. Called by the event loop after

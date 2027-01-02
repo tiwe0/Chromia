@@ -18,14 +18,13 @@
 #[path = "module_prefetch.rs"]
 pub(crate) mod prefetch;
 
-use crate::js_runtime::extensions::fetch_ext::{LONG_POLL_EXEMPT_AGE, check_csp};
+use crate::js_runtime::extensions::fetch_ext::{FetchState, LONG_POLL_EXEMPT_AGE, check_csp};
 use crate::js_runtime::extensions::worker_ext::get_blob_bytes;
 use crate::js_runtime::module_document::{ModuleDocument, is_http};
 use crate::js_runtime::script_cache;
 use crate::net::HttpClient;
 use crate::net::csp::Directive;
 use crate::script_runner::{decode_data_uri, is_data_uri, is_js_mime};
-use crate::stealth::StealthProfile;
 use deno_core::error::ModuleLoaderError;
 use deno_core::{
     ModuleLoadOptions, ModuleLoadReferrer, ModuleLoadResponse, ModuleLoader, ModuleSource,
@@ -81,38 +80,17 @@ async fn on_its_own<T: 'static>(
 }
 
 /// Fetches ES-module sources through chromia's active HTTP session.
-pub struct BrowserModuleLoader {
-    profile: StealthProfile,
-    /// Cached client on the active session jar (cookie- and proxy-consistent
-    /// with the page nav). `None` only if the connector failed to build.
-    client: Option<HttpClient>,
+pub(crate) struct BrowserModuleLoader {
+    /// The client of the page, with its cookies and its proxy. Without one only
+    /// modules are loaded that are not on the web.
+    fetch: FetchState,
     document: ModuleDocument,
 }
 
 impl BrowserModuleLoader {
-    pub fn new(profile: StealthProfile) -> Self {
-        let client = HttpClient::shared(&profile).ok();
-        Self {
-            profile,
-            client,
-            document: ModuleDocument::default(),
-        }
-    }
-
-    /// Construct a module loader bound to a caller-provided [`HttpClient`]
-    /// (preserving per-instance cookie and proxy isolation for `<script type="module">`).
-    pub fn with_client(profile: StealthProfile, client: HttpClient) -> Self {
-        Self {
-            profile,
-            client: Some(client),
-            document: ModuleDocument::default(),
-        }
-    }
-
     /// Load the modules of `document`, which the runtime keeps up to date.
-    pub(crate) fn with_document(mut self, document: ModuleDocument) -> Self {
-        self.document = document;
-        self
+    pub(crate) fn new(fetch: FetchState, document: ModuleDocument) -> Self {
+        Self { fetch, document }
     }
 
     /// The address that the code at `referrer` means with `trimmed`.
@@ -163,9 +141,10 @@ impl BrowserModuleLoader {
         if is_data_uri(&url) {
             return match decode_data_uri(&url) {
                 Some(data) => {
-                    let client = self.client.as_ref();
+                    let client = self.fetch.client();
                     let kind = data.content_type.clone();
-                    let module = source(&spec, data.into_text(), &kind, wants_json, client);
+                    let module =
+                        source(&spec, data.into_text(), &kind, wants_json, client.as_ref());
                     ModuleLoadResponse::Sync(module)
                 }
                 None => refused("it is no data, or too much".into()),
@@ -175,15 +154,20 @@ impl BrowserModuleLoader {
             return match get_blob_bytes(&url) {
                 Some((text, kind)) => {
                     let text = String::from_utf8_lossy(&text).into_owned();
-                    let client = self.client.as_ref();
-                    ModuleLoadResponse::Sync(source(&spec, text, &kind, wants_json, client))
+                    let client = self.fetch.client();
+                    ModuleLoadResponse::Sync(source(
+                        &spec,
+                        text,
+                        &kind,
+                        wants_json,
+                        client.as_ref(),
+                    ))
                 }
                 None => refused("there is no such blob".into()),
             };
         }
 
-        let profile = self.profile.clone();
-        let client = self.client.clone();
+        let client = self.fetch.client();
         let referer = maybe_referrer
             .map(|referrer| {
                 let mut address = referrer.specifier.clone();
@@ -220,7 +204,8 @@ impl BrowserModuleLoader {
             let client = client.ok_or_else(|| {
                 ModuleLoaderError::generic("module loader: HTTP client unavailable")
             })?;
-            let mut hdrs = crate::net::headers::nav_headers_for_url(&profile, &referer, false);
+            let mut hdrs =
+                crate::net::headers::nav_headers_for_url(client.profile(), &referer, false);
             hdrs.push(("referer".to_string(), referer));
             hdrs.push(("accept".to_string(), "*/*".to_string()));
             // ESM fetches: Chrome emits dest=script, mode=cors.
@@ -370,8 +355,7 @@ mod tests {
         let document = ModuleDocument::default();
         let dom = crate::html_parser::parse_html(html);
         document.enter(&dom, Some(address));
-        BrowserModuleLoader::new(crate::stealth::presets::chrome_160_macos())
-            .with_document(document)
+        BrowserModuleLoader::new(FetchState::default(), document)
     }
 
     #[test]

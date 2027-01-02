@@ -156,12 +156,7 @@ pub(crate) fn resolve_ws_hooks(state: &OpState) -> WsHooks {
             meter: Some(Arc::clone(binding.context.bandwidth_meter())),
         };
     }
-    let client = crate::js_runtime::extensions::fetch_ext::fetch_client().or_else(|| {
-        state
-            .try_borrow::<crate::js_runtime::extensions::fetch_ext::FetchState>()
-            .and_then(|fs| fs.client.clone())
-    });
-    match client {
+    match crate::js_runtime::extensions::fetch_ext::client_of(state) {
         Some(c) => WsHooks {
             tab_id: String::new(),
             interceptor: c.interceptor().cloned(),

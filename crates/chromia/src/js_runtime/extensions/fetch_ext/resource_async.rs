@@ -9,11 +9,11 @@
 //! `script-src-elem` / `style-src-elem` CSP enforcement (with nonce support),
 //! ad/tracker filtering, `data:` / `blob:` fast paths, and bounded concurrency.
 
-use super::{check_csp, fetch_client, track_active_resource};
+use super::{check_csp, track_active_resource};
 use crate::js_runtime::extensions::worker_ext::get_blob_bytes;
 use crate::net::csp::Directive;
 use crate::net::intercept_hooks::{self, HookMeta};
-use crate::net::{PolicyDecision, ResourceType};
+use crate::net::{HttpClient, PolicyDecision, ResourceType};
 use crate::script_runner::{DecodedDataUri, decode_data_script_uri, decode_data_uri, is_data_uri};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -130,6 +130,8 @@ pub(crate) struct Resource {
     pub(crate) referer: String,
     pub(crate) nonce: String,
     pub(crate) tab_id: Option<String>,
+    /// The client of the page.
+    pub(crate) client: Option<HttpClient>,
 }
 
 impl Resource {
@@ -217,12 +219,10 @@ impl Resource {
             return Err(());
         }
 
-        // 5. Clone the thread-local shared HttpClient (reuses warm HTTP/2 pools!).
-        let client = match fetch_client() {
-            Some(c) => c,
-            None => {
-                crate::net::HttpClient::new(&crate::stealth::chrome_160_linux()).map_err(drop)?
-            }
+        // 5. The client of the page has warm HTTP/2 connections.
+        let client = match &self.client {
+            Some(client) => client,
+            None => &HttpClient::new(&crate::stealth::chrome_160_linux()).map_err(drop)?,
         };
         let semaphore = ASYNC_RESOURCE_SEMAPHORE.with(|s| s.borrow().clone());
         let start_gen = current_async_resource_gen();
@@ -232,7 +232,7 @@ impl Resource {
         let _active_fetch_guard = track_active_resource();
         let fetched = tokio::time::timeout(
             RESOURCE_FETCH_TIMEOUT,
-            self.follow(&client, resolved_url.clone(), &semaphore, start_gen),
+            self.follow(client, resolved_url.clone(), &semaphore, start_gen),
         )
         .await;
         fetched.unwrap_or_else(|_| {
@@ -244,7 +244,7 @@ impl Resource {
     /// The text at `url`, or where the server leads from there.
     async fn follow(
         &self,
-        client: &crate::net::HttpClient,
+        client: &HttpClient,
         mut url: String,
         semaphore: &Semaphore,
         start_gen: u64,
@@ -325,7 +325,7 @@ impl Resource {
     /// in the cache. An `Err` if the request is blocked.
     fn without_network(
         &self,
-        client: &crate::net::HttpClient,
+        client: &HttpClient,
         url: &str,
         meta: HookMeta<'_>,
         extra_headers: &[(String, String)],
@@ -388,6 +388,7 @@ mod tests {
                 referer: "https://x.com/".into(),
                 nonce: String::new(),
                 tab_id: None,
+                client: None,
             };
             resource.at_hand()
         };

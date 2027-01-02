@@ -4,15 +4,16 @@
 
 use std::collections::HashMap;
 
-use deno_core::v8;
+use deno_core::{JsRuntime, v8};
 
-use crate::js_runtime::extensions::fetch_ext::{Answer, Request, with_fetch_client};
+use crate::js_runtime::extensions::fetch_ext::{Answer, Request, with_client_of};
 use crate::js_runtime::internal_state::{
     InternalFetchLogEntry, PerfResourceEntry, merge_js_cookies_str, push_fetch_log,
     push_perf_resource_entry,
 };
 use crate::js_runtime::webidl::navigation;
 use crate::js_runtime::webidl::performance::read_now_ms;
+use crate::net::HttpClient;
 use crate::net::lock::lock;
 
 /// Who has sent a request, as the list calls it.
@@ -110,7 +111,8 @@ fn show_cookies(scope: &mut v8::PinScope) {
     if !matches!(page.scheme(), "http" | "https") {
         return;
     }
-    let cookies = with_fetch_client(|client| lock(&client.cookies()).js_cookies_for(&page));
+    let cookies_of = |client: &HttpClient| lock(&client.cookies()).js_cookies_for(&page);
+    let cookies = with_client_of(&JsRuntime::op_state_from(scope).borrow(), cookies_of);
     if let Some(cookies) = cookies.flatten() {
         merge_js_cookies_str(scope, &cookies);
     }

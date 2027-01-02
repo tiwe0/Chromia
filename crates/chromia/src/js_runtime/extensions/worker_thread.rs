@@ -3,20 +3,18 @@
 
 use std::future::poll_fn;
 use std::pin::pin;
-use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
 use std::thread::ThreadId;
 use std::time::Duration;
 
 use deno_core::error::CoreError;
-use deno_core::{JsRuntime, ModuleLoader, ModuleSpecifier, PollEventLoopOptions, v8};
+use deno_core::{JsRuntime, ModuleSpecifier, PollEventLoopOptions, v8};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::worker_ext::is_closing;
 use crate::js_runtime::heap::Heap;
 use crate::js_runtime::module_document::ModuleDocument;
-use crate::js_runtime::module_loader::BrowserModuleLoader;
 use crate::js_runtime::modules::only_waits;
 use crate::js_runtime::runtime::worker_runtime;
 use crate::js_runtime::{script_cache, webidl};
@@ -74,15 +72,10 @@ impl NewWorker {
         if let Some(client) = &client {
             super::fetch_ext::set_fetch_client(client.clone());
         }
-        let modules = self.profile.clone().zip(client).map(|(profile, client)| {
-            BrowserModuleLoader::with_client(profile, client)
-                .with_document(ModuleDocument::at(&self.address))
-        });
-        let modules = modules.map(|modules| Rc::new(modules) as Rc<dyn ModuleLoader>);
 
         match crate::event_loop::runtime_of_thread() {
             Ok(runtime) => {
-                tokio::task::LocalSet::new().block_on(&runtime, self.live(modules));
+                tokio::task::LocalSet::new().block_on(&runtime, self.live(client));
             }
             Err(error) => {
                 tracing::error!(worker_id = self.id, %error, "worker tokio build error");
@@ -90,8 +83,10 @@ impl NewWorker {
         }
     }
 
-    async fn live(mut self, modules: Option<Rc<dyn ModuleLoader>>) {
-        let mut runtime = worker_runtime(self.profile.take(), self.is_secure_context, modules);
+    async fn live(mut self, client: Option<HttpClient>) {
+        let modules = ModuleDocument::at(&self.address);
+        let (profile, is_secure) = (self.profile.take(), self.is_secure_context);
+        let mut runtime = worker_runtime(profile, is_secure, client, modules);
         let heap = Heap::of(&mut runtime);
         let mut worker = Worker {
             id: self.id,

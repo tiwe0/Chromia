@@ -12,7 +12,7 @@
 //! session has a script of its own at first, and all sessions share it only after
 //! several of them have brought it.
 
-use crate::js_runtime::extensions::fetch_ext::{self, FetchState};
+use crate::js_runtime::extensions::fetch_ext::with_client_of;
 use crate::net::{ENOUGH_SESSIONS, HttpClient, Session};
 use deno_core::{
     JsRuntime, ModuleSource, ModuleSourceCode, ModuleSpecifier, ModuleType, SourceCodeCacheInfo, v8,
@@ -183,12 +183,7 @@ fn is_worth_it(script: &str) -> bool {
 /// The session of a page or of a worker.
 fn session_of(scope: &v8::PinScope) -> Session {
     let state = JsRuntime::op_state_from(scope);
-    let state = state.borrow();
-    let client = state.try_borrow::<FetchState>();
-    match client.and_then(|state| state.client.as_ref()) {
-        Some(client) => client.session(),
-        None => fetch_ext::with_fetch_client(HttpClient::session).unwrap_or_default(),
-    }
+    with_client_of(&state.borrow(), HttpClient::session).unwrap_or_default()
 }
 
 /// Look into the cache, or change it. `run` must not call V8: that may collect

@@ -14,8 +14,10 @@ crates/chromia/src/net/
 ├── tls/                  # BoringSSL ClientHello builder (JA4, PQ keyshare, cert compression)
 ├── tcp.rs                # Happy Eyeballs TCP connect + cached DNS resolver
 ├── h1_client.rs          # Custom HTTP/1.1 client over httparse
+├── h1_body.rs            # Bodies of its answers, piece by piece and only as large as what arrives
 ├── h2_client.rs          # Custom HTTP/2 client over `http2` (Chrome/Firefox SETTINGS & priority)
 ├── h2_retry.rs           # Safe retry logic on stale pooled H2 streams
+├── live_answer.rs        # Answers that are read while they arrive, as event streams are
 ├── pool.rs               # Single-flight H2 connection pool + monotonic generation eviction
 ├── quic.rs / h3_request.rs / alt_svc.rs # QUIC + HTTP/3 (`quinn` + `h3`) & Alt-Svc cache
 ├── headers/              # Browser-ordered header templates + learned Accept-CH hints
@@ -121,5 +123,5 @@ Every navigation, subresource, `fetch()`, XHR, and `APIRequestContext` request f
 ## Integration Points
 
 - **Multi-tab `BrowserContext` (`tab_context/`)**: Tabs in the same instance share one `HttpClient`, `CookieJar`, `SubresourceCache`, `NetworkInterceptor`, `BandwidthMeter`, `WsCaptureRing`, and `DownloadInterceptor`.
-- **JS Runtime (`js_runtime/extensions/`)**: `fetch_ext`, `spa_loader` and event streams call directly into `HttpClient` and inherit the active instance's TLS fingerprint, proxy, cookies, and interception rules. WebSockets (`websocket_ext`) only share the interception rules so far: they **connect directly, past the proxy**, and without cookies.
+- **JS Runtime (`js_runtime/extensions/`)**: Whatever the scripts of a page ask for goes through the client in the state of their own runtime (`fetch_ext::FetchState`), with the TLS fingerprint, proxy, cookies, and interception rules of its session. This holds for frames, modules and workers too, and for pages that share a thread. WebSockets (`websocket_ext`) only share the interception rules so far: they **connect directly, past the proxy**, and without cookies.
 - **Persistent Profiles (`profile_store/`)**: `CookieJar::{export_cookies, import_cookies}` serializes full RFC 6265 cookie state to disk alongside `localStorage` and `IndexedDB`.

@@ -8,16 +8,17 @@ pub use active_tracker::{
     active_short_lived_fetch_count, is_sse_request_headers, track_active_fetch,
     track_active_js_fetch, track_active_resource,
 };
-pub(crate) use request::{Answer, Request};
+pub(crate) use request::{Answer, Failure, Request};
 pub use resource_async::{MAX_ASYNC_RESOURCES_PER_PAGE, reset_async_resource_count};
 pub(crate) use resource_async::{Resource, ResourceKind};
 
 use crate::js_runtime::state::DomState;
 use crate::net::intercept_hooks::{self, HookMeta};
-use crate::net::{PolicyDecision, ResourceType};
+use crate::net::{HttpClient, PolicyDecision, ResourceType};
 use deno_core::OpState;
 use deno_core::op2;
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::time::Duration;
 use url::Url;
 
@@ -54,24 +55,49 @@ pub fn record_resource_timing(state: &mut OpState, timings: crate::net::TimingSt
     }
 }
 
-/// HTTP client state stored in OpState.
+/// The HTTP client of a page, in the state of its runtime. All that its scripts ask
+/// for goes through this client, with one cookie jar and one proxy. Clones show the
+/// same one, also when another takes its place.
+#[derive(Clone, Default)]
 pub struct FetchState {
-    pub client: Option<crate::net::HttpClient>,
+    client: Rc<RefCell<Option<HttpClient>>>,
 }
 
 impl FetchState {
-    pub fn new(client: Option<crate::net::HttpClient>) -> Self {
-        Self { client }
+    pub fn new(client: Option<HttpClient>) -> Self {
+        Self {
+            client: Rc::new(RefCell::new(client)),
+        }
     }
 
-    pub fn with_profile(profile: &crate::stealth::StealthProfile) -> Self {
-        Self {
-            client: crate::net::HttpClient::new(profile).ok(),
-        }
+    pub fn client(&self) -> Option<HttpClient> {
+        self.client.borrow().clone()
+    }
+
+    /// From now on the page uses `client`.
+    pub(crate) fn set_client(&self, client: HttpClient) {
+        *self.client.borrow_mut() = Some(client);
     }
 }
 
-// Per-thread fetch client, initialized from the stealth profile when a
+/// What `look` finds in the client of the page or worker with this `state`. If it
+/// has none of its own, it uses that of its thread.
+pub(crate) fn with_client_of<T>(state: &OpState, look: impl FnOnce(&HttpClient) -> T) -> Option<T> {
+    if let Some(fetch) = state.try_borrow::<FetchState>()
+        && let Some(client) = &*fetch.client.borrow()
+    {
+        return Some(look(client));
+    }
+    with_fetch_client(look)
+}
+
+/// The client of the page or worker with this `state`.
+pub(crate) fn client_of(state: &OpState) -> Option<HttpClient> {
+    with_client_of(state, HttpClient::clone)
+}
+
+// Per-thread fetch client, for runtimes that have none of their own and for what
+// has no runtime at hand. Initialized from the stealth profile when a
 // Page is constructed. Thread-local (not process-global) so concurrent
 // `ParallelPager` workers don't clobber each other's HttpClient + cookie
 // jar — each worker owns its own V8 isolate on a dedicated OS thread,
@@ -81,7 +107,7 @@ impl FetchState {
 // (with the first site's cookies), which silently corrupted XHR-driven
 // SPA hydration on yandex / reddit / amazon / zara / yandex-ru / etc.
 thread_local! {
-    static FETCH_CLIENT: RefCell<Option<crate::net::HttpClient>> = const { RefCell::new(None) };
+    static FETCH_CLIENT: RefCell<Option<HttpClient>> = const { RefCell::new(None) };
 }
 
 // Per-thread active CSP policy + origin. Same thread-local rationale as
@@ -239,31 +265,21 @@ pub fn op_drain_csp_violations() -> Vec<CspViolation> {
     drain_csp_violations()
 }
 
-/// Initialize the shared fetch client from a profile.
-/// Call this once during runtime setup.
-pub fn init_fetch_client(profile: &crate::stealth::StealthProfile) {
-    if let Ok(client) = crate::net::HttpClient::new(profile) {
-        FETCH_CLIENT.with(|c| *c.borrow_mut() = Some(client));
-    }
-}
-
 /// Set the shared fetch client to an existing HttpClient.
 /// Used by Page::navigate_with_init to share cookies between the
 /// navigation client and the JS fetch() calls. Thread-local so each
 /// ParallelPager worker thread has its own slot.
-pub fn set_fetch_client(client: crate::net::HttpClient) {
+pub fn set_fetch_client(client: HttpClient) {
     FETCH_CLIENT.with(|c| *c.borrow_mut() = Some(client));
 }
 
 /// Clone of the shared fetch client, if one has been installed.
-/// Used by the worker `importScripts` synchronous fetch path in
-/// `worker_ext::op_worker_sync_fetch`.
-pub fn fetch_client() -> Option<crate::net::HttpClient> {
+pub fn fetch_client() -> Option<HttpClient> {
     FETCH_CLIENT.with(|c| c.borrow().clone())
 }
 
 /// What `look` finds in the client of this thread, if there is one.
-pub(crate) fn with_fetch_client<T>(look: impl FnOnce(&crate::net::HttpClient) -> T) -> Option<T> {
+pub(crate) fn with_fetch_client<T>(look: impl FnOnce(&HttpClient) -> T) -> Option<T> {
     FETCH_CLIENT.with_borrow(|client| client.as_ref().map(look))
 }
 
@@ -351,16 +367,16 @@ pub fn op_net_fetch_sync(
     // 1. Get a client instance.
     //
     // NOTE: we deliberately build a FRESH client here rather than reuse
-    // FETCH_CLIENT. Reason: the V8 op runs on the main tokio runtime's
+    // that of the page. Reason: the V8 op runs on the main tokio runtime's
     // thread (synchronous from JS's perspective). It then std::thread::spawn
-    // a new tokio runtime to do the await. If we used the shared
-    // FETCH_CLIENT, its pooled HTTP/2 connections — whose reader/writer
+    // a new tokio runtime to do the await. If we used the page's
+    // client, its pooled HTTP/2 connections — whose reader/writer
     // tasks live on the MAIN runtime — would deadlock because the main
     // runtime is blocked waiting for this op to return. A fresh client
     // with its own connection pool fully owned by the spawned runtime
-    // sidesteps the deadlock. We DO read the profile from FETCH_CLIENT
+    // sidesteps the deadlock. We DO read the profile from the page's client
     // so cookies + stealth settings are consistent.
-    let main_client = FETCH_CLIENT.with(|c| c.borrow().clone());
+    let main_client = client_of(state);
     if let Some(main) = main_client.as_ref() {
         match intercept_hooks::check_policy(main, "GET", &url, ResourceType::Script) {
             PolicyDecision::Block => return String::new(),
@@ -384,7 +400,7 @@ pub fn op_net_fetch_sync(
         Some(main) => main.clone_with_fresh_pool(),
         None => {
             let p = crate::stealth::presets::chrome_160_ru();
-            crate::net::HttpClient::new(&p)
+            HttpClient::new(&p)
         }
     };
     let client = match client_res {

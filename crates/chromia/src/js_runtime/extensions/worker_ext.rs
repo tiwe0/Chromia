@@ -138,13 +138,13 @@ pub fn op_blob_revoke(state: &mut OpState, #[string] url: String) {
 /// a network error and throws.
 #[op2]
 #[string]
-pub fn op_worker_sync_fetch(#[string] url: String) -> String {
+pub fn op_worker_sync_fetch(state: &OpState, #[string] url: String) -> String {
     // Build a fresh connection pool from the page/worker fetch client so
     // blocking the calling Tokio runtime inside `blocking::wait_for` never
     // self-deadlocks on an HTTP/2 connection driven by the blocked runtime
     // (mirroring `fetch_ext::op_net_fetch_sync`). Cookies & stealth profile
     // are still shared with the parent page.
-    let client = match crate::js_runtime::extensions::fetch_ext::fetch_client() {
+    let client = match crate::js_runtime::extensions::fetch_ext::client_of(state) {
         Some(c) => match c.clone_with_fresh_pool() {
             Ok(fresh) => fresh,
             Err(_) => return String::new(),
@@ -251,13 +251,11 @@ pub fn op_worker_spawn(
     // challenge scripts that run in workers).
     let is_secure_context = stealth.is_secure_context;
     // Capture the page's fetch client (correct profile + shared cookie
-    // jar) on the MAIN thread so the worker thread
-    // can seed its own thread-local FETCH_CLIENT with it. Without this,
-    // `op_worker_sync_fetch` runs on the worker thread where the
-    // thread-local is None and falls back to `chrome_160_linux()` — a Linux
+    // jar) on the MAIN thread so that the worker uses it. Without this,
+    // `op_worker_sync_fetch` falls back to `chrome_160_linux()` — a Linux
     // UA leak on a macOS/Windows page, and a window<->worker fetch-identity
     // mismatch — real Chrome's worker shares the document's network identity.
-    let parent_fetch_client = crate::js_runtime::extensions::fetch_ext::fetch_client();
+    let parent_fetch_client = crate::js_runtime::extensions::fetch_ext::client_of(op_state);
     let (to_worker, messages) = unbounded_channel();
     let (to_parent, from_worker, mailbox) = worker_mail::open();
     let scripts = Arc::new(Scripts::default());

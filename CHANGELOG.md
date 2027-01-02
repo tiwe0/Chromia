@@ -23,6 +23,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Pages could write to the standard output of `chromia-mcp`, and so send answers in the name of the server.
 - The sanitizer of the preview let scripts and event handlers through that were hidden in end tags and comments.
 - `EventSource` connected past the proxy of its session, and with the headers and the TLS handshake of another browser.
+- A program that uses the library and has two pages on one thread sent the requests of the older one with the cookies and through the proxy of the newer one. Each page asks with its own client now. The servers and the SDKs were never concerned, as each of their tabs has a thread of its own.
+- An answer with a made-up `Content-Length` ended the whole process, and one with an endless line in the place of the size of a chunk filled its memory.
 - The V8 snapshot cache trusted any file with the right name in the shared directory for temporary files, and could be one of an older version.
 - One style sheet with endless nesting, or with a cascade layer whose name has very many parts, ended the whole process. CSS nests up to 100 levels now, and what is deeper is left out.
 - The cache of style sheets told a page from the time a sheet took whether another session had loaded it. All sessions share a sheet once three of them have brought it. The limit of 16 MB holds for the memory that sheets take, and no longer for the length of their text.
@@ -36,6 +38,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Documents that a client writes**, as `page.setContent()` of Playwright does, run their scripts and modules in the order of Chrome, each when the style sheets before it count. The client hears when the document is opened, parsed and loaded, and of shadow trees and templates in `DOM.describeNode`.
 - **Scripts that scripts add**: the `load` event of the page waits for them, for five seconds at most, also when they add further ones as RequireJS does. Modules with `async = false` are loaded side by side, and one that throws hears `load`, since it was loaded. What stands behind a script that never ends still runs. A `<link>` is loaded when it has become one of a style sheet, and an alternate one or one for print holds nothing up.
 - **Requests of scripts**: `fetch()`, `XMLHttpRequest` and images get binary answers as the server has sent them. Until now every byte that is no text was lost. `abort()`, a `timeout` and the end of the page end a request, which otherwise went on until the server had answered. The end of the page also ends the loading of its modules, for which the next page of a pool used to wait. A failed `fetch()` has the message that applications compare, `Failed to fetch`, and one that the `Content-Security-Policy` refuses fails instead of giving an empty answer. Images are held to `img-src`, and have the size of their file in every format.
+- **Event streams** give their events while they go on, begin again where they were when the connection is lost, and take nothing for a stream that is none, as in Chrome. Until now a page heard of all events at once when the stream had ended.
 - **Inline modules that scripts add** run under a `Content-Security-Policy` where a nonce, a hash, `'strict-dynamic'` or `'unsafe-inline'` allows them. Until now only a policy that names `data:` did.
 - **State that scripts attach to elements** (properties, `on…` handlers, fields of custom elements) survives a garbage collection.
 - **Addresses as in Chrome**: `<base href>`, `popstate` and `hashchange`, `history.back()`, `location.hash`, `document.baseURI`.
@@ -60,6 +63,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `css_parser`: a `QualifiedRule` holds the tokens of its selectors as `prelude`, and a `Declaration` its `text`.
 - `css_selectors`: clones of a `Selector` share its parts, so `Selector::new` takes an `Arc`. `SimpleSelector::Attribute` holds a box, and `PseudoClass` has no `from_ident`. `nth` is private.
 - Gone, as nothing used them any more: `module_loader::{set_document_url, current_document_url, register_import_map_json}`, `internal_state::{base_url, set_base_url}`, `WebIdlStore::capture_deno_core_fn` and the ops of the old timers, of `fetch()`, `XMLHttpRequest` and cookies.
+- `fetch_ext::FetchState` is shared by the runtime of a page and the loader of its modules: `client()` and `set_client()` replace its field, and `with_profile` and `init_fetch_client` are gone, as is the public `module_loader::BrowserModuleLoader`.
 - `script_runner::DecodedDataUri` holds the bytes of its `body`.
 
 ## [0.3.4] - 2027-01-01

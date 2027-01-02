@@ -266,17 +266,14 @@ pub(crate) fn record_mock_capture(
     }
 }
 
-/// Record bandwidth metrics and capture-ring exchange (if matching) for a
-/// completed live network exchange.
-pub(crate) fn record_network_completion(
+/// Count a live network exchange, as far as it has come, in `client`'s meter.
+pub(crate) fn count_exchange(
     client: &HttpClient,
-    meta: HookMeta<'_>,
     method: &str,
     url: &str,
     req_headers: &[(String, String)],
     req_body: Option<&[u8]>,
     resp: &Response,
-    duration_ms: u64,
 ) {
     let tx_hdr: usize = req_headers.iter().map(|(k, v)| k.len() + v.len() + 4).sum();
     let rx_hdr: usize = resp
@@ -291,7 +288,21 @@ pub(crate) fn record_network_completion(
         (method.len() + url.len() + 16 + tx_hdr + req_body.map_or(0, <[u8]>::len)) as u64,
     );
     meter.record_rx((32 + rx_hdr + rx_ck + resp.body.len()) as u64);
+}
 
+/// Record bandwidth metrics and capture-ring exchange (if matching) for a
+/// completed live network exchange.
+pub(crate) fn record_network_completion(
+    client: &HttpClient,
+    meta: HookMeta<'_>,
+    method: &str,
+    url: &str,
+    req_headers: &[(String, String)],
+    req_body: Option<&[u8]>,
+    resp: &Response,
+    duration_ms: u64,
+) {
+    count_exchange(client, method, url, req_headers, req_body, resp);
     if !meta.skip_capture
         && let Some(interceptor) = client.interceptor()
         && interceptor.has_capture_interest()

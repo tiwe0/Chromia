@@ -17,9 +17,12 @@ use crate::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
 use crate::js_runtime::extensions::websocket_ext::websocket_extension;
 use crate::js_runtime::extensions::worker_ext::worker_extension;
 use crate::js_runtime::heap;
+use crate::js_runtime::module_document::ModuleDocument;
+use crate::js_runtime::module_loader::BrowserModuleLoader;
 use crate::js_runtime::snapshot::startup_snapshot;
 use crate::js_runtime::state::DomState;
 use crate::js_runtime::uncaught;
+use crate::net::HttpClient;
 use crate::stealth::StealthProfile;
 use deno_core::{JsRuntime, RuntimeOptions, SharedArrayBufferStore, v8};
 
@@ -205,7 +208,7 @@ pub fn create_runtime_with_signals(
     dom: Dom,
     options: BrowserRuntimeOptions,
 ) -> (JsRuntime, NavSignal) {
-    let module_document = crate::js_runtime::module_document::ModuleDocument::default();
+    let module_document = ModuleDocument::default();
     module_document.enter(&dom, options.base_url.as_ref().map(url::Url::as_str));
     let mut state = DomState::new(dom);
     state.stylesheets = options.stylesheets;
@@ -217,40 +220,22 @@ pub fn create_runtime_with_signals(
     }
     state.stylesheets_changed();
 
+    // Everything that the scripts of a page load goes through one client, with
+    // one cookie jar and one proxy: that of the caller, or a new one.
+    let client = options.http_client.or_else(|| {
+        let profile = options.stealth_profile.as_ref()?;
+        HttpClient::new(profile).ok()
+    });
+
     // P2 — ES-module loader for document `<script type="module">`. Resolves
     // relative specifiers + fetches the import graph through the active HTTP
-    // client (honoring per-instance isolated cookie jars and proxies when
-    // `options.http_client` is supplied, falling back to the shared session
-    // otherwise). Built before `stealth_profile` is moved into StealthState
+    // client. Built before `stealth_profile` is moved into StealthState
     // below. Without it, module SPA bundles throw SyntaxError and are dropped.
-    let module_loader: Option<std::rc::Rc<dyn deno_core::ModuleLoader>> =
-        options.stealth_profile.as_ref().map(|p| {
-            let loader = match options.http_client.clone() {
-                Some(client) => crate::js_runtime::module_loader::BrowserModuleLoader::with_client(
-                    p.clone(),
-                    client,
-                ),
-                None => crate::js_runtime::module_loader::BrowserModuleLoader::new(p.clone()),
-            }
-            .with_document(module_document.clone());
-            std::rc::Rc::new(loader) as std::rc::Rc<dyn deno_core::ModuleLoader>
-        });
-
-    // Install caller-provided isolated HttpClient when available so JS fetch()
-    // and document.cookie use the exact isolated cookie jar and proxy config
-    // instead of clobbering FETCH_CLIENT with a fresh HttpClient::new(profile).
-    let fetch_state = if let Some(ref client) = options.http_client {
+    if let Some(client) = &client {
         crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
-        FetchState::new(Some(client.clone()))
-    } else {
-        match &options.stealth_profile {
-            Some(profile) => {
-                crate::js_runtime::extensions::fetch_ext::init_fetch_client(profile);
-                FetchState::with_profile(profile)
-            }
-            None => FetchState::new(None),
-        }
-    };
+    }
+    let fetch_state = FetchState::new(client);
+    let module_loader = BrowserModuleLoader::new(fetch_state.clone(), module_document.clone());
 
     let stealth_state = StealthState::new_with_flags(
         options.stealth_profile,
@@ -271,7 +256,7 @@ pub fn create_runtime_with_signals(
         // The SAB *constructor* is always exposed by V8; we gate transfer
         // separately on `cross_origin_isolated`.
         shared_array_buffer_store: Some(SharedArrayBufferStore::default()),
-        module_loader,
+        module_loader: Some(std::rc::Rc::new(module_loader)),
         validate_import_attributes_cb: Some(Box::new(
             crate::js_runtime::native_fns::refuse_import_in_frame,
         )),
@@ -411,25 +396,29 @@ pub fn create_worker_runtime(
     profile: Option<StealthProfile>,
     is_secure_context: bool,
 ) -> JsRuntime {
-    worker_runtime(profile, is_secure_context, None)
+    worker_runtime(profile, is_secure_context, None, ModuleDocument::default())
 }
 
-/// The same with a loader for the modules that the worker imports.
+/// The same for a worker that loads what it asks for with `client`, and whose
+/// script stands at the address of `modules`.
 pub(crate) fn worker_runtime(
     profile: Option<StealthProfile>,
     is_secure_context: bool,
-    module_loader: Option<std::rc::Rc<dyn deno_core::ModuleLoader>>,
+    client: Option<HttpClient>,
+    modules: ModuleDocument,
 ) -> JsRuntime {
     // Same requirement as the page runtime — worker realms are built on their
     // own threads, which may not have a runtime entered. See
     // `ensure_tokio_context`.
     let _tokio_guard = ensure_tokio_context();
 
+    let fetch_state = FetchState::new(client);
+    let module_loader = BrowserModuleLoader::new(fetch_state.clone(), modules.clone());
     let mut runtime = JsRuntime::new(RuntimeOptions {
         extensions: extensions(),
         startup_snapshot: startup_snapshot(),
         create_params: Some(heap::limits_now()),
-        module_loader,
+        module_loader: Some(std::rc::Rc::new(module_loader)),
         ..Default::default()
     });
     uncaught::listen(runtime.v8_isolate());
@@ -439,7 +428,8 @@ pub(crate) fn worker_runtime(
         .op_state()
         .borrow_mut()
         .put(crate::js_runtime::internal_state::InternalPageState::default());
-    runtime.op_state().borrow_mut().put(FetchState::new(None));
+    runtime.op_state().borrow_mut().put(fetch_state);
+    runtime.op_state().borrow_mut().put(modules);
     runtime.op_state().borrow_mut().put(CanvasState::new());
     // PerfState is required by perf_extension's ops. Without it,
     // worker code that calls `performance.now()` or similar panics

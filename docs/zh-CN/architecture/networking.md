@@ -14,8 +14,10 @@ crates/chromia/src/net/
 ├── tls/                  # BoringSSL ClientHello 构建器（JA4、后量子密钥共享、证书压缩）
 ├── tcp.rs                # Happy Eyeballs TCP 连接与 DNS 缓存
 ├── h1_client.rs          # 基于 httparse 的自研 HTTP/1.1 客户端
+├── h1_body.rs            # 响应体：逐段读取，占用的内存以实际到达的数据为限
 ├── h2_client.rs          # 基于 `http2` 的自研 HTTP/2 客户端（Chrome/Firefox SETTINGS 与优先级）
 ├── h2_retry.rs           # 失效连接池 H2 流的安全重试逻辑
+├── live_answer.rs        # 边到达边读取的响应，例如事件流
 ├── pool.rs               # 单飞（single-flight）H2 连接池 + 单调代际（generation）淘汰
 ├── quic.rs / h3_request.rs / alt_svc.rs # QUIC + HTTP/3（`quinn` + `h3`）与 Alt-Svc 缓存
 ├── headers/              # 浏览器一致的请求头模板 + 学习型 Accept-CH 提示
@@ -121,5 +123,5 @@ crates/chromia/src/net/
 ## 模块集成点
 
 - **多标签 `BrowserContext`（`tab_context/`）**：同一实例内的所有标签页共享一个 `HttpClient`、`CookieJar`、`SubresourceCache`、`NetworkInterceptor`、`BandwidthMeter`、`WsCaptureRing` 与 `DownloadInterceptor`。
-- **JS 运行时（`js_runtime/extensions/`）**：`fetch_ext`、`spa_loader` 与事件流直接调用 `HttpClient`，自动继承实例的 TLS 指纹、代理、Cookie 与拦截规则。WebSocket（`websocket_ext`）目前只共用拦截规则：它**绕过代理直接连接**，也不带 Cookie。
+- **JS 运行时（`js_runtime/extensions/`）**：页面脚本发出的所有请求都经由其自身运行时状态中的客户端（`fetch_ext::FetchState`），带有所属会话的 TLS 指纹、代理、Cookie 与拦截规则。iframe、模块与 Worker 同样如此，多个页面共用一个线程时也不例外。WebSocket（`websocket_ext`）目前只共用拦截规则：它**绕过代理直接连接**，也不带 Cookie。
 - **持久化配置（`profile_store/`）**：`CookieJar::{export_cookies, import_cookies}` 与 `localStorage`、`IndexedDB` 一同原子化落盘。

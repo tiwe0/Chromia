@@ -501,6 +501,8 @@ impl Page {
         let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom, url);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
+        let client = crate::net::HttpClient::shared(&profile)
+            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
         let runtime = BrowserJsRuntime::try_with_options(
             dom,
             BrowserRuntimeOptions {
@@ -508,17 +510,13 @@ impl Page {
                 stylesheets,
                 base_url: url::Url::parse(url).ok(),
                 is_secure_context: is_secure_url(url),
+                http_client: Some(client.clone()),
                 ..Default::default()
             },
         )?;
         let mut event_loop = BrowserEventLoop::new(runtime);
 
         crate::page_spa::begin_first_document(&mut event_loop, url);
-
-        // Share the HTTP client with JS fetch()
-        let client = crate::net::HttpClient::shared(&profile)
-            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
-        crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
 
         // Execute inline scripts (fast mode skips external scripts by default)
         for (i, script) in scripts.iter().enumerate() {
@@ -624,25 +622,24 @@ impl Page {
         let stylesheet_entries = stylesheet_collector::find_stylesheets(&dom, url);
         let stylesheets = stylesheet_collector::resolve_inline_only(&stylesheet_entries);
 
+        let p = profile.clone();
+        let p = p.unwrap_or_else(crate::stealth::presets::chrome_160_ru);
+        let client = crate::net::HttpClient::new(&p)
+            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
         let runtime = BrowserJsRuntime::try_with_options(
             dom,
             BrowserRuntimeOptions {
-                stealth_profile: profile.clone(),
+                stealth_profile: profile,
                 stylesheets,
                 base_url: url::Url::parse(url).ok(),
                 is_secure_context: is_secure_url(url),
+                http_client: Some(client.clone()),
                 ..Default::default()
             },
         )?;
         let mut event_loop = BrowserEventLoop::new(runtime);
 
         crate::page_spa::begin_first_document(&mut event_loop, url);
-
-        // Share the HTTP client with JS fetch()
-        let p = profile.unwrap_or_else(crate::stealth::presets::chrome_160_ru);
-        let client = crate::net::HttpClient::new(&p)
-            .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
-        crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
 
         // Execute scripts in document order
         for (i, script) in scripts.iter().enumerate() {
@@ -1498,7 +1495,7 @@ impl Page {
         };
         let client = crate::net::HttpClient::shared(&profile)
             .map_err(|e| deno_core::error::AnyError::msg(e.to_string()))?;
-        crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
+        self.event_loop.runtime_mut().set_http_client(&client);
         // The warm/PagePool reuse path previously skipped the cross-domain
         // cookie-collision scrub the cold path runs, so a pooled Page could
         // silently serve a stale stub.

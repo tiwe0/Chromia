@@ -1,5 +1,5 @@
-//! The requests of scripts: those of `fetch()` and `XMLHttpRequest`, and those for
-//! the images that they ask for.
+//! The requests of scripts: those of `fetch()`, `XMLHttpRequest` and `EventSource`,
+//! and those for the images that they ask for.
 
 use std::time::Duration;
 
@@ -9,14 +9,15 @@ use deno_core::{JsRuntime, v8};
 use url::{Origin, Url};
 
 use super::{
-    LONG_POLL_EXEMPT_AGE, blocking, check_csp, fetch_client, is_sse_request_headers,
+    LONG_POLL_EXEMPT_AGE, blocking, check_csp, client_of, is_sse_request_headers,
     tab_id_from_op_state,
 };
 use crate::js_runtime::extensions::worker_ext::get_blob_bytes;
 use crate::js_runtime::webidl::navigation;
 use crate::net::csp::Directive;
 use crate::net::intercept_hooks::{self, HookMeta};
-use crate::net::{HttpClient, PolicyDecision, ResourceType, Response, blocker};
+use crate::net::live_answer::LiveAnswer;
+use crate::net::{HttpClient, PolicyDecision, ResourceType, Response, TimingStats, blocker};
 use crate::perf_profile::{self, OpKind};
 use crate::script_runner::{decode_data_uri, is_data_uri, resolve_http_url};
 use crate::stealth::chrome_160_linux;
@@ -26,7 +27,10 @@ use crate::stealth::chrome_160_linux;
 const LIMIT: Duration = Duration::from_secs(300);
 
 /// What a script asks for.
+#[derive(Clone)]
 pub(crate) struct Request {
+    /// The client of the page or worker.
+    client: Option<HttpClient>,
     kind: ResourceType,
     /// The whole address, without a fragment.
     url: String,
@@ -37,6 +41,14 @@ pub(crate) struct Request {
     pub(crate) method: String,
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) body: Option<Vec<u8>>,
+}
+
+/// Why there is no answer.
+pub(crate) enum Failure {
+    /// The page must not ask, or there is nothing to ask. Another time it is the same.
+    Refused(String),
+    /// Nobody has answered.
+    Lost(String),
 }
 
 /// What comes back.
@@ -58,12 +70,13 @@ impl Request {
         let origin = (kind != ResourceType::Image).then(|| navigation::origin(scope));
         let origin = origin.filter(Origin::is_tuple);
         let state = JsRuntime::op_state_from(scope);
-        let tab_id = tab_id_from_op_state(&state.borrow());
+        let state = state.borrow();
         Self {
+            client: client_of(&state),
             kind,
             url,
             origin: origin.map(|origin| origin.ascii_serialization()),
-            tab_id,
+            tab_id: tab_id_from_op_state(&state),
             method: "GET".to_string(),
             headers: Vec::new(),
             body: None,
@@ -90,18 +103,27 @@ impl Request {
     /// Send it. Whether the page may do so is decided at once, and not when
     /// somebody waits for the answer.
     pub(crate) fn send(mut self) -> LocalBoxFuture<'static, Result<Answer, String>> {
-        let client = fetch_client();
-        let at_hand = self.at_hand(client.as_ref());
+        let at_hand = self.at_hand();
         let active = super::track_active_js_fetch(self.is_event_stream());
         let answer = async move {
             let _profile = perf_profile::scope(OpKind::OpFetch);
             let _active = active;
             match at_hand? {
                 Some(answer) => Ok(answer),
-                None => match tokio::time::timeout(LIMIT, self.ask(client)).await {
-                    Ok(answer) => answer,
-                    Err(_) => Err(format!("no answer after {} s", LIMIT.as_secs())),
-                },
+                None => in_time(self.ask()).await,
+            }
+        };
+        answer.boxed_local()
+    }
+
+    /// Send it like [`Self::send`], but return as soon as the answer begins. That may
+    /// go on for ever.
+    pub(crate) fn open(mut self) -> LocalBoxFuture<'static, Result<LiveAnswer, Failure>> {
+        let at_hand = self.at_hand();
+        let answer = async move {
+            match at_hand.map_err(Failure::Refused)? {
+                Some(answer) => Ok(LiveAnswer::here(answer.into())),
+                None => in_time(self.ask_for_stream()).await.map_err(Failure::Lost),
             }
         };
         answer.boxed_local()
@@ -109,22 +131,21 @@ impl Request {
 
     /// Send it, and stand still until the answer is there, for at most `limit`.
     pub(crate) fn send_and_wait(mut self, limit: Duration) -> Result<Answer, String> {
-        let client = fetch_client();
-        if let Some(answer) = self.at_hand(client.as_ref())? {
+        if let Some(answer) = self.at_hand()? {
             return Ok(answer);
         }
         let _active = super::track_active_resource();
         let answer = blocking::wait_for(limit, async move || {
             // The connections of the page stand still with it.
-            let client = client.map(|client| client.clone_with_fresh_pool());
-            let client = client.transpose().map_err(|error| error.to_string())?;
-            self.ask(client).await
+            let client = self.client.map(|client| client.clone_with_fresh_pool());
+            self.client = client.transpose().map_err(|error| error.to_string())?;
+            self.ask().await
         });
         answer.unwrap_or_else(|| Err(format!("no answer after {} s", limit.as_secs())))
     }
 
     /// The answer, if it takes no request on the network.
-    fn at_hand(&mut self, client: Option<&HttpClient>) -> Result<Option<Answer>, String> {
+    fn at_hand(&mut self) -> Result<Option<Answer>, String> {
         for (name, _) in &mut self.headers {
             name.make_ascii_lowercase();
         }
@@ -153,7 +174,7 @@ impl Request {
             _ => self.body.as_ref().is_some_and(|body| !body.is_empty()),
         };
         self.body = has_body.then(|| self.body.take().unwrap_or_default());
-        match client {
+        match &self.client {
             Some(client) => self.answer_of_host(client),
             None => Ok(None),
         }
@@ -231,9 +252,26 @@ impl Request {
         Ok(Some(response.into()))
     }
 
-    async fn ask(self, client: Option<HttpClient>) -> Result<Answer, String> {
+    /// The client that asks the network.
+    fn take_client(&mut self) -> Result<HttpClient, String> {
+        let client = self.client.take();
         let client = client.map_or_else(|| HttpClient::new(&chrome_160_linux()), Ok);
-        let client = client.map_err(|error| error.to_string())?;
+        client.map_err(|error| error.to_string())
+    }
+
+    async fn ask_for_stream(mut self) -> Result<LiveAnswer, String> {
+        let client = self.take_client()?;
+        let answer = client.open(
+            &self.url,
+            &self.headers,
+            self.origin.as_deref(),
+            self.tab_id,
+        );
+        answer.await.map_err(|error| error.to_string())
+    }
+
+    async fn ask(mut self) -> Result<Answer, String> {
+        let client = self.take_client()?;
         let about = HookMeta {
             resource_type: Some(self.kind),
             tab_id: self.tab_id.as_deref(),
@@ -246,6 +284,27 @@ impl Request {
             .send_fetch_with_meta(&self.method, &self.url, body, &self.headers, origin, about)
             .await;
         answer.map(Answer::from).map_err(|error| error.to_string())
+    }
+}
+
+/// What `answer` gives, unless it takes too long.
+async fn in_time<T>(answer: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    let answer = tokio::time::timeout(LIMIT, answer).await;
+    answer.unwrap_or_else(|_| Err(format!("no answer after {} s", LIMIT.as_secs())))
+}
+
+impl From<Answer> for Response {
+    fn from(answer: Answer) -> Self {
+        Self {
+            status: answer.status,
+            status_text: answer.status_text,
+            headers: answer.headers.into_iter().collect(),
+            set_cookies: Vec::new(),
+            body: answer.body,
+            url: answer.url,
+            accept_ch_upgrade: false,
+            timings: TimingStats::default(),
+        }
     }
 }
 

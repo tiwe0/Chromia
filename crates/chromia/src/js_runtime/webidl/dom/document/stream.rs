@@ -11,13 +11,14 @@ use super::{find_first_tag_id, require_doc_id};
 use crate::dom::node::{ElementData, NodeData, QualName};
 use crate::dom::{Dom, NodeId};
 use crate::html_parser::{Allowed, NewScripts};
+use crate::js_runtime::extensions::fetch_ext::client_of;
 use crate::js_runtime::webidl::builder::{
     get_private, get_prop, make_resolved_promise, set_private, throw_type_error, to_rust_string,
     v8_str,
 };
 use crate::js_runtime::webidl::navigation::current_href;
 use crate::js_runtime::webidl::range::get_window_selection;
-use deno_core::v8;
+use deno_core::{JsRuntime, v8};
 
 // ---------------------------------------------------------------------------
 // `document.cookie` (backed by pure-Rust `InternalPageState` + `net::cookies`)
@@ -69,10 +70,8 @@ pub(super) fn doc_set_cookie<'s>(
     // continues working after `Deno` is purged).
     if !url.is_empty()
         && url != "about:blank"
-        && let (Some(client), Ok(parsed)) = (
-            crate::js_runtime::extensions::fetch_ext::fetch_client(),
-            url::Url::parse(&url),
-        )
+        && let Some(client) = client_of(&JsRuntime::op_state_from(scope).borrow())
+        && let Ok(parsed) = url::Url::parse(&url)
     {
         client.set_cookie_str_sync(&parsed, &raw);
         if !client.is_isolated() {

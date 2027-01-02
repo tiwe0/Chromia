@@ -10,7 +10,7 @@
 //! - Raw file bytes, base64 payloads, and cookies are NEVER logged.
 
 use crate::dom::NodeId;
-use crate::js_runtime::extensions::fetch_ext::{FetchState, fetch_client};
+use crate::js_runtime::extensions::fetch_ext::client_of;
 use crate::js_runtime::extensions::worker_ext::get_blob_bytes;
 use crate::js_runtime::webidl::blob::{new_file, new_file_list};
 use crate::js_runtime::webidl::builder::{get_prop, to_rust_string};
@@ -531,10 +531,7 @@ fn resolve_download_env(scope: &mut v8::PinScope) -> Option<DownloadEnv> {
     let op_state_rc = JsRuntime::op_state_from(scope);
     let (client, tab_id, downloads) = {
         let op_state = op_state_rc.borrow();
-        let client = op_state
-            .try_borrow::<FetchState>()
-            .and_then(|fs| fs.client.clone())
-            .or_else(fetch_client);
+        let client = client_of(&op_state);
         let binding = op_state.try_borrow::<TabContextBinding>().cloned();
         let tab_id = binding
             .as_ref()

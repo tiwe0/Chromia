@@ -8,18 +8,15 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use deno_core::v8;
-use tokio::sync::Notify;
 
-use super::event_stream::{self, StreamEvent};
-use super::shared::{
-    MAX_FRAME_BYTES, fire_message_event, fire_simple_event, get_event_handler, set_event_handler,
-    url_origin_string,
-};
-use crate::js_runtime::deliveries::{PATIENCE, deliver};
+use super::event_stream::{News, Stream};
+use super::shared::{fire_message_event, fire_simple_event, get_event_handler, set_event_handler};
+use crate::js_runtime::deliveries::{Delivery, PATIENCE, deliver};
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, require_construct_call, throw_dom_exception, throw_type_error,
     to_rust_string, try_get_opt_bool, v8_str,
 };
+use crate::js_runtime::webidl::fetch_fn::drain_csp_violations_native;
 use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 
@@ -36,51 +33,18 @@ struct EventSourceState {
     origin: String,
     with_credentials: bool,
     ready_state: u16,
-    /// Wakes what reads the stream as soon as the page closes it.
-    closed: Rc<Notify>,
+    /// What reads the stream.
+    delivery: Option<Delivery>,
 }
 
-enum News {
-    Opened,
-    Event(StreamEvent),
-    Failed,
-    /// Nothing comes any more.
-    Ended,
-}
-
-/// Read the stream at `url` for `source`, until it ends, is `closed`, or the page
-/// is over.
-fn connect(
-    scope: &mut v8::PinScope,
-    source: v8::Local<v8::Object>,
-    url: String,
-    closed: Rc<Notify>,
-) {
+/// Read `stream` for `source`, until that is closed or the page is over.
+fn connect(scope: &mut v8::PinScope, source: v8::Local<v8::Object>, stream: Stream) -> Delivery {
     let source = v8::Global::new(scope, source);
-    deliver(
-        scope,
-        PATIENCE,
-        async move |page| {
-            page.give(News::Opened).await;
-            let events = tokio::select! {
-                events = event_stream::read(&url) => events,
-                () = closed.notified() => return,
-            };
-            match events {
-                Some(events) => {
-                    for event in events {
-                        page.give(News::Event(event)).await;
-                    }
-                }
-                None => page.give(News::Failed).await,
-            }
-            page.give(News::Ended).await;
-        },
-        move |scope, news| {
-            let source = v8::Local::new(scope, &source);
-            hear(scope, source, news);
-        },
-    );
+    let read = async move |page| stream.read(page).await;
+    deliver(scope, PATIENCE, read, move |scope, news| {
+        let source = v8::Local::new(scope, &source);
+        hear(scope, source, news);
+    })
 }
 
 fn hear(scope: &mut v8::PinScope, source: v8::Local<v8::Object>, news: News) {
@@ -98,16 +62,21 @@ fn hear(scope: &mut v8::PinScope, source: v8::Local<v8::Object>, news: News) {
             fire_simple_event(scope, source, "open");
         }
         News::Event(event) => {
-            if event.data.len() <= MAX_FRAME_BYTES
-                && let Some(data) = v8_str(scope, &event.data)
-            {
+            if let Some(data) = v8_str(scope, &event.data) {
                 let origin = rc.borrow().origin.clone();
                 let (name, last_id) = (&event.name, &event.last_id);
                 fire_message_event(scope, source, name, data.into(), &origin, last_id);
             }
         }
-        News::Failed => fire_simple_event(scope, source, "error"),
-        News::Ended => rc.borrow_mut().ready_state = ES_CLOSED,
+        News::Lost => {
+            rc.borrow_mut().ready_state = ES_CONNECTING;
+            fire_simple_event(scope, source, "error");
+        }
+        News::Failed => {
+            rc.borrow_mut().ready_state = ES_CLOSED;
+            drain_csp_violations_native(scope);
+            fire_simple_event(scope, source, "error");
+        }
     }
 }
 
@@ -155,16 +124,17 @@ fn es_ctor<'s>(
         return;
     };
     let this = args.this();
-    let closed = Rc::new(Notify::new());
+    let stream = Stream::new(scope, &resolved_url);
     let state = Rc::new(RefCell::new(EventSourceState {
-        origin: url_origin_string(&resolved_url),
-        url: resolved_url.clone(),
+        origin: stream.origin.clone(),
+        url: resolved_url,
         with_credentials,
         ready_state: ES_CONNECTING,
-        closed: Rc::clone(&closed),
+        delivery: None,
     }));
-    WebIdlStore::wrap(scope, this, InterfaceId::EventSource, state);
-    connect(scope, this, resolved_url, closed);
+    WebIdlStore::wrap(scope, this, InterfaceId::EventSource, Rc::clone(&state));
+    let delivery = connect(scope, this, stream);
+    state.borrow_mut().delivery = Some(delivery);
 }
 
 fn es_get_url<'s>(
@@ -272,7 +242,9 @@ fn es_close<'s>(
     ) {
         let mut state = rc.borrow_mut();
         state.ready_state = ES_CLOSED;
-        state.closed.notify_one();
+        if let Some(delivery) = state.delivery.take() {
+            delivery.end();
+        }
     }
 }
 

@@ -14,6 +14,7 @@ pub mod csp;
 pub mod download;
 pub mod error;
 pub mod geo_probe;
+mod h1_body;
 pub mod h1_client;
 pub mod h2_client;
 mod h2_retry;
@@ -25,6 +26,7 @@ pub(crate) mod intercept_hooks;
 // "internal testing/evaluation" carve-out. See ja4h.rs and LICENSE-NOTE.md.
 #[cfg(test)]
 pub(crate) mod ja4h;
+pub(crate) mod live_answer;
 pub(crate) mod lock;
 pub mod meter;
 pub mod policy;

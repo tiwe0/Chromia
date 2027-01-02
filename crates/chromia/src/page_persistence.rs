@@ -235,7 +235,7 @@ impl Page {
         state: &PersistedState,
     ) -> Result<(), deno_core::error::AnyError> {
         restore_initial_cookies(client, Some(state)).await;
-        crate::js_runtime::extensions::fetch_ext::set_fetch_client(client.clone());
+        self.event_loop.runtime_mut().set_http_client(client);
         sync_js_cookies_from_client(&mut self.event_loop, client, &self.url).await;
 
         self.persisted_origins = state.clone();

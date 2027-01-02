@@ -17,7 +17,7 @@ use super::{SpaLoaderState, Writes, current_generation, is_current_generation};
 use crate::dom::Dom;
 use crate::js_runtime::deliveries::{Recipient, deliver, tasks_of};
 use crate::js_runtime::extensions::fetch_ext::{
-    self, LONG_POLL_EXEMPT_AGE, Resource, ResourceKind, tab_id_from_op_state,
+    self, LONG_POLL_EXEMPT_AGE, Resource, ResourceKind, client_of, tab_id_from_op_state,
 };
 use crate::js_runtime::webidl::builder::{get_prop, to_rust_string, v8_str};
 use crate::js_runtime::webidl::cssom::media_query::{MediaEnv, eval_media_query_with_env};
@@ -308,14 +308,14 @@ fn load_resource(
     nonce: String,
 ) {
     let referer = current_href(scope);
-    let op_state = JsRuntime::op_state_from(scope);
-    let tab_id = tab_id_from_op_state(&op_state.borrow());
+    let state = JsRuntime::op_state_from(scope);
     let resource = Resource {
         kind,
         url,
         referer,
         nonce,
-        tab_id,
+        tab_id: tab_id_from_op_state(&state.borrow()),
+        client: client_of(&state.borrow()),
     };
     if let Some(outcome) = resource.at_hand() {
         tasks_of(scope).spawn(move |scope| has_come(scope, place, outcome));

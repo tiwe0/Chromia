@@ -5,6 +5,7 @@
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::net::error::NetError;
+use crate::net::h1_body::{Body, Rest};
 
 /// Raw HTTP/1.1 response before decompression.
 pub struct RawResponse {
@@ -149,6 +150,20 @@ where
     Ok(())
 }
 
+/// Send a GET request, and return as soon as the head of its answer is there.
+pub(super) async fn open<S>(
+    mut stream: S,
+    host: &str,
+    path: &str,
+    headers: &[(String, String)],
+) -> Result<(RawResponse, Body<S>), NetError>
+where
+    S: AsyncReadExt + AsyncWriteExt + Unpin,
+{
+    write_request(&mut stream, "GET", host, path, headers, None).await?;
+    read_head(stream, false).await
+}
+
 async fn read_response_streaming<S, F>(
     stream: &mut S,
     head_request: bool,
@@ -157,6 +172,20 @@ async fn read_response_streaming<S, F>(
 where
     S: AsyncReadExt + Unpin,
     F: FnMut(H1StreamEvent<'_>),
+{
+    let (mut response, mut body) = read_head(stream, head_request).await?;
+    on_event(H1StreamEvent::Headers(response.status, &response.headers));
+    while let Some(piece) = body.next().await? {
+        on_event(H1StreamEvent::Chunk(piece));
+        response.body.extend_from_slice(piece);
+    }
+    Ok(response)
+}
+
+/// Read the head of an answer. Its body is still to come.
+async fn read_head<S>(mut stream: S, head_request: bool) -> Result<(RawResponse, Body<S>), NetError>
+where
+    S: AsyncReadExt + Unpin,
 {
     let mut buf = Vec::with_capacity(8192);
     let header_len;
@@ -190,31 +219,26 @@ where
     let (status, status_text, headers, content_length, chunked) =
         parse_h1_response_headers(&buf[..header_len])?;
 
-    on_event(H1StreamEvent::Headers(status, &headers));
-
-    // Read the body (RFC 9110 §6.4.1: HEAD, 1xx, 204, 304 have no message body).
-    let body_start = &buf[header_len..];
-    let mut on_chunk = |slice: &[u8]| on_event(H1StreamEvent::Chunk(slice));
-    let body = if head_request || status == 204 || status == 304 || (100..200).contains(&status) {
-        Vec::new()
+    // RFC 9110 §6.4.1: HEAD, 1xx, 204, 304 have no message body.
+    let rest = if head_request || status == 204 || status == 304 || (100..200).contains(&status) {
+        Rest::Nothing
     } else if chunked {
-        read_chunked_body_streaming(stream, body_start, &mut on_chunk).await?
+        Rest::Chunks
     } else if let Some(len) = content_length {
-        read_content_length_body_streaming(stream, body_start, len, &mut on_chunk).await?
+        Rest::Bytes(len)
     } else {
-        // Read until connection close
-        read_until_close_streaming(stream, body_start, &mut on_chunk).await?
+        Rest::All
     };
-
-    Ok(RawResponse {
+    let response = RawResponse {
         status,
         status_text,
         headers,
-        body,
-    })
+        body: Vec::new(),
+    };
+    Ok((response, Body::new(stream, rest, buf, header_len)))
 }
 
-type ParsedH1Headers = (u16, String, Vec<(String, String)>, Option<usize>, bool);
+type ParsedH1Headers = (u16, String, Vec<(String, String)>, Option<u64>, bool);
 
 /// Synchronous header parser so `httparse::EMPTY_HEADER` array stays off the
 /// enclosing async future's state machine.
@@ -229,7 +253,7 @@ fn parse_h1_response_headers(header_bytes: &[u8]) -> Result<ParsedH1Headers, Net
     let status_text = response.reason.unwrap_or("").to_string();
 
     let mut headers: Vec<(String, String)> = Vec::new();
-    let mut content_length: Option<usize> = None;
+    let mut content_length: Option<u64> = None;
     let mut chunked = false;
 
     for header in response.headers.iter() {
@@ -295,161 +319,18 @@ fn normalize_h1_header_name(name: &str) -> String {
     }
 }
 
-async fn read_content_length_body_streaming<S, OnChunk>(
-    stream: &mut S,
-    initial: &[u8],
-    content_length: usize,
-    on_chunk: &mut OnChunk,
-) -> Result<Vec<u8>, NetError>
-where
-    S: AsyncReadExt + Unpin,
-    OnChunk: FnMut(&[u8]),
-{
-    let mut body = Vec::with_capacity(content_length);
-    let init_take = initial.len().min(content_length);
-    if init_take > 0 {
-        body.extend_from_slice(&initial[..init_take]);
-        on_chunk(&initial[..init_take]);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server can say any length, but no memory is taken before something comes.
+    #[tokio::test]
+    async fn a_made_up_length_costs_nothing() {
+        for length in [1 << 40, u64::MAX] {
+            let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nshort");
+            let (_, mut body) = read_head(answer.as_bytes(), false).await.unwrap();
+            assert_eq!(body.next().await.unwrap(), Some(&b"short"[..]));
+            assert_eq!(body.next().await.unwrap(), None);
+        }
     }
-
-    let mut tmp = vec![0u8; 8192];
-    while body.len() < content_length {
-        let max_read = std::cmp::min(tmp.len(), content_length - body.len());
-        let n = stream
-            .read(&mut tmp[..max_read])
-            .await
-            .map_err(|e| NetError::Http(format!("body read error: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-        on_chunk(&tmp[..n]);
-    }
-
-    Ok(body)
-}
-
-async fn read_chunked_body_streaming<S, OnChunk>(
-    stream: &mut S,
-    initial: &[u8],
-    on_chunk: &mut OnChunk,
-) -> Result<Vec<u8>, NetError>
-where
-    S: AsyncReadExt + Unpin,
-    OnChunk: FnMut(&[u8]),
-{
-    let mut raw = Vec::from(initial);
-    let mut decoded = Vec::new();
-    let mut tmp = vec![0u8; 8192];
-
-    loop {
-        // Ensure we have enough data for the next chunk header
-        while !contains_crlf(&raw) {
-            let n = stream
-                .read(&mut tmp[..4096])
-                .await
-                .map_err(|e| NetError::Http(format!("chunked read error: {e}")))?;
-            if n == 0 {
-                return Ok(decoded);
-            }
-            raw.extend_from_slice(&tmp[..n]);
-        }
-
-        // Parse chunk size
-        let crlf_pos = match raw.windows(2).position(|w| w == b"\r\n") {
-            Some(pos) => pos,
-            None => {
-                return Err(NetError::Http(
-                    "malformed chunked encoding: missing CRLF".into(),
-                ));
-            }
-        };
-        let size_str = std::str::from_utf8(&raw[..crlf_pos])
-            .map_err(|e| NetError::Http(format!("invalid chunk size: {e}")))?;
-        // Handle chunk extensions (size;ext=val)
-        let size_str = size_str.split(';').next().unwrap_or(size_str).trim();
-        let chunk_size = usize::from_str_radix(size_str, 16)
-            .map_err(|e| NetError::Http(format!("invalid chunk size '{size_str}': {e}")))?;
-
-        if chunk_size == 0 {
-            break; // Last chunk
-        }
-
-        // Consume the size line
-        raw.drain(..crlf_pos + 2);
-
-        // Stream chunk payload bytes immediately as they arrive (even inside large chunks).
-        let mut remaining = chunk_size;
-        if !raw.is_empty() {
-            let avail = raw.len().min(remaining);
-            decoded.extend_from_slice(&raw[..avail]);
-            on_chunk(&raw[..avail]);
-            raw.drain(..avail);
-            remaining -= avail;
-        }
-        while remaining > 0 {
-            let n = stream
-                .read(&mut tmp)
-                .await
-                .map_err(|e| NetError::Http(format!("chunk data read error: {e}")))?;
-            if n == 0 {
-                return Err(NetError::Http("unexpected EOF in chunked body".to_string()));
-            }
-            let take = n.min(remaining);
-            decoded.extend_from_slice(&tmp[..take]);
-            on_chunk(&tmp[..take]);
-            remaining -= take;
-            if n > take {
-                raw.extend_from_slice(&tmp[take..n]);
-            }
-        }
-
-        // Consume trailing \r\n after the chunk payload
-        while raw.len() < 2 {
-            let mut crlf_tmp = [0u8; 64];
-            let n = stream
-                .read(&mut crlf_tmp)
-                .await
-                .map_err(|e| NetError::Http(format!("chunk trailer read error: {e}")))?;
-            if n == 0 {
-                return Err(NetError::Http("unexpected EOF in chunked body".to_string()));
-            }
-            raw.extend_from_slice(&crlf_tmp[..n]);
-        }
-        raw.drain(..2);
-    }
-
-    Ok(decoded)
-}
-
-fn contains_crlf(buf: &[u8]) -> bool {
-    buf.windows(2).any(|w| w == b"\r\n")
-}
-
-async fn read_until_close_streaming<S, OnChunk>(
-    stream: &mut S,
-    initial: &[u8],
-    on_chunk: &mut OnChunk,
-) -> Result<Vec<u8>, NetError>
-where
-    S: AsyncReadExt + Unpin,
-    OnChunk: FnMut(&[u8]),
-{
-    let mut body = Vec::from(initial);
-    if !initial.is_empty() {
-        on_chunk(initial);
-    }
-    let mut tmp = vec![0u8; 8192];
-    loop {
-        let n = stream
-            .read(&mut tmp)
-            .await
-            .map_err(|e| NetError::Http(format!("read error: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-        on_chunk(&tmp[..n]);
-    }
-    Ok(body)
 }
