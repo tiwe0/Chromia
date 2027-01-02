@@ -143,3 +143,29 @@ fn a_session_does_not_see_what_few_others_have_loaded() {
         assert_eq!(cache.stats().misses, stats.misses, "its own sheet");
     }
 }
+
+#[test]
+fn a_session_parses_a_sheet_once_at_a_time() {
+    let css = "a { color: red }";
+    let hash = hash_of(css);
+    let (session, other) = (Session::new(), Arc::new(Mutex::new(CookieJar::default())));
+    let other = Arc::downgrade(&other);
+    let mut cache = SheetCache::with_limits(8, 1 << 20, 1 << 20);
+    let mut work = |session: &Session| match cache.find(hash, css, session) {
+        Found::Work(work) => work,
+        Found::Sheet(_) => panic!("nobody has parsed it"),
+    };
+    let [first, second, third] = [&session, &session, &other].map(&mut work);
+    assert!(Arc::ptr_eq(&first, &second), "two tabs share the work");
+    assert!(!Arc::ptr_eq(&first, &third), "another session does its own");
+
+    let sheet = cache.finish(parse_stylesheet(css, hash), &session);
+    let Found::Sheet(found) = cache.find(hash, css, &session) else {
+        panic!("it is there now");
+    };
+    assert!(Arc::ptr_eq(&sheet, &found));
+    let Found::Work(still_third) = cache.find(hash, css, &other) else {
+        panic!("another session must not see it");
+    };
+    assert!(Arc::ptr_eq(&third, &still_third));
+}

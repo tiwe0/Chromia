@@ -169,6 +169,21 @@ impl LruSlot {
     }
 }
 
+/// A sheet that a page parses at this moment. Others of its session that need it
+/// wait for the result.
+struct Work {
+    hash: u64,
+    session: Session,
+    result: Arc<OnceLock<Arc<ParsedStylesheet>>>,
+}
+
+/// What the cache has for a page that needs a sheet.
+enum Found {
+    Sheet(Arc<ParsedStylesheet>),
+    /// The page parses the sheet, unless another one does so already.
+    Work(Arc<OnceLock<Arc<ParsedStylesheet>>>),
+}
+
 /// Bounded O(1) safe doubly-linked LRU cache keyed by `(hash, exact source)`.
 pub(crate) struct SheetCache {
     max_entries: usize,
@@ -177,6 +192,7 @@ pub(crate) struct SheetCache {
     slots: Vec<LruSlot>,
     free_slots: Vec<usize>,
     buckets: FastMap<u64, Vec<usize>>,
+    works: Vec<Work>,
     head: Option<usize>,
     tail: Option<usize>,
     entries: usize,
@@ -199,6 +215,7 @@ impl SheetCache {
             slots: Vec::new(),
             free_slots: Vec::new(),
             buckets: FastMap::default(),
+            works: Vec::new(),
             head: None,
             tail: None,
             entries: 0,
@@ -241,6 +258,33 @@ impl SheetCache {
         self.move_to_front(found);
         self.hits += 1;
         Some(Arc::clone(&self.slots[found].sheet))
+    }
+
+    /// Look up `css_text`, or join those who parse it for `session`.
+    fn find(&mut self, hash: u64, css_text: &str, session: &Session) -> Found {
+        if let Some(sheet) = self.lookup_existing(hash, css_text, session) {
+            return Found::Sheet(sheet);
+        }
+        let mut works = self.works.iter();
+        let same = works.find(|work| work.hash == hash && work.session.ptr_eq(session));
+        let result = same.map(|work| Arc::clone(&work.result));
+        Found::Work(result.unwrap_or_else(|| {
+            let result = Arc::new(OnceLock::new());
+            self.works.push(Work {
+                hash,
+                session: session.clone(),
+                result: Arc::clone(&result),
+            });
+            result
+        }))
+    }
+
+    /// `sheet` is there. Nobody needs to wait for it any more.
+    fn finish(&mut self, sheet: Arc<ParsedStylesheet>, session: &Session) -> Arc<ParsedStylesheet> {
+        let hash = sheet.source_hash;
+        self.works
+            .retain(|work| work.hash != hash || !work.session.ptr_eq(session));
+        self.insert_parsed(sheet, session)
     }
 
     /// Keep a sheet that `session` has parsed, evicting LRU tail entries until
@@ -392,8 +436,9 @@ fn empty_parsed_stylesheet() -> Arc<ParsedStylesheet> {
 
 /// Look up or parse `css_text` in the process-wide bounded LRU cache.
 ///
-/// Parses strictly **outside** the cache mutex so concurrent tabs never block
-/// each other during CSS tokenization/parsing.
+/// The cache is not locked while a page parses, so others can use it. If several
+/// tabs of a session need the same sheet at the same time, one of them parses it
+/// and the rest wait for that.
 pub(crate) fn get_or_parse_stylesheet(css_text: &str) -> Arc<ParsedStylesheet> {
     if css_text.trim().is_empty() {
         return empty_parsed_stylesheet();
@@ -405,11 +450,20 @@ pub(crate) fn get_or_parse_stylesheet(css_text: &str) -> Arc<ParsedStylesheet> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     };
-    let known = cache().lookup_existing(hash, css_text, &session);
-    known.unwrap_or_else(|| {
-        let parsed = parse_stylesheet(css_text, hash);
-        cache().insert_parsed(parsed, &session)
-    })
+    let found = cache().find(hash, css_text, &session);
+    let work = match found {
+        Found::Sheet(sheet) => return sheet,
+        Found::Work(work) => work,
+    };
+    let sheet = work.get_or_init(|| {
+        let sheet = parse_stylesheet(css_text, hash);
+        cache().finish(sheet, &session)
+    });
+    if *sheet.source == *css_text {
+        return Arc::clone(sheet);
+    }
+    // Another text with the same hash.
+    parse_stylesheet(css_text, hash)
 }
 
 /// Snapshot process-wide stylesheet cache statistics (for diagnostics & tests).
