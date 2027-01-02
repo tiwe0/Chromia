@@ -13,7 +13,7 @@ Chromia 本体采用 **GNU AGPL v3.0 或更高版本**（`AGPL-3.0-or-later`，�
 实现 [CSS Syntax Level 3](https://www.w3.org/TR/css-syntax-3/) 与 [CSS Nesting Level 1](https://www.w3.org/TR/css-nesting-1/)：
 
 1. **零拷贝词法分析器（§4）**：直接从 `&str` 借用并流式产出 `Token<'a>`，并提供 `resolve_escapes` 处理 CSS 转义序列。
-2. **容错语法解析器（§5 + Nesting）**：解析样式表、限定规则（qualified rule）、@ 规则、声明（含 `!important`）、函数与简单块（`{}`、`[]`、`()`）。
+2. **容错语法解析器（§5 + Nesting）**：解析样式表、限定规则（qualified rule）、@ 规则、声明（含 `!important`）、函数与简单块（`{}`、`[]`、`()`）。解析器边读记号边解析；引擎逐条取出规则（`Parser::rules`），由 `layout/sheet_parse.rs` 转成页面间共享的形式，因此大型样式表的语法树不会整棵留在内存里。
 3. **原生 CSS 嵌套**：`QualifiedRule` 与 `Block::DeclarationBlock` 支持属性声明与嵌套规则交错出现（如 `& .child`、隐式选择器嵌套、嵌套 `@media`/`@layer`）。
 
 具体属性值的语义解析在 [`architecture/css/values.md`](values.md)，选择器解析与匹配在 [`architecture/css/selectors.md`](selectors.md)，层叠与 @ 规则求值在 [`architecture/css/cascade.md`](cascade.md)。
@@ -61,8 +61,8 @@ pub enum Rule<'a> {
 }
 
 pub struct QualifiedRule<'a> {
-    pub prelude: Vec<ComponentValue<'a>>,
-    pub text: &'a str,                     // 选择器原文，交给 css_selectors
+    pub text: &'a str,                     // 选择器原文
+    pub prelude: Vec<Token<'a>>,           // 选择器的记号，交给 css_selectors
     pub declarations: Vec<Declaration<'a>>,
     pub rules: Vec<Rule<'a>>,              // 嵌套限定规则与嵌套 @ 规则
     pub loc: SourceLocation,
@@ -85,6 +85,7 @@ pub enum Block<'a> {
 }
 
 pub struct Declaration<'a> {
+    pub text: &'a str,                     // 声明原文，相同的只解析一次
     pub name: &'a str,
     pub value: Vec<ComponentValue<'a>>,
     pub important: bool,
@@ -123,6 +124,6 @@ assert_eq!(inline_decls.len(), 2);
 
 ## 相关文档
 
-- [`architecture/css/selectors.md`](selectors.md) — 解析并匹配 `QualifiedRule.text` 中的选择器
+- [`architecture/css/selectors.md`](selectors.md) — 解析并匹配 `QualifiedRule.prelude` 中的选择器
 - [`architecture/css/values.md`](values.md) — 将 `Declaration.value` 解析为类型化 CSS 属性值
 - [`architecture/css/cascade.md`](cascade.md) — 层叠排序、`@layer` 与 `@media` 求值

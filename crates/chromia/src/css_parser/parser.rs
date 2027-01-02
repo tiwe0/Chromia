@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::iter;
 
 use crate::css_parser::MAX_NESTING;
 use crate::css_parser::ast::*;
@@ -7,42 +8,42 @@ use crate::css_parser::source::SourceLocation;
 use crate::css_parser::token::{Token, TokenKind};
 use crate::css_parser::tokenizer::Tokenizer;
 
-/// CSS parser. Buffers all tokens for nesting disambiguation.
+/// CSS parser. Keeps the tokens of the rule or declaration that it reads: what
+/// looks like a declaration can turn out to be a rule, and is read again then.
 pub struct Parser<'a> {
     input: &'a str,
+    tokenizer: Tokenizer<'a>,
+    /// The tokens that are kept, among them always the one at `pos`.
     tokens: Vec<Token<'a>>,
     pos: usize,
+    /// How many tokens were before those.
+    forgotten: usize,
     /// How many brackets around the current token are open.
     nesting: usize,
-    /// Where the blocks that begin with `{` end, once somebody has asked.
-    ends_of_blocks: Option<HashMap<usize, usize>>,
+    /// Where blocks that begin with `{` end, counted in all tokens.
+    ends_of_blocks: HashMap<usize, usize>,
     errors: Vec<ParseError>,
 }
 
 impl<'a> Parser<'a> {
     fn new(input: &'a str) -> Self {
-        let tokens: Vec<Token<'a>> = {
-            let mut tokenizer = Tokenizer::new(input);
-            let mut tokens = Vec::new();
-            loop {
-                let token = tokenizer.next_token();
-                let is_eof = token.kind == TokenKind::Eof;
-                tokens.push(token);
-                if is_eof {
-                    break;
-                }
-            }
-            tokens
-        };
-
+        let mut tokenizer = Tokenizer::new(input);
         Self {
             input,
-            tokens,
+            tokens: vec![tokenizer.next_token()],
+            tokenizer,
             pos: 0,
+            forgotten: 0,
             nesting: 0,
-            ends_of_blocks: None,
+            ends_of_blocks: HashMap::new(),
             errors: Vec::new(),
         }
+    }
+
+    /// The rules of a style sheet, each of which is read when it is asked for.
+    pub(crate) fn rules(input: &'a str) -> impl Iterator<Item = Rule<'a>> {
+        let mut parser = Self::new(input);
+        iter::from_fn(move || parser.next_rule(true))
     }
 
     /// Parse a complete stylesheet (§5.3.3).
@@ -65,7 +66,7 @@ impl<'a> Parser<'a> {
     // --- Token access ---
 
     fn current(&self) -> &Token<'a> {
-        &self.tokens[self.pos.min(self.tokens.len() - 1)]
+        &self.tokens[self.pos]
     }
 
     fn current_kind(&self) -> &TokenKind<'a> {
@@ -76,12 +77,30 @@ impl<'a> Parser<'a> {
         self.current().loc
     }
 
-    fn advance(&mut self) -> &Token<'a> {
-        let token = &self.tokens[self.pos.min(self.tokens.len() - 1)];
-        if self.pos < self.tokens.len() {
+    /// Go on to the next token. Behind the last one, `Eof`, there is none.
+    fn advance(&mut self) {
+        if !self.is_eof() {
             self.pos += 1;
+            self.token_at(self.pos);
         }
-        token
+    }
+
+    /// One of the tokens that are kept or are still to come.
+    fn token_at(&mut self, place: usize) -> &TokenKind<'a> {
+        while self.tokens.len() <= place {
+            self.tokens.push(self.tokenizer.next_token());
+        }
+        &self.tokens[place].kind
+    }
+
+    /// Forget the tokens before the current one, where a rule or a declaration
+    /// begins. Not while many are left behind it: to move those takes time.
+    fn forget_passed(&mut self) {
+        if self.pos > self.tokens.len() / 2 {
+            self.tokens.drain(..self.pos);
+            self.forgotten += self.pos;
+            self.pos = 0;
+        }
     }
 
     fn is_eof(&self) -> bool {
@@ -136,39 +155,74 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Pass a component value without keeping it.
+    fn skip_component_value(&mut self) {
+        let closing = closing_bracket(self.current_kind());
+        self.advance();
+        if let Some(closing) = closing {
+            self.skip_to(&closing);
+            self.advance();
+        }
+    }
+
     /// Whether the block that begins here is the last thing in a declaration.
-    /// To read each block for that would take long if they lie in each other.
     fn ends_with_block(&mut self) -> bool {
-        let tokens = &self.tokens;
-        let ends = self
-            .ends_of_blocks
-            .get_or_insert_with(|| ends_of_blocks(tokens));
-        let end = ends.get(&self.pos).copied().unwrap_or(self.pos);
-        let mut behind = tokens.iter().skip(end + 1).map(|token| &token.kind);
-        let next = behind.find(|kind| !kind.is_whitespace());
+        let mut behind = self.end_of_block() + 1;
+        while self.token_at(behind).is_whitespace() {
+            behind += 1;
+        }
         matches!(
-            next,
-            None | Some(TokenKind::Semicolon | TokenKind::CloseCurly | TokenKind::Eof)
+            self.token_at(behind),
+            TokenKind::Semicolon | TokenKind::CloseCurly | TokenKind::Eof
         )
+    }
+
+    /// The place of the `}` that closes the block that begins here, or of the end
+    /// of the input. Notes where the blocks in it end as well: to look for the end
+    /// of each anew would take long if they lie in each other.
+    fn end_of_block(&mut self) -> usize {
+        if let Some(end) = self.ends_of_blocks.get(&(self.forgotten + self.pos)) {
+            return end - self.forgotten;
+        }
+        let mut open = Vec::new();
+        let mut place = self.pos;
+        loop {
+            let kind = *self.token_at(place);
+            let place_in_all = self.forgotten + place;
+            if let Some(closing) = closing_bracket(&kind) {
+                open.push((place_in_all, closing));
+            } else if kind == TokenKind::Eof {
+                let unclosed = open.drain(..).map(|(start, _)| (start, place_in_all));
+                self.ends_of_blocks.extend(unclosed);
+            } else if let Some((start, _)) = open.pop_if(|(_, closing)| *closing == kind) {
+                self.ends_of_blocks.insert(start, place_in_all);
+            }
+            if open.is_empty() {
+                return place;
+            }
+            place += 1;
+        }
     }
 
     // --- Parsing algorithms (§5.4) ---
 
     /// Consume a list of rules (§5.4.1).
     fn consume_rule_list(&mut self, top_level: bool) -> Vec<Rule<'a>> {
-        let mut rules = Vec::new();
+        iter::from_fn(|| self.next_rule(top_level)).collect()
+    }
+
+    /// Consume the next rule of such a list, if there is one.
+    fn next_rule(&mut self, top_level: bool) -> Option<Rule<'a>> {
         loop {
             self.skip_whitespace();
-            match self.current_kind() {
-                TokenKind::Eof => return rules,
-                TokenKind::CloseCurly if !top_level => return rules,
-                TokenKind::AtKeyword(_) => {
-                    if let Some(rule) = self.consume_at_rule(!top_level) {
-                        rules.push(Rule::At(rule));
-                    }
-                }
+            self.forget_passed();
+            let rule = match self.current_kind() {
+                TokenKind::Eof => return None,
+                TokenKind::CloseCurly if !top_level => return None,
+                TokenKind::AtKeyword(_) => self.consume_at_rule(!top_level).map(Rule::At),
                 TokenKind::Cdo | TokenKind::Cdc if top_level => {
                     self.advance();
+                    None
                 }
                 _ => {
                     let around = if top_level {
@@ -176,10 +230,11 @@ impl<'a> Parser<'a> {
                     } else {
                         Around::Rules
                     };
-                    if let Some(rule) = self.consume_qualified_rule(around) {
-                        rules.push(Rule::Qualified(rule));
-                    }
+                    self.consume_qualified_rule(around).map(Rule::Qualified)
                 }
+            };
+            if rule.is_some() {
+                return rule;
             }
         }
     }
@@ -246,7 +301,7 @@ impl<'a> Parser<'a> {
     /// block around it, and among declarations also at the next `;`.
     fn consume_qualified_rule(&mut self, around: Around) -> Option<QualifiedRule<'a>> {
         let loc = self.current_location();
-        let mut prelude = Vec::new();
+        let start = self.pos;
 
         loop {
             match self.current_kind() {
@@ -260,6 +315,7 @@ impl<'a> Parser<'a> {
                 TokenKind::Semicolon if around == Around::Declarations => return None,
                 TokenKind::OpenCurly => {
                     let text = self.text_since(loc);
+                    let prelude = self.tokens[start..self.pos].to_vec();
                     let (declarations, rules) =
                         self.nested(|parser, _| parser.consume_block_contents());
                     return Some(QualifiedRule {
@@ -270,9 +326,7 @@ impl<'a> Parser<'a> {
                         loc,
                     });
                 }
-                _ => {
-                    prelude.push(self.consume_component_value());
-                }
+                _ => self.skip_component_value(),
             }
         }
     }
@@ -288,6 +342,7 @@ impl<'a> Parser<'a> {
 
         loop {
             self.skip_whitespace();
+            self.forget_passed();
             match self.current_kind() {
                 TokenKind::Eof | TokenKind::CloseCurly => {
                     return (declarations, rules);
@@ -348,7 +403,10 @@ impl<'a> Parser<'a> {
         // Consume value tokens until `;`, `}`, or EOF
         let mut value = Vec::new();
         let is_custom = name.starts_with("--");
-        loop {
+        while !matches!(
+            self.current_kind(),
+            TokenKind::Semicolon | TokenKind::CloseCurly | TokenKind::Eof
+        ) {
             // With a block beside something else this is no value, but a rule such
             // as `a:hover {…}`.
             if *self.current_kind() == TokenKind::OpenCurly
@@ -357,22 +415,18 @@ impl<'a> Parser<'a> {
             {
                 return None;
             }
-            match self.current_kind() {
-                TokenKind::Semicolon => {
-                    self.advance();
-                    break;
-                }
-                TokenKind::CloseCurly | TokenKind::Eof => {
-                    break;
-                }
-                _ => value.push(self.consume_component_value()),
-            }
+            value.push(self.consume_component_value());
+        }
+        let text = self.text_since(loc);
+        if *self.current_kind() == TokenKind::Semicolon {
+            self.advance();
         }
 
         // Check for !important at the end of value
         let important = check_and_strip_important(&mut value);
 
         Some(Declaration {
+            text,
             name,
             value,
             important,
@@ -388,7 +442,8 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Function(_) => ComponentValue::Function(self.consume_function()),
             _ => {
-                let token = self.advance().clone();
+                let token = *self.current();
+                self.advance();
                 ComponentValue::Token(token)
             }
         }
@@ -443,23 +498,6 @@ enum Around {
     Rules,
     /// A block of declarations.
     Declarations,
-}
-
-/// For each `{` in `tokens` the place of the `}` that closes it, or of the last
-/// token if there is none.
-fn ends_of_blocks(tokens: &[Token<'_>]) -> HashMap<usize, usize> {
-    let mut ends = HashMap::new();
-    let mut open = Vec::new();
-    for (place, token) in tokens.iter().enumerate() {
-        if let Some(closing) = closing_bracket(&token.kind) {
-            open.push((place, closing));
-        } else if let Some((start, _)) = open.pop_if(|(_, closing)| *closing == token.kind) {
-            ends.insert(start, place);
-        }
-    }
-    let last = tokens.len().saturating_sub(1);
-    ends.extend(open.into_iter().map(|(start, _)| (start, last)));
-    ends
 }
 
 /// The bracket that closes `opening`, if that opens one.

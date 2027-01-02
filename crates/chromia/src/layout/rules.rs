@@ -3,10 +3,11 @@
 //! [`crate::layout::rule_index`].
 
 use std::collections::HashMap;
+use std::slice;
 
-use crate::css_parser::parse_declaration_list;
+use crate::css_parser::{ComponentValue, lowercase};
 use crate::css_selectors::ast::Selector;
-use crate::css_values::parse_property;
+use crate::css_values::parse::{parse_property, parts_of, try_ident};
 use crate::css_values::property::{CssValue, PropertyId};
 use crate::css_values::types::length::{Length, LengthPercentageAuto};
 use crate::dom::Dom;
@@ -247,130 +248,40 @@ impl LayoutRuleIndex {
     }
 }
 
-pub(crate) fn strip_important_flag(raw: &str) -> (&str, bool) {
-    let trimmed = raw.trim();
-    if let Some(idx) = trimmed.rfind('!')
-        && trimmed[idx + 1..].trim().eq_ignore_ascii_case("important")
-    {
-        return (trimmed[..idx].trim(), true);
-    }
-    (trimmed, false)
-}
-
-pub(crate) fn compile_declaration(prop: LayoutProp, val: &str) -> Option<CompiledDeclAction> {
-    if val.is_empty() {
-        return None;
-    }
+/// What the declaration of `prop` with this `value` does, `None` if it is not
+/// valid.
+pub(crate) fn compile_declaration(
+    prop: LayoutProp,
+    value: &[ComponentValue<'_>],
+) -> Option<CompiledDeclAction> {
+    parts_of(value).next()?;
     match prop {
-        LayoutProp::Top | LayoutProp::Right | LayoutProp::Bottom | LayoutProp::Left => {
-            let side = match prop {
-                LayoutProp::Top => 0,
-                LayoutProp::Right => 1,
-                LayoutProp::Bottom => 2,
-                _ => 3,
-            };
-            let mut arr = [None, None, None, None];
-            arr[side] = Some(parse_lpa_value(val)?);
-            return Some(CompiledDeclAction::Insets(arr));
-        }
-        LayoutProp::Inset => {
-            let synth = format!("margin: {val}");
-            let (decls, _) = parse_declaration_list(&synth);
-            let d = decls.first()?;
-            let props = parse_property("margin", &d.value, false).ok()?;
-            let mut arr = [None, None, None, None];
-            let mut any = false;
-            for p in props {
-                if let CssValue::LengthPercentageAuto(lpa) = p.value {
-                    let idx = match p.property {
-                        PropertyId::MarginTop => Some(0),
-                        PropertyId::MarginRight => Some(1),
-                        PropertyId::MarginBottom => Some(2),
-                        PropertyId::MarginLeft => Some(3),
-                        _ => None,
-                    };
-                    if let Some(i) = idx {
-                        arr[i] = Some(lpa);
-                        any = true;
-                    }
-                }
-            }
-            return any.then_some(CompiledDeclAction::Insets(arr));
-        }
-        LayoutProp::Border => return Some(compile_border_shorthand(val, 0b1111)),
-        LayoutProp::BorderTop => return Some(compile_border_shorthand(val, 0b0001)),
-        LayoutProp::BorderRight => return Some(compile_border_shorthand(val, 0b0010)),
-        LayoutProp::BorderBottom => return Some(compile_border_shorthand(val, 0b0100)),
-        LayoutProp::BorderLeft => return Some(compile_border_shorthand(val, 0b1000)),
+        LayoutProp::Top => return compile_inset(0, value),
+        LayoutProp::Right => return compile_inset(1, value),
+        LayoutProp::Bottom => return compile_inset(2, value),
+        LayoutProp::Left => return compile_inset(3, value),
+        LayoutProp::Inset => return compile_inset_shorthand(value),
+        LayoutProp::Border => return Some(compile_border_shorthand(value, 0b1111)),
+        LayoutProp::BorderTop => return Some(compile_border_shorthand(value, 0b0001)),
+        LayoutProp::BorderRight => return Some(compile_border_shorthand(value, 0b0010)),
+        LayoutProp::BorderBottom => return Some(compile_border_shorthand(value, 0b0100)),
+        LayoutProp::BorderLeft => return Some(compile_border_shorthand(value, 0b1000)),
         LayoutProp::BorderWidth => {
-            let widths: Vec<Length> = val
-                .split_whitespace()
-                .filter_map(parse_border_width_length)
-                .collect();
-            let expanded = match widths.as_slice() {
-                [a] => [
-                    Some(a.clone()),
-                    Some(a.clone()),
-                    Some(a.clone()),
-                    Some(a.clone()),
-                ],
-                [v, h] => [
-                    Some(v.clone()),
-                    Some(h.clone()),
-                    Some(v.clone()),
-                    Some(h.clone()),
-                ],
-                [t, h, b] => [
-                    Some(t.clone()),
-                    Some(h.clone()),
-                    Some(b.clone()),
-                    Some(h.clone()),
-                ],
-                [t, r, b, l] => [
-                    Some(t.clone()),
-                    Some(r.clone()),
-                    Some(b.clone()),
-                    Some(l.clone()),
-                ],
-                _ => return None,
-            };
-            return Some(CompiledDeclAction::BorderWidths(expanded));
+            let widths = parts_of(value).filter_map(parse_border_width).collect();
+            return on_all_sides(widths).map(CompiledDeclAction::BorderWidths);
         }
         LayoutProp::BorderStyle => {
-            let flags: Vec<bool> = val
-                .split_whitespace()
-                .filter_map(parse_border_style)
-                .collect();
-            let expanded = match flags.as_slice() {
-                [a] => [Some(*a); 4],
-                [v, h] => [Some(*v), Some(*h), Some(*v), Some(*h)],
-                [t, h, b] => [Some(*t), Some(*h), Some(*b), Some(*h)],
-                [t, r, b, l] => [Some(*t), Some(*r), Some(*b), Some(*l)],
-                _ => return None,
-            };
-            return Some(CompiledDeclAction::BorderStyles(expanded));
+            let styles = parts_of(value).filter_map(parse_border_style).collect();
+            return on_all_sides(styles).map(CompiledDeclAction::BorderStyles);
         }
-        LayoutProp::BorderTopStyle
-        | LayoutProp::BorderRightStyle
-        | LayoutProp::BorderBottomStyle
-        | LayoutProp::BorderLeftStyle => {
-            let side = match prop {
-                LayoutProp::BorderTopStyle => 0,
-                LayoutProp::BorderRightStyle => 1,
-                LayoutProp::BorderBottomStyle => 2,
-                _ => 3,
-            };
-            let mut arr = [None; 4];
-            arr[side] = Some(parse_border_style(val)?);
-            return Some(CompiledDeclAction::BorderStyles(arr));
-        }
+        LayoutProp::BorderTopStyle => return compile_border_style(0, value),
+        LayoutProp::BorderRightStyle => return compile_border_style(1, value),
+        LayoutProp::BorderBottomStyle => return compile_border_style(2, value),
+        LayoutProp::BorderLeftStyle => return compile_border_style(3, value),
         _ => {}
     }
 
-    let synth = format!("{}: {val}", prop.canonical_name());
-    let (decls, _) = parse_declaration_list(&synth);
-    let decl = decls.first()?;
-    let parsed = parse_property(decl.name, &decl.value, decl.important).ok()?;
+    let parsed = parse_property(prop.canonical_name(), value, false).ok()?;
     if parsed.is_empty() {
         return None;
     }
@@ -487,22 +398,71 @@ pub(crate) fn apply_compiled_action(
     }
 }
 
-fn compile_border_shorthand(raw: &str, sides_mask: u8) -> CompiledDeclAction {
-    let mut found_style: Option<bool> = None;
-    let mut found_width: Option<Length> = None;
-    for tok in raw.split_whitespace() {
-        if let Some(vis) = parse_border_style(tok) {
-            found_style = Some(vis);
-        } else if found_width.is_none()
-            && let Some(l) = parse_border_width_length(tok)
-        {
-            found_width = Some(l);
+/// The values of the top, right, bottom and left side if one to four of them
+/// are written.
+fn on_all_sides<T: Clone>(written: Vec<T>) -> Option<[Option<T>; 4]> {
+    let places = match written.len() {
+        1 => [0, 0, 0, 0],
+        2 => [0, 1, 0, 1],
+        3 => [0, 1, 2, 1],
+        4 => [0, 1, 2, 3],
+        _ => return None,
+    };
+    Some(places.map(|place| Some(written[place].clone())))
+}
+
+fn compile_inset(side: usize, value: &[ComponentValue<'_>]) -> Option<CompiledDeclAction> {
+    // The sides take the same values as margins.
+    let parsed = parse_property("margin-top", value, false).ok()?;
+    let CssValue::LengthPercentageAuto(inset) = parsed.into_iter().next()?.value else {
+        return None;
+    };
+    let mut insets = [None, None, None, None];
+    insets[side] = Some(inset);
+    Some(CompiledDeclAction::Insets(insets))
+}
+
+fn compile_inset_shorthand(value: &[ComponentValue<'_>]) -> Option<CompiledDeclAction> {
+    let mut insets = [None, None, None, None];
+    for declaration in parse_property("margin", value, false).ok()? {
+        let side = match declaration.property {
+            PropertyId::MarginTop => 0,
+            PropertyId::MarginRight => 1,
+            PropertyId::MarginBottom => 2,
+            PropertyId::MarginLeft => 3,
+            _ => continue,
+        };
+        if let CssValue::LengthPercentageAuto(inset) = declaration.value {
+            insets[side] = Some(inset);
+        }
+    }
+    let is_any = insets.iter().any(Option::is_some);
+    is_any.then_some(CompiledDeclAction::Insets(insets))
+}
+
+fn compile_border_style(side: usize, value: &[ComponentValue<'_>]) -> Option<CompiledDeclAction> {
+    let mut parts = parts_of(value);
+    let style = parse_border_style(parts.next()?)?;
+    let mut styles = [None; 4];
+    styles[side] = Some(style);
+    let is_alone = parts.next().is_none();
+    is_alone.then_some(CompiledDeclAction::BorderStyles(styles))
+}
+
+fn compile_border_shorthand(value: &[ComponentValue<'_>], sides_mask: u8) -> CompiledDeclAction {
+    let mut style: Option<bool> = None;
+    let mut width: Option<Length> = None;
+    for part in parts_of(value) {
+        if let Some(is_visible) = parse_border_style(part) {
+            style = Some(is_visible);
+        } else if width.is_none() {
+            width = parse_border_width(part);
         }
     }
     CompiledDeclAction::BorderShorthand {
         sides_mask,
-        visible: found_style == Some(true),
-        width: found_width,
+        visible: style == Some(true),
+        width,
     }
 }
 
@@ -513,19 +473,9 @@ pub(crate) fn resolve_border_len(l: &Length, ctx: &ResolveContext) -> f32 {
     }
 }
 
-fn parse_lpa_value(raw: &str) -> Option<LengthPercentageAuto> {
-    let synth = format!("margin-top: {raw}");
-    let (decls, _) = parse_declaration_list(&synth);
-    let decl = decls.first()?;
-    let props = parse_property("margin-top", &decl.value, false).ok()?;
-    match props.into_iter().next()?.value {
-        CssValue::LengthPercentageAuto(lpa) => Some(lpa),
-        _ => None,
-    }
-}
-
-fn parse_border_style(token: &str) -> Option<bool> {
-    match token.to_ascii_lowercase().as_str() {
+/// Whether a border of this style shows, `None` if it is no style of a border.
+fn parse_border_style(part: &ComponentValue<'_>) -> Option<bool> {
+    match &*lowercase(try_ident(part)?) {
         "none" | "hidden" => Some(false),
         "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" => {
             Some(true)
@@ -534,60 +484,12 @@ fn parse_border_style(token: &str) -> Option<bool> {
     }
 }
 
-fn parse_border_width_length(token: &str) -> Option<Length> {
-    let synth = format!("border-top-width: {token}");
-    let (decls, _) = parse_declaration_list(&synth);
-    let decl = decls.first()?;
-    let props = parse_property("border-top-width", &decl.value, false).ok()?;
-    match props.into_iter().next()?.value {
-        CssValue::Length(l) => Some(l),
+fn parse_border_width(part: &ComponentValue<'_>) -> Option<Length> {
+    let parsed = parse_property("border-top-width", slice::from_ref(part), false).ok()?;
+    match parsed.into_iter().next()?.value {
+        CssValue::Length(width) => Some(width),
         _ => None,
     }
-}
-
-pub(crate) fn format_component_values(values: &[crate::css_parser::ComponentValue<'_>]) -> String {
-    use crate::css_parser::{ComponentValue, TokenKind};
-    let mut out = String::new();
-    for cv in values {
-        match cv {
-            ComponentValue::Token(t) => match &t.kind {
-                TokenKind::Whitespace => out.push(' '),
-                TokenKind::Ident(s) => out.push_str(s),
-                TokenKind::Number { value, .. } => out.push_str(&value.to_string()),
-                TokenKind::Percentage { value, .. } => {
-                    out.push_str(&value.to_string());
-                    out.push('%');
-                }
-                TokenKind::Dimension { value, unit, .. } => {
-                    out.push_str(&value.to_string());
-                    out.push_str(unit);
-                }
-                TokenKind::Hash { value, .. } => {
-                    out.push('#');
-                    out.push_str(value);
-                }
-                TokenKind::String(s) => {
-                    out.push('"');
-                    out.push_str(s);
-                    out.push('"');
-                }
-                TokenKind::Delim(c) => out.push(*c),
-                TokenKind::Comma => out.push(','),
-                TokenKind::Colon => out.push(':'),
-                _ => {}
-            },
-            ComponentValue::Function(f) => {
-                out.push_str(f.name);
-                out.push('(');
-                out.push_str(&format_component_values(&f.arguments));
-                out.push(')');
-            }
-            ComponentValue::SimpleBlock(b) => {
-                out.push_str(&format_component_values(&b.value));
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]

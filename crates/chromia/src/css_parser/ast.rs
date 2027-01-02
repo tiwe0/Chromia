@@ -23,8 +23,8 @@ pub enum Rule<'a> {
 pub struct QualifiedRule<'a> {
     /// The selector as it is written, with its comments.
     pub text: &'a str,
-    /// The selector prelude (unparsed tokens — css_selectors parses these).
-    pub prelude: Vec<ComponentValue<'a>>,
+    /// The tokens of the selector, which `css_selectors` reads.
+    pub prelude: Vec<Token<'a>>,
     /// Property declarations inside the block.
     pub declarations: Vec<Declaration<'a>>,
     /// Nested rules (CSS Nesting).
@@ -67,6 +67,8 @@ pub enum Block<'a> {
 /// A CSS declaration: `property: value !important?`.
 #[derive(Debug, Clone)]
 pub struct Declaration<'a> {
+    /// The declaration as it is written, without the `;` behind it.
+    pub text: &'a str,
     /// The property name (zero-copy from input).
     pub name: &'a str,
     /// The value tokens (everything between `:` and `;` / `}`).

@@ -468,16 +468,12 @@ impl<'a> Tokenizer<'a> {
     /// Consume name characters (§4.3.11).
     fn consume_name_chars(&mut self) {
         loop {
-            match self.input.current_char() {
-                Some(c) if is_name_char(Some(c)) => {
-                    self.input.next_char();
-                }
-                Some('\\') if is_valid_escape(Some('\\'), self.input.peek_char(1)) => {
-                    self.input.next_char(); // backslash
-                    self.consume_escape();
-                }
-                _ => return,
+            self.input.skip_name();
+            if !is_valid_escape(self.input.current_char(), self.input.peek_char(1)) {
+                return;
             }
+            self.input.next_char(); // backslash
+            self.consume_escape();
         }
     }
 

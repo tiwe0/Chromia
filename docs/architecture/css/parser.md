@@ -13,7 +13,7 @@ Chromia itself is dual-licensed under **GNU AGPL v3.0 or later** (`AGPL-3.0-or-l
 Implements [CSS Syntax Level 3](https://www.w3.org/TR/css-syntax-3/) and [CSS Nesting Level 1](https://www.w3.org/TR/css-nesting-1/):
 
 1. **Zero-copy tokenizer (§4)** — streams `Token<'a>` values borrowing directly from `&str`, with `resolve_escapes` for CSS escape sequences.
-2. **Error-tolerant parser (§5 + Nesting)** — parses stylesheets, qualified rules, at-rules, declarations (with `!important`), functions, and simple blocks (`{}`, `[]`, `()`).
+2. **Error-tolerant parser (§5 + Nesting)** — parses stylesheets, qualified rules, at-rules, declarations (with `!important`), functions, and simple blocks (`{}`, `[]`, `()`). It reads tokens as it goes. The engine takes one rule after the other (`Parser::rules`) and turns it into the shared form of `layout/sheet_parse.rs`, so the syntax tree of a large sheet is never in memory as a whole.
 3. **Native CSS nesting** — `QualifiedRule` and `Block::DeclarationBlock` support interleaved property declarations and nested rules (`& .child`, implicit selector nesting, nested `@media`/`@layer`).
 
 Semantic property grammars live in [`architecture/css/values.md`](values.md), selector parsing/matching in [`architecture/css/selectors.md`](selectors.md), and cascade/at-rule evaluation in [`architecture/css/cascade.md`](cascade.md).
@@ -61,8 +61,8 @@ pub enum Rule<'a> {
 }
 
 pub struct QualifiedRule<'a> {
-    pub prelude: Vec<ComponentValue<'a>>,
-    pub text: &'a str,                     // The selectors as written, for css_selectors
+    pub text: &'a str,                     // The selectors as written
+    pub prelude: Vec<Token<'a>>,           // Their tokens, for css_selectors
     pub declarations: Vec<Declaration<'a>>,
     pub rules: Vec<Rule<'a>>,              // Nested qualified & at-rules
     pub loc: SourceLocation,
@@ -85,6 +85,7 @@ pub enum Block<'a> {
 }
 
 pub struct Declaration<'a> {
+    pub text: &'a str,                     // As written, equal ones are read once
     pub name: &'a str,
     pub value: Vec<ComponentValue<'a>>,
     pub important: bool,
@@ -123,6 +124,6 @@ assert_eq!(inline_decls.len(), 2);
 
 ## Related Documentation
 
-- [`architecture/css/selectors.md`](selectors.md) — Selector parsing and matching over `QualifiedRule.text`
+- [`architecture/css/selectors.md`](selectors.md) — Selector parsing and matching over `QualifiedRule.prelude`
 - [`architecture/css/values.md`](values.md) — Property grammar parsing over `Declaration.value`
 - [`architecture/css/cascade.md`](cascade.md) — Cascade ordering, `@layer`, and `@media` evaluation

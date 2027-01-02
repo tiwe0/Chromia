@@ -22,14 +22,10 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use crate::css_parser::ast::{Block, Rule};
-use crate::css_parser::plain;
 use crate::css_selectors::SelectorList;
 use crate::js_runtime::extensions::fetch_ext::with_fetch_client;
 use crate::js_runtime::state::CachedRule;
-use crate::js_runtime::webidl::cssom::at_rules::{
-    AtPropertyDef, component_values_to_css, parse_at_property_def,
-};
+use crate::js_runtime::webidl::cssom::at_rules::AtPropertyDef;
 use crate::js_runtime::webidl::cssom::css_supports::eval_css_supports_condition;
 use crate::js_runtime::webidl::cssom::media_query::{MediaEnv, eval_media_query_with_env};
 use crate::layout::fast_hash::{FastMap, FxBuildHasher};
@@ -39,15 +35,16 @@ pub(crate) use crate::layout::selector_buckets::{
 
 use crate::net::{ENOUGH_SESSIONS, HttpClient, Session};
 
-use super::{CompiledDecl, compile_layout_decl};
+use super::CompiledDecl;
 use layer_tree::LayerTree;
+use parse::parse_stylesheet;
 
 #[path = "layer_tree.rs"]
 mod layer_tree;
+#[path = "sheet_parse.rs"]
+mod parse;
 #[path = "sheet_weight.rs"]
 mod sheet_weight;
-
-const MAX_CSS_RULE_DEPTH: usize = 16;
 
 /// Default maximum cached stylesheets in the process-wide LRU cache.
 pub(crate) const DEFAULT_MAX_CACHED_SHEETS: usize = 256;
@@ -79,10 +76,8 @@ pub(crate) struct ParsedDecl {
 pub(crate) struct ParsedStyleRule {
     pub(crate) selector_str: Box<str>,
     pub(crate) selectors: SelectorList,
-    pub(crate) decls: Box<[ParsedDecl]>,
-    /// Pre-compiled layout declaration actions so rebuilding
-    /// `CompiledLayoutRuleIndex` avoids re-parsing CSS values for unchanged
-    /// stylesheets.
+    pub(crate) decls: Box<[Arc<ParsedDecl>]>,
+    /// Those of them that matter for the layout or for the text of a page.
     pub(crate) layout_decls: Arc<[CompiledDecl]>,
     /// True iff at least one declaration in this rule is a `--*` custom property.
     pub(crate) has_custom_props: bool,
@@ -426,147 +421,6 @@ pub fn global_sheet_cache_stats() -> SheetCacheStats {
 /// texts are compared too.
 fn hash_of(css_text: &str) -> u64 {
     FxBuildHasher.hash_one(css_text)
-}
-
-struct ParseAcc {
-    has_conditional_or_layer: bool,
-    has_property_rules: bool,
-}
-
-fn parse_rule_slice(
-    rules: &[Rule<'_>],
-    depth: usize,
-    acc: &mut ParseAcc,
-) -> Box<[ParsedSheetItem]> {
-    if depth > MAX_CSS_RULE_DEPTH {
-        return Box::new([]);
-    }
-    let mut items = Vec::with_capacity(rules.len());
-    for rule in rules {
-        match rule {
-            Rule::Qualified(qr) => {
-                if qr.prelude.is_empty() {
-                    continue;
-                }
-                let selectors =
-                    crate::css_selectors::parse_selector_list(qr.text).unwrap_or_default();
-                let mut decls = Vec::with_capacity(qr.declarations.len());
-                let mut layout_decls = Vec::new();
-                let mut has_custom = false;
-                for d in &qr.declarations {
-                    let name = if d.name.starts_with("--") {
-                        has_custom = true;
-                        d.name.to_string()
-                    } else {
-                        d.name.to_ascii_lowercase()
-                    };
-                    let val = component_values_to_css(&d.value).trim().to_string();
-                    if let Some(compiled) = compile_layout_decl(&name, &val, d.important) {
-                        layout_decls.push(compiled);
-                    }
-                    decls.push(ParsedDecl {
-                        name: name.into_boxed_str(),
-                        value: val.into_boxed_str(),
-                        important: d.important,
-                    });
-                }
-                items.push(ParsedSheetItem::Style(Arc::new(ParsedStyleRule {
-                    selector_str: qr.text.trim().into(),
-                    selectors,
-                    decls: decls.into_boxed_slice(),
-                    layout_decls: Arc::from(layout_decls),
-                    has_custom_props: has_custom,
-                })));
-            }
-            Rule::At(at) => {
-                if at.name.eq_ignore_ascii_case("media") {
-                    if let Some(Block::RuleList(inner)) = &at.block {
-                        acc.has_conditional_or_layer = true;
-                        let prelude = component_values_to_css(&at.prelude).trim().to_string();
-                        let nested = parse_rule_slice(inner, depth + 1, acc);
-                        items.push(ParsedSheetItem::Media {
-                            prelude: prelude.into_boxed_str(),
-                            items: nested,
-                        });
-                    }
-                } else if at.name.eq_ignore_ascii_case("supports") {
-                    if let Some(Block::RuleList(inner)) = &at.block {
-                        acc.has_conditional_or_layer = true;
-                        let nested = parse_rule_slice(inner, depth + 1, acc);
-                        items.push(ParsedSheetItem::Supports {
-                            prelude: plain(at.text).into_boxed_str(),
-                            items: nested,
-                        });
-                    }
-                } else if at.name.eq_ignore_ascii_case("layer") {
-                    let prelude = component_values_to_css(&at.prelude).trim().to_string();
-                    match &at.block {
-                        Some(Block::RuleList(inner)) if !prelude.contains(',') => {
-                            acc.has_conditional_or_layer = true;
-                            let name = (!prelude.is_empty()).then(|| prelude.into_boxed_str());
-                            let nested = parse_rule_slice(inner, depth + 1, acc);
-                            items.push(ParsedSheetItem::LayerBlock {
-                                name,
-                                items: nested,
-                            });
-                        }
-                        None => {
-                            let names: Vec<Box<str>> = prelude
-                                .split(',')
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(Box::from)
-                                .collect();
-                            if !names.is_empty() {
-                                acc.has_conditional_or_layer = true;
-                                items.push(ParsedSheetItem::LayerStatement {
-                                    names: names.into_boxed_slice(),
-                                });
-                            }
-                        }
-                        _ => {}
-                    }
-                } else if at.name.eq_ignore_ascii_case("property")
-                    && let Some(def) = parse_at_property_def(at)
-                {
-                    acc.has_property_rules = true;
-                    items.push(ParsedSheetItem::Property(def));
-                }
-            }
-        }
-    }
-    items.into_boxed_slice()
-}
-
-fn parse_stylesheet(css_text: &str, hash: u64) -> Arc<ParsedStylesheet> {
-    let (stylesheet, _errors) = crate::css_parser::parse_stylesheet(css_text);
-    let mut acc = ParseAcc {
-        has_conditional_or_layer: false,
-        has_property_rules: false,
-    };
-    let items = parse_rule_slice(&stylesheet.rules, 0, &mut acc);
-    let flat_unconditional: Option<Arc<[_]>> = (!acc.has_conditional_or_layer).then(|| {
-        let flat: Vec<_> = items
-            .iter()
-            .filter_map(|i| match i {
-                ParsedSheetItem::Style(r) => Some(Arc::clone(r)),
-                _ => None,
-            })
-            .collect();
-        Arc::from(flat)
-    });
-    let flat_bytes = flat_unconditional.as_deref().map_or(0, size_of_val);
-    Arc::new(ParsedStylesheet {
-        source: css_text.into(),
-        source_hash: hash,
-        bytes: size_of::<ParsedStylesheet>()
-            + sheet_weight::of_text(css_text)
-            + sheet_weight::of_items(&items)
-            + flat_bytes,
-        items,
-        has_property_rules: acc.has_property_rules,
-        flat_unconditional,
-    })
 }
 
 // ---------------------------------------------------------------------------

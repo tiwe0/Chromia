@@ -1,4 +1,4 @@
-use crate::css_parser::{ComponentValue, Token, TokenKind};
+use crate::css_parser::{ComponentValue, Token, TokenKind, lowercase};
 use crate::css_values::error::ValueError;
 use crate::css_values::parse_text::{parse_text_align, parse_text_transform, parse_white_space};
 use crate::css_values::property::*;
@@ -24,10 +24,10 @@ pub fn parse_property(
         }]);
     }
 
-    let name_lower = name.to_ascii_lowercase();
+    let name_lower = lowercase(name);
 
     // Shorthand expansion
-    match name_lower.as_str() {
+    match &*name_lower {
         "margin" => return parse_box_shorthand(value_trimmed, important, "margin"),
         "padding" => return parse_box_shorthand(value_trimmed, important, "padding"),
         "overflow" => return parse_overflow_shorthand(value_trimmed, important),
@@ -35,7 +35,7 @@ pub fn parse_property(
     }
 
     // Longhand properties
-    let css_value = match name_lower.as_str() {
+    let css_value = match &*name_lower {
         "display" => parse_display(value_trimmed)?,
         "position" => parse_position(value_trimmed)?,
         "width" | "height" | "min-width" | "min-height" => {
@@ -78,7 +78,7 @@ pub fn parse_property(
         _ if name_lower.starts_with("--") => {
             CssValue::CustomValue(component_values_to_string(value_trimmed))
         }
-        _ => return Err(ValueError::UnknownProperty(name_lower)),
+        _ => return Err(ValueError::UnknownProperty(name_lower.into_owned())),
     };
 
     Ok(vec![PropertyDeclaration {
@@ -98,7 +98,7 @@ fn try_css_wide_keyword(value: &[ComponentValue<'_>]) -> Option<CssValue> {
         ComponentValue::Token(Token {
             kind: TokenKind::Ident(name),
             ..
-        }) => match name.to_ascii_lowercase().as_str() {
+        }) => match &*lowercase(name) {
             "initial" => Some(CssValue::Initial),
             "inherit" => Some(CssValue::Inherit),
             "unset" => Some(CssValue::Unset),
@@ -112,7 +112,7 @@ fn try_css_wide_keyword(value: &[ComponentValue<'_>]) -> Option<CssValue> {
 
 fn parse_display(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let d = match ident.to_ascii_lowercase().as_str() {
+    let d = match &*lowercase(ident) {
         "none" => Display::None,
         "block" => Display::Block,
         "inline" => Display::Inline,
@@ -152,7 +152,7 @@ fn parse_display(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
 
 fn parse_position(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let p = match ident.to_ascii_lowercase().as_str() {
+    let p = match &*lowercase(ident) {
         "static" => Position::Static,
         "relative" => Position::Relative,
         "absolute" => Position::Absolute,
@@ -213,7 +213,7 @@ fn parse_length_percentage(value: &[ComponentValue<'_>]) -> Result<CssValue, Val
 fn parse_border_width(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     if value.len() == 1 {
         if let Some(ident) = try_ident(&value[0]) {
-            let px = match ident.to_ascii_lowercase().as_str() {
+            let px = match &*lowercase(ident) {
                 "thin" => 1.0,
                 "medium" => 3.0,
                 "thick" => 5.0,
@@ -244,7 +244,7 @@ fn parse_border_width(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueErr
 
 fn parse_box_sizing(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    match ident.to_ascii_lowercase().as_str() {
+    match &*lowercase(ident) {
         "content-box" => Ok(CssValue::BoxSizing(BoxSizing::ContentBox)),
         "border-box" => Ok(CssValue::BoxSizing(BoxSizing::BorderBox)),
         _ => Err(ValueError::InvalidValue(format!(
@@ -256,7 +256,7 @@ fn parse_box_sizing(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError
 
 fn parse_overflow(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let o = match ident.to_ascii_lowercase().as_str() {
+    let o = match &*lowercase(ident) {
         "visible" => Overflow::Visible,
         "hidden" => Overflow::Hidden,
         "scroll" => Overflow::Scroll,
@@ -274,7 +274,7 @@ fn parse_overflow(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> 
 
 fn parse_float(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let f = match ident.to_ascii_lowercase().as_str() {
+    let f = match &*lowercase(ident) {
         "none" => Float::None,
         "left" => Float::Left,
         "right" => Float::Right,
@@ -290,7 +290,7 @@ fn parse_float(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
 
 fn parse_clear(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let c = match ident.to_ascii_lowercase().as_str() {
+    let c = match &*lowercase(ident) {
         "none" => Clear::None,
         "left" => Clear::Left,
         "right" => Clear::Right,
@@ -307,7 +307,7 @@ fn parse_clear(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
 
 fn parse_flex_direction(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let d = match ident.to_ascii_lowercase().as_str() {
+    let d = match &*lowercase(ident) {
         "row" => FlexDirection::Row,
         "row-reverse" => FlexDirection::RowReverse,
         "column" => FlexDirection::Column,
@@ -324,7 +324,7 @@ fn parse_flex_direction(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueE
 
 fn parse_flex_wrap(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let w = match ident.to_ascii_lowercase().as_str() {
+    let w = match &*lowercase(ident) {
         "nowrap" => FlexWrap::Nowrap,
         "wrap" => FlexWrap::Wrap,
         "wrap-reverse" => FlexWrap::WrapReverse,
@@ -340,7 +340,7 @@ fn parse_flex_wrap(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError>
 
 fn parse_alignment(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let a = match ident.to_ascii_lowercase().as_str() {
+    let a = match &*lowercase(ident) {
         "normal" => AlignmentValue::Normal,
         "stretch" => AlignmentValue::Stretch,
         "center" => AlignmentValue::Center,
@@ -377,7 +377,7 @@ fn parse_number(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
 fn parse_font_size(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     if value.len() == 1 {
         if let Some(ident) = try_ident(&value[0]) {
-            let px = match ident.to_ascii_lowercase().as_str() {
+            let px = match &*lowercase(ident) {
                 "xx-small" => 9.0,
                 "x-small" => 10.0,
                 "small" => 13.0,
@@ -461,7 +461,7 @@ fn parse_font_family(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueErro
 }
 
 fn match_generic_or_named(name: &str) -> FontFamily {
-    match name.to_ascii_lowercase().as_str() {
+    match &*lowercase(name) {
         "serif" => FontFamily::Generic(GenericFamily::Serif),
         "sans-serif" => FontFamily::Generic(GenericFamily::SansSerif),
         "monospace" => FontFamily::Generic(GenericFamily::Monospace),
@@ -481,7 +481,7 @@ fn match_generic_or_named(name: &str) -> FontFamily {
 fn parse_font_weight(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     if value.len() == 1 {
         if let Some(ident) = try_ident(&value[0]) {
-            let w = match ident.to_ascii_lowercase().as_str() {
+            let w = match &*lowercase(ident) {
                 "normal" => FontWeight::Normal,
                 "bold" => FontWeight::Bold,
                 "bolder" => FontWeight::Bolder,
@@ -510,7 +510,7 @@ fn parse_font_weight(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueErro
 
 fn parse_font_style(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let s = match ident.to_ascii_lowercase().as_str() {
+    let s = match &*lowercase(ident) {
         "normal" => FontStyle::Normal,
         "italic" => FontStyle::Italic,
         "oblique" => FontStyle::Oblique(None),
@@ -555,7 +555,7 @@ fn parse_color(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     // Named color or currentcolor
     if value.len() == 1 {
         if let Some(ident) = try_ident(&value[0])
-            && let Some(c) = color::named_color(&ident)
+            && let Some(c) = color::named_color(ident)
         {
             return Ok(CssValue::Color(c));
         }
@@ -573,7 +573,7 @@ fn parse_color(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     if value.len() == 1
         && let ComponentValue::Function(f) = &value[0]
     {
-        match f.name.to_ascii_lowercase().as_str() {
+        match &*lowercase(f.name) {
             "rgb" | "rgba" => return parse_rgb_function(&f.arguments),
             "hsl" | "hsla" => return parse_hsl_function(&f.arguments),
             _ => {}
@@ -653,7 +653,7 @@ fn parse_hsl_function(args: &[ComponentValue<'_>]) -> Result<CssValue, ValueErro
 
 fn parse_visibility(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let v = match ident.to_ascii_lowercase().as_str() {
+    let v = match &*lowercase(ident) {
         "visible" => Visibility::Visible,
         "hidden" => Visibility::Hidden,
         "collapse" => Visibility::Collapse,
@@ -689,7 +689,7 @@ fn parse_z_index(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
 
 fn parse_content_visibility(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let cv = match ident.to_ascii_lowercase().as_str() {
+    let cv = match &*lowercase(ident) {
         "visible" => ContentVisibility::Visible,
         "hidden" => ContentVisibility::Hidden,
         "auto" => ContentVisibility::Auto,
@@ -710,19 +710,7 @@ fn parse_box_shorthand(
     important: bool,
     prefix: &str,
 ) -> Result<Vec<PropertyDeclaration>, ValueError> {
-    // Collect non-whitespace values
-    let parts: Vec<&ComponentValue<'_>> = value
-        .iter()
-        .filter(|v| {
-            !matches!(
-                v,
-                ComponentValue::Token(Token {
-                    kind: TokenKind::Whitespace,
-                    ..
-                })
-            )
-        })
-        .collect();
+    let parts: Vec<&ComponentValue<'_>> = parts_of(value).collect();
 
     let (top, right, bottom, left) = match parts.len() {
         1 => (parts[0], parts[0], parts[0], parts[0]),
@@ -791,18 +779,7 @@ fn parse_overflow_shorthand(
     value: &[ComponentValue<'_>],
     important: bool,
 ) -> Result<Vec<PropertyDeclaration>, ValueError> {
-    let parts: Vec<&ComponentValue<'_>> = value
-        .iter()
-        .filter(|v| {
-            !matches!(
-                v,
-                ComponentValue::Token(Token {
-                    kind: TokenKind::Whitespace,
-                    ..
-                })
-            )
-        })
-        .collect();
+    let parts: Vec<&ComponentValue<'_>> = parts_of(value).collect();
 
     let (x_val, y_val) = match parts.len() {
         1 => (parts[0], parts[0]),
@@ -838,40 +815,32 @@ fn parse_overflow_shorthand(
 
 // --- Helpers ---
 
-fn trim_whitespace<'a, 'b>(value: &'a [ComponentValue<'b>]) -> &'a [ComponentValue<'b>] {
-    let start = value
-        .iter()
-        .position(|v| {
-            !matches!(
-                v,
-                ComponentValue::Token(Token {
-                    kind: TokenKind::Whitespace,
-                    ..
-                })
-            )
-        })
-        .unwrap_or(value.len());
-    let end = value
-        .iter()
-        .rposition(|v| {
-            !matches!(
-                v,
-                ComponentValue::Token(Token {
-                    kind: TokenKind::Whitespace,
-                    ..
-                })
-            )
-        })
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    if start >= end {
-        &[]
-    } else {
-        &value[start..end]
-    }
+fn is_white_space(value: &ComponentValue<'_>) -> bool {
+    matches!(value, ComponentValue::Token(token) if token.kind.is_whitespace())
 }
 
-pub(super) fn expect_single_ident(value: &[ComponentValue<'_>]) -> Result<String, ValueError> {
+/// What `value` consists of, without the white space between.
+pub(crate) fn parts_of<'v, 'a>(
+    value: &'v [ComponentValue<'a>],
+) -> impl Iterator<Item = &'v ComponentValue<'a>> {
+    value.iter().filter(|part| !is_white_space(part))
+}
+
+fn trim_whitespace<'v, 'a>(mut value: &'v [ComponentValue<'a>]) -> &'v [ComponentValue<'a>] {
+    while let [first, rest @ ..] = value
+        && is_white_space(first)
+    {
+        value = rest;
+    }
+    while let [rest @ .., last] = value
+        && is_white_space(last)
+    {
+        value = rest;
+    }
+    value
+}
+
+pub(super) fn expect_single_ident<'a>(value: &[ComponentValue<'a>]) -> Result<&'a str, ValueError> {
     if value.len() == 1
         && let Some(ident) = try_ident(&value[0])
     {
@@ -882,12 +851,12 @@ pub(super) fn expect_single_ident(value: &[ComponentValue<'_>]) -> Result<String
     ))
 }
 
-fn try_ident(cv: &ComponentValue<'_>) -> Option<String> {
+pub(crate) fn try_ident<'a>(cv: &ComponentValue<'a>) -> Option<&'a str> {
     match cv {
         ComponentValue::Token(Token {
             kind: TokenKind::Ident(name),
             ..
-        }) => Some(name.to_string()),
+        }) => Some(name),
         _ => None,
     }
 }

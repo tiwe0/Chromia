@@ -4,9 +4,7 @@
 //! array on the stack keeps the best declaration of each property, and what
 //! wins is handed to the layout or to a reader of the page.
 
-use super::{
-    BucketRange, CompiledDecl, CompiledLayoutRuleIndex, KeySlot, compile_layout_decl, sheet_cache,
-};
+use super::{BucketRange, CompiledDecl, CompiledLayoutRuleIndex, KeySlot, sheet_cache};
 use crate::css_parser::parse_declaration_list;
 use crate::css_selectors::{Element, matches_selector};
 use crate::css_values::property::{CssValue, PropertyId};
@@ -21,7 +19,6 @@ use crate::layout::fast_hash::{FastMap, split_ascii_whitespace};
 use crate::layout::resolve::ResolveContext;
 use crate::layout::rules::{
     CascadeRank, CompiledDeclAction, ElementLayoutStyle, LayoutProp, apply_compiled_action,
-    format_component_values,
 };
 
 /// CSS Cascading Level 5 priority tuple for compiled layout resolution:
@@ -438,9 +435,7 @@ impl<'a> Winners<'a> {
 fn compile_inline_style(raw_style: &str) -> Vec<(CompiledDecl, IndexCascadeRank)> {
     let (decls, _) = parse_declaration_list(raw_style);
     let compiled = decls.iter().enumerate().filter_map(|(idx, decl)| {
-        LayoutProp::from_name(decl.name)?;
-        let raw = format_component_values(&decl.value);
-        let compiled = compile_layout_decl(decl.name, &raw, decl.important)?;
+        let compiled = CompiledDecl::of(decl)?;
         let rank = layout_rank(
             compiled.important,
             true,

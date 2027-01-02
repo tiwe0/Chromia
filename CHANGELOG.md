@@ -13,6 +13,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Pages are ready sooner**: requests that hang, polling timers, endless animations and sockets with a lot to say no longer hold up a navigation for 16 s, and for ten more with each module script. A page waits five seconds for a request and eight for everything, new or used again: an application that needs longer is complete with `wait_for_selector` or `wait_for_function`. Waits end when the condition is met instead of at the next poll.
 - **Messages**: an exchange with a worker takes 0.04 ms instead of 14, and a page hears 20,000 messages of a WebSocket in 0.15 s instead of 0.5.
 - **Long lists**: `tr:nth-child(even)` in a table of 10,000 rows takes 4 ms instead of 680, and emptying a list of 100,000 items 12 ms instead of 760.
+- **Style sheets** are parsed in half the time: the 2.6 MB of a page of GitHub take 49 ms instead of 101. A declaration that a sheet repeats is read and kept once, and a page that gets one more sheet no longer parses the others again when they are too large for the cache.
 - **Cheap text**: reading `innerText`, the text of a page or of an element takes one walk over the tree with an index of the few rules that matter for text. To load and read an article of 220,000 characters takes 18 ms of CPU time instead of 110, a page with 3,000 CSS rules 18 instead of 264.
 
 ### Security
@@ -50,6 +51,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Page::url()` returns a `String`, and the address that scripts have set.
 - `HttpClient::cookies()` and `SharedSession` hold a `std::sync::Mutex`, and `set_cookie_str_sync` and `set_shared_cookie_sync` always succeed, so they return nothing.
 - `stylesheet_collector::{find_stylesheets, collect_head_resources}` and `iframe::find_iframes` take the address of the page and return absolute addresses. `ChildIframe::{from_url, from_srcdoc}` take a limit for the scripts of the frame.
+- `css_parser`: a `QualifiedRule` holds the tokens of its selectors as `prelude`, and a `Declaration` its `text`.
 - `css_selectors`: a `Selector` holds its parts in a boxed slice, `SimpleSelector::Attribute` in a box of its own, and `PseudoClass` has no `from_ident`. `nth` is private.
 - Gone, as nothing used them any more: `module_loader::{set_document_url, current_document_url, register_import_map_json}`, `internal_state::{base_url, set_base_url}` and the ops of the old timers.
 

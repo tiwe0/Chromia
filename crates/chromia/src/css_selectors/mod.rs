@@ -41,6 +41,6 @@ pub use matching::{
     matches_any, matches_pseudo_selector, matches_selector, normalize_pseudo_element_name,
     query_selector, query_selector_all, selector_has_pseudo_element,
 };
-pub(crate) use parser::is_supported;
+pub(crate) use parser::{is_supported, read_selector_list};
 pub use parser::{parse_selector_list, parse_selector_list_forgiving};
 pub use specificity::compute_specificity;

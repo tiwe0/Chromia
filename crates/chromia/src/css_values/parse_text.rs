@@ -1,6 +1,6 @@
 //! Parsers for the properties of text.
 
-use crate::css_parser::ComponentValue;
+use crate::css_parser::{ComponentValue, lowercase};
 use crate::css_values::error::ValueError;
 use crate::css_values::parse::expect_single_ident;
 use crate::css_values::property::CssValue;
@@ -8,7 +8,7 @@ use crate::css_values::types::display::{TextAlign, TextTransform, WhiteSpace};
 
 pub(super) fn parse_text_align(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let a = match ident.to_ascii_lowercase().as_str() {
+    let a = match &*lowercase(ident) {
         "left" => TextAlign::Left,
         "right" => TextAlign::Right,
         "center" => TextAlign::Center,
@@ -27,7 +27,7 @@ pub(super) fn parse_text_align(value: &[ComponentValue<'_>]) -> Result<CssValue,
 
 pub(super) fn parse_text_transform(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let t = match ident.to_ascii_lowercase().as_str() {
+    let t = match &*lowercase(ident) {
         "none" | "full-width" | "full-size-kana" => TextTransform::None,
         "uppercase" => TextTransform::Uppercase,
         "lowercase" => TextTransform::Lowercase,
@@ -44,7 +44,7 @@ pub(super) fn parse_text_transform(value: &[ComponentValue<'_>]) -> Result<CssVa
 
 pub(super) fn parse_white_space(value: &[ComponentValue<'_>]) -> Result<CssValue, ValueError> {
     let ident = expect_single_ident(value)?;
-    let w = match ident.to_ascii_lowercase().as_str() {
+    let w = match &*lowercase(ident) {
         "normal" => WhiteSpace::Normal,
         "nowrap" => WhiteSpace::Nowrap,
         "pre" => WhiteSpace::Pre,

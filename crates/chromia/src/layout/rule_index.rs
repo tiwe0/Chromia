@@ -20,6 +20,7 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::css_parser::{Declaration, parse_declaration_list};
 use crate::css_selectors::ast::Selector;
 use crate::css_selectors::{compute_specificity, selector_has_pseudo_element};
 use crate::dom::node::ElementData;
@@ -30,35 +31,37 @@ use crate::layout::bloom::{
 };
 use crate::layout::fast_hash::{FastMap, FastSet};
 use crate::layout::invalidation::{InvalidationBuilder, StyleInvalidationFlags};
-use crate::layout::rules::{
-    CompiledDeclAction, LayoutProp, LayoutRule, compile_declaration, strip_important_flag,
-};
+use crate::layout::rules::{CompiledDeclAction, LayoutProp, LayoutRule, compile_declaration};
 use crate::layout::selector_buckets::{
     BucketKey, BucketTarget, SubjectClassification, classify_selector,
 };
 
+/// A declaration that matters for the layout or for the text of a page. Rules
+/// with the same declaration share what it does.
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledDecl {
     prop: LayoutProp,
     important: bool,
-    action: CompiledDeclAction,
+    action: Arc<CompiledDeclAction>,
 }
 
-/// Pre-compile one layout-affecting CSS declaration for storage inside a
-/// cached [`sheet_cache::ParsedStyleRule`].
-pub(crate) fn compile_layout_decl(
-    raw_name: &str,
-    raw_val: &str,
-    important: bool,
-) -> Option<CompiledDecl> {
-    let prop = LayoutProp::from_name(raw_name)?;
-    let (clean_val, trailing_imp) = strip_important_flag(raw_val);
-    let action = compile_declaration(prop, clean_val)?;
-    Some(CompiledDecl {
-        prop,
-        important: important || trailing_imp,
-        action,
-    })
+impl CompiledDecl {
+    /// `None` if the declaration does not matter or is not valid.
+    pub(crate) fn of(declaration: &Declaration<'_>) -> Option<Self> {
+        let prop = LayoutProp::from_name(declaration.name)?;
+        let action = compile_declaration(prop, &declaration.value)?;
+        Some(Self {
+            prop,
+            important: declaration.important,
+            action: Arc::new(action),
+        })
+    }
+
+    fn of_text(name: &str, value: &str) -> Option<Self> {
+        let text = format!("{name}:{value}");
+        let (declarations, _) = parse_declaration_list(&text);
+        Self::of(declarations.first()?)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -287,7 +290,7 @@ impl CompiledLayoutRuleIndex {
         let compiled = rules.enumerate().map(|(i, (selectors, decls))| {
             let compiled: Arc<[CompiledDecl]> = decls
                 .iter()
-                .filter_map(|(k, v)| compile_layout_decl(k, v, false))
+                .filter_map(|(name, value)| CompiledDecl::of_text(name, value))
                 .collect();
             (selectors, compiled, unlayered, i as u32)
         });

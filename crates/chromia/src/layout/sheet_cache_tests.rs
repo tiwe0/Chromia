@@ -90,6 +90,39 @@ fn every_part_of_a_selector_has_its_weight() {
     }
 }
 
+/// However often it stands in a sheet, and wherever.
+#[test]
+fn a_declaration_is_read_once() {
+    let css = "a{width:1px;color:red}@media x{b{color:red;width:1px}}";
+    let sheet = parse_stylesheet(css, 0);
+    let [
+        ParsedSheetItem::Style(a),
+        ParsedSheetItem::Media { items, .. },
+    ] = &sheet.items[..]
+    else {
+        panic!("two items: {:?}", sheet.items);
+    };
+    let [ParsedSheetItem::Style(b)] = &items[..] else {
+        panic!("one rule: {items:?}");
+    };
+    assert!(Arc::ptr_eq(&a.decls[0], &b.decls[1]));
+    assert!(Arc::ptr_eq(&a.decls[1], &b.decls[0]));
+    let [a, b] = [a, b].map(|rule| match &rule.layout_decls[..] {
+        [width] => &width.action,
+        other => panic!("one declaration: {other:?}"),
+    });
+    assert!(Arc::ptr_eq(a, b));
+}
+
+#[test]
+fn what_rules_share_has_its_weight_once() {
+    let long = "x".repeat(10_000);
+    let css = format!("a{{content:'{long}'}}").repeat(100);
+    let beside_the_text = parse_stylesheet(&css, 0).bytes - css.len();
+    assert!(beside_the_text > long.len(), "{beside_the_text}");
+    assert!(beside_the_text < 10 * long.len(), "{beside_the_text}");
+}
+
 #[test]
 fn a_session_does_not_see_what_few_others_have_loaded() {
     let jars: Vec<_> = (0..ENOUGH_SESSIONS + 1)

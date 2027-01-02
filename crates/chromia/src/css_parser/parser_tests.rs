@@ -52,12 +52,33 @@ fn css_goes_on_behind_what_is_nested_too_deep() {
 #[test]
 fn rules_within_rules_take_linear_time() {
     let start = std::time::Instant::now();
-    for level in ["a:b{", "a:b{c:d;", "a:{b:", "a:{} b{", "a:{b:{} c"] {
-        let css = format!("a{{{}", level.repeat(3_000));
+    let rules = |level: &str| format!("a{{{}", level.repeat(3_000));
+    for css in [
+        rules("a:b{"),
+        rules("a:b{c:d;"),
+        rules("a:{b:"),
+        rules("a:{} b{"),
+        rules("a:{b:{} c"),
+        // Only what stands behind the block tells that it is no value.
+        format!("a{{b:{{@media c{{{}}}}} d}}", "e{f:g}".repeat(50_000)),
+    ] {
         let (stylesheet, _) = Parser::parse_stylesheet(&css);
-        assert_eq!(stylesheet.rules.len(), 1, "{level}");
+        assert_eq!(stylesheet.rules.len(), 1, "{css:.20}");
     }
     assert!(start.elapsed().as_secs() < 20);
+}
+
+/// Not even its tokens, of which each takes more than the text.
+#[test]
+fn nothing_is_kept_of_a_long_sheet() {
+    let css = "a{b:c}@media d{e{f:g}}".repeat(1_000);
+    let mut parser = Parser::new(&css);
+    let mut count = 0;
+    while parser.next_rule(true).is_some() {
+        count += 1;
+        assert!(parser.tokens.len() < 50, "{}", parser.tokens.len());
+    }
+    assert_eq!(count, 2_000);
 }
 
 #[test]
@@ -84,6 +105,17 @@ fn rules_know_what_is_written() {
     };
     assert_eq!(first.text, "li:nth-child( 2n+1 ), [a='\"x\"'] /* y */");
     assert_eq!(second.text, " selector(a:nth-child(n+3)) ");
+}
+
+#[test]
+fn declarations_know_what_is_written() {
+    let css = "a : b(c) /* ; */;d:e!important;f:{g;h}; i:";
+    let (declarations, _) = Parser::parse_declaration_list(css);
+    let texts: Vec<&str> = declarations.iter().map(|d| d.text).collect();
+    assert_eq!(
+        texts,
+        ["a : b(c) /* ; */", "d:e!important", "f:{g;h}", "i:"]
+    );
 }
 
 #[test]

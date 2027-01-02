@@ -14,6 +14,11 @@ pub fn parse_selector_list(input: &str) -> Result<SelectorList> {
     read(input, Surroundings::default(), |parser| parser.list())
 }
 
+/// The same for the tokens of such a list.
+pub(crate) fn read_selector_list(tokens: &[Token<'_>]) -> Result<SelectorList> {
+    read_tokens(tokens, Surroundings::default(), |parser| parser.list())
+}
+
 /// Parse a forgiving selector list (invalid selectors are dropped).
 /// Used for `:is()`, `:where()`.
 pub fn parse_selector_list_forgiving(input: &str) -> SelectorList {
@@ -40,8 +45,16 @@ fn read<T>(
     read: impl FnOnce(&mut Parser<'_, '_, '_>) -> Result<T>,
 ) -> Result<T> {
     let tokens: Vec<Token> = Tokenizer::new(input).collect();
+    read_tokens(&tokens, surroundings, read)
+}
+
+fn read_tokens<T>(
+    tokens: &[Token<'_>],
+    surroundings: Surroundings,
+    read: impl FnOnce(&mut Parser<'_, '_, '_>) -> Result<T>,
+) -> Result<T> {
     read(&mut Parser {
-        tokens: &tokens,
+        tokens,
         surroundings,
         components: &mut Vec::new(),
     })

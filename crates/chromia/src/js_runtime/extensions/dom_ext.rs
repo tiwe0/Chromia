@@ -1026,7 +1026,7 @@ pub fn op_dom_get_stylesheet_rules(state: &mut OpState, #[smi] index: i32) -> Ve
     let mut rules = Vec::new();
     for rule in &stylesheet.rules {
         if let crate::css_parser::ast::Rule::Qualified(qr) = rule {
-            let selector_text = tokens_to_string(&qr.prelude);
+            let selector_text = crate::css_parser::plain(qr.text);
             if selector_text.is_empty() {
                 continue;
             }

@@ -1,3 +1,4 @@
+use crate::css_parser::lowercase;
 use crate::css_values::types::color::Color;
 use crate::css_values::types::custom::VarReference;
 use crate::css_values::types::display::*;
@@ -67,7 +68,7 @@ pub enum PropertyId {
 
 impl PropertyId {
     pub fn from_name(name: &str) -> Self {
-        match name.to_ascii_lowercase().as_str() {
+        match &*lowercase(name) {
             "display" => Self::Display,
             "position" => Self::Position,
             "width" => Self::Width,

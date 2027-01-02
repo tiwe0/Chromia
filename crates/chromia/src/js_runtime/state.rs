@@ -233,11 +233,13 @@ impl DomState {
         self.initial_sheet_owners.clear();
         self.initial_node_to_sheet_idx.clear();
         self.initial_styles_reconciled = true;
+        self.doc_parsed_sheets.clear();
         self.stylesheets_changed();
     }
 
-    /// Forget everything that was read from the style sheets. Nothing is parsed
-    /// before something asks for it, as many pages are only read.
+    /// Forget what the style sheets lead to, but not the sheets that were parsed:
+    /// most of them are still there. Nothing is parsed before something asks for
+    /// it, as many pages are only read.
     pub fn stylesheets_changed(&mut self) {
         self.reconcile_initial_style_nodes();
         self.forget_cached_rules();
@@ -245,7 +247,6 @@ impl DomState {
         self.doc_rules_cache.clear();
         self.doc_rules.clear();
         self.doc_cssom_cache.clear();
-        self.doc_parsed_sheets.clear();
         self.doc_at_properties.clear();
         self.computed_style_cache.clear();
     }
@@ -621,6 +622,7 @@ mod style_epoch_tests {
     use super::*;
     use crate::dom::node::QualName;
     use crate::html_parser::parse_html;
+    use crate::layout::rule_index::global_sheet_cache_stats;
 
     fn first_rule_decl(ds: &DomState, prop: &str) -> Option<String> {
         ds.doc_active_rules_for(NodeId::DOCUMENT)
@@ -682,6 +684,20 @@ mod style_epoch_tests {
         let (ver_2, _) = ds.layout_index_for(NodeId::DOCUMENT).unwrap();
         assert!(ver_2 > ver_1);
         assert_eq!(first_rule_decl(&ds, "width").as_deref(), Some("250px"));
+    }
+
+    /// The cache of the process may have no room for all sheets of a page.
+    #[test]
+    fn another_sheet_does_not_cost_those_that_are_there() {
+        let mut ds = DomState::new(parse_html("<style>#a { width: 1px }</style>"));
+        let env = MediaEnv::from_profile(None);
+        ds.ensure_doc_rules(NodeId::DOCUMENT, &env);
+        let before = global_sheet_cache_stats();
+        ds.add_stylesheet("#a { height: 1px }".to_string());
+        ds.ensure_doc_rules(NodeId::DOCUMENT, &env);
+        let after = global_sheet_cache_stats();
+        assert_eq!(after.hits, before.hits);
+        assert_eq!(after.misses, before.misses + 1);
     }
 
     #[test]

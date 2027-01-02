@@ -2,7 +2,7 @@
 //! cache of sheets, so its limit must not rest on a guess from the length of the
 //! text: a selector takes up to 90 times as much.
 
-use super::{ParsedSheetItem, ParsedStyleRule};
+use super::{ParsedDecl, ParsedSheetItem, ParsedStyleRule};
 use crate::css_selectors::ast::{
     AttributeSelector, Component, PseudoClass, PseudoElement, Selector, SimpleSelector,
 };
@@ -47,21 +47,25 @@ fn of_rule(rule: &ParsedStyleRule) -> usize {
     allocated(COUNTERS + size_of::<ParsedStyleRule>())
         + of_text(&rule.selector_str)
         + of_all(&rule.selectors, of_selector)
-        + of_all(&rule.decls, |decl| {
-            of_text(&decl.name) + of_text(&decl.value)
-        })
-        + COUNTERS
-        + of_all(&rule.layout_decls, of_layout_decl)
+        + allocated(size_of_val(&*rule.decls))
+        + allocated(COUNTERS + size_of_val(&*rule.layout_decls))
 }
 
-fn of_layout_decl(decl: &CompiledDecl) -> usize {
-    match &decl.action {
+/// What the rules with this declaration share.
+pub(super) fn of_decl(decl: &ParsedDecl) -> usize {
+    allocated(COUNTERS + size_of::<ParsedDecl>()) + of_text(&decl.name) + of_text(&decl.value)
+}
+
+/// What they share of it if it matters for the layout.
+pub(super) fn of_layout_decl(decl: &CompiledDecl) -> usize {
+    let values = match &*decl.action {
         // The few values that hold text or a list are short.
         CompiledDeclAction::Standard { props, .. } => {
             allocated(size_of_val::<[(PropertyId, CssValue)]>(props))
         }
         _ => 0,
-    }
+    };
+    allocated(COUNTERS + size_of::<CompiledDeclAction>()) + values
 }
 
 fn of_selector(selector: &Selector) -> usize {

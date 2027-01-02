@@ -176,6 +176,23 @@ fn whitespace_collapsed() {
 }
 
 #[test]
+fn ends_of_lines_are_white_space() {
+    for ends in ["\r\n\r\n", "\r\r", "\x0C\n", " \r\n\t"] {
+        assert_eq!(tokenize(ends), [TokenKind::Whitespace], "{ends:?}");
+    }
+    for end in ["\n", "\r", "\r\n", "\x0C"] {
+        let css = format!("a\\{end}b");
+        let no_escape = [
+            TokenKind::Ident("a"),
+            TokenKind::Delim('\\'),
+            TokenKind::Whitespace,
+            TokenKind::Ident("b"),
+        ];
+        assert_eq!(tokenize(&css), no_escape, "{end:?}");
+    }
+}
+
+#[test]
 fn delimiters() {
     assert_eq!(tokenize("*"), vec![TokenKind::Delim('*')]);
     assert_eq!(tokenize(">"), vec![TokenKind::Delim('>')]);
