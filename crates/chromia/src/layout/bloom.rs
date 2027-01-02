@@ -667,35 +667,7 @@ pub(crate) fn collect_referenced_attrs(selector: &Selector, out: &mut FastSet<Bo
                         collect_referenced_attrs(s, out);
                     }
                 }
-                PseudoClass::Link | PseudoClass::AnyLink => {
-                    out.insert("href".into());
-                }
-                PseudoClass::PopoverOpen => {
-                    out.insert("popover".into());
-                }
-                PseudoClass::Disabled | PseudoClass::Enabled => {
-                    out.insert("disabled".into());
-                }
-                PseudoClass::Checked => {
-                    out.insert("checked".into());
-                }
-                PseudoClass::Required | PseudoClass::Optional => {
-                    out.insert("required".into());
-                }
-                PseudoClass::ReadOnly | PseudoClass::ReadWrite => {
-                    out.insert("readonly".into());
-                }
-                PseudoClass::Open => {
-                    out.insert("open".into());
-                    out.insert("popover".into());
-                }
-                PseudoClass::Lang(_) => {
-                    out.insert("lang".into());
-                }
-                PseudoClass::Dir(_) => {
-                    out.insert("dir".into());
-                }
-                _ => {}
+                _ => out.extend(pc.attributes().iter().map(|&name| name.into())),
             },
             _ => {}
         }

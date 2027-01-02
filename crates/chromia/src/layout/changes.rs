@@ -26,7 +26,8 @@ pub(crate) struct Changes {
     /// How many elements the search for those concerned may still look at.
     patience: usize,
     /// Whether the style of some elements may be another one because of what
-    /// happened above them or beside them.
+    /// happened above them or beside them. Trees that were not in the page then
+    /// have missed it.
     include_dependents: bool,
 }
 

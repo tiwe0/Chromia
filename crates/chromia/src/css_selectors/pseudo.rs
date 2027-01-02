@@ -6,6 +6,24 @@
 
 use super::ast::{PseudoClass, PseudoElement};
 
+impl PseudoClass {
+    /// The names of the attributes that decide whether an element has it.
+    pub(crate) fn attributes(&self) -> &'static [&'static str] {
+        match self {
+            Self::Link | Self::AnyLink => &["href"],
+            Self::PopoverOpen => &["popover"],
+            Self::Open => &["open", "popover"],
+            Self::Disabled | Self::Enabled => &["disabled"],
+            Self::Checked => &["checked"],
+            Self::Required | Self::Optional => &["required"],
+            Self::ReadOnly | Self::ReadWrite => &["readonly"],
+            Self::Lang(_) => &["lang"],
+            Self::Dir(_) => &["dir"],
+            _ => &[],
+        }
+    }
+}
+
 /// The pseudo-class `name` if it takes no arguments.
 pub(super) fn class(name: &str) -> Option<PseudoClass> {
     Some(match name {

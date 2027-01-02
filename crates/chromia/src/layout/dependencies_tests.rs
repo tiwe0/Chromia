@@ -23,9 +23,37 @@ fn elements_with_has_are_above_or_before() {
         (":has(~ x)", Way::Before),
         (":has(+ x > y)", Way::BeforeOrAbove),
         (":has(~ x y)", Way::BeforeOrAbove),
-        (":has(x:not(y z))", Way::Anywhere),
+        (":has(x:not(y z))", Way::Above),
+        (":has(~ :is(x y))", Way::Before),
     ] {
         assert_eq!(dependencies(selector).has_rule(0).way, way, "{selector}");
+    }
+}
+
+/// The `y` of `:has(:is(.a y))` counts, and it is in the element with the class.
+#[test]
+fn others_may_count_because_of_a_class() {
+    use Reach::*;
+
+    for (selector, places) in [
+        (":has(.a)", &[Itself][..]),
+        (":has(x .a + y)", &[Itself]),
+        (":has(:is(x .a))", &[Itself]),
+        (":has(:nth-child(2 of .a))", &[Itself]),
+        (":has(:is(.a x))", &[Inside]),
+        (":has(:is(.a > x + y))", &[Inside]),
+        (":has(:not(.a + x))", &[Beside]),
+        (":has(:is(x:nth-child(2 of .a) y))", &[Around]),
+        (":has(:is(.a ~ x y))", &[Around]),
+        (":has(:is(.a, .a x))", &[Itself, Inside]),
+    ] {
+        let rules = dependencies(selector);
+        let numbers = rules.by_mention.of(&AncestorKey::Class("a".to_string()));
+        let found: Vec<_> = numbers
+            .iter()
+            .map(|&number| rules.has_rule(number).counting)
+            .collect();
+        assert_eq!(found, places, "{selector}");
     }
 }
 
@@ -98,4 +126,6 @@ fn a_selector_that_is_nested_too_deep_is_not_ignored() {
     };
     assert!(!nested(5).is_unclear && nested(5).include_has());
     assert!(nested(20).is_unclear && nested(20).include_has());
+    let inside = format!("a:has({}b{})", ":is(".repeat(20), ")".repeat(20));
+    assert!(dependencies(&inside).is_unclear);
 }

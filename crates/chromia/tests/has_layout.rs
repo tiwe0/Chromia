@@ -36,11 +36,13 @@ fn forget_boxes(runtime: &mut BrowserJsRuntime) {
 const HEIGHTS: &str =
     "[...document.querySelectorAll('[id]')].map(element => element.offsetHeight).join(' ')";
 
-/// A page of 3,000 elements with a rule that looks at what is behind an element.
+/// A page of 3,000 elements with rules that look at what is behind an element or
+/// in it. The last one is as Tailwind writes it.
 #[test]
 fn changes_that_do_not_concern_a_rule_are_cheap() {
     let rows = "<section><p class=c></p><p class=d></p></section>".repeat(1000);
-    let sheet = "p { height: 1px } .a:has(+ .b) { height: 9px } .a:has(~ .x .y) p { height: 8px }";
+    let sheet = "p { height: 1px } .a:has(+ .b) { height: 9px } .a:has(~ .x .y) p { height: 8px }
+                 .a:has(:is(.column > :not(:empty))) { height: 7px }";
     let mut page = page(&format!("{rows}<p class=a id=a></p>"), sheet);
     assert_eq!(run(&mut page, HEIGHTS), "1");
     for (change, height) in [
@@ -139,6 +141,56 @@ fn nothing_is_missed_between_two_layouts() {
             "<section><p class=list id=a><i class=y></i></p></section>",
             "document.querySelector('section').className = 'x'",
             ["9", "1"],
+        ),
+        // What counts is in the changed element, or beside it.
+        (
+            ".list:has(:is(.x > i))",
+            "<p class=list id=a><b><i></i></b></p>",
+            "document.querySelector('b').className = 'x'",
+            ["1", "9"],
+        ),
+        (
+            ".list:has(:is(.x i))",
+            "<section><p class=list id=a><i></i></p></section>",
+            "document.querySelector('section').className = 'x'",
+            ["1", "9"],
+        ),
+        (
+            ".list:has(:is(.x + p i))",
+            "<b></b><p><b class=list id=a><i></i></b></p>",
+            "document.querySelector('b').className = 'x'",
+            ["1", "9"],
+        ),
+        (
+            ".list:has(:is(.x + p i))",
+            "<b class=x></b><p><b class=list id=a><i></i></b></p>",
+            "document.querySelector('b').after(document.createElement('u'))",
+            ["9", "1"],
+        ),
+        (
+            ".list:has(:is(p:nth-child(2) i))",
+            "<p><b class=list id=a><i></i></b></p>",
+            "document.querySelector('p').before(document.createElement('u'))",
+            ["1", "9"],
+        ),
+        (
+            ".list:has(:is(p:empty + p i))",
+            "<p>text</p><p><b class=list id=a><i></i></b></p>",
+            "document.querySelector('p').textContent = ''",
+            ["1", "9"],
+        ),
+        (
+            ".list:not(:has(:is(.column > :not(:empty))))",
+            "<div class=list id=a><div class=column><p></p></div></div>",
+            "document.querySelector('p').append('text')",
+            ["9", "1"],
+        ),
+        (
+            ".list:has(:is(.x i))",
+            "<section><p class=list id=a><i></i></p></section>",
+            "const section = document.querySelector('section'), list = section.firstChild;
+             list.remove(); section.className = 'x'; section.append(list)",
+            ["1", "9"],
         ),
         (
             ":nth-child(2 of .x:has(i))",
@@ -250,7 +302,13 @@ impl Dice {
 
     fn has(&mut self) -> String {
         let arguments: Vec<_> = (0..1 + self.roll(5) / 4)
-            .map(|_| format!("{}{}", self.combinator().trim(), self.complex(3)))
+            .map(|_| {
+                let (combinator, selector) = (self.combinator().trim(), self.complex(3));
+                match self.roll(4) {
+                    0 => format!("{combinator}:is({selector})"),
+                    _ => format!("{combinator}{selector}"),
+                }
+            })
             .collect();
         format!("{}:has({})", self.compound(), arguments.join(", "))
     }

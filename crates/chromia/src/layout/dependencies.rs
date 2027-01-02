@@ -8,10 +8,10 @@
 //! [`concerned`](super::concerned) finds the elements that they are about. Without
 //! that, a page with one `:has()` would have to be laid out anew after each change.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::bloom::{AncestorKey, KeySlotMap, collect_referenced_attrs, simple_ancestor_key};
-use super::fast_hash::FastSet;
+use super::bloom::{AncestorKey, KeySlotMap, simple_ancestor_key};
 use super::invalidation::{CompoundSlice, split_compounds};
 use crate::css_selectors::ast::{
     AttributeOperator, Combinator, Component, PseudoClass, RelativeSelector, Selector,
@@ -31,7 +31,7 @@ pub(super) struct Dependents {
 }
 
 /// Where they are, seen from the other one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Reach {
     /// It is the same element.
     Itself,
@@ -54,9 +54,12 @@ impl Reach {
 }
 
 /// A selector in a `:has()`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct HasRule {
     pub(super) way: Way,
+    /// Where the element that counts is, seen from the one that changes. That is
+    /// another one for the `x` of `:has(:is(x y))`, where the `y` counts.
+    pub(super) counting: Reach,
     /// What the element with the `:has()` needs.
     pub(super) anchor: Needs,
     /// The number of its [`Dependents`].
@@ -81,8 +84,6 @@ pub(super) enum Way {
     Before,
     /// `:has(~ x y)`: before the element, or before one that it is in.
     BeforeOrAbove,
-    /// Nobody can tell, as in `:has(x:not(y x))`.
-    Anywhere,
 }
 
 impl Way {
@@ -96,7 +97,6 @@ impl Way {
         };
         let goes_down = combinators().any(Combinator::goes_down);
         match relative.combinator.unwrap_or(Combinator::Descendant) {
-            _ if wishes.is_tangled => Self::Anywhere,
             Combinator::Child if !goes_down => Self::Parent,
             Combinator::Child | Combinator::Descendant => Self::Above,
             _ if goes_down => Self::BeforeOrAbove,
@@ -110,7 +110,7 @@ impl Way {
     /// Whether elements count that are deeper in a tree than those right in the
     /// anchor or beside it.
     pub(super) fn is_deep(self) -> bool {
-        matches!(self, Self::Above | Self::BeforeOrAbove | Self::Anywhere)
+        matches!(self, Self::Above | Self::BeforeOrAbove)
     }
 }
 
@@ -203,7 +203,7 @@ pub(crate) struct Dependencies {
     pub(super) by_any: Vec<u32>,
     /// By each id, class and attribute that they ask for.
     pub(super) by_mention: ByKey,
-    /// Those that count siblings.
+    /// Those for which it matters who stands beside whom.
     pub(super) by_order: Vec<u32>,
     /// Those with `:empty`.
     pub(super) by_emptiness: Vec<u32>,
@@ -343,15 +343,21 @@ impl Dependencies {
         reach: Reach,
         subject: &Needs,
     ) {
-        let rule = self.has_rules.len() as u32;
         let dependents = self.add_dependents(reach, subject);
         let wishes = Wishes::of(&relative.selector);
+        self.is_unclear |= wishes.is_unclear;
         let way = Way::of(relative, &wishes);
+        let number = self.has_rules.len() as u32;
+        self.has_rules.push(HasRule {
+            way,
+            counting: Reach::Itself,
+            anchor: anchor.clone(),
+            dependents,
+            counts_siblings: wishes.order,
+            looks_at_next: relative.combinator == Some(Combinator::NextSibling) || wishes.next,
+        });
         for key in &wishes.needs {
-            self.by_need.add(key, rule);
-        }
-        for key in &wishes.mentions {
-            self.by_mention.add(key, rule);
+            self.by_need.add(key, number);
         }
         // Without its class an element is not found as the one with the `:has()`.
         if reach != Reach::Itself {
@@ -363,21 +369,33 @@ impl Dependencies {
         for (rules, belongs) in [
             (&mut self.by_any, wishes.any),
             (&mut self.by_order, wishes.order),
-            (&mut self.by_emptiness, wishes.emptiness),
-            (&mut self.by_definition, wishes.definition),
             (&mut self.by_siblings, looks_behind),
         ] {
             if belongs {
-                rules.push(rule);
+                rules.push(number);
             }
         }
-        self.has_rules.push(HasRule {
-            way,
-            anchor: anchor.clone(),
-            dependents,
-            counts_siblings: wishes.order,
-            looks_at_next: relative.combinator == Some(Combinator::NextSibling) || wishes.next,
-        });
+        // The rule once more for each place where others may count.
+        let rules = &mut self.has_rules;
+        let mut numbers = BTreeMap::from([(Reach::Itself, number)]);
+        let mut number_for = |reach: Reach| {
+            *numbers.entry(reach).or_insert_with(|| {
+                let mut rule = rules[number as usize].clone();
+                rule.counting = reach;
+                rules.push(rule);
+                rules.len() as u32 - 1
+            })
+        };
+        for (key, reach) in &wishes.mentions {
+            self.by_mention.add(key, number_for(*reach));
+        }
+        for (rules, places) in [
+            (&mut self.by_order, wishes.neighbours),
+            (&mut self.by_emptiness, wishes.emptiness),
+            (&mut self.by_definition, wishes.definition),
+        ] {
+            rules.extend(places.into_iter().map(&mut number_for));
+        }
     }
 }
 
@@ -431,78 +449,92 @@ struct Wishes {
     needs: Vec<AncestorKey>,
     /// An element may also count without any of them.
     any: bool,
-    /// All ids, classes and attributes in the selector.
-    mentions: Vec<AncestorKey>,
-    /// Whether it matters which of its siblings an element is.
+    /// Whether it matters which of its siblings an element that counts is.
     order: bool,
-    emptiness: bool,
-    definition: bool,
     /// Whether it asks which element stands right behind another.
     next: bool,
-    /// Whether elements count that may be anywhere in the page.
-    is_tangled: bool,
+
+    // The rest it may ask of other elements too. So there is a place with each:
+    // where the one that counts is, seen from them.
+    /// All ids, classes and attributes in the selector.
+    mentions: Vec<(AncestorKey, Reach)>,
+    emptiness: Vec<Reach>,
+    definition: Vec<Reach>,
+    /// Who stands beside them.
+    neighbours: Vec<Reach>,
+    /// There is a selector that is nested too deep to be understood.
+    is_unclear: bool,
 }
 
 impl Wishes {
     fn of(selector: &Selector) -> Self {
         let mut wishes = Self::default();
-        wishes.add(selector, 0);
-        let mut attributes = FastSet::default();
-        collect_referenced_attrs(selector, &mut attributes);
-        let attributes = attributes
-            .into_iter()
-            .map(|name| AncestorKey::Attr(name.into()));
-        wishes.mentions.extend(attributes);
+        for compound in &split_compounds(selector) {
+            match needs(compound, 0) {
+                Some(keys) => wishes.needs.extend(keys),
+                None => wishes.any = true,
+            }
+            wishes.next |= compound.left_comb == Some(Combinator::NextSibling);
+            for simple in &compound.simples {
+                wishes.look_at(simple, Reach::Itself, 0);
+            }
+        }
         wishes
     }
 
-    fn add(&mut self, selector: &Selector, depth: usize) {
-        for compound in &split_compounds(selector) {
-            match needs(compound, 0) {
-                Some(keys) => self.needs.extend(keys),
-                None => self.any = true,
-            }
-            self.next |= compound.left_comb == Some(Combinator::NextSibling);
-            for simple in &compound.simples {
-                self.look_at(simple, depth);
-            }
-        }
-    }
-
-    fn look_at(&mut self, simple: &SimpleSelector, depth: usize) {
+    /// Note what `simple` asks of an element that the one that counts is in `reach`
+    /// of.
+    fn look_at(&mut self, simple: &SimpleSelector, reach: Reach, depth: usize) {
         use PseudoClass::*;
 
-        self.mentions.extend(key_of(simple));
+        self.mentions.extend(key_of(simple).map(|key| (key, reach)));
         let SimpleSelector::PseudoClass(class) = simple else {
             return;
         };
+        let names = class.attributes().iter();
+        let keys = names.map(|name| AncestorKey::Attr(name.to_string()));
+        self.mentions.extend(keys.map(|key| (key, reach)));
         match class {
-            Is(list) | Where(list) | Not(list) => self.look_into(list, depth),
+            Is(list) | Where(list) | Not(list) => self.look_into(list, reach, depth),
             NthChild(_, list) | NthLastChild(_, list) => {
-                self.order = true;
-                self.look_into(list.as_deref().unwrap_or_default(), depth);
+                self.count_siblings(reach);
+                let reach = match reach {
+                    Reach::Itself => reach,
+                    _ => reach.beside(),
+                };
+                self.look_into(list.as_deref().unwrap_or_default(), reach, depth);
             }
             FirstChild | LastChild | OnlyChild | FirstOfType | LastOfType | OnlyOfType
-            | NthOfType(_) | NthLastOfType(_) => self.order = true,
-            Empty => self.emptiness = true,
-            Defined => self.definition = true,
+            | NthOfType(_) | NthLastOfType(_) => self.count_siblings(reach),
+            Empty => self.emptiness.push(reach),
+            Defined => self.definition.push(reach),
             _ => {}
         }
     }
 
-    fn look_into(&mut self, list: &[Selector], depth: usize) {
+    fn count_siblings(&mut self, reach: Reach) {
+        match reach {
+            Reach::Itself => self.order = true,
+            _ => self.neighbours.push(reach.beside()),
+        }
+    }
+
+    fn look_into(&mut self, list: &[Selector], reach: Reach, depth: usize) {
+        if depth > MAX_DEPTH {
+            self.is_unclear = true;
+            return;
+        }
         for selector in list {
-            let mut components = selector.components().iter();
-            if depth > MAX_DEPTH {
-                self.is_tangled = true;
-                self.any = true;
-            } else if components.any(|c| matches!(c, Component::Combinator(_))) {
-                self.is_tangled = true;
-                self.add(selector, depth + 1);
-            } else {
-                for component in selector.components() {
-                    if let Component::Simple(simple) = component {
-                        self.look_at(simple, depth + 1);
+            let mut reach = reach;
+            for component in selector.components() {
+                match component {
+                    Component::Simple(simple) => self.look_at(simple, reach, depth + 1),
+                    Component::Combinator(combinator) if combinator.goes_down() => {
+                        reach = Reach::Inside;
+                    }
+                    Component::Combinator(_) => {
+                        reach = reach.beside();
+                        self.neighbours.push(reach);
                     }
                 }
             }
