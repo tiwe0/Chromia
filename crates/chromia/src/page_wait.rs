@@ -6,8 +6,8 @@ use deno_core::v8;
 
 use crate::event_loop::evaluate::text;
 use crate::js_runtime::extensions::fetch_ext;
-use crate::js_runtime::internal_state;
 use crate::js_runtime::webidl::dom::iframe_realm::frame_bridge::with_same_origin_chain;
+use crate::js_runtime::webidl::dom::spa_loader::progress;
 use crate::page::Page;
 use crate::page_frames::{FrameError, ResolvedFrame};
 use crate::page_frames_actions::{validate_selector, validate_timeout_ms};
@@ -92,7 +92,7 @@ impl<'a> Conditions<'a> {
         scope: &mut v8::PinScope<'_, '_>,
     ) -> Option<Result<(), FrameError>> {
         let has_work = fetch_ext::active_resource_count() > 0
-            || internal_state::pending_scripts(scope) > 0
+            || progress::missing(scope) > 0
             || fetch_ext::active_short_lived_fetch_count(fetch_ext::LONG_POLL_EXEMPT_AGE)
                 > self.max_requests;
         if has_work {

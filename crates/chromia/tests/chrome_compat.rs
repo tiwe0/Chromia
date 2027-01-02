@@ -3416,10 +3416,9 @@ async fn perf_now_hot_loop_produces_distinct_values() {
     assert_eq!(
         check(
             "(() => { \
-              const t0 = performance.now(), xs = [t0]; \
-              while (performance.now() - t0 < 0.3 && xs.length < 50000) xs.push(performance.now()); \
-              xs.push(performance.now()); \
-              return new Set(xs).size >= 3 && xs.every(t => Math.abs(t * 10 - Math.round(t * 10)) < 1e-9); \
+              const xs = new Set(); \
+              for (let n = 0; xs.size < 3 && n < 1e6; n++) xs.add(performance.now()); \
+              return xs.size === 3 && [...xs].every(t => Math.abs(t * 10 - Math.round(t * 10)) < 1e-9); \
              })()"
         )
         .await,

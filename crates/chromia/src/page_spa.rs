@@ -49,6 +49,12 @@ pub(crate) fn compute_spa_wait_budget(nav_budget: Option<Duration>, elapsed: Dur
     }
 }
 
+/// How long [`Page::wait_for_spa`] may take after a page has been built.
+pub(crate) fn time_for_wait(budget: Option<&NavBudget>) -> Duration {
+    let elapsed = budget.map(NavBudget::elapsed).unwrap_or_default();
+    compute_spa_wait_budget(budget.map(NavBudget::total), elapsed)
+}
+
 /// Resolve the build-phase [`V8DeadlineWatcher`] deadline using an injected
 /// environment lookup closure (pure and race-free for tests).
 ///
@@ -124,17 +130,27 @@ pub(crate) fn resolve_build_drain_timeout(
     }
 }
 
-/// Run a page whose own scripts have run until it is quiet, for at most `limit`.
-/// Its document counts as loaded then, unless the page goes elsewhere or goes on
-/// because of a `wait`.
+/// Run a page whose own scripts have run until it is quiet, for at most `limit`. It
+/// may go on for the time of a `wait` after that.
+///
+/// Its document counts as loaded early enough for what its `load` listeners begin:
+/// an application that is started there is what the caller wants to see. What is
+/// still missing then may come later.
 pub(crate) async fn come_to_rest(
     event_loop: &mut BrowserEventLoop,
     limit: Duration,
-    wait: Option<&SpaWaitOptions>,
+    wait: Option<Duration>,
 ) -> Result<IdleReason, AnyError> {
+    /// What is left for the `load` listeners, or half of the time.
+    const AFTER_LOAD: Duration = Duration::from_millis(1500);
+    let in_all = limit + wait.unwrap_or_default();
+    let for_load = in_all.saturating_sub(AFTER_LOAD).max(in_all / 2);
+    event_loop.runtime_mut().wait_for_load_at_most(for_load);
+
     let end = event_loop.run_until_idle(limit).await;
     let runtime = event_loop.runtime_mut();
     let is_over = wait.is_none() && !runtime.nav_pending() && !v8_deadline::is_over();
+    // Scripts that have left no time in between may still have kept it from that.
     if is_over && runtime.wait_no_longer_for_load() {
         event_loop.drain_ready().await?;
     }

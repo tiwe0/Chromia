@@ -115,10 +115,9 @@ impl<S: AsyncRead + Unpin> Body<S> {
 
     /// Wait for more bytes. There are none if the connection is closed.
     async fn read_more(&mut self) -> Result<bool, NetError> {
-        if self.start == self.buffer.len() {
-            self.buffer.clear();
-            self.start = 0;
-        }
+        // Only a part of a line can be left.
+        self.buffer.drain(..self.start);
+        self.start = 0;
         self.buffer.reserve(PIECE);
         let count = self.stream.read_buf(&mut self.buffer).await;
         let count = count.map_err(|error| NetError::Http(format!("body read error: {error}")))?;
@@ -158,6 +157,27 @@ mod tests {
             Ok(String::from_utf8(all).unwrap())
         };
         tokio::join!(send, receive).1
+    }
+
+    /// Also if each piece ends within the line that begins the next chunk.
+    #[tokio::test]
+    async fn what_somebody_has_got_is_not_kept() {
+        use tokio::io::AsyncWriteExt;
+
+        let piece = b"\r\nhello\r\n5";
+        let (stream, mut server) = tokio::io::duplex(piece.len());
+        let send = async move {
+            for _ in 0..1000 {
+                server.write_all(piece).await.unwrap();
+            }
+        };
+        let receive = async move {
+            let mut body = Body::new(stream, Rest::Chunks, b"5".to_vec(), 0);
+            while body.next().await.unwrap().is_some() {
+                assert!(body.buffer.len() <= 2 * piece.len());
+            }
+        };
+        tokio::join!(send, receive);
     }
 
     #[tokio::test]

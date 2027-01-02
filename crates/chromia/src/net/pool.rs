@@ -135,6 +135,28 @@ pub struct ConnectLeaderGuard<T: Clone = SendRequest<Bytes>> {
 }
 
 impl<T: Clone> ConnectLeaderGuard<T> {
+    /// What `connect` brings, or the connection of another leader if there is one
+    /// earlier. Whoever has lost its patience may still be the slower one.
+    pub async fn race<C>(&self, connect: impl Future<Output = C>) -> Result<C, (T, u64)> {
+        tokio::select! {
+            biased;
+            connection = self.outrun() => Err(connection),
+            connected = connect => Ok(connected),
+        }
+    }
+
+    async fn outrun(&self) -> (T, u64) {
+        loop {
+            let notified = self.slot.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(connection) = lock(&self.inner).get_live_and_touch(&self.key) {
+                return connection;
+            }
+            notified.await;
+        }
+    }
+
     fn remove_in_flight_locked(&self, state: &mut PoolState<T>) {
         if state
             .in_flight
@@ -352,12 +374,13 @@ impl<T: Clone> SingleFlightPool<T> {
         match self.acquire_connect_slot(host, port).await {
             ConnectSlot::Cached(val, generation) => Ok((val, generation)),
             ConnectSlot::LeaderFailed(msg) => Err(map_leader_err(msg)),
-            ConnectSlot::Leader(guard) => match connect().await {
-                Ok(val) => {
+            ConnectSlot::Leader(guard) => match guard.race(connect()).await {
+                Err(connection) => Ok(connection),
+                Ok(Ok(val)) => {
                     let generation = guard.finish(val.clone());
                     Ok((val, generation))
                 }
-                Err(err) => {
+                Ok(Err(err)) => {
                     guard.finish_err(err.to_string());
                     Err(err)
                 }
@@ -618,11 +641,37 @@ mod tests {
         tokio::task::yield_now().await;
         let others: Vec<_> = (0..8).map(|_| connect(Duration::from_secs(1))).collect();
         let started = tokio::time::Instant::now();
-        for other in others {
-            assert_eq!(other.await.unwrap().unwrap().0, 2);
+        for everybody in [leader].into_iter().chain(others) {
+            assert_eq!(everybody.await.unwrap().unwrap().0, 2);
         }
         assert_eq!(started.elapsed().as_secs(), 4);
-        assert_eq!(leader.await.unwrap().unwrap().0, 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// A host may need a while for each connection.
+    #[tokio::test(start_paused = true)]
+    async fn the_first_connection_is_taken_by_everybody() {
+        let pool: SingleFlightPool<usize> = SingleFlightPool::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let started = tokio::time::Instant::now();
+        let requests: Vec<_> = (0..6)
+            .map(|_| {
+                let (pool, calls) = (pool.clone(), Arc::clone(&calls));
+                tokio::spawn(async move {
+                    let connect = || async move {
+                        let number = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        tokio::time::sleep(Duration::from_secs(4)).await;
+                        Ok::<usize, String>(number)
+                    };
+                    pool.get_or_connect("slow.example", 443, connect, |error| error)
+                        .await
+                })
+            })
+            .collect();
+        for request in requests {
+            assert_eq!(request.await.unwrap().unwrap().0, 1);
+        }
+        assert_eq!(started.elapsed().as_secs(), 4);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 

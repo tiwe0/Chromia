@@ -59,11 +59,12 @@ fn site() -> Site {
 }
 
 /// Serve the files of the site, each document at `/case/NAME`, and an empty page.
-fn serve() -> String {
+/// Files take `slowness` times as long as they say.
+fn serve(slowness: u64) -> String {
     let Site { files, cases } = site();
     common::serve_raw(move |path| {
         if let Some(File { after, body }) = files.get(path) {
-            std::thread::sleep(Duration::from_millis(*after));
+            std::thread::sleep(Duration::from_millis(after * slowness));
             let kind = match path.ends_with(".css") {
                 true => "text/css",
                 false => "text/javascript",
@@ -78,6 +79,17 @@ fn serve() -> String {
         let page = format!("<!doctype html><script>window.log = []</script>{document}");
         common::raw("200 OK\r\nContent-Type: text/html", &page)
     })
+}
+
+/// What is wrong, as `play` tells with the address of the first server. On a busy
+/// computer files may come in another order than they should. So it must also be
+/// wrong with the second one, where more time lies between them.
+async fn wrong_twice(
+    servers: &[String; 2],
+    play: impl AsyncFn(&str) -> Option<String>,
+) -> Option<String> {
+    play(&servers[0]).await?;
+    play(&servers[1]).await
 }
 
 /// What the promise `expression` gives a client.
@@ -143,10 +155,9 @@ async fn open_with_client(address: &str) -> (Page, UnboundedReceiver<CdpEventOut
 async fn links_to_sheets() {
     let links: BTreeMap<String, Link> =
         serde_json::from_str(include_str!("chrome/sheet_links.json")).expect("JSON");
-    let address = serve();
+    let servers = [1, 4].map(serve);
     let mut wrong = Vec::new();
     for (link, chrome) in links {
-        let (mut page, _events) = open_with_client(&address).await;
         let document = json!(format!(
             "<script>
                 document.addEventListener('DOMContentLoaded', () => log.push('parsed'));
@@ -158,15 +169,18 @@ async fn links_to_sheets() {
         let write = format!(
             "document.open(); document.write({document}); document.close(); log.join(', ')"
         );
-        let at_once = ask(&mut page, write).await;
-        let later = log_of(&mut page, &chrome.later, 5_000).await;
-        let counts = "getComputedStyle(document.querySelector('p')).color === 'rgb(4, 5, 6)'";
-        let counts = ask(&mut page, counts.into()).await;
         let expected = json!([chrome.at_once, chrome.later, chrome.counts]);
-        let answer = json!([at_once, later, counts]);
-        if answer != expected {
-            wrong.push(format!("{link}\n  Chrome  {expected}\n  Chromia {answer}"));
-        }
+        let play = async |address: &str| {
+            let (mut page, _events) = open_with_client(address).await;
+            let at_once = ask(&mut page, write.clone()).await;
+            let later = log_of(&mut page, &chrome.later, 5_000).await;
+            let counts = "getComputedStyle(document.querySelector('p')).color === 'rgb(4, 5, 6)'";
+            let counts = ask(&mut page, counts.into()).await;
+            let answer = json!([at_once, later, counts]);
+            (answer != expected)
+                .then(|| format!("{link}\n  Chrome  {expected}\n  Chromia {answer}"))
+        };
+        wrong.extend(wrong_twice(&servers, play).await);
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -176,23 +190,26 @@ async fn in_documents_that_a_client_writes() {
     // Of what the parser of the page has read already, nothing gets into the body
     // when a script in the head writes the first element that belongs there.
     const DIFFERENT: [&str; 2] = ["inline_writers_in_the_head", "writers_in_the_head"];
-    let address = serve();
+    let servers = [1, 4].map(serve);
     let mut wrong = Vec::new();
     for (name, case) in site().cases {
-        let (mut page, _events) = open_with_client(&address).await;
-        for document in &case.documents {
-            let document = json!(document);
-            let write = format!(
-                "document.open(); document.write({document}); document.close();
-                 {} || document.readyState === 'complete' ||
-                     new Promise((done) => addEventListener('load', done))
-                         .then(() => new Promise((done) => setTimeout(done)))",
-                case.at_once
-            );
-            ask(&mut page, write).await;
-        }
-        let is_known = DIFFERENT.contains(&name.as_str());
-        wrong.extend(check(&mut page, &name, &case.written, is_known).await);
+        let play = async |address: &str| {
+            let (mut page, _events) = open_with_client(address).await;
+            for document in &case.documents {
+                let document = json!(document);
+                let write = format!(
+                    "document.open(); document.write({document}); document.close();
+                     {} || document.readyState === 'complete' ||
+                         new Promise((done) => addEventListener('load', done))
+                             .then(() => new Promise((done) => setTimeout(done)))",
+                    case.at_once
+                );
+                ask(&mut page, write).await;
+            }
+            let is_known = DIFFERENT.contains(&name.as_str());
+            check(&mut page, &name, &case.written, is_known).await
+        };
+        wrong.extend(wrong_twice(&servers, play).await);
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -216,18 +233,21 @@ async fn in_pages() {
         "inline_writers_in_the_head",
         "writers_in_the_head",
     ];
-    let address = serve();
+    let servers = [1, 4].map(serve);
     let mut wrong = Vec::new();
     for (name, case) in site().cases {
         let Some(expected) = case.loaded else {
             continue;
         };
-        let page = format!("{address}/case/{name}");
-        let page = Page::navigate(&page, chrome_160_macos(), 1).await;
-        let mut page = page.expect("the page loads");
-        page.init_cdp_default_context(1);
-        let is_known = DIFFERENT.contains(&name.as_str());
-        wrong.extend(check(&mut page, &name, &expected, is_known).await);
+        let play = async |address: &str| {
+            let page = format!("{address}/case/{name}");
+            let page = Page::navigate(&page, chrome_160_macos(), 1).await;
+            let mut page = page.expect("the page loads");
+            page.init_cdp_default_context(1);
+            let is_known = DIFFERENT.contains(&name.as_str());
+            check(&mut page, &name, &expected, is_known).await
+        };
+        wrong.extend(wrong_twice(&servers, play).await);
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

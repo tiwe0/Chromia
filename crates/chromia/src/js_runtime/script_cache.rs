@@ -410,7 +410,8 @@ impl Text {
         }
     }
 
-    /// A string that reads the text where it is.
+    /// A string that reads the text where it is. V8 only refuses a text that is longer
+    /// than its longest string, and there is none of those here, see [`is_worth_it`].
     fn to_v8<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::String>> {
         match self.clone() {
             Self::Latin1(text) => {

@@ -54,9 +54,35 @@ async fn loops_do_not_keep_a_page_loading() {
         "new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 20)'])))
             .onmessage = () => {}",
         "(function late() { setTimeout(late, 1500); })()",
+        // Nor do those that go on with an answer or a message, as advertisements do.
+        "(function ask() { fetch('/data').then(() => setTimeout(ask, 900)); })()",
+        "const { port1, port2 } = new MessageChannel();
+         port1.onmessage = () => setTimeout(() => port2.postMessage(0), 900);
+         port2.postMessage(0)",
+        "onmessage = () => setTimeout(() => postMessage(0), 900); postMessage(0)",
+        "const other = new Worker(URL.createObjectURL(new Blob(['onmessage = postMessage'])));
+         other.onmessage = () => setTimeout(() => other.postMessage(0), 900);
+         other.postMessage(0)",
     ] {
         let took = time_to_load(script).await;
         assert!(took < Duration::from_millis(3500), "{script}: {took:?}");
+    }
+}
+
+/// Every answer gives timers the chance to see it, but not to those that have asked
+/// for it again and again.
+#[tokio::test]
+async fn who_asks_whenever_it_looks_does_not_keep_a_page_loading() {
+    for ask in [
+        "fetch('/data')",
+        "fetch('data:,x')",
+        "const request = new XMLHttpRequest(); request.open('GET', '/data'); request.send()",
+        "navigator.sendBeacon('/data', 'x')",
+        "window.picture ??= new Image(); picture.src = '/data?' + Math.random()",
+        "document.head.append(Object.assign(document.createElement('script'), { src: 'data:,' }))",
+    ] {
+        let took = time_to_load(&format!("setInterval(() => {{ {ask} }}, 150)")).await;
+        assert!(took < Duration::from_millis(2000), "{ask}: {took:?}");
     }
 }
 
@@ -107,6 +133,101 @@ async fn modules_that_wait_do_not_keep_a_page_loading() {
         let took = time_to_load(&format!("{script} {waits}")).await;
         assert!(took < Duration::from_millis(1500), "{script}: {took:?}");
     }
+}
+
+/// Scripts that look for something from time to time do not keep a page loading. But
+/// they see what the page has waited for anyway.
+#[tokio::test]
+async fn who_looks_for_an_answer_sees_it() {
+    const ASK: [(&str, &str); 2] = [
+        (
+            "/fetch",
+            "fetch('/a.js').then((answer) => answer.text()).then(eval)",
+        ),
+        (
+            "/script",
+            "document.head.append(Object.assign(document.createElement('script'), { src: '/a.js' }))",
+        ),
+    ];
+    let server = common::serve(|path| match ASK.iter().find(|(way, _)| *way == path) {
+        Some((_, ask)) => format!(
+            "<!DOCTYPE html><p></p><script>
+                {ask};
+                setInterval(() => {{
+                    if (window.answer) document.querySelector('p').textContent = answer;
+                }}, 100);
+            </script>"
+        ),
+        None => {
+            std::thread::sleep(Duration::from_millis(2300));
+            "window.answer = 'an answer'".into()
+        }
+    });
+    for (way, _) in ASK {
+        let page = Page::navigate(&format!("{server}{way}"), chrome_160_macos(), 3).await;
+        let content = "document.querySelector('p').textContent";
+        assert_eq!(
+            page.unwrap().evaluate(content).unwrap(),
+            "an answer",
+            "{way}"
+        );
+    }
+}
+
+/// A page may need one library to ask for the next one.
+#[tokio::test]
+async fn who_looks_for_one_script_after_the_other_sees_both() {
+    let server = common::serve(|path| match path {
+        "/first.js" => {
+            std::thread::sleep(Duration::from_millis(2300));
+            "window.first = true".into()
+        }
+        "/second.js" => {
+            std::thread::sleep(Duration::from_millis(300));
+            "window.second = true".into()
+        }
+        _ => "<!DOCTYPE html><p></p><script>
+            const find = (name, found) => {
+                const script = document.createElement('script');
+                document.head.append(Object.assign(script, { src: `/${name}.js` }));
+                const timer = setInterval(() => {
+                    if (!window[name]) return;
+                    clearInterval(timer);
+                    found();
+                }, 100);
+            };
+            find('first', () => find('second', () => {
+                document.querySelector('p').textContent = 'both are there';
+            }));
+        </script>"
+            .into(),
+    });
+    let page = Page::navigate(&server, chrome_160_macos(), 3).await;
+    let content = "document.querySelector('p').textContent";
+    assert_eq!(page.unwrap().evaluate(content).unwrap(), "both are there");
+}
+
+/// The time that an answer takes does not count as one that timers wait.
+#[tokio::test]
+async fn timers_around_a_slow_request_have_run() {
+    let server = common::serve(|path| {
+        if path == "/slow" {
+            std::thread::sleep(Duration::from_millis(2200));
+        }
+        "<!DOCTYPE html><p></p><script>
+            const later = (time) => new Promise((done) => setTimeout(done, time));
+            (async () => {
+                await later(300);
+                await fetch('/slow');
+                await later(600);
+                document.querySelector('p').textContent = 'done';
+            })();
+        </script>"
+            .into()
+    });
+    let page = Page::navigate(&server, chrome_160_macos(), 3).await;
+    let content = "document.querySelector('p').textContent";
+    assert_eq!(page.unwrap().evaluate(content).unwrap(), "done");
 }
 
 #[tokio::test]

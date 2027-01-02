@@ -14,6 +14,7 @@ use super::ExtractError;
 use crate::dom::node::NodeId;
 use crate::js_runtime::webidl::builder::v8_str;
 use crate::js_runtime::webidl::dom::arena_ops::{get_attr, query_selector_in_root, with_dom};
+use crate::js_runtime::webidl::dom::names::attribute_meant;
 use crate::js_runtime::webidl::dom::wrapper::{try_node_id, wrap_node};
 
 /// Maximum ancestor steps walked when evaluating inherited visibility constraints.
@@ -121,13 +122,15 @@ pub(super) fn query_all_on<'s>(
     Ok(found.filter_map(|node| wrap_node(scope, node)).collect())
 }
 
+/// What `getAttribute(name)` gives.
 pub(super) fn read_attribute(
     scope: &mut v8::PinScope<'_, '_>,
     el: v8::Local<'_, v8::Object>,
     name: &str,
 ) -> Option<String> {
     let node = try_node_id(scope, el.into())?;
-    with_dom(scope, |dom| get_attr(dom, node, name)).flatten()
+    let name = attribute_meant(scope, node, name.to_string());
+    with_dom(scope, |dom| get_attr(dom, node, &name)).flatten()
 }
 
 pub(super) fn read_all_attributes<'s>(

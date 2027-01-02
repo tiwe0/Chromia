@@ -31,6 +31,10 @@
     '.a{top:[);color:navy];color:blue}', '.a{top:f(}{)};color:navy);color:blue}', '.a{top:);color:blue}',
     '.a{top:];color:blue}', '.a{top:(});color:blue}', '.a{top:url(x y);color:blue}',
     '.a{content:"x\n;color:navy}', '.a{content:"}";color:blue}', '.a[x="}"]{color:navy}',
+    // Ends of lines
+    '.\\61\n{color:blue}', '.\\61\r{color:blue}', '.\\61\r\n{color:blue}', '.\\61\f{color:blue}',
+    '.\\61\r\n\r\n{color:blue}', '.\\61\r\n.x{color:navy}', '[class="\\\r\na"]{color:blue}',
+    '[class="\\61\r\n"]{color:blue}', '[class="\\\fa"]{color:blue}', '[class="\r\na"]{color:navy}',
     // Blocks as values
     '.a{--x:{color:navy};color:blue}', '.a{--x:y{color:navy}z;color:blue}', '.a{--x:};color:blue}',
     '.a{color:{blue};color:navy}', '.a{x:{};color:blue}', '.a{x:y{};color:blue}', '.a{x:{} y;color:blue}',

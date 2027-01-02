@@ -346,6 +346,8 @@ async fn handle_connection(
     page: Rc<RefCell<crate::Page>>,
     http_client: Option<Rc<crate::net::HttpClient>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // Small messages leave at once.
+    stream.set_nodelay(true)?;
     // Peek enough bytes to check for WebSocket upgrade header
     let mut buf = [0u8; 512];
     let n = stream.peek(&mut buf).await?;

@@ -7,7 +7,7 @@ use chromia::host::{CreateInstanceRequest, CreateTabRequest, InstanceManager, Na
 use chromia::net::HttpClient;
 use chromia::stealth::presets::chrome_160_macos;
 use chromia::{Page, SpaWaitOptions};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// More of it than any page needs, as some sites put into the page itself.
 fn style() -> String {
@@ -23,17 +23,21 @@ async fn open(server: &str, path: &str) -> Page {
 
 /// The page to which `address` leads once it is as `wait` says.
 async fn open_and_wait(address: &str, wait: &SpaWaitOptions) -> Page {
+    open_within(Duration::from_secs(10), address, Some(wait)).await
+}
+
+/// The same with a limit, and perhaps without a `wait`.
+async fn open_within(limit: Duration, address: &str, wait: Option<&SpaWaitOptions>) -> Page {
     let profile = chrome_160_macos();
     let client = HttpClient::new(&profile).unwrap();
-    let limit = Some(Duration::from_secs(10));
     Page::navigate_with_client_state_budget_and_wait(
         address,
         profile,
         client,
         None,
         3,
-        limit,
-        Some(wait),
+        Some(limit),
+        wait,
     )
     .await
     .unwrap()
@@ -291,6 +295,137 @@ async fn a_page_that_stays_sees_the_cookies_of_the_answer() {
         ..Default::default()
     };
     open_and_wait(&server, &wait).await;
+}
+
+/// An application may begin when everything is there, and a part of its page may
+/// never come.
+#[tokio::test]
+async fn an_application_begins_early_enough_to_be_the_page() {
+    let server = common::serve(|path| match path {
+        "/data" => "the content".into(),
+        "/never.js" => {
+            std::thread::sleep(Duration::from_secs(20));
+            String::new()
+        }
+        _ => "<!DOCTYPE html><body><script>
+                const script = document.createElement('script');
+                document.head.append(Object.assign(script, { src: '/never.js' }));
+                addEventListener('load', async () => {
+                    const title = document.createElement('h1');
+                    title.textContent = await (await fetch('/data')).text();
+                    document.body.append(title);
+                });
+            </script>"
+            .into(),
+    });
+    let wait = SpaWaitOptions {
+        wait_for_selector: Some("h1".into()),
+        ..Default::default()
+    };
+    for wait in [None, Some(&wait)] {
+        let mut page = open_within(Duration::from_secs(4), &server, wait).await;
+        let content = page.evaluate("document.querySelector('h1')?.textContent");
+        assert_eq!(content.unwrap(), "the content", "{wait:?}");
+    }
+}
+
+/// An address may mean an application, or nothing at all.
+#[tokio::test]
+async fn a_page_that_leads_to_no_document_stays() {
+    let server = common::serve(|path| match path.split_once("?to=") {
+        Some((_, address)) => format!(
+            "<!DOCTYPE html><p></p><script>
+                const script = document.createElement('script');
+                document.head.append(Object.assign(script, {{ src: '/slow.js' }}));
+                location.href = '{address}';
+            </script>"
+        ),
+        _ => {
+            std::thread::sleep(Duration::from_millis(600));
+            "document.querySelector('p').textContent = 'content'".into()
+        }
+    });
+    for address in [
+        "javascript:void(0)",
+        "mailto:a@example.com",
+        "an-app://open",
+    ] {
+        let mut page = open(&server, &format!("/?to={address}")).await;
+        let now = page.evaluate("document.querySelector('p').textContent + document.readyState");
+        assert_eq!(now.unwrap(), "contentcomplete", "{address}");
+    }
+}
+
+/// Nobody follows a page for ever. The last one is loaded as well, and does not wait
+/// for what it has still asked for.
+#[tokio::test]
+async fn the_last_page_is_loaded_if_it_leads_elsewhere() {
+    let server = common::serve(|path| {
+        match path {
+        "/late.js" => {
+            std::thread::sleep(Duration::from_secs(20));
+            String::new()
+        }
+        _ => "<script>
+                document.head.append(Object.assign(document.createElement('script'), { src: '/late.js' }));
+                location.search += 1;
+            </script>"
+            .into(),
+    }
+    });
+    let mut page = open(&server, "/").await;
+    let now = page.evaluate("location.search + document.readyState");
+    assert_eq!(now.unwrap(), "?11complete");
+    assert_eq!(page.event_loop().runtime_mut().pending_scripts(), 0);
+    let started = Instant::now();
+    let limit = Duration::from_secs(10);
+    page.event_loop().run_until_idle(limit).await.unwrap();
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+/// A tab goes on with its page after it has met a condition, but not for ever.
+#[tokio::test]
+async fn a_tab_is_loaded_some_time_after_a_condition_is_met() {
+    let server = common::serve(|path| match path {
+        "/" => "<p>content</p><script>
+                window.asked = 0;
+                (function next() {
+                    const script = document.createElement('script');
+                    script.onload = next;
+                    script.src = `/${++asked}.js`;
+                    document.head.append(script);
+                })();
+            </script>"
+            .into(),
+        _ => {
+            std::thread::sleep(Duration::from_millis(50));
+            String::new()
+        }
+    });
+    let hosts = InstanceManager::new(1);
+    let request = CreateInstanceRequest::default();
+    let info = hosts.create_instance(request).await.unwrap();
+    let host = hosts.get_instance(&info.instance_id).await.unwrap();
+    let tab = host.create_tab(CreateTabRequest::default()).await.unwrap();
+    let tab = host.get_tab(&tab.tab_id).unwrap();
+    let wait = SpaWaitOptions {
+        wait_for_selector: Some("p".into()),
+        ..Default::default()
+    };
+    let options = NavigateOptions {
+        timeout: Some(Duration::from_secs(4)),
+        wait: Some(wait),
+        ..Default::default()
+    };
+    tab.navigate_with_options(&server, options).await.unwrap();
+    let state = "document.readyState";
+    assert_eq!(tab.evaluate(state).await.unwrap(), "interactive");
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(tab.evaluate(state).await.unwrap(), "complete");
+    let asked = tab.evaluate("asked").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(tab.evaluate("asked").await.unwrap(), asked);
 }
 
 /// Nobody can go back to where the page was before it was there.

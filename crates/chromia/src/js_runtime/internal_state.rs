@@ -144,7 +144,6 @@ pub struct InternalPageState {
     /// Whether the document has fired `load`.
     pub is_loaded: bool,
     pub pending_navigation: Option<PendingNavigation>,
-    pub pending_scripts: usize,
     pub perf_resource_entries: VecDeque<PerfResourceEntry>,
     pub csp_violations: VecDeque<CspViolationEntry>,
     pub keep_long_timers_refed: bool,
@@ -170,7 +169,6 @@ impl Default for InternalPageState {
             document_ready_state: "loading".to_string(),
             is_loaded: false,
             pending_navigation: None,
-            pending_scripts: 0,
             perf_resource_entries: VecDeque::new(),
             csp_violations: VecDeque::new(),
             keep_long_timers_refed: false,
@@ -192,7 +190,6 @@ impl InternalPageState {
         self.document_ready_state = "loading".to_string();
         self.is_loaded = false;
         self.pending_navigation = None;
-        self.pending_scripts = 0;
         self.perf_resource_entries.clear();
         self.csp_violations.clear();
         self.keep_long_timers_refed = false;
@@ -296,17 +293,6 @@ impl InternalPageState {
                 self.js_cookies.insert(k, v);
             }
         }
-    }
-
-    pub fn adjust_pending_scripts(&mut self, delta: i32) -> usize {
-        if delta >= 0 {
-            self.pending_scripts = self.pending_scripts.saturating_add(delta as usize);
-        } else {
-            self.pending_scripts = self
-                .pending_scripts
-                .saturating_sub(delta.unsigned_abs() as usize);
-        }
-        self.pending_scripts
     }
 
     /// Harvest lower-cased `x-kpsdk-*` headers from recorded fetch/XHR responses.
@@ -424,18 +410,6 @@ pub fn take_pending_navigation(scope: &v8::PinScope) -> Option<PendingNavigation
     with_internal_state_mut(scope, |s| s.pending_navigation.take())
 }
 
-pub fn pending_scripts(scope: &v8::PinScope) -> usize {
-    with_internal_state(scope, |s| s.pending_scripts).unwrap_or(0)
-}
-
-pub fn adjust_pending_scripts(scope: &v8::PinScope, delta: i32) -> usize {
-    with_internal_state_mut(scope, |s| s.adjust_pending_scripts(delta))
-}
-
-pub fn set_pending_scripts(scope: &v8::PinScope, count: usize) {
-    with_internal_state_mut(scope, |s| s.pending_scripts = count);
-}
-
 pub fn push_perf_resource_entry(scope: &v8::PinScope, entry: PerfResourceEntry) {
     with_internal_state_mut(scope, |s| s.push_perf_resource_entry(entry));
 }
@@ -518,8 +492,6 @@ mod tests {
 
         st.merge_js_cookies_str("b=2; a=1");
         assert_eq!(st.format_js_cookies(), "a=1; b=2");
-        assert_eq!(st.adjust_pending_scripts(2), 2);
-        assert_eq!(st.adjust_pending_scripts(-5), 0);
 
         st.js_terminated = true;
         st.keep_long_timers_refed = true;
@@ -537,7 +509,6 @@ mod tests {
         assert!(st.js_cookies.is_empty());
         assert_eq!(st.document_ready_state, "loading");
         assert!(st.pending_navigation.is_none());
-        assert_eq!(st.pending_scripts, 0);
         assert!(!st.keep_long_timers_refed);
         assert!(!st.js_terminated);
         assert!(!st.has_been_user_active());

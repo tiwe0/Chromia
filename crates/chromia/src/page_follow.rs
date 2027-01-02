@@ -136,6 +136,19 @@ impl Follower<'_> {
     }
 }
 
+impl Page {
+    /// The page leads elsewhere, but nobody follows it there. So its document is what
+    /// the caller gets, and counts as loaded.
+    pub(crate) async fn remain(&mut self) {
+        self.event_loop.reset_nav_pending();
+        if self.event_loop.runtime_mut().wait_no_longer_for_load()
+            && let Err(error) = self.event_loop.drain_ready().await
+        {
+            tracing::warn!(%error, "the page goes on with an error");
+        }
+    }
+}
+
 async fn run_until_idle(page: &mut Page, limit: Duration) {
     let guard = V8ActionGuard::new(page.event_loop.runtime_mut().isolate_handle(), limit);
     if let Err(error) = page.event_loop.run_until_idle(limit).await {

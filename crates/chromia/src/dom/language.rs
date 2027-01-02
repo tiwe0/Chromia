@@ -70,6 +70,19 @@ impl Dom {
         said.unwrap_or(false)
     }
 
+    /// Whether the first letter in the element `id` may say in which direction a text
+    /// runs: its own, or that of an element that it is in.
+    pub(crate) fn has_text_for_direction(&self, id: NodeId) -> bool {
+        let says = self.and_ancestors(id).find_map(|(_, element)| {
+            let direction = Direction::of(element);
+            is_apart(element).then(|| match direction {
+                Some(direction) => matches!(direction, Direction::Auto),
+                None => element.name.local == "bdi",
+            })
+        });
+        says.unwrap_or(false)
+    }
+
     /// Whether the first letter in the element `id` runs from right to left.
     fn begins_rtl(&self, id: NodeId, element: &ElementData) -> bool {
         if element.name.local == "input" {
@@ -82,12 +95,6 @@ impl Dom {
             let value = element.attribute("value").filter(|_| has_letters);
             return value.and_then(first_is_rtl).unwrap_or(false);
         }
-        // Parts with a direction of their own do not count.
-        let is_apart = |element: &ElementData| {
-            let is_one_of = |names: [&str; 4]| names.iter().any(|name| element.name.local == *name);
-            element.name.is_html() && is_one_of(["bdi", "script", "style", "textarea"])
-                || Direction::of(element).is_some()
-        };
         let mut nodes = self.edges(id);
         while let Some(edge) = nodes.next() {
             match edge {
@@ -107,6 +114,14 @@ impl Dom {
         }
         false
     }
+}
+
+/// Whether the text in `element` does not count for the direction of those that it is
+/// in.
+fn is_apart(element: &ElementData) -> bool {
+    let names = ["bdi", "script", "style", "textarea"];
+    let has_name = element.name.is_html() && names.contains(&&*element.name.local);
+    has_name || Direction::of(element).is_some()
 }
 
 /// Whether the first letter in `text` runs from right to left. `None` if there

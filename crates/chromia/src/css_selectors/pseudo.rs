@@ -4,7 +4,40 @@
 //! All names here have small letters. Those of pseudo-elements that take
 //! arguments end with `()`.
 
-use super::ast::{PseudoClass, PseudoElement};
+use super::ast::{PseudoClass, PseudoElement, RelativeSelector, Selector};
+
+impl PseudoClass {
+    /// The names of the attributes that decide whether an element has it.
+    pub(crate) fn attributes(&self) -> &'static [&'static str] {
+        match self {
+            Self::Link | Self::AnyLink => &["href"],
+            Self::PopoverOpen => &["popover"],
+            Self::Open => &["open", "popover"],
+            Self::Disabled | Self::Enabled => &["disabled"],
+            Self::Checked => &["checked"],
+            Self::Required | Self::Optional => &["required"],
+            Self::ReadOnly | Self::ReadWrite => &["readonly"],
+            Self::Lang(_) => &["lang"],
+            Self::Dir(_) => &["dir", "type", "value"],
+            _ => &[],
+        }
+    }
+
+    /// The selectors that it has in its brackets.
+    pub(crate) fn selectors(&self) -> impl Iterator<Item = &Selector> {
+        let (list, relative): (&[Selector], &[RelativeSelector]) = match self {
+            Self::Is(list)
+            | Self::Where(list)
+            | Self::Not(list)
+            | Self::NthChild(_, Some(list))
+            | Self::NthLastChild(_, Some(list)) => (list, &[]),
+            Self::Has(relative) => (&[], relative),
+            _ => (&[], &[]),
+        };
+        let relative = relative.iter().map(|relative| &relative.selector);
+        list.iter().chain(relative)
+    }
+}
 
 /// The pseudo-class `name` if it takes no arguments.
 pub(super) fn class(name: &str) -> Option<PseudoClass> {

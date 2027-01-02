@@ -28,7 +28,7 @@ pub enum Length {
 impl Length {
     /// Parse a CSS length dimension unit (case-insensitive) into a [`Length`].
     pub fn from_unit(unit: &str, value: f64) -> Option<Self> {
-        Some(match &*lowercase(unit) {
+        Some(match common_unit(&lowercase(unit)) {
             "px" => Self::Px(value),
             "em" => Self::Em(value),
             "rem" => Self::Rem(value),
@@ -49,6 +49,20 @@ impl Length {
             "cqh" => Self::Cqh(value),
             _ => return None,
         })
+    }
+}
+
+/// The common unit that is as long as `unit`, which is in lower case: a window has no
+/// bars that come and go, and lines run from left to right.
+pub(crate) fn common_unit(unit: &str) -> &str {
+    match unit {
+        "svw" | "lvw" | "dvw" | "vi" | "svi" | "lvi" | "dvi" => "vw",
+        "svh" | "lvh" | "dvh" | "vb" | "svb" | "lvb" | "dvb" => "vh",
+        "svmin" | "lvmin" | "dvmin" => "vmin",
+        "svmax" | "lvmax" | "dvmax" => "vmax",
+        "cqi" => "cqw",
+        "cqb" => "cqh",
+        _ => unit,
     }
 }
 
