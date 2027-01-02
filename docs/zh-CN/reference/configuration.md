@@ -77,7 +77,7 @@ V8 只能停止脚本，不能停止它自己的内置函数。因此，单次�
 | `CHROMIA_DEBUG_NAV` | 输出详细导航日志：请求发送、预算/看门狗事件、挑战轮询、Cookie 增量重试与挑战检测日志。 |
 | `CHROMIA_FP_OUTDIR` | 导出采集到的指纹产物目录。 |
 | `CHROMIA_DUMP_POST_DIR` | 导出发出的 POST 请求体目录（用于请求载荷排查）。 |
-| 子系统细粒度开关：`CHROMIA_COOKIE_TRACE`、`CHROMIA_CHALLENGE_TRACE`、`CHROMIA_SECCPT_TRACE`、`CHROMIA_DEBUG_REDIRECTS`、`CHROMIA_DEBUG_CHILD_REALM`、`CHROMIA_VARIANCE_LOGS` | 分别追踪 Cookie、拦截挑战、sec-cpt、重定向、子 iframe 领域及跨次运行差异，仅供开发排查使用。 |
+| 子系统细粒度开关：`CHROMIA_CHALLENGE_TRACE`、`CHROMIA_SECCPT_TRACE`、`CHROMIA_DEBUG_REDIRECTS`、`CHROMIA_DEBUG_CHILD_REALM`、`CHROMIA_VARIANCE_LOGS` | 分别追踪拦截挑战、sec-cpt、重定向、子 iframe 领域及跨次运行差异，仅供开发排查使用。 |
 
 ### 耗时剖析标志
 

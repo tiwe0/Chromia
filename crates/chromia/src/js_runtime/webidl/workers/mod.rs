@@ -5,9 +5,9 @@
 //!
 //! Safety & GC invariants:
 //! - Zero `unsafe`, zero `#[allow(`, zero instance-held `v8::Global` cycles.
-//! - Captured pristine `Deno.core` ops (`WebIdlStore::capture_deno_op` /
-//!   `capture_deno_core_fn`) allow full Worker / SharedWorker / `importScripts`
-//!   operation after `cleanup_bootstrap.js` removes `globalThis.Deno`.
+//! - Captured pristine `Deno.core` ops (`WebIdlStore::capture_deno_op`) allow
+//!   full Worker / SharedWorker / `importScripts` operation after
+//!   `cleanup_bootstrap.js` removes `globalThis.Deno`.
 //! - Wire serialization delegates directly to
 //!   `clone_encoding::{serialize_wire_envelope, deserialize_wire_envelope}` —
 //!   zero JS `_chromia.serializeForWire` or `__bo_wire_*` bridge hooks.

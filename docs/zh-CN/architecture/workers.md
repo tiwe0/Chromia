@@ -53,7 +53,7 @@ webidl::dispose_isolate_weak_slots(self.runtime.v8_isolate());
 
 ## `BlobRegistry`（`worker_ext.rs` + `webidl/url/mod.rs`）
 
-- **`op_blob_register` / `op_blob_revoke` / `op_blob_fetch_bytes` / `op_blob_fetch_text`**：进程级 `Mutex<BlobRegistry>`，支撑 `URL.createObjectURL(Blob | File)` 与 `URL.revokeObjectURL(url)`。
+- **`op_blob_register` / `op_blob_revoke` / `op_blob_fetch_text` / `get_blob_bytes`**：进程级 `Mutex<BlobRegistry>`，支撑 `URL.createObjectURL(Blob | File)` 与 `URL.revokeObjectURL(url)`。
 - 原生支持内联 Blob Worker（`new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })))`）、`importScripts(blobUrl)` 与二进制 `fetch(blobUrl)`，无需经过 HTTP 网络层。
 - 操作句柄在剥离 `Deno` 前即捕获进 Isolate 槽 / `v8::Private`，在主窗口、子 iframe 与 Worker 中行为完全一致。
 - *（注：`URL.createObjectURL(MediaSource)` 使用独立的 Isolate 级 `MediaSourceUrlRegistry`，确保按 Isolate 隔离并安全随 GC 释放。）*

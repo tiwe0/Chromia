@@ -655,22 +655,6 @@ impl WebIdlStore {
     /// parent realm for child iframe contexts created after
     /// `cleanup_bootstrap.js` strips `Deno`). Zero `v8::Global` roots.
     pub fn capture_deno_op(scope: &mut v8::PinScope, priv_key: &str, op_name: &str) {
-        Self::capture_deno_member(scope, priv_key, op_name, true);
-    }
-
-    /// Capture a pristine `Deno.core.<fn_name>` function (e.g.
-    /// `"unrefOpPromise"`) into a `v8::Private` slot on `globalThis` (with
-    /// child-realm inheritance fallback). Zero `v8::Global` roots.
-    pub fn capture_deno_core_fn(scope: &mut v8::PinScope, priv_key: &str, fn_name: &str) {
-        Self::capture_deno_member(scope, priv_key, fn_name, false);
-    }
-
-    fn capture_deno_member(
-        scope: &mut v8::PinScope,
-        priv_key: &str,
-        member_name: &str,
-        from_ops: bool,
-    ) {
         let global = scope.get_current_context().global(scope);
         let Some(key_str) = v8::String::new(scope, priv_key) else {
             return;
@@ -683,7 +667,7 @@ impl WebIdlStore {
             return;
         }
 
-        // Path 1: read from `globalThis.Deno.core(.ops).<member_name>`.
+        // Path 1: read from `globalThis.Deno.core.ops.<op_name>`.
         let found = v8::String::new(scope, "Deno")
             .and_then(|k| global.get(scope, k.into()))
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
@@ -693,14 +677,10 @@ impl WebIdlStore {
             })
             .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
             .and_then(|core| {
-                let container = if from_ops {
-                    let k = v8::String::new(scope, "ops")?;
-                    v8::Local::<v8::Object>::try_from(core.get(scope, k.into())?).ok()?
-                } else {
-                    core
-                };
-                let mk = v8::String::new(scope, member_name)?;
-                container.get(scope, mk.into())
+                let k = v8::String::new(scope, "ops")?;
+                let ops = v8::Local::<v8::Object>::try_from(core.get(scope, k.into())?).ok()?;
+                let name = v8::String::new(scope, op_name)?;
+                ops.get(scope, name.into())
             })
             .filter(|v| v.is_function());
 
@@ -727,7 +707,7 @@ impl WebIdlStore {
         }
     }
 
-    /// Retrieve a previously captured `Deno.core` / `Deno.core.ops` function
+    /// Retrieve a previously captured `Deno.core.ops` function
     /// from the current realm's `v8::Private` slot, falling back to the
     /// isolate's captured built-in op table on first use in child realms and
     /// caching it onto the realm's private slot.

@@ -119,7 +119,7 @@ impl ChildIframe {
         // CSP `frame-src` enforcement (falls back to child-src then
         // default-src). Real Chrome refuses to navigate iframes whose
         // src violates the parent's CSP, surfacing the same network-
-        // error shape we return on op_fetch blocks.
+        // error shape as for a blocked `fetch()`.
         if let Ok(parsed_url) = url::Url::parse(url)
             && let Err(violated) = crate::js_runtime::extensions::fetch_ext::check_csp(
                 crate::net::csp::Directive::FrameSrc,

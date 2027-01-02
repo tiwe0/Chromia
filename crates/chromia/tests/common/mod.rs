@@ -27,14 +27,25 @@ pub fn serve(answer: impl Fn(&str) -> String + Send + Sync + 'static) -> String 
 /// An answer with a status and headers of its own, such as
 /// `204 No Content\r\nX-Name: value`.
 pub fn raw(head: &str, body: &str) -> String {
-    format!(
-        "HTTP/1.1 {head}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
+    format!("{}{body}", head_of(head, body.len()))
+}
+
+/// The same as [`raw`], for what is no text.
+pub fn raw_bytes(head: &str, body: &[u8]) -> Vec<u8> {
+    [head_of(head, body.len()).as_bytes(), body].concat()
+}
+
+fn head_of(head: &str, length: usize) -> String {
+    format!("HTTP/1.1 {head}\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n")
 }
 
 /// The same as [`serve`], with answers made by [`raw`].
 pub fn serve_raw(answer: impl Fn(&str) -> String + Send + Sync + 'static) -> String {
+    serve_bytes(move |path| answer(path).into())
+}
+
+/// The same as [`serve`], with answers made by [`raw_bytes`].
+pub fn serve_bytes(answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> String {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", server.local_addr().unwrap());
     let answer = Arc::new(answer);
@@ -47,11 +58,11 @@ pub fn serve_raw(answer: impl Fn(&str) -> String + Send + Sync + 'static) -> Str
     address
 }
 
-fn reply(mut stream: TcpStream, answer: impl Fn(&str) -> String) {
+fn reply(mut stream: TcpStream, answer: impl Fn(&str) -> Vec<u8>) {
     let mut request = BufReader::new(&stream).lines().map_while(Result::ok);
     let first = request.next().unwrap_or_default();
     request.find(|line| line.is_empty());
     let answer = answer(first.split(' ').nth(1).unwrap_or_default());
     // The browser may not want it any more.
-    let _ = stream.write_all(answer.as_bytes());
+    let _ = stream.write_all(&answer);
 }

@@ -4,19 +4,15 @@
 //!
 //! Safety & GC invariants:
 //! - Zero `unsafe`, zero `#[allow(`, zero instance-held `v8::Global` cycles.
-//! - Pristine `Deno.core.ops.op_*` and `Deno.core.unrefOpPromise` are captured
-//!   into `v8::Private` slots on `globalThis` during `install` (before
-//!   `cleanup_bootstrap.js` deletes `Deno`) and inherited into child iframe
-//!   realms from the entered context.
+//! - Pristine `Deno.core.ops.op_*` are captured into `v8::Private` slots on
+//!   `globalThis` during `install` (before `cleanup_bootstrap.js` deletes `Deno`)
+//!   and inherited into child iframe realms from the entered context.
 //! - Every `get_private` call filters out `undefined`.
 
 use std::collections::HashMap;
 
-use base64::Engine as _;
 use deno_core::v8;
 
-use crate::js_runtime::extensions::fetch_ext::LONG_POLL_EXEMPT_AGE;
-use crate::js_runtime::internal_state;
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, get_prop, set_private, throw_dom_exception, v8_str,
@@ -33,19 +29,10 @@ pub(super) const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 pub(super) const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 // Captured `Deno.core` private-slot keys on `globalThis`.
-pub(super) const PRIV_OP_FETCH: &str = "__bo_net_op_fetch__";
-pub(super) const PRIV_OP_XHR_SYNC: &str = "__bo_net_op_xhr_sync__";
-pub(super) const PRIV_OP_BLOB_FETCH: &str = "__bo_net_op_blob_fetch__";
-pub(super) const PRIV_OP_COOKIE_GET: &str = "__bo_net_op_cookie_get__";
 pub(super) const PRIV_OP_WS_SEND: &str = "__bo_net_op_ws_send__";
 pub(super) const PRIV_OP_WS_CLOSE: &str = "__bo_net_op_ws_close__";
-pub(super) const PRIV_UNREF_OP: &str = "__bo_net_unref_op__";
 
 const CAPTURED_OPS: &[(&str, &str)] = &[
-    ("op_fetch", PRIV_OP_FETCH),
-    ("op_net_xhr_sync", PRIV_OP_XHR_SYNC),
-    ("op_blob_fetch_bytes", PRIV_OP_BLOB_FETCH),
-    ("op_cookie_get", PRIV_OP_COOKIE_GET),
     ("op_ws_send", PRIV_OP_WS_SEND),
     ("op_ws_close", PRIV_OP_WS_CLOSE),
 ];
@@ -94,14 +81,13 @@ pub(super) fn is_worker_isolate(scope: &v8::PinScope) -> bool {
 // Pristine Deno.core.ops capture & child-realm inheritance
 // ---------------------------------------------------------------------------
 
-/// Capture pristine `Deno.core.ops.op_*` and `Deno.core.unrefOpPromise` into
-/// `v8::Private` slots on `globalThis`, or inherit them from the entered
-/// context in child iframe realms created after `cleanup_bootstrap.js`.
+/// Capture pristine `Deno.core.ops.op_*` into `v8::Private` slots on
+/// `globalThis`, or inherit them from the entered context in child iframe realms
+/// created after `cleanup_bootstrap.js`.
 pub(super) fn capture_net_ops(scope: &mut v8::PinScope) {
     for &(op_name, priv_key) in CAPTURED_OPS {
         WebIdlStore::capture_deno_op(scope, priv_key, op_name);
     }
-    WebIdlStore::capture_deno_core_fn(scope, PRIV_UNREF_OP, "unrefOpPromise");
 }
 
 pub(super) fn get_net_op<'s>(
@@ -109,74 +95,6 @@ pub(super) fn get_net_op<'s>(
     priv_key: &str,
 ) -> Option<v8::Local<'s, v8::Function>> {
     WebIdlStore::get_captured_fn(scope, priv_key)
-}
-
-/// The page no longer waits for the op of `promise`.
-pub(in crate::js_runtime::webidl) fn unref_op_promise(
-    scope: &mut v8::PinScope,
-    promise: v8::Local<v8::Value>,
-) {
-    if let Some(unref_fn) = get_net_op(scope, PRIV_UNREF_OP) {
-        let global = scope.get_current_context().global(scope);
-        v8::tc_scope!(let tc, scope);
-        let _ = unref_fn.call(tc, global.into(), &[promise]);
-    }
-}
-
-/// Schedule an unref'd background timeout natively via `timers::schedule_bg_timeout`.
-/// Never keeps the event loop alive on its own — ideal for grace-unref timers
-/// and XHR timeout watchdogs.
-pub(super) fn schedule_bg_timeout(
-    scope: &mut v8::PinScope,
-    cb: v8::Local<v8::Function>,
-    delay_ms: i32,
-) {
-    let _ = crate::js_runtime::webidl::timers::schedule_bg_timeout(scope, cb, delay_ms);
-}
-
-/// The page waits for the op whose promise is in the box `waiting`, but for no
-/// more than `limit_ms`.
-fn limit_wait(scope: &mut v8::PinScope, waiting: v8::Local<v8::Array>, limit_ms: i32) {
-    fn end<'s>(
-        scope: &mut v8::PinScope<'s, '_>,
-        args: v8::FunctionCallbackArguments<'s>,
-        _rv: v8::ReturnValue,
-    ) {
-        let promise = v8::Local::<v8::Array>::try_from(args.data())
-            .ok()
-            .and_then(|waiting| waiting.get_index(scope, 0))
-            .filter(|promise| promise.is_promise());
-        if let Some(promise) = promise {
-            unref_op_promise(scope, promise);
-        }
-    }
-    let end = v8::Function::builder(end)
-        .data(waiting.into())
-        .constructor_behavior(v8::ConstructorBehavior::Throw)
-        .build(scope);
-    if let Some(end) = end {
-        schedule_bg_timeout(scope, end, limit_ms);
-    }
-}
-
-/// The page waits for a request whose promise is in the box `waiting`, but not if
-/// the server lets it hang on purpose until it has something to say.
-pub(in crate::js_runtime::webidl) fn wait_for_request(
-    scope: &mut v8::PinScope,
-    waiting: v8::Local<v8::Array>,
-) {
-    if !internal_state::keep_long_timers_refed(scope) {
-        limit_wait(scope, waiting, LONG_POLL_EXEMPT_AGE.as_millis() as i32);
-    }
-}
-
-/// The op has an answer. Takes the promise out of the box, which would keep it.
-pub(in crate::js_runtime::webidl) fn done_waiting(
-    scope: &mut v8::PinScope,
-    waiting: v8::Local<v8::Array>,
-) {
-    let nothing = v8::undefined(scope);
-    waiting.set_index(scope, 0, nothing.into());
 }
 
 /// Call `cb` as a task (as a microtask in bare runtimes).
@@ -403,16 +321,17 @@ pub(super) fn copy_buffer_source_bytes(
     Ok(None)
 }
 
-/// Serialize an XHR `send(body)` argument into `op_fetch`/`op_net_xhr_sync`
-/// marker-prefixed wire format (`""`, `"s:<utf8>"`, or `"b:<base64>"`), plus
-/// an optional auto-inferred `Content-Type` header and whether it overrides
-/// user-set `Content-Type` (true only for `FormData`).
+/// The `Content-Type` of a body, and whether it counts more than one that the script
+/// has set (true only for `FormData`).
+type BodyType = (String, bool);
+
+/// Serialize an XHR `send(body)` argument, plus its type if it has one.
 pub(super) fn serialize_xhr_body(
     scope: &mut v8::PinScope,
     body_val: v8::Local<v8::Value>,
-) -> Result<(String, Option<(String, bool)>), ()> {
+) -> Result<(Vec<u8>, Option<BodyType>), ()> {
     if body_val.is_undefined() || body_val.is_null() {
-        return Ok((String::new(), None));
+        return Ok((Vec::new(), None));
     }
     if body_val.is_string() {
         let s = body_val
@@ -428,13 +347,12 @@ pub(super) fn serialize_xhr_body(
             return Err(());
         }
         return Ok((
-            format!("s:{s}"),
+            s.into_bytes(),
             Some(("text/plain;charset=UTF-8".to_string(), false)),
         ));
     }
     if let Some(bytes) = copy_buffer_source_bytes(scope, body_val, MAX_BODY_BYTES)? {
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        return Ok((format!("b:{b64}"), None));
+        return Ok((bytes, None));
     }
     if WebIdlStore::is_instance(scope, body_val, InterfaceId::FormData)
         && let Ok(fd_obj) = v8::Local::<v8::Object>::try_from(body_val)
@@ -454,8 +372,7 @@ pub(super) fn serialize_xhr_body(
             );
             return Err(());
         }
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        return Ok((format!("b:{b64}"), Some((content_type, true))));
+        return Ok((bytes, Some((content_type, true))));
     }
     if WebIdlStore::is_instance(scope, body_val, InterfaceId::UrlSearchParams) {
         let s = body_val
@@ -463,7 +380,7 @@ pub(super) fn serialize_xhr_body(
             .ok_or(())?
             .to_rust_string_lossy(scope);
         return Ok((
-            format!("s:{s}"),
+            s.into_bytes(),
             Some((
                 "application/x-www-form-urlencoded;charset=UTF-8".to_string(),
                 false,
@@ -479,13 +396,12 @@ pub(super) fn serialize_xhr_body(
             );
             return Err(());
         }
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         let ct = if mime.is_empty() {
             None
         } else {
             Some((mime, false))
         };
-        return Ok((format!("b:{b64}"), ct));
+        return Ok((bytes, ct));
     }
     if WebIdlStore::is_instance(scope, body_val, InterfaceId::Document)
         && let Ok(doc_obj) = v8::Local::<v8::Object>::try_from(body_val)
@@ -497,7 +413,7 @@ pub(super) fn serialize_xhr_body(
             .map(|s| s.to_rust_string_lossy(scope))
             .unwrap_or_default();
         return Ok((
-            format!("s:{html}"),
+            html.into_bytes(),
             Some(("text/html;charset=UTF-8".to_string(), false)),
         ));
     }
@@ -514,102 +430,7 @@ pub(super) fn serialize_xhr_body(
         return Err(());
     }
     Ok((
-        format!("s:{rs}"),
+        rs.into_bytes(),
         Some(("text/plain;charset=UTF-8".to_string(), false)),
     ))
-}
-
-/// Current high-resolution timestamp via `performance.now()`, fallback `0.0`.
-pub(super) fn perf_now(scope: &mut v8::PinScope) -> f64 {
-    let global = scope.get_current_context().global(scope);
-    v8::tc_scope!(let tc, scope);
-    let Some(perf_val) = get_prop(tc, global, "performance") else {
-        return 0.0;
-    };
-    let Ok(perf) = v8::Local::<v8::Object>::try_from(perf_val) else {
-        return 0.0;
-    };
-    let Some(now_val) = get_prop(tc, perf, "now") else {
-        return 0.0;
-    };
-    let Ok(now_fn) = v8::Local::<v8::Function>::try_from(now_val) else {
-        return 0.0;
-    };
-    now_fn
-        .call(tc, perf.into(), &[])
-        .and_then(|v| v.number_value(tc))
-        .unwrap_or(0.0)
-}
-
-/// Record an XHR audit entry into pure-Rust `InternalPageState.fetch_log`.
-pub(super) fn record_fetch_log(
-    scope: &mut v8::PinScope,
-    method: &str,
-    url: &str,
-    status: u16,
-    has_body: bool,
-    start_time: f64,
-    resp_headers: &[(String, String)],
-) {
-    let duration = ((perf_now(scope) - start_time).max(0.0) * 100.0).round() / 100.0;
-    let status_opt = (status > 0).then_some(status);
-    let ok = status_opt.map(|s| (200..300).contains(&s));
-    let mut header_map = std::collections::HashMap::new();
-    for (k, v) in resp_headers {
-        let val: String = v.chars().take(300).collect();
-        header_map.insert(k.to_ascii_lowercase(), val);
-    }
-    crate::js_runtime::internal_state::push_fetch_log(
-        scope,
-        crate::js_runtime::internal_state::InternalFetchLogEntry {
-            method: method.to_ascii_uppercase(),
-            url: url.to_string(),
-            status: status_opt,
-            ok,
-            has_body,
-            duration_ms: Some(duration),
-            error: None,
-            source: "xhr".to_string(),
-            response_headers: header_map,
-        },
-    );
-}
-
-/// Record a failed XHR request into pure-Rust `InternalPageState.fetch_log`.
-pub(super) fn record_fetch_error(
-    scope: &mut v8::PinScope,
-    method: &str,
-    url: &str,
-    has_body: bool,
-    error: &str,
-) {
-    crate::js_runtime::internal_state::push_fetch_log(
-        scope,
-        crate::js_runtime::internal_state::InternalFetchLogEntry {
-            method: method.to_ascii_uppercase(),
-            url: url.to_string(),
-            status: None,
-            ok: Some(false),
-            has_body,
-            duration_ms: None,
-            error: Some(error.chars().take(200).collect()),
-            source: "xhr".to_string(),
-            response_headers: std::collections::HashMap::new(),
-        },
-    );
-}
-
-/// Record an XHR timing entry into pure-Rust `InternalPageState.perf_resource_entries`.
-pub(super) fn record_perf_entry(scope: &mut v8::PinScope, url: &str, start_time: f64, size: usize) {
-    let duration = (perf_now(scope) - start_time).max(0.0);
-    crate::js_runtime::internal_state::push_perf_resource_entry(
-        scope,
-        crate::js_runtime::internal_state::PerfResourceEntry {
-            url: url.to_string(),
-            entry_type: "xmlhttprequest".to_string(),
-            start_time,
-            duration,
-            size: size as f64,
-        },
-    );
 }

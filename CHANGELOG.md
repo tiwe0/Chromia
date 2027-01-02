@@ -32,6 +32,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Changes of a document as in Chrome**: markup is parsed for the element that it is written into, declared shadow trees and XML are supported, and every way to change a tree informs observers, custom elements and waiting scripts, in the order of the standard. What a script in the head writes with `document.write()` is shown in the body, and what an `async` or deferred script writes goes nowhere unless it opens the document first. `TreeWalker` and `NodeIterator` follow the standard, which sanitizers such as DOMPurify rely on.
 - **Documents that a client writes**, as `page.setContent()` of Playwright does, run their scripts and modules in the order of Chrome, each when the style sheets before it count. The client hears when the document is opened, parsed and loaded, and of shadow trees and templates in `DOM.describeNode`.
 - **Scripts that scripts add**: the `load` event of the page waits for them, for five seconds at most, also when they add further ones as RequireJS does. Modules with `async = false` are loaded side by side, and one that throws hears `load`, since it was loaded. What stands behind a script that never ends still runs. A `<link>` is loaded when it has become one of a style sheet, and an alternate one or one for print holds nothing up.
+- **Requests of scripts**: `fetch()`, `XMLHttpRequest` and images get binary answers as the server has sent them. Until now every byte that is no text was lost. `abort()`, a `timeout` and the end of the page end a request, which otherwise went on until the server had answered. A failed `fetch()` has the message that applications compare, `Failed to fetch`, and one that the `Content-Security-Policy` refuses fails instead of giving an empty answer. Images are held to `img-src`, and have the size of their file in every format.
 - **Inline modules that scripts add** run under a `Content-Security-Policy` where a nonce, a hash, `'strict-dynamic'` or `'unsafe-inline'` allows them. Until now only a policy that names `data:` did.
 - **State that scripts attach to elements** (properties, `on…` handlers, fields of custom elements) survives a garbage collection.
 - **Addresses as in Chrome**: `<base href>`, `popstate` and `hashchange`, `history.back()`, `location.hash`, `document.baseURI`.
@@ -54,7 +55,8 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `stylesheet_collector::{find_stylesheets, collect_head_resources}` and `iframe::find_iframes` take the address of the page and return absolute addresses. `ChildIframe::{from_url, from_srcdoc}` take a limit for the scripts of the frame.
 - `css_parser`: a `QualifiedRule` holds the tokens of its selectors as `prelude`, and a `Declaration` its `text`.
 - `css_selectors`: clones of a `Selector` share its parts, so `Selector::new` takes an `Arc`. `SimpleSelector::Attribute` holds a box, and `PseudoClass` has no `from_ident`. `nth` is private.
-- Gone, as nothing used them any more: `module_loader::{set_document_url, current_document_url, register_import_map_json}`, `internal_state::{base_url, set_base_url}` and the ops of the old timers.
+- Gone, as nothing used them any more: `module_loader::{set_document_url, current_document_url, register_import_map_json}`, `internal_state::{base_url, set_base_url}`, `WebIdlStore::capture_deno_core_fn` and the ops of the old timers, of `fetch()`, `XMLHttpRequest` and cookies.
+- `script_runner::DecodedDataUri` holds the bytes of its `body`.
 
 ## [0.3.4] - 2027-01-01
 

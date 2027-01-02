@@ -5,12 +5,10 @@
 
 use deno_core::v8;
 
-use super::shared::{
-    current_generation, fire_progress_event, fire_simple_event, is_worker_isolate,
-};
+use super::shared::{fire_progress_event, fire_simple_event, is_worker_isolate};
 use super::xhr::{
     PRIV_XHR_CACHED_RESPONSE, PRIV_XHR_CACHED_XML, XHR_DONE, XHR_HEADERS_RECEIVED, XHR_LOADING,
-    XHR_OPENED, XHR_UNSENT, XhrState, stop_waiting,
+    XHR_OPENED, XHR_UNSENT, XhrState,
 };
 use crate::js_runtime::webidl::blob;
 use crate::js_runtime::webidl::builder::{
@@ -327,17 +325,16 @@ pub(super) fn xhr_open<'s>(
         return;
     }
 
-    let generation = current_generation(scope);
     let fire_rsc = {
         let mut st = rc.borrow_mut();
         let was_opened = st.ready_state == XHR_OPENED;
+        st.give_up();
         st.method = method;
         st.url = resolved_url;
         st.async_flag = async_flag;
         st.send_flag = false;
         st.aborted = false;
         st.send_seq = st.send_seq.wrapping_add(1);
-        st.generation = generation;
         st.req_headers.clear();
         st.resp_headers.clear();
         st.raw_bytes.clear();
@@ -347,7 +344,6 @@ pub(super) fn xhr_open<'s>(
         st.ready_state = XHR_OPENED;
         !was_opened
     };
-    stop_waiting(scope, this);
     delete_private(scope, this, PRIV_XHR_CACHED_RESPONSE);
     delete_private(scope, this, PRIV_XHR_CACHED_XML);
     if fire_rsc {
@@ -473,6 +469,7 @@ pub(super) fn xhr_abort<'s>(
     };
     let (fire_abort_sequence, abort_seq) = {
         let mut st = rc.borrow_mut();
+        st.give_up();
         st.aborted = true;
         st.send_seq = st.send_seq.wrapping_add(1);
         let seq = st.send_seq;
@@ -493,7 +490,6 @@ pub(super) fn xhr_abort<'s>(
             (false, seq)
         }
     };
-    stop_waiting(scope, this);
     delete_private(scope, this, PRIV_XHR_CACHED_RESPONSE);
     delete_private(scope, this, PRIV_XHR_CACHED_XML);
     if fire_abort_sequence {

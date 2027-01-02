@@ -48,7 +48,6 @@ Set trace env vars only during triage (full reference in
 | `CHROMIA_DEBUG_NAV=1` | Request dispatch, budget/watcher events, challenge-poll and cookie-delta retries, challenge detection |
 | `CHROMIA_DEBUG_REDIRECTS=1` | Hop-by-hop HTTP redirect resolution |
 | `CHROMIA_DEBUG_CHILD_REALM=1` | Same-origin / child `<iframe>` realm execution diagnostics |
-| `CHROMIA_COOKIE_TRACE=1` | Cookie jar read/write trace |
 | `CHROMIA_CHALLENGE_TRACE=1` / `CHROMIA_SECCPT_TRACE=1` | Interstitial and Akamai `sec-cpt` PoW loop tracing |
 | `CHROMIA_BUILD_PROFILE=1` / `CHROMIA_WARM_PROFILE=1` / `CHROMIA_EVENT_LOOP_PROFILE=1` | Wall-clock timing breakdowns |
 

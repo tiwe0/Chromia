@@ -163,7 +163,8 @@ impl BrowserModuleLoader {
             return match decode_data_uri(&url) {
                 Some(data) => {
                     let client = self.client.as_ref();
-                    let module = source(&spec, data.body, &data.content_type, wants_json, client);
+                    let kind = data.content_type.clone();
+                    let module = source(&spec, data.into_text(), &kind, wants_json, client);
                     ModuleLoadResponse::Sync(module)
                 }
                 None => refused("it is no data, or too much".into()),

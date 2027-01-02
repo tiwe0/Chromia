@@ -1,7 +1,7 @@
 //! Comprehensive integration tests for Wave 6 native V8 Network APIs
 //! (`webidl::net_apis`):
 //! - `XMLHttpRequestEventTarget`, `XMLHttpRequestUpload`, `XMLHttpRequest`
-//!   (async HTTP, sync `op_net_xhr_sync`, `data:`, `blob:`, all `responseType`
+//!   (async and sync HTTP, `data:`, `blob:`, all `responseType`
 //!   modes, headers, `abort`, `timeout`, Window-only `responseXML`, writable
 //!   `open`/`send`)
 //! - `WebSocket` (real local `tokio-tungstenite` echo server, URL/protocol/
@@ -403,7 +403,7 @@ async fn xhr_async_sync_response_types_headers_abort_and_timeout() {
             }};
             xb.send();
 
-            // Abort while in-flight on /very-slow (10s) must unref op_fetch so event loop settles fast
+            // Abort while in-flight on /very-slow (10s) must end the request so event loop settles fast
             const xab = new XMLHttpRequest();
             let aborted = false, loadended = false;
             xab.onabort = () => {{ aborted = true; }};
@@ -437,7 +437,7 @@ async fn xhr_async_sync_response_types_headers_abort_and_timeout() {
             xck.onload = () => {{ globalThis.__r.crossCk = !('__jsCookies' in globalThis); }};
             xck.send();
 
-            // Async blob: URL fast path via op_blob_fetch_bytes
+            // Async blob: URL
             const blobUrl = URL.createObjectURL(new Blob(['blob-xhr-ok'], {{ type: 'text/plain' }}));
             const xbl = new XMLHttpRequest();
             xbl.open('GET', blobUrl, true);
@@ -715,7 +715,7 @@ async fn child_realm_post_delete_deno_and_cyclic_gc_reclamation() {
             const cx = new cw.XMLHttpRequest();
             if (!(cx instanceof cw.XMLHttpRequest) || (cx instanceof globalThis.XMLHttpRequest))
                 return 'child_xhr_inst';
-            // Verify child realm inherited captured op_fetch (via data: URL XHR)
+            // Verify requests of the child realm (via data: URL XHR)
             globalThis.__childXhrData = null;
             cx.open('GET', 'data:text/plain,child-ok', true);
             cx.onload = () => { globalThis.__childXhrData = cx.responseText; };

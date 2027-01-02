@@ -1,41 +1,27 @@
 //! Native V8 WHATWG `fetch(input, init)` and non-enumerable
 //! `__drainCspViolations()` (`[Exposed=(Window,Worker)]`, Wave 6).
 //!
-//! Safety & GC invariants:
-//! - Zero `unsafe`, zero `#[allow(`, zero instance-held `v8::Global` GC-cycle roots.
-//! - Pristine `Deno.core.ops.{op_fetch, op_blob_fetch_bytes, op_cookie_get,
-//!   op_drain_csp_violations}` are captured into `v8::Private` slots on
+//! - The request is a `fetch_ext::Request`, and its answer a delivery
+//!   (`js_runtime::deliveries`).
+//! - The `v8::Global`s of a fetch live until it is settled or its window is gone.
+//! - `op_drain_csp_violations` is captured into a `v8::Private` slot on
 //!   `globalThis` before `cleanup_bootstrap.js` strips `Deno`, and inherited
 //!   into child iframe realms via [`WebIdlStore::capture_deno_op`].
 //! - All synchronous validation/conversion errors return a rejected Promise
 //!   per WHATWG Fetch §5.6 (never throwing synchronously).
-//! - ZERO install-time timers or microtasks scheduled (avoids MultiThread
-//!   tokio abort when runtimes are created in test harnesses).
 
 mod execute;
-mod local_schemes;
 mod request_parse;
-mod telemetry;
 
-use crate::js_runtime::webidl::builder::{
-    get_private, get_prop, make_rejected_promise, set_private, to_rust_string, v8_str,
-};
+use crate::js_runtime::webidl::builder::{get_prop, make_rejected_promise, to_rust_string, v8_str};
 use crate::js_runtime::webidl::dom_exception::new_dom_exception;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
 use deno_core::v8;
 
-pub(super) const PRIV_OP_FETCH: &str = "__bo_fetch_op_fetch__";
-pub(super) const PRIV_OP_BLOB_FETCH: &str = "__bo_fetch_op_blob__";
-pub(super) const PRIV_OP_COOKIE_GET: &str = "__bo_fetch_op_cookie_get__";
-pub(super) const PRIV_OP_DRAIN_CSP: &str = "__bo_fetch_op_drain_csp__";
-const PRIV_ORIG_PROMISE: &str = "__bo_fetch_orig_promise__";
+const PRIV_OP_DRAIN_CSP: &str = "__bo_fetch_op_drain_csp__";
 
-/// Upper bound (64 MiB) on serialized HTTP/blob fetch payloads to prevent
-/// single-call OOM DoS.
-pub(super) const MAX_FETCH_BODY_BYTES: usize = 64 * 1024 * 1024;
-
-/// Upper bound (16 MiB) on decoded inline `data:` URL payloads.
-pub(super) const MAX_DATA_URI_BYTES: usize = 16 * 1024 * 1024;
+/// The most that a fetch sends (64 MiB).
+const MAX_FETCH_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Register native `globalThis.fetch` and non-enumerable
 /// `globalThis.__drainCspViolations` in the current realm and all future
@@ -46,34 +32,14 @@ pub fn install(scope: &mut v8::PinScope, _is_worker: bool) {
 }
 
 /// Reset hook invoked on warm page reuse.
-///
-/// Deliberately leaves `globalThis.fetch` untouched because `page.rs` wraps
-/// `globalThis.fetch` once at page construction for `_chromia.__fetchLog`
-/// and only clears the log array during `Page::reset_for_reuse`.
 pub fn reset_for_reuse(scope: &mut v8::PinScope) {
-    // Re-capture ops if missing (no-op when already captured) and ensure the
-    // non-enumerable CSP drain helper remains intact.
-    capture_fetch_ops(scope);
-}
-
-fn capture_fetch_ops(scope: &mut v8::PinScope) {
-    WebIdlStore::capture_deno_op(scope, PRIV_OP_FETCH, "op_fetch");
-    WebIdlStore::capture_deno_op(scope, PRIV_OP_BLOB_FETCH, "op_blob_fetch_bytes");
-    WebIdlStore::capture_deno_op(scope, PRIV_OP_COOKIE_GET, "op_cookie_get");
-    WebIdlStore::capture_deno_op(scope, PRIV_OP_DRAIN_CSP, "op_drain_csp_violations");
+    execute::reset_for_reuse(scope);
 }
 
 fn install_fetch_in_context(scope: &mut v8::PinScope) {
-    capture_fetch_ops(scope);
+    WebIdlStore::capture_deno_op(scope, PRIV_OP_DRAIN_CSP, "op_drain_csp_violations");
 
     let global = scope.get_current_context().global(scope);
-    if get_private(scope, global, PRIV_ORIG_PROMISE).is_none_or(|v| !v.is_function())
-        && let Some(p) = get_prop(scope, global, "Promise")
-        && p.is_function()
-    {
-        set_private(scope, global, PRIV_ORIG_PROMISE, p);
-    }
-
     // `globalThis.fetch`: [Exposed=(Window,Worker)], length 1, non-constructable,
     // writable + enumerable + configurable (Chrome 148).
     if let (Some(k), Some(fetch_fn)) = (
@@ -95,7 +61,7 @@ fn install_fetch_in_context(scope: &mut v8::PinScope) {
 
 /// Extract the abort reason from an `AbortSignal`, defaulting to
 /// `new DOMException("The operation was aborted.", "AbortError")` per Fetch.
-pub(super) fn abort_reason_or_default<'s>(
+fn abort_reason_or_default<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     signal: v8::Local<v8::Object>,
 ) -> v8::Local<'s, v8::Value> {
@@ -114,70 +80,8 @@ pub(super) fn abort_reason_or_default<'s>(
     }
 }
 
-fn capture_resolvers_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    if let Ok(tuple) = v8::Local::<v8::Array>::try_from(args.data()) {
-        let _ = tuple.set_index(scope, 1, args.get(0));
-        let _ = tuple.set_index(scope, 2, args.get(1));
-    }
-}
-
-/// Allocate a GC-safe deferred promise tuple `[promise, resolveFn, rejectFn]`
-/// using the pristine realm `Promise` constructor (zero `v8::Global` roots).
-pub(super) fn make_deferred<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<(v8::Local<'s, v8::Array>, v8::Local<'s, v8::Promise>)> {
-    let global = scope.get_current_context().global(scope);
-    let p_val = get_private(scope, global, PRIV_ORIG_PROMISE)
-        .filter(|v| v.is_function())
-        .or_else(|| get_prop(scope, global, "Promise"))?;
-    let p_ctor = v8::Local::<v8::Function>::try_from(p_val).ok()?;
-    let tuple = v8::Array::new(scope, 3);
-    let exec = v8::Function::builder(capture_resolvers_cb)
-        .length(2)
-        .data(tuple.into())
-        .build(scope)?;
-    let prom_obj = p_ctor.new_instance(scope, &[exec.into()])?;
-    let prom = v8::Local::<v8::Promise>::try_from(v8::Local::<v8::Value>::from(prom_obj)).ok()?;
-    let _ = tuple.set_index(scope, 0, prom.into());
-    Some((tuple, prom))
-}
-
-/// Resolve a deferred tuple created by [`make_deferred`] with `val`.
-pub(super) fn resolve_deferred(
-    scope: &mut v8::PinScope,
-    deferred: v8::Local<v8::Array>,
-    val: v8::Local<v8::Value>,
-) {
-    if let Some(Ok(resolve_fn)) = deferred
-        .get_index(scope, 1)
-        .map(v8::Local::<v8::Function>::try_from)
-    {
-        let undef = v8::undefined(scope).into();
-        let _ = resolve_fn.call(scope, undef, &[val]);
-    }
-}
-
-/// Reject a deferred tuple created by [`make_deferred`] with `reason`.
-pub(super) fn reject_deferred(
-    scope: &mut v8::PinScope,
-    deferred: v8::Local<v8::Array>,
-    reason: v8::Local<v8::Value>,
-) {
-    if let Some(Ok(reject_fn)) = deferred
-        .get_index(scope, 2)
-        .map(v8::Local::<v8::Function>::try_from)
-    {
-        let undef = v8::undefined(scope).into();
-        let _ = reject_fn.call(scope, undef, &[reason]);
-    }
-}
-
 /// Helper to create a rejected Promise with a `TypeError` message.
-pub(super) fn reject_type_error<'s>(
+fn reject_type_error<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     msg: &str,
 ) -> Option<v8::Local<'s, v8::Promise>> {

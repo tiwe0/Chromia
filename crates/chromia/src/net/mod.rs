@@ -1298,11 +1298,9 @@ impl HttpClient {
     /// Synchronous cookie write. The
     /// `document.cookie` setter must persist into the jar SYNCHRONOUSLY:
     /// challenge.js deposits the `aws-waf-token` via `document.cookie` in the
-    /// last microtasks before `location.reload()`, and the previous
-    /// fire-and-forget async `op_cookie_set` future was torn down before it
-    /// ran — so the reload re-fetched without the token (verified on imdb:
+    /// last microtasks before `location.reload()`. What is only started there
+    /// never runs, and the reload re-fetches without the token (verified on imdb:
     /// document.cookie had the token but the shared jar was empty → 202 stub).
-    ///
     pub fn set_cookie_str_sync(&self, url: &Url, raw: &str) {
         lock(&self.cookies).set_cookies(url, &[raw.to_string()]);
     }

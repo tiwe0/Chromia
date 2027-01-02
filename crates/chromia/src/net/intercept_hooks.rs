@@ -54,16 +54,9 @@ pub(crate) struct HookMeta<'a> {
     pub(crate) skip_download_capture: bool,
 }
 
-/// Infer a [`ResourceType`] from explicit hints, `sec-fetch-dest`, `accept`,
-/// and finally URL extension fallback (for raw callers without fetch metadata).
+/// Infer a [`ResourceType`] from `sec-fetch-dest`, `accept`, and finally URL
+/// extension fallback (for raw callers without fetch metadata).
 pub(crate) fn infer_type_from_headers(url: &str, headers: &[(String, String)]) -> ResourceType {
-    if let Some((_, v)) = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("x-chromia-request-type"))
-        && let Some(rt) = ResourceType::from_hint(v)
-    {
-        return rt;
-    }
     if let Some((_, v)) = headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("sec-fetch-dest"))

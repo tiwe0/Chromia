@@ -53,7 +53,7 @@ This unregisters all isolate-slot `v8::Weak<v8::Object>` handles (`ObserverRegis
 
 ## `BlobRegistry` (`worker_ext.rs` + `webidl/url/mod.rs`)
 
-- **`op_blob_register` / `op_blob_revoke` / `op_blob_fetch_bytes` / `op_blob_fetch_text`**: Process-global `Mutex<BlobRegistry>` backing `URL.createObjectURL(Blob | File)` and `URL.revokeObjectURL(url)`.
+- **`op_blob_register` / `op_blob_revoke` / `op_blob_fetch_text` / `get_blob_bytes`**: Process-global `Mutex<BlobRegistry>` backing `URL.createObjectURL(Blob | File)` and `URL.revokeObjectURL(url)`.
 - Enables inline Blob Workers (`new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })))`), `importScripts(blobUrl)`, and binary `fetch(blobUrl)` without touching the HTTP stack.
 - Captured into isolate-scoped `BlobOpsSlot` / `v8::Private` handles before `Deno` is stripped so `URL.createObjectURL` works identically in the main window, child iframes, and workers.
 - *(Note: `URL.createObjectURL(MediaSource)` uses the separate isolate-scoped `MediaSourceUrlRegistry` so `MediaSource` URLs remain isolated per isolate and properly GC-disposed.)*

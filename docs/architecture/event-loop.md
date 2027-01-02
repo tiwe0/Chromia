@@ -59,14 +59,15 @@ Several subsystems deliver through `timers::schedule_macrotask`:
 - **`window.postMessage` & `MessagePort` / `MessageChannel`** (`webidl/messaging/`, `window_env/`) — Delivers structured-cloned `MessageEvent`s asynchronously across tasks and realms.
 - **W3C MSE (`MediaSource` / `SourceBuffer` / `SourceBufferList`)** (`webidl/media_rtc/`) — Fires trusted `sourceopen`, `sourceended`, `sourceclose`, `addsourcebuffer`, `removesourcebuffer`, `updatestart` → `update` → `updateend`, and `abort` events in strict FIFO task order with generation / `op_seq` guards.
 
-`Page::reset_for_reuse` empties the clock and the queue (`timers::reset_for_reuse`) and ends the workers and connections of the old document. Its open promises, such as those of `fetch()`, may still settle in the next one.
+`Page::reset_for_reuse` empties the clock and the queue (`timers::reset_for_reuse`) and ends the workers, connections and requests of the old document.
 
 ### Messages from outside (`js_runtime/deliveries.rs`)
 
-What workers, WebSockets and event streams send reaches the page in tasks of its own, and not through a chain of promises:
+What workers, WebSockets and event streams send, and the answers to requests, reach the page in tasks of their own, and not through a chain of promises:
 
 - **No message depends on the one before.** A listener that had to be ended, because it ran for too long, does not silence those after it.
 - **They belong to a window.** When the page navigates, the frame leaves or the tab closes, its workers are stopped and its servers hear that the page has gone away (close code 1001), as from Chrome.
+- **Requests end when nobody wants them any more.** `fetch()`, `XMLHttpRequest` and images share one way to the network, to `data:` and to `blob:` addresses (`fetch_ext::Request`). `abort()`, a `timeout` and the end of the page close the connection.
 - **A page that stands still gets no flood.** Up to 32 messages of a sender are on their way to the scripts, and up to 16 MB wait behind them. Then the server of a socket has to wait, and a worker stands still at its next `postMessage()`.
 
 ---

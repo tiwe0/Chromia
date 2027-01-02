@@ -5,6 +5,7 @@
 
 mod hyperlink_image;
 mod image_load;
+mod image_size;
 mod media;
 mod script_link_dialog;
 mod simple;

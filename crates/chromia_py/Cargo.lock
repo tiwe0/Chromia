@@ -350,7 +350,6 @@ dependencies = [
  "bytes",
  "chrono",
  "deno_core",
- "deno_error",
  "flate2",
  "fontdb",
  "foreign-types",

@@ -14,7 +14,7 @@ use crate::js_runtime::extensions::worker_ext::get_blob_bytes;
 use crate::net::csp::Directive;
 use crate::net::intercept_hooks::{self, HookMeta};
 use crate::net::{PolicyDecision, ResourceType};
-use crate::script_runner::{decode_data_script_uri, decode_data_uri, is_data_uri};
+use crate::script_runner::{DecodedDataUri, decode_data_script_uri, decode_data_uri, is_data_uri};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::Duration;
@@ -149,7 +149,7 @@ impl Resource {
         }
         let text = match (is_data, self.kind) {
             (true, ResourceKind::Script) => decode_data_script_uri(url),
-            (true, ResourceKind::Style) => decode_data_uri(url).map(|data| data.body),
+            (true, ResourceKind::Style) => decode_data_uri(url).map(DecodedDataUri::into_text),
             (false, _) => get_blob_bytes(url)
                 .filter(|(bytes, _)| bytes.len() <= MAX_RESOURCE_BODY_BYTES)
                 .map(|(bytes, _)| String::from_utf8_lossy(&bytes).into_owned()),

@@ -19,7 +19,7 @@ use crate::js_runtime::webidl::timers;
 pub(super) struct TickRow {
     pub(super) tick: u32,
     pub(super) wall_us: u64, // tick wall-clock duration (microseconds)
-    pub(super) pending_async_ops: u32, // in-flight ops (op_fetch, op_sleep, ...)
+    pub(super) pending_async_ops: u32, // in-flight requests, connections, workers, ops
     pub(super) pending_timers: u32, // timers, animation frames, idle callbacks
     pub(super) pending_resources: u32, // open ResourceTable handles
     pub(super) timed_out: bool, // tick hit its 100ms slice ceiling without idling

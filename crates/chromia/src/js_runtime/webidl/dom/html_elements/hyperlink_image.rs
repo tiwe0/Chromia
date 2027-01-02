@@ -766,7 +766,6 @@ pub(super) fn install(scope: &mut v8::PinScope) {
         .method("decode", img_decode, 0)
         .finish();
 
-    super::image_load::install(scope);
     install_image_named_ctor(scope);
     WebIdlStore::register_context_hook(scope, install_image_named_ctor);
 }

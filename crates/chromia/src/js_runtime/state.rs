@@ -110,8 +110,8 @@ pub struct DomState {
     /// `<meta http-equiv="Content-Security-Policy">` tags found in the
     /// parsed HTML. None means no policy applies (e.g. about:blank,
     /// from_html with no header). The policy applies to ALL fetches —
-    /// `<script src>`, `op_fetch`, `op_net_fetch_sync`, iframes — until
-    /// the next top-level navigation.
+    /// `<script src>`, `fetch()`, XHR, images, iframes — until the next
+    /// top-level navigation.
     pub csp_policy: Option<Arc<crate::net::csp::PolicySet>>,
     /// Origin used to resolve `'self'` in CSP source matching. Equals
     /// the document's origin (scheme + host + port of the navigated

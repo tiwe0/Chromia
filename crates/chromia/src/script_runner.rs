@@ -170,8 +170,15 @@ pub struct DecodedDataUri {
     /// MIME media type (defaults to `"text/plain;charset=US-ASCII"` per RFC 2397
     /// when omitted before `,`).
     pub content_type: String,
-    /// Decoded UTF-8 body text.
-    pub body: String,
+    pub body: Vec<u8>,
+}
+
+impl DecodedDataUri {
+    /// The body as text in UTF-8, as scripts and style sheets are.
+    pub fn into_text(self) -> String {
+        String::from_utf8(self.body)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+    }
 }
 
 /// Core bounded `data:` URI decoder per RFC 2397 and WHATWG Fetch §6.1.
@@ -227,7 +234,7 @@ fn decode_data_uri_bounded(
         .split_once('#')
         .map_or(raw_payload, |(body, _)| body);
 
-    let bytes = if is_base64 {
+    let body = if is_base64 {
         use base64::Engine as _;
         use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 
@@ -274,8 +281,6 @@ fn decode_data_uri_bounded(
         decoded
     };
 
-    let body = String::from_utf8(bytes)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     Some(DecodedDataUri { content_type, body })
 }
 
@@ -299,7 +304,7 @@ pub fn decode_data_uri(src: &str) -> Option<DecodedDataUri> {
 /// Returns `None` if `src` is not a `data:` URI, is malformed (missing `,` or
 /// invalid base64), exceeds the safety size cap, or carries a non-JS MIME type.
 pub fn decode_data_script_uri(src: &str) -> Option<String> {
-    decode_data_uri_bounded(src, MAX_DATA_SCRIPT_BYTES, true).map(|d| d.body)
+    decode_data_uri_bounded(src, MAX_DATA_SCRIPT_BYTES, true).map(DecodedDataUri::into_text)
 }
 
 /// Resolve an inline `data:` `<script src="...">` into JavaScript source code,
@@ -467,7 +472,7 @@ pub fn resolve_http_url(base: &str, relative: &str) -> Option<String> {
     }
 
     // If `rel` is already an absolute http(s) URL, parse directly so callers
-    // with an empty or opaque referer/base (e.g. `op_fetch`, `op_net_fetch_sync`)
+    // with an empty or opaque referer/base (e.g. `fetch_ext::Request`)
     // still resolve cleanly.
     let joined = if leading_scheme(rel).is_some() {
         url::Url::parse(rel).ok()?
@@ -627,18 +632,18 @@ mod tests {
         let json = decode_data_uri("data:application/json;charset=utf-8,%7B%22ok%22%3Atrue%7D")
             .expect("json data URI");
         assert_eq!(json.content_type, "application/json;charset=utf-8");
-        assert_eq!(json.body, r#"{"ok":true}"#);
+        assert_eq!(json.body, br#"{"ok":true}"#);
 
         let default_mime = decode_data_uri("data:,hello").expect("default RFC 2397 MIME");
         assert_eq!(default_mime.content_type, "text/plain;charset=US-ASCII");
-        assert_eq!(default_mime.body, "hello");
+        assert_eq!(default_mime.body, b"hello");
 
         // Exact boundary passes; +1 byte exceeds pre-allocation cap on both paths.
         assert_eq!(
             decode_data_uri_bounded("data:text/javascript,12345", 5, true)
                 .unwrap()
                 .body,
-            "12345"
+            b"12345"
         );
         assert_eq!(
             decode_data_uri_bounded("data:text/javascript,123456", 5, true),
@@ -649,7 +654,7 @@ mod tests {
             decode_data_uri_bounded("data:text/javascript;base64,aGVsbG8=", 5, true)
                 .unwrap()
                 .body,
-            "hello"
+            b"hello"
         );
         assert_eq!(
             decode_data_uri_bounded("data:text/javascript;base64,aGVsbG8h", 5, true),

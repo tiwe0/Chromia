@@ -28,6 +28,10 @@ const PRIV_AS_ONABORT: &str = "__bo_as_onabort__";
 
 type RemovalRecord = (TargetKey, u64, v8::Weak<v8::Object>);
 
+/// What the engine does when a signal is aborted, with that signal. The page does
+/// not see this.
+type Step = Box<dyn FnOnce(&mut v8::PinScope, v8::Local<v8::Object>)>;
+
 /// Pure-POD / weak-ref Rust state backing an `AbortSignal` (zero `v8::Global`s).
 struct AbortSignalState {
     aborted: bool,
@@ -35,6 +39,9 @@ struct AbortSignalState {
     /// `(TargetKey, listener_id, Weak<target_obj>)` pairs registered via
     /// `addEventListener(..., { signal })` to remove when this signal aborts.
     listener_removals: Vec<RemovalRecord>,
+    /// The steps of [`when_aborted`] with their numbers.
+    steps: Vec<(u64, Step)>,
+    last_step: u64,
     /// For dependent signals (`AbortSignal.any`): flattened root non-dependent
     /// source signals `(handle_id, Weak<source_signal>)` per WHATWG DOM §3.2.
     source_signals: Vec<(u32, v8::Weak<v8::Object>)>,
@@ -49,6 +56,8 @@ impl AbortSignalState {
             aborted: false,
             dependent,
             listener_removals: Vec::new(),
+            steps: Vec::new(),
+            last_step: 0,
             source_signals: Vec::new(),
             dependents: Vec::new(),
         }
@@ -86,6 +95,37 @@ pub fn is_aborted(scope: &v8::PinScope, val: v8::Local<v8::Value>) -> bool {
         .is_some_and(|rc| rc.borrow().aborted)
 }
 
+/// Do `step` when `signal` is aborted, before its event. Returns the number of the
+/// step for [`forget_step`]. Whoever needs it keeps the signal alive.
+pub(crate) fn when_aborted(
+    scope: &v8::PinScope,
+    signal: v8::Local<v8::Object>,
+    step: impl FnOnce(&mut v8::PinScope, v8::Local<v8::Object>) + 'static,
+) -> u64 {
+    let Some(state) = state_of(scope, signal) else {
+        return 0;
+    };
+    let mut state = state.borrow_mut();
+    state.last_step += 1;
+    let number = state.last_step;
+    state.steps.push((number, Box::new(step)));
+    number
+}
+
+/// The step `number` of `signal` is not needed any more.
+pub(crate) fn forget_step(scope: &v8::PinScope, signal: v8::Local<v8::Object>, number: u64) {
+    if let Some(state) = state_of(scope, signal) {
+        state.borrow_mut().steps.retain(|(own, _)| *own != number);
+    }
+}
+
+fn state_of(
+    scope: &v8::PinScope,
+    signal: v8::Local<v8::Object>,
+) -> Option<Rc<RefCell<AbortSignalState>>> {
+    WebIdlStore::clone_rc(scope, signal.into(), InterfaceId::AbortSignal)
+}
+
 /// Register an `EventTarget` listener removal step to run when `signal` aborts.
 pub(crate) fn register_listener_removal(
     scope: &mut v8::PinScope,
@@ -117,8 +157,8 @@ fn run_removals(scope: &mut v8::PinScope, removals: Vec<RemovalRecord>) {
 /// 2. Record `reason` in `PRIV_AS_REASON` and mark `signal_obj` aborted.
 /// 3. Mark all live non-aborted dependent signals aborted with `reason` BEFORE
 ///    firing any `"abort"` event (so source listeners observe `dep.aborted === true`).
-/// 4. Run removal steps and dispatch `"abort"` on `signal_obj`, then on each
-///    newly-aborted dependent signal.
+/// 4. Run the steps of the engine and dispatch `"abort"` on `signal_obj`, then on
+///    each newly-aborted dependent signal.
 fn signal_abort(
     scope: &mut v8::PinScope,
     signal_obj: v8::Local<v8::Object>,
@@ -141,18 +181,15 @@ fn signal_abort(
     };
     set_private(scope, signal_obj, PRIV_AS_REASON, reason_local);
 
-    let (own_removals, raw_deps) = {
+    let raw_deps = {
         let mut st = rc.borrow_mut();
         st.aborted = true;
         st.source_signals.clear();
-        (
-            std::mem::take(&mut st.listener_removals),
-            std::mem::take(&mut st.dependents),
-        )
+        std::mem::take(&mut st.dependents)
     };
 
     // Mark every live dependent signal aborted BEFORE dispatching `"abort"`.
-    let mut deps_to_fire: Vec<(v8::Local<v8::Object>, Vec<RemovalRecord>)> = Vec::new();
+    let mut deps_to_fire = Vec::new();
     for (_, weak_dep) in raw_deps {
         let Some(dep_obj) = weak_dep.to_local(scope) else {
             continue;
@@ -168,25 +205,35 @@ fn signal_abort(
             continue;
         }
         set_private(scope, dep_obj, PRIV_AS_REASON, reason_local);
-        let dep_removals = {
+        {
             let mut dst = dep_rc.borrow_mut();
             dst.aborted = true;
             dst.source_signals.clear();
-            std::mem::take(&mut dst.listener_removals)
-        };
-        deps_to_fire.push((dep_obj, dep_removals));
-    }
-
-    run_removals(scope, own_removals);
-    if let Some(ev) = events::new_event(scope, "abort", false, false) {
-        let _ = events::dispatch_event_on(scope, signal_obj, ev);
-    }
-
-    for (dep_obj, dep_removals) in deps_to_fire {
-        run_removals(scope, dep_removals);
-        if let Some(ev) = events::new_event(scope, "abort", false, false) {
-            let _ = events::dispatch_event_on(scope, dep_obj, ev);
         }
+        deps_to_fire.push((dep_obj, dep_rc));
+    }
+
+    run_abort_steps(scope, signal_obj, &rc);
+    for (dep_obj, dep_rc) in deps_to_fire {
+        run_abort_steps(scope, dep_obj, &dep_rc);
+    }
+}
+
+/// Tell everybody who waits for it that `signal` is aborted: first the engine, then
+/// the page.
+fn run_abort_steps(
+    scope: &mut v8::PinScope,
+    signal: v8::Local<v8::Object>,
+    state: &RefCell<AbortSignalState>,
+) {
+    let removals = std::mem::take(&mut state.borrow_mut().listener_removals);
+    run_removals(scope, removals);
+    let steps = std::mem::take(&mut state.borrow_mut().steps);
+    for (_, step) in steps {
+        step(scope, signal);
+    }
+    if let Some(ev) = events::new_event(scope, "abort", false, false) {
+        let _ = events::dispatch_event_on(scope, signal, ev);
     }
 }
 

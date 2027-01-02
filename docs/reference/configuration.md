@@ -107,7 +107,7 @@ clamped down to it, because V8 rejects that combination outright.
 | `CHROMIA_DEBUG_NAV` | Verbose navigation logging: `[net] sending request …`, budget/watcher events, challenge-poll + cookie-delta-retry traces, challenge-detect lines. |
 | `CHROMIA_FP_OUTDIR` | Directory to dump captured fingerprint artifacts. |
 | `CHROMIA_DUMP_POST_DIR` | Directory to dump outgoing POST bodies (request payload inspection). |
-| Per-subsystem trace flags: `CHROMIA_COOKIE_TRACE`, `CHROMIA_CHALLENGE_TRACE`, `CHROMIA_SECCPT_TRACE`, `CHROMIA_DEBUG_REDIRECTS`, `CHROMIA_DEBUG_CHILD_REALM`, `CHROMIA_VARIANCE_LOGS` | Emit extra logs for cookies, the interstitial-challenge path, the sec-cpt path, redirects, child realms, and run-to-run variance. Dev/triage use. |
+| Per-subsystem trace flags: `CHROMIA_CHALLENGE_TRACE`, `CHROMIA_SECCPT_TRACE`, `CHROMIA_DEBUG_REDIRECTS`, `CHROMIA_DEBUG_CHILD_REALM`, `CHROMIA_VARIANCE_LOGS` | Emit extra logs for the interstitial-challenge path, the sec-cpt path, redirects, child realms, and run-to-run variance. Dev/triage use. |
 
 ### Timing-profiling flags
 

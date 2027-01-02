@@ -1,7 +1,7 @@
 //! Native V8 Wave 6 Network APIs (`[Exposed=(Window,Worker)]`):
 //! - `XMLHttpRequestEventTarget`, `XMLHttpRequestUpload`, `XMLHttpRequest`
-//!   (async via `op_fetch` + `blob:` fast path + sync via `op_net_xhr_sync`,
-//!   `responseXML` Window-only matching Chrome 148)
+//!   (`fetch_ext::Request` and `js_runtime::deliveries`, `responseXML`
+//!   Window-only matching Chrome 148)
 //! - `WebSocket` (`op_ws_send`, `op_ws_close` and `js_runtime::deliveries`)
 //! - `EventSource` (`event_stream.rs` and `js_runtime::deliveries`)
 //! - `BroadcastChannel` (same-origin structured-clone async delivery via
@@ -17,6 +17,7 @@
 mod broadcast_channel;
 mod event_source;
 mod event_stream;
+mod sent;
 mod shared;
 mod websocket;
 mod websocket_io;
@@ -27,8 +28,8 @@ mod xhr_send;
 use deno_core::v8;
 
 use crate::js_runtime::webidl::store::WebIdlStore;
+pub(super) use sent::{Sender, Sent};
 use shared::{NetApisRegistry, capture_net_ops};
-pub(super) use shared::{done_waiting, unref_op_promise, wait_for_request};
 
 fn install_net_apis_context_hook(scope: &mut v8::PinScope) {
     capture_net_ops(scope);

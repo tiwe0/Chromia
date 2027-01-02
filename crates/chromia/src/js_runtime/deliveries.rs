@@ -1,16 +1,19 @@
 //! What reaches the scripts from outside: the messages of their workers and
-//! connections, and the scripts and style sheets that they load. Each one is a
-//! task of its own, like the callback of a timer. So one whose listener is ended,
-//! because it takes too long, does not hold up those after it.
+//! connections, the answers to their requests, and the scripts and style sheets that
+//! they load. Each one is a task of its own, like the callback of a timer. So one
+//! whose listener is ended, because it takes too long, does not hold up those after
+//! it.
 
 use std::collections::HashMap;
 use std::future::pending;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::{Context, Waker};
 use std::time::Duration;
 
 use deno_core::{JsRuntime, OpState, V8TaskSpawner, unsync, v8};
-use tokio::sync::{Semaphore, watch};
+use tokio::runtime::Handle;
+use tokio::sync::{Notify, Semaphore, watch};
 
 use super::busy::Busy;
 use super::internal_state::keep_long_timers_refed;
@@ -67,6 +70,17 @@ impl<T: 'static> Recipient<T> {
     }
 }
 
+/// Something that is on its way to the page. It goes on when this is dropped.
+pub(crate) struct Delivery(Rc<Notify>);
+
+impl Delivery {
+    /// The page does not want it any more. What it has got already it still hears
+    /// of.
+    pub(crate) fn end(&self) {
+        self.0.notify_one();
+    }
+}
+
 /// Keeps the event loop from being idle.
 struct Waiting {
     busy: Option<Busy>,
@@ -89,61 +103,85 @@ impl Drop for Waiting {
 }
 
 /// Give the window of `scope` what `send` brings, until that returns or the window
-/// is gone. Then `send` is dropped. `receive` runs for each message. A page that
-/// loads waits for this, but only for as long as its `patience`.
+/// is gone. Then `send` is dropped. `receive` runs for each message, in a task of
+/// its own. A page that loads waits for this, but only for as long as its
+/// `patience`.
 pub(crate) fn deliver<T: 'static>(
     scope: &mut v8::PinScope,
     patience: Duration,
     send: impl AsyncFnOnce(Recipient<T>) + 'static,
     receive: impl Fn(&mut v8::PinScope, T) + 'static,
-) {
+) -> Delivery {
     let document = document_of_window(scope);
     let is_patient = keep_long_timers_refed(scope);
     let context = scope.get_current_context();
     let context = Rc::new(v8::Global::new(scope, context));
+    let receive = Rc::new(receive);
+    let end = Rc::new(Notify::new());
+    let ended = Rc::clone(&end);
 
-    let state = JsRuntime::op_state_from(scope);
-    let mut state = state.borrow_mut();
-    let tasks = state.borrow::<V8TaskSpawner>().clone();
-    let mut waiting = Waiting {
-        busy: Some(Busy::new(&state)),
-        tasks: tasks.clone(),
-    };
-    if !state.has::<Windows>() {
-        state.put(Windows::default());
-    }
-    let windows = &mut state.borrow_mut::<Windows>().0;
-    let window = windows
-        .entry(document)
-        .or_insert_with(|| watch::channel(()).0);
-    let mut window = window.subscribe();
-    let recipient = Recipient {
-        tasks: tasks.clone(),
-        window: window.clone(),
-        context,
-        receive: Rc::new(receive),
-        room: Arc::new(Semaphore::new(MAX_WAITING)),
+    let (busy, mut window) = {
+        let state = JsRuntime::op_state_from(scope);
+        let mut state = state.borrow_mut();
+        let busy = Some(Busy::new(&state));
+        if !state.has::<Windows>() {
+            state.put(Windows::default());
+        }
+        let windows = &mut state.borrow_mut::<Windows>().0;
+        let window = windows.entry(document);
+        let window = window.or_insert_with(|| watch::channel(()).0);
+        (busy, window.subscribe())
     };
 
-    let delivery = async move {
-        let lose_patience = async {
-            if !is_patient {
-                tokio::time::sleep(patience).await;
-                waiting.end();
-            }
-            pending().await
+    let start = move |tasks: V8TaskSpawner| {
+        let mut waiting = Waiting {
+            busy,
+            tasks: tasks.clone(),
         };
-        tokio::select! {
-            biased;
-            _ = window.changed() => {}
-            () = lose_patience => {}
-            () = send(recipient) => {}
+        let recipient = Recipient {
+            tasks,
+            window: window.clone(),
+            context,
+            receive,
+            room: Arc::new(Semaphore::new(MAX_WAITING)),
+        };
+        let mut work = Box::pin(async move {
+            let lose_patience = async {
+                if !is_patient {
+                    tokio::time::sleep(patience).await;
+                    waiting.end();
+                }
+                pending().await
+            };
+            tokio::select! {
+                biased;
+                _ = window.changed() => {}
+                () = ended.notified() => {}
+                () = lose_patience => {}
+                () = send(recipient) => {}
+            }
+        });
+        // What is sent first goes out while the script still runs.
+        let nobody = &mut Context::from_waker(Waker::noop());
+        if work.as_mut().poll(nobody).is_pending() {
+            unsync::spawn(work);
         }
     };
-    // There is a Tokio runtime at the latest when the event loop runs.
-    tasks.spawn(move |_| {
-        unsync::spawn(delivery);
-    });
+    let tasks = tasks_of(scope);
+    match Handle::try_current() {
+        Ok(_) => start(tasks),
+        // There is a Tokio runtime at the latest when the event loop runs. Until
+        // then this lies in the queue of the tasks, which it must not keep alive.
+        Err(_) => tasks.spawn(move |scope| start(tasks_of(scope))),
+    }
+    Delivery(end)
+}
+
+/// The queue of what runs after the scripts that run now.
+pub(crate) fn tasks_of(scope: &v8::PinScope) -> V8TaskSpawner {
+    let state = JsRuntime::op_state_from(scope);
+    let state = state.borrow();
+    state.borrow::<V8TaskSpawner>().clone()
 }
 
 /// How many workers, connections and resources may still send something.

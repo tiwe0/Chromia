@@ -59,14 +59,15 @@ Tokio 运行时
 - **`window.postMessage` 与 `MessagePort` / `MessageChannel`**（`webidl/messaging/`、`window_env/`）— 跨任务与跨 realm 异步投递结构化克隆的 `MessageEvent`。
 - **W3C MSE（`MediaSource` / `SourceBuffer` / `SourceBufferList`）**（`webidl/media_rtc/`）— 按严格 FIFO 宏任务顺序触发可信 `sourceopen`、`sourceended`、`sourceclose`、`addsourcebuffer`、`removesourcebuffer`、`updatestart` → `update` → `updateend` 与 `abort` 事件，并配合 `generation` / `op_seq` 守卫抑制过期事件。
 
-`Page::reset_for_reuse` 会清空时钟与队列（`timers::reset_for_reuse`），并结束旧文档的 Worker 与连接。旧文档中尚未完成的 Promise（例如 `fetch()` 的）仍可能在新文档中得到结果。
+`Page::reset_for_reuse` 会清空时钟与队列（`timers::reset_for_reuse`），并结束旧文档的 Worker、连接与请求。
 
 ### 来自外部的消息（`js_runtime/deliveries.rs`）
 
-Worker、WebSocket 与事件流发来的消息各以独立任务送达页面，而不是靠一串 Promise：
+Worker、WebSocket 与事件流发来的消息，以及请求的响应，各以独立任务送达页面，而不是靠一串 Promise：
 
 - **消息之间互不依赖**。某个监听器因运行过久被终止，不会让之后的消息失声。
 - **消息属于某个窗口**。页面跳转、iframe 离开或标签页关闭时，它的 Worker 会停止，它的服务器会得知页面已离开（关闭码 1001），与 Chrome 一致。
+- **没有人再需要的请求会立即结束**。`fetch()`、`XMLHttpRequest` 与图片经由同一条路径访问网络、`data:` 与 `blob:` 地址（`fetch_ext::Request`）。`abort()`、`timeout` 以及页面结束都会关闭连接。
 - **静止的页面不会被淹没**。每个发送方最多有 32 条消息正在送往脚本，其后最多等待 16 MB。再多时，WebSocket 的服务器需要等待，Worker 则停在下一次 `postMessage()`。
 
 ---
