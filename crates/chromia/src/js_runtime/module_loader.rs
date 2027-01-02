@@ -32,6 +32,7 @@ use deno_core::{
     resolve_import, unsync,
 };
 use std::pin::Pin;
+use std::task::Poll;
 use std::time::Duration;
 use tokio::task::AbortHandle;
 
@@ -73,6 +74,11 @@ async fn on_its_own<T: 'static>(
         }
     }
 
+    let mut request = Box::pin(request);
+    // What is asked for first goes out first.
+    if let Poll::Ready(outcome) = futures_util::poll!(&mut request) {
+        return outcome;
+    }
     let request = unsync::spawn(request);
     let _end = End(request.abort_handle());
     let outcome = request.await;

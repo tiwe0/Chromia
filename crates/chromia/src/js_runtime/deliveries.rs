@@ -123,6 +123,42 @@ pub(crate) fn deliver<T: 'static>(
     send: impl AsyncFnOnce(Recipient<T>) + 'static,
     receive: impl Fn(&mut v8::PinScope, T) + 'static,
 ) -> Delivery {
+    let (delivery, start) = prepare(scope, patience, send, receive);
+    let tasks = tasks_of(scope);
+    match Handle::try_current() {
+        // What is sent first goes out while the script still runs.
+        Ok(_) => start(tasks),
+        // There is a Tokio runtime at the latest when the event loop runs. Until
+        // then this lies in the queue of the tasks, which it must not keep alive.
+        Err(_) => tasks.spawn(move |scope| start(tasks_of(scope))),
+    }
+    delivery
+}
+
+/// The same, but `send` begins after the scripts that run now, and after the imports
+/// that they have begun.
+pub(crate) fn deliver_later<T: 'static>(
+    scope: &mut v8::PinScope,
+    patience: Duration,
+    send: impl AsyncFnOnce(Recipient<T>) + 'static,
+    receive: impl Fn(&mut v8::PinScope, T) + 'static,
+) -> Delivery {
+    let (delivery, start) = prepare(scope, patience, send, receive);
+    tasks_of(scope).spawn(move |scope| start(tasks_of(scope)));
+    delivery
+}
+
+/// The delivery for [`deliver`], and what starts it.
+fn prepare<T: 'static, S, R>(
+    scope: &mut v8::PinScope,
+    patience: Duration,
+    send: S,
+    receive: R,
+) -> (Delivery, impl FnOnce(V8TaskSpawner) + use<T, S, R>)
+where
+    S: AsyncFnOnce(Recipient<T>) + 'static,
+    R: Fn(&mut v8::PinScope, T) + 'static,
+{
     let document = document_of_window(scope);
     let is_patient = keep_long_timers_refed(scope);
     let context = scope.get_current_context();
@@ -173,20 +209,12 @@ pub(crate) fn deliver<T: 'static>(
                 () = send(recipient) => {}
             }
         });
-        // What is sent first goes out while the script still runs.
         let nobody = &mut Context::from_waker(Waker::noop());
         if work.as_mut().poll(nobody).is_pending() {
             unsync::spawn(work);
         }
     };
-    let tasks = tasks_of(scope);
-    match Handle::try_current() {
-        Ok(_) => start(tasks),
-        // There is a Tokio runtime at the latest when the event loop runs. Until
-        // then this lies in the queue of the tasks, which it must not keep alive.
-        Err(_) => tasks.spawn(move |scope| start(tasks_of(scope))),
-    }
-    Delivery(end)
+    (Delivery(end), start)
 }
 
 /// The queue of what runs after the scripts that run now.

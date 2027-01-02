@@ -13,7 +13,7 @@ use super::super::wrapper::try_node_id;
 use super::ordered_queue::{self, Line, Order, Place, Step};
 use super::{SpaLoaderState, Writes, current_generation, is_current_generation};
 use crate::dom::Dom;
-use crate::js_runtime::deliveries::{Recipient, deliver, tasks_of};
+use crate::js_runtime::deliveries::{Recipient, deliver_later, tasks_of};
 use crate::js_runtime::extensions::fetch_ext::{
     self, Resource, ResourceKind, client_of, tab_id_from_op_state,
 };
@@ -316,9 +316,10 @@ fn load_resource(
         tasks_of(scope).spawn(move |scope| has_come(scope, place, outcome));
         return;
     }
-    // How long the page waits for it is decided in `progress`.
+    // A module that was added before it is asked for first. How long the page waits for
+    // either is decided in `progress`.
     let ask = async move |page: Recipient<Outcome>| page.give(resource.load().await).await;
-    deliver(scope, Duration::ZERO, ask, move |scope, outcome| {
+    deliver_later(scope, Duration::ZERO, ask, move |scope, outcome| {
         has_come(scope, place, outcome);
     });
 }

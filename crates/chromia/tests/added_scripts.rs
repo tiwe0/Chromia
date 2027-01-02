@@ -114,6 +114,23 @@ async fn the_page_is_loaded_when_they_are_there() {
     assert_eq!(log, json!(["load /a.js?3", "loaded"]));
 }
 
+#[tokio::test]
+async fn what_was_added_before_is_asked_for_first() {
+    let page = "<script>add('/module.js', { type: 'module' }); add('/classic.js')</script>";
+    let address = common::serve_in_turn(move |path| {
+        if path == "/" {
+            return format!("{ADD}{page}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        String::new()
+    });
+    let log = ask(&mut open(&address).await, "log").await;
+    assert_eq!(
+        log,
+        json!(["load /module.js", "load /classic.js", "loaded"])
+    );
+}
+
 /// The page waits for five seconds, and has the time to show what it begins then.
 #[tokio::test]
 async fn the_page_is_loaded_without_those_that_hang() {
