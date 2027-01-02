@@ -6,6 +6,7 @@ use super::error::SelectorParseError;
 use super::{attribute, nth, pseudo, specificity};
 use crate::css_parser::{MAX_NESTING, Token, TokenKind, Tokenizer, resolve_escapes};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, SelectorParseError>;
 
@@ -224,7 +225,7 @@ impl<'t, 'a> Parser<'_, 't, 'a> {
             must_end = self.compound()?;
         }
         // Matching goes from right to left.
-        let components: Box<[Component]> = self.components.drain(begun..).rev().collect();
+        let components: Arc<[Component]> = self.components.drain(begun..).rev().collect();
         let specificity = specificity::of(&components);
         Ok(Selector::new(components, specificity))
     }

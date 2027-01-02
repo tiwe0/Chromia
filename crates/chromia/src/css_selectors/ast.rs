@@ -1,16 +1,19 @@
+use std::sync::Arc;
+
 /// A comma-separated list of complex selectors.
 pub type SelectorList = Vec<Selector>;
 
 /// A complete selector (one entry in a comma-separated list).
-/// Components are stored **right-to-left** for efficient matching.
+/// Components are stored **right-to-left** for efficient matching. Clones share
+/// them: every page has the selectors of its style sheets in several indexes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Selector {
-    pub(crate) components: Box<[Component]>,
+    pub(crate) components: Arc<[Component]>,
     pub(crate) specificity: Specificity,
 }
 
 impl Selector {
-    pub fn new(components: impl Into<Box<[Component]>>, specificity: Specificity) -> Self {
+    pub fn new(components: impl Into<Arc<[Component]>>, specificity: Specificity) -> Self {
         Self {
             components: components.into(),
             specificity,

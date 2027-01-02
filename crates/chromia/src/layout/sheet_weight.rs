@@ -69,10 +69,11 @@ pub(super) fn of_layout_decl(decl: &CompiledDecl) -> usize {
 }
 
 fn of_selector(selector: &Selector) -> usize {
-    of_all(selector.components(), |component| match component {
+    let components = of_all(selector.components(), |component| match component {
         Component::Combinator(_) => 0,
         Component::Simple(simple) => of_simple(simple),
-    })
+    });
+    COUNTERS + components
 }
 
 fn of_simple(simple: &SimpleSelector) -> usize {
