@@ -32,6 +32,8 @@ struct Document {
     /// What addresses in the document are relative to.
     base: Option<url::Url>,
     import_map: ParsedImportMap,
+    /// How many documents there have been, this one included.
+    documents: u32,
     /// How many modules without an address on the web there have been. This never
     /// starts again, as V8 knows a module by its address for ever.
     count: u64,
@@ -120,6 +122,7 @@ impl ModuleDocument {
         let mut document = self.0.borrow_mut();
         *document = Document {
             count: document.count,
+            documents: document.documents + 1,
             ..Document::default()
         };
         if let Some(mut address) = address {
@@ -264,7 +267,22 @@ impl ModuleDocument {
         self.0.borrow().has_given(START, address)
     }
 
-    /// The code of the module at `address` if [`Self::add`] has been given it.
+    /// Whether no document has been there before. V8 knows each module by its
+    /// address for ever, and runs it once.
+    pub(super) fn is_first(&self) -> bool {
+        self.0.borrow().documents <= 1
+    }
+
+    /// The module at `address` has this `code`, and nobody needs to load it.
+    pub(super) fn give(&self, address: &str, code: String) {
+        let code = Code {
+            text: code,
+            turn: None,
+        };
+        self.0.borrow_mut().code.insert(address.to_string(), code);
+    }
+
+    /// The code of the module at `address`, if it is here.
     pub(super) fn take_code(&self, address: &str) -> Option<Code> {
         self.0.borrow_mut().code.remove(address)
     }

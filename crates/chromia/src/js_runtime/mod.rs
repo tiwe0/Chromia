@@ -298,6 +298,7 @@ impl BrowserJsRuntime {
         let __ctx = self.inner.main_context();
         let _entered = self.enter();
         v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
+        script_cache::forget_new_code(scope);
         webidl::reset_for_reuse(scope);
     }
 

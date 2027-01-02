@@ -4,6 +4,7 @@ use deno_core::error::{AnyError, CoreError, CoreErrorKind};
 use deno_core::futures::FutureExt;
 use deno_core::{ModuleId, ModuleSpecifier};
 
+use super::module_document::ModuleDocument;
 use super::webidl::dom::spa_loader::{Writes, set_writes};
 use super::{BrowserJsRuntime, IsolateEnterGuard};
 
@@ -54,12 +55,31 @@ impl BrowserJsRuntime {
     ) -> Result<(), AnyError> {
         let address = address(specifier)?;
         let _entered = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        let load = self.inner.load_side_es_module_from_code(&address, code);
-        let module = load.await?;
+        let document = self.module_document();
+        let module = if document.is_first() {
+            // The module loader may know the compiled code.
+            document.give(address.as_str(), code);
+            let module = self.inner.load_side_es_module(&address).await;
+            // It is still there if the module has been loaded before.
+            document.take_code(address.as_str());
+            module?
+        } else {
+            // A module of the last document would not run again under its address.
+            let load = self.inner.load_side_es_module_from_code(&address, code);
+            load.await?
+        };
         self.run_module(module).await
     }
 
+    fn module_document(&mut self) -> ModuleDocument {
+        let state = self.inner.op_state();
+        let state = state.borrow();
+        state.borrow::<ModuleDocument>().clone()
+    }
+
     async fn run_module(&mut self, module: ModuleId) -> Result<(), AnyError> {
+        // One that has thrown before, for another script, must not run again.
+        self.inner.get_module_namespace(module)?;
         self.with_scope(|scope| set_writes(scope, Writes::Nowhere));
         let end = self.inner.mod_evaluate(module);
         self.with_scope(|scope| set_writes(scope, Writes::AtTheEnd));

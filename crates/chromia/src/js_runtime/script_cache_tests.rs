@@ -87,29 +87,52 @@ fn the_oldest_code_makes_room() {
     let mut cache = Cache::default();
     let session = Session::new();
     let len = |cache: &Cache| -> usize { cache.scripts.values().map(Known::code_len).sum() };
-    for n in 0..3 {
+    for n in 0..4 {
         cache.meet(key(n), &session);
-        cache.keep_code(&key(n), &session, code(MAX_CODE / 3));
+        cache.keep_code(&key(n), &session, code(MAX_CODE_OF_ONE));
     }
-    assert_eq!(len(&cache), MAX_CODE / 3 * 3);
+    assert_eq!(len(&cache), MAX_CODE);
     cache.meet(key(0), &session);
-    cache.meet(key(3), &session);
-    cache.keep_code(&key(3), &session, code(10));
-    assert_eq!(len(&cache), MAX_CODE / 3 * 2 + 10);
-    for (n, is_kept) in [(0, true), (1, false), (2, true), (3, true)] {
+    cache.meet(key(4), &session);
+    cache.keep_code(&key(4), &session, code(10));
+    assert_eq!(len(&cache), MAX_CODE_OF_ONE * 3 + 10);
+    for (n, is_kept) in [(0, true), (1, false), (2, true), (3, true), (4, true)] {
         assert_eq!(cache.scripts[&key(n)].code_len() > 0, is_kept, "{n}");
     }
     // Its code is kept again after the second time.
     let times = [(); 2].map(|()| cache.meet(key(1), &session).1);
     assert_eq!(times, [1, 2]);
-    cache.keep_code(&key(3), &session, code(5));
+    cache.keep_code(&key(4), &session, code(5));
     cache.keep_code(&key(0), &session, None);
-    assert_eq!(len(&cache), MAX_CODE / 3 + 5);
-    cache.keep_code(&key(4), &session, code(5)); // not known
-    assert_eq!(len(&cache), MAX_CODE / 3 + 5);
+    assert_eq!(len(&cache), MAX_CODE_OF_ONE * 2 + 5);
+    cache.keep_code(&key(5), &session, code(5)); // not known
+    assert_eq!(len(&cache), MAX_CODE_OF_ONE * 2 + 5);
+}
+
+/// One huge script takes nothing from the others, and is not compiled for the
+/// cache again and again.
+#[test]
+fn too_much_code_is_not_kept() {
+    let mut cache = Cache::default();
+    let session = Session::new();
     cache.meet(key(0), &session);
-    cache.keep_code(&key(0), &session, code(MAX_CODE + 1)); // alone more than there is room
-    assert_eq!(len(&cache), 0);
+    cache.keep_code(&key(0), &session, code(5));
+    for _ in 0..2 {
+        cache.meet(key(1), &session);
+    }
+    cache.keep_code(&key(1), &session, code(MAX_CODE_OF_ONE + 1));
+    assert_eq!(cache.scripts[&key(1)].code_len(), 0);
+    assert_eq!(cache.scripts[&key(0)].code_len(), 5);
+    assert_eq!(cache.meet(key(1), &session), (None, 3));
+
+    let (module, number) = (Key::new("2", true), 7);
+    cache.meet(module, &session);
+    cache.kept(module, &session).number = Some(number);
+    cache.modules.insert(number, module);
+    cache.keep_module_code(number, &vec![0; MAX_CODE_OF_ONE + 1]);
+    assert_eq!(cache.scripts[&module].code_len(), 0);
+    cache.keep_module_code(number, &[0; 5]);
+    assert_eq!(cache.scripts[&module].code_len(), 5);
 }
 
 #[test]
@@ -209,6 +232,55 @@ fn the_code_of_modules_is_kept_too() {
             .code_cache
             .is_none()
     );
+}
+
+/// V8 refuses code that it has not made itself, or that is damaged. What it makes
+/// instead takes the place of it at once.
+#[tokio::test]
+async fn refused_code_of_a_module_is_replaced() {
+    let client = new_session();
+    let session = client.session();
+    let script = long("window.out = (window.out || 0) + 1");
+    let key = Key::new(&script, true);
+    for times in 1..=4 {
+        let mut page = page_of(&client).await;
+        let event_loop = page.event_loop();
+        let run = event_loop.eval_module_code("https://a.test/#1", script.clone());
+        run.await.unwrap();
+        event_loop.run_for(Duration::from_millis(1)).await;
+        assert_eq!(page.evaluate("window.out").unwrap(), "1");
+        let is_kept = with_cache(|cache| {
+            let code = cache.kept(key, &session).code.clone();
+            let is_kept = code.as_ref().is_some_and(|code| code[..] != b"damaged"[..]);
+            if times == 3 {
+                cache.keep_code(&key, &session, Some(b"damaged"[..].into()));
+            }
+            is_kept
+        });
+        assert_eq!(is_kept, times > 1, "{times}");
+    }
+}
+
+/// A page that is used again must not keep the code of the one before in the name
+/// of its own session.
+#[tokio::test]
+async fn code_of_the_last_page_is_forgotten() {
+    let session = new_session();
+    let script = long("window.out = 1");
+    drop(page_with(&session, &script).await);
+    let mut page = page_of(&session).await;
+    let insert = format!(
+        "const script = document.createElement('script');
+         script.textContent = {};
+         document.body.append(script)",
+        serde_json::to_string(&script).unwrap()
+    );
+    page.evaluate(&insert).unwrap();
+    let state = page.event_loop().runtime_mut().op_state();
+    assert!(state.borrow().has::<NewCode>());
+    page.reset_for_reuse();
+    assert!(!state.borrow().has::<NewCode>());
+    assert_eq!(known(&script, false), Some((2, false)));
 }
 
 #[tokio::test]

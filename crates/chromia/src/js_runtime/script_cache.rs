@@ -27,6 +27,9 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 const MIN_LEN: usize = 4096;
 /// How many bytes of compiled code are kept.
 const MAX_CODE: usize = 32 << 20;
+/// How many of them one script may have. A single one should not take the place
+/// of all others.
+const MAX_CODE_OF_ONE: usize = MAX_CODE / 4;
 /// How many scripts are remembered.
 const MAX_SCRIPTS: usize = 4096;
 
@@ -153,6 +156,13 @@ pub(crate) fn keep_new_code(scope: &mut v8::PinScope) {
     }
 }
 
+/// Another document starts in this runtime. The code of the last one's scripts is
+/// not kept if that page never came to rest.
+pub(crate) fn forget_new_code(scope: &mut v8::PinScope) {
+    let state = JsRuntime::op_state_from(scope);
+    drop(state.borrow_mut().try_take::<NewCode>());
+}
+
 /// The source of a module that `client` has loaded, with its compiled code if
 /// that is kept.
 pub(crate) fn module_source(
@@ -177,7 +187,8 @@ pub(crate) fn keep_module_code(number: u64, code: &[u8]) {
 }
 
 fn is_worth_it(script: &str) -> bool {
-    script.len() >= MIN_LEN && *IS_ON
+    // V8 takes no longer string, and would not give its text back.
+    (MIN_LEN..=v8::String::MAX_LENGTH).contains(&script.len()) && *IS_ON
 }
 
 /// The session of a page or of a worker.
@@ -201,6 +212,15 @@ impl Key {
 }
 
 impl Kept {
+    /// Keep `code`, or drop what is there. Too long code is not asked for again, as
+    /// it is made only when the script comes for the second time.
+    fn keep(&mut self, code: Option<Arc<[u8]>>) {
+        match code {
+            Some(code) => self.code = Some(code).filter(|code| code.len() <= MAX_CODE_OF_ONE),
+            None => self.drop_code(),
+        }
+    }
+
     /// When the script has come twice again, its code is made anew.
     fn drop_code(&mut self) {
         self.code = None;
@@ -333,11 +353,7 @@ impl Cache {
     /// Keep `code` for a script, or drop what was kept.
     fn keep_code(&mut self, key: &Key, session: &Session, code: Option<Arc<[u8]>>) {
         if self.scripts.contains_key(key) {
-            let kept = self.kept(*key, session);
-            match code {
-                Some(code) => kept.code = Some(code),
-                None => kept.drop_code(),
-            }
+            self.kept(*key, session).keep(code);
             self.make_room();
         }
     }
@@ -346,7 +362,7 @@ impl Cache {
         let known = (self.modules.get(&number)).and_then(|key| self.scripts.get_mut(key));
         let kept = known.and_then(|known| known.all_mut().find(|kept| kept.number == Some(number)));
         if let Some(kept) = kept {
-            kept.code = Some(code.into());
+            kept.keep(Some(code.into()));
             self.make_room();
         }
     }

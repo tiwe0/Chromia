@@ -316,8 +316,8 @@ impl ModuleLoader for BrowserModuleLoader {
             not_loaded(&address)
         };
         if let Some(code) = self.document.take_code(module_specifier.as_str()) {
-            let text = ModuleSourceCode::String(code.text.into());
-            let module = ModuleSource::new(ModuleType::JavaScript, text, module_specifier, None);
+            let client = self.fetch.client();
+            let module = script_cache::module_source(code.text, module_specifier, client.as_ref());
             return match code.turn {
                 None => ModuleLoadResponse::Sync(Ok(module)),
                 Some(turn) => ModuleLoadResponse::Async(Box::pin(async move {
