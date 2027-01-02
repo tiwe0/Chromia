@@ -174,6 +174,12 @@ fn nothing_is_missed_between_two_layouts() {
             ["1", "9"],
         ),
         (
+            ".list:has(:is(p:nth-child(2 of .x) i))",
+            "<b></b><p class=x><b class=list id=a><i></i></b></p>",
+            "document.querySelector('b').className = 'x'",
+            ["1", "9"],
+        ),
+        (
             ".list:has(:is(p:empty + p i))",
             "<p>text</p><p><b class=list id=a><i></i></b></p>",
             "document.querySelector('p').textContent = ''",
