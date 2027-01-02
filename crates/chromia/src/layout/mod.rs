@@ -4,6 +4,7 @@
 //! Provides getBoundingClientRect(), offsetWidth, getComputedStyle, etc.
 
 pub(crate) mod bloom;
+mod borders;
 mod budget_tree;
 mod changes;
 mod concerned;

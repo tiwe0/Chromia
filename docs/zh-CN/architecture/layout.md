@@ -16,6 +16,7 @@ crates/chromia/src/layout/
 ├── dependencies.rs  # 文档的规则除元素自身之外还取决于什么
 ├── budget_tree.rs   # BudgetedLayoutTree：64 项关联测量缓存 + 步数/耗时/深度硬性保护
 ├── rules.rs         # LayoutRule, LayoutRuleIndex, 非渲染标签过滤
+├── borders.rs       # 边框声明，包括宽度由变量给出的情形
 ├── resolve.rs       # ResolveContext：em/rem/vh/vw/% 与 CSS Values 4 calc() 求值
 ├── style_map.rs     # ComputedStyle → taffy::Style 映射
 ├── viewport.rs      # Viewport { width, height, device_pixel_ratio }

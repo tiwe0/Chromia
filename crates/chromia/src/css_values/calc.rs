@@ -20,9 +20,10 @@
 //! values and get caught.
 
 use crate::css_parser::ast::{ComponentValue, CssFunction};
+use crate::css_parser::lowercase;
 use crate::css_parser::token::{Token, TokenKind};
 use crate::css_values::types::length::{
-    AngleUnit, CalcExpr, CalcValue, LengthUnit, NumericConstant, RoundStrategy,
+    AngleUnit, CalcExpr, CalcValue, LengthUnit, NumericConstant, RoundStrategy, common_unit,
 };
 
 /// How many tokens a sum may have. Each operator makes the expression one level
@@ -409,7 +410,7 @@ fn parse_atom<'a>(
 }
 
 fn parse_length_unit(unit: &str) -> Option<LengthUnit> {
-    Some(match unit.to_ascii_lowercase().as_str() {
+    Some(match common_unit(&lowercase(unit)) {
         "px" => LengthUnit::Px,
         "em" => LengthUnit::Em,
         "rem" => LengthUnit::Rem,

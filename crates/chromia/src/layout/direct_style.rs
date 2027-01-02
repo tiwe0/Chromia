@@ -9,7 +9,7 @@ use crate::css_values::types::display::{
 };
 use crate::css_values::types::length::{LengthPercentage as CssLP, LengthPercentageAuto as CssLPA};
 use crate::layout::resolve::{ResolveContext, resolve_length, resolve_length_percentage};
-use crate::layout::rules::{CompiledDeclAction, resolve_border_len};
+use crate::layout::rules::CompiledDeclAction;
 
 /// Stack-allocated layout resolution output produced directly from winning
 /// [`CompiledDeclAction`]s with zero intermediate `HashMap` allocations.
@@ -65,16 +65,12 @@ pub(crate) fn apply_compiled_action_direct(
             props,
             has_explicit_display,
             has_explicit_height,
-            border_width_side,
         } => {
             if *has_explicit_display {
                 out.has_explicit_display = true;
             }
             if *has_explicit_height {
                 out.has_explicit_height = true;
-            }
-            if let Some((side, l)) = border_width_side {
-                explicit_borders[*side] = Some(resolve_length(l, ctx));
             }
             for (pid, val) in props {
                 apply_property_direct(pid, val, ctx, out);
@@ -104,7 +100,7 @@ pub(crate) fn apply_compiled_action_direct(
         CompiledDeclAction::BorderWidths(arr) => {
             for (slot, len_opt) in explicit_borders.iter_mut().zip(arr.iter()) {
                 if let Some(l) = len_opt {
-                    *slot = Some(resolve_border_len(l, ctx));
+                    *slot = Some(resolve_length(l, ctx));
                 }
             }
         }
@@ -114,7 +110,7 @@ pub(crate) fn apply_compiled_action_direct(
             width,
         } => {
             let resolved_w = if *visible {
-                width.as_ref().map_or(3.0, |l| resolve_border_len(l, ctx))
+                width.as_ref().map_or(3.0, |l| resolve_length(l, ctx))
             } else {
                 0.0
             };

@@ -16,6 +16,7 @@ crates/chromia/src/layout/
 ├── dependencies.rs  # What the rules of a document depend on besides the element itself
 ├── budget_tree.rs   # BudgetedLayoutTree: 64-entry associative measurement cache + step/time/depth guards
 ├── rules.rs         # LayoutRule, LayoutRuleIndex, non-rendered tag filtering
+├── borders.rs       # Declarations of borders, also where a variable gives the width
 ├── resolve.rs       # ResolveContext: em/rem/vh/vw/% and CSS Values 4 calc() resolution
 ├── style_map.rs     # ComputedStyle → taffy::Style mapping
 ├── viewport.rs      # Viewport { width, height, device_pixel_ratio }
