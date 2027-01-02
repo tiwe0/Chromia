@@ -226,6 +226,12 @@ pub(crate) fn maybe_mark_layout_dirty_for_attr(
     let Some(Place { document, .. }) = Place::of(ds, id) else {
         return;
     };
+    // `:lang()` and `:dir()` ask the elements above as well.
+    let is_inherited = match attr_lower {
+        "lang" | "xml:lang" => ds.attr_affects_layout(document, "lang"),
+        "dir" => ds.attr_affects_layout(document, "dir"),
+        _ => false,
+    };
     let (dirty, style_sheet_meta) = if attr_lower == "style" {
         (
             style_attr_affects_layout(old_val, new_val)
@@ -250,10 +256,11 @@ pub(crate) fn maybe_mark_layout_dirty_for_attr(
             is_style_meta,
         )
     };
-    if style_sheet_meta {
+    if style_sheet_meta || is_inherited {
         ds.layout_engine.mark_dirty();
-    } else if dirty {
-        ds.layout_engine.mark_node_style_dirty(id);
+    } else {
+        let values = [old_val, new_val];
+        (ds.layout_engine).attribute_changed(&ds.dom, id, attr_lower, values, dirty);
     }
 }
 

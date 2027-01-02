@@ -20,6 +20,7 @@ use super::wrapper::{
 };
 use crate::dom::node::{NodeData, QualName};
 use crate::dom::{Dom, NodeId, ScriptKind};
+use crate::layout::Gap;
 use crate::perf_profile::{self, OpKind};
 use deno_core::v8;
 
@@ -51,6 +52,14 @@ impl Place {
             parent,
             previous: previous.map(NodeId::to_raw),
             next,
+        }
+    }
+
+    fn gap(self) -> Gap {
+        Gap {
+            parent: NodeId::from_raw(self.parent),
+            previous: self.previous.map(NodeId::from_raw),
+            next: self.next.map(NodeId::from_raw),
         }
     }
 
@@ -150,7 +159,8 @@ pub(super) fn exchange(scope: &mut v8::PinScope, place: Place, old: &[u32], new:
         // A script that was empty runs as soon as there is something in it.
         let parent = dom.get(parent).and_then(|node| node.as_element());
         let in_script = parent.is_some_and(|el| el.is_script() && !el.script_started);
-        children_changed(state, place.parent, gone.has_style || came.has_style);
+        let has_style = gone.has_style || came.has_style;
+        children_changed(state, place.gap(), old, new, has_style);
         (document, gone, came, in_script && !new.is_empty())
     });
     let Some((document, gone, came, in_script)) = changed else {

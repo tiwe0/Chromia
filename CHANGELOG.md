@@ -16,6 +16,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Navigations without the page**: who reads only parts of a page need not get all of it. `include_html` and `include_text` of a navigation, `includeHtml` and `includeText` in Node, leave its HTML and its text out of the answer, and the engine does not write them out.
 - **Long lists**: `tr:nth-child(even)` in a table of 10,000 rows takes 4 ms instead of 680, and emptying a list of 100,000 items 12 ms instead of 760.
 - **Style sheets** are parsed in half the time: the 2.6 MB of a page of GitHub take 49 ms instead of 101. A declaration that a sheet repeats is read and kept once, and a page that gets one more sheet no longer parses the others again when they are too large for the cache. All pages share the selectors of a sheet.
+- **Pages with `:has()`** are laid out in parts like all others: a change restyles only the elements whose style may depend on it. A page with a rule such as `.a:has(+ .b)` was laid out anew after each change. To insert an element into a repository page of GitHub and to ask for a box takes 0.16 ms instead of 6.
 - **Cheap text**: reading `innerText`, the text of a page or of an element takes one walk over the tree with an index of the few rules that matter for text. To load and read an article of 220,000 characters takes 18 ms of CPU time instead of 110, a page with 3,000 CSS rules 18 instead of 264.
 
 ### Security
@@ -44,7 +45,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The page stays** when it leads to a download or to an answer without content. It sees the cookies that came with it, and can still lead elsewhere. It also stays when nobody answers.
 - **WebSockets** end when the server has answered, with its code and reason. A server that closes gets an answer, and one whose page goes away the code 1001. While a page stands still, 16 MB of messages from each socket and worker wait for it at most.
 - **Messages** of workers, sockets, event streams, ports and channels are trusted events, and a worker gets its first one when the microtasks of its script have run.
-- **Layout** missed what scripts changed in an element that they had taken out of the page and put back at the same place.
+- **Layout** missed what scripts changed in an element that they had taken out of the page and put back at the same place, and what a class above an element means in selectors such as `nav:not(.open) .menu`, `[class*="wide"] p` or `:lang(de) p`.
 - **Selectors as in Chrome**: rules with `:before` and `:after` were dropped together with all others of their list, such as `*, *:before, *:after { box-sizing: border-box }`. `:has(> x)`, `:lang()`, `:dir()`, `&`, lists with unknown parts in `:is()` and namespaces were wrong, and selectors such as `p]` were valid. All 558 selectors compared give the answers of Chrome 159, in queries and in style sheets.
 - **Style sheets with mistakes** lose only what is wrong, as in Chrome. One `*zoom: 1`, a stray `;` or a surplus `}` took all following rules with it.
 - **Borders and long lengths**: a `border` with a part that is none, such as `1px solid 3`, is left out instead of taking away the one before it. `1e999px` is a very long length and no mistake.

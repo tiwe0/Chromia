@@ -49,6 +49,13 @@ pub enum Combinator {
     SubsequentSibling,
 }
 
+impl Combinator {
+    /// Whether it leads from an element into it, and not to one behind it.
+    pub(crate) fn goes_down(self) -> bool {
+        matches!(self, Self::Descendant | Self::Child)
+    }
+}
+
 /// A single simple selector (part of a compound selector).
 #[derive(Debug, Clone, PartialEq)]
 pub enum SimpleSelector {

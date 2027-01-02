@@ -29,6 +29,7 @@ use crate::layout::bloom::{
     AncestorFilterTable, AncestorKey, AncestorMask, collect_referenced_attrs,
     extract_required_ancestor_keys,
 };
+use crate::layout::dependencies::Dependencies;
 use crate::layout::fast_hash::{FastMap, FastSet};
 use crate::layout::invalidation::{InvalidationBuilder, StyleInvalidationFlags};
 use crate::layout::rules::{CompiledDeclAction, LayoutProp, LayoutRule, compile_declaration};
@@ -119,6 +120,7 @@ pub struct CompiledLayoutRuleIndex {
     has_parent_buckets: bool,
     ancestor_filter: AncestorFilterTable,
     invalidation_flags: StyleInvalidationFlags,
+    dependencies: Arc<Dependencies>,
     root_only: Vec<u32>,
     universal: Vec<u32>,
     referenced_attrs: FastSet<Box<str>>,
@@ -307,6 +309,7 @@ impl CompiledLayoutRuleIndex {
         let mut staging = StagingBuckets::default();
         let mut pending_anc_keys: Vec<(u32, u8, Vec<AncestorKey>)> = Vec::new();
         let mut inv_builder = InvalidationBuilder::default();
+        let mut dependencies = Dependencies::default();
 
         for (selectors, decls, layer_rank, source_order) in rules {
             if !decls.iter().any(|decl| matters(decl.prop)) {
@@ -318,6 +321,7 @@ impl CompiledLayoutRuleIndex {
                 }
                 collect_referenced_attrs(selector, &mut index.referenced_attrs);
                 inv_builder.add_selector(selector);
+                dependencies.add(selector);
                 let s = compute_specificity(selector);
                 let classification = classify_selector(selector);
                 let trivial_bucket_match =
@@ -372,13 +376,13 @@ impl CompiledLayoutRuleIndex {
             }
         }
 
-        inv_builder.register_has_keys(&mut index.ancestor_filter);
         index
             .ancestor_filter
             .finalize_entries(pending_anc_keys, |entry_idx, mask| {
                 index.entries[entry_idx as usize].required_ancestor_mask = mask;
             });
         index.invalidation_flags = inv_builder.finish(&mut index.ancestor_filter);
+        index.dependencies = Arc::new(dependencies);
 
         index.has_parent_buckets = staging.has_parent_buckets;
         index.by_id = flatten_bucket_map(staging.by_id, &mut index.bucket_entries);
@@ -411,6 +415,10 @@ impl CompiledLayoutRuleIndex {
     #[cfg(test)]
     pub(crate) fn universal_len(&self) -> usize {
         self.universal.len()
+    }
+
+    pub(crate) fn dependencies(&self) -> &Arc<Dependencies> {
+        &self.dependencies
     }
 
     /// Precomputed Blink-style stylesheet invalidation flags for incremental layout.

@@ -10,6 +10,10 @@ Chromia 的布局引擎位于 `chromia` crate 内部的 `crates/chromia/src/layo
 crates/chromia/src/layout/
 ├── mod.rs           # 公共导出：LayoutEngine, LayoutUnit, DOMRect, LayoutRule, Viewport
 ├── engine.rs        # LayoutEngine：DOM + CSS 规则 → BudgetedLayoutTree、脏标记与代次追踪
+├── engine_incremental.rs # 改动之后的布局：只算受影响元素的样式与盒子
+├── changes.rs       # 下一次布局需要重算样式的元素
+├── concerned.rs     # 一处改动可能影响到其样式的元素
+├── dependencies.rs  # 文档的规则除元素自身之外还取决于什么
 ├── budget_tree.rs   # BudgetedLayoutTree：64 项关联测量缓存 + 步数/耗时/深度硬性保护
 ├── rules.rs         # LayoutRule, LayoutRuleIndex, 非渲染标签过滤
 ├── resolve.rs       # ResolveContext：em/rem/vh/vw/% 与 CSS Values 4 calc() 求值
@@ -60,6 +64,17 @@ Chromia 未直接使用 `taffy::TaffyTree`，而是在自定义扁平 Arena 结�
       pub device_pixel_ratio: f32, // 默认 1.0（与 StealthProfile 同步）
   }
   ```
+
+## 改动之后的布局
+
+页面改了一个元素再读尺寸，不应为所有盒子付出代价。一处改动可能影响哪些元素，在改动发生时就查清，下一次布局只处理这些元素。
+
+- **`dependencies.rs`** 对每个文档的布局规则只读一遍，记下元素的样式除自身之外还取决于什么：`:has()`、`:not()` 与 `:is()` 里的 id/class/属性、`[class*="wide"]` 这类对值的部分匹配、`:empty`、`:defined`、在兄弟中的位置。每条规则登记在必须先变化才会起作用的那个 id、class 或属性之下。
+- **`concerned.rs`** 查出一处改动（插入或移除元素、属性、文本）可能触及哪些规则，再走到这些规则所作用的元素。例如规则 `.open:has(+ .menu) .item` 遇到新插入的 `.menu`：先看它前面的元素，若是 `.open`，再到其中的 `.item`。
+- **`changes.rs`** 保存需要重算样式的元素集合。如果重算的代价与整页相当，即超过四分之一的盒子（至少 256 个），或查找耗时过长，则整页重排。
+- **`engine_incremental.rs`** 重算集合内元素的样式，把新盒子接入布局树，清掉从这些盒子到根的尺寸缓存，再由 `taffy` 测量其余部分。
+
+`tests/has_layout.rs` 在随机的树与规则上做随机改动，并把每个盒子与从零开始的布局比较。`CHROMIA_TEST_SEEDS=3000` 共做 18 万次改动。
 
 ## JS 几何 API 映射
 

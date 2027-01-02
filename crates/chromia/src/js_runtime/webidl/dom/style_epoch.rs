@@ -4,7 +4,7 @@
 //! Keeps [`crate::js_runtime::state::DomState::style_epoch`] untouched during
 //! ordinary non-stylesheet DOM mutations (so `ensure_doc_rules` stays O(1) with
 //! zero DOM walk) and routes localized non-`<style>` mutations to
-//! `LayoutEngine::mark_children_dirty` / `mark_node_style_dirty` so persistent
+//! `LayoutEngine::children_changed` / `text_changed` so persistent
 //! Taffy subtrees are reused incrementally. Any mutation touching `<style>` or
 //! a `ShadowRoot` escalates cleanly to full `LayoutEngine::mark_dirty`.
 
@@ -12,6 +12,7 @@ use super::arena_ops::{subtree_contains_tag, with_dom_state_mut};
 use crate::dom::node::NodeData;
 use crate::dom::{Dom, NodeId};
 use crate::js_runtime::state::DomState;
+use crate::layout::Gap;
 use deno_core::v8;
 
 /// Maximum ancestor walk depth for [`node_or_ancestor_is_style`].
@@ -127,27 +128,33 @@ impl Place {
     }
 }
 
-/// Style and layout after a change of the children of `parent`. `has_style` tells
-/// whether there is a `<style>` in the trees that came or left. Trees that scripts
-/// build outside of a document concern neither of them.
-pub(super) fn children_changed(state: &mut DomState, parent: u32, has_style: bool) {
-    let parent_id = NodeId::from_raw(parent);
-    let Some(place) = Place::of(state, parent_id) else {
+/// Style and layout after the trees `gone` left the place `gap` and `came` took
+/// theirs. `has_style` tells whether there is a `<style>` in them. Trees that
+/// scripts build outside of a document concern neither of them.
+pub(super) fn children_changed(
+    state: &mut DomState,
+    gap: Gap,
+    gone: &[u32],
+    came: &[u32],
+    has_style: bool,
+) {
+    let Some(place) = Place::of(state, gap.parent) else {
         return;
     };
     if has_style || place.in_style {
         state.bump_style_epoch();
         state.layout_engine.mark_dirty();
-    } else if is_shadow_root(&state.dom, parent) {
+    } else if is_shadow_root(&state.dom, gap.parent.to_raw()) {
         state.layout_engine.mark_dirty();
     } else {
-        state.layout_engine.mark_children_dirty(parent_id);
+        let [gone, came] = [gone, came].map(|ids| ids.iter().map(|&id| NodeId::from_raw(id)));
+        (state.layout_engine).children_changed(&state.dom, gap, gone, came);
     }
 }
 
-/// Granular style/character-data dirty hook for a single `node_id` (e.g.
-/// in-place `Text` mutation): bumps `style_epoch` + full `mark_dirty()` when
-/// inside `<style>`, otherwise calls `LayoutEngine::mark_node_style_dirty`.
+/// Granular character-data dirty hook for a single `node_id` (in-place `Text`
+/// mutation): bumps `style_epoch` + full `mark_dirty()` when inside `<style>`,
+/// otherwise calls `LayoutEngine::text_changed`.
 pub(crate) fn mark_node_style_and_maybe_style_epoch_dirty(scope: &v8::PinScope, node_id: u32) {
     let _ = with_dom_state_mut(scope, |ds| {
         let nid = NodeId::from_raw(node_id);
@@ -158,7 +165,7 @@ pub(crate) fn mark_node_style_and_maybe_style_epoch_dirty(scope: &v8::PinScope, 
             ds.bump_style_epoch();
             ds.layout_engine.mark_dirty();
         } else {
-            ds.layout_engine.mark_node_style_dirty(nid);
+            ds.layout_engine.text_changed(&ds.dom, nid);
         }
     });
 }

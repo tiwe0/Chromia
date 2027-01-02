@@ -255,6 +255,11 @@ impl BudgetedLayoutTree {
         }
     }
 
+    /// How many boxes there are.
+    pub(crate) fn len(&self) -> usize {
+        self.nodes.len() - self.free_slots.len()
+    }
+
     fn alloc_slot(&mut self, style: Style, children: Vec<NodeId>) -> NodeId {
         if let Some(slot) = self.free_slots.pop() {
             let node = &mut self.nodes[slot];

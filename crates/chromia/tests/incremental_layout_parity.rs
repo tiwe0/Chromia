@@ -1,6 +1,9 @@
 //! Differential parity & 20,000-node mega-DOM benchmarks for Wave 3
 //! persistent `BudgetedLayoutTree` + dirty-subtree incremental restyle.
 
+#[path = "common/layout_changes.rs"]
+mod layout_changes;
+
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -9,6 +12,7 @@ use chromia::dom::Dom;
 use chromia::dom::node::{Attribute, NodeData, NodeId, QualName};
 use chromia::js_runtime::state::CachedRule;
 use chromia::layout::{CompiledLayoutRuleIndex, LayoutEngine, Viewport};
+use layout_changes::{change_attr, exchange, set_attr};
 
 /// Deterministic xorshift64 PRNG (zero extra crate dependencies).
 struct Rng(u64);
@@ -36,30 +40,6 @@ fn make_rule(sel: &str, decls: &[(&str, &str)]) -> CachedRule {
             .iter()
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect::<HashMap<_, _>>(),
-    }
-}
-
-fn set_attr(dom: &mut Dom, id: NodeId, name: &str, val: &str) {
-    if let Some(el) = dom.get_mut(id).and_then(|n| n.as_element_mut()) {
-        if let Some(a) = el
-            .attrs
-            .iter_mut()
-            .find(|a| a.name.local.eq_ignore_ascii_case(name))
-        {
-            a.value = val.to_string();
-        } else {
-            el.attrs.push(Attribute {
-                name: QualName::new(name),
-                value: val.to_string(),
-            });
-        }
-    }
-}
-
-fn remove_attr(dom: &mut Dom, id: NodeId, name: &str) {
-    if let Some(el) = dom.get_mut(id).and_then(|n| n.as_element_mut()) {
-        el.attrs
-            .retain(|a| !a.name.local.eq_ignore_ascii_case(name));
     }
 }
 
@@ -225,8 +205,7 @@ fn deterministic_260_mutation_differential_fuzz_matches_fresh_rebuild_100_percen
                 3 => format!("height: {h}px; overflow: hidden;"),
                 _ => format!("width: {w}px; height: {h}px; overflow: visible;"),
             };
-            set_attr(&mut dom, nid, "style", &style);
-            inc.mark_node_style_dirty(nid);
+            change_attr(&mut dom, &mut inc, nid, "style", Some(&style));
         } else if op < 42 {
             // Text content edit on a Text node.
             let tid = texts[rng.range(texts.len())];
@@ -240,7 +219,7 @@ fn deterministic_260_mutation_differential_fuzz_matches_fresh_rebuild_100_percen
                     _ => format!("step-{step}"),
                 };
             }
-            inc.mark_node_style_dirty(tid);
+            inc.text_changed(&dom, tid);
         } else if op < 58 {
             // Append a new child leaf or card under a container.
             let parent = containers[rng.range(containers.len())];
@@ -253,14 +232,13 @@ fn deterministic_260_mutation_differential_fuzz_matches_fresh_rebuild_100_percen
                 "style",
                 &format!("height: {}px;", 20 + rng.range(30)),
             );
-            dom.append_child(parent, child);
+            exchange(&mut dom, &mut inc, parent, (None, Some(child)), None);
             all_nodes.push(child);
             if is_card {
                 containers.push(child);
             } else {
                 leaves.push(child);
             }
-            inc.mark_children_dirty(parent);
         } else if op < 68 {
             // insertBefore at start or middle of a container.
             let parent = containers[rng.range(containers.len())];
@@ -268,10 +246,10 @@ fn deterministic_260_mutation_differential_fuzz_matches_fresh_rebuild_100_percen
             if !kids.is_empty() {
                 let reference = kids[rng.range(kids.len())];
                 let child = mk_el(&mut dom, "div", "item box");
-                dom.insert_before(parent, child, reference);
+                let came = (None, Some(child));
+                exchange(&mut dom, &mut inc, parent, came, Some(reference));
                 leaves.push(child);
                 all_nodes.push(child);
-                inc.mark_children_dirty(parent);
             }
         } else if op < 76 {
             // removeChild from a container with >= 2 children.
@@ -280,8 +258,9 @@ fn deterministic_260_mutation_differential_fuzz_matches_fresh_rebuild_100_percen
             if kids.len() >= 2 {
                 let victim = kids[rng.range(kids.len())];
                 if victim != feed {
+                    let next = dom.get(victim).unwrap().next_sibling;
+                    exchange(&mut dom, &mut inc, parent, (Some(victim), None), next);
                     dom.remove(victim);
-                    inc.mark_children_dirty(parent);
                 }
             }
         } else if op < 82 {
@@ -291,24 +270,25 @@ fn deterministic_260_mutation_differential_fuzz_matches_fresh_rebuild_100_percen
             if !kids.is_empty() {
                 let old = kids[rng.range(kids.len())];
                 let replacement = mk_el(&mut dom, "div", "item box");
-                dom.insert_before(parent, replacement, old);
+                let next = dom.get(old).unwrap().next_sibling;
+                let both = (Some(old), Some(replacement));
+                exchange(&mut dom, &mut inc, parent, both, next);
                 dom.remove(old);
                 leaves.push(replacement);
                 all_nodes.push(replacement);
-                inc.mark_children_dirty(parent);
             }
         } else if op < 90 {
             // Class / id / display:none / overflow toggles on a leaf.
             let nid = leaves[rng.range(leaves.len())];
-            match rng.range(6) {
-                0 => set_attr(&mut dom, nid, "class", "item box hidden"),
-                1 => set_attr(&mut dom, nid, "class", "item box"),
-                2 => set_attr(&mut dom, nid, "class", "item box flag"),
-                3 => set_attr(&mut dom, nid, "class", "item box clip"),
-                4 => set_attr(&mut dom, nid, "id", "special"),
-                _ => remove_attr(&mut dom, nid, "id"),
-            }
-            inc.mark_node_style_dirty(nid);
+            let (name, value) = match rng.range(6) {
+                0 => ("class", Some("item box hidden")),
+                1 => ("class", Some("item box")),
+                2 => ("class", Some("item box flag")),
+                3 => ("class", Some("item box clip")),
+                4 => ("id", Some("special")),
+                _ => ("id", None),
+            };
+            change_attr(&mut dom, &mut inc, nid, name, value);
         } else if op < 96 {
             // Position static/relative/absolute/fixed toggle (tests escalation soundness!).
             let nid = leaves[rng.range(leaves.len())];
@@ -318,27 +298,22 @@ fn deterministic_260_mutation_differential_fuzz_matches_fresh_rebuild_100_percen
                 2 => "item box abs",
                 _ => "item box fix",
             };
-            set_attr(&mut dom, nid, "class", cls);
-            inc.mark_node_style_dirty(nid);
+            change_attr(&mut dom, &mut inc, nid, "class", Some(cls));
         } else {
             // Ancestor dir=rtl / .x-commerce / [data-truncated] + :has([data-popup-open]) toggle.
             let target = containers[rng.range(containers.len())];
-            match rng.range(4) {
-                0 => set_attr(&mut dom, target, "dir", "rtl"),
-                1 => set_attr(&mut dom, target, "dir", "ltr"),
-                2 => {
-                    set_attr(&mut dom, target, "class", "card x-commerce");
-                }
+            let (name, value) = match rng.range(4) {
+                0 => ("dir", "rtl"),
+                1 => ("dir", "ltr"),
+                2 => ("class", "card x-commerce"),
                 _ => {
-                    set_attr(&mut dom, target, "data-truncated", "1");
-                    let kids = dom.children(target);
-                    if let Some(&k0) = kids.first() {
-                        set_attr(&mut dom, k0, "data-popup-open", "1");
-                        inc.mark_node_style_dirty(k0);
+                    if let Some(&k0) = dom.children(target).first() {
+                        change_attr(&mut dom, &mut inc, k0, "data-popup-open", Some("1"));
                     }
+                    ("data-truncated", "1")
                 }
-            }
-            inc.mark_node_style_dirty(target);
+            };
+            change_attr(&mut dom, &mut inc, target, name, Some(value));
         }
 
         inc.compute_for_root_with_index(&dom, NodeId::DOCUMENT, &index, 1);
@@ -458,13 +433,8 @@ fn mega_dom_20000_nodes_incremental_append_remove_and_style_parity_and_speedup()
     assert_eq!(engine.full_rebuild_count(), 1);
 
     // 2. Edit inline style on card[0]'s first cell incrementally.
-    set_attr(
-        &mut dom,
-        sample_cells[0],
-        "style",
-        "height: 66px; width: 120px;",
-    );
-    engine.mark_node_style_dirty(sample_cells[0]);
+    let style = Some("height: 66px; width: 120px;");
+    change_attr(&mut dom, &mut engine, sample_cells[0], "style", style);
     let t_inc_style = Instant::now();
     engine.compute_for_root_with_index(&dom, NodeId::DOCUMENT, &index, 1);
     let inc_style_dur = t_inc_style.elapsed();
@@ -646,8 +616,7 @@ fn p1_regression_hidden_child_sibling_ancestor_pseudo_has_and_empty_invalidation
         // Unrelated mutation + first-child append into initially-empty `.unrelated` stay incremental
         // AND inherit both `.unrelated .desc` (`self_mask`) and `.unrelated > *` (`child_parent_cands`).
         let desc = mk_el(&mut dom, "div", "desc");
-        dom.append_child(unrelated, desc);
-        inc.mark_children_dirty(unrelated);
+        exchange(&mut dom, &mut inc, unrelated, (None, Some(desc)), None);
         check_parity(
             40,
             &dom,
@@ -665,8 +634,7 @@ fn p1_regression_hidden_child_sibling_ancestor_pseudo_has_and_empty_invalidation
         );
 
         let badge = mk_el(&mut dom, "span", "badge");
-        dom.append_child(slot, badge);
-        inc.mark_children_dirty(slot);
+        exchange(&mut dom, &mut inc, slot, (None, Some(badge)), None);
         check_parity(
             41,
             &dom,
@@ -677,8 +645,7 @@ fn p1_regression_hidden_child_sibling_ancestor_pseudo_has_and_empty_invalidation
         assert_eq!(inc.computed_offset_width(title), 300.0);
 
         let c_el = mk_el(&mut dom, "span", "c");
-        dom.append_child(a, c_el);
-        inc.mark_children_dirty(a);
+        exchange(&mut dom, &mut inc, a, (None, Some(c_el)), None);
         check_parity(
             42,
             &dom,
@@ -687,6 +654,7 @@ fn p1_regression_hidden_child_sibling_ancestor_pseudo_has_and_empty_invalidation
             &mut inc,
         );
         assert_eq!(inc.computed_offset_width(b), 260.0);
+        assert_eq!(inc.full_rebuild_count(), 1);
     }
 
     // P1 #5: Hidden `.modal` revealed by `.modal:has(.ready)` via inner class edit OR child append.
@@ -711,8 +679,7 @@ fn p1_regression_hidden_child_sibling_ancestor_pseudo_has_and_empty_invalidation
         assert!(!inc.has_layout_node(modal));
         if via_append {
             let ready = mk_el(&mut dom, "span", "ready");
-            dom.append_child(modal, ready);
-            inc.mark_children_dirty(modal);
+            exchange(&mut dom, &mut inc, modal, (None, Some(ready)), None);
             check_parity(
                 51,
                 &dom,
@@ -721,8 +688,7 @@ fn p1_regression_hidden_child_sibling_ancestor_pseudo_has_and_empty_invalidation
                 &mut inc,
             );
         } else {
-            set_attr(&mut dom, inner, "class", "inner ready");
-            inc.mark_node_style_dirty(inner);
+            change_attr(&mut dom, &mut inc, inner, "class", Some("inner ready"));
             check_parity(
                 50,
                 &dom,

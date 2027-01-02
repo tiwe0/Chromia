@@ -10,6 +10,10 @@ Chromia's layout engine lives inside the `chromia` crate at `crates/chromia/src/
 crates/chromia/src/layout/
 ├── mod.rs           # Public exports: LayoutEngine, LayoutUnit, DOMRect, LayoutRule, Viewport
 ├── engine.rs        # LayoutEngine: DOM + CSS rules → BudgetedLayoutTree, dirty/generation tracking
+├── engine_incremental.rs # The layout after a change: styles and boxes of the elements concerned
+├── changes.rs       # Which elements must be styled again at the next layout
+├── concerned.rs     # The elements whose style a change may concern
+├── dependencies.rs  # What the rules of a document depend on besides the element itself
 ├── budget_tree.rs   # BudgetedLayoutTree: 64-entry associative measurement cache + step/time/depth guards
 ├── rules.rs         # LayoutRule, LayoutRuleIndex, non-rendered tag filtering
 ├── resolve.rs       # ResolveContext: em/rem/vh/vw/% and CSS Values 4 calc() resolution
@@ -60,6 +64,17 @@ Chromia implements `taffy`'s low-level tree traits (`LayoutPartialTree`, `Layout
       pub device_pixel_ratio: f32, // Default: 1.0 (synced to StealthProfile)
   }
   ```
+
+## Layout after a change
+
+A page that changes one element and then asks for a box should not pay for all boxes. What a change may affect is found out when it happens, and the next layout visits these elements only.
+
+- **`dependencies.rs`** reads the layout rules of a document once and notes what the style of an element may depend on besides itself: `:has()`, keys inside `:not()` and `:is()`, parts of values such as `[class*="wide"]`, `:empty`, `:defined`, the place among the siblings. Each rule is filed under the id, the class or the attribute that must change before it counts.
+- **`concerned.rs`** looks up which of these rules a change can count for (an element inserted or taken out, an attribute, a text) and walks to the elements that they style: for `.open:has(+ .menu) .item` and a new `.menu` to the element before it and, if that is `.open`, to the `.item`s in it.
+- **`changes.rs`** keeps the set of elements to be styled again. Everything is laid out anew if that would be as much work: more than a quarter of the boxes (at least 256), or a search that takes too long.
+- **`engine_incremental.rs`** styles the elements of the set, puts new boxes into the tree, drops the cached sizes from there to the root, and lets `taffy` measure what is left.
+
+`tests/has_layout.rs` makes random changes to random trees with random rules and compares every box with a layout from nothing. `CHROMIA_TEST_SEEDS=3000` makes 180,000 of them.
 
 ## JS Geometry API Mapping
 

@@ -2,6 +2,8 @@ use crate::css_selectors::completely;
 use crate::dom::Dom;
 use crate::dom::node::{NodeData, NodeId};
 use crate::layout::budget_tree::BudgetedLayoutTree;
+use crate::layout::changes::Changes;
+use crate::layout::dependencies::Dependencies;
 use crate::layout::engine_subtree::CachedNodeMeta;
 use crate::layout::fast_hash::DenseBitSet;
 use crate::layout::query::{
@@ -11,6 +13,7 @@ use crate::layout::resolve::ResolveContext;
 use crate::layout::rule_index::CompiledLayoutRuleIndex;
 use crate::layout::rules::LayoutRule;
 use crate::layout::viewport::Viewport;
+use std::sync::Arc;
 use taffy::prelude::*;
 
 /// The layout engine. Converts a DOM + styles into positioned elements.
@@ -33,15 +36,17 @@ pub struct LayoutEngine {
     /// Reusable LIFO scratch buffer for pre-collected parent child-rule indices.
     pub(crate) parent_cand_buf: Vec<u32>,
     viewport: Viewport,
-    dirty: bool,
-    dirty_full: bool,
-    pub(crate) dirty_style: Vec<NodeId>,
-    pub(crate) dirty_children: Vec<NodeId>,
+    pub(crate) dirty: bool,
+    /// Whether the next layout has to begin anew, and not with [`Changes`].
+    pub(crate) dirty_full: bool,
+    pub(crate) changes: Changes,
+    /// Those of the rules of the last layout.
+    pub(crate) dependencies: Arc<Dependencies>,
     last_rules_len: usize,
     last_rules_version: u64,
     last_root_doc: NodeId,
     last_quirks_mode: bool,
-    generation: u64,
+    pub(crate) generation: u64,
     root_taffy: Option<taffy::NodeId>,
     incremental_passes: u64,
     full_rebuilds: u64,
@@ -61,8 +66,8 @@ impl LayoutEngine {
             viewport,
             dirty: true,
             dirty_full: true,
-            dirty_style: Vec::new(),
-            dirty_children: Vec::new(),
+            changes: Changes::default(),
+            dependencies: Arc::default(),
             last_rules_len: 0,
             last_rules_version: 0,
             last_root_doc: NodeId::DOCUMENT,
@@ -90,33 +95,6 @@ impl LayoutEngine {
             self.dirty = true;
             self.dirty_full = true;
             self.generation = self.generation.wrapping_add(1);
-        }
-    }
-
-    /// Mark layout as dirty (forces a full rebuild on the next layout pass).
-    pub fn mark_dirty(&mut self) {
-        self.dirty = true;
-        self.dirty_full = true;
-        self.generation = self.generation.wrapping_add(1);
-    }
-
-    /// Queue a localized style, class, attribute, or text-content mutation on
-    /// `node_id` for incremental restyle without forcing a full-tree rebuild.
-    pub fn mark_node_style_dirty(&mut self, node_id: NodeId) {
-        self.dirty = true;
-        self.generation = self.generation.wrapping_add(1);
-        if !self.dirty_full {
-            self.dirty_style.push(node_id);
-        }
-    }
-
-    /// Queue a localized child-list structural mutation on `parent_id` for
-    /// incremental dirty-subtree update without forcing a full-tree rebuild.
-    pub fn mark_children_dirty(&mut self, parent_id: NodeId) {
-        self.dirty = true;
-        self.generation = self.generation.wrapping_add(1);
-        if !self.dirty_full && self.dirty_children.last() != Some(&parent_id) {
-            self.dirty_children.push(parent_id);
         }
     }
 
@@ -246,11 +224,7 @@ impl LayoutEngine {
             && self.last_quirks_mode == quirks_mode
             && !self.tree.last_budget_exceeded()
             && self.root_taffy.is_some()
-            && self
-                .dirty_style
-                .len()
-                .saturating_add(self.dirty_children.len())
-                <= 256
+            && self.changes.are_few(self.tree.len())
         {
             let _hp_inc = crate::perf_profile::scope(crate::perf_profile::OpKind::LayoutIncr);
             if self.apply_incremental_updates(dom, root_doc, &ctx, rule_index, quirks_mode) {
@@ -259,8 +233,7 @@ impl LayoutEngine {
                 }
                 self.dirty = false;
                 self.dirty_full = false;
-                self.dirty_style.clear();
-                self.dirty_children.clear();
+                self.changes.forget(self.tree.len());
                 self.incremental_passes = self.incremental_passes.saturating_add(1);
                 return;
             }
@@ -287,8 +260,8 @@ impl LayoutEngine {
 
         self.dirty = false;
         self.dirty_full = false;
-        self.dirty_style.clear();
-        self.dirty_children.clear();
+        self.changes.forget(self.tree.len());
+        self.dependencies = Arc::clone(rule_index.dependencies());
         self.last_rules_len = usize::MAX;
         self.last_rules_version = rules_version;
         self.last_root_doc = root_doc;

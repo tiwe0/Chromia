@@ -328,7 +328,8 @@ pub(super) fn write_inline_decls(scope: &mut v8::PinScope, node_id: i32, decls: 
         && let Some(place) = Place::of(ds, NodeId::from_raw(id))
         && (layout_changed || ds.attr_affects_layout(place.document, "style"))
     {
-        ds.layout_engine.mark_node_style_dirty(NodeId::from_raw(id));
+        let (id, values) = (NodeId::from_raw(id), [old.as_deref(), Some(&new)]);
+        (ds.layout_engine).attribute_changed(&ds.dom, id, "style", values, true);
     }
     if let Some(el) = wrap_node(scope, id) {
         report_attribute_change(scope, el, id, &style, old.as_deref(), Some(&new));

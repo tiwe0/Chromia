@@ -30,7 +30,7 @@ fn set_upgrade(scope: &v8::PinScope, id: u32, upgrade: Upgrade) {
         if let Some(element) = state.dom.get_mut(id).and_then(|n| n.as_element_mut()) {
             element.upgrade = upgrade;
             if upgrade == Upgrade::Done {
-                state.layout_engine.mark_node_style_dirty(id); // `:defined`
+                state.layout_engine.element_defined(&state.dom, id);
             }
         }
     });

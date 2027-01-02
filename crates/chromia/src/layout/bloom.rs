@@ -125,6 +125,31 @@ pub(crate) enum AncestorKey {
 }
 
 impl AncestorKey {
+    /// The same for any value of an attribute.
+    pub(crate) fn without_value(&self) -> Self {
+        match self {
+            Self::AttrExact(name, _) => Self::Attr(name.clone()),
+            other => other.clone(),
+        }
+    }
+
+    /// Whether `element` has it.
+    pub(crate) fn is_on(&self, element: &ElementData) -> bool {
+        let has = |name: &str, fits: &dyn Fn(&str) -> bool| {
+            (element.attrs.iter())
+                .any(|own| own.name.local.eq_ignore_ascii_case(name) && fits(&own.value))
+        };
+        match self {
+            Self::Id(id) => has("id", &|own| own == id),
+            Self::Class(class) => has("class", &|own| {
+                split_ascii_whitespace(own).any(|own| own == class)
+            }),
+            Self::AttrExact(name, value) => has(name, &|own| own.eq_ignore_ascii_case(value)),
+            Self::Attr(name) => has(name, &|_| true),
+            Self::Tag(tag) => element.name.local.eq_ignore_ascii_case(tag),
+        }
+    }
+
     /// Selectivity rank (lower = assigned an exact bit slot first).
     #[inline]
     pub(crate) fn selectivity_rank(&self) -> u8 {
@@ -185,7 +210,7 @@ fn overflow_bloom_bits(key: &AncestorKey) -> (u8, u8) {
 /// Shared 5-kind ancestor key lookup map parameterized by slot payload (`u8`
 /// for exact 256-bit slots, `(u8, u8)` for secondary overflow Bloom bits).
 #[derive(Debug, Default)]
-struct KeySlotMap<V> {
+pub(super) struct KeySlotMap<V> {
     by_id: FastMap<Box<str>, V>,
     by_class: FastMap<Box<str>, V>,
     by_attr: FastMap<Box<str>, V>,
@@ -196,7 +221,7 @@ struct KeySlotMap<V> {
 }
 
 impl<V: Copy> KeySlotMap<V> {
-    fn insert(&mut self, key: &AncestorKey, val: V) {
+    pub(super) fn insert(&mut self, key: &AncestorKey, val: V) {
         match key {
             AncestorKey::Id(id) => {
                 self.by_id.insert(id.as_str().into(), val);
@@ -219,7 +244,7 @@ impl<V: Copy> KeySlotMap<V> {
         }
     }
 
-    fn lookup(&self, key: &AncestorKey) -> Option<V> {
+    pub(super) fn lookup(&self, key: &AncestorKey) -> Option<V> {
         match key {
             AncestorKey::Id(id) => self.by_id.get(id.as_str()).copied(),
             AncestorKey::Class(cls) => self.by_class.get(cls.as_str()).copied(),
@@ -237,7 +262,7 @@ impl<V: Copy> KeySlotMap<V> {
     }
 
     #[inline]
-    fn apply_element(&self, elem: &ElementData, mut on_hit: impl FnMut(V)) {
+    pub(super) fn apply_element(&self, elem: &ElementData, mut on_hit: impl FnMut(V)) {
         if !self.by_tag.is_empty()
             && let Some(val) = lookup_ci_val(&self.by_tag, elem.name.local.as_str())
         {
@@ -558,7 +583,8 @@ fn extract_keys_inner(
     keys
 }
 
-fn simple_ancestor_key(simple: &SimpleSelector) -> Option<AncestorKey> {
+/// What an element has if `simple` describes it.
+pub(super) fn simple_ancestor_key(simple: &SimpleSelector) -> Option<AncestorKey> {
     match simple {
         SimpleSelector::Type(tag) => Some(AncestorKey::Tag(tag.to_ascii_lowercase())),
         SimpleSelector::Id(id) if !id.is_empty() => Some(AncestorKey::Id(id.clone())),
