@@ -9,10 +9,12 @@
 //! A script that runs may put others into the page or write a new document. No
 //! borrow of [`SpaLoaderState`] is held meanwhile.
 
-use deno_core::{JsRuntime, V8TaskSpawner, v8};
+use deno_core::v8;
 
 use super::async_loaders::{fire_script_event, use_stylesheet};
-use super::{SpaLoaderState, Writes, current_generation, eval_classic_script, modules, set_writes};
+use super::{
+    SpaLoaderState, Writes, current_generation, eval_classic_script, modules, set_writes, tasks_of,
+};
 use super::{written_document as document, written_document::Wait};
 use crate::js_runtime::webidl::builder::v8_str;
 use crate::js_runtime::webidl::store::WebIdlStore;
@@ -197,11 +199,7 @@ fn arrived(scope: &mut v8::PinScope, place: Place, outcome: Result<String, ()>) 
 }
 
 fn schedule(scope: &mut v8::PinScope, line: Line, generation: u64) {
-    let tasks = {
-        let op_state = JsRuntime::op_state_from(scope);
-        let op_state = op_state.borrow();
-        op_state.borrow::<V8TaskSpawner>().clone()
-    };
+    let tasks = tasks_of(scope);
     tasks.spawn(move |scope| {
         // No script runs now, also if the last one was ended in the middle.
         set_writes(scope, Writes::IntoPage);

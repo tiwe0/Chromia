@@ -14,13 +14,15 @@ use super::arena_ops::{is_in_active_document, with_dom, with_dom_mut};
 use super::html_elements;
 use super::wrapper::{try_node_id, wrap_node};
 use crate::dom::{Dom, NodeId, ScriptKind};
+use crate::js_runtime::extensions::fetch_ext;
 use crate::js_runtime::webidl::builder::{
     delete_private, get_private, set_private, v8_str, was_ended,
 };
 use crate::js_runtime::webidl::navigation::{current_href, resolve_url};
 use crate::js_runtime::webidl::store::WebIdlStore;
 use crate::js_runtime::{internal_state, script_cache};
-use deno_core::v8;
+use crate::net::csp::InlineScript;
+use deno_core::{JsRuntime, V8TaskSpawner, v8};
 use ordered_queue::{Line, Step};
 use std::collections::{HashSet, VecDeque};
 
@@ -66,6 +68,12 @@ pub(super) fn current_generation(scope: &v8::PinScope) -> u64 {
 
 pub(super) fn is_current_generation(scope: &v8::PinScope, captured_gen: f64) -> bool {
     (current_generation(scope) as f64) == captured_gen
+}
+
+fn tasks_of(scope: &v8::PinScope) -> V8TaskSpawner {
+    let op_state = JsRuntime::op_state_from(scope);
+    let op_state = op_state.borrow();
+    op_state.borrow::<V8TaskSpawner>().clone()
 }
 
 /// Read the active classic `<script>` element wrapper for `document.currentScript`.
@@ -332,7 +340,16 @@ fn run_script(
         }
     };
     if script.is_module {
-        modules::load(scope, element, address, script.code, line);
+        let inline = InlineScript {
+            code: &script.code,
+            nonce: &script.nonce,
+            is_of_markup: turn != Turn::Loaded,
+        };
+        if address.is_some() || fetch_ext::is_inline_script_allowed(inline) {
+            modules::load(scope, element, address, script.code, line);
+        } else {
+            tasks_of(scope).spawn(async_loaders::tell_of_violations);
+        }
         return;
     }
     let Some(address) = address else {
@@ -438,7 +455,7 @@ pub(crate) fn reset_for_reuse(scope: &mut v8::PinScope) {
         st.loading = None;
         st.silent_scripts = 0;
     }
-    crate::js_runtime::extensions::fetch_ext::reset_sync_fetch_count();
+    fetch_ext::reset_sync_fetch_count();
     let global = scope.get_current_context().global(scope);
     delete_private(scope, global, PRIV_CURRENT_SCRIPT);
     internal_state::set_pending_scripts(scope, 0);

@@ -27,6 +27,8 @@ use std::rc::Rc;
 use std::time::Duration;
 use url::Url;
 
+use crate::net::csp::{Directive, InlineScript};
+
 pub(super) fn tab_id_from_op_state(state: &OpState) -> Option<String> {
     state
         .try_borrow::<crate::tab_context::TabContextBinding>()
@@ -174,6 +176,25 @@ pub fn check_csp(
         });
         Err(dir_name)
     }
+}
+
+/// Whether the policy of the page lets `script` run. The page hears of it if not.
+pub(crate) fn is_inline_script_allowed(script: InlineScript) -> bool {
+    let is_allowed = ACTIVE_CSP.with(|active| {
+        let active = active.borrow();
+        let mut active = active.iter().filter(|active| active.enforce);
+        active.all(|active| active.policy.allows_inline(script))
+    });
+    if !is_allowed {
+        let directive = Directive::ScriptSrcElem.as_str();
+        push_csp_violation(CspViolation {
+            blocked_uri: "inline".to_string(),
+            effective_directive: directive.to_string(),
+            violated_directive: directive.to_string(),
+            disposition: "enforce".to_string(),
+        });
+    }
+    is_allowed
 }
 
 // ---------------------------------------------------------------------

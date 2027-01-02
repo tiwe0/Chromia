@@ -121,9 +121,9 @@ fn set_str_prop(scope: &mut v8::PinScope, obj: v8::Local<v8::Object>, key: &str,
     }
 }
 
-/// Drain thread-local CSP violations recorded by `op_fetch_resource_async` and
+/// Drain the thread-local CSP violations that the checks have recorded and
 /// dispatch native `SecurityPolicyViolationEvent` on `document` and `window`.
-fn drain_and_dispatch_csp_violations(scope: &mut v8::PinScope) {
+pub(super) fn tell_of_violations(scope: &mut v8::PinScope) {
     let violations = fetch_ext::drain_csp_violations();
     if violations.is_empty() {
         return;
@@ -306,7 +306,7 @@ fn has_come<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    drain_and_dispatch_csp_violations(scope);
+    tell_of_violations(scope);
     let outcome = parse_resource_result(scope, args.get(0)).ok_or(());
     if let Some((place, _)) = Place::of(scope, &args) {
         ordered_queue::run_later(scope, place, outcome);
@@ -318,7 +318,7 @@ fn has_failed<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue,
 ) {
-    drain_and_dispatch_csp_violations(scope);
+    tell_of_violations(scope);
     if let Some((place, _)) = Place::of(scope, &args) {
         ordered_queue::run_later(scope, place, Err(()));
     }

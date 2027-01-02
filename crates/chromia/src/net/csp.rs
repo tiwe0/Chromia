@@ -22,9 +22,13 @@
 //! `base-uri`, `report-uri`/`report-to`, `require-trusted-types-for`,
 //! upgrade-insecure-requests.
 
+mod inline;
+
 use std::collections::HashMap;
 
 use url::Url;
+
+pub(crate) use inline::InlineScript;
 
 // ---------------------------------------------------------------------
 // Directive enum — every fetch directive we enforce, plus DefaultSrc as
@@ -151,10 +155,8 @@ pub enum Source {
     None_,
     /// `'self'` — match the page's origin.
     Self_,
-    /// `'unsafe-inline'` — allow inline scripts/styles. We don't run
-    /// inline scripts through CSP today (everything we run is from the
-    /// parsed HTML and treated as inline-like) but we recognize the
-    /// keyword for spec compliance.
+    /// `'unsafe-inline'` — allow inline scripts/styles. Only the inline
+    /// modules that scripts add are checked today, see `InlineScript`.
     UnsafeInline,
     /// `'unsafe-eval'` — allow `eval()` / `Function()` constructors.
     UnsafeEval,
@@ -330,9 +332,11 @@ impl Source {
         }
         // Nonce: 'nonce-XXXX'  — preserve original case for the nonce
         // value (server-issued tokens are case-sensitive).
-        if let Some(rest) = token.strip_prefix("'nonce-")
-            && let Some(value) = rest.strip_suffix('\'')
-        {
+        let value_behind = |prefix: &str| {
+            let value = lc.starts_with(prefix).then(|| &token[prefix.len()..]);
+            value.and_then(|value| value.strip_suffix('\''))
+        };
+        if let Some(value) = value_behind("'nonce-") {
             return Some(Source::Nonce(value.to_string()));
         }
         // Hash: 'sha256-...' / 'sha384-...' / 'sha512-...'
@@ -341,9 +345,7 @@ impl Source {
             (HashAlgo::Sha384, "'sha384-"),
             (HashAlgo::Sha512, "'sha512-"),
         ] {
-            if let Some(rest) = token.strip_prefix(prefix)
-                && let Some(value) = rest.strip_suffix('\'')
-            {
+            if let Some(value) = value_behind(prefix) {
                 return Some(Source::Hash(algo, value.to_string()));
             }
         }

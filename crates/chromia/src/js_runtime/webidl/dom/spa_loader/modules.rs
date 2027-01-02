@@ -10,11 +10,11 @@
 
 use std::rc::Rc;
 
-use deno_core::{JsRuntime, V8TaskSpawner, v8};
+use deno_core::{JsRuntime, v8};
 
 use super::async_loaders::record_script_error;
 use super::ordered_queue::{self, Line, Place, Step};
-use super::{SpaLoaderState, Writes, set_writes, writes};
+use super::{SpaLoaderState, Writes, set_writes, tasks_of, writes};
 use crate::js_runtime::module_document::ModuleDocument;
 use crate::js_runtime::webidl::builder::{get_private, get_prop, set_private, v8_str};
 use crate::js_runtime::webidl::store::WebIdlStore;
@@ -42,11 +42,7 @@ pub(super) fn load(
 
 /// Import the module at `address`, whose turn has come.
 pub(super) fn start(scope: &mut v8::PinScope, place: Place, address: &str) {
-    let tasks = {
-        let op_state = JsRuntime::op_state_from(scope);
-        let op_state = op_state.borrow();
-        op_state.borrow::<V8TaskSpawner>().clone()
-    };
+    let tasks = tasks_of(scope);
     let state = WebIdlStore::clone_module_rc(scope, SpaLoaderState::default);
     let starter = document_of(scope).zip(state).map(|(document, state)| {
         let of_module = Rc::clone(&state);
