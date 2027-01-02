@@ -298,6 +298,9 @@ components:
 
     NavigateRequest:
       type: object
+      description: >
+        The answer comes when the page is quiet, which waits five seconds for a request and eight for everything.
+        With `wait_for_selector`, `wait_for_function` or `wait_for_network_idle_ms` it comes when these are met.
       required: [url]
       properties:
         url: { type: string, format: uri }

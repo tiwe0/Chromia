@@ -1758,12 +1758,13 @@ impl Page {
         // (recorded in pure-Rust `InternalPageState.pending_navigation`).
         crate::page_spa::scan_meta_refresh(&mut self.event_loop);
 
-        // Final drain to let async work settle. Same cap as the cold
-        // build phase — humanize timers are unref'd so they don't pin.
-        let _ = self
-            .event_loop
-            .run_until_idle(Duration::from_millis(500))
-            .await;
+        // Wait for the rest of the page as long as for that of a new one.
+        let rest = crate::page_spa::resolve_build_drain_timeout(
+            None,
+            Some(_build_watcher.remaining()),
+            false,
+        );
+        let _ = self.event_loop.run_until_idle(rest).await;
         // Always stop the V8 deadline watcher BEFORE checking `fired` and
         // cancelling termination so no race window remains.
         if _build_watcher.stop_and_was_fired() {

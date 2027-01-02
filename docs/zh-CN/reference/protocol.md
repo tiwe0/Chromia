@@ -36,6 +36,8 @@ Chromia（`0.3.4`，**AGPL-3.0-or-later** / [商业 OEM 许可](../../../COMMERC
 | **统一 `iframe` 定位** | `GET /frames`（页面与标签页级），页面、标签页、`evaluate_json`、`extract`、`locator/*` 与 `handle/*` 路由均支持可选 `frame?: FrameTarget`（`404 frame_not_found`） | `page.frames`, `tab.frames`，以及各帧能力方法的可选 `frame` 参数 |
 | **可选调试面板（`--features debug`）** | `GET /ui`, `GET /ui/assets/{file}`, `GET /diagnostics`, `GET /preview`（页面与标签页级） | `debug.diagnostics`, `tab.diagnostics` |
 
+`/navigate` 在页面安静下来时返回：单个请求最多等 5 秒，整个页面最多等 8 秒（[计入哪些工作](../architecture/event-loop.md#页面何时算安静)）。加载数据需要更久的应用，要配合 `wait_for_selector`、`wait_for_function` 或 `wait_for_network_idle_ms` 才是完整的。
+
 安全与中间件（`crates/chromia_manager/src/lib.rs`、`auth.rs`）：支持可选 Bearer Token 认证（`--api-token` / `CHROMIA_API_TOKEN`），保护所有 `/api/v1/*` 与 `/ws*` 端点并保持 `GET /health` 公开，内置 CORS、请求追踪与统一 JSON 错误格式。
 
 ### 可选 `--features debug` 嵌入式调试面板（`/ui`）

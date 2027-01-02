@@ -95,6 +95,48 @@ async fn a_page_is_there_while_its_module_waits() {
     }
 }
 
+/// A page that is used again waits for what its modules load, as a new one does,
+/// and not for those of the page before.
+#[tokio::test]
+async fn in_a_page_that_is_used_again() {
+    let server = common::serve(|path| {
+        let code = match path {
+            "/waits" => "await new Promise(() => {});",
+            "/loads" => {
+                "fetch('/slow').then(() => show('a'));
+                await fetch('/slow');
+                show('b');
+                await import('/slow.js');
+                show('c');
+                setTimeout(() => show('d'), 600);"
+            }
+            _ => {
+                std::thread::sleep(Duration::from_millis(600));
+                return String::new();
+            }
+        };
+        format!(
+            "<!doctype html><body><script>
+                window.shown = [];
+                window.show = (text) => shown.push(text);
+                setInterval(() => {{}}, 100);
+            </script><script type=module>{code}</script>"
+        )
+    });
+    let (waits, loads) = (format!("{server}/waits"), format!("{server}/loads"));
+    let shown = "shown.sort().join()";
+    let mut page = Page::navigate(&loads, chrome_160_macos(), 1).await.unwrap();
+    assert_eq!(page.evaluate(shown).unwrap(), "a,b,c,d");
+
+    let started = Instant::now();
+    for _ in 0..2 {
+        page.navigate_warm(&waits).await.unwrap();
+    }
+    assert!(started.elapsed() < Duration::from_secs(4));
+    page.navigate_warm(&loads).await.unwrap();
+    assert_eq!(page.evaluate(shown).unwrap(), "a,b,c,d");
+}
+
 /// It does not keep a page busy that waits for something else.
 #[tokio::test]
 async fn nobody_looks_after_a_module_that_waits() {
