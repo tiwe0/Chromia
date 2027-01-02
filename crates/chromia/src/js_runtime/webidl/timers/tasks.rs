@@ -34,16 +34,21 @@ impl Task {
     }
 }
 
-/// Timers that start each other, as in a loop that looks for something.
+/// Timers that start each other, as in a loop that looks for something. Messages and
+/// requests may stand between them.
 #[derive(Clone, Copy)]
 pub(super) struct Chain {
-    /// When the first one was started.
+    /// When the first one was started, or later by as long as requests have taken.
     pub(super) began: Instant,
-    /// How many there are.
+    /// How many have started each other without anything between them.
     pub(super) timers: u32,
 }
 
 impl Chain {
+    pub(super) fn new(began: Instant) -> Self {
+        Self { began, timers: 0 }
+    }
+
     /// With one more timer.
     pub(super) fn next(self) -> Self {
         Self {
@@ -56,9 +61,11 @@ impl Chain {
 /// Call `callback` without arguments after the scripts that run now. The event loop is
 /// not idle before that.
 pub fn schedule_macrotask(scope: &mut v8::PinScope<'_, '_>, callback: v8::Local<'_, v8::Function>) {
+    let registry = TimerRegistry::of(scope);
+    let chain = registry.and_then(|registry| registry.borrow().chain);
     let task = Task {
         action: Action::Call(v8::Global::new(scope, callback)),
-        chain: None,
+        chain: chain.map(|chain| Chain::new(chain.began)),
     };
     schedule(scope, task);
 }

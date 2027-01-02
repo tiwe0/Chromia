@@ -19,7 +19,7 @@ use tokio::sync::{Notify, Semaphore, watch};
 use super::busy::Busy;
 use super::internal_state::keep_long_timers_refed;
 use super::webidl::dom::wrapper::document_of_window;
-use super::webidl::timers;
+use super::webidl::timers::{self, Cause};
 
 /// How long a page that loads waits for what a worker or connection has to say,
 /// from its start on.
@@ -41,6 +41,7 @@ type Receive<T> = Rc<dyn Fn(&mut v8::PinScope, T)>;
 pub(crate) struct Recipient<T> {
     tasks: V8TaskSpawner,
     waiting: Rc<Waiting>,
+    cause: Rc<Cause>,
     /// Fails once the window is gone.
     window: watch::Receiver<()>,
     context: Rc<v8::Global<v8::Context>>,
@@ -52,10 +53,11 @@ impl<T: 'static> Recipient<T> {
     /// Hand over `message`, as soon as not too many are waiting.
     pub(crate) async fn give(&self, message: T) {
         let place = Arc::clone(&self.room).acquire_owned().await;
-        let (window, context, receive) = (
+        let (window, context, receive, cause) = (
             self.window.clone(),
             Rc::clone(&self.context),
             Rc::clone(&self.receive),
+            Rc::clone(&self.cause),
         );
         let is_awaited = self.waiting.goes_on();
         self.tasks.spawn(move |scope| {
@@ -63,13 +65,15 @@ impl<T: 'static> Recipient<T> {
             if window.has_changed().is_err() {
                 return;
             }
-            {
-                let context = v8::Local::new(scope, &*context);
-                let scope = &mut v8::ContextScope::new(scope, context);
-                v8::tc_scope!(let scope, scope);
-                receive(scope, message);
-            }
-            scope.perform_microtask_checkpoint();
+            cause.go_on(scope, |scope| {
+                {
+                    let context = v8::Local::new(scope, &*context);
+                    let scope = &mut v8::ContextScope::new(scope, context);
+                    v8::tc_scope!(let scope, scope);
+                    receive(scope, message);
+                }
+                scope.perform_microtask_checkpoint();
+            });
             if is_awaited {
                 timers::wait_for_next_look(scope);
             }
@@ -164,6 +168,7 @@ where
     let context = scope.get_current_context();
     let context = Rc::new(v8::Global::new(scope, context));
     let receive = Rc::new(receive);
+    let cause = Rc::new(Cause::of(scope));
     let end = Rc::new(Notify::new());
     let ended = Rc::clone(&end);
 
@@ -188,6 +193,7 @@ where
         let recipient = Recipient {
             tasks,
             waiting: Rc::clone(&waiting),
+            cause,
             window: window.clone(),
             context,
             receive,

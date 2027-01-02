@@ -54,6 +54,15 @@ async fn loops_do_not_keep_a_page_loading() {
         "new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 20)'])))
             .onmessage = () => {}",
         "(function late() { setTimeout(late, 1500); })()",
+        // Nor do those that go on with an answer or a message, as advertisements do.
+        "(function ask() { fetch('/data').then(() => setTimeout(ask, 900)); })()",
+        "const { port1, port2 } = new MessageChannel();
+         port1.onmessage = () => setTimeout(() => port2.postMessage(0), 900);
+         port2.postMessage(0)",
+        "onmessage = () => setTimeout(() => postMessage(0), 900); postMessage(0)",
+        "const other = new Worker(URL.createObjectURL(new Blob(['onmessage = postMessage'])));
+         other.onmessage = () => setTimeout(() => other.postMessage(0), 900);
+         other.postMessage(0)",
     ] {
         let took = time_to_load(script).await;
         assert!(took < Duration::from_millis(3500), "{script}: {took:?}");
@@ -146,6 +155,29 @@ async fn who_looks_for_an_answer_sees_it() {
             "{way}"
         );
     }
+}
+
+/// The time that an answer takes does not count as one that timers wait.
+#[tokio::test]
+async fn timers_around_a_slow_request_have_run() {
+    let server = common::serve(|path| {
+        if path == "/slow" {
+            std::thread::sleep(Duration::from_millis(2200));
+        }
+        "<!DOCTYPE html><p></p><script>
+            const later = (time) => new Promise((done) => setTimeout(done, time));
+            (async () => {
+                await later(300);
+                await fetch('/slow');
+                await later(600);
+                document.querySelector('p').textContent = 'done';
+            })();
+        </script>"
+            .into()
+    });
+    let page = Page::navigate(&server, chrome_160_macos(), 3).await;
+    let content = "document.querySelector('p').textContent";
+    assert_eq!(page.unwrap().evaluate(content).unwrap(), "done");
 }
 
 #[tokio::test]

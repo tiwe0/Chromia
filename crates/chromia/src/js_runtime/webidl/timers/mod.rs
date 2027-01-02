@@ -16,7 +16,7 @@ mod timeouts;
 
 pub use tasks::schedule_macrotask;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -76,10 +76,7 @@ impl TimerRegistry {
 
     /// The chain of what is started at `now`, without it.
     fn chain_at(&self, now: Instant) -> Chain {
-        self.chain.unwrap_or(Chain {
-            began: now,
-            timers: 0,
-        })
+        self.chain.unwrap_or(Chain::new(now))
     }
 
     fn next_unit_f64(&mut self) -> f64 {
@@ -109,10 +106,49 @@ impl TimerRegistry {
 /// A page that is loading may wait for it, but not if that takes two seconds or
 /// more, counted from the first of the timers that start each other. So neither
 /// a reminder in a minute nor an animation that never ends keeps the page from
-/// being loaded. Some pages say that they need all of them.
+/// being loaded, nor does one that asks a server every second. Some pages say that
+/// they need all of them.
 fn is_busy(scope: &v8::PinScope, chain: Chain, due: Instant) -> bool {
     const LOADING: Duration = Duration::from_secs(2);
     due.saturating_duration_since(chain.began) < LOADING || keep_long_timers_refed(scope)
+}
+
+/// What a page has asked for, such as the answer to a request. It goes on with the
+/// chain of timers that has led there, as if it had come at once.
+pub(crate) struct Cause {
+    /// How old the chain was when the page asked.
+    age: Duration,
+    /// When it began, as seen from the first answer.
+    began: Cell<Option<Instant>>,
+}
+
+impl Cause {
+    /// The task that runs now.
+    pub(crate) fn of(scope: &mut v8::PinScope) -> Self {
+        let registry = WebIdlStore::try_clone_module_rc::<TimerRegistry>(scope);
+        let chain = registry.and_then(|registry| registry.borrow().chain);
+        Self {
+            age: chain.map_or(Duration::ZERO, |chain| chain.began.elapsed()),
+            began: Cell::new(None),
+        }
+    }
+
+    /// Do `work`, to which this has led.
+    pub(crate) fn go_on(&self, scope: &mut v8::PinScope, work: impl FnOnce(&mut v8::PinScope)) {
+        let began = self
+            .began
+            .get()
+            .unwrap_or_else(|| Instant::now() - self.age);
+        self.began.set(Some(began));
+        let set_chain = |scope: &mut v8::PinScope, chain| {
+            if let Some(registry) = TimerRegistry::of(scope) {
+                registry.borrow_mut().chain = chain;
+            }
+        };
+        set_chain(scope, Some(Chain::new(began)));
+        work(scope);
+        set_chain(scope, None);
+    }
 }
 
 /// Something has come that the page has waited for. Scripts that look for it from
