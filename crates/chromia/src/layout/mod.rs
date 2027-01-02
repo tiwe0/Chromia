@@ -17,6 +17,7 @@ pub(crate) mod invalidation;
 pub mod layout_unit;
 pub mod query;
 pub mod resolve;
+mod restyles;
 pub mod rule_index;
 pub mod rules;
 mod selector_buckets;

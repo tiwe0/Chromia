@@ -58,6 +58,31 @@ fn changes_that_do_not_concern_a_rule_are_cheap() {
     assert_eq!(layouts(&mut page), (5, 1));
 }
 
+/// Rows that move from one list to another one, which may have come before it or after
+/// it.
+#[test]
+fn trees_that_move_are_laid_out_in_parts() {
+    let rows = "<li><p></p></li>".repeat(300);
+    let html = format!("<ul id=a>{rows}</ul><ul id=b>{rows}</ul>");
+    let mut page = page(&html, "p { height: 1px } p:empty { width: 5px }");
+    run(&mut page, "var [a, b] = document.querySelectorAll('ul')");
+    assert_eq!(run(&mut page, HEIGHTS), "300 300");
+    for (change, heights) in [
+        ("a.append(b.lastChild)", "301 299"),
+        ("b.prepend(a.firstChild)", "300 300"),
+        ("a.append(b.firstChild); b.append(a.firstChild)", "300 300"),
+        (
+            "b.lastChild.append(document.createElement('p')); a.append(b.lastChild)",
+            "302 299",
+        ),
+        ("a.firstChild.append(b)", "601 299"),
+    ] {
+        run(&mut page, change);
+        assert_eq!(run(&mut page, HEIGHTS), heights, "{change}");
+    }
+    assert_eq!(layouts(&mut page), (5, 1));
+}
+
 /// Changes that come one after the other before anybody asks for the boxes.
 #[test]
 fn nothing_is_missed_between_two_layouts() {
@@ -210,6 +235,26 @@ fn nothing_is_missed_between_two_layouts() {
             "document.querySelector('p').append(document.createElement('i'))",
             ["1", "9"],
         ),
+        // One change that counts for two rules.
+        (
+            "p:has(i) { width: 9px } p:empty + b",
+            "<p></p><b id=a></b>",
+            "document.querySelector('p').append(document.createElement('i'))",
+            ["9", "1"],
+        ),
+        (
+            "p:has(i) { width: 9px } p:empty + b",
+            "<p><i></i></p><b id=a></b>",
+            "document.querySelector('i').remove()",
+            ["1", "9"],
+        ),
+        (
+            "p:has(~ .x) { width: 9px } p:empty ~ b",
+            "<p>text</p><b id=a></b><u></u>",
+            "document.querySelector('p').firstChild.data = '';
+             document.querySelector('u').className = 'x'",
+            ["1", "9"],
+        ),
         // Without `:has()`.
         (
             "section:not(.closed) > b",
@@ -347,7 +392,11 @@ impl Dice {
                 2 => format!("margin-top: {size}px"),
                 _ => format!("height: {size}px"),
             };
-            sheet += &format!("{} {{ {declaration} }}\n", self.selector());
+            let selector = match self.roll(4) {
+                0 => self.complex(4),
+                _ => self.selector(),
+            };
+            sheet += &format!("{selector} {{ {declaration} }}\n");
         }
         sheet
     }
