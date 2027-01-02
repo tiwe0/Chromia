@@ -2,9 +2,11 @@
 
 > **语言**：[English](../../architecture/layout.md) | 简体中文
 
-Chromia 的布局引擎位于 `chromia` crate 内部的 `crates/chromia/src/layout/`（采用 **AGPL-3.0-or-later** / 商业 OEM 双重许可，见根目录 [`LICENSE`](../../../LICENSE) 与 [`COMMERCIAL_LICENSE.md`](../../../COMMERCIAL_LICENSE.md)）。引擎基于 MIT 许可的 **`taffy 0.12`** 计算 CSS Block、Flexbox 与 Grid 盒模型几何尺寸，使 `getBoundingClientRect()`、`offset*`、`client*`、`scroll*`、`ResizeObserver`、`IntersectionObserver` 以及 Σ-Λ 点击/悬停坐标解析无需 GPU 合成器即可返回真实几何信息。
+Chromia 的布局引擎位于 `chromia` crate 内部的 `crates/chromia/src/layout/`（采用 **AGPL-3.0-or-later** / 商业 OEM 双重许可，见根目录 [`LICENSE`](../../../LICENSE) 与 [`COMMERCIAL_LICENSE.md`](../../../COMMERCIAL_LICENSE.md)）。引擎基于 MIT 许可的 **`taffy 0.12`** 计算 CSS Block、Flexbox 与 Grid 盒模型几何尺寸，使 `getBoundingClientRect()`、`offset*`、`client*`、`scroll*`、`ResizeObserver`、`IntersectionObserver` 以及 Σ-Λ 点击/悬停坐标解析无需 GPU 合成器即可返回近似的几何信息。
 
-## 模块结构（`0.2.1`）
+布局结果只是近似。普通块、flex 与绝对定位会排版；grid 的列、`gap`、浮动、表格单元格、`inline-block` 与行内元素不会，它们逐个上下排列，宽度与容器相同。
+
+## 模块结构
 
 ```text
 crates/chromia/src/layout/
@@ -16,6 +18,7 @@ crates/chromia/src/layout/
 ├── dependencies.rs  # 文档的规则除元素自身之外还取决于什么
 ├── budget_tree.rs   # BudgetedLayoutTree：64 项关联测量缓存 + 步数/耗时/深度硬性保护
 ├── rules.rs         # LayoutRule, LayoutRuleIndex, 非渲染标签过滤
+├── borders.rs       # 边框声明，包括宽度由变量给出的情形
 ├── resolve.rs       # ResolveContext：em/rem/vh/vw/% 与 CSS Values 4 calc() 求值
 ├── style_map.rs     # ComputedStyle → taffy::Style 映射
 ├── viewport.rs      # Viewport { width, height, device_pixel_ratio }

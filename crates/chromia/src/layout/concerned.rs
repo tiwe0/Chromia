@@ -28,6 +28,8 @@ pub struct Gap {
 /// From where the elements with a `:has()` are looked for.
 #[derive(Clone, Copy)]
 struct Spot {
+    /// The element that has changed. There is none where some came or left.
+    at: Option<NodeId>,
     above: Option<NodeId>,
     before: Option<NodeId>,
 }
@@ -49,7 +51,7 @@ pub(super) struct Concerned {
     pub(super) elements: Vec<NodeId>,
     /// How many more elements may be looked at.
     pub(super) patience: usize,
-    /// Whether there are some besides those with a `:has()`.
+    /// Whether there are some below the change.
     pub(super) include_dependents: bool,
 }
 
@@ -60,6 +62,8 @@ pub(super) struct Search<'a> {
     found: Vec<NodeId>,
     /// With the numbers of the dependents.
     scopes: BTreeMap<Scope, Vec<u32>>,
+    /// Whether elements with a `:has()` were looked for below the change.
+    has_looked_below: bool,
 }
 
 impl<'a> Search<'a> {
@@ -70,6 +74,7 @@ impl<'a> Search<'a> {
             patience,
             found: Vec::new(),
             scopes: BTreeMap::new(),
+            has_looked_below: false,
         }
     }
 
@@ -107,6 +112,7 @@ impl<'a> Search<'a> {
             }
         }
         let spot = Spot {
+            at: None,
             above: Some(gap.parent),
             before: gap.previous,
         };
@@ -170,13 +176,17 @@ impl<'a> Search<'a> {
 
     /// The custom element `id` is `:defined` now.
     pub(super) fn after_definition(&mut self, id: NodeId) -> Result<(), TooMany> {
-        self.look_from(self.place_of(id), self.rules.by_definition.clone())
+        self.look_from(self.place_of(id), self.rules.by_definition.clone())?;
+        for &number in &self.rules.by_own_definition {
+            self.reach_from(number, id);
+        }
+        Ok(())
     }
 
     /// All elements that are concerned.
     pub(super) fn finish(mut self) -> Result<Concerned, TooMany> {
         let scopes = std::mem::take(&mut self.scopes);
-        let include_dependents = !scopes.is_empty();
+        let include_dependents = !scopes.is_empty() || self.has_looked_below;
         for (Scope { root, is_deep }, numbers) in scopes {
             let root = NodeId::from_raw(root);
             if is_deep {
@@ -223,6 +233,7 @@ impl<'a> Search<'a> {
     fn place_of(&self, id: NodeId) -> Spot {
         let node = self.dom.get(id);
         Spot {
+            at: Some(id),
             above: node.and_then(|node| node.parent),
             before: node.and_then(|node| node.prev_sibling),
         }
@@ -247,6 +258,7 @@ impl<'a> Search<'a> {
         rules.dedup();
         for number in rules {
             let rule = self.rules.has_rule(number);
+            self.look_below(number, rule.counting, spot)?;
             let before = if rule.counts_siblings {
                 let parent = spot.above.and_then(|id| self.dom.get(id));
                 parent.and_then(|parent| parent.last_child)
@@ -276,8 +288,28 @@ impl<'a> Search<'a> {
                         above = node.parent;
                     }
                 }
-                Way::Anywhere => return Err(TooMany),
             }
+        }
+        Ok(())
+    }
+
+    /// Look for those that the rule stands at where the elements that count may be:
+    /// in the changed one, or in the others there.
+    fn look_below(&mut self, number: u32, counting: Reach, spot: Spot) -> Result<(), TooMany> {
+        let root = match counting {
+            Reach::Itself => return Ok(()),
+            Reach::Inside => spot.at,
+            Reach::Beside | Reach::Around => spot.above,
+        };
+        self.has_looked_below = true;
+        let Some(root) = root else {
+            return Ok(());
+        };
+        if counting == Reach::Beside {
+            return self.try_before(number, self.dom.get(root).and_then(|root| root.last_child));
+        }
+        for node in self.dom.preorder(root) {
+            self.try_at(number, Some(node.id))?;
         }
         Ok(())
     }

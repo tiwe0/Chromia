@@ -2,6 +2,7 @@
 //! timer scheduling, requestAnimationFrame, and idle detection.
 
 use crate::js_runtime::BrowserJsRuntime;
+use crate::js_runtime::breaks::tokio_looks;
 use crate::js_runtime::internal_state::{with_op_state, with_op_state_mut};
 use crate::v8_deadline::{self, DEFAULT_LIMIT, V8ActionGuard};
 use std::time::{Duration, Instant};
@@ -200,6 +201,9 @@ impl BrowserEventLoop {
                 self.runtime.drain_cross_tab_events();
             }
 
+            // One that begins within a turn ends with it.
+            self.runtime.take_break_if_due().await;
+
             // Run one event loop tick with a short timeout
             let remaining = deadline.saturating_duration_since(Instant::now());
             let turn = match self.runtime.is_busy() {
@@ -342,7 +346,7 @@ impl BrowserEventLoop {
                 Some(Err(error)) => self.note_uncaught(&error, round == 0),
                 None => {
                     if round == 0 {
-                        tokio::task::yield_now().await;
+                        tokio_looks().await;
                         if self.runtime.has_pending_cross_tab_events() {
                             self.runtime.drain_cross_tab_events();
                         }

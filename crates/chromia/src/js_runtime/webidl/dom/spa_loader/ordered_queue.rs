@@ -123,7 +123,7 @@ pub(super) struct Entry {
     address: String,
     /// The code as soon as it is there. An `Err` if it does not come.
     outcome: Option<Result<String, ()>>,
-    /// `None` once the document does not wait for it any more.
+    /// That the document waits for it. It does not wait for its own end.
     wait: Option<Wait>,
 }
 
@@ -226,17 +226,6 @@ fn arrived(scope: &mut v8::PinScope, place: Place, outcome: Result<String, ()>) 
     }
     entry.outcome = Some(outcome);
     Some(entry.line)
-}
-
-/// What stands at `place` takes long. The document waits for it no more.
-pub(super) fn takes_long(scope: &mut v8::PinScope, place: Place) {
-    let wait = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope).and_then(|state| {
-        let mut state = state.borrow_mut();
-        entry_at(&mut state, place)?.wait.take()
-    });
-    if let Some(wait) = wait {
-        progress::has_come(scope, wait);
-    }
 }
 
 /// How far a module is.
@@ -428,20 +417,12 @@ pub(super) fn forget_document(scope: &mut v8::PinScope) {
     let Some(state) = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope) else {
         return;
     };
-    let mut forgotten = Vec::new();
     let mut is_reached = true;
-    state.borrow_mut().scripts.retain_mut(|entry| {
+    state.borrow_mut().scripts.retain(|entry| {
         if entry.line != Line::Document {
             return true;
         }
         is_reached &= entry.is_async || matches!(entry.step, Step::Sheet);
-        let stays = is_reached && entry.is_async;
-        if !stays {
-            forgotten.extend(entry.wait.take());
-        }
-        stays
+        is_reached && entry.is_async
     });
-    for wait in forgotten {
-        progress::has_come(scope, wait);
-    }
 }

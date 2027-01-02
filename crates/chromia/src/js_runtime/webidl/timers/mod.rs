@@ -9,11 +9,13 @@
 //! or until the window that they belong to is gone.
 
 mod animation_frame;
+mod cause;
 mod clock;
 mod idle;
 mod tasks;
 mod timeouts;
 
+pub(crate) use cause::{Cause, Looks};
 pub use tasks::schedule_macrotask;
 
 use std::cell::RefCell;
@@ -43,6 +45,8 @@ struct TimerRegistry {
     last_frame: u32,
     /// What is due, the next one first.
     tasks: VecDeque<Task>,
+    /// How many of them have to wait until the page has had a break.
+    put_off: usize,
     /// The timers that have led to the task that runs now.
     chain: Option<Chain>,
     gauss_spare: Option<f64>,
@@ -63,6 +67,7 @@ impl TimerRegistry {
             last_idle: 0,
             last_frame: 0,
             tasks: VecDeque::new(),
+            put_off: 0,
             chain: None,
             gauss_spare: None,
             rng: StdRng::seed_from_u64(seed),
@@ -75,10 +80,7 @@ impl TimerRegistry {
 
     /// The chain of what is started at `now`, without it.
     fn chain_at(&self, now: Instant) -> Chain {
-        self.chain.unwrap_or(Chain {
-            began: now,
-            timers: 0,
-        })
+        self.chain.unwrap_or(Chain::new(now))
     }
 
     fn next_unit_f64(&mut self) -> f64 {
@@ -108,7 +110,8 @@ impl TimerRegistry {
 /// A page that is loading may wait for it, but not if that takes two seconds or
 /// more, counted from the first of the timers that start each other. So neither
 /// a reminder in a minute nor an animation that never ends keeps the page from
-/// being loaded. Some pages say that they need all of them.
+/// being loaded, nor does one that asks a server every second. Some pages say that
+/// they need all of them.
 fn is_busy(scope: &v8::PinScope, chain: Chain, due: Instant) -> bool {
     const LOADING: Duration = Duration::from_secs(2);
     due.saturating_duration_since(chain.began) < LOADING || keep_long_timers_refed(scope)
@@ -205,6 +208,7 @@ pub fn reset_for_reuse(scope: &mut v8::PinScope) {
         registry.timers.clear();
         registry.idle.clear();
         registry.tasks.clear();
+        registry.put_off = 0;
         registry.chain = None;
     }
 }
@@ -262,6 +266,39 @@ pub fn schedule_bg_timeout(
         chain: None,
     };
     clock::set(scope, &registry, due, false, task);
+}
+
+/// Do `act` in the main window after the scripts that run now.
+pub(crate) fn act_next(scope: &mut v8::PinScope, act: fn(&mut v8::PinScope)) {
+    let task = Task {
+        action: Action::Engine(act),
+        chain: None,
+    };
+    tasks::schedule(scope, task);
+}
+
+/// Something that the engine does later, see [`act_at`].
+pub(crate) struct Alarm(clock::Key);
+
+/// Do `act` in the main window at `time`. The event loop goes on until then.
+pub(crate) fn act_at(
+    scope: &mut v8::PinScope,
+    time: Instant,
+    act: fn(&mut v8::PinScope),
+) -> Option<Alarm> {
+    let registry = TimerRegistry::of(scope)?;
+    let task = Task {
+        action: Action::Engine(act),
+        chain: None,
+    };
+    Some(Alarm(clock::set(scope, &registry, time, true, task)))
+}
+
+/// Do not do any more what `alarm` stands for.
+pub(crate) fn cancel(scope: &mut v8::PinScope, alarm: Alarm) {
+    if let Some(registry) = TimerRegistry::of(scope) {
+        registry.borrow_mut().clock.cancel(alarm.0);
+    }
 }
 
 fn queue_microtask_cb<'s>(

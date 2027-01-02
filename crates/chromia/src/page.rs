@@ -2702,16 +2702,11 @@ impl Page {
                 return Ok(NavigateTabOutcome::ok(page));
             }
 
-            // Resolve relative pending URLs. resolve_url returns None for
-            // non-http(s) schemes (about:blank, data:, javascript:, etc.) —
-            // those are programmatic JS navigations that don't change the
-            // navigable; treat as no-op and return the current page.
-            // Example: JS that sets location.href='about:blank' in an
-            // iframe bootstrap previously bubbled through the pending-nav
-            // harvester as a hard error.
-            let next_url = match Self::resolve_url(&current_url, &p.url) {
-                Some(u) => u,
-                None => return Ok(NavigateTabOutcome::ok(page)),
+            // No document comes from `about:` and `blob:` addresses yet. Scripts
+            // cannot ask for most others, see `navigation::leave`.
+            let Some(next_url) = Self::resolve_url(&current_url, &p.url) else {
+                page.remain().await;
+                return Ok(NavigateTabOutcome::ok(page));
             };
             tracing::debug!(kind = %p.kind, url = %next_url, method = %p.method, "navigate pending navigation");
 
@@ -2720,6 +2715,7 @@ impl Page {
                     max_iterations = iterations,
                     "navigate hit max iterations, returning current page"
                 );
+                page.remain().await;
                 return Ok(NavigateTabOutcome::ok(page));
             }
 
@@ -3171,6 +3167,7 @@ impl Page {
                     .as_ref()
                     .is_some_and(V8DeadlineWatcher::was_fired)
                 && let wait = init_cfg.wait.as_ref()
+                && let wait = wait.map(|_| crate::page_spa::time_for_wait(explicit_budget))
                 && let Err(e) =
                     crate::page_spa::come_to_rest(&mut event_loop, build_drain, wait).await
             {

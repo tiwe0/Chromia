@@ -27,34 +27,34 @@ await using browser = await Browser.launch({
   blockResourceTypes: ['image', 'media', 'font'],
 });
 
-const page = await browser.navigate('https://example.com', {
-  waitForSelector: 'h1',
+const page = await browser.navigate('https://news.ycombinator.com', {
+  waitForSelector: '.athing',
   timeoutMs: 15_000,
 });
 
 if (page.verdict === Verdict.PASS) {
-  // Native V8 C++ v8::json::stringify (zero JS wrapper, immune to tampered JSON.stringify)
+  // A page that changes JSON.stringify cannot change the result
   const data = await page.evalJson(`({
     title: document.title,
-    heading: document.querySelector('h1')?.textContent,
+    first: document.querySelector('.titleline > a')?.textContent,
   })`);
   console.log(data);
 }
 ```
 
-## Fluent `Locator`, ABA-Proof `ElementHandle` & Zero-Eval Batch `extract`
+## Locators, element handles and `extract`
 
 ```js
 // Stateless chainable Locator (CSS scoping, negative nth, hasText, visibleOnly, strict mode)
 const buyLink = page.locator('.card').filter({ hasText: 'Pro', visibleOnly: true }).last().locator('a.buy').strict();
 console.log(await buyLink.count(), await buyLink.isVisible(), await buyLink.boundingBox());
-const handle = await buyLink.elementHandle(); // short-lived ABA- & navigation-proof ElementHandle
+const handle = await buyLink.elementHandle(); // notices when its element is gone
 if (await handle.isValid()) {
   await handle.scrollIntoView();
-  await handle.click(); // native Σ-Λ click; throws ERR_CHROMIA_STALE_ELEMENT after nav/detach
+  await handle.click(); // throws ERR_CHROMIA_STALE_ELEMENT if the element is gone
 }
 
-// Single-shot zero-eval batch extraction with nested lists & pagination
+// Many elements in one call, with nested lists and pagination
 const catalog = await page.extract({
   baseSelector: '.card',
   limit: 25,
@@ -67,7 +67,7 @@ const catalog = await page.extract({
 console.log(catalog.matched_count, catalog.items);
 ```
 
-## Multi-Tab & Native Σ-Λ Interactions
+## Tabs and input
 
 ```js
 const tab = await browser.newTab({ url: 'https://example.com/form' });
@@ -128,5 +128,5 @@ await checkout.click('button.pay');
 
 ## License & Third-Party Notices
 
-Dual-licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** — see [`LICENSE`](./LICENSE) — and a **Commercial / OEM License** — see [`COMMERCIAL_LICENSE.md`](./COMMERCIAL_LICENSE.md).
-Third-party attribution and upstream `browser_oxide` MIT / Apache-2.0 notices are documented in [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
+Dual-licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** — see [`LICENSE`](../LICENSE) — and a **Commercial / OEM License** — see [`COMMERCIAL_LICENSE.md`](../COMMERCIAL_LICENSE.md).
+Third-party attribution and upstream `browser_oxide` MIT / Apache-2.0 notices are documented in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).

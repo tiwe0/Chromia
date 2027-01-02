@@ -30,6 +30,7 @@ const AGAIN: Duration = Duration::from_millis(10);
 /// How long scripts may run if nobody has set a deadline for them.
 pub(crate) const DEFAULT_LIMIT: Duration = Duration::from_secs(30);
 
+#[derive(Clone)]
 struct Script {
     isolate: IsolateHandle,
     /// The thread that runs it.
@@ -59,9 +60,14 @@ impl Running {
         self.0.swap(Self::NOT, Ordering::AcqRel) == Self::TOO_LONG
     }
 
-    /// Whether the thread has found that the scripts run for too long.
-    fn was_too_long(&self) -> bool {
-        self.0.load(Ordering::Acquire) == Self::TOO_LONG
+    /// Whether scripts run that may not go on, as they have run for too long or
+    /// as their isolate is ended.
+    fn must_stop(&self, is_ended: bool) -> bool {
+        match self.0.load(Ordering::Acquire) {
+            Self::NOT => false,
+            Self::TOO_LONG => true,
+            _ => is_ended,
+        }
     }
 
     /// Whether the scripts have run for longer than `limit`. That does not count
@@ -99,8 +105,8 @@ struct Limited {
 struct Armed {
     /// Those to come, earliest first.
     scripts: BTreeMap<Key, Script>,
-    /// Those that have passed.
-    expired: BTreeMap<Key, Script>,
+    /// Those that have passed, by their serial number.
+    expired: BTreeMap<u64, Script>,
     /// All isolates with a limit, by their serial number.
     limited: BTreeMap<u64, Limited>,
     next_serial: u64,
@@ -188,7 +194,7 @@ impl Watchdog {
     /// Disarm `key`. Returns `true` if it had already fired.
     fn disarm(&self, key: Key) -> bool {
         let mut armed = self.lock();
-        armed.scripts.remove(&key).is_none() && armed.expired.remove(&key).is_some()
+        armed.scripts.remove(&key).is_none() && armed.expired.remove(&key.1).is_some()
     }
 
     /// Let scripts of this thread go on that were ended, unless that was for good.
@@ -211,17 +217,20 @@ impl Watchdog {
     /// good.
     fn expire(&self, thread: ThreadId) {
         let mut armed = self.lock();
-        let passed = armed
-            .scripts
-            .extract_if(.., |_, script| script.thread == thread);
-        let passed: Vec<_> = passed.collect();
-        for (_, script) in &passed {
+        let Armed {
+            scripts,
+            expired,
+            limited,
+            ..
+        } = &mut *armed;
+        for ((_, serial), script) in scripts.extract_if(.., |_, script| script.thread == thread) {
             script.isolate.terminate_execution();
+            expired.insert(serial, script);
         }
-        armed.expired.extend(passed);
-        for limited in armed.limited.values_mut() {
+        for (&serial, limited) in limited {
             if limited.script.thread == thread {
                 limited.end();
+                expired.insert(serial, limited.script.clone());
             }
         }
         self.earlier.notify_one();
@@ -236,8 +245,8 @@ impl Watchdog {
             while let Some(first) = armed.scripts.first_entry()
                 && first.key().0 <= now
             {
-                let (key, script) = first.remove_entry();
-                armed.expired.insert(key, script);
+                let ((_, serial), script) = first.remove_entry();
+                armed.expired.insert(serial, script);
             }
             // Terminate under the lock: once `disarm` has returned, a watcher
             // cannot fire any more.
@@ -312,16 +321,17 @@ pub(crate) fn is_over() -> bool {
 }
 
 /// Whether native code that a script of this thread has called should stop, as
-/// the script may not go on anyway.
+/// the script may not go on anyway. Another page of the thread, or a frame, may have
+/// used up its memory: that does not count.
 pub(crate) fn must_stop() -> bool {
     let thread = std::thread::current().id();
     let armed = WATCHDOG.lock();
-    let is_ended = |limited: &Limited| limited.is_ended || limited.running.was_too_long();
+    let must_stop = |limited: &Limited| limited.running.must_stop(limited.is_ended);
     armed.expired.values().any(|script| script.thread == thread)
         || armed
             .limited
             .values()
-            .any(|limited| limited.script.thread == thread && is_ended(limited))
+            .any(|limited| limited.script.thread == thread && must_stop(limited))
 }
 
 /// Tells native code that may take long when to stop. V8 cannot end it.
@@ -465,7 +475,9 @@ impl ScriptLimit {
 impl Drop for ScriptLimit {
     fn drop(&mut self) {
         if let Some(serial) = self.serial {
-            self.watchdog.lock().limited.remove(&serial);
+            let mut armed = self.watchdog.lock();
+            armed.limited.remove(&serial);
+            armed.expired.remove(&serial);
         }
     }
 }
@@ -695,6 +707,11 @@ mod tests {
                 assert!(runtime.execute_script("", "for (;;) {}").is_err());
                 assert!(started.elapsed() < FAR / 2);
             }
+            // That means its own scripts, not those of other isolates.
+            assert!(!must_stop());
+            let running = limit.start();
+            assert!(must_stop());
+            drop(running);
             drop(limit);
             isolate.cancel_terminate_execution();
             assert!(runtime.execute_script("", "1 + 1").is_ok());

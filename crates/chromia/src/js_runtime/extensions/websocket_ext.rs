@@ -231,7 +231,9 @@ pub(crate) async fn connect(hooks: WsHooks, url: String) -> Option<Connection> {
         return None;
     }
 
-    let (ws_stream, _response) = tokio_tungstenite::connect_async(&url).await.ok()?;
+    // Small messages are not held back either.
+    let connected = tokio_tungstenite::connect_async_with_config(&url, None, true).await;
+    let (ws_stream, _response) = connected.ok()?;
     if let Some(ref m) = hooks.meter {
         m.record_request();
     }

@@ -36,11 +36,13 @@ fn forget_boxes(runtime: &mut BrowserJsRuntime) {
 const HEIGHTS: &str =
     "[...document.querySelectorAll('[id]')].map(element => element.offsetHeight).join(' ')";
 
-/// A page of 3,000 elements with a rule that looks at what is behind an element.
+/// A page of 3,000 elements with rules that look at what is behind an element or
+/// in it. The last one is as Tailwind writes it.
 #[test]
 fn changes_that_do_not_concern_a_rule_are_cheap() {
     let rows = "<section><p class=c></p><p class=d></p></section>".repeat(1000);
-    let sheet = "p { height: 1px } .a:has(+ .b) { height: 9px } .a:has(~ .x .y) p { height: 8px }";
+    let sheet = "p { height: 1px } .a:has(+ .b) { height: 9px } .a:has(~ .x .y) p { height: 8px }
+                 .a:has(:is(.column > :not(:empty))) { height: 7px }";
     let mut page = page(&format!("{rows}<p class=a id=a></p>"), sheet);
     assert_eq!(run(&mut page, HEIGHTS), "1");
     for (change, height) in [
@@ -52,6 +54,31 @@ fn changes_that_do_not_concern_a_rule_are_cheap() {
     ] {
         run(&mut page, change);
         assert_eq!(run(&mut page, HEIGHTS), height, "{change}");
+    }
+    assert_eq!(layouts(&mut page), (5, 1));
+}
+
+/// Rows that move from one list to another one, which may have come before it or after
+/// it.
+#[test]
+fn trees_that_move_are_laid_out_in_parts() {
+    let rows = "<li><p></p></li>".repeat(300);
+    let html = format!("<ul id=a>{rows}</ul><ul id=b>{rows}</ul>");
+    let mut page = page(&html, "p { height: 1px } p:empty { width: 5px }");
+    run(&mut page, "var [a, b] = document.querySelectorAll('ul')");
+    assert_eq!(run(&mut page, HEIGHTS), "300 300");
+    for (change, heights) in [
+        ("a.append(b.lastChild)", "301 299"),
+        ("b.prepend(a.firstChild)", "300 300"),
+        ("a.append(b.firstChild); b.append(a.firstChild)", "300 300"),
+        (
+            "b.lastChild.append(document.createElement('p')); a.append(b.lastChild)",
+            "302 299",
+        ),
+        ("a.firstChild.append(b)", "601 299"),
+    ] {
+        run(&mut page, change);
+        assert_eq!(run(&mut page, HEIGHTS), heights, "{change}");
     }
     assert_eq!(layouts(&mut page), (5, 1));
 }
@@ -140,6 +167,62 @@ fn nothing_is_missed_between_two_layouts() {
             "document.querySelector('section').className = 'x'",
             ["9", "1"],
         ),
+        // What counts is in the changed element, or beside it.
+        (
+            ".list:has(:is(.x > i))",
+            "<p class=list id=a><b><i></i></b></p>",
+            "document.querySelector('b').className = 'x'",
+            ["1", "9"],
+        ),
+        (
+            ".list:has(:is(.x i))",
+            "<section><p class=list id=a><i></i></p></section>",
+            "document.querySelector('section').className = 'x'",
+            ["1", "9"],
+        ),
+        (
+            ".list:has(:is(.x + p i))",
+            "<b></b><p><b class=list id=a><i></i></b></p>",
+            "document.querySelector('b').className = 'x'",
+            ["1", "9"],
+        ),
+        (
+            ".list:has(:is(.x + p i))",
+            "<b class=x></b><p><b class=list id=a><i></i></b></p>",
+            "document.querySelector('b').after(document.createElement('u'))",
+            ["9", "1"],
+        ),
+        (
+            ".list:has(:is(p:nth-child(2) i))",
+            "<p><b class=list id=a><i></i></b></p>",
+            "document.querySelector('p').before(document.createElement('u'))",
+            ["1", "9"],
+        ),
+        (
+            ".list:has(:is(p:nth-child(2 of .x) i))",
+            "<b></b><p class=x><b class=list id=a><i></i></b></p>",
+            "document.querySelector('b').className = 'x'",
+            ["1", "9"],
+        ),
+        (
+            ".list:has(:is(p:empty + p i))",
+            "<p>text</p><p><b class=list id=a><i></i></b></p>",
+            "document.querySelector('p').textContent = ''",
+            ["1", "9"],
+        ),
+        (
+            ".list:not(:has(:is(.column > :not(:empty))))",
+            "<div class=list id=a><div class=column><p></p></div></div>",
+            "document.querySelector('p').append('text')",
+            ["9", "1"],
+        ),
+        (
+            ".list:has(:is(.x i))",
+            "<section><p class=list id=a><i></i></p></section>",
+            "const section = document.querySelector('section'), list = section.firstChild;
+             list.remove(); section.className = 'x'; section.append(list)",
+            ["1", "9"],
+        ),
         (
             ":nth-child(2 of .x:has(i))",
             "<p class=x><b></b></p><p class=x id=a><i></i></p>",
@@ -150,6 +233,39 @@ fn nothing_is_missed_between_two_layouts() {
             ".x:has(i) + p b",
             "<p class=x></p><p><b id=a></b></p>",
             "document.querySelector('p').append(document.createElement('i'))",
+            ["1", "9"],
+        ),
+        // One change that counts for two rules.
+        (
+            "p:has(i) { width: 9px } p:empty + b",
+            "<p></p><b id=a></b>",
+            "document.querySelector('p').append(document.createElement('i'))",
+            ["9", "1"],
+        ),
+        (
+            "p:has(i) { width: 9px } p:empty + b",
+            "<p><i></i></p><b id=a></b>",
+            "document.querySelector('i').remove()",
+            ["1", "9"],
+        ),
+        (
+            "p:has(~ .x) { width: 9px } p:empty ~ b",
+            "<p>text</p><b id=a></b><u></u>",
+            "document.querySelector('p').firstChild.data = '';
+             document.querySelector('u').className = 'x'",
+            ["1", "9"],
+        ),
+        // Texts that say in which direction they run.
+        (
+            "div:has(p:dir(rtl))",
+            "<section dir=auto><div id=a><p>text</p></div></section>",
+            "document.querySelector('p').firstChild.data = 'א'",
+            ["1", "9"],
+        ),
+        (
+            "p:dir(rtl) > b",
+            "<section dir=auto><i></i><p><b id=a></b></p></section>",
+            "document.querySelector('i').append('א')",
             ["1", "9"],
         ),
         // Without `:has()`.
@@ -170,6 +286,30 @@ fn nothing_is_missed_between_two_layouts() {
             "<div lang=en><p><b id=a></b></p></div>",
             "document.querySelector('div').lang = 'de-AT'",
             ["1", "9"],
+        ),
+        (
+            "details:open > div > b",
+            "<details><summary></summary><div><b id=a></b></div></details>",
+            "document.querySelector('details').open = true",
+            ["1", "9"],
+        ),
+        (
+            "a:any-link + p b",
+            "<a></a><p><b id=a></b></p>",
+            "document.querySelector('a').href = '/'",
+            ["1", "9"],
+        ),
+        (
+            "a:any-link b",
+            "<a><p><b id=a></b></p></a>",
+            "document.querySelector('a').href = '/'",
+            ["1", "9"],
+        ),
+        (
+            "x-a:not(:defined) b",
+            "<x-a><p><b id=a></b></p></x-a>",
+            "customElements.define('x-a', class extends HTMLElement {})",
+            ["9", "1"],
         ),
         (
             "x-a:defined + p",
@@ -250,7 +390,13 @@ impl Dice {
 
     fn has(&mut self) -> String {
         let arguments: Vec<_> = (0..1 + self.roll(5) / 4)
-            .map(|_| format!("{}{}", self.combinator().trim(), self.complex(3)))
+            .map(|_| {
+                let (combinator, selector) = (self.combinator().trim(), self.complex(3));
+                match self.roll(4) {
+                    0 => format!("{combinator}:is({selector})"),
+                    _ => format!("{combinator}{selector}"),
+                }
+            })
             .collect();
         format!("{}:has({})", self.compound(), arguments.join(", "))
     }
@@ -283,7 +429,11 @@ impl Dice {
                 2 => format!("margin-top: {size}px"),
                 _ => format!("height: {size}px"),
             };
-            sheet += &format!("{} {{ {declaration} }}\n", self.selector());
+            let selector = match self.roll(4) {
+                0 => self.complex(4),
+                _ => self.selector(),
+            };
+            sheet += &format!("{selector} {{ {declaration} }}\n");
         }
         sheet
     }

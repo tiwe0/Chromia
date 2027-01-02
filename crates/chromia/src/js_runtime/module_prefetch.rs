@@ -30,6 +30,11 @@ const MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const ENTRY_TTL: Duration = Duration::from_secs(30);
 
+/// How long a module is awaited that is on its way already. After that it is asked
+/// for once more, as the one who waits for it may be a tab whose scripts take all
+/// the time of its thread.
+const PATIENCE: Duration = Duration::from_secs(3);
+
 type OwnerWeak = Weak<Mutex<CookieJar>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -382,23 +387,27 @@ pub(crate) fn try_sync_response(
     }
 }
 
-/// Await an optional coalesced [`PrefetchWaiter`] and wrap any ready source in
-/// a [`deno_core::ModuleSource`], returning `None` if the speculative prefetch
-/// failed or timed out so the caller falls back to a normal network fetch.
-pub(crate) async fn await_pending(
-    client: Option<&HttpClient>,
+/// Make a module of the code that `waiter` stands for with `take`, or `load` it if
+/// that code does not come. After [`PATIENCE`] both go on, and the faster one counts.
+pub(crate) async fn take_or_load<T>(
     waiter: Option<PrefetchWaiter>,
-    spec: &deno_core::ModuleSpecifier,
-) -> Option<deno_core::ModuleSource> {
-    let w = waiter?;
-    let code = tokio::time::timeout(Duration::from_secs(10), w.wait())
-        .await
-        .ok()??;
-    crate::perf_profile::record_op_bytes(
-        crate::perf_profile::OpKind::EsModuleFetch,
-        code.len() as u64,
-    );
-    Some(script_cache::module_source(code, spec, client))
+    take: impl FnOnce(String) -> T,
+    load: impl Future<Output = T>,
+) -> T {
+    let Some(waiter) = waiter else {
+        return load.await;
+    };
+    let code = waiter.wait();
+    tokio::pin!(code);
+    match tokio::time::timeout(PATIENCE, code.as_mut()).await {
+        Ok(Some(code)) => take(code),
+        Ok(None) => load.await,
+        Err(_) => tokio::select! {
+            biased;
+            Some(code) = code => take(code),
+            loaded = load => loaded,
+        },
+    }
 }
 
 #[cfg(test)]
@@ -450,5 +459,38 @@ mod tests {
         drop(guard2);
         assert_eq!(waiter2.wait().await, None);
         assert!(matches!(lookup(&c1, url2), PrefetchLookup::Miss));
+    }
+
+    /// The tab that has asked for a module first may be slow, or stand still.
+    #[tokio::test(start_paused = true)]
+    async fn who_loads_a_module_faster_counts() {
+        let client = isolated_client();
+        let wait_for = async |prefetch: Option<u64>, load: u64| {
+            let url = format!("https://cdn.example.test/{prefetch:?}/{load}.mjs");
+            let guard = reserve_pending(&client, &url).expect("nobody has asked for it");
+            let PrefetchLookup::Pending(waiter) = lookup(&client, &url) else {
+                panic!("it is on its way");
+            };
+            tokio::spawn(async move {
+                match prefetch {
+                    Some(seconds) => {
+                        tokio::time::sleep(Duration::from_secs(seconds)).await;
+                        guard.finish_ready("prefetched".to_string());
+                    }
+                    None => drop(guard),
+                }
+            });
+            let load = async {
+                tokio::time::sleep(Duration::from_secs(load)).await;
+                "loaded".to_string()
+            };
+            let began = tokio::time::Instant::now();
+            let code = take_or_load(Some(waiter), |code| code, load).await;
+            (code, began.elapsed().as_secs())
+        };
+        assert_eq!(wait_for(Some(2), 1).await, ("prefetched".to_string(), 2));
+        assert_eq!(wait_for(Some(4), 4).await, ("prefetched".to_string(), 4));
+        assert_eq!(wait_for(Some(20), 1).await, ("loaded".to_string(), 4));
+        assert_eq!(wait_for(None, 1).await, ("loaded".to_string(), 1));
     }
 }

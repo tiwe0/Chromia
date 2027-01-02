@@ -53,6 +53,7 @@ napi-rs browser, OpenAPI browser control plane.
 - [JS Runtime](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/architecture/js-runtime.md)
 - [Event Loop](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/architecture/event-loop.md)
 - [Memory](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/architecture/memory.md)
+- [Performance](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/reference/performance.md)
 - [Benchmark](https://raw.githubusercontent.com/tiwe0/Chromia/main/docs/reference/benchmark.md)
 - [Scope & Intended Use](https://raw.githubusercontent.com/tiwe0/Chromia/main/SCOPE.md)
 

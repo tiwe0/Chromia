@@ -169,8 +169,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         limit: None,
         frame: None,
         fields: [(
-            "heading".to_string(),
-            chromia::host::ExtractField::text(Some("h1")),
+            "title".to_string(),
+            chromia::host::ExtractField::text(Some("title")),
         )]
         .into_iter()
         .collect(),

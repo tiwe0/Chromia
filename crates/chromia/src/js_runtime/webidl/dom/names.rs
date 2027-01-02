@@ -100,7 +100,7 @@ fn is_qualified_name(
 
 /// The attribute that scripts mean by `name`. On HTML elements of HTML
 /// documents they may write it in capitals.
-pub(super) fn attribute_meant(scope: &v8::PinScope, element: u32, name: String) -> String {
+pub(crate) fn attribute_meant(scope: &v8::PinScope, element: u32, name: String) -> String {
     if !name.bytes().any(|b| b.is_ascii_uppercase()) {
         return name;
     }

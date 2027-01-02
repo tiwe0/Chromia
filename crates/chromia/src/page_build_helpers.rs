@@ -4,6 +4,7 @@
 //! preconnect / modulepreload / preload prefetching.
 
 use crate::event_loop::BrowserEventLoop;
+use crate::js_runtime::breaks::tokio_looks;
 use crate::net::HttpClient;
 use crate::net::policy::ResourceType;
 use crate::page_persistence::NavBudget;
@@ -643,7 +644,7 @@ async fn drain_ready_between_scripts(
             Some(Err(e)) => return Err(e),
             None => {
                 if round == 0 {
-                    tokio::task::yield_now().await;
+                    tokio_looks().await;
                 }
             }
         }

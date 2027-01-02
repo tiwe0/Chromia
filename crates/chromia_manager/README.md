@@ -13,8 +13,8 @@ download stream capture, unified `iframe` targeting, and an opt-in Debug
 Web Inspector (`/ui`).
 
 Machine-readable wire contracts:
-- **OpenAPI 3.1.0**: [`docs/api/openapi.yaml`](../../docs/api/openapi.yaml) (modularized with `openapi-paths-tabs.yaml` & `openapi-schemas*.yaml` — **51 paths / 61 operations**)
-- **WebSocket JSON-RPC Schema (Draft 2020-12)**: [`docs/api/ws-schema.json`](../../docs/api/ws-schema.json) (**51 methods**)
+- **OpenAPI 3.1.0**: [`docs/api/openapi.yaml`](../../docs/api/openapi.yaml) (modularized with `openapi-paths-*.yaml` & `openapi-schemas*.yaml` — **85 paths / 95 operations**)
+- **WebSocket JSON-RPC Schema (Draft 2020-12)**: [`docs/api/ws-schema.json`](../../docs/api/ws-schema.json) (**68 methods**)
 
 ## Configuration
 
@@ -67,7 +67,7 @@ Common error codes: `unauthorized` (`401`), `not_found` / `element_not_found` /
 `invalid_proxy` / `invalid_frame_target` (`400`), `geo_probe_failed` (`502`),
 `navigation_timeout` / `evaluate_timeout` / `wait_timeout` (`504`).
 
-## REST API Surface (`/api/v1` — 51 Paths / 61 Operations)
+## REST API Surface (`/api/v1` — 85 Paths / 95 Operations)
 
 See [`docs/api/openapi.yaml`](../../docs/api/openapi.yaml) for full schemas and bounds.
 
@@ -78,6 +78,7 @@ See [`docs/api/openapi.yaml`](../../docs/api/openapi.yaml) for full schemas and 
 | Profiles | `POST\|GET /api/v1/profiles`, `GET\|PUT\|DELETE /api/v1/profiles/{id}`, `GET\|PUT /api/v1/profiles/{id}/state` | Persistent `FsProfileStore` CRUD and stored cookies / `localStorage` / `IndexedDB`. |
 | Instances | `POST\|GET /api/v1/instances`, `GET\|DELETE /api/v1/instances/{id}` | Launch (`profile_id` or `generate`/`preset`/`fingerprint`, `proxy`, `direct`, `auto_calibrate_geo`, `max_tabs`, `network_rules`, `block_resource_types`, `disable_subresource_cache`), inspect, and destroy (`?save_state=true`). |
 | Page & Frames | `GET .../frames`, `POST .../{navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files}` | Navigate (with SPA waits), enumerate iframes, run JS/Σ-Λ actions (all 10 accept optional `frame?: FrameTarget`), and inject base64 uploads. |
+| Structured Eval, Extract & Locators | `POST .../{evaluate_json,extract,locator/{count,inspect,scroll_into_view,click,hover,type,press,select_option,wait_for,handle},handle/{valid,inspect,scroll_into_view,click,hover}}` *(and `/tabs/{tab_id}/...`)* | JSON results straight from V8, batch extraction, chained `LocatorQuery` inspection and actions, and `ElementHandle` operations (`409 strict_mode_violation` / `stale_element`). |
 | Multi-Tab | `GET\|POST .../tabs`, `GET\|DELETE .../tabs/{tab_id}`, `GET .../tabs/{tab_id}/frames`, `POST .../tabs/{tab_id}/{activate,navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files}` | Full multi-tab, interaction, file upload, and iframe control inside `SharedBrowserContext`. |
 | Network, WS & HTTP | `GET\|PUT .../network/rules`, `GET .../network/{captured,ws/captured,stats}`, `POST .../{wait_for_response,wait_for_ws_frame,request}`, `DELETE .../network/cache` | HTTP/WS capture rules & policies, race-free waiters, V8-free `APIRequestContext`, bandwidth & `SubresourceCache` stats/clear. |
 | Downloads | `GET\|DELETE .../downloads`, `POST .../wait_for_download` | Query/drain (`filename_pattern`/`filename_glob`/`filename_regex`), clear, or await captured downloads (`32` entries / `32 MiB` ring). |
@@ -101,7 +102,7 @@ INST=$(curl -s -X POST http://127.0.0.1:8787/api/v1/instances \
 # 2. Navigate with SPA hydration wait
 curl -s -X POST "http://127.0.0.1:8787/api/v1/instances/${INST}/navigate" \
   -H 'Content-Type: application/json' \
-  -d '{"url":"https://example.com","wait_for_selector":"h1","timeout_ms":20000}'
+  -d '{"url":"https://news.ycombinator.com","wait_for_selector":".athing","timeout_ms":20000}'
 
 # 3. Evaluate JS (or pass "frame": {"name": "checkout"} to target an iframe)
 curl -s -X POST "http://127.0.0.1:8787/api/v1/instances/${INST}/evaluate" \
@@ -112,7 +113,7 @@ curl -s -X POST "http://127.0.0.1:8787/api/v1/instances/${INST}/evaluate" \
 curl -s -X DELETE "http://127.0.0.1:8787/api/v1/instances/${INST}?save_state=false"
 ```
 
-## WebSocket Control Protocol (`/ws` & `/ws/instances/{id}` — 51 Methods)
+## WebSocket Control Protocol (`/ws` & `/ws/instances/{id}` — 68 Methods)
 
 Connect to `GET /ws` (multiplexed; pass `params.instance_id` or alias `params.id`)
 or `GET /ws/instances/{id}` (auto-binds `{id}`; unknown IDs return HTTP `404`
@@ -129,6 +130,7 @@ Envelope:
 | System | `ping` |
 | Instances | `instance.create`, `instance.list`, `instance.info`, `instance.destroy` |
 | Active Page | `page.{navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files,frames}` |
+| Structured Eval, Extract, Locators & Handles | `evaluate_json`, `extract`, `locator_{count,inspect,scroll_into_view,click,hover,type,press,select_option,wait_for,resolve_handle}`, `handle_{is_valid,inspect,scroll_into_view,click,hover}` *(each accepts an optional `tab_id`)* |
 | Tabs | `tab.{list,create,info,activate,close,navigate,evaluate,query,click,type,scroll,wait_for,hover,press,select_option,set_input_files,frames}` |
 | Network & HTTP | `network.{set_rules,get_rules,captured,wait_for_response,ws_captured,wait_for_ws_frame,stats,clear_cache}`, `http.request` |
 | Downloads & State | `downloads.{list,clear,wait}`, `state.{export,save,import}` |

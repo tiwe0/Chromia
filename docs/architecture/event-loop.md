@@ -37,16 +37,18 @@ Everything that waits for a page, such as an awaited promise, a selector or a qu
 
 - **One clock** (`clock.rs`). All timers of an isolate are kept in one ordered map in Rust, and one Tokio task sleeps until the first of them is due. The event loop does not count it, so a page with a timer for tomorrow can be idle. Starting a timer costs one insert and clearing it one remove, after which nothing is left of it.
 - **One queue of tasks** (`tasks.rs`). Whatever is due runs there in the order of its time, each callback as a task of its own.
+- **Breaks** (`js_runtime/breaks.rs`). A page whose tasks follow each other, such as the slices of React's scheduler, stops after 4 ms of work until Tokio has looked at the network and the clock. So answers, timers and limits come in between them. A longer task is the only one of its turn.
 - **Chrome's shortest delay.** There is none at first, and 4 ms once more than five timers in a row have led to the running task. An interval keeps its rhythm however long its callback takes.
-- **The engine's own work is invisible.** `timers::schedule_macrotask` and `timers::schedule_bg_timeout` use the queue and the clock without a number that a page could see or clear.
+- **The engine's own work is invisible.** `timers::schedule_macrotask` and `timers::schedule_bg_timeout` use the queue and the clock without a number that a page could see or clear. So do `timers::act_next` and `timers::act_at`, for functions in Rust.
 
 ### When a page is quiet
 
 `run_until_idle` returns as soon as nothing is under way that leads to content:
 
-- **Timers count for two seconds.** A timer, animation frame or idle callback keeps the page busy if it is due less than 2 s after the first of the timers that have started each other. Content that appears in steps is waited for, and a loop that polls or draws for ever is not. Later runs of an interval never count. Pages that wait for a challenge are the exception (`InternalPageState.keep_long_timers_refed`).
+- **Timers count for two seconds.** A timer, animation frame or idle callback keeps the page busy if it is due less than 2 s after the first of the timers that have started each other. Messages and requests may stand between them (`timers::Cause`), and the time that a request takes does not count. Content that appears in steps is waited for, and a loop that polls a server or draws for ever is not. Later runs of an interval never count. Pages that wait for a challenge are the exception (`InternalPageState.keep_long_timers_refed`).
 - **Requests count for five seconds** (`fetch_ext::LONG_POLL_EXEMPT_AGE`), since servers let some of them hang until they have news. So do modules, `import()`, and the scripts and style sheets that scripts have added. What is asked for ends with its page, so the next one does not wait for it.
 - **Workers, sockets and event streams count for 250 ms**, from their start on and however much they have to say.
+- **Who looks for an answer sees it.** When something has come that counted, the timers that are due within the next 250 ms count as well. So a loop that looks for an answer from time to time gets to show it. If it asks for the next thing then, such as a second library, this happens once more (`timers::Looks`), but not for ever: a page that asks a server whenever it looks is ready after a few looks.
 - **Eight seconds are the limit** for a page that does not come to rest at all.
 
 What did not count goes on all the same while something else waits for the page.
@@ -81,7 +83,7 @@ Applications put scripts, modules and style sheets into the page while they run.
 - **What runs in order stands in a line** (`ordered_queue.rs`): the scripts with `async = false` as they were added, and the scripts and sheets of a written document as in its markup. Each runs in a task of its own. An `async` script runs as soon as it is there, in a written document after the scripts before it, as the parser of a browser gets to it only then. A module is done when it has run as far as its first `await`.
 - **Scripts only wait for sheets that count**, and not for one that is for print, is an alternate one or has another `type`.
 - **An endless script costs the others time, but not their turn.** The watchdog ends it, and what is behind it runs in the next turn of the event loop.
-- **`load` comes when they are there** (`progress.rs`), also those that the added scripts have added themselves. What takes more than five seconds is not waited for, and nothing is once the navigation has to answer.
+- **`load` comes when they are there** (`progress.rs`), also those that the added scripts have added themselves. None of them is waited for longer than five seconds. However many there are, `load` comes a second and a half before the navigation has to answer, or after half of its time if that is less than three seconds. So an application that begins with `load` is on the page that the caller gets.
 - **Policies hold for all of them**: `script-src-elem` and `style-src-elem` for addresses; nonces, hashes, `'strict-dynamic'` and `'unsafe-inline'` for inline modules (`net/csp/inline.rs`).
 
 Scripts that come in through `document.write()` of a running script run before it goes on. How deep they may be nested is limited (`MAX_SYNC_EVAL_DEPTH = 4`, `MAX_LOAD_DEPTH = 64`).

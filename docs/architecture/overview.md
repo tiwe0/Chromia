@@ -139,5 +139,5 @@ Every crate below is verified directly against `crates/chromia/Cargo.toml` (`0.3
 - [architecture/js-runtime.md](js-runtime.md) — V8 158, Zero-JS native WebIDL, snapshots, weak-slot safety, iframes, MSE
 - [architecture/event-loop.md](event-loop.md) — Timers, macrotasks, dynamic SPA script loader, SSE-tolerant `networkidle`, deadline guards
 - [architecture/workers.md](workers.md) — Thread-isolated `Worker`/`SharedWorker`, `ServiceWorker`, `BroadcastChannel`, `BlobRegistry`
-- [architecture/memory.md](memory.md) — RSS benchmarks, `PagePool`, bounded rings, `SubresourceCache`, `BudgetedLayoutTree`
+- [architecture/memory.md](memory.md) — Heap limits, `PagePool`, bounded rings, `SubresourceCache`, `BudgetedLayoutTree`
 - [api/openapi.yaml](../api/openapi.yaml) & [api/ws-schema.json](../api/ws-schema.json) — Control-plane REST & WebSocket JSON-RPC specifications

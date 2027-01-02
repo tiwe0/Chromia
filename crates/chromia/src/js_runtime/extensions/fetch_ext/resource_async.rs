@@ -118,8 +118,8 @@ impl ResourceKind {
 }
 
 fn is_blob_uri(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("blob:")
+    let scheme = raw.trim().get(..5);
+    scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("blob:"))
 }
 
 /// A script or style sheet that an element of the page asks for.

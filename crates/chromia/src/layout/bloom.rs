@@ -651,52 +651,12 @@ pub(crate) fn collect_referenced_attrs(selector: &Selector, out: &mut FastSet<Bo
             SimpleSelector::Attribute(attribute) => {
                 out.insert(attribute.name.to_ascii_lowercase().into_boxed_str());
             }
-            SimpleSelector::PseudoClass(pc) => match pc {
-                PseudoClass::Is(list) | PseudoClass::Where(list) | PseudoClass::Not(list) => {
-                    for s in list {
-                        collect_referenced_attrs(s, out);
-                    }
+            SimpleSelector::PseudoClass(class) => {
+                out.extend(class.attributes().iter().map(|&name| name.into()));
+                for selector in class.selectors() {
+                    collect_referenced_attrs(selector, out);
                 }
-                PseudoClass::Has(rel_list) => {
-                    for rel in rel_list {
-                        collect_referenced_attrs(&rel.selector, out);
-                    }
-                }
-                PseudoClass::NthChild(_, Some(list)) | PseudoClass::NthLastChild(_, Some(list)) => {
-                    for s in list {
-                        collect_referenced_attrs(s, out);
-                    }
-                }
-                PseudoClass::Link | PseudoClass::AnyLink => {
-                    out.insert("href".into());
-                }
-                PseudoClass::PopoverOpen => {
-                    out.insert("popover".into());
-                }
-                PseudoClass::Disabled | PseudoClass::Enabled => {
-                    out.insert("disabled".into());
-                }
-                PseudoClass::Checked => {
-                    out.insert("checked".into());
-                }
-                PseudoClass::Required | PseudoClass::Optional => {
-                    out.insert("required".into());
-                }
-                PseudoClass::ReadOnly | PseudoClass::ReadWrite => {
-                    out.insert("readonly".into());
-                }
-                PseudoClass::Open => {
-                    out.insert("open".into());
-                    out.insert("popover".into());
-                }
-                PseudoClass::Lang(_) => {
-                    out.insert("lang".into());
-                }
-                PseudoClass::Dir(_) => {
-                    out.insert("dir".into());
-                }
-                _ => {}
-            },
+            }
             _ => {}
         }
     }

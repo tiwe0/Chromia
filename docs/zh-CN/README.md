@@ -14,7 +14,7 @@ docs/
 ├── getting-started/    # 按语言分类的快速上手指南（python、node、rust）
 ├── guides/             # 实践工作流指南（profiles、interactions-and-iframes、network-and-files、challenges、cdp、debugging、stealth-faq）
 ├── architecture/       # 引擎架构与子系统模块（overview、networking、js-runtime、event-loop、workers、memory、dom、layout、canvas、css/）
-├── reference/          # 参考手册与基准测试（configuration、stealth、protocol、benchmark）
+├── reference/          # 参考手册与基准测试（configuration、stealth、protocol、performance、benchmark）
 ├── api/                # 共享的 OpenAPI 3.1 与 WebSocket JSON-RPC 2.0 机器可读规范
 └── zh-CN/              # 与英文目录结构 1:1 完全镜像的简体中文文档树
 ```
@@ -52,6 +52,7 @@ docs/
 
 - [reference/configuration.md](reference/configuration.md) — 环境变量参考（`CHROMIA_NAV_BUDGET_MS`、`CHROMIA_HOST_BUDGET_MS`、`CHROMIA_HEAP_MAX_MB`、`CHROMIA_PROXY`、追踪与性能剖析标志）
 - [reference/stealth.md](reference/stealth.md) — `StealthProfile` 完整字段参考、贝叶斯生成器、代理隔离、Σ-Λ 行为模型与 `validate()` 一致性规则
+- [reference/performance.md](reference/performance.md) — 内存、CPU 时间与速度，与 Chrome、Lightpanda、Obscura 对比
 - [reference/benchmark.md](reference/benchmark.md) — 126 站点反爬语料库评测方法与历史干净环境实测结果、单实例跨标签 `SubresourceCache` 规格与复现方式
 
 ---

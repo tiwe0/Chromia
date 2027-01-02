@@ -4,7 +4,7 @@
 //!
 //! Keeps `tab_worker.rs` strictly below 800 lines while guaranteeing zero
 //! deadlock on re-entrant Playwright `page.exposeFunction` binding callbacks.
-//! The page is only polled while a client waits for it, see
+//! The page is only polled while a client waits for it or while it loads, see
 //! [`CdpTabState::is_waiting`].
 
 use std::cell::RefCell;
@@ -90,8 +90,10 @@ impl Default for CdpTabState {
 }
 
 impl CdpTabState {
-    /// Whether the client waits for the page: for a promise, or for a document
-    /// that it has written (enables the short pump branch in `tab_worker`).
+    /// Whether the client waits for the page: for a promise, or for the `load` event
+    /// of a document that it has written, or that has met the condition of a
+    /// navigation before that (enables the short pump branch in `tab_worker`). Each
+    /// document counts as loaded after some time.
     pub(super) fn is_waiting(&self, current: Option<&mut Page>) -> bool {
         !self.pending_evals.is_empty() || current.is_some_and(is_loading)
     }

@@ -1,0 +1,76 @@
+# Compares Chromia with other browsers on Linux x64, which most servers run. It
+# starts by hand, or with a change of the benchmark, and writes a table into the
+# summary of the run.
+name: Benchmark
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "benchmarks/compare/**"
+      - "!benchmarks/compare/results/**"
+      - ".github/workflows/benchmark.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v4
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev
+      - run: cargo build --release --locked -p chromia_manager
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+
+      - name: Download the other browsers
+        run: |
+          mkdir browsers && cd browsers
+          get() {
+            curl --fail --location --silent --show-error --output "$1" "$2"
+            echo "$3  $1" | sha256sum --check
+          }
+          get chrome.zip \
+            https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-headless-shell-linux64.zip \
+            698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802
+          get lightpanda \
+            https://github.com/lightpanda-io/browser/releases/download/1.0.11/lightpanda-x86_64-linux \
+            8734662871929c56651670a4ce382d5a08e8aa701db5cff333fff8296a1ec120
+          get obscura.tar.gz \
+            https://github.com/h4ckf0r0day/obscura/releases/download/v0.3.0/obscura-x86_64-linux.tar.gz \
+            ec768f4ebe0148c32985e62114397a86974691e9f0364d14b24057aab4df1bdd
+          unzip -q chrome.zip
+          tar xzf obscura.tar.gz
+          chmod +x lightpanda
+
+      # Ubuntu does not let programs make namespaces, which Chrome's sandbox needs.
+      - run: sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Measure
+        working-directory: benchmarks/compare
+        env:
+          ROUNDS: 3
+        run: |
+          npm ci
+          node run.mjs results/linux-x64.json \
+            chromia=../../target/release/chromia-manager \
+            chromia-cdp=../../target/release/chromia-manager \
+            chrome-shell=../../browsers/chrome-headless-shell-linux64/chrome-headless-shell \
+            lightpanda=../../browsers/lightpanda \
+            lightpanda-defaults=../../browsers/lightpanda \
+            obscura=../../browsers/obscura
+          node report.mjs results/linux-x64.json "$RUNNER_TEMP/benchmark" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: benchmark-linux-x64
+          path: benchmarks/compare/results/linux-x64.json

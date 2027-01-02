@@ -39,16 +39,16 @@ with Browser(
     block_resource_types=["image", "media", "font"],
 ) as browser:
     page = browser.navigate(
-        "https://example.com",
+        "https://news.ycombinator.com",
         timeout_ms=30_000,
-        wait_for_selector="h1",
+        wait_for_selector=".athing",
         wait_for_network_idle_ms=400,
     )
     print(page.title, page.verdict)
 
     if page.verdict == Verdict.PASS:
         # Native V8 C++ v8::json::stringify (zero JS IIFE wrapper, immune to tampered JSON.stringify)
-        meta = page.eval_json("({ ua: navigator.userAgent, h1: document.querySelector('h1')?.textContent })")
+        meta = page.eval_json("({ ua: navigator.userAgent, first: document.querySelector('.titleline > a')?.textContent })")
         print(meta)
 
     # Multi-tab sharing: CookieJar, localStorage, IndexedDB & SubresourceCache

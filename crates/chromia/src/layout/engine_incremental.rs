@@ -26,20 +26,17 @@ use crate::layout::engine_subtree::{
 };
 use crate::layout::fast_hash::{FastMap, FastSet};
 use crate::layout::resolve::ResolveContext;
+use crate::layout::restyles::Restyles;
 use crate::layout::rule_index::{CompiledLayoutRuleIndex, TreeResolveInput};
 use crate::layout::rules::is_non_rendered_tag;
 
 #[path = "engine_oof.rs"]
 mod oof;
 
+#[derive(Default)]
 struct IncStageState {
     rebuilt_nodes: FastSet<u32>,
-    handled_style: FastSet<u32>,
-    /// `(node_id, propagate_siblings)`: `true` when `node_id`'s own attributes
-    /// or `:empty` status changed; `false` when queued solely as a following
-    /// sibling of another dirty node, or because of a `:has()`.
-    style_targets: Vec<(NodeId, bool)>,
-    style_set: FastSet<u32>,
+    restyles: Restyles,
 }
 
 enum RestyleOutcome {
@@ -133,12 +130,7 @@ impl LayoutEngine {
             }
         }
 
-        let mut state = IncStageState {
-            rebuilt_nodes: FastSet::default(),
-            handled_style: FastSet::default(),
-            style_targets: Vec::with_capacity(changes.styles.len()),
-            style_set: FastSet::default(),
-        };
+        let mut state = IncStageState::default();
 
         // Stage 1: Classify the nodes with another style — promote hidden
         // (`display: none`) nodes whose DOM parent is live into
@@ -153,9 +145,7 @@ impl LayoutEngine {
                 continue;
             };
             if self.meta_ref(nid).is_some() {
-                if state.style_set.insert(nid.to_raw()) {
-                    state.style_targets.push((nid, has_changed_itself));
-                }
+                state.restyles.add(nid, has_changed_itself);
             } else if let Some(dp) = node.parent {
                 if self.meta_ref(dp).is_some() {
                     if dp == root_doc {
@@ -177,6 +167,15 @@ impl LayoutEngine {
         }
 
         // Stage 2: Process all localized child-list updates (`dirty_children`).
+        // A tree may have moved from one of these parents to another, so it is taken
+        // out everywhere before anything is put in. Parents without boxes may get them
+        // from the others.
+        for &pid in &pending_children {
+            if !self.free_children_that_left(dom, pid) {
+                return false;
+            }
+        }
+        pending_children.sort_by_key(|&pid| self.meta_ref(pid).is_none());
         for pid in pending_children {
             if state.rebuilt_nodes.contains(&pid.to_raw()) {
                 continue;
@@ -187,16 +186,10 @@ impl LayoutEngine {
         }
 
         // Stage 3: Process remaining localized style/text updates.
-        let mut s_idx = 0;
-        while s_idx < state.style_targets.len() {
-            let (nid, propagate_siblings) = state.style_targets[s_idx];
-            s_idx += 1;
-            if state.handled_style.contains(&nid.to_raw())
-                || state.rebuilt_nodes.contains(&nid.to_raw())
-            {
+        while let Some((nid, propagate_siblings)) = state.restyles.next() {
+            if state.rebuilt_nodes.contains(&nid.to_raw()) {
                 continue;
             }
-            state.handled_style.insert(nid.to_raw());
             let Some(meta) = self.meta_ref(nid).cloned() else {
                 continue;
             };
@@ -218,8 +211,8 @@ impl LayoutEngine {
                             pm.was_dom_empty = now_empty;
                             changed
                         });
-                        if toggled && state.style_set.insert(dp.to_raw()) {
-                            state.style_targets.push((dp, true));
+                        if toggled {
+                            state.restyles.add(dp, true);
                         }
                     }
                 }
@@ -254,10 +247,8 @@ impl LayoutEngine {
                                             {
                                                 return false;
                                             }
-                                            if flags.has_sibling_rules
-                                                && state.style_set.insert(sib_id.to_raw())
-                                            {
-                                                state.style_targets.push((sib_id, false));
+                                            if flags.has_sibling_rules {
+                                                state.restyles.add(sib_id, false);
                                             }
                                         }
                                         cur = sib_node.next_sibling;
@@ -318,11 +309,6 @@ impl LayoutEngine {
 
         let child_anc_mask = pm.ancestor_mask.union(pm.self_mask);
         let (new_dom_kids, new_elems, is_now_empty) = scan_dom_children_meta(pass.dom, parent_id);
-        let mut new_dom_kid_set: FastSet<u32> =
-            FastSet::with_capacity_and_hasher(new_dom_kids.len(), Default::default());
-        for &cid in &new_dom_kids {
-            new_dom_kid_set.insert(cid.to_raw());
-        }
 
         let first_styled_elem_idx = new_elems
             .iter()
@@ -365,28 +351,6 @@ impl LayoutEngine {
             }
             if !pending_oof.is_empty() {
                 return false;
-            }
-        }
-
-        for &old_cid in &pm.direct_dom_children {
-            if !new_dom_kid_set.contains(&old_cid.to_raw()) {
-                let Some(om) = self.meta_ref(old_cid) else {
-                    return false;
-                };
-                if om.attach_parent != Some(parent_id) {
-                    if oof_prefix.contains_key(&usize::from(om.taffy_id))
-                        || !self.detach_direct_oof_child(parent_id, old_cid)
-                    {
-                        return false;
-                    }
-                } else {
-                    if om.has_escaped_out_of_flow_descendant
-                        || oof_prefix.contains_key(&usize::from(om.taffy_id))
-                    {
-                        return false;
-                    }
-                    self.free_cached_subtree(old_cid);
-                }
             }
         }
 
@@ -444,7 +408,7 @@ impl LayoutEngine {
                         if styles.contains_key(&cid.to_raw()) {
                             self.tree
                                 .set_style(cm.taffy_id, text_taffy_style(text, pass.ctx));
-                            state.handled_style.insert(cid.to_raw());
+                            state.restyles.set_done(cid, true);
                         }
                         new_direct_dom_children.push(cid);
                         if let Some(oofs) = oof_prefix.remove(&usize::from(cm.taffy_id)) {
@@ -493,6 +457,9 @@ impl LayoutEngine {
                                 new_direct_taffy_children.push(cm.taffy_id);
                             }
                         } else {
+                            // If it has changed itself, those behind it are restyled
+                            // here as well.
+                            let has_changed_itself = styles.get(&cid.to_raw()) == Some(&true);
                             match self.restyle_element_in_place(
                                 pass,
                                 cid,
@@ -501,7 +468,7 @@ impl LayoutEngine {
                                 &pm.child_parent_cands,
                             ) {
                                 RestyleOutcome::Updated => {
-                                    state.handled_style.insert(cid.to_raw());
+                                    state.restyles.set_done(cid, has_changed_itself);
                                     new_direct_dom_children.push(cid);
                                     if is_direct_taffy {
                                         if let Some(oofs) =
@@ -527,7 +494,7 @@ impl LayoutEngine {
                                         }
                                         self.free_cached_subtree(cid);
                                     }
-                                    state.handled_style.insert(cid.to_raw());
+                                    state.restyles.set_done(cid, has_changed_itself);
                                 }
                                 RestyleOutcome::Escalate => return false,
                             }
@@ -573,13 +540,49 @@ impl LayoutEngine {
         self.tree
             .set_children(pm.taffy_id, &new_direct_taffy_children);
 
-        if pass.flags.has_empty_pseudo
-            && empty_toggled
-            && state.style_set.insert(parent_id.to_raw())
-        {
-            state.style_targets.push((parent_id, true));
+        if pass.flags.has_empty_pseudo && empty_toggled {
+            state.restyles.add(parent_id, true);
         }
 
+        true
+    }
+
+    /// Free the boxes of the children that are not in `parent` any more.
+    fn free_children_that_left(&mut self, dom: &Dom, parent: NodeId) -> bool {
+        let Some(meta) = self.meta_ref(parent) else {
+            return true;
+        };
+        let parent_box = meta.taffy_id;
+        let is_there = |id: &NodeId| dom.get(*id).is_some_and(|node| node.parent == Some(parent));
+        let (stay, gone): (Vec<_>, Vec<_>) =
+            (meta.direct_dom_children.iter().copied()).partition(is_there);
+        if gone.is_empty() {
+            return true;
+        }
+        let mut gone_boxes: FastSet<usize> = FastSet::default();
+        for child in gone {
+            let Some(meta) = self.meta_ref(child) else {
+                return false;
+            };
+            if meta.attach_parent != Some(parent) {
+                if !self.detach_direct_oof_child(parent, child) {
+                    return false;
+                }
+            } else if meta.has_escaped_out_of_flow_descendant {
+                return false;
+            } else {
+                gone_boxes.insert(usize::from(meta.taffy_id));
+                self.free_cached_subtree(child);
+            }
+        }
+        let boxes = self.tree.child_ids(parent_box);
+        let boxes: Vec<_> = boxes
+            .filter(|&id| !gone_boxes.contains(&usize::from(id)))
+            .collect();
+        self.tree.set_children(parent_box, &boxes);
+        if let Some(meta) = self.meta_mut(parent) {
+            meta.direct_dom_children = stay;
+        }
         true
     }
 

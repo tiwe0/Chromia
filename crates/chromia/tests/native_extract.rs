@@ -650,6 +650,30 @@ async fn throwing_getter_recovery_and_shadow_host_visibility() {
     assert_eq!(vis_res.items["visible_host"], true);
 }
 
+/// On HTML elements `getAttribute()` takes the names of attributes in capitals as well.
+#[tokio::test]
+async fn attributes_are_found_by_the_names_that_scripts_use() {
+    let html = r#"<!doctype html><time datetime="2027-01-02"></time>
+        <svg viewBox="0 0 1 1" viewbox="no"></svg>"#;
+    let mut page = Page::from_html(html, Some(presets::chrome_160_macos()))
+        .await
+        .expect("page");
+    let attribute = |selector, name: &str| ExtractField::attr(Some(selector), name);
+    let spec = ExtractSpec {
+        fields: BTreeMap::from([
+            ("date".into(), attribute("time", "dateTime")),
+            ("box".into(), attribute("svg", "viewBox")),
+            ("no_box".into(), attribute("svg", "VIEWBOX")),
+        ]),
+        ..Default::default()
+    };
+    let result = page.extract(&spec).await.expect("extract");
+    assert_eq!(
+        result.items,
+        json!({ "date": "2027-01-02", "box": "0 0 1 1", "no_box": null })
+    );
+}
+
 /// Elements, attributes and texts are read from the document itself: a page does not
 /// notice it, and cannot answer in its place.
 #[tokio::test]

@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: If you use Chromia in research, please cite it and the engine that it started from.
+title: "Chromia: a browser engine for agents"
+type: software
+authors:
+  - name: Ivory
+url: https://github.com/tiwe0/Chromia
+references:
+  - type: software
+    title: "browser_oxide: a from-scratch headless browser engine in Rust"
+    authors:
+      - given-names: Yury
+        family-names: Fedoseev
+    url: https://github.com/yfedoseev/browser_oxide

@@ -13,8 +13,8 @@ use deno_core::{JsRuntime, V8TaskSpawner, unsync, v8};
 use tokio::sync::watch;
 use tokio::time::timeout_at;
 
-use super::TimerRegistry;
 use super::tasks::{self, Task};
+use super::{Looks, TimerRegistry};
 use crate::js_runtime::busy::Busy;
 use crate::js_runtime::deliveries::tasks_of;
 use crate::js_runtime::webidl::store::WebIdlStore;
@@ -24,7 +24,8 @@ pub(super) type Key = (Instant, u64);
 
 struct Alarm {
     task: Task,
-    _busy: Option<Busy>,
+    /// Keeps the event loop from being idle until the alarm rings.
+    busy: Option<Busy>,
 }
 
 #[derive(Default)]
@@ -48,6 +49,23 @@ impl Clock {
     pub(super) fn of_page(&self) -> usize {
         let alarms = self.alarms.values();
         alarms.filter(|alarm| alarm.task.is_of_page()).count()
+    }
+
+    /// Let the event loop go on for every timer that is due until `time`, and at least
+    /// `looks` times for what comes of it. What belongs to no chain is work in the
+    /// background of the engine.
+    pub(super) fn wait_for_those_until(
+        &mut self,
+        time: Instant,
+        looks: Looks,
+        mut busy: impl FnMut() -> Busy,
+    ) {
+        for (_, alarm) in self.alarms.range_mut(..=(time, u64::MAX)) {
+            if let Some(chain) = &mut alarm.task.chain {
+                chain.looks = chain.looks.max(looks);
+                alarm.busy.get_or_insert_with(&mut busy);
+            }
+        }
     }
 
     pub(super) fn clear(&mut self) {
@@ -89,17 +107,21 @@ pub(super) fn set(
     registry: &RefCell<TimerRegistry>,
     time: Instant,
     busy: bool,
-    task: Task,
+    mut task: Task,
 ) -> Key {
+    // What nobody waits for leads to nothing that somebody waits for.
+    if !busy && let Some(chain) = &mut task.chain {
+        chain.looks = Looks::NONE;
+    }
     let clock = &mut registry.borrow_mut().clock;
     if clock.sleep.is_none() {
         clock.sleep = Some(start(scope));
     }
     let state = JsRuntime::op_state_from(scope);
-    let _busy = busy.then(|| Busy::new(&mut state.borrow_mut()));
+    let busy = busy.then(|| Busy::new(&mut state.borrow_mut()));
     let key = (time, clock.next_number);
     clock.next_number += 1;
-    clock.alarms.insert(key, Alarm { task, _busy });
+    clock.alarms.insert(key, Alarm { task, busy });
     clock.set_sleep();
     key
 }

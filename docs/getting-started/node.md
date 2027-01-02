@@ -47,17 +47,17 @@ await using browser = await Browser.launch({
   blockResourceTypes: ['image', 'media', 'font'],
 });
 
-const page = await browser.navigate('https://example.com', {
-  waitForSelector: 'h1',
+const page = await browser.navigate('https://news.ycombinator.com', {
+  waitForSelector: '.athing',
   waitForNetworkIdleMs: 400,
   timeoutMs: 15_000,
 });
 
 if (page.verdict === Verdict.PASS) {
   // Native V8 C++ v8::json::stringify (zero JS wrapper, immune to tampered JSON.stringify)
-  const data = await page.evalJson<{ title: string; h1: string | null }>(`({
+  const data = await page.evalJson<{ title: string; first: string | null }>(`({
     title: document.title,
-    h1: document.querySelector('h1')?.textContent ?? null,
+    first: document.querySelector('.titleline > a')?.textContent ?? null,
   })`);
   console.log(data);
 }

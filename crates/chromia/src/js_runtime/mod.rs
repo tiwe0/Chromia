@@ -2,6 +2,7 @@
 //!
 //! MIT/Apache-2.0 licensed. Part of the chromia project.
 
+pub(crate) mod breaks;
 mod busy;
 pub(crate) mod deliveries;
 pub mod extensions;
@@ -21,9 +22,14 @@ mod uncaught;
 pub mod utils;
 pub mod webidl;
 
+use std::future::poll_fn;
+use std::task::{Context, Poll};
+
 use crate::v8_deadline::RunningScripts;
 use crate::{dom::Dom, stealth::StealthProfile};
+use breaks::Breaks;
 use busy::Busy;
+use deno_core::error::CoreError;
 use deno_core::{JsRuntime, v8};
 use extensions::fetch_ext::{FetchState, set_fetch_client};
 use extensions::nav_ext::NavSignal;
@@ -34,6 +40,7 @@ use webidl::dom::spa_loader::progress;
 
 /// A V8 JavaScript runtime with browser DOM bindings.
 pub struct BrowserJsRuntime {
+    breaks: Breaks,
     cpu_profiler: Option<crate::perf_profile_cpu::V8CpuProfilerHandle>,
     heap: heap::Heap,
     inner: JsRuntime,
@@ -133,6 +140,7 @@ impl BrowserJsRuntime {
     pub fn with_options(dom: Dom, options: BrowserRuntimeOptions) -> Self {
         let (mut inner, nav_signal) = create_runtime_with_signals(dom, options);
         Self {
+            breaks: Breaks::default(),
             cpu_profiler: crate::perf_profile_cpu::V8CpuProfilerHandle::start(&mut inner),
             heap: heap::Heap::of(&mut inner),
             inner,
@@ -263,32 +271,36 @@ impl BrowserJsRuntime {
 
     /// Run the V8 event loop until all pending work is done.
     pub async fn run_event_loop(&mut self) -> Result<(), deno_core::error::AnyError> {
-        // v8-149: re-enter this runtime's own isolate so driving the event
-        // loop (which runs JS, microtasks, and ops that build scopes) targets
-        // the correct thread-current isolate even when a child-iframe runtime
-        // was constructed more recently and made *its* isolate current. See
-        // the long note in `execute_script`. Without this, sites that spawn
-        // iframes/workers crash with the scope.rs "not the same Isolate" panic.
-        let _isolate_guard = IsolateEnterGuard::enter(self.inner.v8_isolate());
-        let turns = self
-            .inner
-            .run_event_loop(deno_core::PollEventLoopOptions::default());
-        outcome_of(turns.await)
+        loop {
+            match poll_fn(|cx| Poll::Ready(self.poll_event_loop(cx))).await {
+                Poll::Ready(outcome) => return outcome_of(outcome),
+                Poll::Pending => breaks::until_woken().await,
+            }
+            self.take_break_if_due().await;
+        }
+    }
+
+    /// Let answers and timers come in if the page has worked for a while.
+    pub(crate) async fn take_break_if_due(&mut self) {
+        self.breaks.take_if_due().await;
     }
 
     /// Run the scripts that are due now. The task that calls this is woken when
     /// there is more.
     pub(crate) async fn run_what_is_due(&mut self) -> Result<(), deno_core::error::AnyError> {
+        self.take_break_if_due().await;
+        match poll_fn(|cx| Poll::Ready(self.poll_event_loop(cx))).await {
+            Poll::Ready(outcome) => outcome_of(outcome),
+            Poll::Pending => Ok(()),
+        }
+    }
+
+    /// Other runtimes of this thread, such as those of frames, may run scripts after
+    /// this has returned. So the isolate is the current one only for so long.
+    fn poll_event_loop(&mut self, cx: &mut Context) -> Poll<Result<(), CoreError>> {
+        let _entered = self.enter();
         let options = deno_core::PollEventLoopOptions::default();
-        let turn = std::future::poll_fn(|cx| {
-            let _entered = self.enter();
-            let turn = self.inner.poll_event_loop(cx, options);
-            std::task::Poll::Ready(match turn {
-                std::task::Poll::Ready(result) => result,
-                std::task::Poll::Pending => Ok(()),
-            })
-        });
-        outcome_of(turn.await)
+        self.breaks.work(|| self.inner.poll_event_loop(cx, options))
     }
 
     /// Clear per-document native WebIDL state (event listeners, `History`
@@ -356,6 +368,13 @@ impl BrowserJsRuntime {
         self.with_scope(progress::scripts_have_run);
     }
 
+    /// The document counts as loaded after `time`, whatever its scripts have added
+    /// that is missing then.
+    pub(crate) fn wait_for_load_at_most(&mut self, time: std::time::Duration) {
+        let latest = std::time::Instant::now() + time;
+        self.with_scope(|scope| progress::load_by(scope, latest));
+    }
+
     /// The document counts as loaded, whatever its scripts have added that is still
     /// missing. Returns `false` if it did so before.
     pub(crate) fn wait_no_longer_for_load(&mut self) -> bool {
@@ -365,16 +384,7 @@ impl BrowserJsRuntime {
     /// Like [`Self::fire_document_lifecycle_events`], but on a ref'd 0ms macrotask
     /// purely in Rust/V8 (zero `_chromia` JS global).
     pub fn schedule_document_lifecycle_events(&mut self) {
-        let __ctx = self.inner.main_context();
-        let _entered = self.enter();
-        v8::scope_with_context!(scope, self.inner.v8_isolate(), __ctx);
-        if let Some(cb) = v8::Function::builder(doc_lifecycle_macrotask_cb)
-            .length(0)
-            .constructor_behavior(v8::ConstructorBehavior::Throw)
-            .build(scope)
-        {
-            webidl::timers::schedule_macrotask(scope, cb);
-        }
+        self.with_scope(|scope| webidl::timers::act_next(scope, progress::scripts_have_run));
     }
 
     /// Sample one Gaussian RAF cadence delay (ms) natively in Rust.
@@ -597,14 +607,9 @@ impl BrowserJsRuntime {
         internal_state::with_op_state_mut(&op_state, |s| s.pending_navigation = Some(nav));
     }
 
+    /// For how many scripts and style sheets that scripts have added the page waits.
     pub fn pending_scripts(&mut self) -> usize {
-        let op_state = self.inner.op_state();
-        internal_state::with_op_state(&op_state, |s| s.pending_scripts).unwrap_or(0)
-    }
-
-    pub fn set_pending_scripts(&mut self, count: usize) {
-        let op_state = self.inner.op_state();
-        internal_state::with_op_state_mut(&op_state, |s| s.pending_scripts = count);
+        self.with_scope(|scope| progress::missing(scope))
     }
 
     pub fn set_keep_long_timers_refed(&mut self, keep: bool) {
@@ -671,12 +676,4 @@ impl BrowserJsRuntime {
         )
         .unwrap_or_default()
     }
-}
-
-fn doc_lifecycle_macrotask_cb<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue,
-) {
-    progress::scripts_have_run(scope);
 }
