@@ -15,7 +15,7 @@ pub(crate) use super::worker_mail::Letter;
 use super::worker_mail::{self, Mailbox};
 use super::worker_thread::{NewWorker, Scripts};
 use crate::js_runtime::extensions::stealth_ext::StealthState;
-use crate::js_runtime::heap;
+use crate::js_runtime::heap::Room;
 use crate::js_runtime::state::DomState;
 use deno_core::{OpState, op2};
 use std::cell::RefCell;
@@ -260,10 +260,13 @@ pub fn op_worker_spawn(
     let (to_parent, from_worker, mailbox) = worker_mail::open();
     let scripts = Arc::new(Scripts::default());
     let worker_id = NEXT_WORKER_ID.fetch_add(1, Ordering::Relaxed);
-    if let Err(error) = heap::check_room() {
-        tracing::error!(worker_id, %error, "worker not started");
-        return 0;
-    }
+    let room = match Room::take() {
+        Ok(room) => room,
+        Err(error) => {
+            tracing::error!(worker_id, %error, "worker not started");
+            return 0;
+        }
+    };
     // op_worker_spawn previously logged only on failure, so a missing
     // spawn and a silent spawn were indistinguishable when diagnosing a
     // proof-of-work worker path. Trace every spawn (module/classic,
@@ -300,6 +303,7 @@ pub fn op_worker_spawn(
         client: parent_fetch_client,
         messages,
         scripts,
+        room,
     };
     // 64 MB stack: V8's default stack guard isn't large enough for some
     // scripts that recurse deeply through wrapped natives.

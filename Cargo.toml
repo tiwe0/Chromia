@@ -39,7 +39,8 @@ doc_overindented_list_items = "allow"
 # The single engine crate — depended on by chromia_mcp and chromia_manager. Explicit
 # version pinned to the workspace version so cargo-deny's `wildcards =
 # "deny"` rule doesn't trip on path-only `version = "*"` resolution.
-chromia = { version = "0.3.4", path = "crates/chromia" }
+# Without its default features, as both programs have a feature for each of them.
+chromia = { version = "0.3.4", path = "crates/chromia", default-features = false }
 
 # Async runtime + common derive deps shared by multiple crates.
 tokio = { version = "1", features = ["full"] }

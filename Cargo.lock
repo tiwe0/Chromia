@@ -512,6 +512,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tracing",
  "url",
+ "v8",
  "webpki-root-certs",
  "webpki-roots 1.0.12",
  "zstd",

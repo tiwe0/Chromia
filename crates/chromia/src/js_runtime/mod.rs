@@ -147,7 +147,7 @@ impl BrowserJsRuntime {
         dom: Dom,
         options: BrowserRuntimeOptions,
     ) -> Result<Self, deno_core::error::AnyError> {
-        heap::check_room()?;
+        let _room = heap::Room::take()?;
         Ok(Self::with_options(dom, options))
     }
 

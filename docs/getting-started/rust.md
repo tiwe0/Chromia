@@ -35,6 +35,7 @@ Optional Cargo features on `chromia`:
 
 | Feature | Default | Purpose |
 | --- | --- | --- |
+| `pointer-compression` | On | V8 heaps take about a third less memory, but those of a process share 4 GB (macOS, Linux x64). |
 | `debug` | Off | Enables `Page::diagnostics`, bounded console/fetch/layout telemetry (`DiagnosticsSnapshot`). |
 | `webgl-render` | Off | Links `glow` + system `OSMesa` software OpenGL for pixel-backed WebGL. |
 | `blocker` | Off | Enables optional ad/tracker filtering via Brave's `adblock` crate (MPL-2.0). |

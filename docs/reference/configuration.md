@@ -67,12 +67,25 @@ When a page reaches its limit, its scripts are stopped for good and the call
 returns an error. All other pages of the process go on. The server and the MCP
 host then close the page; navigate to go on in the same tab.
 
-On macOS and on Linux x64 with glibc, V8 uses compressed pointers. Heaps are
-almost half as large, and those of all pages and workers of a process share 4 GB.
-While less than 1.5 GB of them are free, no new page is opened. Start another
-process to open more. When less than 1 GB is left, the scripts of a page that
-takes more than the average are stopped. Elsewhere there is no such limit, and
-the defaults are twice as high.
+On macOS and on Linux x64 with glibc, V8 uses compressed pointers. Heaps take
+about a third less memory, and those of all pages and workers of a process share
+4 GB. One of them is kept free, as V8 cannot refuse an object of up to that size:
+
+| The heaps take together | What happens |
+|---|---|
+| more than 2 GB | Pages collect their garbage as soon as they have answered, and not two seconds later. |
+| more than 2.75 GB | No new page is opened. Start another process to open more. |
+| more than 3 GB | A page that takes more than the average collects all its garbage. If that is not enough, its scripts are stopped. |
+
+If one process needs more, build it without compressed pointers. Then there is no
+such limit, as on all other platforms, and the defaults are twice as high:
+
+```bash
+cargo build --release -p chromia_manager --no-default-features
+```
+
+This switches off the Cargo feature `pointer-compression`, which `chromia`,
+`chromia_manager` and `chromia_mcp` have by default.
 
 V8 can stop scripts but not its own functions. A single call that fills gigabytes,
 such as `JSON.parse` of a huge text, can therefore pass a limit and, if it uses

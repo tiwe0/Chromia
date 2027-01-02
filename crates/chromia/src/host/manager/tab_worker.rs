@@ -113,7 +113,7 @@ pub(super) fn tab_thread_loop(
                         is_clean = false;
                         continue 'outer;
                     }
-                    _ = tokio::time::sleep(idle::PATIENCE), if !is_clean => {
+                    _ = tokio::time::sleep(idle::patience()), if !is_clean => {
                         if let Some(page) = current.as_mut() {
                             idle::clean_up(page);
                         }

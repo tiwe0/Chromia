@@ -4,10 +4,12 @@
 //! all other pages. So shortly before that the scripts of the page are stopped
 //! for good. Its document can still be read.
 //!
-//! Compressed pointers almost halve the heap of a page. In return, the heaps of
-//! all isolates of a process have to fit into 4 GB together. So pages are only
-//! created while there is room for them, and when it gets scarce later, the
-//! scripts are stopped that take more than their share.
+//! With compressed pointers the heap of a page takes about a third less. In return,
+//! the heaps of all isolates of a process have to fit into 4 GB together. So pages
+//! are only created while there is room for them. When it gets scarce later, garbage
+//! is collected sooner, and at last the scripts are stopped that still take more
+//! than their share. Without the feature `pointer-compression` there is no such
+//! limit.
 //!
 //! V8 stops scripts, not its own functions. One like `Array.from()` that fills
 //! gigabytes in a single call can still end the process.
@@ -24,12 +26,15 @@ const MIB: usize = 1 << 20;
 
 /// Whether V8 was built with compressed pointers. `Cargo.toml` asks for that on
 /// the same targets.
-const HAS_COMPRESSED_POINTERS: bool = cfg!(any(
-    target_os = "macos",
-    all(
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu"
+const HAS_COMPRESSED_POINTERS: bool = cfg!(all(
+    feature = "pointer-compression",
+    any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        ),
     ),
 ));
 
@@ -44,11 +49,19 @@ const ROOM: usize = if HAS_COMPRESSED_POINTERS {
 /// The largest object of V8 has 1 GB, and there is no way to refuse one.
 const SPARE: usize = 1024 * MIB;
 
-/// No page is created when less than this is free.
-const MIN_FREE: usize = SPARE + 512 * MIB;
-
 /// What the heaps may take together while scripts run.
 const MOST: usize = ROOM - SPARE;
+
+/// No page is created when they take more than this, so that those that are there
+/// can go on growing.
+const MOST_FOR_NEW: usize = MOST - 256 * MIB;
+
+/// Idle pages collect their garbage at once when they take more than this.
+const SCARCE: usize = ROOM / 2;
+
+/// What a page or worker counts as until it has a heap. Few take more when they
+/// begin.
+const NEW: usize = 8 * MIB;
 
 /// Default limit of a V8 heap, in MiB. Overridable via `CHROMIA_HEAP_MAX_MB`.
 pub const DEFAULT_HEAP_MAX_MB: usize = if HAS_COMPRESSED_POINTERS { 2048 } else { 4096 };
@@ -103,12 +116,21 @@ pub(crate) fn limits() -> (usize, usize) {
     resolve_heap_limits_with_lookup(|key| std::env::var(key).ok())
 }
 
-/// The limits of an isolate that is created now, so that it alone cannot use up
-/// the room that the others have left.
+/// The limits of an isolate that is created now.
 pub(crate) fn limits_now() -> v8::CreateParams {
-    let (initial, max) = limits();
-    let max = max.min(free_room().saturating_sub(SPARE).max(64 * MIB));
-    v8::CreateParams::default().heap_limits(initial.min(max), max)
+    let others = HEAPS.load(Ordering::Relaxed);
+    let (initial, max) = limits_among(others, IN_USE.load(Ordering::Relaxed), limits());
+    v8::CreateParams::default().heap_limits(initial, max)
+}
+
+/// The limits of an isolate besides `others` that take `in_use` together. It alone
+/// must not use up what they have left, nor may all of them do so with garbage.
+fn limits_among(others: usize, in_use: usize, (initial, max): (usize, usize)) -> (usize, usize) {
+    const LEAST: usize = 64 * MIB;
+    let free = MOST.saturating_sub(in_use).max(LEAST);
+    let max = max.min(free);
+    let share = (free / (others + 1)).max(LEAST);
+    (initial.min(share).min(max), max)
 }
 
 /// What the heaps of all isolates of the process take.
@@ -117,20 +139,43 @@ static IN_USE: AtomicUsize = AtomicUsize::new(0);
 /// How many there are.
 static HEAPS: AtomicUsize = AtomicUsize::new(0);
 
-fn free_room() -> usize {
-    ROOM.saturating_sub(IN_USE.load(Ordering::Relaxed))
+/// Room for the heap of a new page or worker. It is taken before there is a heap,
+/// for many pages that are opened together must not all find the same room.
+pub(crate) struct Room(());
+
+impl Room {
+    /// Refuses if the process has no room for more scripts.
+    pub(crate) fn take() -> Result<Self, AnyError> {
+        let in_use = IN_USE.fetch_add(NEW, Ordering::Relaxed);
+        let room = Self(());
+        if in_use + NEW <= MOST_FOR_NEW {
+            return Ok(room);
+        }
+        Err(AnyError::msg(format!(
+            "no room for more scripts: those of the open pages use {} of the {} MB of this process",
+            in_use / MIB,
+            ROOM / MIB,
+        )))
+    }
 }
 
-/// Refuse a new page or worker if the process has no room for its scripts.
-pub(crate) fn check_room() -> Result<(), AnyError> {
-    if free_room() >= MIN_FREE {
-        return Ok(());
+impl Drop for Room {
+    /// Its heap is counted by now, or there will be none.
+    fn drop(&mut self) {
+        IN_USE.fetch_sub(NEW, Ordering::Relaxed);
     }
-    Err(AnyError::msg(format!(
-        "no room for more scripts: those of the open pages use {} of the {} MB of this process",
-        IN_USE.load(Ordering::Relaxed) / MIB,
-        ROOM / MIB,
-    )))
+}
+
+/// Whether pages should not keep any garbage.
+pub(crate) fn is_scarce() -> bool {
+    IN_USE.load(Ordering::Relaxed) > SCARCE
+}
+
+/// Whether the heaps of the process are too large, and one of this `size` is larger
+/// than most.
+fn is_too_large(size: usize) -> bool {
+    let all = IN_USE.load(Ordering::Relaxed);
+    all > MOST && size >= all / HEAPS.load(Ordering::Relaxed).max(1)
 }
 
 /// A heap is only cleaned up if it has grown by this and by a quarter.
@@ -148,11 +193,18 @@ enum UsedUp {
 struct Meter {
     /// The part of [`IN_USE`] that is this heap.
     counted: Cell<usize>,
+    /// Whether [`make_room`] is going to run.
+    is_asked: Cell<bool>,
     used_up: Cell<Option<UsedUp>>,
     scripts: ScriptLimit,
 }
 
 impl Meter {
+    /// That of the isolate that V8 calls back for.
+    fn of(isolate: &v8::Isolate) -> Option<Rc<Self>> {
+        isolate.get_slot::<Rc<Self>>().cloned()
+    }
+
     /// Take note of the present size.
     fn count(&self, isolate: &mut v8::Isolate) -> usize {
         let size = isolate.get_heap_statistics().total_heap_size();
@@ -178,8 +230,8 @@ impl Drop for Meter {
     }
 }
 
-/// Stop the scripts of `isolate` if the heaps of the process have no room left
-/// and this one is larger than most.
+/// Take note of the size of a heap. V8 has collected garbage in it, but most often
+/// only among the newest objects, so a heap that is too large gets another chance.
 unsafe extern "C" fn after_gc(
     isolate: v8::UnsafeRawIsolatePtr,
     _: v8::GCType,
@@ -189,14 +241,29 @@ unsafe extern "C" fn after_gc(
     // SAFETY: V8 calls this on the thread of the isolate, with a pointer that
     // is valid for the whole call.
     let mut isolate = unsafe { v8::Isolate::from_raw_isolate_ptr(isolate) };
-    let Some(meter) = isolate.get_slot::<Rc<Meter>>().cloned() else {
+    let Some(meter) = Meter::of(&isolate) else {
         return;
     };
     let size = meter.count(&mut isolate);
-    let all = IN_USE.load(Ordering::Relaxed);
-    if all > MOST && size >= all / HEAPS.load(Ordering::Relaxed).max(1) {
+    if is_too_large(size) && !meter.is_asked.replace(true) {
+        let isolate = isolate.thread_safe_handle();
+        isolate.request_interrupt(make_room, std::ptr::null_mut());
+    }
+}
+
+/// Collect all garbage of `isolate`, and stop its scripts if it still is too large.
+/// V8 calls this between two steps of a script, when [`after_gc`] has asked for it.
+unsafe extern "C" fn make_room(isolate: v8::UnsafeRawIsolatePtr, _: *mut std::ffi::c_void) {
+    // SAFETY: as in `after_gc`.
+    let mut isolate = unsafe { v8::Isolate::from_raw_isolate_ptr(isolate) };
+    let Some(meter) = Meter::of(&isolate) else {
+        return;
+    };
+    isolate.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
+    if is_too_large(meter.count(&mut isolate)) {
         meter.stop_scripts(UsedUp::Room);
     }
+    meter.is_asked.set(false);
 }
 
 /// Watches the heap of an isolate.
@@ -213,6 +280,7 @@ impl Heap {
         let isolate = runtime.v8_isolate();
         let meter = Rc::new(Meter {
             counted: Cell::new(0),
+            is_asked: Cell::new(false),
             used_up: Cell::new(None),
             scripts: ScriptLimit::new(isolate.thread_safe_handle()),
         });

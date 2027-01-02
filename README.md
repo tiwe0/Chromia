@@ -80,6 +80,7 @@ flowchart TB
 
 | Feature | Crate(s) | Default | Description |
 | --- | --- | --- | --- |
+| `pointer-compression` | `chromia`, `chromia_manager`, `chromia_mcp` | On | V8 heaps take about a third less memory, but those of a process share 4 GB (macOS, Linux x64). |
 | `debug` | `chromia`, `chromia_manager` | Off | Enables `Page::diagnostics`, bounded console/fetch/error telemetry, `/diagnostics` & `/preview` endpoints, and the embedded Web Inspector UI at `/ui`. |
 | `webgl-render` | `chromia` | Off | Links `glow` + system `OSMesa` software OpenGL for full WebGL pixel rendering. |
 | `blocker` | `chromia` | Off | Enables optional in-engine ad/tracker filtering via Brave's `adblock` crate (MPL-2.0). |

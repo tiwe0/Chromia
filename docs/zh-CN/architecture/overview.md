@@ -126,6 +126,7 @@ Chromia/
 
 ## 可选 Cargo 特性（`crates/chromia`）
 
+- `pointer-compression`（默认开启，`chromia_manager` 与 `chromia_mcp` 同样适用）：V8 堆占用减少约三分之一，但同一进程的所有堆共享 4 GB（macOS、Linux x64 glibc），详见[配置参考](../reference/configuration.md#v8-堆内存限制)。
 - `debug`（默认关闭）：启用 `Page::diagnostics` 与有界控制台/错误历史；在 `chromia_manager` 中同时开启内置调试检查器 `/ui` 及诊断/预览接口。
 - `blocker`（默认关闭）：启用基于 `adblock` 的内置过滤引擎（`net/blocker.rs`）。
 - `webgl-render`（默认关闭）：链接 `glow` 软件 GL 后端以支持完整 WebGL 像素回读。

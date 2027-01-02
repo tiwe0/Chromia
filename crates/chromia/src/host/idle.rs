@@ -4,10 +4,16 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use crate::Page;
+use crate::js_runtime::heap;
 
 /// How long a page waits for a command until it is cleaned up. Agents think for
-/// longer than that between two steps, and scripts do not.
-pub(super) const PATIENCE: Duration = Duration::from_secs(2);
+/// longer than two seconds between two steps, and scripts do not.
+pub(super) fn patience() -> Duration {
+    match heap::is_scarce() {
+        true => Duration::ZERO,
+        false => Duration::from_secs(2),
+    }
+}
 
 /// Give back the memory that `page` does not need while nothing happens in it.
 pub(super) fn clean_up(page: &mut Page) {
@@ -18,7 +24,7 @@ pub(super) fn clean_up(page: &mut Page) {
 
 /// The next command for `page`, or `None` after the last one.
 pub(super) fn next<T>(commands: &Receiver<T>, page: Option<&mut Page>) -> Option<T> {
-    match commands.recv_timeout(PATIENCE) {
+    match commands.recv_timeout(patience()) {
         Err(RecvTimeoutError::Timeout) => {
             if let Some(page) = page {
                 clean_up(page);

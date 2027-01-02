@@ -34,11 +34,11 @@ Chromia 在单个 Rust 进程内以**数十 MB** 级别内存完成页面渲染�
 | `CHROMIA_HEAP_MAX_MB` | `2048` | 单个页面的堆上限（`DEFAULT_HEAP_MAX_MB`）。达到上限的页面只停止它自己，其他页面不受影响。 |
 | `CHROMIA_HEAP_INITIAL_MB` | `512` | 第一次完整垃圾回收之前的堆大小（`DEFAULT_HEAP_INITIAL_MB`）。 |
 
-在 macOS 与 Linux x64（glibc）上，V8 使用指针压缩，同一进程的所有堆共享 4 GB，详见[配置参考](../reference/configuration.md#v8-堆内存限制)。
+在 macOS 与 Linux x64（glibc）上，V8 使用指针压缩，同一进程的所有堆共享 4 GB。新页面在创建堆之前就先占用自己的份额，因此同时打开的许多页面不会都看到同一块空闲空间。关闭方法与细节见[配置参考](../reference/configuration.md#v8-堆内存限制)。
 
 ### 空闲页面（`host/idle.rs`）
 
-Server 或 MCP 宿主中的页面等待下一条命令超过 2 秒时，会回收垃圾并归还栈中未使用的部分。每次只需几毫秒，页面内存再次增长后才会重复。
+Server 或 MCP 宿主中的页面等待下一条命令超过 2 秒时，会回收垃圾并归还栈中未使用的部分。每次只需几毫秒，页面内存再次增长后才会重复。当进程的所有堆合计超过 2 GB 时，页面不再等待这 2 秒。
 
 ### V8 158 启动快照（`js_runtime/snapshot.rs`）
 

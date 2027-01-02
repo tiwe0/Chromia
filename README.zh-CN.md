@@ -80,6 +80,7 @@ flowchart TB
 
 | Feature | 所属 Crate | 默认状态 | 说明 |
 | --- | --- | --- | --- |
+| `pointer-compression` | `chromia`、`chromia_manager`、`chromia_mcp` | 开启 | V8 堆占用减少约三分之一，但同一进程的所有堆共享 4 GB（macOS、Linux x64）。 |
 | `debug` | `chromia`、`chromia_manager` | 关闭 | 启用 `Page::diagnostics`、有界控制台/请求/错误诊断采集、`/diagnostics` 与 `/preview` 接口，以及 `/ui` 嵌入式 Web Inspector。 |
 | `webgl-render` | `chromia` | 关闭 | 链接 `glow` 与系统 `OSMesa` 软件 OpenGL 后端，启用完整 WebGL 像素渲染。 |
 | `blocker` | `chromia` | 关闭 | 通过 Brave 的 `adblock` crate（MPL-2.0）启用可选引擎内广告与追踪器拦截。 |

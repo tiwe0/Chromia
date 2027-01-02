@@ -13,7 +13,7 @@ use deno_core::{JsRuntime, ModuleSpecifier, PollEventLoopOptions, v8};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::worker_ext::is_closing;
-use crate::js_runtime::heap::Heap;
+use crate::js_runtime::heap::{Heap, Room};
 use crate::js_runtime::module_document::ModuleDocument;
 use crate::js_runtime::modules::only_waits;
 use crate::js_runtime::runtime::worker_runtime;
@@ -61,6 +61,8 @@ pub(super) struct NewWorker {
     /// Closed when the worker shall end.
     pub(super) messages: UnboundedReceiver<String>,
     pub(super) scripts: Arc<Scripts>,
+    /// For its heap, until it has one.
+    pub(super) room: Room,
 }
 
 impl NewWorker {
@@ -88,6 +90,7 @@ impl NewWorker {
         let (profile, is_secure) = (self.profile.take(), self.is_secure_context);
         let mut runtime = worker_runtime(profile, is_secure, client, modules);
         let heap = Heap::of(&mut runtime);
+        drop(self.room);
         let mut worker = Worker {
             id: self.id,
             has_failed: false,

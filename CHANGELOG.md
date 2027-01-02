@@ -7,7 +7,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Performance
-- **Less work for each page**: every WebIDL interface is created only when a script first reads it, style sheets are parsed when something asks for a style, a document is parsed and classified once, and a DOM node takes 80 bytes instead of 216. V8 uses compressed pointers on macOS and Linux x64, so the heaps of a process share 4 GB there (default limit of a page: 2 GB).
+- **Less work for each page**: every WebIDL interface is created only when a script first reads it, style sheets are parsed when something asks for a style, a document is parsed and classified once, and a DOM node takes 80 bytes instead of 216. V8 uses compressed pointers on macOS and Linux x64, so the heaps of a process share 4 GB there (default limit of a page: 2 GB). Build without the Cargo feature `pointer-compression` for a process that needs more.
 - **Compiled scripts are kept**: pages of a session start from the code that V8 compiled for an earlier one, and so do the modules that they begin with. All sessions share it once three of them have brought the script.
 - **Many pages at once** no longer wait for each other. 20 tabs that open together are ready after 39 ms instead of 68, and 20 new sessions after 52 instead of 98.
 - **Idle pages give back memory** after two seconds and take no CPU time. Workers sleep until a message arrives, all timers of a page wait in one clock, and one thread watches the deadlines of all pages.

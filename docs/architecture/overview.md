@@ -126,6 +126,7 @@ Every crate below is verified directly against `crates/chromia/Cargo.toml` (`0.3
 
 ## Optional Cargo Features (`crates/chromia`)
 
+- `pointer-compression` (on by default, also in `chromia_manager` and `chromia_mcp`): V8 heaps take about a third less memory, but those of a process share 4 GB (macOS, Linux x64 with glibc). See [configuration](../reference/configuration.md#v8-heap-limits).
 - `debug` (off by default): Enables `Page::diagnostics`, bounded console/error history, and in `chromia_manager` unlocks the embedded Debug Web Inspector (`/ui`) and diagnostic/preview routes.
 - `blocker` (off by default): Enables the `adblock` filter engine (`net/blocker.rs`).
 - `webgl-render` (off by default): Links the `glow` software-GL backend for full WebGL pixel readback.
