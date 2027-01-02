@@ -17,7 +17,8 @@ use tokio::sync::oneshot;
 
 use super::async_loaders::{fire_script_event, use_stylesheet};
 use super::progress::{self, Wait};
-use super::{SpaLoaderState, Writes, eval_classic_script, tasks_of};
+use super::{SpaLoaderState, Writes, eval_classic_script};
+use crate::js_runtime::deliveries::tasks_of;
 use crate::js_runtime::webidl::builder::v8_str;
 use crate::js_runtime::webidl::store::WebIdlStore;
 use crate::v8_deadline;
@@ -292,9 +293,8 @@ fn schedule(scope: &mut v8::PinScope, line: Line) {
 /// The module `slot` in `line` has been called. If it has not begun after one turn
 /// of the event loop, the `async` scripts need not wait for it.
 fn look_whether_it_begins(scope: &mut v8::PinScope, line: Line, slot: u64) {
-    let tasks = tasks_of(scope);
-    let after_this_turn = tasks.clone();
-    tasks.spawn(move |_| {
+    tasks_of(scope).spawn(move |scope| {
+        let after_this_turn = tasks_of(scope);
         unsync::spawn(async move {
             after_this_turn.spawn(move |scope| {
                 let state = WebIdlStore::try_clone_module_rc::<SpaLoaderState>(scope);

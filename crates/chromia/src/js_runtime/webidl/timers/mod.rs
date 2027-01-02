@@ -227,14 +227,14 @@ pub fn sample_raf_jitter_ms(scope: &mut v8::PinScope) -> f64 {
 }
 
 /// Call `callback` after `delay_ms`. The event loop goes on until then as it does
-/// for a timer that a script has started. Returns whether there is one.
+/// for a timer that a script has started.
 pub fn schedule_timeout(
     scope: &mut v8::PinScope<'_, '_>,
     callback: v8::Local<'_, v8::Function>,
     delay_ms: i32,
-) -> bool {
+) {
     let Some(registry) = TimerRegistry::of(scope) else {
-        return false;
+        return;
     };
     let now = Instant::now();
     let due = timeouts::later(now, delay_ms);
@@ -245,7 +245,6 @@ pub fn schedule_timeout(
         chain: Some(chain),
     };
     clock::set(scope, &registry, due, busy, task);
-    true
 }
 
 /// The same, but nobody waits for it.
@@ -253,9 +252,9 @@ pub fn schedule_bg_timeout(
     scope: &mut v8::PinScope<'_, '_>,
     callback: v8::Local<'_, v8::Function>,
     delay_ms: i32,
-) -> bool {
+) {
     let Some(registry) = TimerRegistry::of(scope) else {
-        return false;
+        return;
     };
     let due = timeouts::later(Instant::now(), delay_ms);
     let task = Task {
@@ -263,7 +262,6 @@ pub fn schedule_bg_timeout(
         chain: None,
     };
     clock::set(scope, &registry, due, false, task);
-    true
 }
 
 fn queue_microtask_cb<'s>(

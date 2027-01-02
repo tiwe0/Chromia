@@ -106,27 +106,25 @@ const ASKS: &str = "
     request.open('GET', '/hang/xhr');
     request.send();
     new Image().src = '/hang/image';
+    import('/hang/module');
     null";
 
 #[tokio::test]
 async fn requests_end_with_their_page() {
     let (address, ended) = serve_hanging();
-    let all = ["/hang/fetch", "/hang/image", "/hang/xhr"];
+    let all = ["/hang/fetch", "/hang/image", "/hang/module", "/hang/xhr"];
 
     let mut page = open(&address).await;
     page.evaluate(ASKS).unwrap();
     page.event_loop().run_for(Duration::from_millis(50)).await;
     page.navigate_warm(&address).await.unwrap();
-    assert_eq!(
-        wait_for(&ended, 3).await,
-        all,
-        "the next one in its runtime"
-    );
+    let ended_by_next = wait_for(&ended, 4).await;
+    assert_eq!(ended_by_next, all, "the next one in its runtime");
 
     page.evaluate(ASKS).unwrap();
     page.event_loop().run_for(Duration::from_millis(50)).await;
     drop(page);
-    assert_eq!(wait_for(&ended, 3).await, all, "none");
+    assert_eq!(wait_for(&ended, 4).await, all, "none");
 }
 
 /// A page whose runtime goes on must not wait for what the one before has left.

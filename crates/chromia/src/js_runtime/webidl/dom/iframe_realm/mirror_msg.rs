@@ -155,9 +155,8 @@ fn post_message_route_cb<'s>(
         .data(payload.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
-        && !crate::js_runtime::webidl::timers::schedule_macrotask(scope, task)
     {
-        scope.enqueue_microtask(task);
+        crate::js_runtime::webidl::timers::schedule_macrotask(scope, task);
     }
 }
 

@@ -2,8 +2,11 @@
 
 use std::future::poll_fn;
 use std::mem;
+use std::pin::pin;
 use std::task::Poll;
 use std::time::{Duration, Instant};
+
+use tokio::time::sleep;
 
 use super::{BrowserEventLoop, GRACE};
 use crate::js_runtime::BrowserJsRuntime;
@@ -98,14 +101,21 @@ impl BrowserEventLoop {
     }
 }
 
-/// Sleep until something happens that this task waits for, `limit` at most.
-async fn woken(limit: Duration) {
+/// Sleep until something happens that this task waits for, `limit` at most. Returns
+/// whether something has.
+pub(super) async fn woken(limit: Duration) -> bool {
+    let mut is_over = pin!(sleep(limit));
     let mut has_slept = false;
-    let wake = poll_fn(|_| match mem::replace(&mut has_slept, true) {
-        true => Poll::Ready(()),
-        false => Poll::Pending,
+    let wake = poll_fn(|cx| {
+        if is_over.as_mut().poll(cx).is_ready() {
+            Poll::Ready(false)
+        } else if mem::replace(&mut has_slept, true) {
+            Poll::Ready(true)
+        } else {
+            Poll::Pending
+        }
     });
-    let _ = tokio::time::timeout(limit, wake).await;
+    wake.await
 }
 
 #[cfg(test)]

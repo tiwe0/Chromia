@@ -97,13 +97,6 @@ pub(super) fn get_net_op<'s>(
     WebIdlStore::get_captured_fn(scope, priv_key)
 }
 
-/// Call `cb` as a task (as a microtask in bare runtimes).
-pub(super) fn schedule_macrotask(scope: &mut v8::PinScope, cb: v8::Local<v8::Function>) {
-    if !crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb) {
-        scope.enqueue_microtask(cb);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Event-handler IDL attribute helpers (zero `v8::Global` cycles)
 // ---------------------------------------------------------------------------

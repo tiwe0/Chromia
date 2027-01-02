@@ -123,7 +123,7 @@ pub(crate) fn deliver<T: 'static>(
     let (busy, mut window) = {
         let state = JsRuntime::op_state_from(scope);
         let mut state = state.borrow_mut();
-        let busy = Some(Busy::new(&state));
+        let busy = Some(Busy::new(&mut state));
         if !state.has::<Windows>() {
             state.put(Windows::default());
         }

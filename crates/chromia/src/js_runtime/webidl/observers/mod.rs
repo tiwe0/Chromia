@@ -86,7 +86,6 @@ pub(super) fn schedule_microtask(
 /// (matches browser rendering-opportunity cadence so `.observe()` inside a
 /// React `useLayoutEffect` / commit phase never re-enters synchronously in
 /// the same microtask checkpoint and triggers React Error #327).
-/// Falls back to a microtask only in bare V8 isolates without timers.
 pub(super) fn schedule_observer_macrotask(
     scope: &mut v8::PinScope,
     cb: impl v8::MapFnTo<v8::FunctionCallback>,
@@ -97,9 +96,8 @@ pub(super) fn schedule_observer_macrotask(
         .data(data)
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
-        && !crate::js_runtime::webidl::timers::schedule_macrotask(scope, func)
     {
-        scope.enqueue_microtask(func);
+        crate::js_runtime::webidl::timers::schedule_macrotask(scope, func);
     }
 }
 

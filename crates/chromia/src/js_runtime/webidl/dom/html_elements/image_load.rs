@@ -224,8 +224,7 @@ pub(super) fn notify_image_src_changed(
         .data(payload.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
-        && !timers::schedule_macrotask(scope, task)
     {
-        scope.enqueue_microtask(task);
+        timers::schedule_macrotask(scope, task);
     }
 }

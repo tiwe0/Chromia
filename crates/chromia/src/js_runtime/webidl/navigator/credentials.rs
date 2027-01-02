@@ -70,14 +70,8 @@ fn delayed_reject_exec_cb<'s>(
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope);
     let delay_ms = delay_val.int32_value(scope).unwrap_or(0);
-    if let Some(reject) = reject
-        && timers::schedule_timeout(scope, reject, delay_ms)
-    {
-        return;
-    }
-    if let Ok(rej_fn) = v8::Local::<v8::Function>::try_from(rej_val) {
-        let undef = v8::undefined(scope);
-        let _ = rej_fn.call(scope, undef.into(), &[reason]);
+    if let Some(reject) = reject {
+        timers::schedule_timeout(scope, reject, delay_ms);
     }
 }
 

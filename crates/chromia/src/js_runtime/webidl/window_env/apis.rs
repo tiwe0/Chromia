@@ -57,12 +57,6 @@ fn empty_array_cb<'s>(
 // Scheduler (`globalThis.scheduler`)
 // ---------------------------------------------------------------------------
 
-fn schedule_after_delay(scope: &mut v8::PinScope, task: v8::Local<v8::Function>, delay_ms: f64) {
-    if !timers::schedule_timeout(scope, task, delay_ms as i32) {
-        scope.enqueue_microtask(task);
-    }
-}
-
 fn sched_task_runner_cb<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -126,7 +120,7 @@ fn sched_post_task_exec_cb<'s>(
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
     {
-        schedule_after_delay(scope, task, delay);
+        timers::schedule_timeout(scope, task, delay as i32);
     }
 }
 
@@ -136,7 +130,7 @@ fn sched_yield_exec_cb<'s>(
     _rv: v8::ReturnValue,
 ) {
     if let Ok(resolve) = v8::Local::<v8::Function>::try_from(args.get(0)) {
-        schedule_after_delay(scope, resolve, 0.0);
+        timers::schedule_timeout(scope, resolve, 0);
     }
 }
 

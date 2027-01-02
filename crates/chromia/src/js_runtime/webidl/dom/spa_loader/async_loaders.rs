@@ -13,9 +13,9 @@ use super::super::arena_ops::{get_attr, is_in_active_document, with_dom};
 use super::super::document::iframe_doc::add_dynamic_stylesheet;
 use super::super::wrapper::try_node_id;
 use super::ordered_queue::{self, Line, Order, Place, Step};
-use super::{SpaLoaderState, Writes, current_generation, is_current_generation, tasks_of};
+use super::{SpaLoaderState, Writes, current_generation, is_current_generation};
 use crate::dom::Dom;
-use crate::js_runtime::deliveries::{Recipient, deliver};
+use crate::js_runtime::deliveries::{Recipient, deliver, tasks_of};
 use crate::js_runtime::extensions::fetch_ext::{
     self, LONG_POLL_EXEMPT_AGE, Resource, ResourceKind, tab_id_from_op_state,
 };
@@ -24,6 +24,7 @@ use crate::js_runtime::webidl::cssom::media_query::{MediaEnv, eval_media_query_w
 use crate::js_runtime::webidl::events;
 use crate::js_runtime::webidl::navigation::{current_href, resolve_url};
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::timers;
 
 pub(super) fn record_script_error(
     scope: &mut v8::PinScope,
@@ -94,8 +95,7 @@ fn deferred_script_event_cb<'s>(
     }
 }
 
-/// Defer a `<script>` / `<link>` `load` or `error` event onto a ref'd macrotask
-/// (falling back to a microtask in bare isolates without timers) so events
+/// Defer a `<script>` / `<link>` `load` or `error` event onto a macrotask so events
 /// never fire synchronously inside `appendChild` (prevents React Error #327).
 pub(super) fn schedule_script_event(
     scope: &mut v8::PinScope,
@@ -108,16 +108,13 @@ pub(super) fn schedule_script_event(
     let gen_v: v8::Local<v8::Value> =
         v8::Number::new(scope, current_generation(scope) as f64).into();
     let data = v8::Array::new_with_elements(scope, &[target.into(), ev_v.into(), gen_v]);
-    let Some(cb) = v8::Function::builder(deferred_script_event_cb)
+    if let Some(cb) = v8::Function::builder(deferred_script_event_cb)
         .length(0)
         .data(data.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
-    else {
-        return;
-    };
-    if !crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb) {
-        scope.enqueue_microtask(cb);
+    {
+        timers::schedule_macrotask(scope, cb);
     }
 }
 

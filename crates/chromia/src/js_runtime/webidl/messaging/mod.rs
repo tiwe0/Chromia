@@ -128,18 +128,13 @@ fn schedule_port_delivery(
     data: v8::Local<v8::Value>,
 ) {
     let payload = v8::Array::new_with_elements(scope, &[port.into(), data]);
-    let Some(cb) = v8::Function::builder(deliver_port_message_cb)
+    if let Some(cb) = v8::Function::builder(deliver_port_message_cb)
         .length(0)
         .data(payload.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
-    else {
-        return;
-    };
-
-    if !crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb) {
-        // Fallback only for bare V8 isolate unit tests without native timers.
-        deliver_now(scope, port, data);
+    {
+        crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb);
     }
 }
 

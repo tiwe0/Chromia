@@ -10,6 +10,7 @@
 //! CSP `script-src-elem` enforcement, 30 s fetch timeout, and RAII
 //! `active_fetch_count` tracking for `wait_for_network_idle_ms`) and decodes
 //! `data:` modules inline via `script_runner` with the 16 MiB pre-allocation cap.
+//! A request ends with the document that it is for.
 //!
 //! Errors say what Chrome says, as pages look for these words to load a new
 //! version of themselves. The reason is in the log.
@@ -17,7 +18,7 @@
 #[path = "module_prefetch.rs"]
 pub(crate) mod prefetch;
 
-use crate::js_runtime::extensions::fetch_ext::check_csp;
+use crate::js_runtime::extensions::fetch_ext::{LONG_POLL_EXEMPT_AGE, check_csp};
 use crate::js_runtime::extensions::worker_ext::get_blob_bytes;
 use crate::js_runtime::module_document::{ModuleDocument, is_http};
 use crate::js_runtime::script_cache;
@@ -245,7 +246,8 @@ impl BrowserModuleLoader {
             let kind = resp.headers.get("content-type").map_or("", String::as_str);
             source(&spec, resp.text(), kind, wants_json, Some(&client))
         };
-        ModuleLoadResponse::Async(Box::pin(on_its_own(fut)))
+        let load = self.document.load(LONG_POLL_EXEMPT_AGE, fut);
+        ModuleLoadResponse::Async(Box::pin(on_its_own(load)))
     }
 }
 

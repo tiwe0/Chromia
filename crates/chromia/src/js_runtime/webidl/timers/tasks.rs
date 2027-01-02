@@ -3,9 +3,10 @@
 
 use std::time::Instant;
 
-use deno_core::{JsRuntime, V8TaskSpawner, v8};
+use deno_core::v8;
 
 use super::{TimerRegistry, idle, timeouts};
+use crate::js_runtime::deliveries::tasks_of;
 use crate::js_runtime::uncaught;
 
 /// Something that the page does later.
@@ -50,50 +51,44 @@ impl Chain {
     }
 }
 
-/// Call `callback` without arguments after the scripts that run now.
-///
-/// The event loop is not idle before that. Returns `false` in an isolate without
-/// our interfaces.
-pub fn schedule_macrotask(
-    scope: &mut v8::PinScope<'_, '_>,
-    callback: v8::Local<'_, v8::Function>,
-) -> bool {
+/// Call `callback` without arguments after the scripts that run now. The event loop is
+/// not idle before that.
+pub fn schedule_macrotask(scope: &mut v8::PinScope<'_, '_>, callback: v8::Local<'_, v8::Function>) {
     let task = Task {
         action: Action::Call(v8::Global::new(scope, callback)),
         chain: None,
     };
-    schedule(scope, task)
+    schedule(scope, task);
 }
 
 /// Like [`schedule_macrotask`].
-pub(super) fn schedule(scope: &mut v8::PinScope, task: Task) -> bool {
-    let tasks = {
-        let op_state = JsRuntime::op_state_from(scope);
-        let op_state = op_state.borrow();
-        op_state.borrow::<V8TaskSpawner>().clone()
-    };
+pub(super) fn schedule(scope: &mut v8::PinScope, task: Task) {
+    if let Some(registry) = TimerRegistry::of(scope) {
+        registry.borrow_mut().tasks.push_back(task);
+        tasks_of(scope).spawn(run_next);
+    }
+}
+
+/// Run the task that is due next. If the page has been replaced in the meantime, its
+/// tasks are gone.
+fn run_next(scope: &mut v8::PinScope) {
     let Some(registry) = TimerRegistry::of(scope) else {
-        return false;
+        return;
     };
-    registry.borrow_mut().tasks.push_back(task);
-    // The page may have been replaced before this runs, and then its tasks are gone.
-    tasks.spawn(move |scope| {
-        let task = registry.borrow_mut().tasks.pop_front();
-        if let Some(task) = task {
-            registry.borrow_mut().chain = task.chain;
-            match task.action {
-                Action::Call(callback) => {
-                    let callback = v8::Local::new(scope, callback);
-                    let receiver = v8::undefined(scope).into();
-                    call(scope, callback, receiver, &[]);
-                }
-                Action::Timer(id) => timeouts::ring(scope, &registry, id),
-                Action::Idle(id) => idle::ring(scope, &registry, id),
-            }
-            registry.borrow_mut().chain = None;
+    let Some(task) = registry.borrow_mut().tasks.pop_front() else {
+        return;
+    };
+    registry.borrow_mut().chain = task.chain;
+    match task.action {
+        Action::Call(callback) => {
+            let callback = v8::Local::new(scope, callback);
+            let receiver = v8::undefined(scope).into();
+            call(scope, callback, receiver, &[]);
         }
-    });
-    true
+        Action::Timer(id) => timeouts::ring(scope, &registry, id),
+        Action::Idle(id) => idle::ring(scope, &registry, id),
+    }
+    registry.borrow_mut().chain = None;
 }
 
 /// Call `callback` of a page, report the error that it throws, and run the

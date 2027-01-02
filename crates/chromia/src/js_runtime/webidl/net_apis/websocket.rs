@@ -12,8 +12,7 @@ use deno_core::v8;
 
 use super::shared::{
     MAX_FRAME_BYTES, PRIV_OP_WS_SEND, copy_buffer_source_bytes, fire_close_event,
-    fire_simple_event, get_event_handler, get_net_op, schedule_macrotask, set_event_handler,
-    url_origin_string,
+    fire_simple_event, get_event_handler, get_net_op, set_event_handler, url_origin_string,
 };
 use super::websocket_io::{connect, send_close};
 use crate::js_runtime::extensions::websocket_ext::NO_CODE;
@@ -24,6 +23,7 @@ use crate::js_runtime::webidl::builder::{
 };
 use crate::js_runtime::webidl::navigation::resolve_url;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::timers::schedule_macrotask;
 
 pub(super) const WS_CONNECTING: u16 = 0;
 pub(super) const WS_OPEN: u16 = 1;

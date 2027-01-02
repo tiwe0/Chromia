@@ -118,7 +118,7 @@ pub(super) fn traverse_later(scope: &mut v8::PinScope<'_, '_>, delta: i32) {
     let Some(history) = get_or_create_history_state(scope) else {
         return;
     };
-    let (index, nav_key) = {
+    let nav_key = {
         let history = &mut *history.borrow_mut();
         let heading_for = history.heading_for.as_deref();
         let from = heading_for.and_then(|nav_key| history.index_of(nav_key));
@@ -126,18 +126,15 @@ pub(super) fn traverse_later(scope: &mut v8::PinScope<'_, '_>, delta: i32) {
             .unwrap_or(history.index)
             .checked_add_signed(delta as isize)
             .filter(|&index| index != history.index);
-        let Some((index, entry)) =
-            index.and_then(|index| Some((index, history.entries.get(index)?)))
-        else {
+        let Some(entry) = index.and_then(|index| history.entries.get(index)) else {
             return;
         };
         history.heading_for = Some(entry.nav_key.clone());
-        (index, entry.nav_key.clone())
+        entry.nav_key.clone()
     };
     let data = v8_str(scope, &nav_key).map(Into::into);
-    let task = data.and_then(|data| v8::Function::builder(run).data(data).build(scope));
-    if !task.is_some_and(|task| schedule_macrotask(scope, task)) {
-        traverse(scope, index);
+    if let Some(task) = data.and_then(|data| v8::Function::builder(run).data(data).build(scope)) {
+        schedule_macrotask(scope, task);
     }
 }
 
@@ -162,11 +159,11 @@ fn tell(scope: &mut v8::PinScope<'_, '_>, old: &str, new: &str) {
     };
     let is_other_fragment = old_url[..Position::AfterQuery] == new_url[..Position::AfterQuery]
         && old_url.fragment() != new_url.fragment();
-    if is_other_fragment && let Some(event) = new_hash_change_event(scope, old, new) {
-        let task = v8::Function::builder(run).data(event.into()).build(scope);
-        if !task.is_some_and(|task| schedule_macrotask(scope, task)) {
-            fire(scope, event);
-        }
+    if is_other_fragment
+        && let Some(event) = new_hash_change_event(scope, old, new)
+        && let Some(task) = v8::Function::builder(run).data(event.into()).build(scope)
+    {
+        schedule_macrotask(scope, task);
     }
 }
 

@@ -20,7 +20,7 @@ use deno_core::v8;
 
 use super::shared::{
     BroadcastPeerEntry, NetApisRegistry, current_generation, current_origin, fire_message_event,
-    get_event_handler, schedule_macrotask, set_event_handler,
+    get_event_handler, set_event_handler,
 };
 use crate::js_runtime::webidl::builder::{
     InterfaceBuilder, clear_global_private_map, get_or_create_global_private_map,
@@ -29,6 +29,7 @@ use crate::js_runtime::webidl::builder::{
 use crate::js_runtime::webidl::clone_encoding::{deserialize_from_bytes, serialize_to_bytes};
 use crate::js_runtime::webidl::events;
 use crate::js_runtime::webidl::store::{InterfaceId, WebIdlStore};
+use crate::js_runtime::webidl::timers::schedule_macrotask;
 use crate::tab_context::TabContextBinding;
 
 const PRIV_BC_ONMESSAGE: &str = "__bo_bc_onmessage__";

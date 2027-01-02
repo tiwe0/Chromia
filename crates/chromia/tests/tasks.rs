@@ -192,17 +192,34 @@ async fn an_endless_worker_ends_with_its_page() {
 async fn nothing_is_left_of_a_page_with_timers() {
     let tasks = tokio::runtime::Handle::current().metrics();
     let mut left = Vec::new();
-    for script in [
-        "",
-        "setInterval(() => {}, 10); setTimeout(() => {}, 60_000)",
+    for (script, last) in [
+        ("", "0"),
+        (
+            "setInterval(() => {}, 10); setTimeout(() => {}, 60_000)",
+            "0",
+        ),
+        // A message waits for its turn when the page goes.
+        (
+            "setTimeout(() => {}, 60_000); const { port1, port2 } = new MessageChannel()",
+            "port1.onmessage = () => {}; port2.postMessage(0)",
+        ),
+        (
+            "setTimeout(() => {}, 60_000)",
+            "const script = document.createElement('script');
+             script.type = 'module';
+             script.textContent = 'await 0';
+             document.head.append(script)",
+        ),
     ] {
-        let html = format!("<script>{script}</script>");
+        let html = format!("<!DOCTYPE html><script>{script}</script>");
         let page = Page::from_html(&html, Some(chrome_160_macos())).await;
-        drop(page.unwrap());
+        let mut page = page.unwrap();
+        page.evaluate(last).unwrap();
+        drop(page);
         tokio::time::sleep(Duration::from_millis(50)).await;
         left.push(tasks.num_alive_tasks());
     }
-    assert_eq!(left[0], left[1]);
+    assert_eq!(left, [left[0]; 4]);
 }
 
 /// Libraries replace `setTimeout()` to follow what an application does.

@@ -11,6 +11,7 @@ mod profile;
 mod wait;
 
 use profile::{OP_NAME_TOTALS, TickRow, capture_pending, dump_profile, profile_enabled};
+use wait::woken;
 
 /// How long a script may still run when the time for the event loop is over. One
 /// that never ends would keep the page and a core for ever.
@@ -19,6 +20,12 @@ const LAST_SCRIPT: Duration = Duration::from_secs(10);
 /// The same where a caller cannot wait for longer. Ending a script in the middle
 /// of its work could break the page.
 const GRACE: Duration = Duration::from_millis(250);
+
+/// How long the event loop goes on before it looks around.
+const TURN: Duration = Duration::from_millis(100);
+
+/// The same while the page waits for nothing.
+const QUIET_TURN: Duration = Duration::from_millis(10);
 
 /// The Tokio runtime of a thread that runs the scripts of a page or a worker.
 pub(crate) fn runtime_of_thread() -> std::io::Result<tokio::runtime::Runtime> {
@@ -78,9 +85,10 @@ impl BrowserEventLoop {
 
     /// Run the event loop until idle, timeout, or a JS-triggered navigation.
     ///
-    /// "Idle" means deno_core's event loop has no more pending work (no request
-    /// and no other async op, and no timer that is due soon, see
-    /// [`crate::js_runtime::webidl::timers`]).
+    /// "Idle" means that no task is due and that nothing is under way for which a
+    /// page that loads waits: no timer that is due soon (see
+    /// [`crate::js_runtime::webidl::timers`]), no request and no module, unless it
+    /// takes long.
     ///
     /// An uncaught error ends the callback that throws it, and nothing else.
     /// Errors are logged, and one is returned only if the scripts of the page
@@ -194,7 +202,11 @@ impl BrowserEventLoop {
 
             // Run one event loop tick with a short timeout
             let remaining = deadline.saturating_duration_since(Instant::now());
-            let tick_timeout = remaining.min(Duration::from_millis(100));
+            let turn = match self.runtime.is_busy() {
+                true => TURN,
+                false => QUIET_TURN,
+            };
+            let tick_timeout = remaining.min(turn);
 
             let tick_t0 = if profiling {
                 Some(Instant::now())
@@ -258,9 +270,12 @@ impl BrowserEventLoop {
                     tokio::task::yield_now().await;
                 }
                 Err(_timeout) => {
-                    // Tick timed out — event loop still has pending work.
-                    // Continue looping (and re-check nav_pending at the top).
-                    continue;
+                    // deno_core counts some things for which nobody waits any more,
+                    // such as an `import()` that is never answered.
+                    const LOOK: Duration = Duration::from_millis(1);
+                    if !self.runtime.is_busy() && !woken(LOOK).await {
+                        break Ok(IdleReason::AllWorkDone);
+                    }
                 }
             }
         };

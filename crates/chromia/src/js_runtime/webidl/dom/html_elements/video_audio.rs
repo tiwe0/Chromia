@@ -117,9 +117,8 @@ fn video_request_vfc<'s>(
     else {
         return;
     };
-    if timers::schedule_timeout(scope, fire_fn, 16) {
-        with_media_state_mut(scope, |s| s.pending_rvfc.insert(id));
-    }
+    timers::schedule_timeout(scope, fire_fn, 16);
+    with_media_state_mut(scope, |s| s.pending_rvfc.insert(id));
     rv.set_uint32(id);
 }
 

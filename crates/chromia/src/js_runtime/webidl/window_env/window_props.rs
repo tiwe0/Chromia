@@ -478,9 +478,8 @@ fn win_post_message_cb<'s>(
         .data(payload.into())
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)
-        && !crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb)
     {
-        scope.enqueue_microtask(cb);
+        crate::js_runtime::webidl::timers::schedule_macrotask(scope, cb);
     }
 }
 

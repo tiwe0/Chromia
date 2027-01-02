@@ -16,6 +16,7 @@ use tokio::time::timeout_at;
 use super::TimerRegistry;
 use super::tasks::{self, Task};
 use crate::js_runtime::busy::Busy;
+use crate::js_runtime::deliveries::tasks_of;
 use crate::js_runtime::webidl::store::WebIdlStore;
 
 /// The time of an alarm, and a number for those with the same time.
@@ -90,13 +91,12 @@ pub(super) fn set(
     busy: bool,
     task: Task,
 ) -> Key {
-    let state = JsRuntime::op_state_from(scope);
-    let state = state.borrow();
     let clock = &mut registry.borrow_mut().clock;
     if clock.sleep.is_none() {
-        clock.sleep = Some(start(state.borrow::<V8TaskSpawner>()));
+        clock.sleep = Some(start(scope));
     }
-    let _busy = busy.then(|| Busy::new(&state));
+    let state = JsRuntime::op_state_from(scope);
+    let _busy = busy.then(|| Busy::new(&mut state.borrow_mut()));
     let key = (time, clock.next_number);
     clock.next_number += 1;
     clock.alarms.insert(key, Alarm { task, _busy });
@@ -104,12 +104,12 @@ pub(super) fn set(
     key
 }
 
-fn start(tasks: &V8TaskSpawner) -> watch::Sender<Option<Instant>> {
+fn start(scope: &mut v8::PinScope) -> watch::Sender<Option<Instant>> {
     let (sleep, until) = watch::channel(None);
-    let clock = run(until, tasks.clone());
-    // There is a Tokio runtime at the latest when the event loop runs.
-    tasks.spawn(move |_| {
-        unsync::spawn(clock);
+    // There is a Tokio runtime at the latest when the event loop runs. Until then
+    // this lies in the queue of the tasks, which it must not keep alive.
+    tasks_of(scope).spawn(move |scope| {
+        unsync::spawn(run(until, tasks_of(scope)));
     });
     sleep
 }

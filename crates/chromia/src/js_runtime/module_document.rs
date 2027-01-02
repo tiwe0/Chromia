@@ -1,12 +1,14 @@
-//! The document that modules belong to: its address, its import map, and the
-//! modules in it that have no address on the web.
+//! The document that modules belong to: its address, its import map, the modules
+//! in it that have no address on the web, and those that are being loaded for it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::future::pending;
 use std::rc::Rc;
+use std::time::Duration;
 
 use deno_core::error::ModuleLoaderError;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use super::import_map::{ParsedImportMap, parse_and_merge_import_map};
 use crate::dom::{Dom, NodeId};
@@ -38,6 +40,26 @@ struct Document {
     /// What to do when one of them asks for an address, see
     /// [`ModuleDocument::starter`].
     signals: HashMap<String, Box<dyn FnOnce()>>,
+    /// How many modules are being loaded that a page which loads waits for.
+    missing: Rc<Cell<usize>>,
+    /// Fails for those who load them once another document comes.
+    is_there: watch::Sender<()>,
+}
+
+/// A module that is being loaded, as long as the page waits for it.
+struct Missing(Rc<Cell<usize>>);
+
+impl Missing {
+    fn new(count: &Rc<Cell<usize>>) -> Self {
+        count.update(|count| count + 1);
+        Self(Rc::clone(count))
+    }
+}
+
+impl Drop for Missing {
+    fn drop(&mut self) {
+        self.0.update(|count| count - 1);
+    }
 }
 
 /// The code of a module that has no address on the web.
@@ -125,6 +147,37 @@ impl ModuleDocument {
             address,
             ..Document::default()
         })))
+    }
+
+    /// Load a module for this document. `request` ends with the document, and then
+    /// nobody hears of it. A page that loads waits for it, but only for as long as
+    /// its `patience`.
+    pub(super) fn load<T, R: Future<Output = T>>(
+        &self,
+        patience: Duration,
+        request: R,
+    ) -> impl Future<Output = T> + use<T, R> {
+        let document = self.0.borrow();
+        let missing = Missing::new(&document.missing);
+        let mut is_there = document.is_there.subscribe();
+        async move {
+            let lose_patience = async move {
+                tokio::time::sleep(patience).await;
+                drop(missing);
+                pending().await
+            };
+            tokio::select! {
+                biased;
+                _ = is_there.changed() => pending().await,
+                outcome = request => outcome,
+                outcome = lose_patience => outcome,
+            }
+        }
+    }
+
+    /// Whether a module is being loaded that the page waits for.
+    pub(super) fn is_loading(&self) -> bool {
+        self.0.borrow().missing.get() > 0
     }
 
     /// The address of the document, if it is on the web.

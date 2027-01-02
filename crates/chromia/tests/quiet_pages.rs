@@ -68,7 +68,8 @@ async fn requests_that_hang_do_not_keep_a_page_loading() {
          const request = new XMLHttpRequest();
          request.open('GET', '/never');
          request.send();
-         new Image().src = '/never'",
+         new Image().src = '/never';
+         import('/never')",
     );
     let took = took.await;
     assert!(took < Duration::from_millis(6500), "{took:?}");
@@ -90,6 +91,22 @@ async fn nobody_waits_for_requests_that_are_given_up() {
     );
     let took = took.await;
     assert!(took < Duration::from_millis(1500), "{took:?}");
+}
+
+/// A module that waits goes on when something else happens. Nothing does here, as
+/// far as anybody waits for it.
+#[tokio::test]
+async fn modules_that_wait_do_not_keep_a_page_loading() {
+    for script in [
+        "",
+        "fetch('/never', { signal: AbortSignal.timeout(50) }).catch(() => {});",
+        "fetch('/never', { headers: { accept: 'text/event-stream' } });",
+        "setTimeout(() => {}, 5000);",
+    ] {
+        let waits = "import('data:text/javascript,await new Promise(() => {})')";
+        let took = time_to_load(&format!("{script} {waits}")).await;
+        assert!(took < Duration::from_millis(1500), "{script}: {took:?}");
+    }
 }
 
 #[tokio::test]

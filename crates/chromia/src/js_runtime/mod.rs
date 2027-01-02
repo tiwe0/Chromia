@@ -23,6 +23,7 @@ pub mod webidl;
 
 use crate::v8_deadline::RunningScripts;
 use crate::{dom::Dom, stealth::StealthProfile};
+use busy::Busy;
 use deno_core::{JsRuntime, v8};
 use extensions::nav_ext::NavSignal;
 use modules::outcome_of;
@@ -166,6 +167,16 @@ impl BrowserJsRuntime {
     /// reset. Cheap (atomic load); safe to poll from the event loop.
     pub fn nav_pending(&self) -> bool {
         self.nav_signal.pending()
+    }
+
+    /// Whether something is under way that a page which loads waits for. deno_core
+    /// counts more than that, such as an `import()` which is never answered.
+    pub(crate) fn is_busy(&mut self) -> bool {
+        let is_compiling = self.inner.v8_isolate().has_pending_background_tasks();
+        let state = self.inner.op_state();
+        let state = state.borrow();
+        let modules = state.try_borrow::<module_document::ModuleDocument>();
+        is_compiling || Busy::is_any(&state) || modules.is_some_and(|modules| modules.is_loading())
     }
 
     /// Reset the pending-navigation flag. Called by the event loop after
@@ -351,7 +362,7 @@ impl BrowserJsRuntime {
             .constructor_behavior(v8::ConstructorBehavior::Throw)
             .build(scope)
         {
-            let _ = webidl::timers::schedule_macrotask(scope, cb);
+            webidl::timers::schedule_macrotask(scope, cb);
         }
     }
 
