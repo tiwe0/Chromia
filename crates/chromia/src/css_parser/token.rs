@@ -131,13 +131,15 @@ pub fn resolve_escapes(raw: &str) -> Cow<'_, str> {
 
     while let Some(ch) = chars.next() {
         if ch == '\\' {
+            if let Some(rest) = behind_newline(chars.as_str()) {
+                // Escaped newline: continuation, skip both
+                chars = rest.chars();
+                continue;
+            }
             match chars.next() {
                 None => {
                     // Trailing backslash (shouldn't happen in valid CSS, keep it)
                     result.push(ch);
-                }
-                Some('\n') => {
-                    // Escaped newline: continuation, skip both
                 }
                 Some(next) if next.is_ascii_hexdigit() => {
                     // Hex escape: up to 6 hex digits
@@ -153,11 +155,9 @@ pub fn resolve_escapes(raw: &str) -> Cow<'_, str> {
                         }
                     }
                     // Optional trailing whitespace after hex escape
-                    if let Some(&ws) = chars.as_str().as_bytes().first()
-                        && (ws == b' ' || ws == b'\t' || ws == b'\n')
-                    {
-                        chars.next();
-                    }
+                    let rest = chars.as_str();
+                    let behind_space = behind_newline(rest).or(rest.strip_prefix([' ', '\t']));
+                    chars = behind_space.unwrap_or(rest).chars();
                     if let Ok(code) = u32::from_str_radix(&hex, 16) {
                         if let Some(c) = char::from_u32(code) {
                             if c == '\0' {
@@ -185,6 +185,13 @@ pub fn resolve_escapes(raw: &str) -> Cow<'_, str> {
     Cow::Owned(result)
 }
 
+/// What comes after the newline at the beginning of `text`. There are several kinds,
+/// which are all the same for a style sheet.
+fn behind_newline(text: &str) -> Option<&str> {
+    let mut kinds = ["\r\n", "\n", "\r", "\x0c"].into_iter();
+    kinds.find_map(|newline| text.strip_prefix(newline))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +207,15 @@ mod tests {
     fn resolve_hex_escape() {
         assert_eq!(resolve_escapes("\\26 "), "&");
         assert_eq!(resolve_escapes("\\000026 "), "&");
+    }
+
+    #[test]
+    fn resolve_newlines() {
+        for newline in ["\n", "\r", "\r\n", "\x0c"] {
+            assert_eq!(resolve_escapes(&format!("\\26{newline}x")), "&x");
+            assert_eq!(resolve_escapes(&format!("x\\{newline}y")), "xy");
+        }
+        assert_eq!(resolve_escapes("\\26\n\nx"), "&\nx");
     }
 
     #[test]

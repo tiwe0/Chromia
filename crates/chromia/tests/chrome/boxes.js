@@ -19,12 +19,15 @@
     'solid 5px #00f', '1px solid#000', '1px/**/solid', '/**/2px/**/solid/**/', '2PX SOLID RED',
     'thin double', 'medium groove currentcolor', 'thick solid rgb(1,2,3)', '.5em solid', '6px solid!important',
     '1px solid var(--none, red)', '1px 2px solid', 'solid dashed', '1px/2px solid', '1px solid, 2px',
+    'none,', '1px solid red,', '1px solid , ', '1px solid,,', ',1px solid', ',', '1px, solid', '1px,solid,red', '1px,,solid',
     '(1px) solid', '"a" solid', 'url(x) solid', '5 solid', '10% solid', '1px solid {}', '',
   ]) ask(`border:${border}`);
   for (const side of ['top', 'right', 'bottom', 'left']) {
     ask(`border-${side}:1px solid`);
     ask(`border-${side}:none`);
     ask(`border-${side}:1px/2px solid`);
+    ask(`border-${side}:1px solid,`);
+    ask(`border-${side}:1px, solid`);
     ask(`border-${side}-width:2px`);
     ask(`border-${side}-width:2px 3px`);
     ask(`border-${side}-style:none`);

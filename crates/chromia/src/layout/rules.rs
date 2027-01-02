@@ -16,6 +16,9 @@ use crate::layout::resolve::{ResolveContext, resolve_length};
 use crate::layout::rule_index::CompiledLayoutRuleIndex;
 use crate::layout::style_map::EdgeInsets;
 
+/// The bits for the top, right, bottom and left side of a box.
+const ALL_SIDES: u8 = 0b1111;
+
 /// CSS cascade key `(important, is_inline, spec_id, spec_class, spec_tag, order)`.
 /// Natural tuple ordering matches CSS Cascading Level 4:
 /// normal author < normal inline < `!important` author < `!important` inline.
@@ -261,7 +264,7 @@ pub(crate) fn compile_declaration(
         LayoutProp::Bottom => return compile_inset(2, value),
         LayoutProp::Left => return compile_inset(3, value),
         LayoutProp::Inset => return compile_inset_shorthand(value),
-        LayoutProp::Border => return compile_border_shorthand(value, 0b1111),
+        LayoutProp::Border => return compile_border_shorthand(value, ALL_SIDES),
         LayoutProp::BorderTop => return compile_border_shorthand(value, 0b0001),
         LayoutProp::BorderRight => return compile_border_shorthand(value, 0b0010),
         LayoutProp::BorderBottom => return compile_border_shorthand(value, 0b0100),
@@ -457,7 +460,14 @@ fn compile_border_shorthand(
 ) -> Option<CompiledDeclAction> {
     let mut style: Option<bool> = None;
     let mut width: Option<Length> = None;
+    // Chrome allows a comma behind each of them, though not for a single side.
+    let mut may_be_comma = false;
     for part in parts_of(value) {
+        if may_be_comma && is_comma(part) {
+            may_be_comma = false;
+            continue;
+        }
+        may_be_comma = sides_mask == ALL_SIDES;
         let is_wrong = if let Some(is_visible) = parse_border_style(part) {
             style.replace(is_visible).is_some()
         } else if let Some(length) = parse_border_width(part) {
@@ -474,6 +484,10 @@ fn compile_border_shorthand(
         visible: style == Some(true),
         width,
     })
+}
+
+fn is_comma(part: &ComponentValue<'_>) -> bool {
+    matches!(part, ComponentValue::Token(token) if token.kind == TokenKind::Comma)
 }
 
 /// Whether `part` looks like a color, or like `var()`, `inherit` and the like.
