@@ -3,8 +3,8 @@
 //! V8 would end the process, so each test runs in one of its own, with a limit
 //! that is soon reached.
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
+mod common;
+
 use std::process::Command;
 use std::time::Duration;
 
@@ -12,6 +12,9 @@ use chromia::Page;
 use chromia::cdp::{CdpEventOut, CdpTabCmd, EvaluateParams};
 use chromia::host::manager::TabHandle;
 use chromia::host::{CreateInstanceRequest, CreateTabRequest, HostError, InstanceManager};
+use chromia::stealth::presets::chrome_160_macos;
+
+use common::serve;
 
 const SECONDS: Duration = Duration::from_secs(20);
 
@@ -85,45 +88,65 @@ async fn pages_with_background_work() {
 
     let mut page = Page::from_html("", None).await.unwrap();
     let timers = "const a = [];
-        (function tick() { for (let i = 0; i < 1e5; i++) a.push({i}); setTimeout(tick) })()";
+        (function tick() { a.push(new Array(1e6).fill(1.5)); setTimeout(tick) })()";
     let result = page.evaluate_async(timers, SECONDS).await;
     let error = result.unwrap_err().to_string();
     assert!(error.contains("used up"), "{error}");
 
     // Only the worker ends.
     let mut page = Page::from_html("", None).await.unwrap();
-    let worker = "const source = 'postMessage(1); const a = []; for (;;) a.push({})';
+    let worker = "new Promise((done) => {
+        const source = 'postMessage(1); const a = []; for (;;) a.push({})';
         const worker = new Worker(URL.createObjectURL(new Blob([source])));
-        worker.onmessage = () => setTimeout(() => window.done = true, 1500)";
-    page.evaluate_async(worker, SECONDS).await.unwrap();
-    assert_eq!(page.evaluate("window.done").unwrap(), "true");
+        worker.onmessage = () => setTimeout(() => done('goes on'), 1500);
+    })";
+    let result = page.evaluate_with_options(worker, true, SECONDS).await;
+    assert_eq!(result.unwrap(), "goes on");
 }
 
-/// Serve a page that uses up its memory and one that does not. Returns the
-/// addresses of both.
-fn serve() -> (String, String) {
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = |path: &str| format!("http://{}/{path}", server.local_addr().unwrap());
-    let both = (url("good"), url("bad"));
-    std::thread::spawn(move || {
-        for stream in server.incoming() {
-            let mut stream = stream.unwrap();
-            let mut request = [0; 4096];
-            let len = stream.read(&mut request).unwrap();
-            let body = if request[..len].starts_with(b"GET /bad") {
-                "<p>bad<script>const a = []; for (;;) a.push({})</script>"
-            } else {
-                "<title>good</title><p>good"
-            };
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close";
-            let _ = write!(
-                stream,
-                "{head}\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            );
-        }
+#[test]
+fn other_pages_of_the_thread_go_on() {
+    in_a_small_process("page_beside_those_that_were_stopped");
+}
+
+/// Another page and a frame have used up their memory, but not the page itself.
+#[tokio::test]
+#[ignore = "helper process of other_pages_of_the_thread_go_on"]
+async fn page_beside_those_that_were_stopped() {
+    let mut other = Page::from_html("", None).await.unwrap();
+    assert!(other.evaluate(ENDLESS[0]).is_err());
+
+    let server = serve(|_| {
+        let bad = "const a = []; for (;;) a.push({})";
+        let text = "<p>text</p>".repeat(1000);
+        format!("<iframe srcdoc='<script>{bad}</script>'></iframe>{text}")
     });
-    both
+    let page = Page::navigate(&server, chrome_160_macos(), 1).await;
+    let mut page = page.unwrap();
+    assert_eq!(page.evaluate("document.readyState").unwrap(), "complete");
+    let count = page.evaluate("document.querySelectorAll('iframe ~ p').length");
+    assert_eq!(count.unwrap(), "1000");
+
+    let script = "new Promise((done) => {
+        const script = document.createElement('script');
+        script.src = URL.createObjectURL(new Blob(['window.hasRun = true']));
+        script.onload = () => done(window.hasRun);
+        document.head.append(script);
+    })";
+    let result = page.evaluate_with_options(script, true, SECONDS).await;
+    assert_eq!(result.unwrap(), "true");
+}
+
+/// The addresses of a page and of one that uses up its memory.
+fn good_and_bad() -> (String, String) {
+    let server = serve(|path| {
+        let page = match path {
+            "/bad" => "<p>bad<script>const a = []; for (;;) a.push({})</script>",
+            _ => "<title>good</title><p>good",
+        };
+        page.to_owned()
+    });
+    (format!("{server}/good"), format!("{server}/bad"))
 }
 
 #[test]
@@ -134,7 +157,7 @@ fn a_host_closes_such_a_page() {
 #[tokio::test]
 #[ignore = "helper process of a_host_closes_such_a_page"]
 async fn host_with_two_tabs() {
-    let (good, bad) = serve();
+    let (good, bad) = good_and_bad();
     let hosts = InstanceManager::new(1);
     let info = hosts
         .create_instance(CreateInstanceRequest::default())
@@ -181,7 +204,7 @@ async fn error_of(tab: &TabHandle, expression: &str) -> String {
 #[tokio::test]
 #[ignore = "helper process of clients_of_the_debugging_protocol_hear_of_it"]
 async fn crashes_under_a_client() {
-    let (good, _) = serve();
+    let (good, _) = good_and_bad();
     let hosts = InstanceManager::new(1);
     let request = CreateInstanceRequest::default();
     let info = hosts.create_instance(request).await.unwrap();
