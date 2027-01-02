@@ -22,8 +22,8 @@ use crate::js_runtime::extensions::fetch_ext::{FetchState, LONG_POLL_EXEMPT_AGE,
 use crate::js_runtime::extensions::worker_ext::get_blob_bytes;
 use crate::js_runtime::module_document::{ModuleDocument, is_http};
 use crate::js_runtime::script_cache;
-use crate::net::HttpClient;
 use crate::net::csp::Directive;
+use crate::net::{HttpClient, Response};
 use crate::script_runner::{decode_data_uri, is_data_uri, is_js_mime};
 use deno_core::error::ModuleLoaderError;
 use deno_core::{
@@ -197,42 +197,56 @@ impl BrowserModuleLoader {
         let fut = async move {
             let _active_guard = active_guard;
             let _hp_mod = crate::perf_profile::scope(crate::perf_profile::OpKind::EsModuleFetch);
-            if let Some(src) = prefetch::await_pending(client.as_ref(), pending_waiter, &spec).await
-            {
-                return Ok(src);
-            }
-            let client = client.ok_or_else(|| {
-                ModuleLoaderError::generic("module loader: HTTP client unavailable")
-            })?;
-            let mut hdrs =
-                crate::net::headers::nav_headers_for_url(client.profile(), &referer, false);
-            hdrs.push(("referer".to_string(), referer));
-            hdrs.push(("accept".to_string(), "*/*".to_string()));
-            // ESM fetches: Chrome emits dest=script, mode=cors.
-            hdrs.push(("sec-fetch-dest".to_string(), "script".to_string()));
-            hdrs.push(("sec-fetch-mode".to_string(), "cors".to_string()));
-            let resp = tokio::time::timeout(
-                Duration::from_secs(30),
-                client.get_follow_with_headers(&clean_url, &hdrs, 5),
-            )
-            .await
-            .map_err(|_| ModuleLoaderError::generic(format!("module fetch timeout: {clean_url}")))?
-            .map_err(|e| ModuleLoaderError::generic(format!("module fetch {clean_url}: {e}")))?;
-            if !resp.ok() {
-                return Err(ModuleLoaderError::generic(format!(
-                    "module fetch {clean_url} -> status {}",
-                    resp.status
-                )));
-            }
-            crate::perf_profile::record_op_bytes(
-                crate::perf_profile::OpKind::EsModuleFetch,
-                resp.body.len() as u64,
-            );
-            let kind = resp.headers.get("content-type").map_or("", String::as_str);
-            source(&spec, resp.text(), kind, wants_json, Some(&client))
+            let count = |bytes: usize| {
+                crate::perf_profile::record_op_bytes(
+                    crate::perf_profile::OpKind::EsModuleFetch,
+                    bytes as u64,
+                );
+            };
+            let take = |code: String| {
+                count(code.len());
+                Ok(script_cache::module_source(code, &spec, client.as_ref()))
+            };
+            let load = async {
+                let client = client.as_ref().ok_or_else(|| {
+                    ModuleLoaderError::generic("module loader: HTTP client unavailable")
+                })?;
+                let answer = ask(client, &clean_url, referer).await?;
+                count(answer.body.len());
+                let kind = answer.headers.get("content-type");
+                let kind = kind.map_or("", String::as_str);
+                source(&spec, answer.text(), kind, wants_json, Some(client))
+            };
+            prefetch::take_or_load(pending_waiter, take, load).await
         };
         let load = self.document.load(LONG_POLL_EXEMPT_AGE, fut);
         ModuleLoadResponse::Async(Box::pin(on_its_own(load)))
+    }
+}
+
+/// Ask for the module at `address`, which the one at `referer` needs.
+async fn ask(
+    client: &HttpClient,
+    address: &str,
+    referer: String,
+) -> Result<Response, ModuleLoaderError> {
+    let failed = |why: String| ModuleLoaderError::generic(format!("module fetch {address}{why}"));
+    let mut hdrs = crate::net::headers::nav_headers_for_url(client.profile(), &referer, false);
+    hdrs.push(("referer".to_string(), referer));
+    hdrs.push(("accept".to_string(), "*/*".to_string()));
+    // ESM fetches: Chrome emits dest=script, mode=cors.
+    hdrs.push(("sec-fetch-dest".to_string(), "script".to_string()));
+    hdrs.push(("sec-fetch-mode".to_string(), "cors".to_string()));
+    let answer = tokio::time::timeout(
+        Duration::from_secs(30),
+        client.get_follow_with_headers(address, &hdrs, 5),
+    )
+    .await
+    .map_err(|_| failed(" has taken too long".to_string()))?
+    .map_err(|error| failed(format!(": {error}")))?;
+    match answer.ok() {
+        true => Ok(answer),
+        false => Err(failed(format!(" -> status {}", answer.status))),
     }
 }
 

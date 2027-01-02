@@ -835,7 +835,12 @@ impl HttpClient {
                     guard.finish_err(msg.clone());
                     return Err(NetError::Http(msg));
                 }
-                match self.connect_h2(host, port).await {
+                let connected = tokio::select! {
+                    biased;
+                    connection = guard.outrun() => return Ok(connection),
+                    connected = self.connect_h2(host, port) => connected,
+                };
+                match connected {
                     Ok((sender, gen_tx)) => {
                         let conn_gen = guard.finish(sender.clone());
                         let _ = gen_tx.send(conn_gen);
