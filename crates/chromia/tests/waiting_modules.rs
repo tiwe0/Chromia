@@ -16,6 +16,7 @@ async fn open(markup: &'static str) -> (Page, Duration) {
             postMessage(message.data);"
             .into(),
         "/worker.js" => "import('/waits.js');".into(),
+        "/data" => "data".into(),
         "/never" => {
             std::thread::sleep(Duration::from_secs(60));
             String::new()
@@ -73,6 +74,16 @@ async fn each_module_runs_as_far_as_it_comes_by_itself() {
 async fn a_page_is_there_while_its_module_waits() {
     for markup in [
         "<script type=module>await new Promise(() => {});</script>",
+        "<script>setTimeout(() => {}, 1)</script>
+            <script type=module>await new Promise(() => {});</script>",
+        "<script>clearTimeout(setTimeout(() => {}, 10))</script>
+            <script type=module>await new Promise(() => {});</script>",
+        "<script>setTimeout(() => {}, 60_000)</script>
+            <script type=module>await new Promise(() => {});</script>",
+        "<script>requestAnimationFrame(() => {})</script>
+            <script type=module>await new Promise(() => {});</script>",
+        "<script>fetch('/data')</script>
+            <script type=module>await new Promise(() => {});</script>",
         "<script>setInterval(() => {}, 100)</script>
             <script type=module>await 0;</script><script type=module>await 1;</script>",
         "<script type=module>import('data:text/javascript,await new Promise(() => {})');</script>",

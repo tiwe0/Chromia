@@ -16,7 +16,6 @@ use chromia::js_runtime::extensions::fetch_ext::{
 };
 use chromia::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
 use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
-use chromia::js_runtime::extensions::timer_ext::timer_extension;
 use chromia::js_runtime::extensions::worker_ext::worker_extension;
 use chromia::js_runtime::internal_state::InternalPageState;
 use chromia::js_runtime::state::DomState;
@@ -41,7 +40,6 @@ fn build_wave6_runtime_with_url(is_worker: bool, base_url: Option<Url>) -> JsRun
             console_extension::init(),
             crypto_extension::init(),
             dom_extension::init(),
-            timer_extension::init(),
             stealth_extension::init(),
             fetch_extension::init(),
             worker_extension::init(),

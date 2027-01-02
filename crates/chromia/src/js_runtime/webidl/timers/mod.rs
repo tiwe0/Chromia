@@ -14,7 +14,6 @@ mod idle;
 mod tasks;
 mod timeouts;
 
-pub(crate) use clock::run as run_clock;
 pub use tasks::schedule_macrotask;
 
 use std::cell::RefCell;
@@ -33,9 +32,6 @@ use self::timeouts::Timer;
 use super::builder::{throw_type_error, v8_str};
 use super::store::WebIdlStore;
 use crate::js_runtime::internal_state::keep_long_timers_refed;
-
-const PRIV_OP_TIMER_SLEEP: &str = "__bo_timer_sleep_op__";
-const PRIV_UNREF_OP: &str = "__bo_timer_unref_op__";
 
 /// What the windows of an isolate, or a worker, do later.
 struct TimerRegistry {
@@ -130,9 +126,6 @@ pub fn install(scope: &mut v8::PinScope, is_worker: bool) {
 }
 
 fn install_in_realm(scope: &mut v8::PinScope) {
-    // Deno itself is gone when the scripts of the page run.
-    WebIdlStore::capture_deno_op(scope, PRIV_OP_TIMER_SLEEP, "op_timer_sleep");
-    WebIdlStore::capture_deno_core_fn(scope, PRIV_UNREF_OP, "unrefOpPromise");
     timeouts::install(scope);
     remove_microtasks_of_deno(scope);
     define_global_fn(scope, "queueMicrotask", queue_microtask_cb, 1, true);
@@ -251,7 +244,8 @@ pub fn schedule_timeout(
         action: Action::Call(v8::Global::new(scope, callback)),
         chain: Some(chain),
     };
-    clock::set(scope, &registry, due, busy, task).is_some()
+    clock::set(scope, &registry, due, busy, task);
+    true
 }
 
 /// The same, but nobody waits for it.
@@ -268,7 +262,8 @@ pub fn schedule_bg_timeout(
         action: Action::Call(v8::Global::new(scope, callback)),
         chain: None,
     };
-    clock::set(scope, &registry, due, false, task).is_some()
+    clock::set(scope, &registry, due, false, task);
+    true
 }
 
 fn queue_microtask_cb<'s>(

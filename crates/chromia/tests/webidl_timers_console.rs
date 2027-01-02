@@ -12,7 +12,6 @@
 
 use chromia::dom::Dom;
 use chromia::js_runtime::extensions::console_ext::console_extension;
-use chromia::js_runtime::extensions::timer_ext::timer_extension;
 use chromia::js_runtime::internal_state::InternalPageState;
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::state::{ConsoleLevel, DomState};
@@ -23,7 +22,7 @@ use std::time::Instant;
 
 fn make_native_runtime(is_worker: bool) -> JsRuntime {
     let mut rt = JsRuntime::new(RuntimeOptions {
-        extensions: vec![console_extension::init(), timer_extension::init()],
+        extensions: vec![console_extension::init()],
         ..Default::default()
     });
     {

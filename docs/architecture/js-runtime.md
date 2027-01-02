@@ -21,9 +21,9 @@ crates/chromia/src/js_runtime/
 ├── deliveries.rs         # Messages of workers, sockets and event streams, each in a task of its own
 ├── native_fns.rs         # Child realm creation + native runtime helpers
 ├── utils.rs              # Shared V8 conversion utilities
-├── extensions/           # deno_core #[op2] extensions (16 focused op modules)
+├── extensions/           # deno_core #[op2] extensions (14 focused op modules)
 │   ├── dom_ext.rs, nav_ext.rs, fetch_ext/, websocket_ext.rs
-│   ├── timer_ext.rs, perf_ext.rs, console_ext.rs, crypto_ext.rs, audio_ext.rs
+│   ├── perf_ext.rs, console_ext.rs, crypto_ext.rs, audio_ext.rs
 │   ├── canvas_ext.rs, webgl_ext.rs, layout_ext.rs, input_ext.rs, stealth_ext.rs
 │   └── worker_ext.rs     # Thread-isolated Web Workers + process-wide BlobRegistry
 └── webidl/               # Zero-JS native WebIDL engine (full browser API surface)

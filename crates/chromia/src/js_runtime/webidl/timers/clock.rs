@@ -1,17 +1,20 @@
-//! The clock of a page. All timers of an isolate share one op that sleeps until
-//! the first of them is due, so a timer costs little, and nothing is left of one
-//! that was cleared.
+//! The clock of a page. All timers of an isolate share one sleep, which lasts
+//! until the first of them is due, so a timer costs little, and nothing is left
+//! of one that was cleared.
+//!
+//! The event loop does not know of this sleep. What it has to wait for is
+//! [`Busy`], and a page that only has a timer for much later is idle.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::time::Instant;
 
-use deno_core::{JsRuntime, OpState, V8TaskSpawner, v8};
-use tokio::sync::Notify;
+use deno_core::{JsRuntime, V8TaskSpawner, unsync, v8};
+use tokio::sync::watch;
+use tokio::time::timeout_at;
 
+use super::TimerRegistry;
 use super::tasks::{self, Task};
-use super::{PRIV_OP_TIMER_SLEEP, PRIV_UNREF_OP, TimerRegistry};
 use crate::js_runtime::busy::Busy;
 use crate::js_runtime::webidl::store::WebIdlStore;
 
@@ -23,19 +26,13 @@ struct Alarm {
     _busy: Option<Busy>,
 }
 
-/// What the op that sleeps looks at.
-#[derive(Default)]
-struct Sleep {
-    until: Cell<Option<Instant>>,
-    changed: Notify,
-}
-
 #[derive(Default)]
 pub(super) struct Clock {
     alarms: BTreeMap<Key, Alarm>,
     next_number: u64,
-    /// There is none before the first alarm.
-    sleep: Option<Rc<Sleep>>,
+    /// Tells [`run`] when the first alarm is due. There is none before the first
+    /// alarm.
+    sleep: Option<watch::Sender<Option<Instant>>>,
 }
 
 impl Clock {
@@ -57,16 +54,18 @@ impl Clock {
         self.set_sleep();
     }
 
+    fn first(&self) -> Option<Instant> {
+        self.alarms.keys().next().map(|&(time, _)| time)
+    }
+
     fn set_sleep(&self) {
-        let until = self.alarms.keys().next().map(|&(time, _)| time);
-        if let Some(sleep) = &self.sleep
-            && sleep.until.replace(until) != until
-        {
-            sleep.changed.notify_one();
+        if let Some(sleep) = &self.sleep {
+            let first = self.first();
+            sleep.send_if_modified(|until| std::mem::replace(until, first) != first);
         }
     }
 
-    /// The tasks that are due.
+    /// The tasks that are due. The sleep has ended, and begins again.
     fn take_due(&mut self) -> Vec<Task> {
         let now = Instant::now();
         let mut due = Vec::new();
@@ -75,69 +74,62 @@ impl Clock {
         {
             due.push(first.remove().task);
         }
-        self.set_sleep();
+        if let Some(sleep) = &self.sleep {
+            sleep.send_replace(self.first());
+        }
         due
     }
 }
 
 /// Run `task` at `time`. If the page is `busy` with that, the event loop goes on
-/// until then. Returns `None` if the isolate has no event loop.
+/// until then.
 pub(super) fn set(
     scope: &mut v8::PinScope,
     registry: &RefCell<TimerRegistry>,
     time: Instant,
     busy: bool,
     task: Task,
-) -> Option<Key> {
-    start(scope, registry)?;
-    let _busy = busy.then(|| Busy::new(&JsRuntime::op_state_from(scope).borrow()));
+) -> Key {
+    let state = JsRuntime::op_state_from(scope);
+    let state = state.borrow();
     let clock = &mut registry.borrow_mut().clock;
+    if clock.sleep.is_none() {
+        clock.sleep = Some(start(state.borrow::<V8TaskSpawner>()));
+    }
+    let _busy = busy.then(|| Busy::new(&state));
     let key = (time, clock.next_number);
     clock.next_number += 1;
     clock.alarms.insert(key, Alarm { task, _busy });
     clock.set_sleep();
-    Some(key)
+    key
 }
 
-/// Start the op that sleeps, unless it is there.
-fn start(scope: &mut v8::PinScope, registry: &RefCell<TimerRegistry>) -> Option<()> {
-    if registry.borrow().clock.sleep.is_some() {
-        return Some(());
-    }
-    let sleep = Rc::new(Sleep::default());
-    {
-        let op_state = JsRuntime::op_state_from(scope);
-        op_state.borrow_mut().put(Rc::clone(&sleep));
-    }
-    let op = WebIdlStore::get_captured_fn(scope, PRIV_OP_TIMER_SLEEP)?;
-    let receiver = v8::undefined(scope).into();
-    let promise = op.call(scope, receiver, &[])?;
-    // It sleeps for ever, and alone it is no reason to go on.
-    let unref = WebIdlStore::get_captured_fn(scope, PRIV_UNREF_OP)?;
-    unref.call(scope, receiver, &[promise])?;
-    registry.borrow_mut().clock.sleep = Some(sleep);
-    Some(())
+fn start(tasks: &V8TaskSpawner) -> watch::Sender<Option<Instant>> {
+    let (sleep, until) = watch::channel(None);
+    let clock = run(until, tasks.clone());
+    // There is a Tokio runtime at the latest when the event loop runs.
+    tasks.spawn(move |_| {
+        unsync::spawn(clock);
+    });
+    sleep
 }
 
-/// Sleeps until the first alarm, schedules what is due, and begins again.
-pub(crate) async fn run(state: Rc<RefCell<OpState>>) {
-    let (sleep, tasks) = {
-        let state = state.borrow();
-        let sleep = Rc::clone(state.borrow::<Rc<Sleep>>());
-        (sleep, state.borrow::<V8TaskSpawner>().clone())
-    };
+/// Sleeps until the first alarm, lets it ring, and begins again. Ends with the
+/// [`Clock`].
+async fn run(mut until: watch::Receiver<Option<Instant>>, tasks: V8TaskSpawner) {
     loop {
-        let changed = sleep.changed.notified();
-        if let Some(until) = sleep.until.get() {
-            tokio::select! {
-                biased;
-                () = changed => continue,
-                () = tokio::time::sleep_until(until.into()) => {}
+        let time = *until.borrow_and_update();
+        if let Some(time) = time {
+            match timeout_at(time.into(), until.changed()).await {
+                Ok(Ok(())) => continue,
+                Ok(Err(_)) => return,
+                Err(_) => {
+                    tasks.spawn(ring);
+                }
             }
-            sleep.until.set(None);
-            tasks.spawn(ring);
-        } else {
-            changed.await;
+        }
+        if until.changed().await.is_err() {
+            return;
         }
     }
 }

@@ -21,9 +21,9 @@ crates/chromia/src/js_runtime/
 ├── deliveries.rs         # Worker、WebSocket 与事件流的消息，每条都是独立任务
 ├── native_fns.rs         # 子 realm 创建与原生运行时辅助函数
 ├── utils.rs              # 通用 V8 值转换工具
-├── extensions/           # deno_core #[op2] 扩展（16 个按领域拆分的 op 模块）
+├── extensions/           # deno_core #[op2] 扩展（14 个按领域拆分的 op 模块）
 │   ├── dom_ext.rs, nav_ext.rs, fetch_ext/, websocket_ext.rs
-│   ├── timer_ext.rs, perf_ext.rs, console_ext.rs, crypto_ext.rs, audio_ext.rs
+│   ├── perf_ext.rs, console_ext.rs, crypto_ext.rs, audio_ext.rs
 │   ├── canvas_ext.rs, webgl_ext.rs, layout_ext.rs, input_ext.rs, stealth_ext.rs
 │   └── worker_ext.rs     # 线程隔离 Web Workers 与进程级 BlobRegistry
 └── webidl/               # Zero-JS 原生 WebIDL 引擎（完整浏览器接口面）

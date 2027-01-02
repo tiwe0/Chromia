@@ -13,7 +13,6 @@ use crate::js_runtime::extensions::layout_ext::layout_extension;
 use crate::js_runtime::extensions::nav_ext::{NavSignal, nav_extension};
 use crate::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
 use crate::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
-use crate::js_runtime::extensions::timer_ext::timer_extension;
 use crate::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
 use crate::js_runtime::extensions::websocket_ext::websocket_extension;
 use crate::js_runtime::extensions::worker_ext::worker_extension;
@@ -173,7 +172,6 @@ pub(crate) fn extensions() -> Vec<deno_core::Extension> {
         console_extension::init(),
         crypto_extension::init(),
         dom_extension::init(),
-        timer_extension::init(),
         stealth_extension::init(),
         fetch_extension::init(),
         canvas_extension::init(),

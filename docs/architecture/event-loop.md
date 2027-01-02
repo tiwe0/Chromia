@@ -34,7 +34,7 @@ Everything that waits for a page, such as an awaited promise, a selector or a qu
 
 ## Timers & Tasks (`webidl/timers/`)
 
-- **One clock** (`clock.rs`). All timers of an isolate are kept in one ordered map in Rust, and one op sleeps until the first of them is due. Starting a timer costs one insert and clearing it one remove, after which nothing is left of it.
+- **One clock** (`clock.rs`). All timers of an isolate are kept in one ordered map in Rust, and one Tokio task sleeps until the first of them is due. The event loop does not count it, so a page with a timer for tomorrow can be idle. Starting a timer costs one insert and clearing it one remove, after which nothing is left of it.
 - **One queue of tasks** (`tasks.rs`). Whatever is due runs there in the order of its time, each callback as a task of its own.
 - **Chrome's shortest delay.** There is none at first, and 4 ms once more than five timers in a row have led to the running task. An interval keeps its rhythm however long its callback takes.
 - **The engine's own work is invisible.** `timers::schedule_macrotask` and `timers::schedule_bg_timeout` use the queue and the clock without a number that a page could see or clear.
@@ -52,7 +52,7 @@ What did not count goes on all the same while something else waits for the page.
 
 ### Subsystems that use the queue
 
-Several subsystems deliver through `timers::schedule_macrotask` (and through microtasks only in bare unit-test isolates without timers):
+Several subsystems deliver through `timers::schedule_macrotask`:
 
 - **`ResizeObserver` & `IntersectionObserver`** (`webidl/observers/mod.rs`) — Initial observation delivery runs on a macrotask so `.observe()` inside a React `useLayoutEffect` / commit phase never re-enters synchronously in the same microtask checkpoint (preventing React Error #327).
 - **`window.postMessage` & `MessagePort` / `MessageChannel`** (`webidl/messaging/`, `window_env/`) — Delivers structured-cloned `MessageEvent`s asynchronously across tasks and realms.

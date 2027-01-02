@@ -66,8 +66,6 @@ pub(super) fn capture_pending(runtime: &mut BrowserJsRuntime) -> (u32, u32, u32)
         let mut m = m.borrow_mut();
         for a in snap.active.iter() {
             match a {
-                // That of the clock sleeps for ever.
-                RuntimeActivity::AsyncOp(_, _, "op_timer_sleep") => {}
                 RuntimeActivity::AsyncOp(_, _, name) => {
                     ops += 1;
                     *m.entry(*name).or_insert(0) += 1;

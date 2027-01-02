@@ -34,7 +34,7 @@ Tokio 运行时
 
 ## 定时器与任务（`webidl/timers/`）
 
-- **一个时钟**（`clock.rs`）。一个 isolate 的所有定时器放在 Rust 里的同一张有序表中，只有一个 op 休眠到最早到期的时刻。启动一个定时器只需一次插入，清除只需一次移除，之后不留任何东西。
+- **一个时钟**（`clock.rs`）。一个 isolate 的所有定时器放在 Rust 里的同一张有序表中，只有一个 Tokio 任务休眠到最早到期的时刻。事件循环不把它计入，所以页面即使有明天才到期的定时器，也可以处于空闲状态。启动一个定时器只需一次插入，清除只需一次移除，之后不留任何东西。
 - **一个任务队列**（`tasks.rs`）。到期的回调按时间顺序在这里执行，每个回调都是独立任务。
 - **Chrome 的最短延迟**。起初没有下限，当前任务由连续超过 5 个定时器引出后为 4 ms。无论回调执行多久，`setInterval` 都保持自己的节奏。
 - **引擎自身的工作不可见**。`timers::schedule_macrotask` 与 `timers::schedule_bg_timeout` 使用同一个队列和时钟，但没有页面能看到或清除的编号。
@@ -52,7 +52,7 @@ Tokio 运行时
 
 ### 使用任务队列的子系统
 
-多个子系统通过 `timers::schedule_macrotask` 派发（仅在没有定时器的裸单元测试 isolate 中使用微任务）：
+多个子系统通过 `timers::schedule_macrotask` 派发：
 
 - **`ResizeObserver` 与 `IntersectionObserver`**（`webidl/observers/mod.rs`）— 首次观测回调在宏任务中触发，避免在 React `useLayoutEffect` / commit 阶段调用 `.observe()` 时在同一微任务检查点同步重入并引发 React Error #327。
 - **`window.postMessage` 与 `MessagePort` / `MessageChannel`**（`webidl/messaging/`、`window_env/`）— 跨任务与跨 realm 异步投递结构化克隆的 `MessageEvent`。

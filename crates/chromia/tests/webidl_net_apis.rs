@@ -13,7 +13,6 @@
 //! - Child iframe realms & 100-graph cyclic GC reclamation (`WebIdlStore::live_count`).
 
 use chromia::js_runtime::extensions::fetch_ext::{FetchState, fetch_extension, set_fetch_client};
-use chromia::js_runtime::extensions::timer_ext::timer_extension;
 use chromia::js_runtime::extensions::websocket_ext::websocket_extension;
 use chromia::js_runtime::extensions::worker_ext::worker_extension;
 use chromia::js_runtime::internal_state::InternalPageState;
@@ -39,7 +38,6 @@ fn eval_str(rt: &mut JsRuntime, code: &str) -> String {
 fn fresh_net_runtime(is_worker: bool) -> JsRuntime {
     let mut rt = JsRuntime::new(RuntimeOptions {
         extensions: vec![
-            timer_extension::init(),
             fetch_extension::init(),
             websocket_extension::init(),
             worker_extension::init(),

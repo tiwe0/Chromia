@@ -5,9 +5,8 @@ use std::time::Instant;
 
 use deno_core::{JsRuntime, V8TaskSpawner, v8};
 
-use super::{PRIV_OP_TIMER_SLEEP, TimerRegistry, idle, timeouts};
+use super::{TimerRegistry, idle, timeouts};
 use crate::js_runtime::uncaught;
-use crate::js_runtime::webidl::store::WebIdlStore;
 
 /// Something that the page does later.
 pub(super) struct Task {
@@ -53,8 +52,8 @@ impl Chain {
 
 /// Call `callback` without arguments after the scripts that run now.
 ///
-/// The event loop is not idle before that. Returns `false` if the isolate has
-/// none, as in some unit tests.
+/// The event loop is not idle before that. Returns `false` in an isolate without
+/// our interfaces.
 pub fn schedule_macrotask(
     scope: &mut v8::PinScope<'_, '_>,
     callback: v8::Local<'_, v8::Function>,
@@ -68,9 +67,6 @@ pub fn schedule_macrotask(
 
 /// Like [`schedule_macrotask`].
 pub(super) fn schedule(scope: &mut v8::PinScope, task: Task) -> bool {
-    if WebIdlStore::get_captured_fn(scope, PRIV_OP_TIMER_SLEEP).is_none() {
-        return false;
-    }
     let tasks = {
         let op_state = JsRuntime::op_state_from(scope);
         let op_state = op_state.borrow();

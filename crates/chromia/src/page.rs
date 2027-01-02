@@ -2189,7 +2189,7 @@ impl Page {
                 // full nav budget waiting for is_pending=false — which
                 // never arrives because React's scheduler keeps queuing
                 // setTimeout work forever. Empirically, pending state in
-                // steady-state is ~33 op_timer_sleep, cycling
+                // steady-state is ~33 timers, cycling
                 // 33→18→1→33 driven by React.
                 //
                 // The mount-populated check is intentionally cheap (single

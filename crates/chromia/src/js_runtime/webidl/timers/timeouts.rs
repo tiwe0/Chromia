@@ -88,7 +88,7 @@ fn wait(
         action: Action::Timer(id),
         chain: Some(chain),
     };
-    let alarm = clock::set(scope, registry, due, busy, task);
+    let alarm = Some(clock::set(scope, registry, due, busy, task));
     if let Some(timer) = registry.borrow_mut().timers.get_mut(&id) {
         timer.alarm = alarm;
     }

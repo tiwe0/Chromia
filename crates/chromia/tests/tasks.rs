@@ -187,6 +187,24 @@ async fn an_endless_worker_ends_with_its_page() {
     assert!(comes_to_rest());
 }
 
+/// The clock of a page is a task of Tokio, which could outlive it.
+#[tokio::test]
+async fn nothing_is_left_of_a_page_with_timers() {
+    let tasks = tokio::runtime::Handle::current().metrics();
+    let mut left = Vec::new();
+    for script in [
+        "",
+        "setInterval(() => {}, 10); setTimeout(() => {}, 60_000)",
+    ] {
+        let html = format!("<script>{script}</script>");
+        let page = Page::from_html(&html, Some(chrome_160_macos())).await;
+        drop(page.unwrap());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        left.push(tasks.num_alive_tasks());
+    }
+    assert_eq!(left[0], left[1]);
+}
+
 /// Libraries replace `setTimeout()` to follow what an application does.
 #[tokio::test]
 async fn the_engine_does_not_call_the_timers_of_a_page() {

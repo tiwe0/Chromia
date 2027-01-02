@@ -22,7 +22,6 @@ use chromia::js_runtime::extensions::layout_ext::layout_extension;
 use chromia::js_runtime::extensions::nav_ext::{NavSignal, nav_extension};
 use chromia::js_runtime::extensions::perf_ext::{PerfState, perf_extension};
 use chromia::js_runtime::extensions::stealth_ext::{StealthState, stealth_extension};
-use chromia::js_runtime::extensions::timer_ext::timer_extension;
 use chromia::js_runtime::extensions::webgl_ext::{WebGLState, webgl_extension};
 use chromia::js_runtime::native_fns::create_child_realm;
 use chromia::js_runtime::state::DomState;
@@ -39,7 +38,6 @@ fn make_runtime(profile: Option<StealthProfile>, is_worker: bool, is_secure: boo
             console_extension::init(),
             crypto_extension::init(),
             dom_extension::init(),
-            timer_extension::init(),
             stealth_extension::init(),
             fetch_extension::init(),
             canvas_extension::init(),
